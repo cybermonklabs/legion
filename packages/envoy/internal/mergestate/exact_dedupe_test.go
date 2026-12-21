@@ -8,8 +8,11 @@ import (
 	"log/slog"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 )
@@ -633,5 +636,81 @@ func TestTheRecordsFilterNamesNoReceipt(t *testing.T) {
 	}
 	if !slices.Equal(keys, []string{Key(testPR)}) {
 		t.Fatalf("the records' filter %q names %v, want the record alone", AllKeys, keys)
+	}
+}
+
+// laggingReceipts is a bucket read through a copy of its stream that has stored no receipt yet: a
+// direct get, which any copy of a bucket that allows direct gets may answer, finds no receipt key,
+// while every other key and the read from the stream's leader (GetFromLeader) answer what the
+// bucket holds. The leader's read reaches the bucket below through an assertion, so this file
+// builds where Bucket has no such read too.
+type laggingReceipts struct{ Bucket }
+
+func (b laggingReceipts) Get(key string) ([]byte, uint64, error) {
+	if strings.HasPrefix(key, "receipt.") {
+		return nil, 0, nats.ErrKeyNotFound
+	}
+	return b.Bucket.Get(key)
+}
+
+func (b laggingReceipts) GetFromLeader(key string) ([]byte, uint64, error) {
+	leader, ok := b.Bucket.(interface {
+		GetFromLeader(string) ([]byte, uint64, error)
+	})
+	if !ok {
+		return nil, 0, errors.New("the bucket below takes no read from the leader")
+	}
+	return leader.GetFromLeader(key)
+}
+
+// A record drops a delivery's token once a read finds the delivery's receipt, so the read of the
+// receipt that decides a record owes the delivery must find every receipt the bucket acknowledged
+// before that record's last write: a copy behind would say the receipt is missing about a record
+// that already dropped the token, and the delivery would be applied there a second time. Here a
+// push to main reaches the first of two pull requests through a listener whose direct gets a copy
+// that stores no receipt answers; another listener takes GitHub's redelivery of the push and then
+// a synchronize of the second pull request, which drops the push's token there; and the first
+// listener goes on to the second pull request.
+func TestALaggingCopyDoesNotHideAReceiptFromARecordThatDroppedItsToken(t *testing.T) {
+	prs := []PullRequest{onMain(1), onMain(2)}
+	second := prs[1]
+	subs := staticSubscribers{second: {"s2"}}
+	first, mem, stream := newTestListener(subs)
+	c := &crashBucket{Bucket: laggingReceipts{Bucket: mem}}
+	first.Bucket = c
+	other := &Listener{Bucket: mem, Subscribers: subs, Publisher: stream, Log: first.Log}
+	seedOnMain(t, mem, prs...)
+	sync := map[string]any{
+		"action":       "synchronize",
+		"repository":   map[string]any{"name": second.Repo, "owner": map[string]any{"login": second.Owner}},
+		"pull_request": map[string]any{"number": float64(2), "state": "open", "base": map[string]any{"ref": "main"}},
+	}
+	interleaved := false
+	c.afterWrite = func(key string) {
+		if interleaved || key != Key(prs[0]) {
+			return
+		}
+		interleaved = true
+		if err := other.Observe(context.Background(), "guid-push", "push", basePushBody()); err != nil {
+			t.Errorf("the redelivery: %v", err)
+		}
+		if err := other.Observe(context.Background(), "guid-sync-2", "pull_request", sync); err != nil {
+			t.Errorf("the synchronize: %v", err)
+		}
+		if r, _ := readRecord(t, mem, second); len(r.InFlight) != 1 {
+			t.Errorf("UNKNOWN: after the synchronize %s holds tokens %v, want the synchronize's alone", Key(second), r.InFlight)
+		}
+	}
+	if err := first.Observe(context.Background(), "guid-push", "push", basePushBody()); err != nil {
+		t.Fatal(err)
+	}
+	if !interleaved {
+		t.Fatal("UNKNOWN: the first listener wrote no record the redelivery could run after")
+	}
+	if got := owedSeq(t, mem, prs[0]); got != 1 {
+		t.Errorf("%s owes %d reads after the push and its redelivery, want 1", Key(prs[0]), got)
+	}
+	if got := owedSeq(t, mem, second); got != 2 {
+		t.Errorf("%s owes %d reads after the push, its redelivery and a synchronize, want 2: a copy without the receipt hid it", Key(second), got)
 	}
 }
