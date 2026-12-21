@@ -163,15 +163,15 @@ for one entry, `0 ≤ LastEffect` and LastEffect plus the owed tasks plus the he
 the returns of a list of inputs, room for every return (`ReturnsBound`). -/
 def IdsBelow (st : Stepping) : Prop := ∀ w ∈ st.s.agentWaiters, w.episode ≤ st.s.lastEffect
 
-/-- doc.go 650-652: the reason of the wait on open children: the review's approval or request for changes where the
-move left reviewing, else the completion of `from` by the role it left, and the open children, each with the Status
-that holds it. -/
+/-- The reason for a child wait: the review decision or completed phase, then each open child's
+key and its status when present. -/
 def childrenReason (issue : String) («from» : Phase) (role : String) (movedBack : Bool) («open» : List OpenChild) :
     String :=
   (if «from» = Reviewing then (if movedBack then "a review asked for changes" else "a review approved the head")
     else "the " ++ role ++ " completed " ++ «from») ++
     ", while these Dispatch children of " ++ issue ++ " were open: " ++
-    ", ".intercalate («open».map fun child => child.key ++ " (" ++ child.status ++ ")")
+    ", ".intercalate («open».map fun child =>
+      if child.status == "" then child.key else child.key ++ " (" ++ child.status ++ ")")
 
 /-! ## Each cause is the copy's reading -/
 
@@ -3005,7 +3005,7 @@ theorem returnInputs_lifted (st : Stepping) (ids : List String) (base : FailedIn
           rw [Int64.le_iff_toInt_le, hlast]
           by_cases hbz : Busy x.s (liftR X0)
           · obtain ⟨-, ms, aa, op, hef, -, -, -, -, -, hid1,
-              ⟨w, -, -, w2, -, -, -, -, -, -, -, -, wc⟩, -⟩ := rB hbz
+              ⟨w, -, -, w2, -, -, -, -, -, -, -, -, -, wc⟩, -⟩ := rB hbz
             have hlen : (G x a).effects.length = x.effects.length + (M.length + ms.length) + 2 := by
               rw [hef]
               simp only [List.length_append, List.length_cons, List.length_nil]

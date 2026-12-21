@@ -47,7 +47,7 @@ theorem signOff_event :
 def busySigned : State :=
   { signedState with
     runningAgentsKnown := true,
-    runningAgents := [{ task := "z", place := 1, agent := "", claimAgent := "i", childrenHeld := false }] }
+    runningAgents := [{ task := "z", place := 1, agent := "", claimAgent := "i" }] }
 
 /-- 3. Where the retro's agent is busy, the `await_agent` that holds the start names place 2; the held start the
 state keeps names 0. -/
