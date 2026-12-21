@@ -1626,11 +1626,11 @@ class Legs(unittest.TestCase):
 
     def test_dispatch_build_cache_follows_only_selected_rules_declared_inheritance(self):
         cache = "DISPATCH_BUILD_CACHE"
-        consumers = ["//packages/dispatch:e2e_multiprocess",
-                     "//packages/dispatch:e2e_cross_build_previous",
+        consumers = ["//packages/dispatch:e2e_cross_build_previous",
                      "//packages/dispatch:e2e_cross_build_first_rollout",
                      "//packages/envoy/cmd/dispatch:dispatch_twobuild_newest_release_test"]
-        nonconsumers = ["//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test",
+        nonconsumers = ["//packages/dispatch:e2e_multiprocess",
+                        "//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test",
                         "//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test",
                         "//packages/envoy/cmd/dispatch:dispatch_twobuild_first_rollout_gate_test"]
         fixture = {label: {"kind": "sh_test", "tags": ["x86_64"], "env_inherit": [cache]}

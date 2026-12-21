@@ -390,12 +390,11 @@ the hook wrote, for the ports and for psql's database alike.
 A stack's Postgres comes from one of two variables, and a run of more than one
 stack that sets neither is refused. On a machine with Docker and no Postgres
 binaries, `DISPATCH_E2E_PG_IMAGE` is a `docker run` of the image digest you
-name. dispatch-browser.yaml's visual, multiprocess and embedder jobs, and the
-Playwright targets that ci.yaml's test-x86_64 legs run on the host, also use
-it because they run on the runner. On a machine
-with a Postgres installation and no Docker, such as an issue pod or CI's shard
-and alone jobs, which run in a container carrying PostgreSQL 18 with `vector`,
-`DISPATCH_E2E_PG_BIN` is a directory holding `initdb` and `pg_ctl`.
+name. The visual and embedder jobs and the cross-build targets use this provider.
+`DISPATCH_E2E_PG_BIN` is a directory holding `initdb` and `pg_ctl`; the shard
+and alone jobs use their container's PostgreSQL 18, and the multiprocess,
+verified-GitHub and multiprocess-witness targets use their declared PostgreSQL
+tree.
 Each stack's data lives in its own `worker-<i>` directory under the run's own
 temporary directory and goes with the run. Either way the server runs with
 crash safety off (`fsync`, `full_page_writes`, `synchronous_commit`), so no
@@ -501,7 +500,7 @@ DATABASE_URL='postgres://127.0.0.1:55432/dispatch_<issue>?user=postgres&password
   bun run e2e:multiprocess
 ```
 
-CI's multiprocess job runs it on the harness's own Postgres instead, with the disk stall the read-mark row needs, which a run by hand can do the same way:
+CI's multiprocess target runs the harness's PostgreSQL binaries with the disk stall the read-mark row needs. A local run can exercise the same stall with the PostgreSQL image:
 
 ```bash
 cd packages/dispatch
@@ -546,7 +545,7 @@ The proxy sends every `/_test/` request to both processes and answers with A's, 
 Any `DISPATCH_E2E_PROCESSES` other than `1`, `2` or unset is refused.
 
 A B of its own comes from `packages/envoy/scripts/build-dispatch-build.sh`, which builds a release of this repository into one directory: the server as `envoy-dispatch`, its web dist as `web/`, and the commit it built as `COMMIT`.
-`--previous-release` builds the newest `legion-envoy-v*` release in the history of `git merge-base HEAD origin/main`, which is CI's B, and `--commit <sha|tag>` builds any release from `legion-envoy-v30.11.0` on.
+`--previous-release` builds the newest `legion-envoy-v*` release in the history of `git merge-base HEAD origin/main`; the cross-build previous target uses that release. `--commit <sha|tag>` builds any release from `legion-envoy-v30.11.0` on.
 It reads `origin/main` and the release tags, which a clone may have to fetch first, from the repository root:
 
 ```bash
@@ -575,7 +574,7 @@ That build must be `legion-envoy-v30.11.0` or later, which `build-dispatch-build
 It refuses a `DISPATCH_E2E_WEB_DIST_B` other than A's dist without `DISPATCH_E2E_BINARY_B`, since it reads a page of B only from the build beside that binary.
 The two cross-build targets run it on the machine's own network, as every run does: each Chromium of the run preloads `e2e/chromium-netlink.c` (`projects`, "The Playwright configuration"), so a container that starts or stops elsewhere on the machine fails none of the pages' requests with `net::ERR_NETWORK_CHANGED`, and no page reloads itself under a row.
 
-The two-builds rows take B's web dist alone, served by this tree's server, as CI's multiprocess job gives them the previous release's:
+The two-builds rows take B's web dist alone, served by this tree's server, as `//packages/dispatch:e2e_multiprocess` gives them the previous release's, Bazel's build of the commit `packages/envoy/scripts/dispatch-build-pins.txt` pins as `PREVIOUS_RELEASE_COMMIT` (`//packages/envoy/scripts:dispatch_previous_release`, which `e2e/multiprocess-run.sh` reads from the target's runfiles):
 
 ```bash
 DISPATCH_E2E_WEB_DIST_B=<dir>/web bun run e2e:multiprocess -- two-builds.multiprocess
@@ -589,7 +588,8 @@ A direction with no witness cannot show that the survivor answered the outgoing 
 `bun e2e/tools/retention-pair.ts --a <A's web dist> --b <B's web dist> --out <dir>` finds that release.
 It prints the pair's verdict, and where a retention pair is needed it builds the release tags newest first with `build-dispatch-build.sh` until one qualifies.
 Its last line is that build's directory, or empty where none is needed, and its header holds the rest of its contract.
-`DISPATCH_E2E_RETENTION_BUILD` names a directory the tool took, as CI's multiprocess job sets it; where it is unset, the retention rows run the tool themselves, into a directory of the run's own.
+`DISPATCH_E2E_RETENTION_BUILD` names a directory the tool took, as `e2e/multiprocess-run.sh` sets it from the tool's last line; where it is unset, the retention rows run the tool themselves, into a directory of the run's own.
+Inside the Bazel target the tool can build nothing: a walk reads the release tags of the repository's history, which the target's copy of its files does not hold, so it fails by name; the target's pair, this tree's dashboard stamped `bazel` against a release, holds witnesses both ways and needs no walk.
 
 The walk rows also check browser RUM where the run serves it.
 While B runs this tree's server (no `DISPATCH_E2E_BINARY_B`), the harness gives both servers fixture RUM settings that forward to the loopback round-robin proxy's `POST /api/v2/rum` receiver, never Datadog.
@@ -1415,7 +1415,7 @@ BrowserSelect's coverage Job is kept so that the baseline on INFRA-8839 can be m
 
 `e2e/module-timing.ts`, which `e2e/playwright.config.ts` imports, and `e2e/tools/module-timing-preload.cjs`:
 GitHub Actions (`GITHUB_ACTIONS=true`) and local opt-in (`DISPATCH_E2E_MODULE_TIMING=1`) enable the same observation collector.
-The shard and alone commands, the sign-in command of the `e2e_multiprocess` target in `packages/dispatch/BUILD.bazel`, `e2e:multiprocess:run`, `e2e:embedder:run` and the visual Node command preload it before Playwright binds its loader exports.
+The shard and alone commands, the sign-in command in `e2e/multiprocess-run.sh`, `e2e:multiprocess:run`, `e2e:embedder:run` and the visual Node command preload it before Playwright binds its loader exports.
 Their activation is scoped to the Playwright command and preserves caller Node options.
 The visual launcher forwards the five execution identity fields and a separate CI-provenance flag without changing Playwright's metadata or color handling through `GITHUB_ACTIONS`.
 Actual parsed list mode never starts an invocation; `--list` as an option value or after `--` remains a row run.
@@ -1721,7 +1721,7 @@ of `twoProcessWitnessSpecs`).
 This project's argument is that nothing publishes its flaky rows.
 The jobs that run it (.github/workflows/dispatch-browser.yaml's multiprocess, verified-github and multiprocess-witness jobs) write no blob report, and the merge job that reports the run's flake rate reads the shard and alone legs' blobs alone, so a row that failed and passed on a retry here would appear in no rate and no list.
 Each job's test-results upload is `if: failure()`, so a retried row would leave no trace either.
-The multiprocess job uploads `e2e/test-results` of the checkout it ran in; the verified-github and multiprocess-witness jobs upload their target's test outputs (the `test.outputs` directory `bazel info bazel-testlogs` names), since those targets run in a copy of their declared files and write their traces there (`--output "$TEST_UNDECLARED_OUTPUTS_DIR/..."`), which ci.yaml's legs also keep in their `bazel-bep-*` artifacts.
+The multiprocess, verified-github and multiprocess-witness jobs upload their target's test outputs (the `test.outputs` directory `bazel info bazel-testlogs` names), since those targets run in a copy of their declared files and write their traces there (`--output "$TEST_UNDECLARED_OUTPUTS_DIR/..."`), which ci.yaml's legs also keep in their `bazel-bep-*` artifacts.
 With no retry each job stays what it has always been: a failed row fails it, the upload runs, and the trace of that one attempt is kept (`trace: 'retain-on-first-failure'` in `e2e/playwright.config.ts`).
 A blob leg for any of them would end the argument, and there is none.
 

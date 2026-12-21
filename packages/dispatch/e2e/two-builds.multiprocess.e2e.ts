@@ -1442,8 +1442,8 @@ test("a missing asset answers 404 with a JSON body from each build's process, ne
 });
 
 /** The variable that names the retention build `<R>`: a directory build-dispatch-build.sh wrote,
- *  its `web/` beside its `COMMIT`. CI sets it from its own run of e2e/tools/retention-pair.ts, so
- *  its browser step builds nothing; where it is unset or empty, the retention rows run that tool. */
+ *  its `web/` beside its `COMMIT`. `e2e/multiprocess-run.sh` sets it from its own run of
+ *  e2e/tools/retention-pair.ts; where it is unset or empty, the retention rows run that tool. */
 const retentionBuildVariable = "DISPATCH_E2E_RETENTION_BUILD";
 
 /** This package, where the retention tool runs, in the repository whose release tags it reads. */

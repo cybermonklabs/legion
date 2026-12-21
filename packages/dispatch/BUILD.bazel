@@ -1228,33 +1228,33 @@ test_suite(
     ]
 ]
 
-# The multiprocess job (the full lane), against the harness's Postgres in Docker
-# (e2e/multiprocess-run.sh): the two-builds rows with B serving the previous release's dashboard
-# and the retention build on DISPATCH_E2E_RETENTION_BUILD; then two concurrent, one-worker
-# dashboard shards, each against its own two-server stack; then a sign-in across them. Where the
-# job's steps prepared the previous release, retention build and stall directory (RUNNER_TEMP
-# reaches the target), it reads theirs; otherwise it prepares all three under its own $TEST_TMPDIR,
-# the previous release with
-# //packages/envoy/scripts:dispatch_build_prepare, so it needs no other test to run first.
-# leg-prepare:dispatch-host, on it and on each target below that takes its Chromium and Postgres
-# from the leg: before the leg's tests, .github/scripts/dispatch-e2e-prepare.sh installs this
-# package's Chromium and pulls the pinned Postgres image (DISPATCH_E2E_PG_IMAGE) for it (the leg's
-# dispatch_host fact, which .github/scripts/ci-targets/targets.py reads from the tag). The host
-# browser targets (_HOST_BROWSER_TOOLS: :e2e_verified_github and :e2e_multiprocess_witness) declare
-# both and carry no such tag. Its data holds the multiprocess specs its runs select, so the
-# population index (e2e/population.bzl) gives each the targets that run it:
-# e2e/playwright.config.ts runs the two-process witness file only under
-# DISPATCH_E2E_TWO_PROCESS_WITNESS=1 (:e2e_multiprocess_witness), and the verified GitHub specs
-# only under the OIDC profile of a run that names them (:e2e_verified_github); none of its own
-# runs does either.
-step_test(
+# The multiprocess job runs the two-build rows against the pinned previous release, two concurrent
+# one-worker dashboard shards each with its own two-server stack, and a sign-in row. The previous
+# release is //packages/envoy/scripts:dispatch_previous_release; the script reads its runfiles
+# directly, keeps the retention pair and stall directories under TEST_TMPDIR, and writes traces to
+# the undeclared outputs. The literal built-inputs options are read by the browser-step census.
+#
+# The population index assigns specs to the targets that run them. This target excludes the
+# witness and verified-GitHub specs, which their own targets select.
+bun_script_test(
     name = "e2e_multiprocess",
     timeout = "long",
-    command = [_RUN_IDENTITY] + _BUILT + ["e2e/multiprocess-run.sh"],
+    before = _HOST_BROWSER_BEFORE,
+    command = [
+        "../../.github/scripts/dispatch-browser-run-identity.sh",
+        "../../.github/scripts/dispatch-browser-built-inputs.sh",
+        "--web-dist",
+        "$(rlocationpath :web_dist)",
+        "--binaries",
+        "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
+        "--",
+        "e2e/multiprocess-run.sh",
+        "$(rlocationpath //packages/envoy/scripts:dispatch_previous_release)",
+    ],
     data = _BUILT_DATA + [
         _RUN_IDENTITY_DATA,
         ":e2e_harness_data",
-        "//packages/envoy/scripts:dispatch_build_prepare",
+        "//packages/envoy/scripts:dispatch_previous_release",
     ] + glob(
         ["e2e/**/*.multiprocess.e2e.ts"],
         exclude = [
@@ -1264,22 +1264,17 @@ step_test(
         ],
     ),
     directory = "packages/dispatch",
+    env = {"BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE": "$(rlocationpath //packages/envoy/scripts:dispatch_previous_release)"},
     env_inherit = _CI_IDENTITY + [
-        "DISPATCH_BUILD_CACHE",
-        "DISPATCH_E2E_PG_CONNECTIONS",
-        "DISPATCH_E2E_PG_IMAGE",
-        "LEGION_BASE_SHA",
-        "HOME",
         "LANG",
         "LC_ALL",
     ],
+    overlay = API_GENERATED,
     tags = [
         "exclusive",
-        "leg-prepare:dispatch-host",
-        "no-sandbox",
-        "requires-network",
         "x86_64",
     ],
+    tools = _HOST_BROWSER_TOOLS,
 )
 
 # Job test-x86_64: the verified GitHub rows, which the nightly's verified-github job of

@@ -14,7 +14,7 @@
  */
 
 import { expect, test } from "bun:test";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -60,6 +60,17 @@ function distFrom(name: Captured, shape: DistShape = {}): string {
     writeFileSync(join(dist, file), shape.bytes?.[file] ?? file);
   }
   return dist;
+}
+
+/** A runfiles copy of a real dist, with each file a symbolic link. */
+function linkedDist(real: string, files: readonly string[]): string {
+  const runfiles = makeDirectory();
+  symlinkSync(join(real, "index.html"), join(runfiles, "index.html"));
+  for (const file of files) {
+    mkdirSync(dirname(join(runfiles, file)), { recursive: true });
+    symlinkSync(join(real, file), join(runfiles, file));
+  }
+  return runfiles;
 }
 
 test("the lazy files of a captured dist are every script and stylesheet its index.html does not name", () => {
@@ -168,6 +179,42 @@ test("a pair with outgoing-only lazy files both ways needs none, and names each 
   );
   // The stylesheet and the workers are the same file in both, so neither is a witness.
   expect(verdict.aToB).not.toContain("/assets/markdown-parse.worker-CEkQcQ-d.js");
+});
+
+test("a dist whose files are symbolic links, as a Bazel test's runfiles hold them, reads as the files they name", () => {
+  const real = pairVerdict(
+    readDist(distFrom("head")),
+    readDist(distFrom("legion-envoy-v35.106.0"))
+  );
+  const release = "legion-envoy-v35.106.0";
+
+  const runfiles = pairVerdict(
+    readDist(linkedDist(distFrom("head"), capturedAssets("head"))),
+    readDist(linkedDist(distFrom(release), capturedAssets(release)))
+  );
+
+  // Read past its links, the pair holds the 52 witnesses each way the real dists hold.
+  expect(runfiles).toEqual(real);
+  expect(runfiles.aToB).toHaveLength(52);
+  expect(runfiles.needsRetention).toBe(false);
+});
+
+test("symlinked assets with the same name but different bytes witness both directions", () => {
+  const changed = "assets/IssuePage-Cb5SCwaa.js";
+  const files = capturedAssets("head");
+  const a = linkedDist(distFrom("head"), files);
+  const b = linkedDist(
+    distFrom("head", { bytes: { [changed]: "the same path with other bytes" } }),
+    files
+  );
+
+  expect(pairVerdict(readDist(a), readDist(b))).toEqual({
+    verdict: "two builds",
+    aToB: [`/${changed}`],
+    bToA: [`/${changed}`],
+    lacking: [],
+    needsRetention: false,
+  });
 });
 
 test("a lazy file under one path with other bytes is outgoing-only", () => {

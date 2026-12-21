@@ -746,14 +746,15 @@ nothing skips its step. Both legs run on ubuntu-24.04-arm: gh and jq need nothin
 
 The two-build targets that build an earlier Dispatch build from git history use it beside this
 tree: `dispatch_twobuild_newest_release_test` in the `test-x86_64` legs of ci.yaml, the browser
-cross-build and multiprocess targets of //packages/dispatch, and the two builders of
+cross-build targets of //packages/dispatch, and the two builders of
 //packages/envoy/scripts. The fill resolves `previous` and `first-rollout` through
 `packages/envoy/scripts/dispatch-build-prepare.sh resolve`: the newest legion-envoy-v* release in
 main's history, and the `FIRST_ROLLOUT_COMMIT` line of `dispatch-build-pins.txt`.
 The legs restore those entries; a target with no matching entry builds the requested commit and
 saves nothing. ci-caches.yaml's dispatch-builds job fills the entries in main's scope, which every
-merge group and train reads. The cacheable two-build targets hold their releases as Bazel
-outputs (`//packages/envoy/scripts:dispatch_*_release`) and read none of these entries, so the base
+merge group and train reads. The cacheable two-build targets and the browser multiprocess target
+//packages/dispatch:e2e_multiprocess hold their releases as Bazel outputs
+(`//packages/envoy/scripts:dispatch_*_release`) and read none of these entries, so the base
 release, the keyed-write rollback build and the rank-first build, which only those targets read,
 have no entry here.
 

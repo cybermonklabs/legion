@@ -226,121 +226,33 @@ jobs:
   # why: .github/ci-notes/dispatch-browser.md#multiprocess-rows
   multiprocess:
     runs-on: ubuntu-24.04
-    timeout-minutes: 33
+    timeout-minutes: 33 # 10 min plus 135 + 140 + 32 + 296 s = 20 min 3 s.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # why: .github/ci-notes/dispatch-browser.md#why-the-two-process-job-fetches-mains-history-and-the-release-tags
-      - name: Fetch main's history and the release tags, without their files
-        timeout-minutes: 2
-        run: .github/scripts/fetch-main-history.sh
-      # The Go version go.work names, for the Go cache key below: setup-bazel puts Bazel's Go SDK
-      # of that version on PATH, after this restore.
-      # why: .github/ci-notes/ci-caches.md#a-bazel-jobs-host-go-is-bazels-go-sdk
-      - id: setup-go
-        name: Read the Go version go.work names
-        run: bash .github/actions/setup-bazel/go-version.sh --output
-      # why: .github/ci-notes/dispatch-browser.md#multiprocess-cache
-      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
-      - id: go-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
-          restore-keys: ${{ github.ref != 'refs/heads/main' && format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) || '' }}
-      - uses: ./.github/actions/setup-bun
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
-      # The setup_bazel anchor's inputs and host-go, in a step of its own since Actions reads no YAML
-      # merge key: its host go builds the previous build below.
-      # why: .github/ci-notes/ci-caches.md#a-bazel-jobs-host-go-is-bazels-go-sdk
-      - name: Set up Bazel
-        uses: ./.github/actions/setup-bazel
-        with:
-          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
-          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
-          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
-          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
-          host-go: 'true'
-      # why: .github/ci-notes/dispatch-browser.md#one-install
-      - *publish_install
+      - *setup_bazel
       # why: .github/ci-notes/dispatch-browser.md#previous-release
-      # The resolve of ci-caches.yaml's dispatch-builds fill, step id and output included, so this
-      # restore's key is the text of the key that fill saves.
-      - name: Resolve the previous build's commit
-        id: builds
-        run: |
-          previous=$(packages/envoy/scripts/dispatch-build-prepare.sh resolve previous)
-          echo "previous=$previous" >> "$GITHUB_OUTPUT"
-      # why: .github/ci-notes/dispatch-browser.md#previous-build
-      # Before any step that writes a path it names: a restore after one replaces what it wrote.
-      - name: Restore the previous build
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ${{ runner.temp }}/dispatch-previous
-          key: dispatch-previous-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ steps.builds.outputs.previous }}
-      - name: Build the previous build
-        env:
-          PREVIOUS_COMMIT: ${{ steps.builds.outputs.previous }}
-          DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-previous
-        run: packages/envoy/scripts/build-dispatch-build.sh --commit "$PREVIOUS_COMMIT" --out "$DISPATCH_PREVIOUS_BUILD"
-      # why: .github/ci-notes/dispatch-browser.md#multiprocess-contracts
-      - name: Build contracts for dispatch e2e
-        run: bun run build:dispatch
-        working-directory: packages/contracts
-      # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
-      - name: Build the legs' data with Bazel
-        run: bazel build --config=ci //packages/dispatch:e2e_harness_data
-      # why: .github/ci-notes/dispatch-browser.md#what-the-legs-take-from-bazel
-      - name: Find this tree's web dist, which the build above downloaded
-        id: web-dist
-        run: echo "dir=$(bazel info --config=ci execution_root)/$(bazel cquery --config=ci --output=files //packages/dispatch:web_dist)" >> "$GITHUB_OUTPUT"
-      # why: .github/ci-notes/dispatch-browser.md#retention-pair
-      - name: Find the retention pair the roll rows need
-        id: retention
-        timeout-minutes: 3 # 140 s × 1.15 = 161 s -> 3 min.
-        env:
-          WEB_DIST: ${{ steps.web-dist.outputs.dir }}
-        run: |
-          report="$RUNNER_TEMP/retention-pair.txt"
-          set +e
-          bun e2e/tools/retention-pair.ts --a "$WEB_DIST" --b "$RUNNER_TEMP/dispatch-previous/web" \
-            --out "$RUNNER_TEMP/dispatch-retention" | tee "$report"
-          status=${PIPESTATUS[0]}
-          set -e
-          [[ "$status" -eq 0 ]] || exit "$status"
-          echo "build=$(tail -n 1 "$report")" >> "$GITHUB_OUTPUT"
-        working-directory: packages/dispatch
-      - name: Install Playwright Chromium
-        # why: .github/ci-notes/dispatch-browser.md#chromium-install
-        timeout-minutes: 4
-        run: bunx playwright install chromium
-        working-directory: packages/dispatch
-      - name: Pull the multiprocess stack's Postgres image
-        # why: .github/ci-notes/dispatch-browser.md#postgres-image
-        run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
+      - name: Build the legs' data and the previous release with Bazel
+        run: bazel build --config=ci //packages/dispatch:e2e_harness_data //packages/envoy/scripts:dispatch_previous_release
       # why: .github/ci-notes/dispatch-browser.md#multiprocess-rows
       - name: Browser-test the two-builds rows, dispatch dashboard and a sign-in against two server processes
         timeout-minutes: 10
-        env:
-          DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
-          DISPATCH_E2E_PG_STALL_DIR: ${{ runner.temp }}/pg-stall
-          DISPATCH_E2E_RETENTION_BUILD: ${{ steps.retention.outputs.build }}
         run: >-
-          bazel test --config=ci --test_env=HOME --test_env=DISPATCH_E2E_PG_IMAGE
-          --test_env=DISPATCH_E2E_PG_STALL_DIR
-          --test_env=DISPATCH_E2E_RETENTION_BUILD --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP
+          bazel test --config=ci --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP
           --test_env=LC_ALL --test_env=LANG
           //packages/dispatch:e2e_multiprocess
       # why: .github/ci-notes/dispatch-browser.md#multiprocess-traces
+      - name: Find the target's test outputs
+        id: outputs
+        if: failure()
+        run: echo "dir=$(bazel info --config=ci bazel-testlogs)/packages/dispatch/e2e_multiprocess/test.outputs" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: failure()
         with:
           name: ${{ inputs.job }}-multiprocess-test-results-${{ github.run_attempt }}
-          path: packages/dispatch/e2e/test-results
+          path: ${{ steps.outputs.outputs.dir }}
 
   # why: .github/ci-notes/dispatch-browser.md#verified-github-rows
   verified-github:
