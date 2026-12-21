@@ -328,9 +328,12 @@ def oweFailedFrom (effects : List Effect) («from» : Nat) (id : String) (why : 
 
 /-- Go's `returnInput`: the input `id` goes back to `place`, its last implementing place, running, its
 Pass raised, and that place entered moved back, its owed start carrying `why`. An input that leaves its place for
-it leaves no start owed there: each is mooted, no longer wanted (`leftFrom`, LEGION 2026-12-19 04:37:14Z). -/
-def returnInput (st : Stepping) (id : String) (place : Int64) (why : FailedInput) (carried : Handoff) :
-    Stepping := Id.run do
+it leaves no start owed there: each is mooted, no longer wanted (`leftFrom`, LEGION 2026-12-19 04:37:14Z). Where
+`mark` is set, the input's fail keeps the receipt of this return (`markReturned`, a write of the evidence alone):
+Go writes that receipt in `returnAttested`'s loop, for each input this has just sent back, and `returnInputs` sets
+the flag there. `returnLacking` leaves it clear and marks nothing, as Go's does. -/
+def returnInput (st : Stepping) (id : String) (place : Int64) (why : FailedInput) (carried : Handoff)
+    (mark : Bool := false) : Stepping := Id.run do
   let mut st := st
   let (ii, _) := taskIndex st.s.tasks id
   let mut input := st.s.tasks.getD ii default
@@ -344,27 +347,32 @@ def returnInput (st : Stepping) (id : String) (place : Int64) (why : FailedInput
     if (e.kind == EffectOweTask || e.kind == EffectAwaitAgent) && e.owe.task == id then
       if e.kind == EffectAwaitAgent then st := setAgentWaitFailure st e.id why
       break
+  if mark then
+    st := { st with s.evidence := markReturned st.s.evidence id why.task why.place }
   return st
 
-/-- One step of `returnInputs`: the input returns (`returnInput`), and its fail keeps the receipt of that return
-(`markReturned`, Go's `returnAttested` past its own `returnInput`), a write of the evidence alone. -/
-def returnInputMarked (st : Stepping) (id : String) (place : Int64) (why : FailedInput) (carried : Handoff) :
-    Stepping :=
-  let out := returnInput st id place why carried
-  { out with s.evidence := markReturned out.s.evidence id why.task why.place }
-
-@[simp] theorem returnInputMarked_tasks (st : Stepping) (id : String) (place : Int64) (why : FailedInput)
+/-- The receipt the marked return writes touches the evidence alone: its tasks and effects are the return's. -/
+@[simp] theorem returnInput_marked_tasks (st : Stepping) (id : String) (place : Int64) (why : FailedInput)
     (carried : Handoff) :
-    (returnInputMarked st id place why carried).s.tasks = (returnInput st id place why carried).s.tasks := rfl
+    (returnInput st id place why carried true).s.tasks = (returnInput st id place why carried).s.tasks := rfl
 
-@[simp] theorem returnInputMarked_effects (st : Stepping) (id : String) (place : Int64) (why : FailedInput)
+@[simp] theorem returnInput_marked_effects (st : Stepping) (id : String) (place : Int64) (why : FailedInput)
     (carried : Handoff) :
-    (returnInputMarked st id place why carried).effects = (returnInput st id place why carried).effects := rfl
+    (returnInput st id place why carried true).effects = (returnInput st id place why carried).effects := rfl
+
+@[simp] theorem returnInput_marked_owed (st : Stepping) (id : String) (place : Int64) (why : FailedInput)
+    (carried : Handoff) :
+    (returnInput st id place why carried true).s.owed = (returnInput st id place why carried).s.owed := rfl
+
+@[simp] theorem returnInput_marked_agentWaiters (st : Stepping) (id : String) (place : Int64) (why : FailedInput)
+    (carried : Handoff) :
+    (returnInput st id place why carried true).s.agentWaiters =
+      (returnInput st id place why carried).s.agentWaiters := rfl
 
 /-- Go's `returnInputs`: each input of `ids` that is `revocable` (its steps passed: passed, verifying or done, and its
 work is not on main by its own pull request: a merge into another issue's branch is no merge of it, spec v105) and has
 an implementing place returns there (`returnInput`), its owed start carrying `base` with its id and passed head, and
-its fail keeps the receipt of that return (`markReturned`, Go's `returnAttested` past its `returnInput`). It
+its fail keeps the receipt of that return (its `mark`, Go's `returnAttested` past its `returnInput`). It
 becomes done again only as any task does, through `finishAttested`. -/
 def returnInputs (st : Stepping) (ids : List String) (base : FailedInput) (carried : Handoff) :
     Stepping := Id.run do
@@ -375,7 +383,7 @@ def returnInputs (st : Stepping) (ids : List String) (base : FailedInput) (carri
     let place := lastImplementation input
     if !revocable input || place == 0 then
       continue
-    st := returnInputMarked st id place { base with input := id, head := input.passedHead } carried
+    st := returnInput st id place { base with input := id, head := input.passedHead } carried true
   return st
 
 /-- Go's `returnAttested`. A failure that holds no failed input of its run's entry and join attempt claims nothing
