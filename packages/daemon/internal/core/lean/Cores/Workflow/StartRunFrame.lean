@@ -802,5 +802,9 @@ theorem run_keeps_open_runs_apart (s : State) (es : List Event) (h : OpenRunsApa
 #guard_msgs in #print axioms step_keeps_open_runs_apart
 /-- info: 'Workflow.run_keeps_open_runs_apart' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms run_keeps_open_runs_apart
+/-- info: 'Workflow.Rf.decideTesting' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Rf.decideTesting
+/-- info: 'Workflow.testingEvent_runsKept' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms testingEvent_runsKept
 
 end Workflow
