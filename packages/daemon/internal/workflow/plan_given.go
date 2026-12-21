@@ -660,7 +660,7 @@ func (e *Engine) afterVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 }
 
 func (e *Engine) startRepairedPlanSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan) error {
-	if stored == nil || !record.InWorkflow(issue) || issue.BacklogAt != nil {
+	if stored == nil || !record.WantsAgents(issue) || issue.BacklogAt != nil {
 		return nil
 	}
 	for _, step := range OpenStepsOf(issue) {
