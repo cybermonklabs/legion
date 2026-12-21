@@ -2,8 +2,7 @@ kind: Changed
 body: |-
   A deployment may grant the controller the exec into its own project's pods and the delete of its
   own project's Sandboxes. The controller still replaces an issue pod through the round
-  `replace_pod` opens, since a Sandbox delete takes the pod's disk and its unpushed work, and the
-  controller's operations no longer say it has no exec into a pod.
+  `replace_pod` opens, since a Sandbox delete takes the pod's disk and its unpushed work.
 time: 2026-12-21T23:33:44Z
 custom:
     Issue: INFRA-3570
