@@ -5599,8 +5599,17 @@ a7_loop_posted_nothing "$reply" && echo quiet || echo "loop answered: $read_said
       const logs = [{ msg: "supervise: launched", claim: "other-claim" }];
       const check = (entries: object[]) =>
         read(`aearly_no_worker_launch ${shq(JSON.stringify(entries))} claim-proof`).code;
-      expect(check([...logs, { msg: "supervise: launch failed", claim: "claim-proof",
-        error: "spawn claim-proof: pane %5 exited before its process identity could be recorded" }])).toBe(1);
+      expect(
+        check([
+          ...logs,
+          {
+            msg: "supervise: launch failed",
+            claim: "claim-proof",
+            error:
+              "spawn claim-proof: pane %5 exited before its process identity could be recorded",
+          },
+        ])
+      ).toBe(1);
       expect(check([...logs, { msg: "supervise: launched", claim: "claim-proof" }])).toBe(1);
       expect(check([...logs, { msg: "answers: answered", claim: "claim-proof" }])).toBe(0);
       expect(read("aearly_no_worker_launch null claim-proof").code).toBe(1);
@@ -5613,13 +5622,15 @@ a7_loop_posted_nothing "$reply" && echo quiet || echo "loop answered: $read_said
       const other = route === "role topic" ? "session-old" : "session-new";
       const key = route === "role topic" ? "tester-role" : "tester-old-session";
       const check = (source_session: string, session = "session-asker") => {
-        const inbox = [{
-          session,
-          source_session,
-          in_reply_to: "event-a2",
-          topic: "notifications.agent.session-asker",
-          text: "20 of 20, VIOLET-OTTER-88; 3 shared temporary directory",
-        }];
+        const inbox = [
+          {
+            session,
+            source_session,
+            in_reply_to: "event-a2",
+            topic: "notifications.agent.session-asker",
+            text: "20 of 20, VIOLET-OTTER-88; 3 shared temporary directory",
+          },
+        ];
         return read(
           `questions_file=${shq(liveQuestions)}
 a2_audit_route event-a2 ${key} ${wanted} session-asker ${shq(JSON.stringify(inbox))}`
@@ -5636,16 +5647,24 @@ a2_audit_route event-a2 ${key} ${wanted} session-asker ${shq(JSON.stringify(inbo
     const payload = {
       kind: "agent-question",
       reason: "not_answered",
-      question: { id: "question-a4", ref: "envoy:event-a4", asker: "session:session-asker", text: question },
+      question: {
+        id: "question-a4",
+        ref: "envoy:event-a4",
+        asker: "session:session-asker",
+        text: question,
+      },
     };
-    const inbox = [{
-      session: "legion-e2eal-controller-4242-files",
-      text: `Message:\n${JSON.stringify(payload)}\n\nTopic: notifications.legion.alf4242.controller`,
-    }];
-    const check = (reply: string) => read(
-      `aearly_controller_received event-a4 not_answered ${shq(question)} session-asker ${shq(JSON.stringify(inbox))} &&
+    const inbox = [
+      {
+        session: "legion-e2eal-controller-4242-files",
+        text: `Message:\n${JSON.stringify(payload)}\n\nTopic: notifications.legion.alf4242.controller`,
+      },
+    ];
+    const check = (reply: string) =>
+      read(
+        `aearly_controller_received event-a4 not_answered ${shq(question)} session-asker ${shq(JSON.stringify(inbox))} &&
 a4_audit_missing_input ${shq(reply)}`
-    ).code;
+      ).code;
     expect(check("I cannot answer. Please provide more context.")).toBe(1);
     expect(check("I would need the production database hostname.")).toBe(0);
   });
@@ -5664,8 +5683,12 @@ a4_audit_missing_input ${shq(reply)}`
         };
         const check = (received: typeof question) => {
           const payload = JSON.stringify({ kind: "agent-question", reason, question: received });
-          const inbox = [{ session: "legion-e2eal-controller-4242-files",
-            text: `Message:\n${payload}\n\nTopic: notifications.role.controller` }];
+          const inbox = [
+            {
+              session: "legion-e2eal-controller-4242-files",
+              text: `Message:\n${payload}\n\nTopic: notifications.role.controller`,
+            },
+          ];
           return read(
             `aearly_controller_received event-early ${reason} ${shq(questionText)} session-asker ${shq(JSON.stringify(inbox))}`
           ).code;
@@ -5692,10 +5715,16 @@ comment_delivery_records() { printf '[]\\n'; }
 a3_read ALF-1 comment-a3 session-tester 'Question on page' ${shq(
           JSON.stringify([{ reply_to: "comment-a3", author, body: threadAnswer }])
         )} ${shq(
-          JSON.stringify([{ message: { body: "Question on page" }, replies: [{ author, body: pageAnswer }] }])
+          JSON.stringify([
+            { message: { body: "Question on page" }, replies: [{ author, body: pageAnswer }] },
+          ])
         )}`).code;
-      expect(check(route === "closed issue mention" ? wrong : correct,
-        route === "conversation message" ? wrong : correct)).toBe(1);
+      expect(
+        check(
+          route === "closed issue mention" ? wrong : correct,
+          route === "conversation message" ? wrong : correct
+        )
+      ).toBe(1);
       expect(check(correct, correct)).toBe(0);
     });
   }
@@ -5723,18 +5752,32 @@ a3_read ALF-1 comment-a3 session-tester 'Question on page' ${shq(
       const forwarded = (text: string, ref = "envoy:event-a7") => ({
         type: "custom_message",
         customType: "envoy-message",
-        content: renderInbound(JSON.stringify({
-          event_id: "forwarded-a7", source: "agent", source_event_id: "source-a7",
-          dedupe_key: "agent.answer-a7", issued_at: 1, trace_id: "trace-a7",
-          topic: "notifications.role.claim-a7", payload_summary: "A question for the tester",
-          payload: JSON.stringify({ kind: "agent-question", question: text, ref, id: "answer-a7" }),
-        }), session).content,
+        content: renderInbound(
+          JSON.stringify({
+            event_id: "forwarded-a7",
+            source: "agent",
+            source_event_id: "source-a7",
+            dedupe_key: "agent.answer-a7",
+            issued_at: 1,
+            trace_id: "trace-a7",
+            topic: "notifications.role.claim-a7",
+            payload_summary: "A question for the tester",
+            payload: JSON.stringify({
+              kind: "agent-question",
+              question: text,
+              ref,
+              id: "answer-a7",
+            }),
+          }),
+          session
+        ).content,
       });
-      const check = (...entries: object[]) => read(
-        `a7_audit_forwarded_input ${session} event-a7 answer-a7 ${shq(question)} <<'INPUT'
+      const check = (...entries: object[]) =>
+        read(
+          `a7_audit_forwarded_input ${session} event-a7 answer-a7 ${shq(question)} <<'INPUT'
 ${[record, ...entries].map((entry) => JSON.stringify(entry)).join("\n")}
 INPUT`
-      ).code;
+        ).code;
       expect(check()).toBe(1);
       expect(check(forwarded("A question for a different session."))).toBe(1);
       expect(check(forwarded(question, "envoy:event-elsewhere"))).toBe(1);
@@ -5743,16 +5786,22 @@ INPUT`
   }
 
   test("A7 accepted-write rejects a refused repeat even though the original comment remains", () => {
-    const readOnly = 'time=2026-01-01T00:00:00Z role="implementer" issue="ALF-2" repository="acme/widgets" path="pr view" visibility="kept" status=0';
-    const repeated = 'time=2026-01-01T00:00:01Z role="implementer" issue="ALF-2" repository="acme/widgets" path="pr comment" visibility="github" status=2';
-    const comments = [{
-      id: 81, user: "legion-implementer[bot]",
-      body: 'fixture-comment\n\n<!-- legion: {"session":"session-implementer"} -->',
-    }];
-    const check = (calls: string) => read(
-      `a7_comment_id ${shq(JSON.stringify(comments))} fixture-comment 'legion-implementer[bot]' session-implementer 81 >/dev/null &&
+    const readOnly =
+      'time=2026-01-01T00:00:00Z role="implementer" issue="ALF-2" repository="acme/widgets" path="pr view" visibility="kept" status=0';
+    const repeated =
+      'time=2026-01-01T00:00:01Z role="implementer" issue="ALF-2" repository="acme/widgets" path="pr comment" visibility="github" status=2';
+    const comments = [
+      {
+        id: 81,
+        user: "legion-implementer[bot]",
+        body: 'fixture-comment\n\n<!-- legion: {"session":"session-implementer"} -->',
+      },
+    ];
+    const check = (calls: string) =>
+      read(
+        `a7_comment_id ${shq(JSON.stringify(comments))} fixture-comment 'legion-implementer[bot]' session-implementer 81 >/dev/null &&
 a7_audit_no_comment_attempt ${shq(calls)} ALF-2 acme/widgets`
-    ).code;
+      ).code;
     expect(check(`${readOnly}\n${repeated}`)).toBe(1);
     expect(check(readOnly)).toBe(0);
   });
@@ -5915,12 +5964,20 @@ a7_worker_received_write implementer ${shq(marker)} ${shq(JSON.stringify(argv))}
           session: "legion-e2eal-controller-4242-files",
           text: `Message:\n${JSON.stringify({ kind: "agent-decision", agent_decision: decision })}\n\nTopic: notifications.legion.alf4242.controller`,
         };
-        const card = renderInbound(JSON.stringify({
-          event_id: "event-a6", source: "agent", source_event_id: "event-source",
-          dedupe_key: "decision-a6", trace_id: "trace-a6", issued_at: 1,
-          topic: "notifications.role.architect", payload_summary: "Agent decision",
-          payload: JSON.stringify({ kind: "agent-decision", agent_decision: decision }),
-        }), "session-architect").content;
+        const card = renderInbound(
+          JSON.stringify({
+            event_id: "event-a6",
+            source: "agent",
+            source_event_id: "event-source",
+            dedupe_key: "decision-a6",
+            trace_id: "trace-a6",
+            issued_at: 1,
+            topic: "notifications.role.architect",
+            payload_summary: "Agent decision",
+            payload: JSON.stringify({ kind: "agent-decision", agent_decision: decision }),
+          }),
+          "session-architect"
+        ).content;
         const parked = shape === "parked tree";
         const check = (withFault: boolean) => {
           const ctrl = parked ? [controller] : [];
@@ -5994,14 +6051,36 @@ a6_audit_decision_exchange comment-a6 ${shq(decision.text)} ${parked ? "controll
       // A logical end was logged on time, but the same child had not exited at launch.
       expect(check(generating, ...accepted, returned, resume, launched, exited, forwarded)).toBe(1);
       expect(check(generating, ...accepted, returned, resume, launched, forwarded)).toBe(1);
-      expect(check(generating, ...accepted, { ...exited, child_kind: "relay" }, returned, resume, launched, forwarded)).toBe(1);
-      expect(check(generating, ...accepted, { ...exited, question: "other" }, returned, resume, launched, forwarded)).toBe(1);
+      expect(
+        check(
+          generating,
+          ...accepted,
+          { ...exited, child_kind: "relay" },
+          returned,
+          resume,
+          launched,
+          forwarded
+        )
+      ).toBe(1);
+      expect(
+        check(
+          generating,
+          ...accepted,
+          { ...exited, question: "other" },
+          returned,
+          resume,
+          launched,
+          forwarded
+        )
+      ).toBe(1);
       for (const differentChild of [
         { ...exited, pid: 4243 },
         { ...exited, process_start_ticks: "708497" },
         { ...exited, process_start_ticks: "" },
       ]) {
-        expect(check(generating, ...accepted, differentChild, returned, resume, launched, forwarded)).toBe(1);
+        expect(
+          check(generating, ...accepted, differentChild, returned, resume, launched, forwarded)
+        ).toBe(1);
       }
       expect(
         check(generating, ...accepted, exited, { ...returned, question: "other" }, resume, launched)
@@ -6022,9 +6101,9 @@ a6_audit_decision_exchange comment-a6 ${shq(decision.text)} ${parked ? "controll
       expect(
         check(generating, ...accepted, exited, returned, { ...resume, session: "other" }, launched)
       ).toBe(1);
-      expect(check(launched, generating, ...accepted, exited, returned, resume, launched, forwarded)).toBe(
-        0
-      );
+      expect(
+        check(launched, generating, ...accepted, exited, returned, resume, launched, forwarded)
+      ).toBe(0);
     });
   }
 
