@@ -697,6 +697,10 @@ theorem Ph.forgetRunningAgent {st : Stepping} {task : String} (h : Ph st) : Ph (
   rw [forgetRunningAgent_spec]
   exact h
 
+theorem Ph.clearSignOff {st : Stepping} {t : Task} (h : Ph st) : Ph (clearSignOff st t) := by
+  rw [clearSignOff_s]
+  exact h
+
 theorem Ph.rememberRunningAgent {st : Stepping} {t : Task} {step : LineStep} {claim : String} (h : Ph st) :
     Ph (rememberRunningAgent st t step claim) := by
   rw [rememberRunningAgent_spec]
@@ -1134,9 +1138,11 @@ theorem Ph.settlePass {st : Stepping} (h : Ph st) : Ph (settlePass st) := by
 theorem Ph.settleSignOffs {st : Stepping} (h : Ph st) : Ph (settleSignOffs st) :=
   SignOffRest.settleSignOffs_concrete Ph (fun _ _ _ hb _ => Ph.acceptedMove (Ph.moveOn hb)) st h
 
-/-- The settle of the attestations: its round (the pass, then the sign-off pass), again until a round is quiet. -/
+/-- The settle of the attestations: its round (the sign-off pass, then the attestation pass), again until a round is
+quiet. -/
 theorem Ph.settleAttestations {st : Stepping} (h : Ph st) : Ph (settleAttestations st) :=
-  SettleRepeat.settle_inv Ph (fun _ hx => Ph.settleSignOffs (Ph.settlePass hx)) st h
+  SettleRepeat.settle_inv_of Ph (fun _ hx => Ph.settlePass hx) (fun _ hx => Ph.settleSignOffs hx) st h
+
 /-- The run end writes the open runs, the owed starts and the effects alone (`RunsEnded`). -/
 theorem Ph.endOverRuns {st : Stepping} {p : Option StartPlace} (h : Ph st) : Ph (endOverRuns st p) := by
   have hB := SettleRules.runsEnded_endOverRuns st p
@@ -1213,15 +1219,14 @@ theorem phR_awaitAgent (s : State) (at_ : Core.Time) (start : Owe) (h : PassRead
   · exact Ph.waitAgent (Ph.forgetRunningAgent (Ph.mootOwed (st := { s, effects := [], «at» := at_ }) h))
 
 theorem phR_settle (s : State) (at_ : Core.Time) (h : PassReadHead s) : PhR (settle s at_) :=
-  Ph.returnLacking (Ph.joinCarried (Ph.releaseHeldRetro (Ph.endOverRuns
-    (Ph.settleSignOffsToRest (Ph.settleAttestations (ph_init s at_ h))))))
+  Ph.returnLacking (Ph.joinCarried (Ph.releaseHeldRetro (Ph.endOverRuns (Ph.settleAttestations (ph_init s at_ h)))))
 
 theorem phR_settleStart (s : State) (at_ : Core.Time) (p : StartPlace) (h : PassReadHead s) :
     PhR (settleStart s at_ p) :=
   Ph.endOverRuns (ph_init s at_ h)
 
-/-- The owner's sign-off: its refusal, nothing, or the sign-off pass over the state with the acceptance's row written,
-which writes no evidence. -/
+/-- The owner's sign-off: its refusal, nothing, or the settle of the attestations, each of whose rounds runs the
+sign-off pass, over the state with the acceptance's row written, which writes no evidence. -/
 theorem phR_signOff (s : State) (at_ : Core.Time) (task : String) (h : PassReadHead s) :
     PhR (signOff s at_ task) := by
   ok_unfold [Workflow.signOff]

@@ -252,6 +252,8 @@ def reportWith (attOf : State → Task → Row → Run → Report → Bool → B
   let current := reported == stands
   if !current && !leftItsPhase s t row entry r then
     return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
+  if writesAcceptance s t row then
+    return refuseSpent st r "ACCEPTANCE_IS_SIGN_OFF" (signOffWords s.issue)
   if s.lingers then
     return refuseSpent st r "TREE_LINGERING" (lingeringWords s.tree r.role reported s.issue)
   if r.returnTo > 0 then
@@ -362,7 +364,7 @@ theorem reportWith_copy : reportWith attestationOf tellLateReview settleRound = 
   unfold reportWith report
   rw [reportWith_settleStep_copy]
 
-/-- `step` (`Step.lean:1238-1250`) over `rep` in place of `report`, the only caller of `attestationOf`, `tellLateReview`
+/-- `step` (`Step.lean:1387-1399`) over `rep` in place of `report`, the only caller of `attestationOf`, `tellLateReview`
 and `settleRound`. -/
 def stepRep (rep : State → Core.Time → Report → State × List Effect) (s : State) (e : Event) :
     State × List Effect :=

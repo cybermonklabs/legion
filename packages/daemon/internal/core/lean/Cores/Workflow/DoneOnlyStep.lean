@@ -356,8 +356,8 @@ theorem doneOut_awaitAgent (s : State) (t : Core.Time) (start : Owe) (hN : (s.ta
   · exact doneOut_keeps (NoNew.refl hN [] t) (KeepsDone.waitAgent
       (KeepsDone.forgetRunningAgent (KeepsDone.mootOwed (KeepsDone.refl _ hN))) (hE ti hT.1))
 
-/-- The owner's sign-off: a refusal writes no task, and otherwise the acceptance's
-row is written, which `DoneSince` does not read, and the settle's sign-off pass runs. -/
+/-- The owner's sign-off: a refusal writes no task, and otherwise the acceptance's row is written, which `DoneSince`
+does not read, and the settle of the attestations runs, each of whose rounds runs the sign-off pass. -/
 theorem doneOut_signOff (s : State) (t : Core.Time) (task : String) (hN : (s.tasks.map (·.id)).Nodup) :
     DoneOut s (signOff s t task) := by
   unfold signOff
@@ -365,7 +365,7 @@ theorem doneOut_signOff (s : State) (t : Core.Time) (task : String) (hN : (s.tas
   split
   · exact doneOut_refuse (NoNew.refl hN [] t) (NoNew.refl hN [] t).toKeeps
   · exact doneOut_keeps (NoNew.same (NoNew.refl hN [] t) rfl rfl)
-      (KeepsDone.settleSignOffsToRest (NoNew.same (NoNew.refl hN [] t) rfl rfl).toKeeps)
+      (KeepsDone.settleAttestations (NoNew.same (NoNew.refl hN [] t) rfl rfl).toKeeps)
 
 /-- Every step of the copy, from a state with distinct task ids, writes what `DoneSince` reads. -/
 theorem step_doneOut (s : State) (e : Event) (hN : (s.tasks.map (·.id)).Nodup) : DoneOut s (step s e) := by
@@ -389,8 +389,7 @@ theorem step_doneOut (s : State) (e : Event) (hN : (s.tasks.map (·.id)).Nodup) 
   · simp only [h1, h2, h3, h4, h7, h8, Bool.false_eq_true, ↓reduceIte]
     unfold settle
     exact doneOut_keeps (NoNew.refl hN [] _) (KeepsDone.returnLacking (KeepsDone.joinCarried
-      (KeepsDone.releaseHeldRetro (KeepsDone.endOverRuns
-        (KeepsDone.settleSignOffsToRest (KeepsDone.settleAttestations (KeepsDone.refl _ hN)))))))
+      (KeepsDone.releaseHeldRetro (KeepsDone.endOverRuns (KeepsDone.settleAttestations (KeepsDone.refl _ hN))))))
   by_cases h9 : (e.kind == EventSettleStart) = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, Bool.false_eq_true, ↓reduceIte]
     unfold settleStart

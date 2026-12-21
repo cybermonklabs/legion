@@ -528,11 +528,11 @@ theorem waits_enterReady {x : Stepping} {t : Task} {step : LineStep} {claim reas
 
 theorem waits_enter {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
     (h : Waits s r x.s.tasks) (ht : WaitOK s r t) : Waits s r (enter x t mb c reason n).s.tasks := by
-  have h1 : Waits s r (holdsStart (forgetRunningAgent x t.id) t mb c n).2.s.tasks :=
-    waits_holdsStart (by rw [forget_tasks]; exact h) ht
+  have h1 : Waits s r (holdsStart (clearSignOff (forgetRunningAgent x t.id) t) t mb c n).2.s.tasks :=
+    waits_holdsStart (by rw [clearSignOff_tasks, forget_tasks]; exact h) ht
   unfold enter
   simp only []
-  generalize holdsStart (forgetRunningAgent x t.id) t mb c n = q at h1 ⊢
+  generalize holdsStart (clearSignOff (forgetRunningAgent x t.id) t) t mb c n = q at h1 ⊢
   obtain ⟨b, st'⟩ := q
   cases b <;> dsimp only [Id.run, pure, bind] at h1 ⊢
   · simp only [Bool.false_eq_true, ↓reduceIte]

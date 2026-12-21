@@ -3,17 +3,18 @@ import Cores.Workflow.SettlePasses
 /-!
 # The settle rule fixes the settle (INFRA-6532)
 
-`Workflow.settle_moves` states a relation between one pass of the settle (`settlePass`, which `settleAttestations`
-repeats until a pass changes nothing) and its input `st`: `MovesBody st out`
-(`Acceptance.Settle.MovesBody`, beside `settle_moves`; `Acceptance.Settle.settleMovesFor_copy` checks it is the
-statement word for word). `settle_passes` reads each pass of its first pass as `AttestationsSettled st out`, which is
-`SettleKeeps.Kept st out ∧ MovesBody st out`.
+`Workflow.settle_moves` states a relation between one pass of the settle (`settlePass`, which each round of
+`settleAttestations` runs after the owner's sign-off pass, until a round changes nothing) and its input `st`:
+`MovesBody st out` (`Acceptance.Settle.MovesBody`, beside `settle_moves`; `Acceptance.Settle.settleMovesFor_copy`
+checks it is the statement word for word). `settle_passes` reads each pass of its first pass as
+`AttestationsSettled st out`, which is `SettleKeeps.Kept st out ∧ MovesBody st out`.
 
 Each relation fixes its output: two outputs of one input are one (`settle_moves_determines`, `settled_determines`).
 Where the tasks' ids are distinct, the contract `settle_moves` takes, the copy's `settlePass` meets both, so each holds
 of the copy's output and of nothing else (`settle_moves_is_the_copy`, `settled_is_the_copy`, `settle_moves_iff`).
-These read the settle's pass; `ReportRuleSettle.settleRepeatsTo_iff` fixes the repeat. Where the plan does not attest
-or the tree lingers, the relation names its output, the input.
+These read the settle's pass; `repeated_unique` fixes the rounds, `settle_passes`' first pass
+(`SettlePasses.AttestationsRepeated`), and `ReportRuleSettle.settleRepeatsTo_iff` the repeat. Where the plan does not
+attest or the tree lingers, the relation names its output, the input.
 Elsewhere the chain of the pass's steps (`SettleAttest.SettleChain`) names it, each part whole: it starts from the
 rounds whole (`RoundsWrite`, which the copy's finish is, `finishAttested_eq`); a rejoin is `rejoinedFrom`; a move
 starts from the pass recorded (`passedFrom`) and leaves its whole output at the input's time (`MovesFrom`: past the
@@ -259,32 +260,7 @@ theorem oldSettleStep_of {st : Stepping} {k : Nat} {X Y : Stepping} (h : SettleS
   dsimp only at h ⊢
   exact ⟨h.1, fun hm => oldMovedStep_of (h.2.1 hm) hX, h.2.2⟩
 
-/-- An entry keeps whether the plan attests. -/
-theorem entry_attests {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff} {reason : String}
-    {ended : Notice} {suffix : List Effect} {s' : State} {effs : List Effect}
-    (h : Entry B i T' mb c reason ended suffix s' effs) : s'.attests = B.s.attests := by
-  have hout : ∀ {next : State} {last : Core.EffectID} {ra : List AgentOccupant} {pre suf : List Effect},
-      EntryOutput next last ra pre suf s' effs → s'.attests = next.attests :=
-    fun ho => by rw [ho.1]
-  unfold Entry at h
-  dsimp only at h
-  obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
-  cases hh : (retroHoldOf B.s T').2
-  · cases hc : childrenHold B T' ended.phase
-    · by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
-      · exact (hout (h3 hh hc ha)).trans rfl
-      · refine SettleAttest.by_prop (h4 hh hc ha)
-          (fun hb => And.intro (h5 hh hc ha hb) (And.intro (h6 hh hc ha hb) (h7 hh hc ha hb)))
-          (fun ho => (hout ho).trans rfl) (fun hr => ?_)
-        obtain ⟨i5, i6, i7⟩ := hr
-        refine SettleAttest.by_bool i5 (fun ht => And.intro (i6 ht) (i7 ht)) (fun ho => (hout ho).trans rfl)
-          (fun hr => ?_)
-        obtain ⟨j6, j7⟩ := hr
-        exact SettleAttest.by_bool j6 j7 (fun ho => (hout ho).trans rfl) (fun ho => (hout ho).trans rfl)
-    · exact (hout (h2 hh hc)).trans rfl
-  · exact (hout (h1 hh)).trans (by split <;> rfl)
-
-/-- A move keeps whether the plan attests. -/
+/-- A move keeps whether the plan attests (an entry, `SettlePasses.entry_attests`). -/
 theorem movesFrom_attests {s : State} {B : Stepping} {i : Nat} {c : Handoff} {e : Notice} {w : StepRecord}
     {s' : State} {effs : List Effect} (h : MovesFrom s B i c e w s' effs) : s'.attests = B.s.attests := by
   unfold MovesFrom at h
@@ -1055,10 +1031,6 @@ info: 'Workflow.SettleDetermined.oldSettleStep_of' depends on axioms: [propext, 
 -/
 #guard_msgs in #print axioms oldSettleStep_of
 /--
-info: 'Workflow.SettleDetermined.entry_attests' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms entry_attests
-/--
 info: 'Workflow.SettleDetermined.movesFrom_attests' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms movesFrom_attests
@@ -1311,51 +1283,16 @@ info: 'Workflow.SettleDetermined.solo_shape_rejects' depends on axioms: [propext
 -/
 #guard_msgs in #print axioms solo_shape_rejects
 
-/-- `SignOffsRested`, the second pass of `settle_passes`, fixes its output: two runs of its rounds from one input agree
-round by round (`SignOffRules.signOffs_unique`, `settled_determines`), so they end at one round. -/
-theorem signOffsRested_unique {st A B : Stepping} (hA : SignOffsRested st A) (hB : SignOffsRested st B) : A = B := by
-  obtain ⟨n, X, Y, hX0, hYn, hset, hgo, hend⟩ := hA
-  obtain ⟨n', X', Y', hX0', hYn', hset', hgo', hend'⟩ := hB
-  have key : ∀ k, k ≤ n → k ≤ n' → X k = X' k ∧ Y k = Y' k := by
-    intro k
-    induction k with
-    | zero =>
-      intro h1 h2
-      have hx : X 0 = X' 0 := hX0.trans hX0'.symm
-      refine ⟨hx, ?_⟩
-      have h := hset' 0 h2
-      rw [← hx] at h
-      exact SignOffRules.signOffs_unique (hset 0 h1) h
-    | succ k ih =>
-      intro h1 h2
-      obtain ⟨hx, hy⟩ := ih (by omega) (by omega)
-      have hx' : X (k + 1) = X' (k + 1) := by
-        have h := (hgo' k (by omega)).2.2
-        rw [← hy] at h
-        exact settled_determines (hgo k (by omega)).2.2 h
-      refine ⟨hx', ?_⟩
-      have h := hset' (k + 1) h2
-      rw [← hx'] at h
-      exact SignOffRules.signOffs_unique (hset (k + 1) h1) h
-  have hnn : n = n' := by
-    rcases Nat.lt_trichotomy n n' with hl | he | hl
-    · obtain ⟨hx, hy⟩ := key n (Nat.le_refl _) (Nat.le_of_lt hl)
-      obtain ⟨hne, hatt, -⟩ := hgo' n hl
-      rcases hend with h | h
-      · exact absurd (hy.symm.trans (h.trans hx)) hne
-      · rw [hy, hatt] at h; exact absurd h (by decide)
-    · exact he
-    · obtain ⟨hx, hy⟩ := key n' (Nat.le_of_lt hl) (Nat.le_refl _)
-      obtain ⟨hne, hatt, -⟩ := hgo n' hl
-      rcases hend' with h | h
-      · exact absurd (hy.trans (h.trans hx.symm)) hne
-      · rw [← hy, hatt] at h; exact absurd h (by decide)
-  subst hnn
-  rw [← hYn, ← hYn', (key n (Nat.le_refl _) (Nat.le_refl _)).2]
+/-- `AttestationsRepeated`, the first pass of `settle_passes`, fixes its output: where the input's tasks' ids are
+distinct, each of its outputs is the copy's settle of the attestations (`AttestationsRepeated.is_the_copy`: each round
+is the copy's, `SettlePasses.round_eq`, by `SignOffRules.signOffs_is_the_copy` and `settled_eq_pass`). -/
+theorem repeated_unique {st A B : Stepping} (hN : (st.s.tasks.map (·.id)).Nodup) (hA : AttestationsRepeated st A)
+    (hB : AttestationsRepeated st B) : A = B :=
+  (hA.is_the_copy hN).trans (hB.is_the_copy hN).symm
 
 /--
-info: 'Workflow.SettleDetermined.signOffsRested_unique' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'Workflow.SettleDetermined.repeated_unique' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
-#guard_msgs in #print axioms signOffsRested_unique
+#guard_msgs in #print axioms repeated_unique
 
 end Workflow.SettleDetermined

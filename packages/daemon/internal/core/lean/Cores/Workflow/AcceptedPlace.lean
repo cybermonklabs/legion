@@ -9,9 +9,10 @@ owner's sign-off. `Owe.accepted` is the place of the step the sign-off accepted,
 sign-off's move enters, an `owe_task` or the `await_agent` that holds it for its busy agent, and 0 on every other owe.
 
 Two moves make a sign-off: the sign-off pass (`settleSignOffs`, the rule `SignOffRules.SignOffOne`), and, where the
-merge's gate held that move, the attestation settle's move out of an owner's acceptance (`settleAttestations`, the
-rule `SettleAttest.MovedStep`). Each rule now states the move's effects with the place marked (`markAccepted`,
-`acceptedEffects`). `signOffOne_names` and `movedStep_names` read the rules: every start of the moved task that the move
+merge's gate held that move, the attestation pass's move out of an owner's acceptance (`settlePass`, the rule
+`SettleAttest.MovedStep`); each round of the attestation settle runs both (`attestRound`). Each rule now states the
+move's effects with the place marked (`markAccepted`, `acceptedEffects`). `signOffOne_names` and `movedStep_names` read
+the rules: every start of the moved task that the move
 emits carries the place before the acceptance, and on a sign-off that place is a step of the task's line, the step the
 owner accepted. `copy_signOffs_name` and `copy_attestation_moves_name` hold them of the copy's passes at every stepping
 whose task ids are distinct, through the rules' proofs (`SignOffRules.signOffs_settled`, `SettleAttest.settle_chain`).
@@ -79,15 +80,15 @@ theorem movedStep_names {st : Stepping} {k : Nat} {X Y : Stepping} (h : MovedSte
   exact markAccepted_names _ _ _ _
 
 /-- The copy's sign-off pass names the accepted place, at every stepping whose task ids are distinct: along the pass
-(`signOffLoop`), each task signed off when the pass reaches it is moved by a move whose starts name the step the owner
-accepted. The moves of the attestation settle that runs between the rounds of the pass run to rest are the attestation
-settle's, named by `movedStep_names` (INFRA-6532 S4). -/
+(`settleSignOffs`), each task signed off when the pass reaches it is moved by a move whose starts name the step the
+owner accepted. The moves of the attestation pass that each round of the settle runs with it are the attestation
+pass's, named by `movedStep_names` (INFRA-6532 S4). -/
 theorem copy_signOffs_name (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (hl : st.s.lingers = false)
     (hh : ¬ AcceptanceHeld st.s) :
-    ∃ X : Nat → Stepping, X 0 = st ∧ X st.s.tasks.length = signOffLoop st ∧
+    ∃ X : Nat → Stepping, X 0 = st ∧ X st.s.tasks.length = settleSignOffs st ∧
       ∀ k < st.s.tasks.length, SignedOff (X k).s ((X k).s.tasks.getD k default) →
         SignOffNames (X k) (X (k + 1)) ((X k).s.tasks.getD k default) := by
-  obtain ⟨X, h0, hn, hX, -, -⟩ := signOffs_soFar st hN hl hh
+  obtain ⟨X, h0, hn, hX, -, -⟩ := SignOffRules.signOffs_soFar st hN hl hh
   have hlen : ∀ m, m ≤ st.s.tasks.length → (X m).s.tasks.length = st.s.tasks.length := by
     intro m
     induction m with
@@ -97,12 +98,12 @@ theorem copy_signOffs_name (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup)
       exact (signOffOne_frame (hX m (by omega))).2.trans (ih (by omega))
   exact ⟨X, h0, hn, fun k hk hs => signOffOne_names (hX k hk) (by rw [hlen k (by omega)]; exact hk) hs⟩
 
-/-- The copy's attestation settle names the accepted place, at every stepping whose task ids are distinct: along the
-pass, each task that moves on by the rule out of an owner's acceptance, where the merge's gate lets it through, is
-moved by a move whose starts name the place before the acceptance. -/
+/-- The copy's attestation pass names the accepted place, at every stepping whose task ids are distinct: along the
+pass (`settlePass`), each task that moves on by the rule out of an owner's acceptance, where the merge's gate lets it
+through, is moved by a move whose starts name the place before the acceptance. -/
 theorem copy_attestation_moves_name (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup)
     (ha : st.s.attests = true) (hl : st.s.lingers = false) :
-    ∃ X : Nat → Stepping, X (finishedTasks st.s).length = settleAttestations st ∧
+    ∃ X : Nat → Stepping, X (finishedTasks st.s).length = settlePass st ∧
       ∀ k < (finishedTasks st.s).length, SettleAttest.MovesOn st.s (st.s.tasks.getD k default) →
         (¬ GateRead (st.s.tasks.getD k default) ∨ GateOpensAt (X k) k) →
         (stepAt (st.s.tasks.getD k default) (st.s.tasks.getD k default).«at»).1.phase = Accepting →

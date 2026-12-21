@@ -10,9 +10,9 @@ input never gives, and the settle's last pass does not return a task whose work 
 (`Faults/MergedGateWaits.lean`, `todayGate`, `:27-35`).
 
 The plant puts that gate back as a whole step. The gate (`mergeAttested`, `Attest.lean:892-900`) is called only by
-`passAttested` (`Attest.lean:973`), which is called only by `moveOn` (`Step.lean:288`), which `settleRound`,
+`passAttested` (`Attest.lean:973`), which is called only by `moveOn` (`Step.lean:382`), which `settleRound`,
 `settlePass`, `settleSignOffs`, `applyOnMain`, `pullRequestEvent` and `report` call; `pullRequestEvent` calls
-`applyOnMain`, `report` calls `settleRound`, `attestRound` runs `settlePass` then `settleSignOffs`, `settleRounds`
+`applyOnMain`, `report` calls `settleRound`, `attestRound` runs `settleSignOffs` then `settlePass`, `settleRounds`
 repeats `attestRound` for `settleAttestations`, `report`'s `settleStep`, `settle` and `signOff` call
 `settleAttestations`, and `step` calls `report`, `pullRequestEvent`, `settle` and `signOff`. The engine's review handler
 (`EngineWrite.reviewHandler`, `ReviewHandler.lean`) reads the engine's own gate (`engineMergeAttested`), not the core's,
@@ -85,7 +85,7 @@ def passAttestedGate (gate : Stepping → Nat → Bool × Stepping) (st : Steppi
     st := { st with s.tasks := putTask st.s.tasks ti t }
   return (false, st)
 
-/-- `moveOn` (`Step.lean:288-309`) over the gate `gate`. -/
+/-- `moveOn` (`Step.lean:379-400`) over the gate `gate`. -/
 def moveOnGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping) (ti : Nat) (carried : Handoff)
     (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
   let worked := if worked.result == "" then { worked with result := ResultPassed } else worked
@@ -188,9 +188,9 @@ def settleSignOffsGate (gate : Stepping → Nat → Bool × Stepping) (st : Step
     st := acceptedMove step.phase t st.effects.length (moveOnGate gate st ti (acceptedReport st.s t) default worked)
   return st
 
-/-- `attestRound` (`Step.lean`) over the gate `gate`. -/
+/-- `attestRound` (`Step.lean:728-729`) over the gate `gate`: the sign-off pass, then the attestation pass. -/
 def attestRoundGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping) : Stepping :=
-  settleSignOffsGate gate (settlePassGate gate st)
+  settlePassGate gate (settleSignOffsGate gate st)
 
 /-- `settleRounds` (`Step.lean`) over the gate `gate`. -/
 def settleRoundsGate (gate : Stepping → Nat → Bool × Stepping) : Nat → Stepping → Stepping
@@ -315,6 +315,8 @@ def reportGate (gate : Stepping → Nat → Bool × Stepping) (s : State) («at�
   let current := reported == stands
   if !current && !leftItsPhase s t row entry r then
     return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
+  if writesAcceptance s t row then
+    return refuseSpent st r "ACCEPTANCE_IS_SIGN_OFF" (signOffWords s.issue)
   if s.lingers then
     return refuseSpent st r "TREE_LINGERING" (lingeringWords s.tree r.role reported s.issue)
   if r.returnTo > 0 then
@@ -418,7 +420,7 @@ where
     let st := settleAttestationsGate gate st
     (st.s, st.effects)
 
-/-- `settle` (`Step.lean:1159-1162`) over the gate `gate`. -/
+/-- `settle` (`Step.lean:1300-1303`) over the gate `gate`. -/
 def settleGate (gate : Stepping → Nat → Bool × Stepping) (s : State) (at_ : Core.Time) : State × List Effect :=
   let st : Stepping := { s, effects := [], «at» := at_ }
   let st := returnLacking (joinCarried (releaseHeldRetro (endOverRuns (settleAttestationsGate gate st) none)))
@@ -435,7 +437,7 @@ def signOffGate (gate : Stepping → Nat → Bool × Stepping) (s : State) (at_ 
       { s := { s with rows := putRow s.rows (signedOffRow s t at_) }, effects := [], «at» := at_ }
     (st.s, st.effects)
 
-/-- `step` (`Step.lean:1238-1250`) over the gate `gate`. -/
+/-- `step` (`Step.lean:1387-1399`) over the gate `gate`. -/
 def stepGate (gate : Stepping → Nat → Bool × Stepping) (s : State) (e : Event) : State × List Effect :=
   if e.kind == EventReport then reportGate gate s e.«at» e.report
   else if e.kind == EventDelivered then

@@ -424,67 +424,10 @@ theorem finishAttested_keeps (st : Stepping) {j : Nat} (hj : j < st.s.tasks.leng
     exact absurd this (by decide)
   simp only [finished, hnc, and_false, ↓reduceIte]
 
-/-! ## The rows of another task -/
+/-! ## The rows of another task
 
-theorem rowOf_filter (id : String) (p : Int64) (r : String) : ∀ rows : List Row,
-    rowOf rows id p r = rowOf (rows.filter (·.task == id)) id p r
-  | [] => rfl
-  | x :: rows => by
-    rw [rowOf_cons, List.filter_cons]
-    by_cases hx : x.task = id
-    · simp only [hx, beq_self_eq_true, ↓reduceIte, rowOf_cons, Bool.true_and]
-      split
-      · rfl
-      · exact rowOf_filter id p r rows
-    · have : (x.task == id) = false := by simpa using hx
-      simp only [this, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
-      exact rowOf_filter id p r rows
-
-theorem filter_set_of_false {α : Type} (p : α → Bool) {v : α} (hv : p v = false) :
-    ∀ (l : List α) (i : Nat), (∀ h : i < l.length, p l[i] = false) → (l.set i v).filter p = l.filter p
-  | [], _, _ => rfl
-  | a :: l, 0, h => by
-    have ha : p a = false := h (by simp)
-    simp [List.filter_cons, ha, hv]
-  | a :: l, i + 1, h => by
-    simp only [List.set_cons_succ, List.filter_cons]
-    rw [filter_set_of_false p hv l i fun hi => h (by simp; omega)]
-
-theorem filter_putRow_ne {rows : List Row} {row : Row} {id : String} (h : row.task ≠ id) :
-    (putRow rows row).filter (·.task == id) = rows.filter (·.task == id) := by
-  have hrow : (row.task == id) = false := by simpa using h
-  unfold putRow put
-  have hf := @binarySearchFunc_found _ _ _ rows row
-    (fun x y => (compare x.task y.task).then <| (compare x.place y.place).then (compare x.role y.role))
-  generalize binarySearchFunc rows row
-    (fun x y => (compare x.task y.task).then <| (compare x.place y.place).then (compare x.role y.role)) = q at hf
-  obtain ⟨i, found⟩ := q
-  cases found
-  · simp only [Bool.false_eq_true, ↓reduceIte, List.filter_append, List.filter_cons, hrow]
-    rw [← List.filter_append, List.take_append_drop]
-  · obtain ⟨hi, hc⟩ := hf rfl
-    simp only [↓reduceIte]
-    refine filter_set_of_false (fun x : Row => x.task == id) hrow rows i fun hi' => ?_
-    have hk := (rowOrder_eq hc).1
-    simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi', Option.getD_some] at hk
-    simpa [hk] using hrow
-
-theorem rowOf_putRow_ne {rows : List Row} {row : Row} {id : String} (h : row.task ≠ id) (p : Int64) (r : String) :
-    rowOf (putRow rows row) id p r = rowOf rows id p r := by
-  rw [rowOf_filter, filter_putRow_ne h, ← rowOf_filter]
-
-theorem enteredRow_task (s : State) (t : Task) (step : LineStep) : (enteredRow s t step).1.task = t.id := by
-  have hk := @rowOf_key s.rows t.id t.«at» step.role
-  unfold enteredRow
-  generalize rowOf s.rows t.id t.«at» step.role = p at hk
-  obtain ⟨found, kept⟩ := p
-  dsimp only at hk ⊢
-  have hbind : ∀ (x : Id ReviewRead) (f : ReviewRead → Id (Row × Bool)), (x >>= f) = f x := fun _ _ => rfl
-  cases kept
-  all_goals
-    simp only [Bool.false_eq_true, ↓reduceIte, Id.run_bind, Id.run_pure, hbind]
-    repeat' split
-    all_goals first | rfl | exact (hk rfl).1
+`rowOf_filter`, `rowOf_putRow_ne`, `enteredRow_task`, `entry_rows` and `rowOf_map_fix` are in `Proofs.lean`, under
+this namespace: the report clauses there read them. -/
 
 theorem RowsOf.refl (id : String) (a : Stepping) : RowsOf id a a := fun _ _ => rfl
 
@@ -553,57 +496,6 @@ theorem passAttested_held_gate (st : Stepping) (j : Nat) (h : (passAttested st j
     exact ⟨hm, hl.1, hl.2, hlt⟩
   · split at h <;> exact absurd h Bool.false_ne_true
 
-theorem by_prop {P Q R G : Prop} (h1 : P → Q) (h2 : ¬ P → R) (hq : Q → G) (hr : R → G) : G :=
-  (Classical.em P).elim (fun p => hq (h1 p)) (fun p => hr (h2 p))
-
-theorem by_bool {b : Bool} {Q R G : Prop} (h1 : b = true → Q) (h2 : b = false → R) (hq : Q → G) (hr : R → G) :
-    G := by
-  cases b
-  · exact hr (h2 rfl)
-  · exact hq (h1 rfl)
-
-/-- An entry writes rows of the entered task only: none, or one row of its id put. -/
-theorem entry_rows {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff} {reason : String}
-    {ended : Notice} {suffix : List Effect} {s' : State} {effs : List Effect}
-    (h : Entry B i T' mb c reason ended suffix s' effs) :
-    s'.rows = B.s.rows ∨ ∃ row : Row, row.task = T'.id ∧ s'.rows = putRow B.s.rows row := by
-  have hout : ∀ {next : State} {last : Core.EffectID} {ra : List AgentOccupant} {pre suf : List Effect},
-      EntryOutput next last ra pre suf s' effs → s'.rows = next.rows := by
-    intro next last ra pre suf ho
-    rw [ho.1]
-  have hput : ∀ (W : State) (step : LineStep),
-      (if (enteredRow W T' step).2 = true then putRow B.s.rows (enteredRow W T' step).1 else B.s.rows) = B.s.rows ∨
-      ∃ row : Row, row.task = T'.id ∧
-        (if (enteredRow W T' step).2 = true then putRow B.s.rows (enteredRow W T' step).1 else B.s.rows) =
-          putRow B.s.rows row := by
-    intro W step
-    split
-    · exact Or.inr ⟨_, enteredRow_task W T' step, rfl⟩
-    · exact Or.inl rfl
-  unfold Entry at h
-  dsimp only at h
-  obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
-  have fin : ∀ {next : State} {last : Core.EffectID} {ra : List AgentOccupant} {pre suf : List Effect},
-      EntryOutput next last ra pre suf s' effs →
-      (next.rows = B.s.rows ∨ ∃ row : Row, row.task = T'.id ∧ next.rows = putRow B.s.rows row) →
-      s'.rows = B.s.rows ∨ ∃ row : Row, row.task = T'.id ∧ s'.rows = putRow B.s.rows row := by
-    intro next last ra pre suf ho hn
-    rw [hout ho]
-    exact hn
-  cases hh : (retroHoldOf B.s T').2
-  · cases hc : childrenHold B T' ended.phase
-    · by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
-      · exact fin (h3 hh hc ha) (Or.inl rfl)
-      · refine by_prop (h4 hh hc ha)
-          (fun hb => And.intro (h5 hh hc ha hb) (And.intro (h6 hh hc ha hb) (h7 hh hc ha hb)))
-          (fun ho => fin ho (hput _ _)) (fun hr => ?_)
-        obtain ⟨i5, i6, i7⟩ := hr
-        refine by_bool i5 (fun ht => And.intro (i6 ht) (i7 ht)) (fun ho => fin ho (hput _ _)) (fun hr => ?_)
-        obtain ⟨j6, j7⟩ := hr
-        exact by_bool j6 j7 (fun ho => fin ho (hput _ _)) (fun ho => fin ho (hput _ _))
-    · exact fin (h2 hh hc) (Or.inl rfl)
-  · exact fin (h1 hh) (by split <;> exact Or.inl rfl)
-
 theorem rows_forget (st : Stepping) (task : String) : (forgetRunningAgent st task).s.rows = st.s.rows := by
   rw [forgetRunningAgent_spec]
 
@@ -656,32 +548,17 @@ theorem rowsOf_moveOn (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : 
       refine (RowsOf.of_eq hR2).trans ?_
       show RowsOf id st2 (emit (enter { st2 with s.tasks := st2.s.tasks.set j { T with «at» := T.«at» + 1 } }
         { T with «at» := T.«at» + 1 } false c "" n) _).2
-      refine (fun p r => ?_)
-      show rowOf (enter { st2 with s.tasks := st2.s.tasks.set j { T with «at» := T.«at» + 1 } }
-        { T with «at» := T.«at» + 1 } false c "" n).s.rows id p r = rowOf st2.s.rows id p r
-      rcases entry_rows hE with h | ⟨row, hrow, h⟩
+      have he : ∀ (X : Stepping) (e : Effect), (emit X e).2.s.rows = X.s.rows := fun _ _ => rfl
+      intro p r
+      rw [he]
+      rcases entry_rows hE with h | ⟨row, hrow, h⟩ | ⟨f, hkey, hfix, h⟩
       · rw [h]
       · rw [h, rowOf_putRow_ne (by rw [hrow]; show T.id ≠ id; rw [hid1]; exact hid)]
+      · rw [h, rowOf_map_fix f hkey (fun r hr => hfix r (by rw [hr]; show id ≠ T.id; rw [hid1]; exact Ne.symm hid))]
   · simp only [↓reduceIte]
     split
     · exact RowsOf.of_eq hR
     · exact RowsOf.of_eq hR
-
-/-- A map of the rows that keeps each row's key and leaves each row of task `id` as it is leaves the row of `id` that
-`rowOf` finds. -/
-theorem rowOf_map_fix (f : Row → Row) (hkey : ∀ r, (f r).task = r.task ∧ (f r).place = r.place ∧ (f r).role = r.role)
-    {id : String} (hfix : ∀ r : Row, r.task = id → f r = r) (p : Int64) (role : String) :
-    ∀ rows : List Row, rowOf (rows.map f) id p role = rowOf rows id p role
-  | [] => rfl
-  | x :: rows => by
-    rw [List.map_cons, rowOf_cons, rowOf_cons]
-    obtain ⟨h1, h2, h3⟩ := hkey x
-    rw [h1, h2, h3, rowOf_map_fix f hkey hfix p role rows]
-    split
-    · rename_i hc
-      have hx : x.task = id := by simp only [Bool.and_eq_true, beq_iff_eq] at hc; exact hc.1.1
-      rw [hfix x hx]
-    · rfl
 
 /-- A rejoin of task `j` keeps every other task's rows: it clears the rows of `j`'s entered step alone. -/
 theorem rowsOf_rejoin (st : Stepping) (j : Nat) {id : String} (hid : (st.s.tasks.getD j default).id ≠ id) :
@@ -1571,7 +1448,7 @@ def rejoinedFrom (X : Stepping) (k : Nat) : Stepping :=
   { s := { X.s with
       tasks := X.s.tasks.set k (Rejoined T), owed := X.s.owed.filter (fun o => !(o.task == T.id)), lastEffect := L + 1,
       rows := X.s.rows.map (fun row => if row.task == T.id && row.place == firstAttesting T && row.role == step.role
-        then rejoinedRow row else row),
+        then rejoinedRow row step.phase else row),
       linked := if step.role == Reviewer then withoutLinkedDecisions X.s.linked else X.s.linked },
     effects := X.effects ++ emitted (mootOf X.s.issue Core.EntrySuperseded) X.s.lastEffect owedT ++
       [{ (default : Effect) with

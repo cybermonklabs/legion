@@ -484,6 +484,7 @@ MODULES = {
         "Cores.Workflow.DoneOnlyStep",
         "Cores.Workflow.DoneOnlyWalk",
         "Cores.Workflow.EntryZeroRuns",
+        "Cores.Workflow.Faults.AcceptanceReport",
         "Cores.Workflow.Faults.AcceptedUnnamed",
         "Cores.Workflow.Faults.AttestNamesOnly",
         "Cores.Workflow.Faults.AttestSignOffTold",
@@ -588,6 +589,7 @@ MODULES = {
         "Cores.Workflow.Faults.SignOffMovesHeld",
         "Cores.Workflow.Faults.SignOffMutants",
         "Cores.Workflow.Faults.SignOffRefused",
+        "Cores.Workflow.Faults.SignOffStaleVisit",
         "Cores.Workflow.Faults.SilentAnswers",
         "Cores.Workflow.Faults.SilentRound",
         "Cores.Workflow.Faults.StaleDropsStarts",
@@ -639,6 +641,7 @@ MODULES = {
         "Cores.Workflow.SignOffEventCases",
         "Cores.Workflow.SignOffJoined",
         "Cores.Workflow.SignOffRules",
+        "Cores.Workflow.SignOffVisit",
         "Cores.Workflow.StartAgentExclusive",
         "Cores.Workflow.StartAgentMove",
         "Cores.Workflow.StartAgentRelease",
@@ -780,6 +783,9 @@ MODULES = {
     ],
     "Cores.Workflow.Fact": [
         "Cores.Workflow.ReviewHandler",
+        "Cores.Workflow.Step",
+    ],
+    "Cores.Workflow.Faults.AcceptanceReport": [
         "Cores.Workflow.Step",
     ],
     "Cores.Workflow.Faults.AcceptedUnnamed": [
@@ -1157,6 +1163,9 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.SignOffRefused": [
         "Cores.Workflow.SignOffJoined",
+    ],
+    "Cores.Workflow.Faults.SignOffStaleVisit": [
+        "Cores.Workflow.Step",
     ],
     "Cores.Workflow.Faults.SilentAnswers": [
         "Cores.Workflow.C5Answers",
@@ -1536,6 +1545,7 @@ MODULES = {
     "Cores.Workflow.ReportRuleSettle": [
         "Cores.Workflow.Proofs",
         "Cores.Workflow.SettleFixpoint",
+        "Cores.Workflow.SignOffRules",
     ],
     "Cores.Workflow.Review": [
         "Cores.Workflow.Attest",
@@ -1611,6 +1621,7 @@ MODULES = {
         "Cores.Workflow.SettleKeeps",
         "Cores.Workflow.SettleStill",
         "Cores.Workflow.SettleWaits",
+        "Cores.Workflow.SignOffVisit",
     ],
     "Cores.Workflow.SettleKeeps": [
         "Cores.Workflow.SettleRules",
@@ -1620,7 +1631,6 @@ MODULES = {
         "Cores.Workflow.SettleAttest",
         "Cores.Workflow.SettleFixpoint",
         "Cores.Workflow.SettleKeeps",
-        "Cores.Workflow.SignOffRestEnds",
         "Cores.Workflow.SignOffRules",
     ],
     "Cores.Workflow.SettleRepeat": [
@@ -1659,18 +1669,18 @@ MODULES = {
     "Cores.Workflow.SignOffRest": [
         "Cores.Workflow.C5Reach",
         "Cores.Workflow.ProofsSettle",
+        "Cores.Workflow.SettleRepeat",
         "Cores.Workflow.WaitsFrame",
-    ],
-    "Cores.Workflow.SignOffRestEnds": [
-        "Cores.Workflow.C5",
-        "Cores.Workflow.CaseRules",
-        "Cores.Workflow.Proofs",
-        "Cores.Workflow.ProofsReturn",
     ],
     "Cores.Workflow.SignOffRules": [
         "Cores.Workflow.AcceptedMark",
         "Cores.Workflow.SettleAttest",
         "Cores.Workflow.SettleKeeps",
+    ],
+    "Cores.Workflow.SignOffVisit": [
+        "Cores.Workflow.ProgressCloseAvail",
+        "Cores.Workflow.SettleAttest",
+        "Cores.Workflow.SignOffRest",
     ],
     "Cores.Workflow.StartAgentExclusive": [
         "Cores.Workflow.C5Queue",
@@ -1938,6 +1948,7 @@ ENTRIES = {
             "Cores.Workflow.DoneKept",
             "Cores.Workflow.DoneKeptStep",
             "Cores.Workflow.Fact",
+            "Cores.Workflow.Faults.AcceptanceReport",
             "Cores.Workflow.Faults.ApprovalAfterRejoin",
             "Cores.Workflow.Faults.AttestWaitKeepsOwed",
             "Cores.Workflow.Faults.DoneEarly",
@@ -1959,6 +1970,7 @@ ENTRIES = {
             "Cores.Workflow.Faults.ProgressMergedGateWaits",
             "Cores.Workflow.Faults.ProgressUnreadWaits",
             "Cores.Workflow.Faults.RerunWithdrawsOwe",
+            "Cores.Workflow.Faults.SignOffStaleVisit",
             "Cores.Workflow.Faults.StaleEntryReowes",
             "Cores.Workflow.Faults.StartAlwaysWaits",
             "Cores.Workflow.Faults.StartWhileBusy",
@@ -2011,7 +2023,6 @@ ENTRIES = {
             "Cores.Workflow.RejoinRound",
             "Cores.Workflow.SettleRerun",
             "Cores.Workflow.SignOffRest",
-            "Cores.Workflow.SignOffRestEnds",
             "Cores.Workflow.StartAgentExclusive",
             "Cores.Workflow.StartAgentMove",
             "Cores.Workflow.StartAgentRelease",

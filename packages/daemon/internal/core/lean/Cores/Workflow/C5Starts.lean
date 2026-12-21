@@ -204,6 +204,11 @@ theorem KeepsStarts.forgetRunningAgent {a x : Stepping} {task : String} (h : Kee
   rw [hra]
   exact KeepsStarts.mk h rfl rfl rfl
 
+theorem KeepsStarts.clearSignOff {a x : Stepping} {t : Task} (h : KeepsStarts a x) :
+    KeepsStarts a (clearSignOff x t) := by
+  obtain ⟨rows, hr⟩ := clearSignOff_eq x t
+  rw [hr]; exact h
+
 theorem KeepsStarts.rememberRunningAgent {a x : Stepping} {t : Task} {step : LineStep} {claim : String}
     (h : KeepsStarts a x) : KeepsStarts a (rememberRunningAgent x t step claim) := by
   obtain ⟨ra, hra⟩ := rememberRunningAgent_eq x t step claim
@@ -808,11 +813,13 @@ theorem KeepsStarts.settleSignOffs {a x : Stepping} (h : KeepsStarts a x) : Keep
   SignOffRest.settleSignOffs_of (KeepsStarts a)
     (fun _ _ _ _ _ _ _ _ hK => KeepsStarts.acceptedMove (KeepsStarts.moveOn hK)) x h
 
-/-- The settle of the attestations, its round (the pass, then the sign-off pass) repeated until a round changes nothing,
-keeps the held starts as each round does. -/
+/-- The settle of the attestations, its round (the sign-off pass, then the attestation pass) repeated until a round
+changes nothing, keeps the held starts as each pass does. -/
 theorem KeepsStarts.settleAttestations {a x : Stepping} (h : KeepsStarts a x) :
     KeepsStarts a (settleAttestations x) :=
-  SettleRepeat.settle_inv (KeepsStarts a) (fun _ hx => KeepsStarts.settleSignOffs (KeepsStarts.settlePass hx)) x h
+  SettleRepeat.settle_inv_of (KeepsStarts a) (fun _ hx => KeepsStarts.settlePass hx)
+    (fun _ hx => KeepsStarts.settleSignOffs hx) x h
+
 theorem KeepsStarts.releaseHeldRetro {a x : Stepping} (h : KeepsStarts a x) : KeepsStarts a (releaseHeldRetro x) := by
   ok_unfold [Workflow.releaseHeldRetro]
   repeat' keeps_step
@@ -1132,7 +1139,7 @@ theorem step_keptBy (s : State) (e : Event) : KeptBy s (step s e) := by
   · simp only [h1, h2, h3, h4, h7, h8, Bool.false_eq_true, ↓reduceIte]
     unfold settle
     exact keptBy_of (KeepsStarts.returnLacking (KeepsStarts.joinCarried (KeepsStarts.releaseHeldRetro
-      (KeepsStarts.endOverRuns (KeepsStarts.settleSignOffsToRest (KeepsStarts.settleAttestations (KeepsStarts.refl _))))))) rfl
+      (KeepsStarts.endOverRuns (KeepsStarts.settleAttestations (KeepsStarts.refl _)))))) rfl
   by_cases h9 : (e.kind == EventSettleStart) = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, Bool.false_eq_true, ↓reduceIte]
     unfold settleStart
@@ -1147,7 +1154,7 @@ theorem step_keptBy (s : State) (e : Event) : KeptBy s (step s e) := by
     split
     · exact keptBy_refuse (KeepsStarts.refl _) rfl
     · exact keptBy_of (a := { s, effects := [], «at» := e.«at» })
-        (KeepsStarts.settleSignOffsToRest (KeepsStarts.mk (KeepsStarts.refl _) rfl rfl rfl)) rfl
+        (KeepsStarts.settleAttestations (KeepsStarts.mk (KeepsStarts.refl _) rfl rfl rfl)) rfl
   · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, Bool.false_eq_true, ↓reduceIte]
     exact keptBy_same rfl
 

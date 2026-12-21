@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -111,7 +112,7 @@ func TestASignOffOfAnEarlierVisitDoesNotMoveATaskThatReentersTheAcceptance(t *te
 	returned := r.apply(report.Key, workflow.NewReport(0, report))
 	after := r.load(workflow.Event{})
 	t.Logf("after the tester's fail: the task at %d (%s, wait %q); effects %v; rows %+v", after.Tasks[0].At, after.Tasks[0].State,
-		after.Tasks[0].Wait, reentryKinds(workflowEffects(returned.Effects)), after.Rows)
+		after.Tasks[0].Wait, kindsOf(workflowEffects(returned.Effects)), after.Rows)
 	if a := after.Tasks[0]; a.At != 2 || a.State != workflow.TaskRunning || a.Wait != "" {
 		t.Fatalf("after the tester's fail to place 2 the task stands at %d (%s, wait %q); want it running at the acceptance, 2, with no wait: the earlier visit's sign-off (made %s) moved it on",
 			a.At, a.State, a.Wait, earlier)
@@ -129,7 +130,7 @@ func TestASignOffOfAnEarlierVisitDoesNotMoveATaskThatReentersTheAcceptance(t *te
 	moved := r.apply("sign-off-reentry:signed-settle", workflow.NewSettle(0))
 	if a := r.load(workflow.Event{}).Tasks[0]; a.At != 3 {
 		t.Errorf("control: after a sign-off of this visit and a Settle the task stands at %d (%s, wait %q), effects %v; want it moved on to its tester, 3",
-			a.At, a.State, a.Wait, reentryKinds(workflowEffects(moved.Effects)))
+			a.At, a.State, a.Wait, kindsOf(workflowEffects(moved.Effects)))
 	}
 }
 
@@ -186,11 +187,57 @@ func TestTheSaveDeletesTheSignOffOfAClearedAcceptance(t *testing.T) {
 	}
 }
 
-// reentryKinds is the kind of each effect, in order, for the case's log.
-func reentryKinds(effects []workflow.Effect) []workflow.EffectKind {
-	kinds := make([]workflow.EffectKind, 0, len(effects))
-	for _, e := range effects {
-		kinds = append(kinds, e.Kind)
+// The core's entry into an acceptance (enter) and the save (rowIn) read one row per task, place and
+// role; the loader's skip of the architect's phases rows keeps it so at the owner's acceptance. Here
+// the task default stands at its acceptance, place 5, and the record holds both the place's sign-off
+// and an architect's phases row that holds a completion: the load gives the one row of the sign-off.
+func TestTheLoaderGivesOneRowPerAcceptanceKey(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, phase.Accepting, nil)
+	signedAt := epoch.Add(-time.Hour)
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		id, err := recordtest.TaskOf(ctx, tx, records, issueKey, 7, plan.DefaultTask)
+		if err != nil {
+			return err
+		}
+		if err := records.MarkSignedOff(ctx, tx, id, record.TaskPlace{Kind: record.PlaceStep, Position: 5}, signedAt); err != nil {
+			return err
+		}
+		phases, err := records.Phases(ctx, tx, issueKey)
+		if err != nil {
+			return err
+		}
+		architect := record.PhaseRow{Issue: issueKey, Role: claim.RoleArchitect}
+		for _, row := range phases {
+			if row.Role == claim.RoleArchitect && row.StepTask == "" && row.StepPlace == 0 {
+				architect = row
+			}
+		}
+		architect.Summary, architect.CompletedAt = "an architect's completion", epoch.Add(-2*time.Hour)
+		return records.PutPhase(ctx, tx, architect)
+	})
+	completed := 0
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		phases, err := record.NewStore().Phases(ctx, tx, issueKey)
+		for _, row := range phases {
+			if row.Role == claim.RoleArchitect && !row.CompletedAt.IsZero() {
+				completed++
+			}
+		}
+		return err
+	})
+	if completed == 0 {
+		t.Fatalf("the record holds no architect's phases row with a completion: this case proves nothing")
 	}
-	return kinds
+	var keyed []workflow.Row
+	for _, row := range r.load(workflow.Event{}).Rows {
+		if row.Task == plan.DefaultTask && row.Place == 5 && row.Role == workflow.Architect {
+			keyed = append(keyed, row)
+		}
+	}
+	t.Logf("the load gives %d rows of the acceptance, place 5", len(keyed))
+	if len(keyed) != 1 || keyed[0].Completed != ms(signedAt) {
+		t.Fatalf("the load gives the rows %+v of the acceptance, place 5; want the one row of the sign-off, completed at %d", keyed, ms(signedAt))
+	}
 }

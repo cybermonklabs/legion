@@ -14,8 +14,8 @@ copy moves, and no effect it writes names an accepted place (`unaccepted`).
   step the owner accepted, and the fault's names 0. `signOffs_refutes`: the fault fails the sign-off rule
   (`SignOffRules.SignOffsFor`), which fixes the pass's output. `signOffs_copy_meets` is the control.
 - `attestations_differs`: on `attestingAt`, a task of an attesting plan waiting for attestation at its signed-off
-  acceptance, the copy's move names place 2 and the fault's 0. `attestations_refutes`: the fault fails the attestation
-  settle's rule (`SettlePasses.AttestationsSettled`), which fixes its output (`SettleDetermined.settled_is_the_copy`).
+  acceptance, the copy's move names place 2 and the fault's 0. `attestations_refutes`: the fault fails the rule of the
+  attestation pass (`SettlePasses.AttestationsSettled`), which fixes its output (`SettleDetermined.settled_is_the_copy`).
   `attestations_copy_meets` is the control.
 
 A second fault is the other way to get the field wrong: `stepHandedKept` is the copy's `step` where the `await_agent`
@@ -30,32 +30,32 @@ open SignOffRules SettlePasses AcceptedOnly
 
 /-- Today's sign-off pass: it moves as the copy moves, and no start it owes names an accepted place. -/
 def signOffsUnnamed (st : Stepping) : Stepping :=
-  { signOffLoop st with effects := (signOffLoop st).effects.map unaccepted }
+  { settleSignOffs st with effects := (settleSignOffs st).effects.map unaccepted }
 
-/-- Today's attestation settle: its move out of the acceptance names no accepted place. -/
+/-- Today's attestation pass: its move out of the acceptance names no accepted place. -/
 def attestationsUnnamed (st : Stepping) : Stepping :=
-  { settleAttestations st with effects := (settleAttestations st).effects.map unaccepted }
+  { settlePass st with effects := (settlePass st).effects.map unaccepted }
 
 theorem signOffs_differs :
-    ((signOffLoop signedAt).effects.getD 0 default).kind = EffectOweTask ∧
-    ((signOffLoop signedAt).effects.getD 0 default).owe.accepted = 2 ∧
+    ((settleSignOffs signedAt).effects.getD 0 default).kind = EffectOweTask ∧
+    ((settleSignOffs signedAt).effects.getD 0 default).owe.accepted = 2 ∧
     ((signOffsUnnamed signedAt).effects.getD 0 default).owe.accepted = 0 ∧
-    (signOffsUnnamed signedAt).effects ≠ (signOffLoop signedAt).effects := by
+    (signOffsUnnamed signedAt).effects ≠ (settleSignOffs signedAt).effects := by
   decide +kernel
 
 theorem signOffs_refutes : ¬ SignOffsFor signOffsUnnamed :=
   refutes_of_differs signedAt (by decide) fun h => signOffs_differs.2.2.2 (congrArg Stepping.effects h)
 
-theorem signOffs_copy_meets : SignOffsFor signOffLoop := signOffsFor_copy
+theorem signOffs_copy_meets : SignOffsFor settleSignOffs := signOffsFor_copy
 
-/-- `AcceptedPlaceCases.attesting` as the settle of the attestations reaches it at 300. -/
+/-- `AcceptedPlaceCases.attesting` as the attestation pass reaches it at 300. -/
 def attestingAt : Stepping := { s := AcceptedPlaceCases.attesting, effects := [], «at» := 300 }
 
 theorem attestations_differs :
-    ((settleAttestations attestingAt).effects.getD 0 default).kind = EffectOweTask ∧
-    ((settleAttestations attestingAt).effects.getD 0 default).owe.accepted = 2 ∧
+    ((settlePass attestingAt).effects.getD 0 default).kind = EffectOweTask ∧
+    ((settlePass attestingAt).effects.getD 0 default).owe.accepted = 2 ∧
     ((attestationsUnnamed attestingAt).effects.getD 0 default).owe.accepted = 0 ∧
-    (attestationsUnnamed attestingAt).effects ≠ (settleAttestations attestingAt).effects := by
+    (attestationsUnnamed attestingAt).effects ≠ (settlePass attestingAt).effects := by
   decide +kernel
 
 theorem attestations_refutes :
@@ -65,7 +65,7 @@ theorem attestations_refutes :
   exact attestations_differs.2.2.2 (congrArg Stepping.effects he)
 
 theorem attestations_copy_meets :
-    ∀ st : Stepping, (st.s.tasks.map (·.id)).Nodup → AttestationsSettled st (settleAttestations st) :=
+    ∀ st : Stepping, (st.s.tasks.map (·.id)).Nodup → AttestationsSettled st (settlePass st) :=
   fun st hN => Acceptance.Settle.copy_settled st hN
 
 /-- The copy's `step`, but the `await_agent` an `AwaitAgent` answers names the place its handed start names. -/

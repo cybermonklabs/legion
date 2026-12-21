@@ -142,8 +142,9 @@
       "Cores.Workflow.Witnesses.ReachFinishedOnMain",
       "Cores.Workflow.Witnesses.ReachMergeMissing",
       "Cores.Workflow.Witnesses.SignOffSettleUnfixed",
-      "Cores.Workflow.SignOffRestEnds",
-      "Cores.Workflow.SignOffRest"
+      "Cores.Workflow.SignOffRest",
+      "Cores.Workflow.Faults.SignOffStaleVisit",
+      "Cores.Workflow.Faults.AcceptanceReport"
     ],
     "archive": "Cores.Workflow.Link"
   },
@@ -429,46 +430,6 @@
       "name": "Workflow.settle_passes",
       "module": "Cores.Workflow.SettlePasses",
       "test": "TestLean_settle_passes"
-    },
-    {
-      "name": "Workflow.attestationsSettled_copy",
-      "module": "Cores.Workflow.SettlePasses",
-      "test": "TestLean_attestationsSettled_copy"
-    },
-    {
-      "name": "Workflow.signOffsRested_copy",
-      "module": "Cores.Workflow.SettlePasses",
-      "test": "TestLean_signOffsRested_copy"
-    },
-    {
-      "name": "Workflow.signOffsRested_none",
-      "module": "Cores.Workflow.SettlePasses",
-      "test": "TestLean_signOffsRested_none"
-    },
-    {
-      "name": "Workflow.SignOffRestEnds.measure_pass",
-      "module": "Cores.Workflow.SignOffRestEnds",
-      "test": "TestLean_SignOffRestEnds_measure_pass"
-    },
-    {
-      "name": "Workflow.SignOffRestEnds.measure_settle",
-      "module": "Cores.Workflow.SignOffRestEnds",
-      "test": "TestLean_SignOffRestEnds_measure_settle"
-    },
-    {
-      "name": "Workflow.SignOffRestEnds.rounds_stable",
-      "module": "Cores.Workflow.SignOffRestEnds",
-      "test": "TestLean_SignOffRestEnds_rounds_stable"
-    },
-    {
-      "name": "Workflow.SignOffRestEnds.rested",
-      "module": "Cores.Workflow.SignOffRestEnds",
-      "test": "TestLean_SignOffRestEnds_rested"
-    },
-    {
-      "name": "Workflow.SignOffRestEnds.rest_none",
-      "module": "Cores.Workflow.SignOffRestEnds",
-      "test": "TestLean_SignOffRestEnds_rest_none"
     },
     {
       "name": "Workflow.settle_passes_coverage",
@@ -2621,6 +2582,11 @@
       "test": "TestLean_Acc_AttestingStillDropsMergerOwed_pre_settles"
     },
     {
+      "name": "AccWf.AttestingStillDropsMergerOwed.settle_drops_mergerOwed_of_signedOff",
+      "module": "Cores.Acceptance.Workflow.AttestingStillDropsMergerOwed",
+      "test": "TestLean_Acc_AttestingStillDropsMergerOwed_settle_drops_mergerOwed_of_signedOff"
+    },
+    {
       "name": "Workflow.settleMovesTo_iff",
       "module": "Cores.Workflow.ReportRuleSettle",
       "test": "TestLean_ReportRuleSettle_settleMovesTo_iff"
@@ -2651,9 +2617,9 @@
       "test": "TestLean_SettleDetermined_settled_determines"
     },
     {
-      "name": "Workflow.SettleDetermined.signOffsRested_unique",
+      "name": "Workflow.SettleDetermined.repeated_unique",
       "module": "Cores.Workflow.SettleDetermined",
-      "test": "TestLean_SettleDetermined_signOffsRested_unique"
+      "test": "TestLean_SettleDetermined_repeated_unique"
     },
     {
       "name": "Workflow.SettleDetermined.settled_is_the_copy",
@@ -5141,11 +5107,6 @@
       "test": "TestLean_runsStep_iff"
     },
     {
-      "name": "Workflow.CaseRules.runsAt_rule",
-      "module": "Cores.Workflow.CaseRules",
-      "test": "TestLean_CaseRules_runsAt_rule"
-    },
-    {
       "name": "Workflow.CaseRules.runsAt_before",
       "module": "Cores.Workflow.CaseRules",
       "test": "TestLean_CaseRules_runsAt_before"
@@ -5906,14 +5867,29 @@
       "test": "TestLean_SignOffCases_attesting_moves_silently"
     },
     {
-      "name": "Workflow.Ok.settleSignOffsToRest",
+      "name": "Workflow.Ok.settleAttestations",
       "module": "Cores.Workflow.C5",
-      "test": "TestLean_Ok_settleSignOffsToRest"
+      "test": "TestLean_Ok_settleAttestations"
     },
     {
-      "name": "Workflow.AddsOwes.settleSignOffsToRest",
+      "name": "Workflow.Ok.settleSignOffs",
+      "module": "Cores.Workflow.C5",
+      "test": "TestLean_Ok_settleSignOffs"
+    },
+    {
+      "name": "Workflow.report_moves_signed_off",
+      "module": "Cores.Workflow.C5",
+      "test": "TestLean_report_moves_signed_off"
+    },
+    {
+      "name": "Workflow.report_signed_off_unentered",
+      "module": "Cores.Workflow.C5",
+      "test": "TestLean_report_signed_off_unentered"
+    },
+    {
+      "name": "Workflow.AddsOwes.settleSignOffs",
       "module": "Cores.Workflow.C5Settle",
-      "test": "TestLean_AddsOwes_settleSignOffsToRest"
+      "test": "TestLean_AddsOwes_settleSignOffs"
     },
     {
       "name": "Workflow.Faults.SignOffIgnored.differs",
@@ -8366,14 +8342,14 @@
       "test": "TestLean_ProgressSettle_eventKeeps_settle_of"
     },
     {
-      "name": "Workflow.ProgressSignOff.signOffLoop_of",
+      "name": "Workflow.ProgressSignOff.settleSignOffs_of",
       "module": "Cores.Workflow.ProgressSignOff",
-      "test": "TestLean_ProgressSignOff_signOffLoop_of"
+      "test": "TestLean_ProgressSignOff_settleSignOffs_of"
     },
     {
-      "name": "Workflow.ProgressSignOff.settleSignOffsToRest_keeps",
+      "name": "Workflow.ProgressSignOff.settleSignOffs_keeps",
       "module": "Cores.Workflow.ProgressSignOff",
-      "test": "TestLean_ProgressSignOff_settleSignOffsToRest_keeps"
+      "test": "TestLean_ProgressSignOff_settleSignOffs_keeps"
     },
     {
       "name": "Workflow.ProgressSignOff.signOff_cases",
@@ -8791,9 +8767,9 @@
       "test": "TestLean_SettleRepeat_settleRounds_stop"
     },
     {
-      "name": "Workflow.SettleRepeat.settle_of_pass_eq",
+      "name": "Workflow.SettleRepeat.settle_of_round_eq",
       "module": "Cores.Workflow.SettleRepeat",
-      "test": "TestLean_SettleRepeat_settle_of_pass_eq"
+      "test": "TestLean_SettleRepeat_settle_of_round_eq"
     },
     {
       "name": "Workflow.SettleWaits.waits_pass",
@@ -8801,9 +8777,9 @@
       "test": "TestLean_SettleWaits_waits_pass"
     },
     {
-      "name": "Workflow.SettleWaits.waits_settle",
-      "module": "Cores.Workflow.SettleWaits",
-      "test": "TestLean_SettleWaits_waits_settle"
+      "name": "Workflow.SettleFixpoint.waits_settle",
+      "module": "Cores.Workflow.SettleFixpoint",
+      "test": "TestLean_SettleFixpoint_waits_settle"
     },
     {
       "name": "Workflow.RejoinMono.joinInputs_rej",
@@ -8841,6 +8817,16 @@
       "test": "TestLean_SettleFixpoint_settle_pass_quiet"
     },
     {
+      "name": "Workflow.SettleFixpoint.round_quiet",
+      "module": "Cores.Workflow.SettleFixpoint",
+      "test": "TestLean_SettleFixpoint_round_quiet"
+    },
+    {
+      "name": "Workflow.SettleFixpoint.rounds_passes",
+      "module": "Cores.Workflow.SettleFixpoint",
+      "test": "TestLean_SettleFixpoint_rounds_passes"
+    },
+    {
       "name": "Workflow.SettleFixpoint.moves_lower_waits",
       "module": "Cores.Workflow.SettleFixpoint",
       "test": "TestLean_SettleFixpoint_moves_lower_waits"
@@ -8851,9 +8837,24 @@
       "test": "TestLean_SettleFixpoint_settle_bound"
     },
     {
+      "name": "Workflow.SettleFixpoint.settle_bound_rounds",
+      "module": "Cores.Workflow.SettleFixpoint",
+      "test": "TestLean_SettleFixpoint_settle_bound_rounds"
+    },
+    {
+      "name": "Workflow.SettleFixpoint.settle_round_fixpoint",
+      "module": "Cores.Workflow.SettleFixpoint",
+      "test": "TestLean_SettleFixpoint_settle_round_fixpoint"
+    },
+    {
       "name": "Workflow.SettleFixpoint.settle_fixpoint",
       "module": "Cores.Workflow.SettleFixpoint",
       "test": "TestLean_SettleFixpoint_settle_fixpoint"
+    },
+    {
+      "name": "Workflow.SettleFixpoint.settle_signOffs_fixpoint",
+      "module": "Cores.Workflow.SettleFixpoint",
+      "test": "TestLean_SettleFixpoint_settle_signOffs_fixpoint"
     },
     {
       "name": "Workflow.SettleFixpoint.settle_again",
@@ -8914,6 +8915,16 @@
       "name": "Workflow.SettlePasses.AttestationsRepeated.is_the_copy",
       "module": "Cores.Workflow.SettlePasses",
       "test": "TestLean_SettlePasses_AttestationsRepeated_is_the_copy"
+    },
+    {
+      "name": "Workflow.SettlePasses.round_settled",
+      "module": "Cores.Workflow.SettlePasses",
+      "test": "TestLean_SettlePasses_round_settled"
+    },
+    {
+      "name": "Workflow.SettlePasses.round_eq",
+      "module": "Cores.Workflow.SettlePasses",
+      "test": "TestLean_SettlePasses_round_eq"
     },
     {
       "name": "Workflow.Witnesses.SettleAgain.one_pass_leaves",
@@ -9009,6 +9020,101 @@
       "name": "Workflow.ReviewHandler.handler_cases",
       "module": "Cores.Workflow.ReviewHandler",
       "test": "TestLean_ReviewHandler_handler_cases"
+    },
+    {
+      "name": "Workflow.Faults.SignOffStaleVisit.copy_meets",
+      "module": "Cores.Workflow.Faults.SignOffStaleVisit",
+      "test": "TestLean_Faults_SignOffStaleVisit_copy_meets"
+    },
+    {
+      "name": "Workflow.Faults.SignOffStaleVisit.refutes",
+      "module": "Cores.Workflow.Faults.SignOffStaleVisit",
+      "test": "TestLean_Faults_SignOffStaleVisit_refutes"
+    },
+    {
+      "name": "Workflow.Faults.SignOffStaleVisit.differs",
+      "module": "Cores.Workflow.Faults.SignOffStaleVisit",
+      "test": "TestLean_Faults_SignOffStaleVisit_differs"
+    },
+    {
+      "name": "Workflow.Faults.SignOffStaleVisit.control",
+      "module": "Cores.Workflow.Faults.SignOffStaleVisit",
+      "test": "TestLean_Faults_SignOffStaleVisit_control"
+    },
+    {
+      "name": "Workflow.Faults.SignOffStaleVisit.copy_meets_rejoin",
+      "module": "Cores.Workflow.Faults.SignOffStaleVisit",
+      "test": "TestLean_Faults_SignOffStaleVisit_copy_meets_rejoin"
+    },
+    {
+      "name": "Workflow.Faults.SignOffStaleVisit.refutes_rejoin",
+      "module": "Cores.Workflow.Faults.SignOffStaleVisit",
+      "test": "TestLean_Faults_SignOffStaleVisit_refutes_rejoin"
+    },
+    {
+      "name": "Workflow.Faults.SignOffStaleVisit.differs_rejoin",
+      "module": "Cores.Workflow.Faults.SignOffStaleVisit",
+      "test": "TestLean_Faults_SignOffStaleVisit_differs_rejoin"
+    },
+    {
+      "name": "Workflow.Faults.SignOffStaleVisit.control_rejoin",
+      "module": "Cores.Workflow.Faults.SignOffStaleVisit",
+      "test": "TestLean_Faults_SignOffStaleVisit_control_rejoin"
+    },
+    {
+      "name": "Workflow.Faults.AcceptanceReport.copy_meets_A",
+      "module": "Cores.Workflow.Faults.AcceptanceReport",
+      "test": "TestLean_Faults_AcceptanceReport_copy_meets_A"
+    },
+    {
+      "name": "Workflow.Faults.AcceptanceReport.refutes_A",
+      "module": "Cores.Workflow.Faults.AcceptanceReport",
+      "test": "TestLean_Faults_AcceptanceReport_refutes_A"
+    },
+    {
+      "name": "Workflow.Faults.AcceptanceReport.copy_meets_B",
+      "module": "Cores.Workflow.Faults.AcceptanceReport",
+      "test": "TestLean_Faults_AcceptanceReport_copy_meets_B"
+    },
+    {
+      "name": "Workflow.Faults.AcceptanceReport.refutes_B",
+      "module": "Cores.Workflow.Faults.AcceptanceReport",
+      "test": "TestLean_Faults_AcceptanceReport_refutes_B"
+    },
+    {
+      "name": "Workflow.Faults.AcceptanceReport.differs",
+      "module": "Cores.Workflow.Faults.AcceptanceReport",
+      "test": "TestLean_Faults_AcceptanceReport_differs"
+    },
+    {
+      "name": "Workflow.Faults.AcceptanceReport.control_late",
+      "module": "Cores.Workflow.Faults.AcceptanceReport",
+      "test": "TestLean_Faults_AcceptanceReport_control_late"
+    },
+    {
+      "name": "Workflow.Faults.AcceptanceReport.control_signOff",
+      "module": "Cores.Workflow.Faults.AcceptanceReport",
+      "test": "TestLean_Faults_AcceptanceReport_control_signOff"
+    },
+    {
+      "name": "Workflow.Faults.AcceptanceReport.copy_meets_C",
+      "module": "Cores.Workflow.Faults.AcceptanceReport",
+      "test": "TestLean_Faults_AcceptanceReport_copy_meets_C"
+    },
+    {
+      "name": "Workflow.Faults.AcceptanceReport.refutes_C",
+      "module": "Cores.Workflow.Faults.AcceptanceReport",
+      "test": "TestLean_Faults_AcceptanceReport_refutes_C"
+    },
+    {
+      "name": "Workflow.Faults.AcceptanceReport.differs_C",
+      "module": "Cores.Workflow.Faults.AcceptanceReport",
+      "test": "TestLean_Faults_AcceptanceReport_differs_C"
+    },
+    {
+      "name": "Workflow.Faults.AcceptanceReport.control_C",
+      "module": "Cores.Workflow.Faults.AcceptanceReport",
+      "test": "TestLean_Faults_AcceptanceReport_control_C"
     }
   ],
   "faults": [
@@ -9022,7 +9128,7 @@
       "id": "sign-off-targeted-resettle",
       "kind": "lean",
       "module": "Cores.Workflow.Witnesses.SignOffSettleUnfixed",
-      "refutes": "Workflow.signOffsRested_copy",
+      "refutes": "Workflow.SettlePasses.copy_repeated",
       "witness": "Workflow.Witnesses.SignOffSettleUnfixed.refutes",
       "test": "TestLean_Witnesses_SignOffSettleUnfixed_refutes",
       "valid": "Workflow.Witnesses.SignOffSettleUnfixed.copy_meets",
@@ -11494,6 +11600,56 @@
       "test": "TestLean_Faults_AttestationReleasable_refutes",
       "valid": "Workflow.Faults.AttestationReleasable.releasable_differs",
       "valid_test": "TestLean_Faults_AttestationReleasable_releasable_differs"
+    },
+    {
+      "id": "sign-off-stale-visit",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.SignOffStaleVisit",
+      "refutes": "Workflow.Faults.SignOffStaleVisit.copy_meets",
+      "witness": "Workflow.Faults.SignOffStaleVisit.refutes",
+      "test": "TestLean_Faults_SignOffStaleVisit_refutes",
+      "valid": "Workflow.Faults.SignOffStaleVisit.control",
+      "valid_test": "TestLean_Faults_SignOffStaleVisit_control"
+    },
+    {
+      "id": "sign-off-stale-visit-rejoin",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.SignOffStaleVisit",
+      "refutes": "Workflow.Faults.SignOffStaleVisit.copy_meets_rejoin",
+      "witness": "Workflow.Faults.SignOffStaleVisit.refutes_rejoin",
+      "test": "TestLean_Faults_SignOffStaleVisit_refutes_rejoin",
+      "valid": "Workflow.Faults.SignOffStaleVisit.control_rejoin",
+      "valid_test": "TestLean_Faults_SignOffStaleVisit_control_rejoin"
+    },
+    {
+      "id": "acceptance-report-role-only",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.AcceptanceReport",
+      "refutes": "Workflow.Faults.AcceptanceReport.copy_meets_A",
+      "witness": "Workflow.Faults.AcceptanceReport.refutes_A",
+      "test": "TestLean_Faults_AcceptanceReport_refutes_A",
+      "valid": "Workflow.Faults.AcceptanceReport.control_late",
+      "valid_test": "TestLean_Faults_AcceptanceReport_control_late"
+    },
+    {
+      "id": "acceptance-report-own-place",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.AcceptanceReport",
+      "refutes": "Workflow.Faults.AcceptanceReport.copy_meets_B",
+      "witness": "Workflow.Faults.AcceptanceReport.refutes_B",
+      "test": "TestLean_Faults_AcceptanceReport_refutes_B",
+      "valid": "Workflow.Faults.AcceptanceReport.control_late",
+      "valid_test": "TestLean_Faults_AcceptanceReport_control_late"
+    },
+    {
+      "id": "acceptance-report-reported-phase",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.AcceptanceReport",
+      "refutes": "Workflow.Faults.AcceptanceReport.copy_meets_C",
+      "witness": "Workflow.Faults.AcceptanceReport.refutes_C",
+      "test": "TestLean_Faults_AcceptanceReport_refutes_C",
+      "valid": "Workflow.Faults.AcceptanceReport.control_C",
+      "valid_test": "TestLean_Faults_AcceptanceReport_control_C"
     }
   ]
 }
