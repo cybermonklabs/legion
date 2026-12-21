@@ -523,6 +523,36 @@ A call that runs longer writes a line every 50 seconds while gh runs, with `fina
 Each line counts only what no earlier successful line carried, so their sum counts each request once.
 `unwritten` counts earlier lines the log did not take within two seconds.
 
+The direct child relay also writes quota receipts to that pipe, before it can turn GitHub's
+response into a cache or keyed-write answer. `msg: "legion_gh_quota_response"` carries
+`source: "response"`, `resource`, `status` and `observed_timestamp_seconds`, with the measured
+`used`, `remaining`, `limit` and `reset_timestamp_seconds` together. A refusal uses
+`msg: "github_quota_refusal"` instead, adds `class` (`primary` or `secondary`) and may carry
+GitHub's request ID as `request_id`. A refusal with incomplete budget headers omits the whole tuple.
+An ordinary permission denial is not a refusal. The free `/rate_limit` endpoint supplies no
+budget tuple. Neither GitHub's 304 nor the cached 200 served in its place supplies a receipt.
+
+The `installation` field comes from the lease in the selected `hosts.yml` under the worker shim's
+launch-time bundle root. It is omitted if the actual authorization does not match that lease, gh
+was given a caller's token, or Legion cannot read the binding or the shim's root. The receipt does
+not carry the credential, body, path, repository, or arbitrary headers. The secrets broker's
+airlock path does not use these direct-relay receipts.
+
+The pod's `roles` container log is the collection point. A collector strips the role prefix
+before parsing these JSON objects. To publish response quota gauges, group receipts with a tuple by
+installation, resource and exact reset value; keep the highest `used / limit` with its original
+tuple and observation time, and track the latest observation separately. Keep a bounded slot for
+each retained reset; do not use the reset, request ID or command's process ID as a metric label.
+Count each `github_quota_refusal` entry separately from gauge samples. Leave unidentified calls
+and missing periods unknown. Legion neither sends these logs to a metrics service nor serves a
+scrape from this short-lived command.
+
+The relay does not wait for log space. `msg: "legion_gh_quota_gap"` reports how many receipts
+the pipe did not take if the log is reachable when the command ends. A killed command or an
+unavailable log can leave no gap record. Host panes have no shim pipe; neither plain `gh`, the
+guard's curl fallback, nor the permanent daemon's own GitHub client is covered here. Successful
+GraphQL bodies are not inspected for rate-limit errors returned with HTTP 200.
+
 Under a set `GH_TOKEN` or `GITHUB_TOKEN`, `legion gh` runs these calls and refuses every other one:
 the leak guard's own two visibility reads, each exactly for the repository `PUBLIC_LEAK_CHECK_VISIBILITY_READ` names, with that token;
 the shared check's own visibility read, which `legion gh` answers itself with the guard's read;

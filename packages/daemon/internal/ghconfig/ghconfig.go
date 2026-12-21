@@ -30,12 +30,15 @@ package ghconfig
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -157,6 +160,50 @@ type Rendered struct {
 // expiry carried through for the log.
 func Render(token, app string, expiresAt time.Time) Rendered {
 	return Rendered{Hosts: Hosts(token), Config: Config, App: app, ExpiresAt: expiresAt}
+}
+
+const installationPrefix = "# legion-installation "
+
+// RenderInstallation keeps the binding in the atomically replaced hosts.yml, including in
+// Secret projections. A gh config edit that preserves the comment cannot rebind it to another
+// token. gh itself ignores the comment.
+func RenderInstallation(token, app string, expiresAt time.Time, installation string) Rendered {
+	rendered := Render(token, app, expiresAt)
+	if token != "" && validInstallationID(installation) {
+		rendered.Hosts = fmt.Sprintf("%s%s %x\n", installationPrefix, installation, sha256.Sum256([]byte(token))) + rendered.Hosts
+	}
+	return rendered
+}
+
+// DirInstallation returns the credential and its bound installation from the same read of
+// hosts.yml. A missing or unbound comment does not affect ordinary token reads.
+func DirInstallation(dir string) (token, installation string) {
+	hosts, err := ReadRegular(filepath.Join(dir, HostsFile))
+	if err != nil {
+		return "", ""
+	}
+	line, _, _ := bytes.Cut(hosts, []byte{'\n'})
+	meta, found := strings.CutPrefix(string(line), installationPrefix)
+	if !found {
+		return "", ""
+	}
+	id, fingerprint, _ := strings.Cut(meta, " ")
+	if !validInstallationID(id) || len(fingerprint) != sha256.Size*2 {
+		return "", ""
+	}
+	token, err = TokenFromHosts(hosts)
+	if err != nil || fmt.Sprintf("%x", sha256.Sum256([]byte(token))) != fingerprint {
+		return "", ""
+	}
+	return token, id
+}
+
+func validInstallationID(id string) bool {
+	if id == "" || id[0] < '1' || id[0] > '9' {
+		return false
+	}
+	_, err := strconv.ParseUint(id, 10, 64)
+	return err == nil
 }
 
 // Write brings dir, one directory of a gh bundle, to rendered: the directory made and brought to
