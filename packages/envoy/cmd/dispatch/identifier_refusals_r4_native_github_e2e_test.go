@@ -1341,8 +1341,10 @@ func r4NativeHealthzAnswer(t *testing.T, s *identifierRoleStack, ans httpAnswer,
 
 // r4NativeHealthzConfig binds, in cfg's comparison of left's /healthz answer named answer with
 // right's, what each side's own process gives it: the build and schema it reported when it came up
-// (health, each stack's dispatchHealthzSnapshot), and the time of each GitHub read's newest attempt
-// to the window its side's case observed, inside which every attempt of the case's stack ran.
+// (health, each stack's dispatchHealthzSnapshot), the time of each GitHub read's newest attempt
+// to the window its side's case observed, inside which every attempt of the case's stack ran, and
+// the listing bound a webhook redelivery sweep's cause names to that window less the sweep's
+// retention (r4NativeRedeliveryBound).
 func r4NativeHealthzConfig(cfg *r4ComparisonConfig, answer string, left, right r4Observation, health [2]dispatchHealthzSnapshot) {
 	if cfg.AnswerConfigs == nil {
 		cfg.AnswerConfigs = map[string]identifierComparisonConfig{}
@@ -1382,8 +1384,81 @@ func r4NativeHealthzConfig(cfg *r4ComparisonConfig, answer string, left, right r
 				}}
 			}
 		}
+		if cause, _ := identifierJSONPathValue(body, "$.github.webhook_redelivery.cause"); cause != nil {
+			answerCfg.TimestampPaths["$.github.webhook_redelivery.cause"] = identifierTimestampBinding{Derived: r4NativeRedeliveryBound(left.Window, right.Window)}
+		}
 	}
 	cfg.AnswerConfigs[answer] = answerCfg
+}
+
+// r4NativeRedeliveryRetention is how far back a stack's first webhook redelivery sweep lists, from
+// its own clock as it starts (redeliver/sweep.go:36 retention and :363, at B e8e1d26b and H).
+const r4NativeRedeliveryRetention = 72 * time.Hour
+
+// r4NativeRedeliveryBoundPattern is the listing bound a failed listing of webhook deliveries names
+// (redeliver/listing.go:319 at B e8e1d26b and H), RFC3339 seconds.
+var r4NativeRedeliveryBoundPattern = regexp.MustCompile(`^list webhook deliveries since (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ): `)
+
+// r4NativeRedeliveryBound binds two webhook redelivery causes that name each side's own listing
+// bound: the left's cause with its bound put for the right's is the right's exactly, and each bound
+// is, to the second, its side's window, lWin or rWin, less r4NativeRedeliveryRetention.
+func r4NativeRedeliveryBound(lWin, rWin identifierTimeWindow) func(path string, l, r any, _ func(left, right any) error, res *identifierComparisonResult) {
+	return func(path string, l, r any, _ func(left, right any) error, res *identifierComparisonResult) {
+		lText, _ := l.(string)
+		rText, _ := r.(string)
+		lAt, rAt := r4NativeRedeliveryBoundPattern.FindStringSubmatchIndex(lText), r4NativeRedeliveryBoundPattern.FindStringSubmatchIndex(rText)
+		own := func(text string, at []int, win identifierTimeWindow) bool {
+			bound, err := time.Parse(time.RFC3339, text[at[2]:at[3]])
+			sweep := bound.Add(r4NativeRedeliveryRetention)
+			return err == nil && !sweep.Before(win.Start.Truncate(time.Second)) && !sweep.After(win.End)
+		}
+		var why string
+		switch {
+		case lAt == nil || rAt == nil:
+			why = "names no listing bound on each side"
+		case lText[:lAt[2]]+rText[rAt[2]:rAt[3]]+lText[lAt[3]:] != rText:
+			why = "differs outside its listing bound"
+		case !own(lText, lAt, lWin) || !own(rText, rAt, rWin):
+			why = "names a listing bound that is not its own window less the sweep's retention"
+		}
+		if why != "" {
+			res.differ(path+" "+why, identifierGeneratedFact("redelivery-bound", path, why, l, r))
+			return
+		}
+		res.Bindings = append(res.Bindings, identifierBindingRecord{Path: path, Kind: "redelivery-bound", Source: "each side's own window less the sweep's retention"})
+	}
+}
+
+// TestIdentifierR4NativeRedeliveryBoundIsEachSidesOwn holds a webhook redelivery cause to the
+// listing bound each side's own sweep drew (r4NativeRedeliveryBound): bounds each inside its own
+// window less the retention bind, and a bound outside its side's window, or a cause that differs
+// elsewhere, stays a difference.
+func TestIdentifierR4NativeRedeliveryBoundIsEachSidesOwn(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 21, 4, 58, 40, 0, time.UTC)
+	lWin := identifierTimeWindow{Start: at, End: at.Add(20 * time.Second)}
+	rWin := identifierTimeWindow{Start: at.Add(time.Minute), End: at.Add(80 * time.Second)}
+	cause := func(sweep time.Time, tail string) string {
+		return "list webhook deliveries since " + sweep.Add(-r4NativeRedeliveryRetention).Format(time.RFC3339) + ": GET /app/hook/deliveries?per_page=100: status 404" + tail
+	}
+	judge := func(l, r string) identifierComparisonResult {
+		var res identifierComparisonResult
+		r4NativeRedeliveryBound(lWin, rWin)("$.github.webhook_redelivery.cause", l, r, nil, &res)
+		return res
+	}
+	if res := judge(cause(at.Add(7*time.Second), ""), cause(at.Add(65*time.Second), "")); len(res.Differences) != 0 {
+		t.Fatalf("bounds each side's own sweep drew must bind: %v", res.Differences)
+	}
+	for name, right := range map[string]string{
+		"a-bound-before-its-window": cause(at.Add(10*time.Second), ""),
+		"a-bound-after-its-window":  cause(at.Add(2*time.Minute), ""),
+		"a-cause-that-differs-else": cause(at.Add(65*time.Second), " (retried)"),
+		"no-bound":                  "list webhook deliveries: status 404",
+	} {
+		if res := judge(cause(at.Add(7*time.Second), ""), right); len(res.Differences) == 0 {
+			t.Errorf("%s: the causes must differ", name)
+		}
+	}
 }
 
 // r4NativeRowText is the text left holds at a table location, false where it holds none.
@@ -2076,10 +2151,15 @@ func r4NativeCaseGitHubWorkflowAllFailures(t *testing.T, h *identifierRefusalsHa
 			}
 			answerPerms := map[string]identifierComparisonConfig{
 				"settings": {R4Permissions: []identifierR4Permission{{RuleID: "D14", Path: "$.last_error", Check: check}}},
-				"timeline": {R4Permissions: []identifierR4Permission{{RuleID: "D14", Path: "$.freshness.last_error", Check: check}}},
+				"timeline": {R4Permissions: []identifierR4Permission{
+					{RuleID: "D14", Path: "$.freshness.last_error", Check: check},
+					{RuleID: "D14", Path: "$.measures.freshness.last_error", Check: check},
+				}},
 			}
-			if mode.wantCause {
-				answerPerms["healthz"] = identifierComparisonConfig{R4Permissions: []identifierR4Permission{{RuleID: "D14", Path: "$.github.delivery_reconcile.cause", Check: check}}}
+			if body, err := decodeStrictJSON(left.obs.Answers["healthz"].Body); err == nil {
+				if cause, _ := identifierJSONPathValue(body, "$.github.delivery_reconcile.cause"); cause != nil {
+					answerPerms["healthz"] = identifierComparisonConfig{R4Permissions: []identifierR4Permission{{RuleID: "D14", Path: "$.github.delivery_reconcile.cause", Check: check}}}
+				}
 			}
 			wToB, bToH := r4ComparisonConfig{}, r4ComparisonConfig{TablePermissions: perms, AnswerConfigs: answerPerms}
 			bindReads := func(cfg *r4ComparisonConfig, l, r wfObs) {
