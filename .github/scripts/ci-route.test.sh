@@ -593,9 +593,13 @@ class Routes(unittest.TestCase):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(text)
                 path.chmod(0o755)
-            # The evaluator does not model runner-provided github.token or job.check_run_id.
-            own = {**step, "env": {name: value for name, value in (step.get("env") or {}).items()
-                                   if name not in {"GH_TOKEN", "CHECK_RUN_ID"}}}
+            # Check the real step before substituting fields the evaluator does not model.
+            runner_bindings = {"GH_TOKEN": "${{ github.token }}", "CHECK_RUN_ID": "${{ job.check_run_id }}"}
+            step_env = step.get("env") or {}
+            for name, expression in runner_bindings.items():
+                if step_env.get(name) != expression:
+                    raise AssertionError(f"select step must bind {name} to {expression}, got {step_env.get(name)!r}")
+            own = {**step, "env": {name: value for name, value in step_env.items() if name not in runner_bindings}}
             env = {**case.environment(), **evaluated_env(own, Evaluator(case.context(document))),
                    "GH_TOKEN": "fixture-token", "CHECK_RUN_ID": "97",
                    "PATH": f"{root / 'bin'}:{os.environ['PATH']}", "CALLS": str(root / "calls"),
@@ -659,6 +663,20 @@ class Routes(unittest.TestCase):
                                               f"--out {out}"])
         unread = text.replace('times=(--times "$out/live-times.json")', 'times=()')
         self.assertNotIn("--times", " ".join(self.selection_calls(document, group, select=unread, live=True)))
+        # The shell stand-ins must not hide a missing or misbound runner input.
+        for name, expression in (("GH_TOKEN", "${{ github.token }}"), ("CHECK_RUN_ID", "${{ job.check_run_id }}")):
+            for value in (None, "${{ github.event_name }}"):
+                with self.subTest(runner_input=name, workflow_value=value):
+                    changed = load(CI_TEXT)
+                    select_step = next(step for step in changed["jobs"]["targets"]["steps"]
+                                       if step.get("name") == "Select each leg's tests from the graph")
+                    self.assertEqual(select_step["env"][name], expression)
+                    if value is None:
+                        del select_step["env"][name]
+                    else:
+                        select_step["env"][name] = value
+                    with self.assertRaisesRegex(AssertionError, f"select step must bind {name} to"):
+                        self.selection_calls(changed, pull)
 
     def test_a_manifest_or_a_condition_that_disagrees_is_caught(self):
         module = targets_module()
