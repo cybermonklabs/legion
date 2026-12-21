@@ -90,6 +90,7 @@ type State struct {
 	OwnArchitect     string
 	ChildrenWait     ChildrenWait
 	ChildrenWaitedAt core.Time
+	ExplicitPlan     bool
 	OpenChildren     []OpenChild
 	Beneath          []string
 	Resting          []RestingRoot

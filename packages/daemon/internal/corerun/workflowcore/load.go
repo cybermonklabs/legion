@@ -88,6 +88,7 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	if issue.ChildrenWaitedAt != nil {
 		s.ChildrenWaitedAt = TimeOf(*issue.ChildrenWaitedAt)
 	}
+	s.ExplicitPlan = stored != nil && stored.Version.Source == record.PlanSourceOwner
 	lines := linesOf(stored)
 	for _, l := range lines {
 		task, err := c.task(ctx, tx, *issue, l)

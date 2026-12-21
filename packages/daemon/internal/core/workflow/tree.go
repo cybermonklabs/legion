@@ -91,12 +91,13 @@ func retroHoldOf(s State, t Task) (retroHold, bool) {
 	if !at {
 		return retroHold{}, false
 	}
+	childInputs := ChildrenAreTaskInputs(s.ExplicitPlan, ownPullMerged(s.PullRequest))
 	switch {
-	case len(s.Beneath) > 0:
+	case childInputs && len(s.Beneath) > 0:
 		return retroHold{code: signOffChildInWorkflow, names: strings.Join(s.Beneath, ", "), before: before}, true
 	case len(s.Resting) > 0:
 		return retroHold{code: signOffRestingRoot, names: restingNames(s.Resting), before: before}, true
-	case len(s.OpenChildren) > 0:
+	case childInputs && len(s.OpenChildren) > 0:
 		return retroHold{code: signOffChildOpen, names: openChildNames(s.OpenChildren), before: before}, true
 	}
 	return retroHold{}, false
@@ -136,18 +137,29 @@ func (st *stepping) holdRetro(ti int, t Task, hold retroHold, ended Notice) {
 	}
 }
 
-// childrenHold says whether an open Dispatch child of the issue holds t's start at its place: a
-// start of planning through accepting, or of step, out of one of them (from), on a pull request that
-// has not merged as the issue's own. An open child binds no task, so it holds the start of a plan of
-// one task alone, and a wait holds one start, so an issue that waits already holds no other.
 func (st *stepping) childrenHold(t Task, from Phase) bool {
 	s := st.s
-	merged := s.PullRequest.State == PullRequestMerged && !s.PullRequest.MergedIntoIssueBase
-	return len(s.OpenChildren) > 0 && openChildHolds(from) && openChildHolds(t.Line[t.At-1].Phase) && !merged &&
-		s.ChildrenWait.Start == "" && len(s.Tasks) <= 1
+	return len(s.OpenChildren) > 0 && OpenChildHoldsPhase(from) &&
+		ChildCanHoldStart(s.ExplicitPlan, ownPullMerged(s.PullRequest), s.ChildrenWait.Start != "", t.Line[t.At-1].Phase)
 }
 
-func openChildHolds(p Phase) bool {
+func ownPullMerged(pr PullRequest) bool {
+	return pr.State == PullRequestMerged && !pr.MergedIntoIssueBase
+}
+
+// ChildrenAreTaskInputs distinguishes default integration from the tasks in an owner plan.
+// An unbound child remains included work for issue closure in either case.
+func ChildrenAreTaskInputs(explicitPlan, ownPullMerged bool) bool {
+	return !explicitPlan && !ownPullMerged
+}
+
+// ChildCanHoldStart is the rule for a start not yet owed. The shell calls it
+// before reading open children at the remaining start doors.
+func ChildCanHoldStart(explicitPlan, ownPullMerged, waiting bool, to Phase) bool {
+	return ChildrenAreTaskInputs(explicitPlan, ownPullMerged) && !waiting && OpenChildHoldsPhase(to)
+}
+
+func OpenChildHoldsPhase(p Phase) bool {
 	switch p {
 	case Planning, Implementing, Testing, Reviewing, StepPhase, Accepting:
 		return true

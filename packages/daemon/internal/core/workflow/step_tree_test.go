@@ -135,6 +135,7 @@ func treeSequences() []sequence {
 	merged := with(testingOpen, func(s *State) { s.PullRequest.State = PullRequestMerged })
 	intoBase := with(merged, func(s *State) { s.PullRequest.MergedIntoIssueBase = true })
 	twoTasks := with(testingOpen, func(s *State) {
+		s.ExplicitPlan = true
 		s.Tasks = append(s.Tasks, Task{ID: "b", At: 1, State: TaskRunning, Line: []LineStep{{Phase: Implementing, Role: Implementer, Claim: cImplementer, Implements: true}}})
 	})
 	waitsAlready := with(testingOpen, func(s *State) {
@@ -143,6 +144,7 @@ func treeSequences() []sequence {
 	movedOn := func(start State) State {
 		return with(afterTesterPass(), func(s *State) {
 			s.PullRequest, s.OpenChildren, s.ChildrenWait = start.PullRequest, start.OpenChildren, start.ChildrenWait
+			s.ExplicitPlan = start.ExplicitPlan
 			s.Tasks = append(s.Tasks, start.Tasks[1:]...)
 		})
 	}
@@ -282,7 +284,7 @@ func treeSequences() []sequence {
 		},
 		{
 			name:    "an open Dispatch child, which binds no task, holds no start of a plan of two tasks",
-			control: "the wait reads no count of the plan's tasks",
+			control: "the wait ignores that the owner selected a plan",
 			start:   twoTasks,
 			steps:   []step{{NewReport(200, testerPass()), movedOn(twoTasks), reviewerOwed(1)}},
 		},

@@ -43,6 +43,7 @@ go_test(
         "agent_test.go",
         "applied_report_test.go",
         "carriers_test.go",
+        "child_plan_load_test.go",
         "close_holds_test.go",
         "closers_test.go",
         "completion_test.go",
