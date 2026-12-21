@@ -19,11 +19,9 @@ import (
 // The durable a real intake creates and binds takes, on a real hub, a message of every kind of
 // GitHub's lane it took before, each kind contracts.GithubTopicKinds names right after the
 // repository and with more tokens after it, a pull request's pr.<n> among them, and of the
-// subjects of the kinds a reader gets only by naming them only GitHub's Event Streams
-// merge_conflict, stream.<n>.merge_conflict, which the merge window reads (consumer generation 4):
-// none of the copies the listener publishes of a CI delivery under the ci kind,
-// ci.<event>.<action>, and no other Event Streams event. Those are stored first, so a filter that
-// took one would hand it over ahead of the kinds it takes.
+// named-only kinds it takes readiness and GitHub's Event Streams merge_conflict.
+// It takes no raw CI copies and no other Event Streams event. Those are stored first
+// so that taking one would disturb the order of the expected subjects.
 func TestTheDeliveryDurableHearsEveryGitHubKindButTheNamedOnlyKinds(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -46,7 +44,10 @@ func TestTheDeliveryDurableHearsEveryGitHubKindButTheNamedOnlyKinds(t *testing.T
 	for _, kind := range []string{"stream.7.merge_conflict", "stream.7.read", "stream.7.unwatched"} {
 		publishSubject(t, js, contracts.GithubSubject("acme", "widgets", kind))
 	}
-	wanted := []string{contracts.GithubSubject("acme", "widgets", "stream.7.merge_conflict")}
+	wanted := []string{
+		contracts.GithubSubject("acme", "widgets", "stream.7.merge_conflict"),
+		"notifications.github.acme.widgets.readiness",
+	}
 	for _, kind := range contracts.GithubTopicKinds {
 		if contracts.GithubKindNamedOnly(kind) {
 			continue
@@ -77,7 +78,7 @@ func TestTheDeliveryDurableHearsEveryGitHubKindButTheNamedOnlyKinds(t *testing.T
 		heard = append(heard, msg.Subject())
 	}
 	if !slices.Equal(heard, wanted) {
-		t.Fatalf("the durable's filters %q %q take %q, want merge_conflict and every kind but the named-only kinds, in order: %q",
+		t.Fatalf("the durable's filters %q %q take %q, want merge_conflict, readiness and every ordinary kind, in order: %q",
 			deployed.FilterSubject, deployed.FilterSubjects, heard, wanted)
 	}
 	info, err := probe.Info(t.Context())

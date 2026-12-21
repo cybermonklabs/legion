@@ -350,7 +350,7 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 	}
 	covered := repo.covered(p, o)
 	if fence != nil {
-		fence.Retry = !covered && (invalidated != nil || len(fence.Statuses) > 0)
+		fence.Retry = !covered && (invalidated != nil || o != nil && o.Rules != nil && len(fence.Statuses) > 0)
 	}
 	// The join's snapshot can predate a check settlement that committed while the
 	// facts lock was contended. Recheck its version at the write's fresh snapshot.

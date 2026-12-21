@@ -191,7 +191,8 @@ func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowReadin
 	}
 	base := p.ReadinessBase.Target.OID
 	out := &mergewindow.GitHubReadiness{Head: p.Head, BaseRef: p.BaseRef, Base: base,
-		Review: windowReadinessReview(p.ReviewDecision), Conflict: "UNKNOWN", ReadAt: started}
+		Review: windowReadinessReview(p.ReviewDecision), Conflict: "UNKNOWN", ReadAt: started,
+		NonCandidate: !repo.candidate(p)}
 	merge := p.ReadinessMerge
 	mergeMatches := merge != nil && merge.OID != "" && len(merge.Parents.Nodes) == 2 &&
 		merge.Parents.Nodes[0].OID == base && merge.Parents.Nodes[1].OID == p.Head
@@ -201,7 +202,7 @@ func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowReadin
 	if p.Mergeable == "CONFLICTING" || p.Mergeable == "MERGEABLE" && mergeMatches {
 		out.Conflict = p.Mergeable
 	}
-	if !repo.candidate(p) {
+	if out.NonCandidate {
 		return out
 	}
 	ref := repo.trunk

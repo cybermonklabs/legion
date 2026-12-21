@@ -552,19 +552,15 @@ func flatPayload(fields map[string]json.RawMessage) map[string]string {
 	return payload
 }
 
-// githubIntakeSubjects are the durable's filter subjects: every GitHub event Envoy relays, of every
-// repository, but those of the kinds a reader gets only by naming them
-// (contracts.GithubFiltersWithoutNamedOnly): the copy of each CI delivery that GitHub's lane
-// carries whole under the ci kind, the busiest kinds of the lane, and GitHub's Event Streams
-// events under the stream kind, of which it names merge_conflict alone, for the merge window
-// (applyWindow; consumer generation 4). The subscription callback uses intakeKey to identify
-// wanted messages and acknowledges messages with unhandled subjects without decoding them. route
-// decides what to do with the rest.
+// githubIntakeSubjects take the ordinary GitHub kinds for every repository, and
+// explicitly add readiness deliveries and Event Streams merge conflicts for the
+// merge window. intakeKey drops unrelated deliveries before decoding them.
 //
 // The durable uses multi-filter consumers. The server version requirement is natsversion's
 // (natsversion.FixedReleases).
 var githubIntakeSubjects = append(contracts.GithubFiltersWithoutNamedOnly(contracts.GithubTopicPrefix+"*.*"),
-	contracts.GithubTopicPrefix+"*.*.stream.*.merge_conflict")
+	contracts.GithubTopicPrefix+"*.*.stream.*.merge_conflict",
+	contracts.GithubTopicPrefix+"*.*."+contracts.GithubReadinessKind)
 
 // intakeMessageTimeout bounds how long one envelope's own handling may take -- its GitHub calls
 // (a pull request plus its commit pages, or a workflow run plus its jobs pages, each with this
@@ -658,7 +654,7 @@ func deliveryFallbackConfig(config natsgo.ConsumerConfig) natsgo.ConsumerConfig 
 // consumerGenerationKey metadata. A take-over that finds a durable of a higher generation
 // creates it again, or keeps it, with the deployed config rather than this build's
 // (takeOverConfig), so while two builds run, the older one never reverts what the newer one set.
-const consumerConfigGeneration = 4
+const consumerConfigGeneration = 5
 
 // consumerGenerationKey is the consumer metadata key that holds the generation of its config. A
 // durable without it was last created by a build before generations: generation 0.

@@ -108,12 +108,16 @@ type windowSource struct {
 // and its source names the repository and pull request its subject names, so the park records the
 // gap of that repository (parkWindowSource).
 func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[string]string, fields map[string]json.RawMessage) (windowSource, error) {
+	readinessTopic := strings.HasSuffix(envelope.Topic, "."+contracts.GithubReadinessKind)
+	if (payload["kind"] == "policy" || envelope.GithubEvent == "repository_ruleset") && !readinessTopic {
+		return windowSource{}, nil
+	}
 	if payload["kind"] == "readiness_status" || payload["kind"] == "readiness_check_run" {
 		event := "status"
 		if payload["kind"] == "readiness_check_run" {
 			event = "check_run"
 		}
-		if !strings.HasSuffix(envelope.Topic, ".repository") || (envelope.GithubEvent != "" && envelope.GithubEvent != event) {
+		if !readinessTopic || (envelope.GithubEvent != "" && envelope.GithubEvent != event) {
 			return windowSource{}, nil
 		}
 		repo, _, ok := windowSubjectOf(repos, envelope.Topic)

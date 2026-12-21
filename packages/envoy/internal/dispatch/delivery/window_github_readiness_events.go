@@ -69,12 +69,15 @@ func (f *windowReadinessFence) apply(o *mergewindow.GitHubReadiness, dismissed m
 		if want.SHA != o.Head && o.MergeCommit != "" && want.SHA != o.MergeCommit {
 			continue // the validated replacement has its own, unrelated checks
 		}
-		if !want.requiredBy(o.Rules) {
+		if o.Rules != nil && !want.requiredBy(o.Rules, nil, nil) {
 			continue
 		}
 		// Keep the watermark at this immutable commit even after a matching read.
 		// A later replica can still answer with an older run or status.
 		remaining = append(remaining, want)
+		if o.Rules == nil {
+			continue // the next verified rules read will decide whether this check applies
+		}
 		if want.SHA == o.Head {
 			if !want.answeredBy(head) {
 				o.HeadChecks = nil
@@ -86,12 +89,12 @@ func (f *windowReadinessFence) apply(o *mergewindow.GitHubReadiness, dismissed m
 	f.Statuses = remaining
 }
 
-func (s windowReadinessStatus) requiredBy(rules *mergewindow.GitHubReadinessRules) bool {
-	if rules == nil {
-		return true
+func (s windowReadinessStatus) requiredBy(rules *mergewindow.GitHubReadinessRules, required []string, apps map[string][]int64) bool {
+	if rules != nil {
+		required, apps = rules.Required, rules.Checks.CheckApps
 	}
-	pins := rules.Checks.CheckApps[s.Context]
-	return slices.Contains(rules.Required, s.Context) && (s.Run == 0 || len(pins) == 0 || slices.Contains(pins, s.App))
+	pins := apps[s.Context]
+	return slices.Contains(required, s.Context) && (s.Run == 0 || len(pins) == 0 || slices.Contains(pins, s.App))
 }
 
 func (s windowReadinessStatus) answeredBy(set *mergewindow.GitHubReadinessChecks) bool {
@@ -191,22 +194,53 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 		if err := recordReadinessPolicy(ctx, tx, source); err != nil {
 			return err
 		}
-	case "status", "unread":
+	case "status":
+		// Read the policy barrier and take the facts lock in the same order as a
+		// policy delivery. The lock covers only this database transaction.
+		if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock_shared(`+readinessPolicyLockKey+`)`, source.repo); err != nil {
+			return err
+		}
+	case "unread":
 	default:
 		return nil
 	}
 	if number == 0 && kind != "push" && kind != "policy" && kind != "status" {
 		return nil
 	}
-	rows, err := tx.Query(ctx, `select f.number, f.head_sha, f.github_readiness, f.github_readiness_fence, c.settlement
+	// A check can race the first observation of a new head. Rules recorded for
+	// the previous head cannot decide whether that delivery belongs to a candidate.
+	rows, err := tx.Query(ctx, `select f.number, f.head_sha, v.observation, f.github_readiness_fence, c.settlement,
+			proof.verified,
+			case when proof.bootstrap then w.required_checks end,
+			case when proof.bootstrap then w.required_check_apps end
 		from pull_request_window_facts f
 		left join pull_request_window_checks c on c.repo = f.repo and c.number = f.number and c.head_sha = f.head_sha
+		cross join lateral (
+			select f.github_readiness->>'head' as head,
+				coalesce(f.github_readiness->>'merge_commit', f.github_readiness->'merge_checks'->>'commit') as merge_commit
+		) as seen
+		cross join lateral (select case when $5 = '' or $4 in (seen.head, seen.merge_commit)
+			then f.github_readiness end as observation) v
+		left join merge_window_repositories w on $5 <> '' and w.repo = f.repo
+		cross join (
+			select max(recorded_at) as at from merge_window_readiness_policy_fences
+			where repo = $1 and $5 <> ''
+		) witness
+		cross join lateral (
+			select coalesce(v.observation->'rules'->>'ref' = w.default_branch and
+				((v.observation->'rules'->>'policy_at')::timestamptz is not distinct from witness.at), false) as verified,
+				(f.github_readiness is null and witness.at is null and w.merge_queue is not null and exists (
+					select from pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number
+					and h.head_sha = f.head_sha and h.base_ref = w.default_branch and h.state = 'open'
+				)) as bootstrap
+		) proof
 		where f.repo = $1 and ($2 = 0 or f.number = $2)
 		and ($3 = '' or f.github_readiness->>'base_ref' = $3)
-		and ($4 = '' or f.head_sha = $4 or f.github_readiness->>'head' = $4
-			or coalesce(f.github_readiness->>'merge_commit', f.github_readiness->'merge_checks'->>'commit') = $4)
-		and ($5 = '' or f.github_readiness->'rules' is null or f.github_readiness->'rules' = 'null'::jsonb
-			or f.github_readiness->'rules'->'required' ? $5)
+		and ($4 = '' or $4 in (f.head_sha, seen.head, seen.merge_commit))
+		and ($5 = '' or (v.observation->>'non_candidate' is distinct from 'true' and
+			case when proof.verified then v.observation->'rules'->'required' ? $5
+				when proof.bootstrap then $5 = any(w.required_checks)
+				else true end))
 		order by f.number for update of f`, source.repo, number, branch, sha, contextName)
 	if err != nil {
 		return err
@@ -217,10 +251,13 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 		o          *mergewindow.GitHubReadiness
 		f          *windowReadinessFence
 		settlement []byte
+		verified   bool
+		required   []string
+		apps       map[string][]int64
 	}
 	found, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (held, error) {
 		var h held
-		err := row.Scan(&h.number, &h.head, &h.o, &h.f, &h.settlement)
+		err := row.Scan(&h.number, &h.head, &h.o, &h.f, &h.settlement, &h.verified, &h.required, &h.apps)
 		return h, err
 	})
 	if err != nil {
@@ -240,7 +277,7 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 			if h.o != nil {
 				h.head = h.o.Head
 			}
-			if h.f == nil {
+			if h.f == nil || kind == "status" && h.o == nil && h.f.Head != h.head {
 				h.f = &windowReadinessFence{Head: h.head}
 			}
 		}
@@ -259,6 +296,7 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 			}
 			if h.o != nil {
 				h.o.Review = ""
+				h.o.NonCandidate = false // review evidence no longer establishes ineligibility
 			}
 		case "policy":
 			if h.o != nil {
@@ -271,18 +309,22 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 			h.o.HeadChecks = nil
 		case "status":
 			s := *source.readinessStatus
-			if h.o != nil {
-				checks := h.o.HeadChecks
+			var rules *mergewindow.GitHubReadinessRules
+			var checks *mergewindow.GitHubReadinessChecks
+			if h.verified {
+				rules, checks = h.o.Rules, h.o.HeadChecks
 				if s.SHA != h.head {
 					checks = h.o.MergeChecks
 				}
-				if !s.requiredBy(h.o.Rules) {
-					continue
-				}
-				// A later replica can regress even if the answer we hold already
-				// reflects this event. Keep the watermark without masking that answer.
-				invalidate = !s.answeredBy(checks)
 			}
+			known := h.verified || h.required != nil
+			if known && !s.requiredBy(rules, h.required, h.apps) {
+				continue
+			}
+			// A later replica can regress even if the answer we hold already
+			// reflects this event. Keep the watermark without masking that answer.
+			// Without rule proof, retain the delivery but do not wake the repair lane.
+			invalidate = known && !s.answeredBy(checks)
 			at := slices.IndexFunc(h.f.Statuses, func(h windowReadinessStatus) bool {
 				return h.SHA == s.SHA && h.Context == s.Context && h.App == s.App
 			})
@@ -308,10 +350,12 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 			h.f.Base = expectedBase
 			if h.o != nil {
 				h.o.Conflict, h.o.MergeChecks = "UNKNOWN", nil
+				h.o.NonCandidate = false
 			}
 		default:
 			if h.o != nil {
 				h.o.Conflict, h.o.Review, h.o.HeadChecks, h.o.MergeChecks = "UNKNOWN", "", nil, nil
+				h.o.NonCandidate = false
 			}
 		}
 		if _, err := tx.Exec(ctx, `update pull_request_window_facts set github_readiness = $3, github_readiness_fence = $4,

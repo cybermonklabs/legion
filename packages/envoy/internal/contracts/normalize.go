@@ -80,7 +80,7 @@ func GithubReadinessEnvelope(input GithubEnvelopeInput) (Envelope, bool) {
 	if item.Payload == "" || owner == "unknown" || repo == "unknown" {
 		return Envelope{}, false
 	}
-	item.Topic = GithubSubject(owner, repo, GitHubAuthorityKindRepository)
+	item.Topic = GithubSubject(owner, repo, GithubReadinessKind)
 	if input.Event == "repository_ruleset" && input.Raw != nil {
 		item.GithubEvent, item.GithubBody = input.Event, string(input.Raw)
 	}
@@ -835,12 +835,12 @@ const githubDefaultBranchKind = "default_branch"
 
 // GithubTopicKinds are the tokens that follow a GitHub topic's owner and name, sorted: every kind
 // and parent kind the two tables name, githubMentionKind, githubJobKind, githubDefaultBranchKind
-// and githubStreamKind (the push, workflow and checks topics begin `push`, `workflow` and `pr`). A
+// and the stream and readiness kinds (push, workflow and checks begin `push`, `workflow` and `pr`). A
 // token there that is none of these is not a GitHub topic kind.
 var GithubTopicKinds = githubTopicKinds()
 
 func githubTopicKinds() []string {
-	kinds := []string{githubMentionKind, githubJobKind, githubDefaultBranchKind, githubStreamKind}
+	kinds := []string{githubMentionKind, githubJobKind, githubDefaultBranchKind, githubStreamKind, GithubReadinessKind}
 	for _, kind := range githubEventKinds {
 		kinds = append(kinds, kind)
 	}
@@ -862,10 +862,9 @@ func GithubFiltersWithoutCI(prefix string) []string {
 }
 
 // GithubFiltersWithoutNamedOnly are the filter subjects of a reader of every GitHub subject under
-// prefix but those of the kinds a subscriber gets only by naming them (githubKindsNamedOnly): the
-// CI copies, which carry each CI delivery's body whole, the busiest subjects of the lane, and the
-// Event Streams events, which a reader that does not decode them would give up. prefix is as
-// GithubFiltersWithoutCI's. A reader that filters on prefix.> instead takes both.
+// prefix but those of the kinds a reader gets only by naming them (githubKindsNamedOnly):
+// CI copies, Event Streams events, and the merge window's readiness deliveries.
+// Prefix is as in GithubFiltersWithoutCI.
 func GithubFiltersWithoutNamedOnly(prefix string) []string {
 	return githubFiltersWithout(prefix, githubKindsNamedOnly)
 }

@@ -8,11 +8,15 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -100,6 +104,55 @@ func TestReadinessFenceRejectsAStalePolicyResponseStartedAfterDelivery(t *testin
 	fake.readinessBranchRules = []any{readinessBranchRule("ci-new")}
 	if err := r.sweepGitHubReadiness(ctx); err != nil || readGitHubReadinessTest(t, r)["rules"] == nil {
 		t.Fatalf("a branch read reflecting the webhook did not restore the rules: %v", err)
+	}
+}
+
+func TestReadinessFenceKeepsNewRequiredRunsUntilPolicyIsVerified(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, oldContext string
+		oldApp           int
+	}{
+		{"changed_context", "ci-old", 15368},
+		{"changed_app", "ci-new", 12345},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			r, fake := newReadinessTestReconcile(t)
+			p := readinessTestPull("MERGEABLE", "base")
+			p["readinessHead"] = readinessCheckRollup("head-7", "ci-new", "COMPLETED", "SUCCESS", 100)
+			fake.pulls = []map[string]any{p}
+			oldRule := readinessBranchRule(tc.oldContext)
+			oldCheck := oldRule["parameters"].(map[string]any)["required_status_checks"].([]any)[0].(map[string]any)
+			oldCheck["integration_id"] = tc.oldApp
+			fake.readinessBranchRules = []any{oldRule}
+			primeReadiness(t, r)
+			in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
+			if _, err := in.route(ctx, nil, readinessPolicy(t, "ci-new")); err != nil {
+				t.Fatal(err)
+			}
+			// The ordinary rules cache remains old: no ordinary reconcile runs between
+			// the policy delivery, this check delivery and the next readiness sweep.
+			if _, err := in.route(ctx, nil, readinessQueuedRun(t, 123, "ci-new", 15368)); err != nil {
+				t.Fatal(err)
+			}
+			fake.readinessBranchRules = []any{readinessBranchRule("ci-new")}
+			err := r.sweepGitHubReadiness(ctx)
+			got := readGitHubReadinessTest(t, r)
+			if !errors.Is(err, errReadinessIncomplete) || got["rules"] == nil || got["head_checks"] != nil {
+				t.Fatalf("the verified policy accepted the old success instead of the queued run: rules=%v checks=%v err=%v",
+					got["rules"], got["head_checks"], err)
+			}
+			p["readinessHead"] = readinessCheckRollup("head-7", "ci-new", "QUEUED", "", 123)
+			if _, err := r.refreshGitHubReadiness(ctx); err != nil {
+				t.Fatal(err)
+			}
+			checks, _ := readGitHubReadinessTest(t, r)["head_checks"].(map[string]any)
+			runs, _ := checks["contexts"].([]any)
+			if len(runs) != 1 || runs[0].(map[string]any)["run"] != float64(123) {
+				t.Fatalf("the read did not record the required queued run: %v", checks)
+			}
+		})
 	}
 }
 
@@ -296,4 +349,155 @@ func TestReadinessFenceUsesCheckRunIngressBeforeSettlement(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestReadinessFenceSkipsCheckTrafficOnNonCandidates(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	p := readinessTestPull("MERGEABLE", "base")
+	p["reviewDecision"] = "REVIEW_REQUIRED"
+	fake.pulls = []map[string]any{p}
+	fake.readinessBranchRules = []any{readinessBranchRule("pr-title")}
+	primeReadiness(t, r)
+	in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
+	for i := range 50 {
+		name := "pr-title"
+		if i%2 == 0 {
+			name = fmt.Sprintf("optional-%d", i)
+		}
+		if _, err := in.route(ctx, nil, readinessQueuedRun(t, i+1, name, 15368)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var repairReads int
+	fake.readinessQueryTime = func(_, query string) {
+		if strings.Contains(query, "p0:pullRequest") {
+			repairReads++
+		}
+	}
+	if _, err := r.refreshGitHubReadiness(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var invalidated *time.Time
+	var watermarks int
+	if err := r.pool.QueryRow(ctx, `select github_readiness_invalidated_at,
+		coalesce(jsonb_array_length(github_readiness_fence->'statuses'), 0) from pull_request_window_facts
+		where repo='acme/widgets' and number=7`).Scan(&invalidated, &watermarks); err != nil {
+		t.Fatal(err)
+	}
+	if invalidated != nil || watermarks != 0 || repairReads != 0 {
+		t.Fatalf("non-candidate check traffic left invalidation=%v, watermarks=%d, repair reads=%d; want none", invalidated, watermarks, repairReads)
+	}
+}
+
+func TestReadinessFenceKeepsUnreadCandidateChecksWithoutSchedulingRepair(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	fake.readinessBranchRules = []any{readinessBranchRule("pr-title")}
+	primeReadiness(t, r)
+	if _, err := r.pool.Exec(ctx, `update pull_request_window_facts
+		set github_readiness = jsonb_set(github_readiness, '{rules}', 'null')
+		where repo='acme/widgets' and number=7`); err != nil {
+		t.Fatal(err)
+	}
+	in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
+	for _, e := range []*contracts.Envelope{
+		readinessQueuedRun(t, 31, "optional", 15368),
+		readinessQueuedRun(t, 32, "pr-title", 12345),
+		readinessQueuedRun(t, 33, "pr-title", 15368),
+	} {
+		if _, err := in.route(ctx, nil, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var invalidated *time.Time
+	var statuses []windowReadinessStatus
+	if err := r.pool.QueryRow(ctx, `select github_readiness_invalidated_at, github_readiness_fence->'statuses'
+		from pull_request_window_facts where repo='acme/widgets' and number=7`).Scan(&invalidated, &statuses); err != nil {
+		t.Fatal(err)
+	}
+	if invalidated != nil || len(statuses) != 3 {
+		t.Fatalf("unread candidate rules gave invalidation=%v, statuses=%+v; want every delivery kept without invalidation", invalidated, statuses)
+	}
+	fake.readinessQueryTime = func(_, query string) {
+		if strings.Contains(query, "p0:pullRequest") {
+			t.Error("checks under unread rules scheduled a repair")
+		}
+	}
+	if _, err := r.refreshGitHubReadiness(ctx); err != nil {
+		t.Fatal(err)
+	}
+	fake.readinessQueryTime = nil
+	if err := r.sweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) {
+		t.Fatalf("the verified rules did not mask the check result pending run 33: %v", err)
+	}
+	if err := r.pool.QueryRow(ctx, `select github_readiness_fence->'statuses'
+		from pull_request_window_facts where repo='acme/widgets' and number=7`).Scan(&statuses); err != nil {
+		t.Fatal(err)
+	}
+	if len(statuses) != 1 || statuses[0].Run != 33 {
+		t.Fatalf("verified candidate rules retained %+v; want only the required run from the pinned App", statuses)
+	}
+}
+
+func TestReadinessFenceUsesRepositoryRulesBeforeFirstObservation(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	fake.readinessBranchRules = []any{readinessBranchRule("pr-title")}
+	if err := r.Pass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
+	for _, e := range []*contracts.Envelope{
+		readinessQueuedRun(t, 31, "optional", 15368),
+		readinessQueuedRun(t, 32, "pr-title", 12345),
+		readinessQueuedRun(t, 33, "pr-title", 15368),
+	} {
+		if _, err := in.route(ctx, nil, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var observed bool
+	var statuses []windowReadinessStatus
+	if err := r.pool.QueryRow(ctx, `select github_readiness is not null, github_readiness_fence->'statuses'
+		from pull_request_window_facts where repo='acme/widgets' and number=7`).Scan(&observed, &statuses); err != nil {
+		t.Fatal(err)
+	}
+	if observed || len(statuses) != 1 || statuses[0].Run != 33 {
+		t.Fatalf("bootstrap evidence: observed=%t statuses=%+v; want only the pinned required run before the first observation", observed, statuses)
+	}
+}
+
+func TestIntakeAcceptsReadinessOnItsOwnRepositoryLane(t *testing.T) {
+	t.Parallel()
+	e := readinessQueuedRun(t, 31, "pr-title", 15368)
+	raw, err := json.Marshal(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const topic = "notifications.github.acme.widgets.readiness"
+	msg := &natsgo.Msg{Subject: topic, Data: raw}
+	key, _, wanted := intakeKey(msg, []string{"acme/widgets"}, nil)
+	if !wanted || key != "readiness acme/widgets" || e.Topic != topic {
+		t.Fatalf("readiness publication=%q, intake key=%q, wanted=%t; want the dedicated repository readiness lane", e.Topic, key, wanted)
+	}
+	if _, _, wanted := intakeKey(msg, []string{"acme/other"}, nil); wanted {
+		t.Fatal("the readiness intake accepted a delivery for a repository it does not read")
+	}
+}
+
+func readinessQueuedRun(t *testing.T, id int, name string, app int) *contracts.Envelope {
+	t.Helper()
+	body := map[string]any{"action": "created", "repository": map[string]any{"full_name": "acme/widgets"},
+		"check_run": map[string]any{"id": id, "name": name, "status": "queued", "head_sha": "head-7", "app": map[string]any{"id": app}}}
+	e, ok := contracts.GithubReadinessEnvelope(contracts.GithubEnvelopeInput{Event: "check_run", Delivery: fmt.Sprintf("check-%d", id), Body: body})
+	if !ok {
+		t.Fatal("the check run had no readiness envelope")
+	}
+	return &e
 }

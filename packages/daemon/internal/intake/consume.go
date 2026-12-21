@@ -2121,9 +2121,8 @@ const githubHearsNoRepository = "notifications.github.-.-"
 
 // githubFilters are the GitHub consumer's filters of repositories: for each, every kind of GitHub's
 // lane under the repository's prefix but those the daemon gets only by naming them
-// (subjectforms.GithubFiltersWithoutNamedOnly): the copies of CI deliveries, which carry each CI
-// delivery's body whole and of which no fact of the daemon reads one, and GitHub's Event Streams
-// events, which this build decodes none of and would give up.
+// (subjectforms.GithubFiltersWithoutNamedOnly): CI copies, GitHub Event Streams
+// and merge window readiness, none of which the daemon uses.
 func githubFilters(repositories []ghrepo.Repository) []string {
 	if len(repositories) == 0 {
 		return []string{githubHearsNoRepository}

@@ -38,8 +38,7 @@ func CanonicalRole(role string) (project, name string, legacy bool) {
 
 // GithubFiltersWithoutNamedOnly is contracts.GithubFiltersWithoutNamedOnly: the filter subjects of
 // a reader of every GitHub subject under prefix, a repository's subject prefix, but the kinds a
-// subscriber gets only by naming them, the copies of CI deliveries
-// (notifications.github.<owner>.<repo>.ci.>) and GitHub's Event Streams events (….stream.>).
+// subscriber gets only by naming them: CI copies, GitHub Event Streams and merge window readiness.
 func GithubFiltersWithoutNamedOnly(prefix string) []string {
 	return contracts.GithubFiltersWithoutNamedOnly(prefix)
 }

@@ -59,6 +59,7 @@ func TestTheGitHubConsumerHearsEveryGoldenSubjectButTheCICopies(t *testing.T) {
 		for _, kind := range []string{"workflow_job.completed", "workflow_run.requested", "check_run.created", "check_suite.completed", "status.success", "merge_group.checks_requested", "pull_request.enqueued"} {
 			publish(t, js, GitHubRepositoryPrefix(repository)+".ci."+kind, []byte(`{}`))
 		}
+		publish(t, js, GitHubRepositoryPrefix(repository)+".readiness", []byte(`{}`))
 	}
 	for _, subject := range wanted {
 		publish(t, js, subject, []byte(`{}`))
@@ -77,7 +78,7 @@ func TestTheGitHubConsumerHearsEveryGoldenSubjectButTheCICopies(t *testing.T) {
 		heard = append(heard, msg.Subject())
 	}
 	if !slices.Equal(heard, wanted) {
-		t.Fatalf("the GitHub consumer of %v handed over %q, want every golden subject but no CI copy, in order: %q", repositories, heard, wanted)
+		t.Fatalf("the GitHub consumer of %v handed over %q, want every golden subject but no CI copy or readiness event, in order: %q", repositories, heard, wanted)
 	}
 	if info := consumerInfo(t, stream, githubConsumerName(spec.Project)); info.NumPending != 0 {
 		t.Fatalf("the GitHub consumer leaves %d messages pending past the goldens, want none", info.NumPending)
@@ -101,7 +102,7 @@ func TestTheDaemonHearsNoStream(t *testing.T) {
 			t.Errorf("the daemon's GitHub filters of %s hold %s", repository, filter)
 		}
 	}
-	for _, subject := range []string{prefix + ".stream.7.merge_conflict", prefix + ".stream.7.read", prefix + ".stream.7.unwatched", prefix + ".ci.workflow_job.completed"} {
+	for _, subject := range []string{prefix + ".stream.7.merge_conflict", prefix + ".stream.7.read", prefix + ".stream.7.unwatched", prefix + ".ci.workflow_job.completed", prefix + ".readiness"} {
 		if filtersTake(filters, subject) {
 			t.Errorf("the daemon's GitHub filters of %s take %s", repository, subject)
 		}
