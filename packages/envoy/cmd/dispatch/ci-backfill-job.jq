@@ -76,7 +76,7 @@ def set: with_entries(select(.value != null));
             volumeMounts: $mounts,
             securityContext: .securityContext
           } | set)],
-          volumes: [$app.volumes[]? | select(.name as $name | any($mounts[]; .name == $name))]
+          volumes: []
         } | set)
       }
     }
