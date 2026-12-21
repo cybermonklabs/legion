@@ -235,12 +235,15 @@ func TestTheJoinsConflictsReachTheGenerationTheRunGoesOnAt(t *testing.T) {
 	})
 }
 
-// The end of the join applies under the lock every fact applies under, not merely again: a later
-// version whose fact holds that lock when the row comes to apply it is the version the end of the
-// join reads, so the row waits for the fact's commit, and its end changes nothing, since the task
-// no longer waits for that join; the row of the task's next join joins the needs the task holds
-// then. An end read beside the lock would read the version the fact has
-// not committed yet, and write c's conflict onto a task that no longer needs c.
+// The end of the join applies under the lock every fact applies under, not merely again: a
+// re-admission whose fact holds that lock when the row comes to apply its end is the record the end
+// reads, so the row waits for the fact's commit, and its end, of the generation the issue left,
+// changes nothing at either generation; the row of the join the carried task waits for at the new
+// generation then records what that join finds. An end read beside the lock would read the
+// generation the fact has not left yet, and write c's conflict onto task d there. The fact is a
+// re-admission because a later version cannot change the needs of a running task
+// (plan.RunningChange), so a re-admission is the fact that can land while such a task's join row
+// is out.
 func TestTheJoinsConflictsAreJudgedUnderTheFactLock(t *testing.T) {
 	t.Parallel()
 	held := make(chan pgx.Tx, 1)
@@ -295,10 +298,18 @@ func TestTheJoinsConflictsAreJudgedUnderTheFactLock(t *testing.T) {
 				generation, got, taskBranchIssue.Generation)
 		}
 	}
-	rig.run(t, "d")
-	d := rig.task(t, "d")
-	if d.PlanVersion != 2 || !slices.Equal(d.Needs, []string{"a"}) || len(d.JoinConflicts) != 0 {
-		t.Fatalf("task d after the row's next run = version %d, needs %v, join conflicts %v; want version 2, needs [a], none", d.PlanVersion, d.Needs, d.JoinConflicts)
+	next := taskBranchIssue.Generation + 1
+	row, err = rig.queueAt(next, "d")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rig.execute(row); err != nil {
+		t.Fatalf("execute the branch row of task d at generation %d: %v", next, err)
+	}
+	d := rig.taskAt(t, next, "d")
+	if !slices.Equal(d.Needs, []string{"a", "c"}) || !slices.Equal(d.JoinConflicts, []string{"c"}) {
+		t.Fatalf("task d at generation %d after its own row = needs %v, join conflicts %v; want needs [a c] and the conflict of c, whose work its branch lacks",
+			next, d.Needs, d.JoinConflicts)
 	}
 	if head := rig.github.Head(t, d.BranchOf(taskBranchIssue.Key)); head != a {
 		t.Fatalf("task d's branch stands at %q, want task a's head %s", head, a)
