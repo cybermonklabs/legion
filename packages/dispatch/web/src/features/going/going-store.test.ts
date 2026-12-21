@@ -255,10 +255,8 @@ test("Open in panel sends the words once and moves the pending conversation to t
     });
     expect(hook.result.current.panel.place).toBe("side");
     expect(hook.result.current.panel.starting?.words).toBe("Watch the moons");
-    await act(async () => {
-      start.resolve(Response.json(record("first", "Watch the moons")));
-      await waitFor(() => expect(newestRun()?.frames.state).toBe("done"));
-    });
+    await act(async () => start.resolve(Response.json(record("first", "Watch the moons"))));
+    await waitFor(() => expect(newestRun()?.frames.state).toBe("done"));
     expect(hook.result.current.panel.conversation).toEqual(["first"]);
     expect(posts).toEqual([
       { context: CONTEXT, level: "standard", line: "ask", words: "Watch the moons" },
