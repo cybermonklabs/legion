@@ -314,6 +314,7 @@ def ci_run_targets():
             "ci-targets/gate.py",
             "ci-targets/gate.sh",
             "ci-targets/pr-state.sh",
+            "ci-targets/select.sh",
             "ci-targets/targets.py",
             "gh-read.sh",
             "leg_selection.py",
@@ -358,6 +359,18 @@ def ci_run_targets():
             "ci-targets/gate.sh",
             "ci-targets/pr-state.sh",
             "gh-read.sh",
+        ],
+    )
+
+    # The live test times (live-times.sh): fetch's choice of the newest table of a run on main and
+    # its fallbacks, and fold's runs, their order and the runs it leaves out, over a stand-in gh
+    # and a stand-in bazel.
+    harness_test(
+        name = "ci_live_times_test",
+        src = "ci-targets/live-times.test.sh",
+        data = [
+            "ci-targets/live-times.sh",
+            "test-lib.sh",
         ],
     )
 
