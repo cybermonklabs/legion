@@ -200,6 +200,7 @@
       "Cores.Workflow.Faults.RoundOnlyGate",
       "Cores.Workflow.Faults.ReturnKeepsState",
       "Cores.Workflow.Faults.HoldReasonDropped",
+      "Cores.Workflow.Faults.CommentAppDecides",
       "Cores.Workflow.RoundMembers",
       "Cores.Workflow.Witnesses.RoundMembers",
       "Cores.Workflow.Faults.SharesOutsideRound",
@@ -8468,6 +8469,26 @@
       "test": "TestLean_Faults_HoldReasonDropped_control_here"
     },
     {
+      "name": "Workflow.Faults.CommentAppDecides.fires",
+      "module": "Cores.Workflow.Faults.CommentAppDecides",
+      "test": "TestLean_Faults_CommentAppDecides_fires"
+    },
+    {
+      "name": "Workflow.Faults.CommentAppDecides.refutes",
+      "module": "Cores.Workflow.Faults.CommentAppDecides",
+      "test": "TestLean_Faults_CommentAppDecides_refutes"
+    },
+    {
+      "name": "Workflow.Faults.CommentAppDecides.control",
+      "module": "Cores.Workflow.Faults.CommentAppDecides",
+      "test": "TestLean_Faults_CommentAppDecides_control"
+    },
+    {
+      "name": "Workflow.Faults.CommentAppDecides.control_here",
+      "module": "Cores.Workflow.Faults.CommentAppDecides",
+      "test": "TestLean_Faults_CommentAppDecides_control_here"
+    },
+    {
       "name": "Workflow.UnmergedHeads.unmergedHeads_lists_held",
       "module": "Cores.Workflow.UnmergedHeads",
       "test": "TestLean_UnmergedHeads_unmergedHeads_lists_held"
@@ -12607,6 +12628,16 @@
       "test": "TestLean_Faults_HoldReasonDropped_refutes",
       "valid": "Workflow.Faults.HoldReasonDropped.control",
       "valid_test": "TestLean_Faults_HoldReasonDropped_control"
+    },
+    {
+      "id": "comment-reviews-app-decides",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.CommentAppDecides",
+      "refutes": "Workflow.Faults.CommentAppDecides.CommentReviewsDecide",
+      "witness": "Workflow.Faults.CommentAppDecides.refutes",
+      "test": "TestLean_Faults_CommentAppDecides_refutes",
+      "valid": "Workflow.Faults.CommentAppDecides.control",
+      "valid_test": "TestLean_Faults_CommentAppDecides_control"
     },
     {
       "id": "last-rerun-idles",

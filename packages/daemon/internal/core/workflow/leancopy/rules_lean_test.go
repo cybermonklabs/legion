@@ -2802,6 +2802,28 @@ func TestLean_Faults_HoldReasonDropped_control_here(t *testing.T) {
 	faultsHoldReasonDropped.Check(t, "Workflow.Faults.HoldReasonDropped.control_here")
 }
 
+var faultsCommentAppDecides = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.CommentAppDecides",
+	"Workflow.Faults.CommentAppDecides.fires",
+	"Workflow.Faults.CommentAppDecides.refutes",
+	"Workflow.Faults.CommentAppDecides.control",
+	"Workflow.Faults.CommentAppDecides.control_here")
+
+func TestLean_Faults_CommentAppDecides_fires(t *testing.T) {
+	faultsCommentAppDecides.Check(t, "Workflow.Faults.CommentAppDecides.fires")
+}
+
+func TestLean_Faults_CommentAppDecides_refutes(t *testing.T) {
+	faultsCommentAppDecides.Check(t, "Workflow.Faults.CommentAppDecides.refutes")
+}
+
+func TestLean_Faults_CommentAppDecides_control(t *testing.T) {
+	faultsCommentAppDecides.Check(t, "Workflow.Faults.CommentAppDecides.control")
+}
+
+func TestLean_Faults_CommentAppDecides_control_here(t *testing.T) {
+	faultsCommentAppDecides.Check(t, "Workflow.Faults.CommentAppDecides.control_here")
+}
+
 var faultsNoPullRefused = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.NoPullRefused",
 	"Workflow.Faults.NoPullRefused.facts",
 	"Workflow.Faults.NoPullRefused.controls",
