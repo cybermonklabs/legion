@@ -50,7 +50,7 @@ func TestK3TradesByDispatchState(t *testing.T) {
 			}
 			switch r.URL.Path {
 			case "/api/v1/access/person":
-				_ = json.NewEncoder(w).Encode(map[string]string{"person": person, "member_kind": kind})
+				_ = json.NewEncoder(w).Encode(map[string]string{"person": person, "member_kind": kind, "member_kind_as_of": "2026-11-16T00:00:05Z"})
 			case "/api/v1/projects/ACC/membership":
 				_ = json.NewEncoder(w).Encode(map[string]any{"project": "ACC", "visibility": "private", "person": person, "member_kind": kind, "visible": true})
 			default:

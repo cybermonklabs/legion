@@ -176,11 +176,11 @@ var (
 	// could not be asked for: the list is allowed, but unchecked, so the caller that goes on to
 	// mint or enroll logs that it did so. It wraps the failure it stands for.
 	ErrUnchecked = errors.New("projectaccess: dispatch could not be asked, so the empty list is allowed unchecked")
-	// ErrNoHeldField is Person's answer for a person whose answer from Dispatch has no held
-	// field: a Dispatch older than the hold of refused people. It is a failure to ask and never
-	// read as not held, since during a roll such a Dispatch cannot say whether a newer one holds
-	// the person.
+	// ErrNoHeldField tells the gate to use the last kept hold. An older Dispatch sends no
+	// member_kind_as_of; a Dispatch that cannot read the hold leaves out held.
 	ErrNoHeldField = errors.New("projectaccess: dispatch's answer for a person names no held")
+	// ErrNoMemberKindTime distinguishes the older Dispatch answer within ErrNoHeldField.
+	ErrNoMemberKindTime = errors.New("projectaccess: dispatch's answer for a person names no member_kind_as_of")
 	// errUnavailable is a status that says Dispatch is not answering now (Unanswered): a 408 or a
 	// 429, whatever its body names (RFC 9110 section 15.5.9, RFC 6585 section 4: the request was
 	// not taken in time, or is to be made later); a 502, 503 or 504 whose body names no code of

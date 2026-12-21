@@ -33,16 +33,16 @@ func (c *Client) failureTTL() time.Duration {
 	return failureTTL
 }
 
-// cachedPerson is one answer of the person route: the member kind as Dispatch answered it, held
-// as Dispatch answered it (nil for an answer with no held field, from a Dispatch older than the
-// hold), the as_of it answered with (zero when it named none), the not_held_until it answered with
-// (zero when it named none), and when it was asked.
+// cachedPerson keeps each fact with its own Dispatch database time. A missing member-kind time
+// identifies an older Dispatch; with that time present, a missing held field means Dispatch
+// could not read the hold. at records when the broker asked.
 type cachedPerson struct {
-	kind  string
-	held  *bool
-	asOf  time.Time
-	until time.Time
-	at    time.Time
+	kind     string
+	kindAsOf time.Time
+	held     *bool
+	asOf     time.Time
+	until    time.Time
+	at       time.Time
 }
 
 // failedRead is a read of the person route that failed, and when the failure came back.
@@ -89,11 +89,11 @@ func cachedOnly(ctx context.Context) bool {
 }
 
 // MemberKind is the person's member kind, from the cached person answer while it is younger than
-// CacheTTL, unless ctx is one Fresh made, whether or not that answer has held (Person), so a
-// Dispatch older than the hold still answers it: one of MemberFull, MemberRestricted and
-// MemberNone. Any other answer, an empty one included, is ErrUnknownMemberKind naming it; such an
-// answer is read for failureTTL from when it was asked, as a failure would be, and asked again
-// after, so a Dispatch that starts answering a kind the broker knows is read soon.
+// CacheTTL, unless ctx is one Fresh made. It reads the live kind from an older Dispatch that
+// sends no member_kind_as_of, and from one that read the kind but not the hold: one of MemberFull,
+// MemberRestricted and MemberNone. Any other answer, an empty one included, is ErrUnknownMemberKind
+// naming it; such an answer is cached for failureTTL from when it was asked, so a Dispatch that
+// starts answering a kind the broker knows is read soon.
 //
 // Reads of one person in flight together, MemberKind's and Person's alike, share one call to
 // Dispatch, which runs on none of their contexts, so a reader that gives up ends only its own
@@ -172,11 +172,12 @@ type PersonAnswer struct {
 // time its answer rests on, and the deadline an IAP deployment's Dispatch puts on a not-held
 // answer, as Dispatch spelled it. It reads the cached person answer MemberKind reads, while it is
 // younger than CacheTTL, whatever its deadline: the gate judges that at each use
-// (hold.Gate.Decide). An answer with no held, from a Dispatch older than the hold, is
-// ErrNoHeldField, answered from the cache for CacheTTL as every answer is; an answer with held and
-// no as_of is a failure too, since no later answer could be told from it. Neither is ever read as
-// not held. A member kind the broker does not know is still an answer here, since its held
-// decodes. Dispatch refusing the broker's own account is dispatchread.ErrBrokerRefused, as for
+// (hold.Gate.Decide). ErrNoHeldField covers both an older Dispatch without member_kind_as_of and
+// a Dispatch that read the member kind but could not read held. These answers are cached for
+// CacheTTL as usual. With a member-kind time and held but no as_of, the hold cannot be ordered
+// and is a failure. None of these answers means not held. An unknown member kind is still an
+// answer here if its hold and both times decode.
+// Dispatch refusing the broker's own account is dispatchread.ErrBrokerRefused, as for
 // MemberKind, and every other failure is a failure to ask. It shares a call in flight, and a
 // failure kept, as MemberKind does. A held answer the client could not keep is written again
 // before it is answered, and carries Unkept while no write takes it.
@@ -189,6 +190,8 @@ func (c *Client) Person(ctx context.Context, person string) (PersonAnswer, error
 	switch {
 	case err != nil:
 		return PersonAnswer{}, err
+	case answer.kindAsOf.IsZero():
+		return PersonAnswer{}, fmt.Errorf("%w: %w: %s", ErrNoHeldField, ErrNoMemberKindTime, person)
 	case answer.held == nil:
 		return PersonAnswer{}, fmt.Errorf("%w: %s", ErrNoHeldField, person)
 	case answer.asOf.IsZero():
@@ -328,6 +331,7 @@ func (c *Client) settleLocked(person string, answer cachedPerson, err error) {
 func (c *Client) readPerson(ctx context.Context, person string, asked time.Time) (cachedPerson, error) {
 	var answer struct {
 		MemberKind   string    `json:"member_kind"`
+		KindAsOf     time.Time `json:"member_kind_as_of"`
 		Held         *bool     `json:"held"`
 		AsOf         time.Time `json:"as_of"`
 		NotHeldUntil time.Time `json:"not_held_until"`
@@ -339,5 +343,5 @@ func (c *Client) readPerson(ctx context.Context, person string, asked time.Time)
 	if status == http.StatusNotFound {
 		return cachedPerson{}, fmt.Errorf("projectaccess: dispatch answered %d with no answer for %s", status, person)
 	}
-	return cachedPerson{kind: answer.MemberKind, held: answer.Held, asOf: answer.AsOf, until: answer.NotHeldUntil, at: asked}, nil
+	return cachedPerson{kind: answer.MemberKind, kindAsOf: answer.KindAsOf, held: answer.Held, asOf: answer.AsOf, until: answer.NotHeldUntil, at: asked}, nil
 }

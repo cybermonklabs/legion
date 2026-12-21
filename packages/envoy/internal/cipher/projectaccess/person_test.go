@@ -51,9 +51,9 @@ func personServer(t *testing.T, answer func(person string, call int) (int, strin
 // answers held as its test sets it, and an as_of that only moves forward.
 func TestPersonAnswersHeldAndAsOf(t *testing.T) {
 	answers := map[string]string{
-		"ada@example.com": `{"person":"ada@example.com","member_kind":"full","held":true,"as_of":"2026-11-16T00:00:05.25Z"}`,
-		"bob@example.com": `{"person":"bob@example.com","member_kind":"restricted","held":false,"as_of":"2026-11-16T00:00:06Z"}`,
-		"gus@example.com": `{"person":"gus@example.com","member_kind":"guest","held":true,"as_of":"2026-11-16T00:00:07Z"}`,
+		"ada@example.com": `{"person":"ada@example.com","member_kind":"full","member_kind_as_of":"2026-11-16T00:00:05Z","held":true,"as_of":"2026-11-16T00:00:05.25Z"}`,
+		"bob@example.com": `{"person":"bob@example.com","member_kind":"restricted","member_kind_as_of":"2026-11-16T00:00:05Z","held":false,"as_of":"2026-11-16T00:00:06Z"}`,
+		"gus@example.com": `{"person":"gus@example.com","member_kind":"guest","member_kind_as_of":"2026-11-16T00:00:05Z","held":true,"as_of":"2026-11-16T00:00:07Z"}`,
 	}
 	server, _ := personServer(t, func(person string, _ int) (int, string) {
 		if answers[person] == "" {
@@ -111,9 +111,9 @@ func TestPersonAnswersHeldAndAsOf(t *testing.T) {
 func TestPersonAnswersNotHeldUntil(t *testing.T) {
 	adaUntil := time.Date(2026, 11, 17, 0, 0, 5, 250_000_000, time.UTC)
 	answers := map[string]string{
-		"ada@example.com": `{"person":"ada@example.com","member_kind":"full","held":false,"as_of":"2026-11-16T00:00:05.25Z","not_held_until":"2026-11-17T00:00:05.25Z"}`,
-		"bob@example.com": `{"person":"bob@example.com","member_kind":"full","held":false,"as_of":"2026-11-16T00:00:06Z"}`,
-		"cy@example.com":  `{"person":"cy@example.com","member_kind":"full","held":true,"as_of":"2026-11-16T00:00:07Z"}`,
+		"ada@example.com": `{"person":"ada@example.com","member_kind":"full","member_kind_as_of":"2026-11-16T00:00:05Z","held":false,"as_of":"2026-11-16T00:00:05.25Z","not_held_until":"2026-11-17T00:00:05.25Z"}`,
+		"bob@example.com": `{"person":"bob@example.com","member_kind":"full","member_kind_as_of":"2026-11-16T00:00:05Z","held":false,"as_of":"2026-11-16T00:00:06Z"}`,
+		"cy@example.com":  `{"person":"cy@example.com","member_kind":"full","member_kind_as_of":"2026-11-16T00:00:05Z","held":true,"as_of":"2026-11-16T00:00:07Z"}`,
 	}
 	server, calls := personServer(t, func(person string, _ int) (int, string) { return http.StatusOK, answers[person] })
 	client := projectaccess.New(server.URL, projectaccesstest.StaticAccount("token"), nil)
@@ -146,8 +146,8 @@ func TestPersonAnswersNotHeldUntil(t *testing.T) {
 	}
 }
 
-// TestPersonAnswersErrNoHeldFieldFromTheCacheForThirtySeconds: an answer with no held, from a
-// Dispatch older than the hold, is ErrNoHeldField and never read as not held. Person answers it
+// TestPersonAnswersErrNoHeldFieldFromTheCacheForThirtySeconds: when Dispatch cannot read the
+// hold, Person returns ErrNoHeldField instead of treating the person as not held. It answers
 // from the cache for CacheTTL, as every answer, and asks Dispatch again once thirty seconds have
 // passed since it asked, so such a Dispatch is asked once per person per thirty seconds, not six
 // times.
@@ -156,7 +156,7 @@ func TestPersonAnswersNotHeldUntil(t *testing.T) {
 // seconds later asks Dispatch again, and the test fails naming that read.
 func TestPersonAnswersErrNoHeldFieldFromTheCacheForThirtySeconds(t *testing.T) {
 	server, calls := personServer(t, func(person string, _ int) (int, string) {
-		return http.StatusOK, `{"person":"` + person + `","member_kind":"full","as_of":"2026-11-16T00:00:05Z"}`
+		return http.StatusOK, `{"person":"` + person + `","member_kind":"full","member_kind_as_of":"2026-11-16T00:00:05Z"}`
 	})
 	client := projectaccess.New(server.URL, projectaccesstest.StaticAccount("token"), nil)
 	clock := &fakeClock{now: time.Date(2026, 11, 16, 0, 0, 10, 0, time.UTC)}
@@ -222,7 +222,7 @@ func TestAFailedReadIsTheNextReadsAnswerWhicheverReadAsked(t *testing.T) {
 // seconds; Person reads the same entry.
 func TestMemberKindReadsAnAnswerWithNoHeld(t *testing.T) {
 	server, calls := personServer(t, func(person string, _ int) (int, string) {
-		return http.StatusOK, `{"person":"` + person + `","member_kind":"restricted"}`
+		return http.StatusOK, `{"person":"` + person + `","member_kind":"restricted","member_kind_as_of":"2026-11-16T00:00:05Z"}`
 	})
 	client := projectaccess.New(server.URL, projectaccesstest.StaticAccount("token"), nil)
 	clock := &fakeClock{now: time.Date(2026, 11, 16, 0, 0, 10, 0, time.UTC)}
@@ -256,7 +256,7 @@ func TestConcurrentAsksForOnePersonShareOneCall(t *testing.T) {
 	server, calls := personServer(t, func(person string, _ int) (int, string) {
 		entered <- struct{}{}
 		<-release
-		return http.StatusOK, `{"person":"` + person + `","member_kind":"full","held":false,"as_of":"2026-11-16T00:00:05Z"}`
+		return http.StatusOK, `{"person":"` + person + `","member_kind":"full","member_kind_as_of":"2026-11-16T00:00:05Z","held":false,"as_of":"2026-11-16T00:00:05Z"}`
 	})
 	t.Cleanup(free)
 	client := projectaccess.New(server.URL, projectaccesstest.StaticAccount("token"), nil)
@@ -309,7 +309,7 @@ func TestACallerThatStopsWaitingLeavesTheSharedAskRunning(t *testing.T) {
 	server, calls := personServer(t, func(person string, _ int) (int, string) {
 		entered <- struct{}{}
 		<-release
-		return http.StatusOK, `{"person":"` + person + `","member_kind":"full","held":true,"as_of":"2026-11-16T00:00:05Z"}`
+		return http.StatusOK, `{"person":"` + person + `","member_kind":"full","member_kind_as_of":"2026-11-16T00:00:05Z","held":true,"as_of":"2026-11-16T00:00:05Z"}`
 	})
 	t.Cleanup(free)
 	client := projectaccess.New(server.URL, projectaccesstest.StaticAccount("token"), nil)
@@ -384,13 +384,13 @@ func TestClientFailureTTLControlsAllThreeWindows(t *testing.T) {
 				if down {
 					return http.StatusServiceUnavailable, `{"error":"down"}`
 				}
-				return http.StatusOK, `{"person":"fail@example.com","member_kind":"full","held":false,"as_of":"2026-11-16T00:00:05Z"}`
+				return http.StatusOK, `{"person":"fail@example.com","member_kind":"full","member_kind_as_of":"2026-11-16T00:00:05Z","held":false,"as_of":"2026-11-16T00:00:05Z"}`
 			case "unknown@example.com":
-				return http.StatusOK, `{"person":"unknown@example.com","member_kind":"` + kind + `","held":false,"as_of":"2026-11-16T00:00:05Z"}`
+				return http.StatusOK, `{"person":"unknown@example.com","member_kind":"` + kind + `","member_kind_as_of":"2026-11-16T00:00:05Z","held":false,"as_of":"2026-11-16T00:00:05Z"}`
 			case "hang@example.com":
 				entered <- struct{}{}
 				<-release
-				return http.StatusOK, `{"person":"hang@example.com","member_kind":"full","held":false,"as_of":"2026-11-16T00:00:05Z"}`
+				return http.StatusOK, `{"person":"hang@example.com","member_kind":"full","member_kind_as_of":"2026-11-16T00:00:05Z","held":false,"as_of":"2026-11-16T00:00:05Z"}`
 			default:
 				t.Errorf("unexpected person %q", person)
 				return http.StatusInternalServerError, `{}`
@@ -493,18 +493,18 @@ func TestClientFailureTTLControlsAllThreeWindows(t *testing.T) {
 					clock.advance(callLag)
 					return http.StatusServiceUnavailable, `{"error":"down"}`
 				}
-				return http.StatusOK, `{"person":"fail@example.com","member_kind":"full","held":false,"as_of":"2026-11-16T00:00:05Z"}`
+				return http.StatusOK, `{"person":"fail@example.com","member_kind":"full","member_kind_as_of":"2026-11-16T00:00:05Z","held":false,"as_of":"2026-11-16T00:00:05Z"}`
 			case "unknown@example.com":
 				if call == 1 {
 					clock.advance(callLag)
 				}
-				return http.StatusOK, `{"person":"unknown@example.com","member_kind":"` + kind + `","held":false,"as_of":"2026-11-16T00:00:05Z"}`
+				return http.StatusOK, `{"person":"unknown@example.com","member_kind":"` + kind + `","member_kind_as_of":"2026-11-16T00:00:05Z","held":false,"as_of":"2026-11-16T00:00:05Z"}`
 			case "hang@example.com":
 				entered <- struct{}{}
 				<-release
-				return http.StatusOK, `{"person":"hang@example.com","member_kind":"full","held":false,"as_of":"2026-11-16T00:00:05Z"}`
+				return http.StatusOK, `{"person":"hang@example.com","member_kind":"full","member_kind_as_of":"2026-11-16T00:00:05Z","held":false,"as_of":"2026-11-16T00:00:05Z"}`
 			case "full@example.com":
-				return http.StatusOK, `{"person":"full@example.com","member_kind":"full","held":false,"as_of":"2026-11-16T00:00:05Z"}`
+				return http.StatusOK, `{"person":"full@example.com","member_kind":"full","member_kind_as_of":"2026-11-16T00:00:05Z","held":false,"as_of":"2026-11-16T00:00:05Z"}`
 			default:
 				t.Errorf("unexpected person %q", person)
 				return http.StatusInternalServerError, `{}`

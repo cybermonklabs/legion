@@ -42,7 +42,7 @@ func TestAHangingDispatchAdmitsAKeptNotHeldSessionWithinTheDecisionsBudget(t *te
 	for person, isHeld := range map[string]bool{served.answer.Person: false, held.answer.Person: true} {
 		answering := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = fmt.Fprintf(w, `{"person":%q,"member_kind":"full","held":%t,"as_of":%q}`, person, isHeld, asOf.Format(time.RFC3339Nano))
+			_, _ = fmt.Fprintf(w, `{"person":%q,"member_kind":"full","member_kind_as_of":%[3]q,"held":%[2]t,"as_of":%[3]q}`, person, isHeld, asOf.Format(time.RFC3339Nano))
 		}))
 		keeper := hold.New(hold.Config{Access: keptBy(st, answering.URL)})
 		v := keeper.Decide(ctx, person)
