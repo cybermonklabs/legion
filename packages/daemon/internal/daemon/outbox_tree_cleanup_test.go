@@ -434,7 +434,13 @@ func TestTheOldTreesStopsReachACarriedRoleItsLingerSuspendMissed(t *testing.T) {
 				default:
 					payload.Reason = "the tree of " + rootKey + " lingers"
 				}
-				return mustOutboxRow(t, issue, payload, clock)
+				row := mustOutboxRow(t, issue, payload, clock)
+				if op == "start" {
+					// A start runs as an outbox row the store numbered, and its launch carries that
+					// row as its identity (supervise.WorkflowLaunch), which a launch of row 0 has none of.
+					row.ID = nextOutboxID(t, pool)
+				}
+				return row
 			}
 
 			// The root's architect closes first, which reserves the old tree's cleanup and retires it.

@@ -1090,7 +1090,10 @@ func TestTheTaskOfARetroATodoEndedIsDroppedRatherThanSent(t *testing.T) {
 			}},
 		{name: "queued behind a turn of the agent's own", free: supervise.StateIdle,
 			before: func(r *retroOutboxRig, machine *supervise.Machine, token claim.Token, conn *fake.Conn) {
-				if err := machine.Handle(r.ctx, supervise.RequestSpawn{Claim: token, From: supervise.AutomaticLaunch()}); err != nil {
+				// An operator's spawn brings the agent's process up (the api's spawn, an asked
+				// launch): the child is done, so no launch the daemon raises on its own is the
+				// issue's work (the launch gate's issue rule), and a person's is judged at none.
+				if err := machine.Handle(r.ctx, supervise.RequestSpawn{Claim: token, From: supervise.AskedLaunch()}); err != nil {
 					r.t.Fatalf("resume %s: %v", token, err)
 				}
 				readyUp(r.ctx, r.t, machine, token)

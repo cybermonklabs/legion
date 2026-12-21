@@ -91,10 +91,13 @@ func jsonString(t *testing.T, s string) string {
 	return string(encoded)
 }
 
-// sentToTheReviewer queues payload, a supervise start of LEGION-208's reviewer in reviewing, as
-// one outbox row, runs the outbox's start, brings the reviewer's agent up, and answers the one
-// prompt the agent is sent and the delivery the reviewer's claim holds. The claim store's own
-// round trip of the delivery is the store's test (TestADeliveryCarriesTheFactThatItNamesItsReviewRound).
+// sentToTheReviewer queues payload, a supervise start of LEGION-208's reviewer in reviewing at
+// entry 2, as one outbox row, runs the outbox's start, brings the reviewer's agent up, and answers
+// the one prompt the agent is sent and the delivery the reviewer's claim holds. The reviewer's run
+// stands on entry 2, as the entry into reviewing raised it (workflow's enter), and as the step
+// runs migration moved a release before's entry onto its run: the outbox holds a start to its own
+// run, entry included (outboxStartStands). The claim store's own round trip of the delivery is the
+// store's test (TestADeliveryCarriesTheFactThatItNamesItsReviewRound).
 func sentToTheReviewer(t *testing.T, payload string) (string, supervise.Delivery) {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
@@ -103,6 +106,7 @@ func sentToTheReviewer(t *testing.T, payload string) (string, supervise.Delivery
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 		Tree: "LEGION-208", Title: "Workflow", Phase: phase.Reviewing, Generation: 1, Status: "needs_review"}
 	putOutboxIssue(t, pool, records, issue)
+	seedEntryRun(t, pool, issue.Key, claim.RoleReviewer, record.RunEntry{Entry: 2}, time.Time{})
 	holdSlot(t, pool, issue.Key)
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		return records.Enqueue(ctx, tx, record.OutboxRow{Kind: record.OutboxKindSupervise, Issue: issue.Key, Payload: []byte(payload), NextAt: time.Now()})
