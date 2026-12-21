@@ -177,13 +177,22 @@ describe("a reconnect's answer series", () => {
     expect(series.addedFrom(WRITER, clock())).toBe(0);
   });
 
-  test("keeps what it recorded when its socket closes before its last part, for the next connection's series alone, which continues it, and drops it at that series' end", () => {
-    const { clock, deleted, live, message, page, series, typed } = connection();
+  /**
+   * A series an answer's first message began, the writer's ab after a live x, with whether each
+   * series that ended since kept what it recorded.
+   */
+  const firstPart = () => {
+    const parts = connection();
     const ends: boolean[] = [];
-    series.onEnd((kept) => ends.push(kept));
-    live(typed("x"));
-    series.opened(SOCKET);
-    message(typed("ab"));
+    parts.series.onEnd((kept) => ends.push(kept));
+    parts.live(parts.typed("x"));
+    parts.series.opened(SOCKET);
+    parts.message(parts.typed("ab"));
+    return { ...parts, ends };
+  };
+
+  test("keeps what it recorded when its socket closes before its last part, for the next connection's series alone, which continues it, and drops it at that series' end", () => {
+    const { clock, deleted, ends, message, page, series, typed } = firstPart();
     message(deleted(1));
     series.socketClosed(SOCKET);
     expect(series.addedFrom(WRITER, clock())).toBe(clock());
@@ -219,10 +228,7 @@ describe("a reconnect's answer series", () => {
 
   /** A series that kept what it recorded at its socket's close: an answer's first message, then the close. */
   const dropped = () => {
-    const parts = connection();
-    parts.live(parts.typed("x"));
-    parts.series.opened(SOCKET);
-    parts.message(parts.typed("ab"));
+    const parts = firstPart();
     parts.series.socketClosed(SOCKET);
     return parts;
   };
@@ -303,12 +309,7 @@ describe("a reconnect's answer series", () => {
   });
 
   test("ends a series as its socket's close does where the next socket opens before that close: what it recorded waits for the next marked series, which begins with it, and the late close, after the next SyncStep1, ends nothing", () => {
-    const { clock, live, message, series, typed } = connection();
-    const ends: boolean[] = [];
-    series.onEnd((kept) => ends.push(kept));
-    live(typed("x"));
-    series.opened(SOCKET);
-    message(typed("ab"));
+    const { clock, ends, series } = firstPart();
     series.socketOpened(NEXT_SOCKET);
     series.syncStep1Written(NEXT_SOCKET);
     series.socketClosed(SOCKET);
@@ -572,6 +573,16 @@ function typing(writer: Y.Doc, text: string): Uint8Array {
   return Y.encodeStateAsUpdate(writer, from);
 }
 
+/** Answers what `run` answers, run on Bun's fake timers, with the real ones back after it. */
+function onFakeTimers<T>(run: () => T): T {
+  jest.useFakeTimers();
+  try {
+    return run();
+  } finally {
+    jest.useRealTimers();
+  }
+}
+
 /** What a row's steps take of a connection: its series, and the messages it hands the page. */
 interface Steps {
   readonly series: AnswerSeries;
@@ -683,12 +694,21 @@ describe("a socket's join window", () => {
     return seen;
   };
 
+  /**
+   * A connection whose socket opened, with what `watch` records of it; with the window lifted
+   * where `window` is false, a control, so each frame applies as it comes.
+   */
+  const opened = (window = true) => {
+    const parts = connection();
+    if (!window) spyOn(parts.series, "takes").mockReturnValue(false);
+    const seen = watch(parts.page, parts.series);
+    parts.series.socketOpened(SOCKET);
+    return { ...parts, seen };
+  };
+
   test("holds each Update its socket brings from the socket's open, before and after the page's SyncStep1, until the marked series ends, and then, a microtask later, applies them in the order they came, none suppressed: one the answer brought integrates nothing, and one it lacked applies after it; with the window lifted (a control), each applies as it comes, before the answer", async () => {
     const play = async (window: boolean) => {
-      const { arrive, page, series, writer } = connection();
-      if (!window) spyOn(series, "takes").mockReturnValue(false);
-      const seen = watch(page, series);
-      series.socketOpened(SOCKET);
+      const { arrive, page, seen, series, writer } = opened(window);
       const taken = [arrive(SOCKET, typing(writer, "a"))];
       series.syncStep1Written(SOCKET);
       const answer = Y.encodeStateAsUpdate(writer);
@@ -716,10 +736,7 @@ describe("a socket's join window", () => {
 
   test("ends at a SyncStep2 that no marker came before: applies the frames it held, that answer's parts among them, then the SyncStep2, in the order they came, each suppressed; a live Update after it is neither held nor suppressed; with the window lifted (a control), none is suppressed", () => {
     const play = (window: boolean) => {
-      const { arrive, page, series, writer } = connection();
-      if (!window) spyOn(series, "takes").mockReturnValue(false);
-      const seen = watch(page, series);
-      series.socketOpened(SOCKET);
+      const { arrive, seen, series, writer } = opened(window);
       const taken = [arrive(SOCKET, typing(writer, "a"))];
       series.syncStep1Written(SOCKET);
       taken.push(arrive(SOCKET, typing(writer, "b")), arrive(SOCKET, typing(writer, "c"), true));
@@ -848,12 +865,9 @@ describe("a socket's join window", () => {
   });
 
   test(`ends its hold ${ANSWER_BOUND_MS} ms after the page's SyncStep1 where neither a marker nor a SyncStep2 came: it applies what it held in the order it came, suppressed, and applies later frames immediately, still suppressed until the answer begins or ends; with a marker before the bound (a control), nothing applies at that time`, () => {
-    const play = (marked: boolean) => {
-      jest.useFakeTimers();
-      try {
-        const { arrive, page, series, writer } = connection();
-        const seen = watch(page, series);
-        series.socketOpened(SOCKET);
+    const play = (marked: boolean) =>
+      onFakeTimers(() => {
+        const { arrive, page, seen, series, writer } = opened();
         series.syncStep1Written(SOCKET);
         const taken = [arrive(SOCKET, typing(writer, "a"))];
         if (marked) series.marked(SOCKET);
@@ -863,10 +877,7 @@ describe("a socket's join window", () => {
         taken.push(arrive(SOCKET, typing(writer, "b")));
         series.destroy();
         return { before, seen, taken };
-      } finally {
-        jest.useRealTimers();
-      }
-    };
+      });
     expect(play(false)).toEqual({
       before: "",
       seen: [
@@ -878,144 +889,63 @@ describe("a socket's join window", () => {
     expect(play(true).seen).toEqual([["", false]]);
   });
 
+  /** The fallbacks a window answered, each with the page's text then; its asks; the text at the end. */
+  type Reports = readonly [
+    reports: readonly (readonly [AnswerFallback, string])[],
+    tested: number,
+    text: string,
+  ];
+
   /**
-   * Watches `page` as the carry does: for each frame the series reads alone, it tells the series
-   * whether the frame gave `main`'s result, here whether it deleted anything (`readAlone`). Answers
-   * each fallback the series reports, with the page's text as it reports it.
+   * Plays `steps` after the socket's open and the page's SyncStep1 on a page that holds the
+   * writer's abc: frames that type or delete, the bound, the marker, the SyncStep2, alone or as a
+   * frame that types or deletes, and the socket's close. It watches the page as the carry does: for
+   * each frame, it asks the series for its window's fallback, with whether the frame gave `main`'s
+   * result, here whether it deleted anything (`readAlone`), and counts how often the series asked.
    */
-  const carryReading = (page: Y.Doc, series: AnswerSeries): [AnswerFallback, string][] => {
-    page.on("afterTransaction", (transaction: Y.Transaction) => {
-      series.readAlone(transaction, () => transaction.deleteSet.clients.size > 0);
-    });
-    const reports: [AnswerFallback, string][] = [];
-    series.onFallback((fallback) => reports.push([fallback, page.getText("t").toString()]));
-    return reports;
-  };
-
-  test("reports answer-bound once for a window the bound ends while it holds a frame that deletes, after that frame applies; a frame its socket brings after the bound that deletes reports nothing more", () => {
-    jest.useFakeTimers();
-    try {
+  const reportsOf = (steps: string): Reports =>
+    onFakeTimers(() => {
       const { arrive, deleted, live, page, series, typed } = connection();
       live(typed("abc"));
-      const reports = carryReading(page, series);
+      const reports: [AnswerFallback, string][] = [];
+      let tested = 0;
+      page.on("afterTransaction", (transaction: Y.Transaction) => {
+        const fallback = series.readAlone(transaction, () => {
+          tested += 1;
+          return transaction.deleteSet.clients.size > 0;
+        });
+        if (fallback !== undefined) reports.push([fallback, page.getText("t").toString()]);
+      });
       series.socketOpened(SOCKET);
       series.syncStep1Written(SOCKET);
-      arrive(SOCKET, deleted(1));
-      jest.advanceTimersByTime(ANSWER_BOUND_MS);
-      const atTheBound = [...reports];
-      arrive(SOCKET, deleted(1));
-      series.destroy();
-      expect({ atTheBound, reports }).toEqual({
-        atTheBound: [["answer-bound", "bc"]],
-        reports: [["answer-bound", "bc"]],
-      });
-    } finally {
-      jest.useRealTimers();
-    }
-  });
-
-  test("reports nothing at the bound for a window that holds only a frame that deletes nothing, nor for a frame after the bound that only types; then answer-bound once, after the first frame its socket brings after the bound that deletes", () => {
-    jest.useFakeTimers();
-    try {
-      const { arrive, deleted, live, page, series, typed } = connection();
-      live(typed("abc"));
-      const reports = carryReading(page, series);
-      series.socketOpened(SOCKET);
-      series.syncStep1Written(SOCKET);
-      arrive(SOCKET, typed("d"));
-      jest.advanceTimersByTime(ANSWER_BOUND_MS);
-      const atTheBound = [...reports];
-      arrive(SOCKET, typed("e"));
-      const typing = [...reports];
-      arrive(SOCKET, deleted(1));
-      arrive(SOCKET, deleted(1));
-      series.destroy();
-      expect({ atTheBound, reports, typing }).toEqual({
-        atTheBound: [],
-        reports: [["answer-bound", "bcde"]],
-        typing: [],
-      });
-    } finally {
-      jest.useRealTimers();
-    }
-  });
-
-  test("reports nothing for a window the bound ends none of whose frames deletes, which then ends: at its marker, its SyncStep2 or its socket's close", () => {
-    const ENDS: readonly (readonly [string, (arrive: () => void, series: AnswerSeries) => void])[] =
-      [
-        [
-          "the marker",
-          (arrive, series) => {
-            series.marked(SOCKET);
-            arrive();
-          },
-        ],
-        ["the SyncStep2", (arrive) => arrive()],
-        ["the socket's close", (_arrive, series) => series.socketClosed(SOCKET)],
-      ];
-    const read = ENDS.map(([name, end]) => {
-      jest.useFakeTimers();
-      try {
-        const { arrive, page, series, typed } = connection();
-        const reports = carryReading(page, series);
-        series.socketOpened(SOCKET);
-        series.syncStep1Written(SOCKET);
-        jest.advanceTimersByTime(ANSWER_BOUND_MS);
-        arrive(SOCKET, typed("a"));
-        end(() => arrive(SOCKET, NOTHING, true), series);
-        series.destroy();
-        return [name, reports];
-      } finally {
-        jest.useRealTimers();
+      const letters = [..."def"];
+      for (const step of steps.split(", ")) {
+        const last = step.startsWith("the SyncStep2");
+        if (step.endsWith("types")) arrive(SOCKET, typed(letters.shift() ?? ""), last);
+        else if (step.endsWith("deletes")) arrive(SOCKET, deleted(1), last);
+        else if (step === "the SyncStep2") arrive(SOCKET, NOTHING, true);
+        else if (step === "the bound") jest.advanceTimersByTime(ANSWER_BOUND_MS);
+        else if (step === "the marker") series.marked(SOCKET);
+        else if (step === "the socket's close") series.socketClosed(SOCKET);
+        else throw new Error(`no step reads ${step}`);
       }
-    });
-    expect(read).toEqual(ENDS.map(([name]) => [name, []]));
-  });
-
-  test("reports nothing for an answer with no marker whose SyncStep2 ends the window before the bound where none of the frames it read alone deletes", () => {
-    const { arrive, live, page, series, typed } = connection();
-    live(typed("abc"));
-    const reports = carryReading(page, series);
-    series.socketOpened(SOCKET);
-    series.syncStep1Written(SOCKET);
-    arrive(SOCKET, typed("d"));
-    arrive(SOCKET, typed("e"), true);
-    series.destroy();
-    expect({ reports, text: page.getText("t").toString() }).toEqual({
-      reports: [],
-      text: "abcde",
-    });
-  });
-
-  test("reports no-marker-reconnect once for an answer with no marker whose SyncStep2 ends the window before the bound, after the first frame it read alone that deletes", () => {
-    const { arrive, deleted, live, page, series, typed } = connection();
-    live(typed("abc"));
-    const reports = carryReading(page, series);
-    series.socketOpened(SOCKET);
-    series.syncStep1Written(SOCKET);
-    arrive(SOCKET, typed("d"));
-    arrive(SOCKET, deleted(1));
-    arrive(SOCKET, deleted(1), true);
-    series.destroy();
-    expect(reports).toEqual([["no-marker-reconnect", "bcd"]]);
-  });
-
-  test("reports answer-bound alone for an answer with no marker that passes the bound: after its first frame after the bound that deletes, and nothing at its SyncStep2, which deletes too", () => {
-    jest.useFakeTimers();
-    try {
-      const { arrive, deleted, live, page, series, typed } = connection();
-      live(typed("abc"));
-      const reports = carryReading(page, series);
-      series.socketOpened(SOCKET);
-      series.syncStep1Written(SOCKET);
-      jest.advanceTimersByTime(ANSWER_BOUND_MS);
-      arrive(SOCKET, deleted(1));
-      arrive(SOCKET, deleted(1), true);
       series.destroy();
-      expect(reports).toEqual([["answer-bound", "bc"]]);
-    } finally {
-      jest.useRealTimers();
-    }
+      return [reports, tested, page.getText("t").toString()];
+    });
+
+  test("answers a window's fallback once, after the first frame it read alone that deletes, by the case in force then: answer-bound where the bound ended its hold, an answer with no marker that passes the bound included, and no-marker-reconnect where that answer's SyncStep2 ended it first; it asks about each frame it reads alone until then and about none after, and answers nothing for a window none of whose frames deletes, whatever ends it", () => {
+    const CASES: readonly (readonly [string, ...Reports])[] = [
+      ["deletes, the bound, deletes", [["answer-bound", "bc"]], 1, "c"],
+      ["types, the bound, types, deletes, deletes", [["answer-bound", "bcde"]], 3, "cde"],
+      ["the bound, types, the marker, the SyncStep2", [], 1, "abcd"],
+      ["the bound, types, the SyncStep2", [], 2, "abcd"],
+      ["the bound, types, the socket's close", [], 1, "abcd"],
+      ["types, the SyncStep2 that types", [], 2, "abcde"],
+      ["types, deletes, the SyncStep2 that deletes", [["no-marker-reconnect", "bcd"]], 2, "cd"],
+      ["the bound, deletes, the SyncStep2 that deletes", [["answer-bound", "bc"]], 1, "c"],
+    ];
+    const read: typeof CASES = CASES.map(([steps]) => [steps, ...reportsOf(steps)]);
+    expect(read).toEqual(CASES);
   });
 
   test("applies each Update its socket brings after the bound at once, read alone, a second one before any end as the first, until the marker, the SyncStep2, which it reads alone too, the socket's close, the next socket's open or the page's close; then it takes none of that socket's frames", () => {
@@ -1027,12 +957,9 @@ describe("a socket's join window", () => {
       ["the next socket's open", (series) => series.socketOpened(NEXT_SOCKET)],
       ["the page's close", (series) => series.destroy()],
     ];
-    const read = (end: End) => {
-      jest.useFakeTimers();
-      try {
-        const { arrive, page, series, writer } = connection();
-        const seen = watch(page, series);
-        series.socketOpened(SOCKET);
+    const read = (end: End) =>
+      onFakeTimers(() => {
+        const { arrive, seen, series, writer } = opened();
         series.syncStep1Written(SOCKET);
         jest.advanceTimersByTime(ANSWER_BOUND_MS);
         const taken = [arrive(SOCKET, typing(writer, "a")), arrive(SOCKET, typing(writer, "b"))];
@@ -1043,10 +970,7 @@ describe("a socket's join window", () => {
         });
         series.destroy();
         return { afterTheEnd, applied, seen, taken };
-      } finally {
-        jest.useRealTimers();
-      }
-    };
+      });
     expect(ENDS.map(([name, end]) => [name, read(end)])).toEqual(
       ENDS.map(([name]) => [
         name,

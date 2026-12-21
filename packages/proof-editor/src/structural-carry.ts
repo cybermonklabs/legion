@@ -38,14 +38,11 @@ import {
   type TargetToken,
 } from "./structural-carry-alignment";
 import {
-  addedBy,
   appendNode,
   blockIdBefore,
-  characterAt,
   collectedArrived,
   elementBefore,
   entryBefore,
-  formatted,
   lastValue,
   marksKey,
   members,
@@ -56,7 +53,7 @@ import {
   type UnitCharacter,
   writtenBlockId,
 } from "./structural-carry-read";
-import { type LookCounts, sparePool, UnlikePool } from "./structural-carry-spare";
+import { broughtLetters, type LookCounts, sparePool, UnlikePool } from "./structural-carry-spare";
 import {
   type AttributeCarry,
   type BlockCarry,
@@ -703,7 +700,7 @@ class Carry {
       return known;
     };
     let spare: LookCounts | undefined;
-    let brought: Map<string, number> | undefined;
+    let brought: Map<string, Map<string, number>> | undefined;
     let unlike: UnlikePool | undefined;
     let lastMatched = -1;
     // How many letters of each content the page holds of its own, visible before the transaction
@@ -734,7 +731,7 @@ class Carry {
       if (spare.take(token.key, look)) return "spare";
       if (deletedLook !== undefined && deletedLook !== look) {
         brought ??= broughtLetters(this.reading.transaction, this.own, unit.element);
-        const kept = brought.get(`${deletedLook}\u0000${token.key}`) ?? 0;
+        const kept = brought.get(deletedLook)?.get(token.key) ?? 0;
         if (spare.takeBeyond(token.key, deletedLook, kept)) return "spare";
       }
       // A letter the page wrote after a deliberate delete in the textblock, where it has another of
@@ -799,12 +796,9 @@ class Carry {
   ): AttributeCarry[] {
     const attributes: AttributeCarry[] = [];
     for (const holder of holders) {
-      if (!this.units.replaced(holder)) continue;
+      const twin = this.units.alignedTwin(holder);
       const blockId = blockIdBefore(this.transaction, holder);
-      const twin = blockId === undefined ? undefined : this.units.twin(blockId, holder);
-      if (blockId === undefined || twin === undefined || !this.units.heldByContainer(holder)) {
-        continue;
-      }
+      if (twin === undefined || blockId === undefined) continue;
       const replacer = this.units.replacer(twin);
       const copyClock = this.holderClock(holder, twin, replacer, aligned);
       for (const key of holder._map.keys()) {
@@ -834,16 +828,9 @@ class Carry {
     }
     const carries: BlockCarry[] = [];
     for (const parent of parents) {
-      if (!this.units.replaced(parent)) continue;
+      const twin = this.units.alignedTwin(parent);
       const parentBlockId = blockIdBefore(this.transaction, parent);
-      const twin = parentBlockId === undefined ? undefined : this.units.twin(parentBlockId, parent);
-      if (
-        parentBlockId === undefined ||
-        twin === undefined ||
-        !this.units.heldByContainer(parent)
-      ) {
-        continue;
-      }
+      if (twin === undefined || parentBlockId === undefined) continue;
       const replacer = this.units.replacer(twin);
       const copyClock = this.holderClock(parent, twin, replacer, aligned);
       const places = liveChildIndexes(twin);
@@ -889,43 +876,6 @@ class Carry {
     }
     return false;
   }
-}
-
-/**
- * The letters `transaction` brought into the texts of `element`, a replaced textblock, of writers
- * other than the page (`own`), by look and content as `${look}\u0000${letter}`: each in the look
- * the format items that stood around it give it, those deleted before the transaction left out.
- */
-function broughtLetters(
-  transaction: Y.Transaction,
-  own: ReadonlySet<number>,
-  element: Y.XmlElement | undefined
-): Map<string, number> {
-  const brought = new Map<string, number>();
-  for (let child = element?._start ?? null; child !== null; child = child.right) {
-    carryWork.walked += 1;
-    const { content } = child;
-    if (!(content instanceof Y.ContentType) || !(content.type instanceof Y.XmlText)) continue;
-    const current = new Map<string, unknown>();
-    let marks = marksKey({});
-    for (let item = content.type._start; item !== null; item = item.right) {
-      carryWork.walked += 1;
-      const added = addedBy(transaction, item);
-      if (!added && item.deleted && !Y.isDeleted(transaction.deleteSet, item.id)) continue;
-      if (item.content instanceof Y.ContentFormat) {
-        marks = formatted(current, item.content);
-      } else if (added && item.content instanceof Y.ContentString && !own.has(item.id.client)) {
-        const { str } = item.content;
-        for (let at = 0; at < str.length; ) {
-          const letter = characterAt(str, at);
-          at += letter.length;
-          const key = `${marks}\u0000${letter}`;
-          brought.set(key, (brought.get(key) ?? 0) + 1);
-        }
-      }
-    }
-  }
-  return brought;
 }
 
 /**

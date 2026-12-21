@@ -103,6 +103,26 @@ interface Write {
   readonly entry: Y.Item;
 }
 
+/**
+ * What the plan reads of a textblock it plans for (`ReplacedUnits.plannedTokens`): its tokens,
+ * the page's logged deletes in it, and where its characters that were not visible before the
+ * transaction stood, read only where it holds a logged delete.
+ */
+export interface PlannedTokens {
+  readonly tokens: readonly UnitCharacter[];
+  readonly logged: readonly LoggedCharacter[];
+  readonly order: OrderReading;
+}
+
+/** The cut a textblock is the unit of (`ReplacedUnits.cut`). */
+interface Cut {
+  readonly unitBlockId: string;
+  /** The block id of the list item or row that held the unit. */
+  readonly containerBlockId: string;
+  /** The elements the transaction replaced from the unit up to that list item or row. */
+  readonly holders: readonly Y.XmlElement[];
+}
+
 /** The replaced elements of one transaction, and the live elements their block ids resolve to. */
 export class ReplacedUnits {
   private writeList: Write[] | undefined;
@@ -143,7 +163,7 @@ export class ReplacedUnits {
    * (`copiedEarlier`). None is, where the transaction is `suppressed`: it names no replacer the
    * page can read, so the plan carries nothing for the elements it deletes, as at `main`.
    */
-  replaced(type: Y.XmlElement): boolean {
+  private replaced(type: Y.XmlElement): boolean {
     if (this.suppressed) return false;
     const item = type._item;
     if (item === null || !item.deleted || !shownBefore(this.reading, item)) return false;
@@ -328,7 +348,7 @@ export class ReplacedUnits {
    * Whether the elements this transaction deleted from `element` up include a list item, a table
    * row or a header row whose block id is live: a replacement, not a deliberate delete.
    */
-  heldByContainer(element: Y.XmlElement): boolean {
+  private heldByContainer(element: Y.XmlElement): boolean {
     let current: Y.XmlElement | undefined = element;
     while (current !== undefined && this.replaced(current)) {
       if (isCarryContainer(current)) {
@@ -379,24 +399,39 @@ export class ReplacedUnits {
 
   /**
    * What the alignment of `element`, a textblock this transaction deleted, with its live twin
-   * reads, where a list item, a table row or a header row this transaction replaced held it and it
-   * held a character of the page's own or one the page deliberately deleted.
+   * reads, where a list item, a table row or a header row this transaction replaced held it and
+   * the plan plans for it (`plannedTokens`).
    */
   unitInput(element: Y.XmlElement): AlignmentInput | undefined {
     const target = this.alignedTwin(element);
     const targetBlockId = this.blockIdBefore(element);
     if (target === undefined || targetBlockId === undefined) return undefined;
-    const logged = this.log.characters(targetBlockId);
+    const planned = this.plannedTokens(element, targetBlockId);
+    if (planned === undefined) return undefined;
+    const { logged, order, tokens } = planned;
+    return this.input(element, undefined, targetBlockId, tokens, target, logged, order);
+  }
+
+  /**
+   * What the plan reads of `element`, a replaced textblock with `blockId`, where it plans for it:
+   * where it held a character or inline node of the page's own, or a character the page
+   * deliberately deleted. The one condition on the page's items of a unit's alignment
+   * (`unitInput`), of a cut's pending record (`pendingRecord`) and of the report of a transaction
+   * read alone (`deletesAPlannedElement`), so a textblock where the page holds only format items
+   * is planned for by none of them.
+   */
+  plannedTokens(element: Y.XmlElement, blockId: string): PlannedTokens | undefined {
+    const logged = this.log.characters(blockId);
     const order: OrderReading = { children: [], hidden: [], origins: [] };
     const tokens = unitTokens(
       this.reading,
       this.own,
       element,
-      this.log.removedFormats(targetBlockId),
+      this.log.removedFormats(blockId),
       logged.length > 0 ? order : undefined
     );
-    if (tokens === undefined || (!tokens.some(({ own }) => own) && logged.length === 0)) return;
-    return this.input(element, undefined, targetBlockId, tokens, target, logged, order);
+    if (tokens === undefined || (logged.length === 0 && !tokens.some(({ own }) => own))) return;
+    return { logged, order, tokens };
   }
 
   /**
@@ -433,35 +468,23 @@ export class ReplacedUnits {
   }
 
   /**
-   * The pending record of `element`, a textblock this transaction deleted with no live twin
-   * left, inside a list item or row it deleted too, that held a character of the page's own or
-   * one the page deliberately deleted: the cut of a move in two transactions, which its paste
-   * takes, or a deliberate delete, which no paste takes. Where `collected` answers true, the
-   * transaction brought a struct its sender had collected, and the record keeps no members.
-   * `parked` is the relay-race guard's reading of the transaction, asked only where the unit held
-   * a logged character or an inline node of the page's own, whose placements its paste may make.
+   * The pending record of `element`, the unit of a cut (`cut`) the plan plans for
+   * (`plannedTokens`): the cut of a move in two transactions, which its paste takes, or a
+   * deliberate delete, which no paste takes. Where `collected` answers true, the transaction
+   * brought a struct its sender had collected, and the record keeps no members. `parked` is the
+   * relay-race guard's reading of the transaction, asked only where the unit held a logged
+   * character or an inline node of the page's own, whose placements its paste may make.
    */
   pendingRecord(
     element: Y.XmlElement,
     collected: () => boolean,
     parked: () => boolean
   ): PendingMoveRecord | undefined {
-    if (!this.replaced(element)) return undefined;
-    const unitBlockId = this.blockIdBefore(element);
-    if (unitBlockId === undefined || this.twin(unitBlockId, element) !== undefined) return;
-    const { container, holders } = this.cutOf(element);
-    const containerBlockId = container === undefined ? undefined : this.blockIdBefore(container);
-    const logged = this.log.characters(unitBlockId).length > 0;
-    const order: OrderReading = { children: [], hidden: [], origins: [] };
-    const tokens = unitTokens(
-      this.reading,
-      this.own,
-      element,
-      this.log.removedFormats(unitBlockId),
-      logged ? order : undefined
-    );
-    if (containerBlockId === undefined || tokens === undefined) return undefined;
-    if (!tokens.some(({ own }) => own) && !logged) return;
+    const cut = this.cut(element);
+    const planned = cut === undefined ? undefined : this.plannedTokens(element, cut.unitBlockId);
+    if (cut === undefined || planned === undefined) return undefined;
+    const { containerBlockId, holders, unitBlockId } = cut;
+    const { logged, order, tokens } = planned;
     const nodes = tokens.some(absentCandidate);
     const attributes: RecordedAttribute[] = [];
     for (const holder of holders) {
@@ -488,49 +511,40 @@ export class ReplacedUnits {
       // none. `absentNodes` reads content alone.
       members:
         nodes && !collected()
-          ? members(
-              this.reading,
-              element,
-              this.log.characters(unitBlockId),
-              this.log.removedFormats(unitBlockId),
-              -1
-            )
+          ? members(this.reading, element, logged, this.log.removedFormats(unitBlockId), -1)
           : undefined,
       order,
-      parked: (logged || nodes) && parked(),
+      parked: (logged.length > 0 || nodes) && parked(),
       unitBlockId,
     };
   }
 
   /**
-   * The elements this transaction replaced from `element` up to the first list item or row among
-   * them, which a cut's pending record keeps the attributes of, and that list item or row, where
-   * one is among them.
+   * The cut `element` is the unit of, where it is one: this transaction replaced it and left it
+   * no live twin, inside a list item or row with a block id that it replaced too.
    */
-  private cutOf(element: Y.XmlElement): {
-    readonly container: Y.XmlElement | undefined;
-    readonly holders: Y.XmlElement[];
-  } {
+  private cut(element: Y.XmlElement): Cut | undefined {
+    const unitBlockId = this.blockIdBefore(element);
+    if (unitBlockId === undefined) return undefined;
     const holders: Y.XmlElement[] = [];
     for (let current: unknown = element; current instanceof Y.XmlElement; ) {
-      if (!this.replaced(current)) break;
+      if (!this.replaced(current)) return undefined;
       holders.push(current);
-      if (isCarryContainer(current)) return { container: current, holders };
+      if (isCarryContainer(current)) {
+        const containerBlockId = this.blockIdBefore(current);
+        if (containerBlockId === undefined || this.twin(unitBlockId, element) !== undefined) {
+          return undefined;
+        }
+        return { containerBlockId, holders, unitBlockId };
+      }
       current = current._item?.parent;
     }
-    return { container: undefined, holders };
+    return undefined;
   }
 
-  /**
-   * Whether `element` is the unit of a cut, as `pendingRecord` reads one: this transaction replaced
-   * it and left it no live twin, inside a list item or row with a block id that it replaced too.
-   */
+  /** Whether `element` is the unit of a cut (`cut`), as `pendingRecord` reads one. */
   isCut(element: Y.XmlElement): boolean {
-    const blockId = this.blockIdBefore(element);
-    if (blockId === undefined) return false;
-    const { container } = this.cutOf(element);
-    if (container === undefined || this.blockIdBefore(container) === undefined) return false;
-    return this.twin(blockId, element) === undefined;
+    return this.cut(element) !== undefined;
   }
 
   /**
@@ -664,11 +678,11 @@ export class ReplacedUnits {
 
 /**
  * Whether `transaction` deletes an element the carry would have planned for had it read the
- * transaction unsuppressed, by the plan's own conditions: a textblock that held the page's own
- * items or a character it deliberately deleted, aligned with its twin (`alignedTwin`) or the unit
- * of a cut (`isCut`); or an element that held the page's attribute entries, or one it added a
- * block under, aligned with its twin. It walks only the page's own items the transaction deleted
- * and looks each logged unit up, as the plan does, and aligns and carries nothing.
+ * transaction unsuppressed, by the plan's own conditions: a textblock the plan plans for
+ * (`plannedTokens`), aligned with its twin (`alignedTwin`) or the unit of a cut (`isCut`); or an
+ * element that held the page's attribute entries, or one it added a block under, aligned with its
+ * twin. It walks only the page's own items the transaction deleted, looks each logged unit up and
+ * reads the tokens of each such textblock, as the plan does, and aligns and carries nothing.
  */
 export function deletesAPlannedElement(
   transaction: Y.Transaction,
@@ -680,8 +694,14 @@ export function deletesAPlannedElement(
 ): boolean {
   const reading = { transaction, unwritten: new ItemRangeSet(unwritten) };
   const units = new ReplacedUnits(reading, own, log, pending, earlierCopy);
-  const planned = (unit: Y.XmlElement) =>
-    units.alignedTwin(unit) !== undefined || units.isCut(unit);
+  const planned = (unit: Y.XmlElement) => {
+    const blockId = blockIdBefore(transaction, unit);
+    return (
+      blockId !== undefined &&
+      (units.alignedTwin(unit) !== undefined || units.isCut(unit)) &&
+      units.plannedTokens(unit, blockId) !== undefined
+    );
+  };
   const { blocks, holders, units: owned } = units.ownDeletions();
   for (const unit of owned) if (planned(unit)) return true;
   for (const holder of holders) if (units.alignedTwin(holder) !== undefined) return true;

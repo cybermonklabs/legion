@@ -32,7 +32,7 @@ import { ySyncPluginKey } from "y-prosemirror";
 import * as Y from "yjs";
 import { type AnswerFallback, type AnswerSeriesReader, answerSeriesOf } from "./answer-series";
 import { BLOCK_ID_ATTR, blockIdOf } from "./editor/schema/block-ids";
-import { deleteItemRanges, type ItemId, type ItemRange } from "./item-ranges";
+import { cleanFormatsAround, deleteItemRanges, type ItemId, type ItemRange } from "./item-ranges";
 import { type Parked, parkedOf, parksMore } from "./parked-updates";
 import { addPromotionRange, PROMOTION_YIELD_META, PromotionYield } from "./promotion-yield";
 import { dispatchPartsAsOwnUndoStep, type EditPart, PartTargetGone } from "./shared-undo";
@@ -209,7 +209,6 @@ export class StructuralCarry {
   private held: Y.Transaction | undefined;
   private seriesRecorded = false;
   private readonly endsListening: (() => void) | undefined;
-  private readonly fallbacksListening: (() => void) | undefined;
 
   constructor(
     readonly view: EditorView,
@@ -234,10 +233,6 @@ export class StructuralCarry {
     doc.on("afterTransaction", this.afterTransaction);
     this.series = answerSeriesOf(doc);
     this.endsListening = this.series?.onEnd(this.seriesEnded);
-    this.fallbacksListening =
-      reporter === undefined
-        ? undefined
-        : this.series?.onFallback((fallback) => this.report(fallback));
   }
 
   /**
@@ -299,7 +294,6 @@ export class StructuralCarry {
     }
     this.promotions.destroy();
     this.endsListening?.();
-    this.fallbacksListening?.();
     this.held = undefined;
     this.queue = [];
     this.waitingDeletes = [];
@@ -404,9 +398,8 @@ export class StructuralCarry {
   };
 
   /**
-   * Hands `report` to the host where its monitoring is on. An error in the host's reporter reaches
-   * neither the carry of the transaction being read nor the series' apply of a frame or its timer,
-   * which report a join window's reading: the report is dropped.
+   * Hands `report` to the host where its monitoring is on. An error in the host's reporter never
+   * reaches the carry of the transaction being read: the report is dropped.
    */
   private report(...report: Parameters<DeliberateDeleteReporter["report"]>): void {
     const what = `the report of ${report[0]}`;
@@ -431,8 +424,9 @@ export class StructuralCarry {
    * series names the replacer of each element whose copy it holds, and of no other. Nor does it
    * for an element that a frame deletes which a join window with no marker held, the SyncStep2
    * that ended it, or a frame its socket brought after the bound until its marker or SyncStep2
-   * (`AnswerSeriesReader.suppresses`): where such a frame deletes an element the plan would have
-   * read, it hands the series the window's fallback to report (`AnswerSeriesReader.readAlone`).
+   * (`AnswerSeriesReader.suppresses`): once the plan's work is queued, it reports that window's
+   * fallback where such a frame deletes an element the plan would have read (`reportReadAlone`).
+   * An error in that report drops the report alone.
    */
   private carry(transaction: Y.Transaction, reading: AnswerReading): void {
     const caret = this.carets.get(transaction);
@@ -452,19 +446,44 @@ export class StructuralCarry {
       earlierCopy,
       suppressed
     );
-    if (suppressed && this.reporter !== undefined) {
-      this.series?.readAlone(transaction, () =>
-        deletesAPlannedElement(
-          read,
-          this.ownClients,
-          this.log,
-          this.pendingMoves,
-          this.unwrittenDeletes(),
-          earlierCopy
-        )
-      );
-    }
-    if (plan === undefined) return;
+    if (plan !== undefined) this.queuePlan(plan, caret);
+    if (!suppressed) return;
+    const what = "the report of a join window's reading";
+    dropOnFailure(what, () => this.reportReadAlone(what, transaction, read, earlierCopy));
+  }
+
+  /**
+   * Reports the fallback of the join window whose frame `transaction` applies read alone, as
+   * `read`, where the host's monitoring is on and the frame deleted an element the carry would
+   * have planned for had it read the frame unsuppressed (`AnswerSeriesReader.readAlone`). It asks
+   * `enabled` before it reads the frame, so with the monitoring off it reads nothing.
+   */
+  private reportReadAlone(
+    what: string,
+    transaction: Y.Transaction,
+    read: Y.Transaction,
+    earlierCopy: ((id: ItemId) => boolean) | undefined
+  ): void {
+    const reporter = this.enabledReporter(what);
+    if (reporter === undefined) return;
+    const fallback = this.series?.readAlone(transaction, () =>
+      deletesAPlannedElement(
+        read,
+        this.ownClients,
+        this.log,
+        this.pendingMoves,
+        this.unwrittenDeletes(),
+        earlierCopy
+      )
+    );
+    if (fallback !== undefined) reporter.report(fallback);
+  }
+
+  /**
+   * Reports a placement the relay-race guard withheld in `plan` and each element it sent to the
+   * alignment's fallback, and queues its work, with `caret`, for the microtask that writes it.
+   */
+  private queuePlan(plan: CarryPlan, caret: Caret | undefined): void {
     if (plan.withheld) this.report("relay-race-withheld");
     for (const [element, target] of plan.fallbacks) {
       console.warn(
@@ -504,8 +523,9 @@ export class StructuralCarry {
    * Deletes the items `deletes` names, by id, in one Yjs transaction the binding draws: origin
    * `ySyncPluginKey`, meta `addToHistory` false, so neither Undo brings back a character the person
    * deleted, and `STRUCTURAL_CARRY_META` naming what it deleted. Deletes only live text and
-   * elements, through `deleteItemRanges`. Reports each delete it made to the host, asking once
-   * whether its monitoring is on: an error in the host's reporter drops reports alone.
+   * elements, through `deleteItemRanges`, and cleans the formats around what it deleted as every
+   * page the delete reaches does (`cleanFormatsAround`). Reports each delete it made to the host,
+   * asking once whether its monitoring is on: an error in the host's reporter drops reports alone.
    */
   private applyDeletes(deletes: readonly CarryDelete[]): void {
     if (deletes.length === 0) return;
@@ -515,12 +535,17 @@ export class StructuralCarry {
     this.marker.mark("carry", () => {
       this.doc.transact((transaction) => {
         if (fresh) transaction.meta.set("addToHistory", false);
+        const deleted: Y.Item[] = [];
         deleteItemRanges(
           transaction,
           deletes,
           ({ content }) => content instanceof Y.ContentString || content instanceof Y.ContentType,
-          (_item, range) => made?.add(range)
+          (item, range) => {
+            made?.add(range);
+            deleted.push(item);
+          }
         );
+        cleanFormatsAround(transaction, deleted);
       }, ySyncPluginKey);
     });
     if (made === undefined || reporter === undefined) return;

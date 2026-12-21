@@ -2,7 +2,8 @@
  * Yjs items named by id, the structs a delete set names, and their delete by id: the one way the
  * structural carry (./structural-carry-plugin.ts) and the promotion yield (./promotion-yield.ts)
  * delete what another writer wrote. Each caller keeps its own content guard, transaction metadata,
- * history policy and report; this module only finds the items and deletes them.
+ * history policy and report; this module only finds the items, deletes them, and cleans the
+ * formats around a delete as the pages that receive it do.
  */
 
 import * as Y from "yjs";
@@ -87,4 +88,35 @@ export function deleteItemRanges<Range extends ItemRange>(
   for (const parent of parents) {
     if (parent._searchMarker !== null) parent._searchMarker.length = 0;
   }
+}
+
+/**
+ * Cleans the formats around each of `deleted`, items deleted from texts in `transaction`, as Yjs
+ * cleans them on every page that receives the transaction (yjs `YText.js`,
+ * `cleanupYTextAfterTransaction`): in the run of format items and deleted items around each, a
+ * format item that a later one of its key overwrites goes, and a text that thereby lost a format
+ * item is cleaned as a whole. Yjs runs no such cleanup after a local transaction, so without it
+ * the page would keep format items every other page drops: its next write through the binding
+ * could rest on one of them and drop the one the others kept, and the text would then read in a
+ * look nobody wrote.
+ */
+export function cleanFormatsAround(transaction: Y.Transaction, deleted: readonly Y.Item[]): void {
+  const cleaned = new Set<Y.XmlText>();
+  for (const each of deleted) {
+    const text = each.parent;
+    if (!(text instanceof Y.XmlText) || !text._hasFormatting) continue;
+    let item: Y.Item | null = each;
+    while (item.right !== null && (item.right.deleted || !item.right.countable)) item = item.right;
+    const keys = new Set<string>();
+    for (; item !== null && (item.deleted || !item.countable); item = item.left) {
+      if (item.deleted || !(item.content instanceof Y.ContentFormat)) continue;
+      if (!keys.has(item.content.key)) {
+        keys.add(item.content.key);
+        continue;
+      }
+      item.delete(transaction);
+      cleaned.add(text);
+    }
+  }
+  for (const text of cleaned) Y.cleanupYTextFormatting(text);
 }

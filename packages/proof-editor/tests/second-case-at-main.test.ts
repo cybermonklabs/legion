@@ -372,42 +372,51 @@ describe.skipIf(!atMergeBase)(
       expect(read).toEqual(onEveryPage("bc<hardbreak>d"));
     });
 
-    test("in a, a break and b, Bob writes his break and x after b, which Carol and the room get; Carol deletes his break, and Alice, who never had his break or x, Tabs from the seed's view; the delete and the Tab reach Bob in one frame, which holds both, as a catch-up batch or the room's SyncStep2: every page and the room read a, a break and b, her copy, without his break or x", async () => {
-      for (const delivery of ["one catch-up batch", "one SyncStep2"] as const) {
-        const read = await play(ITEM_AB, "neither", (played) => {
-          const { aliceDoc, bobDoc, carolDoc, relay, schema, server, take, toBob } = played;
-          writeRaw(bobDoc, () => {
-            const unit = unitElement(bobDoc);
-            unit.insert(unit.length, [rawBreak(), new Y.XmlText("x")]);
-          });
-          const his = unitElement(bobDoc).get(3);
-          if (!(his instanceof Y.XmlElement) || his._item === null) throw new Error("no break");
-          const hisBreak = his._item.id;
-          relay(take(bobDoc), [carolDoc, server]);
-          writeRaw(carolDoc, () => {
-            const unit = unitElement(carolDoc);
-            const token = unit.get(3);
-            if (!(token instanceof Y.XmlElement) || token.nodeName !== "hardbreak") {
-              throw new Error("Bob's break is not where he wrote it");
-            }
-            unit.delete(3, 1);
-          });
-          const deleted = take(carolDoc);
-          tabs(aliceDoc, schema);
-          const tabbed = take(aliceDoc);
-          const sent = toBob.length;
-          if (delivery === "one catch-up batch") {
-            relay([Y.mergeUpdates([...deleted, ...tabbed])], [bobDoc]);
-          } else {
-            relay([...deleted, ...tabbed], [server]);
-            relay([answer(server, bobDoc)], [bobDoc]);
-          }
-          expect(
-            toBob.slice(sent).map((frame) => holds(frame, hisBreak, aliceDoc.clientID))
-          ).toEqual([[true, true]]);
+    /**
+     * Plays the example where Bob writes his break and x after b and Carol deletes his break,
+     * with her delete and Alice's Tab reaching Bob in one frame as `delivery` says, and answers
+     * what every page and the room read.
+     */
+    const deletedBreak = (delivery: "one catch-up batch" | "one SyncStep2") =>
+      play(ITEM_AB, "neither", (played) => {
+        const { aliceDoc, bobDoc, carolDoc, relay, schema, server, take, toBob } = played;
+        writeRaw(bobDoc, () => {
+          const unit = unitElement(bobDoc);
+          unit.insert(unit.length, [rawBreak(), new Y.XmlText("x")]);
         });
-        expect([delivery, read]).toEqual([delivery, onEveryPage("a<hardbreak>b")]);
-      }
+        const his = unitElement(bobDoc).get(3);
+        if (!(his instanceof Y.XmlElement) || his._item === null) throw new Error("no break");
+        const hisBreak = his._item.id;
+        relay(take(bobDoc), [carolDoc, server]);
+        writeRaw(carolDoc, () => {
+          const unit = unitElement(carolDoc);
+          const token = unit.get(3);
+          if (!(token instanceof Y.XmlElement) || token.nodeName !== "hardbreak") {
+            throw new Error("Bob's break is not where he wrote it");
+          }
+          unit.delete(3, 1);
+        });
+        const deleted = take(carolDoc);
+        tabs(aliceDoc, schema);
+        const tabbed = take(aliceDoc);
+        const sent = toBob.length;
+        if (delivery === "one catch-up batch") {
+          relay([Y.mergeUpdates([...deleted, ...tabbed])], [bobDoc]);
+        } else {
+          relay([...deleted, ...tabbed], [server]);
+          relay([answer(server, bobDoc)], [bobDoc]);
+        }
+        expect(toBob.slice(sent).map((frame) => holds(frame, hisBreak, aliceDoc.clientID))).toEqual(
+          [[true, true]]
+        );
+      });
+
+    test("in a, a break and b, Bob writes his break and x after b, which Carol and the room get; Carol deletes his break, and Alice, who never had his break or x, Tabs from the seed's view; the delete and the Tab reach Bob in one catch-up batch, which holds both: every page and the room read a, a break and b, her copy, without his break or x", async () => {
+      expect(await deletedBreak("one catch-up batch")).toEqual(onEveryPage("a<hardbreak>b"));
+    });
+
+    test("in a, a break and b, Bob writes his break and x after b, which Carol and the room get; Carol deletes his break, and Alice, who never had his break or x, Tabs from the seed's view; the delete and the Tab reach Bob in the room's SyncStep2, which holds both: every page and the room read a, a break and b, her copy, without his break or x", async () => {
+      expect(await deletedBreak("one SyncStep2")).toEqual(onEveryPage("a<hardbreak>b"));
     });
 
     for (const [typed, named] of [
@@ -451,42 +460,50 @@ describe.skipIf(!atMergeBase)(
 describe.skipIf(!atMergeBase)(
   "the sixth case's example as main runs it, at the merge base `PROOF_EDITOR_MERGE_BASE` names",
   () => {
-    test("in x, Carol types b after x, which every page has; Bob deletes it, which only the room gets, and types b again at its place, strong; Carol, unseen, types c at the end, which Yjs orders before his b, and Alice, who has the c and none of his edits, Tabs; Carol, who has not had the Tab, types a second b before her c, which Alice never has; her b and the Tab reach Bob in one frame, and his edits and the Tab reach Carol a frame each or in one frame: every page and the room read x, b and c, Alice's copy, without his b or Carol's second b", async () => {
-      for (const delivery of ["his edits, then the Tab", "both in one frame"] as const) {
-        const read = await play(ITEM_X, "neither", (played) => {
-          const { aliceDoc, bob, bobDoc, carolDoc, relay, schema, server, take } = played;
-          // Yjs orders inserts after the same item by client, the lower first: Carol's c before
-          // Bob's b.
-          carolDoc.clientID = 1;
-          const carolTypes = (letter: string, before?: string) =>
-            writeAsBinding(carolDoc, schema, (state) => {
-              const { end, start, text } = unitIn(state.doc);
-              const at = before === undefined ? end : start + text.indexOf(before);
-              return state.tr.insertText(letter, at).doc;
-            });
-          carolTypes("b");
-          relay(take(carolDoc), [server, aliceDoc, bobDoc]);
-          deleteAt(bob, 1);
-          const { end } = unitIn(bob.state.doc);
-          const strong = bob.state.schema.text("b", [bob.state.schema.marks.strong.create()]);
-          bob.dispatch(bob.state.tr.insert(end, strong));
-          const edits = take(bobDoc);
-          relay(edits, [server]);
-          carolTypes("c");
-          relay(take(carolDoc), [server, aliceDoc, bobDoc]);
-          expect(unitIn(bob.state.doc).text).toBe("xcb");
-          tabs(aliceDoc, schema);
-          const tabbed = take(aliceDoc);
-          carolTypes("b", "c");
-          const secondB = take(carolDoc);
-          relay([...secondB, ...tabbed], [server]);
-          relay([Y.mergeUpdates([...secondB, ...tabbed])], [bobDoc]);
-          if (delivery === "both in one frame") {
-            relay([Y.mergeUpdates([...edits, ...tabbed])], [carolDoc]);
-          } else relay([...edits, ...tabbed], [carolDoc]);
-        });
-        expect([delivery, read]).toEqual([delivery, onEveryPage("xbc")]);
-      }
+    /**
+     * Plays the sixth case's example, with Bob's edits and Alice's Tab reaching Carol as
+     * `delivery` says, and answers what every page and the room read.
+     */
+    const sixthCase = (delivery: "his edits, then the Tab" | "both in one frame") =>
+      play(ITEM_X, "neither", (played) => {
+        const { aliceDoc, bob, bobDoc, carolDoc, relay, schema, server, take } = played;
+        // Yjs orders inserts after the same item by client, the lower first: Carol's c before
+        // Bob's b.
+        carolDoc.clientID = 1;
+        const carolTypes = (letter: string, before?: string) =>
+          writeAsBinding(carolDoc, schema, (state) => {
+            const { end, start, text } = unitIn(state.doc);
+            const at = before === undefined ? end : start + text.indexOf(before);
+            return state.tr.insertText(letter, at).doc;
+          });
+        carolTypes("b");
+        relay(take(carolDoc), [server, aliceDoc, bobDoc]);
+        deleteAt(bob, 1);
+        const { end } = unitIn(bob.state.doc);
+        const strong = bob.state.schema.text("b", [bob.state.schema.marks.strong.create()]);
+        bob.dispatch(bob.state.tr.insert(end, strong));
+        const edits = take(bobDoc);
+        relay(edits, [server]);
+        carolTypes("c");
+        relay(take(carolDoc), [server, aliceDoc, bobDoc]);
+        expect(unitIn(bob.state.doc).text).toBe("xcb");
+        tabs(aliceDoc, schema);
+        const tabbed = take(aliceDoc);
+        carolTypes("b", "c");
+        const secondB = take(carolDoc);
+        relay([...secondB, ...tabbed], [server]);
+        relay([Y.mergeUpdates([...secondB, ...tabbed])], [bobDoc]);
+        if (delivery === "both in one frame") {
+          relay([Y.mergeUpdates([...edits, ...tabbed])], [carolDoc]);
+        } else relay([...edits, ...tabbed], [carolDoc]);
+      });
+
+    test("in x, Carol types b after x, which every page has; Bob deletes it, which only the room gets, and types b again at its place, strong; Carol, unseen, types c at the end, which Yjs orders before his b, and Alice, who has the c and none of his edits, Tabs; Carol, who has not had the Tab, types a second b before her c, which Alice never has; her b and the Tab reach Bob in one frame, and his edits, then the Tab, reach Carol a frame each: every page and the room read x, b and c, Alice's copy, without his b or Carol's second b", async () => {
+      expect(await sixthCase("his edits, then the Tab")).toEqual(onEveryPage("xbc"));
+    });
+
+    test("in x, Carol types b after x, which every page has; Bob deletes it, which only the room gets, and types b again at its place, strong; Carol, unseen, types c at the end, which Yjs orders before his b, and Alice, who has the c and none of his edits, Tabs; Carol, who has not had the Tab, types a second b before her c, which Alice never has; her b and the Tab reach Bob in one frame, and his edits and the Tab reach Carol in one frame: every page and the room read x, b and c, Alice's copy, without his b or Carol's second b", async () => {
+      expect(await sixthCase("both in one frame")).toEqual(onEveryPage("xbc"));
     });
   }
 );

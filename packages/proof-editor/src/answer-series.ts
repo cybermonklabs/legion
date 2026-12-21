@@ -155,8 +155,8 @@ interface Unmarked {
  * A socket's join window: the socket; the frames it holds, as the connection's apply of each, in
  * the order they came, until it ends at the bound: it then holds none, and the page applies each
  * frame of that socket as it comes, read alone, until its marker, its SyncStep2, its close, the
- * next socket's open or the page's close; and whether the page reported a fallback for it, which
- * it does once (`readAlone`).
+ * next socket's open or the page's close; and whether the series answered its fallback, which it
+ * does once (`readAlone`).
  */
 interface JoinWindow {
   readonly socket: unknown;
@@ -202,12 +202,13 @@ function addedIn(
 
 /**
  * A join window whose frames the page read with no carry gave `main`'s result where one of them,
- * read alone, deleted an element the carry would have planned for (`readAlone`). The page reports
- * it once for each window, after that frame applies, by the case in force then: `answer-bound`
- * where the bound ended the window's hold (`overdue`), and `no-marker-reconnect` where the
- * SyncStep2 of an answer that came with no marker ended it first (`takes`). A window none of whose
- * frames deletes such an element reports nothing. A host builds the editor once its connection's
- * first answer has applied, so the editor's carry hears only a reconnect's windows.
+ * read alone, deleted an element the carry would have planned for (`readAlone`). Where its host's
+ * monitoring is on, the page reports it once for each window, after that frame applies, by the
+ * case in force then: `answer-bound` where the bound ended the window's hold (`overdue`), and
+ * `no-marker-reconnect` where the SyncStep2 of an answer that came with no marker ended it first
+ * (`takes`). A window none of whose frames deletes such an element reports nothing. A host builds
+ * the editor once its connection's first answer has applied, so the editor's carry hears only a
+ * reconnect's windows.
  */
 export type AnswerFallback = "answer-bound" | "no-marker-reconnect";
 
@@ -256,16 +257,11 @@ export interface AnswerSeriesReader {
   onEnd(listener: (kept: boolean) => void): () => void;
   /**
    * Where `transaction` applies a frame the series reads alone (`suppresses`) and its join window
-   * has reported no fallback, asks `gaveMainsResult` whether the frame deleted an element the
-   * carry would have planned for, and where it did, reports the window's fallback in force
-   * (`AnswerFallback`) to the `onFallback` listeners: once for each window.
+   * has answered no fallback, asks `gaveMainsResult` whether the frame deleted an element the
+   * carry would have planned for, and where it did, answers the window's fallback in force
+   * (`AnswerFallback`) for the carry to report: once for each window. Answers undefined otherwise.
    */
-  readAlone(transaction: Y.Transaction, gaveMainsResult: () => boolean): void;
-  /**
-   * Calls `listener` each time the series reports a join window's fallback (`readAlone`).
-   * Answers what removes it.
-   */
-  onFallback(listener: (fallback: AnswerFallback) => void): () => void;
+  readAlone(transaction: Y.Transaction, gaveMainsResult: () => boolean): AnswerFallback | undefined;
 }
 
 const seriesOfDoc = new WeakMap<Y.Doc, AnswerSeries>();
@@ -323,7 +319,6 @@ export class AnswerSeries implements AnswerSeriesReader {
   /** The last transaction to begin while `cleaning` is set, where it is local with no origin. */
   private cleanup: Y.Transaction | undefined;
   private readonly endListeners = new Set<(kept: boolean) => void>();
-  private readonly fallbackListeners = new Set<(fallback: AnswerFallback) => void>();
   /** The join window of the page's latest socket, while it holds or reads past the bound. */
   private window: JoinWindow | undefined;
   /** The frames being applied read alone (`suppresses`), with their window's fallback in force. */
@@ -539,11 +534,6 @@ export class AnswerSeries implements AnswerSeriesReader {
     return () => this.endListeners.delete(listener);
   }
 
-  onFallback(listener: (fallback: AnswerFallback) => void): () => void {
-    this.fallbackListeners.add(listener);
-    return () => this.fallbackListeners.delete(listener);
-  }
-
   /** The page closed: the series drops what it holds, the frames of a join window included. */
   destroy(): void {
     this.destroyed = true;
@@ -554,7 +544,6 @@ export class AnswerSeries implements AnswerSeriesReader {
     this.unmarked = undefined;
     this.unmarkedEnding = false;
     this.endListeners.clear();
-    this.fallbackListeners.clear();
     this.doc.off("beforeTransaction", this.began);
     this.doc.off("afterTransaction", this.record);
     this.doc.off("afterTransactionCleanup", this.cleaned);
@@ -649,12 +638,15 @@ export class AnswerSeries implements AnswerSeriesReader {
     return this.alone !== undefined && transaction.origin === this.origin;
   }
 
-  readAlone(transaction: Y.Transaction, gaveMainsResult: () => boolean): void {
+  readAlone(
+    transaction: Y.Transaction,
+    gaveMainsResult: () => boolean
+  ): AnswerFallback | undefined {
     const alone = this.alone;
     if (alone === undefined || transaction.origin !== this.origin || alone.window.reported) return;
     if (!gaveMainsResult()) return;
     alone.window.reported = true;
-    for (const listener of this.fallbackListeners) listener(alone.fallback);
+    return alone.fallback;
   }
 
   /** Takes the last transaction to begin while a message's format cleanup may begin (`cleanup`). */

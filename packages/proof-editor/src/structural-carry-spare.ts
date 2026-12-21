@@ -2,7 +2,9 @@
  * The spare letters of a copy, which the carry of structural edits (./structural-carry.ts,
  * `lostRuns`) leaves a letter of the page's own out for: the replacer's letters of her copy that
  * no token matched (`sparePool`), and hers that the alignment matched to another writer's letter
- * in other marks (`UnlikePool`).
+ * in other marks (`UnlikePool`); and the letters other writers brought into a replaced element
+ * (`broughtLetters`), which a letter the page typed again leaves to the copy in the deleted one's
+ * look.
  */
 
 import * as Y from "yjs";
@@ -99,6 +101,49 @@ export class LookCounts {
   takeFromEvery(count: number): void {
     this.everyLook += count;
   }
+}
+
+/**
+ * The letters `transaction` brought into the texts of `element`, a replaced textblock, of writers
+ * other than the page (`own`), by look, as `marksKey` writes it, and then letter, as `LookCounts`
+ * keys a pool: each in the look the format items that stood around it give it, those deleted
+ * before the transaction left out. None for a unit a pending record stands for, which has no
+ * element.
+ */
+export function broughtLetters(
+  transaction: Y.Transaction,
+  own: ReadonlySet<number>,
+  element: Y.XmlElement | undefined
+): Map<string, Map<string, number>> {
+  const brought = new Map<string, Map<string, number>>();
+  for (let child = element?._start ?? null; child !== null; child = child.right) {
+    carryWork.walked += 1;
+    const { content } = child;
+    if (!(content instanceof Y.ContentType) || !(content.type instanceof Y.XmlText)) continue;
+    const current = new Map<string, unknown>();
+    let marks = marksKey({});
+    for (let item = content.type._start; item !== null; item = item.right) {
+      carryWork.walked += 1;
+      const added = addedBy(transaction, item);
+      if (!added && item.deleted && !Y.isDeleted(transaction.deleteSet, item.id)) continue;
+      if (item.content instanceof Y.ContentFormat) {
+        marks = formatted(current, item.content);
+      } else if (added && item.content instanceof Y.ContentString && !own.has(item.id.client)) {
+        let letters = brought.get(marks);
+        if (letters === undefined) {
+          letters = new Map();
+          brought.set(marks, letters);
+        }
+        const { str } = item.content;
+        for (let at = 0; at < str.length; ) {
+          const letter = characterAt(str, at);
+          at += letter.length;
+          letters.set(letter, (letters.get(letter) ?? 0) + 1);
+        }
+      }
+    }
+  }
+  return brought;
 }
 
 /** The per-letter counts `byRun` gathers, zero between runs: one array for every run. */

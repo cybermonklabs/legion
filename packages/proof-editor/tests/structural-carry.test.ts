@@ -33,6 +33,7 @@ import {
   ySyncPluginKey,
 } from "y-prosemirror";
 import * as Y from "yjs";
+import * as itemRanges from "../src/item-ranges";
 import { type ItemId, ItemRangeSet } from "../src/item-ranges";
 import { createHeadlessProof, withBlockIds } from "../src/lib-headless";
 import { moveOutlineRange, moveSelectedOutline } from "../src/outliner-structure";
@@ -42,7 +43,7 @@ import * as absent from "../src/structural-carry-absent";
 import * as alignment from "../src/structural-carry-alignment";
 import { DELETION_LOG_BOUND, DeliberateDeleteLog } from "../src/structural-carry-log";
 import { PENDING_MOVE_BOUND, PendingMoveStore } from "../src/structural-carry-pending";
-import { sparePool, UnlikePool } from "../src/structural-carry-spare";
+import { LookCounts, sparePool, UnlikePool } from "../src/structural-carry-spare";
 import * as carryTarget from "../src/structural-carry-target";
 import {
   type CarriedNode,
@@ -2730,6 +2731,261 @@ describe("a restored character retires its entry", () => {
     expect(withoutTab).toBe("xbcb");
     expect(reads).toEqual(["xbcb", "xbcb", "xbcb", "xbcb"]);
   });
+
+  /**
+   * Runs `run` under the take before the narrowing: a letter the page typed again takes a spare
+   * in the deleted letter's look whatever letters of that look the update brought into the
+   * replaced element from other writers (`LookCounts.takeBeyond` keeping none).
+   */
+  function underTheOldTake<T>(run: () => T): T {
+    const takeBeyond = LookCounts.prototype.takeBeyond;
+    const oldTake = spyOn(LookCounts.prototype, "takeBeyond").mockImplementation(function (
+      this: LookCounts,
+      key,
+      marks
+    ) {
+      return takeBeyond.call(this, key, marks, 0);
+    });
+    try {
+      return run();
+    } finally {
+      oldTake.mockRestore();
+    }
+  }
+
+  test("under the take before the narrowing (a control), Carol's second b reaching the page in the Tab's frame, Alice having seen the page's delete: her copy's b, Carol's second b, is taken for the page's b, which is not carried, and every page reads xbc where the narrowing reads xbcb", () => {
+    const { reads } = underTheOldTake(() => newBBesideARetypedB("Carol", true));
+    expect(reads).toEqual(["xbc", "xbc", "xbc", "xbc"]);
+  });
+
+  test("under the take before the narrowing (a control), Alice's own new b reaching the page in her Tab's frame, Alice having seen the page's delete: her copy's b, her own new b, is taken for the page's b, which is not carried, and every page reads xbc where the narrowing reads xbcb", () => {
+    const { reads } = underTheOldTake(() => newBBesideARetypedB("Alice", true));
+    expect(reads).toEqual(["xbc", "xbc", "xbc", "xbc"]);
+  });
+
+  test("under the take before the narrowing (a control), Carol's second b that Alice never had reaching the page in the Tab's frame, and Carol getting the page's edits and the Tab in one frame: the copy's b is taken for the page's b, which is not carried, and every page reads xbbc where the narrowing reads xbbcb", () => {
+    const { reads } = underTheOldTake(() => secondBAliceNeverHad("both in one frame"));
+    expect(reads).toEqual(["xbbc", "xbbc", "xbbc", "xbbc"]);
+  });
+
+  test("under the take before the narrowing (a control), Carol's second b that Alice never had reaching the page in the Tab's frame, and Carol getting the page's edits, then the Tab: the copy's b is taken for the page's b, which is not carried, and every page reads xbc where the narrowing reads xbcb", () => {
+    const { reads } = underTheOldTake(() => secondBAliceNeverHad("the edits, then the Tab"));
+    expect(reads).toEqual(["xbc", "xbc", "xbc", "xbc"]);
+  });
+
+  /**
+   * Carol types b after x, and the page deletes it, which Alice sees, and types b again at its
+   * place, strong; Carol, unseen, types c at the end, which Yjs orders before the page's b, then a
+   * second b before her c, which Alice has and the page has not. Alice moves the item by `move`, a
+   * cut and a paste, and the page gets Carol's second b in one frame with the cut, or a frame
+   * before it, as `secondB` says, and the paste a frame after the cut. Answers what the room read
+   * with every edit but the move, and what the page, Alice, Carol and the room read once the
+   * page's plan is written.
+   */
+  function newBBesideAMovedRetypedB(
+    move: (unit: string) => Steps,
+    secondB: "with the cut" | "a frame before the cut"
+  ) {
+    const list = seed("- A\n- x\n");
+    const unit = textblockId(list.doc, "x");
+    // Yjs orders inserts after the same item by client, the lower first: Carol's c before the
+    // page's b.
+    const { books, page, watch } = bookedPage(list, LATER_PAGE);
+    const alice = new Writer(ALICE, list);
+    const carol = new Writer(CAROL, list);
+    const room = new Writer(SERVER, list);
+    carol.write(typing(unit, "b"));
+    const carolsB = carol.flush();
+    for (const writer of [page, alice, room]) writer.receive(carolsB);
+    page.write(deleteAt(unit, 1));
+    const deleted = page.flush();
+    for (const writer of [alice, room]) writer.receive(deleted);
+    page.write(typingStrong(unit, "b"));
+    expect(books.log.characters(unit)).toEqual([]);
+    room.receive(page.flush());
+    carol.write(typing(unit, "c"));
+    const carolsC = carol.flush();
+    for (const writer of [page, alice, room]) writer.receive(carolsC);
+    expect(liveCharacters(page.doc, unit).map(({ text }) => text)).toEqual(["x", "c", "b"]);
+    carol.write(typing(unit, "b", textOf(elementById(carol.doc, unit)).indexOf("c")));
+    const newB = carol.flush();
+    for (const writer of [alice, room]) writer.receive(newB);
+    const withoutMove = textOf(elementById(room.doc, unit));
+    alice.writeSteps(move(unit));
+    const frames = alice.flush();
+    expect(frames).toHaveLength(2);
+    const [cut, paste] = frames;
+    room.receive(frames);
+    if (secondB === "with the cut") page.receiveMerged([...newB, cut]);
+    else page.receive([...newB, cut]);
+    expect(watch.kept.map(({ unitBlockId }) => unitBlockId)).toEqual([unit]);
+    page.receive([paste]);
+    return { reads: textsOf(resultDocs(page, watch, [alice, carol, room]), unit), withoutMove };
+  }
+
+  const MOVES: readonly (readonly [string, (unit: string) => Steps])[] = [
+    ["Alt-Up", (unit) => altMove(unit, -1)],
+    ["drag", (unit) => dragTo(unit, 0)],
+  ];
+  for (const [name, move] of MOVES) {
+    test(`Carol types b after x, and the page deletes it, which Alice sees, and types b again at its place, strong; Carol, unseen, types c at the end, which Yjs orders before the page's b, then a second b before her c, which Alice has; Alice moves the item by the outliner's ${name}, a cut and a paste, and the page gets Carol's second b in one frame with the cut: the paste counts no letter the cut's frame brought, so her copy's b, in the deleted b's look, stands for the page's b, which is not carried, and every page reads xbc, as at main, where the run with no move reads xbcb and so does Carol's second b a frame before the cut`, () => {
+      const { reads, withoutMove } = newBBesideAMovedRetypedB(move, "with the cut");
+      expect(withoutMove).toBe("xbcb");
+      expect(reads).toEqual(["xbc", "xbc", "xbc", "xbc"]);
+    });
+
+    test(`Carol types b after x, and the page deletes it, which Alice sees, and types b again at its place, strong; Carol, unseen, types c at the end, which Yjs orders before the page's b, then a second b before her c, which Alice has; Alice moves the item by the outliner's ${name}, a cut and a paste, and the page gets Carol's second b a frame before the cut: the alignment pairs it with her copy's b, so the paste carries the page's b and every page reads xbcb`, () => {
+      const { reads, withoutMove } = newBBesideAMovedRetypedB(move, "a frame before the cut");
+      expect(withoutMove).toBe("xbcb");
+      expect(reads).toEqual(["xbcb", "xbcb", "xbcb", "xbcb"]);
+    });
+  }
+
+  /**
+   * Carol types b after x, and the page deletes it, which Alice sees, and types b again at its
+   * place, strong; Carol, unseen, types c at the end, which Yjs orders before the page's b, then a
+   * second b before her c, which every page gets. Carol deletes her second b, which the page and
+   * the room get and Alice does not, and Alice Tabs; the page gets the Tab a frame alone. Answers
+   * what the room read with every edit but the Tab, and what the page, Alice, Carol and the room
+   * read once the page's plan is written.
+   */
+  function deletedSecondB() {
+    const list = seed("- A\n- x\n");
+    const unit = textblockId(list.doc, "x");
+    // Yjs orders inserts after the same item by client, the lower first: Carol's c before the
+    // page's b.
+    const { books, page, watch } = bookedPage(list, LATER_PAGE);
+    const alice = new Writer(ALICE, list);
+    const carol = new Writer(CAROL, list);
+    const room = new Writer(SERVER, list);
+    carol.write(typing(unit, "b"));
+    const carolsB = carol.flush();
+    for (const writer of [page, alice, room]) writer.receive(carolsB);
+    page.write(deleteAt(unit, 1));
+    const deleted = page.flush();
+    for (const writer of [alice, room]) writer.receive(deleted);
+    page.write(typingStrong(unit, "b"));
+    expect(books.log.characters(unit)).toEqual([]);
+    room.receive(page.flush());
+    carol.write(typing(unit, "c"));
+    carol.write(typing(unit, "b", 2));
+    const carolsCB = carol.flush();
+    for (const writer of [page, alice, room]) writer.receive(carolsCB);
+    expect(liveCharacters(page.doc, unit).map(({ text }) => text)).toEqual(["x", "b", "c", "b"]);
+    carol.write(deleteAt(unit, 2));
+    const carolsDelete = carol.flush();
+    for (const writer of [page, room]) writer.receive(carolsDelete);
+    const withoutTab = textOf(elementById(room.doc, unit));
+    alice.write(tab(unit));
+    const tabbed = alice.flush();
+    for (const writer of [page, room]) writer.receive(tabbed);
+    return { reads: textsOf(resultDocs(page, watch, [alice, carol, room]), unit), withoutTab };
+  }
+
+  test("Carol types b after x, and the page deletes it, which Alice sees, and types b again at its place, strong; Carol, unseen, types c at the end, which Yjs orders before the page's b, then a second b before her c, which every page gets; Carol deletes her second b, which the page gets and Alice does not, and Alice Tabs: the page counts no letter deleted before the Tab, so her copy's b, Carol's deleted second b in the deleted b's look, stands for the page's b, which is not carried, Carol's deleted b comes back, and every page reads xbc, as at main, where the run with no Tab reads xcb", () => {
+    const { reads, withoutTab } = deletedSecondB();
+    expect(withoutTab).toBe("xcb");
+    expect(reads).toEqual(["xbc", "xbc", "xbc", "xbc"]);
+  });
+
+  /**
+   * Carol types b after x, and the page deletes it, which Alice sees, and types b again at its
+   * place, strong; Carol, unseen, types c at the end, which Yjs orders before the page's b, then a
+   * second b before her c, which every page gets. Carol, whose page carries too, deletes her
+   * second b, which the page and the room get and Alice does not, then gets the page's delete and
+   * its strong b; Alice Tabs, and the page, Carol and the room get the Tab a frame alone. Answers
+   * what the room read with every edit but the Tab, what every page and the room read with no
+   * page's plan written, as at `main`, and what they read once each page's plan is written and
+   * every document has what the others hold.
+   */
+  function carolHoldsTheRetypedB() {
+    const list = seed("- A\n- x\n");
+    const unit = textblockId(list.doc, "x");
+    // Yjs orders inserts after the same item by client, the lower first: Carol's c before the
+    // page's b.
+    const { books, page, watch } = bookedPage(list, LATER_PAGE);
+    const carols = bookedPage(list, CAROL);
+    const carol = carols.page;
+    const alice = new Writer(ALICE, list);
+    const room = new Writer(SERVER, list);
+    carol.write(typing(unit, "b"));
+    const carolsB = carol.flush();
+    for (const writer of [page, alice, room]) writer.receive(carolsB);
+    page.write(deleteAt(unit, 1));
+    page.write(typingStrong(unit, "b"));
+    expect(books.log.characters(unit)).toEqual([]);
+    const [deleted, retyped] = page.flush();
+    alice.receive([deleted]);
+    room.receive([deleted, retyped]);
+    carol.write(typing(unit, "c"));
+    carol.write(typing(unit, "b", 2));
+    const carolsCB = carol.flush();
+    for (const writer of [page, alice, room]) writer.receive(carolsCB);
+    expect(liveCharacters(page.doc, unit).map(({ text }) => text)).toEqual(["x", "b", "c", "b"]);
+    carol.write(deleteAt(unit, 2));
+    expect(carols.books.log.characters(unit).map(({ content }) => content)).toEqual(["b"]);
+    const carolsDelete = carol.flush();
+    for (const writer of [page, room]) writer.receive(carolsDelete);
+    carol.receive([deleted, retyped]);
+    expect(liveCharacters(carol.doc, unit).map(({ text }) => text)).toEqual(["x", "c", "b"]);
+    const withoutTab = textOf(elementById(room.doc, unit));
+    alice.write(tab(unit));
+    const tabbed = alice.flush();
+    for (const writer of [page, carol, room]) writer.receive(tabbed);
+    const shared = (docs: readonly Y.Doc[]): string[] => {
+      for (const to of docs) {
+        for (const from of docs) {
+          if (to !== from) Y.applyUpdate(to, Y.encodeStateAsUpdate(from, Y.encodeStateVector(to)));
+        }
+      }
+      return textsOf(docs, unit);
+    };
+    const writers = [page, alice, carol, room];
+    const atMain = shared(writers.map(({ doc }) => documentOf(Y.encodeStateAsUpdate(doc))));
+    const written = (writer: Writer, { mutated, plans }: Watch): Y.Doc => {
+      expect(mutated).toBe(false);
+      expect(plans.length).toBeLessThanOrEqual(1);
+      return plans.length === 0 ? documentOf(Y.encodeStateAsUpdate(writer.doc)) : carried(plans[0]);
+    };
+    const reads = shared([written(page, watch), alice.doc, written(carol, carols.watch), room.doc]);
+    return { atMain, reads, withoutTab };
+  }
+
+  test("the thirteenth case, widened, worse than main: Carol types b after x, and the page deletes it, which Alice sees, and types b again at its place, strong; Carol, unseen, types c at the end, which Yjs orders before the page's b, then a second b before her c, which every page gets; Carol deletes her second b, which Alice does not get, then gets the page's delete and its strong b, and Alice Tabs: Carol's page ranks the page's strong b, another writer's, first for Alice's copy of her deleted b, which leaves her c unmatched, so it carries her c again and every page reads c twice, xcbc, where main reads xbc and the run with no Tab xcb", () => {
+    const { atMain, reads, withoutTab } = carolHoldsTheRetypedB();
+    expect(withoutTab).toBe("xcb");
+    expect(atMain).toEqual(["xbc", "xbc", "xbc", "xbc"]);
+    expect(reads).toEqual(["xcbc", "xcbc", "xcbc", "xcbc"]);
+  });
+
+  test("under a tie-break that ranks another writer's match first only in equal marks (a control), Carol's page pairs her c with Alice's copy of it and the page's strong b with nothing, so her c is not carried again and every page reads xc", () => {
+    const align = alignment.alignTokens;
+    // The real alignment, with each letter of another writer that no target letter of its content
+    // holds in its look read as the page's own: its match then ranks as an own one, as a match in
+    // other marks does under that tie-break.
+    const marksOnly = spyOn(alignment, "alignTokens").mockImplementation((unit, target, replacer) =>
+      align(
+        unit.map((token) =>
+          token.own ||
+          target.some(
+            (each) =>
+              each.key === token.key &&
+              (each.known === undefined ? (each.copyMarks ?? each.marks) : each.marks) ===
+                (token.wroteMarks ?? token.marks)
+          )
+            ? token
+            : { ...token, own: true }
+        ),
+        target,
+        replacer
+      )
+    );
+    try {
+      expect(carolHoldsTheRetypedB().reads).toEqual(["xc", "xc", "xc", "xc"]);
+    } finally {
+      marksOnly.mockRestore();
+    }
+  });
 });
 
 describe("an element entry's window", () => {
@@ -5002,4 +5258,72 @@ describe("a character or inline node of the typist that the replacing writer nev
       expect(await lateDelete(token, true)).toEqual([gone, gone, gone, gone]);
     });
   }
+});
+
+describe("the formats around a compensating delete", () => {
+  /**
+   * In b**a**e**cd**, Bob deletes a and e and types z at the start, and Alice, who has none of it,
+   * Tabs. Bob's page deletes her copies of a and e, which leaves her copy's strong-on before a, its
+   * strong-off before e and its strong-on before cd side by side, and its carry then writes his z
+   * through the binding, which writes the formats of each run of the item again. Answers what
+   * Bob's item read before the Tab reached him, and what Bob, Alice and the room read of it once
+   * every write has gone round.
+   */
+  async function formatsAroundADelete(): Promise<{ before: Piece[]; reads: Piece[][] }> {
+    let result: { before: Piece[]; reads: Piece[][] } | undefined;
+    await withTwoEditors("- first\n- b**a**e**cd**\n", async (room) => {
+      const { alice, aliceDoc, bob, bobDoc, server } = room;
+      // Each page writes its plan in a microtask, so the room has settled once a turn of them
+      // and a relay leave every document as the last turn left the room's.
+      const settle = async () => {
+        let last: Y.Snapshot | undefined;
+        for (let round = 0; round < 20; round += 1) {
+          await Promise.resolve();
+          room.sync();
+          const [now, ...pages] = [server, bobDoc, aliceDoc].map((doc) => Y.snapshot(doc));
+          const same = pages.every((page) => Y.equalSnapshots(now, page));
+          if (same && last !== undefined && Y.equalSnapshots(now, last)) return;
+          last = now;
+        }
+        throw new Error("the room did not settle");
+      };
+      await settle();
+      const unit = textblockId(bob.state.doc, "baecd");
+      for (const at of [2, 1]) {
+        const from = positionIn(bob.state.doc, unit, at);
+        bob.dispatch(bob.state.tr.delete(from, from + 1));
+      }
+      bob.dispatch(bob.state.tr.insertText("z", positionIn(bob.state.doc, unit, 0)));
+      const before = contentOf(elementById(bobDoc, unit));
+      caretAt(alice, positionIn(alice.state.doc, unit));
+      expect(pressKey(alice, "Tab").defaultPrevented).toBe(true);
+      await settle();
+      result = {
+        before,
+        reads: [bobDoc, aliceDoc, server].map((doc) => contentOf(elementById(doc, unit))),
+      };
+    });
+    if (result === undefined) throw new Error("the room did not run");
+    return result;
+  }
+
+  test("Bob deletes a and e of b**a**e**cd** and types z at its start, and Alice, who has none of it, Tabs: his page cleans the formats around its delete of her copies of a and e as her page does when it gets that delete, so the write of his z rests on what both kept, and every page reads z, b and **cd**; without his page's cleanup (a control), the write rests on the format item her page dropped and drops the one it kept, and every page reads cd plain", async () => {
+    const { before, reads } = await formatsAroundADelete();
+    expect(before.map((piece) => ("text" in piece ? [piece.text, piece.marks] : piece))).toEqual([
+      ["zb", expect.not.objectContaining({ strong: expect.anything() })],
+      ["cd", expect.objectContaining({ strong: expect.anything() })],
+    ]);
+    expect(reads).toEqual([before, before, before]);
+    const [zb] = before;
+    if (!("text" in zb)) throw new Error("Bob's item starts with no text");
+    const plain: Piece[] = [{ marks: zb.marks, text: "zbcd" }];
+    const skip = spyOn(itemRanges, "cleanFormatsAround").mockImplementation(() => {});
+    try {
+      const control = await formatsAroundADelete();
+      expect(control.before).toEqual(before);
+      expect(control.reads).toEqual([plain, plain, plain]);
+    } finally {
+      skip.mockRestore();
+    }
+  });
 });

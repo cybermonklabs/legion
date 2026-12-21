@@ -3,9 +3,11 @@
  * window that the answer bound ends (`answer-bound`) or that the SyncStep2 of an answer with no
  * marker ends (`no-marker-reconnect`), where a frame it reads alone deletes an element the carry
  * would have planned for, and a transaction whose placements the relay-race guard withholds
- * (`relay-race-withheld`). Each reports its case alone through the host's reporter, once each time
- * it runs, and asks `enabled()` first. A host's reporter that throws drops its own reports alone:
- * never the page's carry, its compensating deletes or its other reports.
+ * (`relay-race-withheld`). Each reports its case alone through the host's reporter: a window once,
+ * and a transaction the guard withholds placements of once. The page asks `enabled()` first, and
+ * with tracking off it tests nothing a frame read alone deleted. A host's reporter that throws
+ * drops its own reports alone: never the page's carry, its compensating deletes or its other
+ * reports.
  */
 
 import { describe, expect, jest, spyOn, test } from "bun:test";
@@ -17,6 +19,7 @@ import { parkedOf } from "../src/parked-updates";
 import { endOfTask } from "../src/progressive-build";
 import { structuralCarryOf } from "../src/structural-carry-plugin";
 import { carryWork, resetCarryWork } from "../src/structural-carry-types";
+import * as carryUnits from "../src/structural-carry-units";
 import {
   elementById,
   findElement,
@@ -32,6 +35,7 @@ import {
   type Page,
   RELAY,
   type Room,
+  relayPastBob,
   type SpyReporter,
   spyReporter,
   typesAs,
@@ -93,17 +97,6 @@ async function inRoom(
     if (carol === undefined) throw new Error("the room has no Carol");
     await run({ ...room, carol });
   });
-}
-
-/**
- * Hands what `from` wrote that Alice lacks to Alice and the server alone, by hand at the Yjs level,
- * and leaves its frame held for Bob, whom the room's next relay hands it: the order a send path
- * that does not keep commit order can give.
- */
-function relayPastBob(room: Room, from: Page): void {
-  const update = Y.encodeStateAsUpdate(from.doc, Y.encodeStateVector(room.alice.doc));
-  Y.applyUpdate(room.server, update, RELAY);
-  Y.applyUpdate(room.alice.doc, update, RELAY);
 }
 
 /**
@@ -196,11 +189,29 @@ function watchBob(room: Room): boolean[] {
   return alone;
 }
 
-/** How the frames a page applied read: each alone, none alone, or some alone. */
+/** How the frames a page applied read: how many, and each alone, none alone, or some alone. */
 function readingOf(alone: readonly boolean[]): string {
   if (alone.length === 0) return "nothing applied";
-  if (alone.every(Boolean)) return "each alone";
-  return alone.some(Boolean) ? "some alone" : "none alone";
+  if (alone.every(Boolean)) return `each of ${alone.length} alone`;
+  return alone.some(Boolean) ? `some of ${alone.length} alone` : `none of ${alone.length} alone`;
+}
+
+/**
+ * Runs `run` with the page's test of whether a frame read alone deleted an element the carry
+ * would have planned for (`deletesAPlannedElement`) watched, and answers what each call of it
+ * answered, with its transaction.
+ */
+async function testedIn(run: () => Promise<void>): Promise<[Y.Transaction, unknown][]> {
+  const predicate = spyOn(carryUnits, "deletesAPlannedElement");
+  try {
+    await run();
+    return predicate.mock.calls.map(([transaction], index) => [
+      transaction,
+      predicate.mock.results[index]?.value,
+    ]);
+  } finally {
+    predicate.mockRestore();
+  }
 }
 
 /**
@@ -217,9 +228,9 @@ type Missed = "a letter" | "a move";
  * Shift-Tab on the item that holds his letter. He reconnects, the room's broadcast of her frame
  * reaches his new socket before the answer, and the answer comes as `answer` says. Answers, for
  * each, what Bob read while his window held and a task after the reconnect (the text of "first",
- * or the level of his item), how the frames he applied meanwhile read, and every report his page
- * made so far, each with what he read as it was made; and how often his page asked whether its
- * monitoring is on.
+ * or the level of his item), how the frames he applied meanwhile read, how often his page asked
+ * whether its monitoring is on, what each test of a frame read alone answered, and every report
+ * his page made so far, each with what he read as it was made.
  */
 async function twoReconnects(answer: Answer, spy: SpyReporter, missed: Missed) {
   const reconnects: unknown[] = [];
@@ -232,113 +243,163 @@ async function twoReconnects(answer: Answer, spy: SpyReporter, missed: Missed) {
       spy.reporter.report(...report);
     },
   };
-  await inRoom(LIST, reporter, async (room) => {
-    const { alice, bob } = room;
-    const first = textblockId(bob.view.state.doc, "first");
-    const last = textblockId(bob.view.state.doc, "last");
-    read =
-      missed === "a letter"
-        ? () => textOf(elementById(bob.doc, first))
-        : () => levelOf(bob.doc, last);
-    const alone = watchBob(room);
-    for (const step of [0, 1]) {
-      typesAs(bob.view, last, textOf(elementById(bob.doc, last)).length, "BC"[step], "human:bob");
-      room.send(bob);
-      await room.settle();
-      alone.splice(0);
-      room.disconnect(bob);
-      if (missed === "a letter") {
-        caretAt(alice.view, positionIn(alice.view.state.doc, first));
-        typeText(alice.view, "QR"[step]);
-      } else {
-        tabsAtTheEnd(alice.view, last, step === 0 ? "Tab" : "Shift-Tab");
+  const predicate = spyOn(carryUnits, "deletesAPlannedElement");
+  try {
+    await inRoom(LIST, reporter, async (room) => {
+      const { alice, bob } = room;
+      const first = textblockId(bob.view.state.doc, "first");
+      const last = textblockId(bob.view.state.doc, "last");
+      read =
+        missed === "a letter"
+          ? () => textOf(elementById(bob.doc, first))
+          : () => levelOf(bob.doc, last);
+      const alone = watchBob(room);
+      for (const step of [0, 1]) {
+        typesAs(bob.view, last, textOf(elementById(bob.doc, last)).length, "BC"[step], "human:bob");
+        room.send(bob);
+        await room.settle();
+        alone.splice(0);
+        const asked = spy.enabled.mock.calls.length;
+        const tested = predicate.mock.results.length;
+        room.disconnect(bob);
+        if (missed === "a letter") {
+          caretAt(alice.view, positionIn(alice.view.state.doc, first));
+          typeText(alice.view, "QR"[step]);
+        } else {
+          tabsAtTheEnd(alice.view, last, step === 0 ? "Tab" : "Shift-Tab");
+        }
+        room.send(alice);
+        let held: unknown;
+        reconnectBob(room, answer, () => {
+          held = read();
+        });
+        await endOfTask();
+        reconnects.push({
+          after: read(),
+          asked: spy.enabled.mock.calls.length - asked,
+          held,
+          reading: readingOf(alone.splice(0)),
+          reports: [...reports],
+          tested: predicate.mock.results.slice(tested).map(({ value }) => value),
+        });
       }
-      room.send(alice);
-      let held: unknown;
-      reconnectBob(room, answer, () => {
-        held = read();
-      });
-      await endOfTask();
-      reconnects.push({
-        after: read(),
-        held,
-        reading: readingOf(alone.splice(0)),
-        reports: [...reports],
-      });
-    }
-  });
-  return { asked: spy.enabled.mock.calls.length, reconnects };
+    });
+  } finally {
+    predicate.mockRestore();
+  }
+  return reconnects;
 }
 
 describe("a reconnect's join window that the answer bound ends", () => {
-  test(`where neither a marker nor a SyncStep2 comes within ${ANSWER_BOUND_MS} ms of Bob's SyncStep1, his window holds Alice's move of the item that holds his letter until the bound and then applies it and the answer alone, and his page reports answer-bound once each time, after her move applied: twice for two such reconnects; with tracking off, the reporter is asked each time and nothing is reported; with the marker before the bound (a contrast), the answer reads as its series and nothing is reported`, async () => {
+  test(`where neither a marker nor a SyncStep2 comes within ${ANSWER_BOUND_MS} ms of Bob's SyncStep1, his window holds Alice's move of the item that holds his letter until the bound and then applies it and the answer alone; his page asks the reporter at each frame it reads alone, tests her move's frame alone, which deletes an element the carry would plan for, and reports answer-bound once each time, after her move applied: twice for two such reconnects; with the marker before the bound (a contrast), the answer reads as its series, and his page asks nothing, tests nothing and reports nothing`, async () => {
     const fallback = { afterTheBound: true, marker: false };
-    expect(await twoReconnects(fallback, spyReporter(true), "a move")).toEqual({
-      asked: 2,
-      reconnects: [
-        { after: 2, held: 1, reading: "each alone", reports: [["answer-bound", 2]] },
-        {
-          after: 1,
-          held: 2,
-          reading: "each alone",
-          reports: [
-            ["answer-bound", 2],
-            ["answer-bound", 1],
-          ],
-        },
-      ],
-    });
-    expect(await twoReconnects(fallback, spyReporter(false), "a move")).toEqual({
-      asked: 2,
-      reconnects: [
-        { after: 2, held: 1, reading: "each alone", reports: [] },
-        { after: 1, held: 2, reading: "each alone", reports: [] },
-      ],
-    });
+    expect(await twoReconnects(fallback, spyReporter(true), "a move")).toEqual([
+      {
+        after: 2,
+        asked: 3,
+        held: 1,
+        reading: "each of 3 alone",
+        reports: [["answer-bound", 2]],
+        tested: [true],
+      },
+      {
+        after: 1,
+        asked: 3,
+        held: 2,
+        reading: "each of 3 alone",
+        reports: [
+          ["answer-bound", 2],
+          ["answer-bound", 1],
+        ],
+        tested: [true],
+      },
+    ]);
     const marked = { afterTheBound: true, marker: true };
-    expect(await twoReconnects(marked, spyReporter(true), "a move")).toEqual({
-      asked: 0,
-      reconnects: [
-        { after: 2, held: 1, reading: "none alone", reports: [] },
-        { after: 1, held: 2, reading: "none alone", reports: [] },
-      ],
-    });
+    expect(await twoReconnects(marked, spyReporter(true), "a move")).toEqual([
+      { after: 2, asked: 0, held: 1, reading: "none of 3 alone", reports: [], tested: [] },
+      { after: 1, asked: 0, held: 2, reading: "none of 3 alone", reports: [], tested: [] },
+    ]);
   });
 
-  test(`where neither a marker nor a SyncStep2 comes within ${ANSWER_BOUND_MS} ms of Bob's SyncStep1 and Alice's frame only types a letter into an item, deleting no element, his window applies it and the answer alone at the bound and his page reports nothing`, async () => {
+  test(`where neither a marker nor a SyncStep2 comes within ${ANSWER_BOUND_MS} ms of Bob's SyncStep1 and Alice's frame only types a letter into an item, deleting no element, his window applies it and the answer alone at the bound; his page asks the reporter and tests each frame it reads alone, each test answers no, and it reports nothing`, async () => {
     const fallback = { afterTheBound: true, marker: false };
-    expect(await twoReconnects(fallback, spyReporter(true), "a letter")).toEqual({
-      asked: 0,
-      reconnects: [
-        { after: "firstQ", held: "first", reading: "each alone", reports: [] },
-        { after: "firstQR", held: "firstQ", reading: "each alone", reports: [] },
-      ],
-    });
+    const none = {
+      asked: 3,
+      reading: "each of 3 alone",
+      reports: [],
+      tested: [false, false, false],
+    };
+    expect(await twoReconnects(fallback, spyReporter(true), "a letter")).toEqual([
+      { after: "firstQ", held: "first", ...none },
+      { after: "firstQR", held: "firstQ", ...none },
+    ]);
   });
 
-  test(`where neither a marker nor a SyncStep2 comes within ${ANSWER_BOUND_MS} ms of Bob's SyncStep1 and Alice's frame deletes a plain paragraph that holds his letter, outside any list item or table row, which the carry would plan nothing for, his window applies it and the answer alone at the bound and his page reports nothing`, async () => {
+  test(`where neither a marker nor a SyncStep2 comes within ${ANSWER_BOUND_MS} ms of Bob's SyncStep1 and Alice's frame deletes a plain paragraph that holds his letter, outside any list item or table row, which the carry would plan nothing for, his window applies it and the answer alone at the bound; his page tests her frame, which deletes the paragraph, and the frame after it, each test answers no, and it reports nothing`, async () => {
     const spy = spyReporter(true);
     const read: unknown[] = [];
-    await inRoom(PARAGRAPH, spy.reporter, async (room) => {
-      const { alice, bob } = room;
-      const unitId = textblockId(bob.view.state.doc, "plain");
-      typesAs(bob.view, unitId, 5, "B", "human:bob");
-      room.send(bob);
-      await room.settle();
-      const alone = watchBob(room);
-      room.disconnect(bob);
-      const { node, pos } = nodeById(alice.view.state.doc, unitId);
-      alice.view.dispatch(alice.view.state.tr.delete(pos, pos + node.nodeSize));
-      room.send(alice);
-      reconnectBob(room, { afterTheBound: true, marker: false }, () => {});
-      await endOfTask();
-      read.push(readingOf(alone), findElement(bob.doc, unitId) === undefined);
-    });
-    expect({ asked: spy.enabled.mock.calls.length, read, reports: spy.report.mock.calls }).toEqual({
-      asked: 0,
-      read: ["each alone", true],
+    let deletesIt = (_transaction: Y.Transaction): unknown => undefined;
+    const tested = await testedIn(() =>
+      inRoom(PARAGRAPH, spy.reporter, async (room) => {
+        const { alice, bob } = room;
+        const unitId = textblockId(bob.view.state.doc, "plain");
+        typesAs(bob.view, unitId, 5, "B", "human:bob");
+        room.send(bob);
+        await room.settle();
+        const paragraph = elementById(bob.doc, unitId)._item;
+        deletesIt = ({ deleteSet }) => paragraph !== null && Y.isDeleted(deleteSet, paragraph.id);
+        const alone = watchBob(room);
+        room.disconnect(bob);
+        const { node, pos } = nodeById(alice.view.state.doc, unitId);
+        alice.view.dispatch(alice.view.state.tr.delete(pos, pos + node.nodeSize));
+        room.send(alice);
+        reconnectBob(room, { afterTheBound: true, marker: false }, () => {});
+        await endOfTask();
+        read.push(readingOf(alone), findElement(bob.doc, unitId) === undefined);
+      })
+    );
+    expect({
+      asked: spy.enabled.mock.calls.length,
+      read,
+      reports: spy.report.mock.calls,
+      tested: tested.map(([transaction, answer]) => [deletesIt(transaction), answer]),
+    }).toEqual({
+      asked: 2,
+      read: ["each of 2 alone", true],
       reports: [],
+      tested: [
+        [true, false],
+        [false, false],
+      ],
     });
+  });
+
+  test(`where neither a marker nor a SyncStep2 comes within ${ANSWER_BOUND_MS} ms of Bob's SyncStep1 and Bob holds only format items in the item Alice moves: in xbayz he bolds ba, which every page gets, goes offline, and Alice Tabs the item; his window applies her Tab and the answer alone at the bound; his page tests each frame, each test answers no, since the carry, reading her Tab unsuppressed, plans nothing for an item where he holds only format items, and it reports nothing`, async () => {
+    const spy = spyReporter(true);
+    const read: unknown[] = [];
+    const tested = await testedIn(() =>
+      inRoom(LIST, spy.reporter, async (room) => {
+        const { alice, bob } = room;
+        const { doc, schema, tr } = bob.view.state;
+        const unitId = textblockId(doc, "xbayz");
+        const [from, to] = [positionIn(doc, unitId, 1), positionIn(doc, unitId, 3)];
+        bob.view.dispatch(tr.addMark(from, to, schema.marks.strong.create()));
+        room.send(bob);
+        await room.settle();
+        const alone = watchBob(room);
+        room.disconnect(bob);
+        tabsAtTheEnd(alice.view, unitId);
+        room.send(alice);
+        reconnectBob(room, { afterTheBound: true, marker: false }, () => {});
+        await endOfTask();
+        read.push(readingOf(alone), levelOf(bob.doc, unitId));
+      })
+    );
+    expect({
+      read,
+      reports: spy.report.mock.calls,
+      tested: tested.map(([, answer]) => answer),
+    }).toEqual({ read: ["each of 3 alone", 2], reports: [], tested: [false, false, false] });
   });
 
   test("a reporter whose report throws stops nothing: at each bound Bob's window still applies Alice's held move and the answer alone, and his page warns one line for each report it dropped", async () => {
@@ -346,9 +407,9 @@ describe("a reconnect's join window that the answer bound ends", () => {
     const warn = spyOn(console, "warn").mockImplementation(() => {});
     try {
       const played = await twoReconnects({ afterTheBound: true, marker: false }, spy, "a move");
-      expect(played.reconnects).toMatchObject([
-        { after: 2, held: 1, reading: "each alone" },
-        { after: 1, held: 2, reading: "each alone" },
+      expect(played).toMatchObject([
+        { after: 2, held: 1, reading: "each of 3 alone" },
+        { after: 1, held: 2, reading: "each of 3 alone" },
       ]);
       expect(warn.mock.calls.map(([line]) => String(line).includes(DOWN))).toEqual([true, true]);
     } finally {
@@ -358,49 +419,64 @@ describe("a reconnect's join window that the answer bound ends", () => {
 });
 
 describe("a reconnect's join window that the SyncStep2 of an answer with no marker ends", () => {
-  test("where the server writes no marker, Bob's window holds Alice's move of the item that holds his letter and the answer's part until the SyncStep2 and then applies them and the SyncStep2 alone, and his page reports no-marker-reconnect once each time, after her move applied: twice for two such reconnects; with tracking off, the reporter is asked each time and nothing is reported; with the marker (a contrast), the answer reads as its series and nothing is reported", async () => {
+  test("where the server writes no marker, Bob's window holds Alice's move of the item that holds his letter and the answer's part until the SyncStep2 and then applies them and the SyncStep2 alone; his page asks the reporter at each frame it reads alone, tests her move's frame alone, which deletes an element the carry would plan for, and reports no-marker-reconnect once each time, after her move applied: twice for two such reconnects; with the marker (a contrast), the answer reads as its series, and his page asks nothing, tests nothing and reports nothing", async () => {
     const fallback = { afterTheBound: false, marker: false };
-    expect(await twoReconnects(fallback, spyReporter(true), "a move")).toEqual({
-      asked: 2,
-      reconnects: [
-        { after: 2, held: 1, reading: "each alone", reports: [["no-marker-reconnect", 2]] },
-        {
-          after: 1,
-          held: 2,
-          reading: "each alone",
-          reports: [
-            ["no-marker-reconnect", 2],
-            ["no-marker-reconnect", 1],
-          ],
-        },
-      ],
-    });
-    expect(await twoReconnects(fallback, spyReporter(false), "a move")).toEqual({
-      asked: 2,
-      reconnects: [
-        { after: 2, held: 1, reading: "each alone", reports: [] },
-        { after: 1, held: 2, reading: "each alone", reports: [] },
-      ],
-    });
+    expect(await twoReconnects(fallback, spyReporter(true), "a move")).toEqual([
+      {
+        after: 2,
+        asked: 3,
+        held: 1,
+        reading: "each of 3 alone",
+        reports: [["no-marker-reconnect", 2]],
+        tested: [true],
+      },
+      {
+        after: 1,
+        asked: 3,
+        held: 2,
+        reading: "each of 3 alone",
+        reports: [
+          ["no-marker-reconnect", 2],
+          ["no-marker-reconnect", 1],
+        ],
+        tested: [true],
+      },
+    ]);
     const marked = { afterTheBound: false, marker: true };
-    expect(await twoReconnects(marked, spyReporter(true), "a move")).toEqual({
-      asked: 0,
-      reconnects: [
-        { after: 2, held: 1, reading: "none alone", reports: [] },
-        { after: 1, held: 2, reading: "none alone", reports: [] },
-      ],
-    });
+    expect(await twoReconnects(marked, spyReporter(true), "a move")).toEqual([
+      { after: 2, asked: 0, held: 1, reading: "none of 3 alone", reports: [], tested: [] },
+      { after: 1, asked: 0, held: 2, reading: "none of 3 alone", reports: [], tested: [] },
+    ]);
   });
 
-  test("where the server writes no marker and Alice's frame only types a letter into an item, deleting no element, Bob's window applies it, the answer's part and the SyncStep2 alone at the SyncStep2 and his page reports nothing", async () => {
+  test("where the server writes no marker and Alice's frame only types a letter into an item, deleting no element, Bob's window applies it, the answer's part and the SyncStep2 alone at the SyncStep2; his page asks the reporter and tests each frame it reads alone, each test answers no, and it reports nothing", async () => {
     const fallback = { afterTheBound: false, marker: false };
-    expect(await twoReconnects(fallback, spyReporter(true), "a letter")).toEqual({
-      asked: 0,
-      reconnects: [
-        { after: "firstQ", held: "first", reading: "each alone", reports: [] },
-        { after: "firstQR", held: "firstQ", reading: "each alone", reports: [] },
-      ],
-    });
+    const none = {
+      asked: 3,
+      reading: "each of 3 alone",
+      reports: [],
+      tested: [false, false, false],
+    };
+    expect(await twoReconnects(fallback, spyReporter(true), "a letter")).toEqual([
+      { after: "firstQ", held: "first", ...none },
+      { after: "firstQR", held: "firstQ", ...none },
+    ]);
+  });
+});
+
+describe("a reconnect's join window with tracking off", () => {
+  test("at the bound, and at the SyncStep2 of an answer with no marker, Bob's window applies Alice's held move of the item that holds his letter and the answer alone; his page asks the reporter at each frame it reads alone, tests none of them, her move's frame included, and reports nothing", async () => {
+    const read: unknown[] = [];
+    for (const afterTheBound of [true, false]) {
+      const answer = { afterTheBound, marker: false };
+      read.push(await twoReconnects(answer, spyReporter(false), "a move"));
+    }
+    const off = { asked: 3, reading: "each of 3 alone", reports: [], tested: [] };
+    const both = [
+      { after: 2, held: 1, ...off },
+      { after: 1, held: 2, ...off },
+    ];
+    expect(read).toEqual([both, both]);
   });
 });
 
