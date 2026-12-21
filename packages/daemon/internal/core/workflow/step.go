@@ -84,23 +84,17 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	if r.Role == Architect {
 		return st.refuseSpent(r, "ACCEPTANCE_IS_SIGN_OFF", signOffWords(s.Issue))
 	}
-	ti, found := taskIndex(s.Tasks, scopeTask(s, r))
+	site, found := ReportSiteOf(s, r)
 	if !found {
 		return st.refuseSpent(r, "HANDOFF_NOT_CURRENT_PHASE", noStepOfPlanWords(r.Role, s.Issue))
 	}
+	ti := site.Task
 	t := s.Tasks[ti]
 	if t.State == TaskPassed {
 		return st.refuseSpent(r, "HANDOFF_NOT_CURRENT_PHASE", passedWords(t.ID, s.Issue))
 	}
 	stands := standing(t)
-	place := rolePlace(t, r.Role)
-	row := rowAt(s.Rows, t.ID, place, r.Role)
-	entry, ran := entryRun(s.Runs, t.ID, place, r.Role)
-	if place == 0 {
-		if entry, ran = roleEntryRun(s.Runs, r.Role); ran {
-			row = rowAt(s.Rows, entry.Task, entry.Place, r.Role)
-		}
-	}
+	place, row, entry, ran := site.Place, site.Row, site.Entry, site.Ran
 	worker := entry.Claim
 	if _, ok := stepAt(t, place); ok && !ran {
 		worker = claimOf(s, t, place)
@@ -847,6 +841,39 @@ func reportedRun(s State, r Report) (Run, bool) {
 		return Run{}, false
 	}
 	return *found, true
+}
+
+// ReportSite is where a report is read on a state (ReportSiteOf): the index of the task it is read
+// on, its role's place there, the row it completes where the step takes it, and the run of its role
+// that row stands on, with whether the record holds one.
+type ReportSite struct {
+	Task  int
+	Place int64
+	Row   Row
+	Entry Run
+	Ran   bool
+}
+
+// ReportSiteOf is where r is read on s, as report reads it: the task r is read on (scopeTask), its
+// role's place there (rolePlace), and that place's row and run of the role (rowAt, entryRun); for a
+// role its task gives no place, the row and run of that role's run of the highest entry
+// (roleEntryRun). It is false where no task of s is r's. The workflow core's adapter reads a report
+// the step applied on the same site.
+func ReportSiteOf(s State, r Report) (ReportSite, bool) {
+	ti, found := taskIndex(s.Tasks, scopeTask(s, r))
+	if !found {
+		return ReportSite{}, false
+	}
+	t := s.Tasks[ti]
+	place := rolePlace(t, r.Role)
+	row := rowAt(s.Rows, t.ID, place, r.Role)
+	entry, ran := entryRun(s.Runs, t.ID, place, r.Role)
+	if place == 0 {
+		if entry, ran = roleEntryRun(s.Runs, r.Role); ran {
+			row = rowAt(s.Rows, entry.Task, entry.Place, r.Role)
+		}
+	}
+	return ReportSite{Task: ti, Place: place, Row: row, Entry: entry, Ran: ran}, true
 }
 
 func entryRun(runs []Run, task string, place int64, role string) (Run, bool) {

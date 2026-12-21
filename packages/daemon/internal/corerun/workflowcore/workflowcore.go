@@ -111,6 +111,9 @@ type Engine interface {
 	AcceptancePart(ctx context.Context, tx pgx.Tx, issue record.Issue, own *record.PullRequest) (string, error)
 	// WorkingCopyArg is the working copy a task names for a pull request on branch.
 	WorkingCopyArg(issue record.Issue, branch string) string
+	// CommentReviews is the project's `review_on_github: comment` (workflow.Config.CommentReviews),
+	// which the loader gives every pull request (workflow.PullRequest.CommentReviews).
+	CommentReviews() bool
 	// RepositoryRenames is the deployment's repository equivalence, under which Events.PullRequest
 	// finds the stored row of an event's pull request (storedPullRequest).
 	RepositoryRenames() ghrepo.Renames

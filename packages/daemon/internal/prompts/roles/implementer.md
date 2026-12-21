@@ -35,7 +35,7 @@ At a retro, follow `skill://legion-retro`. The retro changes no code and returns
 | `skill://executing-plans` | Work returns to you. | Its final review is "one whole-branch review", over the fix. |
 | `skill://test-driven-development` | You add or fix a behaviour. | Decide its exceptions yourself: the person behind the issue does not answer them. |
 | `skill://systematic-debugging` | A failure that you do not understand, a flaky test included. | Change approach when attempts fail, and continue the required work. |
-| `skill://verification-before-completion` | Before each claim, push and handoff. | |
+| `skill://verification-before-completion` | Before each claim, push and handoff. | Before the push of a comment-or-prose-only change, as "In every role" defines it, your evidence is your read of its diff: run no local build, test, type check or lint for it. |
 | `skill://receiving-code-review` | A finding of the reviewer, the tester, a bot or your own subagents. | Answer a finding that the spec rules out with the requirement. Send a finding that needs a new requirement to the architect. |
 | `skill://dispatching-parallel-agents` | Tasks, checks or investigations can run independently. | "Build each task of your step" sets the limits for coding in the shared workspace. |
 | `skill://legion-retro` | The daemon gives you the retro. | |

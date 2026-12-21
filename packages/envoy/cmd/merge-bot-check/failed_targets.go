@@ -165,7 +165,7 @@ func failedTargetsFile(in failedTargetsInput) mergebot.FailedTargetsFile {
 			reason("%s has the status %q, none of %s", t.Label, t.Status, strings.Join(mergebot.FailedStatuses, ", "))
 		}
 		if t.Outcome != "FAIL" || !failedStatus {
-			// A test that never ran (a build failure stops the leg's other tests) or a pass the
+			// A test that never ran (a run cut or crashed before it) or a pass the
 			// verdict could not show whole failed nothing a member could have broken: kept, it
 			// would name a member alone whose change caused nothing.
 			reason("%s is left out, as it did not fail", t.Label)

@@ -167,6 +167,19 @@ func (c composedCore) ComposedStep(ctx context.Context, tx pgx.Tx, subject strin
 	default:
 		return composed.WorkflowState{}, nil, fmt.Errorf("unknown composed event part %q", event.Part)
 	}
+	if event.Part == composed.PartWorkflow && event.Workflow.Kind == workflow.EventReport {
+		// The start the step owes on the report it applies reads it where the core read it
+		// (appliedRow): the step may clear the row it completes from it (a return to the place the
+		// task stands at), so the record holds no completion of it.
+		var site workflow.ReportSite
+		sited := false
+		for _, issue := range state.Issues {
+			if issue.Issue == event.Issue {
+				site, sited = workflow.ReportSiteOf(issue, event.Workflow.Report)
+			}
+		}
+		keepReport(ctx, event.Issue, event.Workflow.At, event.Workflow.Report, site, sited)
+	}
 	next, effects := c.step(state, event)
 	if err := c.bindOwedIdentities(ctx, tx, subject, state, next, effects); err != nil {
 		return composed.WorkflowState{}, nil, err

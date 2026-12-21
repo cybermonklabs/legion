@@ -153,6 +153,11 @@ type PullRequest struct {
 	// runs again are told. MergerTold is the merger's mark, `<status>@<head>` (A8).
 	ResetWhy   string
 	MergerTold string
+	// CommentReviews is the project's `review_on_github: comment` (the engine's
+	// Config.CommentReviews), which the loader gives every pull request: no review of the review
+	// App decides its round, so a round stuck on it names the reviewer's verdict at its completion
+	// as what ends it (undecidedWords, setAsideWords, personApprovalUnreadWords).
+	CommentReviews bool
 }
 
 type Task struct {

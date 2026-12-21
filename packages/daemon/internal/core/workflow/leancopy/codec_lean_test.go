@@ -113,7 +113,7 @@ func (g *codecGen) pullRequest() workflow.PullRequest {
 		NullMergeableReads: g.num(), NullMergeableSince: core.Time(g.num()), StateReadAt: core.Time(g.num()),
 		EvidenceReadAt: core.Time(g.num()), ConflictRead: g.text(), ConflictingHead: g.text(),
 		Decision: g.reviewDecision(), Base: g.text(), SeenAt: core.Time(g.num()), SeenID: g.num(), Approval: g.approval(),
-		ResetWhy: g.text(), MergerTold: g.text()}
+		ResetWhy: g.text(), MergerTold: g.text(), CommentReviews: g.flag()}
 }
 
 func (g *codecGen) approval() workflow.Approval {

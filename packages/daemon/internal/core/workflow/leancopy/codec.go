@@ -298,6 +298,7 @@ func PutPullRequest(w *leancodec.Writer, p workflow.PullRequest) {
 	PutApproval(w, p.Approval)
 	w.String(p.ResetWhy)
 	w.String(p.MergerTold)
+	w.Bool(p.CommentReviews)
 }
 
 func GetPullRequest(r *leancodec.Reader) workflow.PullRequest {
@@ -311,6 +312,7 @@ func GetPullRequest(r *leancodec.Reader) workflow.PullRequest {
 	p.Base, p.SeenAt, p.SeenID = r.String(), core.Time(r.Int64()), r.Int64()
 	p.Approval = GetApproval(r)
 	p.ResetWhy, p.MergerTold = r.String(), r.String()
+	p.CommentReviews = r.Bool()
 	return p
 }
 
@@ -333,7 +335,8 @@ func MarkPullRequest(at int64, p workflow.PullRequest) workflow.PullRequest {
 		ConflictingHead:    leancodec.MarkString(at+23, p.ConflictingHead), Decision: MarkReviewDecision(at+24, p.Decision),
 		Base: leancodec.MarkString(at+25, p.Base), SeenAt: core.Time(leancodec.MarkInt64(at+26, int64(p.SeenAt))),
 		SeenID: leancodec.MarkInt64(at+27, p.SeenID), Approval: MarkApproval(at+28, p.Approval),
-		ResetWhy: leancodec.MarkString(at+29, p.ResetWhy), MergerTold: leancodec.MarkString(at+30, p.MergerTold)}
+		ResetWhy: leancodec.MarkString(at+29, p.ResetWhy), MergerTold: leancodec.MarkString(at+30, p.MergerTold),
+		CommentReviews: leancodec.MarkBool(at+31, p.CommentReviews)}
 }
 
 func PutMergeForward(w *leancodec.Writer, m workflow.MergeForward) {

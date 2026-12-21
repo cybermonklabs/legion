@@ -81,6 +81,15 @@ func Joiner(shared, placeholder string) []string {
 	return []string{"go", "run", "join.go", placeholder, shared}
 }
 
+// Beside is m with its entries beside its shared file: glob, a pattern of the shared file's own
+// directory, is its one destination, and its writes are the shared file and glob. m's splitter
+// writes its entries in that directory.
+func Beside(m manifest.Manifest, glob string) manifest.Manifest {
+	m.Destinations = []string{glob}
+	m.Writes = []string{m.Sources[0], glob}
+	return m
+}
+
 // WithRegistry is tree with m's registry directory added, holding its manifest.json and each of
 // the tests' programs that m's splitter or joiner names. It returns the tree and m with its
 // Registry set to the directory's tree, as manifest.Read sets it.

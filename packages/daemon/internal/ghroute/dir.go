@@ -64,14 +64,15 @@ func DirFor(ownersDir, owner, name string) (string, error) {
 }
 
 // ownerDir is the gh directory of the bundle under ownersDir that answers for owner: `<owner>`,
-// the one directory the bundle holds for that account, whose lease reaches every repository its
-// installation holds (appauth.GitHubCredential). It is the answer for every repository of that
+// the one directory the bundle holds for that account, whose lease names the claim's
+// repositories of that account (appauth.GitHubCredential). It is the answer for every repository of that
 // owner but one a configured rename moved away from it, which DirFor routes by its name instead.
 // ForkRepository calls it as well, to ask whether the bundle holds a directory for a request
 // path's own owner at all, and ForkDir to ask it of a fork's parent's and source's owners.
 //
-// An owner the bundle holds no directory for is refused: the role's App has no installation on
-// owner, so no lease of this bundle is that owner's own. The credential helper then reads whether
+// An owner the bundle holds no directory for is refused: no repository of the claim is of owner,
+// or the role's App has no installation on it, so no lease of this bundle is that owner's own.
+// The credential helper then reads whether
 // the repository is a fork of one the bundle serves (ForkRepository, cmd/legion's
 // forkUpstreamDir) and answers the token of the fork's parent's owner, else of its source's owner
 // (ForkDir); every other repository of such an owner gets nothing. The refusal is
@@ -93,7 +94,8 @@ func ownerDir(ownersDir, owner string) (string, error) {
 // DirFor. Its caller asks only where that refusal is, or wraps, a leakguard.OwnerNotServedError: a
 // pairs file that ghconfig.ReadPairs refuses makes no read, since neither the fork's parent nor
 // its source could be routed by it either. There is one only where the bundle holds no directory
-// for the path's own owner (ownerDir), an owner the role's App is not installed on, and where the
+// for the path's own owner (ownerDir), an owner of no repository of the claim, or one the role's
+// App is not installed on, and where the
 // two make an `<owner>/<name>` that ghrepo.Parse accepts. ok is false for anything else, and no
 // read is made. A served owner whose repository a configured rename moved to an owner with no
 // directory keeps DirFor's refusal, which is about that pair. A path with no second segment, or

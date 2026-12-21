@@ -36,6 +36,7 @@ go_library(
         "ask_snooze.go",
         "ask_transitions.go",
         "asks.go",
+        "attestations.go",
         "authorities_v2.go",
         "batch_settings.go",
         "block_containers.go",
@@ -70,8 +71,10 @@ go_library(
         "dashboard_builds.go",
         "decision_entries.go",
         "decisions.go",
+        "declared_routes.go",
         "decode_v2.go",
         "definitions.go",
+        "delegation_policy.go",
         "delivery.go",
         "delivery_live_diff.go",
         "delivery_live_hub.go",
@@ -110,6 +113,7 @@ go_library(
         "github_test_hooks.go",
         "going.go",
         "going_catalogue.go",
+        "going_frozen_search.go",
         "going_items.go",
         "going_routes.go",
         "going_run_header.go",
@@ -127,6 +131,7 @@ go_library(
         "inbox_queries.go",
         "inbox_read.go",
         "inbox_scope.go",
+        "index_retirement.go",
         "issue_advances.go",
         "issue_as_of.go",
         "issue_ask_lifecycle.go",
@@ -318,7 +323,7 @@ go_library(
         "route_api_v1_artifacts_{id}_~test_yjs-state+get.go",
         "route_api_v1_artifacts_~test_quiesce+post.go",
         "route_api_v1_artifacts_~test_rooms+get.go",
-        "route_api_v1_artifacts_~test_schema-recheck+post.go",
+        "route_api_v1_artifacts_~test_schema-rechecks+get.go",
         "route_api_v1_asks_open+get.go",
         "route_api_v1_asks_{id}+get.go",
         "route_api_v1_asks_{id}+patch.go",
@@ -620,6 +625,8 @@ go_library(
         "route_api_v2_issues_{key}_artifacts+post.go",
         "route_api_v2_issues_{key}_asks+get.go",
         "route_api_v2_issues_{key}_asks+post.go",
+        "route_api_v2_issues_{key}_attestations+get.go",
+        "route_api_v2_issues_{key}_attestations_{generation}_{task}_{attester}_{place}+put.go",
         "route_api_v2_issues_{key}_checks+get.go",
         "route_api_v2_issues_{key}_claim+delete.go",
         "route_api_v2_issues_{key}_claim+put.go",
@@ -811,6 +818,7 @@ go_library(
         "thread_followers.go",
         "thread_logins.go",
         "thread_pages.go",
+        "tristate.go",
         "unguarded_replacements.go",
         "unread_replies.go",
         "v1_successor.go",
@@ -835,6 +843,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/agentloop",
         "//packages/envoy/cicase",
         "//packages/envoy/cievidence",
         "//packages/envoy/fileerr",
@@ -929,6 +938,7 @@ go_library(
         "@com_github_google_go_github_v93//github",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgtype",
@@ -969,6 +979,31 @@ NORACE_COUNTED = [
     "TestTheWalksOfTheListGrowInProportionToWhatTheyRead",
 ]
 
+# The measurement on a restored corpus copy that DISPATCH_BENCH_DATABASE_URL names
+# (scripts/corpus-copy.sh makes one; scripts/search-latency-compare.sh runs it from two
+# checkouts). No CI configuration gives that database, so the test runs only in
+# api_corpus_measurement_test, tagged manual, and no CI run reports its skip as a pass.
+# keep
+CORPUS_MEASUREMENTS = [
+    "TestAnIssuesLegionLiveViewOnTheClock",
+    "TestAsOfCostOnACorpusCopy",
+    "TestAsOfMeaningCostOnASyntheticCorpus",
+    "TestCaptureSearchTaskOriginBaseline",
+    "TestDismissedScaleHoldsTheInboxsReads",
+    "TestExpertPressRoutesOnSeededCorpus",
+    "TestNearCopyRefusalReplay",
+    "TestRelatedCheckLatencyOnRecallCorpus",
+    "TestRelatedRecallOnDuplicates",
+    "TestRelatedTermsRefreshTiming",
+    "TestSearchLatencyOnCorpus",
+    "TestSearchReadSplitReport",
+    "TestSearchReadSplitScript",
+    "TestStatementTimings",
+    "TestTheLegionReadMatchesACapturedDaemonState",
+    "TestThreadPagesHoldTheirBoundOnTheLargestIssues",
+    "TestWriteTheListCorpusForABrowser",
+]
+
 go_test(
     name = "api_test",
     srcs = [
@@ -991,6 +1026,7 @@ go_test(
         "agent_states_test.go",
         "agent_stream_history_test.go",
         "agent_stream_replay_bound_test.go",
+        "agent_token_mint_test.go",
         "agent_tokens_p0_test.go",
         "agent_tokens_test.go",
         "agents_known_test.go",
@@ -1090,6 +1126,7 @@ go_test(
         "ask_turn_test.go",
         "ask_wording_test.go",
         "asks_test.go",
+        "attestations_test.go",
         "attribute_text_trees_test.go",
         "audited_reads_test.go",
         "author_only_kinds_test.go",
@@ -1136,6 +1173,7 @@ go_test(
         "check_states_handoff_test.go",
         "check_states_marks_test.go",
         "check_states_publish_test.go",
+        "check_states_refusals_test.go",
         "check_states_route_test.go",
         "check_states_settle_test.go",
         "check_states_subjects_test.go",
@@ -1231,6 +1269,12 @@ go_test(
         "decode_v2_test.go",
         "define_burst_test.go",
         "definition_side_question_order_test.go",
+        "delegation_attribution_test.go",
+        "delegation_fixture_test.go",
+        "delegation_forbidden_test.go",
+        "delegation_operations_test.go",
+        "delegation_policy_test.go",
+        "delegation_replay_test.go",
         "deleted_document_reads_test.go",
         "deleted_document_routes_test.go",
         "delivery_bound_send_test.go",
@@ -1282,6 +1326,7 @@ go_test(
         "duplicate_titles_test.go",
         "duplicates_force_test.go",
         "duplicates_test.go",
+        "edit_decode_cap_plain_test.go",
         "edit_read_back_test.go",
         "edit_refusals_both_versions_test.go",
         "embedding_project_key_test.go",
@@ -1360,6 +1405,7 @@ go_test(
         "inbox_rows_test.go",
         "inbox_test.go",
         "inbox_thread_type_test.go",
+        "index_retirement_test.go",
         "insert_in_typed_block_test.go",
         "integer_column_body_bounds_test.go",
         "interaction_credential_test.go",
@@ -1571,6 +1617,7 @@ go_test(
         "person_identity_test.go",
         "person_page_marks_test.go",
         "person_page_snapshot_test.go",
+        "person_pod_decisions_test.go",
         "plan_review_test.go",
         "plan_task_size_routes_test.go",
         "plans_models_test.go",
@@ -1700,6 +1747,7 @@ go_test(
         "reference_targets_private_project_test.go",
         "reference_targets_stored_project_test.go",
         "reference_targets_test.go",
+        "references_in_index_test.go",
         "references_in_plan_test.go",
         "references_jit_test.go",
         "references_linked_into_test.go",
@@ -1733,6 +1781,7 @@ go_test(
         "reply_quote_routes_test.go",
         "reply_quote_test.go",
         "repository_applicability_test.go",
+        "request_duration_test.go",
         "request_keys_precision_test.go",
         "request_keys_test.go",
         "request_keys_unkeyed_test.go",
@@ -1749,6 +1798,7 @@ go_test(
         "results_ci_each_head_test.go",
         "results_ci_each_repository_test.go",
         "results_ci_ok_test.go",
+        "results_ci_repo_created_test.go",
         "results_concurrent_discovery_test.go",
         "results_currency_test.go",
         "results_cut_short_test.go",
@@ -1840,7 +1890,6 @@ go_test(
         "routes_v2_tour_test.go",
         "routes_v2_tour_threads_test.go",
         "routes_versions_test.go",
-        "schema_recheck_hook_test.go",
         "schema_repair_test.go",
         "schema_test.go",
         "search_as_of_ask_answer_test.go",
@@ -1949,11 +1998,13 @@ go_test(
         "spec_results_test.go",
         "spec_source_test.go",
         "spec_tie_test.go",
+        "sqlstate_sites_test.go",
         "statement_timing_test.go",
         "status_change_test.go",
         "steps_capture_test.go",
         "steps_commits_test.go",
         "steps_models_test.go",
+        "steps_pull_request_test.go",
         "steps_test.go",
         "steps_words_test.go",
         "stopped_agent_delivery_test.go",
@@ -1983,12 +2034,14 @@ go_test(
         "thread_pages_test.go",
         "thread_read_project_lock_test.go",
         "tree_depth_test.go",
+        "tristate_test.go",
         "typed_block_trees_test.go",
         "typed_nodes_catch_up_test.go",
         "types_creatable_test.go",
         "upload_lock_test.go",
         "upload_precondition_test.go",
         "upload_refusal_order_test.go",
+        "upload_too_large_test.go",
         "upload_version_bench_test.go",
         "user_agent_pin_test.go",
         "v1_ask_bytes_test.go",
@@ -2033,6 +2086,7 @@ go_test(
         "write_batch_test.go",
         "write_bound_bench_test.go",
         "write_bound_repeat_test.go",
+        "write_path_statements_test.go",
         "write_phase_test.go",
         "write_recipient_capture_test.go",
         "write_recipients_test.go",
@@ -2044,7 +2098,7 @@ go_test(
     # its own below.
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN),
+        anchored(GROUPS[0] + GROUPS[1] + NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + CORPUS_MEASUREMENTS),
     ],  # keep
     # After its tests pass, the database-skip count over this run's log.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
@@ -2079,12 +2133,11 @@ go_test(
         "//packages/contracts:testdata/approval-readers.json",  # keep
         "//packages/dispatch:e2e/fixtures/acme-1098-premortem.json",  # keep
         "//packages/dispatch:web/src/features/refs/ReferencedBy.tsx",  # keep
-        # The Go source the tests read: the cipher-refgen below parses the broker's packages,
-        # following imports to every non-test Go file of the module. Hold the module's go_tree so
-        # none of those directories needs a hand-kept list.
-        "//packages/envoy:go_tree",  # keep
-        # readBrokerReference runs this cipher-refgen (CIPHER_REFGEN, in env below).
-        "//packages/envoy/cmd/cipher-refgen",  # keep
+        # The broker's refusals that TestTheBrokerCallsDeclareEveryRefusalTheBrokerAnswers holds the
+        # broker calls to, as cipher-refgen prints them from the broker's source and its own test
+        # holds the file to that source: the file, not the source, which is every non-test Go file
+        # of the module.
+        "//packages/envoy/cmd/cipher-refgen:testdata/refusals.json",  # keep
         "//packages/envoy/internal/dispatch/delivery:testdata/dev-only-run-jobs.json",  # keep
         "//packages/envoy/internal/dispatch/delivery/measures:testdata/dora-fixture.json",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",  # keep
@@ -2106,7 +2159,6 @@ go_test(
         "testdata/expert_press_baseline.json",
     ],
     env = {
-        "CIPHER_REFGEN": "$(rlocationpath //packages/envoy/cmd/cipher-refgen)",
         # The mergewindow harness's git runs in repositories of the test's own: no file of the
         # runner's configures it.
         "GIT_CONFIG_NOSYSTEM": "1",
@@ -2115,9 +2167,9 @@ go_test(
     # would override that file's value. Only the runner identity is inherited.
     env_inherit = ["LEGION_RUNNER_TOOLS"],  # keep
     race = "on",  # keep
-    # Its tests open their databases on a Postgres of their own (bazel/postgres:server), read the
-    # repository's files from their runfiles and run the cipher-refgen Bazel builds, so its result
-    # is reused until an input changes. Its race binary's resident memory reached 7.1 GB in a
+    # Its tests open their databases on a Postgres of their own (bazel/postgres:server) and read the
+    # repository's files from their runfiles, so its result is reused until an input changes. Its
+    # race binary's resident memory reached 7.1 GB in a
     # test-arm64 leg, so Bazel reserves that much of the runner's memory while it runs.
     services = ["postgres"],  # keep
     tags = [
@@ -2256,6 +2308,7 @@ go_test(
         "//packages/envoy/internal/dispatch/textversions/textversionstest",
         "//packages/envoy/internal/dispatch/toolspec",
         "//packages/envoy/internal/dispatch/workflowstore",
+        "//packages/envoy/internal/dispatch/xidwindowtest",
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/githubtest",
@@ -2296,15 +2349,18 @@ go_test(
         "//packages/envoy/testparallel",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_reearth_ygo//crdt",
+        "@com_github_reearth_ygo//encoding",
         "@com_github_reearth_ygo//persistence",
         "@com_github_reearth_ygo//sync",
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
+        "@com_github_swaggest_jsonschema_go//:jsonschema-go",
         "@org_golang_x_sync//semaphore",
     ],
 )
@@ -2413,6 +2469,39 @@ go_test_part(
     ],
 )
 
+# CORPUS_MEASUREMENTS, by hand only: tagged manual, so no CI selection names it. Run it with
+# DISPATCH_BENCH_DATABASE_URL naming a restored corpus copy
+# (bazel test --test_env=DISPATCH_BENCH_DATABASE_URL=<url> :api_corpus_measurement_test).
+# keep
+go_test_part(
+    name = "api_corpus_measurement_test",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(CORPUS_MEASUREMENTS),
+    ],
+    env_inherit = [
+        "DISPATCH_ASOF_CORPUS_URL",
+        "DISPATCH_ASOF_SYNTHETIC_URL",
+        "DISPATCH_BENCH_DATABASE_URL",
+        "DISPATCH_BENCH_TIMING",
+        "DISPATCH_EXPERT_PRESS_DATABASE_URL",
+        "DISPATCH_LIST_CORPUS_URL",
+        "DISPATCH_NEARCOPY_CORPUS",
+        "DISPATCH_RECALL_CORPUS",
+        "DISPATCH_RECALL_LATENCY_ISSUE",
+        "DISPATCH_SEARCH_ORIGINS_CAPTURE",
+        "DISPATCH_SEARCH_SPLIT_IN",
+        "DISPATCH_SEARCH_SPLIT_OUT",
+        "LEGION_SCALE_TEST",
+        "LEGION_STATE_CAPTURE",
+    ],
+    tags = [
+        "ci-excluded",
+        "manual",
+    ],
+)
+
 # The tests that open no database, run no command and read no checkout (NO_DATABASE,
 # test_groups.bzl, whose header names the one that reads /proc/net/tcp), sandboxed with no service:
 # their result is cached until an input changes. Both database variables name a port nothing
@@ -2440,16 +2529,16 @@ go_test_part(
 )
 
 # The rows the race build cannot judge, alone (exclusive) in the plain build: the issue-list
-# bound and every xid window row, by its prefix, so a row added later lands here. They judge gaps
-# (DISPATCH_XID_REQUIRE_GAP_JUDGMENT) on the Postgres server api_test's services start, in the
-# sandbox.
+# bound, its planted defects and its lock arm, and every xid window row, by its prefix, so a row
+# added later lands here. They judge gaps (DISPATCH_XID_REQUIRE_GAP_JUDGMENT) on the Postgres
+# server api_test's services start, in the sandbox.
 # keep
 go_test_part(
     name = "api_alone_test",
     of = "api_test",
     args = [
         "-test.run",
-        "^(TestAPriorityListAnswersWithinItsBoundOnEveryPlan|TestXidWindow.*)$$",
+        "^(TestAPriorityListAnswersWithinItsBoundOnEveryPlan|TestTheListsBoundFailsAPlanThatScansEveryIssue|TestTheListsBufferBoundFailsEachPlantedRead|TestAPriorityListAnswersWhileAWriterHoldsItsTables|TestXidWindow.*)$$",
     ],
     deadline = 600,
     env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},
@@ -2478,13 +2567,15 @@ go_test_part(
     tags = _API_PART_TAGS,
 )
 
-# Four of the six tests the race build cannot run, in the plain build, at full size and on the
+# Five of the seven tests the race build cannot run, in the plain build, at full size and on the
 # service's Postgres, all in //go:build !race files: the read route's 1 MB bound, a ratio of the
 # judging thread's CPU time and of the process's heap allocation (spec_form_bound_plain_test.go);
 # the two tests of the priorities read across the fill of the fields priority_members stores
-# (priority_read_fields_fill_test.go); and the test of what that fill costs an append
-# (priority_members_append_cost_test.go, which skips unless DISPATCH_APPEND_COST is 1). The other
-# two, which read raceEnabled, run in api_norace_counted_test.
+# (priority_read_fields_fill_test.go); the test of what that fill costs an append
+# (priority_members_append_cost_test.go, which skips unless DISPATCH_APPEND_COST is 1); and the
+# edits route's answer to an edit past the decode cap of 1 << 20 items
+# (edit_decode_cap_plain_test.go). The other two, which read raceEnabled, run in
+# api_norace_counted_test.
 # keep
 go_test_part(
     name = "api_norace_test",
@@ -2493,6 +2584,7 @@ go_test_part(
         "-test.run",
         anchored([
             "TestAnAppendWaitsAtMostOneFillBatchWithThePairStored",
+            "TestAnEditPastTheDecodeCapAnswersOverHTTP",
             "TestThePrioritiesReadAnswersAsTheWalkOverARowOfAnIssueGoneBeforeTheFieldsFill",
             "TestThePrioritiesReadKeepsItsAnswerWhileTheFieldsFillRuns",
             "TestTheReadRouteJudgesADocumentOfOneMebibyteInBoundedWork",
@@ -2504,8 +2596,7 @@ go_test_part(
 
 # The walks of the list of terms in the plain build (NORACE_COUNTED), on api_test's Postgres: each
 # builds a counted test binary with the declared go and module proxy (spec_form_terms_counted_test.go)
-# in the tree of the module's files (source_tree). Its data replaces api_test's, so it also holds
-# the cipher-refgen api_test's env names (CIPHER_REFGEN).
+# in the tree of the module's files (source_tree). Its data replaces api_test's.
 # keep
 go_test_part(
     name = "api_norace_counted_test",
@@ -2516,7 +2607,6 @@ go_test_part(
     ],
     data = [
         "//packages/envoy:tree",
-        "//packages/envoy/cmd/cipher-refgen",
     ],
     deadline = 480,
     tags = ["resources:memory:7500"],

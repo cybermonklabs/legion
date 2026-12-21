@@ -560,6 +560,11 @@ func (st *stepping) reviewOn(ti int, rv Review) {
 	// person with write access (R27, "Who decides"). Legion's own posted at a head the pull request
 	// has left is set aside at that head, and the round's undecided notice names it.
 	if rv.ByApp {
+		// Under review_on_github comment the reviewer's verdict at its completion decides its round,
+		// so no review of the review App decides, the reviewer's own included (commentReviewsDecideNothing).
+		if pr.CommentReviews {
+			return
+		}
 		if reviewer := reviewerClaim(st.s, t); reviewer == "" || rv.Claim != reviewer {
 			return
 		}
@@ -730,7 +735,7 @@ func roundEvent(s State, at core.Time, p PullRequestEvent) (State, []Effect) {
 	row := rowAt(s.Rows, t.ID, rolePlace(t, Reviewer), Reviewer)
 	// The reviewer's own review given after its report is its answer (R27, "A stuck round"; the
 	// engine's reviewersAnswer).
-	answered := p.Cause == CauseReview && p.Review.ByApp && p.Review.Claim == reviewerClaim(s, t) &&
+	answered := p.Cause == CauseReview && p.Review.ByApp && !s.PullRequest.CommentReviews && p.Review.Claim == reviewerClaim(s, t) &&
 		p.Review.Claim != "" && row.Completed != 0 && p.Review.Submitted > row.Completed+answerSkew
 	st := &stepping{s: s, at: at}
 	by := p.Cause
