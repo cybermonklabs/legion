@@ -16,15 +16,13 @@
 // open (this client takes one per socket). Either refusal ends that subscription with an error
 // naming its subject and code, logged once, and the socket goes on. A granted `sub` has no
 // answer, so a `sub` is held once no `err` names its sid. It sends `{"op":"unsub","sid":<int>}`,
-// and `{"op":"pub","subject":<s>,"data":<base64>}`, and nothing more, which the listener takes only
-// on the reply of a frame this socket forwarded in the last 10 minutes, with a reply word, a
-// refusal's class or a refusal summary that parses as its data, and otherwise answers
-// `{"op":"err","code":"publish_not_granted"}`. A frame the listener cannot read (no JSON, an unknown
-// `op`, a `sub` or `unsub` naming no sid, a `sub` of a sid already held) it answers
-// `{"op":"err","code":"bad_frame"}` and closes the socket 1008 with reason `bad_frame`. So a session
-// publishes nothing here but its relay receipts (`RelayReply`), refusal classes (`RefusedReply`)
-// and refusal summaries (`RefusalSummary`), and neither the connection probe nor the agent stream
-// is carried: a host opens no live view over this socket. The listener sends
+// and `{"op":"pub","subject":<s>,"data":<base64>}`. An ordinary receipt needs the reply subject
+// of a frame this socket forwarded in the last 10 minutes. A first-handling claim instead uses the
+// publication's proof subject for this authenticated session. The listener refuses other subjects
+// and bodies with `{"op":"err","code":"publish_not_granted"}`. If the listener cannot read a frame,
+// it answers `{"op":"err","code":"bad_frame"}` and closes the socket with code 1008.
+// The socket carries neither the connection probe nor the agent stream, so a host opens no
+// live view over it. The listener sends
 // `{"op":"msg","sid":…,"subject":…,"reply":…,"headers":{…},"data":<base64>}`, whose `headers` maps
 // each name as NATS carries it, case kept, to the list of its values in order (Go's `nats.Header`
 // as JSON, `{}` for none), and pings every 20 s.
@@ -454,9 +452,9 @@ export class ListenerRelay implements InboundConnection {
   }
 
   /**
-   * Publishes `data` on `subject`, which the listener takes only as the receipt of a frame this
-   * socket forwarded. One made while no socket is open is dropped: a receipt is good only on the
-   * socket that forwarded its frame, and the frame comes again once a socket is open.
+   * Publishes `data` on `subject`. Ordinary receipts require a frame this socket forwarded.
+   * A first-handling claim can use any open socket for its session. A publish made while no
+   * socket is open is dropped, not queued for the next connection.
    */
   publish(subject: string, data?: Uint8Array): void {
     if (this.#closedForGood) throw new LoggableError("the listener's relay socket is closed");
