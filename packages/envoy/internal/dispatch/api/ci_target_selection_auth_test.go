@@ -116,12 +116,14 @@ func TestMergeGroupSelectionNeedsAComparisonHead(t *testing.T) {
 		reportTargetsCheckRun: {runID: reportProbeRunID, attempt: 1, checkRun: reportTargetsCheckRun, name: "targets", head: actionsQueueCommit},
 	}
 	token := rig.actionsToken(t, actionsProbeOwnClaims, eventRun("merge_group", actionsQueueRef, actionsQueueCommit, reportRelayCheckRun))
-	body := selectionReportBody(actionsQueueCommit, actionsQueueCommit, "")
-	assertReportRefusal(t, agentRequest(t, rig.handler, http.MethodPost, selectionReportPath, body, token), http.StatusBadRequest, "RESULT_INPUT")
-	if n := countRows(t, rig.database, `select count(*) from ci_selection_reports`); n != 0 {
-		t.Fatalf("missing comparison head stored %d snapshots", n)
+	for _, badHead := range []string{"", "main"} {
+		body := selectionReportBody(actionsQueueCommit, actionsQueueCommit, badHead)
+		assertReportRefusal(t, agentRequest(t, rig.handler, http.MethodPost, selectionReportPath, body, token), http.StatusBadRequest, "RESULT_INPUT")
 	}
-	body["comparison_head"] = actionsOtherCommit
+	if n := countRows(t, rig.database, `select count(*) from ci_selection_reports`); n != 0 {
+		t.Fatalf("invalid comparison head stored %d snapshots", n)
+	}
+	body := selectionReportBody(actionsQueueCommit, actionsQueueCommit, actionsOtherCommit)
 	id := assertReportStored(t, agentRequest(t, rig.handler, http.MethodPost, selectionReportPath, body, token))
 	var stored string
 	if err := rig.database.Pool.QueryRow(t.Context(), `select header->>'comparison_head' from ci_selection_reports where id=$1`, id).Scan(&stored); err != nil {

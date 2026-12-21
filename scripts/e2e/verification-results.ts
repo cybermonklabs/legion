@@ -3515,14 +3515,19 @@ await runCase("target-row-11-legacy-job-only", async () => {
   requireProof(check.ci?.state === "pass", `legacy job check read ${JSON.stringify(check.ci)}`);
   const printed = await resultsCommand(issue, legacyHead);
   requireProof(
-    printed.includes(legacyJob),
-    `the results command omitted the legacy job: ${printed}`
+    commandHeadLines(printed).some((line) =>
+      line.startsWith(
+        `- legacy (before_merge): pass at ${legacyHead} by ci (CI run ${legacyJob}, success)`
+      )
+    ),
+    `the results command did not show a pass from the legacy job: ${printed}`
   );
   const refused = await refusal("POST", `/api/v1/issues/${issue}/results`, {
     check: "legacy",
     role: "tester",
     verdict: "pass",
     commit: legacyHead,
+    negative_control: "Fail the job.",
   });
   requireProof(
     refused.answer === "409 CHECK_PROVED_BY_CI",
