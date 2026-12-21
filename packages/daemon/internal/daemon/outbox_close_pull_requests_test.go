@@ -237,17 +237,20 @@ func TestASiblingCloseSettlesBeforeTheIssueCanFinish(t *testing.T) {
 	t.Run("a PATCH 5xx whose timeline GitHub refuses is not retried", func(t *testing.T) {
 		siblingCloseInVerifying(t, siblingCloseScenario{maskedClose: true, timeline: timelineForbidden})
 	})
-	t.Run("a person's same-second reopen and close after a push during the close is not undone", func(t *testing.T) {
+	t.Run("a person's same-second reopen and close after a push during the close is held, not undone", func(t *testing.T) {
 		siblingCloseInVerifying(t, siblingCloseScenario{pushDuring: true, recloseBeforeRead: true})
 	})
-	t.Run("a close at a pushed head whose timeline GitHub refuses is held, not undone", func(t *testing.T) {
+	t.Run("a close at a pushed head whose issue read GitHub refuses is held, not undone", func(t *testing.T) {
 		siblingCloseInVerifying(t, siblingCloseScenario{pushDuring: true, timeline: timelineForbidden})
 	})
-	t.Run("a close at a pushed head that the timeline lacks is held, not undone", func(t *testing.T) {
+	t.Run("a close at a pushed head that GitHub names no closer for is held, not undone", func(t *testing.T) {
 		siblingCloseInVerifying(t, siblingCloseScenario{pushDuring: true, timeline: timelineWithoutClose})
 	})
-	t.Run("a close at a pushed head past the timeline's first page is held, not undone", func(t *testing.T) {
-		siblingCloseInVerifying(t, siblingCloseScenario{pushDuring: true, timeline: timelineTruncated})
+	t.Run("a person's close after Legion's that the events list lacks is held, not undone", func(t *testing.T) {
+		siblingCloseInVerifying(t, siblingCloseScenario{pushDuring: true, laggingEvents: true})
+	})
+	t.Run("a closer with Legion's login and another user id is held, not undone", func(t *testing.T) {
+		siblingCloseInVerifying(t, siblingCloseScenario{pushDuring: true, closerLookalike: true})
 	})
 	t.Run("a PATCH 404 of a pull request GitHub still reads open keeps its hold", func(t *testing.T) {
 		siblingCloseInVerifying(t, siblingCloseScenario{patchRefused: true})
@@ -261,14 +264,11 @@ func TestASiblingCloseSettlesBeforeTheIssueCanFinish(t *testing.T) {
 	t.Run("a PATCH 5xx retries when the only events are a person's reopen before the attempt", func(t *testing.T) {
 		siblingCloseInVerifying(t, siblingCloseScenario{rejectOnce: true, serverError: true, lastUpdateWasReopen: true})
 	})
-	t.Run("a person's close that arrives while the events are read is not undone", func(t *testing.T) {
+	t.Run("a person's close that arrives while Legion reads who closed it is not undone", func(t *testing.T) {
 		siblingCloseInVerifying(t, siblingCloseScenario{pushDuring: true, recloseDuringEvents: true})
 	})
-	t.Run("a person's reopen before the events read is read again, not settled closed", func(t *testing.T) {
+	t.Run("a person's reopen before Legion reads who closed it is read again, not settled closed", func(t *testing.T) {
 		siblingCloseInVerifying(t, siblingCloseScenario{pushDuring: true, reopenBeforeEvents: true})
-	})
-	t.Run("a close at a pushed head whose event names no actor is held, not undone", func(t *testing.T) {
-		siblingCloseInVerifying(t, siblingCloseScenario{pushDuring: true, timeline: timelineAnonymousClose})
 	})
 	t.Run("a PATCH 5xx after the notice of a missing proof still tells the architect of the hold", func(t *testing.T) {
 		siblingCloseInVerifying(t, siblingCloseScenario{maskedClose: true, noticedUnproved: true})
@@ -276,19 +276,26 @@ func TestASiblingCloseSettlesBeforeTheIssueCanFinish(t *testing.T) {
 	t.Run("Legion's own close after a person's reopen in the same second is still Legion's to undo", func(t *testing.T) {
 		siblingCloseInVerifying(t, siblingCloseScenario{pushDuring: true, reopenedBeforeClose: true})
 	})
+	t.Run("Legion's own reopen applied late is read again, not settled closed", func(t *testing.T) {
+		siblingCloseInVerifying(t, siblingCloseScenario{pushDuring: true, reopenedBeforeClose: true, reopenTimesOut: true})
+	})
 }
 
 // siblingCloseScenario is what happens around the cleanup of #1. recloseBeforeRead has a person
 // reopen #1 and close it again in the second of the close; maskedClose has GitHub make the close,
 // a person reopen #1 in the same second, and the gateway answer the close 502; patchRefused
 // answers the close 404 while #1 stays open; closeOnComment delivers the webhook of the close
-// during the merge comment, which commentRefused refuses; timeline is what #1's events show.
-// lastUpdateWasReopen makes a person's close and reopen #1's last update, an hour before GitHub's
-// clock at the cleanup. recloseDuringEvents has a person reopen and close #1 in the second of the
-// close while its events are read, and delivers the close's webhook then. reopenBeforeEvents has a
-// person reopen #1 after the read that found it closed, with no webhook. noticedUnproved has the
-// architect told that #1's head lacked proof before a read proved it. reopenedBeforeClose has a
-// person close and reopen #1 in the second of the close, before it.
+// during the merge comment, which commentRefused refuses; timeline is what #1's events and its
+// issue read show of who closed it. lastUpdateWasReopen makes a person's close and reopen #1's
+// last update, an hour before GitHub's clock at the cleanup. recloseDuringEvents has a person
+// reopen and close #1 in the second of the close while Legion reads #1 as an issue, and delivers
+// the close's webhook then. reopenBeforeEvents has a person reopen #1 after the read that found it
+// closed, with no webhook. noticedUnproved has the architect told that #1's head lacked proof
+// before a read proved it. reopenedBeforeClose has a person close and reopen #1 in the second of
+// the close, before it. reopenTimesOut has the gateway time out Legion's reopen, which GitHub
+// applies only while a later issue read of #1 is in flight. laggingEvents has a person reopen and
+// close #1 after Legion's close in the same second, which #1's events list does not yet show.
+// closerLookalike has #1's issue read name its closer with the bot's login and another user id.
 type siblingCloseScenario struct {
 	pushBefore, pushDuring, rejectOnce       bool
 	recloseDuringRecovery, reopenOnComment   bool
@@ -305,26 +312,24 @@ type siblingCloseScenario struct {
 
 	lastUpdateWasReopen, recloseDuringEvents bool
 	reopenBeforeEvents, noticedUnproved      bool
-	reopenedBeforeClose                      bool
+	reopenedBeforeClose, reopenTimesOut      bool
+	laggingEvents, closerLookalike           bool
 }
 
-// siblingTimeline is what GitHub's list of the issue events of #1 shows of a close attempt: the one
-// bounded read that tells the implement App's own close or reopen from a person's.
+// siblingTimeline is what GitHub shows of a close attempt: #1's issue events, the bounded read
+// after a 5xx, and #1 read as an issue, whose closed_by names who made its close.
 type siblingTimeline int
 
 const (
-	// timelineShown lists each close and reopen, the attempt's among them.
+	// timelineShown lists each close and reopen, the attempt's among them, and names who closed #1.
 	timelineShown siblingTimeline = iota
-	// timelineForbidden refuses the read, as GitHub refuses a token without permission to read issues.
+	// timelineForbidden refuses both reads, as GitHub refuses a token without permission to read issues.
 	timelineForbidden
-	// timelineWithoutClose lists no event of the close GitHub made.
+	// timelineWithoutClose lists no event of the close GitHub made and names no one as its closer.
 	timelineWithoutClose
 	// timelineTruncated lists a hundred older mentions first, so the attempt's events fall past the
 	// first page of any size GitHub serves.
 	timelineTruncated
-	// timelineAnonymousClose lists the close GitHub made with no actor, as GitHub lists the event
-	// of a deleted account.
-	timelineAnonymousClose
 )
 
 // implementBotLogin is the implement App's bot login, as implementBotTokens' leases name it.
@@ -334,8 +339,8 @@ const implementBotLogin = "legion-implementer[bot]"
 const siblingPerson = "octo-maintainer"
 
 // implementBotTokens is roleTokens whose implement App leases name the App's bot, as a token
-// manager's leases do (appauth.Lease.Identity), so the cleanup can tell its own close on #1's events
-// from a person's by the lease of the token it closed with.
+// manager's leases do (appauth.Lease.Identity), so the cleanup can tell its own close from a
+// person's by the bot user id in the lease of the token it closed with.
 type implementBotTokens struct{ roleTokens }
 
 func (t implementBotTokens) Token(ctx context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
@@ -364,17 +369,25 @@ type siblingPullEvent struct {
 	at           time.Time
 }
 
+// githubUser is login as GitHub names a user: the implement App's bot as a Bot with the user id
+// its lease's noreply email carries, a person as a User, and no one as null.
+func githubUser(login string) any {
+	switch login {
+	case "":
+		return nil
+	case implementBotLogin:
+		return map[string]any{"login": login, "id": 100000001, "node_id": "BOT_kgDOBfXk4Q", "type": "Bot", "site_admin": false}
+	}
+	return map[string]any{"login": login, "id": 583231, "node_id": "MDQ6VXNlcjU4MzIzMQ==", "type": "User", "site_admin": false}
+}
+
 // answer is e as GitHub lists an issue event: the bot of a GitHub App acts as a Bot and names the
 // App that performed the event, and a person acts as a User and names none.
 func (e siblingPullEvent) answer() map[string]any {
-	var actor any = map[string]any{"login": e.actor, "id": 583231, "node_id": "MDQ6VXNlcjU4MzIzMQ==", "type": "User", "site_admin": false}
+	actor := githubUser(e.actor)
 	var app any
-	switch e.actor {
-	case implementBotLogin:
-		actor = map[string]any{"login": e.actor, "id": 100000001, "node_id": "BOT_kgDOBfXk4Q", "type": "Bot", "site_admin": false}
+	if e.actor == implementBotLogin {
 		app = map[string]any{"id": 12345, "slug": "legion-implementer", "node_id": "A_kwHOAcmeQw", "name": "legion-implementer"}
-	case "":
-		actor = nil
 	}
 	kind := map[string]string{"closed": "CE", "reopened": "REE", "mentioned": "MEE"}[e.event]
 	return map[string]any{
@@ -519,9 +532,18 @@ func siblingCloseInVerifying(t *testing.T, scenario siblingCloseScenario) {
 	}
 	maskClose := scenario.maskedClose
 	var commentPosts int
+	// closer is the login GitHub names as who made #1's current close (an issue's closed_by), ""
+	// for none. reopenPending is Legion's reopen whose answer timed out, which GitHub applies later.
+	var closer string
+	var reopenTimedOut, reopenPending bool
+	refuse := func(w http.ResponseWriter, documentation string) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"message":"Resource not accessible by integration","documentation_url":"` + documentation + `","status":"403"}`))
+	}
 	rig.runner.tokens = implementBotTokens{}
 	rig.runner.githubAPI = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/repos/acme/widgets/pulls/1" || r.URL.Path == "/repos/acme/widgets/issues/1/events" {
+		if r.URL.Path == "/repos/acme/widgets/pulls/1" || r.URL.Path == "/repos/acme/widgets/issues/1/events" || r.URL.Path == "/repos/acme/widgets/issues/1" {
 			if got := r.Header.Get("Authorization"); got != "Bearer implement-app-token-for-acme" {
 				t.Errorf("%s %s was authorized as %q, want the implement App's installation token", r.Method, r.URL.Path, got)
 			}
@@ -531,32 +553,64 @@ func siblingCloseInVerifying(t *testing.T, scenario siblingCloseScenario) {
 			defer mu.Unlock()
 			exchanges = append(exchanges, "GET events")
 			if scenario.timeline == timelineForbidden {
-				w.Header().Set("Content-Type", "application/json; charset=utf-8")
-				w.WriteHeader(http.StatusForbidden)
-				_, _ = w.Write([]byte(`{"message":"Resource not accessible by integration","documentation_url":"https://docs.github.com/rest/issues/events#list-issue-events","status":"403"}`))
+				refuse(w, "https://docs.github.com/rest/issues/events#list-issue-events")
 				return
 			}
-			if scenario.recloseDuringEvents && slices.Equal(writes, []string{"closed"}) && !slices.Contains(exchanges[:len(exchanges)-1], "GET events") {
-				// GitHub lists the events as they were, then a person reopens #1 and closes it again
-				// in the second of the close, and GitHub delivers that close's webhook before the list
-				// arrives. The reopen's webhook comes later.
-				listed := slices.Clone(events)
-				logEvent("reopened", siblingPerson, closedAt)
-				logEvent("closed", siblingPerson, closedAt)
-				if _, err := intake.ApplyFact(r.Context(), rig.pool, "test", "person-close-during-events", intake.PullRequestClosed{
-					Repo: "acme/widgets", Number: 1, HeadSHA: head, UpdatedAt: closedAt, ClosedAt: closedAt,
-				}, rig.runner.handlers...); err != nil {
-					t.Errorf("apply the person's close during the events read: %v", err)
-				}
-				answerIssueEvents(w, r, listed)
-				return
-			}
-			if scenario.reopenBeforeEvents && state == "closed" {
-				// A person reopens #1 after the read that found it closed; no webhook arrives.
-				state = "open"
-				logEvent("reopened", siblingPerson, closedAt)
+			if reopenPending {
+				// GitHub applies the reopen whose answer timed out; no webhook arrives.
+				reopenPending = false
+				state, closer = "open", ""
+				logEvent("reopened", implementBotLogin, closedAt)
 			}
 			answerIssueEvents(w, r, events)
+			return
+		}
+		if r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets/issues/1" {
+			mu.Lock()
+			defer mu.Unlock()
+			exchanges = append(exchanges, "GET issue")
+			if scenario.timeline == timelineForbidden {
+				refuse(w, "https://docs.github.com/rest/issues/issues#get-an-issue")
+				return
+			}
+			issueState, issueCloser := state, closer
+			switch {
+			case scenario.recloseDuringEvents && !slices.Contains(exchanges[:len(exchanges)-1], "GET issue"):
+				// GitHub reads #1 as Legion closed it, then a person reopens #1 and closes it again
+				// in the second of the close, and GitHub delivers that close's webhook before the
+				// read arrives. The reopen's webhook comes later.
+				logEvent("reopened", siblingPerson, closedAt)
+				logEvent("closed", siblingPerson, closedAt)
+				closer = siblingPerson
+				if _, err := intake.ApplyFact(r.Context(), rig.pool, "test", "person-close-during-issue-read", intake.PullRequestClosed{
+					Repo: "acme/widgets", Number: 1, HeadSHA: head, UpdatedAt: closedAt, ClosedAt: closedAt,
+				}, rig.runner.handlers...); err != nil {
+					t.Errorf("apply the person's close during the issue read: %v", err)
+				}
+			case scenario.reopenBeforeEvents && state == "closed":
+				// A person reopens #1 after the read that found it closed; no webhook arrives.
+				state, closer = "open", ""
+				logEvent("reopened", siblingPerson, closedAt)
+				issueState, issueCloser = state, closer
+			case reopenPending:
+				// GitHub applies the reopen whose answer timed out; no webhook arrives.
+				reopenPending = false
+				state, closer = "open", ""
+				logEvent("reopened", implementBotLogin, closedAt)
+				issueState, issueCloser = state, closer
+			}
+			var closedAtField any
+			if issueState == "closed" {
+				closedAtField = closedAt
+			}
+			closedBy := githubUser(issueCloser)
+			if scenario.closerLookalike && issueCloser == implementBotLogin {
+				// Another account whose login reads as the bot's, as a renamed or spoofed display would.
+				closedBy = map[string]any{"login": implementBotLogin, "id": 100000002, "node_id": "U_kgDOBfXk4g", "type": "User", "site_admin": false}
+			}
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			_ = json.NewEncoder(w).Encode(map[string]any{"number": 1, "state": issueState, "updated_at": at, "closed_at": closedAtField,
+				"closed_by": closedBy, "pull_request": map[string]any{"url": "https://api.github.com/repos/acme/widgets/pulls/1"}})
 			return
 		}
 		if r.URL.Path != "/repos/acme/widgets/pulls/1" {
@@ -586,7 +640,7 @@ func siblingCloseInVerifying(t *testing.T, scenario siblingCloseScenario) {
 			}
 			if scenario.reopenOnComment && r.Method == http.MethodPost && r.URL.Path == "/repos/acme/widgets/issues/1/comments" {
 				mu.Lock()
-				state = "open"
+				state, closer = "open", ""
 				logEvent("reopened", siblingPerson, closedAt)
 				reopened := intake.PullRequestOpened{Repo: "acme/widgets", Number: 1, Branch: branch, Base: "main",
 					HeadSHA: head, UpdatedAt: closedAt, Reopened: true}
@@ -628,7 +682,7 @@ func siblingCloseInVerifying(t *testing.T, scenario siblingCloseScenario) {
 		if r.Method == http.MethodGet && closeDuringRead && slices.Equal(writes, []string{"closed", "open"}) {
 			closeDuringRead = false
 			humanClose = at.Add(time.Second)
-			state, at, closedAt = "closed", humanClose, humanClose
+			state, at, closedAt, closer = "closed", humanClose, humanClose, siblingPerson
 			logEvent("closed", siblingPerson, humanClose)
 			if _, err := intake.ApplyFact(r.Context(), rig.pool, "test", "close-during-final-read", intake.PullRequestClosed{
 				Repo: "acme/widgets", Number: 1, HeadSHA: head, UpdatedAt: humanClose, ClosedAt: humanClose,
@@ -657,12 +711,19 @@ func siblingCloseInVerifying(t *testing.T, scenario siblingCloseScenario) {
 			}
 			if maskClose {
 				// GitHub makes the close, a person reopens #1 in the same second, and the gateway
-				// loses GitHub's answer. GitHub delivers both webhooks after the cleanup.
+				// loses GitHub's answer. GitHub delivers both webhooks after the cleanup. The events
+				// carry GitHub's clock at the write, not #1's older clock that the reads still show.
 				maskClose = false
 				writes = append(writes, "closed")
-				logEvent("closed", implementBotLogin, at)
-				logEvent("reopened", siblingPerson, at)
+				now := time.Now().UTC().Truncate(time.Second)
+				logEvent("closed", implementBotLogin, now)
+				logEvent("reopened", siblingPerson, now)
 				http.Error(w, "the gateway lost GitHub's answer to the close", http.StatusBadGateway)
+				return
+			}
+			if scenario.reopenTimesOut && body.State == "open" && !reopenTimedOut {
+				reopenTimedOut, reopenPending = true, true
+				http.Error(w, "the gateway timed out waiting for GitHub", http.StatusGatewayTimeout)
 				return
 			}
 			if reject {
@@ -694,16 +755,19 @@ func siblingCloseInVerifying(t *testing.T, scenario siblingCloseScenario) {
 				}
 				switch scenario.timeline {
 				case timelineWithoutClose:
-				case timelineAnonymousClose:
-					logEvent("closed", "", at)
 				default:
 					logEvent("closed", implementBotLogin, at)
+					closer = implementBotLogin
 				}
-				if scenario.recloseBeforeRead {
+				if scenario.recloseBeforeRead || scenario.laggingEvents {
 					// A person reopens #1 and closes it again in the second of the close. GitHub
-					// delivers both webhooks after the cleanup.
-					logEvent("reopened", siblingPerson, at)
-					logEvent("closed", siblingPerson, at)
+					// delivers both webhooks after the cleanup, and with laggingEvents its events
+					// list does not show them yet.
+					if !scenario.laggingEvents {
+						logEvent("reopened", siblingPerson, at)
+						logEvent("closed", siblingPerson, at)
+					}
+					closer = siblingPerson
 				}
 				if !scenario.closeOnComment {
 					if _, err := intake.ApplyFact(r.Context(), rig.pool, "test", "provisional-close", intake.PullRequestClosed{
@@ -717,7 +781,7 @@ func siblingCloseInVerifying(t *testing.T, scenario siblingCloseScenario) {
 				}
 				replyAt = at
 				if scenario.reopenBeforeRead {
-					state = "open"
+					state, closer = "open", ""
 					logEvent("reopened", siblingPerson, closedAt)
 					if _, err := intake.ApplyFact(r.Context(), rig.pool, "test", "reopen-before-post-close-read", intake.PullRequestOpened{
 						Repo: "acme/widgets", Number: 1, Branch: branch, Base: "main", HeadSHA: head,
@@ -735,6 +799,7 @@ func siblingCloseInVerifying(t *testing.T, scenario siblingCloseScenario) {
 			}
 			if body.State == "open" {
 				logEvent("reopened", implementBotLogin, at)
+				closer = ""
 			}
 			if state == "open" && scenario.recloseDuringRecovery {
 				loseReopenRead = true
@@ -798,9 +863,9 @@ func siblingCloseInVerifying(t *testing.T, scenario siblingCloseScenario) {
 		}
 		return
 	}
-	if scenario.recloseDuringEvents || scenario.reopenBeforeEvents {
-		// Drive each retry the executor schedules after the events read found #1 changed.
-		for retries := 0; runErr != nil && retries < 2; retries++ {
+	if scenario.recloseDuringEvents || scenario.reopenBeforeEvents || scenario.reopenTimesOut {
+		// Drive each retry the executor schedules after the issue read found #1 changed.
+		for retries := 0; runErr != nil && retries < 3; retries++ {
 			var due time.Time
 			if err := rig.pool.QueryRow(t.Context(), `select next_at from outbox where id = $1`, id).Scan(&due); err != nil {
 				t.Fatalf("read the queued reconciliation: %v", err)
@@ -808,14 +873,24 @@ func siblingCloseInVerifying(t *testing.T, scenario siblingCloseScenario) {
 			runErr = rig.executeAt(id, due.Add(time.Second))
 		}
 		if runErr != nil {
-			t.Fatalf("settle #1 after the events read: %v", runErr)
+			t.Fatalf("settle #1 after the issue read: %v", runErr)
 		}
 		mu.Lock()
 		gotWrites, gotState, gotExchanges := slices.Clone(writes), state, slices.Clone(exchanges)
 		mu.Unlock()
-		if !slices.Equal(gotWrites, []string{"closed"}) || slices.Contains(gotExchanges, "PATCH open") || len(closing.calls()) != 0 {
-			t.Fatalf("GitHub received writes %q, exchanges %q and comments %q; want the one close and no reopen on an events list a person's change outran",
-				gotWrites, gotExchanges, closing.calls())
+		wantReopens := 0
+		if scenario.reopenTimesOut {
+			wantReopens = 1
+		}
+		reopens := 0
+		for _, exchange := range gotExchanges {
+			if exchange == "PATCH open" {
+				reopens++
+			}
+		}
+		if !slices.Equal(gotWrites, []string{"closed"}) || reopens != wantReopens || len(closing.calls()) != 0 {
+			t.Fatalf("GitHub received writes %q, exchanges %q and comments %q; want the one close and %d reopen attempts",
+				gotWrites, gotExchanges, closing.calls(), wantReopens)
 		}
 		if scenario.recloseDuringEvents {
 			if gotState != "closed" {
@@ -825,7 +900,7 @@ func siblingCloseInVerifying(t *testing.T, scenario siblingCloseScenario) {
 			return
 		}
 		if gotState != "open" {
-			t.Fatalf("GitHub holds #1 %s, want the person's reopen to stand", gotState)
+			t.Fatalf("GitHub holds #1 %s, want the reopen to stand", gotState)
 		}
 		assertSiblingPullHead(t, rig, advanced, record.PullRequestOpen)
 		if got := recordOf(t, rig.pool, rig.records, issue.Key); got.Phase != "verifying" {
@@ -836,16 +911,24 @@ func siblingCloseInVerifying(t *testing.T, scenario siblingCloseScenario) {
 		}
 		return
 	}
-	if scenario.recloseBeforeRead || (scenario.pushDuring && scenario.timeline != timelineShown) {
+	if scenario.recloseBeforeRead || scenario.laggingEvents || scenario.closerLookalike || (scenario.pushDuring && scenario.timeline != timelineShown) {
 		mu.Lock()
 		gotWrites, gotState, gotExchanges, firstClose := slices.Clone(writes), state, slices.Clone(exchanges), closedAt
 		mu.Unlock()
 		if gotState != "closed" || !slices.Equal(gotWrites, []string{"closed"}) || len(closing.calls()) != 0 {
-			t.Fatalf("a close at the pushed head that #1's events do not show as Legion's own must stand: GitHub has state %q, writes %q "+
+			t.Fatalf("a close at the pushed head that GitHub does not name as Legion's must stand: GitHub has state %q, writes %q "+
 				"and comments %q; want the one close and no reopen", gotState, gotWrites, closing.calls())
 		}
-		if eventsRead := slices.Index(gotExchanges, "GET events"); eventsRead != 3 || slices.Contains(gotExchanges[eventsRead+1:], "GET events") {
-			t.Fatalf("GitHub's exchanges = %q, want one read of #1's events, after the read that found the close", gotExchanges)
+		if issueRead := slices.Index(gotExchanges, "GET issue"); issueRead != 3 || slices.Contains(gotExchanges[issueRead+1:], "GET issue") {
+			t.Fatalf("GitHub's exchanges = %q, want one read of #1 as an issue, after the read that found the close", gotExchanges)
+		}
+		applyFact(t, rig.pool, "test", "repeat-close-check", intake.CloseChecksRead{Issue: issue.Key, Generation: issue.Generation,
+			ReadAt: now.Add(time.Minute), Answer: &record.CheckReadAnswer{}}, rig.runner.handlers...)
+		if got := recordOf(t, rig.pool, rig.records, issue.Key); got.Phase != "verifying" {
+			t.Fatalf("a close GitHub does not name as Legion's at the pushed head left the issue at %s, want verifying", got.Phase)
+		}
+		if notices := pullRequestNotices(t, rig, issue.Key); len(notices) != 1 || !strings.Contains(notices[0], advanced) {
+			t.Fatalf("architect notices naming #1 = %q, want one naming the pushed head %s", notices, advanced)
 		}
 		if scenario.recloseBeforeRead {
 			// GitHub delivers the person's reopen and close after the cleanup.
@@ -854,15 +937,6 @@ func siblingCloseInVerifying(t *testing.T, scenario siblingCloseScenario) {
 			applyFact(t, rig.pool, "test", "late-person-close", intake.PullRequestClosed{Repo: "acme/widgets", Number: 1,
 				HeadSHA: advanced, UpdatedAt: firstClose, ClosedAt: firstClose}, rig.runner.handlers...)
 			assertSiblingPullHead(t, rig, advanced, record.PullRequestClosed)
-			return
-		}
-		applyFact(t, rig.pool, "test", "repeat-close-check", intake.CloseChecksRead{Issue: issue.Key, Generation: issue.Generation,
-			ReadAt: now.Add(time.Minute), Answer: &record.CheckReadAnswer{}}, rig.runner.handlers...)
-		if got := recordOf(t, rig.pool, rig.records, issue.Key); got.Phase != "verifying" {
-			t.Fatalf("a close Legion cannot identify at the pushed head left the issue at %s, want verifying", got.Phase)
-		}
-		if notices := pullRequestNotices(t, rig, issue.Key); len(notices) != 1 || !strings.Contains(notices[0], advanced) {
-			t.Fatalf("architect notices naming #1 = %q, want one naming the pushed head %s", notices, advanced)
 		}
 		return
 	}
@@ -1035,7 +1109,7 @@ func siblingCloseInVerifying(t *testing.T, scenario siblingCloseScenario) {
 			}
 			secondClose := firstClose.Add(time.Second)
 			mu.Lock()
-			state, at, closedAt = "closed", secondClose, secondClose
+			state, at, closedAt, closer = "closed", secondClose, secondClose, siblingPerson
 			logEvent("closed", siblingPerson, secondClose)
 			mu.Unlock()
 			applyFact(t, rig.pool, "test", "explicit-second-close", intake.PullRequestClosed{Repo: "acme/widgets", Number: 1,
@@ -1130,9 +1204,10 @@ func siblingCloseInVerifying(t *testing.T, scenario siblingCloseScenario) {
 		got := slices.Clone(exchanges)
 		mu.Unlock()
 		// The close GitHub answers names the clock the cleanup recorded, which a person's close in the
-		// same second names too: only #1's events show the close as the implement App's own.
-		if want := []string{"GET pull", "PATCH closed", "GET pull", "GET events", "PATCH open", "GET pull"}; !slices.Equal(got, want) {
-			t.Fatalf("GitHub's exchanges = %q, want %q: Legion reopens a close at a pushed head only after #1's events show the close as its own",
+		// same second names too: only #1's closed_by, read with its state, names the close as the
+		// implement App's own.
+		if want := []string{"GET pull", "PATCH closed", "GET pull", "GET issue", "PATCH open", "GET pull"}; !slices.Equal(got, want) {
+			t.Fatalf("GitHub's exchanges = %q, want %q: Legion reopens a close at a pushed head only after #1's issue read names the close as its own",
 				got, want)
 		}
 	}

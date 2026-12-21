@@ -6,8 +6,8 @@
 -- before running this rollback. It refuses to discard any `closing_head` checkpoint. It deletes
 -- rows with `sibling_heads` or `sibling_done`, which the old daemon cannot decode, and their new
 -- notice kind. Sibling rows never hold legacy `numbers`. The rollback cannot restore blind rows.
--- The old daemon does not hold an issue for a close at an unproved head that GitHub's events did
--- not attribute. Before rolling back, settle each pull request this query names:
+-- The old daemon does not hold an issue for a close at an unproved head that GitHub does not name
+-- as Legion's. Before rolling back, settle each pull request this query names:
 -- select event_id from processed_events where source = 'unconfirmed-sibling-pr-close' and event_id like '%/closed/%';
 --
 -- begin;

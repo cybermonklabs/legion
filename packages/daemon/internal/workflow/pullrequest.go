@@ -1994,7 +1994,7 @@ func (e *Engine) siblingCloseSettled(ctx context.Context, tx pgx.Tx, fact intake
 	if err := record.WriteSiblingClose(ctx, tx, fact.RowID, row); err != nil {
 		return err
 	}
-	if closedAt != nil && !fact.PersonClose && !fact.HeldClose &&
+	if closedAt != nil && !fact.HeldClose &&
 		(fact.Missing || fact.Pull != nil && fact.Pull.Number == fact.Candidate.Number) {
 		// This binds a GitHub webhook, not a task. Keep the mark even if the issue has
 		// changed generation since the cleanup began. A close that may be a person's in the

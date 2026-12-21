@@ -112,7 +112,7 @@ type WaitPullRequest struct {
 
 // WaitTaskHead is a task's own pull request that holds the close at Head. UnconfirmedClose marks
 // one open after a close Legion could not confirm; UnattributedClose marks one closed at an
-// unproved head in the second of Legion's close, by an actor GitHub's events did not show.
+// unproved head in the second of Legion's close by a close GitHub does not name as Legion's.
 type WaitTaskHead struct {
 	CloseTaskHead
 	Since             time.Time `json:"since"`
@@ -355,7 +355,7 @@ func CloseWaitDocument(issue Issue) (string, error) {
 				fmt.Fprintf(&doc, itemMark+"%s#%d, task %s, open at %s after an unconfirmed close, since %s\n",
 					held.Repo, held.Number, codeSpan(held.Task), codeSpan(held.Head), waitTime(held.Since))
 			case held.UnattributedClose:
-				fmt.Fprintf(&doc, itemMark+"%s#%d, task %s, closed at %s by an actor GitHub did not show, since %s\n",
+				fmt.Fprintf(&doc, itemMark+"%s#%d, task %s, closed at %s by a close GitHub does not name as Legion's, since %s\n",
 					held.Repo, held.Number, codeSpan(held.Task), codeSpan(held.Head), waitTime(held.Since))
 			default:
 				fmt.Fprintf(&doc, itemMark+"%s#%d, task %s, head %s not proved on %s, since %s\n",

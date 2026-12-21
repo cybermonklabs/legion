@@ -62,7 +62,7 @@ func closeWaitView(issue record.Issue) (*api.CloseWaitView, error) {
 			case held.UnconfirmedClose:
 				hold = fmt.Sprintf("open at %s after an unconfirmed close (task %s)", held.Head, held.Task)
 			case held.UnattributedClose:
-				hold = fmt.Sprintf("closed at %s by an actor GitHub did not show (task %s)", held.Head, held.Task)
+				hold = fmt.Sprintf("closed at %s by a close GitHub does not name as Legion's (task %s)", held.Head, held.Task)
 			default:
 				hold = fmt.Sprintf("open at %s without proof on %s (task %s)", held.Head, held.DefaultBranch, held.Task)
 			}

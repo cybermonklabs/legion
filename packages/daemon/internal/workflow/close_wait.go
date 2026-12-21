@@ -1379,7 +1379,7 @@ func (e *Engine) tellUnmergedTaskHeads(ctx context.Context, tx pgx.Tx, issue rec
 		case slices.Contains(unattributed, head):
 			key += "/unattributed-close"
 			reason = fmt.Sprintf("%s cannot close while task %q's pull request %s stays closed at %q, a head not proved on the default branch. "+
-				"It was closed in the same second as Legion's own close, and GitHub's events do not show who closed it. "+
+				"It was closed in the same second as Legion's own close, and GitHub does not name Legion as who closed it. "+
 				"Legion will not reopen it. If its work is still needed, reopen the pull request. "+
 				"If not, reopen it and close it again to finish the issue.", issue.Key, head.Task, pull, head.Head)
 		default:

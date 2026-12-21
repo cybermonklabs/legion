@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -82,14 +84,14 @@ func (r *outbox) closeSiblingHead(ctx context.Context, row record.OutboxRow, pay
 	var before record.SiblingCloseBaseline
 	var refRevision int64
 	var revision int64
-	var unconfirmedOpen, missing, personClose, heldClose bool
+	var unconfirmedOpen, missing, heldClose bool
 	var commentFailure string
 	settle := func(pull *githubrest.PullRequest) error {
 		_, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("sibling-close:%d:%s:%d", row.ID, row.LeaseToken, head.Number),
 			intake.SiblingCloseSettled{Issue: row.Issue, Generation: payload.Generation, RowID: row.ID,
 				Lease: row.LeaseToken, Candidate: head, Before: before, Pull: pull,
 				CloseRevision: revision, UnconfirmedOpen: unconfirmedOpen, Missing: missing,
-				PersonClose: personClose, HeldClose: heldClose, CommentFailure: commentFailure}, r.handlers...)
+				HeldClose: heldClose, CommentFailure: commentFailure}, r.handlers...)
 		return err
 	}
 	settleMissing := func() error {
@@ -246,14 +248,14 @@ func (r *outbox) closeSiblingHead(ctx context.Context, row record.OutboxRow, pay
 			if refusal != nil && refusal.Status >= 500 && refusal.Status < 600 &&
 				live.Head.SHA == head.Head && revision == 0 && before == prior &&
 				!updatedAt.IsZero() && live.UpdatedAt.Equal(updatedAt) {
-				// The attempt began at GitHub's clock of the read before the write. An event in
-				// that second may be older than the attempt when the pull request's own clock is
-				// in that second too.
-				since := attemptAt.Truncate(time.Second)
+				// The attempt began at GitHub's clock of the read before the write, less the
+				// skew GitHub's servers may have between them. An event in that second may be older
+				// than the attempt when the pull request's own clock is in that second too.
+				since := attemptAt.Add(-githubClockSkew).Truncate(time.Second)
 				if since.Before(updatedAt) {
 					since = updatedAt
 				}
-				if r.siblingLifecycle(ctx, github, repo, head, since, !updatedAt.Before(since)) == lifecycleUnchanged {
+				if r.siblingEventsUnchanged(ctx, github, head, since, !updatedAt.Before(since)) {
 					retried, err := r.retrySiblingClose(ctx, row, head, renames, revision, before)
 					if err != nil || retried {
 						return errors.Join(writeErr, err)
@@ -292,24 +294,22 @@ func (r *outbox) closeSiblingHead(ctx context.Context, row record.OutboxRow, pay
 			return fmt.Errorf("GitHub has not confirmed the original close of %s#%d or a later explicit close", head.Repo, head.Number)
 		}
 		// GitHub's clocks count whole seconds, so a person's reopen and close in the second of
-		// Legion's close look the same. Undo only a close the events show as Legion's own.
-		switch r.siblingLifecycle(ctx, github, repo, head, *payload.ClosedAt, false) {
-		case lifecycleOwnClose:
-			// A close webhook or a change of the record that came while the events were read is
-			// newer than the list, so the list no longer authorizes the reopen.
+		// Legion's close look the same in the pull request. Undo only a close GitHub names as the
+		// implement App's own.
+		switch r.siblingCloser(ctx, github, repo, head, *payload.ClosedAt) {
+		case closerLegion:
+			// A close webhook or a change of the record that came during that read is newer than
+			// it, so the read no longer authorizes the reopen.
 			same, err := r.siblingAttemptUnchanged(ctx, row, head, renames, revision, before)
 			if err != nil {
 				return err
 			}
 			if !same {
-				return fmt.Errorf("%s#%d changed while Legion read its events; read GitHub again", head.Repo, head.Number)
+				return fmt.Errorf("%s#%d changed while Legion read who closed it; read GitHub again", head.Repo, head.Number)
 			}
-		case lifecyclePersonClose:
-			personClose = true
-			return settle(&live)
-		case lifecyclePersonReopen:
-			// The events end in a reopen, newer than the read that found the pull request closed.
-			return fmt.Errorf("%s#%d was reopened after Legion read it closed; read GitHub again", head.Repo, head.Number)
+		case closerStale:
+			// The pull request was reopened, or closed again, after the read that found it closed.
+			return fmt.Errorf("%s#%d changed after Legion read it closed; read GitHub again", head.Repo, head.Number)
 		default:
 			heldClose = true
 			return settle(&live)
@@ -350,29 +350,9 @@ func (r *outbox) closeSiblingHead(ctx context.Context, row record.OutboxRow, pay
 	return settle(&live)
 }
 
-// lifecycleAnswer is who closed or reopened a pull request since a moment, as GitHub's issue
-// events show it.
-type lifecycleAnswer int
-
-// The answer names who made the newest close or reopen since the moment. The events list in the
-// order GitHub made them, so an older event in the same second does not change who made the newest.
-const (
-	// lifecycleUnknown: the read failed, the events may run past its one page, an event lacks its
-	// actor, id or clock, or the newest is the App bot's reopen.
-	lifecycleUnknown lifecycleAnswer = iota
-	// lifecycleUnchanged: no close or reopen since.
-	lifecycleUnchanged
-	// lifecycleOwnClose: the newest is the implement App bot's close.
-	lifecycleOwnClose
-	// lifecyclePersonClose: the newest is another actor's close.
-	lifecyclePersonClose
-	// lifecyclePersonReopen: the newest is another actor's reopen.
-	lifecyclePersonReopen
-)
-
-func (l lifecycleAnswer) String() string {
-	return [...]string{"unknown", "unchanged", "Legion's own close", "another actor's close", "another actor's reopen"}[l]
-}
+// githubClockSkew is how far apart the clocks of two GitHub servers may be: a response's Date and
+// an event's created_at come from different servers.
+const githubClockSkew = 5 * time.Second
 
 // pullLifecycleEvent is one entry of GitHub's list of a pull request's issue events.
 type pullLifecycleEvent struct {
@@ -384,37 +364,27 @@ type pullLifecycleEvent struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
-// siblingLifecycle reads the close and reopen events of the pull request since since, to the
-// second, with one bounded request: the first page of its issue events, a hundred, oldest first.
-// Legion's own events name the bot of the implement App lease that wrote the close. With unsure
-// set, an event in since's own second may be older than the attempt, so it leaves the answer
-// unknown.
-func (r *outbox) siblingLifecycle(ctx context.Context, github githubrest.Client, repo ghrepo.Repository,
-	head record.CloseTaskHead, since time.Time, unsure bool) lifecycleAnswer {
+// siblingEventsUnchanged says whether the pull request's issue events show no close and no reopen
+// since since, to the second, from one bounded request: the first page of its events, a hundred,
+// oldest first. A failed read, a list past that page, or an event without its actor, id or clock
+// shows nothing. With unsure set, an event in since's own second may be older than the attempt,
+// so it shows nothing either.
+func (r *outbox) siblingEventsUnchanged(ctx context.Context, github githubrest.Client, head record.CloseTaskHead,
+	since time.Time, unsure bool) bool {
 	since = since.Truncate(time.Second)
-	answer, seen, err := lifecycleUnknown, []string(nil), error(nil)
+	unchanged, seen, err := false, []string(nil), error(nil)
 	defer func() {
 		r.log.Info("outbox read the close and reopen events of a sibling pull request", "repo", head.Repo, "pullRequest", head.Number,
-			"head", head.Head, "since", since, "answer", answer.String(), "events", seen, "error", err)
+			"head", head.Head, "since", since, "unchanged", unchanged, "events", seen, "error", err)
 	}()
-	lease, err := r.tokens.Token(ctx, appauth.Implement, repo.Owner())
-	if err != nil {
-		return answer
-	}
-	bot := lease.Identity.Name
-	if bot == "" {
-		err = errors.New("the implement App lease names no bot login")
-		return answer
-	}
 	page, err := githubrest.GetPage[pullLifecycleEvent](ctx, github, fmt.Sprintf("/issues/%d/events?per_page=100", head.Number))
 	if err != nil {
-		return answer
+		return unchanged
 	}
 	if page.Next != "" || page.Redirect != "" {
 		err = errors.New("the events run past the one page read")
-		return answer
+		return unchanged
 	}
-	var last, lastActor string
 	for _, event := range page.Items {
 		if event.Event != "closed" && event.Event != "reopened" {
 			continue
@@ -430,21 +400,82 @@ func (r *outbox) siblingLifecycle(ctx context.Context, github githubrest.Client,
 		seen = append(seen, fmt.Sprintf("%d %s by %s at %s", event.ID, event.Event, actor, at.Format(time.RFC3339)))
 		if actor == "" || event.ID == 0 || at.IsZero() || unsure && at.Equal(since) {
 			err = fmt.Errorf("event %d does not show who acted or whether it came after the attempt", event.ID)
-			return answer
 		}
-		last, lastActor = event.Event, actor
+	}
+	unchanged = len(seen) == 0
+	return unchanged
+}
+
+// closerAnswer is who made the close the pull request holds now, as one read of it as an issue shows.
+type closerAnswer int
+
+const (
+	// closerUnknown: the read failed, or the close is not named as the implement App's: another
+	// actor's, or none named.
+	closerUnknown closerAnswer = iota
+	// closerLegion: GitHub names the implement App's bot, by its user id, as who made this close.
+	closerLegion
+	// closerStale: the pull request is open again, or closed later than the close Legion read.
+	closerStale
+)
+
+func (c closerAnswer) String() string {
+	return [...]string{"unknown", "Legion's own close", "changed since the read"}[c]
+}
+
+// siblingCloser reads the pull request once as an issue: its state, closed_at and closed_by come
+// from one record, so closed_by names who made the close that state shows, which no list of events
+// can promise. Legion's own close names the bot of the implement App lease that wrote it, compared
+// by user id.
+func (r *outbox) siblingCloser(ctx context.Context, github githubrest.Client, repo ghrepo.Repository,
+	head record.CloseTaskHead, closedAt time.Time) closerAnswer {
+	var issue struct {
+		State    string     `json:"state"`
+		ClosedAt *time.Time `json:"closed_at"`
+		ClosedBy *struct {
+			Login string `json:"login"`
+			ID    int64  `json:"id"`
+		} `json:"closed_by"`
+	}
+	answer, bot, err := closerUnknown, int64(0), error(nil)
+	defer func() {
+		closer := "none"
+		if issue.ClosedBy != nil {
+			closer = fmt.Sprintf("%s (%d)", issue.ClosedBy.Login, issue.ClosedBy.ID)
+		}
+		r.log.Info("outbox read who closed a sibling pull request", "repo", head.Repo, "pullRequest", head.Number, "head", head.Head,
+			"closedAt", closedAt, "state", issue.State, "closedBy", closer, "app", bot, "answer", answer.String(), "error", err)
+	}()
+	lease, err := r.tokens.Token(ctx, appauth.Implement, repo.Owner())
+	if err != nil {
+		return answer
+	}
+	if bot, err = appBotUserID(lease.Identity); err != nil {
+		return answer
+	}
+	if err = github.Get(ctx, fmt.Sprintf("/issues/%d", head.Number), &issue); err != nil {
+		return answer
 	}
 	switch {
-	case last == "":
-		answer = lifecycleUnchanged
-	case last == "closed" && lastActor == bot:
-		answer = lifecycleOwnClose
-	case last == "closed":
-		answer = lifecyclePersonClose
-	case lastActor != bot:
-		answer = lifecyclePersonReopen
+	case issue.State == "open" || issue.State == "closed" && issue.ClosedAt != nil &&
+		issue.ClosedAt.Truncate(time.Second).After(closedAt.Truncate(time.Second)):
+		answer = closerStale
+	case issue.State == "closed" && issue.ClosedAt != nil && issue.ClosedAt.Truncate(time.Second).Equal(closedAt.Truncate(time.Second)) &&
+		issue.ClosedBy != nil && issue.ClosedBy.ID == bot:
+		answer = closerLegion
 	}
 	return answer
+}
+
+// appBotUserID is the GitHub user id of an App's bot, which its git identity's noreply email
+// carries as "<id>+<login>@users.noreply.github.com" (appauth's botIdentity).
+func appBotUserID(identity appauth.GitIdentity) (int64, error) {
+	digits, login, found := strings.Cut(identity.Email, "+")
+	id, err := strconv.ParseInt(digits, 10, 64)
+	if !found || err != nil || id <= 0 || !strings.HasPrefix(login, identity.Name+"@") || identity.Name == "" {
+		return 0, fmt.Errorf("the implement App lease names no bot user id: %q", identity.Email)
+	}
+	return id, nil
 }
 
 // The note is not part of settling the pull request. Leave time for the settlement even

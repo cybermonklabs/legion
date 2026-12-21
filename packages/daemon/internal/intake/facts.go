@@ -1784,10 +1784,9 @@ func (f CloseChecksRead) namedIssue() (string, bool) { return f.Issue, true }
 // close. The row and lease bind the result to its durable checkpoint. This fact is never
 // decoded from an external event. Missing is GitHub's answer that the pull request is gone.
 // Before is the record read before observing Pull or Missing. A nil Pull without Missing
-// retires a candidate that the executor did not need to change. PersonClose and HeldClose say
-// that the checkpoint's close may not be Legion's: GitHub's events showed another actor close or
-// reopen it in that second, or did not show who made the live close of an unproved head.
-// HeldClose also holds the issue's close while that close stands.
+// retires a candidate that the executor did not need to change. HeldClose says that GitHub did
+// not name the implement App as who made the live close of an unproved head, so that close may be
+// another actor's; it also holds the issue's close while that close stands.
 type SiblingCloseSettled struct {
 	Issue           string
 	Generation      uint64
@@ -1799,7 +1798,6 @@ type SiblingCloseSettled struct {
 	CloseRevision   int64
 	UnconfirmedOpen bool
 	Missing         bool
-	PersonClose     bool
 	HeldClose       bool
 	CommentFailure  string
 }

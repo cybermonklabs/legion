@@ -5,8 +5,8 @@ body: >-
   let them decide how to finish or close it. Legion closes another task's pull request after
   a merge only if its current head is on the default branch and that branch has not moved since.
   When GitHub's answer leaves unclear whether Legion or a person closed or reopened that pull
-  request, Legion reads its events once, never undoes a person's change, and otherwise holds the
-  issue and tells the architect.
+  request, Legion reads GitHub once more, reopens only a close GitHub names as its own App's,
+  never undoes a person's change, and otherwise holds the issue and tells the architect.
 time: 2026-12-21T02:12:40Z
 custom:
   Issue: INFRA-6532
