@@ -298,18 +298,6 @@ def readAsked («at» : Core.Time) (p : PullRequestEvent) : State × List Effect
       let st := askReadMergeState { s, effects, «at» } p.pullRequest
       (st.s, st.effects)
 
-/-- S3b's technical suffix of a fact `e` from the state `before`, after the fact's output (Go `Step`): where that output
-ends in a refusal, nothing follows; else `reconcileTechnicalReads`: each reviewer's row `before` holds with a deferred
-episode that the fact left unwanted (`technicalReadTask`), moved off its pull request and head (`deferredFor`), or whose
-handoff record or version changed, loses its deferral (`withoutDeferred`), and its `technical_read` episode is mooted
-`NoLongerWanted` unless the fact closed it; each technical read `before` names that no row holds is mooted. -/
-def technicalAfter (before : State) (e : Event) : State × List Effect → State × List Effect
-  | (next, effects) =>
-    if effects.getLast?.any (fun f => f.kind == EffectRefuse) then (next, effects)
-    else
-      let st := reconcileTechnicalReads { s := next, effects, «at» := e.«at» } before e
-      (st.s, st.effects)
-
 /-- S3b (Go `roundEvent`, `answerTechnicalRead`): at a read of GitHub's merge state (`merge_state`) of a task `s`
 holds, the read answers each deferred technical read of that task it decides (GitHub would merge, or it confirms the
 conflict once the head's checks concluded), closing it `answered`; else the stepping from `s`, with no effects. -/
@@ -670,11 +658,7 @@ theorem step_reconciled (s : State) (e : Event)
       e.kind == EventAgentAvailable && e.agentGeneration == s.generation ||
       e.kind == EventWorkPoint && e.point.kind == "start") = true) :
     step s e = technicalAfter s e (stepEvent s e) := by
-  unfold step
-  simp only [hw, Bool.false_eq_true, ↓reduceIte]
-  generalize stepEvent s e = out
-  obtain ⟨next, effects⟩ := out
-  simp only [technicalAfter, hr, Bool.not_true, Bool.false_or]
+  simp only [step, hw, hr, Bool.false_eq_true, ↓reduceIte]
 
 /-- The copy's `step` at a pull request fact: the dispatch (`routed`), the read it owes (`readAsked`), then the
 technical suffix from the state the fact found (`technicalAfter`). -/

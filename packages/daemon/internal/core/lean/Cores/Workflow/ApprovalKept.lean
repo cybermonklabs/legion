@@ -964,8 +964,9 @@ theorem step_kept_off_pull (s : State) (e : Event) (he : e.kind ≠ EventPullReq
   · exact approvalKept_of_pullRequest (technical_read_point_keeps_pullRequest _ _ _) (approvalKept_same s)
   · dsimp only
     split
+    · have frame := congrArg State.pullRequest (PullRequestRules.technicalAfter_state_frame s e (stepEvent s e))
+      exact approvalKept_of_pullRequest frame kept
     · exact kept
-    · exact approvalKept_of_pullRequest (reconcile_technical_reads_keeps_pullRequest _ _ _) kept
 
 /-- Every event but a pull request event keeps the approval of the task's own pull request. -/
 theorem step_approval_kept_off_pull (s : State) (e : Event) (he : e.kind ≠ EventPullRequest) :
