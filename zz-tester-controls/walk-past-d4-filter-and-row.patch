@@ -1,0 +1,20 @@
+--- a/packages/envoy/internal/dispatch/refs/issues.go
++++ b/packages/envoy/internal/dispatch/refs/issues.go
+@@ -206,7 +206,7 @@
+ 	for at, seed := range seeds {
+ 		held[at] = `(` + seed + `) and ` + seen("c")
+ 	}
+-	return issueInheritingDescent(term, `c.priority as level`, `d.level`, ` and `+seen("c"), held)
++	return issueInheritingDescent(term, `c.priority as level`, `d.level`, "", held)
+ }
+ 
+ // issueInheritingDescent is the text of IssueInheritingDescent and IssueInheritingDescentSeen: the
+@@ -688,7 +688,7 @@
+ // IssuePriorityTermsOnSeen are IssuePriorityTermsOn over a chain walked for one reader, keeping
+ // the rows of IssuePrioritySeenOpen.
+ func IssuePriorityTermsOnSeen(chain string) string {
+-	return issuePriorityTermsKeeping(chain, IssuePrioritySeenOpen)
++	return issuePriorityTermsKeeping(chain, "c.priority_open")
+ }
+ 
+ // issuePriorityTermsKeeping is the text of IssuePriorityTermsOn and IssuePriorityTermsOnSeen:

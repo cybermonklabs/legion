@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/refs/issues.go
++++ b/packages/envoy/internal/dispatch/refs/issues.go
+@@ -206,7 +206,7 @@
+ 	for at, seed := range seeds {
+ 		held[at] = `(` + seed + `) and ` + seen("c")
+ 	}
+-	return issueInheritingDescent(term, `c.priority as level`, `d.level`, ` and `+seen("c"), held)
++	return issueInheritingDescent(term, `c.priority as level`, `d.level`, "", held)
+ }
+ 
+ // issueInheritingDescent is the text of IssueInheritingDescent and IssueInheritingDescentSeen: the

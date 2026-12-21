@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/issue_list_v2.go
++++ b/packages/envoy/internal/dispatch/api/issue_list_v2.go
+@@ -954,7 +954,7 @@
+ 			candidateWhere = fmt.Sprintf("\n\t\twhere w.key = any(%s::text[])", keyParam)
+ 		}
+ 		overAncestorNodes := func(chain, from string) string {
+-			return refs.IssueChainTermOver(chain, from, "ancestor_nodes", seen)
++			return refs.IssueChainTermOver(chain, from, "ancestor_nodes", func(string) string { return "true" })
+ 		}
+ 		// ancestor_walk starts at depth 0 (the anchor itself by issues_pkey) and walks down
+ 		// issues_parent_key to depth parentDepthCap, through issues the reader may read alone: an
