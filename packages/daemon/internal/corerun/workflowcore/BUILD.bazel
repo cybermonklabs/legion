@@ -61,6 +61,7 @@ go_test(
         "groups_test.go",
         "line_state_test.go",
         "lost_test.go",
+        "member_contract_test.go",
         "merge_contract_test.go",
         "merge_projection_test.go",
         "minted_test.go",

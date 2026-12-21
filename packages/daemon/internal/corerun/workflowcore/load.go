@@ -150,6 +150,9 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	if err := episodesMinted(s); err != nil {
 		return workflow.State{}, fmt.Errorf("load the workflow state of %s: %w", subject, err)
 	}
+	if err := workflow.CheckMemberStarts(s); err != nil {
+		return workflow.State{}, fmt.Errorf("load the workflow state of %s: %w", subject, err)
+	}
 	switch e.Kind {
 	case workflow.EventReport:
 		err = c.subjectOf(ctx, tx, *issue, stored, reportTask(s, e.Report), &s)
