@@ -401,6 +401,11 @@ agents using it stop working at once.
   whether the check's words moved after the result was recorded. Adding, changing or removing only
   the check's `branches` does not move its words. A retracted result shows as retracted with its
   reason, and counts as no evidence.
+
+  The results routes and the check-state settler compare the check's words in the same way. If
+  neither the result's digest nor its version matches and Dispatch has no record of the earlier
+  words, the result cannot supply a standing pass. A database error fails the results request.
+  The settler keeps its published states until it can retry.
 - **Plan** is the issue's plan document, the plan review's approval, and each plan task the
   document marks, with the requirements that task serves and the tasks it needs.
 - **Steps** lists each task of the issue: first the tasks of the issue's newest plan, in the plan's
