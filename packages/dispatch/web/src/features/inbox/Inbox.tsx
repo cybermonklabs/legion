@@ -101,6 +101,7 @@ import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import {
   DIALOG_SCOPE,
+  isEditableTarget,
   type KeyBinding,
   type KeymapScope,
   type ShortcutEffect,
@@ -2803,6 +2804,43 @@ function InboxBody({
    *  but empty list, or the commit a snooze of the selected row leaves behind) and a list
    *  nothing in is focused. */
   const paneIsBehind = () => paneSelection.paneId !== paneSelection.selectedNow.current;
+  const preparePaneKey = useRef<(event: KeyboardEvent) => void>(() => {});
+  useLayoutEffect(() => {
+    preparePaneKey.current = (event) => {
+      if (!paneIsBehind() || composing || event.defaultPrevented || event.isComposing) return;
+      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      const target = event.target;
+      if (!(target instanceof HTMLElement) || isEditableTarget(target)) return;
+      // Leave native activation on a visible control alone. The pane shortcuts come from the
+      // list, its own focus stop, or the body, not from the earlier pane's controls.
+      if (event.key === "Enter") {
+        if (
+          target !== document.body &&
+          target !== paneScroller() &&
+          !target.matches(ROW_SELECTOR)
+        ) {
+          return;
+        }
+      } else if (
+        !/^[1-9abdhlnoqrwy]$/.test(event.key) ||
+        (target !== document.body &&
+          target !== paneScroller() &&
+          !listRef.current?.contains(target))
+      ) {
+        return;
+      }
+      if (target.closest('[aria-modal="true"]') !== null) return;
+      const id = paneSelection.selectedNow.current;
+      if (id !== undefined) flushSync(() => paneSelection.select(id));
+    };
+  });
+  useEffect(() => {
+    if (mode !== "columns") return;
+    const prepare = (event: KeyboardEvent) => preparePaneKey.current(event);
+    // The registry's window listener resolves bindings on bubble, after their pane is present.
+    window.addEventListener("keydown", prepare, true);
+    return () => window.removeEventListener("keydown", prepare, true);
+  }, [mode]);
   const hand = () => (keysOnShownRow ? (paneIsBehind() ? null : paneRef.current) : focusedRow());
   /** The control `selector` names in whichever of the two that is, or null for none: every
    *  `when` below tests this against `null`, so the accessor never answers `undefined`. */
@@ -3112,14 +3150,7 @@ function InboxBody({
       label: "Put the cursor in the answer box",
       // The answer box stands in place in every ask body (`ask-body/AskBody.tsx`), the compact
       // one a decision block hosts among them, so Enter puts the caret in it.
-      run: () => {
-        const row = handRow();
-        if (paneIsBehind() && row?.kind === "ask") {
-          landOnRow(row.ask.id, { kind: "answer" });
-        } else {
-          inAnswerHand("[data-ask-answer]")?.focus();
-        }
-      },
+      run: () => inAnswerHand("[data-ask-answer]")?.focus(),
       // Enter is the list's key: it carries the reader from the row they are on into the
       // column's answer box. Everywhere else the key belongs to the control that holds the
       // focus - the card's own `Ask back instead` or an option inside the column, a row's owner
@@ -3138,8 +3169,7 @@ function InboxBody({
           ? (focusedRow() !== null ||
               document.activeElement === document.body ||
               document.activeElement === paneScroller()) &&
-            (inAnswerHand("[data-ask-answer]") !== null ||
-              (paneIsBehind() && handRow()?.kind === "ask"))
+            inAnswerHand("[data-ask-answer]") !== null
           : inAnswerHand("[data-ask-answer]") !== null),
     },
   ];
@@ -3230,10 +3260,6 @@ function InboxBody({
       run: () => {
         const owner = inHand("[data-inbox-owner]");
         const row = handRow();
-        if (keysOnShownRow && paneIsBehind() && row !== undefined) {
-          landOnRow(rowId(row), { kind: "open-page" });
-          return;
-        }
         // An answered ask's short row draws no link to the ask: its owner link opens the issue or
         // document itself, as the Answered by you page's did. `o` opens the ask's own page, as
         // its column's Open page and its card's Open do.
@@ -3250,10 +3276,7 @@ function InboxBody({
         }
         owner?.click();
       },
-      when: () =>
-        inHand("[data-inbox-owner]") !== null ||
-        handRow()?.kind === "answered" ||
-        (keysOnShownRow && paneIsBehind() && handRow() !== undefined),
+      when: () => inHand("[data-inbox-owner]") !== null || handRow()?.kind === "answered",
     },
     {
       // Copies the reference and moves nobody. Below 1280 px with no row open, an ask's short
@@ -3276,25 +3299,11 @@ function InboxBody({
           openFocused({ kind: "copy-ref" }, event);
           return;
         }
-        const row = handRow();
-        if (keysOnShownRow && paneIsBehind() && row !== undefined) {
-          landOnRow(rowId(row), { kind: "copy-ref" });
-          return;
-        }
         const copy = inHand(COPY_REF_SELECTOR);
         if (copy !== null) reach(copy, (control) => control.click());
       },
-      when: () => {
-        if (inHand(COPY_REF_SELECTOR) !== null) return true;
-        const row = handRow();
-        if (mode === "list") return row?.kind === "ask";
-        return (
-          keysOnShownRow &&
-          paneIsBehind() &&
-          (row?.kind === "ask" ||
-            (row?.kind === "thread" && threadReferenceRoute(row.thread) !== undefined))
-        );
-      },
+      when: () =>
+        inHand(COPY_REF_SELECTOR) !== null || (mode === "list" && handRow()?.kind === "ask"),
     },
     {
       // A message to one or more agents, from the page and from the drawer alike. In a text field
@@ -3512,11 +3521,6 @@ function InboxBody({
           openFocused({ kind: "snooze" }, event);
           return;
         }
-        const row = handRow();
-        if (keysOnShownRow && paneIsBehind() && row?.kind === "ask") {
-          landOnRow(row.ask.id, { kind: "snooze" });
-          return;
-        }
         // The selected short row carries no Snooze of its own: the reading column's head does,
         // for the row it is showing.
         const snooze = inHand(ROW_SNOOZE_SELECTOR);
@@ -3531,9 +3535,7 @@ function InboxBody({
       when: () =>
         (selectedAsks.length > 0 && outsideAskCard()) ||
         (mode === "list" && focusedAskToSnooze()) ||
-        ((inHand(ROW_SNOOZE_SELECTOR) !== null ||
-          (keysOnShownRow && paneIsBehind() && handRow()?.kind === "ask")) &&
-          (!keysOnShownRow || outsideAskCard())),
+        (inHand(ROW_SNOOZE_SELECTOR) !== null && (!keysOnShownRow || outsideAskCard())),
     },
     {
       // Plain keys otherwise belong to the open panel, not the Inbox behind it.

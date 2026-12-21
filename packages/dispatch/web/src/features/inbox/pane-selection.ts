@@ -295,7 +295,8 @@ export function usePaneSelection({
     id: undefined,
   });
   const stepOnEntry = picked.entry === historyEntry.key;
-  const selectedId = picked.entry === undefined || stepOnEntry ? picked.id : filter.item;
+  const abandonedStep = picked.entry !== undefined && !stepOnEntry;
+  const selectedId = abandonedStep ? filter.item : picked.id;
   const deferredId = useDeferredValue(selectedId);
   const setSelectedId = (id: string | undefined) =>
     setPicked((current) => (current.entry === undefined && current.id === id ? current : { id }));
@@ -909,6 +910,8 @@ export function usePaneSelection({
   // whatever in the column held the focus; the next row's column is then drawn in the same task,
   // and the Inbox hands the focus to the new column's own focus stop in that commit (`Inbox.tsx`).
   useLayoutEffect(() => {
+    // Returning to this entry later must read its address, not resurrect an unfinished step.
+    if (abandonedStep) setSelectedId(selectedId);
     if (!pane || !rowsReady) {
       return;
     }

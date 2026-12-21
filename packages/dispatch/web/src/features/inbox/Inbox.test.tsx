@@ -10538,40 +10538,93 @@ test.each(["Space", "Enter"] as const)(
   }
 );
 
-test("Back takes its own address before the staged pane can replace it", async () => {
-  const narrow = widenToReadingPane();
-  const rows = [
-    inboxIssue("ask-a", "ACME-1", "First question?"),
-    inboxIssue("ask-b", "ACME-2", "Second question?"),
-  ];
+test.each([false, true])(
+  "Back then Forward keeps its address (interrupted step: %s)",
+  async (step) => {
+    const narrow = widenToReadingPane();
+    const rows = [
+      inboxIssue("ask-a", "ACME-1", "First question?"),
+      inboxIssue("ask-b", "ACME-2", "Second question?"),
+    ];
+    const mocks = [
+      spyOn(api, "getInbox").mockResolvedValue(rows),
+      mockAskReads(rows),
+      mockIssueReads(),
+    ];
+    let go = (_delta: number) => {};
+    function BrowserHistory() {
+      const navigate = useNavigate();
+      go = (delta) => navigate(delta);
+      return null;
+    }
+    const previous = "/?item=ask-a&assignee=everyone";
+    const current = "/?item=ask-a";
+    const { unmount } = renderInbox([previous, current], { beside: <BrowserHistory /> });
+    try {
+      const pane = within(await screen.findByTestId("inbox-pane"));
+      await pane.findByTestId("ask-ask-a");
+      act(() => {
+        if (step) {
+          flushSync(() => fireEvent.keyDown(document.body, { key: "j" }));
+          expect(selectedIds()).toEqual(["ask-b"]);
+          expect(pane.getByTestId("ask-ask-a")).toBeTruthy();
+          expect(address()).toBe(current);
+        }
+        go(-1);
+      });
+      expect(address()).toBe(previous);
+      expect(selectedIds()).toEqual(["ask-a"]);
+      expect(pane.getByTestId("ask-ask-a")).toBeTruthy();
+      await act(async () => go(1));
+      expect(address()).toBe(current);
+      expect(selectedIds()).toEqual(["ask-a"]);
+    } finally {
+      unmount();
+      narrow();
+      for (const mock of mocks) mock.mockRestore();
+    }
+  }
+);
+
+test.each([
+  ["1", true],
+  ["1", false],
+  ["9", false],
+  ["n", true],
+  ["n", false],
+] as const)("pane key %s reaches the selected ask (pane settled: %s)", async (key, settled) => {
+  const width = widenToReadingPane();
+  const rows = ["a", "b"].map((row, index) =>
+    inboxIssue(`ask-${row}`, `ACME-${index + 1}`, `Question ${row}?`, {
+      options: Array.from({ length: 9 }, (_, option) => ({ label: `${row} choice ${option + 1}` })),
+    })
+  );
   const mocks = [
     spyOn(api, "getInbox").mockResolvedValue(rows),
     mockAskReads(rows),
     mockIssueReads(),
   ];
-  let back = () => {};
-  function BrowserBack() {
-    const navigate = useNavigate();
-    back = () => navigate(-1);
-    return null;
-  }
-  const previous = "/?item=ask-a&assignee=everyone";
-  const { unmount } = renderInbox([previous, "/?item=ask-a"], { beside: <BrowserBack /> });
+  const { unmount } = renderInbox("/?item=ask-a");
+  const press = () => fireEvent.keyDown(document.body, { key });
   try {
-    const pane = within(await screen.findByTestId("inbox-pane"));
-    await pane.findByTestId("ask-ask-a");
+    await screen.findByRole("radio", { name: "a choice 1" });
     act(() => {
       flushSync(() => fireEvent.keyDown(document.body, { key: "j" }));
       expect(selectedIds()).toEqual(["ask-b"]);
-      expect(pane.getByTestId("ask-ask-a")).toBeTruthy();
-      back();
+      expect(address()).toBe("/?item=ask-a");
+      if (!settled) press();
     });
-    expect(address()).toBe(previous);
-    expect(selectedIds()).toEqual(["ask-a"]);
-    expect(pane.getByTestId("ask-ask-a")).toBeTruthy();
+    const second = within(await screen.findByTestId("ask-ask-b"));
+    if (settled) act(press);
+    if (key === "n") {
+      expect(screen.getByRole("dialog", { name: "Decline to answer" })).toBeTruthy();
+      expect(screen.queryByRole("dialog", { name: "New message" })).toBeNull();
+    } else {
+      expect(second.getByRole("radio", { name: `b choice ${key}` })).toBeChecked();
+    }
   } finally {
     unmount();
-    narrow();
+    width();
     for (const mock of mocks) mock.mockRestore();
   }
 });
