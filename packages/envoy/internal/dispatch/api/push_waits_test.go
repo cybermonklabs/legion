@@ -154,6 +154,21 @@ func TestTheSenderAgreesWithTheInboxCount(t *testing.T) {
 			}
 		})
 	}
+	for _, tc := range []struct {
+		name   string
+		logins []string
+	}{
+		{"blank logins", []string{"", " \t"}},
+		{"empty login list", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// No recipient means no database read, even if other asks are waiting.
+			pairs, err := WaitingPairs(ctx, nil, tc.logins, clock.Now())
+			if err != nil || len(pairs) != 0 {
+				t.Errorf("WaitingPairs(%q) = %+v, %v; want no pairs and no error", tc.logins, pairs, err)
+			}
+		})
+	}
 
 	until := clock.Now().Add(time.Hour)
 	personRequest(http.MethodPut, "/api/v1/me/asks/"+ask+"/snooze",
