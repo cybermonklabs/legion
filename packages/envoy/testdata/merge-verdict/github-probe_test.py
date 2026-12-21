@@ -25,7 +25,8 @@ CANDIDATE = {
     'repository': REPO, 'repository_id': 700,
     'actors': ACTORS,
     'rules': {'main': RULES, 'queue': QUEUE, 'owners': ZERO},
-    'routes': {'bot': {'source': 'app:20', 'role': 'dispatch'}, 'native': {'source': 'app:30', 'role': 'window'}},
+    'routes': {'bot': {'source': 'app:20', 'app_id': 20, 'role': 'dispatch', 'deployment_id': 'fixture-bot'},
+               'native': {'source': 'app:30', 'app_id': 30, 'role': 'window', 'deployment_id': 'fixture-native'}},
 }
 
 
@@ -78,7 +79,7 @@ def staging(members):
                     'head_repository': {'full_name': REPO}, 'event': 'push', 'status': 'completed',
                     'conclusion': 'success', 'actor': {'login': ACTORS['stage']}},
             'posts': [{'number': p['number'], 'id': p['number'] * 10 + 2, 'head': p['head'],
-                       'actor': ACTORS['post'], 'at': p['at'] + 1} for p in members]}
+                       'actor': ACTORS['post'], 'at': p.get('operation', {}).get('at', p['at'] + 2) - 1} for p in members]}
 
 
 def delivery_fixture(route, spec, kind, i):
@@ -142,8 +143,10 @@ def good_record():
                              'body': {'data': {'enqueuePullRequest': {'mergeQueueEntry': {
                                  'id': 'entry-new', 'enqueuer': {'login': ACTORS['enqueue']}}}}}}
     q1_after['node_id'] = 'PR_11'
-    m1 = phase(14, seq=16)
-    m2 = phase(15, seq=22, base=FIRST)
+    m1 = landed(phase(14, seq=16), 'group-first', FIRST)
+    m2 = landed(phase(15, seq=16), 'group-last', LAST)
+    m2['operation']['at'] = 24
+    m2['commit']['parents'] = [FIRST]
     s1 = phase(16, seq=16)
     s2 = phase(17, seq=16, base=s1['head'], target='stack-lower')
     first_stack_commit = {'sha': sha(60), 'parents': [BASE], 'tree': sha(50)}
@@ -193,8 +196,7 @@ def good_record():
                           'before': [{'id': 'entry-retained', 'number': 13, 'head': sha(13)}],
                           'after': [{'id': 'entry-retained', 'number': 13, 'head': sha(13)},
                                     {'id': 'entry-new', 'number': 11, 'head': sha(11)}]},
-                'two_member': {'staging': staging([m1, m2]), 'members': [landed(m1, 'group-first', FIRST),
-                                                                          landed(m2, 'group-last', LAST)]},
+                'two_member': {'staging': staging([m1, m2]), 'members': [m1, m2]},
                 'stack': {'staging': staging([s1, s2]), 'members': [s1, s2],
                           'request': {'request_id': 'stack-accepted', 'actor': ACTORS['merge'], 'method': 'PUT',
                                       'path': stack_path, 'at': 18, 'status': 202,
@@ -207,7 +209,7 @@ def good_record():
 
 
 class GithubProbe(unittest.TestCase):
-    def run_probe(self, data, alter_raw=None, *, live=False):
+    def run_probe(self, data, alter_raw=None, *, live=False, attempt=False):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             candidate = root / 'candidate.json'
@@ -217,7 +219,7 @@ class GithubProbe(unittest.TestCase):
             if alter_raw:
                 alter_raw(root)
             if live:
-                return run_live(PROBE, root, candidate, REPO)
+                return run_live(PROBE, root, candidate, REPO, attempt=attempt)
             return subprocess.run(['bash', PROBE, '--fixture', '--repo', REPO, '--candidate', candidate,
                                    '--record', root], capture_output=True, text=True, check=False)
 
@@ -301,7 +303,8 @@ class GithubProbe(unittest.TestCase):
         for section, name, mutate in (
             ('self_check', 'self_check-tested', lambda r: r.pop('operation')),
             ('self_check', 'self_check-absent', lambda r: r['dispatch']['groups'].clear()),
-            ('self_check', 'self_check-absent', lambda r: r['before']['applicable_rulesets'][0]['body'].update(current_user_can_bypass='always')),
+            ('self_check', 'self_check-absent', lambda r: r['before']['applicable_rulesets'][0]['body']['bypass_actors'].append(
+                {'actor_type': 'Integration', 'actor_id': 23})),
             ('self_check', 'self_check-absent', lambda r: r['before']['classic_protection'].update(status=200)),
             ('self_check', 'self_check-tested', lambda r: r['dispatch']['groups'].append(
                 dict(r['dispatch']['groups'][0], judgement=2, id='latest'))),
@@ -349,6 +352,19 @@ class GithubProbe(unittest.TestCase):
             ('queue', 'queue-after', lambda r: r.update(at=22)),
             ('queue', 'queue-winner', lambda r: r['operation']['body']['data']['enqueuePullRequest']['mergeQueueEntry']['enqueuer'].update(
                 login='other[bot]')),
+            ('delivery native/status', 'delivery-native-status', lambda r: r['app']['body'].update(id=999)),
+            ('delivery native/status', 'effect-native-status', lambda r: r.update(deployment_id='fixture-bot')),
+            ('self_check', 'transport', lambda r: r[f'GET /repos/{REPO}/actions/runs/901']['body'].update(
+                path='.github/workflows/unrelated.yaml')),
+            ('self_check', 'transport', lambda r: r[f'GET /repos/{REPO}/actions/runs/901']['body'].update(run_attempt=2)),
+            ('self_check', 'transport', lambda r: r[f'GET /repos/{REPO}/actions/runs/901']['body']['triggering_actor'].update(
+                login='other[bot]')),
+            ('candidate', 'transport', lambda r: r['GET /apps/merger'].update(status=404)),
+            ('candidate', 'transport', lambda r: r['GET /apps/merger'].pop('request_id')),
+            ('self_check', 'self_check-absent', lambda r: r['after_attempt_policy']['applicable_rulesets'][0]['body'].update(
+                updated_at='1970-01-01T00:00:04Z')),
+            ('two_member', 'two_member-reread-15', lambda r: r.update(read_at='1970-01-01T00:00:17Z')),
+            ('rules restore', 'rules_restored', lambda r: r['classic']['main'].update(status=200)),
         ):
             with self.subTest(section=section, name=name):
                 def fault(root):
@@ -377,6 +393,74 @@ class GithubProbe(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn('UNKNOWN self_check: an applicable ruleset grants bypass to a candidate App', result.stderr)
 
+    def test_capture_refuses_an_app_other_than_the_authorized_one(self):
+        def wrong_app(root):
+            path = root / 'delivery-bot-status.json'
+            record = json.loads(path.read_text())
+            record['app']['body']['id'] = 999
+            path.write_text(json.dumps(record))
+        result = self.run_probe(good_record(), wrong_app, live=True)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('UNKNOWN webhook credential does not belong to the authorized App', result.stderr)
+
+    def test_delivery_cannot_be_reused_under_another_route(self):
+        def relabel(root):
+            candidate = root / 'candidate.json'
+            manifest = json.loads(candidate.read_text())
+            manifest['routes']['native']['app_id'] = manifest['routes']['bot']['app_id']
+            candidate.write_text(json.dumps(manifest))
+            index = root / 'evidence.json'
+            evidence = json.loads(index.read_text())
+            evidence['deployments']['native']['app_id'] = manifest['routes']['native']['app_id']
+            old = evidence['routes']['bot']['status']['consumed']
+            other = evidence['routes']['native']['status']['consumed']
+            other.update(guid=old['guid'])
+            index.write_text(json.dumps(evidence))
+            capture = json.loads((root / f'{old["capture"]}.json').read_text())
+            capture['source'] = other['source']
+            (root / f'{other["capture"]}.json').write_text(json.dumps(capture))
+            effect = json.loads((root / f'{old["effect_capture"]}.json').read_text())
+            effect['deployment_id'] = manifest['routes']['native']['deployment_id']
+            (root / f'{other["effect_capture"]}.json').write_text(json.dumps(effect))
+        result = self.run_probe(good_record(), relabel, live=True)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('UNKNOWN delivery native/status: GitHub delivery already used', result.stderr)
+
+    def test_claimed_actor_id_cannot_hide_the_merge_apps_bypass(self):
+        def wrong_actor_id(root):
+            actor = {'actor_id': 23, 'actor_type': 'Integration', 'bypass_mode': 'always'}
+            manifest = root / 'candidate.json'
+            data = json.loads(manifest.read_text())
+            data['actor_app_ids']['merge'] = 99
+            for rule in data['rules'].values():
+                rule['bypass_actors'] = [actor]
+            manifest.write_text(json.dumps(data))
+            index = root / 'evidence.json'
+            evidence = json.loads(index.read_text())
+            for deployment in evidence['deployments'].values():
+                deployment['actor_app_ids']['merge'] = 99
+            index.write_text(json.dumps(evidence))
+            for path in root.glob('*.json'):
+                raw = json.loads(path.read_text())
+                if 'before' not in raw or not isinstance(raw['before'], dict) or 'applicable_rulesets' not in raw['before']:
+                    continue
+                for bracket in ('before', 'after'):
+                    raw[bracket]['applicable_rulesets'][0]['body']['bypass_actors'] = [actor]
+                if 'after_attempt_policy' in raw:
+                    raw['after_attempt_policy']['applicable_rulesets'][0]['body']['bypass_actors'] = [actor]
+                path.write_text(json.dumps(raw))
+        result = self.run_probe(good_record(), wrong_actor_id, live=True)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('UNKNOWN candidate: GitHub App identity does not match merge', result.stderr)
+
+    def test_the_attempt_credential_does_not_need_to_read_bypass_actors(self):
+        result = self.run_probe(good_record(), live=True, attempt=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_both_group_members_are_read_before_landing(self):
+        result = self.run_probe(good_record(), live=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_independent_policy_controls(self):
         def pinned_failure(record):
             bad = record['arms']['wrong_app']['blocked']
@@ -384,8 +468,9 @@ class GithubProbe(unittest.TestCase):
                                   'conclusion': 'failure', 'head_sha': bad['head'], 'id': 39})
 
         def second_passing(record):
-            next(c for c in record['arms']['queue']['second']['checks']
-                 if c['name'] == 'merge-window')['conclusion'] = 'success'
+            for key in ('second', 'second_attempt'):
+                next(c for c in record['arms']['queue'][key]['checks']
+                     if c['name'] == 'merge-window')['conclusion'] = 'success'
 
         for section, fault, patch in (
             ('wrong_app', 'also has pinned failure', pinned_failure),

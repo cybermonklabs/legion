@@ -58,7 +58,7 @@ class Live:
         self.snapshots = {}
         self.transport = transport
 
-    def gh(self, method, path, body=None):
+    def gh(self, method, path, body=None, *, rules_reader=False):
         if self.transport is not None:
             return self.transport[f'{method} {path}']
         argv = ['gh', 'api', '--hostname', 'github.com', '--include', '--method', method,
@@ -66,8 +66,13 @@ class Live:
         payload = None if body is None else json.dumps(body).encode()
         if payload is not None:
             argv += ['--input', '-']
+        env = None
+        if rules_reader:
+            token = os.environ.get('GITHUB_PROBE_RULES_TOKEN')
+            self.need(bool(token), 'GITHUB_PROBE_RULES_TOKEN is required for the read-only rules capture')
+            env = dict(os.environ, GH_TOKEN=token)
         try:
-            result = subprocess.run(argv, input=payload, capture_output=True, timeout=60, check=False)
+            result = subprocess.run(argv, input=payload, capture_output=True, timeout=60, check=False, env=env)
         except subprocess.TimeoutExpired:
             raise ValueError(f'{method} {path}: GitHub request timed out with no terminal receipt') from None
         raw = result.stdout.replace(b'\r\n', b'\n')
@@ -82,8 +87,8 @@ class Live:
         return {'request_id': ids[0].decode().strip(), 'method': method, 'path': path,
                 'status': int(status[1]), 'body': content, 'at': epoch()}
 
-    def get(self, path):
-        r = self.gh('GET', path)
+    def get(self, path, *, rules_reader=False):
+        r = self.gh('GET', path, rules_reader=rules_reader)
         self.need(r['status'] == 200, f'GET {path}: GitHub HTTP {r["status"]}, request {r["request_id"]}')
         return r
 
@@ -128,31 +133,48 @@ class Live:
 
     def raw_rules(self):
         # More than one page must not look like a complete restored rule set.
-        response = self.get(f'{self.repo_path}/rulesets?includes_parents=true&per_page=100')
+        response = self.get(f'{self.repo_path}/rulesets?includes_parents=true&per_page=100', rules_reader=True)
         rows = response['body']
         self.need(isinstance(rows, list) and len(rows) < 100, 'ruleset list incomplete')
         result = []
         for item in sorted(rows, key=lambda r: r['id']):
             self.need(item['source_type'] == 'Repository' and item['source'] == self.repo,
                       'disposable repository inherits rules not controlled by the fixture')
-            rule = self.get(f'{self.repo_path}/rulesets/{item["id"]}')['body']
+            rule = self.get(f'{self.repo_path}/rulesets/{item["id"]}', rules_reader=True)['body']
             self.need(isinstance(rule['bypass_actors'], list), 'ruleset response does not expose bypass actors')
             result.append({k: v for k, v in rule.items() if k not in ('created_at', 'updated_at', '_links', 'current_user_can_bypass')})
         return result
 
+    def classic_protection(self, target):
+        ref = parse.quote(target, safe='')
+        return self.gh('GET', f'{self.repo_path}/branches/{ref}/protection', rules_reader=True)
+
+    def classic_configuration(self):
+        result = {}
+        for target in sorted(self.c['rules']):
+            r = self.classic_protection(target)
+            self.need(r['status'] == 200 or r['status'] == 404 and r['body']['message'] == 'Branch not protected',
+                      'original or restored classic branch protection is unreadable')
+            result[target] = {'status': r['status'], 'body': r['body']}
+        return result
+
+    def branch_policy(self, target):
+        quoted = parse.quote(target, safe='')
+        rules = self.get(f'{self.repo_path}/rules/branches/{quoted}', rules_reader=True)
+        classic = self.classic_protection(target)
+        rulesets = [self.get(f'{self.repo_path}/rulesets/{i}', rules_reader=True)
+                    for i in self.applicable_ids(rules['body'])]
+        return dict(rules=rules, classic_protection=classic, applicable_rulesets=rulesets, policy_read_at=epoch())
+
     def observe(self, number):
         r, p = self.pull(number)
         self.need(p['number'] == number and p['state'] == 'OPEN', 'expected an open disposable pull request')
-        target = parse.quote(p['baseRefName'], safe='')
         head = p['headRefOid']
         self.need(OID.fullmatch(head), 'GitHub did not return a head SHA')
         result = {'pull': r, 'captures_at': epoch(),
-                  'rules': self.get(f'{self.repo_path}/rules/branches/{target}'),
                   'check_runs': self.get(f'{self.repo_path}/commits/{head}/check-runs?filter=all&per_page=100'),
                   'statuses': self.get(f'{self.repo_path}/commits/{head}/status?per_page=100')}
-        result['classic_protection'] = self.gh('GET', f'{self.repo_path}/branches/{target}/protection')
-        result['applicable_rulesets'] = [self.get(f'{self.repo_path}/rulesets/{i}')
-                                         for i in self.applicable_ids(result['rules']['body'])]
+        result.update(self.branch_policy(p['baseRefName']))
         result['reviews'] = self.get(f'{self.repo_path}/pulls/{number}/reviews?per_page=100')
         result['review_permissions'] = {}
         if p['reviewDecision'] == 'CHANGES_REQUESTED':
@@ -178,8 +200,10 @@ class Live:
             self.queue_facts(result)
         elif delivery is not None:
             self.need(type(delivery) is int and delivery > 0 and route in self.c['routes'], 'name the GitHub App delivery ID and route')
+            app = self.get('/app')
+            app_id = self.authorized_webhook_app(route, app)
             receipt = self.get(f'/app/hook/deliveries/{delivery}')
-            result = dict(receipt, github=receipt['body'], source=self.c['routes'][route]['source'])
+            result = dict(receipt, app=app, source=f'app:{app_id}')
             repository = receipt['body']['request']['payload']['repository']
             self.need(repository['full_name'] == self.repo and repository['id'] == self.c['repository_id'],
                       'App delivery is not for the authorized disposable repository')
@@ -187,7 +211,8 @@ class Live:
             if route:
                 result = {'repository': self.repo, 'route': route, 'date': day, 'dispatch': self.dispatch(route, day)}
             else:
-                result = {'repository': self.repo, 'at': epoch(), 'rulesets': self.raw_rules()}
+                result = {'repository': self.repo, 'at': epoch(), 'rulesets': self.raw_rules(),
+                          'classic': self.classic_configuration()}
         else:
             self.need(type(number) is int and number > 0 and route in self.c['routes'], 'name the pull request and serving route')
             snapshot, pull = self.observe(number)
@@ -210,10 +235,9 @@ class Live:
                     body = {'head': pull['headRefOid'], 'pullRequestId': pull['id']}
                     receipt = self.gh('POST', '/graphql', {'query': ENQUEUE, 'variables': {'id': pull['id'], 'head': pull['headRefOid']}})
                 result['operation'] = dict(receipt, request=body, actor=self.c['actors'][attempt])
-                temp = dest.with_suffix('.received')
-                with temp.open('x', encoding='utf-8') as f:
-                    json.dump(result, f, indent=2)
-                temp.replace(dest)
+                self.write_receipt(dest, result)
+                result['after_attempt_policy'] = self.branch_policy(pull['baseRefName'])
+                self.write_receipt(dest, result)
                 print(f'saved {dest}: request {receipt["request_id"]}, HTTP {receipt["status"]}')
                 return
         with dest.open('x', encoding='utf-8') as f:
@@ -226,6 +250,13 @@ class Live:
             self.snapshots[label] = json.loads((self.root / f'{label}.json').read_text(encoding='utf-8'))
         return self.snapshots[label]
 
+    @staticmethod
+    def write_receipt(dest, result):
+        temp = dest.with_suffix('.received')
+        with temp.open('x', encoding='utf-8') as f:
+            json.dump(result, f, indent=2)
+        temp.replace(dest)
+
     def bind(self, e):
         self.repository()
         self.need(OID.fullmatch(self.c['commit']), 'candidate source is not a commit')
@@ -235,6 +266,14 @@ class Live:
         self.need(apps.keys() == self.c['actors'].keys() and all(type(value) is int and value > 0 for value in apps.values())
                   and all(actor.endswith('[bot]') for actor in self.c['actors'].values()),
                   'the equivalent acting identities must be pinned GitHub Apps')
+        read_apps = {}
+        for role, login in self.c['actors'].items():
+            slug = login.removesuffix('[bot]')
+            if slug not in read_apps:
+                read_apps[slug] = self.get(f'/apps/{parse.quote(slug, safe="")}')['body']
+            app = read_apps[slug]
+            self.need(type(app['id']) is int and app['id'] == apps[role] and app['slug'] == slug,
+                      f'GitHub App identity does not match {role}')
         self.need(self.c['routes'].keys() == e['deployments'].keys(), 'missing a serving deployment')
         for route, deployment in e['deployments'].items():
             self.need(deployment['repository_id'] == self.c['repository_id'] and deployment['commit'] == self.c['commit']
@@ -242,13 +281,17 @@ class Live:
                       and deployment['provenance'].startswith('https://') and deployment['identities'] == self.c['actors']
                       and deployment['actor_app_ids'] == apps,
                       'disposable deployment does not match the main-built candidate and scoped identities')
+            spec = self.c['routes'][route]
+            self.need(deployment['app_id'] == spec['app_id'] and deployment['deployment_id'] == spec['deployment_id'],
+                      'webhook route does not name the attested App and deployment')
 
     def restore(self, evidence):
         before = self.load(evidence['rules_before_capture'])
         after = self.load(evidence['rules_restored_capture'])
         self.need(before['repository'] == after['repository'] == self.repo
                   and before['at'] < after['at'] and isinstance(before['rulesets'], list)
-                  and before['rulesets'] == after['rulesets'] == self.raw_rules(),
+                  and before['rulesets'] == after['rulesets'] == self.raw_rules()
+                  and before['classic'] == after['classic'] == self.classic_configuration(),
                   'scratch rules do not match the original capture and current GitHub API readback')
 
     def github_body(self, receipt, method, path):
@@ -263,7 +306,8 @@ class Live:
             'missing effective scratch repository rules or inherited policy')
         return sorted({r['ruleset_id'] for r in rules})
 
-    def protection(self, snap, target, rules):
+    def policy_facts(self, snap, target):
+        rules = self.github_body(snap['rules'], 'GET', f'{self.repo_path}/rules/branches/{parse.quote(target, safe="")}')
         classic = snap['classic_protection']
         self.need(classic['path'] == f'{self.repo_path}/branches/{parse.quote(target, safe="")}/protection'
                   and classic['method'] == 'GET' and classic['status'] == 404 and classic['request_id']
@@ -272,16 +316,18 @@ class Live:
         applicable = self.applicable_ids(rules)
         self.need(len(snap['applicable_rulesets']) == len(applicable), 'missing applicable ruleset bypass read')
         bypass = []
+        versions = {}
         for r, ident in zip(snap['applicable_rulesets'], applicable):
             ruleset = self.github_body(r, 'GET', f'{self.repo_path}/rulesets/{ident}')
-            self.need(ruleset['id'] == ident and ruleset['current_user_can_bypass'] == 'never',
-                      'attempting identity can bypass the applicable rules or bypass status was unread')
+            self.need(ruleset['id'] == ident and isinstance(ruleset['updated_at'], str) and unix(ruleset['updated_at']) > 0,
+                      'applicable ruleset identity or version was unread')
+            versions[ident] = ruleset['updated_at']
             self.need(isinstance(ruleset['bypass_actors'], list), 'ruleset bypass actors are unread')
             self.need(not any(actor['actor_type'] == 'Integration' and actor['actor_id'] in self.c['actor_app_ids'].values()
                               for actor in ruleset['bypass_actors']),
                       'an applicable ruleset grants bypass to a candidate App')
             bypass.extend(ruleset['bypass_actors'])
-        return sorted(bypass, key=lambda actor: json.dumps(actor, sort_keys=True))
+        return rules, sorted(bypass, key=lambda actor: json.dumps(actor, sort_keys=True)), versions
 
     def facts(self, snap):
         raw = self.github_body(snap['pull'], 'POST', '/graphql')
@@ -296,8 +342,7 @@ class Live:
         combined = self.github_body(snap['statuses'], 'GET', f'{self.repo_path}/commits/{head}/status?per_page=100')
         self.need(combined['total_count'] == len(combined['statuses']) and combined['sha'] == head,
                   'status context page is incomplete')
-        rules = self.github_body(snap['rules'], 'GET', f'{self.repo_path}/rules/branches/{parse.quote(target, safe="")}')
-        bypass = self.protection(snap, target, rules)
+        rules, bypass, versions = self.policy_facts(snap, target)
         effective = [{key: value for key, value in r.items() if key not in RULE_SOURCES} for r in rules]
         self.need(all(r['type'] in KNOWN_RULES for r in effective), 'unknown effective rule type cannot pass')
         profile = {'approvals': 0, 'codeowners': False, 'checks': {}, 'queue': False,
@@ -334,7 +379,7 @@ class Live:
                 permissions[login] = r['permission']
         return dict(number=p['number'], node_id=p['id'], head=head, base=base, target=target,
                     reviewDecision=p['reviewDecision'], draft=p['isDraft'], mergeable=p['mergeable'],
-                    checks=checks, rules=profile, review_permissions=permissions)
+                    checks=checks, rules=profile, review_permissions=permissions, ruleset_versions=versions)
 
     def permission_path(self, login):
         return f'{self.repo_path}/collaborators/{parse.quote(login, safe="")}/permission'
@@ -415,6 +460,10 @@ class Live:
         self.need(capture['route'] == p['decision']['route']
                   and capture['after']['completed_at'] <= p['operation']['at'],
                   'direct operation lacks its preceding no-bypass GitHub bracket')
+        after = capture['after_attempt_policy']
+        self.need(p['operation']['at'] <= after['policy_read_at']
+                  and self.policy_facts(capture['after'], p['target']) == self.policy_facts(after, p['target']),
+                  'rules-reader policy changed across the protected operation')
 
     def merged(self, pull, sha=None):
         number = pull['number']
@@ -436,8 +485,13 @@ class Live:
         active = rows[0]
         run = self.get(f'{self.repo_path}/actions/runs/{s["run"]["id"]}')['body']
         tested = self.get(f'{self.repo_path}/git/commits/{s["head"]}')['body']
-        self.need(all(run[k] == v for k, v in s['run'].items() if k not in ('head_repository', 'actor'))
-                  and run['actor']['login'] == s['run']['actor']['login']
+        branch = run['head_branch']
+        self.need(run['id'] == s['run']['id'] and run['run_attempt'] == 1
+                  and run['path'] == '.github/workflows/ci.yaml' and run['event'] == 'push'
+                  and run['status'] == 'completed' and run['conclusion'] == 'success'
+                  and run['head_sha'] == s['head']
+                  and run['actor']['login'] == run['triggering_actor']['login'] == self.c['actors']['stage']
+                  and re.fullmatch(r'automation/merge-bot/' + re.escape(s['id']) + r'/[1-9][0-9]*', branch)
                   and run['head_repository']['full_name'] == self.repo and active['base_sha'] == s['base']
                   and active['sha'] == s['head'] and active['tree'] == s['tree'] and active['verdict'] == 'passed'
                   and [{k: m[k] for k in ('number', 'head')} for m in active['members']] == s['members']
@@ -445,6 +499,7 @@ class Live:
                   and unix(active['started_at']) == s['started'] and unix(active['ended_at']) == s['passed']
                   and any(x['run'] == run['id'] and x['ref'].removeprefix('refs/heads/') == run['head_branch'] for x in active['pushes']),
                   'GitHub workflow is not the passing candidate staging push')
+        previous = None
         for member, post, op in zip(members, s['posts'], operations):
             rows = [(r, layer) for r in records['journal'] if r['staging'] == s['id'] and r['confirmed_at']
                     for layer in r['layers'] if layer['number'] == member['number'] and layer['head'] == member['head']]
@@ -459,15 +514,19 @@ class Live:
                       and s['passed'] <= unix(check['completed_at']) <= member['commit']['merged_at'] <= confirmed,
                       'no successful pinned self-check completed before GitHub merged the tested head')
             self.need(0 < confirmed - s['started'] <= 300, 'confirmed group landing exceeded five minutes')
-            self.need(unix(row['posted_at']) == post['at'] and unix(row['confirmed_at']) >= op['at']
-                      and (op['path'].endswith('/merge-async') or row['main_before'] == member['base'])
-                      and ('commit' not in member or layer['commit'] == member['commit']['sha']),
+            stack = op['path'].endswith('/merge-async')
+            base_before = s['base'] if previous is None or stack else previous['sha']
+            self.need(unix(row['posted_at']) == post['at'] and confirmed >= op['at']
+                      and row['main_before'] == base_before and layer['commit'] == member['commit']['sha'],
                       'journal cannot bind publication and protected request to the tested head and base')
-            if member['base'] != s['base'] and member['target'] == members[0]['target']:
-                obs = self.load(member['observation'])
-                self.need(obs['base'] == member['base'] and obs['head'] == member['head']
-                          and obs['base_ref'] == member['target'] and operations[0]['at'] <= unix(obs['read_at']) <= op['at'],
-                          'missing exact candidate reread after the first squash')
+            if previous is not None and not stack:
+                obs = self.load(s['rereads'][str(member['number'])])
+                self.need(obs['repo'] == self.repo and obs['number'] == member['number']
+                          and obs['base'] == base_before and obs['head'] == member['head']
+                          and obs['base_ref'] == member['target']
+                          and previous['merged_at'] <= unix(obs['read_at']) <= member['commit']['merged_at'],
+                          'missing exact candidate reread after the previous squash and before this merge')
+            previous = member['commit']
 
     def codeowner(self, a):
         before, after, unowned = (a[k] for k in ('owned_before', 'owned_after', 'unowned'))
@@ -506,15 +565,23 @@ class Live:
                   and tail['queue_entries'] == len(before), 'candidate did not record the queue with the retained entries')
         return before, after, tail['queue_cap']
 
+    def authorized_webhook_app(self, route, response):
+        app = self.github_body(response, 'GET', '/app')
+        app_id = app['id']
+        self.need(type(app_id) is int and app_id > 0 and app_id == self.c['routes'][route]['app_id'],
+                  'webhook credential does not belong to the authorized App')
+        return app_id
+
     def delivery_receipt(self, route, consumed):
-        spec = self.c['routes'][route]
         raw = self.load(consumed['capture'])
+        self.authorized_webhook_app(route, raw['app'])
         github = raw['body']
-        self.need(raw['source'] == consumed['source'] == spec['source'], 'webhook read does not use this route’s authorized App')
         return self.github_body(raw, 'GET', f'/app/hook/deliveries/{github["id"]}')
 
     def delivery_effect(self, kind, github, consumed):
         record = self.load(consumed['effect_capture'])
+        self.need(record['deployment_id'] == self.c['routes'][consumed['route']]['deployment_id'],
+                  'delivery effect is not from the serving route’s deployment')
         envelope, applied, row = (record[k] for k in ('envelope', 'applied', 'observation'))
         payload = github['request']['payload']
         normalized = json.loads(envelope['payload'])
@@ -561,3 +628,4 @@ class Live:
                       and fence < instant(after['rules']['read_at'])
                       and before['rules']['reviews']['Approvals'] != changed[0] == after['rules']['reviews']['Approvals'],
                       'no fresh read of the changed effective approval rule')
+        return applied['delivery_id'], applied['effect']

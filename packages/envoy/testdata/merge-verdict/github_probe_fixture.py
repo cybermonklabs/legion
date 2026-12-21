@@ -58,7 +58,7 @@ class Fixture:
                     'classic_protection': self.answer(f'{path}/branches/{p["target"]}/protection',
                                                       {'message': 'Branch not protected'}, status=404),
                     'applicable_rulesets': [self.answer(f'{path}/rulesets/88',
-                                                        {'id': 88, 'current_user_can_bypass': 'never', 'bypass_actors': []})],
+                                                        {'id': 88, 'updated_at': iso(1), 'bypass_actors': []})],
                     'check_runs': self.answer(f'{path}/commits/{head}/check-runs?filter=all&per_page=100',
                                               {'total_count': len(p['checks']), 'check_runs': p['checks']}),
                     'statuses': self.answer(f'{path}/commits/{head}/status?per_page=100',
@@ -98,11 +98,13 @@ class Fixture:
         if 'operation' in p:
             op = p['operation']
             out['operation'] = op
+            out['after_attempt_policy'] = {k: snapshot[k] for k in ('rules', 'classic_protection', 'applicable_rulesets')}
+            out['after_attempt_policy']['policy_read_at'] = op['at'] + 1
             index['operation_capture'] = label
         if 'commit' in p:
             self.merged(p, p['commit'])
-        if d['base'] != base or number == 15 or label == 'stack-1':
-            read_at = 20 if number == 15 else p['at'] - 2
+        if d['base'] != base or label == 'stack-1':
+            read_at = p['at'] - 2
             index['observation'] = self.save(label + '-observation',
                 {'head': head, 'base_ref': p['target'], 'base': d['base'], 'read_at': iso(read_at)})
         self.save(label, out)
@@ -123,20 +125,30 @@ class Fixture:
         stage = {'id': s['id'], 'base_sha': s['base'], 'sha': s['head'], 'tree': s['tree'],
                  'verdict': 'passed', 'started_at': iso(s['started']), 'ended_at': iso(s['passed']),
                  'pushes': [{'run': s['run']['id'], 'ref': s['run']['head_branch']}], 'members': s['members']}
-        self.get(f'{self.repo_path}/actions/runs/{s["run"]["id"]}', s['run'])
+        run = dict(s['run'], path='.github/workflows/ci.yaml', run_attempt=1, triggering_actor=s['run']['actor'])
+        self.get(f'{self.repo_path}/actions/runs/{run["id"]}', run)
         self.get(f'{self.repo_path}/git/commits/{s["head"]}', {'sha': s['head'], 'tree': {'sha': s['tree']}})
         journal = []
+        rereads = {}
+        previous = None
         commits = arm.get('commits', [m.get('commit') for m in members])
         for member, post, commit in zip(members, s['posts'], commits):
+            main_before = s['base']
+            if previous is not None and label == 'two_member':
+                main_before = previous['sha']
+                rereads[str(member['number'])] = self.save(f'{label}-reread-{member["number"]}', {
+                    'repo': self.repo, 'number': member['number'], 'head': member['head'], 'base': main_before,
+                    'base_ref': member['target'], 'read_at': iso(post['at'] - 1)})
             self.get(f'{self.repo_path}/check-runs/{post["id"]}', {
                 'id': post['id'], 'name': 'merge-bot', 'head_sha': member['head'],
                 'app': {'id': member['rules']['checks']['merge-bot']}, 'status': 'completed',
                 'conclusion': 'success', 'completed_at': iso(post['at'])})
-            journal.append({'staging': s['id'], 'main_before': member['base'], 'posted_at': iso(post['at']),
+            journal.append({'staging': s['id'], 'main_before': main_before, 'posted_at': iso(post['at']),
                             'confirmed_at': iso(post['at'] + 2), 'layers': [{
                                 'number': member['number'], 'head': member['head'],
                                 'commit': commit['sha']}]})
-        return dict(s, capture=self.save(label + '-staging',
+            previous = commit
+        return dict(s, run={'id': s['run']['id']}, rereads=rereads, capture=self.save(label + '-staging',
                                         {'repository': self.repo, 'route': 'bot',
                                          'dispatch': {'staging': [stage], 'journal': journal}}))
 
@@ -160,9 +172,12 @@ class Fixture:
                 if 'github' not in data:
                     continue
                 raw, consumed = data['github'], data['consumed']
-                capture = dict(self.answer(f'/app/hook/deliveries/{raw["id"]}', raw), github=raw, source=consumed['source'])
+                spec = self.candidate['routes'][route]
+                capture = dict(self.answer(f'/app/hook/deliveries/{raw["id"]}', raw), source=consumed['source'],
+                               app=self.answer('/app', {'id': spec['app_id']}))
                 consumed['capture'] = self.save(f'delivery-{route}-{kind}', capture)
-                consumed['effect_capture'] = self.save(f'effect-{route}-{kind}', data.pop('effect'))
+                effect = dict(data.pop('effect'), deployment_id=spec['deployment_id'])
+                consumed['effect_capture'] = self.save(f'effect-{route}-{kind}', effect)
 
     def build(self):
         e, c = self.evidence, self.candidate
@@ -170,6 +185,9 @@ class Fixture:
         self.get(f'/repos/cybermonklabs/legion/compare/{c["commit"]}...main', {'merge_base_commit': {'sha': c['commit']}})
         c['codeowner'] = 'code-owner'
         c['actor_app_ids'] = {'read': 11, 'stage': 12, 'post': 20, 'merge': 23, 'enqueue': 30}
+        for role, login in c['actors'].items():
+            slug = login.removesuffix('[bot]')
+            self.get(f'/apps/{slug}', {'slug': slug, 'id': c['actor_app_ids'][role]})
         for rule in c['rules'].values():
             rule['effective_rules'] = sorted(rule_rows(rule), key=lambda r: json.dumps(r, sort_keys=True))
             rule['bypass_actors'] = []
@@ -180,20 +198,26 @@ class Fixture:
                                       'image_ids': c['images'], 'url': spec['url'], 'identities': c['actors'],
                                       'provenance': 'https://build.example.org/123'}
             e['deployments'][route]['actor_app_ids'] = c['actor_app_ids']
+            e['deployments'][route].update(app_id=spec['app_id'], deployment_id=spec['deployment_id'])
         before, restored = e['rules_before'], e['rules_restored']
-        for k, rules, at in [('rules_before', before, 1), ('rules_restored', restored, 70)]:
-            e[k + '_capture'] = self.save(k, {'repository': self.repo, 'at': at, 'rulesets': rules})
+        classic = {}
+        for target in c['rules']:
+            path = f'{self.repo_path}/branches/{target}/protection'
+            body = {'message': 'Branch not protected'}
+            classic[target] = {'status': 404, 'body': body}
+            self.responses[f'GET {path}'] = self.answer(path, body, status=404)
+        e['rules_before_capture'], e['rules_restored_capture'] = 'rules_before', 'rules_restored'
         self.get(f'{self.repo_path}/rulesets?includes_parents=true&per_page=100', [
             {'id': r['id'], 'source': self.repo, 'source_type': 'Repository'} for r in before])
         for r in before:
             r['bypass_actors'] = []
             self.get(f'{self.repo_path}/rulesets/{r["id"]}', r)
         # The raw captures and the independent GitHub readback have the same visible scope.
-        self.save('rules_before', {'repository': self.repo, 'at': 1, 'rulesets': before})
+        self.save('rules_before', {'repository': self.repo, 'at': 1, 'rulesets': before, 'classic': classic})
         if isinstance(restored, list):
             for r in restored:
                 r['bypass_actors'] = []
-            self.save('rules_restored', {'repository': self.repo, 'at': 70, 'rulesets': restored})
+        self.save('rules_restored', {'repository': self.repo, 'at': 70, 'rulesets': restored, 'classic': classic})
         for key, arm in e['arms'].items():
             if 'staging' in arm:
                 arm['staging'] = self.stage(arm, key)

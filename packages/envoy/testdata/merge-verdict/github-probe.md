@@ -16,7 +16,7 @@ The actor keys are `read`, `stage`, `post`, `merge` and `enqueue`; their values 
 A target profile contains the generic approval count (`approvals`), code-owner rule flag (`codeowners`), required context names with their producing App IDs (`checks`), and queue rule flag (`queue`).
 Under `effective_rules`, list the complete intended GitHub branch rules, including every parameter, with the three ruleset source fields omitted and the rule objects sorted by their canonical JSON encoding.
 Under `bypass_actors`, list the intended applicable bypass entries, sorted by the same encoding; no entry can grant a candidate App bypass.
-A route names its authorized webhook source, the image role, and the disposable candidate Dispatch URL.
+A route names its authorized webhook `source`, numeric `app_id`, image role, disposable candidate Dispatch URL, and `deployment_id` for the deployment from which the operator reads its listener and database evidence.
 Do not include tokens in these files.
 
 Use separate scratch targets for squash, native queue and zero generic approvals.
@@ -32,7 +32,10 @@ For a successful bot or stack merge, save the candidate's protected request and 
 Use a fresh capture label for each phase.
 With the operator's read token selected for `gh` and the candidate token in `GITHUB_PROBE_DISPATCH_TOKEN`, add `--capture LABEL --pull NUMBER --route bot` or `--route native` to the command above.
 For a direct control, add `--attempt merge` or `--attempt enqueue` after selecting the intended GitHub credential and setting `GITHUB_PROBE_ACTOR` to its login and `GITHUB_PROBE_DISPOSABLE_REPO` to the approved repository name.
-The read and attempt credentials must be able to read classic protection and the applicable rule sets, without bypass.
+Put the separate rules-reader credential in `GITHUB_PROBE_RULES_TOKEN`.
+It must be allowed to read classic protection and the applicable rule sets, including their bypass actors.
+The probe uses that credential only for rule and protection reads, including immediately before and after a direct operation.
+The read, merge and enqueue credentials do not need that access.
 Use the installation credential for the listed App when you capture a direct attempt.
 The environment variable names the intended actor; it does not identify the token to GitHub.
 Keep the credential grant or equivalent source receipt, and match the App IDs to the candidate deployment record.
@@ -44,9 +47,10 @@ Do not rerun an operation whose outcome is unknown.
 Use `--capture LABEL --route bot` to save a later staging and landing journal without a pull request read.
 Use `--capture LABEL --queue-snapshot` before and after enqueue on the scratch default branch.
 Use `--capture LABEL --route ROUTE --delivery ID` with the webhook App's JWT, not its installation credential.
-This mode reads the App delivery endpoint only and checks the repository ID in the returned payload.
+This mode reads `GET /app` with that JWT and refuses a different App ID before it reads the delivery.
+It also checks the repository ID in the delivery payload.
 Use `--capture LABEL` with the rules reader before setup and after restoration to save the rule configuration.
-The final judge needs a repository read credential for the scratch repository, its ruleset details and the comparison to `cybermonklabs/legion` main.
+The final judge uses the rules-reader credential for the rule read-back, and a separate GitHub read credential for the scratch repository, the candidate Apps' `GET /apps/{slug}` records and the comparison to `cybermonklabs/legion` main.
 
 | Arm | Required observation |
 | --- | --- |
@@ -64,16 +68,21 @@ The evidence directory holds the archived GitHub responses and Dispatch reads an
 The index selects capture labels; it does not supply the GitHub observations or the candidate verdicts.
 The offline tests build an example with `github_probe_fixture.py`.
 For the live index, `deployments` records the repository ID, build commit, deployed `image_ids`, URL, identity map and provenance link for each serving route.
-Include `actor_app_ids` in each deployment record.
+Include `actor_app_ids`, the webhook `app_id`, and `deployment_id` in each deployment record.
 Image and App identity here are attested by the deployment's provenance, not discovered from an HTTP health response.
 Each phase names its raw `capture` label and a `decision` selector with the route and the candidate group ID or window event source ID.
 An earlier GitHub bracket read may be named by `before_capture`.
 For zero-approval controls set `codeowner` in the candidate manifest to the actual owner's GitHub login.
 The rules snapshots have labels `rules_before_capture` and `rules_restored_capture` in the index.
-For the stale and refreshed observations and later landing units, retain `observation`, the label of the raw candidate observation from `pull_request_window_facts.github_readiness`.
+For the stale and refreshed base phases, retain `observation`, the label of the raw candidate observation from `pull_request_window_facts.github_readiness`.
 For the stale-base control, keep the window admission free and both GitHub reads mergeable so the group reports `fact_not_read` for its head/base state, not a second independent reason to deny it.
 For a staged case, set `staging.capture` to the final journal capture.
+Set `staging.run.id` to the GitHub run ID; the probe reads that run's first-attempt workflow path, ref, actors and result from GitHub.
+Only a staging push of `.github/workflows/ci.yaml` can pass.
 Capture each staged member before the bot posts its success.
+For an ordinary two-member group, capture both members open at the staging base; the bot need not pause between squashes.
+In `staging.rereads`, map each later pull request number to the database observation that the candidate read after the previous squash and before this merge.
+That observation must name the repository, pull request, exact head and target ref, and the previous merge commit as its base.
 The judge reads that published check by ID after landing and compares its completion time to GitHub's merge time and the candidate's confirmed landing time.
 For the protected operation, `operation_capture` selects the capture that carries the GitHub request and response.
 For the async stack use `request_capture` and `terminal_capture` in the stack arm.
@@ -87,6 +96,8 @@ Read the final queue after that refusal.
 The optional merge-group commit is not the pull request head.
 
 Each delivery uses `consumed.capture` for the GitHub App delivery and `consumed.effect_capture` for the matching listener envelope and database records.
+Use a distinct delivery identifier for each route and event type, even where routes share an App.
+Include the source deployment's `deployment_id` in the effect capture.
 In the disposable candidate, capture the normalized envelope on `notifications.github.<owner>.<repository>.repository`.
 Keep its `source_event_id`, which is GitHub's delivery identifier, and the `applied_deliveries` row for that identifier and effect `merge_window`.
 Save these as `envelope` and `applied`, with an `observation` containing the repository, pull request number, `github_readiness_invalidated_at`, and the `before` and `after` observations from `pull_request_window_facts.github_readiness`.

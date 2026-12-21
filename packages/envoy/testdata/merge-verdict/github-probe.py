@@ -81,7 +81,8 @@ class Probe:
              and all(map(text, c['actors'].values())), 'candidate identities do not match')
         need({'bot', 'native'} <= c['routes'].keys(), 'both bot and native queue routes are required')
         for r in c['routes'].values():
-            need(text(r['source']) and r['role'] in c['images'], 'route has no authorized source or image')
+            need(text(r['source']) and ident(r['app_id']) and text(r['deployment_id']) and r['role'] in c['images'],
+                 'route has no authorized App, deployment or image')
         self.live.bind(e)
 
     def restore(self):
@@ -138,7 +139,7 @@ class Probe:
              'not a GitHub request made by the intended identity')
         self.request_ids.add(req)
 
-    def merge(self, p, reason=None, *, direct=True):
+    def merge(self, p, reason=None, *, direct=True, expected_base=None):
         r = p['operation']
         self.receipt(r, 'PUT', f'/repos/{self.repo}/pulls/{p["number"]}/merge', 'merge')
         need(r['at'] >= p['at'] and r['request'] == {'sha': p['head'], 'merge_method': 'squash'},
@@ -154,7 +155,8 @@ class Probe:
             body = r['body']
             need(r['status'] == 200 and body['merged'] is True and oid(body['sha']), 'no terminal squash receipt')
             commit = self.live.merged(p, body['sha'])
-            need(commit['parents'] == [p['base']] and oid(commit['tree']), 'squash used another base')
+            need(commit['parents'] == [p['base'] if expected_base is None else expected_base]
+                 and oid(commit['tree']), 'squash used another base')
             p['commit'] = commit
         return r
 
@@ -162,11 +164,7 @@ class Probe:
         need(text(s['id']) and oid(s['head']) and oid(s['tree']) and s['base'] == members[0]['base']
              and s['members'] == [{k: p[k] for k in ('number', 'head')} for p in members], 'staging used other members or base')
         need(ident(s['started']) and 0 < s['passed'] - s['started'] <= 300, 'staging did not pass inside five minutes')
-        r = s['run']
-        need(ident(r['id']) and r['head_sha'] == s['head'] and r['head_branch'].startswith('automation/merge-bot/')
-             and r['head_repository']['full_name'] == self.repo and r['event'] == 'push'
-             and r['status'] == 'completed' and r['conclusion'] == 'success'
-             and r['actor']['login'] == self.candidate['actors']['stage'], 'missing successful candidate staging run')
+        need(ident(s['run']['id']), 'missing GitHub staging run ID')
         need(len(s['posts']) == len(members) == len(operations), 'missing tested-head success publication')
         for post, member, op in zip(s['posts'], members, operations):
             need(not checks(member, 'merge-bot'), 'staged member must have a pre-post head observation')
@@ -350,11 +348,15 @@ class Probe:
             one['commit'], two['commit'] = first, last
             operations = [r, r]
         else:
-            ops = [self.merge(p, direct=False) for p in (one, two)]
-            first, last = one['commit'], two['commit']
-            need(two['target'] == one['target'] and two['base'] == first['sha'] and ops[0]['at'] < two['at'] <= ops[1]['at'],
-                 'second unit used a readiness verdict from before the base advanced')
-            operations = ops
+            need(two['target'] == one['target'] and one['base'] == two['base'] == s['base'],
+                 'group members were not observed at the same base before landing')
+            first_op = self.merge(one, direct=False)
+            first = one['commit']
+            last_op = self.merge(two, direct=False, expected_base=first['sha'])
+            last = two['commit']
+            need(max(one['at'], two['at']) <= first['merged_at'] <= last['merged_at'],
+                 'the pre-landing observations or merge times were out of order')
+            operations = [first_op, last_op]
         self.stage(s, [one, two], operations)
         need(oid(first['sha']) and oid(last['sha']) and first['sha'] != last['sha']
              and first['parents'] == [one['base']] and last['parents'] == [first['sha']] and last['tree'] == s['tree'],
@@ -367,14 +369,14 @@ class Probe:
         g = self.live.delivery_receipt(route, c)
         payload = g['request']['payload']
         repo = payload['repository']
-        key = (spec['source'], g['guid'])
-        need(ident(g['id']) and text(g['guid']) and key not in self.delivery_ids and g['event'] == kind
+        need(ident(g['id']) and text(g['guid']) and g['event'] == kind
              and type(g['status_code']) is int and 200 <= g['status_code'] < 300
              and not g.get('synthetic') and not c.get('synthetic') and repo['id'] == self.candidate['repository_id']
              and repo['full_name'] == c['repository'] == self.repo and c['guid'] == g['guid'] and c['event'] == kind
              and c['source'] == spec['source'] and c['route'] == route and c['image'] == self.candidate['images'][spec['role']],
              'missing or unmatched real route delivery')
-        self.live.delivery_effect(kind, g, c)
+        key = self.live.delivery_effect(kind, g, c)
+        need(key not in self.delivery_ids, 'GitHub delivery already used for this effect')
         self.delivery_ids.add(key)
         self.deliveries += 1
 

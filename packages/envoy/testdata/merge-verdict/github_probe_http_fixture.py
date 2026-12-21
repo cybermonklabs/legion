@@ -7,7 +7,7 @@ import sys
 from threading import Thread
 
 
-def run_live(probe, root, candidate, repo):
+def run_live(probe, root, candidate, repo, *, attempt=False):
     transport = root / 'transport.json'
     gh = root / 'gh'
     gh.write_text(f'#!{sys.executable}\n' + '''
@@ -19,11 +19,16 @@ args = sys.argv[1:]
 if args[0] != 'api' or '--include' not in args:
     raise SystemExit('expected GitHub HTTP request with response headers')
 key = ' '.join((args[args.index('--method') + 1], args[args.index('-H') + 2]))
-if os.environ['GH_TOKEN'] == 'fixture-app-jwt' and not key.startswith('GET /app/hook/deliveries/'):
+if os.environ['GH_TOKEN'] == 'fixture-app-jwt' and key != 'GET /app' and not key.startswith('GET /app/hook/deliveries/'):
     raise SystemExit('an App JWT cannot read a repository')
 row = json.loads(Path(os.environ['PROBE_TEST_TRANSPORT']).read_text())[key]
+if any(marker in key for marker in ('/rulesets', '/rules/branches/', '/protection')) and os.environ['GH_TOKEN'] != 'fixture-rules-reader':
+    row = dict(row, status=403, body={'message': 'Resource not accessible by integration'})
+if key.startswith('PUT ') and json.load(sys.stdin) != row['request']:
+    raise SystemExit('the attempted merge did not carry the exact pinned head')
 print(f'HTTP/2.0 {row["status"]} Fixture')
-print(f'x-github-request-id: {row["request_id"]}')
+if row.get('request_id'):
+    print(f'x-github-request-id: {row["request_id"]}')
 print()
 print(json.dumps(row['body']))
 ''')
@@ -34,6 +39,12 @@ print(json.dumps(row['body']))
     delivery = json.loads((root / 'delivery-bot-status.json').read_text())
     answers = json.loads(transport.read_text())
     answers[f'GET {delivery["path"]}'] = delivery
+    answers['GET /app'] = delivery['app']
+    if attempt:
+        phase = json.loads((root / 'self_check-absent.json').read_text())
+        snap = phase['before']
+        for response in [snap[k] for k in ('pull', 'check_runs', 'statuses', 'reviews', 'rules', 'classic_protection')] + snap['applicable_rulesets'] + [phase['operation']]:
+            answers[f'{response["method"]} {response["path"]}'] = response
     transport.write_text(json.dumps(answers))
     responses = {'/api/v2/merge-window/decisions': {'events': []},
                  '/api/v2/merge-bot/groups': {'groups': []},
@@ -66,7 +77,9 @@ print(json.dumps(row['body']))
             index_path.write_text(json.dumps(index))
             env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ['PATH'],
                        PROBE_TEST_TRANSPORT=str(transport), GITHUB_PROBE_DISPATCH_TOKEN='fixture-token',
-                       NO_PROXY='localhost,127.0.0.1', PYTHONDONTWRITEBYTECODE='1', GH_TOKEN='fixture-installation')
+                       GITHUB_PROBE_RULES_TOKEN='fixture-rules-reader', GITHUB_PROBE_DISPOSABLE_REPO=repo,
+                       GITHUB_PROBE_ACTOR=manifest['actors']['merge'], NO_PROXY='localhost,127.0.0.1',
+                       PYTHONDONTWRITEBYTECODE='1', GH_TOKEN='fixture-installation')
             cmd = ['bash', probe, '--repo', repo, '--candidate', candidate, '--record', root]
             rec = subprocess.run(cmd + ['--capture', 'http-staging', '--route', 'bot'],
                                  capture_output=True, text=True, check=False, env=env)
@@ -76,6 +89,13 @@ print(json.dumps(row['body']))
                                  capture_output=True, text=True, check=False, env=dict(env, GH_TOKEN='fixture-app-jwt'))
             if rec.returncode:
                 return rec
+            if attempt:
+                rec = subprocess.run(cmd + ['--capture', 'http-attempt', '--pull', '1', '--route', 'bot', '--attempt', 'merge'],
+                                     capture_output=True, text=True, check=False, env=env)
+                if rec.returncode:
+                    return rec
+                observed = json.loads((root / 'http-attempt.json').read_text())
+                assert observed['operation']['status'] == 405 and 'after_attempt_policy' in observed
             return subprocess.run(cmd, capture_output=True, text=True, check=False, env=env)
         finally:
             server.shutdown()
