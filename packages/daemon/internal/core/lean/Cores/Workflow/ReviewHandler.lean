@@ -818,21 +818,15 @@ at (`engineReportedReviewHead`), none of GitHub's round read. Elsewhere GitHub's
 merge-state wait of a round no review invalidated), and its report is of the decision's head, or of the pull request's
 head (`told`, which the pull request's head replaces) where the round rejects with no request for changes on the row. -/
 def engineJoinedReviewer (s : State) (t : Task) (row : Row) (r : JoinReadings) : JoinedReviewer :=
-  if !engineGithubDecides s t then
-    if !(row.commit != "" || row.record != "") then { (default : JoinedReviewer) with waits := true }
-    else { (default : JoinedReviewer) with
-      passed := row.verdict != VerdictFail
-      head := engineReportedReviewHead t row r.told }
-  else
-    let told := r.pull.getD r.told
-    let waiting := r.waitsOnMergeState && !r.invalidated
-    { (default : JoinedReviewer) with
-      passed := r.outcome == .roundApproved || waiting
-      head := if r.outcome == .roundRejected && row.decision.state != DecisionChangesRequested then told
-        else row.decision.head
-      invalidated := r.invalidated
-      waiting := waiting
-      onItsWay := r.codeOnItsWay }
+  let told := r.pull.getD r.told
+  let waiting := r.waitsOnMergeState && !r.invalidated
+  { (default : JoinedReviewer) with
+    passed := r.outcome == .roundApproved || waiting
+    head := if r.outcome == .roundRejected && row.decision.state != DecisionChangesRequested then told
+      else row.decision.head
+    invalidated := r.invalidated
+    waiting := waiting
+    onItsWay := r.codeOnItsWay }
 
 namespace ReviewHandler
 
