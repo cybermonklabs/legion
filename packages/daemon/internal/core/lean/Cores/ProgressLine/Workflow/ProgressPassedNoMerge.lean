@@ -1201,7 +1201,7 @@ theorem KeepsPN.engineRejoinAttester {a st : Stepping} {ti : Nat} (h : KeepsPN a
   dsimp only [Id.run, pure, bind]
   split
   · exact KeepsPN.engineWait h
-  · rw [clearRejoinedRound_frame]
+  · rw [_root_.ProgressLine.Workflow.clearRejoinedRound_frame]
     exact KeepsPN.arrived (KeepsPN.engineTell (KeepsPN.put h rfl (TaskPN.rejoined (h.task ti))))
 
 /-! ### The engine's moves, which may err (`Option`) -/

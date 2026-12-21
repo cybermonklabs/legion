@@ -884,7 +884,7 @@ theorem Ow.engineRejoinAttester {st : Stepping} {ti : Nat} (h : Ow O st) : Ow O 
   dsimp only [Id.run, pure, bind]
   split
   · exact Ow.engineWait h
-  · rw [clearRejoinedRound_frame]
+  · rw [_root_.ProgressLine.Workflow.clearRejoinedRound_frame]
     exact h
 
 theorem Ow.engineReturnAttested {st : Stepping} {ti : Nat} {row : Row} (h : Ow O st) :

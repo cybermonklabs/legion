@@ -1088,6 +1088,27 @@ info: 'ProgressLine.Workflow.ReviewHandler.RejoinReset.reviewer_rejoin_clears_li
 -/
 #guard_msgs in #print axioms reviewer_rejoin_clears_linked_round
 
+/-- Every matching row is cleared, including duplicate keys; a row of another task is left intact. -/
+theorem rejoin_clears_each_matching_row :
+    let first : Row := { oldTestRow with commit := "first", version := 7, completed := 100 }
+    let second : Row := { oldTestRow with claim := "other-tester", record := "second", version := 8,
+      verdict := VerdictFail, completed := 101 }
+    let st : Stepping := { s := { beforeTest with rows := [first, second, otherRow] }, effects := [], «at» := 200 }
+    let out := engineRejoinAttester st 1
+    (out.s.rows.getD 0 default).version = 0 ∧ (out.s.rows.getD 0 default).commit = "" ∧
+    (out.s.rows.getD 0 default).completed = 100 ∧
+    (out.s.rows.getD 1 default).version = 0 ∧ (out.s.rows.getD 1 default).record = "" ∧
+    (out.s.rows.getD 1 default).claim = "other-tester" ∧ (out.s.rows.getD 1 default).verdict = VerdictFail ∧
+    (out.s.rows.getD 1 default).completed = 101 ∧ out.s.rows.getD 2 default = otherRow := by
+  decide +kernel
+
+/--
+info: 'ProgressLine.Workflow.ReviewHandler.RejoinReset.rejoin_clears_each_matching_row' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms rejoin_clears_each_matching_row
+
 end RejoinReset
 
 /-- `a`'s next pass, at `a2`, as its implementer's completion and the read of its own head write it: `a` passed at
