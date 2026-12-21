@@ -6188,10 +6188,10 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 				noWToB string
 				reason string
 			}{
-				{fake: &fakeInventoryT{name: "TestIdentifierRefusalsLive/fam/start", failed: true}, phase: "start", reason: "ended-by-start-failure"},
-				{fake: &fakeInventoryT{name: "TestIdentifierRefusalsLive/fam/migration", failed: true}, phase: "migration", reason: "ended-by-migration-failure"},
-				{fake: &fakeInventoryT{name: "TestIdentifierRefusalsLive/fam/sign-in", failed: true}, phase: "sign-in", reason: "ended-by-sign-in-failure"},
-				{fake: &fakeInventoryT{name: "TestIdentifierRefusalsLive/fam/snapshot", failed: true}, phase: "snapshot", reason: "ended-by-harness-failure"},
+				{fake: &fakeInventoryT{name: "TestIdentifierRefusalsLive/fam/start", failed: true}, phase: "start", reason: idRefInventoryFailedBeforeComparisonReason},
+				{fake: &fakeInventoryT{name: "TestIdentifierRefusalsLive/fam/migration", failed: true}, phase: "migration", reason: idRefInventoryFailedBeforeComparisonReason},
+				{fake: &fakeInventoryT{name: "TestIdentifierRefusalsLive/fam/sign-in", failed: true}, phase: "sign-in", reason: idRefInventoryFailedBeforeComparisonReason},
+				{fake: &fakeInventoryT{name: "TestIdentifierRefusalsLive/fam/snapshot", failed: true}, phase: "snapshot", reason: idRefInventoryFailedBeforeComparisonReason},
 				{fake: &fakeInventoryT{name: "TestIdentifierRefusalsLive/fam/skipped", skipped: true}, phase: "request", reason: "skipped"},
 				{fake: &fakeInventoryT{name: "TestIdentifierRefusalsLive/warning-build/x/lone-cr"}, phase: "request", noWToB: "warning-build runs W alone", reason: idRefInventoryNoWToBReason},
 			}
@@ -6221,6 +6221,9 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 				rec, ok := byID[e.fake.name]
 				if !ok || rec["status"] != "not-compared" || rec["reason"] != e.reason {
 					t.Fatalf("%s must be listed as not compared with reason %s, got %v", e.fake.name, e.reason, rec)
+				}
+				if e.fake.failed && rec["detail"] != "last phase "+e.phase {
+					t.Fatalf("%s failed before comparison and must name its last phase %s, got %v", e.fake.name, e.phase, rec)
 				}
 			}
 			if rec := byID["inventory/issue-labels-create-v9"]; rec == nil || rec["reason"] != "not-built-at-head" {
@@ -7778,6 +7781,102 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 	})
 }
 
+// TestIdentifierInventoryCountsCasesThatFailBeforeComparison holds the inventory to listing a case
+// that fails having compared nothing as failed before comparison, over the reason it named for
+// making no W-to-B comparison, to counting it by its family, and to naming that family as not
+// complete. A mixed-build entry whose seed case runs under its name is listed when it fails; a case
+// that compared in another mode and failed on a difference is not counted, and a parent whose
+// failure is its subtest case's is not listed.
+func TestIdentifierInventoryCountsCasesThatFailBeforeComparison(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	inv, err := newIdentifierDifferenceInventory(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const live = "TestIdentifierRefusalsLive/"
+	noWToB := func(f *fakeInventoryT, phase, why string) *identifierInventoryCase {
+		c := inv.bind(f, phase)
+		inv.markNotCompared(c, idRefInventoryNoWToBReason, why)
+		return c
+	}
+	entry := &fakeInventoryT{name: live + "mixed-build/r01-post-entry", failed: true}
+	noWToB(entry, "request", "b-on-h-database")
+	entry.end()
+	seed := &fakeInventoryT{name: live + "mixed-build#01/r07-patch-seeded/w-seed"}
+	noWToB(seed, "seed", "W seeds the entry's state")
+	seed.end()
+	seeded := &fakeInventoryT{name: live + "mixed-build#01/r07-patch-seeded", failed: true}
+	noWToB(seeded, "request", "b-on-h-database")
+	seeded.end()
+	compared := &fakeInventoryT{name: live + "mixed-build/r02-put-compared"}
+	inv.markMixedBuild(noWToB(compared, "compare", "b-on-h-database"), identifierMixedBuildRecord{Entry: "r02-put-compared", Outcome: idRefMixedBuildCompared})
+	compared.end()
+	alone := &fakeInventoryT{name: live + "warning-build/x/lone-cr"}
+	noWToB(alone, "request", "warning-build runs W alone")
+	alone.end()
+	parent := &fakeInventoryT{name: live + "r4/parent", failed: true}
+	noWToB(parent, "request", "W was not observed")
+	child := &fakeInventoryT{name: live + "r4/parent/b-to-h", failed: true}
+	inv.recordComparison(inv.bind(child, "compare"), "answers", "", false, &identifierComparisonResult{Mode: compareBToH, Differences: []string{"status 200 != 409"}})
+	child.end()
+	parent.end()
+	sum, err := inv.writeSummary(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	raw, err := os.ReadFile(filepath.Join(dir, idRefInventoryCasesFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]map[string]any{}
+	for line := range strings.SplitSeq(strings.TrimSpace(string(raw)), "\n") {
+		var rec map[string]any
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			t.Fatal(err)
+		}
+		byID[rec["case_id"].(string)] = rec
+	}
+	failedBefore := idRefInventoryFailedBeforeComparisonReason
+	for name, want := range map[string]string{
+		entry.name:    failedBefore,
+		seeded.name:   failedBefore,
+		seed.name:     idRefInventoryNoWToBReason,
+		compared.name: idRefInventoryNoWToBReason,
+		alone.name:    idRefInventoryNoWToBReason,
+		child.name:    idRefInventoryNoWToBReason,
+	} {
+		if rec, ok := byID[name]; !ok || rec["status"] != "not-compared" || rec["reason"] != want {
+			t.Errorf("%s must be listed as not compared with reason %s, got %v", name, want, rec)
+		}
+	}
+	if detail := byID[entry.name]["detail"]; detail != "last phase request; it named "+idRefInventoryNoWToBReason {
+		t.Errorf("a case that failed before comparison must name its last phase and the reason it named, got %q", detail)
+	}
+	if rec, ok := byID[parent.name]; ok {
+		t.Errorf("a parent whose failure is its subtest case's must not be listed itself: %v", rec)
+	}
+	if want := map[string]int{failedBefore: 2, idRefInventoryNoWToBReason: 4}; !maps.Equal(sum.NotComparedByReason, want) {
+		t.Errorf("not compared by reason %v, want %v", sum.NotComparedByReason, want)
+	}
+	if want := map[string]int{"mixed-build": 2}; !maps.Equal(sum.FailedByFamily, want) {
+		t.Errorf("failed before comparison by family %v, want %v", sum.FailedByFamily, want)
+	}
+	if sum.MixedBuild.CasesCompared != 1 || sum.MixedBuild.CasesNotComparable != 0 {
+		t.Errorf("mixed-build outcomes %+v, want the one compared case alone", sum.MixedBuild)
+	}
+	if got := sum.familiesNotComplete(); got != "mixed-build=2" {
+		t.Errorf("the reading must name mixed-build, and it alone, as not complete: %q", got)
+	}
+	var written struct {
+		FailedByFamily map[string]int `json:"failed_before_comparison_by_family"`
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, idRefInventorySummaryFile)); err != nil || json.Unmarshal(data, &written) != nil || !maps.Equal(written.FailedByFamily, sum.FailedByFamily) {
+		t.Errorf("summary.json must hold the count by family for the wrapper to print (err=%v): %v", err, written.FailedByFamily)
+	}
+}
+
 type fakeInventoryT struct {
 	name     string
 	failed   bool
@@ -9304,6 +9403,10 @@ const (
 
 	idRefInventoryNoWToBReason = "no-w-to-b-comparison-in-case"
 	idRefInventoryNoAreaReason = "w-to-b-comparisons-compared-no-area"
+	// idRefInventoryFailedBeforeComparisonReason is the reason of a case that failed having made no
+	// comparison of any mode, over any reason it named for making none: such a reason says what the
+	// case would not have compared, not why it ended.
+	idRefInventoryFailedBeforeComparisonReason = "failed-before-comparison"
 
 	idRefMixedBuildCompared            = "compared"
 	idRefMixedBuildNotComparable       = "not-comparable"
@@ -9432,6 +9535,10 @@ type identifierInventoryCase struct {
 	// mixedBuild is the case's mixed-build outcome (identifierInventoryMixedBuild), nil for a case of
 	// another family.
 	mixedBuild *identifierMixedBuildRecord
+
+	// childFailed is set once a case under this one ends failed. A test fails when a subtest does,
+	// so where one did, the subtest case's record carries the failure.
+	childFailed bool
 }
 
 // identifierInventoryTally is one mode's comparisons of a case. compared holds each base area one
@@ -9693,6 +9800,7 @@ type identifierInventorySummary struct {
 	CasesCompared               int                                                        `json:"cases_compared"`
 	CasesNotCompared            int                                                        `json:"cases_not_compared"`
 	NotComparedByReason         map[string]int                                             `json:"not_compared_by_reason"`
+	FailedByFamily              map[string]int                                             `json:"failed_before_comparison_by_family"`
 	CasesWithUncomparedAreas    int                                                        `json:"cases_with_uncompared_areas"`
 	CasesByUncomparedArea       map[string]int                                             `json:"cases_by_uncompared_area"`
 	ComparisonsByUncomparedArea map[string]int                                             `json:"comparisons_by_uncompared_area"`
@@ -9741,6 +9849,7 @@ type identifierDifferenceInventory struct {
 	differences                 int
 	compared                    int
 	notCompared                 map[string]int
+	failedByFamily              map[string]int
 	groups                      map[string]*identifierInventoryGroup
 	casesWithUncomparedAreas    int
 	casesByUncomparedArea       map[string]int
@@ -9825,6 +9934,7 @@ func newIdentifierDifferenceInventory(dir string) (*identifierDifferenceInventor
 		prefixes:                    map[string]bool{},
 		protected:                   map[string]bool{},
 		notCompared:                 map[string]int{},
+		failedByFamily:              map[string]int{},
 		casesByUncomparedArea:       map[string]int{},
 		comparisonsByUncomparedArea: map[string]int{},
 		casesByAreaCompared:         map[string]int{},
@@ -9917,6 +10027,7 @@ func identifierInventoryStart(t *testing.T, run map[string]string) {
 		}
 		t.Logf("difference inventory %s: %d W-to-B comparisons, %d unexplained differences in %d groups; %d cases compared, %d not compared %v; summary sha256=%s",
 			inv.dir, sum.Comparisons, sum.Differences, len(sum.Groups), sum.CasesCompared, sum.CasesNotCompared, sum.NotComparedByReason, sum.Files[idRefInventorySummaryFile])
+		t.Logf("difference inventory: families not complete, by cases that failed before comparison: %s", sum.familiesNotComplete())
 		t.Logf("difference inventory: %d cases have uncompared areas; cases by area=%v; comparisons by area=%v (not no-difference evidence); cases by area compared=%v; %d W-to-B comparisons without a label",
 			sum.CasesWithUncomparedAreas, sum.CasesByUncomparedArea, sum.ComparisonsByUncomparedArea, sum.CasesByAreaCompared, sum.ComparisonsWithoutLabel)
 		for _, mode := range slices.Sorted(maps.Keys(sum.Modes)) {
@@ -10942,6 +11053,18 @@ func (inv *identifierDifferenceInventory) finishCase(c *identifierInventoryCase)
 		return
 	}
 	c.finished = true
+	if failed {
+		for p := c.id; ; {
+			i := strings.LastIndexByte(p, '/')
+			if i < 0 {
+				break
+			}
+			p = p[:i]
+			if parent := inv.byID[p]; parent != nil {
+				parent.childFailed = true
+			}
+		}
+	}
 	for _, g := range c.goroutines {
 		idRefInventoryState.bindings.CompareAndDelete(g, c)
 	}
@@ -10952,8 +11075,9 @@ func (inv *identifierDifferenceInventory) finishCase(c *identifierInventoryCase)
 
 // record is c's case record: compared where one of its W-to-B comparisons compared an area, and
 // otherwise not compared, for a reason. A test whose subtests are cases is not listed (false)
-// unless it made a comparison itself or recorded a mixed-build outcome: mixed-build's group seeds
-// run as children of the entry's own case (famMiscMixedGroupPair).
+// unless it made a comparison itself, recorded a mixed-build outcome, or failed with no case under
+// it failed: mixed-build's group seeds run under the name of the entry's own case
+// (famMiscMixedGroupPair), and the entry fails on its own.
 func (c *identifierInventoryCase) record(failed, skipped bool) (identifierInventoryCaseRecord, bool) {
 	compared, uncompared := c.wToB.areas()
 	rec := identifierInventoryCaseRecord{
@@ -10977,7 +11101,7 @@ func (c *identifierInventoryCase) record(failed, skipped bool) (identifierInvent
 		rec.Status = "compared"
 	case c.wToB.comparisons > 0:
 		rec.Status, rec.Reason = "not-compared", idRefInventoryNoAreaReason
-	case c.hasChild && len(c.modes) == 0 && c.mixedBuild == nil:
+	case c.hasChild && len(c.modes) == 0 && c.mixedBuild == nil && (!failed || c.childFailed):
 		return rec, false
 	default:
 		rec.Status = "not-compared"
@@ -10990,16 +11114,40 @@ func (c *identifierInventoryCase) notComparedReason(failed, skipped bool) (strin
 	switch {
 	case skipped:
 		return "skipped", ""
+	case failed && len(c.modes) == 0 && c.mixedBuild == nil:
+		detail := "last phase " + c.phase
+		if c.reason != "" {
+			detail += "; it named " + c.reason
+		}
+		return idRefInventoryFailedBeforeComparisonReason, detail
 	case c.reason != "":
 		return c.reason, c.detail
-	case failed:
-		switch c.phase {
-		case "start", "migration", "sign-in":
-			return "ended-by-" + c.phase + "-failure", ""
-		}
-		return "ended-by-harness-failure", "last phase " + c.phase
 	}
 	return idRefInventoryNoWToBReason, ""
+}
+
+// identifierInventoryFamily is the family of the case named id: the live test's subtest it runs
+// under, such as mixed-build or r4, without the #NN go test adds to a repeated name.
+func identifierInventoryFamily(id string) string {
+	parts := strings.SplitN(id, "/", 3)
+	if len(parts) < 2 {
+		return id
+	}
+	family, _, _ := strings.Cut(parts[1], "#")
+	return family
+}
+
+// familiesNotComplete names each family with a case that failed before comparison, with how many,
+// or none: no count of such a family is complete, since each of those cases compared nothing.
+func (s identifierInventorySummary) familiesNotComplete() string {
+	if len(s.FailedByFamily) == 0 {
+		return "none"
+	}
+	parts := make([]string, 0, len(s.FailedByFamily))
+	for _, family := range slices.Sorted(maps.Keys(s.FailedByFamily)) {
+		parts = append(parts, fmt.Sprintf("%s=%d", family, s.FailedByFamily[family]))
+	}
+	return strings.Join(parts, " ")
 }
 
 func (inv *identifierDifferenceInventory) notComparedCase(caseID, reason, detail string) {
@@ -11015,6 +11163,9 @@ func (inv *identifierDifferenceInventory) writeCaseLocked(rec identifierInventor
 		inv.compared++
 	} else {
 		inv.notCompared[rec.Reason]++
+		if rec.Reason == idRefInventoryFailedBeforeComparisonReason {
+			inv.failedByFamily[identifierInventoryFamily(rec.CaseID)]++
+		}
 	}
 	if rec.Comparisons > 0 {
 		identifierCountCaseAreas(rec.ComparedAreas, rec.UncomparedAreas, &inv.casesWithUncomparedAreas, inv.casesByUncomparedArea, inv.casesByAreaCompared)
@@ -11086,6 +11237,7 @@ func (inv *identifierDifferenceInventory) writeSummary(run map[string]string) (i
 		Differences:                 inv.differences,
 		CasesCompared:               inv.compared,
 		NotComparedByReason:         maps.Clone(inv.notCompared),
+		FailedByFamily:              maps.Clone(inv.failedByFamily),
 		CasesWithUncomparedAreas:    inv.casesWithUncomparedAreas,
 		CasesByUncomparedArea:       maps.Clone(inv.casesByUncomparedArea),
 		ComparisonsByUncomparedArea: maps.Clone(inv.comparisonsByUncomparedArea),
