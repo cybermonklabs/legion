@@ -1105,23 +1105,29 @@ test("the key of the client's nats-server copy moves with each thing that shapes
   );
 }, 120_000);
 
+/** Lines that make the go stand-in fail one call before natsBuild answers it: the build, or the
+ *  read of the Go release the build selects. */
+const goFails = {
+  build: `if [ "$1" = -C ] && [ "$3" = build ]; then echo 'go: the fixture build fails' >&2; exit 1; fi\n`,
+  release: `if [ "$1" = -C ] && [ "$3" = env ] && [ "$4" = GOVERSION ]; then echo 'go: the fixture names no Go release' >&2; exit 1; fi\n`,
+};
+
 /** Runs the client with NATS on where the bucket holds no copy of the nats-server: its go is
- *  natsBuild's, which keeps its record in `dir`/nats-build and fails the build where `buildFails`;
+ *  natsBuild's, which keeps its record in `dir`/nats-build, and fails the call `fails` names;
  *  gcloud records each call in CALLS, answers the first read of the copy as absent and a read
  *  after an upload with the uploaded file's digest, keeps the uploaded file, and fails the run
  *  pack's upload, so the run ends once config.json is written. The caller's CGO_ENABLED, GOWORK
  *  and GOFLAGS are other values than the build's, so the build's own show in what it records. */
-function runNatsBuildClient(buildFails: boolean) {
+function runNatsBuildClient(fails?: keyof typeof goFails) {
   const dir = scratch();
   const repo = checkout(dir);
   const bin = join(dir, "bin");
   mkdirSync(bin);
   const calls = join(dir, "calls");
   const uploaded = join(dir, "uploaded-nats-server");
-  const fails = `if [ "$1" = -C ] && [ "$3" = build ]; then echo 'go: the fixture build fails' >&2; exit 1; fi\n`;
   writeFileSync(
     join(bin, "go"),
-    `#!/bin/bash\n${buildFails ? fails : ""}${natsBuild(dir, { version: "v2.15.4" })}\necho "the stand-in answers no go $*" >&2\nexit 2\n`,
+    `#!/bin/bash\n${fails ? goFails[fails] : ""}${natsBuild(dir, { version: "v2.15.4" })}\necho "the stand-in answers no go $*" >&2\nexit 2\n`,
     { mode: 0o755 }
   );
   writeFileSync(
@@ -1153,7 +1159,7 @@ ${straceAnswers}
 }
 
 test("the client builds the nats-server the tested tree's packages/envoy/go.mod names where the bucket holds no copy, with no cgo, and uploads it under its key", () => {
-  const { dir, result, calls, record, uploaded } = runNatsBuildClient(false);
+  const { dir, result, calls, record, uploaded } = runNatsBuildClient();
   expect({ code: result.exitCode, stderr: result.stderr.toString() }).toMatchObject({ code: 3 });
   expect(readFileSync(join(record, "env"), "utf8")).toBe(
     "CGO_ENABLED=0 GOWORK=off GOFLAGS=-mod=mod\n"
@@ -1178,7 +1184,7 @@ test("the client builds the nats-server the tested tree's packages/envoy/go.mod 
 });
 
 test("the client refuses with exit 2 where the nats-server the tested tree's packages/envoy/go.mod names does not build, and uploads no copy", () => {
-  const { dir, result, calls } = runNatsBuildClient(true);
+  const { dir, result, calls } = runNatsBuildClient("build");
   expect(result.exitCode).toBe(2);
   const stderr = result.stderr.toString();
   expect(stderr).toContain("go: the fixture build fails\n");
@@ -1189,6 +1195,21 @@ test("the client refuses with exit 2 where the nats-server the tested tree's pac
   const made = readFileSync(calls, "utf8");
   expect(made).not.toContain("--custom-metadata");
   expect(made).not.toContain("/legion.pack");
+  expect(existsSync(join(dir, "out/config.json"))).toBe(false);
+});
+
+// The copy's key holds the Go release the build selects, so a client that cannot read that release
+// names no copy: it stops before it reads, builds or uploads one.
+test("the client refuses with exit 2 where go cannot name the Go release that builds the nats-server, before it reads, builds or uploads a copy", () => {
+  const { dir, result, calls, record } = runNatsBuildClient("release");
+  expect(result.exitCode).toBe(2);
+  const stderr = result.stderr.toString();
+  expect(stderr).toContain("go: the fixture names no Go release\n");
+  expect(stderr).toContain(
+    "go could not name the Go release that builds nats-server from the tested tree's packages/envoy/go.mod (go's error is above)"
+  );
+  expect(existsSync(calls) ? readFileSync(calls, "utf8") : "").not.toContain("/nats-server/");
+  expect(existsSync(join(record, "args"))).toBe(false);
   expect(existsSync(join(dir, "out/config.json"))).toBe(false);
 });
 
