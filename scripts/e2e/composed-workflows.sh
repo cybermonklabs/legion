@@ -100,16 +100,14 @@ if [[ -n "$control" ]]; then
   [[ -z "$cases_given" || "$cases" == "$control_case" ]] ||
     refuse_input "control $control requires --cases $control_case"
   mkdir "$scratch/control"
-  git -C "$root" ls-files -z --cached --others --exclude-standard |
-    tar -C "$root" --create --null --files-from=- |
-    tar -x -C "$scratch/control"
+  LEGION_E2E_COMPOSED_HARNESS_REVISION=$(git -C "$root" rev-parse --verify HEAD)
+  git -C "$root" archive "$LEGION_E2E_COMPOSED_HARNESS_REVISION" | tar -x -C "$scratch/control"
   (cd "$scratch/control" && bun install --frozen-lockfile) >"$evidence/control-bun-install.log" 2>&1 ||
     refuse_input "bun install in the control's copy failed; see $evidence/control-bun-install.log"
-  patch="$root/scripts/e2e/controls/composed-workflows/$control.patch"
+  patch="$scratch/control/scripts/e2e/controls/composed-workflows/$control.patch"
   cp "$patch" "$evidence/control.patch"
   git -C "$scratch/control" apply "$patch"
   export LEGION_E2E_COMPOSED_HARNESS_REVISION
-  LEGION_E2E_COMPOSED_HARNESS_REVISION=$(git -C "$root" rev-parse HEAD)
   status=0
   bash "$scratch/control/scripts/e2e/composed-workflows.sh" --cases "$control_case" --evidence-dir "$evidence/run" >"$evidence/control.log" 2>&1 || status=$?
   [[ "$status" -ne 0 ]] || refuse_input "control $control passed; its behavioral assertion did not fail"

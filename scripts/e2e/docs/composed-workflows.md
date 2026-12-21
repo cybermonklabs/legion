@@ -115,7 +115,9 @@ It changes no production source or generated code.
 It accepts only the two forms that producer can write, never owner/part or multi-task states.
 The reader case adds only `packages/daemon/internal/dispatch/composed_previous_reader_test.go` to the previous archive, after building its Dispatch.
 This overlay compiles that release's `PlanDocument` as a test binary.
-The controls apply one patch to a disposable copy of the checkout.
+The controls archive one `HEAD` commit and apply the patch from that archive.
+The control run's `producer-manifest.json` records that same revision.
+Commit source and patch changes before measuring a control: it does not copy working-tree edits or untracked files.
 `remove-issue` and `drop-client-issue` require the named reader assertion to fail.
 `exclusive-ownership`, `plan-before-start`, `silent-holder` and `live-manager` select the takeover case and require its named [assertion](control-patches.md#take-in-assertions) to fail.
 Neither a build failure nor a fixture failure satisfies a control.
