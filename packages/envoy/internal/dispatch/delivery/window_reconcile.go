@@ -909,7 +909,7 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, whole
 			repair_passes = case when $15 then 0 else merge_window_repositories.repair_passes + 1 end,
 			mergeable_unknown_reads = case when not $15 then merge_window_repositories.mergeable_unknown_reads
 				when not $17 then 0
-				when merge_window_repositories.mergeable_unknown_base is not distinct from $3 then merge_window_repositories.mergeable_unknown_reads + 1
+				when true then merge_window_repositories.mergeable_unknown_reads + 1 -- PLANTED FAULT: the count ignores its base
 				else 1 end,
 			mergeable_unknown_base = case when not $15 then merge_window_repositories.mergeable_unknown_base when $17 then $3 end,
 			code_owners_owed = case when $14 and merge_window_repositories.base_sha = $6 then false else merge_window_repositories.code_owners_owed end`,
