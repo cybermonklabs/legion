@@ -181,7 +181,7 @@ func holdReplacedHead(ctx context.Context, tx pgx.Tx, repo, sha string, replaced
 // latest activation, and false where no fact rule applies: before any activation and while
 // suspended (the lane's own gap touches every name), and at a head a backfill read covered.
 func (l laneState) cutoff() (time.Time, bool) {
-	if l.activatedAt == nil || l.op == contracts.LaneSuspend || l.covered {
+	if l.activatedAt == nil || l.op == contracts.LaneSuspend || l.covered || l.activation > 1 {
 		return time.Time{}, false
 	}
 	return l.activatedAt.Add(activationMargin), true
