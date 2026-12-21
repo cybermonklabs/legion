@@ -165,8 +165,8 @@ The runner uses that directory without creating one.
 The runner creates a private `tmp` directory there and sets `TMPDIR` to its path.
 After the command and its process group end, the runner removes the answer's working directory and its temporary files.
 It removes only direct `answer-*` directories under `engine/work` on the shared volume.
-A relay transfers input, output and exit status through the socket.
-When the daemon closes the relay connection, the runner stops the answering process group (`answerrunner.serveCommand`).
+A relay transfers input and output through the socket. On cancellation it asks the runner to stop that answer.
+Before starting the worker, the daemon requires the runner's confirmation that it reaped the same Oh My Pi child, identified by its process ID and kernel start time. The local relay's exit does not count.
 
 The runner checks its own cgroup memory every 500 ms and excludes inactive file cache from the amount it uses.
 At 90% of its own memory limit, the runner stops the answer process group with the most resident memory.
@@ -179,10 +179,9 @@ The kernel still enforces the runner's memory limit.
 
 At boot the daemon waits up to 60 seconds for the runner to answer.
 If it does not answer, the daemon logs `answers: off` with the reason and does not start the loop.
-A runner restart fails any answer whose process it interrupts.
-The daemon handles that exit as `omp_failed` rather than starting that answer again (`run.exited`).
-For a stopped agent that was not released, the loop posts a fault reply and sends the question to the controller.
-For a released agent, the normal wake rule applies.
+If the runner does not confirm the child's exit within 30 seconds, the daemon sends the original question to the controller and leaves the claim stopped. It does not post in the stopped agent's name.
+The daemon records the hold in PostgreSQL, so a daemon or runner restart cannot clear it. The held claim cannot start another answer. Only the controller's explicit resume of that claim clears the hold.
+Other claims whose runner exits are not in doubt can answer once the runner is ready again.
 
 A daemon in a Kubernetes pod needs `runner_socket` to offer the answer loop.
 Without it, the daemon starts no Oh My Pi for answers and reports `answers: off` with the reason.

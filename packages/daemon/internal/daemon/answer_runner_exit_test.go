@@ -2,7 +2,7 @@ package daemon
 
 import (
 	"context"
-	"encoding/binary"
+	wirebinary "encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -93,9 +93,9 @@ func TestRunnerCancellationPostgres(t *testing.T) {
 			loop, err := answerloop.New(answerloop.Config{
 				Project: "legion", Answers: cfg, Store: st, Envoy: notify.New(server.URL, "t"), Gate: gate,
 				Dispatch: dispatch.New(server.URL, dispatch.BearerTransport("t", nil)),
-				Issues: issueFacts{Repository: ghrepo.MustParse("acme/widgets")}, Tools: noTool{},
-				PassOn: controllerPassOn{pool: st.Pool(), records: records, now: time.Now, log: logger},
-				Decisions: routedDecisions{}, Answer: engine.Answer, Log: logger, Sweep: testwait.Poll,
+				Issues:   issueFacts{Repository: ghrepo.MustParse("acme/widgets")}, Tools: noTool{},
+				PassOn:    controllerPassOn{pool: st.Pool(), records: records, now: time.Now, log: logger},
+				Decisions: routedDecisions{}, Answer: engine.Answer, Now: time.Now, Log: logger, Sweep: testwait.Poll,
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -254,7 +254,7 @@ func copyRunnerFixtureFrames(dst io.Writer, src io.Reader, allow func(byte) bool
 		if _, err := dst.Write(header[:]); err != nil {
 			return
 		}
-		if _, err := io.CopyN(dst, src, int64(binary.BigEndian.Uint32(header[1:]))); err != nil {
+		if _, err := io.CopyN(dst, src, int64(wirebinary.BigEndian.Uint32(header[1:]))); err != nil {
 			return
 		}
 	}
