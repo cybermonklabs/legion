@@ -17,6 +17,11 @@
 # merge as v1-only-routes.txt is. Last, as comments, each pair of c8a44f97, or added after it,
 # that a later merge on main stopped answering, named on its line, taken out of the list at the
 # forward merge that brings it.
+#
+# A pair a pull request adds goes in a file of its own under v1-codes/ rather than here, and a pair
+# c8a44f97 never answered that /api/v1 may answer in one under v1-code-exceptions/ that says why
+# (TestV1CodesAreTheCodesOfC8a44f97 names each file), so two pull requests that each add a pair
+# share no line.
 ACCEPT_ALREADY_ACCEPTED 409
 ACCEPT_FAILED 409
 ACCEPT_FORBIDDEN 403

@@ -1,0 +1,2 @@
+v1 v2 LOGIN_CHANGED 409, v1 LOGIN_CHANGED 409	409	application/json	{}	{"code":"LOGIN_CHANGED","error":"m"}
+v2 v2 LOGIN_CHANGED 409, v1 LOGIN_CHANGED 409	409	application/json	{}	{"code":"LOGIN_CHANGED","error":"m"}

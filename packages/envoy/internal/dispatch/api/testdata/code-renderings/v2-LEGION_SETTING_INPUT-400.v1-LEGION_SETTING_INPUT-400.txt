@@ -1,0 +1,2 @@
+v1 v2 LEGION_SETTING_INPUT 400, v1 LEGION_SETTING_INPUT 400	400	application/json	{}	{"code":"LEGION_SETTING_INPUT","error":"m"}
+v2 v2 LEGION_SETTING_INPUT 400, v1 LEGION_SETTING_INPUT 400	400	application/json	{}	{"code":"LEGION_SETTING_INPUT","error":"m"}

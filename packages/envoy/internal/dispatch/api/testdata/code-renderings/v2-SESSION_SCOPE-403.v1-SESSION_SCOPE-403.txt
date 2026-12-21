@@ -1,0 +1,2 @@
+v1 v2 SESSION_SCOPE 403, v1 SESSION_SCOPE 403	403	application/json	{}	{"code":"SESSION_SCOPE","error":"m"}
+v2 v2 SESSION_SCOPE 403, v1 SESSION_SCOPE 403	403	application/json	{}	{"code":"SESSION_SCOPE","error":"m"}

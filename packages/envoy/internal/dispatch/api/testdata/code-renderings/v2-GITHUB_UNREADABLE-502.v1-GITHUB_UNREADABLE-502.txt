@@ -1,0 +1,2 @@
+v1 v2 GITHUB_UNREADABLE 502, v1 GITHUB_UNREADABLE 502	502	application/json	{}	{"code":"GITHUB_UNREADABLE","error":"m"}
+v2 v2 GITHUB_UNREADABLE 502, v1 GITHUB_UNREADABLE 502	502	application/json	{}	{"code":"GITHUB_UNREADABLE","error":"m"}

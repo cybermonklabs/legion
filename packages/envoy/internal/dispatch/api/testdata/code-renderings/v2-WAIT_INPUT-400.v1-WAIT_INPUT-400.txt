@@ -1,0 +1,2 @@
+v1 v2 WAIT_INPUT 400, v1 WAIT_INPUT 400	400	application/json	{}	{"code":"WAIT_INPUT","error":"m"}
+v2 v2 WAIT_INPUT 400, v1 WAIT_INPUT 400	400	application/json	{}	{"code":"WAIT_INPUT","error":"m"}

@@ -125,35 +125,66 @@ func TestTheServerCodesAreDeclared(t *testing.T) {
 	}
 }
 
-// A name a server or a frame code carries names one code: no other declared code answers it under
-// either version, and no two such codes share it, so a client that reads a name reads one meaning.
-func TestAServerOrFrameNameIsNoOtherCodes(t *testing.T) {
-	t.Parallel()
+// sharedServerNames are the names two server codes carry on purpose, each with why.
+var sharedServerNames = map[string]string{
+	"GITHUB_LINK_FAILED": "one name the GitHub link answered at two statuses, 500 for a link it could not record and " +
+		"502 for a GitHub that did not answer, and a refusal off the API keeps its bytes",
+}
+
+// serverNameClashes names each server or frame code of codes whose name an API code answers under
+// either version, or another server or frame code carries but for sharedServerNames, and each name
+// sharedServerNames admits that fewer than two codes carry.
+func serverNameClashes(codes []Code) []string {
 	owners := make(map[string]Code)
-	for _, code := range All() {
+	for _, code := range codes {
 		for _, name := range []string{code.Name(), code.V1Name()} {
 			if name != "" {
 				owners[name] = code
 			}
 		}
 	}
+	var clashes []string
 	seen := make(map[string]Code)
-	for _, code := range All() {
+	carriers := make(map[string]int)
+	for _, code := range codes {
 		name := code.ServerName() + code.FrameName()
 		if name == "" {
 			continue
 		}
-		if other, taken := seen[name]; taken {
-			t.Errorf("%s names %s, which %s names too", code, name, other)
+		carriers[name]++
+		if other, taken := seen[name]; taken && sharedServerNames[name] == "" {
+			clashes = append(clashes, fmt.Sprintf("%s names %s, which %s names too", code, name, other))
 		}
 		seen[name] = code
 		if other, taken := owners[name]; taken {
-			t.Errorf("%s names %s, which the API code %s answers", code, name, other)
+			clashes = append(clashes, fmt.Sprintf("%s names %s, which the API code %s answers", code, name, other))
 		}
 	}
-	if len(seen) != 26 {
-		t.Errorf("All() holds %d server and frame codes, want the 24 server and 2 frame codes", len(seen))
+	for name, why := range sharedServerNames {
+		if carriers[name] < 2 {
+			clashes = append(clashes, fmt.Sprintf("sharedServerNames admits %s (%s), which %d server or frame code carries", name, why, carriers[name]))
+		}
 	}
+	return clashes
+}
+
+// A name a server or a frame code carries names one code: no other declared code answers it under
+// either version, and no two such codes share it but where sharedServerNames says why, so a client
+// that reads a name reads one meaning.
+func TestAServerOrFrameNameIsNoOtherCodes(t *testing.T) {
+	t.Parallel()
+	for _, clash := range serverNameClashes(All()) {
+		t.Error(clash)
+	}
+	t.Run("a second code of a name, or an API code's name, fails it", func(t *testing.T) {
+		scratch := []Code{
+			{kind: serverKind, otherName: SigninFailed.ServerName(), otherStatus: http.StatusInternalServerError},
+			{kind: frameKind, otherName: IssueNotFound.Name()},
+		}
+		if clashes := serverNameClashes(append(All(), scratch...)); len(clashes) != 2 {
+			t.Fatalf("a scratch server code SIGNIN_FAILED 500 and a scratch frame code ISSUE_NOT_FOUND: clashes %q, want two", clashes)
+		}
+	})
 }
 
 func TestARelayedCodeIsMadeAtTheCallAndDeclaredNowhere(t *testing.T) {

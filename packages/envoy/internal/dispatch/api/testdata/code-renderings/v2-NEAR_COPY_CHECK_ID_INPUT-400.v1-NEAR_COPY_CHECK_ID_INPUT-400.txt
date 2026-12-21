@@ -1,0 +1,2 @@
+v1 v2 NEAR_COPY_CHECK_ID_INPUT 400, v1 NEAR_COPY_CHECK_ID_INPUT 400	400	application/json	{}	{"code":"NEAR_COPY_CHECK_ID_INPUT","error":"m"}
+v2 v2 NEAR_COPY_CHECK_ID_INPUT 400, v1 NEAR_COPY_CHECK_ID_INPUT 400	400	application/json	{}	{"code":"NEAR_COPY_CHECK_ID_INPUT","error":"m"}

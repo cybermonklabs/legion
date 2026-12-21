@@ -1,0 +1,2 @@
+v1 v2 SESSION_IN_GROUP 409, v1 SESSION_IN_GROUP 409	409	application/json	{}	{"code":"SESSION_IN_GROUP","error":"m"}
+v2 v2 SESSION_IN_GROUP 409, v1 SESSION_IN_GROUP 409	409	application/json	{}	{"code":"SESSION_IN_GROUP","error":"m"}

@@ -1,0 +1,2 @@
+v1 v2 PRIORITY_EXISTS 409, v1 PRIORITY_EXISTS 409	409	application/json	{}	{"code":"PRIORITY_EXISTS","error":"m"}
+v2 v2 PRIORITY_EXISTS 409, v1 PRIORITY_EXISTS 409	409	application/json	{}	{"code":"PRIORITY_EXISTS","error":"m"}

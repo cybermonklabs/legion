@@ -1,0 +1,2 @@
+v1 v2 IDENTITY_ERROR 500, v1 IDENTITY_ERROR 500	500	application/json	{}	{"code":"IDENTITY_ERROR","error":"m"}
+v2 v2 IDENTITY_ERROR 500, v1 IDENTITY_ERROR 500	500	application/json	{}	{"code":"IDENTITY_ERROR","error":"m"}

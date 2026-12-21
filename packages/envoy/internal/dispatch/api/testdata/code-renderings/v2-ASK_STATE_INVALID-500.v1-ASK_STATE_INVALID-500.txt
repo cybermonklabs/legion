@@ -1,0 +1,2 @@
+v1 v2 ASK_STATE_INVALID 500, v1 ASK_STATE_INVALID 500	500	application/json	{}	{"code":"ASK_STATE_INVALID","error":"m"}
+v2 v2 ASK_STATE_INVALID 500, v1 ASK_STATE_INVALID 500	500	application/json	{}	{"code":"ASK_STATE_INVALID","error":"m"}

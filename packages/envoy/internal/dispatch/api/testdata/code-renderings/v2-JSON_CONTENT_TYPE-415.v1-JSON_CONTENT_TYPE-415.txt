@@ -1,0 +1,2 @@
+v1 v2 JSON_CONTENT_TYPE 415, v1 JSON_CONTENT_TYPE 415	415	application/json	{}	{"code":"JSON_CONTENT_TYPE","error":"m"}
+v2 v2 JSON_CONTENT_TYPE 415, v1 JSON_CONTENT_TYPE 415	415	application/json	{}	{"code":"JSON_CONTENT_TYPE","error":"m"}

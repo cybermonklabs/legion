@@ -1,0 +1,2 @@
+v1 v2 POSSIBLE_DUPLICATE 409, v1 POSSIBLE_DUPLICATE 409	409	application/json	{}	{"code":"POSSIBLE_DUPLICATE","error":"m"}
+v2 v2 POSSIBLE_DUPLICATE 409, v1 POSSIBLE_DUPLICATE 409	409	application/json	{}	{"code":"POSSIBLE_DUPLICATE","error":"m"}

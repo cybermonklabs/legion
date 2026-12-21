@@ -1,0 +1,2 @@
+v1 v2 ARTIFACT_PRIMARY 400, v1 ARTIFACT_PRIMARY 400	400	application/json	{}	{"code":"ARTIFACT_PRIMARY","error":"m"}
+v2 v2 ARTIFACT_PRIMARY 400, v1 ARTIFACT_PRIMARY 400	400	application/json	{}	{"code":"ARTIFACT_PRIMARY","error":"m"}

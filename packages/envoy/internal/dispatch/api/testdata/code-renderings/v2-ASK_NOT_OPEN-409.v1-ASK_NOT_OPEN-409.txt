@@ -1,0 +1,2 @@
+v1 v2 ASK_NOT_OPEN 409, v1 ASK_NOT_OPEN 409	409	application/json	{}	{"code":"ASK_NOT_OPEN","error":"m"}
+v2 v2 ASK_NOT_OPEN 409, v1 ASK_NOT_OPEN 409	409	application/json	{}	{"code":"ASK_NOT_OPEN","error":"m"}

@@ -1,0 +1,2 @@
+v1 v2 CHECK_AMBIGUOUS 409, v1 CHECK_AMBIGUOUS 409	409	application/json	{}	{"code":"CHECK_AMBIGUOUS","error":"m"}
+v2 v2 CHECK_AMBIGUOUS 409, v1 CHECK_AMBIGUOUS 409	409	application/json	{}	{"code":"CHECK_AMBIGUOUS","error":"m"}

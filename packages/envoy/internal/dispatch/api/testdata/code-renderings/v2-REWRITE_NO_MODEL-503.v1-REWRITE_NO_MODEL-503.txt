@@ -1,0 +1,2 @@
+v1 v2 REWRITE_NO_MODEL 503, v1 REWRITE_NO_MODEL 503	503	application/json	{}	{"code":"REWRITE_NO_MODEL","error":"m"}
+v2 v2 REWRITE_NO_MODEL 503, v1 REWRITE_NO_MODEL 503	503	application/json	{}	{"code":"REWRITE_NO_MODEL","error":"m"}

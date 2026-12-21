@@ -1,0 +1,2 @@
+v1 v2 STEP_OTHER_ISSUE 409, v1 STEP_OTHER_ISSUE 409	409	application/json	{}	{"code":"STEP_OTHER_ISSUE","error":"m"}
+v2 v2 STEP_OTHER_ISSUE 409, v1 STEP_OTHER_ISSUE 409	409	application/json	{}	{"code":"STEP_OTHER_ISSUE","error":"m"}

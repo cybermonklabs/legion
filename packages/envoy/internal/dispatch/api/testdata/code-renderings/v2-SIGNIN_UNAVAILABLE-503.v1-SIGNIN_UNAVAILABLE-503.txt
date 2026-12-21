@@ -1,0 +1,2 @@
+v1 v2 SIGNIN_UNAVAILABLE 503, v1 SIGNIN_UNAVAILABLE 503	503	application/json	{}	{"code":"SIGNIN_UNAVAILABLE","error":"m"}
+v2 v2 SIGNIN_UNAVAILABLE 503, v1 SIGNIN_UNAVAILABLE 503	503	application/json	{}	{"code":"SIGNIN_UNAVAILABLE","error":"m"}

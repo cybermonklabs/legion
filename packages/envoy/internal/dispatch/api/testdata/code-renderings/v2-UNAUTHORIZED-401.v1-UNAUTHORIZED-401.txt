@@ -1,0 +1,2 @@
+v1 v2 UNAUTHORIZED 401, v1 UNAUTHORIZED 401	401	application/json	{}	{"code":"UNAUTHORIZED","error":"m"}
+v2 v2 UNAUTHORIZED 401, v1 UNAUTHORIZED 401	401	application/json	{}	{"code":"UNAUTHORIZED","error":"m"}

@@ -1,0 +1,2 @@
+v1 v2 FOREIGN_CHILD_OPEN 409, v1 FOREIGN_CHILD_OPEN 409	409	application/json	{}	{"code":"FOREIGN_CHILD_OPEN","error":"m"}
+v2 v2 FOREIGN_CHILD_OPEN 409, v1 FOREIGN_CHILD_OPEN 409	409	application/json	{}	{"code":"FOREIGN_CHILD_OPEN","error":"m"}

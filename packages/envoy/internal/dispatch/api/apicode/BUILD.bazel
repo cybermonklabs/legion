@@ -2,27 +2,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "apicode",
-    srcs = [
-        "codes.go",
-        "conditions.go",
-        "csp_report_invalid_code.go",
-        "csp_report_too_large_code.go",
-        "csp_report_type_unsupported_code.go",
-        "csp_reports_rate_limited_code.go",
-        "github_app_not_installed_code.go",
-        "github_link_ended_code.go",
-        "github_link_failed_code.go",
-        "github_link_outcome_unknown_code.go",
-        "github_link_params_invalid_code.go",
-        "github_link_person_changed_code.go",
-        "github_link_refused_code.go",
-        "github_link_start_failed_code.go",
-        "github_link_state_invalid_code.go",
-        "github_link_unanswered_code.go",
-        "github_link_unconfigured_code.go",
-        "rum_disabled_code.go",
-        "rum_intake_unavailable_code.go",
-    ],
+    srcs = glob(["*.go"], exclude = ["*_test.go"]),  # keep
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/apicode",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = ["//packages/envoy/internal/contracts"],
@@ -30,9 +10,6 @@ go_library(
 
 go_test(
     name = "apicode_test",
-    srcs = [
-        "codes_test.go",
-        "server_codes_test.go",
-    ],
+    srcs = glob(["*_test.go"]),  # keep
     embed = [":apicode"],
 )

@@ -1,0 +1,2 @@
+v1 v2 STATUS_WRITE_INPUT 400, v1 STATUS_WRITE_INPUT 400	400	application/json	{}	{"code":"STATUS_WRITE_INPUT","error":"m"}
+v2 v2 STATUS_WRITE_INPUT 400, v1 STATUS_WRITE_INPUT 400	400	application/json	{}	{"code":"STATUS_WRITE_INPUT","error":"m"}

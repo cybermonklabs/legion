@@ -6,6 +6,22 @@ import (
 	"testing"
 )
 
+// All lists the codes by String, so the order Go initializes the files that declare them in does
+// not reach a reader, and a code a change adds needs no line beside another code's.
+func TestAllIsSortedByCode(t *testing.T) {
+	t.Parallel()
+	codes := All()
+	for i := 1; i < len(codes); i++ {
+		if codes[i-1].String() >= codes[i].String() {
+			t.Errorf("All() lists %s before %s", codes[i-1], codes[i])
+		}
+	}
+	codes[0] = Code{}
+	if All()[0].IsZero() {
+		t.Error("All() handed out its own slice: a caller's write changed the codes the next caller reads")
+	}
+}
+
 // v2NameClashes names each v2 name two of codes answer at two statuses.
 func v2NameClashes(codes []Code) []string {
 	var clashes []string

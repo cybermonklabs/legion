@@ -1,0 +1,2 @@
+v1 v2 STEP_WRITER 403, v1 STEP_WRITER 403	403	application/json	{}	{"code":"STEP_WRITER","error":"m"}
+v2 v2 STEP_WRITER 403, v1 STEP_WRITER 403	403	application/json	{}	{"code":"STEP_WRITER","error":"m"}

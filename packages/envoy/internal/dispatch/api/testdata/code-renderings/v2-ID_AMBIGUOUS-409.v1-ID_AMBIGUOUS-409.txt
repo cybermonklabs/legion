@@ -1,0 +1,2 @@
+v1 v2 ID_AMBIGUOUS 409, v1 ID_AMBIGUOUS 409	409	application/json	{}	{"code":"ID_AMBIGUOUS","error":"m"}
+v2 v2 ID_AMBIGUOUS 409, v1 ID_AMBIGUOUS 409	409	application/json	{}	{"code":"ID_AMBIGUOUS","error":"m"}

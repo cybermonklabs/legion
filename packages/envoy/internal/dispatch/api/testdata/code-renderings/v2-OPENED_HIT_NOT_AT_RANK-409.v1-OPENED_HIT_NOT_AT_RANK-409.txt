@@ -1,0 +1,2 @@
+v1 v2 OPENED_HIT_NOT_AT_RANK 409, v1 OPENED_HIT_NOT_AT_RANK 409	409	application/json	{}	{"code":"OPENED_HIT_NOT_AT_RANK","error":"m"}
+v2 v2 OPENED_HIT_NOT_AT_RANK 409, v1 OPENED_HIT_NOT_AT_RANK 409	409	application/json	{}	{"code":"OPENED_HIT_NOT_AT_RANK","error":"m"}

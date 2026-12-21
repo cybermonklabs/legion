@@ -1,0 +1,2 @@
+v1 v2 OIDC_TOKEN_INVALID 401, v1 OIDC_TOKEN_INVALID 401	401	application/json	{}	{"code":"OIDC_TOKEN_INVALID","error":"m"}
+v2 v2 OIDC_TOKEN_INVALID 401, v1 OIDC_TOKEN_INVALID 401	401	application/json	{}	{"code":"OIDC_TOKEN_INVALID","error":"m"}

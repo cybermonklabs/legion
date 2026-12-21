@@ -17,12 +17,24 @@
 // another system answered and Dispatch passes on (Relayed): it is made at the call that relays it,
 // from text this package never saw, so it is not in All, and a writer judges its shape
 // (IsValidCodeShape) before it writes it.
+//
+// To add a code, declare it in a file of its own named for its name in lower case, as
+// signin_failed_code.go declares SigninFailed, with its doc comment and each condition the change
+// adds for it. All sorts the codes and the BUILD file lists no file, so the code takes no line
+// beside another's. A code /api/v1 answers lists its pair in a file of the api package's
+// testdata/v1-codes/, or names it, with why, in one of testdata/v1-code-exceptions/ as
+// v1CodeExceptions does; TestV1CodesAreTheCodesOfC8a44f97 names the file. Each code an API version
+// answers keeps its rendered bytes in a file of testdata/code-renderings/, which
+// TestEachCodeKeepsItsRenderedBytes writes under -updateRefusalGoldens. Two changes that each add a
+// code then share no line.
 package apicode
 
 import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
+	"sync"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 )
@@ -191,11 +203,18 @@ func (c Code) String() string {
 	return fmt.Sprintf("v2 %s, v1 %s", pair(c.name, c.status), pair(c.v1Name, c.v1Status))
 }
 
-// all is the codes this file declares, in declaration order.
+// all is every code the package declares, in the order Go initializes the files that declare
+// them, which no reader may depend on.
 var all []Code
 
-// All is the codes the API can answer, in declaration order.
-func All() []Code { return slices.Clone(all) }
+// sortedCodes is all sorted by String. It sorts on the first read, after every file's
+// declarations ran.
+var sortedCodes = sync.OnceValue(func() []Code {
+	return slices.SortedFunc(slices.Values(all), func(a, b Code) int { return strings.Compare(a.String(), b.String()) })
+})
+
+// All is the codes the API can answer, sorted by String.
+func All() []Code { return slices.Clone(sortedCodes()) }
 
 func declare(c Code) Code {
 	all = append(all, c)
@@ -227,12 +246,18 @@ func statusFromCall(name string) Code {
 	return declare(Code{name: name, v1Name: name, fromCall: true})
 }
 
-// server is a code answered off the API under one name and one status whatever the version.
+// server is a code answered off the API under one name and one status whatever the version
+// (ServerName, ServerStatus), such as a refusal of the router's /auth routes, its dashboard files
+// or its dev sign-in, one of the GitHub proxy's own, whose every other answer is GitHub's, passed
+// through, or one of a test hook's beside TestHookFailed and StreamUnavailable, which both versions
+// answer. No API version answers a server code, so InV1 and InV2 are false for each, and the v1
+// list, the v2 code list and the OpenAPI document do not hold it.
 func server(name string, status int) Code {
 	return declare(Code{kind: serverKind, otherName: name, otherStatus: status})
 }
 
-// frame is the name of a live-socket frame, which carries no status.
+// frame is the name a live socket's error frame carries. A frame has no status, and no HTTP writer
+// answers one (InV1 and InV2 are false, and a writer given a frame code answers 500 INTERNAL).
 func frame(name string) Code {
 	return declare(Code{kind: frameKind, otherName: name})
 }
@@ -1383,86 +1408,4 @@ var (
 	// oldest window an answers read renders. The caller reads the whole list again, which answers
 	// a cursor of its own. The ?after= read is one a merge on main added after /api/v2's freeze.
 	AnswersCursorStale = v1Only("ANSWERS_CURSOR_STALE", http.StatusConflict)
-)
-
-// The server codes: the refusals written off the API, under one name and one status whatever the
-// version (ServerName, ServerStatus). No API version answers them, so InV1 and InV2 are false for
-// each, and the v1 list, the v2 code list and the OpenAPI document do not hold them. The router's
-// /auth routes, its dashboard files and its dev sign-in answer the first group; the GitHub proxy
-// answers the second, and the test hooks the third.
-var (
-	// SigninStartFailed is a sign-in /auth/start could not open: no random state or nonce, or a
-	// state cookie that could not be signed.
-	SigninStartFailed = server("SIGNIN_START_FAILED", http.StatusInternalServerError)
-	// AuthParamsInvalid is an /auth/callback that carries the issuer's error, lacks a code or a
-	// state, or carries a code longer than oidc.MaxCallbackCode.
-	AuthParamsInvalid = server("AUTH_PARAMS_INVALID", http.StatusBadRequest)
-	// AuthStateInvalid is an /auth/callback with no state cookie, or one that does not verify, has
-	// lapsed, or names another sign-in's state.
-	AuthStateInvalid = server("AUTH_STATE_INVALID", http.StatusBadRequest)
-	// SigninFailed is a code exchange the token endpoint answered with a 4xx, a 3xx, or a 2xx that
-	// names an error or holds no token; one that meets an issuer this process has not discovered,
-	// or that the endpoint could not answer, is SigninUnavailable.
-	SigninFailed = server("SIGNIN_FAILED", http.StatusBadGateway)
-	// SigninRecordFailed is a sign-in whose person could not be recorded or read back.
-	SigninRecordFailed = server("SIGNIN_RECORD_FAILED", http.StatusInternalServerError)
-	// SessionFailed is a session generation that could not be ensured or revoked.
-	SessionFailed = server("SESSION_FAILED", http.StatusInternalServerError)
-	// SigninSuperseded is a sign-in that another Google account's sign-in to the same address
-	// replaced while it was in flight.
-	SigninSuperseded = server("SIGNIN_SUPERSEDED", http.StatusConflict)
-	// SigninUnconfigured is a sign-in on a server whose sign-in issuer is not configured.
-	SigninUnconfigured = server("SIGNIN_UNCONFIGURED", http.StatusServiceUnavailable)
-	// EventHeadUnavailable says that no event id is proven final yet, which the page asks again
-	// for; EventHeadReadFailed is the event log's head that could not be read at all, which the
-	// page retries on its bounded rule.
-	EventHeadUnavailable = server("EVENT_HEAD_UNAVAILABLE", http.StatusServiceUnavailable)
-	EventHeadReadFailed  = server("EVENT_HEAD_READ_FAILED", http.StatusServiceUnavailable)
-	// DevSigninForbidden is a dev sign-in request from a peer that is not loopback or that carries
-	// a forwarding header; DevSigninInput is one without a login or with a next that names no page
-	// of the dashboard's origin.
-	DevSigninForbidden = server("DEV_SIGNIN_FORBIDDEN", http.StatusForbidden)
-	DevSigninInput     = server("DEV_SIGNIN_INPUT", http.StatusBadRequest)
-	// DashboardNotBuilt is a dashboard path on a server with no dashboard build to serve.
-	DashboardNotBuilt = server("DASHBOARD_NOT_BUILT", http.StatusNotFound)
-	// StaticNotFound is a file path no build holds, here or in the asset store.
-	StaticNotFound = server("STATIC_NOT_FOUND", http.StatusNotFound)
-	// StaticReadFailed is a dashboard file the filesystem failed to stat or read.
-	StaticReadFailed = server("STATIC_READ_FAILED", http.StatusInternalServerError)
-	// AssetStoreUnavailable is an asset store read that failed.
-	AssetStoreUnavailable = server("ASSET_STORE_UNAVAILABLE", http.StatusBadGateway)
-	// AssetStoreBusy is a retained asset refused at the memory cap or past its fetch bound.
-	AssetStoreBusy = server("ASSET_STORE_BUSY", http.StatusServiceUnavailable)
-
-	// The GitHub proxy's own refusals; any other answer of the proxy is GitHub's, passed through.
-	//
-	// MethodNotAllowed is a method the proxy does not take.
-	MethodNotAllowed = server("METHOD_NOT_ALLOWED", http.StatusMethodNotAllowed)
-	// GitHubPathRefused is a GitHub path the proxy does not serve.
-	GitHubPathRefused = server("GITHUB_PATH_REFUSED", http.StatusNotFound)
-	// GitHubTokenUnavailable is an installation token the proxy could not mint.
-	GitHubTokenUnavailable = server("GITHUB_TOKEN_UNAVAILABLE", http.StatusServiceUnavailable)
-	// GitHubUpstream is a read of GitHub that failed or that GitHub's answer could not serve.
-	GitHubUpstream = server("GITHUB_UPSTREAM", http.StatusBadGateway)
-	// GitHubRateLimited is a read GitHub refused for its rate limit.
-	GitHubRateLimited = server("GITHUB_RATE_LIMITED", http.StatusServiceUnavailable)
-
-	// The test hooks' refusals, beside TestHookFailed and StreamUnavailable, which both versions
-	// answer.
-	//
-	// TestHookTimeout is a test hook call whose time ran out before every acknowledgement came;
-	// TestHookUnavailable is one the database refused.
-	TestHookTimeout     = server("TEST_HOOK_TIMEOUT", http.StatusGatewayTimeout)
-	TestHookUnavailable = server("TEST_HOOK_UNAVAILABLE", http.StatusServiceUnavailable)
-)
-
-// The frame codes: the names the live socket's error frames carry. A frame has no status, and no
-// HTTP writer answers one (InV1 and InV2 are false, and a writer given a frame code answers 500
-// INTERNAL).
-var (
-	// InvalidFrame is a frame the live socket cannot read: a view of no known shape, or a resume
-	// seq that is not a decimal change position.
-	InvalidFrame = frame("INVALID_FRAME")
-	// TooManySubscriptions is a subscription past the socket's bound.
-	TooManySubscriptions = frame("TOO_MANY_SUBSCRIPTIONS")
 )

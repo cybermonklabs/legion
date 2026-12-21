@@ -1,0 +1,2 @@
+v1 v2 ANCHOR_ORPHANED 409, v1 ANCHOR_ORPHANED 409	409	application/json	{}	{"code":"ANCHOR_ORPHANED","error":"m"}
+v2 v2 ANCHOR_ORPHANED 409, v1 ANCHOR_ORPHANED 409	409	application/json	{}	{"code":"ANCHOR_ORPHANED","error":"m"}

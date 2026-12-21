@@ -1,0 +1,2 @@
+v1 v2 READ_ONLY_TOKEN 403, v1 READ_ONLY_TOKEN 403	403	application/json	{}	{"code":"READ_ONLY_TOKEN","error":"m"}
+v2 v2 READ_ONLY_TOKEN 403, v1 READ_ONLY_TOKEN 403	403	application/json	{}	{"code":"READ_ONLY_TOKEN","error":"m"}

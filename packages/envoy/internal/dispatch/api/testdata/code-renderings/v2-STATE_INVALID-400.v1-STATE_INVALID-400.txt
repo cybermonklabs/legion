@@ -1,0 +1,2 @@
+v1 v2 STATE_INVALID 400, v1 STATE_INVALID 400	400	application/json	{}	{"code":"STATE_INVALID","error":"m"}
+v2 v2 STATE_INVALID 400, v1 STATE_INVALID 400	400	application/json	{}	{"code":"STATE_INVALID","error":"m"}

@@ -1,0 +1,2 @@
+v1 v2 LENS_KIND_REQUIRED 400, v1 LENS_KIND_REQUIRED 400	400	application/json	{}	{"code":"LENS_KIND_REQUIRED","error":"m"}
+v2 v2 LENS_KIND_REQUIRED 400, v1 LENS_KIND_REQUIRED 400	400	application/json	{}	{"code":"LENS_KIND_REQUIRED","error":"m"}

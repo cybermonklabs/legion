@@ -1,0 +1,2 @@
+v1 v2 INVALID_KEEP 400, v1 INVALID_KEEP 400	400	application/json	{}	{"code":"INVALID_KEEP","error":"m"}
+v2 v2 INVALID_KEEP 400, v1 INVALID_KEEP 400	400	application/json	{}	{"code":"INVALID_KEEP","error":"m"}

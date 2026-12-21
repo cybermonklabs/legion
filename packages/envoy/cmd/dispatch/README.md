@@ -147,11 +147,11 @@ Each later type migration's header names its own change.
 
 ## [Input errors](../../../../docs/site/src/content/docs/dispatch/server/api-errors.md)
 
-Every code is declared in [`apicode/codes.go`](../../internal/dispatch/api/apicode/codes.go), and a code that needs more than its name has a doc comment there.
+Every code is declared in the package [`apicode`](../../internal/dispatch/api/apicode/), in `codes.go` or in a file of the code's own, and a code that needs more than its name has a doc comment at its declaration.
 
 ## [Document errors](../../../../docs/site/src/content/docs/dispatch/server/api-errors.md)
 
-Every code is declared in [`apicode/codes.go`](../../internal/dispatch/api/apicode/codes.go), and a code that needs more than its name has a doc comment there.
+Every code is declared in the package [`apicode`](../../internal/dispatch/api/apicode/), in `codes.go` or in a file of the code's own, and a code that needs more than its name has a doc comment at its declaration.
 
 ### [A block of a document whose block index is owed](../../internal/dispatch/api/apicode/codes.go)
 
@@ -159,7 +159,7 @@ The doc comment of `BlockIndexOwed` holds these answers.
 
 ## [Comment errors](../../../../docs/site/src/content/docs/dispatch/server/api-errors.md)
 
-Every code is declared in [`apicode/codes.go`](../../internal/dispatch/api/apicode/codes.go), and a code that needs more than its name has a doc comment there.
+Every code is declared in the package [`apicode`](../../internal/dispatch/api/apicode/), in `codes.go` or in a file of the code's own, and a code that needs more than its name has a doc comment at its declaration.
 
 ## Build and run
 

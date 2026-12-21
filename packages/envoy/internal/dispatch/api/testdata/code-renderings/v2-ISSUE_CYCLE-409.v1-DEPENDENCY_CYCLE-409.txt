@@ -1,0 +1,2 @@
+v1 v2 ISSUE_CYCLE 409, v1 DEPENDENCY_CYCLE 409	409	application/json	{}	{"code":"DEPENDENCY_CYCLE","error":"m"}
+v2 v2 ISSUE_CYCLE 409, v1 DEPENDENCY_CYCLE 409	409	application/json	{}	{"code":"ISSUE_CYCLE","error":"m"}
