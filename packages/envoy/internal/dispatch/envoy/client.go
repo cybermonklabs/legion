@@ -1085,7 +1085,7 @@ func (c *Client) readSessionInfo(ctx context.Context, sessionID, include string)
 		if err := json.NewDecoder(response.Body).Decode(&refusal); err != nil {
 			return listenerwire.SessionInfo{}, lookupNotFoundError{}
 		}
-		return listenerwire.SessionInfo{}, lookupNotFoundError{handoff: refusal.Handoff}
+		return listenerwire.SessionInfo{}, lookupNotFoundError{}
 	case http.StatusBadRequest, http.StatusRequestEntityTooLarge:
 		return listenerwire.SessionInfo{}, ErrNotFound
 	default:
