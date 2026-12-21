@@ -621,7 +621,7 @@ theorem oweCarriedReruns_of_none (st : Stepping)
       rfl
     · split
       · rfl
-      · rw [if_pos (by simp [hs])]
+      · rw [if_pos (by left; rwa [← List.getD_eq_getElem?_getD])]
   unfold oweCarriedReruns
   generalize List.range st.s.tasks.length = l
   induction l with

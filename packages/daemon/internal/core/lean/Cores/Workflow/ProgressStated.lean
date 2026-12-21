@@ -68,8 +68,9 @@ named, and every core event keeps each part they load (`Progress.lean` cites the
   only a task that merges nothing (`doneState`, Go `core/workflow/attest.go:777-782` at c4ff4dda), and a plan version
   that would give the merge to a passed task is refused (`mergeMovedToPassed`, `workflow/plan_given.go:438-450` on
   main). LEGION's yes 2026-12-21 04:46Z; backed by `TestAVersionThatGivesTheMergeToAPassedTaskIsRefused`
-  (`workflow/plan_merge_passed_test.go`, failing with `mergeMovedToPassed` removed) and a core test that a merging task
-  past its last place is done, not passed (failing with `doneState`'s `!Merges` removed; CoreDeletions-2 names it). -/
+  (`workflow/plan_merge_passed_test.go:25`; red daemon-go-2fkn8 with `mergeMovedToPassed` removed, green
+  daemon-go-zkcdb) and `TestAMergingTaskPastItsLastPlaceIsDoneNotPassed` (`core/workflow/done_state_test.go` at
+  20f9ea3c; red daemon-go-6r7xq with `doneState`'s `!Merges` removed, green daemon-go-zkcdb). -/
 def ContractL (s : State) : Prop :=
   Rows.Contract s ∧ s.runningAgentsKnown = true ∧ 0 ≤ s.lastEffect ∧ NeedsAcyclic s ∧
     (OneMerge s ∧ RerunPlaces s ∧ OwesFresh s ∧ WaitsOnePerTask s ∧ RerunsAtMerge s ∧ PassedMergesNothing s) ∧
