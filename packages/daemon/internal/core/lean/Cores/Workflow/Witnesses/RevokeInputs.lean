@@ -94,7 +94,7 @@ def allOnMainOut : State × List Effect := step allOnMain (NewReport 200 tReport
 
 theorem all_on_main_refused :
     AttestRefused allOnMain tReport ∧
-    AttestRules.attestCode allOnMain (Case.task allOnMain tReport) (Case.row allOnMain tReport)
+    AttestRules.attestCode allOnMain (Case.task allOnMain tReport) (Case.attestingRow allOnMain tReport)
       (Case.entry allOnMain tReport) tReport (Case.current allOnMain tReport) (Case.late allOnMain tReport) =
       "FAILED_INPUTS_ON_MAIN" ∧
     allOnMainOut.1 = { allOnMain with lastEffect := allOnMain.lastEffect + 1 } ∧
@@ -106,8 +106,8 @@ theorem all_on_main_refused :
 /-- The same refusal read through `onMain_refused`, which holds of every state: nothing changes but the allocator. -/
 theorem all_on_main_refused_rule : Refused allOnMain 409 "FAILED_INPUTS_ON_MAIN" (report allOnMain 200 tReport) := by
   obtain ⟨hA, hc, -⟩ := all_on_main_refused
-  obtain ⟨hJ, hcl, hl, hR, hF, -⟩ := hA
-  exact onMain_refused hJ hcl hl hR hF hc
+  obtain ⟨hJ, hcl, hl, hg, hR, hF, hb, -⟩ := hA
+  simpa only [hg, hb] using onMain_refused (t := 200) hJ hcl hl hR hF hc
 
 /-- `a`'s implementer passes at `a2` after `done_input_revoked`. -/
 def aPass : Report := { (default : Report) with

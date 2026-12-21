@@ -665,10 +665,55 @@ theorem KeepsDone.enterReady {a x : Stepping} {t : Task} {step : LineStep} {clai
   repeat' kd_step
   all_goals exact ht
 
-/-- S3: telling the merger writes no task. -/
-theorem KeepsDone.tellMerger {a x : Stepping} {ti : Nat} (h : KeepsDone a x) : KeepsDone a (tellMerger x ti) := by
-  ok_unfold [Workflow.tellMerger]
+theorem KeepsDone.withdrawAgentWaits {a x : Stepping} {which : AgentWaiter → Bool} {by_ : Core.Withdrawal}
+    (h : KeepsDone a x) : KeepsDone a (withdrawAgentWaits x which by_) := by
+  ok_unfold [Workflow.withdrawAgentWaits]
   repeat' kd_step
+
+theorem KeepsDone.supersedeReruns {a x : Stepping} {t : Task} (h : KeepsDone a x) :
+    KeepsDone a (supersedeReruns x t) := by
+  ok_unfold [Workflow.supersedeReruns]
+  repeat' kd_step
+
+theorem KeepsDone.rerunAgain {a x : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
+    (h : KeepsDone a x) : KeepsDone a (rerunAgain x ti why stale newCommit) := by
+  ok_unfold [Workflow.rerunAgain]
+  repeat' kd_step
+
+theorem KeepsDone.carryLegacyApproval {a x : Stepping} {ti : Nat} {head : String} {discarded : Bool}
+    (h : KeepsDone a x) : KeepsDone a (carryLegacyApproval x ti head discarded) := by
+  ok_unfold [Workflow.carryLegacyApproval]
+  repeat' kd_step
+
+theorem KeepsDone.discardUnbackedApproval {a x : Stepping} {t : Task} (h : KeepsDone a x) :
+    KeepsDone a (discardUnbackedApproval x t).2 := by
+  unfold Workflow.discardUnbackedApproval
+  split
+  · exact h
+  · exact KeepsDone.mk h rfl rfl rfl
+
+theorem KeepsDone.checkMergerApproval {a x : Stepping} {ti : Nat} (h : KeepsDone a x) :
+    KeepsDone a (checkMergerApproval x ti).2 := by
+  unfold Workflow.checkMergerApproval
+  dsimp only
+  split
+  · have hd := KeepsDone.discardUnbackedApproval (t := x.s.tasks.getD ti default) h
+    generalize discardUnbackedApproval x (x.s.tasks.getD ti default) = result at hd ⊢
+    rcases result with ⟨discarded, y⟩
+    try dsimp only
+    split
+    · exact KeepsDone.carryLegacyApproval hd
+    · exact hd
+  · exact h
+
+theorem KeepsDone.tellMergerApproval {a x : Stepping} {ti : Nat} (h : KeepsDone a x) :
+    KeepsDone a (tellMergerApproval x ti) := by
+  ok_unfold [Workflow.tellMergerApproval]
+  repeat' kd_step
+
+/-- Checking completion-backed approval may queue a reviewer rerun; neither the check nor the notice finishes a task. -/
+theorem KeepsDone.tellMerger {a x : Stepping} {ti : Nat} (h : KeepsDone a x) : KeepsDone a (tellMerger x ti) :=
+  KeepsDone.tellMergerApproval (KeepsDone.checkMergerApproval h)
 
 /-- S3 (point 3): the held start of a stale step writes its view of the task, which has the task's shape. -/
 theorem KeepsDone.holdRerun {a x : Stepping} {view : Task} {step : LineStep} {claim reason : String}
@@ -708,13 +753,21 @@ theorem KeepsDone.oweRerun {a x : Stepping} {ti : Nat} {why : String} (h : Keeps
       exact KeepsDone.mk h rfl (hr.2.2.1.trans h.2.2.1.symm) (hr.2.1.trans h.2.1.symm)
     · exact h
 
-/-- S3 (R1): what follows an entry keeps every task as it stood. -/
+/-- At a merge entry, start a queued rerun or check whether a reviewer rerun is needed. -/
 theorem KeepsDone.afterEntry {a x : Stepping} {t : Task} {step : LineStep} (h : KeepsDone a x) :
     KeepsDone a (afterEntry x t step) := by
   unfold Workflow.afterEntry
   split
-  · exact KeepsDone.tellMerger (KeepsDone.oweRerun h)
   · exact h
+  · split
+    · exact KeepsDone.tellMerger (KeepsDone.oweRerun h)
+    · have hc := KeepsDone.checkMergerApproval (ti := (taskIndex x.s.tasks t.id).1) h
+      generalize checkMergerApproval x (taskIndex x.s.tasks t.id).1 = result at hc ⊢
+      rcases result with ⟨changed, y⟩
+      try dsimp only
+      split
+      · exact KeepsDone.tellMergerApproval hc
+      · exact hc
 
 /-- S3: leaving the merge's reruns writes only the task's reruns. -/
 theorem KeepsDone.clearReruns {a x : Stepping} {ti : Nat} (h : KeepsDone a x) : KeepsDone a (clearReruns x ti) :=
@@ -1000,8 +1053,22 @@ theorem DoneOnly.entry_state {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c
     fun ho => by rw [ho.1]
   have hafter : ∀ {next : State} {last : Core.EffectID} {ra : List AgentOccupant} {pre : List Effect} {a : Core.Time}
       {u : Task} {st : LineStep} {suf : List Effect},
-      AfterOutput next last ra pre a u st suf s' effs → s'.tasks = next.tasks :=
-    fun ho => (congrArg State.tasks ho.1).trans (Rows.afterEntry_tasks _ _ _)
+      AfterOutput next last ra pre a u st suf s' effs →
+        (s'.tasks.getD i default).state = (next.tasks.getD i default).state := by
+    intro next last ra pre a u st suf ho
+    let x : Stepping := { s := { next with lastEffect := last, runningAgents := ra }, effects := pre, «at» := a }
+    rw [ho.1]
+    change ((afterEntry x u st).s.tasks.getD i default).state = _
+    rcases Rows.afterEntry_tasks x u st with ht | ht
+    · rw [ht]
+    · rw [ht]
+      change ((next.tasks.set (taskIndex next.tasks u.id).1 _).getD i default).state = _
+      by_cases hj : (taskIndex next.tasks u.id).1 = i
+      · rw [hj]
+        by_cases hi' : i < next.tasks.length
+        · rw [getD_set_self hi']
+        · rw [List.set_eq_of_length_le (by omega)]
+      · rw [List.getD_eq_getElem?_getD, List.getElem?_set_ne hj, ← List.getD_eq_getElem?_getD]
   unfold Entry at h
   dsimp only at h
   obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
@@ -1195,23 +1262,8 @@ theorem KeepsDone.mergerCompleted {a x : Stepping} {r : Report} {entry : Run} (h
   ok_unfold [Workflow.mergerCompleted]
   repeat' kd_step
 
-/-! S3: the functions of the widened `pull_request` event (the review event and the change). They write no evidence and
-make no task done; what the round after does is `settleRound`'s (`DoneOnlyStep.lean`). -/
-
-theorem KeepsDone.withdrawAgentWaits {a x : Stepping} {which : AgentWaiter → Bool} {by_ : Core.Withdrawal}
-    (h : KeepsDone a x) : KeepsDone a (withdrawAgentWaits x which by_) := by
-  ok_unfold [Workflow.withdrawAgentWaits]
-  repeat' kd_step
-
-theorem KeepsDone.supersedeReruns {a x : Stepping} {t : Task} (h : KeepsDone a x) :
-    KeepsDone a (supersedeReruns x t) := by
-  ok_unfold [Workflow.supersedeReruns]
-  repeat' kd_step
-
-theorem KeepsDone.rerunAgain {a x : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
-    (h : KeepsDone a x) : KeepsDone a (rerunAgain x ti why stale newCommit) := by
-  ok_unfold [Workflow.rerunAgain]
-  repeat' kd_step
+/-! The snapshot change may reset or carry approval and queue a rerun. It does not write attestation evidence or
+make a task done. The subsequent `roundAfter` can settle the round (`DoneOnlyStep.lean`). -/
 
 theorem KeepsDone.resetApproval {a x : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
     (h : KeepsDone a x) : KeepsDone a (resetApproval x ti why stale newCommit) := by
@@ -1223,37 +1275,24 @@ theorem KeepsDone.resetOn {a x : Stepping} {ti : Nat} {o : OwnEvent} (h : KeepsD
   ok_unfold [Workflow.resetOn]
   repeat' kd_step
 
-theorem KeepsDone.startApproval {a x : Stepping} {d : ReviewDecision} {rv : Review} (h : KeepsDone a x) :
-    KeepsDone a (startApproval x d rv) := by
-  ok_unfold [Workflow.startApproval]
-  repeat' kd_step
-
-theorem KeepsDone.decideEach {a x : Stepping} {t : Task} {rv : Review} {d : ReviewDecision} {own : Bool} {li : Nat}
-    {linked : Bool} {entry : Run} (h : KeepsDone a x) : KeepsDone a (decideEach x t rv d own li linked entry) := by
-  ok_unfold [Workflow.decideEach]
-  repeat' kd_step
-
 theorem KeepsDone.changeOn {a x : Stepping} {ti : Nat} {p : PullRequestEvent} (h : KeepsDone a x) :
     KeepsDone a (changeOn x ti p) := by
-  ok_unfold [Workflow.changeOn]
-  repeat' kd_step
-
-/-- The tell of a rejection on work on main writes no task, no evidence and not the plan (`tellRejection_prompts`). -/
-theorem KeepsDone.tellRejection {a x : Stepping} {t : Task} {row : Row} {other : Nat} {by_ : String}
-    (h : KeepsDone a x) : KeepsDone a (tellRejection x t row other by_) := by
-  obtain ⟨⟨told, last, hs⟩, -, -⟩ := tellRejection_prompts x t row other by_
-  exact ⟨h.1, by rw [hs]; exact h.2.1, by rw [hs]; exact h.2.2.1, by rw [hs]; exact h.2.2.2.1,
-    fun i => by rw [hs]; exact h.task i⟩
-
-set_option maxHeartbeats 4000000 in
-/-- The review event: its return out of the merge (`clearReruns`, `returnWork`) reads the task at `ti`, which stands;
-on work on main it tells the reviewer instead (`tellRejection`). -/
-theorem KeepsDone.reviewOn {a x : Stepping} {ti : Nat} {rv : Review} (h : KeepsDone a x)
-    (hti : ti < x.s.tasks.length) : KeepsDone a (reviewOn x ti rv) := by
-  ok_unfold [Workflow.reviewOn]
-  repeat' kd_step
-  all_goals simp only [Workflow.clearReruns, putTask, List.length_set, startApproval_frame]
-  all_goals exact hti
+  unfold Workflow.changeOn
+  dsimp only [Id.run, pure, bind]
+  split
+  · have hd : KeepsDone a
+        (if x.s.pullRequest.head != p.pullRequest.head || standing (x.s.tasks.getD ti default) == Merging then
+          discardUnbackedApproval x (x.s.tasks.getD ti default) else (false, x)).2 := by
+      split
+      · exact KeepsDone.discardUnbackedApproval h
+      · exact h
+    generalize
+      (if x.s.pullRequest.head != p.pullRequest.head || standing (x.s.tasks.getD ti default) == Merging then
+        discardUnbackedApproval x (x.s.tasks.getD ti default) else (false, x)) = result at hd ⊢
+    rcases result with ⟨unbacked, y⟩
+    apply KeepsDone.tellMergerApproval
+    repeat' (first | apply KeepsDone.carryLegacyApproval | apply KeepsDone.resetOn | kd_step)
+  · repeat' kd_step
 
 /-- info: 'Workflow.KeepsDone.finishPass' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms KeepsDone.finishPass

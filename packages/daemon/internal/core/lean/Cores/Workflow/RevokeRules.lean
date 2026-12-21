@@ -32,8 +32,9 @@ The theorems, each over every state the statement reads:
 - `revoke_meets_wait`: the same two facts of `returnAttested` alone, over every stepping (`RevokeMeetsWait`);
   `Faults/RevokeWaitKeepsOwed.lean` refutes them for the revoke with the attestation wait before 17:05Z, which keeps
   the attester's owed start.
-- `onMain_refused`: a report rule 14c refuses with FAILED_INPUTS_ON_MAIN leaves the whole state as it was but for the
-  effect allocator, its one effect the refusal.
+- `onMain_refused`: when the attestation decision refuses with FAILED_INPUTS_ON_MAIN, the report receives the first
+  applicable refusal: review admission, the review's pull request and head check, or FAILED_INPUTS_ON_MAIN. Each
+  leaves the state unchanged but for the effect allocator.
 - `doneState_passed`, `returnedInput_running`: a revoked input runs, and a move past its line leaves a task that does
   not merge passed on an attesting plan, so the settle's `finishAttested` is what makes it done (`settle_moves_frame`).
   Over every event, `done_only_through_attestation` (`DoneOnlyStep.lean`) states it whole: a task that does not merge,
@@ -63,17 +64,35 @@ theorem returnAttested_claims (st : Stepping) (ti : Nat) (c : Handoff) (ha : st.
     (hf : failedFor st ti ≠ []) : (returnAttested st ti c).1 = true :=
   (returnAttested_answers st ti c).2.1 ha himp hin hf
 
+/-- A report whose projected attestation decision names FAILED_INPUTS_ON_MAIN receives that refusal only if review
+admission and the review's pull request and head check clear. Admission also checks reviews from a prior phase. -/
 theorem onMain_refused {s : State} {t : Core.Time} {r : Report} (hJ : Judged s r) (hcl : Current s r ∨ Left s r)
     (hl : s.lingers = false) (hR : ¬ ReturnRefused s r) (hF : ¬ ForwardFenced s r)
-    (hc : AttestRules.attestCode s (Case.task s r) (Case.row s r) (Case.entry s r) r (Case.current s r)
-      (Case.late s r) = "FAILED_INPUTS_ON_MAIN") :
-    Refused s 409 "FAILED_INPUTS_ON_MAIN" (report s t r) := by
-  have hA : AttestationRefused s r := by
-    unfold AttestationRefused
-    rw [hc]
+    (hc : AttestRules.attestCodeAt s (Case.task s r) (Case.attestingRow s r) (Case.entry s r) r
+      (Case.attestingPlace s r) (Case.current s r) (Case.late s r) = "FAILED_INPUTS_ON_MAIN") :
+    match Case.reviewGate s r with
+    | some (status, code, _) => Refused s status code (report s t r)
+    | none =>
+      match Case.reviewBasis s r with
+      | some (code, _) => Refused s 409 code (report s t r)
+      | none => Refused s 409 "FAILED_INPUTS_ON_MAIN" (report s t r) := by
+  have hAt : AttestationRefused s r := by
+    rw [AttestationRefused, hc]
     decide
-  have h := clause_attestRefused (t := t) ⟨hJ, hcl, hl, hR, hF, hA⟩
-  rwa [AttestRules.attestationOf_code, hc] at h
+  have hInv : Invalid s r := Or.inr ⟨hJ, Or.inr (Or.inr (Or.inr (Or.inr (Or.inl hAt))))⟩
+  obtain ⟨-, -, -, -, -, admission, -, -, basis, -, -, -⟩ := clause6 (t := t) hInv
+  cases hg : Case.reviewGate s r with
+  | some refusal =>
+    rcases refusal with ⟨status, code, words⟩
+    exact admission hJ hcl hl status code words hg
+  | none =>
+    cases hb : Case.reviewBasis s r with
+    | some refusal =>
+      rcases refusal with ⟨code, words⟩
+      exact basis hJ hcl hl hg hR hF code words hb
+    | none =>
+      have h := clause_attestRefused (t := t) ⟨hJ, hcl, hl, hg, hR, hF, hb, hAt⟩
+      rwa [AttestRules.attestationOfAt_code, hc] at h
 
 theorem doneState_passed (s : State) (t : Task) (ha : s.attests = true) (hm : merges t = false) :
     doneState s t = TaskPassed := by

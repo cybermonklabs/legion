@@ -324,10 +324,9 @@ theorem doneOut_report (s : State) (t : Core.Time) (r : Report) (hN : (s.tasks.m
     obtain ⟨a, ha, hk⟩ := reachAt_reached hN hti hR
     exact doneOut_of (ha.keeps (KeepsDone.settleAttestations hk))
 
-/-- The implementing gate's own event: the task's own pull request takes the place of the state's (`gatePull`); off
-implementing the merger is told (`tellMerger`, which writes no task); at implementing the implementer's record moves
-at most the task it names, from the walk's reference itself (its tasks are the input's), so the move is of a task no
-gate of the walk made done (`DoneBefore`). -/
+/-- The gate updates the task's own pull request. Off implementing it can queue a reviewer rerun and tell the merger.
+At implementing it moves at most the named task, from the walk's reference itself, so the move is of a task no gate
+of the walk made done (`DoneBefore`). -/
 theorem doneOut_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEvent)
     (hN : (s.tasks.map (·.id)).Nodup) : DoneOut s (pullRequestEvent s t p) := by
   have ha : NoNew s { s := { s with pullRequest := gatePull s.pullRequest p }, effects := [], «at» := t } :=
@@ -352,9 +351,8 @@ theorem doneOut_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEve
 
 /-! ### S3's round event: no task is made done before the round settles
 
-`settleRound` writes evidence (a reviewer's approval or rejection), so the round event reaches it through a stepping
-that keeps `NoNew`: the review event or the change keeps the plan and the shapes (`KeepsDone`) and makes no task done
-(`AllDoneIn`: each task done is done in the stepping it started from). -/
+`settleRound` can write attestation evidence, so the round event reaches it through a stepping that keeps `NoNew`.
+The snapshot change keeps the plan and task shapes (`KeepsDone`), and makes no task done (`AllDoneIn`). -/
 
 namespace DoneOnly
 
@@ -423,185 +421,10 @@ theorem NoNew.doneIn {s : State} {x y : Stepping} (h : NoNew s x) (hk : KeepsDon
   · exact Or.inr (Or.inl ((merges_shape hsh).trans h1))
   · exact Or.inr (Or.inr h1)
 
-theorem running_ne_done : TaskRunning ≠ TaskDone := by decide
-theorem verifying_ne_done : TaskVerifying ≠ TaskDone := by decide
-theorem heldForChildren_ne_done : TaskHeldForChildren ≠ TaskDone := by decide
-theorem awaitingChildren_ne_done : TaskAwaitingChildren ≠ TaskDone := by decide
-
-set_option hygiene false in
-/-- Closes a `DoneIn` goal of a task the step helpers write. -/
-macro "dinok" : tactic => `(tactic| first
-  | assumption
-  | exact DoneIn.fields (by assumption) rfl id
-  | exact DoneIn.fields (AllDoneIn.getD (by assumption) _) rfl id
-  | exact AllDoneIn.getD (by assumption) _
-  | exact DoneIn.notDone running_ne_done
-  | exact DoneIn.notDone verifying_ne_done
-  | exact DoneIn.notDone heldForChildren_ne_done
-  | exact DoneIn.notDone awaitingChildren_ne_done)
-
-set_option hygiene false in
-/-- Closes an `AllDoneIn` goal on a list built from an `AllDoneIn` list by the step helpers. -/
-macro "din_close" : tactic => `(tactic| (
-  (try simp only [C5Reach.emit_tasks, C5Reach.tellEnded_tasks, C5Reach.mootOwed_tasks, C5Reach.owe_tasks,
-    C5Reach.forget_tasks, C5Reach.remember_tasks, C5Reach.rememberHeld_tasks, C5Reach.mootAgentTask_tasks', putTask])
-  repeat (first
-    | assumption
-    | (apply AllDoneIn.set (by assumption); dinok)
-    | (apply AllDoneIn.set; dinok))))
-
 end DoneOnly
 
 section
-open C5Reach
 variable {X : List Task}
-
-theorem din_holdsStart {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
-    (h : AllDoneIn X x.s.tasks) (ht : DoneIn X t) : AllDoneIn X (holdsStart x t mb c reason n).2.s.tasks := by
-  unfold holdsStart holdRetro awaitChildren
-  dsimp only [Id.run, pure, bind]
-  repeat' split
-  all_goals din_close
-
-theorem din_waitAgent {x : Stepping} {t : Task} {step : LineStep} {start : Owe} {since : Core.Time}
-    (h : AllDoneIn X x.s.tasks) (ht : DoneIn X t) : AllDoneIn X (waitAgent x t step start since).s.tasks := by
-  unfold waitAgent
-  dsimp only [Id.run, pure, bind]
-  simp only [emit_tasks, mootAgentTask_tasks', putTask]
-  exact h.set (DoneIn.fields ht rfl id)
-
-theorem din_takeMerge {x : Stepping} {t : Task} {step : LineStep} {claim : String} {n : Notice}
-    (h : AllDoneIn X x.s.tasks) (_ht : DoneIn X t) : AllDoneIn X (takeMerge x t step claim n).s.tasks := by
-  unfold takeMerge
-  dsimp only [Id.run, pure, bind]
-  din_close
-
-set_option backward.split false in
-theorem din_enterReady {x : Stepping} {t : Task} {step : LineStep} {claim reason : String} {mb fromAgent : Bool}
-    {c : Handoff} {n : Notice} {failed : FailedInput} (h : AllDoneIn X x.s.tasks) (ht : DoneIn X t) :
-    AllDoneIn X (enterReady x t step claim mb c reason n fromAgent failed).s.tasks := by
-  unfold enterReady
-  dsimp only [Id.run, pure, bind]
-  repeat' split
-  all_goals (try simp only [emit_tasks, tellEnded_tasks, mootOwed_tasks, owe_tasks, remember_tasks,
-    mootAgentTask_tasks'])
-  all_goals first
-    | exact h
-    | exact din_takeMerge (by (try simp only [mootOwed_tasks, mootAgentTask_tasks']); exact h) ht
-
-theorem din_enter {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
-    (h : AllDoneIn X x.s.tasks) (ht : DoneIn X t) : AllDoneIn X (enter x t mb c reason n).s.tasks := by
-  have h1 : AllDoneIn X (holdsStart (forgetRunningAgent x t.id) t mb c reason n).2.s.tasks :=
-    din_holdsStart (by rw [forget_tasks]; exact h) ht
-  unfold enter
-  simp only []
-  generalize holdsStart (forgetRunningAgent x t.id) t mb c reason n = q at h1 ⊢
-  obtain ⟨b, st'⟩ := q
-  cases b <;> dsimp only [Id.run, pure, bind] at h1 ⊢
-  · simp only [Bool.false_eq_true, ↓reduceIte]
-    repeat' split
-    all_goals (try simp only [tellEnded_tasks, Rows.afterEntry_tasks])
-    all_goals first
-      | with_reducible exact h1
-      | with_reducible exact din_waitAgent (by (try simp only [mootOwed_tasks]); exact h1) (AllDoneIn.getD h1 _)
-      | with_reducible exact din_enterReady h1 (AllDoneIn.getD h1 _)
-  · simp only [↓reduceIte]
-    rw [rememberHeld_tasks]
-    exact h1
-
-theorem din_waitAttestation {st : Stepping} {ti : Nat} (h : AllDoneIn X st.s.tasks) :
-    AllDoneIn X (waitAttestation st ti).s.tasks := by
-  unfold waitAttestation
-  dsimp only
-  split
-  · show AllDoneIn X ((forgetRunningAgent _ _).s.tasks.set ti _)
-    rw [forget_tasks, mootOwed_tasks]
-    exact h.set (DoneIn.fields (h.getD ti) rfl id)
-  · exact h
-
-theorem din_returnInputStep {p : Stepping} {t : Task} {row : Row} {c : Handoff} {i : String}
-    (h : AllDoneIn X p.s.tasks) : AllDoneIn X (returnInputStep p t row c i).s.tasks := by
-  unfold returnInputStep
-  dsimp only
-  split
-  · exact h
-  · have hw : DoneIn X (returnedInput p.s i) := DoneIn.notDone (by unfold returnedInput; exact running_ne_done)
-    generalize returnedInput p.s i = mv at hw ⊢
-    generalize hL : leftFrom p (p.s.tasks.getD (taskIndex p.s.tasks i).1 default)
-      (lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks i).1 default)) = L
-    have hLt : L.s.tasks = p.s.tasks := by rw [← hL]; exact (SettleFrame.same_leftFrom _ _ _).1
-    have h1 : AllDoneIn X (enter { L with s.tasks := putTask L.s.tasks (taskIndex p.s.tasks i).1 mv } mv true c ""
-        default).s.tasks :=
-      din_enter (by rw [hLt]; exact h.set hw) hw
-    generalize enter { L with s.tasks := putTask L.s.tasks (taskIndex p.s.tasks i).1 mv } mv true c "" default
-      = P at h1 ⊢
-    obtain ⟨ws, hws⟩ := markAgentWait_eq
-      { P with effects := (oweFailedFrom P.effects L.effects.length i (returnWhy p.s t row i)) }
-      L.effects.length i (returnWhy p.s t row i)
-    rw [hws]
-    exact h1
-
-theorem din_returnAttested {st : Stepping} {ti : Nat} {c : Handoff} (h : AllDoneIn X st.s.tasks) :
-    AllDoneIn X (returnAttested st ti c).2.s.tasks := by
-  by_cases hg : (!st.s.attests || implements (st.s.tasks.getD ti default) ||
-      (attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).length == 0) = true
-  · unfold Workflow.returnAttested
-    simp only [Id.run_pure, hg, ↓reduceIte]
-    exact h
-  by_cases hf : (failedFor st ti).length == 0
-  · unfold Workflow.returnAttested
-    simp only [hg, Bool.false_eq_true, ↓reduceIte]
-    simp only [failedFor] at hf
-    simp only [hf, ↓reduceIte]
-    exact h
-  have hg' := Bool.of_not_eq_true hg
-  simp only [Bool.or_eq_false_iff, Bool.not_eq_false', beq_eq_false_iff_ne, ne_eq, List.length_eq_zero_iff] at hg'
-  obtain ⟨⟨ha, himp⟩, hins⟩ := hg'
-  have hf' : failedFor st ti ≠ [] := by
-    intro hn; rw [hn] at hf; exact hf rfl
-  rw [returnAttested_input_trace st ti c ha himp hins hf']
-  rw [returnInputTrace_loop]
-  refine forIn_keep (fun q : Stepping => AllDoneIn X q.s.tasks) ?_ fun _ _ p hp => din_returnInputStep hp
-  unfold failedTells
-  refine forIn_keep (fun q : Stepping => AllDoneIn X q.s.tasks) (din_waitAttestation h) fun _ _ p hp => ?_
-  show AllDoneIn X (tellInputHead p _ _ _ _).s.tasks
-  rw [(SettleFrame.same_tellInputHead _ _ _ _ _).1]
-  exact hp
-
-set_option backward.split false in
-/-- A return makes no task done: it writes each task it moves from the task it read, as it stood, or running. -/
-theorem din_returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {reason : String}
-    {n : Notice} {w : StepRecord} (h : AllDoneIn X st.s.tasks) :
-    AllDoneIn X (returnWork st ti rt c reason n w).s.tasks := by
-  have hr := din_returnAttested (ti := ti) (c := c) h
-  unfold returnWork
-  dsimp only [Id.run, pure, bind]
-  generalize hra : returnAttested st ti c = p at hr ⊢
-  obtain ⟨returned, P⟩ := p
-  dsimp only at hr ⊢
-  cases returned
-  · have hP : P = st := by
-      have := returnAttested_false (c := c) (st := st) (ti := ti) (by rw [hra])
-      rw [hra] at this
-      exact this
-    subst hP
-    simp only [Bool.false_eq_true, ↓reduceIte]
-    repeat' split
-    -- The returned task is written running (Go 3b377c07), so it is done nowhere (`DoneIn.notDone`).
-    all_goals repeat' (first
-      | with_reducible exact h
-      | with_reducible refine din_enter ?_ (DoneIn.fields (h.getD ti) rfl id)
-      | with_reducible refine AllDoneIn.set ?_ (DoneIn.fields (h.getD ti) rfl id)
-      | with_reducible refine din_enter ?_ (DoneIn.notDone (by dsimp only; decide))
-      | with_reducible refine AllDoneIn.set ?_ (DoneIn.notDone (by dsimp only; decide))
-      | rw [(SettleFrame.same_leftFrom _ _ _).1]
-      | simp only [emit_tasks, putTask])
-  · simp only [↓reduceIte]
-    split <;> (try simp only [emit_tasks]) <;> exact hr
-
-theorem din_clearReruns {st : Stepping} {ti : Nat} (h : AllDoneIn X st.s.tasks) :
-    AllDoneIn X (clearReruns st ti).s.tasks :=
-  h.set (DoneIn.fields (h.getD ti) rfl id)
 
 theorem din_resetApproval {st : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
     (h : AllDoneIn X st.s.tasks) : AllDoneIn X (resetApproval st ti why stale newCommit).s.tasks := by
@@ -622,76 +445,47 @@ theorem din_resetOn {st : Stepping} {ti : Nat} {o : OwnEvent} (h : AllDoneIn X s
       · exact h
   · exact h
 
-set_option maxHeartbeats 1000000 in
-/-- A change of the task's own pull request resets the approval where `resetBy` names it (`resetOn`) and tells the
-merger (`tellMerger`, which writes no task); a linked one writes no task. -/
+private theorem din_carryLegacyApproval {st : Stepping} {ti : Nat} {head : String} {discarded : Bool}
+    (h : AllDoneIn X st.s.tasks) : AllDoneIn X (carryLegacyApproval st ti head discarded).s.tasks := by
+  rcases Rows.carryLegacyApproval_tasks st ti head discarded with ht | ht <;> rw [ht]
+  · exact h
+  · exact h.set (DoneIn.fields (h.getD ti) rfl id)
+
+/-- Discarding, resetting, or recovering approval can queue a rerun, but none of these changes makes a task done.
+Telling the merger after the check and updating a linked snapshot leave the tasks unchanged. -/
 theorem din_changeOn {st : Stepping} {ti : Nat} {p : PullRequestEvent} (h : AllDoneIn X st.s.tasks) :
     AllDoneIn X (changeOn st ti p).s.tasks := by
   unfold changeOn
   dsimp only [Id.run, pure, bind]
-  repeat' split
-  all_goals first
-    | (rw [Rows.tellMerger_tasks]; exact din_resetOn h)
-    | with_reducible exact h
-
-/-- `y`'s tasks are each done only where a task of `X` of its id is done. -/
-def DinOf (X : List Task) (y : Stepping) : Prop := AllDoneIn X y.s.tasks
-
-/-- `DinOf` of a stepping a condition chooses, from both choices: no split of the whole goal. -/
-theorem dinOf_ite {c : Prop} [Decidable c] {a b : Stepping} (ha : DinOf X a) (hb : DinOf X b) :
-    DinOf X (if c then a else b) := by
   split
-  · exact ha
-  · exact hb
-
-set_option maxHeartbeats 2000000 in
-theorem din_reviewOn {st : Stepping} {ti : Nat} {rv : Review} (h : AllDoneIn X st.s.tasks) :
-    AllDoneIn X (reviewOn st ti rv).s.tasks := by
-  have hret : ∀ (Y : Stepping) (d : ReviewDecision) (rt : Int64) (c : Handoff) (reason : String) (n : Notice)
-      (w : StepRecord), Y.s.tasks = st.s.tasks →
-      DinOf X (returnWork (clearReruns (startApproval Y d rv) ti) ti rt c reason n w) :=
-    fun Y d rt c reason n w hY => din_returnWork (din_clearReruns (by rw [startApproval_frame, hY]; exact h))
-  have hsame : ∀ Y : Stepping, Y.s.tasks = st.s.tasks → DinOf X Y := fun Y hY => by
-    show AllDoneIn X Y.s.tasks
-    rw [hY]; exact h
-  show DinOf X (reviewOn st ti rv)
-  unfold reviewOn
-  dsimp only [Id.run, pure, bind]
-  repeat' (with_reducible apply dinOf_ite)
-  all_goals first
-    | with_reducible exact (hret _ _ _ _ _ _ _
-        (by first | rfl | (simp only [Rows.ite_s_tasks, ite_self]) | (split <;> rfl)))
-    | (apply hsame
-       first
-         | with_reducible rfl
-         | (simp only [Rows.ite_s_tasks, ite_self]; done)
-         | ((rw [startApproval_frame, (decideEach_frame _ _ _ _ _ _ _ _).1]) <;>
-             first | rfl | (simp only [Rows.ite_s_tasks, ite_self]; done) | (split <;> rfl))
-         | ((rw [(decideEach_frame _ _ _ _ _ _ _ _).1]) <;>
-             first | rfl | (simp only [Rows.ite_s_tasks, ite_self]; done) | (split <;> rfl))
-         | ((rw [tellRejection_tasks]) <;>
-             first | rfl | (simp only [Rows.ite_s_tasks, ite_self]; done) | (split <;> rfl))
-         | ((rw [tellRejection_tasks, startApproval_frame]) <;>
-             first | rfl | (simp only [Rows.ite_s_tasks, ite_self]; done) | (split <;> rfl))
-         | (refine (forIn_tasks ?_).trans ?_
-            · intro a b; (try dsimp only [Id.run, pure, bind]); first | rfl | (split <;> rfl)
-            · first | rfl | (split <;> rfl)))
-    | (show AllDoneIn X _
-       refine din_resetOn (hsame _ ?_)
-       first
-         | with_reducible rfl
-         | (simp only [Rows.ite_s_tasks, ite_self]; done)
-         | (split <;> rfl)
-         | (refine (forIn_tasks ?_).trans ?_
-            · intro a b; (try dsimp only [Id.run, pure, bind]); first | rfl | (split <;> rfl)
-            · first | rfl | (split <;> rfl)))
+  · have hd : AllDoneIn X
+        (if st.s.pullRequest.head != p.pullRequest.head || standing (st.s.tasks.getD ti default) == Merging then
+          discardUnbackedApproval st (st.s.tasks.getD ti default) else (false, st)).2.s.tasks := by
+      split
+      · rw [Rows.discardUnbackedApproval_tasks]
+        exact h
+      · exact h
+    generalize
+      (if st.s.pullRequest.head != p.pullRequest.head || standing (st.s.tasks.getD ti default) == Merging then
+        discardUnbackedApproval st (st.s.tasks.getD ti default) else (false, st)) = result at hd ⊢
+    rcases result with ⟨unbacked, y⟩
+    dsimp only
+    rw [Rows.tellMergerApproval_tasks]
+    split
+    · apply din_carryLegacyApproval
+      split
+      · exact din_resetOn hd
+      · exact hd
+    · split
+      · exact din_resetOn hd
+      · exact hd
+  · repeat' split <;> exact h
 
 end
 
 set_option maxHeartbeats 1000000 in
-/-- S3: the round after a pull-request event settles from a stepping that made no task done since the step's input
-(`settleRound_reached`), then its obligation ends (`endRound`; 4acf7572 deleted the round's own read of GitHub's merge
-state), and writes no task. -/
+/-- The round settles from a stepping that made no task done since the step's input (`settleRound_reached`).
+Ending the round's obligation afterward does not change which tasks are done. -/
 theorem roundAfter_doneSince {s : State} {y : Stepping} {ti : Nat} {by_ : String} (h : NoNew s y)
     (hti : ti < y.s.tasks.length) : DoneSince s (roundAfter y ti by_) := by
   have hT : ∀ z : Stepping, Reached s z → DoneSince s (endRound z ti) :=
@@ -702,9 +496,8 @@ theorem roundAfter_doneSince {s : State} {y : Stepping} {ti : Nat} {by_ : String
   · split <;> exact hT _ (settleRound_reached (NoNew.same h rfl rfl) hti)
   · exact hT _ h.reached
 
-/-- S3: the widened `pull_request` event: nothing at a fact only the round reads where no round stands or is held
-(`roundOnly`), else the review event or the change, then the round, which a passed task on main skips (`roundEvent`'s
-guard, LEGION 2026-12-17 22:52Z). -/
+/-- A raw review changes nothing. Other pull-request facts can use the implementing gate or update the snapshot
+before settling the round. A task already passed on main takes the snapshot update but skips settlement. -/
 theorem doneOut_roundEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (hN : (s.tasks.map (·.id)).Nodup) :
     DoneOut s (roundEvent s t p) := by
   have h0 : NoNew s { s, effects := [], «at» := t } := NoNew.refl hN [] t
@@ -713,29 +506,25 @@ theorem doneOut_roundEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (h
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ↓pairMatch, Id.run_pure, Id.run_bind]
   split
   · exact doneOut_same hN []
-  · rename_i hf
-    have hfound : (taskIndex s.tasks p.task).2 = true := by simpa using hf
-    have hti : (taskIndex s.tasks p.task).1 < s.tasks.length := (taskIndex_found_proof hfound).1
-    split
+  · split
     · exact doneOut_same hN []
-    split
-    · exact doneOut_pullRequestEvent _ _ _ hN
-    · try dsimp only
-      have hY : ∀ Y : Stepping, KeepsDone { s, effects := [], «at» := t } Y → AllDoneIn s.tasks Y.s.tasks →
-          ∀ by_ (c : Prop) [Decidable c],
-          DoneOut s ((if c then Y else roundAfter Y (taskIndex s.tasks p.task).1 by_).s,
-            (if c then Y else roundAfter Y (taskIndex s.tasks p.task).1 by_).effects) :=
-        fun Y hk hd by_ c _ => by
-          split
-          · exact doneOut_of (NoNew.doneIn h0 hk hd).doneSince
-          · exact doneOut_of (roundAfter_doneSince (NoNew.doneIn h0 hk hd) (by rw [hk.2.2.2.1]; exact hti))
-      apply hY
-      · split
-        · exact KeepsDone.reviewOn hk0 hti
-        · exact KeepsDone.changeOn hk0
-      · split
-        · exact din_reviewOn (AllDoneIn.refl _)
-        · exact din_changeOn (AllDoneIn.refl _)
+    · rename_i hf
+      have hfound : (taskIndex s.tasks p.task).2 = true := by simpa using hf
+      have hti : (taskIndex s.tasks p.task).1 < s.tasks.length := (taskIndex_found_proof hfound).1
+      split
+      · exact doneOut_same hN []
+      split
+      · exact doneOut_pullRequestEvent _ _ _ hN
+      · try dsimp only
+        have hY : ∀ Y : Stepping, KeepsDone { s, effects := [], «at» := t } Y → AllDoneIn s.tasks Y.s.tasks →
+            ∀ by_ (c : Prop) [Decidable c],
+            DoneOut s ((if c then Y else roundAfter Y (taskIndex s.tasks p.task).1 by_).s,
+              (if c then Y else roundAfter Y (taskIndex s.tasks p.task).1 by_).effects) :=
+          fun Y hk hd by_ c _ => by
+            split
+            · exact doneOut_of (NoNew.doneIn h0 hk hd).doneSince
+            · exact doneOut_of (roundAfter_doneSince (NoNew.doneIn h0 hk hd) (by rw [hk.2.2.2.1]; exact hti))
+        exact hY _ (KeepsDone.changeOn hk0) (din_changeOn (AllDoneIn.refl _)) _ _
 
 theorem doneOut_pullRequestStep (s : State) (t : Core.Time) (p : PullRequestEvent)
     (hN : (s.tasks.map (·.id)).Nodup) : DoneOut s (pullRequestStep s t p) := by

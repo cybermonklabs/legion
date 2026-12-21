@@ -650,19 +650,25 @@ theorem KeepsPast.enterReady {a x : Stepping} {t : Task} {step : LineStep} {clai
   repeat' kp_step
   all_goals exact ht
 
-/-- S3: telling the merger writes no task and not the plan. -/
-theorem KeepsPast.tellMerger {a x : Stepping} {ti : Nat} (h : KeepsPast a x) : KeepsPast a (tellMerger x ti) :=
-  KeepsPast.same h (Rows.tellMerger_tasks x ti) (tellMerger_attests x ti)
+/-- Checking the merger's approval can queue a reviewer rerun, but does not change the task's state or place. -/
+theorem KeepsPast.tellMerger {a x : Stepping} {ti : Nat} (h : KeepsPast a x) : KeepsPast a (tellMerger x ti) := by
+  have ha := (KeepsDone.tellMerger (ti := ti) (KeepsDone.refl x h.nodup)).2.1
+  rcases Rows.tellMerger_tasks x ti with ht | ht
+  · exact KeepsPast.same h ht ha
+  · exact KeepsPast.put h ht ha (TaskPast.congr (h.task ti) rfl rfl rfl)
 
 /-- S3 (points 1-3): the start of the first stale step keeps every task as it stood, and the plan. -/
 theorem KeepsPast.oweRerun {a x : Stepping} {ti : Nat} {why : String} (h : KeepsPast a x) :
     KeepsPast a (oweRerun x ti why) :=
   KeepsPast.same h (Rows.oweRerun_tasks x ti why) (oweRerun_attests x ti why)
 
-/-- S3 (R1): what follows an entry keeps every task as it stood, and the plan. -/
+/-- Entering a merge can likewise add a reviewer rerun without changing the task's state or place. -/
 theorem KeepsPast.afterEntry {a x : Stepping} {t : Task} {step : LineStep} (h : KeepsPast a x) :
-    KeepsPast a (afterEntry x t step) :=
-  KeepsPast.same h (Rows.afterEntry_tasks x t step) (afterEntry_attests x t step)
+    KeepsPast a (afterEntry x t step) := by
+  have ha := (KeepsDone.afterEntry (t := t) (step := step) (KeepsDone.refl x h.nodup)).2.1
+  rcases Rows.afterEntry_tasks x t step with ht | ht
+  · exact KeepsPast.same h ht ha
+  · exact KeepsPast.put h ht ha (TaskPast.congr (h.task _) rfl rfl rfl)
 
 /-- S3: leaving the merge's reruns writes only the task's reruns. -/
 theorem KeepsPast.clearReruns {a x : Stepping} {ti : Nat} (h : KeepsPast a x) : KeepsPast a (clearReruns x ti) :=

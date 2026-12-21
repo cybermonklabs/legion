@@ -282,9 +282,8 @@ theorem pastOut_report (s : State) (t : Core.Time) (r : Report) (hN : (s.tasks.m
     exact pastOut_of (KeepsPast.settleAttestations
       (reachAt_past hN (C5Frames.taskIndex_found (OfTask.bools h.1.1.1).2.1).1 hR))
 
-/-- The implementing gate's own event: the task's own pull request takes the place of the state's (`gatePull`); off
-implementing the merger is told (`tellMerger`, which writes no task); at implementing the implementer's record moves
-the task it names on, or ends its hold (`endHold`, `applyOnMain`). -/
+/-- The gate updates the task's own pull request. Off implementing it can queue a reviewer rerun and tell the merger.
+At implementing it moves the named task on or ends its hold (`endHold`, `applyOnMain`). -/
 theorem pastOut_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEvent)
     (hN : (s.tasks.map (·.id)).Nodup) : PastOut s (pullRequestEvent s t p) := by
   have ha : KeepsPast (ref s) { s := { s with pullRequest := gatePull s.pullRequest p }, effects := [], «at» := t } :=
@@ -305,9 +304,8 @@ theorem pastOut_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEve
        repeat' kp_step
        all_goals exact (C5Frames.taskIndex_found (l := s.tasks) (id := p.task) (by simp_all)).1)
 
-/-- S3: the widened `pull_request` event: nothing at a fact only the round reads where no round stands or is held
-(`roundOnly`), else the review event or the change, which make no task done (`din_reviewOn`, `din_changeOn`), then the
-round, which a passed task on main skips (`roundEvent`'s guard, LEGION 2026-12-17 22:52Z). -/
+/-- A raw review changes nothing. Other pull-request facts can use the implementing gate or update the snapshot
+before settling the round. A task already passed on main takes the snapshot update but skips settlement. -/
 theorem pastOut_roundEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (hN : (s.tasks.map (·.id)).Nodup) :
     PastOut s (roundEvent s t p) := by
   have hk0 : KeepsDone { s, effects := [], «at» := t } { s, effects := [], «at» := t } := KeepsDone.refl _ hN
@@ -315,31 +313,27 @@ theorem pastOut_roundEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (h
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ↓pairMatch, Id.run_pure, Id.run_bind]
   split
   · exact pastOut_same hN []
-  · rename_i hf
-    have hfound : (taskIndex s.tasks p.task).2 = true := by simpa using hf
-    have hti : (taskIndex s.tasks p.task).1 < s.tasks.length := (taskIndex_found_proof hfound).1
-    split
+  · split
     · exact pastOut_same hN []
-    split
-    · exact pastOut_pullRequestEvent _ _ _ hN
-    · try dsimp only
-      have hY : ∀ Y : Stepping, KeepsDone { s, effects := [], «at» := t } Y → AllDoneIn s.tasks Y.s.tasks →
-          ∀ by_ (c : Prop) [Decidable c],
-          PastOut s ((if c then Y else roundAfter Y (taskIndex s.tasks p.task).1 by_).s,
-            (if c then Y else roundAfter Y (taskIndex s.tasks p.task).1 by_).effects) :=
-        fun Y hk hd by_ c _ => by
-          have hP : KeepsPast (ref s) Y := past_of_doneIn hN hk hd
-          split
-          · exact pastOut_of hP
-          · exact pastOut_of (KeepsPast.roundAfter hP (by rw [hk.2.2.2.1]; exact hti)
-              fun hy => Or.inl (done_of_doneIn hN hk hd _ hy))
-      apply hY
-      · split
-        · exact KeepsDone.reviewOn hk0 hti
-        · exact KeepsDone.changeOn hk0
-      · split
-        · exact din_reviewOn (AllDoneIn.refl _)
-        · exact din_changeOn (AllDoneIn.refl _)
+    · rename_i hf
+      have hfound : (taskIndex s.tasks p.task).2 = true := by simpa using hf
+      have hti : (taskIndex s.tasks p.task).1 < s.tasks.length := (taskIndex_found_proof hfound).1
+      split
+      · exact pastOut_same hN []
+      split
+      · exact pastOut_pullRequestEvent _ _ _ hN
+      · try dsimp only
+        have hY : ∀ Y : Stepping, KeepsDone { s, effects := [], «at» := t } Y → AllDoneIn s.tasks Y.s.tasks →
+            ∀ by_ (c : Prop) [Decidable c],
+            PastOut s ((if c then Y else roundAfter Y (taskIndex s.tasks p.task).1 by_).s,
+              (if c then Y else roundAfter Y (taskIndex s.tasks p.task).1 by_).effects) :=
+          fun Y hk hd by_ c _ => by
+            have hP : KeepsPast (ref s) Y := past_of_doneIn hN hk hd
+            split
+            · exact pastOut_of hP
+            · exact pastOut_of (KeepsPast.roundAfter hP (by rw [hk.2.2.2.1]; exact hti)
+                fun hy => Or.inl (done_of_doneIn hN hk hd _ hy))
+        exact hY _ (KeepsDone.changeOn hk0) (din_changeOn (AllDoneIn.refl _)) _ _
 
 /-- Go's `Step` at a `pull_request` event: the implementing gate's own event, or the widened one (S3). -/
 theorem pastOut_pullRequestStep (s : State) (t : Core.Time) (p : PullRequestEvent)
