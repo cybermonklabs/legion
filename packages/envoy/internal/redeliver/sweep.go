@@ -50,12 +50,6 @@ const (
 	// three times that. The look-back compares GitHub's own times; the floor its time bound never
 	// passes, the cursor less cursorOverlap, is the sweeper's.
 	listingLookback = 30 * time.Second
-	// answersReach is how far back a sweep reads GitHub's OK attempts for the answer to a request
-	// (answerWindow): an answer to an older request, which only a gap in the sweeps leaves unread,
-	// is given up with a WARN, and the delivery is asked for again once its backoff allows, which
-	// may deliver it twice. At 4,500 deliveries a minute, the most Dispatch's logs show, ten minutes
-	// is 450 pages, under one sweep's cap (defaultListingPages).
-	answersReach = 10 * time.Minute
 	// firstBackoff and maxBackoff bound the pause between two redelivery requests for one
 	// delivery GitHub keeps failing, doubling from the first to the longest (requestBackoff).
 	// firstBackoff is one Interval, so a failed redelivery is asked for again at the next sweep.
@@ -468,11 +462,17 @@ func (s *Sweeper) Sweep(ctx context.Context) (Report, error) {
 	}
 	// The answers to the requests earlier sweeps made: a failed one is in the head, which has
 	// decided its delivery, and an OK one only in GitHub's listing of OK attempts, which the sweep
-	// reads back to the oldest request still awaiting its answer, less listingLookback
-	// (answerWindow). With no request awaiting, the sweep lists no OK attempt.
-	if from, awaiting := run.awaitedFrom(unlisted); awaiting {
-		run.answers.from = from
-		if limited, err := run.read(segment{bound: from.Add(-listingLookback), answers: true}); limited || err != nil {
+	// reads back to the oldest request still awaiting its answer, less listingLookback, over as many
+	// sweeps as that takes (readAnswers). With no request awaiting and none of that listing left
+	// unfinished, the sweep lists no OK attempt.
+	awaiting := run.awaited(unlisted)
+	heldAnswers, err := s.readAnswersProgress()
+	if err != nil {
+		run.keepProgress()
+		return run.report, err
+	}
+	if len(awaiting) > 0 || heldAnswers.held() {
+		if limited, err := run.readAnswers(awaiting, heldAnswers); limited || err != nil {
 			run.keepProgress()
 			return run.report, err
 		}
@@ -537,7 +537,8 @@ func (s *Sweeper) stoppedAtLimit(ctx context.Context, report *Report, err error)
 // until a sweep has read that answer: a failed attempt newer than the one the request named, which
 // is the answer itself; or every OK attempt GitHub logged since the request (answers) with none of
 // the delivery's among them, since an OK one closes the record before this (delivered). Until then
-// the decision is held (Decision.held). An answer older than answersReach is given up, with a WARN.
+// the decision is held (Decision.held), however long ago the request was: the sweep reads back to it
+// over as many sweeps as that takes (readAnswers).
 //
 // A request is made under a claim: one compare-and-set write that marks the record in flight and
 // changes nothing else, then the request, then one write over the claim's revision that records
@@ -627,9 +628,6 @@ func (s *Sweeper) decide(ctx context.Context, guid string, attempts []githubapp.
 		switch {
 		case decision.unseen && newest.ID > current.Delivery.ID:
 			// GitHub logged a failed attempt after the one the last request named: the answer.
-		case since.Before(now.Add(-answersReach)):
-			s.Logger.Warn("webhook redelivery read no answer to its request; asking GitHub again may deliver it twice",
-				append(s.attrs(decision), "requested_at", since.Format(time.RFC3339))...)
 		case answers.covers(since, now):
 			// The sweep read every OK attempt GitHub logged since the request, and none of them
 			// was the delivery's.

@@ -87,46 +87,6 @@ func (s segment) status() githubapp.DeliveryStatus {
 	return githubapp.Failures
 }
 
-// answerWindow is what a sweep's listing of OK attempts read for the answers to its requests: when
-// read, every OK attempt GitHub logged from from to the sweep's start. A request awaiting its
-// answer (record.awaitingSince) is the cause of that listing, and the only one; with none, the
-// sweep reads no OK attempt.
-//
-// The sweep's two listings assume every attempt GitHub logs is OK or failed by its status code, 200
-// to 399 or 400 to 599. GitHub documents no status code for an attempt that got no HTTP answer,
-// which neither listing returns, so the sweep never redelivers such an attempt and never reads such
-// an answer. In the seven days before 2026-12-21T03:33Z, every one of the 4,619 failed
-// attempts Dispatch's sweep redelivered, from a listing of every status, had a status code of 500,
-// 502, 503 or 504 (its "webhook redelivered" log lines).
-type answerWindow struct {
-	from time.Time
-	read bool
-}
-
-// covers reports whether the window read the answer to a request made at since: one made at or
-// after from, and listingLookback or more before now, the sweep's start, by when GitHub has logged
-// its attempt.
-func (w answerWindow) covers(since, now time.Time) bool {
-	return w.read && !since.Before(w.from) && !since.After(now.Add(-listingLookback))
-}
-
-// awaitedFrom is the oldest request among the due deliveries this sweep has not decided whose
-// answer no sweep has read (record.awaitingSince), and whether there is one. A request older than
-// answersReach is left out: decide gives its answer up.
-func (r *sweepRun) awaitedFrom(due []openRecord) (time.Time, bool) {
-	var from time.Time
-	for _, open := range due {
-		since := open.record.awaitingSince(r.now)
-		if r.decided[open.guid] || since.IsZero() || since.Before(r.now.Add(-answersReach)) {
-			continue
-		}
-		if from.IsZero() || since.Before(from) {
-			from = since
-		}
-	}
-	return from, !from.IsZero()
-}
-
 // ends reports whether attempt lies past the end of the segment: older than its bound and, on a
 // segment that names a judged attempt, no newer than that attempt by GitHub's id. An attempt GitHub
 // lists above the judged one is one no sweep has judged, whatever its time.
@@ -147,15 +107,14 @@ func (s segment) owedFrom(next string) stretch {
 const defaultDecisions = 10_000
 
 // defaultListingPages is how many pages of GitHub's listing one sweep reads, at most, before it
-// leaves the rest to the next sweep (Sweeper.MaxListingPages). The cursor keeps a sweep's listing
-// to the attempts since the sweep before, which no rate of deliveries takes near this; what the
-// cap bounds is the first listing after a gap -- a sweep that has not run for hours, a new
-// deployment, a bucket whose cursor is gone -- which is otherwise as long as the gap, and at 100
-// attempts a page and 4,500 deliveries a minute a six-hour gap is 16,200 requests in one sweep,
-// sent under the App's own key beside its token mints. 600 pages is about 13 minutes of attempts
-// at that rate, more than six sweeps of new traffic, and a sweep that stops here keeps its
-// progress, so the next sweep takes up where it stopped and the head's newest attempts are still
-// read first.
+// leaves the rest to the next sweep (Sweeper.MaxListingPages). A sweep lists the failed attempts
+// since the sweep before, nearly always one page, and the OK attempts since a request awaiting its
+// answer, nearly always one sweep's worth; what the cap bounds is the first listing after a gap in
+// which every delivery failed -- the listener down for hours -- which is as long as the gap, and at
+// 100 attempts a page and 4,500 deliveries a minute six hours of it is 16,200 requests in one
+// sweep, sent under the App's own key beside its token mints. 600 pages is about 13 minutes of
+// attempts at that rate, and a sweep that stops here keeps its progress, so the next sweep takes
+// up where it stopped and the head's newest attempts are still read first.
 const defaultListingPages = 600
 
 // appBudgetReserve sets the part of the App's budget a sweep leaves to the App's other calls
@@ -200,8 +159,17 @@ type sweepRun struct {
 	// writes it with its cursor, and a sweep that moves its progress past a head page with that
 	// progress.
 	judged *judgedAttempt
-	// answers is what this sweep's listing of OK attempts read for the answers to its requests.
-	answers answerWindow
+	// answers is what this sweep's listing of OK attempts read for the answers to its requests, and
+	// awaiting the deliveries whose answers it read for, with the time of each one's request.
+	// answersRead is the last stretch of OK attempts this sweep read ending clear, every page of it
+	// finished, and answersStop the link of the first page of it the sweep did not finish when it
+	// did not end clear, empty when that is the newest page. answersHeld is the bucket holding an
+	// unfinished listing of OK attempts (answersProgress).
+	answers     answerWindow
+	awaiting    map[string]time.Time
+	answersRead bool
+	answersStop string
+	answersHeld bool
 }
 
 // newRun starts a sweep. Its context observes every request the sweep's GitHub client sends
@@ -365,10 +333,15 @@ func later(a, b time.Time) time.Time {
 // the head's last page down to the same bound: the head read everything newer than that page this
 // sweep, so the stretch holds all the stored one still owed. A link kept failing would otherwise
 // stop every sweep there, before its due deliveries, until the progress aged out of the bucket.
-// An answers segment keeps no progress: a sweep that does not read it to its end reads it again
-// from the newest attempts, and it is read (answerWindow.read) once every page of it is finished.
+// A stretch of OK attempts keeps its own progress (readAnswers): read reports it ending clear,
+// every page finished (sweepRun.answersRead), and otherwise the link of its first page not
+// finished (sweepRun.answersStop), which the next sweep reads again; reading a page of them again
+// closes nothing twice.
 func (r *sweepRun) read(seg segment) (limited bool, err error) {
 	link := seg.from
+	if seg.answers {
+		r.answersRead, r.answersStop = false, link
+	}
 	unfinished := false
 	for {
 		if r.halted() || r.atDecisionCap() || r.atPageCap() {
@@ -416,8 +389,11 @@ func (r *sweepRun) read(seg segment) (limited bool, err error) {
 		ended := reached || page.Next == ""
 		if seg.answers {
 			unfinished = unfinished || !finished
+			if !unfinished {
+				r.answersStop = page.Next
+			}
 			if ended {
-				r.answers.read = !unfinished
+				r.answersRead = !unfinished
 			}
 		} else {
 			r.advance(seg, finished, page.Next, ended)
@@ -441,11 +417,12 @@ func (r *sweepRun) listingFailed(seg segment, err error) error {
 // and answers whether the page reached that end, whether every delivery on it was decided and its
 // outcome recorded (finished), and whether a rate limit stopped the sweep. A delivery is decided
 // once per sweep, from the page that holds its newest failed attempt. One whose OK redelivery alone
-// the page holds is decided too when its record is open, which closes it (openRedelivered). A head
-// that measures lateness takes every attempt it lists into its measure (lateness.listed), and
-// decides a delivery whose newest failed attempt lies at or below the judged attempt with what the
-// measure says of it (lateness.below), so act counts it late when no sweep had decided the delivery
-// from it.
+// the page holds, or whose OK attempt of any kind when the sweep read for its answer
+// (sweepRun.awaiting), is decided too when its record is open, which closes it (openRedelivered).
+// A head that measures lateness takes every attempt it lists into its measure (lateness.listed),
+// and decides a delivery whose newest failed attempt lies at or below the judged attempt with what
+// the measure says of it (lateness.below), so act counts it late when no sweep had decided the
+// delivery from it.
 func (r *sweepRun) decidePage(attempts []githubapp.Delivery, seg segment) (reached, finished, limited bool, err error) {
 	failed := map[string][]githubapp.Delivery{}
 	var order []string
@@ -462,7 +439,8 @@ func (r *sweepRun) decidePage(attempts []githubapp.Delivery, seg segment) (reach
 		guid := attempt.GUID
 		if attempt.Status == "OK" {
 			okHere[guid] = true
-			if attempt.Redelivery && !r.delivered[guid] {
+			_, awaited := r.awaiting[guid]
+			if (attempt.Redelivery || awaited) && !r.delivered[guid] {
 				r.delivered[guid] = true
 				redelivered = append(redelivered, guid)
 			}

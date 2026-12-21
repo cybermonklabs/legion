@@ -181,7 +181,7 @@ func ValidHook(name string) error {
 // appHookTokens are the first tokens of the App hook's keys, none of which a hook may be named.
 // since is the key the App hook's sweeps given a window of their own kept their progress under,
 // which a bucket may still hold.
-var appHookTokens = []string{strings.TrimSuffix(recordPrefix, "."), strings.TrimSuffix(pendingPrefix, "."), cursorKey, indexKey, progressKey, "since", holdKey}
+var appHookTokens = []string{strings.TrimSuffix(recordPrefix, "."), strings.TrimSuffix(pendingPrefix, "."), cursorKey, indexKey, progressKey, "since", holdKey, answersKey}
 
 type openRecord struct {
 	guid     string

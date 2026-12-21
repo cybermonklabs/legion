@@ -22,9 +22,10 @@
 // request marks its record awaiting that answer (record.Awaiting), the record is due at once, and
 // the next sweep reads GitHub's OK attempts (status=success) back to the oldest request awaiting
 // its answer, less listingLookback, and closes the record on its OK answer; a failed answer is in
-// the listing of failed attempts. A record is not asked for again while its answer is unread, and
-// an answer older than answersReach, ten minutes, is given up with a WARN, since a later request
-// may then deliver it twice. With no request awaiting, a sweep reads no OK attempt (answerWindow).
+// the listing of failed attempts. A record is not asked for again while its answer is unread,
+// however long ago its request was: a listing of OK attempts a cap or a limit cuts short keeps its
+// progress (answersProgress), and the next sweep reads the rest. With no request awaiting, a sweep
+// reads no OK attempt (answerWindow).
 // GitHub documents no status code for an attempt that got no HTTP answer (a timeout, a refused or
 // reset connection), which neither listing returns, so the sweep never redelivers one: in the
 // seven days before 2026-12-21T03:33Z, Dispatch's sweep, listing every status, redelivered 4,619
