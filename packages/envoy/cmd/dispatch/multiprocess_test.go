@@ -34,9 +34,11 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"net/http/httputil"
 	"net/url"
 	"os"
@@ -61,6 +63,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -7877,61 +7880,142 @@ func TestADeliveryAKilledProcessLeftPendingIsSentByTheOther(t *testing.T) {
 	})
 }
 
-// cancelGrace is how long cancelOnceHeld gives Dispatch to act on a cancelled request before the
-// listener answers the send that request made, when Dispatch does not abandon that send itself:
-// well inside the listener client's five-second window, so the answer is still awaited.
-const cancelGrace = 2 * time.Second
+// contextEndedLine is the line Dispatch writes under DISPATCH_TEST_HOOKS when a request's context
+// ends while its route's handler still runs (api's reportsContextEnd). It names each listener send
+// the handler had in flight as sends.<idempotency key>=live, =ended for one whose context was
+// cancelled, or its context's error for one whose context ended another way.
+const contextEndedLine = `msg="dispatch: test hook: a request's context ended while its handler ran"`
 
 // cancelOnceHeld sends body to path on p with a request the test cancels as soon as the listener
 // holds the send it made, which is after its commit, and waits for the client to return. The send
-// is then answered once Dispatch has had the cancellation: at once if Dispatch gave up on the send
-// with its request, after cancelGrace if it did not. It answers the send's idempotency key.
-func cancelOnceHeld(t *testing.T, p *dispatchProcess, listener *fakeListener, path, body string) string {
+// is answered only once Dispatch has had the request's cancellation, so the answer reaches only a
+// send that outlives its request: for a POST answered before the cut, once the client has read the
+// answer to its end, which follows the end of the request's context; for a POST the cut stopped,
+// once p logs that its context ended while its handler ran (contextEndedLine, for the connection
+// the POST went out on); and for a POST whose handler had returned and whose answer was still on
+// the way, once p writes its access-log line, which that handler's return writes just before
+// net/http ends the context, the one of the three that comes before the context's end.
+//
+// underRequest says the held send is the request's own, made while its handler runs and holding
+// it, as the direct message's is, so the cut ends its context while that handler runs: for such a
+// send the test waits for that line alone and requires it to name the held send live. A send its
+// process makes on a context of its own, as the mention sender does, is named on no line, so for
+// it the release comes on whichever of the three comes first. It answers the send's idempotency
+// key.
+func cancelOnceHeld(t *testing.T, p *dispatchProcess, listener *fakeListener, path, body string, underRequest bool) string {
 	t.Helper()
 	sends := listener.hold(listenerSend)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	// Dispatch names the request by the address of its peer, which is this connection's own.
+	local := make(chan string, 1)
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(got httptrace.GotConnInfo) {
+		select {
+		case local <- got.Conn.LocalAddr().String():
+		default:
+		}
+	}})
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, p.url(path), strings.NewReader(body))
 	if err != nil {
 		t.Fatalf("build POST %s: %v", path, err)
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("X-Dispatch-User", dispatchTestLogin)
-	returned := make(chan struct{})
+	served := []string{`msg="dispatch: request"`, "method=POST", "path=" + path + " "}
+	servedBefore := len(p.logLines(served...))
+	answered := make(chan bool, 1)
 	go func() {
-		defer close(returned)
-		if response, err := http.DefaultClient.Do(request); err == nil {
+		response, err := http.DefaultClient.Do(request)
+		if err == nil {
+			_, err = io.Copy(io.Discard, response.Body)
 			_ = response.Body.Close()
 		}
+		answered <- err == nil
 	}()
+	remote := testwait.Receive(t, "the connection of POST "+path, local)
 	held := sends.next(t, "the send of POST "+path)
 	cancel()
-	testwait.Receive(t, "POST "+path+" to return after its cancellation", returned)
-	select {
-	case <-held.gone:
-	case <-time.After(cancelGrace):
+	ended := []string{contextEndedLine, "method=POST", "path=" + path + " ", "remote=" + remote}
+	// Go's HTTP/1.1 server, which Dispatch is to this http:// client, ends a request's context before
+	// it writes the end of the response (conn.serve: cancelCtx, then finishRequest), so the client's
+	// EOF follows the context's end. That holds while finishRequest writes that end: the
+	// Content-Length of an answer the server buffered, or the last chunk of a chunked one, which a
+	// flush leaves to finishRequest as well. A layer that set a Content-Length and put the whole body
+	// on the wire before its handler returned would let the EOF come first.
+	switch {
+	case testwait.Receive(t, "POST "+path+" to return after its cancellation", answered):
+		if underRequest {
+			t.Fatalf("POST %s was answered while the listener held its send under %s", path, held.subject)
+		}
+	case underRequest:
+		line := testwait.Until(t, fmt.Sprintf("Dispatch to end the context of POST %s from %s while its handler ran", path, remote), func() (string, bool) {
+			lines := p.logLines(ended...)
+			if len(lines) == 0 {
+				return "", false
+			}
+			return lines[len(lines)-1], true
+		})
+		switch named := groupCancelLogFields(line)["sends."+held.subject]; named {
+		case "live":
+		case "ended":
+			t.Fatalf("Dispatch's listener call for %s ended with its request's context (POST %s from %s): %s", held.subject, path, remote, line)
+		case "":
+			t.Fatalf("Dispatch's line that the context of POST %s from %s ended names no send under %s, which the listener holds: its recorder missed the send: %s", path, remote, held.subject, line)
+		default:
+			t.Fatalf("Dispatch's listener call for %s ended with its own context's error %q, which is not its request's end (POST %s from %s): %s", held.subject, named, path, remote, line)
+		}
+	default:
+		testwait.Until(t, fmt.Sprintf("Dispatch to end the context of POST %s from %s", path, remote), func() (bool, bool) {
+			logged := p.logged(ended...) || len(p.logLines(served...)) > servedBefore
+			return logged, logged
+		})
 	}
 	sends.Release()
 	return held.subject
 }
 
+// sweepPastGiveUp is the maintenance loop's period (DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL) for
+// a row whose premise is that the delivery sweep sends nothing while the row runs: what is left
+// until the row's waits give up (testwait.GiveUpAt). A process started after this reading makes
+// its first pass one period after its loop starts (api.RunMaintenanceSweep), which is past that
+// moment. Under -timeout 0 the waits never give up, and the period is the longest a time.Duration
+// holds. The pass's other sweeps - the Idempotency-Keys, the spent DPoP proofs, the answer runs,
+// the meaning-vector owners and the search records - touch nothing such a row reads.
+func sweepPastGiveUp(t *testing.T) time.Duration {
+	end, bounded := testwait.GiveUpAt(t)
+	if !bounded {
+		return math.MaxInt64
+	}
+	return time.Until(end)
+}
+
 // A request cut off after its commit - a closed tab, a front door's pod roll - must not take the
 // send it was making with it: the direct message and the mention each reach their session once
-// and read sent, with no Retry. No attempt here is a minute old, and nothing back-dates one, so
-// the delivery sweep owes none of them: only the request's own send can deliver them.
+// and read sent, with no Retry. Only the request's own send can deliver them. Nothing back-dates
+// an attempt, and the one timer that sends an attempt whose claim has lapsed
+// (model.DeliveryClaimLapse, a minute), the delivery sweep, makes no pass in these processes before
+// the row gives up. The direct message's claim can lapse while its send is held: nothing renews it
+// during the one try, and Dispatch can take longer than the lease to have the cancellation.
 func TestASendWhoseRequestIsCancelledAfterItsCommitReachesItsRecipient(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	listener := startFakeListener(t, resumeSession)
-	pair := startPair(t, listener.processEnv())
+	// cancelOnceHeld holds each send at the listener until Dispatch has had its request's
+	// cancellation, which a loaded machine can delay past the listener client's window
+	// (envoy.CallWindow) and past the claim's lease. This row measures neither, so its sends end at
+	// the test's own give-up instead, and so does the wait before the delivery sweep's first pass.
+	env := listener.processEnv()
+	env["DISPATCH_TEST_ENVOY_CALL_DEADLINE"] = clock.DeadlineAt(testwait.GiveUpAt(t)).String()
+	env["DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL"] = sweepPastGiveUp(t).String()
+	pair := startPair(t, env)
 	project := uniqueProjectKey(t, "CNL")
 	pair.a.createProject(t, project, "Cancelled requests")
 	issue, _ := pair.a.createIssueIn(t, project, "Mentioned, then cut off", "spec")
 
 	direct := cancelOnceHeld(t, pair.a, listener, "/api/v1/agents/"+resumeSession.SessionID+"/messages",
-		`{"body":"Cut off after its commit","delivery":"steer"}`)
+		`{"body":"Cut off after its commit","delivery":"steer"}`, true)
 	mention := cancelOnceHeld(t, pair.a, listener, "/api/v1/issues/"+issue+"/comments",
-		fmt.Sprintf(`{"body":"A mention cut off after its commit","mentions":[{"target":"session:%s"}]}`, resumeSession.SessionID))
+		fmt.Sprintf(`{"body":"A mention cut off after its commit","mentions":[{"target":"session:%s"}]}`, resumeSession.SessionID), false)
 	requireDeliveredOnce(t, pair, listener, 15*time.Second,
 		messageDelivery("the direct message", direct),
 		mentionDelivery("the mention", mention),
