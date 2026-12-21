@@ -114,21 +114,21 @@ func unattestedTasks(p Plan, roles map[string]RoleDef) []unattestedTask {
 // workflow refuses and those it takes and warns of, inForce being the plan in force that given, a
 // later version, follows (workflow's compareVersion). A task is warned of only where it is
 // unchanged: inForce holds a task of the same id, with the same steps word for word (each Step
-// equal, its role, its key and whether it runs together with the step before it), whose work no
-// step attests in inForce either (unattestedTasks over inForce with its own roles). Every other is
-// refused: a task the version adds, a task whose steps it changes, and a task whose work a step
-// attested in inForce, by its own step or by a task that needs it, which the version takes off.
-// Each list is bounded as reasons bounds a kind.
+// equal, its role, its key and whether it runs together with the step before it) and the same text,
+// whose work no step attests in inForce either (unattestedTasks over inForce with its own roles).
+// Every other is refused: a task the version adds, a task whose steps or text it changes, and a task
+// whose work a step attested in inForce, by its own step or by a task that needs it, which the
+// version takes off. Each list is bounded as reasons bounds a kind.
 func UnattestedSince(given, inForce Plan, d Deployment) (refused, warned []Refusal) {
-	unchanged := map[string][]Step{} // each task inForce leaves unattested, by id, with its steps
+	unchanged := map[string]Task{} // each task inForce leaves unattested, by id
 	for _, task := range unattestedTasks(inForce, RolesOf(inForce, d)) {
 		held := inForce.Tasks[task.at]
-		unchanged[held.ID] = held.Steps
+		unchanged[held.ID] = held
 	}
 	var refusing, warning reasons
 	for _, task := range unattestedTasks(given, RolesOf(given, d)) {
 		named := given.Tasks[task.at]
-		if steps, ok := unchanged[named.ID]; ok && slices.Equal(steps, named.Steps) {
+		if held, ok := unchanged[named.ID]; ok && slices.Equal(held.Steps, named.Steps) && held.Text == named.Text {
 			task.add(given, &warning)
 		} else {
 			task.add(given, &refusing)
