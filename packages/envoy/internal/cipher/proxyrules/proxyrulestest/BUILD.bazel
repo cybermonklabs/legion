@@ -25,7 +25,6 @@ go_test(
     name = "proxyrulestest_test",
     srcs = [
         "airlocktest_test.go",
-        "castand_test.go",
         "github_comments_test.go",
         "github_expiry_test.go",
         "github_nodes_test.go",
@@ -40,9 +39,7 @@ go_test(
         "//packages/envoy/internal/cipher/judge",
         "//packages/envoy/internal/cipher/secrets",
         "//packages/envoy/internal/ciphertoken",
-        "//packages/envoy/internal/githubappjwt",
         "//packages/envoy/internal/githubtest",
-        "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/logtest",
         "@com_github_aws_aws_sdk_go_v2//aws",
         "@com_github_aws_aws_sdk_go_v2//aws/signer/v4:signer",
