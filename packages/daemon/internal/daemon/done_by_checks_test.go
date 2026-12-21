@@ -1204,7 +1204,7 @@ func productionOf(issue api.Issue) *api.CloseWaitProductionView {
 // must not close the change: only the fresh production assessment can do that.
 func TestARequestOnAMergedIssueEndsWithNoPullRequestOnAFreshAssessment(t *testing.T) {
 	t.Parallel()
-	r := newDoneByChecksRigWith(t, doneByChecksOptions{production: claim.RoleTester, issues: []doneByChecksIssueSpec{
+	r := newDoneByChecksRigWith(t, doneByChecksOptions{production: claim.RoleTester, parentStatusRule: true, issues: []doneByChecksIssueSpec{
 		{title: doneByChecksTitle, verification: doneByChecksBothChecks, number: doneByChecksPull, head: stepRecordsHead},
 	}})
 	key := r.key

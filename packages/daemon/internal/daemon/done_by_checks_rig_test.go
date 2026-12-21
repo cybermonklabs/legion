@@ -111,6 +111,9 @@ type doneByChecksOptions struct {
 	// restarts the scratch Dispatch without it so all daemon reads and writes run on the
 	// real staged schema.
 	seedStagedDocuments bool
+	// parentStatusRule lists the project in Dispatch's parent-status rule, which every project on
+	// this release runs under; Dispatch marks a status write's status_role only under the rule.
+	parentStatusRule bool
 	// beforeBoot, when set, seeds a state left by an earlier daemon after the rig's usual
 	// issue and GitHub setup. It runs before any daemon can process the operation under test.
 	beforeBoot func(*doneByChecksRig, []madeIssue)
@@ -198,6 +201,12 @@ func newDoneByChecksRigWith(t *testing.T, options doneByChecksOptions) *doneByCh
 	r.tune = options.tune
 	r.person(http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": "Done by checks"}, http.StatusCreated, nil)
 	r.person(http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": liveRepo}, http.StatusOK, nil)
+	if options.parentStatusRule {
+		// Dispatch refuses to start with the rule naming a project it does not hold yet.
+		r.dispatch.stop()
+		r.dispatch.env = append(r.dispatch.env, "DISPATCH_PARENT_STATUS_RULE_PROJECTS="+r.cfg.Project)
+		r.dispatch.start()
+	}
 	// Dispatch's intake reads GitHub's events only while delivery settings name a deploy
 	// repository, and Dispatch saves them only once its App reads that repository. A Dispatch
 	// given no GitHub has neither, so it learns of no pull request.
