@@ -1402,7 +1402,7 @@ func r4NativeHealthzAnswer(t *testing.T, s *identifierRoleStack, ans httpAnswer,
 	}
 	return r4NativeFrontAnswer(t, s, "/healthz", identifierObservedAnswer{
 		Method: http.MethodGet, Status: ans.status, Header: ans.header, Body: ans.body, Window: win,
-		BuildCommit: s.Health.Commit, BuiltCommit: s.Input.DispatchCommit,
+		BuildCommit: s.Health.Commit, BuiltCommit: s.Input.DispatchCommit, Sent: r4HealthzSent(),
 	})
 }
 
