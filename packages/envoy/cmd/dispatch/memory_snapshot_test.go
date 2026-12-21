@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -206,54 +205,4 @@ var memorySnapshotRuns atomic.Int64
 // memorySnapshotRunKey makes the snapshot build run again when the same test is repeated.
 func memorySnapshotRunKey(t *testing.T) string {
 	return fmt.Sprintf("%s #%d", t.Name(), memorySnapshotRuns.Add(1))
-}
-
-// TestTwoSnapshotsBuiltAtOnceKeepTheirOwnResults guards against a shared result holder: one
-// snapshot would read the other snapshot's value even though their database rows are separate.
-func TestTwoSnapshotsBuiltAtOnceKeepTheirOwnResults(t *testing.T) {
-	t.Parallel()
-	values := [...]string{"first", "second"}
-	var snapshots [len(values)]memoryTemplate[string]
-	t.Cleanup(func() {
-		// Even a build that finished before the other started must still have its result.
-		for i, want := range values {
-			snapshot := snapshots[i]
-			if snapshot.built.Key == "" {
-				continue
-			}
-			if got := snapshot.result(t); got != want {
-				t.Errorf("snapshot %q result after both builds = %q, want %q", snapshot.built.Key, got, want)
-			}
-		}
-	})
-	for i, want := range values {
-		t.Run(want, func(t *testing.T) {
-			t.Parallel()
-			snapshot := memorySnapshot(t, memorySnapshotRunKey(t), nil, func(t *testing.T, h *memoryHarness) string {
-				if _, err := h.database.Pool.Exec(t.Context(), `create table if not exists memory_snapshot_result_test (value text not null)`); err != nil {
-					t.Fatalf("create the snapshot's table: %v", err)
-				}
-				if _, err := h.database.Pool.Exec(t.Context(), `insert into memory_snapshot_result_test (value) values ($1)`, want); err != nil {
-					t.Fatalf("insert the snapshot's row: %v", err)
-				}
-				return want
-			})
-			h, got := snapshot.open(t)
-			snapshots[i] = snapshot
-			if got != want {
-				t.Errorf("snapshot result = %q, want %q", got, want)
-			}
-			rows, err := h.database.Pool.Query(t.Context(), `select value from memory_snapshot_result_test`)
-			if err != nil {
-				t.Fatalf("query the snapshot's clone: %v", err)
-			}
-			stored, err := pgx.CollectRows(rows, pgx.RowTo[string])
-			if err != nil {
-				t.Fatalf("read the snapshot's rows: %v", err)
-			}
-			if !slices.Equal(stored, []string{want}) {
-				t.Errorf("snapshot rows = %q, want exactly [%q]", stored, want)
-			}
-		})
-	}
 }

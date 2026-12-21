@@ -465,9 +465,11 @@ func createProjectDocument(t *testing.T, database *store.Store, markdown string)
 	return artifactID
 }
 
+// genRandomSuffix makes an artifact slug unique: a test can make hundreds of documents on one issue
+// in one database, where a slug that repeats fails the insert on artifacts_ref_key_key.
 func genRandomSuffix(t testing.TB) string {
 	t.Helper()
-	var value [4]byte
+	var value [16]byte
 	if _, err := rand.Read(value[:]); err != nil {
 		t.Fatalf("random suffix: %v", err)
 	}
