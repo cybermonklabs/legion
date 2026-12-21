@@ -10,13 +10,16 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 )
 
 // PutStanding records issue with stands, where the workflow's one function puts it, as the copy of
 // its phase and its hold for Dispatch's status and Dispatch's API (PhaseCopy), in one statement
 // (putIssueSQL): the one write of an issue, and of issues.phase, held_from, hold_reason and
 // observed_step_role, none of which a field of issue gives. Its one caller is the workflow's one
-// writer (workflow's putStanding).
+// writer (workflow's putStanding). Being the one write of an issue's status and phase, it is where
+// an issue comes back into the workflow (InWorkflow), which reads the issue's bases again
+// (readBasesAgain).
 func (s *Postgres) PutStanding(ctx context.Context, tx pgx.Tx, issue Issue, standing PhaseCopy) error {
 	_, err := s.PutStandingNotingGatewayClass(ctx, tx, issue, standing)
 	return err
@@ -161,6 +164,11 @@ func (s *Postgres) PutStandingNotingGatewayClass(ctx context.Context, tx pgx.Tx,
 		}
 		gatewayKey = row.Issue
 	}
+	if before.existed && !before.standing.InWorkflow(OutOfWorkflow) && (pods.Standing{Phase: standing.Phase, Status: issue.Status}).InWorkflow(OutOfWorkflow) {
+		if err := s.readBasesAgain(ctx, tx, issue, due); err != nil {
+			return "", fmt.Errorf("put issue %s: %w", issue.Key, err)
+		}
+	}
 	if state == nil {
 		return gatewayKey, nil
 	}
@@ -174,31 +182,56 @@ func (s *Postgres) PutStandingNotingGatewayClass(ctx context.Context, tx pgx.Tx,
 	return gatewayKey, nil
 }
 
+// readBasesAgain moves on the base ancestry epoch of each task of issue, of any generation, that
+// holds a passed head, and queues a read of the issue's bases at its generation, at due: issue comes
+// back into the workflow (InWorkflow). While it was out, no push of a base it holds an answer of
+// took that answer back (workflow's baseAncestryOnPush reads only an issue in the workflow), so an
+// answer can be of a commit its branch no longer stands at, and a read that began while it was out
+// answers for such a commit. The epoch rejects that read's answer (RecordBaseAncestry), and the read
+// queued here compares each passed head with the commit its base stands at now. Every generation's
+// rows move, so a carry that copies the run onto a new generation after this write (CarryPlan)
+// copies the moved epoch.
+func (s *Postgres) readBasesAgain(ctx context.Context, tx pgx.Tx, issue Issue, due time.Time) error {
+	tag, err := tx.Exec(ctx, `update plan_tasks set base_ancestry_epoch = base_ancestry_epoch + 1
+		where issue = $1 and passed_head <> ''`, issue.Key)
+	if err != nil {
+		return fmt.Errorf("supersede the base ancestry reads of an issue back in the workflow: %w", err)
+	}
+	noteRowsWritten(ctx, tag)
+	if tag.RowsAffected() == 0 {
+		return nil
+	}
+	return EnqueueBaseAncestryRead(ctx, tx, s, issue.Key, issue.Generation, due)
+}
+
 // issueBeforeWrite is what PutStanding reads from the locked existing issues row before its upsert:
-// whether a row existed, its gateway class (Issue.StartsNow), and, when state events are on, what
-// Dispatch observes of it (IssueObservation).
+// whether a row existed, its gateway class (Issue.StartsNow), its status and phase (standing), whose
+// move back into the workflow PutStanding reads, and, when state events are on, what Dispatch
+// observes of it (IssueObservation).
 type issueBeforeWrite struct {
 	existed  bool
 	high     bool
+	standing pods.Standing
 	observed *IssueObservation
 }
 
 // lockedIssueBeforeWrite locks the issues row of key (`for update`) until tx ends and reads its
-// priority columns; when withObserved is true it reads observedIssueColumns in the same statement
-// so PutStanding never issues a second lock read.
+// priority columns, its status and its phase; when withObserved is true it reads
+// observedIssueColumns in the same statement so PutStanding never issues a second lock read.
 func lockedIssueBeforeWrite(ctx context.Context, tx pgx.Tx, key string, withObserved bool) (issueBeforeWrite, error) {
 	var priority, resolvedPriority *int
 	var resolvedKnown bool
+	var status, at string
 	var observed *IssueObservation
 	var err error
 	if withObserved {
 		var obs IssueObservation
-		row := tx.QueryRow(ctx, "select "+observedIssueColumns+", priority, resolved_known, resolved_priority from issues where key = $1 for update", key)
-		obs, err = scanObservedIssue(row, &priority, &resolvedKnown, &resolvedPriority)
+		row := tx.QueryRow(ctx, "select "+observedIssueColumns+", priority, resolved_known, resolved_priority, status, phase from issues where key = $1 for update", key)
+		obs, err = scanObservedIssue(row, &priority, &resolvedKnown, &resolvedPriority, &status, &at)
 		observed = &obs
 	} else {
-		err = tx.QueryRow(ctx, "select priority, resolved_known, resolved_priority from issues where key = $1 for update", key).
-			Scan(&priority, &resolvedKnown, &resolvedPriority)
+		err = tx.QueryRow(ctx, "select priority, resolved_known, resolved_priority, status, phase from issues where key = $1 for update", key).
+			Scan(&priority, &resolvedKnown, &resolvedPriority, &status, &at)
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return issueBeforeWrite{}, nil
@@ -209,7 +242,7 @@ func lockedIssueBeforeWrite(ctx context.Context, tx pgx.Tx, key string, withObse
 	own, _ := DispatchPriority(priority)
 	resolved, _ := DispatchPriority(resolvedPriority)
 	high := (Issue{Priority: own, Resolved: Resolved{Priority: resolved, Known: resolvedKnown}}).StartsNow()
-	return issueBeforeWrite{existed: true, high: high, observed: observed}, nil
+	return issueBeforeWrite{existed: true, high: high, standing: pods.Standing{Phase: phase.Phase(at), Status: status}, observed: observed}, nil
 }
 
 // MarkIssueMoved records at as when the daemon last saw key move. It is the one writer of
