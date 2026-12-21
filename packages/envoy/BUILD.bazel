@@ -1175,8 +1175,9 @@ filegroup(
 )
 
 # The paths the model manifest names, for its test (tools/models/internal/manifest), and go.mod
-# for //:go_work, the harnesses of .github/scripts that read it or run its Go too, and bus_test of
-# //packages/envoy/internal/bus, whose give-up census reads the module path from it.
+# for //:go_work, the harnesses of .github/scripts that read it or run its Go too, bus_test of
+# //packages/envoy/internal/bus, whose give-up census reads the module path from it, and the
+# capabilitycensus test that holds each third-party entry to the version go.mod requires.
 # keep
 exports_files(
     ["go.mod"],
@@ -1184,6 +1185,7 @@ exports_files(
         "//:__pkg__",
         "//.github/scripts:__pkg__",
         "//packages/envoy/internal/bus:__pkg__",
+        "//packages/envoy/internal/lint/capabilitycensus:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
     ],
 )

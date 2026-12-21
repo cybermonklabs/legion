@@ -3,6 +3,8 @@ package program_test
 import (
 	"go/token"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -126,6 +128,162 @@ func TestEachStatusWrittenAndEachErrorReturnedIsKeptWithItsOrigin(t *testing.T) 
 			analysistest.Run(t, analysistest.TestData(), program.Analyzer, "github.com/sjawhar/envoy/internal/"+way)
 		})
 	}
+}
+
+// Each call that runs code outside the module is kept at its place (Function.Outside), with a
+// statement's SQL and the parameter it is sent on, and so is each one a function of the module no
+// summary keeps runs, at the call of that function; an exported such function's are carried to
+// its importers (Package.Unkept).
+func TestEachCallOutsideTheModuleIsKeptAtItsPlace(t *testing.T) {
+	t.Parallel()
+	analysistest.Run(t, analysistest.TestData(), outsides,
+		"github.com/sjawhar/envoy/internal/outside/helpers",
+		"github.com/sjawhar/envoy/internal/outside")
+}
+
+// A statement whose SQL the fold cannot read keeps each text it may hold where every value it
+// takes is a constant: a local's stores and a function's returns, and an argument a call hands a
+// function of the module that sends it keeps them too; a local a call it cannot read feeds keeps
+// none. Each statement whose SQL is no constant keeps the text it is built from (TextFunc.Sent),
+// and each function with a string result and each declaration their string literals (Pieces).
+func TestEachStatementKeepsTheConstantsItsSQLMayHold(t *testing.T) {
+	t.Parallel()
+	analysistest.Run(t, analysistest.TestData(), constantTexts, "github.com/sjawhar/envoy/internal/constants")
+}
+
+// constantTexts reports, in the pass's own package, the SQL of each statement sent outside the
+// module ("sql texts …", "sql unread", "sql param <index>"), each call argument that keeps texts,
+// each TextFunc.Sent at its place, and the Pieces of each function with a string result and of
+// each declaration at the package clause.
+var constantTexts = &analysis.Analyzer{
+	Name:     "constanttexts",
+	Doc:      "reports the constant texts and the sent texts the summary of the pass's package keeps",
+	Requires: []*analysis.Analyzer{program.Analyzer},
+	Run: func(pass *analysis.Pass) (any, error) {
+		result := pass.ResultOf[program.Analyzer].(*program.Result)
+		quoted := func(texts []string) string {
+			for index, text := range texts {
+				texts[index] = strconv.Quote(text)
+			}
+			return strings.Join(texts, " ")
+		}
+		for _, pkg := range result.Summary.Packages {
+			if pkg.Path != pass.Pkg.Path() {
+				continue
+			}
+			for _, fn := range pkg.Functions {
+				for _, call := range fn.Outside {
+					switch sql := call.SQL; {
+					case sql == nil:
+					case sql.Param >= 0:
+						report.Reportf(pass, positionOf(pass, pkg, call.At), "sql param %d", sql.Param)
+					case len(sql.Texts) > 0:
+						report.Reportf(pass, positionOf(pass, pkg, call.At), "sql texts %s", quoted(slices.Clone(sql.Texts)))
+					case !sql.Known:
+						report.Reportf(pass, positionOf(pass, pkg, call.At), "sql unread")
+					}
+				}
+				for _, call := range fn.Calls {
+					for _, arg := range call.Args {
+						if len(arg.Texts) > 0 {
+							report.Reportf(pass, positionOf(pass, pkg, call.At), "arg %d texts %s", arg.Index, quoted(slices.Clone(arg.Texts)))
+						}
+					}
+				}
+			}
+			for _, fn := range pkg.Texts {
+				for _, sent := range fn.Sent {
+					report.Reportf(pass, positionOf(pass, pkg, sent.At), "sent %s", textKinds(sent.Text))
+				}
+				if len(fn.Returns) > 0 {
+					report.Absence(pass, token.NoPos, "pieces %s: %s", fn.Name[strings.LastIndex(fn.Name, "/")+1:], quoted(slices.Clone(fn.Pieces)))
+				}
+			}
+			for _, declared := range pkg.Declarations {
+				report.Absence(pass, token.NoPos, "pieces %s: %s", declared.Name[strings.LastIndex(declared.Name, "/")+1:], quoted(slices.Clone(declared.Pieces)))
+			}
+		}
+		return nil, nil
+	},
+}
+
+// textKinds renders text by its kinds: "const", "decl", "param", "other", and "all(…)", "call(…)"
+// and "pure(…)" around what it is made of.
+func textKinds(text program.Text) string {
+	name := map[program.TextKind]string{
+		program.TextConst: "const", program.TextDecl: "decl", program.TextCall: "call", program.TextParam: "param",
+		program.TextPure: "pure", program.TextAll: "all", program.TextOther: "other",
+	}[text.Kind]
+	if text.Kind != program.TextCall && text.Kind != program.TextPure && text.Kind != program.TextAll {
+		return name
+	}
+	var parts []string
+	for _, each := range text.Of {
+		parts = append(parts, textKinds(each))
+	}
+	return name + "(" + strings.Join(parts, " ") + ")"
+}
+
+// outsides reports each OutsideCall a function of the pass's own package keeps, at its place, and
+// each function of the package's Unkept at the package clause of its first file.
+var outsides = &analysis.Analyzer{
+	Name:     "outsides",
+	Doc:      "reports each call outside the module the summary of the pass's package keeps",
+	Requires: []*analysis.Analyzer{program.Analyzer},
+	Run: func(pass *analysis.Pass) (any, error) {
+		result := pass.ResultOf[program.Analyzer].(*program.Result)
+		for _, pkg := range result.Summary.Packages {
+			if pkg.Path != pass.Pkg.Path() {
+				continue
+			}
+			for _, fn := range pkg.Functions {
+				for _, call := range fn.Outside {
+					report.Reportf(pass, positionOf(pass, pkg, call.At), "outside %s", outsideText(pkg, call))
+				}
+			}
+			for _, fn := range pkg.Unkept {
+				var calls []string
+				for _, call := range fn.Calls {
+					calls = append(calls, outsideText(pkg, call))
+				}
+				report.Absence(pass, token.NoPos, "unkept %s: %s", fn.Name, strings.Join(calls, ", "))
+			}
+		}
+		return nil, nil
+	},
+}
+
+// outsideKinds name each program.OutsideKind.
+var outsideKinds = map[program.OutsideKind]string{
+	program.OutsideFunc: "func", program.OutsideMethod: "method", program.OutsidePointerMethod: "pointer method",
+	program.OutsideInterface: "interface", program.OutsideValue: "value",
+}
+
+// outsideText is call as "<callee> <kind>[ via <function>][ recv <parameter> sql <statement>]".
+func outsideText(pkg *program.Package, call program.OutsideCall) string {
+	callee := pkg.Refs[call.Callee]
+	text := callee.Path + "." + callee.Name + " " + outsideKinds[call.Kind]
+	if call.Via > 0 {
+		via := pkg.Refs[call.Via-1]
+		text += " via " + via.Path[strings.LastIndex(via.Path, "/")+1:] + "." + via.Name
+	}
+	if call.SQL != nil {
+		if call.Receiver >= 0 {
+			text += " recv " + strconv.Itoa(call.Receiver)
+		}
+		text += " sql " + strconv.Quote(call.SQL.Text)
+	}
+	return text
+}
+
+// positionOf is at, a place of pkg, the pass's package, as a position of the pass's files.
+func positionOf(pass *analysis.Pass, pkg *program.Package, at program.Pos) token.Pos {
+	for _, file := range pass.Files {
+		if site, ok := report.SiteOf(pass, file.Package); ok && site.Path == pkg.Files[at.File] {
+			return pass.Fset.File(file.Pos()).LineStart(at.Line) + token.Pos(at.Column-1)
+		}
+	}
+	return token.NoPos
 }
 
 // roots reports each root pass (program.IsRoot) and the packages its merged program holds, at

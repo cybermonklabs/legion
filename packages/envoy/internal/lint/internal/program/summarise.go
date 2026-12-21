@@ -100,6 +100,10 @@ type builder struct {
 	ifaces   map[string]int
 	keyer    *Keyer
 	writers  map[*types.TypeName]bool
+	// unkept is what each function of the closure no summary keeps runs outside the module
+	// (Package.Unkept), and reached what each function of the package does (reaches).
+	unkept  map[Ref][]outsideRef
+	reached map[*node][]outsideRef
 }
 
 // writer is whether typeName's pointer's method set is a response writer's: it holds methods
@@ -210,6 +214,7 @@ func summarise(pass *analysis.Pass, closure map[string]*Package) *Package {
 		ifaces:   map[string]int{},
 		keyer:    NewKeyer(),
 		writers:  map[*types.TypeName]bool{},
+		unkept:   unkeptIn(closure),
 	}
 	for _, file := range pass.Files {
 		name := pass.Fset.File(file.Pos()).Name()
@@ -724,13 +729,14 @@ func (b *builder) poolCall(n *node, c *ast.CallExpr) (Pool, bool) {
 }
 
 // sql is the statement expression names: one of n's parameters, where n is a declared function
-// whose body never assigns it, or its folded text.
+// whose body never assigns it, or its folded text, with the constants it may hold where the fold
+// cannot read it.
 func (b *builder) sql(n *node, expression ast.Expr) *SQL {
 	if index, ok := b.parameter(n, expression); ok && !n.assigned[index] {
 		return &SQL{Param: index}
 	}
 	text, known := b.fold.Text(expression)
-	return &SQL{Param: -1, Text: sqltext.Collapse(text), Known: known}
+	return &SQL{Param: -1, Text: sqltext.Collapse(text), Known: known, Texts: b.constantTexts(n, expression)}
 }
 
 // readOnly reports whether a BeginTx call opens a read-only transaction: an argument names
@@ -888,8 +894,10 @@ func (b *builder) record() {
 		fn.Assigned = slices.Sorted(maps.Keys(n.assigned))
 		fn.Carries = slices.Sorted(maps.Keys(n.carries))
 		fn.Uses = recordUses(n.uses)
+		fn.Outside = b.recordOutside(n)
 		b.pkg.Functions[n.index] = fn
 	}
+	b.recordUnkept()
 	b.recordTypes()
 	b.recordStores()
 	b.recordConversions()
@@ -1003,7 +1011,7 @@ func (b *builder) recordCalls(n *node) []Call {
 				if index, ok := b.parameter(n, argument); ok && !n.assigned[index] {
 					param = index
 				}
-				record.Args = append(record.Args, Arg{Index: at, Text: sqltext.Collapse(text), Known: known, Param: param})
+				record.Args = append(record.Args, Arg{Index: at, Text: sqltext.Collapse(text), Known: known, Texts: b.constantTexts(n, argument), Param: param})
 			}
 		}
 		if n.sink != nil {

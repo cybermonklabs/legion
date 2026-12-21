@@ -397,6 +397,9 @@ func (r *run) heldBy(stop heldStop) map[string]int {
 		for item, count := range r.leaves(stop) {
 			items[item] += count
 		}
+		for item, count := range r.c.dropWrites(stop.nodes) {
+			items[item] += count
+		}
 	}
 	return items
 }

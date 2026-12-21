@@ -352,8 +352,17 @@ func (r *displayTreeReader) slotOf(markdown string, mode pmdoc.DisplayMode) *rea
 // the deadlock poolguard.ErrNestedAcquire refuses. The reader then builds every tree, which is the
 // one thing it is always allowed to fall back to. A failed query costs the same and no answer.
 func (r *displayTreeReader) resolve() {
+	if missing := r.fill(); len(missing) > 0 {
+		r.storeOf(missing)
+	}
+}
+
+// fill is resolve less the store: it fills every registered field and answers the index of each
+// text whose tree it built, which the table held none of. A reader that stores nothing
+// (builtDisplayTrees) is filled alone, so no call of its reaches the store.
+func (r *displayTreeReader) fill() []int {
 	if r == nil || len(r.texts) == 0 {
-		return
+		return nil
 	}
 	// ask holds the (sum, mode) keys this process does not already hold, so every mode the request
 	// missed is read from text_trees in one query.
@@ -420,7 +429,7 @@ func (r *displayTreeReader) resolve() {
 			*exact = &slot.verdict
 		}
 	}
-	r.storeOf(missing)
+	return missing
 }
 
 // storedTrees is the table's tree of each (sum, mode) key in keys, and nothing at all where there

@@ -1,5 +1,6 @@
 walk api.server.runStepHook	caller api.server.judgeSteps	1
 walk api.server.storeStepTree	caller api.server.handleSteps	1
+walk api.server.storeTreesDetached	api.server.storeTreesDetached writes display_trees	1
 walk api.server.storeTreesDetached	caller api.server.handleDrafts	1
 writer api.refuseMissingScope	api.refuseMissingScope 403 OAUTH_SCOPE_REQUIRED	1
 writer api.server.writeHandlerError	api.server.writeHandlerError 404 NOT_FOUND	1

@@ -236,6 +236,11 @@ type Package struct {
 	// Taken is each function of the module, by TextName, that the package's non-test files name
 	// other than as a call's callee: a func value, whose parameters a closure cannot follow.
 	Taken []string
+	// Unkept is each exported function and method of the package the summary does not keep whose
+	// body runs code outside the module (Function.Outside), itself or through a function of the
+	// module no summary keeps, with each such call, by what it runs alone: what a summary of an
+	// importer records at a call of it.
+	Unkept []UnkeptFunc
 }
 
 // Sentinel is a package-level error variable, Strings[Var] "<path>.<name>", and where its
@@ -358,6 +363,11 @@ type Function struct {
 	// statement of that body holds, which runs on a goroutine of its own.
 	Within int
 	Goes   bool
+	// Outside is each call of the body that runs code outside the module (OutsideCall): its own,
+	// and, at a call of a function of the module no summary keeps, a literal's or a function's it
+	// calls or is handed, each call that function runs, itself or further down; for the capability
+	// census's walk of the capability route's writes, which reads no body the summary does not keep.
+	Outside []OutsideCall
 }
 
 // CensusSite is one place of a function's own body the capability census reads.
@@ -584,12 +594,15 @@ const (
 )
 
 // Arg is one argument of a call, and its text as package sqltext folds it, lower-cased with its
-// whitespace collapsed; Known is false for an argument the fold cannot read. Param is the calling
-// function's parameter the argument is, one the function never assigns, and -1 for any other.
+// whitespace collapsed; Known is false for an argument the fold cannot read, and Texts then each
+// text it may hold where every value it takes is a constant (Sink.ConstantTexts), folded alike.
+// Param is the calling function's parameter the argument is, one the function never assigns, and
+// -1 for any other.
 type Arg struct {
 	Index int
 	Text  string
 	Known bool
+	Texts []string
 	Param int
 }
 
@@ -630,11 +643,14 @@ type Pool struct {
 
 // SQL is the statement a call runs: one of its function's parameters that the function never
 // assigns (Param, counted from 0, of a declared function), or its text as package sqltext folds
-// it, lower-cased with its whitespace collapsed; Known is false where the fold cannot read it.
+// it, lower-cased with its whitespace collapsed; Known is false where the fold cannot read it, and
+// Texts then each text it may hold where every value it takes is a constant
+// (Sink.ConstantTexts), folded alike.
 type SQL struct {
 	Param int
 	Text  string
 	Known bool
+	Texts []string
 }
 
 // Selector is a place and a name read there.

@@ -47,9 +47,9 @@ func (row corpusRow) treeName() string {
 // corpusTaskOrder is the order the plan's census tasks run in. pendingTasks names the tasks not
 // done yet, a suffix of it: a row of a pending task runs and logs its outcome, and fails nothing.
 // Each task's last commit takes its own name out; r3-final deletes the list and its skip branch.
-var corpusTaskOrder = []string{"r3-drops", "r3-leaves", "r3-sink", "r3-layers", "r3-closed", "r3-writes"}
+var corpusTaskOrder = []string{"r3-drops", "r3-leaves", "r3-sink", "r3-layers", "r3-writes", "r3-closed"}
 
-var pendingTasks = []string{"r3-closed", "r3-writes"}
+var pendingTasks = []string{"r3-closed"}
 
 // The checks a row reports by, as the census names its reports (the first word of each), and
 // ckAdmitted for a row that stays silent.

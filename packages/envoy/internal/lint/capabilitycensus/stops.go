@@ -102,6 +102,54 @@ type Census struct {
 	// that a condition reads, and "<function> under <flag>" admits the function only in a branch
 	// whose condition holds the flag as a conjunct.
 	RowIndependent map[string]string
+	// ResultOnly are the calls of the standard library that compute only their result, which the
+	// walk of the capability route's writes passes (writes.go): a package by its path ("strings"),
+	// a function by its package's path and its name ("fmt.Sprintf"), a type by its package's path
+	// and its name ("time.Time"), whose value methods, or an interface's methods, or a call
+	// through a value of a func type, it passes, and a method by its type's name and its own
+	// ("sync.Mutex.Lock"), each with its reason.
+	ResultOnly map[string]string
+	// ThirdParty are the functions and methods of another module than the standard library that
+	// compute only their result, which the walk passes: each by its exact name, as ResultOnly
+	// names a function or a method, never a package or a type, with the module and the version
+	// of it the entry was read against, which go.mod must require (or replace it with), and its
+	// reason.
+	ThirdParty map[string]ThirdPartyRead
+	// DocsReads are the methods of docs.Service the walk of the capability route's writes passes,
+	// by the census's name ("docs.Service.ReadDocument"), each with why it writes nothing; it
+	// reports a call of any other.
+	DocsReads map[string]string
+	// OutboundReads are the outbound calls the walk of the capability route's writes passes, each
+	// with why it changes nothing where it goes: one outside the module by its name as ResultOnly
+	// names a method ("net/http.Client.Head"), one of the module's clients by the census's name.
+	OutboundReads map[string]string
+	// Calls are the calls of a method or a func value of a field of package api's Deps the walk
+	// of the capability route's writes passes, by site (the form the method's or the field's
+	// name, the ordinal among the function's Deps calls of that form), each with its reason.
+	Calls map[SiteKey]Call
+	// Resolution is the caller resolution's list of writes: each statement site the walk from the
+	// capability route's handler admits, but no judge reaches, with the table and the columns
+	// its write writes, or no table for a statement that writes none.
+	Resolution []ResolutionWrite
+	// BuiltReads are the statements the walk of the capability route's writes meets whose SQL is
+	// built at run time, by site (the statement method's name, the ordinal among the function's
+	// statements of that name), each with the hash of the code that builds its text, as a
+	// built-statement stop pins it, and why every text it builds only reads.
+	BuiltReads map[SiteKey]BuiltRead
+}
+
+// BuiltRead is a statement whose SQL is built at run time that the walk of the capability route's
+// writes passes (Census.BuiltReads): Code, the hash of the code that builds its text, and the
+// reason. It holds only while the walk cannot read the text, the code still hashes to Code, and
+// no string literal of that code reads as a write, a lock or a transaction's begin or end.
+type BuiltRead struct {
+	Code, Reason string
+}
+
+// ThirdPartyRead is a function or a method of another module that computes only its result
+// (Census.ThirdParty): the module, the version of it the reason was read against, and the reason.
+type ThirdPartyRead struct {
+	Module, Version, Reason string
 }
 
 // StatusReader is how a function outside the module that takes the ResponseWriter reads the
@@ -119,6 +167,23 @@ type StatusReader struct {
 type SiteKey struct {
 	Function, Form string
 	Ordinal        int
+}
+
+// Call is how the walk of the capability route's writes passes a call of a Deps field: as a read,
+// or followed into Followed, the implementations main wires in, by the census's name for each,
+// which must each be in package api's closure for the entry to hold.
+type Call struct {
+	Read     bool
+	Followed []string
+	Reason   string
+}
+
+// ResolutionWrite is one statement site of the caller resolution's list (Census.Resolution): the
+// table and the columns, sorted, its write writes, or no table for a statement that writes none.
+type ResolutionWrite struct {
+	Site    SiteKey
+	Table   string
+	Columns []string
 }
 
 // WalkStop is a walk stop, why the census counts nothing in or beneath its function, and what
@@ -207,6 +272,210 @@ var Stops = Census{
 	StatusReaders:   statusReaders,
 	NoStatus:        noStatus,
 	ServeHTTP:       serveHTTP,
+	ResultOnly:      resultOnly,
+	ThirdParty:      thirdParty,
+	Calls:           depsCalls,
+	Resolution:      resolutionWrites,
+}
+
+// resolutionWrites are the caller resolution's writes (Census.Resolution), as the trace test of
+// package api lists them (callerResolutionWrites, capability_check_test.go).
+var resolutionWrites = []ResolutionWrite{
+	{Site: SiteKey{Function: "api.server.personalTokenActor", Form: "Exec", Ordinal: 1}, Table: "agent_read_tokens", Columns: []string{"last_used_at"}},
+	{Site: SiteKey{Function: "api.server.personalTokenActor", Form: "Exec", Ordinal: 1}, Table: "agent_tokens", Columns: []string{"last_used_at"}},
+}
+
+// parentStatusRuleRead is why a judge's read of ParentStatusRule writes nothing.
+const parentStatusRuleRead = "ParentStatusRule is a struct of package api whose On answers its field on (parent_status_rule.go), " +
+	"which main sets at boot from DISPATCH_PARENT_STATUS_RULE (cmd/dispatch/startup_application.go), and runs nothing"
+
+// depsCalls are the calls of a Deps field the walk of the capability route's writes passes, each
+// a read or followed into the implementations main wires in (Census.Calls).
+var depsCalls = map[SiteKey]Call{
+	{Function: "api.server.optionalActor", Form: "Login", Ordinal: 1}: {
+		Followed: []string{"identity.CookieIdentity.Login", "identity.HeaderIdentity.Login", "identity.IAPIdentity.Login", "identity.NoBrowserIdentity.Login"},
+		Reason: "main wires the identity requestIdentityFor builds (cmd/dispatch/signin.go), one of identity's CookieIdentity, HeaderIdentity, " +
+			"IAPIdentity and NoBrowserIdentity, each a value whose Login the walk judges",
+	},
+	{Function: "api.server.brokerTokenActor", Form: "Verify", Ordinal: 1}: {
+		Followed: []string{"ciphertoken.Verifier.Verify"},
+		Reason:   "BrokerTokens is a *ciphertoken.Verifier, a struct, which main wires in (cmd/dispatch/startup_services.go), so the call runs its Verify",
+	},
+	{Function: "api.server.brokerTokenActor", Form: "RetryAfter", Ordinal: 1}: {
+		Read:   true,
+		Reason: "ciphertoken.Verifier.RetryAfter answers the interval of its address limit (ratelimit.Keyed.Every), read under an in-process lock",
+	},
+	{Function: "api.server.serviceTokenActor", Form: "Verify", Ordinal: 1}: {
+		Followed: []string{"oidc.VerifierSet.Verify"},
+		Reason: "main wires the *oidc.VerifierSet serviceTokenVerifier builds (cmd/dispatch/startup_auth.go), or none, so the call runs " +
+			"oidc.VerifierSet.Verify",
+	},
+	{Function: "api.server.judgeApprovalRequest", Form: "refuseSpecForm", Ordinal: 1}: {
+		Followed: []string{"api.SpecForm.refuseSpecForm"},
+		Reason:   "SpecForm is a struct of package api (spec_form.go), so the call runs its own method",
+	},
+	{Function: "api.server.judgeAskAnswer", Form: "approvalDocuments", Ordinal: 1}: {
+		Followed: []string{"api.SpecForm.approvalDocuments"},
+		Reason:   "SpecForm is a struct of package api (spec_form.go), so the call runs its own method",
+	},
+	{Function: "api.server.judgeIssueWrite", Form: "On", Ordinal: 1}:        {Read: true, Reason: parentStatusRuleRead},
+	{Function: "api.server.judgeIssueWrite", Form: "On", Ordinal: 2}:        {Read: true, Reason: parentStatusRuleRead},
+	{Function: "api.server.judgeIssueStatusChange", Form: "On", Ordinal: 1}: {Read: true, Reason: parentStatusRuleRead},
+	{Function: "api.server.judgeIssueCreateWrite", Form: "On", Ordinal: 1}:  {Read: true, Reason: parentStatusRuleRead},
+}
+
+// resultOnly are the calls outside the module the walk of the capability route's writes passes,
+// each computing only its result (Census.ResultOnly).
+var resultOnly = map[string]string{
+	"strings":                    "its functions compute their result from their arguments",
+	"strconv":                    "its functions compute their result from their arguments",
+	"errors":                     "its functions compute their result from their arguments; errors.As writes only through its pointer argument",
+	"slices":                     "its functions compute their result from their arguments, and sort or modify only the slice they are given",
+	"maps":                       "its functions compute their result from their arguments, and modify only the map they are given",
+	"sort":                       "it orders the slice it is given and writes nothing else",
+	"encoding/json":              "it encodes and decodes values and writes nothing outside them",
+	"fmt.Sprint":                 "it formats its arguments into its result",
+	"fmt.Sprintf":                "it formats its arguments into its result",
+	"fmt.Sprintln":               "it formats its arguments into its result",
+	"fmt.Errorf":                 "it formats its arguments into a new error",
+	"time.Time":                  "its value methods compute their result from the time",
+	"time.Duration":              "its value methods compute their result from the duration",
+	"context.Background":         "it answers the empty context",
+	"context.TODO":               "it answers the empty context",
+	"context.WithValue":          "it derives a new context from the one it is given and writes nothing",
+	"context.WithCancel":         "it derives a new context from the one it is given and writes nothing",
+	"context.WithCancelCause":    "it derives a new context from the one it is given and writes nothing",
+	"context.WithoutCancel":      "it derives a new context from the one it is given and writes nothing",
+	"context.WithTimeout":        "it derives a new context from the one it is given and writes nothing",
+	"context.WithDeadline":       "it derives a new context from the one it is given and writes nothing",
+	"context.WithTimeoutCause":   "it derives a new context from the one it is given and writes nothing",
+	"context.WithDeadlineCause":  "it derives a new context from the one it is given and writes nothing",
+	"context.Cause":              "it answers the cause of the context's end",
+	"context.Context":            "its methods answer the context's deadline, end, error and values",
+	"context.CancelFunc":         "it ends the context it was made with, which only the work under that context reads",
+	"context.CancelCauseFunc":    "it ends the context it was made with, which only the work under that context reads",
+	"bytes":                      "its functions compute their result from their arguments, and a Buffer's and a Reader's methods change only the value the caller holds",
+	"unicode":                    "its functions compute their result from their arguments",
+	"unicode/utf8":               "its functions compute their result from their arguments",
+	"unicode/utf16":              "its functions compute their result from their arguments",
+	"math":                       "its functions compute their result from their arguments",
+	"cmp":                        "its functions compute their result from their arguments",
+	"html":                       "its functions compute their result from their arguments",
+	"mime":                       "its functions compute their result from their arguments",
+	"encoding/hex":               "it encodes its arguments into its result or the slice it is given",
+	"encoding/base64":            "it encodes and decodes its arguments into its result or the slice it is given",
+	"encoding/binary":            "it encodes and decodes its arguments into its result or the slice it is given",
+	"encoding/json/jsontext":     "it reads JSON tokens from the reader it is given and writes nothing outside the decoder",
+	"encoding/json/v2":           "it encodes and decodes values and writes nothing outside them",
+	"crypto/sha256":              "its functions hash their arguments into their result",
+	"crypto/subtle":              "its functions compare their arguments",
+	"hash/maphash":               "a Hash hashes what it is written into its own state, which the caller holds",
+	"container/list":             "a List's methods change only the list the caller holds",
+	"net/netip":                  "it parses and computes addresses from its arguments",
+	"net/url":                    "it parses, escapes and builds URLs and query values from its arguments, and a Values' methods change only the map the caller holds",
+	"regexp":                     "it compiles and matches expressions against its arguments",
+	"net.SplitHostPort":          "it splits its argument",
+	"net/http.DetectContentType": "it reads the content type its argument's bytes show",
+	"syscall.Errno.Error":        "it renders the error number",
+	"time.Now":                   "it reads the clock",
+	"time.Since":                 "it reads the clock",
+	"time.Parse":                 "it parses its argument",
+	"time.Unix":                  "it builds a time from its arguments",
+	"time.UnixMilli":             "it builds a time from its argument",
+	"runtime.Callers":            "it reads the calling goroutine's stack into the slice it is given",
+	"runtime.CallersFrames":      "it reads the frames of the program counters it is given",
+	"runtime.Frames.Next":        "it reads the next frame of the program counters it holds",
+	"runtime/debug.Stack":        "it reads the calling goroutine's stack",
+	"sync.Mutex.Lock":            syncLockReason,
+	"sync.Mutex.Unlock":          syncLockReason,
+	"sync.RWMutex.Lock":          syncLockReason,
+	"sync.RWMutex.Unlock":        syncLockReason,
+	"sync.RWMutex.RLock":         syncLockReason,
+	"sync.RWMutex.RUnlock":       syncLockReason,
+	"log/slog": "a log line, no state the API serves: cmd/dispatch installs slog.New(slog.NewTextHandler(os.Stderr, nil)) as the default (startup_preflight.go), " +
+		"and the other loggers it builds write to standard error or to the command's own output, a stream and no store",
+	"reflect.DeepEqual":              reflectReason,
+	"reflect.New":                    reflectReason,
+	"reflect.PointerTo":              reflectReason,
+	"reflect.TypeFor":                reflectReason,
+	"reflect.TypeOf":                 reflectReason,
+	"reflect.ValueOf":                reflectReason,
+	"reflect.Zero":                   reflectReason,
+	"reflect.StructField.IsExported": reflectReason,
+	"reflect.StructTag.Get":          reflectReason,
+	"reflect.Type.Elem":              reflectReason,
+	"reflect.Type.Field":             reflectReason,
+	"reflect.Type.Fields":            reflectReason,
+	"reflect.Type.Implements":        reflectReason,
+	"reflect.Type.Kind":              reflectReason,
+	"reflect.Type.NumField":          reflectReason,
+	"reflect.Type.String":            reflectReason,
+	"reflect.Value.Elem":             reflectReason,
+	"reflect.Value.Equal":            reflectReason,
+	"reflect.Value.Field":            reflectReason,
+	"reflect.Value.Index":            reflectReason,
+	"reflect.Value.Interface":        reflectReason,
+	"reflect.Value.IsNil":            reflectReason,
+	"reflect.Value.IsValid":          reflectReason,
+	"reflect.Value.Kind":             reflectReason,
+	"reflect.Value.Len":              reflectReason,
+	"reflect.Value.MapIndex":         reflectReason,
+	"reflect.Value.MapKeys":          reflectReason,
+	"reflect.Value.NumField":         reflectReason,
+	"reflect.Value.Type":             reflectReason,
+}
+
+// syncLockReason is why the walk passes a lock of package sync.
+const syncLockReason = "an in-process lock, no state outside the process"
+
+// reflectReason is why the walk passes a method or function of package reflect it names: each calls
+// no function of its value, so Value.Call, Value.CallSlice and every route to a Method value stay
+// reported.
+const reflectReason = "it reads or builds a type or a value and calls no function of it"
+
+// thirdParty are the functions and methods of another module the walk of the capability route's
+// writes passes (Census.ThirdParty), each read against the version go.mod requires.
+var thirdParty = withGoldmarkReads(map[string]ThirdPartyRead{
+	"github.com/google/uuid.Parse":       {Module: uuidModule, Version: uuidVersion, Reason: "it parses its argument"},
+	"github.com/google/uuid.UUID.String": {Module: uuidModule, Version: uuidVersion, Reason: "it renders the id"},
+	"github.com/google/uuid.NewString":   {Module: uuidModule, Version: uuidVersion, Reason: "it reads crypto/rand into a new id and writes nothing"},
+	"golang.org/x/text/cases.Lower":      {Module: textModule, Version: textVersion, Reason: "it builds a caser"},
+	"golang.org/x/text/cases.Upper":      {Module: textModule, Version: textVersion, Reason: "it builds a caser"},
+	"golang.org/x/text/cases.Caser.String": {Module: textModule, Version: textVersion,
+		Reason: "it maps its argument into its result, changing only the caser the caller holds"},
+})
+
+// The modules ThirdParty's entries name, at the versions go.mod requires.
+const (
+	uuidModule      = "github.com/google/uuid"
+	uuidVersion     = "v1.6.0"
+	textModule      = "golang.org/x/text"
+	textVersion     = "v0.45.0"
+	goldmarkModule  = "github.com/yuin/goldmark"
+	goldmarkVersion = "v1.8.6"
+)
+
+// goldmarkReads are goldmark's methods and functions, by their package within the module, that
+// read its tree, a segment of its source or a byte without changing anything.
+var goldmarkReads = []string{
+	"ast.Node.Kind", "ast.Node.Type", "ast.Node.Parent", "ast.Node.FirstChild", "ast.Node.LastChild", "ast.Node.NextSibling",
+	"ast.Node.PreviousSibling", "ast.Node.ChildCount", "ast.Node.HasChildren", "ast.Node.Lines", "ast.Node.Pos", "ast.Node.Attribute",
+	"ast.Node.HasBlankPreviousLines", "ast.BaseNode.Attribute", "ast.BaseNode.AttributeString", "ast.BaseNode.ChildCount",
+	"ast.BaseNode.FirstChild", "ast.BaseNode.LastChild", "ast.BaseNode.NextSibling", "ast.BaseNode.Parent", "ast.BaseNode.Pos",
+	"ast.BaseNode.PreviousSibling", "ast.BaseBlock.Lines", "ast.Text.HardLineBreak", "ast.Text.SoftLineBreak", "ast.Text.IsRaw",
+	"ast.Text.Value", "ast.AutoLink.Label", "ast.FencedCodeBlock.Language", "ast.HTMLBlock.HasClosure", "ast.List.IsOrdered",
+	"ast.NodeKind.String", "extension/ast.Alignment.String", "text.Segment.IsEmpty", "text.Segment.Value", "text.Segment.WithStart",
+	"text.Segment.WithStop", "text.Segments.At", "text.Segments.Len", "util.FindClosure", "util.FindEmailIndex", "util.FindURLIndex",
+	"util.IsBlank", "util.IsPunct", "util.IsPunctRune", "util.IsSpace", "util.IsSpaceRune", "util.ToRune",
+}
+
+// withGoldmarkReads is reads with an entry for each of goldmarkReads.
+func withGoldmarkReads(reads map[string]ThirdPartyRead) map[string]ThirdPartyRead {
+	for _, name := range goldmarkReads {
+		reads[goldmarkModule+"/"+name] = ThirdPartyRead{Module: goldmarkModule, Version: goldmarkVersion,
+			Reason: "it reads goldmark's tree, a segment of its source or a byte, and changes nothing"}
+	}
+	return reads
 }
 
 // statusAnswerers are the server's functions whose int result is a code's status.

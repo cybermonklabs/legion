@@ -51,21 +51,26 @@ type Text struct {
 // (TextName); Code, the hash of its signature and body (codeHash); Returns, the text of its
 // string result at each return; Calls, each call of a function of the module that has a string
 // or an integer parameter (Kind TextCall); Built, the text of each statement of the body's
-// QueryRows that is no constant (Sink.Built), in the body's order.
+// QueryRows that is no constant (Sink.Built), in the body's order; Sent, the text of each
+// statement the body sends whose SQL is no constant (Sink.SentTexts); and Pieces, each string
+// literal of its body (Pieces).
 type TextFunc struct {
 	Name, Code string
 	Returns    []Text
 	Calls      []Text
 	Built      []Text
+	Sent       []SentText
+	Pieces     []string
 }
 
 // TextDeclaration is a package-level constant or variable of a string or an integer type: Name,
-// "<path>.<name>"; Code, the hash of its declaration; Var, whether it is a variable; and the text
-// of its declared value.
+// "<path>.<name>"; Code, the hash of its declaration; Var, whether it is a variable; the text of
+// its declared value; and each string literal of that value (Pieces).
 type TextDeclaration struct {
 	Name, Code string
 	Var        bool
 	Value      Text
+	Pieces     []string
 }
 
 // TextName names a declared function as Text and TextFunc do: "<path>.<name>", or
@@ -336,10 +341,11 @@ func (b *builder) recordTexts() {
 				}
 				sink := NewSink(info, x.Body, fn.Signature())
 				sink.ReadBodies(b.bodyOf)
-				recorded := TextFunc{Name: TextName(fn), Returns: sink.TextReturns(), Calls: sink.TextCalls(), Built: sink.Built()}
-				if len(recorded.Returns) == 0 && len(recorded.Calls) == 0 && len(recorded.Built) == 0 {
+				recorded := TextFunc{Name: TextName(fn), Returns: sink.TextReturns(), Calls: sink.TextCalls(), Built: sink.Built(), Sent: sink.SentTexts(b.pos)}
+				if len(recorded.Returns) == 0 && len(recorded.Calls) == 0 && len(recorded.Built) == 0 && len(recorded.Sent) == 0 {
 					continue
 				}
+				recorded.Pieces = Pieces(x.Body)
 				recorded.Code = codeHash(b.pass.Fset, &ast.FuncDecl{Recv: x.Recv, Name: x.Name, Type: x.Type, Body: x.Body})
 				b.pkg.Texts = append(b.pkg.Texts, recorded)
 			case *ast.GenDecl:
@@ -399,12 +405,14 @@ func (b *builder) recordDeclarations(declared *ast.GenDecl) {
 				continue
 			}
 			text := Text{Kind: TextConst}
+			var pieces []string
 			if len(value.Values) == len(value.Names) {
 				text = sink.Text(value.Values[index])
+				pieces = Pieces(value.Values[index])
 			} else if len(value.Values) > 0 {
 				text = Text{Kind: TextOther, Name: "a value of a call with more than one result"}
 			}
-			b.pkg.Declarations = append(b.pkg.Declarations, TextDeclaration{Name: objectName(object), Code: code, Var: declared.Tok == token.VAR, Value: text})
+			b.pkg.Declarations = append(b.pkg.Declarations, TextDeclaration{Name: objectName(object), Code: code, Var: declared.Tok == token.VAR, Value: text, Pieces: pieces})
 		}
 	}
 }

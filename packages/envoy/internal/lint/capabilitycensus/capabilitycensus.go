@@ -35,9 +35,13 @@
 // a refusal added beneath a stop is a fault until a judge reaches it or the stop counts it. A walk
 // or a route stop whose reason is that the refusals beneath it never reach the answer (Drops)
 // holds besides only while its function's signature can carry no error out (drops), pins each
-// panic and channel send of a value that can hold an error in its function's own body (leaves),
-// and counts each refusal its own body makes at a sink as a rule all the same, since a status it
-// writes is the answer.
+// panic and channel send of a value that can hold an error in its function's own body (leaves)
+// and each write beneath it (writes.go), and counts each refusal its own body makes at a sink as
+// a rule all the same, since a status it writes is the answer.
+//
+// The capability route itself writes nothing: the walk from its handler and from every judge
+// reports each statement off its read-only transaction that is no read, each lock and each
+// transaction's begin or end, each write that is no SQL and each call it cannot follow (writes.go).
 package capabilitycensus
 
 import (
@@ -57,13 +61,15 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/program"
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 	"github.com/sjawhar/envoy/internal/lint/internal/routes"
+	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
 )
 
 // Analyzer reports, in the test pass of package api, each rule a write the capability route
 // answers for runs that the route's judge does not reach, each covered route no judge names, each
-// fault of an at-call name or of a stop, and each such rule with no state in the verdict matrix;
-// and, in the pass of the server's main package, each fault of the module-wide checks in the
-// packages the server links besides package api's program (servedPass).
+// fault of an at-call name or of a stop, each such rule with no state in the verdict matrix, and
+// each write the capability route can make; and, in the pass of the server's main package, each
+// fault of the module-wide checks in the packages the server links besides package api's program
+// (servedPass).
 var Analyzer = newAnalyzer(Stops)
 
 func newAnalyzer(table Census) *analysis.Analyzer {
@@ -72,9 +78,10 @@ func newAnalyzer(table Census) *analysis.Analyzer {
 		Doc: "reports, in the test pass of internal/dispatch/api, each rule a write the capability route answers for runs (a refusal of 403, 409, 410, " +
 			"or of another 4xx over a stored row, reached from the route's handler or from routeLayers) that the route's judge (declareCapabilityJudge) " +
 			"or judgeStep does not reach and no stop of capabilitycensus.Stops names, each covered route no judge names, each fault of an at-call name " +
-			"(ruleAtCallOf) or a stop, and each such rule with no state in a capabilityMatrixStates literal; and, in the pass of cmd/dispatch, each " +
-			"fault of the module-wide checks in the packages the server links besides package api's program",
-		Requires: []*analysis.Analyzer{program.Analyzer, routes.Analyzer},
+			"(ruleAtCallOf) or a stop, each such rule with no state in a capabilityMatrixStates literal, and each write the capability route's handler " +
+			"or a judge can make; and, in the pass of cmd/dispatch, each fault of the module-wide checks in the packages the server links besides " +
+			"package api's program",
+		Requires: []*analysis.Analyzer{program.Analyzer, routes.Analyzer, sqltext.Analyzer},
 		Run:      func(pass *analysis.Pass) (any, error) { return nil, judgePass(pass, table) },
 	}
 }
@@ -192,6 +199,7 @@ func (c *checker) judge(table Census) ([]finding, holdings) {
 	findings = append(findings, r.census(rows, inventory, reaches, judges)...)
 	findings = append(findings, r.layerFaults(reaches[""].layers)...)
 	findings = append(findings, c.matrix(inventory, reaches)...)
+	findings = append(findings, c.writes(table, judges)...)
 	return findings, held
 }
 

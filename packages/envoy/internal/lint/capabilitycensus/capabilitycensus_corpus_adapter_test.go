@@ -6,7 +6,8 @@ import (
 )
 
 // census maps a corpus tree's table to the census's Census, with pins, the tree's stops_held.txt.
-// It reads the stops and the sink's table; each field a later task reads is mapped by that task.
+// It maps the stops, the sink's table and the lists of the writes walk; each field a later task
+// reads is mapped by that task.
 func (table corpusTable) census(pins string) Census {
 	census := Census{
 		Walk:            map[string]WalkStop{},
@@ -18,6 +19,10 @@ func (table corpusTable) census(pins string) Census {
 		StatusReaders:   map[string]StatusReader{},
 		NoStatus:        table.noStatus,
 		ServeHTTP:       map[SiteKey]string{},
+		ResultOnly:      table.resultOnly,
+		DocsReads:       table.docsReads,
+		OutboundReads:   table.outboundReads,
+		Calls:           map[SiteKey]Call{},
 	}
 	for name, stop := range table.walk {
 		census.Walk[name] = WalkStop{Reason: stop.reason, Kind: kindOf(stop)}
@@ -49,6 +54,15 @@ func (table corpusTable) census(pins string) Census {
 	}
 	for site, reason := range table.serveHTTP {
 		census.ServeHTTP[SiteKey{Function: site.function, Form: site.form, Ordinal: site.ordinal}] = reason
+	}
+	for site, call := range table.calls {
+		census.Calls[SiteKey{Function: site.function, Form: site.form, Ordinal: site.ordinal}] = Call{Read: call.read, Followed: call.followed, Reason: call.reason}
+	}
+	for _, write := range table.resolution {
+		census.Resolution = append(census.Resolution, ResolutionWrite{
+			Site:  SiteKey{Function: write.site.function, Form: write.site.form, Ordinal: write.site.ordinal},
+			Table: write.table, Columns: write.columns,
+		})
 	}
 	return census
 }

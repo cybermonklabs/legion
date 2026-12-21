@@ -134,11 +134,11 @@ func buildDisplayTrees(count int, build func(index int)) {
 // stores the tree of, and a cut or a piece of a stored text a read answers - an edge's excerpt, an
 // Inbox row's subject, an ambiguous id's candidate first line, a string inside a handoff's body -
 // which no writer stores a tree of. The shaping is the shaping every read uses, over a reader of
-// its own that is resolved before the row is handed back (builtDisplayTrees).
+// its own that is filled before the row is handed back and stores nothing (builtDisplayTrees).
 func shapeBuilt(trees bool, shape func(reader *displayTreeReader)) {
 	reader := builtDisplayTrees(trees)
 	shape(reader)
-	reader.resolve()
+	reader.fill()
 }
 
 // The read shapes below are the dashboard's own view of a stored row: each embeds the row the
