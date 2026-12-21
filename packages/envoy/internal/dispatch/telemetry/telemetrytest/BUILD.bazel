@@ -11,7 +11,9 @@ go_library(
         "storeimage.go",
     ],
     embedsrcs = [
+        "clickhouse/keeper.xml",
         "clickhouse/legion.xml",
+        "clickhouse/replica.xml",
         "clickhouse/users.xml",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest",

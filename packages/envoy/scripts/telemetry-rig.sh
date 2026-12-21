@@ -53,18 +53,44 @@
 # content fewer; Dispatch's events keyed on their content count fewer than their owner ids; and
 # every typed table whose lane the stream captures is reached by some case.
 #
+# The two-replica rig: `telemetry-rig.sh --replicas 2` runs, in place of the tests above, those of
+# packages/envoy/internal/dispatch/telemetry/no_loss_test.go, each on a store of two ClickHouse
+# servers and one Keeper of its own (telemetrytest.Options.Replicas), the deployment's shape: the
+# events database is replicated across both servers, logins and roles are kept in the Keeper, and
+# the reader, Redpanda Connect on the shipped configuration, reads the one durable of each stream
+# and inserts through one name that resolves to both servers, as the deployment's copier does
+# through a headless Service. The store's StopServer, KillServer and StartServer stop one server
+# as its pod's deletion does, kill it with SIGKILL, and start it again on the disk it had, and
+# KillReader kills the reader's process. The tests:
+#   - TestTwoReplicaRig, the rig's own: one message gives one row read from each server; with one
+#     stopped, or killed, a message is read from the other within 60 seconds, and the stopped one,
+#     started again, holds it;
+#   - TestNoLoss, k-no-loss of INFRA-979's Verification: 1,000 messages while the server the
+#     reader inserts into is killed and started again and the reader's process is killed and
+#     started anew, 100 with that server stopped, read from the other within 60 seconds, and 50
+#     with both stopped for 5 minutes, each message in events.bus and each event one row;
+#   - TestNoLossControls, its two controls of the reader: at quorum 2 with one replica stopped it
+#     is refused with TOO_FEW_LIVE_REPLICAS and stores none; with a fallback to the drop output and
+#     both servers stopped it acknowledges what it never stored, and the check fails on it;
+#   - TestNoLossCICases, k-no-loss's CI cases: a GitHub redelivery after the CI stream's duplicate
+#     window, a fan-out copy on a second subject and a second App's delivery of one job are one
+#     row of events.ci_jobs on each server.
+# It takes no case, since its tests publish their own messages, and it runs its own servers, so it
+# refuses TELEMETRY_CLICKHOUSE_URL, TELEMETRY_NATS_URL and TELEMETRY_READER_BIN.
+#
 # It prints each check that failed and each count the tests log, `passed=N failed=K` over the
 # top-level tests it ran, and where go test's whole output is kept, and exits 0 only when every
 # test ran and passed. A test go test reported no run of, a build failure among them, prints
 # UNKNOWN and exits 1 rather than reading an empty run as a pass.
 #
 # With TELEMETRY_CLICKHOUSE_URL, TELEMETRY_CLICKHOUSE_NATIVE and TELEMETRY_NATS_URL set, the tests
-# use the servers they name instead of starting their own, and with TELEMETRY_READER_BIN the
-# reader binary it names instead of the reader's container.
+# of one server use the servers they name instead of starting their own, and with
+# TELEMETRY_READER_BIN the reader binary it names instead of the reader's container.
 #
 # Run it from anywhere in the checkout, with Docker on the machine:
 #
 #   packages/envoy/scripts/telemetry-rig.sh --events packages/envoy/internal/dispatch/telemetry/testdata/one-record/daemon-state
+#   packages/envoy/scripts/telemetry-rig.sh --replicas 2
 set -euo pipefail
 
 # The tests the rig runs, each with the package that holds it, one sender each. A test that sends
@@ -76,12 +102,21 @@ runs=(
   "TestGithubUseViewsGiveTheHandCount ./internal/dispatch/telemetry/"
 )
 
+# The tests of the two-replica rig, which --replicas 2 runs in place of runs.
+replica_runs=(
+  "TestTwoReplicaRig ./internal/dispatch/telemetry/"
+  "TestNoLoss ./internal/dispatch/telemetry/"
+  "TestNoLossControls ./internal/dispatch/telemetry/"
+  "TestNoLossCICases ./internal/dispatch/telemetry/"
+)
+
 usage() {
-  echo "usage: telemetry-rig.sh --events <dir>" >&2
+  echo "usage: telemetry-rig.sh --events <dir> | --replicas 2" >&2
   exit 2
 }
 
 events_dir=
+replicas=1
 while [ $# -gt 0 ]; do
   case "$1" in
     --events)
@@ -89,16 +124,42 @@ while [ $# -gt 0 ]; do
       events_dir="$2"
       shift 2
       ;;
+    --replicas)
+      [ $# -ge 2 ] || usage
+      replicas="$2"
+      shift 2
+      ;;
     *) usage ;;
   esac
 done
-[ -n "$events_dir" ] || usage
-if [ ! -d "$events_dir" ]; then
-  echo "telemetry-rig.sh: $events_dir is not a directory of recorded events" >&2
-  exit 2
-fi
-# go test runs in the package's directory, so the case is named by its absolute path.
-events_dir="$(cd "$events_dir" && pwd)"
+case "$replicas" in
+  1)
+    [ -n "$events_dir" ] || usage
+    if [ ! -d "$events_dir" ]; then
+      echo "telemetry-rig.sh: $events_dir is not a directory of recorded events" >&2
+      exit 2
+    fi
+    # go test runs in the package's directory, so the case is named by its absolute path.
+    events_dir="$(cd "$events_dir" && pwd)"
+    ;;
+  2)
+    if [ -n "$events_dir" ]; then
+      echo "telemetry-rig.sh: --replicas 2 takes no case: its tests publish their own messages" >&2
+      exit 2
+    fi
+    for setting in TELEMETRY_CLICKHOUSE_URL TELEMETRY_NATS_URL TELEMETRY_READER_BIN; do
+      if [ -n "${!setting:-}" ]; then
+        echo "telemetry-rig.sh: --replicas 2 runs its own servers and its reader in a container on their network, so it takes no $setting" >&2
+        exit 2
+      fi
+    done
+    runs=("${replica_runs[@]}")
+    ;;
+  *)
+    echo "telemetry-rig.sh: --replicas is 1 or 2, not $replicas" >&2
+    exit 2
+    ;;
+esac
 
 envoy="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 output="${TELEMETRY_RIG_OUTPUT:-$(mktemp -t telemetry-rig-output.XXXXXX)}"

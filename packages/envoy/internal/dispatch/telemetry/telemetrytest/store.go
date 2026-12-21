@@ -9,7 +9,11 @@
 // By default both servers run in containers of the test's own, on a Docker network of their own,
 // and the reader in a third, which a helper process runs for the test binary (storeimage.go). A
 // test given running servers (Options) uses those instead, as a builds Job's sidecars are, and a
-// test given a reader binary runs the reader as a subprocess.
+// test given a reader binary runs the reader as a subprocess. A store of two replicas
+// (Options.Replicas) runs two ClickHouse servers and one Keeper, the events database replicated
+// across both, and the reader reaches them by one name that resolves to both, as the deployment's
+// copier reaches its two replicas through a headless Service; StopServer, KillServer and
+// StartServer take one server down and bring it back.
 package telemetrytest
 
 import (
@@ -34,12 +38,17 @@ import (
 
 // The ClickHouse server's configuration (clickhouse/legion.xml) and its administrator
 // (clickhouse/users.xml), which the store image helper's ClickHouse takes. A builds Job that runs
-// ClickHouse as a sidecar mounts the same two files.
+// ClickHouse as a sidecar mounts the same two files. Each server of a store of two replicas takes
+// clickhouse/replica.xml beside them, and its Keeper clickhouse/keeper.xml.
 var (
 	//go:embed clickhouse/legion.xml
 	serverConfig string
 	//go:embed clickhouse/users.xml
 	usersConfig string
+	//go:embed clickhouse/replica.xml
+	replicaConfig string
+	//go:embed clickhouse/keeper.xml
+	keeperConfig string
 )
 
 // The logins of the test server: its administrator, the schema login the migrations run as, and a
@@ -81,6 +90,11 @@ type Options struct {
 	// WithoutCI starts the store with no CI stream and no clickhouse-ci durable, as a deployment
 	// is until its CI lane is switched on; Store.ProvisionCI makes them later.
 	WithoutCI bool
+	// Replicas 2 starts a store of two ClickHouse replicas and one Keeper, the deployment's shape;
+	// 0 or 1 starts one server, which embeds its Keeper. A store of two replicas runs its own
+	// servers and its reader in a container on their network, so it takes no running servers and
+	// no reader binary.
+	Replicas int
 }
 
 // EnvOptions are the Options the environment names, so every package whose tests run the store
@@ -101,11 +115,14 @@ func EnvOptions() Options {
 	}
 }
 
-// Store is a running event store: ClickHouse at URL, its database made and the logins granted,
-// and the NATS server at NATSURL that the reader reads. Carried is the notification lanes the
-// stream captures (testnatsstream.EventStore.Carried), and durables the reader's durables the
-// server has, by stream; reader is how the store runs its reader, and running the reader that
-// runs now, if one does.
+// Store is a running event store: ClickHouse at URL, its first server, its database made and the
+// logins granted, and the NATS server at NATSURL that the reader reads. Carried is the notification
+// lanes the stream captures (testnatsstream.EventStore.Carried), and durables the reader's
+// durables the server has, by stream; reader is how the store runs its reader, and running the
+// reader that runs now, if one does. id is the image helper's start of the store's servers, ""
+// for servers it was given; servers each ClickHouse server it runs, in order, with its addresses
+// now; and down the servers StopServer or KillServer took down and StartServer has not brought
+// back.
 type Store struct {
 	URL      string
 	NATSURL  string
@@ -114,32 +131,49 @@ type Store struct {
 	durables map[string]string
 	reader   readerSetup
 	running  *runningReader
+	id       string
+	servers  []helper.Server
+	down     map[string]bool
 }
 
 // Start makes an event store for t with no migration applied and no reader running: the streams
 // and the durables anew (testnatsstream.ProvisionNotifications, then ProvisionCI unless options
 // say WithoutCI), the events database anew (a Replicated database under a Keeper path of its own,
-// as a deployment makes it), the schema login with its grants, and no reader role or user, which
-// the migrations, GrantReaders and StartReader make. A test given running servers shares them with
-// the tests after it, so Start first removes what an earlier test left there: the databases events
-// and control, the logins and the roles.
+// as a deployment makes it, on each server), the schema login with its grants, and no reader role
+// or user, which the migrations, GrantReaders and StartReader make. A test given running servers
+// shares them with the tests after it, so Start first removes what an earlier test left there:
+// the databases events and control, the logins and the roles.
 func Start(t testing.TB, options Options) *Store {
 	t.Helper()
 	ctx := t.Context()
 	clickHouse, natsURL := options.ClickHouseURL, options.NATSURL
 	reader := readerSetup{binary: options.ReaderBinary, image: options.ReaderImage,
 		natsURL: natsURL, clickHouseNative: options.ClickHouseNative, log: filepath.Join(t.TempDir(), "reader.log")}
+	replicas := max(options.Replicas, 1)
+	if replicas > 1 && (clickHouse != "" || natsURL != "" || reader.binary != "") {
+		t.Fatalf("a store of %d replicas runs its own servers, and its reader in a container on their network, where one name resolves to every server: it takes no running servers (%q, %q) and no reader binary (%q)", replicas, clickHouse, natsURL, reader.binary)
+	}
+	var id string
+	servers := []helper.Server{{Name: "clickhouse", URL: clickHouse, Native: options.ClickHouseNative}}
 	if clickHouse == "" || natsURL == "" {
-		servers := startContainers(t, helper.StartArgs{Kind: helper.KindStore,
+		args := helper.StartArgs{Kind: helper.KindStore,
 			ClickHouseImage: options.ClickHouseImage, ServerConfig: serverConfig, UsersConfig: usersConfig,
-			NATSImage: options.NATSImage, NATSConfig: natsConfig}, "the store's servers")
-		t.Cleanup(func() { stopContainers(t, servers.ID, "the store's servers") })
-		clickHouse, natsURL = servers.ClickHouseURL, servers.NATSURL
-		reader.natsURL, reader.clickHouseNative = servers.NATSURL, servers.ClickHouseNative
-		if reader.binary == "" {
-			reader.store = servers.ID
-			reader.natsURL, reader.clickHouseNative = servers.NetworkNATSURL, servers.NetworkClickHouse
+			NATSImage: options.NATSImage, NATSConfig: natsConfig}
+		if replicas > 1 {
+			args.Replicas, args.ReplicaConfig, args.KeeperConfig = replicas, replicaConfig, keeperConfig
 		}
+		started := startContainers(t, args, "the store's servers")
+		t.Cleanup(func() { stopContainers(t, started.ID, "the store's servers") })
+		id, servers = started.ID, started.Servers
+		clickHouse, natsURL = started.ClickHouseURL, started.NATSURL
+		reader.natsURL, reader.clickHouseNative = started.NATSURL, started.ClickHouseNative
+		if reader.binary == "" {
+			reader.store = started.ID
+			reader.natsURL, reader.clickHouseNative = started.NetworkNATSURL, started.NetworkClickHouse
+		}
+	}
+	if len(servers) != replicas {
+		t.Fatalf("the store's servers are %d, want %d: %v", len(servers), replicas, servers)
 	}
 	admin := telemetry.NewClient(clickHouse, Admin)
 	for _, statement := range []string{
@@ -165,8 +199,16 @@ func Start(t testing.TB, options Options) *Store {
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
+	// Each server joins the one Replicated database under its own replica macro; a store of two
+	// replicas keeps its logins in the Keeper both servers share (clickhouse/replica.xml), so the
+	// schema login is made once.
+	database := "CREATE DATABASE events ENGINE = Replicated('/clickhouse/databases/events_" + strings.ReplaceAll(uuid.NewString(), "-", "") + "', '{shard}', '{replica}')"
+	for _, server := range servers {
+		if err := telemetry.NewClient(server.URL, Admin).Exec(ctx, database); err != nil {
+			t.Fatalf("make the store on %s: %s: %v", server.Name, database, err)
+		}
+	}
 	for _, statement := range append([]string{
-		"CREATE DATABASE events ENGINE = Replicated('/clickhouse/databases/events_" + strings.ReplaceAll(uuid.NewString(), "-", "") + "', '{shard}', '{replica}')",
 		"CREATE USER " + Schema.User + " IDENTIFIED WITH sha256_password BY '" + Schema.Password + "'",
 	}, schemaGrants...) {
 		if err := admin.Exec(ctx, statement); err != nil {
@@ -174,7 +216,8 @@ func Start(t testing.TB, options Options) *Store {
 		}
 	}
 	store := &Store{URL: clickHouse, NATSURL: natsURL, JS: js, Carried: provisioned.Carried, reader: reader,
-		durables: map[string]string{testnatsstream.NotificationsStream: testnatsstream.NotificationsDurable}}
+		durables: map[string]string{testnatsstream.NotificationsStream: testnatsstream.NotificationsDurable},
+		id:       id, servers: servers, down: map[string]bool{}}
 	if !options.WithoutCI {
 		store.ProvisionCI(t)
 	}
@@ -195,9 +238,97 @@ func (s *Store) ProvisionCI(t testing.TB) {
 // defaults, and an environment that names no credential, as the test's NATS takes none.
 var streamSettings = testnatsstream.Settings{Environment: testnats.SeedOnly("")}
 
-// Client is a client of the store's ClickHouse as login.
+// Client is a client of the store's ClickHouse as login: of its first server that runs.
 func (s *Store) Client(login telemetry.Login) *telemetry.Client {
+	for _, server := range s.servers {
+		if !s.down[server.Name] {
+			return telemetry.NewClient(server.URL, login)
+		}
+	}
 	return telemetry.NewClient(s.URL, login)
+}
+
+// Servers names the store's ClickHouse servers, in order: clickhouse-1 and clickhouse-2 for a
+// store of two replicas.
+func (s *Store) Servers() []string {
+	names := make([]string, 0, len(s.servers))
+	for _, server := range s.servers {
+		names = append(names, server.Name)
+	}
+	return names
+}
+
+// ServerClient is a client of the store's ClickHouse server name as login.
+func (s *Store) ServerClient(t testing.TB, name string, login telemetry.Login) *telemetry.Client {
+	t.Helper()
+	return telemetry.NewClient(s.server(t, name).URL, login)
+}
+
+// QueryOn answers statement as login on the server name, in TabSeparated, with its last newline
+// cut.
+func (s *Store) QueryOn(t testing.TB, name string, login telemetry.Login, statement string) string {
+	t.Helper()
+	answer, err := s.ServerClient(t, name, login).Query(t.Context(), statement+" FORMAT TabSeparated")
+	if err != nil {
+		t.Fatalf("%s as %s on %s: %v", statement, login.User, name, err)
+	}
+	return strings.TrimSuffix(answer, "\n")
+}
+
+// StopServer stops the store's server name as its pod's deletion does, SIGTERM and a shutdown,
+// and returns once it has ended.
+func (s *Store) StopServer(t testing.TB, name string) { s.takeDown(t, name, helper.ActionStop) }
+
+// KillServer kills the store's server name, SIGKILL with no shutdown, as a machine's loss of power
+// does, and returns once it has ended.
+func (s *Store) KillServer(t testing.TB, name string) { s.takeDown(t, name, helper.ActionKill) }
+
+// takeDown does action, a stop or a kill, to the server name.
+func (s *Store) takeDown(t testing.TB, name, action string) {
+	t.Helper()
+	s.server(t, name)
+	if s.down[name] {
+		t.Fatalf("%s the store's server %s: it is down already", action, name)
+	}
+	actContainers(t, helper.StartArgs{Kind: helper.KindStore, Store: s.id, Server: name, Action: action})
+	s.down[name] = true
+}
+
+// StartServer starts the store's server name again, on the disk it had, and returns once it
+// answers /ping, at the addresses Docker gave it at this start.
+func (s *Store) StartServer(t testing.TB, name string) {
+	t.Helper()
+	s.server(t, name)
+	if !s.down[name] {
+		t.Fatalf("start the store's server %s again: it runs", name)
+	}
+	reply := actContainers(t, helper.StartArgs{Kind: helper.KindStore, Store: s.id, Server: name, Action: helper.ActionStart})
+	if len(reply.Servers) != 1 || reply.Servers[0].Name != name {
+		t.Fatalf("start the store's server %s again: the helper answered %v", name, reply.Servers)
+	}
+	for i := range s.servers {
+		if s.servers[i].Name == name {
+			s.servers[i] = reply.Servers[0]
+		}
+	}
+	s.URL = s.servers[0].URL
+	delete(s.down, name)
+}
+
+// server is the store's server name, failing t where the store has none of that name or runs on
+// servers it was given, which no action reaches.
+func (s *Store) server(t testing.TB, name string) helper.Server {
+	t.Helper()
+	for _, server := range s.servers {
+		if server.Name == name {
+			if s.id == "" {
+				t.Fatalf("the store's server %s is one it was given, which the store neither stops nor starts", name)
+			}
+			return server
+		}
+	}
+	t.Fatalf("the store has no server %s; it has %v", name, s.Servers())
+	return helper.Server{}
 }
 
 // Migrate applies the store's migrations as the schema login, holding no key (a test that runs one
@@ -285,7 +416,8 @@ func (s *Store) Settle(t testing.TB) {
 // ClickHouse caps a sleep at 3 s a block and fails the insert past it, and a failed insert stops
 // before the views after the failing one, so a block of the copies the stream delivered again
 // would reach events.bus and no typed table. The view runs as its definer, the administrator,
-// since the reader's login may insert into the bus and read nothing. release, which runs once
+// since the reader's login may insert into the bus and read nothing; it is made on each of the
+// store's servers, since the reader inserts into whichever it reaches. release, which runs once
 // however often it is called, drops the view and gives each durable back its own wait.
 func (s *Store) HoldAcks(t testing.TB, subjects []string, wait, hold time.Duration) (release func()) {
 	t.Helper()
@@ -312,7 +444,7 @@ func (s *Store) HoldAcks(t testing.TB, subjects []string, wait, hold time.Durati
 		"CREATE TABLE control.held (slept UInt8) ENGINE = Null",
 		fmt.Sprintf("CREATE MATERIALIZED VIEW control.hold_acks TO control.held DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT sleep(%g) AS slept FROM events.bus WHERE subject IN (%s)", hold.Seconds(), strings.Join(quoted, ", ")),
 	} {
-		s.exec(t, statement)
+		s.execOnEach(t, statement)
 	}
 	urls := []string{s.NATSURL}
 	for d := range held {
@@ -333,7 +465,17 @@ func (s *Store) HoldAcks(t testing.TB, subjects []string, wait, hold time.Durati
 			}
 		}
 		for _, statement := range []string{"DROP VIEW control.hold_acks SYNC", "DROP TABLE control.held SYNC"} {
-			s.exec(t, statement)
+			s.execOnEach(t, statement)
+		}
+	}
+}
+
+// execOnEach runs statement as the administrator on each of the store's servers.
+func (s *Store) execOnEach(t testing.TB, statement string) {
+	t.Helper()
+	for _, server := range s.servers {
+		if err := telemetry.NewClient(server.URL, Admin).Exec(t.Context(), statement); err != nil {
+			t.Fatalf("%s on %s: %v", statement, server.Name, err)
 		}
 	}
 }

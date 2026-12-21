@@ -72,7 +72,9 @@ var dockerDriver = regexp.MustCompile(
 // as cmd/listener's tests do through testpg.URL whenever DISPATCH_TEST_DATABASE_URL is unset.
 // internal/smoke's containers are behind the smoke build tag and the NATS rig's own behind natslive,
 // so the untagged build reads neither import. The docker walk does not go by tag: it reads every
-// .go file, those included, and passes them because none drives docker by hand.
+// .go file outside the rigs, those included, and passes them because none drives docker by hand.
+// A rig may: internal/eventstoreimage kills a server's container with SIGKILL through
+// testcontainers' Docker client, since testcontainers' own stop sends SIGTERM first.
 func TestNoPackageOutsideTheRigsImportsOrDrivesAContainerRuntime(t *testing.T) {
 	t.Parallel()
 	t.Run("imports", func(t *testing.T) {
@@ -240,12 +242,17 @@ func importersUnder(t *testing.T, root string) ([]containerImport, int) {
 	return findings, read
 }
 
-// dockerDriverFiles lists every Go file under packages/envoy that drives a container runtime
-// itself, by its path from there, and how many it read. The nested infra module is left out: its
-// pulumilive lane runs a real stack of containers on a host that has a runtime, which is the one
-// place in this tree that legitimately drives Docker.
+// dockerDriverFiles lists every Go file under packages/envoy outside the rigs (containerRigs) that
+// drives a container runtime itself, by its path from there, and how many it read. The nested
+// infra module is left out: its pulumilive lane runs a real stack of containers on a host that has
+// a runtime. A rig's own files are left out too, since a rig is the package that runs a test's
+// containers.
 func dockerDriverFiles(t *testing.T) ([]string, int) {
 	t.Helper()
+	rigs := map[string]bool{}
+	for _, rig := range containerRigs {
+		rigs[filepath.Join(envoyRoot, filepath.FromSlash(strings.TrimPrefix(rig, envoyModule+"/")))] = true
+	}
 	var drivers []string
 	read := 0
 	err := filepath.WalkDir(envoyRoot, func(p string, entry fs.DirEntry, err error) error {
@@ -258,7 +265,7 @@ func dockerDriverFiles(t *testing.T) ([]string, int) {
 			}
 			return nil
 		}
-		if !strings.HasSuffix(p, ".go") {
+		if !strings.HasSuffix(p, ".go") || rigs[filepath.Dir(p)] {
 			return nil
 		}
 		text, err := os.ReadFile(p)
