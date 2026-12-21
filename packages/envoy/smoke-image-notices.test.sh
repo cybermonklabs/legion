@@ -11,8 +11,8 @@
 #      prints that section (grep -F -A 4), and runs exactly the base step's docker commands;
 #   2. no web notices, and 3. no Go notices: it exits 1 naming the missing file, and runs no grep;
 #   4. Go notices without ce-noslop: it exits 1 naming ce-noslop and the file;
-#   5. an image that is not in Docker: it exits 1 naming the image and //packages/envoy:smoke_image,
-#      and runs no container;
+#   5. an image that is not in Docker: it exits 1 naming the image and the loader that loads it,
+#      //packages/envoy/image:listener_built_load, and runs no container;
 #   6. no argument, and an empty one: it exits 2 with its usage, and docker does not run.
 #
 # It prints a PASS: or FAIL: line per property and then `smoke-image-notices.test.sh: passed` or
@@ -26,7 +26,7 @@ script="$root/packages/envoy/smoke-image-notices.sh"
 work="$(mktemp -d "${TEST_TMPDIR:-${TMPDIR:-/tmp}}/smoke-image-notices-test.XXXXXX")"
 trap 'rm -rf -- "$work"' EXIT
 
-image=legion-envoy-smoke:0123456789abcdef0123456789abcdef01234567
+image=legion-built/packages/envoy/image:listener
 go_notices=/usr/share/doc/legion/THIRD_PARTY_NOTICES
 web_notices=/srv/dispatch-web/THIRD_PARTY_NOTICES.txt
 
@@ -148,10 +148,10 @@ check "names ce-noslop and the Go notices file" \
 check "ran the grep" "$(holds "$calls" "run --rm --entrypoint grep $image -F -A 4 ce-noslop $go_notices")" "docker got: $(tr '\n' ';' <<<"$calls")"
 
 echo "case 5: an image that is not in Docker"
-run absent "$(image_root absent section present)" legion-envoy-smoke:absent
+run absent "$(image_root absent section present)" legion-built/packages/envoy/image:absent
 check "exits 1" "$(is "$status" 1)" "exit $status"
-check "names the image and the target that builds it" \
-  "$(holds "$err" "smoke-image-notices.sh: the image legion-envoy-smoke:absent is not in this machine's Docker: //packages/envoy:smoke_image builds it")" "stderr $err"
+check "names the image and the loader that loads it" \
+  "$(holds "$err" "smoke-image-notices.sh: the image legion-built/packages/envoy/image:absent is not in this machine's Docker: //packages/envoy/image:listener_built_load loads it")" "stderr $err"
 check "runs no container" "$(is "$(holds "$calls" "run ")" false)" "docker got: $(tr '\n' ';' <<<"$calls")"
 
 echo "case 6: no argument, and an empty one"

@@ -95,20 +95,9 @@
 #     deadline), nor the downloader and the check that the action making a declared module tree
 #     runs (bazel/go/module_proxy.bzl), a tree a build reads as a named context of its own,
 #     and neither is the data of another image target in its data: that is a build on
-#     its image (the held-port image's on the smoke image's), whose own data that target answers
-#     for. On a pull request, bazel-diff reaches a test that holds an image target in its data
-#     (//packages/envoy/internal/smoke:smoke_test holds the listener image's) exactly when a change
-#     reaches that target's data, and the pull request leaves that test out and names it
-#     (.github/scripts/ci-targets/targets.py leaves out each reader of the listener image, and each
-#     test whose timeout is long or eternal), so the image job keeps its merge-group and daily
-#     placement. A merge group, the train and the daily run request every test, and the image leg
-#     builds the image for its readers; when such a test fails, its leg's failed-target file
-#     (.github/ci-notes/ci-job-test-arm64.md#the-failed-targets) names it with the files it reads,
-#     and the merge bot removes the members of the group whose change reaches them. So the two
-#     directions are what make a change to the files an image build reads reach the tests of that
-#     image, and keep a change to any other file from doing so through it. The worker image's
-#     target is an x86_64 test whose timeout is eternal: merge groups, trains, the daily run and
-#     test-x86_64 dispatches run it, and no pull request does. A named build context in its args
+#     its image, whose own data that target answers for. Image tests with declared Bazel image
+#     inputs need no separate preparation. The worker image's target uses the eternal timeout,
+#     so pull-request legs do not run it. A named build context in its args
 #     (`--build-context <name>=<source>`) must read from the target's runfiles
 #     (`$${TEST_SRCDIR}/...`, a file or tree its data or deps hold): any other source is a tree no
 #     data declare, as a build action's `build-contexts:` key would be, and is refused. A target

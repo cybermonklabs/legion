@@ -870,6 +870,7 @@ filegroup(
         "//packages/envoy/going/goingtest:all_files",
         "//packages/envoy/hosttool:all_files",
         "//packages/envoy/httpoutage:all_files",
+        "//packages/envoy/image:all_files",
         "//packages/envoy/infra:all_files",
         "//packages/envoy/infra/aws:all_files",
         "//packages/envoy/infra/aws/rendering:all_files",

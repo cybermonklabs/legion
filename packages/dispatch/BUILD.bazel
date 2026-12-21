@@ -585,14 +585,14 @@ bun_script_test(
 )
 
 # This tree's web app, which the browser targets serve (.github/scripts/dispatch-browser-built-inputs.sh
-# hands it to them as DISPATCH_E2E_WEB_DIST) and this tree's own build carries as its web/
-# (//packages/envoy/cmd/dispatch:dispatch_current_build): `bun run build:web` on the pinned Bun
+# hands it to them as DISPATCH_E2E_WEB_DIST), this tree's own build carries as its web/
+# (//packages/envoy/cmd/dispatch:dispatch_current_build) and the listener image ships at
+# /srv/dispatch-web (//packages/envoy/image): `bun run build:web` on the pinned Bun
 # (bazel/bun/defs.bzl, bun_build), from what the build reads. The stamp of its entry chunk
 # (web/vite.config.ts#__DISPATCH_BUILD__) is a constant: Vite reads DISPATCH_BUILD before GITHUB_SHA
 # and the clock, so one tree builds the same bytes in every run and under every commit that holds
-# it, and the targets that read it keep their keys. A deployment's entry chunk stays distinct:
-# build-dispatch-build.sh stamps the commit it builds, and the image build
-# (packages/envoy/docker/Dockerfile) sets no DISPATCH_BUILD, so its stamp is the clock.
+# it. The listener image serves this output, so its entry chunk changes with the web app's
+# inputs. build-dispatch-build.sh stamps the commit for its separate release build.
 # memory: its Vite build held 5,016 MB (run 50601219288's test-browser (2), its leg's
 # `ci-leg: machine` line at 08:25:36Z, the only build then running), with a tenth more
 # (INFRA-6469).
@@ -603,7 +603,10 @@ bun_build(
     memory = 5600,
     out_dir = "web/dist",
     script = "build:web",
-    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+    visibility = [
+        "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/image:__pkg__",
+    ],
 )
 
 # The historical web app the full lane's live-socket rows serve beside this tree's

@@ -19,8 +19,11 @@ export function runningBuild(): string {
     const path = source.startsWith("/") ? source.split(/[?#]/, 1)[0] : new URL(source).pathname;
     if (path !== undefined && DASHBOARD_ENTRY_CHUNK_PATTERN.test(path)) return path;
   }
-  // The build ID keeps Vite's entry chunk distinct for every deployment, including a rebuild with
-  // no source change: vite.config.ts defines it, and this reference writes it into the entry chunk,
-  // so it stays. `typeof` reads an undefined global as no build rather than throwing.
+  // vite.config.ts defines the build ID, and this reference writes it into the entry chunk, so it
+  // stays: a build that stamps an ID of its own (build-dispatch-build.sh stamps the commit it
+  // builds) gets an entry chunk of its own even with no source change. The listener image ships
+  // //packages/dispatch:web_dist, whose ID is the constant `bazel`, so a deployment's entry chunk
+  // changes with the web app's sources alone. `typeof` reads an undefined global as no build
+  // rather than throwing.
   return typeof __DISPATCH_BUILD__ === "string" ? __DISPATCH_BUILD__ : "";
 }

@@ -112,7 +112,8 @@ The broker reads each typed secret’s value once for each new version or type, 
 
 - `rolegeneration` — a role's holder generation in one Cloud Storage object, raised by `envoy-infra roles generation` (`infra/`); it sits outside `internal/` so that the `infra/` CLI and the role service can import one implementation, and its fake of Cloud Storage is `rolegeneration/rolegenerationtest`
 
-- `docker/Dockerfile` — the one Envoy image, holding the listener, Dispatch, the broker and `agent-secrets`; `docker/merge-window.Dockerfile` — the merge window's conflict worker, `envoy-merge-window`
+- `image/` — the Bazel-built Envoy image (`//packages/envoy/image:listener`) with `envoy-listener`, `envoy-dispatch`, `envoy-broker`, `agent-secrets`, the `envoy-infra` operator CLI, the Dispatch web app and the telemetry reader configuration
+- `docker/merge-window.Dockerfile` — the merge window's conflict worker, `envoy-merge-window`; `docker/intake-receiver.Dockerfile` — the standalone webhook intake receiver
 
 - `deploy` — compose files and deploy scripts
 

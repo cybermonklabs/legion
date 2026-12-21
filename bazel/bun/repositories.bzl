@@ -125,8 +125,14 @@ def _bun_install_impl(rctx):
     # no path outside Bazel holds a byte of it.
     cache = rctx.path(".bun-cache")
     home = rctx.path(".home")
+    bun = rctx.path(rctx.attr.bun)
+    finalizer = rctx.path(rctx.attr._cyclic_bin_finalizer)
+    # Bazel keys this repository's cached contents on the bytes of the host Bun binary and
+    # the finalizer, not just their paths.
+    rctx.watch(bun)
+    rctx.watch(finalizer)
     result = rctx.execute(
-        [rctx.path(rctx.attr.bun), "install", "--frozen-lockfile", "--ignore-scripts"],
+        [bun, "install", "--frozen-lockfile", "--ignore-scripts"],
         timeout = 1800,
         quiet = False,
         environment = {
@@ -140,7 +146,7 @@ def _bun_install_impl(rctx):
 
     # Only this fresh private install may be finalized; readers and publishers never repair it.
     result = rctx.execute(
-        [rctx.path(rctx.attr.bun), rctx.path(rctx.attr._cyclic_bin_finalizer), str(rctx.path("."))],
+        [bun, finalizer, str(rctx.path("."))],
         timeout = 180,
         quiet = False,
         environment = {
@@ -159,6 +165,7 @@ def _bun_install_impl(rctx):
     rctx.file("workspaces.txt", "".join([workspace + "\n" for workspace in workspaces]))
     rctx.file("BUILD.bazel", """exports_files(["package.json", "workspaces.txt"], visibility = ["//visibility:public"])
 """)
+    return rctx.repo_metadata(reproducible = True)
 
 def _normalize(path):
     parts = []

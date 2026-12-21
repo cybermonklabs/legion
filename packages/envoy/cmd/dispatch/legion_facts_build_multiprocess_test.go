@@ -35,8 +35,8 @@ import (
 )
 
 // The two commits this row's binaries are stamped with, which stand for two releases of one
-// deployment: 40 hex characters each, the shape packages/envoy/docker/Dockerfile refuses to
-// leave short.
+// deployment: 40 hex characters each, the shape bazel/image/status-release.sh refuses to leave
+// short.
 const (
 	factsReleaseC1 = "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
 	factsReleaseC2 = "f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2"

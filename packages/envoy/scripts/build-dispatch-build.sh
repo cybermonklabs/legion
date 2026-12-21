@@ -2,11 +2,11 @@
 # Builds one Dispatch build from a commit of this repository into a directory: the server, its web
 # app, its `dispatch` command, and the test data the two-build test (cmd/dispatch/twobuild_*_test.go,
 # `go test -tags twobuild`) reads from it. It builds from `git archive` of the commit, so it makes
-# no worktree, branch or checkout. The server and its web app take the steps the commit's image
-# build takes (packages/envoy/docker/Dockerfile): `bun install --frozen-lockfile --ignore-scripts`, the contracts'
-# Go codegen, `bun run build:web` (stamped with the commit, DISPATCH_BUILD=<sha>, so one commit
-# builds the same web app wherever it runs), and `go build` of ./cmd/dispatch with
-# `-X main.buildCommit`.
+# no worktree, branch or checkout. The server and its web app are built in these steps:
+# `bun install --frozen-lockfile --ignore-scripts`, the contracts' Go codegen, `bun run build:web`
+# (stamped with the commit, DISPATCH_BUILD=<sha>, so one commit builds the same web app wherever it
+# runs), and `go build` of ./cmd/dispatch with `-X main.buildCommit`, the key the image build
+# stamps (packages/envoy/image).
 # The image does not build the `dispatch` command: the script builds the contracts bundle, then
 # runs the commit's own build-dispatch-cli.sh. `go build` runs with `GOTOOLCHAIN=auto` unless the
 # caller sets GOTOOLCHAIN, so a commit that needs another Go toolchain gets it.

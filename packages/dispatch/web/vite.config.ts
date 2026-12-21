@@ -245,9 +245,9 @@ export default defineConfig({
     // not always the one built, and over the clock, which differs per build. Its setters:
     // packages/envoy/scripts/build-dispatch-build.sh sets the commit it builds, so one commit builds
     // the same bytes in every run; //packages/dispatch:web_dist (packages/dispatch/BUILD.bazel), the
-    // dist the browser tests serve, sets the constant `bazel`, so one tree builds the same bytes
-    // under every commit; and scripts/e2e's live-stop and issue-create drivers set their own. The
-    // image build (packages/envoy/docker/Dockerfile) sets none, so its entry chunk takes the clock.
+    // dist the browser tests serve and the Envoy image ships (packages/envoy/image), sets the
+    // constant `bazel`, so one tree builds the same bytes under every commit; and scripts/e2e's
+    // live-stop and issue-create drivers set their own.
     __DISPATCH_BUILD__: JSON.stringify(
       process.env.DISPATCH_BUILD ?? process.env.GITHUB_SHA ?? Date.now().toString()
     ),

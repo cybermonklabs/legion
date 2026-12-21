@@ -169,7 +169,7 @@ go build -o envoy-dispatch ./cmd/dispatch
 ./envoy-dispatch settings
 ```
 
-The image builds the server the same way, with `-X main.buildCommit=<commit>` among its `-ldflags` ([`docker/Dockerfile`](../../docker/Dockerfile)), and Bazel builds it as `//packages/envoy/cmd/dispatch:dispatch`.
+The listener image (`//packages/envoy/image:listener`) builds the server with Bazel and sets `main.buildCommit` from the release commit when stamped. To build the server by itself, use `//packages/envoy/cmd/dispatch:dispatch`.
 `envoy-dispatch settings` prints each setting and when it is required; `DATABASE_URL` is the one setting required without condition: the server and every subcommand that opens the database need it.
 With no argument the binary serves.
 

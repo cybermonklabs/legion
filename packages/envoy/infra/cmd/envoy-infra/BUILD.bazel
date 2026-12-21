@@ -22,6 +22,17 @@ go_binary(
     visibility = ["//visibility:public"],
 )
 
+# The listener image ships the operator command as a static binary with its Envoy build identity.
+# keep
+go_binary(
+    name = "envoy-infra_image",
+    basename = "envoy-infra",
+    embed = [":envoy-infra_lib"],
+    pure = "on",
+    visibility = ["//packages/envoy/image:__pkg__"],
+    x_defs = {"github.com/sjawhar/envoy/internal/buildversion.commit": "{STABLE_LEGION_COMMIT}"},
+)
+
 # The release build's stamp, as release-envoy-infra.yaml's build job writes it, which
 # TestVersionPrintsTheStampedRelease asks cmdtest for as -ldflags "-X main.version=9.9.9".
 # keep

@@ -29,7 +29,7 @@ A pull request's run whose gate did not decide `check` runs none, as it starts n
 The workflow has ten job definitions.
 The graph-selected test jobs are `test-arm64`, `test-x86_64` and `test-browser`, each with the legs its selection needs, at most 12, 15 and 7 ([legs from the selection](#legs-from-the-selection)).
 The other jobs are `gate` (a pull request's alone: [the pull-request gate](#the-pull-request-gate)), `targets`, `pr-title`, `build` (a pull request's alone: [the pull-request selection](#the-pull-request-selection)), `private-names`, `daily-report` and `ci-ok`.
-No job builds the listener image: `test-x86_64`'s image leg builds it for the tests that read it ([the listener image](ci-job-test-x86_64.md#the-listener-image)).
+Bazel builds the listener and held-port images as declared inputs of the tests that load them ([the listener image](ci-job-test-x86_64.md#the-listener-image)).
 `pr-title` holds the text check, the lint step that decides a pull request ([lint that decides](ci-job-lint.md#lint-that-decides)) and the quality report; `targets` neither produces nor waits for any of them.
 
 A new test joins CI through its Bazel target and declared inputs, not a job catalog, configuration manifest, path filter or label.
@@ -42,7 +42,7 @@ Its `WORK_JOBS`, `TRAIN_PREFIX`, `TRAIN_ACTORS` and `MERGE_BOT_PREFIX` declarati
 
 | Route | Trigger | Selected population |
 | --- | --- | --- |
-| `pull_request` | Pull request that is not a draft, on every event, a label's too; `build` and the test jobs start only where [the gate](#the-pull-request-gate) decides `check` | Impacted tests whose timeout is short or moderate, that are not tagged `external` and that read no listener image ([the pull-request selection](#the-pull-request-selection)) |
+| `pull_request` | Pull request that is not a draft, on every event, a label's too; `build` and the test jobs start only where [the gate](#the-pull-request-gate) decides `check` | Impacted tests whose timeout is short or moderate and that are not tagged `external` ([the pull-request selection](#the-pull-request-selection)) |
 | `group` | Merge group, authorized train dispatch, or the merge bot's staging push | Every required test, except `merge-group-excluded`; the test cache answers the tests the change did not touch |
 | `full` | Schedule or unnamed dispatch of main | Every eligible test; a dispatch, unlike the schedule, excludes `merge-group-excluded` |
 | `release` | Off-main dispatch naming only `two-builds-previous` | `release-comparison` tests, all in `test-x86_64` |
@@ -144,14 +144,12 @@ The route then leaves out each reached test that a pull request's legs do not ru
 
 - a test whose timeout is long or eternal: its `timeout`, or else the one its `size` implies (small is short, medium moderate, large long and enormous eternal, and a test with neither is medium);
 
-- a test tagged `external`, whose result Bazel never takes from its cache: `requires-network` adds the tag, and so does `no-sandbox` or `local` without `cacheable` (`bazel/sh/defs.bzl`);
-
-- a test that reads the listener image (`ENVOY_SMOKE_IMAGE` or `ENVOY_SMOKE_HELD_PORT_IMAGE` in its `env_inherit`), so a pull request starts no image leg of `test-x86_64` ([the listener image](ci-job-test-x86_64.md#the-listener-image)).
+- a test tagged `external`, whose result Bazel never takes from its cache: `requires-network` adds the tag except on `requires-docker` tests, and `no-sandbox` or `local` adds it unless the test is `cacheable` (`bazel/sh/defs.bzl`).
 
 A test is left out for the first of those that holds it, in that order.
-`pr-left-out.json` in `ci-targets` maps each such label to its reason, `timeout long`, `timeout eternal`, `external` or `listener image`, and the `targets` log names each one; on every other route the file is `{}`.
-`ci-leg.sh ordinary` gives a pull request's `bazel test` `--test_timeout_filters=short,moderate --test_tag_filters=-external`, the first two rules in Bazel's own words, so a part that held such a test would leave it unrun, and the leg's evidence would refuse it.
-As on every route, the pull request also leaves out the `ci-shared-image` and `graph-audit` tests; it keeps a test tagged `merge-group-excluded` ([tags and placements](#tags-and-placements)) and a manual test.
+`pr-left-out.json` in `ci-targets` maps each such label to its reason, `timeout long`, `timeout eternal` or `external`, and the `targets` log names each one; on every other route the file is `{}`.
+`ci-leg.sh ordinary` gives a pull request's `bazel test` `--test_timeout_filters=short,moderate --test_tag_filters=-external`, the same rules in Bazel's own words, so a part that held such a test would leave it unrun, and the leg's evidence would refuse it.
+As on every route, the pull request also leaves out `graph-audit` tests; it keeps a test tagged `merge-group-excluded` ([tags and placements](#tags-and-placements)) and a manual test.
 
 `targets` writes the build list into `ci-targets` as `build-parts/<leg>.txt`, one label a line, for the targets no test leg builds: on a pull request, the rules of this repository among the impacted targets (all of `//...` where the universe is), less those tagged `manual` and less every test. A test in a part is built by its own leg, which fails on a build failure; a test the route leaves out is built and run by the merge group or the train, with its inputs, so a pull request builds no input of a test it does not run.
 It packs them into build legs: one for each 1,000 labels, at least one, at most six and never more than the packages, each package's labels on one leg, the largest package first onto the leg with the fewest labels, so the targets of one leg share their dependencies.
@@ -173,7 +171,6 @@ Bazel's test cache decides whether a selected test executes.
 
 Tags choose machine classes: `browser` first, then `x86_64` without `browser`, otherwise arm64.
 Class selection precedes partitioning, which changes where a test runs, never whether it runs.
-One placement precedes the packing: where the selection holds a reader of the listener image, every reader goes to `test-x86_64`'s last leg, the image leg, which builds the image for them, and the class's other tests pack into the legs before it; with no reader there is no image leg ([the listener image](ci-job-test-x86_64.md#the-listener-image)).
 The selector estimates uncached time from `.github/ci/test-times.json`.
 A selected test without a row uses the selected job's nearest-rank 90th percentile, or the whole table's where the job has no measured test, or 60 seconds where the table has no measurements; the selector names it in a notice.
 For packing, a test outside a known impacted set costs one cache check; an external test costs its full estimate; a reached test costs its estimate times the share of the runner it reserves: the larger of its CPUs out of the runner's four (one, or the value of a `cpu:` or `resources:cpu:` tag) and its memory out of the leg's memory budget (Bazel's default for its size, 20 to 800 MB, or the value of a `resources:memory:` tag), at most the whole runner, which an exclusive test holds.
@@ -215,7 +212,7 @@ Setup before the test step took at most 9.92 minutes against the 15 the limits a
 The arm64 class, `test-arm64`, holds every test with neither the x86_64 nor the browser tag.
 Each leg's steps run in the order `.github/scripts/ci-leg.sh`'s header gives; its leg steps are shared with the other two test jobs, which name them by their anchors.
 Its matrix is the legs `targets` says the selection needs (at most 12, at least one).
-Step conditions read the part through `ci-leg.sh restores`, the job's own step: a leg whose part is empty and whose entry says no docker (empty=true, a class that selected nothing) skips every restore, install and setup and runs only the leg's validate and verdict; the go-envoy-infra restore runs only in a leg whose part holds one of that entry's two host-go readers.
+Step conditions read the part through `ci-leg.sh restores`, the job's own step: a leg whose part is empty and whose entry says no docker (empty=true, a class that selected nothing) skips every restore, install and setup and runs only the leg's validate and verdict; the go-envoy-infra restore runs only in a leg whose part holds `//packages/envoy/infra:go_vet_darwin` and runs the full selection for its part.
 Where a leg's part needs nothing else a step provides, the script decides.
 
 Each test job's matrix is the leg numbers `targets` writes for it, 1 to the count its selection needs, so a run starts no leg beyond what its tests fill.
@@ -232,7 +229,7 @@ A tiny pull request whose gate decided `check` starts 8 jobs: `gate`, `targets`,
 
 ## Tags and placements
 
-A pull request leaves out the reached tests whose timeout is long or eternal, the `external` ones and the listener image's readers ([the pull-request selection](#the-pull-request-selection)); no tag of its own places a test off pull requests, and every merge group, train and daily run requests every required test.
+A pull request leaves out the reached tests whose timeout is long or eternal and those tagged `external` ([the pull-request selection](#the-pull-request-selection)); no tag of its own places a test off pull requests, and every merge group, train and daily run requests every required test.
 A test that must run on pull requests is made fast at its cause, with a short or moderate timeout that covers it and inputs Bazel can key.
 
 `merge-group-excluded` keeps a test out of merge groups, the train, the merge bot's staging push and a full run that a dispatch starts (a manual dispatch of main, or `main-bypass-check.yaml`'s); the schedule, pull requests and a named dispatch of its class keep it.

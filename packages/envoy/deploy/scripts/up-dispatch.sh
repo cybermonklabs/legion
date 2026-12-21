@@ -5,12 +5,12 @@ set -euo pipefail
 # (autodeploy.sh) included. So its Compose calls have no time limit: a Compose that does not answer
 # is the person's to stop, where the deployer bounds its own reads at 60 s.
 cd "$(dirname "$0")/.."
-# The SPA compiles into the image (bun stage in docker/Dockerfile) — no host
-# build, no bind mount. ENVOY_IMAGE_TAG is required by the compose file; a
-# local build doesn't care about its value, so default it here. To run a
-# published tag instead of building locally, set ENVOY_IMAGE_TAG and run
-# `docker compose -f compose/dispatch.compose.yml pull && docker compose -f
-# compose/dispatch.compose.yml up -d` directly.
+# The checkout's listener image, which holds the SPA (//packages/envoy/image:listener): Bazel builds
+# it and loads it under its built tag, and it is tagged as the compose file names it, so Compose
+# runs the checkout's code and builds nothing. ENVOY_IMAGE_TAG is required by the compose file; a
+# local start does not care about its value, so default it here. To run a published tag instead,
+# set ENVOY_IMAGE_TAG and run `docker compose -f compose/dispatch.compose.yml pull && docker
+# compose -f compose/dispatch.compose.yml up -d` directly.
 export ENVOY_IMAGE_TAG="${ENVOY_IMAGE_TAG:-local}"
 # Dispatch starts only with its identity at the Envoy listener, and its container otherwise
 # restart-loops under `restart: unless-stopped` while `up -d` exits 0, so a start Compose resolves
@@ -41,20 +41,28 @@ if ((status != 0)); then
 fi
 rm -f "$err_file"
 # The identity is set when Compose gives the container either setting non-empty; a JSON that holds
-# no dispatch service is refused by name, never read as no identity.
-identity=$(python3 -c '
+# no dispatch service is refused by name, never read as no identity. The second line is the image
+# the service runs, which the checkout's build is tagged as.
+resolved=$(python3 -c '
 import json, sys
 try:
-    environment = json.load(sys.stdin)["services"]["dispatch"].get("environment") or {}
+    service = json.load(sys.stdin)["services"]["dispatch"]
+    environment = service.get("environment") or {}
+    image = service["image"]
 except (ValueError, KeyError, TypeError, AttributeError):
     sys.exit(2)
 print("set" if environment.get("ENVOY_ACCOUNT_GOOGLE_AUDIENCE") or environment.get("ENVOY_ACCOUNT_TOKEN_FILE") else "")
+print(image)
 ' <<<"$answer") || {
   echo "up-dispatch.sh: could not read the dispatch service's environment from docker compose config" >&2
   exit 1
 }
+identity=${resolved%%$'\n'*}
+image=${resolved#*$'\n'}
 if [[ -z "$identity" ]]; then
   echo "up-dispatch.sh: Compose resolves neither ENVOY_ACCOUNT_GOOGLE_AUDIENCE nor ENVOY_ACCOUNT_TOKEN_FILE, and Dispatch refuses to start without its identity at the Envoy listener; set one in the env file beside compose/dispatch.compose.yml (see deploy/README.md, \"Dispatch's identity at the Envoy listener\")" >&2
   exit 1
 fi
-docker compose -f compose/dispatch.compose.yml up -d --build
+bazel run //packages/envoy/image:listener_built_load
+docker tag legion-built/packages/envoy/image:listener "$image"
+docker compose -f compose/dispatch.compose.yml up -d

@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
-# packages/envoy/smoke-image-notices.sh: the check //packages/envoy:smoke_image_notices runs, which
-# took over the envoy-smoke job's step "List the image's third-party notices". It reads the
-# listener image that step read: the one //packages/envoy:smoke_image loaded into this machine's
-# Docker under the tag ENVOY_SMOKE_IMAGE names, which the target passes as the argument. The image's
-# Dockerfile (packages/envoy/docker/Dockerfile) writes its two notices files, and its build fails
-# when a license cannot be determined. This check lists both files in the image, then prints the
-# section of /usr/share/doc/legion/THIRD_PARTY_NOTICES that holds ce-noslop's MIT license, which
-# ships because envoy-dispatch embeds ce-noslop's plain-words rules
+# packages/envoy/smoke-image-notices.sh: the check //packages/envoy:smoke_image_notices runs. It
+# reads the listener image this tree builds (//packages/envoy/image:listener), which the target
+# loads into the test's Docker under the tag its loader gives and passes as the argument. The
+# image's notices are written by its build (//packages/envoy/image:third_party_notices), which
+# fails when a license cannot be determined. This check lists both notices files in the image,
+# then prints the section of /usr/share/doc/legion/THIRD_PARTY_NOTICES that holds ce-noslop's MIT
+# license, which ships because envoy-dispatch embeds ce-noslop's plain-words rules
 # (packages/envoy/internal/dispatch/writingcheck/plainwords/skill/LICENSE).
 #
 # Usage: packages/envoy/smoke-image-notices.sh <image>
@@ -27,7 +26,7 @@ web_notices=/srv/dispatch-web/THIRD_PARTY_NOTICES.txt
 
 # A missing image would make each docker run below try to pull it from a registry instead.
 docker image inspect "$image" >/dev/null || {
-  echo "$name: the image $image is not in this machine's Docker: //packages/envoy:smoke_image builds it, under the tag ENVOY_SMOKE_IMAGE names, before this check runs" >&2
+  echo "$name: the image $image is not in this machine's Docker: //packages/envoy/image:listener_built_load loads it, under the tag legion-built/packages/envoy/image:listener, before this check runs" >&2
   exit 1
 }
 

@@ -102,6 +102,10 @@ TOOLS = {
         data = ["//bazel/postgres:postgres"],
     ),
     "pulumi": struct(path = ["//bazel/tools:pulumi"]),
+    # Pulumi installs the pinned Docker provider from this extracted release directory.
+    "pulumi_docker": struct(
+        dirs = {"ENVOY_INFRA_DOCKER_PLUGIN": "//bazel/tools:pulumi_docker"},
+    ),
     # PyYAML for the runner's python3: PYTHONPATH names the repository's root, which holds the
     # yaml package, so `import yaml` reads the release its row pins and no host copy.
     "pyyaml": struct(

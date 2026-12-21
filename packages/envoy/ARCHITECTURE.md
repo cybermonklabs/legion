@@ -74,8 +74,10 @@ The three share one module, which pins their dependency versions, and one image;
 
 ## Invariants
 
-- The Envoy image (`docker/Dockerfile`) also builds `envoy-infra`, so a Kubernetes Job runs `envoy-infra buckets create` from the image a deployment already pins.
-  Its build stage holds no copy of the root `go.work`, so it makes a workspace of this module and the Envoy module in `infra` alone, and the image's other binaries build from `packages/envoy/go.mod`.
+- The Envoy image includes the `envoy-infra` operator CLI, so a Kubernetes Job runs
+  `envoy-infra buckets create` from the image a deployment already pins.
+  Bazel builds the CLI from the `infra` module along with the image's other programs.
+  The image also ships the telemetry reader configuration at `/usr/local/share/legion/telemetry/redpanda-connect.yaml`.
 
 - A session reads every message through its own durable consumer on `ENVOY_NOTIFICATIONS`, which keeps its place while it is away and acks only what it took: add no plain NATS subscription and no fallback.
   Delivery is at least once, and topics are not ordered against each other.
@@ -129,7 +131,10 @@ The three share one module, which pins their dependency versions, and one image;
 
 ## Build and deploy
 
-- `docker/Dockerfile` builds the Envoy image (the servers, `agent-secrets`, the web app), `docker/merge-window.Dockerfile` the conflict worker and `docker/intake-receiver.Dockerfile` the webhook intake receiver; `.github/workflows/release-envoy-listener.yaml` publishes all three from main.
+- Bazel builds the Envoy image (`//packages/envoy/image:listener`) for each platform from the same
+  target the container tests load. `docker/merge-window.Dockerfile` builds the conflict worker and
+  `docker/intake-receiver.Dockerfile` builds the webhook intake receiver.
+  `.github/workflows/release-envoy-listener.yaml` publishes all three from main.
 
 - `deploy/README.md` runs the image under Docker Compose and holds the listener's settings and operations; `infra/README.md` deploys it with Pulumi.
 

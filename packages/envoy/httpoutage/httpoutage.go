@@ -8,9 +8,9 @@
 // which Go's internal rule bars from this module's internal packages, reads the definition the
 // envoy module reads. It imports only the standard library. Its TypeScript twin, the same set, is
 // outage in @legion/contracts/http-status (packages/contracts/src/http-status.ts). Envoy's own
-// packages import it, though it is a top-level package of the module: the listener image's build
-// and the worker image's both copy the whole module (packages/envoy/docker/Dockerfile and
-// packages/daemon/docker/worker.Dockerfile), so such an import still builds there.
+// packages import it, though it is a top-level package of the module: the worker image's build
+// copies the whole module (packages/daemon/docker/worker.Dockerfile), so such an import still
+// builds there.
 package httpoutage
 
 import "net/http"

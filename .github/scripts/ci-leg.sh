@@ -47,8 +47,7 @@
 #             leg restores none of the host Go caches (go-daemon, go-envoy-test, go-envoy-race),
 #             whose every reader is external, and sets up no buildx builder, whose every user builds
 #             an image the route leaves out; go-envoy-infra=true where host-go is true and the part
-#             holds one of that entry's two host-go readers,
-#             //packages/envoy/infra:go_vet_darwin or //packages/envoy/infra/host:host_pulumilive_test,
+#             holds //packages/envoy/infra:go_vet_darwin, which uses the host Go SDK,
 #             else go-envoy-infra=false, so no other leg downloads the entry (its size since the fill
 #             split its builds by runner is unmeasured; it was 1.2 to 1.6 GB before the split);
 #             go-envoy-darwin-vet=true where host-go is true and the part holds
@@ -61,10 +60,10 @@
 #             path its tests read from a variable and puts on no PATH (so the runner's identity,
 #             LEGION_RUNNER_TOOLS, is the same with it or without it), <tool>=true where the entry's
 #             env_inherit (the variables the part's tests, and the rules their data reaches,
-#             declare) holds that variable, else <tool>=false: uv (LEGION_TEST_UV) and
-#             docker-plugin (ENVOY_INFRA_DOCKER_PLUGIN), so a leg installs only what its tests read
-#             (Claude Code and Codex are declared tools of the tests that run them,
-#             bazel/tools/defs.bzl, which no leg installs). A leg number the manifest does not hold
+#             declare) holds that variable, else <tool>=false: uv (LEGION_TEST_UV), so a leg
+#             installs only what its tests read (the tests that use Claude Code, Codex or the
+#             Pulumi Docker provider declare them as Bazel tools;
+#             no leg installs them). A leg number the manifest does not hold
 #             fails here, first, as validate says. It runs no Bazel command.
 #   validate  Reads selection.json, the part file and base.txt and fails, naming the reason, on: no
 #             manifest; a manifest that is not one JSON object; complete other than true; a manifest
@@ -99,30 +98,14 @@
 #             and Bun tests read, published from @bun_checkout where the entry says bun_checkout
 #             (`bazel run //bazel/tools:publish_bun_checkout`), since its with_tools_test refuses
 #             any other install, else the plain `bun install --frozen-lockfile --ignore-scripts`;
-#             where a test of the part inherits ENVOY_SMOKE_IMAGE or ENVOY_SMOKE_HELD_PORT_IMAGE (a
-#             bazel query of the part's env_inherit), the listener
-#             image, built in this leg by its Bazel image target //packages/envoy:smoke_image
-#             (with --nocache_test_results: a cached result would load no image into this
-#             runner's Docker), and the held-port image built on it by its own image target,
-#             //packages/envoy/infra/host/heldportwrapper:heldport_image, where needed;
-#             targets.py puts every such test in test-x86_64's image leg, so one leg of a run
-#             builds them, and no other waits for it. Each image target is built here once: both
-#             carry ci-shared-image, which every route leaves out of the selection, so a part that
-#             holds one, whose ordinary run would build it again, fails the leg by name. The
-#             tags are legion-envoy-smoke:<GITHUB_SHA> and legion-envoy-smoke-heldport:<GITHUB_SHA>.
-#             A failed build fails the leg by name, and so does a build after which Docker holds
-#             no image of the tag, or one whose platform is not linux/amd64, the platform the
-#             readers run (`docker image inspect`, its ID and platform). The images are recorded
-#             with the tests that read them in leg/images, one `<variable>=<tag> <label>...` line
-#             each; every later subcommand exports each recorded variable, so the ordinary and daily
-#             runs pass it to the tests that inherit it; where a test of the part inherits LEGION_ENVOY_STACK_BIN
-#             (the same query), the Go commands the live stacks start, built by Bazel as
+#             where a test of the part inherits LEGION_ENVOY_STACK_BIN (a Bazel query of the
+#             part's env_inherit), the Go commands the live stacks start, built by Bazel as
 #             //packages/envoy:envoy_stack_binaries and copied once into
 #             $RUNNER_TEMP/envoy-stack-bin before any test runs. Each consumer declares the bundle
 #             as data, so its bytes affect the test key. The build fails the leg by name on error
 #             and is recorded with those tests in leg/envoy-stack, one
 #             `LEGION_ENVOY_STACK_BIN=<dir> <label>...` line, which every later subcommand exports
-#             as it exports leg/images, so the ordinary and daily runs pass the directory to the
+#             so the ordinary and daily runs pass the directory to the
 #             tests that inherit it and to no other; in a test-x86_64 leg whose entry's env_inherit
 #             holds LEGION_TEST_OMP (Oh My Pi's only Linux build is linux-x64, and no other job
 #             installed it before), the Oh My Pi build .omp-pin names,
@@ -133,7 +116,7 @@
 #             those bytes in each test that inherits it; no other leg lays it out. A failed build
 #             fails the leg by name, and so does a repository whose row names no sha256. It is
 #             recorded in leg/omp, one `LEGION_TEST_OMP=<binary>` line, which every later
-#             subcommand exports as it exports leg/images;
+#             subcommand exports;
 #             and, where a target of the part, or the inner test of a wrapper it holds, links the
 #             daemon API's contract order (x_defs naming STABLE_DAEMON_CONTRACT_ORDER, a bazel
 #             query), the stamp daemon-go's merge-order unit gave
@@ -231,8 +214,8 @@
 #
 # Every subcommand but evidence validates the manifest first, so each acts on the same validated
 # entry, and none acts on a manifest validate refused; on a validated empty part, prepare,
-# service, ordinary and daily do nothing. Then each exports the variables leg/images, leg/envoy-stack
-# and leg/omp record (export_prepared), which a subcommand before prepare finds none of. Bazel
+# service, ordinary and daily do nothing. Then each exports the variables leg/envoy-stack
+# and leg/omp record (export_prepared), which a subcommand before prepare finds neither of. Bazel
 # records its client's environment in its build events, so the script unsets the token-request
 # variables before any Bazel command.
 #
@@ -279,10 +262,6 @@ legdir=$RUNNER_TEMP/leg
 rc=$RUNNER_TEMP/runtime.bazelrc
 rc_lines=$RUNNER_TEMP/runtime.bazelrc.d
 rc_record=$legdir/runtime.bazelrc.sha256
-# The image targets prepare builds for the tests that read their images, each tagged
-# ci-shared-image so that no route selects it and no ordinary run builds it again.
-SMOKE_IMAGE_TARGET=//packages/envoy:smoke_image
-HELD_PORT_IMAGE_TARGET=//packages/envoy/infra/host/heldportwrapper:heldport_image
 # The run from nothing: an output base no other invocation uses, so every action of the set
 # executes, and no convenience symlinks, so bazel-testlogs stays the ordinary run's.
 fresh_base=$RUNNER_TEMP/bazel-from-nothing
@@ -484,28 +463,6 @@ cmd_prepare() {
   else
     bun install --frozen-lockfile --ignore-scripts
   fi
-  # The listener image, which is also the base of the held-port image: built here, in the one leg
-  # whose part holds its readers, and only here. A cached result of its image target would load
-  # no image. Both image targets carry ci-shared-image, which no route selects, so a part holding
-  # one would build it twice: once here and once in the ordinary run.
-  local image
-  for image in "$SMOKE_IMAGE_TARGET" "$HELD_PORT_IMAGE_TARGET"; do
-    ! holds "$image" ||
-      fail "the part holds $image, an image target this step builds for the tests that read its image, so the ordinary run would build it again: tag it ci-shared-image, which targets.py leaves out of every selection"
-  done
-  local smoke held_port readers
-  smoke=$(inheritors ENVOY_SMOKE_IMAGE)
-  held_port=$(inheritors ENVOY_SMOKE_HELD_PORT_IMAGE)
-  if [ -n "$smoke$held_port" ]; then
-    readers=$(printf '%s\n' "$smoke" "$held_port" | sed '/^$/d' | sort -u)
-    build_image ENVOY_SMOKE_IMAGE "legion-envoy-smoke:$GITHUB_SHA" "$readers" \
-      --nocache_test_results --test_timeout=1200 --test_env=ENVOY_SMOKE_IMAGE "$SMOKE_IMAGE_TARGET"
-  fi
-  if [ -n "$held_port" ]; then
-    build_image ENVOY_SMOKE_HELD_PORT_IMAGE "legion-envoy-smoke-heldport:$GITHUB_SHA" "$held_port" \
-      --test_timeout=900 --test_env=ENVOY_SMOKE_IMAGE --test_env=ENVOY_SMOKE_HELD_PORT_IMAGE \
-      "$HELD_PORT_IMAGE_TARGET"
-  fi
   # The tests that start a live stack (packages/envoy-client/test/envoy-stack.ts, dispatch-stack.ts,
   # ci-results-stack.ts) and the role takeover smoke start its Go commands from the directory
   # LEGION_ENVOY_STACK_BIN names and build none of them, so no build runs beside their rows that
@@ -642,31 +599,6 @@ stamp_leg() {
   printf '%s\n' "$stamped" > "$legdir/stamp"
 }
 
-# build_image <variable> <tag> <labels, one a line> <bazel test argument>...: builds the image the
-# labels read through the variable, by a run of its image target (the last argument), and fails
-# the leg by name when the build fails, or when Docker then holds no image of the tag, or one of a
-# platform other than linux/amd64, which every reader runs. It exports the variable to the builds
-# after it, and records it with the labels in leg/images, from which each later subcommand exports
-# it (export_prepared).
-build_image() {
-  local variable=$1 tag=$2 readers=$3
-  shift 3
-  local target=${!#} named identity
-  named=$(paste -sd ' ' - <<<"$readers")
-  echo "ci-leg: $job leg $leg: building the image $variable=$tag ($target), for:"
-  sed 's/^/  /' <<<"$readers"
-  export "$variable=$tag"
-  bazel test --config=ci "$@" ||
-    fail "building the image $variable=$tag ($target) failed, so the tests that read it cannot run: $named"
-  identity=$(docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$tag") ||
-    fail "$target built, but Docker holds no image $tag, so the tests that read $variable cannot run: $named"
-  [[ $identity =~ ^sha256:[0-9a-f]{64}\ linux/amd64$ ]] ||
-    fail "the image $tag that $target built is \"$identity\", not one image ID on linux/amd64, the platform the tests that read $variable run: $named"
-  echo "ci-leg: $job leg $leg: $variable=$tag is ${identity% *}, ${identity##* }"
-  mkdir -p "$legdir"
-  printf '%s=%s %s\n' "$variable" "$tag" "$named" >> "$legdir/images"
-}
-
 # build_envoy_stack materializes the Bazel-built bundle into the leg's stable runtime directory.
 # The consuming tests also declare the bundle as data so its bytes participate in their keys.
 build_envoy_stack() {
@@ -723,12 +655,11 @@ prepare_omp() {
   echo "ci-leg: $job leg $leg: LEGION_TEST_OMP=$dir/bin/omp, the archive of sha256 $digest"
 }
 
-# export_prepared: exports each variable leg/images, leg/envoy-stack and leg/omp record, so this
-# subcommand's Bazel commands pass what prepare readied, an image's tag, the Envoy stack's directory
-# or Oh My Pi's path, to the tests that inherit its variable.
+# export_prepared: exports the Envoy stack's directory and Oh My Pi's path from leg/envoy-stack
+# and leg/omp so this subcommand's Bazel commands pass them to the tests that inherit them.
 export_prepared() {
   local record assignment
-  for record in "$legdir/images" "$legdir/envoy-stack" "$legdir/omp"; do
+  for record in "$legdir/envoy-stack" "$legdir/omp"; do
     [ -f "$record" ] || continue
     while read -r assignment _; do
       export "${assignment?}"
@@ -1209,7 +1140,7 @@ fast_only() {
 
 # What CI restores or installs at a path a test reads from a variable rather than from PATH.
 # <restores output>=<the variable its tests declare in env_inherit>.
-VARIABLE_RESTORES=(uv=LEGION_TEST_UV docker-plugin=ENVOY_INFRA_DOCKER_PLUGIN worker-tar-cache=LEGION_WORKER_TAR_CACHE)
+VARIABLE_RESTORES=(uv=LEGION_TEST_UV worker-tar-cache=LEGION_WORKER_TAR_CACHE)
 
 cmd_restores() {
   local empty=false whole=false infra=false darwin_vet=false label pair output variable wanted name restores=()
@@ -1221,17 +1152,15 @@ cmd_restores() {
   # the checkout (no-sandbox, not cacheable) or fetches modules (requires-network). The fast tests
   # that run the host go over the job's build cache (go_build_tags_test, go_name_lists_test and
   # part of check_go_work_sum_test) find it empty and compile more, with the same result: Go keys
-  # each entry by its inputs, and no test key holds the cache's content. Every image the builder
-  # builds is a long or eternal test (worker_image, smoke_image, heldport_image,
-  # merge_window_image, intake_receiver_image_amd64) or prepare's build for a reader of the
-  # listener image, which targets.py leaves out of a pull request.
+  # each entry by its inputs, and no test key holds the cache's content. The remaining image
+  # builds that use the job's buildx builder are long or eternal tests.
   # why: .github/ci-notes/ci-caches.md#which-legs-restore-the-host-go-caches
   if [ "${#labels[@]}" -gt 0 ] && ! fast_only; then
     whole=true
   fi
   for label in "${labels[@]}"; do
     case "$label" in
-      //packages/envoy/infra:go_vet_darwin | //packages/envoy/infra/host:host_pulumilive_test) infra=$whole ;;
+      //packages/envoy/infra:go_vet_darwin) infra=$whole ;;
       //packages/envoy:go_vet_darwin) darwin_vet=$whole ;;
     esac
   done

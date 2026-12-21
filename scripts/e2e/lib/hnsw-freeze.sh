@@ -132,7 +132,7 @@ build() {
   checkpoint "$output/binary-sha256.txt" binary-sha256.txt
 }
 
-# Seed mode stamps its server builds as the image build does (packages/envoy/docker/Dockerfile),
+# Seed mode stamps its server builds as the image build does (main.buildCommit, packages/envoy/image),
 # so every process of one binary names one build to the Legion facts consumer. Scenario mode's
 # builds, the seven wrong builds among them, stay unstamped.
 if [ "$mode" = seed ]; then

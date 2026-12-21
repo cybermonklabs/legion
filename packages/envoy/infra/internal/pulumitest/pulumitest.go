@@ -22,26 +22,17 @@ import (
 )
 
 // localRun is how to run the live tests by hand, from the repository root.
-const localRun = "From the repository root, build the listener image, then the held-port image the " +
-	"live tests run on top of it, and fetch the docker provider plugin v" + DockerPluginVersion +
-	", whose address and SHA-256 the `pulumi-docker` row of .github/ci-tools.yaml pins. That fetch " +
-	"reads the row with .github/scripts/ci-tools.sh, which parses the manifest with python3 and " +
-	"PyYAML, so this machine needs both:\n" +
-	"  docker buildx build --load -t legion-envoy-smoke:local -f packages/envoy/docker/Dockerfile .\n" +
-	"  docker buildx build --load --build-arg BASE=legion-envoy-smoke:local " +
-	"-t legion-envoy-smoke-heldport:local -f packages/envoy/infra/host/heldportwrapper/Dockerfile .\n" +
+const localRun = "Run bazel test //packages/envoy/infra/host:host_pulumilive_test from the repository root. " +
+	"Bazel builds and loads the held-port image and supplies the pinned Go SDK, Pulumi CLI and plugins. " +
+	"For a plain go test, first load the same image and fetch the pinned Docker provider tarball:\n" +
+	"  bazel run //packages/envoy/image:heldport_built_load\n" +
 	"  bash -c '. .github/scripts/ci-tools.sh && ci_tools_fetch pulumi-docker /tmp/" +
 	dockerPluginTarball + "'\n" +
-	"then, in packages/envoy/infra, with the pulumi CLI on PATH:\n" +
-	"  ENVOY_SMOKE_HELD_PORT_IMAGE=legion-envoy-smoke-heldport:local " +
+	"then, in packages/envoy/infra with pulumi on PATH:\n" +
+	"  ENVOY_SMOKE_HELD_PORT_IMAGE=legion-built/packages/envoy/image:heldport " +
 	"ENVOY_INFRA_DOCKER_PLUGIN=/tmp/" + dockerPluginTarball + " " +
 	"go test -count=1 -tags pulumilive -v -timeout 15m ./host/\n" +
-	"-count=1 because go's test cache cannot see the image behind a fixed tag, and would " +
-	"replay a cached PASS against an image that had since changed. In CI, a test-x86_64 leg of " +
-	".github/workflows/ci.yaml builds both images (//packages/envoy:smoke_image and " +
-	"//packages/envoy/infra/host/heldportwrapper:heldport_image), fetches the plugin " +
-	"(.github/actions/install-docker-plugin) and runs the tests as " +
-	"//packages/envoy/infra/host:host_pulumilive_test."
+	"-count=1 because go's test cache cannot see the image behind a fixed tag."
 
 // DockerPluginVersion is the docker provider plugin the live programs pin, and so the version of
 // the tarball DockerPluginEnv names. The `pulumi-docker` row of .github/ci-tools.yaml carries that
@@ -67,9 +58,9 @@ func HeldPortImage(t testing.TB) string {
 	return image
 }
 
-// DockerPluginEnv names the docker provider plugin tarball, DockerPluginVersion for this machine's
-// platform, that the test binary installs into its own PULUMI_HOME. The live programs pin that
-// version, so the CLI loads it from there and never downloads a plugin itself.
+// DockerPluginEnv names the versioned Docker provider package: the release tarball for a plain
+// Go test, or the extracted release directory declared by a Bazel test. The test installs it in
+// its own PULUMI_HOME so the CLI does not download a plugin.
 const DockerPluginEnv = "ENVOY_INFRA_DOCKER_PLUGIN"
 
 var (

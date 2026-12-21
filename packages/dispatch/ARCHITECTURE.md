@@ -54,7 +54,7 @@ Each concern goes through one module (paths under `web/src/`):
 ## Build and deploy
 
 `bun run build:web` writes `web/dist`.
-The Envoy image (`packages/envoy/docker/Dockerfile`) builds and ships it; it has no release of its own.
+The Envoy image (`packages/envoy/image`) ships Bazel's build of it, `//packages/dispatch:web_dist`; it has no release of its own.
 In a rolling release a tab can meet the other build's server, which the suite's two-process mode checks (`e2e/README.md`).
 
 ## Where to start

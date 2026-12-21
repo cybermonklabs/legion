@@ -17,8 +17,8 @@ Use [the daemon Go build Job](../../scripts/e2e/docs/daemon-go-job.md) for priva
 CI chooses its tests from the Bazel graph alone; no other list of targets exists.
 The `targets` job of `.github/workflows/ci.yaml` runs `.github/scripts/ci-targets/targets.py`, which selects on a pull request the tests bazel-diff finds the change reaches (every test where the change edits a file a run of `ci.yaml` executes, an option line of `.bazelrc`, or the program every test runs under, below).
 It selects every test on a merge group, the merge train, the merge bot's staging push, a schedule or a dispatch of `main` that names no job, less those tagged `merge-group-excluded` on all but a schedule; the named job's class on a dispatch that names one; and the tests tagged `release-comparison` on a release dispatch.
-Every route leaves out the tests tagged `ci-shared-image` or `graph-audit`, and Bazel's test cache answers each cacheable test whose inputs did not change.
-A pull request also leaves out the reached tests whose timeout is long or eternal, those tagged `external` and those that read the listener image, which the merge group or the train runs ([the pull-request selection](../../.github/ci-notes/ci-job-targets.md#the-pull-request-selection)).
+Every route leaves out the tests tagged `graph-audit`, and Bazel's test cache answers each cacheable test whose inputs did not change.
+A pull request also leaves out the reached tests whose timeout is long or eternal and those tagged `external`, which the merge group or the train runs ([the pull-request selection](../../.github/ci-notes/ci-job-targets.md#the-pull-request-selection)).
 A test's tags give its class: `browser`, then `x86_64`, and arm64 for a test with neither; the job `test-<class>` runs the class's tests, spread over its legs.
 What a test needs beyond `bazel test --config=ci` is an attribute of its target: `race = "on"`, a Go build tag (`gotags`, or `go_tagged_test`), a `deadline`, and the variables it reads in `env_inherit`, as the top of `.bazelrc` says.
 A test finds the host's programs on the caller's `PATH` and runs under a `HOME` of its own, as `.bazelrc` sets both.
@@ -126,6 +126,9 @@ A file the test gives a container goes in by `docker cp` (Testcontainers' copy t
 A test that starts an image this repository builds names that image's loader, which `built_image_loader(name, image)` of `bazel/images/defs.bzl` makes in the image's own package's BUILD file: `<name>_built_load`, the `oci_load` of `image`, a single-platform `oci_image` of the target platform.
 It loads the image under the tag `legion-built/<package>:<name>`, which `built_image_tag` in `bazel/sh/defs.bzl` derives from the loader's own label, so no table holds the tag and no two loaders share one.
 The test's target passes that tag in `env`, as it passes a pulled image's; `docker_refusal` refuses an `env` value of the `legion-built/` form that no loader of the test's `images` derives.
+For example, the listener and held-port image tests use `//packages/envoy/image:listener_built_load`
+and `//packages/envoy/image:heldport_built_load`, respectively. The images are built by Bazel,
+and the listener release builds the same `//packages/envoy/image:listener` target with a release stamp.
 The graph-input audit (`.github/scripts/graph_inputs.py`) refuses an `oci_load` outside `//bazel/images` that `built_image_loader` did not make, a call of it inside another macro included.
 
 In CI, `setup-bazel` starts a Docker for these tests in each test leg whose selection holds a requires-docker test (`.github/actions/setup-bazel/test-docker.sh`, `.github/ci-notes/ci-caches.md#the-sandbox`).

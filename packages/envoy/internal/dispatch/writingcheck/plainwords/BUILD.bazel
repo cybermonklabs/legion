@@ -17,3 +17,11 @@ go_test(
     srcs = ["plainwords_test.go"],
     embed = [":plainwords"],
 )
+
+# ce-noslop's MIT license, which the listener image's third-party notices carry, since
+# envoy-dispatch embeds the rules it covers (//packages/envoy/image:third_party_notices).
+# keep
+exports_files(
+    ["skill/LICENSE"],
+    visibility = ["//packages/envoy/image:__pkg__"],
+)

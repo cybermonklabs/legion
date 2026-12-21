@@ -24,7 +24,7 @@ import (
 var tag string
 
 // commit is the legion commit the binary was built from, stamped by the image build
-// (packages/envoy/docker/Dockerfile passes its LEGION_COMMIT build argument):
+// (packages/envoy/image sets it from STABLE_LEGION_COMMIT):
 //
 //	-ldflags "-X github.com/sjawhar/envoy/internal/buildversion.commit=<commit>"
 //

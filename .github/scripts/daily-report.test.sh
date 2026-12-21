@@ -105,14 +105,14 @@ check "prints the counts" "$(contains "$out" "daily-report: PASS: 5 selected, 3 
 check "annotates nothing" "$(is "$err" "")"
 
 new_case "a withheld label is UNKNOWN by name, never a pass"
-selection "$(jq -c '.["test-arm64"]["1"].labels += ["//a:smoke_test"] | .["test-arm64"]["1"].daily_withheld = {"//a:smoke_test": "reads ENVOY_SMOKE_IMAGE"}' <<< "$USUAL")"
+selection "$(jq -c '.["test-arm64"]["1"].labels += ["//a:stack_test"] | .["test-arm64"]["1"].daily_withheld = {"//a:stack_test": "reads LEGION_ENVOY_STACK_BIN"}' <<< "$USUAL")"
 usual_legs
 report
 check "exits 1" "$(is "$status" 1)"
 check "counts it withheld and one UNKNOWN entry" "$(is "$(counts)" "6/3/3/0/0/0/0/1/2/1")"
-check "names it with why" "$(contains "$err" "::error::daily comparison: UNKNOWN //a:smoke_test (test-arm64 leg 1): withheld from the daily set, so never compared: reads ENVOY_SMOKE_IMAGE")"
+check "names it with why" "$(contains "$err" "::error::daily comparison: UNKNOWN //a:stack_test (test-arm64 leg 1): withheld from the daily set, so never compared: reads LEGION_ENVOY_STACK_BIN")"
 check "lists it apart from the external ones" \
-  "$(is "$(jq -c '[.withheld[] | "\(.target) \(.leg)"]' "$case/out/report.json")" '["//a:smoke_test test-arm64 leg 1"]')"
+  "$(is "$(jq -c '[.withheld[] | "\(.target) \(.leg)"]' "$case/out/report.json")" '["//a:stack_test test-arm64 leg 1"]')"
 check "says FAIL" "$(is "$(jq -r .verdict "$case/out/report.json")" FAIL)"
 
 new_case "the same with both sides executed is listed apart, and the run passes while the cache served one"

@@ -5,13 +5,14 @@ load("//bazel:tree_files.bzl", "tree_files")  # keep
 load("//bazel/go:defs.bzl", "all_files", "go_code_rules_vet", "go_vet_darwin")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
-load("//bazel/sh:defs.bzl", "harness_test", "step_test")  # keep
-load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
+load("//bazel/sh:defs.bzl", "built_image_tag", "harness_test", "step_test")  # keep
+load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")  # keep
 
 # This package's all_files, context_files and go_files (bazel/go/defs.bzl).
 all_files()
 
-# Files the tests of other packages read, each named in the data of that test.
+# Files the tests and images of other packages read, each named in the data of that test or the
+# srcs of that image's layer.
 # keep
 exports_files(
     [
@@ -19,6 +20,7 @@ exports_files(
     ],
     visibility = [
         "//packages/envoy/cmd/cipherd:__pkg__",
+        "//packages/envoy/image:__pkg__",
         "//packages/envoy/infra/aws:__pkg__",
         "//packages/envoy/internal/cipher/config:__pkg__",
         "//packages/envoy/internal/smoke:__pkg__",
@@ -59,14 +61,11 @@ exports_files(
     ],
 )
 
-# Files of CI's reach that .github/scripts/check-ci-images.sh reads image references out of, for
+# A file of CI's reach that .github/scripts/check-ci-images.sh reads image references out of, for
 # that check's package mode and its tests (//.github/scripts, families/images.bzl).
 # keep
 exports_files(
-    [
-        "docker/Dockerfile",
-        "docker/merge-window.Dockerfile",
-    ],
+    ["docker/merge-window.Dockerfile"],
     visibility = [
         "//.github/scripts:__pkg__",
     ],
@@ -138,6 +137,7 @@ filegroup(
         "//packages/envoy/going/goingtest:all_files",
         "//packages/envoy/hosttool:all_files",
         "//packages/envoy/httpoutage:all_files",
+        "//packages/envoy/image:all_files",
         "//packages/envoy/infra:all_files",
         "//packages/envoy/infra/aws:all_files",
         "//packages/envoy/infra/aws/rendering:all_files",
@@ -689,6 +689,7 @@ filegroup(
         "//packages/envoy/going/goingtest:context_files",
         "//packages/envoy/hosttool:context_files",
         "//packages/envoy/httpoutage:context_files",
+        "//packages/envoy/image:context_files",
         "//packages/envoy/infra:context_files",
         "//packages/envoy/infra/aws:context_files",
         "//packages/envoy/infra/aws/rendering:context_files",
@@ -1371,92 +1372,20 @@ harness_test(
     data = ["merge-window-image.sh"],
 )
 
-# Job test-x86_64: "Build the listener image the smoke test runs against", its image target, which
-# runs that step's build: loaded into the runner's Docker under the tag ENVOY_SMOKE_IMAGE names,
-# which it inherits, which the smoke test, the notices check and the held-port image read. The tests
-# that read the image hold it in their data (//packages/envoy/internal/smoke:smoke_test,
-# //packages/envoy:smoke_image_notices, and through the held-port image
-# //packages/envoy/infra/host:host_test), so a change to an input of the image reaches them too.
-# Its data are the Dockerfile, its own Dockerfile.dockerignore, which BuildKit reads in place of
-# the root .dockerignore, and each COPY source, a directory by its tree, or by its context_tree
-# where that dockerignore drops every file CONTEXT_EXCLUDED matches (bazel/go/defs.bzl): its Go
-# test files and testdata, so a change to those builds no image.
+# Job test-x86_64: "List the image's third-party notices": smoke-image-notices.sh lists both
+# notices files in the listener image and prints the section of the Go notices that names
+# ce-noslop, and fails naming a missing file or the missing ce-noslop line. with-tools.sh loads the
+# image this tree builds into the test's Docker under the tag its loader's label gives, which the
+# check takes as its argument, so a change to an input of the image reaches this check.
 # keep
-step_test(
-    name = "smoke_image",
-    timeout = "eternal",
-    command = [
-        "docker",
-        "buildx",
-        "build",
-        "--load",
-        "--provenance=false",
-        "--tag",
-        "$${ENVOY_SMOKE_IMAGE}",
-        "--file",
-        "packages/envoy/docker/Dockerfile",
-        ".",
-    ],
-    data = [
-        "docker/Dockerfile",
-        "docker/Dockerfile.dockerignore",
-        # packages/envoy whole (COPY packages/envoy ./), less its Go test files and testdata, which
-        # the dockerignore drops; docker/rds-global-bundle.pem and
-        # internal/dispatch/pmdoc/schema/blocks.json among it.
-        ":context_tree",
-        # .bun-version, package.json, bun.lock, patches/, the proof SDK's tarball and every
-        # workspace manifest the web stage copies.
-        "//:bun_install_inputs",
-        "//packages/contracts:all_files",
-        "//packages/design:src/theme.css",
-        "//packages/dispatch:all_files",
-        "//packages/proof-editor:tree",
-        "//scripts:assemble-third-party-notices.sh",
-        "//scripts:go-third-party-notices.sh",
-        "//scripts:third-party-notices.ts",
-        "//tools:pinned_go_licenses",
-    ],
-    deadline = 1200,
-    env = {"BUILDX_METADATA_PROVENANCE": "disabled"},
-    env_inherit = ["ENVOY_SMOKE_IMAGE"],
-    tags = [
-        "ci-shared-image",
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
-    ],
-    visibility = [
-        "//packages/envoy/infra/host/heldportwrapper:__pkg__",
-        "//packages/envoy/internal/smoke:__pkg__",
-    ],
-)
-
-# Job test-x86_64: "List the image's third-party notices", the step that ran after the listener
-# image built: smoke-image-notices.sh lists both notices files in the image and prints the section
-# of the Go notices that names ce-noslop, and fails naming a missing file or the missing ce-noslop
-# line. It reads the image ENVOY_SMOKE_IMAGE names, which it inherits, so the leg builds that image
-# (//packages/envoy:smoke_image) before the part's tests run, as it does for the smoke test
-# (.github/scripts/ci-leg.sh prepare), and the check builds no image of its own. A run of the image
-# target beside it builds the same inputs under the same tag, so either image it reads is this
-# commit's. Its data hold the image target, so a change to an input of the image reaches this check
-# too.
-# keep
-step_test(
+tool_harness_test(
     name = "smoke_image_notices",
-    timeout = "moderate",
-    command = [
-        "bash",
-        "packages/envoy/smoke-image-notices.sh",
-        "$${ENVOY_SMOKE_IMAGE}",
-    ],
-    data = [
-        "smoke-image-notices.sh",
-        ":smoke_image",
-    ],
+    src = "smoke-image-notices.sh",
+    args = [built_image_tag("//packages/envoy/image:listener_built_load")],
     deadline = 120,
-    env_inherit = ["ENVOY_SMOKE_IMAGE"],
+    images = ["//packages/envoy/image:listener_built_load"],
     tags = [
-        "no-sandbox",
+        "requires-docker",
         "x86_64",
     ],
 )
@@ -2122,6 +2051,10 @@ go_srcs(
         "//packages/envoy/going/goingtest",
         "//packages/envoy/hosttool",
         "//packages/envoy/httpoutage",
+        "//packages/envoy/image:agent-secrets",
+        "//packages/envoy/image:envoy-broker",
+        "//packages/envoy/image:envoy-dispatch",
+        "//packages/envoy/image:envoy-listener",
         "//packages/envoy/internal/alonetest",
         "//packages/envoy/internal/bodybudget",
         "//packages/envoy/internal/buildversion",
@@ -2640,6 +2573,7 @@ filegroup(
         "//packages/envoy/going/goingtest:go_files",
         "//packages/envoy/hosttool:go_files",
         "//packages/envoy/httpoutage:go_files",
+        "//packages/envoy/image:go_files",
         "//packages/envoy/internal/alonetest:go_files",
         "//packages/envoy/internal/bodybudget:go_files",
         "//packages/envoy/internal/buildversion:go_files",

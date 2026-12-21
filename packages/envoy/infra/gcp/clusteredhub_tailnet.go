@@ -27,8 +27,8 @@ const (
 	// and any container that reads the cache must run as the uid tailscaled runs as; and tailscaled
 	// runs in userspace (TS_USERSPACE), so it needs no capability and no tun device
 	// (restrictedContainerSecurity). It is a non-root uid both images run as: the listener image
-	// creates user envoy with `useradd -r` on debian:bookworm-slim (packages/envoy/docker/Dockerfile),
-	// the first system uid, 999, and runs as it (USER envoy), and the Tailscale image names no user
+	// holds user envoy at the first system uid, 999, as `useradd -r` gives it on debian:bookworm-slim
+	// (packages/envoy/image's ENVOY_UID), and runs as it (USER envoy), and the Tailscale image names no user
 	// and runs as root unless told otherwise.
 	clusteredHubTailnetUID = 999
 

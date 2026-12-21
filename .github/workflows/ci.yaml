@@ -574,12 +574,10 @@ jobs:
           key: go-envoy-race-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-race-{0}-{1}-', runner.os, runner.arch) }}
       # why: .github/ci-notes/ci-caches.md#the-go-envoy-infra-fill-and-the-hash-in-its-key
-      - &writable-go-modules-infra
-        name: Make the module cache writable for the go-envoy-infra restore
+      - name: Make the module cache writable for the go-envoy-infra restore
         if: steps.restores.outputs.go-envoy-infra == 'true'
         run: if [ -d "$HOME/go/pkg/mod" ]; then chmod -R u+w "$HOME/go/pkg/mod"; fi
-      - &restore-go-envoy-infra
-        if: steps.restores.outputs.go-envoy-infra == 'true'
+      - if: steps.restores.outputs.go-envoy-infra == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -598,10 +596,9 @@ jobs:
         uses: ./.github/actions/setup-bun
       # The host tools the arm64 class's tests run, each from its pinned install action. Those on
       # PATH install in every leg that runs a test, since the runner's identity hashes each program
-      # on PATH into every test's key. Claude Code and Codex are declared tools of the tests that
-      # run them (bazel/tools/defs.bzl), which Bazel fetches, so no leg of either class installs
-      # them; uv and the docker plugin, which a test reads from a variable, install only where a
-      # test of the part declares that variable (ci-leg.sh restores' uv and docker-plugin).
+      # on PATH into every test's key. Tests that use Claude Code, Codex or the Pulumi Docker
+      # provider declare them as Bazel tools, so no leg installs them. The uv install runs only
+      # where a test of the part declares its variable (ci-leg.sh restores' uv).
       - &install-jj
         if: steps.restores.outputs.empty != 'true'
         uses: ./.github/actions/install-jj
@@ -835,9 +832,6 @@ jobs:
       # The module cache made writable, then go-envoy-test, as on the arm64 legs.
       - *writable-go-modules
       - *restore-go-envoy-test
-      # go-envoy-infra, as on the arm64 legs, for host_pulumilive_test's host-go build of the SDK.
-      - *writable-go-modules-infra
-      - *restore-go-envoy-infra
       # go-envoy-darwin-vet, where the part holds //packages/envoy:go_vet_darwin: that vet's own
       # build cache, which ci-caches.yaml's envoy-darwin-vet fill saves on main and the vet reads
       # through LEGION_DARWIN_VET_GOCACHE (bazel/go/defs.bzl, go_vet_darwin).
@@ -895,12 +889,6 @@ jobs:
         uses: ./.github/actions/install-helm
       - if: steps.restores.outputs.empty != 'true'
         uses: ./.github/actions/install-pulumi
-      - id: docker-plugin
-        if: steps.restores.outputs.docker-plugin == 'true'
-        uses: ./.github/actions/install-docker-plugin
-      - name: Hand the live tests the docker provider plugin
-        if: steps.restores.outputs.docker-plugin == 'true'
-        run: echo "ENVOY_INFRA_DOCKER_PLUGIN=${{ steps.docker-plugin.outputs.tarball }}" >> "$GITHUB_ENV"
       # The deploy tests' URL cases run under en_US.UTF-8, and the launcher's tests of legion-testpg
       # (TestPGDisk) make its cluster in that locale (packages/daemon/docker/legion-testpg).
       - name: Generate en_US.UTF-8 where the runner lacks it

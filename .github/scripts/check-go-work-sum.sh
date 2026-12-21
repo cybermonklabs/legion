@@ -59,11 +59,8 @@
 #
 # Why the go.mod files: Bazel builds and tests every Go target at the one resolution of the root
 # workspace (MODULE.bazel's go_deps reads go.work), but the builds that ship resolve from one
-# module's go.mod, or two: the envoy server image (packages/envoy/docker/Dockerfile), whose
-# envoy-infra build resolves from the go.mod files of packages/envoy/infra and packages/envoy in a
-# workspace of the two alone, the GOWORK=off builds of build-envoy-command.sh, the heldport wrapper
-# image's build of packages/envoy/infra, and the worker image's go-modules stage, which drops
-# packages/envoy/infra from its go.work. A
+# module's go.mod in build-envoy-command.sh and in the worker image's go-modules stage, which
+# drops packages/envoy/infra from go.work. The Bazel-built listener image uses the workspace.
 # `go get` in one module raises that module's go.mod alone, and a new import can take
 # a package from a module that only another module's go.mod requires: Bazel would then test
 # versions that no shipped build links. go work sync writes into each module's go.mod the version

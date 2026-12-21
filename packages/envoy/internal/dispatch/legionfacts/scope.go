@@ -146,7 +146,7 @@ type projectStanding struct {
 // The build the pass compares is the one the process runs under. The server gives it to the
 // loop (Deps.Build), and the pass carries it both to this read and to the record it writes
 // (markComputedWhole). In the image it is the commit the image build stamped into the binary:
-// 40 hex characters, which packages/envoy/docker/Dockerfile refuses to leave short. Two releases
+// 40 hex characters, which bazel/image/status-release.sh refuses to leave short. Two releases
 // are two commits, so a release compares different from the record the release before it left,
 // and reads each project whole once under its own commit.
 //
@@ -281,7 +281,7 @@ cross join lateral (
 where held.daemon or held.observed or held.stored`
 
 // releaseCommit is the build a stamped release runs under: the commit the image build stamped
-// into the binary, 40 hex characters (packages/envoy/docker/Dockerfile), which the registry of
+// into the binary, 40 hex characters (bazel/image/status-release.sh), which the registry of
 // live processes records for each process (processes.Instance.Commit). A build no release stamped
 // answers a string of its process that is no commit (cmd/dispatch's processBuild) and registers
 // none.

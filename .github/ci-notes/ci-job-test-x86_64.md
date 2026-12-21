@@ -41,27 +41,17 @@ Each run's go-envoy-test restore log shows whether that held: no `Cannot open: F
 
 ## The listener image
 
-The x86_64 class, `test-x86_64`, holds the tests tagged x86_64 and not browser, among them the release route's release-comparison population and the six Dispatch Playwright targets that take their Chromium and Postgres from the leg (tagged leg-prepare:dispatch-host).
-Its matrix is the legs `targets` says the selection needs (at most 15, at least one).
-Where the selection holds a test that reads the listener image, its last leg, the image leg, holds every such test and builds that image for them in its prepare step, so no other leg, nor any job, waits for the build.
-A leg whose part is empty skips its setup, as on the arm64 legs.
-
-Where the selection holds a test that inherits `ENVOY_SMOKE_IMAGE` or `ENVOY_SMOKE_HELD_PORT_IMAGE`, every such test runs in the job's last leg, the image leg, and the other x86_64 tests pack into the legs before it (.github/scripts/ci-targets/targets.py), so the image leg exists on every selection that holds a reader.
-The readers are the tests whose `env_inherit` names one of those variables, and `.github/ci/test-times.json` holds their times: one leg holds them.
-The image leg's prepare step (.github/scripts/ci-leg.sh) builds the listener image with its image target, `//packages/envoy:smoke_image`, under `--nocache_test_results`, since a cached result loads no image into the runner's Docker, and then the held-port image on it with `//packages/envoy/infra/host/heldportwrapper:heldport_image` where a test reads that.
-It then reads each image back with `docker image inspect` and fails the leg unless Docker holds it under its tag on linux/amd64.
-Both image targets carry `ci-shared-image`, so no route selects either as a test: the held-port target inherits both image variables, and selected, it would be built in prepare for itself and again in the ordinary run. A part that holds either fails prepare by name. The readers hold the image targets in their data, so a change to an image's inputs reaches them.
-No other leg builds the image, and no job waits for it. With no reader selected, the job has no image leg.
-A pull request leaves every reader out ([the pull-request selection](ci-job-targets.md#the-pull-request-selection)), so its run has no image leg.
-A reader outside the x86_64 class refuses the selection, as the image is linux/amd64.
-
-A `smoke-image` job built the image before: after `targets`, and before any x86_64 or browser leg could start, since both jobs needed it for its artifact.
-It took 5.2 to 5.6 minutes in runs 49453248856 (cold) and 49459318325 (warm), both at c01806ec, as its build never takes a cached result, so those legs started about six minutes after the arm64 legs.
-No browser target reads the image.
+`//packages/envoy/image:listener_contents_test` and `//packages/envoy/image:heldport_contents_test`
+test the images on the closed test Docker.
+They and the smoke, notices and Pulumi integration tests name the image they need in `images`:
+`//packages/envoy/image:listener_built_load` or `//packages/envoy/image:heldport_built_load`.
+The loader supplies the built image as a declared input, so Bazel can serve the test result from
+the cache. When the test runs, `with-tools.sh` loads the image as `legion-built/packages/envoy/image:<name>`
+before starting the test. These tests use the ordinary selection and packing rules.
 
 ## Other image builds
 
-The worker image target builds where the graph reaches it in a merge group, train or daily run, and on a dispatch of `main` or of `test-x86_64` ([where CI builds it](ci-job-worker-image.md#where-ci-builds-the-worker-image)); a pull request leaves it out, as it is `external` and its timeout is eternal, so a pull request's run builds no image.
+The worker image target builds where the graph reaches it in a merge group, train or daily run, and on a dispatch of `main` or of `test-x86_64` ([where CI builds it](ci-job-worker-image.md#where-ci-builds-the-worker-image)); a pull request leaves that target out, as it is `external` and its timeout is eternal.
 CI builds and probes without publishing; the release workflows own publication and attestation.
 
 ## The intake receiver's image

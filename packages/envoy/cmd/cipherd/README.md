@@ -13,7 +13,7 @@ cd packages/envoy
 go build -o envoy-broker ./cmd/cipherd
 ```
 
-The Envoy image (`packages/envoy/docker/Dockerfile`) ships it as `envoy-broker`.
+The Envoy image (`packages/envoy/image`) ships it as `envoy-broker`.
 
 ## Run
 

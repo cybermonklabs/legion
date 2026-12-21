@@ -37,26 +37,21 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      it (RUN_UNDER_FILES): Bazel adds that label to a test only in its configured graph, and the
      query graph bazel-diff hashes holds no test's edge to it.
   2. The classes, from the tags: `browser`; `x86_64` without browser; arm64, the rest. Each class
-     is one test job: test-browser, test-x86_64 and test-arm64. A test that reads the listener
-     image (ENVOY_SMOKE_IMAGE or ENVOY_SMOKE_HELD_PORT_IMAGE in its env_inherit) must be of the
-     x86_64 class, as the image is linux/amd64: one of another class refuses the selection. So
-     does a test of the arm64 class that carries a leg-prepare:<preparation> tag, since only a
-     test-x86_64 or test-browser leg makes those preparations (dispatch-e2e-prepare.sh), and a
-     test of the browser class tagged requires-docker, ci-step or not, or closed-egress, since only
+     is one test job: test-browser, test-x86_64 and test-arm64. A test of the arm64 class that
+     carries a leg-prepare:<preparation> tag refuses the selection, since only a
+     test-x86_64 or test-browser leg makes those preparations (dispatch-e2e-prepare.sh), and so
+     does a test of the browser class tagged requires-docker, ci-step or not, or closed-egress, since only
      a test-arm64 or test-x86_64 leg starts the test Docker, checks its contract and makes its closed
      cgroup: a test-browser leg runs in a container image with no dockerd, and its job has no
      canary step.
-  3. What the route leaves out or keeps: every route leaves out tests tagged ci-shared-image, the
-     image targets the image leg's preparation builds (step 4); pull_request leaves out each
+  3. What the route leaves out or keeps: pull_request leaves out each
      reached test whose effective timeout is long or eternal, and each tagged external: its
      timeout attribute, else its size's (small short, medium moderate, large long, enormous
      eternal; no size is medium), Bazel's own rule for --test_timeout_filters. ci-leg.sh runs a
      pull request's legs with --test_timeout_filters=short,moderate and
      --test_tag_filters=-external, so a part that held such a test would leave it unrun; the merge
-     group or the train runs it once. It also leaves out each reached reader of the listener image
-     (step 2), so a pull request has no image leg: the image job keeps its merge-group and daily
-     placement. One `select:` line names each such test and why, and pr-left-out.json records
-     them; group, and full when a
+     group or the train runs it once. One `select:` line names each such test and why, and
+     pr-left-out.json records them; group, and full when a
      workflow_dispatch starts it (a manual dispatch of main or main-bypass-check.yaml's), leave out
      the tests tagged merge-group-excluded; full keeps every other test; release keeps only the tests tagged
      release-comparison, which must all be x86_64, since the route starts test-x86_64 alone; named
@@ -80,11 +75,7 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      serial work (external, or holding the whole machine), then the rest, and keeps two reached
      tests whose resources:memory reservations together exceed the leg's memory budget (.bazelrc's
      build:ci --local_resources=memory) on different legs, adding a leg where that is needed and
-     the job's cap allows. The listener image's readers
-     all go to one more leg, test-x86_64's last, whose preparation builds the image once for them
-     (ci-leg.sh prepare), and the class's other tests go to the legs before
-     it, so only that leg builds the image and no other waits for it; a selection with no reader
-     has no image leg. A class that selects no test still takes one leg, with an empty part:
+     the job's cap allows. A class that selects no test still takes one leg, with an empty part:
      GitHub fails a job whose matrix has no row, and no job's `if:` reads a selection, so the
      job's one leg validates its empty part and skips its setup (ci-leg.sh restores' empty=true),
      unless step 5 gives it a ci-step test's fact (docker): then it sets up, runs that step, and
@@ -137,8 +128,8 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
   each selected browser test's identity from its tags (e2e-lane and e2e-shard, or e2e-project),
   which ci-ok's browser row accounting reads (a browser test with neither identity, or both,
   refuses the selection); pr-left-out.json, each reached test the pull_request route leaves out
-  for its timeout, the external tag or the listener image (step 3), by label, with its reason,
-  "timeout long", "timeout eternal", "external" or "listener image" (`{}` on every other route);
+  for its timeout or the external tag (step 3), by label, with its reason, "timeout long",
+  "timeout eternal" or "external" (`{}` on every other route);
   and build-parts/<n>.txt, one for each leg of ci.yaml's `build` job, 1 to its count, what that leg
   builds on a pull request (bazel build --target_pattern_file), one label a line, sorted. The list
   is explicit labels, a widened change's too: `kind(rule, <universe>)`, where the universe is the
@@ -230,17 +221,12 @@ BAZELRC = Path(".bazelrc")
 # the order the files hold them. The last value set wins.
 RC_ORDER = [(config, commands) for config in ("", "ci") for commands in (("always", "common"), ("build",), ("test",))]
 MEMORY_TAG = "resources:memory:"
-# The variables through which a test reads the listener image, which the image leg alone builds.
-IMAGE_VARIABLES = ("ENVOY_SMOKE_IMAGE", "ENVOY_SMOKE_HELD_PORT_IMAGE")
-# The image leg: where a selection holds a reader of the listener image, test-x86_64's last leg
-# holds every such reader and nothing else, so ci-leg.sh prepare builds the image there once.
-IMAGE_JOB = "test-x86_64"
+# The job the release route starts, which runs its release-comparison tests.
+RELEASE_JOB = "test-x86_64"
 ROUTES = ("pull_request", "group", "full", "release", "named")
 # The tag of the graph audits that .github/scripts/graph-checks.sh runs itself, once per admitted
 # route in arm64 leg 1 or targets: no route selects them, so no leg's part holds one.
 AUDIT_TAG = "graph-audit"
-# The image targets the image leg's preparation builds (ci-leg.sh prepare): no route selects them.
-SHARED_IMAGE_TAG = "ci-shared-image"
 # A test whose server no CI configuration starts (a corpus copy, a seeded measurement database, a
 # server built without an extension): it runs only by hand, so no route selects it, and no CI run
 # reports its skip as a pass. Such a target is tagged manual too, so //... does not build it.
@@ -258,7 +244,7 @@ EXTERNAL_TAG = "external"
 # whose timeout is one of PULL_REQUEST_TIMEOUTS, and no test tagged external (ci-leg.sh).
 TIMEOUT_OF_SIZE = {"small": "short", "medium": "moderate", "large": "long", "enormous": "eternal"}
 PULL_REQUEST_TIMEOUTS = ("short", "moderate")
-PREPARED_VARIABLES = (*IMAGE_VARIABLES, "LEGION_ENVOY_STACK_BIN")
+PREPARED_VARIABLES = ("LEGION_ENVOY_STACK_BIN",)
 # The tag of a test that runs on the test Docker (bazel/sh/defs.bzl): its leg starts that Docker
 # (setup-bazel's test-docker input) and runs the Docker's canary first. Only a test-arm64 or
 # test-x86_64 leg does: a test-browser leg runs in a container image with no dockerd, and that job
@@ -329,7 +315,7 @@ def started_jobs(route, named):
     if route == "named":
         return sorted(job for job in JOBS if job == named)
     if route == "release":
-        return [IMAGE_JOB]
+        return [RELEASE_JOB]
     return sorted(JOBS)
 
 
@@ -464,7 +450,7 @@ def population(universe):
 
 def left_out(tags, route, job="", event=None):
     """Why the route leaves out a test with these tags, or None where it selects it."""
-    for tag in (AUDIT_TAG, SHARED_IMAGE_TAG, CI_EXCLUDED_TAG):
+    for tag in (AUDIT_TAG, CI_EXCLUDED_TAG):
         if tag in tags:
             return tag
     if (route == "group" or (route == "full" and event == "workflow_dispatch")) and "merge-group-excluded" in tags:
@@ -495,24 +481,15 @@ def main_repository_label(label):
 
 def pull_request_left_out(rule):
     """Why a pull request's legs may not run this reached test, or None where they may: its
-    timeout (TIMEOUT_OF_SIZE) is long or eternal, it is tagged external, or it reads the listener
-    image. The first two leave R4's fast set (dispatch://INFRA-6469/spec#r-pr-runs): "A fast test
-    is a test target whose timeout class is `short` or `moderate` ... with no `external` tag", and
-    "No pull-request run of a CI workflow starts a slow test (timeout class `long` or `eternal`, or
-    an `external` tag)". ci-leg.sh holds the legs to that set (--test_timeout_filters=short,moderate
-    --test_tag_filters=-external), so a part that held such a test would leave it unrun. A reader of
-    the image is a test whose own env_inherit names one of IMAGE_VARIABLES, the listener image or
-    the held-port image built on it; another test of its package is no reader. A reader falls under
-    R8's image exception (dispatch://INFRA-6469/spec#r-small): "a suite whose tests need an image
-    built at the head ... runs in a merge group that the build graph shows it reaches, and in the
-    daily run on `main`". The merge group or the train runs each such test once."""
+    timeout (TIMEOUT_OF_SIZE) is long or eternal, or it is tagged external. Both leave R4's fast
+    set (dispatch://INFRA-6469/spec#r-pr-runs). ci-leg.sh holds the legs to that set
+    (--test_timeout_filters=short,moderate --test_tag_filters=-external), so a part that held
+    such a test would leave it unrun. The merge group or the train runs each such test once."""
     timeout = rule["timeout"] or TIMEOUT_OF_SIZE[rule["size"] or "medium"]
     if timeout not in PULL_REQUEST_TIMEOUTS:
         return f"timeout {timeout}"
     if EXTERNAL_TAG in rule["tags"]:
         return EXTERNAL_TAG
-    if any(variable in rule["env_inherit"] for variable in IMAGE_VARIABLES):
-        return "listener image"
     return None
 
 
@@ -1088,7 +1065,6 @@ def select(args):
 
     chosen = {job: [] for job in JOBS}
     stepped = {job: [] for job in JOBS}
-    readers = []
     expected = []
     pr_left_out = {}
     rules = {**tests, **steps}
@@ -1129,21 +1105,13 @@ def select(args):
             # the legs below give one of them the fact its tags name.
             stepped[job].append(label)
             continue
-        read = [variable for variable in IMAGE_VARIABLES if variable in tests[label]["env_inherit"]]
-        if read and job != IMAGE_JOB:
-            raise Refusal(f"{label} inherits {' and '.join(read)} and runs in the {klass} class, but the image is "
-                          f"linux/amd64 and only {IMAGE_JOB}'s image leg, its last, builds it: make it an x86_64 "
-                          f"test (tag x86_64, not browser) or take the variable out of its env_inherit")
         chosen[job].append(label)
-        if read:
-            readers.append(label)
         if klass == "browser":
             expected.append(browser_identity(label, tags))
 
     if pr_left_out:
         print(f"select: the pull_request route leaves out {len(pr_left_out)} reached test(s) that its legs do not "
-              f"run (a long or eternal timeout, the external tag, or the listener image), which the merge group or "
-              f"the train runs: "
+              f"run (a long or eternal timeout or the external tag), which the merge group or the train runs: "
               f"{', '.join(f'{label} ({reason})' for label, reason in sorted(pr_left_out.items()))}", file=sys.stderr)
 
     selected = [label for labels in chosen.values() for label in labels]
@@ -1162,24 +1130,15 @@ def select(args):
         pair_limit = limit_minutes(table, job, True)[0] if pair else None
         times = estimates(chosen[job], table, job)
         costs, serial, running = expected_costs(times, tests, reached_tests, pair or fresh == "true", memory_limit)
-        image = sorted(label for label in readers if label in times)
-        others = {label: cost for label, cost in costs.items() if label not in image}
-        other_serial = {label: cost for label, cost in serial.items() if label not in image}
-        exclusive = {label for label in other_serial if EXCLUSIVE_TAG in tests[label]["tags"]}
-        cold = {label: times[label] for label in others}
+        exclusive = {label for label in serial if EXCLUSIVE_TAG in tests[label]["tags"]}
         budget = cold_budget_seconds(limit, setup, pair)
         capacity = budget
         # A test that runs alone (exclusive) or is a sure cache hit holds no memory beside another
         # test.
-        memory = memory_reservations([label for label in others if label in running and label not in exclusive],
+        memory = memory_reservations([label for label in costs if label in running and label not in exclusive],
                                      tests)
-        count = leg_count(others, most - 1 if image else most, other_serial, exclusive, cold, capacity, memory,
-                          memory_limit)
-        parts, expected_loads = pack(others, count, other_serial, exclusive, cold, capacity, memory, memory_limit)
-        if image:
-            # The readers fill one more leg, the job's last, the image leg, alone.
-            parts.append(image)
-            expected_loads.append(sum(costs[label] for label in image))
+        count = leg_count(costs, most, serial, exclusive, times, capacity, memory, memory_limit)
+        parts, expected_loads = pack(costs, count, serial, exclusive, times, capacity, memory, memory_limit)
         if not parts:
             # A class with no test still takes one leg: GitHub fails a job whose matrix has no row.
             parts, expected_loads = [[]], [0]

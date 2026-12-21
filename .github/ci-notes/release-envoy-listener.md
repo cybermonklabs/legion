@@ -10,20 +10,23 @@ In the text moved here, "this workflow" and "this file" refer to
 
 ## What the push paths list, and why
 
-Every file packages/envoy/docker/Dockerfile builds from: the Go module, the Dockerfile and its own
-ignore file, Dockerfile.dockerignore, which BuildKit reads in place of the root .dockerignore
-(packages/envoy/**), the web stage's frozen install (the root manifest, lockfile, patches and every
-root workspace's package.json), the Bun pin that stage holds its own Bun to, the sources it builds
-the SPA and the Go contracts from, and this workflow. A commit touching only one of them would
-otherwise publish no image, so no pin could name it.
-.github/scripts/check-image-trigger-paths.sh fails the build when this list misses a file the image
-build reads. Of the envoy-infra module (packages/envoy/infra), which release-envoy-infra.yaml
-releases, the image builds /usr/local/bin/envoy-infra from go.mod, go.sum and non-test Go sources.
-The image's build stage makes a workspace of the Envoy and envoy-infra modules alone for that
-build, and reads no go.work of the repository.
-The root .dockerignore stays on the list
-for the merge window's image (packages/envoy/docker/merge-window.Dockerfile), which this workflow
-also builds from the root context and which has no ignore file of its own.
+The push paths cover the three released images and host binaries so a change to an input can
+publish a new digest that a deployment can pin.
+
+The listener image uses `//packages/envoy/image:listener`. List its sources and BUILD files with
+`bazel query 'let d = deps(//packages/envoy/image:listener) in kind("source file", $d) + buildfiles($d)'`
+when reviewing a change to its inputs. They include the Envoy programs, the `envoy-infra` operator
+CLI (its non-test Go sources and BUILD files), the telemetry reader configuration, the third-party
+notices, and the Dispatch web app's sources, workspace manifests, lockfile and patches. The paths
+also cover the Bazel configuration and release setup, which the query does not fully describe:
+`MODULE.bazel` and its lock, `go.work` and `go.work.sum`, `.bazelversion`, `.bazelrc`, `bazel/**`,
+the root `BUILD.bazel` and `REPO.bazel`, `.github/ci-tools.yaml` and the `setup-bazel` action.
+`release-envoy-infra.yaml` separately releases the Pulumi provider.
+
+The merge-window worker and the webhook intake receiver have separate BuildKit jobs that read
+`packages/envoy/docker/merge-window.Dockerfile` and `packages/envoy/docker/intake-receiver.Dockerfile`
+from the repository root. Keep `.dockerignore` for those builds.
+`.github/scripts/check-image-trigger-paths.sh` checks the paths of the Dockerfile builds.
 
 ## Why only the newest waiting push builds, and why a dispatch is never replaced
 
@@ -187,7 +190,7 @@ The build job's archive holds envoy-listener and THIRD_PARTY_NOTICES, the licens
 the binary compiles in (scripts/go-third-party-notices.sh, run with the build's own GOOS and
 GOARCH), which fails the build when one cannot be determined. The binary is stamped with this run's
 commit (internal/buildversion's commit), as the image's binaries are
-(packages/envoy/docker/Dockerfile's LEGION_COMMIT), so every NATS connection of a listener run from
+(STABLE_LEGION_COMMIT in //packages/envoy/image's x_defs), so every NATS connection of a listener run from
 the archive names its build (`legion@<commit>`), which legacy-subjects-gate.sh's census of
 connections reads; -buildvcs=false records no other commit. Its Build envoy binary step reads the
 stamp back from the binary and fails without it.
@@ -195,9 +198,10 @@ stamp back from the binary and fails without it.
 ## Why the image is built one leg per platform
 
 Each leg runs on a runner of its own architecture, so no build runs under emulation.
-`docker` builds and smoke-tests Envoy.
-`merge_window_docker` builds the conflict worker and `intake_receiver_docker` builds and smoke-tests
-the standalone receiver from the same revision with the same builder settings.
+`docker` builds and smoke-tests `//packages/envoy/image:listener`; Bazel selects its base and
+Debian packages by the target CPU.
+`merge_window_docker` builds the conflict worker and `intake_receiver_docker` builds and
+smoke-tests the standalone receiver, both with BuildKit at the same revision.
 None pushes: each leg writes its image as an OCI archive and hands it over with its digest,
 two artifacts per leg. docker_push, merge_window_push or intake_receiver_push pushes it on main.
 Each leg hands its digest over as a file of its own because a matrix job output would retain only
@@ -208,73 +212,70 @@ failure or skip in the worker or receiver lane stops that run's `latest` move an
 `legion-envoy-v*` release. The release carries the receiver's image as it carries the worker's,
 and the receiver is deployed from the release, so a release whose receiver image has no
 attestation is not published. The receiver lane runs on main exactly where the worker lane does
-(intake_receiver_push has merge_window_push's `needs` and `if:`), so the gate stops no release
-for a lane that had no reason to run.
+(both push jobs use the same `main` condition), so the gate does not hold a release for a lane
+that was not meant to run.
 
 ## Why the builder sets provenance-add-gha to false, and its image
 
-provenance-add-gha (true by default on the docker-container driver) stages $GITHUB_EVENT_PATH's full
-JSON into any provenance predicate a build of the docker job computes, attached to the pushed image
-or not. false keeps every build this builder runs — smoke and publish alike — free of that,
+With the default `provenance-add-gha=true`, the Docker-container driver copies the full GitHub
+event into any provenance predicate it computes. Both Dockerfile jobs share a builder
+configuration that sets `provenance-add-gha=false` to keep that event out,
 regardless of each build's own provenance setting. image= is the driver's own default BuildKit
 image: ghcr.io/cybermonklabs/legion/ci, the copy of moby/buildkit:buildx-stable-1
 (.github/ci-images.yaml).
 
-## Why the smoke image is built in a step of its own
+## Why the image is built with Bazel, and no remote cache
 
-The docker job's smoke image build is a step of its own: what TestSmoke asserts is the container's
-behaviour, so a slow build must fail nothing. Inside the test it spent 256.60–289.47 s of
-`go test -timeout 5m` across ten runs while the five assertions measured 0.00 s each
-(docs/solutions/testing/a-container-build-inside-go-test-spends-the-tests-deadline.md). The test
-refuses to run without ENVOY_SMOKE_IMAGE rather than building one, so dropping that step turns the
-lane red instead of restoring that budget silently. `load: true` is Docker's documented
-test-before-push shape, and the only build form .github/scripts/check-image-trigger-paths.sh can
-read. Same Dockerfile, context, builder and LEGION_COMMIT as the docker job's publish step, so each
-leg smoke-tests the platform it hands over, natively, before docker_push pushes it, and the publish
-step reuses this build's layers from the same builder: the job builds the image once.
+The `docker` legs build the image from the same Bazel target that CI's container tests load.
+`setup-bazel` restores the checksum-verified repository cache, but has no remote action-cache
+credentials, so the release cannot use action results from a pull request. `--config=ci`
+requires the committed lock (`--lockfile_mode=error`). `--stamp` with
+`bazel/image/status-release.sh` supplies the release commit to the binaries' `-X` keys and
+the `org.opencontainers.image.revision` label.
+
+## Why the leg smoke-tests the image it hands over
+
+Each native leg writes an Open Container Initiative (OCI) archive directly from the image
+layout, dereferencing its symlinks so the archive carries the blobs. The leg runs
+`//packages/envoy/image:listener_built_load` with the same stamp flags, then checks that
+Docker's image ID for `legion-built/packages/envoy/image:listener` equals the configuration
+digest in the archived manifest. It passes that tag as `ENVOY_SMOKE_IMAGE` to the native
+`go test -tags smoke` run and uploads the archive only after the smoke test succeeds.
 
 ## What the smoke test's 5-minute bound covers
 
 5m bounds only what the test does: start both containers behind the test's own 60 s health wait, and
 assert. The docker job pre-pulls nothing, so unlike `//packages/envoy/internal/smoke:smoke_test` in
-ci.yaml's test-x86_64 legs, which pull the test images first, it also pulls NATS
+ci.yaml, which loads its images from Bazel, it also pulls NATS
 (testnats.HubImage), unretried. The envoy-smoke job measured the test at 1.82 s, 3.16 s and 1.88 s,
 and a loaded devbox at 2.2–20.7 s across four runs; the bound is deliberate headroom over those plus
 that pull, not a build budget.
 
 ## What mode=min provenance attaches, and what the two env settings drop
 
-Each image's publish step sets `provenance: mode=min`, which attaches a BuildKit SLSA provenance
-attestation to each platform's archive; the push job pushes the archive whole, the attestation
-manifest with it. Each image index carries its own legs' attestation manifests.
-The deployment's verification reads it
-(buildDefinition.externalParameters.request.root.request.args["vcs:revision"]) to map the pinned
-digest back to the legion commit it was built from; provenance: false attached none. The builder's
-provenance-add-gha=false, not this "min" level by itself, is what keeps this predicate free of the
-GitHub Actions event. BUILDX_METADATA_PROVENANCE=disabled still drops the action's own copy of the
-predicate from the job log's `##[group]Metadata` output, and DOCKER_BUILD_SUMMARY=false still drops
-the separate build-summary artifact and page; neither affects what mode=min attaches to the pushed
-image.
+The merge-window and intake-receiver jobs set `provenance: mode=min` for their OCI exports,
+which attach a BuildKit provenance manifest. The Bazel-built listener image has no BuildKit
+provenance. The deployment verifies the GitHub attestation for the pinned image index, using
+`org.opencontainers.image.revision` from the linux/amd64 image as the source commit for
+verification. It does not read BuildKit provenance.
+
+`provenance-add-gha=false` keeps the GitHub event out of the predicate. The environment
+settings omit the metadata copy and the separate build-summary artifact without changing
+the provenance in the archive.
 
 ## Why the image build keeps no layer cache
 
-The docker job keeps no BuildKit layer cache across runs. The Dockerfile passes LEGION_COMMIT (this
-run's github.sha) into the build stage's `go build -ldflags` step, so every new commit runs the
-build stage, and the web stage it copies from, again: a `mode=min` cache, which exports the final
-stage's layers alone, would serve only a re-run at the same commit, while each main run would add
-about 137 MB of Actions-cache entries (`mode=max` added about 1.6 GB) to a cache already past
-GitHub's 10 GB limit. Not a registry cache either: any run holding `packages: write` can write a tag
-main's attested build would read (GHSA-f2v9-hprr-32q3). Uncached, each leg takes 4.2-5.3 minutes
-(docs/solutions/github/measure-a-build-cache-by-what-a-new-commit-invalidates-and-a-hit-by-same-run-job-reruns-pr2297.md).
+The Dockerfile jobs keep no BuildKit layer cache across runs: a registry cache could feed a
+main-branch release from a tag another run with `packages: write` can move.
 
 ## Why the image is pushed by a job of its own, and only on main
 
 A job that runs dependency code holds no write scope, packages: write among them
-(.github/scripts/check-release-credentials.sh): the docker legs run bun, go test and a Dockerfile
-build of the whole module, and with packages: write any of that code could push to every package
-this repository may write. So each leg exports its image as an OCI archive
-(`outputs: type=oci`), records the digest of the archive's one manifest, and uploads both; a push
-job that runs no dependency code downloads them and pushes the archive. The push jobs run only when
+(.github/scripts/check-release-credentials.sh): the listener legs run Bazel, Bun and Go, and
+the worker and receiver legs run BuildKit. Each leg writes an OCI archive (from the Bazel
+layout for the listener, `outputs: type=oci` for the Dockerfile jobs), records its manifest
+digest, and uploads both. A separate push job downloads them and pushes the archive without
+running dependency code. The push jobs run only when
 the ref job says the run is on main: a workflow_dispatch from another branch builds and smoke-tests
 and pushes nothing, and .github/workflows/image-candidate.yaml pushes that branch's image once the
 run has ended green (.github/ci-notes/image-candidate.md).
@@ -337,10 +338,10 @@ names the workflow whose job signed, so the attestation jobs stay in this file: 
 workflow, they would name that file and every consumer's check would refuse them. The subject is
 the image index's digest, which image_index, merge_window_index or intake_receiver_index writes
 with `imagetools create` and a deployment pins; a per-platform manifest's attestation would not
-verify against it. This statement is GitHub's, separate from the BuildKit provenance each image
-leg attaches to its platform (`provenance: mode=min`), which the index carries. A branch dispatch
-attests nothing: its attestation jobs skip with its push jobs, and the candidate image
-image-candidate.yaml pushes for it carries no attestation, which the command above refuses.
+verify against it. The GitHub attestation is separate from the BuildKit provenance attached to
+the worker and receiver images. A branch dispatch attests nothing: its attestation jobs skip
+with its push jobs, and the candidate image published by `image-candidate.yaml` has no GitHub
+attestation.
 
 ## What release_build builds, and why it decides the version
 
@@ -483,7 +484,7 @@ write it is [above](#why-no-pull-requests-content-reaches-a-release-through-the-
 
 ## Why the agent-secrets archives are static and wrapped in one directory
 
-CGO_ENABLED=0 matches the existing agent-secrets builds (packages/envoy/docker/Dockerfile,
+CGO_ENABLED=0 matches the existing agent-secrets builds (//packages/envoy/image's pure go_binary,
 packages/daemon/docker/worker.Dockerfile): without it, a same-arch build (amd64 on release_build's
 ubuntu-24.04 runner) links dynamically against the runner's glibc instead of producing a static
 binary. Each archive is wrapped in one top-level "agent-secrets" directory (agent-secrets/bin/...)
