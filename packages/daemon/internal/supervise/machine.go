@@ -3753,7 +3753,7 @@ const (
 // What is left is a daemon that dies between a delivered publish and the write of its mark, a
 // crash rather than a stop, which the write outlives. It boots with the row still queued and the
 // claim unmarked, so the row publishes once more, under the row's own dedupe key
-// (record.OutboxKey), which the listener answers as a repeat, forwarding nothing, to a holder it
+// (record.UpdateAskKey), which the listener answers as a repeat, forwarding nothing, to a holder it
 // already forwarded that key to within its dedupe window (ten minutes, in the listener's memory).
 // Past that window, or across a listener restart, the role reads the ask twice: one message more,
 // never an ask lost (dispatch://INFRA-4109 R4 accepts it).
