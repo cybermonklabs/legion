@@ -47,6 +47,8 @@ An issue's Sandbox owns a volume only where a microVM pod keeps its volume ([A k
 It provisions no workspace and carries no provisioning token.
 Its `gh` bundle, projected read-only at `/var/run/legion/gh` by a `gh-controller` volume, acts as the review App, refreshed every minute as every role's is;
 a failed review-App mint fails the launch naming the role, and the keeper relaunches it.
+A pod the Agent Sandbox controller makes again outside a launch, after an eviction or a node loss, keeps the role Secret of the pod before it, and so its `github-default`.
+Where the controller's bundle no longer holds that owner's directory (the review App left it, or is installed on no owner), the next launch replaces the pod rather than start the controller on a directory nothing refreshes: the Sandbox and its volume stay, and the new pod's Secret records the bundle's first owner, or none where the review App is installed on no owner (`controllerDefaultUnserved` in `ghcredential.go`).
 A project whose review App is installed on no account has no GitHub owner to mint for, and starts the controller anyway with `gh` acting as nobody, as `legion controller start` does there, its addressing telling it so (`Your role's GitHub App is installed on no owner, so you have no GitHub owner and its token reaches no repository.`):
 its role Secret records an empty `github-default`, its `gh-controller` volume is an empty directory, and it holds owners from its next pod on.
 It runs no init container (`controllerPod.initContainers`): nothing on its volume needs preparing before the launcher starts.
