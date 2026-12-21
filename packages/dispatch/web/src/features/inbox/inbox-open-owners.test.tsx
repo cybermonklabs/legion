@@ -1,7 +1,8 @@
 import { afterEach, beforeAll, expect, jest, spyOn } from "bun:test";
 import type { ProseMirrorNode } from "@legion/proof-editor/display";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render } from "@testing-library/react";
+import { act, type RenderResult, render, waitFor } from "@testing-library/react";
+import type { Window as HappyDOMWindow } from "happy-dom";
 import { type ComponentProps, type ReactNode, useLayoutEffect, useState } from "react";
 import { flushSync } from "react-dom";
 import { MemoryRouter } from "react-router-dom";
@@ -15,7 +16,14 @@ import { test } from "../../__tests__/unmounting-test";
 import { userOnFakeClock } from "../../__tests__/user";
 import { api } from "../../api/client";
 import { agentMessagesQuery } from "../../api/queries";
-import type { Agent, Artifact, InboxRow, Message, MessageRead } from "../../api/types";
+import type {
+  Agent,
+  Artifact,
+  InboxRow,
+  IssueReferenceSummary,
+  Message,
+  MessageRead,
+} from "../../api/types";
 import {
   beginNamedPress,
   drawInboxOpenResult,
@@ -36,6 +44,7 @@ import { type AskTextRenderer, markdownText } from "../ask-body/ask-text";
 import { AgentName } from "../refs/AgentName";
 import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { PostBody } from "../refs/PostBody";
+import { timedInboxOpens } from "../refs/painted-holders-fixture";
 import { installFakeParseWorker, restoreParseWorker } from "../refs/parse-worker-fixture";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { plannerAgentRow } from "../threads/replies-fixture";
@@ -418,6 +427,115 @@ test("an option row's text box is built again when its pending part completes, t
     expect(input.nextElementSibling === completed).toBe(true);
   } finally {
     view.unmount();
+  }
+});
+
+/** An option's label holding CORE-1's picture `shot.png` at its latest version. */
+const PICTURE_LABEL = "See ![shot.png](dispatch://CORE-1/artifact/shot-png)";
+
+/** CORE-1's summary, listing its picture `shot.png` at version 1. */
+const SHOT_SUMMARY: IssueReferenceSummary = {
+  documents: [
+    {
+      id: "artifact-shot",
+      kind: "image",
+      latest_version: 1,
+      name: "shot.png",
+      primary: false,
+      slug: "shot-png",
+    },
+  ],
+  key: "CORE-1",
+  project: "CORE",
+  status: "in_progress",
+  title: "Core one",
+};
+
+test("a picture still loading in an option's label keeps the open from ending before the picture is painted", async () => {
+  // The bytes route is same-origin: at happy-dom's `about:blank` no relative `src` resolves.
+  const page = window as unknown as HappyDOMWindow;
+  const address = location.href;
+  page.happyDOM.setURL("https://dispatch.test/");
+  const summary = Promise.withResolvers<IssueReferenceSummary>();
+  spies.push(spyOn(api, "getIssueSummary").mockImplementation(() => summary.promise));
+  let loaded = false;
+  const kept = (["complete", "naturalWidth"] as const).map(
+    (name) => [name, Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, name)] as const
+  );
+  Object.defineProperty(HTMLImageElement.prototype, "complete", {
+    configurable: true,
+    get: () => loaded,
+  });
+  Object.defineProperty(HTMLImageElement.prototype, "naturalWidth", {
+    configurable: true,
+    get: () => (loaded ? 640 : 0),
+  });
+  spies.push({
+    mockRestore: () => {
+      for (const [name, descriptor] of kept) {
+        if (descriptor === undefined) Reflect.deleteProperty(HTMLImageElement.prototype, name);
+        else Object.defineProperty(HTMLImageElement.prototype, name, descriptor);
+      }
+    },
+  });
+  const main = document.createElement("main");
+  main.id = "main-content";
+  document.body.append(main);
+  const opens = timedInboxOpens(main);
+  spies.push(
+    spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      return main.contains(this) ? new DOMRect(0, 0, 200, 20) : new DOMRect(0, 0, 0, 0);
+    })
+  );
+  const client = heldClient();
+  let view: RenderResult | undefined;
+  try {
+    opens.open(inboxOpenPrefix("1", THREAD));
+    view = render(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <InboxOpenGenerationContext value="1">
+            <div data-inbox-thread={THREAD}>
+              <InboxOpenPaintScope threadId={THREAD}>
+                <AskChoiceRow
+                  checked={false}
+                  multiple={false}
+                  name="option"
+                  onChange={() => {}}
+                  option={{ label: PICTURE_LABEL }}
+                  renderText={markdownText}
+                />
+              </InboxOpenPaintScope>
+            </div>
+          </InboxOpenGenerationContext>
+        </QueryClientProvider>
+      </MemoryRouter>,
+      { container: main }
+    );
+    await act(async () => {});
+    act(() => opens.paint(performance.now()));
+    expect(opens.marks(), "a mark while the picture's summary is read").toEqual([]);
+    await act(async () => summary.resolve(SHOT_SUMMARY));
+    const image = await waitFor(() => {
+      const found = textBoxes(main)[0]?.querySelector("img");
+      if (found == null) throw new Error("The picture is not drawn in the option's box yet.");
+      return found;
+    });
+    // The stand-in paints the loading picture too, which Chromium does not: what keeps the open
+    // is the hold on the picture's load.
+    act(() => opens.paint(performance.now()));
+    expect(opens.marks(), "a mark while the picture loads").toEqual([]);
+    loaded = true;
+    act(() => {
+      image.dispatchEvent(new Event("load"));
+    });
+    await waitFor(() => expect(opens.marks()).toHaveLength(1));
+  } finally {
+    view?.unmount();
+    client.clear();
+    opens.restore();
+    main.remove();
+    page.happyDOM.setURL(address);
   }
 });
 

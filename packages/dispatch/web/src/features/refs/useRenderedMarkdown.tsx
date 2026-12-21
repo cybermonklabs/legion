@@ -319,6 +319,11 @@ export type RenderedMarkdownOptions = {
    *  body's identifier in the selected Inbox result's scope (`useInboxOpenElementTiming`), none
    *  elsewhere. A new one builds the body again (`useRenderedMarkdown`). */
   inboxOpenTiming?: string | undefined;
+  /** Whether the body is drawn in the selected Inbox result's scope, timed by its own identifier
+   *  (`inboxOpenTiming`) or, inline, by the text box its part builds around it, which waits for
+   *  the literal source to go (`data-markdown-source`); off elsewhere. Its pictures draw by it
+   *  (`DispatchPicture`). */
+  inInboxScope?: boolean;
   /** Whether to report the references each paint drew its portals from (`drawnReferences`), and,
    *  when turned on, those of the last paint at once; off by default. Only a body on a page that
    *  gathers its reads waits on it (`MarkdownBody`). */
@@ -450,8 +455,10 @@ interface PreparedPaint extends PortalAnchors {
   readonly asks: readonly AskBlockHost[];
 }
 
-/** A paint's portals and the identifier it was built with, which their keys carry. */
+/** A paint's portals, the identifier it was built with, which their keys carry, and whether it
+ *  was drawn in an Inbox result's scope, which its pictures draw by. */
 interface PortalSet extends PreparedPaint {
+  readonly inScope: boolean;
   readonly timing: string | undefined;
 }
 
@@ -962,6 +969,7 @@ export function useRenderedMarkdown(
     decorate,
     onRendered,
     inboxOpenTiming,
+    inInboxScope = false,
     paintInSlices,
     buildInSlices,
     preservePaintedNodes = false,
@@ -988,6 +996,8 @@ export function useRenderedMarkdown(
   const [askHosts, setAskHosts] = useState<readonly AskBlockHost[]>(NO_ASK_HOSTS);
   /** The identifier the element's paint was built with, which its portals' keys carry. */
   const [portalTiming, setPortalTiming] = useState<string | undefined>(undefined);
+  /** Whether the element's paint was drawn in an Inbox result's scope (`inInboxScope`). */
+  const [portalInScope, setPortalInScope] = useState(false);
   /** The portals of a paint not yet wholly on the page, mounted beside the element's own until it
    *  lands (`stage`). */
   const [staged, setStaged] = useState<PortalSet | undefined>(undefined);
@@ -1099,7 +1109,7 @@ export function useRenderedMarkdown(
     function stage(prepared: PreparedPaint): void {
       const { asks, pictures, references } = prepared;
       if (asks.length === 0 && pictures.length === 0 && references.length === 0) return;
-      setStagedNow({ ...prepared, timing: inboxOpenTiming });
+      setStagedNow({ ...prepared, inScope: inInboxScope, timing: inboxOpenTiming });
     }
 
     /** Makes `drawn`, now on the page, the element's paint: its portals keep the components
@@ -1108,22 +1118,24 @@ export function useRenderedMarkdown(
       setAskHosts(drawn.asks);
       setAnchors(drawn);
       setPortalTiming(inboxOpenTiming);
+      setPortalInScope(inInboxScope);
       setStaged(undefined);
       shownTiming.current = inboxOpenTiming;
       shownPictures.current = drawn.pictures;
     }
 
     /** The literal source: in an Inbox open's scope in an element of its own, tagged as a text
-     *  holder is, so a paint for a new identifier builds it again; elsewhere straight in the
+     *  holder is where the body has an identifier, so a paint for a new identifier builds it
+     *  again and a part's text box sees the formatting replace it; elsewhere straight in the
      *  element, whose own `elementtiming`, the caller's, then times the text's paint. */
     function showSource(): void {
       const draft = document.createElement("div");
-      if (inboxOpenTiming === undefined) {
+      if (!inInboxScope) {
         draft.textContent = markdown;
       } else {
         const source = document.createElement(element.localName);
         source.setAttribute("data-markdown-source", "");
-        source.setAttribute("elementtiming", inboxOpenTiming);
+        if (inboxOpenTiming !== undefined) source.setAttribute("elementtiming", inboxOpenTiming);
         source.textContent = markdown;
         draft.append(source);
       }
@@ -1510,6 +1522,7 @@ export function useRenderedMarkdown(
     decorate,
     host,
     inboxOpenTiming,
+    inInboxScope,
     markdown,
     paint,
     paintInSlices,
@@ -1549,7 +1562,8 @@ export function useRenderedMarkdown(
   const portalsOf = (
     held: PortalAnchors,
     asks: readonly AskBlockHost[],
-    timing: string | undefined
+    timing: string | undefined,
+    inScope: boolean
   ): ReactNode[] => [
     ...held.references.map(({ address, anchor, host, marked, reads, route, text, wordsKept }) =>
       createPortal(
@@ -1570,6 +1584,7 @@ export function useRenderedMarkdown(
       createPortal(
         <DispatchPicture
           caption={caption}
+          inInboxScope={inScope}
           inboxOpenTiming={timing}
           route={route}
           variant={pictures}
@@ -1590,8 +1605,10 @@ export function useRenderedMarkdown(
     isFallback,
     isPending,
     portals: [
-      ...portalsOf(shown, askHosts, portalTiming),
-      ...(staged === undefined ? [] : portalsOf(coming, staged.asks, staged.timing)),
+      ...portalsOf(shown, askHosts, portalTiming, portalInScope),
+      ...(staged === undefined
+        ? []
+        : portalsOf(coming, staged.asks, staged.timing, staged.inScope)),
     ],
   };
 }
