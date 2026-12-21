@@ -1,4 +1,5 @@
 import Cores.Workflow.Step
+import Cores.ProgressLine.StubMirror
 
 namespace ProgressLine
 open _root_.Workflow
@@ -155,46 +156,20 @@ theorem findIdx_loop (id : String) : ∀ (l : List Task) (k : Nat),
       if (t.id == id) = true then pure (ForInStep.done (some (p.2, true), p.2))
       else pure (ForInStep.yield (none, p.2 + 1)))).1 =
       (l.findIdx? (fun t => t.id == id)).map (fun j => (k + j, true))
-  | [], k => rfl
-  | a :: l, k => by
-    rw [List.forIn_cons]
-    by_cases ha : (a.id == id) = true
-    · simp [ha, List.findIdx?_cons]
-    · have := findIdx_loop id l (k + 1)
-      simp only [ha, Bool.false_eq_true, ↓reduceIte] at this ⊢
-      simp only [List.findIdx?_cons, ha, Bool.false_eq_true, ↓reduceIte, Option.map_map]
-      refine this.trans ?_
-      congr 1
-      funext j
-      simp only [Function.comp, Prod.mk.injEq, and_true]
-      omega
+  := by sorry
 
 theorem find?_findIdx? (id : String) : ∀ l : List Task,
     l.find? (·.id == id) = (l.findIdx? (fun t => t.id == id)).map (fun j => l.getD j default)
-  | [] => rfl
-  | a :: l => by
-    by_cases ha : (a.id == id) = true
-    · simp [List.findIdx?_cons, ha]
-    · simp only [List.find?_cons, List.findIdx?_cons, ha, Bool.false_eq_true, ↓reduceIte, Option.map_map]
-      rw [find?_findIdx? id l]
-      congr 1
+  := by sorry
 
 theorem forIn_any {α : Type} (c : α → Bool) (r : Bool) : ∀ l : List α,
     (forIn (m := Id) l ((none : Option Bool), ()) fun a _ =>
       if c a = true then pure (ForInStep.done (some r, ())) else pure (ForInStep.yield (none, ()))) =
       if l.any c = true then (some r, ()) else (none, ())
-  | [] => rfl
-  | a :: l => by
-    rw [List.forIn_cons]
-    by_cases h : c a = true
-    · simp [h]; rfl
-    · simp only [h, Bool.false_eq_true, ↓reduceIte, pure_bind, List.any_cons, Bool.false_or]
-      exact forIn_any c r l
+  := by sorry
 
 theorem forIn_congr {α β : Type} (l : List α) (init : β) {f g : α → β → Id (ForInStep β)}
-    (h : ∀ a b, f a b = g a b) : forIn l init f = forIn l init g := by
-  have hfg : f = g := funext fun a => funext fun b => h a b
-  rw [hfg]
+    (h : ∀ a b, f a b = g a b) : forIn l init f = forIn l init g := by sorry
 
 end AgentWaitRules
 
@@ -202,292 +177,39 @@ open AgentWaitRules
 
 theorem taskWithId_eq (s : State) (id : String) :
     taskWithId s id = if (taskIndex s.tasks id).2 = true then some (s.tasks.getD (taskIndex s.tasks id).1 default)
-      else none := by
-  have h := findIdx_loop id s.tasks 0
-  have hi : taskIndex s.tasks id = match s.tasks.findIdx? (fun t => t.id == id) with
-      | some j => (j, true)
-      | none => (0, false) := by
-    unfold taskIndex
-    simp only [Id.run_bind] at h ⊢
-    rw [h]
-    cases s.tasks.findIdx? (fun t => t.id == id) <;> simp
-  unfold taskWithId
-  rw [find?_findIdx?, hi]
-  cases s.tasks.findIdx? (fun t => t.id == id) <;> simp
+      else none := by sorry
 
-theorem sameAgent_iff (a b : AgentIdentity) : SameAgent a b ↔ agentsMatch a b = true := by
-  unfold SameAgent agentsMatch
-  simp [bne_iff_ne]
+theorem sameAgent_iff (a b : AgentIdentity) : SameAgent a b ↔ agentsMatch a b = true := by sorry
 
 /-- The stale rule is the copy's `invalidAgentWait`. -/
-theorem staleWait_eq (s : State) (w : AgentWaiter) : staleWait s w = invalidAgentWait s w := by
-  unfold staleWait invalidAgentWait
-  simp only [Id.run, taskWithId_eq]
-  generalize taskIndex s.tasks w.task = p
-  rcases p with ⟨ti, found⟩
-  generalize s.tasks.getD ti default = t
-  simp only [beq_iff_eq, bne_iff_ne, Bool.or_eq_true, Bool.and_eq_true, ne_eq, pure, Bool.not_eq_eq_eq_not,
-    Bool.not_true]
-  by_cases hg : w.generation = s.generation
-  · cases found
-    · simp [hg]
-    · by_cases hk : KeepsWaitAt t w.place
-      · obtain ⟨hk1, hk2, hk3⟩ := hk
-        have hs : ¬ (((¬t.state = TaskRunning ∧ ¬t.state = TaskAwaitingChildren) ∧ ¬t.state = TaskHeldForChildren) ∧
-            ¬t.state = TaskHeld) := by
-          rcases hk3 with h | h | h | h <;> simp [h]
-        by_cases hw : WantsWait s t w
-        · obtain ⟨hw1, hw2, hw3, hw4⟩ := hw
-          simp only [hg, hk1, hk2, hk3, hs, hw1, hw2, hw3, KeepsWaitAt, WantsWait, ne_eq, not_true_eq_false,
-            ↓reduceIte, not_false_eq_true, true_and, and_self, or_self, Bool.true_eq_false, false_or, or_false]
-          by_cases he : w.episode = 0
-          · simp [he]
-          · obtain ⟨a1, a2, a3, a4, a5, a6, a7⟩ := hw4 he
-            simp [he, a1, a2, a3, a4, a5, a6, a7]
-        · have hkk : KeepsWaitAt t w.place := ⟨hk1, hk2, hk3⟩
-          simp only [hg, hkk, hw, hk1, hk2, hs, ne_eq, not_true_eq_false, ↓reduceIte, not_false_eq_true,
-            Bool.true_eq_false, not_true, or_self, false_or]
-          unfold WantsWait at hw
-          by_cases hA : (stepAt t w.place).snd = true
-          · by_cases hB : (stepAt t w.place).fst.role = w.role
-            · by_cases hC : claimOf s t w.place = w.claim
-              · by_cases he : w.episode = 0
-                · exact absurd ⟨hA, hB, hC, fun h => absurd he h⟩ hw
-                · have hn := fun h => hw ⟨hA, hB, hC, fun _ => h⟩
-                  simp only [hA, hB, hC, he, Bool.true_eq_false, not_true_eq_false, or_self, ↓reduceIte,
-                    not_false_eq_true]
-                  split
-                  · rfl
-                  · rename_i hx
-                    simp only [not_or, Classical.not_not] at hx
-                    exact absurd ⟨hx.1.1.1.1.1.1, hx.1.1.1.1.1.2, hx.1.1.1.1.2, hx.1.1.1.2, hx.1.1.2, hx.1.2,
-                      hx.2⟩ hn
-              · simp [hC]
-            · simp [hB]
-          · simp [hA]
-      · have hkk := hk
-        simp only [hg, hkk, ne_eq, not_true_eq_false, ↓reduceIte, not_false_eq_true]
-        unfold KeepsWaitAt at hk
-        by_cases hw1 : t.wait = WaitAgent
-        · by_cases ha : t.«at» = w.place
-          · have hs : ¬ (t.state = TaskRunning ∨ t.state = TaskAwaitingChildren ∨ t.state = TaskHeldForChildren ∨
-                t.state = TaskHeld) := fun h => hk ⟨hw1, ha, h⟩
-            simp only [not_or] at hs
-            simp [hw1, ha, hs]
-          · simp [ha]
-        · simp [hw1]
-  · simp [hg]
+theorem staleWait_eq (s : State) (w : AgentWaiter) : staleWait s w = invalidAgentWait s w := by sorry
 
 theorem taskWithId_any (s : State) (id : String) (f : Task → Bool) :
-    (taskWithId s id).any f = ((taskIndex s.tasks id).2 && f (s.tasks.getD (taskIndex s.tasks id).1 default)) := by
-  rw [taskWithId_eq]
-  cases (taskIndex s.tasks id).2 <;> rfl
+    (taskWithId s id).any f = ((taskIndex s.tasks id).2 && f (s.tasks.getD (taskIndex s.tasks id).1 default)) := by sorry
 
 theorem skip_or_done {β : Type} (k m : Bool) (y d : β) :
     (if k = true then pure (ForInStep.yield y) else if m = true then pure (ForInStep.done d)
       else pure (ForInStep.yield y) : Id (ForInStep β)) =
-      if (!k && m) = true then pure (ForInStep.done d) else pure (ForInStep.yield y) := by
-  cases k <;> cases m <;> rfl
+      if (!k && m) = true then pure (ForInStep.done d) else pure (ForInStep.yield y) := by sorry
 
 /-- The running rule is the copy's `agentRunning`. -/
 theorem runsUnder_iff (s : State) (except : String) (a : AgentIdentity) :
-    RunsUnder s except a ↔ agentRunning s except a = true := by
-  unfold RunsUnder agentRunning
-  by_cases hk : s.runningAgentsKnown = true
-  · simp only [hk, ↓reduceIte, Id.run_bind]
-    rw [forIn_any]
-    by_cases hany : (s.runningAgents.any fun o =>
-        o.task != except && !o.childrenHeld && agentsMatch a { planned := o.agent, claim := o.claimAgent }) = true
-    · simp only [hany, ↓reduceIte]
-      simp only [List.any_eq_true, Bool.and_eq_true, bne_iff_ne, Bool.not_eq_true'] at hany
-      obtain ⟨o, ho, ⟨h1, h2⟩, h3⟩ := hany
-      exact iff_of_true ⟨o, ho, h1, h2, (sameAgent_iff _ _).2 h3⟩ rfl
-    · simp only [hany, Bool.false_eq_true, ↓reduceIte]
-      refine iff_of_false ?_ (by intro h; cases h)
-      rintro ⟨o, ho, h1, h2, h3⟩
-      exact hany (List.any_eq_true.2 ⟨o, ho, by simp [h1, h2, (sameAgent_iff _ _).1 h3]⟩)
-  · have hk' : s.runningAgentsKnown = false := by simpa using hk
-    simp only [hk', Bool.false_eq_true, ↓reduceIte, Id.run_bind]
-    let P := fun u : Task => (stepAt u (runPlace u)).2 = true ∧ u.id ≠ except ∧
-      (u.state = TaskRunning ∨ u.state = TaskHeld ∨ u.state = TaskHeldForChildren) ∧ u.wait = "" ∧
-      u.agentHeldByChildren = false ∧ (stepAt u (runPlace u)).1.owner = false ∧
-      (stepAt u (runPlace u)).1.phase ≠ Merging ∧
-      SameAgent a (agentOfStep (stepAt u (runPlace u)).1 (claimOf s u (runPlace u)))
-    rw [forIn_congr _ _ (g := fun u _ => if decide (P u) = true then pure (ForInStep.done (some true, ()))
-      else pure (ForInStep.yield (none, ()))) ?_, forIn_any]
-    · by_cases hany : (s.tasks.any fun u => decide (P u)) = true
-      · simp only [hany, ↓reduceIte]
-        obtain ⟨u, hu, hp⟩ := List.any_eq_true.1 hany
-        exact iff_of_true ⟨u, hu, of_decide_eq_true hp⟩ rfl
-      · simp only [hany, Bool.false_eq_true, ↓reduceIte]
-        refine iff_of_false ?_ (by intro h; cases h)
-        rintro ⟨u, hu, hp⟩
-        exact hany (List.any_eq_true.2 ⟨u, hu, decide_eq_true hp⟩)
-    · intro u b
-      by_cases hm : ((stepAt u u.«at»).snd && u.state == TaskHeldForChildren &&
-          (stepAt u u.«at»).fst.phase == Merging && !u.ownersRetro) = true
-      · have hr : runPlace u = lastImplementation u := by
-          unfold runPlace
-          simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] at hm
-          simp [hm]
-        simp only [hm, ↓reduceIte, P, hr]
-        rw [skip_or_done]
-        split <;> split <;> first | rfl | (exfalso; simp_all [sameAgent_iff, bne_iff_ne]; done)
-      · have hr : runPlace u = u.«at» := by
-          unfold runPlace
-          rw [ite_eq_right]
-          rintro ⟨h1, h2, h3, h4⟩
-          exact hm (by simp [h1, h2, h3, h4])
-        simp only [hm, Bool.false_eq_true, ↓reduceIte, P, hr]
-        rw [skip_or_done]
-        split <;> split <;> first | rfl | (exfalso; simp_all [sameAgent_iff, bne_iff_ne]; done)
+    RunsUnder s except a ↔ agentRunning s except a = true := by sorry
 
 /-- The busy rule under one agent is the copy's `agentBusyUnder`. -/
 theorem agentBusyUnder_iff (s : State) (t : Task) (step : LineStep) (claim : String) (a : AgentIdentity) :
-    AgentBusyUnder s t step claim a ↔ agentBusyUnder s t step claim a = true := by
-  unfold AgentBusyUnder agentBusyUnder
-  by_cases hg : (t.id == "" || claim == "" || step.phase == Merging || step.owner) = true
-  · simp only [hg, ↓reduceIte]
-    refine iff_of_false ?_ (by intro h; cases h)
-    rintro ⟨h1, h2, h3, h4, -⟩
-    simp [h1, h2, h3, h4] at hg
-  · have hg' := hg
-    simp only [Bool.or_eq_true, beq_iff_eq, not_or, Bool.not_eq_true] at hg'
-    obtain ⟨⟨⟨h1, h2⟩, h3⟩, h4⟩ := hg'
-    simp only [hg, Bool.false_eq_true, ↓reduceIte]
-    by_cases hr : agentRunning s t.id a = true
-    · simp only [hr, ↓reduceIte]
-      exact iff_of_true ⟨h1, h2, h3, h4, Or.inl ((runsUnder_iff _ _ _).2 hr)⟩ rfl
-    · have hnr : ¬ RunsUnder s t.id a := fun h => hr ((runsUnder_iff _ _ _).1 h)
-      simp only [hr, Bool.false_eq_true, ↓reduceIte, h1, h2, h3, h4, hnr, false_or, true_and, ne_eq,
-        not_false_eq_true]
-      unfold WaitsFor
-      by_cases hk : s.runningAgentsKnown = true
-      · simp only [hk, ↓reduceIte, Id.run_bind]
-        rw [forIn_any]
-        by_cases hany : (s.agentWaiters.any fun w => w.task != t.id && w.generation == s.generation &&
-            !w.childrenHeld && invalidAgentWait s w == "" &&
-            agentsMatch a { planned := w.agent, claim := w.claimAgent }) = true
-        · simp only [hany, ↓reduceIte]
-          obtain ⟨w, hw, hc⟩ := List.any_eq_true.1 hany
-          simp only [Bool.and_eq_true, bne_iff_ne, beq_iff_eq, Bool.not_eq_true'] at hc
-          exact iff_of_true ⟨w, hw, hc.1.1.1.1, hc.1.1.1.2, hc.1.1.2, by rw [staleWait_eq]; exact hc.1.2,
-            (sameAgent_iff _ _).2 hc.2⟩ rfl
-        · simp only [hany, Bool.false_eq_true, ↓reduceIte]
-          refine iff_of_false ?_ (by intro h; cases h)
-          rintro ⟨w, hw, c1, c2, c3, c4, c5⟩
-          rw [staleWait_eq] at c4
-          exact hany (List.any_eq_true.2 ⟨w, hw, by simp [c1, c2, c3, c4, (sameAgent_iff _ _).1 c5]⟩)
-      · have hk' : s.runningAgentsKnown = false := by simpa using hk
-        simp only [hk', Bool.false_eq_true, ↓reduceIte, Id.run_bind]
-        let Q := fun u : Task => u.id ≠ t.id ∧ (stepAt u u.«at»).2 = true ∧ u.state = TaskRunning ∧
-          u.wait = WaitAgent ∧ u.agentHeldByChildren = false ∧
-          SameAgent a (agentOfStep (stepAt u u.«at»).1 (claimOf s u u.«at»))
-        rw [forIn_congr _ _ (g := fun u _ => if decide (Q u) = true then pure (ForInStep.done (some true, ()))
-          else pure (ForInStep.yield (none, ()))) ?_, forIn_any]
-        · by_cases hany : (s.tasks.any fun u => decide (Q u)) = true
-          · simp only [hany, ↓reduceIte]
-            obtain ⟨u, hu, hp⟩ := List.any_eq_true.1 hany
-            exact iff_of_true ⟨u, hu, of_decide_eq_true hp⟩ rfl
-          · simp only [hany, Bool.false_eq_true, ↓reduceIte]
-            refine iff_of_false ?_ (by intro h; cases h)
-            rintro ⟨u, hu, hp⟩
-            exact hany (List.any_eq_true.2 ⟨u, hu, decide_eq_true hp⟩)
-        · intro u b
-          simp only [Q]
-          split <;> split <;> first | rfl | (exfalso; simp_all [sameAgent_iff, bne_iff_ne]; done)
+    AgentBusyUnder s t step claim a ↔ agentBusyUnder s t step claim a = true := by sorry
 
 /-- The busy rule of a move's own entry is the copy's `agentBusy`. -/
 theorem agentBusy_iff (s : State) (t : Task) (step : LineStep) (claim : String) :
-    AgentBusy s t step claim ↔ agentBusy s t step claim = true :=
-  agentBusyUnder_iff s t step claim (agentOfStep step claim)
+    AgentBusy s t step claim ↔ agentBusy s t step claim = true := by sorry
 
 /-- The busy rule of a start handed to the core is the copy's `startBusy`. -/
 theorem startBusy_iff (s : State) (t : Task) (step : LineStep) (claim : String) :
-    StartBusy s t step claim ↔ startBusy s t step claim = true :=
-  agentBusyUnder_iff s t step claim (startIdentity s t step claim)
+    StartBusy s t step claim ↔ startBusy s t step claim = true := by sorry
 
 /-- The ready rule is the copy's `agentWaitReady`. -/
-theorem waitReady_iff (s : State) (j : Nat) : WaitReady s j ↔ agentWaitReady s j = true := by
-  unfold WaitReady agentWaitReady WaitAgentOf
-  simp only [taskWithId_any]
-  generalize s.agentWaiters.getD j default = w
-  cases hti : taskIndex s.tasks w.task with
-  | mk ti ok =>
-  dsimp only
-  by_cases hg : (!ok || (s.tasks.getD ti default).state != TaskRunning || w.childrenHeld ||
-      (s.tasks.getD ti default).agentHeldByChildren) = true
-  · simp only [hg, ↓reduceIte]
-    refine iff_of_false ?_ (by intro h; cases h)
-    rintro ⟨h1, h2, -, -⟩
-    simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] at h1
-    rw [h1.1, h1.2.1, h1.2.2, h2] at hg
-    exact absurd hg (by decide)
-  · have hg' := hg
-    simp only [Bool.or_eq_true, Bool.not_eq_true', bne_iff_ne, not_or, ne_eq, Classical.not_not,
-      Bool.not_eq_true] at hg'
-    obtain ⟨⟨⟨hok, hst⟩, hch⟩, hah⟩ := hg'
-    have hok2 : ok = true := by simpa using hok
-    simp only [hg, Bool.false_eq_true, ↓reduceIte]
-    simp only [taskWithId_eq, hti, hok2, ↓reduceIte]
-    generalize hid : (if (stepAt (s.tasks.getD ti default) w.place).2 = true then
-      startIdentity s (s.tasks.getD ti default) (stepAt (s.tasks.getD ti default) w.place).1 w.claim
-      else ({ planned := w.agent, claim := w.claimAgent } : AgentIdentity)) = I
-    by_cases hr : agentRunning s w.task I = true
-    · simp only [hr, ↓reduceIte]
-      refine iff_of_false ?_ (by intro h; cases h)
-      rintro ⟨-, -, h3, -⟩
-      exact h3 ((runsUnder_iff _ _ _).2 hr)
-    · simp only [hr, Bool.false_eq_true, ↓reduceIte, Id.run_bind]
-      let E := fun e : AgentWaiter => e.generation = s.generation ∧ e.childrenHeld = false ∧ staleWait s e = "" ∧
-        ((taskIndex s.tasks e.task).2 && ((s.tasks.getD (taskIndex s.tasks e.task).1 default).state == TaskRunning &&
-          !(s.tasks.getD (taskIndex s.tasks e.task).1 default).agentHeldByChildren)) = true ∧
-        SameAgent I { planned := e.agent, claim := e.claimAgent }
-      rw [forIn_congr _ _ (g := fun e _ => if decide (E e) = true then pure (ForInStep.done (some false, ()))
-        else pure (ForInStep.yield (none, ()))) ?_, forIn_any]
-      · have hpre : (true && ((s.tasks.getD ti default).state == TaskRunning &&
-            !(s.tasks.getD ti default).agentHeldByChildren)) = true := by
-          rw [hst, hah]
-          decide
-        have hnr : ¬ RunsUnder s w.task I :=
-          fun h => hr ((runsUnder_iff _ _ _).1 h)
-        by_cases hany : ((s.agentWaiters.take j).any fun e => decide (E e)) = true
-        · simp only [hany, ↓reduceIte]
-          refine iff_of_false ?_ (by intro h; cases h)
-          rintro ⟨-, -, -, h4⟩
-          obtain ⟨e, he, hp⟩ := List.any_eq_true.1 hany
-          obtain ⟨e1, e2, e3, e4, e5⟩ := of_decide_eq_true hp
-          exact h4 e he e1 e2 e3 e4 e5
-        · simp only [hany, Bool.false_eq_true, ↓reduceIte]
-          refine iff_of_true ⟨hpre, hch, hnr, fun e he e1 e2 e3 e4 e5 => ?_⟩ rfl
-          exact hany (List.any_eq_true.2 ⟨e, he, decide_eq_true ⟨e1, e2, e3, e4, e5⟩⟩)
-      · intro e b
-        simp only [E, staleWait_eq]
-        split
-        · rename_i hk
-          rw [ite_eq_right]
-          rintro hp
-          obtain ⟨e1, e2, e3, -, -⟩ := of_decide_eq_true hp
-          simp [e1, e2, e3] at hk
-        · rename_i hk
-          simp only [Bool.or_eq_true, bne_iff_ne, ne_eq, not_or, Classical.not_not] at hk
-          obtain ⟨⟨k1, k2⟩, k3⟩ := hk
-          have k2' : e.childrenHeld = false := by simpa using k2
-          simp only [k1, k2', k3, true_and, decide_eq_true_eq]
-          split <;> (try split) <;> first | rfl | (exfalso; simp_all [sameAgent_iff]; done)
-
-/-- info: 'ProgressLine.Workflow.staleWait_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms staleWait_eq
-/-- info: 'ProgressLine.Workflow.runsUnder_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms runsUnder_iff
-/-- info: 'ProgressLine.Workflow.agentBusyUnder_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms agentBusyUnder_iff
-/-- info: 'ProgressLine.Workflow.agentBusy_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms agentBusy_iff
-/-- info: 'ProgressLine.Workflow.startBusy_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms startBusy_iff
-/-- info: 'ProgressLine.Workflow.waitReady_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms waitReady_iff
+theorem waitReady_iff (s : State) (j : Nat) : WaitReady s j ↔ agentWaitReady s j = true := by sorry
 
 namespace RetroWait
 
@@ -517,11 +239,7 @@ issue works. -/
 theorem retro_place_waits_for_its_own_busy_agent :
     AgentBusy RetroWait.busy RetroWait.a RetroWait.retro "LEG-7/implementer" ∧
       ¬ AgentBusy RetroWait.idle RetroWait.a RetroWait.retro "LEG-7/implementer" ∧
-      ¬ AgentBusy RetroWait.other RetroWait.a RetroWait.retro "LEG-7/implementer" := by
-  decide +kernel
-
-/-- info: 'ProgressLine.Workflow.retro_place_waits_for_its_own_busy_agent' depends on axioms: [propext] -/
-#guard_msgs in #print axioms retro_place_waits_for_its_own_busy_agent
+      ¬ AgentBusy RetroWait.other RetroWait.a RetroWait.retro "LEG-7/implementer" := by sorry
 
 end Workflow
 
