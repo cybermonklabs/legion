@@ -10,13 +10,12 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/commitid"
-
 	"github.com/sjawhar/legion/tools/bazelci/bep"
 )
 
 const proofRepository = "cybermonklabs/legion"
 
+var commitPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
 var digestPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 // File references name only declared, hash-verified source members, never local filesystem paths.
@@ -200,8 +199,8 @@ func (m *proofManifest) validate() error {
 		}
 	}
 	for _, sha := range []string{m.Binding.CheckoutSHA, m.Binding.OriginalBaseSHA, m.Binding.MeasurementCommit, m.Binding.SoleParentSHA} {
-		if sha != "" && !commitid.Valid(sha) {
-			return fmt.Errorf("binding commit must be a full lower-case hex commit id")
+		if sha != "" && !commitPattern.MatchString(sha) {
+			return fmt.Errorf("binding commit must be 40 lowercase hexadecimal characters")
 		}
 	}
 	if m.Binding.MeasurementCommit != "" && (m.Binding.OriginalBaseSHA == "" || m.Binding.SoleParentSHA != m.Binding.OriginalBaseSHA || m.Binding.CheckoutSHA == "") {
@@ -217,7 +216,7 @@ func (m *proofManifest) validate() error {
 	keys := make(map[string]bool)
 	physical := make(map[sourcePhysicalID]string)
 	for _, s := range m.Sources {
-		if s.Key == "" || keys[s.Key] || s.RunID < 1 || s.Attempt < 1 || s.JobID < 1 || s.JobName == "" || !commitid.Valid(s.HeadSHA) {
+		if s.Key == "" || keys[s.Key] || s.RunID < 1 || s.Attempt < 1 || s.JobID < 1 || s.JobName == "" || !commitPattern.MatchString(s.HeadSHA) {
 			return fmt.Errorf("source %q needs unique key, run, attempt, exact head and job id/name", s.Key)
 		}
 		keys[s.Key] = true
@@ -263,7 +262,7 @@ func (m *proofManifest) validate() error {
 			return err
 		}
 	}
-	if !commitid.Valid(m.HeadSHA) || len(m.Reports) == 0 {
+	if !commitPattern.MatchString(m.HeadSHA) || len(m.Reports) == 0 {
 		return fmt.Errorf("comparison needs exact head_sha and nonempty reports")
 	}
 	if len(m.Moves) != 0 && m.Profile != "same-suite-v1" {
@@ -274,7 +273,7 @@ func (m *proofManifest) validate() error {
 	}
 	switch m.Profile {
 	case "kept-go-v9":
-		if !commitid.Valid(m.BaseSHA) || m.Race != nil {
+		if !commitPattern.MatchString(m.BaseSHA) || m.Race != nil {
 			return fmt.Errorf("kept profile needs base_sha and no race options")
 		}
 		o := m.Options
@@ -293,7 +292,7 @@ func (m *proofManifest) validate() error {
 			return err
 		}
 	case "same-suite-v1":
-		if !commitid.Valid(m.BaseSHA) || m.Race != nil || len(m.Options.Packages) != 0 || len(m.Moves) == 0 {
+		if !commitPattern.MatchString(m.BaseSHA) || m.Race != nil || len(m.Options.Packages) != 0 || len(m.Moves) == 0 {
 			return fmt.Errorf("same-suite profile needs base_sha and moves, and no race or package-list options")
 		}
 		moves := make(map[moveInput]bool, len(m.Moves))
@@ -309,7 +308,7 @@ func (m *proofManifest) validate() error {
 			moves[mv] = true
 		}
 	case "runs-recorded-v1":
-		if !commitid.Valid(m.BaseSHA) || m.BaseSHA == m.HeadSHA || m.Race != nil || len(m.Options.Packages) != 0 {
+		if !commitPattern.MatchString(m.BaseSHA) || m.BaseSHA == m.HeadSHA || m.Race != nil || len(m.Options.Packages) != 0 {
 			return fmt.Errorf("runs profile needs distinct base_sha and head_sha, and no race or package-list options")
 		}
 		if c := m.Binding.MeasurementCommit; c != "" && (c == m.HeadSHA || c == m.BaseSHA) {

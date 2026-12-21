@@ -20,7 +20,6 @@ go_library(
     importpath = "github.com/sjawhar/legion/tools/bazelci/cmd/test-times",
     visibility = ["//visibility:private"],
     deps = [
-        "//packages/envoy/commitid",
         "//tools/bazelci/bep",
     ],
 )

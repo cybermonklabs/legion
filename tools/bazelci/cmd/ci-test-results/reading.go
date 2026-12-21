@@ -25,7 +25,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/programfile"
 )
 
@@ -138,7 +137,7 @@ func trainCommentsPath(source []byte) (string, error) {
 // trainLine is one line of the reduced train file: the only forms the private adapter writes. A
 // READY or STACKED line without a SHA stands for a comment that names a pull request but no full
 // head SHA, which version 23 counts as such.
-var trainLine = regexp.MustCompile(`^(?:(READY|STACKED) #([1-9][0-9]*)(?: (` + commitid.Hex + `))?|(WITHDRAW) #([1-9][0-9]*)) ([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)$`)
+var trainLine = regexp.MustCompile(`^(?:(READY|STACKED) #([1-9][0-9]*)(?: ([0-9a-f]{40}))?|(WITHDRAW) #([1-9][0-9]*)) ([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)$`)
 
 // scanTrainLines refuses a reduced train file holding anything but the allowed line forms.
 func scanTrainLines(content []byte) error {

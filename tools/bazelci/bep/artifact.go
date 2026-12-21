@@ -18,8 +18,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/commitid"
-
 	"github.com/sjawhar/legion/tools/bazelci/execlog"
 )
 
@@ -321,8 +319,8 @@ func (o Origin) validate() error {
 		slices.Sort(missing)
 		return fmt.Errorf("the origin has no %s", strings.Join(missing, ", "))
 	}
-	if !commitid.Valid(o.HeadSHA) {
-		return fmt.Errorf("the origin's head_sha %q is no full lower-case hex commit id", o.HeadSHA)
+	if len(o.HeadSHA) != 40 || strings.Trim(o.HeadSHA, "0123456789abcdef") != "" {
+		return fmt.Errorf("the origin's head_sha %q is no 40-digit lower-case hex commit", o.HeadSHA)
 	}
 	if o.RunID <= 0 || o.Attempt < 1 {
 		return fmt.Errorf("the origin's run_id %d and attempt %d, and both start at 1", o.RunID, o.Attempt)

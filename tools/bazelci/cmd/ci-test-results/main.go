@@ -16,8 +16,6 @@ import (
 	"strings"
 	"syscall"
 	"time"
-
-	"github.com/sjawhar/envoy/commitid"
 )
 
 type invocation struct {
@@ -191,7 +189,7 @@ func execute(ctx context.Context, mode, manifestPath, capturesPath, sessionPath,
 		if manifestPath != "" || capturesPath != "" || sessionPath != "" || sourceRepository != "" {
 			return 2, fmt.Errorf("proof refuses local manifests, diagnostic captures and local source repositories")
 		}
-		if os.Getenv("GITHUB_ACTIONS") != "true" || os.Getenv("GITHUB_REPOSITORY") != proofRepository || os.Getenv("GITHUB_EVENT_NAME") != "workflow_dispatch" || os.Getenv("GITHUB_REF") != "refs/heads/main" || r.WorkflowRef != proofRepository+"/.github/workflows/ci-proof-reader.yaml@refs/heads/main" || !commitid.Valid(r.ProviderSHA) {
+		if os.Getenv("GITHUB_ACTIONS") != "true" || os.Getenv("GITHUB_REPOSITORY") != proofRepository || os.Getenv("GITHUB_EVENT_NAME") != "workflow_dispatch" || os.Getenv("GITHUB_REF") != "refs/heads/main" || r.WorkflowRef != proofRepository+"/.github/workflows/ci-proof-reader.yaml@refs/heads/main" || !commitPattern.MatchString(r.ProviderSHA) {
 			return 1, fmt.Errorf("proof requires the main-only shared Actions workflow; use diagnose for captured-input inspection")
 		}
 		if os.Getenv("GITHUB_TOKEN") == "" || os.Getenv("GH_TOKEN") != os.Getenv("GITHUB_TOKEN") {
@@ -204,7 +202,7 @@ func execute(ctx context.Context, mode, manifestPath, capturesPath, sessionPath,
 		if _, err := strconv.ParseUint(r.Attempt, 10, 32); err != nil {
 			return 1, fmt.Errorf("invalid Actions attempt identity")
 		}
-		if !commitid.Valid(r.SourceCommit) || !validMember(r.SourcePath) {
+		if !commitPattern.MatchString(r.SourceCommit) || !validMember(r.SourcePath) {
 			return 2, fmt.Errorf("source commit/path must identify one immutable manifest blob")
 		}
 	} else if manifestPath == "" || r.SourceCommit != "" || r.SourcePath != "" || r.IndependentOfRun != "" {

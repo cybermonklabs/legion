@@ -14,7 +14,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/commitid"
 	gh "github.com/sjawhar/legion/tools/bazelci/github"
 	"gopkg.in/yaml.v3"
 )
@@ -129,7 +128,7 @@ func checkoutCommits(name string) ([]string, error) {
 	err := scanLog(name, func(line string) error {
 		if expect {
 			expect = false
-			if !commitid.Valid(line) {
+			if !commitPattern.MatchString(line) {
 				return fmt.Errorf("checkout printed %q, not a commit", line)
 			}
 			commits = append(commits, line)
@@ -151,7 +150,7 @@ func checkoutCommits(name string) ([]string, error) {
 
 // usesLine is the line a job log of a reusable workflow's job opens with:
 // `Uses: <owner>/<repo>/<workflow path>@<ref> (<commit>)`.
-var usesLine = regexp.MustCompile(`^Uses: ([^/ ]+/[^/ ]+)/([^@ ]+)@\S+ \(` + commitid.Hex + `\)$`)
+var usesLine = regexp.MustCompile(`^Uses: ([^/ ]+/[^/ ]+)/([^@ ]+)@\S+ \([0-9a-f]{40}\)$`)
 
 // producingStep names the step of a job log that printed a native report's declared command, as
 // <workflow path>:<job>:<step>. The workflow path is the log's Uses: line. The step is the display
@@ -213,7 +212,7 @@ func readEventFields(name string) (*eventFields, error) {
 		return nil, fmt.Errorf("event-fields.json: %w", err)
 	}
 	fields.ref = ref.Ref
-	if fields.EventName == "" || !commitid.Valid(fields.SHA) {
+	if fields.EventName == "" || !commitPattern.MatchString(fields.SHA) {
 		return nil, fmt.Errorf("event-fields.json has no event name or commit")
 	}
 	return &fields, nil
@@ -228,7 +227,7 @@ func readAppliedSelection(name string) (*appliedSelection, error) {
 	if err := json.Unmarshal(content, &s); err != nil {
 		return nil, fmt.Errorf("selection.json: %w", err)
 	}
-	if !positiveInteger(s.RunID) || !positiveInteger(s.Attempt) || !commitid.Valid(s.HeadSHA) || s.Route == "" || s.Started == nil {
+	if !positiveInteger(s.RunID) || !positiveInteger(s.Attempt) || !commitPattern.MatchString(s.HeadSHA) || s.Route == "" || s.Started == nil {
 		return nil, fmt.Errorf("selection.json names no run, attempt, commit, route or started jobs")
 	}
 	return &s, nil

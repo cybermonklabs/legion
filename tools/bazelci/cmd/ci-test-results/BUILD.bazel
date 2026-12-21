@@ -29,7 +29,6 @@ go_library(
     importpath = "github.com/sjawhar/legion/tools/bazelci/cmd/ci-test-results",
     visibility = ["//visibility:private"],
     deps = [
-        "//packages/envoy/commitid",
         "//packages/envoy/dispatchbody",
         "//packages/envoy/programfile",
         "//tools/bazelci/bep",
