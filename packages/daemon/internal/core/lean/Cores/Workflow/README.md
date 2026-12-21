@@ -129,10 +129,11 @@ engine's review handler and its settle of a review round are the writes `EngineW
 on the engine's copy of `review.go` ([ReviewHandler.lean](ReviewHandler.lean)); every write theorem's case for them is
 proved (`Writes.ledger_reviewHandler`, `Holds.reviewHandler_unheld`, `reviewHandler_passReadHead`, and their
 `roundSettle` twins), and a rejection of a task whose own pull request merged returns nothing and tells its reviewer
-once, as the core's rejection does (`handler_cases`, case 9). An approval on GitHub of a step GitHub does not decide
-(`engineGithubDecides`: the task's own work on main) moves nothing before its reviewer's completion, as Go's
-`settleReview` reads it since INFRA-6532 t-g1-wom phase 2 (`handler_approval_on_main`, its control
-`handler_approval_off_main`).
+once, as the core's rejection does (`handler_cases`, case 9). Where GitHub does not decide a step (`engineGithubDecides`:
+the task's own work, or every input its step attests, on main), as Go's engine reads it since INFRA-6532 t-g1-wom
+phase 2, an approval on GitHub moves nothing before the reviewer's completion (`handler_approval_on_main`), and a request
+for changes is told the reviewer once in the core's words (`engineTellRequestOnMain`, `handler_inputs_on_main`); their
+controls are `handler_approval_off_main` and `handler_inputs_off_main`.
 Between two acts of `mid` a ready task can stand idle with nothing owed (its start owed to the fact) and hold its agent
 until its hand-off. The stop of a lost role and the hold of a start on the issue's children are holds, which
 `AtWrites NoHolds` takes at every write of the fact, its acts', `mid`'s and `post`'s.

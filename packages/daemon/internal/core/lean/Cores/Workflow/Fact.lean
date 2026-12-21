@@ -581,9 +581,11 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   so a passed task stands in done and no round of it is judged, and moves as Go's `transition` does, its start handed
   off): the decision written on the reviewer's row, then the round settled. LEGION 2026-12-18 08:34Z, item (9). The
   reviewed task's state is a state the loader gives outside a hold (`LoadedState`); the starts the write hands off are
-  left owed to the fact (`handedOff`). A request for changes on a task whose own pull request merged returns nothing:
-  no input returns, no fail or wait is written, and the reviewer is told once (the spec's work on main;
-  `engineRejectedAttestation`, `engineTellOwnOnMain`; Go `attestation.go:480-492`, `tellOwnWorkOnMain` `:587-614`). A
+  left owed to the fact (`handedOff`). A request for changes on a step GitHub does not decide, the task's own work or
+  every input its step attests being on main, returns nothing: no input returns, no fail or wait is written, and the
+  reviewer is told once (the spec's work on main; `engineRejectedAttestation`, `engineGithubDecides`,
+  `engineTellRequestOnMain`; Go `attestation.go:576-581`, `tellRequestOnMain` `:713-742` at
+  infra-6532/t-g1-wom-p2-go eb0387c4). A
   request for changes on a task the settle rejoined at its reviewer is applied as Go applies it (ClassifyJoinWait
   2026-12-19, trigger (2a)): `returnAttested` writes the attestation wait over the join wait (`engineReturnAttested`,
   `engineWait`; Go `attestation.go:257-259`, `waitAttestation` `:331-345`), and the core's settle rejoins it on its

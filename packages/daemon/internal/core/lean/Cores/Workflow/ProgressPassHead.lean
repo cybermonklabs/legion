@@ -995,12 +995,12 @@ theorem Ph.engineRejectionReturnsWork {st : Stepping} {t : Task} {row : Row} {fa
   repeat' ph_step
   all_goals (unfold Workflow.engineTell; repeat' ph_step)
 
-/-- The engine's refusal of a rejection whose task's own work is on main writes a told mark and the reviewer's message
-(`engineTellOwnOnMain`), no evidence. -/
-theorem Ph.engineTellOwnOnMain {st : Stepping} {t : Task} {row : Row} {other : Nat} (h : Ph st) :
-    Ph (engineTellOwnOnMain st t row other).2 := by
+/-- The engine's refusal of a rejection of a step GitHub does not decide writes a told mark and the reviewer's message
+(`engineTellRequestOnMain`), no evidence. -/
+theorem Ph.engineTellRequestOnMain {st : Stepping} {t : Task} {row : Row} {other : Nat} (h : Ph st) :
+    Ph (engineTellRequestOnMain st t row other).2 := by
   show PhP _
-  ok_unfold [Workflow.engineTellOwnOnMain]
+  ok_unfold [Workflow.engineTellRequestOnMain]
   repeat' ph_step
   all_goals (unfold Workflow.engineTell; repeat' ph_step)
 
@@ -1013,7 +1013,7 @@ theorem Ph.engineRejectedAttestation {st : Stepping} {t : Task} {row : Row} {oth
   all_goals first
     | exact good_of_verdict fail_ne_pass
     | exact Ph.engineRejectionReturnsWork ‹_›
-    | exact Ph.engineTellOwnOnMain ‹_›
+    | exact Ph.engineTellRequestOnMain ‹_›
     | skip
 
 theorem Ph.keepCore {b x : Stepping} (h : Ph x) : Ph (keepCore b x) := h

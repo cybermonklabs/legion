@@ -42,10 +42,11 @@ engine's refusal of a rejection whose task's own work is on main, below). `revie
 The engine's readings on that path:
 
 - `review.go:1757-1758`: the rejection's `rejectedAttestation` runs for every task on an attesting plan and, on any
-  plan, for a task whose own work is on main (`ownWorkOnMain`), and takes the linked pull request the review rejected
-  (`r.other`).
-- `attestation.go:480-492`: a task whose own work is on main is failed by no rejection, whatever pull request it
-  rejected, and its reviewer is told once (`tellOwnWorkOnMain`, `:587-614`), before any input is read.
+  plan, for a task whose own work is on main (`ownWorkOnMain`; on a plan that does not attest no step attests an input,
+  so the rest of `githubDecides` reads nothing there), and takes the linked pull request the review rejected (`r.other`).
+- `attestation.go:576-581`, `rejectedAttestation`'s first branch: where GitHub does not decide the step (`githubDecides`,
+  `:538-544`: the task's own work, or every input its step attests, is on main) no rejection is applied, whatever pull
+  request it rejected, and the reviewer is told once (`tellRequestOnMain`, `:713-742`), before any input is read.
 - `attestation.go:465-471` `failureOnMain` and `:551-578` `rejectionReturnsWork`: a rejection whose failed tasks are all
   on main is not applied, and the reviewer is told once. `returnable` (`:446-459`) reads each failed task's `onMain`.
 - `attestation.go:493-495`: a task that implements is failed by its own review, and a rejection of a linked pull
@@ -74,25 +75,30 @@ A decided rule whose Go note changes only the core (the on-main gate of 15:49Z, 
 and the on-main needs, `attest-coverage-for-go.md`; the revocable returns, `input-return-for-go.md`, `rule-2-for-go.md`)
 does not change the review path, which keeps the engine's own readings.
 
-The spec's work on main (v131, Design, 'A review round'; v135 and LEGION's ruling of 2026-12-20 12:06Z): a request for
-changes of a task whose own work is on main returns nothing, and the step's agent is told once that the work is on
-main. The core reads it first in its rejection (`rejectedAttestation` and `tellRequestOnMain`, `Review.lean`:
-`onMain`), and so does the engine's (`engineRejectedAttestation`; Go `attestation.go:538-550`): before any input is
-read, no input returns, no fail and no wait is written, and the reviewer is told once (`engineTellOwnOnMain`; Go
-`tellOwnWorkOnMain`, `:670-695`) in the core's words (`ownRequestOnMainWords`: the request decides nothing, and the
-verdict of the step's completion does) under the core's told record (`tellReviewerOnce`). The engine reads on main both
-ways R7 names, as the core's `onMain` does (INFRA-6532 t-g1-f3): the round's own pull request merged (Go
-`record.IssueMerged` of `own`; the copy's `onMainByOwnPullRequest`), or the base of the task's branch holds its passed
-head (Go `passedHeadOnBase`, the record's `passed_head_on_base`; the copy's `passedHeadOnMain`), Go's `ownWorkOnMain`
-and `onMain`. No write of this path records a defect: a request for changes records none, and a fail of the step's
-completion records the defect of each failed task on main (the core's `recordMergedDefects`, plan task t-g1-wom).
+The spec's work on main (v131, Design, 'A review round'; v135 and LEGION's rulings of 2026-12-20 12:06Z, and 18:41Z for
+an attester, whose work is its inputs): a request for changes of a step GitHub does not decide, the task's own work or
+every input its step attests being on main, returns nothing, and the step's agent is told once that the work is on
+main. The core reads it first in its review case (`githubDecides`, `tellRequestOnMain`, `Review.lean`), and so does the
+engine's (`engineRejectedAttestation`, on `engineGithubDecides`; Go `attestation.go:576-581` at
+infra-6532/t-g1-wom-p2-go eb0387c4): before any input is read, no input returns, no fail and no wait is written, and the
+reviewer is told once (`engineTellRequestOnMain`; Go `tellRequestOnMain`, `:713-742`) in the core's words, under the
+core's told record (`tellReviewerOnce`): `ownRequestOnMainWords` where the task's own work is on main, else
+`inputsRequestOnMainWords` naming every input the step attests in the plan's order; either way the request decides
+nothing, and the verdict of the step's completion does. The engine reads on main both ways R7 names, as the core's
+`onMain` does (INFRA-6532 t-g1-f3): the round's own pull request merged (Go `record.IssueMerged` of `own`; the copy's
+`onMainByOwnPullRequest`), or the base of the task's branch holds its passed head (Go `passedHeadOnBase`, the record's
+`passed_head_on_base`; the copy's `passedHeadOnMain`), Go's `ownWorkOnMain` and `onMain`, and every input on main as Go's
+`failureOnMain` does (`engineFailureOnMain`). No write of this path records a defect: a request for changes records
+none, and a fail of the step's completion records the defect of each failed task on main (the core's
+`recordMergedDefects`, plan task t-g1-wom).
 
 No approval on GitHub passes such a step either (INFRA-6532 t-g1-wom phase 2; Go `settleReview`, `roundApproved`,
 `review.go:1827-1838` at infra-6532/t-g1-wom-p2-go b2fe64dd): where the reviewer's row holds no completion (Go
 `PhaseRow.Completed`: a commit or a record) and GitHub does not decide the step (`engineGithubDecides`; Go
-`githubDecides`, `attestation.go:529-538`: the task's own work is on main), the settle moves no step, attests nothing and
-tells no one, as the core's settle waits for the report (`settleAttestations`' early wait, `Step.lean`). The decision
-stays on the reviewer's row, and the step's completion decides.
+`githubDecides`, `attestation.go:538-544`: the task's own work, or every input its step attests, is on main), the
+settle moves no step, attests nothing and tells no one, as the core's settle waits for the report
+(`settleAttestations`' early wait, `Step.lean`). The decision stays on the reviewer's row, and the step's completion
+decides.
 
 What the copy's state cannot hold is carried by the fact (`ReviewFact`), each field the value of the engine's own
 reading: the author and submission (`byReviewApp`, `byReviewer`, `reviewersAnswer`, `reviewHead`, `RefusesRound`), the
@@ -328,12 +334,16 @@ none of them can go back, each one's work being on main (`returnable` `:446-459`
 def engineFailureOnMain (s : State) (failed : List String) : Bool :=
   !failed.isEmpty && failed.all fun id => onMain (taskOf s.tasks id).1
 
-/-- The engine's `githubDecides` (`attestation.go:529-538`): a review on GitHub, an approval or a request for changes,
-counts in the review step of `t` unless `t`'s own work is already on main (`ownWorkOnMain`: the round's own pull request
-merged, or the base of its branch holds its passed head; the copy's `onMain`). Where it does not, the report of the
-step's agent alone decides the step (INFRA-3570 spec v135, "A review round"; LEGION's ruling of 2026-12-20 12:06Z), as
-the core's `githubDecides` reads it. -/
-def engineGithubDecides (t : Task) : Bool := !onMain t
+/-- The engine's `githubDecides` (`attestation.go:538-544` at infra-6532/t-g1-wom-p2-go eb0387c4): a review on GitHub,
+an approval or a request for changes, counts in the review step of `t` unless `t`'s own work is already on main
+(`ownWorkOnMain`: the round's own pull request merged, or the base of its branch holds its passed head; the copy's
+`onMain`) or every input the step attests is (`failureOnMain` of the inputs attested at `reviewPosition`, `:548-553`,
+the task's own place outside a join, which plan validation refuses; the copy's `engineFailureOnMain` of
+`attestedInputs`). Where it does not, the report of the step's agent alone decides the step (INFRA-3570 spec v135, "A
+review round"; LEGION's rulings of 2026-12-20 12:06Z, and 18:41Z for an attester, whose work is its inputs), as the
+core's `githubDecides` reads it. -/
+def engineGithubDecides (s : State) (t : Task) : Bool :=
+  !onMain t && !engineFailureOnMain s (attestedInputs s t t.«at»)
 
 /-- The engine's `rejectionReturnsWork` (`attestation.go:611-650`): a rejection whose failure is not main's is applied;
 one whose failure is main's is not, and the reviewer is told once, under the processed mark
@@ -367,15 +377,17 @@ def engineRejectionReturnsWork (st : Stepping) (t : Task) (row : Row) (failed : 
     message := { «to» := reviewer, role := Reviewer, body := body } }
   return (false, st)
 
-/-- The engine's `tellOwnWorkOnMain` (`attestation.go:670-695`): the reviewer of `t`, whose own work is on main, is
-told once of the request for changes of its round, as the core's `tellRequestOnMain` tells it where `onMain` holds
-(`tellReviewerOnce`, `Review.lean`): the told record of kind `attestation-failure-on-main` keyed on the issue, its
-generation, `t`, the entry of `t`'s reviewer run, `t`'s join attempt, the rejected pull request and the head of the
-decision that rejected it (`rejectedPull`; Go `:679-689`), and the core's words, `ownRequestOnMainWords` (Go `:694`,
-LEGION's ruling of 2026-12-20 12:06Z): the request decides nothing, and the verdict of the step's completion does. The
-prompt goes as `engineRejectionReturnsWork`'s does.
+/-- The engine's `tellRequestOnMain` (`attestation.go:703-742`): the reviewer of `t`, whose step GitHub does not decide
+(`engineGithubDecides` false), is told once of the request for changes of its round, as the core's `tellRequestOnMain`
+tells it (`tellReviewerOnce`, `Review.lean`): the told record of kind `attestation-failure-on-main` keyed on the issue,
+its generation, `t`, the entry of `t`'s reviewer run, `t`'s join attempt, the rejected pull request and the head of the
+decision that rejected it (`rejectedPull`; Go `:722-732`), and the core's words (Go `:737-740`): where `t`'s own work is
+on main (`ownWorkOnMain`, the copy's `onMain`), `ownRequestOnMainWords`; else every input the step attests is on main,
+and `inputsRequestOnMainWords` names those inputs in the plan's order (`attestedInputs`). Either way the request decides
+nothing, and the verdict of the step's completion does (LEGION's rulings of 2026-12-20 12:06Z and 18:41Z). The prompt
+goes as `engineRejectionReturnsWork`'s does.
 -/
-def engineTellOwnOnMain (st : Stepping) (t : Task) (row : Row) (other : Nat) : Bool × Stepping := Id.run do
+def engineTellRequestOnMain (st : Stepping) (t : Task) (row : Row) (other : Nat) : Bool × Stepping := Id.run do
   let (pull, head) := rejectedPull st.s t row other
   let (entry, _) := entryRun st.s.runs t.id (rolePlace t Reviewer) Reviewer
   let told : Told := { kind := ToldFailureOnMain,
@@ -384,26 +396,29 @@ def engineTellOwnOnMain (st : Stepping) (t : Task) (row : Row) (other : Nat) : B
     return (false, st)
   let mut st := { st with s.told := putTold st.s.told told }
   let reviewer := reviewerClaim st.s t
+  let body := if onMain t then ownRequestOnMainWords pull head t.id
+    else inputsRequestOnMainWords pull head t.id (attestedInputs st.s t t.«at»)
   st := engineTell st { (default : Effect) with
     kind := EffectRoleMessage
-    message := { «to» := reviewer, role := Reviewer, body := ownRequestOnMainWords pull head t.id } }
+    message := { «to» := reviewer, role := Reviewer, body := body } }
   return (false, st)
 
-/-- The engine's `rejectedAttestation` (`attestation.go:480-544`). A task whose own work is on main (`:482-492`,
-`ownWorkOnMain`) is failed by no rejection, whatever pull request it rejected: before any input is read, nothing is
-applied and its reviewer is told once (`engineTellOwnOnMain`), as the core's `rejectedAttestation` refuses a task on
-main (`Review.lean`), on any plan (`engineSettleReview`). The engine reads on main both ways R7 names, as the core's
-`onMain` does: the round's own pull request merged (`record.IssueMerged` of `own`, `:490`, the one `settleReview`'s
-guard reads), or the base of the task's branch holds its passed head (`passedHeadOnBase`, the copy's
-`passedHeadOnMain`). A task that implements is failed by its own review, and a rejection of a linked pull request is of
-other work: both are applied (`:493-495`). A task that implements nothing fails its inputs: no attested input, applied;
-the inputs this entry and join attempt failed, applied where each failed at the decision's head and the input's passed
-head, and where the failure is not main's; else one input and a decision, a fail written where the decision's head is
-constructed from its passed head, and only where the failure is not main's. A clarification it sends
-(`clarifyAttestationFailure`, `:799`) is a prompt and a processed mark of a kind the core does not load. -/
+/-- The engine's `rejectedAttestation` (`attestation.go:555-633`). Where GitHub does not decide the step (`:576-581`,
+`engineGithubDecides` false: `t`'s own work, or every input its step attests, is on main) no rejection fails anything,
+whatever pull request it rejected: before any input is read, nothing is applied and its reviewer is told once
+(`engineTellRequestOnMain`), as the core's review case tells the request (`tellRequestOnMain`, `Review.lean`), on any
+plan (`engineSettleReview`). The engine reads on main both ways R7 names, as the core's `onMain` does: the round's own
+pull request merged (`record.IssueMerged` of `own`, the one `settleReview`'s guard reads), or the base of the task's
+branch holds its passed head (`passedHeadOnBase`, the copy's `passedHeadOnMain`). A task that implements is failed by
+its own review, and a rejection of a linked pull request is of other work: both are applied. A task that implements
+nothing fails its inputs: no attested input, applied; the inputs this entry and join attempt failed, applied where each
+failed at the decision's head and the input's passed head, and where the failure is not main's; else one input and a
+decision, a fail written where the decision's head is constructed from its passed head, and only where the failure is
+not main's. A clarification it sends (`clarifyAttestationFailure`) is a prompt and a processed mark of a kind the core
+does not load. -/
 def engineRejectedAttestation (st : Stepping) (t : Task) (row : Row) (other : Nat) : Bool × Stepping := Id.run do
-  if onMain t then
-    return engineTellOwnOnMain st t row other
+  if !engineGithubDecides st.s t then
+    return engineTellRequestOnMain st t row other
   if implements t then
     return (true, st)
   let inputs := attestedInputs st.s t t.«at»
@@ -502,10 +517,10 @@ def engineMoveOn (st : Stepping) (ti : Nat) (row : Row) : Option Stepping := do
 entry errs (`:254-256`); else it waits for its attestation (`:257-259`), each failed input's head is told
 (`tellInputHead`, the told marks the core loads), and each failed input whose record state is passed, and only such
 (`:285-288`, FactNext §5 item 3), is returned to its last implementation step, its pass counted (`recordPass`), its
-start handed off; one with no implementation step errs (`:289-292`). The rejection reaches it only where the attester's
-own work is not on main (`engineRejectedAttestation`). The core's revocable returns (`input-return-for-go.md`,
-`rule-2-for-go.md`) change the core's `returnAttested`, not the review path's; the children's hold of a returned input
-(`:299-317`) is deleted by the holds' note. -/
+start handed off; one with no implementation step errs (`:289-292`). The rejection reaches it only where GitHub decides
+the attester's step (`engineRejectedAttestation`, `engineGithubDecides`). The core's revocable returns
+(`input-return-for-go.md`, `rule-2-for-go.md`) change the core's `returnAttested`, not the review path's; the children's
+hold of a returned input (`:299-317`) is deleted by the holds' note. -/
 def engineReturnAttested (st : Stepping) (ti : Nat) (row : Row) : Option Stepping := do
   let t := st.s.tasks.getD ti default
   let (entry, _) := entryRun st.s.runs t.id t.«at» row.role
@@ -629,10 +644,11 @@ def engineStuckRound (st : Stepping) (t : Task) (row : Row) (before r : Round) (
 a rejection is applied by `engineRejectedAttestation` (`:1757-1762`), which runs for every task on an attesting plan
 and, on any plan, for a task whose own work is on main (`ownWorkOnMain`: the round's own pull request merged, or the
 base of its branch holds its passed head; the copy's `onMain`), the rejected linked pull request with it (`r.other`),
-and returns the work (`engineReturnWork`,
-`:1766`); an approval of a step GitHub does not decide (`engineGithubDecides` false) whose reviewer's row holds no
-completion (Go `!row.Completed()`) moves nothing, attests nothing and tells no one (Go `review.go:1827-1838` at
-infra-6532/t-g1-wom-p2-go b2fe64dd: the report of the step's agent alone decides it, INFRA-3570 spec v135, "A review
+and where GitHub decides the step returns the work (`engineReturnWork`,
+`:1766`); an approval of a step GitHub does not decide (`engineGithubDecides` false: the task's own work, or every input
+its step attests, is on main) whose reviewer's row holds no completion (Go `!row.Completed()`) moves nothing, attests
+nothing and tells no one (Go `review.go:1827-1838` at infra-6532/t-g1-wom-p2-go b2fe64dd, its inputs half at eb0387c4:
+the report of the step's agent alone decides it, INFRA-3570 spec v135, "A review
 round"); any other approval attests (the copy's `approveAttestation`, whose engine twin's linger guard the holds' note
 deletes, `attestation.go:166-168`) and moves on (`engineMoveOn`, `review.go:1775`). The rejection's linger guard
 (`review.go:1754-1756`) is deleted by the holds' note (LEGION 2026-12-17 22:45Z). `none` where Go errs, so the fact's
@@ -650,7 +666,7 @@ def engineSettleReview (st : Stepping) (ti : Nat) (row : Row) (before : Round) (
       st := failedAt
     return (← engineReturnWork st ti row)
   else if r.outcome == .roundApproved then
-    if !(row.commit != "" || row.record != "") && !engineGithubDecides t then
+    if !(row.commit != "" || row.record != "") && !engineGithubDecides st.s t then
       return st
     let (ready, approved) := approveAttestation st t row
     if !ready then
@@ -852,7 +868,7 @@ def deferredReviewing : State :=
 /-- `m`'s own pull request merged to main; `a`'s is open. -/
 def mergedReviewing : State := { reviewing with tasks := [inputA, { reviewer with pullState := PullRequestMerged }] }
 
-/-- The told record `tellOwnWorkOnMain` writes for the rejection of `m`'s round on it: the core's
+/-- The told record `tellRequestOnMain` writes for the rejection of `m`'s round on it: the core's
 (`tellReviewerOnce`). -/
 def ownOnMainTold : Told := { kind := ToldFailureOnMain, key := "LEG-9:2:m:1:1:task m's pull request:m1" }
 
@@ -874,7 +890,9 @@ fails cannot go back, so the failure is main's (ProgressProof's `cx_reviewOnMain
 def mainFailureReviewing : State :=
   { reviewing with tasks := [{ inputA with pullState := PullRequestMerged }, reviewer] }
 
-/-- The told record `rejectionReturnsWork` writes for it: the core's key, which names the rejected pull request. -/
+/-- The told record of the request where `a`, every input `m` attests, is on main (`engineTellRequestOnMain` since
+eb0387c4, `engineRejectionReturnsWork` before it, under the same key): the core's key, which names the rejected pull
+request. -/
 def mainFailureTold : Told := { kind := ToldFailureOnMain, key := "LEG-9:2:m:1:1:task m's pull request:m1" }
 
 /-- The handler alone on the route. -/
@@ -891,9 +909,10 @@ def routeWrite : State × List Effect := reviewHandler reviewing 200 changesRequ
 4. a review older than the newest consumed, or of a round that is over, changes nothing (`review.go:1097-1110`); a
    refusal that lasts is kept on the reviewer's row and nothing moves (`:1112-1156`);
 5. on a plan that does not attest, the rejection writes no fail (`review.go:1757`);
-5b. a rejection whose one failed input's own pull request merged as the issue's work is not applied
-   (`rejectionReturnsWork`, `attestation.go:551-578`): no fail is written, nothing moves or waits, and the reviewer is
-   told once under the mark `attestation-failure-on-main` (`:568-577`);
+5b. a rejection whose one attested input's own pull request merged as the issue's work is not applied: GitHub does not
+   decide `m`'s step (`engineGithubDecides`; Go `rejectedAttestation`'s first branch, `attestation.go:576-581` at
+   eb0387c4, where `rejectionReturnsWork` told it before): no fail is written, nothing moves or waits, and the reviewer
+   is told once under the mark `attestation-failure-on-main`, in the core's words naming `a`;
 6. a comment on a round stuck undecided clears the deferral of another head (`review.go:1784-1793`), the round stuck
    as before telling nothing (`:1800-1802`);
 7. on a passed task, which stands in done (`record/plan.go:790-792`), no round stands or is open: the reviewer's request
@@ -907,7 +926,7 @@ def routeWrite : State × List Effect := reviewHandler reviewing 200 changesRequ
 9. the spec's work on main: a rejection of the round of `m`, whose own pull request merged as the issue's work,
    returns nothing though the input it would fail, `a`, is not on main (`attestation.go:480-492`): no fail is written,
    `a` is not returned, `m` neither waits nor moves, the request for changes stays on its row, and its reviewer is told
-   once in the core's words under the core's told record (`engineTellOwnOnMain`; Go `tellOwnWorkOnMain`, `:587-614`):
+   once in the core's words under the core's told record (`engineTellRequestOnMain`; Go `tellRequestOnMain`, `:713-742`):
    with that record already written, nothing is told. On a plan that does not attest the same rejection returns
    nothing too (`review.go:1757`): `m` keeps its place and pass, and its reviewer is told once. The control is the route
    itself (`handler_leaves_unstood`), whose attester's own pull request is open: `a` returns and `m` waits for its

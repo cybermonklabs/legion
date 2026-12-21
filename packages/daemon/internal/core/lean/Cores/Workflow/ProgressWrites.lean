@@ -1588,12 +1588,12 @@ theorem returnsWork_frame (st : Stepping) (t : Task) (row : Row) (failed : List 
   repeat' split
   all_goals exact ⟨by frame_rfl, rfl⟩
 
-/-- The engine's refusal of a rejection whose task's own work is on main writes a told mark and the reviewer's message
-(`engineTellOwnOnMain`): no field `Carried` reads, and no task. -/
-theorem ownOnMain_frame (st : Stepping) (t : Task) (row : Row) (other : Nat) :
-    Frame st.s (engineTellOwnOnMain st t row other).2.s ∧
-      (engineTellOwnOnMain st t row other).2.s.tasks = st.s.tasks := by
-  unfold engineTellOwnOnMain engineTell
+/-- The engine's refusal of a rejection of a step GitHub does not decide writes a told mark and the reviewer's message
+(`engineTellRequestOnMain`): no field `Carried` reads, and no task. -/
+theorem requestOnMain_frame (st : Stepping) (t : Task) (row : Row) (other : Nat) :
+    Frame st.s (engineTellRequestOnMain st t row other).2.s ∧
+      (engineTellRequestOnMain st t row other).2.s.tasks = st.s.tasks := by
+  unfold engineTellRequestOnMain engineTell
   dsimp only [Id.run]
   repeat' split
   all_goals exact ⟨by frame_rfl, rfl⟩
@@ -1607,7 +1607,7 @@ theorem rejected_frame (st : Stepping) (t : Task) (row : Row) (other : Nat) :
   dsimp only [Id.run]
   repeat' (first
     | exact returnsWork_frame _ _ _ _ _
-    | exact ownOnMain_frame _ _ _ _
+    | exact requestOnMain_frame _ _ _ _
     | (refine bind_forIn_opt (c := (false, st)) (init := (none, ()))
         (Q := fun d : Bool × Stepping => Frame st.s d.2.s ∧ d.2.s.tasks = st.s.tasks) _ _ _ (Or.inl rfl) ?_ ?_
        · intro id b hb
