@@ -1,4 +1,4 @@
-import Cores.Workflow.ProofsBase
+import Cores.Workflow.Step
 
 namespace Workflow
 
@@ -29,7 +29,8 @@ def childWaitState (B : Stepping) (i : Nat) (t : Task) (cause : String) (childre
   let repeats := phase != Retro && phase != Merging
   { B.s with
     tasks := B.s.tasks.set i { t with state := TaskAwaitingChildren },
-    childrenWait := { owner := t.id, start := phase, since := B.«at»,
+    childrenWait := {
+      owner := t.id, start := phase, since := B.«at»,
       reason := childrenWaitReason B.s.issue cause children, children := childKeys children },
     childrenWaitedAt := if repeats then B.«at» else B.s.childrenWaitedAt,
     runs := if repeats then B.s.runs.map (fun run => { run with beforeWait := true }) else B.s.runs }
@@ -38,13 +39,16 @@ def childWaitEffects (B : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason
     (ended : Notice) (children : List OpenChild) (last : Core.EffectID) : List Effect :=
   let step := (stepAt t t.«at»).1
   let cause := heldCause ended.phase ended.role mb ended.why
-  [{ (default : Effect) with id := last + 1, kind := EffectAwaitChildren,
-      owe := { (default : Owe) with claim := claimOf B.s t t.«at», role := step.role, task := t.id, place := t.«at»,
-        phase := step.phase, movedBack := mb, report := c, reason, groupReports := B.carry },
-      notice := { (default : Notice) with why := cause } },
-    { noticeOf { (default : Notice) with to := B.s.owner, kind := NoticeAwaitingChildren, task := t.id,
-        place := t.«at», role := Architect, phase := ended.phase, summary := c.summary, verdict := c.verdict,
-        why := awaitingChildrenWords B.s.issue t cause children } with id := last + 1 + 1 }]
+  [{ (default : Effect) with
+     id := last + 1, kind := EffectAwaitChildren,
+     owe := { (default : Owe) with
+       claim := claimOf B.s t t.«at», role := step.role, task := t.id, place := t.«at»,
+       phase := step.phase, movedBack := mb, report := c, reason, groupReports := B.carry },
+     notice := { (default : Notice) with why := cause } },
+   { noticeOf { (default : Notice) with
+       to := B.s.owner, kind := NoticeAwaitingChildren, task := t.id,
+       place := t.«at», role := Architect, phase := ended.phase, summary := c.summary, verdict := c.verdict,
+       why := awaitingChildrenWords B.s.issue t cause children } with id := last + 1 + 1 }]
 /-- The hold chooses the terminal case first, then the ordinary child wait. -/
 theorem holdsStart_eq (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice) :
     holdsStart st t mb c reason n =
@@ -78,7 +82,7 @@ theorem tellEnded_spec (st : Stepping) (n : Notice) :
   unfold tellEnded afterTold toldAt
   by_cases hk : n.kind = ""
   · simp [hk]
-  · simp only [bne_iff_ne, ne_eq, hk, not_false_eq_true, ↓reduceIte, emit_eq]
+  · simp only [bne_iff_ne, ne_eq, hk, not_false_eq_true, ↓reduceIte, emit]
     rfl
 
 theorem childKeys_forIn (cs : List OpenChild) (acc : List String) :
@@ -115,7 +119,7 @@ theorem awaitChildren_eq (st : Stepping) (i : Nat) (t : Task) (mb : Bool) (c : H
                         lastEffect := st.s.lastEffect + 1 + 1 },
                 effects := st.effects ++ childWaitEffects st t mb c reason n children st.s.lastEffect } := by
   unfold awaitChildren childWaitState childWaitEffects
-  simp only [Id.run_pure, Id.run_bind, putTask, emit_eq, childKeys_forIn, childKeys,
+  simp only [Id.run_pure, Id.run_bind, putTask, emit, childKeys_forIn, childKeys,
     List.append_assoc, List.cons_append, List.nil_append]
   split
   · rename_i h
@@ -196,7 +200,7 @@ theorem holdsStart_words (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n
     let cause := heldCause n.phase n.role mb n.why
     let children := waitChildren st t
     out.s.childrenWait.reason = childrenWaitReason st.s.issue cause children ∧
-    ∃ prefix write notice, out.effects = st.effects ++ prefix ++ [write, notice] ∧
+    ∃ previous write notice, out.effects = st.effects ++ previous ++ [write, notice] ∧
       write.kind = EffectAwaitChildren ∧ write.notice.why = cause ∧
       notice.kind = EffectNotice ∧ notice.notice.kind = NoticeAwaitingChildren ∧
       notice.notice.why = awaitingChildrenWords st.s.issue { t with state := TaskAwaitingChildren } cause children := by
@@ -227,16 +231,19 @@ theorem retell_after_hold (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (
 private def child : OpenChild := { key := "L-8", status := "todo", cycle := "" }
 
 private def terminalTask : Task :=
-  { (default : Task) with id := "a", state := TaskRunning, «at» := 2, line :=
+  { (default : Task) with
+    id := "a", state := TaskRunning, «at» := 2, line :=
       [{ (default : LineStep) with phase := Testing, role := Tester },
        { (default : LineStep) with phase := Retro, role := Implementer, claim := "i" }] }
 
 private def base : Stepping :=
-  { s := { (default : State) with issue := "L-7", owner := "L-1/architect", tasks := [terminalTask] },
+  { s := { (default : State) with
+      issue := "L-7", owner := "L-1/architect", tasks := [terminalTask] },
     effects := [], «at» := 300 }
 
 private def ended : Notice :=
-  { (default : Notice) with kind := NoticePhaseFinished, task := "a", place := 1, phase := Testing,
+  { (default : Notice) with
+    kind := NoticePhaseFinished, task := "a", place := 1, phase := Testing,
     role := Tester, why := "move back to resolve the included work" }
 
 /-- An included child still holds the default terminal start. The old assertions about a

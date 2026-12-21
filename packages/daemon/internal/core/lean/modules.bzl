@@ -749,7 +749,7 @@ MODULES = {
         "Cores.Workflow.SupersedingRules",
     ],
     "Cores.Workflow.ChildWaitMove": [
-        "Cores.Workflow.ProofsBase",
+        "Cores.Workflow.Step",
     ],
     "Cores.Workflow.Codec": [
         "Cores.Codec",

@@ -18,19 +18,22 @@ private def entry : Owed :=
   { effect := 7, task := "a", place := 2, role := Implementer, claim := "L-7/implementer", entry := 2 }
 
 private def openRun : OpenRun :=
-  { generation := 3, task := "a", place := 2, role := Implementer, claim := "L-7/implementer", entry := 2,
+  {
+    generation := 3, task := "a", place := 2, role := Implementer, claim := "L-7/implementer", entry := 2,
     retroOpen := false }
 
 private def retroTask : Task :=
-  { (default : Task) with id := "a", «at» := 2, state := TaskRunning,
-    line := [{ (default : LineStep) with phase := Implementing, role := Implementer,
-              claim := "L-7/implementer", implements := true }, retro] }
+  { (default : Task) with
+    id := "a", «at» := 2, state := TaskRunning,
+    line := [{ (default : LineStep) with
+      phase := Implementing, role := Implementer, claim := "L-7/implementer", implements := true }, retro] }
 
 private def migrated : State :=
-  { (default : State) with issue := "L-7", tree := "L-1", generation := 3, lastEffect := 8,
+  { (default : State) with
+    issue := "L-7", tree := "L-1", generation := 3, lastEffect := 8,
     tasks := [retroTask],
-    runs := [{ (default : Run) with task := "a", place := 2, role := Implementer,
-               claim := "L-7/implementer", entry := 2, given := true }],
+    runs := [{ (default : Run) with
+      task := "a", place := 2, role := Implementer, claim := "L-7/implementer", entry := 2, given := true }],
     owed := [entry], openRuns := [openRun] }
 
 private def closeFact (s : State) : State := Progress.factOf step s [] 300 [] []

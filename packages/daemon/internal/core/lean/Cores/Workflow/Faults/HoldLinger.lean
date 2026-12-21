@@ -6,15 +6,18 @@ private def planning : State :=
   { (default : State) with
     issue := "L-7", tree := "L-1", generation := 3, owner := "L-1/architect",
     pullRequest := { (default : PullRequest) with state := PullRequestOpen, head := "h1" },
-    tasks := [{ (default : Task) with id := "a", «at» := 1, state := TaskRunning,
+    tasks := [{ (default : Task) with
+      id := "a", «at» := 1, state := TaskRunning,
       line := [{ (default : LineStep) with phase := Planning, role := Planner, claim := "p" },
                { (default : LineStep) with phase := Implementing, role := Implementer, claim := "i", implements := true }] }],
     runs := [{ (default : Run) with task := "a", place := 1, role := Planner, claim := "p", entry := 1, given := true }],
-    openRuns := [{ generation := 3, task := "a", place := 1, role := Planner, claim := "p", entry := 1,
-                   retroOpen := false }] }
+    openRuns := [{
+      generation := 3, task := "a", place := 1, role := Planner, claim := "p", entry := 1,
+      retroOpen := false }] }
 
 private def report : Event := NewReport 200
-  { (default : Report) with key := "planner-1", claim := "p", role := Planner, task := "a",
+  { (default : Report) with
+    key := "planner-1", claim := "p", role := Planner, task := "a",
     generation := 3, serving := 3, entry := 1, commit := "h1", body := "{}", record := "rec", version := 1,
     session := "s" }
 

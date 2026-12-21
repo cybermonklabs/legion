@@ -17,8 +17,9 @@ private def terminal : Task :=
 private def ordinary : Task := { terminal with line := [impl, testing] }
 
 private def initial (t : Task) : Stepping :=
-  { s := { (default : State) with issue := "L-7", tree := "L-1", generation := 3,
-          owner := "L-1/architect", explicitPlan := true, tasks := [t] },
+  { s := { (default : State) with
+      issue := "L-7", tree := "L-1", generation := 3,
+      owner := "L-1/architect", explicitPlan := true, tasks := [t] },
     effects := [], «at» := 300 }
 
 private def finished : Notice :=
@@ -69,10 +70,12 @@ private def heldStart : Owe :=
   { (default : Owe) with task := "a", place := 2, role := Tester, claim := "t", phase := Testing }
 
 private def waitingState : State :=
-  { (initial waiting).s with lastEffect := 7, runningAgentsKnown := true,
+  { (initial waiting).s with
+    lastEffect := 7, runningAgentsKnown := true,
     tasks := [waiting, { terminal with id := "b", state := TaskAwaitingChildren }],
     childrenWait := { owner := "b", start := Retro, reason := "", since := 150, children := [child.key] },
-    agentWaiters := [{ generation := 3, task := "a", place := 2, role := Tester, claim := "t", agent := "shared",
+    agentWaiters := [{
+      generation := 3, task := "a", place := 2, role := Tester, claim := "t", agent := "shared",
       claimAgent := "t", since := 100, episode := 7, start := heldStart }] }
 
 private def available := NewAgentAvailable 300 3
@@ -101,7 +104,8 @@ private def failingState : State :=
     runs := [{ (default : Run) with task := "a", place := 1, role := Tester, claim := "t", entry := 1, given := true }],
     pullRequest := { (default : PullRequest) with state := PullRequestOpen, head := "h1" } }
 private def failure := NewReport 200
-  { (default : Report) with key := "failed-test", claim := "t", role := Tester, task := "a", generation := 3,
+  { (default : Report) with
+    key := "failed-test", claim := "t", role := Tester, task := "a", generation := 3,
     serving := 3, entry := 1, commit := "h1", verdict := VerdictFail, body := "{}", record := "rec", version := 1,
     session := "s" }
 
