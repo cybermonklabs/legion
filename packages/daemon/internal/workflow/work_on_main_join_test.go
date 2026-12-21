@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 
@@ -72,13 +73,14 @@ var aNote = intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 9, 
 // report alone does (INFRA-3570 spec v135, "A review round"; githubDecides). A maintainer's comment
 // settles the round: the approval ends GitHub's round, which reports the reviewer's step to the
 // join (settleReview, reportJoined). The join reads the reviewer's step by its report, a fail, and
-// not by GitHub's approval, so it does not move on to accepting on that approval: the failed step
-// returns the join to implementing, as any failed step of a join does (returnJoin). The control has
-// #42 open: GitHub decides the step, the reviewer's verdict is not read there (the core's
-// verdictOf), and the approval passes the join to accepting.
+// not by GitHub's approval: a fail of work already on main returns nothing, so the fail stands,
+// records a defect of the issue for the reviewer at headTwo, and the join goes on to accepting as
+// after a pass (joinedFailures; LEGION's ruling of 2026-12-21 11:46:41Z). The control has #42 open:
+// GitHub decides the step, the reviewer's verdict is not read there (the core's verdictOf), and the
+// approval passes the join to accepting, recording nothing.
 //
 // The fault it catches is settleJoin reading the reviewer's step by GitHub's round whatever holds
-// the work, which passes a step of work on main on GitHub's approval whatever its report said.
+// the work, which passes a step of work on main on GitHub's approval and drops its report's fail.
 func TestAJoinOfWorkOnMainReadsTheReviewersReportNotGitHubsRound(t *testing.T) {
 	t.Parallel()
 	for _, merged := range []bool{true, false} {
@@ -88,7 +90,7 @@ func TestAJoinOfWorkOnMainReadsTheReviewersReportNotGitHubsRound(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			pool, engine, _ := joinReportedAt(t, merged,
+			pool, engine, root := joinReportedAt(t, merged,
 				func(row *record.PhaseRow) {
 					row.HandoffCommit, row.HandoffRecord, row.HandoffVersion, row.Verdict, row.Summary = headTwo, "test-1", 1, "pass", "tested"
 					row.CompletedAt = stepClock
@@ -98,18 +100,27 @@ func TestAJoinOfWorkOnMainReadsTheReviewersReportNotGitHubsRound(t *testing.T) {
 					row.CompletedAt = stepClock
 					row.Decision = &record.ReviewDecision{State: "approved", Head: headTwo}
 				})
+			run := taskRoleRun(t, pool, engine, root.Key, defaultTask, claim.RoleReviewer)
 			applyRefusingNothing(t, pool, engine, aNote)
 			got := issuePhase(t, pool)
 			if !merged {
 				if got != phase.Accepting {
 					t.Fatalf("with #42 open, after the comment the issue is in %s, want accepting: GitHub decides the step and its approval passes the join", got)
 				}
+				wantDefects(t, pool, root.Key)
 				return
 			}
-			if got != phase.Implementing {
-				t.Fatalf("with #42 merged to main, after the comment the issue is in %s, want implementing: the reviewer's report, a fail, decides its step, "+
-					"and GitHub's approval does not pass it", got)
+			if got != phase.Accepting {
+				t.Fatalf("with #42 merged to main, after the comment the issue is in %s, want accepting: the reviewer's report, a fail of work on main, "+
+					"decides its step, returns nothing and goes on", got)
 			}
+			source := "record review-1"
+			if run.Entry.Entry == 0 {
+				source += ", no run of the step was open"
+			}
+			wantDefects(t, pool, root.Key, mergedDefect{kind: record.DefectKindDefect, role: claim.RoleReviewer, head: headTwo,
+				text: fmt.Sprintf("Step 4 (reviewer) of task default of %s failed task default, whose work is already on main, so no return can take it back. "+
+					"Its report (%s): the widget is wrong", root.Key, source)})
 		})
 	}
 }
