@@ -57,12 +57,14 @@ func (g *settleStartGuard) SettleStart(ctx context.Context, tx pgx.Tx, issue, ke
 // holds a start there (CHECK's S3OnMain item D, the copy's HandOffCarried site): the settle before a
 // start ends the runs of that place that are over, so one raised for a stale step's place at the
 // merge with nothing owed there would leave that rerun with no owe, no held start and no open run,
-// the lost-rerun stall. Of the engine's four sources only giveStarts' hand-off of an owed start can
-// raise one off the task's place: the rerun's start owed at the reviewer's place while the task
-// stands at its merge. The test drives that rerun (a dismissal at the merge) through the engine with
-// every SettleStart checked, and wants at least one raised off the task's place, each with its
-// start owed. Its plant, s3-d-plant.patch, has giveStarts also settle the place before the handed
-// one, where nothing is owed.
+// the lost-rerun stall. The one start off its task's place is a rerun's, owed at the reviewer's
+// place while the task stands at its merge; in Go its settle is startStep's, through the core's
+// carrier (StartRerunStep, startWith: an owed start is no hand-off). The test drives that rerun (a
+// dismissal at the merge) through the engine with every SettleStart checked, wants at least one
+// raised off the task's place, each with its start owed, and logs each with the function that
+// raised it. Its plant, s3-d-plant-startstep.patch, has startStep also settle the place before its
+// own, where nothing is owed; s3-d-plant.patch, the same in giveStarts, stays green, since no hand-off
+// starts the rerun.
 func TestNoSettleStartOffItsTasksPlaceWithoutAStartThere(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
