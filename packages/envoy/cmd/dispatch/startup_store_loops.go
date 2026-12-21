@@ -264,7 +264,8 @@ func (startup *startupState) startStoreLoops() {
 // boot with the store loops, a step-on process in serve once its readiness gate has opened. Each
 // pass begins with the partition ensure (store.EnsureTextTreePartition), which makes a missing
 // partition of this version or repairs a detach-pending one, and retention detaches and drops
-// partitions: DDL, which a step-on process runs none of before it is ready.
+// partitions: DDL that is the fill's own work, which a step-on process starts only once it is
+// ready.
 func (startup *startupState) startTextTreeFill() {
 	slog.Info(textTreeFillStartLine)
 	// Timer that stays.
@@ -273,8 +274,8 @@ func (startup *startupState) startTextTreeFill() {
 
 // startMeaningVectorIndexBuild starts the task that makes each project's meaning vector partition
 // and builds its HNSW index (api.RunMeaningVectorIndexBuild): a step-off boot with the store loops,
-// a step-on process in serve once its readiness gate has opened. Both are DDL, which a step-on
-// process runs none of before it is ready.
+// a step-on process in serve once its readiness gate has opened. Both are DDL and the task's own
+// work, which a step-on process starts only once it is ready.
 func (startup *startupState) startMeaningVectorIndexBuild() {
 	slog.Info(meaningVectorIndexBuildStartLine)
 	// Timer that stays.

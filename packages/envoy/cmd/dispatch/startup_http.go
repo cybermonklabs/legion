@@ -355,8 +355,8 @@ func (state *startupState) serve() {
 		// A step-on boot builds no search index before it is ready (openDatabase): where one is
 		// missing, the background build starts now.
 		state.startSearchIndexBuildOnceReady()
-		// The fill's partition ensure and its retention are DDL, which a step-on process runs none
-		// of before it is ready (startTextTreeFill).
+		// The fill's partition ensure and its retention are DDL and the fill's own work, which a
+		// step-on process starts only once it is ready (startTextTreeFill).
 		if !boot.TextTreeFillOff {
 			state.startTextTreeFill()
 		}
@@ -458,9 +458,9 @@ const announcerStartLine = "dispatch: starting the build announcer"
 // startAnnouncer starts the announcer (startup.Announcer.Run) on the process's context: a step-off
 // boot once it has registered, a step-on process in serve once its readiness gate has opened. Once
 // every live process serves this build, the announcer's pass makes the delivery rank cutover
-// (api.DeliveryRankCutover), which alters a column's default: DDL, which a step-on process runs
-// none of before it is ready. Nothing before the gate reads the announcer: /healthz, which
-// reports its fleet commit, answers 503 until the gate opens.
+// (api.DeliveryRankCutover), which alters a column's default: DDL that is the announcer's own
+// work, which a step-on process starts only once it is ready. Nothing before the gate reads the
+// announcer: /healthz, which reports its fleet commit, answers 503 until the gate opens.
 func (state *startupState) startAnnouncer() {
 	slog.Info(announcerStartLine)
 	// Timer that stays.

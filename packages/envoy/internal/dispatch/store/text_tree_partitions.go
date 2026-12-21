@@ -283,10 +283,11 @@ func (e *ensuredVersions) forget(version int) {
 // partition covering it (isNoTextTreePartition) - retention dropped it since - forgets the version,
 // makes the partition again and runs once more.
 //
-// It serves the request path's stores and the fill's, and never repairs a detach-pending partition:
-// where only such a partition covers version it returns at once with an error that names it, since
-// FINALIZE waits for every older snapshot in the database and would hold a connection of pool for as
-// long. envoy-dispatch migrate, a step-off boot and the fill pass repair it (EnsureTextTreePartition).
+// It serves every store of a tree, a request's, a row-writing loop's and the fill's, and never
+// repairs a detach-pending partition: where only such a partition covers version it returns at once
+// with an error that names it, since FINALIZE waits for every older snapshot in the database and
+// would hold a connection of pool for as long. envoy-dispatch migrate, a step-off boot and the fill
+// pass repair it (EnsureTextTreePartition).
 func InsertTextTrees(ctx context.Context, pool *Pool, version int, insert func(context.Context) error) error {
 	if err := ensureTextTreePartitionOnce(ctx, pool, version); err != nil {
 		return err
