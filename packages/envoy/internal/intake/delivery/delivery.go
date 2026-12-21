@@ -106,12 +106,6 @@ func Subject(identity Identity, attempt string) string {
 
 // Filter is the subject filter of route's durable: every attempt of every delivery of the route.
 func Filter(route Route) string {
-	switch route {
-	case GitHub:
-		return topology.IntakeGitHubSubjects
-	case Slack:
-		return topology.IntakeSlackSubjects
-	}
 	return bus.IntakeDeliverySubjects + "." + string(route) + ".>"
 }
 

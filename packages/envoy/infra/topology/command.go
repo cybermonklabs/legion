@@ -122,15 +122,14 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, geten
 	if flags.NArg() > 0 {
 		return usage("it takes no words after its flags")
 	}
+	googleAudience = strings.TrimSpace(googleAudience)
 	credentials := 0
-	flags.Visit(func(f *flag.Flag) {
-		switch f.Name {
-		case "token-file", "seed-file", "google-audience":
+	for _, value := range [...]string{*tokenFile, *seedFile, googleAudience} {
+		if value != "" {
 			credentials++
 		}
-	})
-	googleAudience = strings.TrimSpace(googleAudience)
-	if credentials != 1 || (*tokenFile == "" && *seedFile == "" && googleAudience == "") {
+	}
+	if credentials != 1 {
 		if word == "apply" {
 			return usage("exactly one of --token-file, --seed-file and --google-audience is required")
 		}

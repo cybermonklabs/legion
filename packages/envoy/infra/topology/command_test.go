@@ -574,6 +574,29 @@ func TestTopologyRefusesTwoCredentialsOrNone(t *testing.T) {
 	}
 }
 
+func TestTopologyTreatsBlankCredentialFlagsAsUnset(t *testing.T) {
+	for _, word := range []string{"apply", "check"} {
+		for _, args := range [][]string{
+			{"--token-file", "token", "--seed-file="},
+			{"--seed-file", "seed", "--token-file="},
+		} {
+			t.Run(word+"/"+args[0], func(t *testing.T) {
+				var stdout, stderr bytes.Buffer
+				// No server is supplied: the command must get past credential selection,
+				// without reading a file or dialing a server.
+				require.Equal(t, 2, run(t.Context(), append([]string{word}, args...), "", &stdout, &stderr))
+				require.Contains(t, stderr.String(), "--servers is required")
+			})
+		}
+	}
+	t.Run("apply/blank Google audience", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		args := []string{"apply", "--token-file", "token", "--google-audience", " "}
+		require.Equal(t, 2, run(t.Context(), args, "", &stdout, &stderr))
+		require.Contains(t, stderr.String(), "--servers is required")
+	})
+}
+
 // --placement-wait is apply's alone and never negative: either word refuses a value it cannot take
 // as a usage error, before it connects or reads its credential.
 func TestTopologyRefusesAPlacementWaitItCannotTake(t *testing.T) {
