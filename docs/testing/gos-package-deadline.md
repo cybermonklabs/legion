@@ -10,7 +10,7 @@ go test -timeout 20m ./internal/dispatch/api
 
 A Legion issue pod does not run that whole package: the shared issue prompt (`packages/daemon/internal/prompts/roles/pod.md`) says what the pod runs and where the rest goes.
 
-CI runs that package under `-race` as three test targets in the `test-arm64` legs, `api_test`, `api_group1_test` and `api_group2_test`, each with a hard deadline of 900 seconds (`deadline = 900` in `packages/envoy/internal/dispatch/api/BUILD.bazel`);
+CI runs that package under `-race` as one race binary in eight shards in the `test-arm64` legs, `api_test` and `api_test_shard_2` to `api_test_shard_8`, each with a hard deadline of 900 seconds (`deadline = 900` in `packages/envoy/internal/dispatch/api/BUILD.bazel`);
 its source-guard tests run by name in a target of their own, `api_source_guards_test`, in the same legs, as the store's bookkeeping guard runs in `store_source_guards_test`.
 `docs` runs under `-race` as three test targets in the same legs, `docs_test`, `docs_group1_test` and `docs_group2_test`, each with a hard deadline of 3,600 seconds (`deadline = 3600` in `packages/envoy/internal/dispatch/docs/BUILD.bazel`).
 A command that runs one of its tests by name (`-run`) needs no deadline of its own.

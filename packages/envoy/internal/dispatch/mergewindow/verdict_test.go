@@ -224,7 +224,11 @@ func (r *verdictRig) endStaging(t *testing.T, id uuid.UUID, verdict mergebot.Sta
 // there); a member of a group in flight holds at any rank; a ready pull request of lower rank holds
 // nothing of higher rank; a pull request whose rank was not read is unread, which the bot does not
 // take; and a pull request whose results could not be read leaves a lower one that conflicts with
-// it not judged rather than free.
+// it not judged rather than free. R11's cases move a held pull request's issue to position 0 of the
+// board (moveToTop): the next decision frees it of a ready pull request of higher rank, a member of
+// a group in flight still holds it, and it and an unfinished prerequisite of its issue, which then
+// share one effective rank, hold nothing for each other outside a group in flight (INFRA-6648's
+// R3), while that prerequisite's pull request, as a member of a group in flight, still holds it.
 func TestMergeWindowVerdictForEveryPullRequest(t *testing.T) {
 	t.Parallel()
 
@@ -367,6 +371,96 @@ func TestMergeWindowVerdictForEveryPullRequest(t *testing.T) {
 				t.Fatalf("the bot takes #%d, whose rank was not read: %+v", n, ready)
 			}
 		}
+	})
+
+	// R11: a person who wants a held pull request merged moves its issue to position 0 of the
+	// board. The move alone, with no read of GitHub, makes the next pass decide again, and no ready
+	// pull request outranks position 0, so the hold of #1 (ACME-1, A) on #2 (ACME-2, M) ends, and #2
+	// holds #1 in turn.
+	t.Run("a held pull request whose issue moves to position 0 is free at the next decision", func(t *testing.T) {
+		t.Parallel()
+		r := newVerdictRig(t)
+		r.issue("ACME-1", "ACME", 1, "A")
+		r.issue("ACME-2", "ACME", 2, "M")
+		r.open(1, "ACME-1", true, "s.txt")
+		r.open(2, "ACME-2", true, "s.txt")
+		r.pass(true)
+		r.requireHeld(t, "before the move", 2, 1)
+		move := moveToTop(t, r, "ACME-2")
+		r.pass(false)
+		r.requireFree(t, "after ACME-2 moved to position 0", 2)
+		r.requireHeld(t, "after ACME-2 moved to position 0", 1, 2)
+		requireJournalled(t, r, "rank", fmt.Sprint(move), 2)
+	})
+
+	// R11 and R12: a member of a group in flight holds at any rank. #1 (ACME-1, B) is one, above #2
+	// (ACME-2, M), and the ready #3 (ACME-3, A) also holds #2. Once ACME-2 moves to position 0, #3's
+	// hold ends, and #1, now below #2, still holds it.
+	t.Run("a held pull request whose issue moves to position 0 stays held by a member of a group in flight", func(t *testing.T) {
+		t.Parallel()
+		r := newVerdictRig(t)
+		r.issue("ACME-1", "ACME", 1, "B")
+		r.issue("ACME-2", "ACME", 2, "M")
+		r.issue("ACME-3", "ACME", 1, "A")
+		member := r.open(1, "ACME-1", true, "s.txt")
+		r.open(2, "ACME-2", true, "s.txt", "t.txt")
+		r.open(3, "ACME-3", true, "t.txt")
+		r.startStaging(t, mergebot.Member{Number: 1, Head: member})
+		r.pass(true)
+		r.requireHeld(t, "before the move", 2, 1, 3)
+		move := moveToTop(t, r, "ACME-2")
+		r.pass(false)
+		r.requireHeld(t, "after ACME-2 moved to position 0", 2, 1)
+		requireJournalled(t, r, "rank", fmt.Sprint(move), 2)
+	})
+
+	// INFRA-6648's R3 (dispatch://INFRA-6648/spec#b-r-merge): an unfinished prerequisite inherits
+	// the effective rank of each issue it blocks, and a hold by rank compares effective ranks alone,
+	// so outside a group in flight an issue at position 0 and its unfinished prerequisite share one
+	// rank and hold nothing for each other. #1 (ACME-1, B), an unfinished prerequisite of ACME-2 and
+	// in no group, holds #2 (ACME-2, M) by its own rank, and the ready #3 (ACME-3, A) holds #2 too.
+	// Once ACME-2 moves to position 0, #1 inherits that rank: neither of #1 and #2 holds the other,
+	// and #2 holds #3.
+	t.Run("a pull request whose issue moves to position 0 and one of an unfinished prerequisite of its issue hold nothing for each other", func(t *testing.T) {
+		t.Parallel()
+		r := newVerdictRig(t)
+		r.issue("ACME-1", "ACME", 1, "B")
+		r.issue("ACME-2", "ACME", 2, "M")
+		r.issue("ACME-3", "ACME", 1, "A")
+		r.h.BlockedBy("ACME-2", "ACME-1")
+		r.open(1, "ACME-1", true, "s.txt")
+		r.open(2, "ACME-2", true, "s.txt", "t.txt")
+		r.open(3, "ACME-3", true, "t.txt")
+		r.pass(true)
+		r.requireHeld(t, "before the move", 2, 1, 3)
+		move := moveToTop(t, r, "ACME-2")
+		r.pass(false)
+		r.requireFree(t, "after ACME-2 moved to position 0", 2)
+		r.requireFree(t, "after ACME-2 moved to position 0", 1)
+		r.requireHeld(t, "after ACME-2 moved to position 0", 3, 2)
+		requireJournalled(t, r, "rank", fmt.Sprint(move), 2)
+	})
+
+	// R11 and R12: an issue at position 0 and its unfinished prerequisite hold nothing for each
+	// other only outside a group in flight; a member of one holds at any rank, a shared one
+	// included. #1 (ACME-1, B), an unfinished prerequisite of ACME-2, is a member of a group in
+	// flight and holds #2 (ACME-2, M). Once ACME-2 moves to position 0, #1 inherits that rank and
+	// still holds #2.
+	t.Run("a pull request whose issue moves to position 0 stays held by a member of a group in flight of an unfinished prerequisite of its issue", func(t *testing.T) {
+		t.Parallel()
+		r := newVerdictRig(t)
+		r.issue("ACME-1", "ACME", 1, "B")
+		r.issue("ACME-2", "ACME", 2, "M")
+		r.h.BlockedBy("ACME-2", "ACME-1")
+		member := r.open(1, "ACME-1", true, "s.txt")
+		r.open(2, "ACME-2", true, "s.txt")
+		r.startStaging(t, mergebot.Member{Number: 1, Head: member})
+		r.pass(true)
+		r.requireHeld(t, "before the move", 2, 1)
+		move := moveToTop(t, r, "ACME-2")
+		r.pass(false)
+		r.requireHeld(t, "after ACME-2 moved to position 0", 2, 1)
+		requireJournalled(t, r, "rank", fmt.Sprint(move), 2)
 	})
 }
 
@@ -521,6 +615,40 @@ func appendIssueEvent(t *testing.T, r *verdictRig, issue, kind string) int64 {
 		values ($1, (select coalesce(max(seq), 0) + 1 from events where issue_key = $1), $2, '{"kind":"system","id":"verdict-test"}', jsonb_build_object('issue', $1::text), false)
 		returning id`, issue, kind).Scan(&id); err != nil {
 		t.Fatalf("append %s to %s: %v", kind, issue, err)
+	}
+	return id
+}
+
+// moveToTop moves issue to position 0 of the board, as a person's board move does (R11). In one
+// transaction it writes the issue a board rank below every other issue's in byte order, the order
+// the delivery rank compares (deliveryrank.Compare), and appends the issue.updated event that names
+// its rank as changed, which journals a rank change for each pull request of the issue. It answers
+// the event's id.
+func moveToTop(t *testing.T, r *verdictRig, issue string) int64 {
+	t.Helper()
+	const top = "0" // below each board rank the cases write, which starts with a capital letter
+	var id int64
+	if err := pgx.BeginFunc(t.Context(), r.h.Store.Pool, func(tx pgx.Tx) error {
+		moved, err := tx.Exec(t.Context(), `update issues set rank = $2 where key = $1`, issue, top)
+		if err != nil {
+			return err
+		}
+		if moved.RowsAffected() != 1 {
+			return fmt.Errorf("no issue %s", issue)
+		}
+		var above int
+		if err := tx.QueryRow(t.Context(), `select count(*) from issues where key <> $1 and rank collate "C" <= $2`, issue, top).Scan(&above); err != nil {
+			return err
+		}
+		if above != 0 {
+			return fmt.Errorf("%d other issues are at or above board rank %q", above, top)
+		}
+		return tx.QueryRow(t.Context(), `insert into events (issue_key, seq, type, actor, payload, notify)
+			values ($1, (select coalesce(max(seq), 0) + 1 from events where issue_key = $1), 'issue.updated', '{"kind":"system","id":"verdict-test"}',
+				jsonb_build_object('issue', $1::text, 'changed', jsonb_build_array('rank')), false)
+			returning id`, issue).Scan(&id)
+	}); err != nil {
+		t.Fatalf("move %s to position 0 of the board: %v", issue, err)
 	}
 	return id
 }

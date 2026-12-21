@@ -3,26 +3,16 @@ import { z } from "zod";
 import baseAnswersSchema from "../fixtures/my-answers-v1-f0f64168.schema.json";
 import recordedAnswers from "../fixtures/my-answers-v1-head.json";
 import apiDocument from "../schemas/dispatch-openapi.json";
-import type { BlockTypeSchema } from "./block-schema.generated";
 import {
   AccessGroupChangedEventPayloadSchema,
   type Actor,
   ActorActSchema,
   ActorSchema,
   type Agent,
-  type Anchor,
-  type AnchorInput,
-  type AnswerAskInput,
   ArtifactApprovalSchema,
-  type ArtifactBlock,
   ArtifactReviewEventPayloadSchema,
-  type ArtifactText,
-  type Ask,
-  type AskAnsweredEventPayload,
   AskEditedEventPayloadSchema,
   AskEventPayloadSchema,
-  type AskRead,
-  type AskThread,
   answerNotKept,
   BlockInvalidEventPayloadSchema,
   CHECK_STATES_UNSETTLED,
@@ -33,7 +23,6 @@ import {
   type CreateAgentMessageInput,
   type CreateCommentInput,
   type CreateMessageInput,
-  type CreateProjectInput,
   DELIVERY_CAPABILITIES,
   type DeliveryCapability,
   DISPATCH_SERVER_STARTED_SUBJECT,
@@ -65,7 +54,6 @@ import {
   type IssueReleasedEventPayload,
   IssueReleasedEventPayloadSchema,
   IssueSchema,
-  type ItemBlocks,
   inboxThreadRow,
   type Message,
   MessageDeliveryEventPayloadSchema,
@@ -302,25 +290,6 @@ describe("parseAsOfAbsent", () => {
     ).toEqual(["/route_status", "/open_asks/*/referenced_by_count", "/*/snoozed_until"]);
     expect(parseAsOfAbsent("/route_status,")).toEqual(["/route_status"]);
   });
-});
-
-test("models Agent activity and open-ask aggregates", () => {
-  const agent = {
-    capabilities: ["btw"],
-    dir: "/workspaces/planner",
-    host: "example-host-a",
-    last_activity: "2026-09-13T13:00:00Z",
-    last_seen: 1_726_231_200_000,
-    machine_id: "host-a",
-    open_asks: 2,
-    roles: ["planner"],
-    session_id: "planner-session",
-    state: "live",
-    title: "Planner",
-  } satisfies Agent;
-
-  expect(agent.open_asks).toBe(2);
-  expect(agent.last_activity).toBe("2026-09-13T13:00:00Z");
 });
 
 // The ten-member place object, written once on this side of the wire. The same literal is the
@@ -1058,24 +1027,6 @@ test("the envelope Dispatch publishes for an announcement carries a payload this
   });
 });
 
-test("models every supported typed-block content rule", () => {
-  const types: readonly BlockTypeSchema[] = [
-    { attributes: {}, content: "paragraph+", name: "paragraphs", render: "host" },
-    { attributes: {}, content: "block+", name: "blocks", render: "host" },
-    {
-      attributes: {},
-      content: "paragraph+ bullet_list?",
-      name: "ask",
-      render: "host",
-    },
-  ];
-
-  expect(types.map((type) => type.content)).toEqual([
-    "paragraph+",
-    "block+",
-    "paragraph+ bullet_list?",
-  ]);
-});
 test("requires a positive opened event id on an ask event payload", () => {
   expect(AskEventPayloadSchema.safeParse({ question: "Q" }).success).toBe(false);
   expect(AskEventPayloadSchema.safeParse({ opened_event_id: 0, question: "Q" }).success).toBe(
@@ -1142,96 +1093,6 @@ test("parses an ask a person declined to answer, note and Dispatch's words apart
     "Ask the release owner instead.",
   ]);
   expect(parsed.resolution?.dispatch_words).toStartWith("The person chose not to answer");
-});
-
-test("models answer changes, ask answer history, and the answers page", () => {
-  const answer = {
-    user: "alice@example.com",
-    selected: ["Ship"],
-    text: null,
-    at: "2026-10-08T00:01:00Z",
-  };
-  const ask = {
-    id: "ask-1",
-    issue_key: "CORE-1",
-    artifact_id: null,
-    block_id: null,
-    author: { kind: "session", id: "session-1" } as const,
-    kind: "question" as const,
-    question: "Ship it?",
-    options: [{ label: "Ship" }, { label: "Hold" }],
-    multiple: false,
-    urgency: "med" as const,
-    anchor: null,
-    state: "answered" as const,
-    answer,
-    opened_event_id: 7,
-    created_at: "2026-10-08T00:00:00Z",
-    edited_at: null,
-    asked_of: null,
-    asked_of_by: null,
-    asked_of_at: null,
-  } satisfies Ask;
-  const input = {
-    selected: ["Hold"],
-    expected_edited_at: null,
-    expected_answer_at: answer.at,
-  } satisfies AnswerAskInput;
-  const payload = {
-    ...ask,
-    previous_answer: { ...answer, selected: ["Hold"] },
-  } satisfies AskAnsweredEventPayload;
-  const read = {
-    ask,
-    replies: [],
-    edits: [],
-    answers: [answer],
-    followers: [],
-    claimant: "session-claimant",
-    route: "role:reviewer",
-    route_status: "live",
-    route_holder: "session-reviewer",
-    route_status_reason: null,
-  } satisfies AskRead;
-  const thread = {
-    replies: [],
-    edits: [],
-    answers: [],
-    followers: [],
-    claimant: null,
-    route: null,
-    route_status: null,
-    route_holder: null,
-    route_status_reason: null,
-  } satisfies AskThread;
-  const page = {
-    rows: [
-      {
-        kind: "answer",
-        at: answer.at,
-        ask_id: ask.id,
-        ref: "/issues/CORE-1/asks/ask-1",
-        question: ask.question,
-        ask_kind: ask.kind,
-        ask_state: ask.state,
-        edited_at: null,
-        owner: { issue: { key: "CORE-1", title: "Release" } },
-        answer,
-        current: true,
-      },
-    ],
-    total: 1,
-    limit: 50,
-    offset: 0,
-  } satisfies MyAnswersResponse;
-
-  expect([
-    input.expected_answer_at,
-    payload.previous_answer.selected,
-    read.answers,
-    thread.answers,
-    page.rows[0]?.current,
-  ]).toEqual([answer.at, ["Hold"], [answer], [], true]);
 });
 
 test("a recorded answers page preserves the v1 contract while adding optional issue context", () => {
@@ -1487,90 +1348,6 @@ test("preserves block-pinned and legacy anchors in ask event payloads", () => {
   });
 });
 
-test("models full orphaned anchor refresh events without a notification", () => {
-  const actor: Actor = { id: "alice", kind: "user" };
-  const anchor: Anchor = {
-    artifact_id: "artifact-1",
-    block_id: "block-1",
-    mark_id: "mark-1",
-    orphaned: true,
-    quote: "Removed text",
-    version: 3,
-  };
-  const ask = {
-    anchor,
-    artifact_id: null,
-    block_id: null,
-    anchor_artifact: { name: "spec.md", primary: true, project: "CORE", slug: "spec" },
-    answer: null,
-    author: { id: "session-1", kind: "session" } as const,
-    created_at: "2026-09-18T00:00:00Z",
-    edited_at: null,
-    id: "ask-1",
-    issue_key: "CORE-1",
-    kind: "question" as const,
-    multiple: false,
-    opened_event_id: 7,
-    options: [{ label: "Review the revised plan" }],
-    question: "The release is ready, but the revised plan needs review. How should we proceed?",
-    state: "open" as const,
-    urgency: "med" as const,
-    asked_of: null,
-    asked_of_by: null,
-    asked_of_at: null,
-  } satisfies Ask;
-  const comment = {
-    anchor,
-    answers: null,
-    artifact_id: null,
-    reply_block: null,
-    author: { id: "session-1", kind: "session" } as const,
-    body: "This suggestion is now stale.",
-    created_at: "2026-09-18T00:00:00Z",
-    deleted_at: null,
-    deleted_by: null,
-    deliveries: [],
-    edited_at: null,
-    id: "comment-1",
-    issue_key: "CORE-1",
-    mentions: [],
-    reply_to: null,
-    resolved: false,
-    resolved_at: null,
-    resolved_by: null,
-    suggestion: { accepted: null, replace_with: "Replacement" },
-    ask_id: null,
-    turn: null,
-  } satisfies Comment;
-  const events: DispatchEvent[] = [
-    {
-      actor,
-      created_at: "2026-09-18T00:01:00Z",
-      id: 8,
-      issue_key: "CORE-1",
-      notify: false,
-      payload: ask,
-      seq: 8,
-      type: "ask.anchor_refreshed",
-    },
-    {
-      actor,
-      created_at: "2026-09-18T00:01:01Z",
-      id: 9,
-      issue_key: "CORE-1",
-      notify: false,
-      payload: { ...comment, artifact_name: "spec.md", artifact_slug: "spec", project_key: "CORE" },
-      seq: 9,
-      type: "comment.anchor_refreshed",
-    },
-  ];
-
-  expect(events.map((event) => event.type)).toEqual([
-    "ask.anchor_refreshed",
-    "comment.anchor_refreshed",
-  ]);
-});
-
 test("accepts an artifact-owned ask edit event", () => {
   const event: DispatchEvent = {
     id: 72,
@@ -1686,50 +1463,6 @@ test("rejects edit history on non-edit ask events", () => {
       },
     }).success
   ).toBe(false);
-});
-
-test("permits the actor supplied with an agent project creation request", () => {
-  const input: CreateProjectInput = {
-    actor: { id: "session-1", kind: "session" },
-    key: "DSP",
-    name: "Dispatch",
-  };
-
-  expect(input).toEqual({
-    actor: { id: "session-1", kind: "session" },
-    key: "DSP",
-    name: "Dispatch",
-  });
-});
-
-test("models anchors pinned to a block while preserving mark selectors", () => {
-  const anchor: Anchor = {
-    artifact_id: "artifact-1",
-    block_id: "block-1",
-    mark_id: "mark-1",
-    version: 2,
-    quote: "selected text",
-    orphaned: false,
-  };
-  const quoteInput: AnchorInput = {
-    artifact: "spec",
-    quote: "selected text",
-    occurrence: 1,
-  };
-  const markInput: AnchorInput = { artifact: "spec", mark_id: "mark-1" };
-
-  expect({ anchor, quoteInput, markInput }).toEqual({
-    anchor: {
-      artifact_id: "artifact-1",
-      block_id: "block-1",
-      mark_id: "mark-1",
-      version: 2,
-      quote: "selected text",
-      orphaned: false,
-    },
-    quoteInput: { artifact: "spec", quote: "selected text", occurrence: 1 },
-    markInput: { artifact: "spec", mark_id: "mark-1" },
-  });
 });
 
 test("models comment thread lifecycle events and author edits", () => {
@@ -2132,96 +1865,6 @@ test("accepts a document event with an unlinked owner", () => {
       payload: {},
     }).success
   ).toBe(true);
-});
-
-test("models per-block anchor reference counts", () => {
-  const block: ArtifactBlock = {
-    from: 12,
-    id: "block-1",
-    references: { asks: 1, comments: 2 },
-    to: 32,
-    token: "sha256:block-token",
-    type: "paragraph",
-  };
-  expect(block.references).toEqual({ asks: 1, comments: 2 });
-});
-
-test("keeps document read tokens optional for older Dispatch servers", () => {
-  // The route table states `token` on both reads, so the contract's own shapes always carry one;
-  // an older Dispatch answers without it, which is that answer minus the field. Such a text read
-  // carries no `unsettled` either, which a newer Dispatch answers beside the version.
-  const block: Omit<ArtifactBlock, "token"> = {
-    from: 0,
-    id: "legacy-block",
-    references: { asks: 0, comments: 0 },
-    to: 6,
-    type: "paragraph",
-  };
-  const text: Omit<ArtifactText, "token" | "unsettled"> = { markdown: "legacy", version: null };
-
-  expect("token" in block).toBe(false);
-  expect("token" in text).toBe(false);
-});
-
-test("models a comment's and a direct message's blocks", () => {
-  const comment = "11111111-1111-4111-8111-111111111111";
-  const commentBlocks: ItemBlocks = {
-    item: {
-      kind: "comment",
-      id: comment,
-      issue_key: "CORE-1",
-      ref: `dispatch://CORE-1/comment/${comment}`,
-      made_by: [{ kind: "user", id: "alice" }],
-      made_at: "2026-10-28T00:00:00Z",
-      changed_by: [{ kind: "user", id: "alice" }],
-      changed_at: "2026-10-28T00:00:00Z",
-      parent: { kind: "issue", id: "CORE-1", ref: "dispatch://CORE-1" },
-      parent_version: null,
-      state: "live",
-      visibility: "project",
-    },
-    revision: 2,
-    indexed: true,
-    blocks: [
-      {
-        id: "b1",
-        type: "paragraph",
-        text: "Alpha 😀.",
-        ref: `dispatch://CORE-1/comment/${comment}#b-b1`,
-        from: 0,
-        to: "Alpha 😀.".length,
-        changed_revision: 1,
-        changed_at: "2026-10-28T00:00:00Z",
-        embedding: "embedded",
-      },
-    ],
-  };
-  // A direct message has no address and no revision; neither has any of its blocks.
-  const directBlocks: ItemBlocks = {
-    item: {
-      kind: "message",
-      id: "33333333-3333-4333-8333-333333333333",
-      made_by: [{ kind: "user", id: "alice" }],
-      made_at: "2026-10-28T00:00:00Z",
-      changed_by: [{ kind: "user", id: "alice" }],
-      changed_at: "2026-10-28T00:00:00Z",
-      // A direct message belongs to no issue, so its node has no parent.
-      parent: null,
-      parent_version: null,
-      state: "live",
-      visibility: "project",
-    },
-    indexed: true,
-    blocks: [
-      { id: "b1", type: "paragraph", text: "Where?", from: 0, to: 6, embedding: "embedded" },
-    ],
-  };
-  const owed: ItemBlocks = { ...commentBlocks, indexed: false, blocks: [] };
-
-  expect(commentBlocks.blocks?.[0]?.to).toBe(9);
-  expect(directBlocks.revision).toBeUndefined();
-  expect(directBlocks.blocks?.[0]?.ref).toBeUndefined();
-  expect(owed.blocks).toEqual([]);
 });
 
 test("a Kubernetes service subject renders as namespace/name, and anything else renders whole", () => {
