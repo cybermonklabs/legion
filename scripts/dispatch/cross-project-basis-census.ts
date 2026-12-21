@@ -11,7 +11,7 @@ import {
 } from "../../packages/envoy-client/src/session-settings";
 import { fetchIssueEvents, get, ISSUE_CONCURRENCY } from "./ask-census.ts";
 
-/** The first line of the message the daemon posts on a root whose design gate step an ancestor's
+/** The first line of the notice the daemon posts on a root whose design gate step an ancestor's
  * approval opened: `basisOpenedLine` in `packages/daemon/internal/workflow/gate_basis.go`. */
 const OPENED_LINE = "Design gate opened on an ancestor's approval.";
 
@@ -40,7 +40,7 @@ interface LogPayload {
   readonly parent?: string | null;
   readonly status?: string;
   readonly primary_artifact_id?: string;
-  /** The ask an ask.* event carries, or the message a message.created carries. */
+  /** The ask an ask.* event carries, or the post a comment.created or message.created carries. */
   readonly id?: string;
   /** An ask's kind (`approval` for an approval request), or a review's (`person`). */
   readonly kind?: string;
@@ -59,7 +59,7 @@ interface LogPayload {
     readonly id?: string;
     readonly versions?: readonly { readonly number?: number }[];
   };
-  /** A message's text. */
+  /** A post's text. */
   readonly body?: string;
 }
 
@@ -132,8 +132,9 @@ interface CrossProjectAsk {
   readonly ancestorVersion: number;
 }
 
-/** A message in basisOpenedMessage's format on an issue, naming the ancestor whose approval opened
- * the issue's step. */
+/** A post in basisOpenedMessage's format on an issue, naming the ancestor whose approval opened
+ * the issue's step. `message` is the post's id: the comment the daemon posts, or the message a
+ * daemon before comments posted. */
 interface GateOpening {
   readonly issue: string;
   readonly message: string;
@@ -456,10 +457,11 @@ function crossProjectAsks(events: readonly LogEvent[], lookups: CensusLookups): 
   return firstOpenings(events, lookups).flatMap((event) => askRow(event, lookups) ?? []);
 }
 
-/** A message in basisOpenedMessage's format: its first line, and the ancestor its line names. */
+/** A post in basisOpenedMessage's format: its first line, and the ancestor its line names. */
 function openingOf(event: LogEvent): GateOpening | undefined {
   const { body, id } = event.payload;
-  if (event.type !== "message.created" || event.issue_key === null) return undefined;
+  if (event.type !== "comment.created" && event.type !== "message.created") return undefined;
+  if (event.issue_key === null) return undefined;
   if (typeof body !== "string" || id === undefined) return undefined;
   const lines = body.split("\n");
   if (lines[0] !== OPENED_LINE) return undefined;
@@ -473,8 +475,8 @@ function openingOf(event: LogEvent): GateOpening | undefined {
 }
 
 /**
- * Each message among `events` whose first line is exactly `OPENED_LINE` and whose line
- * `- The ancestor is KEY.` names an issue of another project than the one the message is on.
+ * Each post among `events` whose first line is exactly `OPENED_LINE` and whose line
+ * `- The ancestor is KEY.` names an issue of another project than the one the post is on.
  */
 function gateOpenings(events: readonly LogEvent[]): GateOpening[] {
   return events.flatMap((event) => {

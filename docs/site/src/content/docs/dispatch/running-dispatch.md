@@ -363,8 +363,9 @@ with Docker, Bun, and Go installed:
    A migration creates each of the three extensions.
    A server must load `pg_textsearch` in `shared_preload_libraries`, or its migration fails and the boot says so.
    On Cloud SQL, the database flag `cloudsql.enable_pg_textsearch` loads it, which restarts the instance.
+   The server also starts with `-c max_prepared_transactions=10`, since Dispatch's event horizon tests prepare transactions.
    A `dispatch-pg` made from another image or PostgreSQL major is refused, with the commands that dump its databases and restore them into a new container on the right one.
-   So is one whose server does not preload both `pg_stat_statements` and `pg_textsearch`, a stopped one created without `-c pg_textsearch.compress_segments=off`, which the script does not start, and a running one whose server reports `pg_textsearch.compress_segments` as anything but `off`: pg_textsearch 1.5.1 cannot read a compressed posting block near a segment's end.
+   So is one whose server does not preload both `pg_stat_statements` and `pg_textsearch` or reports `max_prepared_transactions` below 10, a stopped one created without `-c pg_textsearch.compress_segments=off`, which the script does not start, and a running one whose server reports `pg_textsearch.compress_segments` as anything but `off`: pg_textsearch 1.5.1 cannot read a compressed posting block near a segment's end.
 
 2. Build the web app:
 
@@ -454,9 +455,18 @@ An `anthropic` group's `_ENDPOINT` is https, or http to a host inside the cluste
 The group is unset by default.
 A group set in part, a setting its kind does not read, and an http endpoint outside the cluster stop Dispatch from starting, naming the setting.
 
-The [shared pacer](/legion/dispatch/server/rewrite-and-define/#one-pacer-per-deployment) owns the quota, per-call charge and boot-refusal rules for Rewrite, Define and the answerer.
+The [shared pacer](/legion/dispatch/server/rewrite-and-define/#one-pacer-per-deployment) owns the quota, per-call charge and boot-refusal rules for Rewrite, Define and the command bar's card.
 
 The full list of settings is in [Configuration](/legion/dispatch/reference/configuration/), and [Rewrite and Define](/legion/dispatch/server/rewrite-and-define/) says what each part does.
+
+## The command bar's card
+
+The command bar's card answers a question from what Dispatch holds ([Answering a question](/legion/dispatch/server/answering-a-question/)).
+It is off until you set its model group, `DISPATCH_COMMAND_BAR_MODEL_*`, and on whenever it is set.
+Its `_KIND` is `anthropic` alone, and it takes `_ENDPOINT`, `_DEPLOYMENT`, `_KEY_FILE` and `_TOKENS_PER_MINUTE`.
+Its `_ENDPOINT` is https, or http to a host inside the cluster (localhost, a loopback address, or a Service name ending `.svc` or `.cluster.local`), since each call carries the group's key.
+The group is unset by default.
+A group set in part, a kind other than `anthropic`, an http endpoint outside the cluster, and a `_TOKENS_PER_MINUTE` at or below the least charge of one call stop Dispatch from starting, naming the setting.
 
 ## Health check
 
@@ -1207,8 +1217,11 @@ moment may land twice. Rolling back to a build whose keyed layer passes a caller
 resolve on to the handler, rather than answering that caller itself, brings the double write back
 too, for as long as that build serves: a `dispatch` command that sends a failed write again
 without reading `/healthz` can have that build run it once with no key and again under its key.
-Once your sessions run such a command, do not roll Dispatch back past `b1c42d1d7d` (the first
-build whose keyed layer answers that caller itself, cybermonklabs/legion#4350); fix forward instead.
+Do not roll Dispatch back past `91be99d7ce57`, the rollback floor and the first build with
+`/api/v2`; it carries `b1c42d1d7d`, the first build whose keyed layer answers that caller itself
+(cybermonklabs/legion#4350). The database refuses the dashboard publish and the registration of a
+build before `dca0357eb`, which has no owner lock protocol. A build from `dca0357eb` up to the floor
+is admitted, and only the floor keeps it out; fix forward instead.
 Once a later release has dropped the broadcast send's old key table (migration `0141`),
 rolling back past this version also stops broadcasts: the earlier version's broadcast send reads and
 writes that table, so every broadcast send fails while the rest of that version keeps working. A tab opened

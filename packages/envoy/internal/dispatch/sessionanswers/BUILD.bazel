@@ -9,6 +9,7 @@ MEASUREMENTS = ["TestStatementTimings"]
 go_library(
     name = "sessionanswers",
     srcs = [
+        "changes.go",
         "commands.go",
         "latency.go",
         "pause.go",
@@ -22,6 +23,7 @@ go_library(
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",
+        "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
@@ -31,6 +33,7 @@ go_test(
     srcs = [
         "answers_by_destination_test.go",
         "answers_fixture_test.go",
+        "changes_test.go",
         "latency_test.go",
         "main_query_test.go",
         "parallel_rule_test.go",
