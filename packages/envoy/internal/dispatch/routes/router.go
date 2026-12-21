@@ -1393,6 +1393,8 @@ func contentType(path string) string {
 		return "image/png"
 	case ".json":
 		return "application/json; charset=utf-8"
+	case ".webmanifest":
+		return "application/manifest+json"
 	case ".woff2":
 		// The typeface the dashboard ships (packages/dispatch/web/src/fonts/inter).
 		return "font/woff2"

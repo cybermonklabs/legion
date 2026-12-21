@@ -78,6 +78,7 @@ go_test(
         "rum_test.go",
         "served_origins_base_test.go",
         "served_origins_test.go",
+        "session_expiry_test.go",
         "unreadable_key_set_test.go",
         "whoami_test.go",
     ],

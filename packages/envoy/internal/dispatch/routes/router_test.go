@@ -1618,6 +1618,7 @@ func TestStaticHandlerCacheControl(t *testing.T) {
 	for name, body := range map[string]string{
 		"index.html":              "<!doctype html>",
 		"favicon.svg":             "<svg/>",
+		"manifest.webmanifest":    `{"name":"Dispatch"}`,
 		"THIRD_PARTY_NOTICES.txt": "notices",
 		"assets/index-abc123.js":  "console.log(1)",
 		"assets/index-abc123.css": "body{}",
@@ -1645,6 +1646,7 @@ func TestStaticHandlerCacheControl(t *testing.T) {
 		{path: "/assets/index-abc123.css", status: http.StatusOK, cacheControl: assetCacheControl},
 		{path: "/assets/index-missing.js", status: http.StatusNotFound, cacheControl: ""},
 		{path: "/favicon.svg", status: http.StatusOK, cacheControl: ""},
+		{path: "/manifest.webmanifest", status: http.StatusOK, contentType: "application/manifest+json"},
 		{path: "/THIRD_PARTY_NOTICES.txt", status: http.StatusOK, cacheControl: "", contentType: "text/plain; charset=utf-8"},
 		{path: "/assets/agent-abc123.png", status: http.StatusOK, cacheControl: assetCacheControl, contentType: "image/png"},
 		{path: "/assets/inter-abc.woff2", status: http.StatusOK, cacheControl: assetCacheControl, contentType: "font/woff2"},
