@@ -105,7 +105,7 @@ type pair struct {
 }
 
 // qNotJudgedOnP is the failure Q gets while P's queue place is unread and their changes conflict.
-func (x *pair) qNotJudgedOnP() write { return create(x.q, "neutral", "Not judged: the queue of #1") }
+func (x *pair) qNotJudgedOnP() write { return create(x.q, "failure", "Not judged: the queue of #1") }
 
 // qPatchedNotJudged is the patch that gives Q's failing run the title of qNotJudgedOnP: a run that
 // already fails keeps its conclusion, so a new title alone is no new run.
@@ -1819,7 +1819,7 @@ func TestWorkerDeadlineStillPostsNotJudged(t *testing.T) {
 	h.Clock.Advance(5 * time.Minute)
 	testwait.Receive(t, "the pass to end at the worker deadline", done)
 	if !slices.ContainsFunc(h.Posted(), func(p mergewindowtest.PostedCheckRun) bool {
-		return p.Conclusion == "neutral" && strings.HasPrefix(p.Title, "Not judged:")
+		return p.Conclusion == "failure" && strings.HasPrefix(p.Title, "Not judged:")
 	}) {
 		t.Fatalf("worker deadline published no failure: %+v", h.Posted())
 	}

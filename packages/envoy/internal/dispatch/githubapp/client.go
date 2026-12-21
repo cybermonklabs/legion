@@ -792,8 +792,8 @@ func (c *Client) installation(ctx context.Context, owner, repo string) (Installa
 	if status == http.StatusNotFound {
 		return Installation{}, fmt.Errorf("%w on %s/%s", ErrNoInstallation, owner, repo)
 	}
-	if status != http.StatusOK {
-		return Installation{}, fmt.Errorf("GET %s: %s", ShownBody(target), StatusText(status, body))
+	if err := checkStatus(status, body); err != nil {
+		return Installation{}, fmt.Errorf("GET %s: %w", ShownBody(target), err)
 	}
 	var payload installationPayload
 	if err := json.Unmarshal(body, &payload); err != nil {
@@ -810,7 +810,7 @@ func (c *Client) installation(ctx context.Context, owner, repo string) (Installa
 // installationID is the ID of the installation covering owner/repo, from the repository cache
 // (repositories) or, past it, an installation lookup.
 func (c *Client) installationID(ctx context.Context, owner, repo string) (int64, error) {
-	return c.repositories.get(ctx, owner+"/"+repo, installationLookupCalls, func(ctx context.Context) (int64, error) {
+	return readInstallation(ctx, c.repositories, owner+"/"+repo, func(ctx context.Context) (int64, error) {
 		installation, err := c.installation(ctx, owner, repo)
 		return installation.ID, err
 	})
@@ -1274,7 +1274,7 @@ func (c *Client) recordGraphQLLimit(ctx context.Context, installation string, li
 // list or ID lookup. Only a cold cache asks GitHub for the installation's grant by ID. The mint
 // supplies its JWT so a cold lookup and the mint share one signature.
 func (c *Client) installationGrant(ctx context.Context, id int64, jwt string) (map[string]string, error) {
-	return c.grants.get(ctx, id, installationLookupCalls, func(ctx context.Context) (map[string]string, error) {
+	return readInstallation(ctx, c.grants, id, func(ctx context.Context) (map[string]string, error) {
 		target := c.base + "/app/installations/" + strconv.FormatInt(id, 10)
 		body, status, _, err := c.readREST(ctx, http.MethodGet, target, jwt, restOptions{scope: c.appScope})
 		if err != nil {

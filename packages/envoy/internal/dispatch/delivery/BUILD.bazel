@@ -272,6 +272,7 @@ go_test(
         "window_queue_clock_test.go",
         "window_queue_membership_test.go",
         "window_queue_reconcile_test.go",
+        "window_read_retry_test.go",
         "window_reconcile_every_test.go",
         "window_reconcile_test.go",
         "window_refresh_test.go",

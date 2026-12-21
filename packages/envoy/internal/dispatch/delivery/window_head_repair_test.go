@@ -151,7 +151,7 @@ func TestAnIncompleteHeadRepairDoesNotFreeTheWindow(t *testing.T) {
 	if reads == 0 {
 		t.Fatal("#40's commit message read was not attempted")
 	}
-	if got, want := windowVerdicts(t, ctx, r.pool)["head-41"], "neutral Not judged: the Dispatch issue of #40"; got != want {
+	if got, want := windowVerdicts(t, ctx, r.pool)["head-41"], "failure Not judged: the Dispatch issue of #40"; got != want {
 		t.Fatalf("#41 while #40's commit messages are unread: %q, want %q", got, want)
 	}
 	if got := windowRESTReads(fake)["acme/widgets#40"]; got != 1 {
@@ -317,7 +317,7 @@ func TestAHeadRepairThatDoesNotAnswerLeavesTheStateUnread(t *testing.T) {
 				t.Fatalf("#44's head row after the repair = %s, want %s", got.HeadSHA, row.head)
 			}
 			requireVerdicts(t, "after a repair "+row.name, windowVerdicts(t, ctx, r.pool),
-				map[string]string{row.head: "neutral Not judged: the state of #44 at " + row.head[:7], "head-45": "neutral Not judged: the state of #44 at " + row.head[:7]})
+				map[string]string{row.head: "failure Not judged: the state of #44 at " + row.head[:7], "head-45": "failure Not judged: the state of #44 at " + row.head[:7]})
 			if got := windowRESTReads(fake)["acme/widgets#44"]; got != 1 {
 				t.Fatalf("the pass read #44 over REST %d times, want once: a read GitHub did not answer is no busy retry", got)
 			}
@@ -517,7 +517,7 @@ func TestALowerLayerGitHubAnswersClosedLeavesTheChain(t *testing.T) {
 				if err := r.Pass(ctx); err != nil {
 					t.Fatalf("%s: %v", step, err)
 				}
-				want := map[string]string{"head-51": "neutral Not judged: the stack of #51"}
+				want := map[string]string{"head-51": "failure Not judged: the stack of #51"}
 				if got := windowVerdicts(t, ctx, r.pool); !maps.Equal(got, want) {
 					t.Errorf("%s: the window judges %v, want %v", step, got, want)
 				}
@@ -598,7 +598,7 @@ func TestAClosedLayerWhoseRepairDoesNotSettleGivesNoNewSuccess(t *testing.T) {
 					t.FailNow()
 				}
 			}
-			unjudged := map[string]string{"head-51": "neutral Not judged: the stack of #51"}
+			unjudged := map[string]string{"head-51": "failure Not judged: the stack of #51"}
 			for pass := range 2 {
 				step := fmt.Sprintf("pass %d after #50 merged", pass+1)
 				if err := r.Pass(ctx); err != nil {

@@ -117,7 +117,7 @@ func TestAnAnswerOfAnotherMethodPostsNoSuccess(t *testing.T) {
 	h.Approve(2, x.q)
 	h.Evaluator.Worker = cleanWorker(t, conflicts.MethodVersion+1)
 	h.Pass()
-	w.require(t, "answers of another method", create(x.p, "neutral", "Not judged: the conflict of #1 with #2"), create(x.q, "success", freeTitle(2)))
+	w.require(t, "answers of another method", create(x.p, "failure", "Not judged: the conflict of #1 with #2"), create(x.q, "success", freeTitle(2)))
 
 	h.Evaluator.Worker, _ = countingWorker(t, h)
 	h.Clock.Advance(time.Minute)
@@ -143,7 +143,7 @@ func TestAnUnreadBaseAsksTheWorkerNothing(t *testing.T) {
 		return s, nil
 	}
 	h.Pass()
-	w.require(t, "before the first read", create(p, "neutral", "Not judged: GitHub not read yet"), create(q, "neutral", "Not judged: GitHub not read yet"))
+	w.require(t, "before the first read", create(p, "failure", "Not judged: GitHub not read yet"), create(q, "failure", "Not judged: GitHub not read yet"))
 	if n := requests.Load(); n != 0 {
 		t.Fatalf("a pass with no base sent the worker %d requests, want none", n)
 	}

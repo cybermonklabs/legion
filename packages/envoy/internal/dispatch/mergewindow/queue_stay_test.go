@@ -313,6 +313,6 @@ func TestAQueuedRequestKeepsItsPublishedSuccessWhileTheQueueIsUnread(t *testing.
 		s.failQueueRead(t)
 		s.h.Retarget(1, "feature")
 		s.h.Pass()
-		s.w.require(t, "after the retarget", create(s.p, "neutral", "Not judged: the stack of #1"), retitle(s.q, "Not judged: the stack of #1"))
+		s.w.require(t, "after the retarget", create(s.p, "failure", "Not judged: the stack of #1"), retitle(s.q, "Not judged: the stack of #1"))
 	})
 }

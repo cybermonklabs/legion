@@ -46,6 +46,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -53,8 +54,10 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -86,15 +89,6 @@ const windowRulePages = 10
 // answers 20 a page. A read that would go further leaves reviews unread rather than silently
 // discard an opinion or consume the whole pass.
 const windowReviewPages = 10
-
-// windowReadRetries is the most retries of a failed GraphQL read of reviews
-// before it marks reviews unread: each retry sleeps windowRetryBackoff.
-const windowReadRetries = 2
-
-// windowRetryBackoff is the backoff between retries of a failed GraphQL read.
-func windowRetryBackoff(attempt int) time.Duration {
-	return time.Duration(attempt+1) * time.Second
-}
 
 // windowReplayHorizon is how long Dispatch's webhook redelivery can bring a GitHub event back:
 // GitHub lists and redelivers a delivery for 72 hours (redeliver's retention). A destroyed merge
@@ -478,7 +472,8 @@ func (r *WindowReconcile) Refresh(ctx context.Context) error {
 	if r == nil || len(r.repos) == 0 {
 		return nil
 	}
-	ctx, cancel := r.clock.WithTimeout(githubrate.WithCaller(ctx, mergewindow.GitHubCaller), windowPassTimeout)
+	outer := githubapp.WithInstallationReadRetry(githubrate.WithCaller(ctx, mergewindow.GitHubCaller), pageRetry(r.clock))
+	ctx, cancel := r.clock.WithTimeout(outer, windowPassTimeout)
 	defer cancel()
 	var errs []error
 	var cost windowPassCost
@@ -722,7 +717,7 @@ func (r *WindowReconcile) Pass(ctx context.Context) error {
 	if r == nil || len(r.repos) == 0 {
 		return nil
 	}
-	outer := githubrate.WithCaller(ctx, mergewindow.GitHubCaller)
+	outer := githubapp.WithInstallationReadRetry(githubrate.WithCaller(ctx, mergewindow.GitHubCaller), pageRetry(r.clock))
 	ctx, cancel := r.clock.WithTimeout(outer, windowPassTimeout)
 	defer cancel()
 	start := r.clock.Now()
@@ -904,12 +899,9 @@ type windowGraphQLError struct {
 	Path    []any  `json:"path"`
 }
 
-// query sends one GraphQL query for repo, decodes its data into dest, and waits its share of
-// the minute (githubapp.GraphQLWait) after it, a refused query too: the query's time and the wait
-// are the reconcile's clock's. It answers when the read began on the database's clock, which
-// fences the writes made from it. A refusal GitHub answers at a status other than 200 is the
-// client's error for it, a rate limit's included. An error GitHub returns beside the data refuses
-// the whole read unless it names one pull request's part of it (acceptWindowErrors).
+// query reads and decodes the GraphQL answer. Each attempt spends its share of GitHub's
+// processing time, including an attempt with no usable answer. The database clock fences
+// the writes made from the returned attempt, not from an earlier failed attempt.
 func (r *WindowReconcile) query(ctx context.Context, repo windowRepo, query string, vars map[string]any, dest any, cost *windowPassCost) (time.Time, error) {
 	token, err := r.github.RepositoryToken(ctx, repo.owner, repo.name)
 	if err != nil {
@@ -918,31 +910,42 @@ func (r *WindowReconcile) query(ctx context.Context, repo windowRepo, query stri
 		}
 		return time.Time{}, err
 	}
-	started, err := r.windowClock(ctx)
-	if err != nil {
-		return time.Time{}, err
-	}
-	begin := r.clock.Now()
-	body, status, header, err := r.github.GraphQL(ctx, token, query, vars)
-	elapsed := r.clock.Now().Sub(begin)
-	wait := githubapp.GraphQLWait(elapsed, r.share)
-	cost.queries++
-	cost.github += elapsed
-	cost.wait += wait
-	// GitHub's received charge is evidence even when the data is refused or
-	// the following pacing sleep is canceled. Never substitute query counts.
-	if points, priced := githubrate.GraphQLCost(body); priced {
-		cost.points += points
-	}
-	if waitErr := r.clock.Sleep(ctx, wait); waitErr != nil {
-		waitErr = fmt.Errorf("pacing after POST /graphql: %w", waitErr)
-		if err != nil {
-			return started, errors.Join(fmt.Errorf("POST /graphql: %w", err), waitErr)
+	var started time.Time
+	var clockErr error
+	body, status, header, err := askGitHubPage(ctx, r.clock, func(asked context.Context) ([]byte, int, http.Header, error) {
+		started, clockErr = r.windowClock(asked)
+		if clockErr != nil {
+			return nil, 0, nil, nil
 		}
-		return started, waitErr
+		begin := r.clock.Now()
+		body, status, header, err := r.github.GraphQL(asked, token, query, vars)
+		elapsed := r.clock.Now().Sub(begin)
+		wait := githubapp.GraphQLWait(elapsed, r.share)
+		cost.queries++
+		cost.github += elapsed
+		cost.wait += wait
+		// GitHub's received charge is evidence even when the data is refused or
+		// the following pacing sleep is canceled. Never substitute query counts.
+		if points, priced := githubrate.GraphQLCost(body); priced {
+			cost.points += points
+		}
+		if waitErr := r.clock.Sleep(asked, wait); waitErr != nil {
+			waitErr = fmt.Errorf("pacing after POST /graphql: %w", waitErr)
+			if err != nil {
+				waitErr = errors.Join(fmt.Errorf("POST /graphql: %w", err), waitErr)
+			}
+			return body, status, header, waitErr
+		}
+		if err != nil {
+			err = fmt.Errorf("POST /graphql: %w", err)
+		}
+		return body, status, header, err
+	})
+	if clockErr != nil {
+		return time.Time{}, clockErr
 	}
 	if err != nil {
-		return started, fmt.Errorf("POST /graphql: %w", err)
+		return started, err
 	}
 	if err := githubapp.CheckResponse(status, header, body); err != nil {
 		return started, fmt.Errorf("window GraphQL: %w", err)
@@ -1011,7 +1014,7 @@ func (r *WindowReconcile) readRules(ctx context.Context, repo windowRepo, branch
 	if scope == "" || scope != cached.scope || branch != cached.branch {
 		cached = windowRulesRead{}
 	}
-	result, err := r.github.BranchRuleChecks(ctx, token, repo.owner, repo.name, branch, windowRulePages, cached.etag, func() {
+	result, err := r.github.BranchRuleChecks(ctx, token, repo.owner, repo.name, branch, windowRulePages, cached.etag, pageRetry(r.clock), func() {
 		r.rulesMu.Lock()
 		delete(r.rulesCache, repo.full)
 		r.rulesMu.Unlock()
@@ -1508,32 +1511,17 @@ func (r *WindowReconcile) readDirect(ctx context.Context, repo windowRepo, numbe
 			vars["n"+strconv.Itoa(i)] = number
 		}
 		var data windowDirectRead
-		var started time.Time
+		started, err := r.query(ctx, repo, `query($owner:String!,$name:String!`+declared.String()+`){repository(owner:$owner,name:$name){nameWithOwner`+fields.String()+`}rateLimit{cost}}`, vars, &data, cost)
 		var answered windowRepo
-		var err error
-		for attempt := range windowReadRetries + 1 {
-			data = windowDirectRead{}
-			started, err = r.query(ctx, repo, `query($owner:String!,$name:String!`+declared.String()+`){repository(owner:$owner,name:$name){nameWithOwner`+fields.String()+`}rateLimit{cost}}`, vars, &data, cost)
-			switch {
-			case err != nil:
-				if ctx.Err() != nil {
-					err = fmt.Errorf("read pull requests %v: %w", batch, err)
-				}
-			case data.Repository == nil:
-				err = errors.New("the direct read answered no repository")
-			default:
-				answered, err = repo.spelledAs(data.Repository.NameWithOwner)
+		switch {
+		case err != nil:
+			if ctx.Err() != nil {
+				err = fmt.Errorf("read pull requests %v: %w", batch, err)
 			}
-			if err == nil {
-				break
-			}
-			if _, limited := githubapp.AsRateLimit(err); limited || ctx.Err() != nil || attempt >= windowReadRetries {
-				break
-			}
-			if sleepErr := r.clock.Sleep(ctx, windowRetryBackoff(attempt)); sleepErr != nil {
-				err = errors.Join(err, fmt.Errorf("retry backoff for pull requests %v: %w", batch, sleepErr))
-				break
-			}
+		case data.Repository == nil:
+			err = errors.New("the direct read answered no repository")
+		default:
+			answered, err = repo.spelledAs(data.Repository.NameWithOwner)
 		}
 		if err != nil {
 			if _, limited := githubapp.AsRateLimit(err); limited || ctx.Err() != nil {
@@ -1719,26 +1707,8 @@ func (r *WindowReconcile) readPull(ctx context.Context, repo windowRepo, p windo
 
 // nextWindowReviewPage reads the page after cursor of pull request number's opinionated reviews,
 // writers only (windowReviewArgs). It answers the pull request as GitHub answered it, holding
-// that page alone, or nil where GitHub answered no pull request. A transient failure is retried
-// up to windowReadRetries times with bounded backoff; a rate limit or context cancellation is not
-// retried.
+// that page alone, or nil where GitHub answered no pull request.
 func (r *WindowReconcile) nextWindowReviewPage(ctx context.Context, repo windowRepo, number int, cursor string, cost *windowPassCost) (*windowGitHubPull, error) {
-	for attempt := range windowReadRetries + 1 {
-		pull, err := r.nextWindowReviewPageOnce(ctx, repo, number, cursor, cost)
-		if err == nil {
-			return pull, nil
-		}
-		if _, limited := githubapp.AsRateLimit(err); limited || ctx.Err() != nil || attempt >= windowReadRetries {
-			return pull, err
-		}
-		if sleepErr := r.clock.Sleep(ctx, windowRetryBackoff(attempt)); sleepErr != nil {
-			return nil, errors.Join(err, fmt.Errorf("retry backoff for reviews of #%d: %w", number, sleepErr))
-		}
-	}
-	return nil, nil
-}
-
-func (r *WindowReconcile) nextWindowReviewPageOnce(ctx context.Context, repo windowRepo, number int, cursor string, cost *windowPassCost) (*windowGitHubPull, error) {
 	var data struct {
 		Repository *struct {
 			Pull *windowGitHubPull `json:"pullRequest"`
@@ -2316,7 +2286,20 @@ func (r *WindowReconcile) readChecks(ctx context.Context, repo windowRepo, numbe
 	if err != nil {
 		return err
 	}
-	state, present, err := r.ci.Head(ctx, repo.owner, repo.name, strconv.Itoa(number), head)
+	var state cistore.State
+	var present bool
+	pr := strconv.Itoa(number)
+	askGitHubPage(ctx, r.clock, func(asked context.Context) ([]byte, int, http.Header, error) {
+		// The pass's deadline alone would let a silent broker spend the whole pass
+		// on one attempt. Give each read the bus's own request allowance.
+		read, cancel := r.clock.WithTimeout(asked, bus.RequestTimeout)
+		defer cancel()
+		state, present, err = r.ci.Head(read, repo.owner, repo.name, pr, head)
+		if errors.Is(err, nats.ErrTimeout) {
+			return nil, 0, nil, context.DeadlineExceeded
+		}
+		return nil, 0, nil, err
+	})
 	if err == nil && present {
 		_, err = recordWindowObservation(ctx, r.pool, repo.full, number, head, cistore.SummaryOf(state), func(tx pgx.Tx) error {
 			return clearChecksReasons(ctx, tx, repo, number)

@@ -20,6 +20,34 @@ import (
 // attempt, so the hook's context covers token mints as well as the page request.
 type PageRetry func(context.Context, func(context.Context) ([]byte, int, http.Header, error)) ([]byte, int, http.Header, error)
 
+type installationReadRetryKey struct{}
+
+// WithInstallationReadRetry lets the caller retry the GETs used to resolve an
+// installation and its grant. Token creation is not a read and stays single-attempt.
+func WithInstallationReadRetry(ctx context.Context, retry PageRetry) context.Context {
+	return context.WithValue(ctx, installationReadRetryKey{}, retry)
+}
+
+func readInstallation[K comparable, V any](ctx context.Context, cache *ttlCache[K, V], key K, fetch func(context.Context) (V, error)) (V, error) {
+	retry, _ := ctx.Value(installationReadRetryKey{}).(PageRetry)
+	if retry == nil {
+		return cache.get(ctx, key, installationLookupCalls, fetch)
+	}
+	// Retry outside the shared fetch so each try gets a fresh request budget and a
+	// caller in backoff doesn't keep other callers waiting on the cache's singleflight.
+	var result V
+	var failure error
+	retry(ctx, func(asked context.Context) ([]byte, int, http.Header, error) {
+		result, failure = cache.get(asked, key, installationLookupCalls, fetch)
+		var status *StatusError
+		if errors.As(failure, &status) {
+			return nil, status.Status, nil, nil
+		}
+		return nil, 0, nil, failure
+	})
+	return result, failure
+}
+
 type pageWalk struct {
 	perPage, maxPages int
 	capped            error
@@ -516,7 +544,7 @@ type BranchRuleResult struct {
 // is pinned to, and whether a merge_queue rule applies, and reads the pull_request rules
 // (ReviewRule). If a conditional first page returns 304 with a Link, discard its validator and
 // read the first page again unconditionally before following the new listing's links.
-func (c *Client) BranchRuleChecks(ctx context.Context, token, owner, repo, branch string, maxPages int, etag string, discardValidator func()) (BranchRuleResult, error) {
+func (c *Client) BranchRuleChecks(ctx context.Context, token, owner, repo, branch string, maxPages int, etag string, retry PageRetry, discardValidator func()) (BranchRuleResult, error) {
 	if c == nil {
 		return BranchRuleResult{}, ErrNoAppKey
 	}
@@ -531,7 +559,7 @@ func (c *Client) BranchRuleChecks(ctx context.Context, token, owner, repo, branc
 		if page == 1 {
 			options.etag = etag
 		}
-		body, status, header, response, err := c.readListPage(ctx, token, target, options, nil)
+		body, status, header, response, err := c.readListPage(ctx, token, target, options, retry)
 		if err != nil {
 			return nil, false, err
 		}
@@ -547,7 +575,7 @@ func (c *Client) BranchRuleChecks(ctx context.Context, token, owner, repo, branc
 				discardValidator()
 			}
 			options.etag = ""
-			body, status, header, response, err = c.readListPage(ctx, token, target, options, nil)
+			body, status, header, response, err = c.readListPage(ctx, token, target, options, retry)
 			if err != nil {
 				return nil, false, err
 			}

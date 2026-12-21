@@ -1,29 +1,208 @@
 package delivery
 
 import (
+	"context"
+	"errors"
+	"net/http"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// A transient review failure is retried: the read fails once and the retry succeeds, so
-// the pull request whose reviews failed is judged, not left at Not judged.
 func TestATransientReviewFailureIsRetried(t *testing.T) {
 	t.Parallel()
-	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
-	// #8 is approved, with more review pages. The first further-page read is refused, then answered.
-	fake.mu.Lock()
-	eight := withReviewPage(windowTestPull(8, "main"), windowMorePages())
-	fake.pulls = []map[string]any{windowTestPull(7, "main"), eight}
-	fake.reviewsRefuseCount = 1
-	fake.mu.Unlock()
-	if err := r.Pass(t.Context()); err != nil {
-		t.Fatalf("the pass with a transient failure: %v", err)
+	testWindowHTTPRetry(t, "/graphql", "pullRequest(number:$number)", func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub) windowRetryProbe {
+		fake.pulls[0] = withReviewPage(fake.pulls[0], windowMorePages())
+		fake.nextReviews = map[int][]any{7: {map[string]any{
+			"databaseId": 70, "state": "APPROVED", "submittedAt": "2026-01-02T00:00:00Z",
+			"author": map[string]any{"login": "bob"}, "commit": map[string]any{"oid": "head-7"},
+		}}}
+		return windowRetryProbe{verify: func() { requireWindowReview(t, r, "bob") }}
+	})
+}
+
+func TestWindowGitHubFactReadsRetryGatewayFailures(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, path, query string
+		prepare           func(*testing.T, *WindowReconcile, *windowTestGitHub) windowRetryProbe
+	}{
+		{name: "queue-and-default-branch", path: "/graphql", query: "mergeQueue"},
+		{name: "branch-rules", path: "/repos/acme/widgets/rules/branches/main"},
+		{name: "open-list", path: "/graphql", query: "pullRequests(states:OPEN"},
+		{name: "installation-lookup", path: "/repos/acme/widgets/installation"},
+		{name: "retained-batch", path: "/graphql", query: "p0:pullRequest(number:$n0)", prepare: func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub) windowRetryProbe {
+			r.WithEveryPullRequest([]string{"acme/widgets"})
+			fake.direct[7], fake.pulls = fake.pulls[0], nil
+			return windowRetryProbe{verify: func() { requireWindowReview(t, r, "alice") }}
+		}},
+		{name: "mergeability-repair", path: "/graphql", query: "{number state headRefOid baseRefName mergeable}", prepare: func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub) windowRetryProbe {
+			if err := r.Pass(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			fake.mu.Lock()
+			fake.direct[7] = windowTestPull(7, "main")
+			fake.direct[7]["mergeable"] = "MERGEABLE"
+			fake.mu.Unlock()
+			return windowRetryProbe{
+				read: func() error {
+					return r.readMergeableTargets(t.Context(), windowRepo{"acme/widgets", "acme", "widgets"},
+						[]windowMergeableTarget{{repo: "acme/widgets", number: 7, head: "head-7", base: "main"}}, &windowPassCost{})
+				},
+				verify: func() {
+					if facts := windowFactsOf(t, r, 7).Facts; facts == nil || facts.Mergeable != "MERGEABLE" {
+						t.Fatalf("mergeability repair did not record the returned answer: %+v", facts)
+					}
+				},
+			}
+		}},
+		{name: "code-owners", path: "/graphql", query: "root:object", prepare: func(t *testing.T, r *WindowReconcile, _ *windowTestGitHub) windowRetryProbe {
+			var owners WindowCodeOwners
+			return windowRetryProbe{
+				read: func() (err error) {
+					owners, err = r.readCodeOwnersFile(t.Context(), windowRepo{"acme/widgets", "acme", "widgets"}, "base", &windowPassCost{})
+					return err
+				},
+				answer: func(w http.ResponseWriter) {
+					mustEncode(t, w, map[string]any{"data": map[string]any{"repository": map[string]any{
+						"root": map[string]any{"oid": "base"}, "a": map[string]any{"__typename": "Blob", "text": "* @alice"},
+					}}})
+				},
+				verify: func() {
+					if owners.Content != "* @alice" {
+						t.Fatalf("CODEOWNERS content = %q, want * @alice", owners.Content)
+					}
+				},
+			}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) { testWindowHTTPRetry(t, row.path, row.query, row.prepare) })
 	}
-	// After the retry, #8's reviews should be read (not unread).
-	p := windowFactsOf(t, r, 8)
-	if p.Facts != nil && slices.Contains(p.Facts.Unread, mergewindow.UnreadReviews) {
-		t.Fatalf("#8's reviews after a transient failure = unread, want read after retry")
+}
+
+type windowRetryProbe struct {
+	read   func() error
+	answer func(http.ResponseWriter)
+	verify func()
+}
+
+func testWindowHTTPRetry(t *testing.T, path, query string, prepare func(*testing.T, *WindowReconcile, *windowTestGitHub) windowRetryProbe) {
+	t.Helper()
+	for _, row := range []struct {
+		name  string
+		codes []int
+		want  int
+	}{
+		{"gateway-timeouts", []int{http.StatusBadGateway, http.StatusGatewayTimeout}, 3},
+		{"forbidden", []int{http.StatusForbidden}, 1},
+		{"exhausted", []int{http.StatusBadGateway, http.StatusBadGateway, http.StatusBadGateway}, 3},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var attempts int
+			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+			var probe windowRetryProbe
+			if prepare != nil {
+				probe = prepare(t, r, fake)
+			}
+			if probe.read == nil {
+				probe.read = func() error { return r.Pass(t.Context()) }
+			}
+			fake.mu.Lock()
+			fake.reply = func(w http.ResponseWriter, gotPath, gotQuery string) bool {
+				if gotPath != path || !strings.Contains(gotQuery, query) {
+					return false
+				}
+				attempts++
+				if attempts <= len(row.codes) {
+					w.WriteHeader(row.codes[attempts-1])
+					return true
+				}
+				if probe.answer != nil {
+					probe.answer(w)
+					return true
+				}
+				return false
+			}
+			fake.mu.Unlock()
+			var waits []time.Duration
+			var wantWait time.Duration
+			if row.want == 3 {
+				waits = []time.Duration{time.Second, 2 * time.Second}
+				wantWait = 3 * time.Second
+			}
+			err := callPastPageRetries(t, r, probe.read, waits...)
+			fake.mu.Lock()
+			got := attempts
+			fake.mu.Unlock()
+			if wantErr := row.name != "gateway-timeouts"; got != row.want || (err != nil) != wantErr {
+				t.Fatalf("read %s (%s) tried %d times and returned %v; want %d attempts and error=%t", path, query, got, err, row.want, wantErr)
+			}
+			if elapsed := r.clock.Now().Sub(windowTestStart); elapsed != wantWait {
+				t.Fatalf("retry waits took %s on the clock, want %s", elapsed, wantWait)
+			}
+			if err == nil && probe.verify != nil {
+				probe.verify()
+			}
+		})
+	}
+}
+
+func requireWindowReview(t *testing.T, r *WindowReconcile, reviewer string) {
+	t.Helper()
+	p := windowFactsOf(t, r, 7)
+	if p.Facts == nil || slices.Contains(p.Facts.Unread, mergewindow.UnreadReviews) {
+		t.Fatalf("#7's reviews were not read: %+v", p.Facts)
+	}
+	if !slices.ContainsFunc(p.Reviews, func(review PullRequestReview) bool { return review.Reviewer == reviewer }) {
+		t.Fatalf("#7's reviews = %+v, want the review from %s", p.Reviews, reviewer)
+	}
+}
+
+func TestWindowCIReadRetriesTimeouts(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		failure error
+		want    int
+	}{
+		{"timeout", context.DeadlineExceeded, 2},
+		{"refused", errors.New("permission denied"), 1},
+		{"absent", nil, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			attempts := 0
+			ci := &windowTestCI{err: row.failure}
+			ci.during = func() {
+				attempts++
+				if attempts == 2 {
+					ci.set(windowGreenRecord, true, nil)
+				}
+			}
+			r, _ := newWindowTestReconcile(t, ci)
+			var waits []time.Duration
+			if row.want == 2 {
+				waits = []time.Duration{time.Second}
+			}
+			if err := callPastPageRetries(t, r, func() error { return r.Pass(t.Context()) }, waits...); err != nil {
+				t.Fatal(err)
+			}
+			if attempts != row.want {
+				t.Fatalf("CI record read tried %d times, want %d", attempts, row.want)
+			}
+			facts := windowFactsOf(t, r, 7).Facts
+			if facts == nil {
+				t.Fatal("#7 has no facts")
+			}
+			if row.name == "timeout" {
+				if facts.ChecksHead != "head-7" || !slices.Contains(facts.PassedChecks, "ci-ok") || slices.Contains(facts.Unread, mergewindow.UnreadChecks) {
+					t.Fatalf("#7's checks after a timeout and a successful read: %+v", facts)
+				}
+			} else if !slices.Contains(facts.Unread, mergewindow.UnreadChecks) {
+				t.Fatalf("#7's checks did not stay unread: %+v", facts)
+			}
+		})
 	}
 }
