@@ -3051,14 +3051,17 @@ func isArtifactNotFound(err error) bool {
 
 // issueDocumentReferencesSQL lists the documents of the issue $1, and projectDocumentReferencesSQL
 // those of the project $1 that no issue owns, oldest first (loadDocumentReferences). Each is named
-// so the static guards read its text where it is sent.
+// so the static guards read its text where it is sent. projectDocumentReferencesSQL names
+// `session_id is null`, which artifacts_one_owner makes true of every artifact with a project, so
+// that the planner proves the predicate of artifacts_project_documents (0091) from the statement's
+// own terms and reads the project's documents through it.
 const (
 	issueDocumentReferencesSQL = `
 		select ` + docs.ArtifactColumns + `
 		from artifacts` + docs.ArtifactDeletionJoin + ` where issue_key = $1 and kind = 'doc' and not exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id) order by created_at, id`
 	projectDocumentReferencesSQL = `
 			select ` + docs.ArtifactColumns + `
-			from artifacts` + docs.ArtifactDeletionJoin + ` where project_key = $1 and issue_key is null and kind = 'doc' and not exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id) order by created_at, id`
+			from artifacts` + docs.ArtifactDeletionJoin + ` where project_key = $1 and issue_key is null and session_id is null and kind = 'doc' and not exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id) order by created_at, id`
 )
 
 // loadDocumentReferences lists the documents of target, an issue or a project, in the order
