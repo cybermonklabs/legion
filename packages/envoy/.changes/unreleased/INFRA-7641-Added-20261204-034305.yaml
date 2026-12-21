@@ -31,8 +31,8 @@ body: |-
   issue's `updated_at` and `closed_at` beside its key, kept by two row triggers on `issues` and
   filled by the migration, and a first page with `updated_from=`, `updated_to=`, `closed_from=` or
   `closed_to=` over the plain list tests each key against it, rather than reading every issue's row
-  for the time. `Store.RefillIssueListTimes` writes the table again from `issues`, in one
-  transaction that locks out writes of `issues`, after writes that fired no trigger.
+  for the time. `envoy-dispatch refill-issue-list-times` writes the table again from `issues`, in
+  one transaction that locks out writes of `issues`, after writes that fired no trigger.
 time: 2026-12-04T03:43:05Z
 custom:
     Issue: INFRA-7641

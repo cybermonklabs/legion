@@ -283,7 +283,7 @@ A close writes the row twice: its status update moves `updated_at` and sets `clo
 A change of `key` deletes the old key's row first, so the issue keeps one row whichever runs first of the trigger and the foreign key's cascade; no write of Dispatch changes an issue's key, and `issue_resolved`'s foreign key refuses one.
 The indexes of `issues` do not change, so the append's update of `issues` stays heap-only, and the table's own update of a time, which no index of it covers, can be heap-only too: the table is `fillfactor = 90`.
 `create trigger` takes `SHARE ROW EXCLUSIVE` on `issues` until the migration's transaction commits, so no write of an issue lands between the triggers and the migration's fill of the table from `issues`.
-A write of `issues` that fires no trigger, under `session_replication_role = replica` or with the triggers of `issues` disabled, leaves the table behind, and a continued window answers by the old times until `Store.RefillIssueListTimes` runs (`issue_list_times.go`).
+A write of `issues` that fires no trigger, under `session_replication_role = replica` or with the triggers of `issues` disabled, leaves the table behind, and a continued window answers by the old times until an operator runs `envoy-dispatch refill-issue-list-times`, which calls `Store.RefillIssueListTimes` (`issue_list_times.go`).
 It writes the table again in one transaction that takes the same lock on `issues`: it deletes each row whose key no issue holds, inserts each missing row and updates each row whose times differ, and keeps the table throughout, which the migration's down does not.
 
 **`priority_members_recompute` reads the `advances` facts of the issues its climb reaches, and of no other.**

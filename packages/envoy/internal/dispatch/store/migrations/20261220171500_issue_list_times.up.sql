@@ -4,7 +4,8 @@
 -- issue, so that a first page of a continued /api/v2 issue list with a window of either
 -- (updated_from=, updated_to=, closed_from=, closed_to=) tests each key against this narrow
 -- table instead of reading every issue's heap row for the time (dispatch://INFRA-7641/spec).
--- Store.RefillIssueListTimes writes it again after writes of issues that fired no trigger.
+-- envoy-dispatch refill-issue-list-times (Store.RefillIssueListTimes) writes it again after writes
+-- of issues that fired no trigger.
 --
 -- The table has no index on either time, and the indexes of issues do not change, so the event
 -- append's update of issues stays heap-only as before, and this table's own update of a time,
