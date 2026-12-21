@@ -271,6 +271,7 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 			return err
 		}
 	}
+	held := false
 	for _, id := range failedOrder {
 		report := failed[id]
 		current, err := e.store.Issue(ctx, tx, s.issue.Key)
@@ -283,7 +284,21 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 		}
 		input, _ := stored.TaskOf(id)
 		if input.State != record.TaskPassed {
-			// Another attester already returned this input. Never start it twice.
+			// Another attester already returned this input, or it is done. Never start it twice.
+			continue
+		}
+		// While the issue's merged work verifies, nothing returns an input (LEGION's rule and
+		// ruling (a), as the core's returnInput holds it): the input stays passed, waiting for the
+		// verifying, and the settle that finds nothing verifying gives the wait back
+		// (releaseVerifying), so the next change returns it where it still would.
+		if current.OwnState == record.IssueVerifying {
+			if input.StepWait != record.StepWaitVerifying {
+				since := e.now()
+				if err := e.store.SetStepWait(ctx, tx, s.issue.Key, s.issue.Generation, id, record.StepWaitVerifying, &since); err != nil {
+					return err
+				}
+			}
+			held = true
 			continue
 		}
 		step, ok := record.StepOfPlace(stored.Steps[id], record.TaskPlace{Kind: record.PlaceRetro})
@@ -325,7 +340,26 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 			return err
 		}
 	}
-	return nil
+	if !held {
+		return nil
+	}
+	// Its inputs stay where they stand until the verifying ends, so the attester waits for that
+	// verifying rather than for its attestation, as the core's attester does (rejoinAttester's
+	// hold): the settle that finds nothing verifying gives it its attestation wait back
+	// (releaseVerifying). A hold moves no task, so the issue, as it stands after the tells above, is
+	// then written where its tasks put it now (putScope), as the core's save writes it on a wait
+	// into the verifying (saveTasks).
+	since := e.now()
+	if err := e.store.SetStepWait(ctx, tx, s.issue.Key, s.issue.Generation, s.walk.Task, record.StepWaitVerifying, &since); err != nil {
+		return err
+	}
+	current, err := e.store.Issue(ctx, tx, s.issue.Key)
+	if err != nil {
+		return err
+	}
+	s.issue = *current
+	_, err = e.putScope(ctx, tx, &s)
+	return err
 }
 
 func (e *Engine) waitAttestation(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, row record.PhaseRow) error {
