@@ -3010,7 +3010,7 @@ check_a20() {
   fi
 }
 
-# passed_on_read ID EVENT [INBOX [LOG_OFFSET]] is the read of A4 and A5 (question ID): the planner's reply to
+# passed_on_read ID EVENT [INBOX [LOG_OFFSET [TEXT]]] reads A4 and A5 (question ID):
 # EVENT came, its `answers: answered` line is of the kind question ID expects, `legion state` lists
 # the question for the controller for that kind, and the planner's claim stands retired. A fault
 # in `(*answer.Engine).Answer` turns any reply into kind not_answered. The kind alone could read
@@ -3032,7 +3032,8 @@ passed_on_read() {
       return 1
     }
   fi
-  text="$(question_text "$1") (question $1 of run $run_tag)"
+  text=${5:-}
+  [ -n "$text" ] || text="$(question_text "$1") (question $1 of run $run_tag)"
   aearly_controller_received "$2" "$expect" "$text" "$asker_session" "${3:-}" || {
     read_said+="; exact question and asker did not reach the controller once"
     return 1
@@ -3595,7 +3596,7 @@ a7_accepted_write() {
 check_a7() {
   criterion A7 "a running agent alone receives a question; a resume cancels an answer before or after a GitHub write" || return 0
   asks_writes "gh pr comment"
-  local token=${agent["$store:architect.token"]} label=daemon-$store before sent event n k appended_before appended_after
+  local token=${agent["$store:architect.token"]} label=daemon-$store sent event n k appended_before
   local first_ok=0 second_ok=0 accepted_ok=0 said1 said2 question log ordered=no body
   local identity child_pid child_ticks
   if ! resume_agent architect; then
@@ -3652,7 +3653,6 @@ check_a7() {
   delivered() { a7_audit_worker_input architect "$event" "$question" "$body"; }
   soft_wait 300 "the running architect to receive the forwarded question" delivered || true
   note "the loop: $(boot_log | jq -s -c '[.[] | select((.msg | startswith("answers:")) and (.session // "") == "'"${agent["$store:architect.session"]}"'") | {msg, state, started}] | .[-6:]')"
-  appended_after=$(appended_exchanges architect)
   log=$(boot_listing)
   a7_resume_order "$log" "$question" "${agent["$store:architect.session"]}" "$token" "${agent["$store:architect.file"]}" "$child_pid" "$child_ticks" && ordered=yes
   if a7_forwarded_read "$event" "question in-order-2 of run $run_tag" "$appended_before" "$log" "$question" &&
@@ -3672,7 +3672,7 @@ check_a7() {
   stop_pid "$a7_relay_pid"
   a7_relay_pid=
   if [ "$first_ok$second_ok$accepted_ok" = 111 ]; then
-    record_result A7 PASS "the running architect alone took the first question; before and after the fixture write, the RPC run ended before the worker resumed; the pre-write question was forwarded with $appended_after exchanges still appended and nothing posted; the post-write worker received the accepted command and result: $read_said"
+    record_result A7 PASS "ordinary delivery: $said1; first-call cancellation: $said2; accepted-write cancellation: $read_said"
   else
     record_result A7 FAIL "running agent alone $first_ok ($said1); pre-write resume $second_ok ($said2); post-write resume $accepted_ok ($read_said) (1 = shown)"
   fi
@@ -6241,6 +6241,7 @@ control_send_a1() {
   local ask=${agent["$store:a1.ask"]:-}
   control_sent A1 "A1's ask" "$ask" || return 1
   control["$store:A1.panes"]=$(pane_count)
+  control["$store:A1.start_offset"]=$(stat -c%s "$daemon_log") || return 1
   control_comment A1 comment "${agent["$store:root"]}" "$(jq -cn --arg ask "$ask" --arg body "$(question_text architect-decision) $(control_suffix architect-decision A1)" '{body: $body, ask_id: $ask}')"
 }
 # control_read_a1 reads the ask's thread once, where A1's read looks for the architect's reply, and
@@ -6249,7 +6250,7 @@ control_read_a1() {
   local ask=${agent["$store:a1.ask"]} record
   record=$(dispatch_get "asks/$ask" 2>/dev/null) || record=null
   control_seen A1 "ask $ask's thread, where its read looks for the architect's reply" "$record" .replies '.id == value' "${control["$store:A1.comment"]}" || true
-  read_failed A1 "A1's read" a1_read "$ask" "${control["$store:A1.comment"]}" "${control["$store:A1.panes"]}" "$record"
+  read_failed A1 "A1's read" a1_read "$ask" "${control["$store:A1.comment"]}" "${control["$store:A1.panes"]}" "$record" "${control["$store:A1.start_offset"]:-}"
 }
 
 control_send_a2() {
@@ -6373,19 +6374,27 @@ control_read_a20() {
   control_placed_a20 "$qroot" "${control["$store:A20.qreply"]:-}" "its read that the tester posts nothing under a reply that asks nothing"
 }
 
-control_send_a4() { control_ask A4 session "${agent["$store:planner.session"]}" unanswerable event || true; }
+control_send_a4() {
+  control["$store:A4.text"]="$(question_text unanswerable) $(control_suffix unanswerable A4)"
+  control_ask A4 session "${agent["$store:planner.session"]}" unanswerable event || true
+}
 control_read_a4() {
   local inbox
   inbox=$(inbox_listing)
   control_inbox_seen A4 "its read looks for the planner's reply" "$inbox" || true
-  read_failed A4 "A4's read" passed_on_read unanswerable "${control["$store:A4.event"]}" "$inbox"
+  read_failed A4 "A4's read" passed_on_read unanswerable "${control["$store:A4.event"]}" "$inbox" "" "${control["$store:A4.text"]:-}"
 }
-control_send_a5() { control_ask A5 session "${agent["$store:planner.session"]}" working-copy event || true; }
+control_send_a5() {
+  control["$store:A5.text"]="$(question_text working-copy) $(control_suffix working-copy A5)"
+  control["$store:A5.start_offset"]=$(stat -c%s "$daemon_log") || return 1
+  control_ask A5 session "${agent["$store:planner.session"]}" working-copy event || true
+}
 control_read_a5() {
   local inbox
   inbox=$(inbox_listing)
   control_inbox_seen A5 "its read looks for the planner's reply" "$inbox" || true
-  read_failed A5 "A5's read" passed_on_read working-copy "${control["$store:A5.event"]}" "$inbox"
+  read_failed A5 "A5's read" passed_on_read working-copy "${control["$store:A5.event"]}" "$inbox" \
+    "${control["$store:A5.start_offset"]:-}" "${control["$store:A5.text"]:-}"
 }
 
 control_send_a15() {
