@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -170,8 +169,8 @@ func (s *server) judgeCommentEdit(ctx context.Context, q queryer, caller ruleCal
 // judgeCommentDelete judges a step of DELETE /api/v2/comments/{id} as deleteCommentV2 answers it:
 // its writer (correctionActorOf), the comment as the correction's prologue reads it with no lock
 // (correctedComment), the document its anchor names (commentAnchorDocument), then the reject of a
-// pending anchored suggestion, which the live document makes, and the margin record the delete
-// projects (threadMarkAtCall).
+// pending anchored suggestion, which the live document makes, with the version the delete settles
+// after it, and the margin record the delete projects (threadMarkAtCall).
 func (s *server) judgeCommentDelete(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
 	input, _ := step.decoded.body.(actorInput)
 	writer, err := correctionActorOf(caller.actor, caller.human, input.Actor, "")
@@ -187,7 +186,7 @@ func (s *server) judgeCommentDelete(ctx context.Context, q queryer, caller ruleC
 	}
 	if comment.Suggestion != nil && comment.Anchor != nil && comment.Suggestion.Accepted == nil {
 		return ruleAtCallOf(apicode.InvalidOp,
-			"the pending suggestion is rejected out of the live document, which only the call itself writes", (*docs.Service).RejectDeletedCommentSuggestion), nil
+			"the pending suggestion is rejected out of the live document, which only the call itself writes"), nil
 	}
 	return s.threadMarkAtCall(ctx, q, comment)
 }
@@ -213,10 +212,11 @@ func (s *server) correctedComment(ctx context.Context, q queryer, id string, wri
 // lock, a closed issue refused (refuseClosed), a reopen of a reply (reopenRefusal), the document
 // the comment's anchor names (commentAnchorDocument), and the arm's own rules: an accept's or a
 // reject's refusals of the suggestion (suggestionActionRefusal). What the live document does is
-// at-call, keyed by what the stored comment holds: an anchored suggestion's accept or reject, and
-// the margin record of an anchored thread's resolve or reopen. The event of an orphaned mark that
-// an accept or a reject finds (queueOrphanedAnchorEvent) reads the anchor's document by the same
-// read with the same key, which this step has read already.
+// at-call, keyed by what the stored comment holds: an anchored suggestion's accept, with the
+// version and the block index it writes after it, or its reject, and the margin record of an
+// anchored thread's resolve or reopen. The event of an orphaned mark that an accept or a reject
+// finds (queueOrphanedAnchorEvent) reads the anchor's document by the same read with the same key,
+// which this step has read already.
 func (s *server) judgeCommentState(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
 	var sent commentStateInput
 	var actor model.Actor
@@ -281,10 +281,10 @@ func (s *server) judgeCommentState(ctx context.Context, q queryer, caller ruleCa
 			return nil, nil
 		case action == "accept":
 			return ruleAtCallOf(apicode.AnchorOrphaned,
-				"the suggestion's replacement is applied to the live document, which only the call itself writes", (*docs.Service).AcceptSuggestion), nil
+				"the suggestion's replacement is applied to the live document, which only the call itself writes"), nil
 		}
 		return ruleAtCallOf(apicode.AnchorOrphaned,
-			"the suggestion's mark is taken out of the live document, which only the call itself writes", (*docs.Service).RejectSuggestion), nil
+			"the suggestion's mark is taken out of the live document, which only the call itself writes"), nil
 	}
 	return nil, fmt.Errorf("PUT /api/v2/comments/{id}/state: the decoder took the state %q, which no arm of a comment's state is", sent.State)
 }
@@ -309,7 +309,7 @@ func (s *server) threadMarkAtCall(ctx context.Context, q queryer, comment model.
 // live document (docs.Service.ProjectMark), held to the record's size bound there.
 func projectMarkAtCall() *ruleAtCall {
 	return ruleAtCallOf(apicode.CapExceededTooLarge,
-		"the thread's margin record is projected into the live document, which only the call itself writes", (*docs.Service).ProjectMark)
+		"the thread's margin record is projected into the live document, which only the call itself writes")
 }
 
 // anchorDocumentAtCall is the read of the document a comment's anchor names
@@ -317,15 +317,15 @@ func projectMarkAtCall() *ruleAtCall {
 // check does not find, the call may yet find when it reads it.
 func anchorDocumentAtCall() *ruleAtCall {
 	return ruleAtCallOf(apicode.NotFound,
-		"the document the comment's anchor names has no row the check finds, and only the call's own read says whether it stands", commentAnchorDocument)
+		"the document the comment's anchor names has no row the check finds, and only the call's own read says whether it stands")
 }
 
 // anchorAtCall judges anchor, which a write puts on owner's document, as the write does up to that
 // document (anchorDocument), then names at-call its mark, which only the live document holds: the
-// mark of its quote (docs.Service.MarkQuote) or the mark it names (docs.Service.VerifyMark). A
-// suggestion's write reads that mark again for its kind (suggestionMarkRefusal), which refuses a
-// missing mark as VerifyMark does, so a suggestion's at-call names that read with VerifyMark's code
-// and words.
+// mark of its quote (docs.Service.MarkQuote) or the mark it names (docs.Service.VerifyMark), with
+// the join and the snapshot the write makes after either. A suggestion's write reads that mark
+// again for its kind (suggestionMarkRefusal), which refuses a missing mark as VerifyMark does, so
+// a suggestion's at-call names that read with VerifyMark's code and words.
 func (s *server) anchorAtCall(ctx context.Context, q queryer, owner owner, anchor *model.AnchorInput, suggestion bool) (*ruleAtCall, error) {
 	if _, err := s.anchorDocument(ctx, q, owner, anchor); err != nil {
 		return nil, err
@@ -334,9 +334,9 @@ func (s *server) anchorAtCall(ctx context.Context, q queryer, owner owner, ancho
 	switch {
 	case anchor.Quote != nil:
 		return ruleAtCallOf(apicode.TargetNotFound,
-			"the anchor's quote is marked in the live document, which only the call itself writes", (*docs.Service).MarkQuote), nil
+			"the anchor's quote is marked in the live document, which only the call itself writes"), nil
 	case suggestion:
-		return ruleAtCallOf(apicode.AnchorMissing, markFound, suggestionMarkRefusal), nil
+		return ruleAtCallOf(apicode.AnchorMissing, markFound), nil
 	}
-	return ruleAtCallOf(apicode.AnchorMissing, markFound, (*docs.Service).VerifyMark), nil
+	return ruleAtCallOf(apicode.AnchorMissing, markFound), nil
 }

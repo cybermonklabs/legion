@@ -17,6 +17,7 @@ type lockContext struct {
 func (c lockContext) Err() error { return c.err }
 
 // withLock gives a request a context whose Err is a mapped refusal.
+// corpus+: sink/ctx-err-with-module-context
 func withLock(r *http.Request) *http.Request {
 	return r.WithContext(lockContext{Context: r.Context(), err: errorf(apicode.IssueClaimed, "the row is locked")})
 }

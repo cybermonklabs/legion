@@ -25,8 +25,9 @@ var (
 // judgeDocumentEdit judges a step of POST /api/v2/artifacts/{id}/edits as applyEdits answers it:
 // the replace members the body's bytes name, its writer, the document its path names, what that
 // row refuses and its owner's refusals, read with no lock. The document service applies the ops
-// to the live document, which only the call does, so the step is at-call there: a precondition is
-// held to the live document's tokens, and every other edit to the anchors its ops name.
+// to the live document, which only the call does, so the step is at-call there, with the version,
+// the snapshot and the commit the write makes after it: a precondition is held to the live
+// document's tokens, and every other edit to the anchors its ops name.
 func (s *server) judgeDocumentEdit(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
 	input := step.decoded.body.(editArtifactInput)
 	if err := replaceFieldsRefusal(input.Ops, step.decoded.raw); err != nil {
@@ -47,10 +48,10 @@ func (s *server) judgeDocumentEdit(ctx context.Context, q queryer, caller ruleCa
 	}
 	if input.Precondition != nil {
 		return ruleAtCallOf(apicode.PreconditionFailed,
-			"the document service holds the precondition to the live document's tokens, which only the call itself reads", (*docs.Service).ApplyOps), nil
+			"the document service holds the precondition to the live document's tokens, which only the call itself reads"), nil
 	}
 	return ruleAtCallOf(apicode.TargetNotFound,
-		"the document service finds each op's anchor in the live document, which only the call itself reads", (*docs.Service).ApplyOps), nil
+		"the document service finds each op's anchor in the live document, which only the call itself reads"), nil
 }
 
 // loadDocumentOfStep is the document step's path names, as loadArtifactForRequest reads it for

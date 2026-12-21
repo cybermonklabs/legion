@@ -290,6 +290,7 @@ var goingToolRoutesV2 = map[string][]goingToolRoute{
 	"dispatch_forwards_generic_collect":  {{Method: http.MethodPost, Pattern: "/api/v2/forwards/generic-collect"}},
 	"dispatch_forwards_table_step":       {{Method: http.MethodPost, Pattern: "/api/v2/forwards/table-step"}},
 	"dispatch_forwards_switched_read":    {{Method: http.MethodPost, Pattern: "/api/v2/forwards/switched-read"}},
+	"dispatch_forwards_deploy_read":      {{Method: http.MethodPost, Pattern: "/api/v2/forwards/deploy-read"}},
 	"dispatch_forwards_child_parent":     {{Method: http.MethodPost, Pattern: "/api/v2/forwards/child-parent"}},
 }
 
@@ -347,6 +348,10 @@ var _ = declareRow(func(s *server) routeRow {
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{Method: http.MethodPost, Pattern: "/forwards/switched-read", Handler: s.handleSwitchedRead, Versions: onlyV2}
+})
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/forwards/deploy-read", Handler: s.handleDeployRead, Versions: onlyV2}
 })
 
 var _ = declareRow(func(s *server) routeRow {

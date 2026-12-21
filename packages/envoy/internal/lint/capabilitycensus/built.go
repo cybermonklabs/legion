@@ -14,10 +14,12 @@ import (
 // builtCode is the program's code that a built-statement stop pins (Census.Built): each declared
 // function's text by its program.TextName, each package-level constant or variable by name, the
 // package-level variables a function of the module assigns, and each call that hands a function
-// text, by the function called.
+// text, by the function called; and the code hash of each declared function that keeps no text
+// (program.Package.Hashes), which a stop's code pin reads (Facts.Code).
 type builtCode struct {
 	funcs    map[string]*program.TextFunc
 	decls    map[string]*program.TextDeclaration
+	hashes   map[string]string
 	assigned map[string]bool
 	taken    map[string]bool
 	callers  map[string][]textCall
@@ -34,8 +36,8 @@ type textCall struct {
 }
 
 func newBuiltCode(prog *program.Program) *builtCode {
-	code := &builtCode{funcs: map[string]*program.TextFunc{}, decls: map[string]*program.TextDeclaration{}, assigned: map[string]bool{},
-		taken: map[string]bool{}, callers: map[string][]textCall{}}
+	code := &builtCode{funcs: map[string]*program.TextFunc{}, decls: map[string]*program.TextDeclaration{}, hashes: map[string]string{},
+		assigned: map[string]bool{}, taken: map[string]bool{}, callers: map[string][]textCall{}}
 	for _, pkg := range prog.Packages {
 		for index := range pkg.Texts {
 			fn := &pkg.Texts[index]
@@ -63,6 +65,9 @@ func newBuiltCode(prog *program.Program) *builtCode {
 			for _, variable := range fn.Assigns {
 				code.assigned[pkg.Strings[variable]] = true
 			}
+		}
+		for _, each := range pkg.Hashes {
+			code.hashes[each.Name] = each.Code
 		}
 		for _, name := range pkg.Taken {
 			code.taken[name] = true
@@ -120,11 +125,47 @@ func (code *builtCode) siteCode(n *node) string {
 	if fn == nil {
 		return ""
 	}
+	return code.funcCode(fn)
+}
+
+// funcCode is the hash of fn's code and of the code that builds each statement its QueryRows
+// build at run time, as closure hashes it, whatever leaves their text takes.
+func (code *builtCode) funcCode(fn *program.TextFunc) string {
 	lines := map[string]bool{"func " + fn.Name + " " + fn.Code: true}
 	for _, text := range fn.Built {
 		code.follow(fn, text, lines)
 	}
 	return linesHash(lines)
+}
+
+// pinned is the hash a stop's code pin (Facts.Code) reads name by, the census's name of a
+// function or a package-level declaration: a function's as funcCode hashes it, one that keeps no
+// text by its code alone, and a declaration's code and the code its value's text is built from,
+// as closure hashes a statement's. found is false unless exactly one function or declaration of
+// the program goes by name.
+func (code *builtCode) pinned(name string) (hash string, found bool) {
+	var hashes []string
+	for full, fn := range code.funcs {
+		if shortName(full) == name {
+			hashes = append(hashes, code.funcCode(fn))
+		}
+	}
+	for full, each := range code.hashes {
+		if shortName(full) == name {
+			hashes = append(hashes, linesHash(map[string]bool{"func " + full + " " + each: true}))
+		}
+	}
+	for full, declared := range code.decls {
+		if shortName(full) == name {
+			lines := map[string]bool{"decl " + declared.Name + " " + declared.Code: true}
+			code.follow(&program.TextFunc{Name: declared.Name, Code: declared.Code}, declared.Value, lines)
+			hashes = append(hashes, linesHash(lines))
+		}
+	}
+	if len(hashes) != 1 {
+		return "", false
+	}
+	return hashes[0], true
 }
 
 // linesHash is the first 16 hexadecimal digits of the SHA-256 of lines, sorted.

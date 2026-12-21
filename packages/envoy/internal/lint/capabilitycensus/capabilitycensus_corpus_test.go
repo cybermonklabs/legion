@@ -480,8 +480,7 @@ var (
 )
 
 // corpusKind is a walk or route stop's kind: Drops, whose claim is that a refusal beneath it never
-// reaches the answer, or Holds, whose pinned refusals no step's inputs can make refuse. A route stop
-// with an at-call takes none.
+// reaches the answer, or Holds, whose pinned refusals no step's inputs can make refuse.
 type corpusKind int
 
 const (
@@ -492,12 +491,10 @@ const (
 
 // corpusStop is one walk or route stop. dropsToday is today's census's reading of a Drops stop
 // ("own" for a function that drops its callees' errors, "callers" for one whose callers drop its
-// error), which the adapter reads until r3-drops; atCall is a route stop's at-call until r3-closed
-// step 4.
+// error), which the adapter reads until r3-drops.
 type corpusStop struct {
 	kind       corpusKind
 	dropsToday string
-	atCall     string
 	reason     string
 }
 
@@ -557,8 +554,8 @@ var corpusRows = []corpusRow{
 	{task: "r3-sink", kind: "sink", form: "out-param-returned", check: ckRule, tree: "sinkstore"},
 	{task: "r3-sink", kind: "sink", form: "any-field-asserted", check: ckRule, tree: "sinkstore"},
 	{task: "r3-corpus", kind: "sink", form: "code-field-written", check: ckRule, tree: "sinkstore"},
-	{task: "r3-sink", kind: "sink", form: "helper-returns-field", check: ckRule, tree: "sinkstore"},
-	{task: "r3-sink", kind: "sink", form: "captured-var-answered", check: ckRule, tree: "sinkstore"},
+	{task: "r3-sink", kind: "sink", form: "helper-returns-field", check: ckAdmitted, tree: "sinkstore"},
+	{task: "r3-sink", kind: "sink", form: "captured-var-answered", check: ckAdmitted, tree: "sinkstore"},
 	{task: "r3-sink", kind: "sink", form: "channel-receive-answered", check: ckRule, tree: "sinkstore"},
 	{task: "r3-sink", kind: "sink", form: "recovered-answered", check: ckRule, tree: "sinkstore"},
 	{task: "r3-sink", kind: "sink", form: "pointer-error-answered", check: ckRule, tree: "sinkstore"},
@@ -566,7 +563,7 @@ var corpusRows = []corpusRow{
 	{task: "r3-corpus", kind: "sink", form: "admitted-followed-to-its-rule", check: ckAdmitted, tree: "sinkstore"},
 	{task: "r3-corpus", kind: "sink", form: "admitted-wrap-w-mapped-sentinel", check: ckAdmitted, tree: "sinkstore"},
 	{task: "r3-sink", kind: "sink", form: "admitted-wrap-v-of-reached-refusal", check: ckAdmitted, tree: "sinkstore"},
-	{task: "r3-sink", kind: "sink", form: "range-literal-one-unfollowed", check: ckRule, tree: "sinkstore"},
+	{task: "r3-sink", kind: "sink", form: "range-literal-one-unfollowed", check: ckAdmitted, tree: "sinkstore"},
 	{task: "r3-sink", kind: "sink", form: "decode-over-bounded-body", check: ckRule, tree: "sinkstore"},
 	{task: "r3-sink", kind: "sink", form: "admitted-retry-of-a-closed-field-func", check: ckAdmitted, tree: "sinkstore"},
 	{task: "r3-sink", kind: "sink", form: "retry-of-a-field-func-with-an-open-write", check: ckRule, tree: "sinkstore"},
@@ -974,16 +971,19 @@ var corpusTables = map[string]corpusTable{
 		statusAnswerers: frameStatusAnswerers,
 		resultOnlyFuncs: frameResultOnlyFuncs,
 		resultOnly:      frameResultOnly,
+		mappings:        []corpusMapping{frameNoRows},
 	},
 	"rowdispatch": {
 		statusAnswerers: frameStatusAnswerers,
 		resultOnlyFuncs: frameResultOnlyFuncs,
 		resultOnly:      frameResultOnly,
+		mappings:        []corpusMapping{frameNoRows},
 	},
 	"builtsql": {
 		statusAnswerers: frameStatusAnswerers,
 		resultOnlyFuncs: frameResultOnlyFuncs,
 		resultOnly:      frameResultOnly,
+		mappings:        []corpusMapping{frameNoRows},
 		built: map[string]map[string]string{
 			"api.readBuiltPinned":   {"9d15bee3c1d96a6e": "the subselect answers one row, and the builder's limit 1 keeps it"},
 			"api.readBuiltEdited":   {"70c1208ceec642b7": "the subselect answers one row, and the builder's limit 1 keeps it"},
@@ -1046,7 +1046,6 @@ var corpusTables = map[string]corpusTable{
 		},
 		sites: map[string]map[string]corpusCount{
 			"api.server.handleContexts": {"": {count: 2, reason: "the corpus frame: the handler answers each of its rows' errors as the row makes it; the rows test the judge's carry or the census's reading, and this answer is no rule of theirs"}},
-			"api.server.handleDefers":   {"": {count: 1, reason: "the corpus frame: the handler answers each of its rows' errors as the row makes it; the rows test the judge's carry or the census's reading, and this answer is no rule of theirs"}},
 		},
 	},
 	"writes": {
@@ -1186,9 +1185,7 @@ var corpusTables = map[string]corpusTable{
 		resultOnlyFuncs: frameResultOnlyFuncs,
 		resultOnly:      frameResultOnly,
 		routes: map[string]map[string]corpusStop{
-			"POST /api/v2/route/plain":   {"plantstore.Store.Mark": {kind: corpusHolds, reason: "a corpus row of the route tree"}},
-			"POST /api/v2/route/unnamed": {"api.refuseAfterProof": {atCall: "api.checkProvedByCI", reason: "the handler reaches it only after checkProvedByCI"}},
-			"POST /api/v2/route/named":   {"api.refuseAfterProofNamed": {atCall: "api.checkProvedByCI", reason: "the handler reaches it only after checkProvedByCI"}},
+			"POST /api/v2/route/plain": {"plantstore.Store.Mark": {kind: corpusHolds, reason: "a corpus row of the route tree"}},
 		},
 		atCalls: map[corpusSite][]string{
 			{function: "api.server.judgeUnnamed", form: "ruleAtCallOf", ordinal: 1}: {"api.checkProvedByCI"},
@@ -1286,9 +1283,6 @@ var corpusTables = map[string]corpusTable{
 		resultOnly:      frameResultOnly,
 		mappings: []corpusMapping{
 			frameNoRows,
-		},
-		sites: map[string]map[string]corpusCount{
-			"api.server.handleNamed": {"": {count: 1, reason: "the corpus frame: the handler answers each of its rows' errors as the row makes it; the rows test the judge's carry or the census's reading, and this answer is no rule of theirs"}},
 		},
 	},
 }

@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_analysis_test")
 go_analysis_test(
     name = "schemaclaims_test",
     srcs = [
+        "deletes_test.go",
         "foreignkeys_test.go",
         "schemaclaims_test.go",
     ],

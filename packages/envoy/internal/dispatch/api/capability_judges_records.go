@@ -69,7 +69,7 @@ func (s *server) judgeResultRetraction(ctx context.Context, q queryer, caller ru
 	})
 	if err != nil && setter {
 		return ruleAtCallOf(apicode.ResultRetracted,
-			"the caller retracted this result, and only the reason the call names says whether it repeats that retraction", resultRetractionRefusal), nil
+			"the caller retracted this result, and only the reason the call names says whether it repeats that retraction"), nil
 	}
 	return nil, err
 }
@@ -79,7 +79,7 @@ func (s *server) judgeResultRetraction(ctx context.Context, q queryer, caller ru
 // documents of the issue and the issues above it that the caller sees (resolveCheckRows), and the
 // project check of the check's issue. Whether CI proves the check is decided by the check block's
 // live attributes, which the call reads through the document service before its transaction
-// opens, so the step is at-call there, and every rule after it with it.
+// opens, so the step is at-call there, with that read and every rule after it.
 func (s *server) judgeResultRecord(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
 	input := step.decoded.body.(checkResultInput)
 	if _, err := issueWriterOf(caller, input.Actor); err != nil {
@@ -96,14 +96,14 @@ func (s *server) judgeResultRecord(ctx context.Context, q queryer, caller ruleCa
 		return nil, err
 	}
 	return ruleAtCallOf(apicode.CheckProvedByCI,
-		"whether CI proves the check is the check block's live attribute, which only the call reads through the document service", refuseCheckProvedByCI), nil
+		"whether CI proves the check is the check block's live attribute, which only the call reads through the document service"), nil
 }
 
 // judgeDeploy judges a step of POST /api/v2/deploys: the record asks GitHub whether the repository
 // holds the commit before it reads the program's current deploy, so the step is at-call.
 func (s *server) judgeDeploy(context.Context, queryer, ruleCaller, ruleStep) (*ruleAtCall, error) {
 	return ruleAtCallOf(apicode.DeployCommitUnknown,
-		"GitHub answers whether the repository holds the commit, which only the call asks", (*server).recordDeploy), nil
+		"GitHub answers whether the repository holds the commit, which only the call asks"), nil
 }
 
 // judgeProjectCreate judges a step of POST /api/v2/projects as createProjectFrom answers it: its
@@ -130,7 +130,7 @@ func (s *server) judgeProjectCreate(ctx context.Context, q queryer, caller ruleC
 		return nil, err
 	}
 	if !step.memberSent("key") {
-		return ruleAtCallOf(apicode.ProjectExists, "key names the project, which the check leaves out", heldProjectKeyRefusal), nil
+		return ruleAtCallOf(apicode.ProjectExists, "key names the project, which the check leaves out"), nil
 	}
 	return nil, heldProjectKeyRefusal(ctx, q, key)
 }
@@ -202,13 +202,13 @@ func (s *server) judgeLensInvocation(ctx context.Context, q queryer, caller rule
 	}
 	key, reader := step.path.PathValue("key"), caller.actor.Recorded()
 	if on == nil {
-		return ruleAtCallOf(apicode.NodeGone, "on names the node the lens is invoked on, which the check leaves out", findWrittenNode), nil
+		return ruleAtCallOf(apicode.NodeGone, "on names the node the lens is invoked on, which the check leaves out"), nil
 	}
 	if kind == nil {
 		if _, _, err := findWrittenNode(ctx, q, reader, key, input.On); err != nil {
 			return nil, err
 		}
-		return ruleAtCallOf(apicode.InvalidPointer, "kind names the lens's kind, which the check leaves out", lensKindNamed), nil
+		return ruleAtCallOf(apicode.InvalidPointer, "kind names the lens's kind, which the check leaves out"), nil
 	}
 	invocation, err := readLensInvocation(ctx, q, reader, key, input)
 	if err != nil {
@@ -223,7 +223,7 @@ func (s *server) judgeLensInvocation(ctx context.Context, q queryer, caller rule
 	}
 	if invocation.on.Visibility == graphstore.VisibilityAuthor && visibility != graphstore.VisibilityAuthor {
 		return ruleAtCallOf(apicode.VisibilityWiderThanParent,
-			"the node the lens stands on is reserved for its author, and the store's write refuses a lens wider than it", graphstore.Write), nil
+			"the node the lens stands on is reserved for its author, and the store's write refuses a lens wider than it"), nil
 	}
 	return nil, nil
 }

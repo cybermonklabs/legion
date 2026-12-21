@@ -15,7 +15,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -201,7 +200,7 @@ func (s *server) judgeAskReword(ctx context.Context, q queryer, caller ruleCalle
 	}
 	if ask.BlockID != nil {
 		return ruleAtCallOf(apicode.AskBlockText,
-			"a block ask's wording is written into its `:::ask` block by the document service, which only the call itself writes", (*docs.Service).SetAskBlockText), nil
+			"a block ask's wording is written into its `:::ask` block by the document service, which only the call itself writes"), nil
 	}
 	return nil, nil
 }
@@ -303,7 +302,7 @@ func blockStateAtCall(ask model.Ask) *ruleAtCall {
 		return nil
 	}
 	return ruleAtCallOf(apicode.CapExceededTooLarge,
-		"a block ask's state is written into its `:::ask` block in the live document, which only the call itself writes", (*docs.Service).KeepAskBlockInStep)
+		"a block ask's state is written into its `:::ask` block in the live document, which only the call itself writes")
 }
 
 // judgeAskSetterAtCall is the refusal that follows the no-op of a resolve the setter repeats with
@@ -319,7 +318,7 @@ func (s *server) judgeAskSetterAtCall(ctx context.Context, q queryer, ask model.
 		if locked.State != "resolved" {
 			return nil, err
 		}
-		return ruleAtCallOf(apicode.AskResolved, detail, askStateRefusal), nil
+		return ruleAtCallOf(apicode.AskResolved, detail), nil
 	}
 	return nil, nil
 }
@@ -330,9 +329,9 @@ func askOwnerAtCall(err error, detail string) (*ruleAtCall, error) {
 	var refusal *apiError
 	switch {
 	case errors.Is(err, errIssueClosed):
-		return ruleAtCallOf(apicode.IssueClosed, detail, refuseClosed), nil
+		return ruleAtCallOf(apicode.IssueClosed, detail), nil
 	case errors.As(err, &refusal) && refusal.code == apicode.ArtifactDeleted:
-		return ruleAtCallOf(apicode.ArtifactDeleted, detail, artifactDeletedError), nil
+		return ruleAtCallOf(apicode.ArtifactDeleted, detail), nil
 	}
 	return nil, err
 }

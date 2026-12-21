@@ -107,6 +107,9 @@ type walk struct {
 	// each type of its callee it does not admit yet.
 	converted map[string]bool
 	pending   map[string][]edge
+	// values is each function the walk did not run as a whole whose field write's value it ran
+	// (enterValue), with those values: its refusals inside them are all the walk counts of it.
+	values map[*node][]fieldValue
 }
 
 type edge struct {
@@ -125,7 +128,7 @@ type atCall struct {
 }
 
 func (r *run) walkFrom(route string, origins ...*node) *walk {
-	w := &walk{run: r, route: route, visited: map[*node]bool{}, dropped: map[*node]bool{}, converted: map[string]bool{}, pending: map[string][]edge{}}
+	w := &walk{run: r, route: route, visited: map[*node]bool{}, dropped: map[*node]bool{}, converted: map[string]bool{}, pending: map[string][]edge{}, values: map[*node][]fieldValue{}}
 	for _, origin := range origins {
 		w.walk(origin)
 	}
@@ -274,9 +277,10 @@ func (w *walk) walk(n *node) {
 	w.enter(n)
 }
 
-// enter runs n, stopped or not, and walks what it calls. A call of a method of an interface
-// declared outside the module enters a callee only once the walk admits a type it implements the
-// method for (admits), and holds it until then.
+// enter runs n, stopped or not, and walks what it calls, the literals it holds and the value of
+// each write of an error field it reads (node.values). A call of a method of an interface declared
+// outside the module enters a callee only once the walk admits a type it implements the method for
+// (admits), and holds it until then.
 func (w *walk) enter(n *node) {
 	w.visited[n] = true
 	w.convert(w.run.c.convertedBy(n))
@@ -284,20 +288,43 @@ func (w *walk) enter(n *node) {
 		if c.atCall {
 			w.atCalls = append(w.atCalls, w.run.atCallOf(n, c.expr))
 		}
-		for _, callee := range w.run.callees(c) {
-			held := edge{caller: n, call: c, callee: callee}
-			if types, ok := c.implements[callee]; ok && !w.admits(types) {
-				for _, key := range types {
-					w.pending[key] = append(w.pending[key], held)
-				}
-				continue
-			}
-			w.edges = append(w.edges, held)
-			w.walk(callee)
-		}
+		w.enterCall(n, c)
 	}
 	for _, literal := range n.literals {
 		w.walk(literal)
+	}
+	for _, value := range n.values {
+		w.enterValue(value)
+	}
+}
+
+// enterCall walks what c, a call of n's, runs.
+func (w *walk) enterCall(n *node, c *call) {
+	for _, callee := range w.run.callees(c) {
+		held := edge{caller: n, call: c, callee: callee}
+		if types, ok := c.implements[callee]; ok && !w.admits(types) {
+			for _, key := range types {
+				w.pending[key] = append(w.pending[key], held)
+			}
+			continue
+		}
+		w.edges = append(w.edges, held)
+		w.walk(callee)
+	}
+}
+
+// enterValue runs the value of a field write in a function the walk does not run as a whole: the
+// refusals made inside the value count as that function's (rules), and each call inside it is
+// walked. The rest of the function's body is no origin of the field and is not run.
+func (w *walk) enterValue(value fieldValue) {
+	if w.visited[value.in] || slices.Contains(w.values[value.in], value) {
+		return
+	}
+	w.values[value.in] = append(w.values[value.in], value)
+	for _, c := range value.in.calls {
+		if c.expr != nil && value.holds(c.expr.Pos()) {
+			w.enterCall(value.in, c)
+		}
 	}
 }
 
@@ -336,14 +363,10 @@ func (r *run) convertedBeneath(n *node) []string {
 	return types
 }
 
+// atCallOf is the at-call of expr, a ruleAtCallOf call of in's: the rules its entry of
+// Census.AtCalls names (readAtCalls), and the code it passes.
 func (r *run) atCallOf(in *node, expr *ast.CallExpr) atCall {
-	at := atCall{in: in, expr: expr}
-	if len(expr.Args) != 3 {
-		return at
-	}
-	if rule := r.c.functionValue(expr.Args[2]); rule != nil {
-		at.rules = []*node{rule}
-	}
+	at := atCall{in: in, expr: expr, rules: r.c.atCallRules[expr]}
 	if each, ok := r.c.codeOf(r.c.objectVar(expr.Args[0])); ok {
 		at.code, at.readable = each, true
 	}
@@ -377,10 +400,10 @@ func (w *walk) atCallCodes() map[string][]code {
 }
 
 // rules is every rule the walk reached: each function of package api it ran that makes a refusal
-// that is a rule, each function of a Drops stop it met whose own body makes one at a sink (a Drops
-// stop's reason is that a refusal beneath it never reaches the answer, and a status it writes is
-// the answer), and each entry of another package it called from package api with a refusal
-// beneath it.
+// that is a rule, or that makes one inside a field write's value the walk ran (values), each
+// function of a Drops stop it met whose own body makes one at a sink (a Drops stop's reason is
+// that a refusal beneath it never reaches the answer, and a status it writes is the answer), and
+// each entry of another package it called from package api with a refusal beneath it.
 func (w *walk) rules(origin string, handlers []*node) []rule {
 	tainted := map[*node]bool{}
 	for _, each := range w.edges {
@@ -405,6 +428,13 @@ func (w *walk) rules(origin string, handlers []*node) []rule {
 	for _, n := range slices.SortedFunc(maps.Keys(w.visited), func(x, y *node) int { return strings.Compare(x.name, y.name) }) {
 		if n.api && !n.inherits {
 			ruleOf(n, w.made(n))
+		}
+	}
+	for _, n := range slices.SortedFunc(maps.Keys(w.values), func(x, y *node) int { return strings.Compare(x.name, y.name) }) {
+		if n.api && !n.inherits && !w.visited[n] {
+			ruleOf(n, slices.DeleteFunc(w.made(n), func(refusal made) bool {
+				return !slices.ContainsFunc(w.values[n], func(value fieldValue) bool { return value.holds(refusal.at) })
+			}))
 		}
 	}
 	for _, n := range slices.SortedFunc(maps.Keys(w.dropped), func(x, y *node) int { return strings.Compare(x.name, y.name) }) {
@@ -687,11 +717,16 @@ func (r *run) codesBeneath(n *node) []code {
 	return codes
 }
 
-// atCallFaults are the faults of each ruleAtCallOf the walk met that names no rule a judge may
-// name.
+// atCallFaults are the faults of each ruleAtCallOf the walk met that names a rule no judge may
+// name, or whose first rule, the predicate whose code the answer keeps, makes no refusal of the
+// code the call passes; a rule named after it keeps its own codes. A call whose entry names no
+// rule is readAtCalls' fault.
 func (r *run) atCallFaults(w *walk) []finding {
 	var faults []finding
 	for _, at := range w.atCalls {
+		if len(at.rules) == 0 {
+			continue
+		}
 		lead := ""
 		if at.in.lit != nil {
 			lead = at.in.name + " "
@@ -699,14 +734,10 @@ func (r *run) atCallFaults(w *walk) []finding {
 		fault := func(format string, args ...any) {
 			faults = append(faults, finding{at: at.expr.Pos(), check: checkAtCall, subject: at.in.function(), message: lead + fmt.Sprintf(format, args...)})
 		}
-		if len(at.rules) == 0 {
-			fault("names at-call no function the census can read: name the rule's function or method by itself")
-			continue
-		}
 		if !at.readable {
 			fault("names at-call a code the census cannot read: give the apicode code the rule answers")
 		}
-		for _, named := range at.rules {
+		for index, named := range at.rules {
 			switch {
 			case named.takesWriter:
 				fault("names at-call %s, which takes an http.ResponseWriter: name the predicate that decides the rule, which the write and the judge both call", named.name)
@@ -721,7 +752,7 @@ func (r *run) atCallFaults(w *walk) []finding {
 				fault("names at-call %s, an entry of another package whose walk reaches no rule", named.name)
 				continue
 			}
-			if at.readable && !slices.Contains(r.codesBeneath(named), at.code) {
+			if index == 0 && at.readable && !slices.Contains(r.codesBeneath(named), at.code) {
 				fault("names at-call %s with %s, which the census finds nowhere beneath it", named.name, at.code)
 			}
 		}
@@ -808,8 +839,7 @@ func (r *run) inventory(rows []row, layers *node) map[string][]rule {
 
 // judgeReach is, for each route a judge names, what its judge reaches, and, under the empty route,
 // what judgeStep reaches, with every rule each names at-call, which it keeps for its holdings
-// (atCalled); and the faults of those at-call names and of the general route stops, whose at-call
-// the route's judge must name.
+// (atCalled); and the faults of those at-call names.
 func (r *run) judgeReach(judges map[string]judge, judgeStep *node) (map[string]reach, []finding) {
 	var faults []finding
 	reaches := map[string]reach{}
@@ -823,15 +853,6 @@ func (r *run) judgeReach(judges map[string]judge, judgeStep *node) (map[string]r
 		reaches[route] = reach{judge: w.reached(), layers: layers, atCall: w.atCallCodes()}
 		faults = append(faults, r.atCallFaults(w)...)
 		r.atCalled(w)
-	}
-	for _, route := range slices.Sorted(maps.Keys(r.stops.route)) {
-		for _, function := range slices.Sorted(maps.Keys(r.stops.route[route])) {
-			stop := r.stops.route[route][function]
-			if _, named := reaches[route].atCall[stop.AtCall]; stop.AtCall != "" && !named {
-				faults = append(faults, finding{at: judges[route].at, check: checkStop, subject: function, message: fmt.Sprintf("%s: the route stop ends the step at %s, "+
-					"which the route's judge does not name at-call: name it there, or point the stop (capabilitycensus.Stops) at the at-call the step ends at", route, stop.AtCall)})
-			}
-		}
 	}
 	return reaches, faults
 }

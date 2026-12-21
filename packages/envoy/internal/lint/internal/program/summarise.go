@@ -376,8 +376,8 @@ func receiverOf(decl *ast.FuncDecl) string {
 	return name
 }
 
-// collectCalls reads every call of n's own body, a go or a defer statement's marked, and what
-// each names and is passed.
+// collectCalls reads every call of n's own body, a go or a defer statement's marked and each call
+// in os.Exit's arguments, and what each names and is passed.
 func (b *builder) collectCalls(n *node) {
 	var visit func(root ast.Node, flags Flags)
 	visit = func(root ast.Node, flags Flags) {
@@ -395,11 +395,27 @@ func (b *builder) collectCalls(n *node) {
 				c := &call{expr: x, flags: flags, first: -1}
 				b.resolveCall(c)
 				n.calls = append(n.calls, c)
+				if b.callsExit(x) {
+					for _, argument := range x.Args {
+						visit(argument, flags|InExit)
+					}
+					return false
+				}
 			}
 			return true
 		})
 	}
 	visit(n.body, 0)
+}
+
+// callsExit reports whether c calls os.Exit.
+func (b *builder) callsExit(c *ast.CallExpr) bool {
+	selector, ok := ast.Unparen(c.Fun).(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	fn, ok := b.pass.TypesInfo.Uses[selector.Sel].(*types.Func)
+	return ok && fn.Pkg() != nil && fn.Pkg().Path() == "os" && fn.Name() == "Exit"
 }
 
 // resolveCall reads what c names, as the type checker says: a function or method, a variable or
@@ -635,8 +651,11 @@ func (b *builder) readEffects(n *node) {
 	b.readCensus(n)
 	b.readLeaves(n)
 	b.readStatus(n)
+	// An error read off a field is followed too: the capability census reads package api's fields.
 	followed := func(each Returns) bool {
-		return slices.ContainsFunc(each.From, func(origin Origin) bool { return origin.Kind != ReadUnread && origin.Kind != ReadNil })
+		return slices.ContainsFunc(each.From, func(origin Origin) bool {
+			return origin.Kind != ReadNil && (origin.Kind != ReadUnread || origin.Var != nil)
+		})
 	}
 	n.effects = holds(fn) || len(n.census) > 0 || len(n.leaves) > 0 || len(n.statuses) > 0 || len(n.assigns) > 0 ||
 		slices.ContainsFunc(n.returns, followed) || slices.ContainsFunc(n.funcReturns, followed)
@@ -860,6 +879,16 @@ func (b *builder) record() {
 			b.pkg.Functions = append(b.pkg.Functions, Function{})
 		}
 	}
+	// Every kept call is indexed before any read is written, since a read of a function's local
+	// can name the call of a literal it holds (reads).
+	kept := map[*node][]*call{}
+	for _, n := range b.nodes {
+		if n.recorded {
+			// The path walk's order is read only by the calls the summary keeps.
+			walkPaths(n)
+			kept[n] = b.indexCalls(n)
+		}
+	}
 	for _, n := range b.nodes {
 		if !n.recorded {
 			continue
@@ -877,9 +906,7 @@ func (b *builder) record() {
 		if n.unwraps != "" {
 			fn.Unwraps = b.str(n.unwraps) + 1
 		}
-		// The path walk's order is read only by the calls the summary keeps.
-		walkPaths(n)
-		fn.Calls = b.recordCalls(n)
+		fn.Calls = b.recordCalls(n, kept[n])
 		fn.Census, fn.Returns = b.recordStatus(n, fn.Census)
 		for _, each := range n.funcReturns {
 			fn.FuncReturns = append(fn.FuncReturns, Returned{Result: each.Result, From: b.reads(n, each.From)})
@@ -936,9 +963,10 @@ func (b *builder) recordRowStatements(n *node) []RowStatement {
 	return statements
 }
 
-// recordCalls writes each call of n that can run something a rule reads, in the path walk's
-// order, the calls it does not read after them.
-func (b *builder) recordCalls(n *node) []Call {
+// indexCalls gives each call of n that can run something a rule reads its place in the path
+// walk's order, the calls it does not read after them, and -1 to every other call; it answers the
+// calls it keeps in that order.
+func (b *builder) indexCalls(n *node) []*call {
 	var kept []*call
 	for _, c := range n.calls {
 		c.index = -1
@@ -957,9 +985,16 @@ func (b *builder) recordCalls(n *node) []Call {
 		}
 		return 0
 	})
-	byFirst := map[int]int{}
 	for index, c := range kept {
 		c.index = index
+	}
+	return kept
+}
+
+// recordCalls writes each call of n indexCalls keeps, in its order.
+func (b *builder) recordCalls(n *node, kept []*call) []Call {
+	byFirst := map[int]int{}
+	for index, c := range kept {
 		if c.first >= 0 {
 			byFirst[c.first] = index
 		}
@@ -1041,6 +1076,7 @@ func (b *builder) recordCalls(n *node) []Call {
 		}
 		if signature, ok := callSignature(b.pass.TypesInfo, c.expr); ok && n.sink != nil {
 			params := signature.Params()
+			inner := n.sink.Spread(c.expr)
 			for at, argument := range c.expr.Args {
 				var param types.Type
 				switch {
@@ -1054,11 +1090,18 @@ func (b *builder) recordCalls(n *node) []Call {
 				if param == nil {
 					continue
 				}
-				if types.Identical(param, errorType) {
+				if types.Identical(param, errorType) && inner == nil {
 					record.Errors = append(record.Errors, ArgFrom{Index: at, From: b.reads(n, n.sink.Origins(argument))})
 				}
 				if _, isFunc := param.Underlying().(*types.Signature); isFunc {
 					record.Funcs = append(record.Funcs, ArgFrom{Index: at, From: b.reads(n, n.sink.FuncOrigins(argument))})
+				}
+			}
+			if inner != nil {
+				for at := range params.Len() {
+					if types.Identical(params.At(at).Type(), errorType) {
+						record.Errors = append(record.Errors, ArgFrom{Index: at, From: b.reads(n, n.sink.ResultOrigins(inner, at))})
+					}
 				}
 			}
 			if receiver := FuncReceiver(b.pass.TypesInfo, c.expr); receiver != nil {
