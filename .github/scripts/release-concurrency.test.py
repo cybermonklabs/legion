@@ -56,6 +56,10 @@ class Run:
 STAGE = Run(50696953315, "CI", "ci.yaml", "push",
             "automation/merge-bot/01a295dc-8c4d-7359-b509-c2aeb15ede91/1",
             "dacabb8296f857c183aafec4dcb95e7b98f9a263")
+NATIVE_CI = Run(50760582330, "CI", "ci.yaml", "merge_group",
+                "gh-readonly-queue/main/pr-11249-b1ddce75e431fa459907f78c64122907951dd86b",
+                "7ef78f498e5a8d54cc1781f989a7070c3aafc387")
+NATIVE_CI_SUITE = 137151360790
 ABORTED_STAGE = Run(50733703160, "CI", "ci.yaml", "push",
                    "automation/merge-bot/01a29705-c8a5-714c-9b74-512a2256cc60/1",
                    "fe13b72b765bcacb83722449f60ef6e6ae6a9c68")
@@ -298,7 +302,7 @@ args = sys.argv[1:]
 if args[:2] == ['workflow', 'run'] and 'GH_CUE_LOG' in os.environ:
     with Path(os.environ['GH_CUE_LOG']).open('a') as log:
         print(json.dumps(args), file=log)
-    sys.exit(0)
+    sys.exit(int(os.environ['GH_CUE_STATUS']))
 records = json.loads(Path(os.environ['GH_RECORDS']).read_text())
 trace = Path(os.environ['GH_TRACE'])
 try:
@@ -414,7 +418,7 @@ esac
     def run_step(self, step, commit, **env):
         return self.shell_step(step, commit, **env)[1]
 
-    def ci_cue(self, run, *, actor, triggering_actor, ci_ok, **inputs):
+    def ci_cue(self, run, *, actor, triggering_actor, ci_ok, dispatch_status=0, **inputs):
         doc = self.workflows.docs[run.file]
         job = doc["jobs"]["release_cue"]
         ctx = context(run, doc)
@@ -431,18 +435,20 @@ esac
         cue = self.path / "ci-cue.jsonl"
         cue.write_text("")
         bound = {"GITHUB_REF": ctx["github"]["ref"], "GITHUB_REPOSITORY": REPOSITORY, "GITHUB_ACTOR": actor,
-                 "GITHUB_RUN_ID": str(run.id), "GH_CUE_LOG": str(cue)}
+                 "GITHUB_RUN_ID": str(run.id), "GH_CUE_LOG": str(cue), "GH_CUE_STATUS": str(dispatch_status)}
         for step in job["steps"]:
             evaluator = expressions.Evaluator(ctx)
             if expressions.runs(step, evaluator, run.file):
                 self.run_step(step, self.older, **bound, **expressions.evaluated_env(step, evaluator))
         return [json.loads(line) for line in cue.read_text().splitlines()]
 
-    def preflight(self, commit, *, root=None, tested_tip=True, tested_bypass=True, finished=None, marker=None):
+    def preflight(self, commit, *, root=None, tested_tip=True, tested_bypass=True, foreign_bypass=False,
+                  finished=None, marker=None, native_suite=None):
         """Run the actual checked-pin steps with recorded-style API data and local Git commits."""
         if root is None:
             _, root = self.workflows.production_slot(replace(FINAL_DISPATCH, head_sha=commit))
-        records = {"merge-group": [], "ci:push": {"workflow_runs": []}, "ci:workflow_dispatch": {"workflow_runs": []},
+        records = {"merge-group": [], "ci:merge_group": {"workflow_runs": []},
+                   "ci:push": {"workflow_runs": []}, "ci:workflow_dispatch": {"workflow_runs": []},
                    "releases:success": {"workflow_runs": []}}
         staged = (STAGE, self.newest, 1002) if tested_tip else (ABORTED_STAGE, self.divergent, 1002)
         for source, sha, suite in ((BYPASS_CI, self.older, 1001), staged):
@@ -457,11 +463,30 @@ esac
                 {"name": "ci-ok", "conclusion": "success" if source is not BYPASS_CI or tested_bypass else "failure",
                  "check_suite": {"id": suite}},
             ]}
+        if native_suite is not None:
+            # Rebase the recorded native CI head onto the local landed fixture,
+            # preserving the check-suite ID and the native queue branch.
+            records["ci:merge_group"]["workflow_runs"].append({
+                **NATIVE_CI.payload(), "head_sha": self.newest, "check_suite_id": NATIVE_CI_SUITE,
+            })
+            records[f"checks:{self.newest}"] = {"check_runs": [
+                {"name": "ci-ok", "conclusion": native_suite, "check_suite": {"id": NATIVE_CI_SUITE}},
+                {"name": "ci-ok", "conclusion": "success", "check_suite": {"id": NATIVE_CI_SUITE + 1}},
+            ]}
+        if foreign_bypass:
+            # A second full CI run is sufficient for the tree selector, but not
+            # for the relay, whose run ID names only suite 1001.
+            other = {**records["ci:workflow_dispatch"]["workflow_runs"][0], "id": 9001, "check_suite_id": 1003}
+            records["ci:workflow_dispatch"]["workflow_runs"].append(other)
+            records[f"checks:{self.older}"]["check_runs"].append({
+                "name": "ci-ok", "conclusion": "success", "check_suite": {"id": 1003},
+            })
         records.setdefault(f"checks:{commit}", {"check_runs": []})
         records.setdefault(f"checks:{self.newest}", {"check_runs": []})
         for source in (BYPASS_CI, BYPASS_CANCELLED):
             records[f"run:{source.id}"] = {**source.payload(), "head_sha": self.older, "status": "completed",
-                                           "repository": {"full_name": REPOSITORY}, "actor": {"login": "github-actions[bot]"}}
+                                           "repository": {"full_name": REPOSITORY}, "actor": {"login": "github-actions[bot]"},
+                                           "check_suite_id": 1001 if source is BYPASS_CI else 1004}
         if finished:
             records["releases:success"]["workflow_runs"].append(finished)
             records[f"jobs:{finished['id']}:{finished['run_attempt']}"] = {"jobs": [marker] if marker else []}
@@ -608,6 +633,23 @@ class ReleaseConcurrencyTest(unittest.TestCase):
         self.assertTrue(failure_slot is None or failure_slot.group != slot.group)
         self.assertEqual(bypass_slot, slot)
         self.assertIsNone(self.flows.production_slot(CANDIDATE_RECEIVER, CANDIDATE_BUILD)[0])
+        manual_slot, _ = self.flows.production_slot(FINAL_DISPATCH)
+        self.assertEqual(manual_slot, slot)
+        merge_slot, _ = self.flows.production_slot(stage, NATIVE_CI)
+        self.assertEqual(merge_slot, slot)
+        for wrong_prefix in (replace(NATIVE_CI, head_branch=STAGE.head_branch),
+                             replace(STAGE, head_branch=NATIVE_CI.head_branch)):
+            self.assertNotEqual(self.flows.production_slot(stage, wrong_prefix)[0], slot)
+        for description, source in (("full CI dispatch completion", BYPASS_CI),
+                                    ("synthetic partial CI dispatch completion", replace(BYPASS_CI, id=-7))):
+            with self.subTest(completion=description):
+                completion_slot, _ = self.flows.production_slot(stage, source)
+                self.assertNotEqual(completion_slot, slot, "CI workflow_dispatch completion can replace a production waiter")
+                if completion_slot is not None:
+                    fixture = GitReceipts(self.flows)
+                    _, completion_ctx = self.flows.production_slot(replace(stage, head_sha=fixture.newest), source)
+                    decision = fixture.preflight(fixture.newest, root=completion_ctx)
+                    self.assertEqual(self.flows.reached_builds(completion_ctx, gates, builds, decision), set())
 
 
         prefix_ctx = self.flows.production_slot(PREFIX_PUSH)[1]
@@ -653,6 +695,14 @@ class ReleaseConcurrencyTest(unittest.TestCase):
             self.assertEqual(expressions.interpolate(package_jobs[name]["with"]["release_sha"],
                                                      expressions.Evaluator(admitted_ctx)), latest)
         self.assertIsNone(queue.finish(slot))
+
+        _, native_ctx = self.flows.production_slot(replace(stage, head_sha=latest), NATIVE_CI)
+        native_pin = repo.preflight(latest, root=native_ctx, tested_tip=False, native_suite="success")
+        self.assertEqual(native_pin["outputs"]["release_sha"], latest)
+        self.assertEqual(self.flows.reached_builds(native_ctx, gates, roots, native_pin), roots)
+        foreign_suite = repo.preflight(latest, root=native_ctx, tested_tip=False, native_suite="failure")
+        self.assertFalse(foreign_suite["outputs"].get("release_sha"))
+        self.assertEqual(self.flows.reached_builds(native_ctx, gates, builds, foreign_suite), set())
 
         # Counterfactual cancellation, grounded in a real batch whose tested
         # staging tree did not reach the actual main tip. A new untested
@@ -705,6 +755,12 @@ class ReleaseConcurrencyTest(unittest.TestCase):
         cue, = repo.ci_cue(BYPASS_CI, actor=bot, triggering_actor=bot, ci_ok="success")
         self.assertEqual(cue, ["workflow", "run", PACKAGES, "--repo", REPOSITORY, "--ref", "main",
                                "-f", f"ci_run_id={BYPASS_CI.id}"])
+        with self.subTest(cue="dispatch refusal surfaces as step failure"):
+            job = self.flows.docs[BYPASS_CI.file]["jobs"]["release_cue"]
+            self.assertIs(job.get("continue-on-error"), True, "a release cue must not fail the CI workflow")
+            with self.assertRaisesRegex(AssertionError, "returned [1-9]"):
+                repo.ci_cue(BYPASS_CI, actor=bot, triggering_actor=bot, ci_ok="success", dispatch_status=1)
+            self.assertEqual([json.loads(line) for line in (repo.path / "ci-cue.jsonl").read_text().splitlines()], [cue])
         for description, run, actor, triggering_actor, status, inputs in [
             ("recorded cancelled CI", BYPASS_CANCELLED, bot, bot, "cancelled", {}),
             ("single-leg dispatch", BYPASS_CI, bot, bot, "success", {"job": "test-arm64"}),
@@ -723,12 +779,18 @@ class ReleaseConcurrencyTest(unittest.TestCase):
         matched = repo.preflight(repo.older, root=receiver)
         self.assertEqual(matched["steps"]["relay"]["match"], "true")
         self.assertEqual(matched["outputs"]["release_sha"], repo.older)
+        self.assertEqual(matched["steps"]["check"]["tested"], "true")
         self.assertEqual(self.flows.reached_builds(receiver, gates, roots, matched), roots)
 
-        lacks_ci_ok = repo.preflight(repo.older, root=receiver, tested_bypass=False)
-        self.assertEqual(lacks_ci_ok["steps"]["relay"]["match"], "true")
-        self.assertFalse(lacks_ci_ok["outputs"].get("release_sha"))
-        self.assertEqual(self.flows.reached_builds(receiver, gates, builds, lacks_ci_ok), set())
+        with self.subTest(relay="foreign same-tree suite cannot authorize this relay"):
+            _, manual = self.flows.production_slot(replace(FINAL_DISPATCH, head_sha=repo.older))
+            general = repo.preflight(repo.older, root=manual, tested_bypass=False, foreign_bypass=True)
+            self.assertEqual(general["outputs"]["release_sha"], repo.older)
+            self.assertEqual(self.flows.reached_builds(manual, gates, roots, general), roots)
+            foreign = repo.preflight(repo.older, root=receiver, tested_bypass=False, foreign_bypass=True)
+            reached = self.flows.reached_builds(receiver, gates, builds, foreign)
+            self.assertEqual(reached, set(), "relay borrowed a different CI run's passing suite on the same tree")
+            self.assertNotEqual(foreign["steps"]["relay"].get("match"), "true")
 
         _, cancelled_receiver = self.flows.production_slot(replace(FINAL_DISPATCH, head_sha=repo.older),
                                                            ci_run_id=str(BYPASS_CANCELLED.id))

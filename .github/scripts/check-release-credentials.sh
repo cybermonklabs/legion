@@ -962,7 +962,10 @@ def check_production() -> None:
         "(github.event.workflow_run.path == '.github/workflows/ci.yaml' && "
         "github.event.workflow_run.head_repository.full_name == github.repository && "
         "github.event.workflow_run.conclusion == 'success' && "
-        """contains(fromJSON('["push","merge_group","workflow_dispatch"]'), github.event.workflow_run.event))"""
+        "((github.event.workflow_run.event == 'push' && "
+        "startsWith(github.event.workflow_run.head_branch, 'automation/merge-bot/')) || "
+        "(github.event.workflow_run.event == 'merge_group' && "
+        "startsWith(github.event.workflow_run.head_branch, 'gh-readonly-queue/main/'))))"
     )
     for path, events in {
         RELEASE: {"push", "workflow_run", "workflow_dispatch"},
@@ -983,6 +986,12 @@ def check_production() -> None:
 
     if RELEASE in loaded:
         doc, jobs = loaded[RELEASE]
+        on = doc.get("on", doc.get(True))
+        if not isinstance(on, Mapping) or on.get("workflow_run") != {
+            "workflows": ["CI"], "types": ["completed"],
+            "branches": ["automation/merge-bot/**", "gh-readonly-queue/main/**"],
+        }:
+            problem(RELEASE, 1, "release completion trigger must listen only for staging and native merge queue CI")
         concurrency = doc.get("concurrency") or {}
         group = (
             "${{ github.ref == 'refs/heads/main' && (" + cue + ") && "

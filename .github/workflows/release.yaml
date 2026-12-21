@@ -42,7 +42,7 @@ on:
   workflow_run:
     workflows: [CI]
     types: [completed]
-    branches: [main, 'automation/merge-bot/**', 'force-march/**', 'gh-readonly-queue/main/**']
+    branches: ['automation/merge-bot/**', 'gh-readonly-queue/main/**']
   workflow_dispatch:
     inputs:
       request_id:
@@ -63,7 +63,10 @@ concurrency:
          (github.event.workflow_run.path == '.github/workflows/ci.yaml' &&
           github.event.workflow_run.head_repository.full_name == github.repository &&
           github.event.workflow_run.conclusion == 'success' &&
-          contains(fromJSON('["push","merge_group","workflow_dispatch"]'), github.event.workflow_run.event))) &&
+          ((github.event.workflow_run.event == 'push' &&
+            startsWith(github.event.workflow_run.head_branch, 'automation/merge-bot/')) ||
+           (github.event.workflow_run.event == 'merge_group' &&
+            startsWith(github.event.workflow_run.head_branch, 'gh-readonly-queue/main/'))))) &&
         'release-production' || format('release-ignored-{0}', github.run_id) }}
   cancel-in-progress: false
 
@@ -158,7 +161,10 @@ jobs:
             (github.event.workflow_run.path == '.github/workflows/ci.yaml' &&
              github.event.workflow_run.head_repository.full_name == github.repository &&
              github.event.workflow_run.conclusion == 'success' &&
-             contains(fromJSON('["push","merge_group","workflow_dispatch"]'), github.event.workflow_run.event)) }}
+             ((github.event.workflow_run.event == 'push' &&
+               startsWith(github.event.workflow_run.head_branch, 'automation/merge-bot/')) ||
+              (github.event.workflow_run.event == 'merge_group' &&
+               startsWith(github.event.workflow_run.head_branch, 'gh-readonly-queue/main/')))) }}
       ci_run_id: ${{ inputs.ci_run_id }}
     permissions:
       actions: read

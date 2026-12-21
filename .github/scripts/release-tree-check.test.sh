@@ -4,7 +4,7 @@
 #
 # release-tree-check.sh fetches data from GitHub through gh and makes the decision. Each case
 # sets RELEASE_TREE_CHECK_GH to a stub gh that returns fixture data, sets COMMIT_SHA, COMMIT_TREE
-# and GITHUB_REPOSITORY, and runs the script. The stub handles `gh run list` and `gh api` with
+# and GITHUB_REPOSITORY, and runs the script. The stub handles `gh api` with
 # their --jq flag, keying fixtures on the URL, so the script's own jq filters (including the
 # tree_id select) run against the fixture data and produce the right answer for each tree.
 # The admission cases also run in a real checkout, with the event SHA, staging head,
@@ -73,9 +73,7 @@ while [ $i -lt ${#a[@]} ]; do
 done
 
 d=""
-if [ "${a[0]}" = run ]; then
-  d="${STUB_MG_RUNS:-[]}"
-elif [ "${a[0]}" = api ]; then
+if [ "${a[0]}" = api ]; then
   # Find URL: first positional after "api", skipping flag+value pairs.
   url=""
   i=1
@@ -99,6 +97,8 @@ elif [ "${a[0]}" = api ]; then
   elif [[ "$url" == *"/runs?"* ]]; then
     if [[ "$url" == *"event=push"* ]]; then
       d="${STUB_PUSH_RUNS:-"{\"workflow_runs\": []}"}"
+    elif [[ "$url" == *"event=merge_group"* ]]; then
+      d="${STUB_MG_API_RUNS:-"{\"workflow_runs\": []}"}"
     else
       d="${STUB_DISPATCH_RUNS:-"{\"workflow_runs\": []}"}"
     fi
@@ -140,9 +140,13 @@ passing_ci_ok_suite() {
     '{"check_runs": [{name: $name, conclusion: "success", check_suite: {id: $suite}}]}'
 }
 
-# Check-runs response with one passing ci-ok (no suite filter needed for rule A).
-passing_ci_ok() {
-  jq -n --arg name "${1:-ci-ok}" '{"check_runs": [{name: $name, conclusion: "success", check_suite: {id: 0}}]}'
+native_suite=136987866030
+native_runs() {
+  jq -n --arg sha "$queued_sha" --argjson suite "$native_suite" \
+    --arg branch gh-readonly-queue/main/pr-1-fixture '{"workflow_runs": [
+      {id: 123, event: "merge_group", head_branch: $branch, head_sha: $sha, conclusion: "success", check_suite_id: $suite},
+      {id: 124, event: "merge_group", head_branch: $branch, head_sha: $sha, conclusion: "failure", check_suite_id: ($suite + 1)}
+    ]}'
 }
 
 no_runs='{"workflow_runs": []}'
@@ -171,7 +175,6 @@ staging_ci_ok_fixture=$(passing_ci_ok_suite ci-ok "$staging_suite")
 echo "=== Merge-bot group: prefix commit (untested tree) is not released ==="
 
 echo "case: prefix commit has no matching CI run"
-export STUB_MG_RUNS='[]'
 export STUB_PUSH_RUNS="$staging_fixture"
 export STUB_DISPATCH_RUNS="$no_runs"
 export "STUB_CHECK_RUNS_${prefix_sha}=$no_check_runs"
@@ -187,7 +190,6 @@ echo "=== Merge-bot group: last commit (tested tree) is released ==="
 
 echo "case: last commit's tree matches the staging push run"
 # Same fixtures as prefix: same run, same ci-ok. Only the commit and tree differ.
-export STUB_MG_RUNS='[]'
 export STUB_PUSH_RUNS="$staging_fixture"
 export STUB_DISPATCH_RUNS="$no_runs"
 export "STUB_CHECK_RUNS_${tested_sha}=$no_check_runs"
@@ -202,7 +204,6 @@ echo "=== Staging push uses plain ci-ok, not ci-ok (dispatch) ==="
 
 echo "case: staging push with only ci-ok (dispatch) in its suite is NOT released"
 # If the script wrongly asked for ci-ok (dispatch) on a push event, this would pass.
-export STUB_MG_RUNS='[]'
 STUB_PUSH_RUNS=$(staging_push_response "$tested_tree")
 export STUB_PUSH_RUNS
 export STUB_DISPATCH_RUNS="$no_runs"
@@ -218,28 +219,33 @@ echo "=== Merge queue: queue-landed commit is released ==="
 # =============================================================================
 
 echo "case: merge-group run at commit with passing ci-ok"
-mg_runs=$(jq -n --arg sha "$queued_sha" \
-  '[{conclusion: "success", headSha: $sha, workflowName: "CI"}]')
-export STUB_MG_RUNS="$mg_runs"
-export "STUB_CHECK_RUNS_${queued_sha}=$(passing_ci_ok)"
+STUB_MG_API_RUNS=$(native_runs)
+export STUB_MG_API_RUNS
+export "STUB_CHECK_RUNS_${queued_sha}=$(passing_ci_ok_suite ci-ok "$native_suite")"
 export STUB_PUSH_RUNS="$no_runs"
 export STUB_DISPATCH_RUNS="$no_runs"
 run_tree_check "$queued_sha" "$queued_tree"
 check "decides" "$(is "$status" 0)"
 check "tested" "$(is "$out" "tested=true")"
 
+echo "case: a successful queue run cannot borrow a passing ci-ok from a failed run's suite"
+export "STUB_CHECK_RUNS_${queued_sha}=$(passing_ci_ok_suite ci-ok "$((native_suite + 1))")"
+run_tree_check "$queued_sha" "$queued_tree"
+check "decides" "$(is "$status" 0)"
+check "not tested (different suite at the same head)" "$(is "$out" "tested=false")"
+
 echo "case: merge-group run with failing ci-ok is NOT released"
 export "STUB_CHECK_RUNS_${queued_sha}=$no_check_runs"
 run_tree_check "$queued_sha" "$queued_tree"
 check "decides" "$(is "$status" 0)"
 check "not tested" "$(is "$out" "tested=false")"
+unset STUB_MG_API_RUNS
 
 # =============================================================================
 echo "=== Train dispatch: ci-ok (dispatch) for off-main dispatch ==="
 # =============================================================================
 
 echo "case: train dispatch on force-march with ci-ok (dispatch) is released"
-export STUB_MG_RUNS='[]'
 export STUB_PUSH_RUNS="$no_runs"
 STUB_DISPATCH_RUNS=$(train_dispatch_response "$tested_tree")
 export STUB_DISPATCH_RUNS
@@ -256,7 +262,6 @@ echo "=== No runs at all ==="
 echo "case: commit with no CI runs is not released"
 nobody=0000000000000000000000000000000000000001
 nobody_tree=0000000000000000000000000000000000000002
-export STUB_MG_RUNS='[]'
 export STUB_PUSH_RUNS="$no_runs"
 export STUB_DISPATCH_RUNS="$no_runs"
 export "STUB_CHECK_RUNS_${nobody}=$no_check_runs"
@@ -269,7 +274,6 @@ echo "=== Run with failing ci-ok ==="
 # =============================================================================
 
 echo "case: tree-matching run with failing ci-ok is NOT released"
-export STUB_MG_RUNS='[]'
 STUB_PUSH_RUNS=$(staging_push_response "$tested_tree")
 export STUB_PUSH_RUNS
 export STUB_DISPATCH_RUNS="$no_runs"
@@ -291,7 +295,6 @@ bypass_run_id=50700000001
 bypass_suite=999999990
 
 echo "case: main dispatch with plain ci-ok is released"
-export STUB_MG_RUNS='[]'
 export STUB_PUSH_RUNS="$no_runs"
 # A workflow_dispatch on main uses ci-ok (plain), not ci-ok (dispatch).
 bypass_dispatch=$(jq -n --argjson id "$bypass_run_id" --arg head "$bypass_sha" \
@@ -319,7 +322,6 @@ failed_push=$(jq -n --argjson id 50700000099 --arg head "$failed_run_head" \
   '{"workflow_runs": [{id: $id, event: "push", head_branch: "automation/merge-bot/xyz/1",
     head_sha: $head, head_commit: {tree_id: $tree}, conclusion: "failure",
     check_suite_id: $suite}]}')
-export STUB_MG_RUNS='[]'
 export STUB_PUSH_RUNS="$failed_push"
 export STUB_DISPATCH_RUNS="$no_runs"
 export "STUB_CHECK_RUNS_${tested_sha}=$no_check_runs"
@@ -388,7 +390,7 @@ run_admission() {
   out=$(cd "$checkout" &&
     env COMMIT_SHA= COMMIT_TREE= GITHUB_REPOSITORY="$repo" GITHUB_EVENT_NAME="$event" \
       GITHUB_EVENT_PATH="$work/event.json" GITHUB_REF="$ref" GITHUB_SHA="$sha" \
-      RELEASE_TREE_CHECK_GH="$stub_dir/gh" STUB_MG_RUNS='[]' \
+      RELEASE_TREE_CHECK_GH="$stub_dir/gh" \
       STUB_PUSH_RUNS="$no_runs" STUB_DISPATCH_RUNS="$no_runs" \
       "$@" timeout 60 "$script_dir/release-tree-check.sh") || status=$?
 }
@@ -421,7 +423,7 @@ git -C "$history" commit -qm "Squash the final pull request onto main"
 main_final=$(git -C "$history" rev-parse HEAD)
 git -C "$checkout" fetch -q origin
 check "final main tree is the staging tree" "$(is "$(git -C "$history" rev-parse 'HEAD^{tree}')" "$stage_tree")"
-check "final main differs from the staging, event and checkout SHAs" \
+check "final main differs from the staging, prefix and checkout SHAs" \
   "$([[ "$main_final" != "$stage_sha" && "$main_final" != "$main_prefix" && "$main_final" != "$project_sha" ]] && echo true || echo false)"
 check "final push changes only docs/deployment.md" \
   "$(is "$(git -C "$history" diff --name-only "$main_prefix" "$main_final")" docs/deployment.md)"
@@ -431,10 +433,20 @@ run_admission push refs/heads/main "$main_final" "$(push_payload "$main_prefix" 
   STUB_PUSH_RUNS="$route_push_runs" "STUB_CHECK_RUNS_${stage_sha}=$stage_ci_ok"
 check_pin "$main_final"
 
-echo "case: a delayed staging cue selects current main, not the staging, event or checkout SHA"
-run_admission workflow_run refs/heads/main "$main_prefix" "$stage_cue" \
+echo "case: a staging cue names a different CI head but pins the tested receiving source"
+run_admission workflow_run refs/heads/main "$main_final" "$stage_cue" \
   STUB_PUSH_RUNS="$route_push_runs" "STUB_CHECK_RUNS_${stage_sha}=$stage_ci_ok"
 check_pin "$main_final"
+
+echo "case: a stale untested receiving SHA cannot use a tested current tip"
+run_admission workflow_run refs/heads/main "$main_prefix" "$stage_cue" \
+  STUB_PUSH_RUNS="$route_push_runs" "STUB_CHECK_RUNS_${stage_sha}=$stage_ci_ok"
+check_pin ""
+
+echo "case: the tested staging SHA is not a receiving source on main"
+run_admission workflow_run refs/heads/main "$stage_sha" "$stage_cue" \
+  STUB_PUSH_RUNS="$route_push_runs" "STUB_CHECK_RUNS_${stage_sha}=$stage_ci_ok"
+check_pin ""
 
 echo "case: listener branch dispatch does not get a production pin even when main is tested"
 listener_dispatch=$(jq -nc --arg repo "$repo" --arg ref "$staging_branch" '
@@ -474,6 +486,11 @@ echo "case: completed full CI pins the emergency main SHA"
 run_admission workflow_run refs/heads/main "$main_bypass" "$(completion_payload "$bypass_runs")" \
   STUB_DISPATCH_RUNS="$bypass_runs" "STUB_CHECK_RUNS_${main_bypass}=$bypass_ci_ok"
 check_pin "$main_bypass"
+
+echo "case: a tested receiving SHA remains eligible after an untested main push"
+run_admission push refs/heads/main "$main_final" "$(push_payload "$main_prefix" "$main_final")" \
+  STUB_PUSH_RUNS="$route_push_runs" "STUB_CHECK_RUNS_${stage_sha}=$stage_ci_ok"
+check_pin "$main_final"
 
 # =============================================================================
 summary "release-tree-check"

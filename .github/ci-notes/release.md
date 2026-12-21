@@ -11,16 +11,17 @@ In the text moved here, "this workflow" refers to `.github/workflows/release.yam
 ## Why a release is cut only from a tested tree
 
 `release.yaml` is the production entry for packages, the Envoy Listener and Envoy infrastructure.
-A push to `main`, a relevant completion of the same repository's `CI` workflow, or a dispatch
-on `main` starts its read-only `tree_tested` job. The job uses the receiving run's source, not
-the CI event's commit, code or artifacts. It fetches `refs/heads/main` and verifies that the run's
-source is in that history. Checkout, version choice and publication use the resulting `release_sha`.
+A push to `main`, a successful staging push or native merge-group CI completion from this
+repository, or a dispatch on `main` starts its read-only `tree_tested` job. The job uses the
+receiving run's source, not the CI event's commit, code or artifacts. It fetches `refs/heads/main`
+and verifies that the run's source is in that history. Checkout, version choice and publication
+use the resulting `release_sha`.
 The release's attestations claim the receiving workflow's source commit, so a pin that does not
 match that commit cannot publish.
 
 A tree counts as tested when either:
 
-- The source commit is the exact head of a successful merge-group CI run and carries a passing `ci-ok`.
+- The source commit is the exact head of a successful merge-group CI run with a passing `ci-ok` in its own check suite.
 - A successful staging push, train dispatch or main dispatch tested the same tree in the last three
   days, and that run's own check suite has a passing `ci-ok` (or `ci-ok (dispatch)` off main).
 
@@ -31,7 +32,9 @@ nothing. The job has no Environment, secrets or write permission.
 
 The main bypass check dispatches full CI for an untested direct push. The CI job `release_cue`,
 after `ci-ok`, dispatches `release.yaml` for a full main run started by GitHub Actions. The receiving
-run waits briefly for that exact CI run to finish, then applies the same tree and check-suite rules.
+run waits briefly for that exact CI run to finish and requires a passing plain `ci-ok` in
+that run's own check suite before checking the tree. CI dispatch completions do not enter
+the production queue as `workflow_run` events.
 A relay whose dispatch captures a different commit starts no build. For a manual release of the
 current tip, run `gh workflow run release.yaml --ref main`; an untested tip is an error.
 Use `release-envoy-listener.yaml` only for a branch candidate.

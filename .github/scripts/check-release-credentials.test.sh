@@ -119,6 +119,7 @@ on:
   workflow_run:
     workflows: [CI]
     types: [completed]
+    branches: ['automation/merge-bot/**', 'gh-readonly-queue/main/**']
   workflow_dispatch:
 permissions: {}
 concurrency:
@@ -128,7 +129,10 @@ concurrency:
          (github.event.workflow_run.path == '.github/workflows/ci.yaml' &&
           github.event.workflow_run.head_repository.full_name == github.repository &&
           github.event.workflow_run.conclusion == 'success' &&
-          contains(fromJSON('["push","merge_group","workflow_dispatch"]'), github.event.workflow_run.event))) &&
+          ((github.event.workflow_run.event == 'push' &&
+            startsWith(github.event.workflow_run.head_branch, 'automation/merge-bot/')) ||
+           (github.event.workflow_run.event == 'merge_group' &&
+            startsWith(github.event.workflow_run.head_branch, 'gh-readonly-queue/main/'))))) &&
         'release-production' || format('release-ignored-{0}', github.run_id) }}
   cancel-in-progress: false
 jobs:
@@ -296,7 +300,10 @@ jobs:
             (github.event.workflow_run.path == '.github/workflows/ci.yaml' &&
              github.event.workflow_run.head_repository.full_name == github.repository &&
              github.event.workflow_run.conclusion == 'success' &&
-             contains(fromJSON('["push","merge_group","workflow_dispatch"]'), github.event.workflow_run.event)) }}
+             ((github.event.workflow_run.event == 'push' &&
+               startsWith(github.event.workflow_run.head_branch, 'automation/merge-bot/')) ||
+              (github.event.workflow_run.event == 'merge_group' &&
+               startsWith(github.event.workflow_run.head_branch, 'gh-readonly-queue/main/')))) }}
     permissions:
       actions: read
       checks: read
@@ -346,7 +353,7 @@ jobs:
           sparse-checkout: .github
           persist-credentials: false
       - id: check
-        run: .github/scripts/release-tree-check.sh --source >> "$GITHUB_OUTPUT"
+        run: .github/scripts/release-tree-check.sh >> "$GITHUB_OUTPUT"
 YAML
   cat > "$dir/release-envoy-listener.yaml" <<'YAML'
 name: Release Envoy Listener

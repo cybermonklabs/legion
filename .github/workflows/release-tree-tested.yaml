@@ -51,16 +51,30 @@ jobs:
               select(.repository.full_name == $repo and .head_repository.full_name == $repo and
                 .path == ".github/workflows/ci.yaml" and .event == "workflow_dispatch" and
                 .head_branch == "main" and .actor.login == "github-actions[bot]" and
-                (.head_sha | test("^[0-9a-f]{40}$"))) |
-              [.head_sha, (if .status == "completed" then .conclusion else .status end)] | @tsv
+                (.head_sha | test("^[0-9a-f]{40}$")) and (.check_suite_id | type == "number")) |
+              [.head_sha, .check_suite_id, (if .status == "completed" then .conclusion else .status end)] | @tsv
             ' <<< "$run") || { echo '::error::The CI relay is not a main CI run from this repository.'; exit 1; }
-            IFS=$'\t' read -r source verdict <<< "$row"
+            IFS=$'\t' read -r source suite verdict <<< "$row"
+            if [[ ! "$suite" =~ ^[1-9][0-9]*$ ]]; then
+              echo '::error::The CI relay has no valid check suite id.'
+              exit 1
+            fi
             if [[ "$source" != "$GITHUB_SHA" ]]; then
               echo '::notice::Main moved before the release dispatch captured the relay source; no build started.'
               exit 0
             fi
             case "$verdict" in
-              success) echo 'match=true' >> "$GITHUB_OUTPUT"; exit 0 ;;
+              success)
+                passed=$(timeout 5s gh api --paginate \
+                  "repos/$GITHUB_REPOSITORY/commits/$source/check-runs?check_name=ci-ok&filter=all&per_page=100" \
+                  --jq ".check_runs[] | select(.check_suite.id == $suite and .name == \"ci-ok\" and .conclusion == \"success\") | true")
+                if [[ -z "$passed" ]]; then
+                  echo "::error::CI run $CI_RUN_ID has no passing ci-ok in its own check suite."
+                  exit 1
+                fi
+                echo 'match=true' >> "$GITHUB_OUTPUT"
+                exit 0
+                ;;
               in_progress) [[ $attempt = 8 ]] || sleep 2 ;;
               *) echo "::error::CI run $CI_RUN_ID cannot release ($verdict)."; exit 1 ;;
             esac
@@ -79,7 +93,7 @@ jobs:
         if: inputs.ci_run_id == '' || steps.relay.outputs.match == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: .github/scripts/release-tree-check.sh --source >> "$GITHUB_OUTPUT"
+        run: .github/scripts/release-tree-check.sh >> "$GITHUB_OUTPUT"
       - name: Require the tested commit to match the attestation source
         id: pin
         if: inputs.ci_run_id == '' || steps.relay.outputs.match == 'true'
