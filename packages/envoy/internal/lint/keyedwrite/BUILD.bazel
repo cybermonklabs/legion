@@ -22,6 +22,7 @@ go_analysis_test(
         # the go_files of each package that holds one (internal/lint/internal/linttest).
         "//packages/envoy/internal/dispatch/api:go_files",  # keep
         "//packages/envoy/internal/dispatch/architecture:go_files",  # keep
+        "//packages/envoy/internal/dispatch/asof:go_files",  # keep
         "//packages/envoy/internal/dispatch/docs:go_files",  # keep
         "//packages/envoy/internal/dispatch/store:go_files",  # keep
         "//packages/envoy/internal/dispatch/texttrees:go_files",  # keep
