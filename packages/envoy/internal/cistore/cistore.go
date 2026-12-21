@@ -2381,9 +2381,7 @@ func (s *Store) casState(key string, apply func(st *State) (ok bool, err error))
 
 func (s *Store) casStateContext(ctx context.Context, key string, apply func(st *State) (ok bool, err error)) (State, bool, error) {
 	kv, epoch := s.watcher.Handle()
-	state, revision, ok, err := s.casRecord(ctx, kv, key, func(key string, value []byte, last uint64) (uint64, error) {
-		return kv.UpdateWithin(ctx, key, value, last)
-	}, func(st *State) (bool, error) {
+	state, revision, ok, err := s.casRecord(ctx, kv, key, kv.Update, func(st *State) (bool, error) {
 		ok, err := apply(st)
 		if ok && err == nil {
 			st.Schema = recordSchema

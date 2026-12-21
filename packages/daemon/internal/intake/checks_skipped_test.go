@@ -123,7 +123,7 @@ func TestTheDecoderReadsARunInNoGroupByItsOwnWord(t *testing.T) {
 }
 
 func TestTheDecoderLogsTheSettlementItTakes(t *testing.T) {
-	// The process logger is shared, so this test does not run in parallel.
+	// Not parallel: slog.SetDefault captures the process-wide logger.
 	var logs bytes.Buffer
 	previous := slog.Default()
 	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
