@@ -59,6 +59,7 @@ leaves y out, and the copy owes w a start under the same agent too.
 namespace Workflow
 
 open AwaitAgentRepeat
+open Progress (IdsPositive)
 
 set_option linter.unusedSimpArgs false
 
@@ -84,6 +85,7 @@ leaves the task's `step_wait` empty (`waitMember`), and the record lists it as r
 (`core/workflow/group.go:319-322`), but a start held in the queue is no live start (`WaitsAt`). -/
 def LiveTask (s : State) (t : Task) : Prop :=
   t.state = TaskRunning ∧ t.agentHeldByChildren = false ∧
+    (grouped t = true → tookReport t t.«at» = false) ∧
     ((t.wait = "" ∧ ¬ WaitsAt s t) ∨ ∃ o ∈ s.owed, o.task = t.id ∧ o.place = t.«at» ∧ o.role = (stepAt t t.«at»).1.role)
 
 instance (s : State) (t : Task) : Decidable (LiveTask s t) := by unfold LiveTask; infer_instance
@@ -95,17 +97,18 @@ def LiveTaskOld (s : State) (t : Task) : Prop :=
 
 instance (s : State) (t : Task) : Decidable (LiveTaskOld s t) := by unfold LiveTaskOld; infer_instance
 
-/-- Where no start of `t` is held in the agent queue at its place while `t` waits for nothing, liveness reads as it
-did before groups. -/
-theorem liveTask_iff_old {s : State} {t : Task} (h : t.wait = "" → ¬ WaitsAt s t) : LiveTask s t ↔ LiveTaskOld s t := by
+/-- When an already reported group head and a valid start held at the task's place are excluded, liveness reads as
+it did before groups. -/
+theorem liveTask_iff_old {s : State} {t : Task} (hr : grouped t = true → tookReport t t.«at» = false)
+    (h : t.wait = "" → ¬ WaitsAt s t) : LiveTask s t ↔ LiveTaskOld s t := by
   unfold LiveTask LiveTaskOld
   constructor
-  · rintro ⟨h1, h2, ⟨h3, -⟩ | h3⟩
+  · rintro ⟨h1, h2, -, ⟨h3, -⟩ | h3⟩
     · exact ⟨h1, h2, Or.inl h3⟩
     · exact ⟨h1, h2, Or.inr h3⟩
   · rintro ⟨h1, h2, h3 | h3⟩
-    · exact ⟨h1, h2, Or.inl ⟨h3, h h3⟩⟩
-    · exact ⟨h1, h2, Or.inr h3⟩
+    · exact ⟨h1, h2, hr, Or.inl ⟨h3, h h3⟩⟩
+    · exact ⟨h1, h2, hr, Or.inr h3⟩
 
 /-- Two states hold the same waiters of every task but `x`. -/
 def SameWaitsBut (a b : State) (x : String) : Prop :=
@@ -247,12 +250,6 @@ instance (s : State) : Decidable (OneLiveStartPerAgent s) := by unfold OneLiveSt
 def Occupies (a : AgentOccupant) (i : AgentIdentity) : Prop := a.agent = i.planned ∧ a.claimAgent = i.claim
 
 instance (a : AgentOccupant) (i : AgentIdentity) : Decidable (Occupies a i) := by unfold Occupies; infer_instance
-
-/-- Strictly before in the order the copy keeps its occupants in (`rememberRunningAgent`, `Step.lean:79-86`; Go's,
-`core/workflow/agent_wait.go:98-101`): by task, then place. -/
-def OccBefore (a b : AgentOccupant) : Prop := a.task < b.task ∨ a.task = b.task ∧ a.place < b.place
-
-instance (a b : AgentOccupant) : Decidable (OccBefore a b) := by unfold OccBefore; infer_instance
 
 /-- The loader's contract on the state (`corerun/workflowcore/load.go:105-113`, `record/store.go:636`): the running
 agents are known, one occupant per task and place in ascending order by task, then place, and every live start that
@@ -407,7 +404,7 @@ theorem invalidAgentWait_waits {s : State} {w : AgentWaiter} (h : invalidAgentWa
 superseded or of another generation), so its liveness reads as before groups. -/
 theorem liveTask_iff_old_of_ungrouped {s : State} {t : Task} (hd : C5Frames.DistinctTasks s) (ht : t ∈ s.tasks)
     (hg : grouped t = false) : LiveTask s t ↔ LiveTaskOld s t := by
-  apply liveTask_iff_old
+  apply liveTask_iff_old (by simp [hg])
   rintro hw ⟨w, -, hwt, -, hv⟩
   obtain ⟨n, hn, htn⟩ := List.getElem_of_mem ht
   have hget : s.tasks.getD n default = t := by
@@ -425,6 +422,19 @@ theorem liveTask_iff_old_of_ungrouped {s : State} {t : Task} (hd : C5Frames.Dist
   have hwa := invalidAgentWait_waits hv hm
   rw [hidx, hget, hw] at hwa
   exact absurd hwa (by decide)
+
+theorem liveTask_iff_before_reported_head_of_ungrouped {s : State} {t : Task} (hg : grouped t = false) :
+    LiveTask s t ↔ t.state = TaskRunning ∧ t.agentHeldByChildren = false ∧
+      ((t.wait = "" ∧ ¬ WaitsAt s t) ∨
+        ∃ o ∈ s.owed, o.task = t.id ∧ o.place = t.«at» ∧ o.role = (stepAt t t.«at»).1.role) := by
+  constructor
+  · rintro ⟨hr, hh, -, hs⟩
+    exact ⟨hr, hh, hs⟩
+  · rintro ⟨hr, hh, hs⟩
+    exact ⟨hr, hh, fun h => Bool.noConfusion (hg.symm.trans h), hs⟩
+
+/-- info: 'Workflow.liveTask_iff_before_reported_head_of_ungrouped' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms liveTask_iff_before_reported_head_of_ungrouped
 
 /-- For a task in no group, the two readings of the hand-off clause's premise agree: every answer the hand-off emits is
 at the handed start's task and place (`AwaitAgentRepeat.answers_at_of_ungrouped`). CHECK's condition on the
@@ -776,9 +786,7 @@ theorem owes_merge_fields (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat)
       exact absurd (congrArg Owed.task h) hne
   unfold AwaitAgentRepeat.owes
   cases htk : takesMergeAtMove s (s.tasks.getD ti default)
-  · have ht : (step.phase == Merging && takesMergeAtMove ({ s, effects := [], «at» := at_,
-        carry := start.groupReports } : Stepping).s t) =
-        false := by
+  · have ht : (step.phase == Merging && takesMergeAtMove s t) = false := by
       show (step.phase == Merging && takesMergeAtMove s (s.tasks.getD ti default)) = false
       rw [htk, Bool.and_false]
     cases hb : ((s.tasks.getD ti default).pullState == PullRequestMerged &&
@@ -804,9 +812,7 @@ theorem owes_merge_fields (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat)
         start.claim start.movedBack start.report start.reason default start.failed ht hmb, tellEnded_spec]
       exact ⟨rfl, rfl, rfl, Or.inl rfl, fun o ho _ => (List.mem_filter.1 ho).1, rfl⟩
   · -- the merge already made taken (row 5's rule)
-    have ht : (step.phase == Merging && takesMergeAtMove ({ s, effects := [], «at» := at_,
-        carry := start.groupReports } : Stepping).s t) =
-        true := by
+    have ht : (step.phase == Merging && takesMergeAtMove s t) = true := by
       show (step.phase == Merging && takesMergeAtMove s (s.tasks.getD ti default)) = true
       rw [htk, hm']; rfl
     rw [enterReady_agent_take { s, effects := [], «at» := at_, carry := start.groupReports } t step start.claim
@@ -943,7 +949,7 @@ theorem held_keeps (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step 
     intro u hu hut hlu
     rw [htasks] at hu
     rcases set_cases hd hti hu with rfl | ⟨-, hne⟩
-    · rcases hlu.2.2 with ⟨hne, -⟩ | ⟨o, ho, hot, hop, hor⟩
+    · rcases hlu.2.2.2 with ⟨hne, -⟩ | ⟨o, ho, hot, hop, hor⟩
       · have hw : ({ s.tasks.getD ti default with wait := WaitAgent } : Task).wait = WaitAgent := rfl
         rw [hw] at hne
         exact absurd hne (by decide)
@@ -1200,9 +1206,9 @@ theorem owes_merge_keeps (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) 
     · rw [hs] at h5; exact h5 hm
     · exact hne hut
   have hlive : ∀ u : Task, u.id ≠ t.id → LiveTask S u → LiveTask s u := by
-    rintro u hut ⟨h1, h2, ⟨h3, h4⟩ | ⟨o, ho, hot, hop, hor⟩⟩
-    · exact ⟨h1, h2, Or.inl ⟨h3, fun hw => h4 ((waitsAt_iff hwo hv hut).2 hw)⟩⟩
-    · exact ⟨h1, h2, Or.inr ⟨o, howed o ho (hot ▸ hut), hot, hop, hor⟩⟩
+    rintro u hut ⟨h1, h2, hr, ⟨h3, h4⟩ | ⟨o, ho, hot, hop, hor⟩⟩
+    · exact ⟨h1, h2, hr, Or.inl ⟨h3, fun hw => h4 ((waitsAt_iff hwo hv hut).2 hw)⟩⟩
+    · exact ⟨h1, h2, hr, Or.inr ⟨o, howed o ho (hot ▸ hut), hot, hop, hor⟩⟩
   have hres : ∀ u : Task, Reserves S u ↔ Reserves s u := by
     intro u
     unfold Reserves
@@ -1399,14 +1405,18 @@ theorem HandAny.trans' {q r out : Stepping} {x : String} {P : Int64 → Prop} (h
     (h2 : HandAny r out x P) : HandAny q out x P :=
   (h1.trans h2).mono fun _ h => h.elim id id
 
+private theorem handAny_notice (st : Stepping) (n : Notice) {x : String} {P : Int64 → Prop} :
+    HandAny st (emit st { (default : Effect) with kind := EffectNotice, notice := n }).2 x P := by
+  refine HandAny.of_only (HandGroup.only_emit _ _) _ (emit_effects _ _) fun f hf hk => ?_
+  rw [List.mem_singleton] at hf
+  subst f
+  exact absurd hk (not_answer_of (k := EffectNotice) rfl (by decide) (by decide))
+
 theorem handAny_tellEnded (st : Stepping) (n : Notice) {x : String} {P : Int64 → Prop} :
     HandAny st (tellEnded st n) x P := by
   unfold tellEnded
   split
-  · refine HandAny.of_only (HandGroup.only_emit _ _) _ (emit_effects _ _) fun f hf hk => ?_
-    rw [List.mem_singleton] at hf
-    subst hf
-    exact absurd hk (not_answer_of (k := EffectNotice) rfl (by decide) (by decide))
+  · exact handAny_notice _ _
   · exact HandAny.refl _ _ _
 
 theorem handAny_rowsIf (X : Stepping) (t : Task) (step : LineStep) {x : String} {P : Int64 → Prop} :
@@ -1513,9 +1523,13 @@ theorem handAny_enterMember (q : Stepping) (t : Task) (p : Int64) (mb : Bool) (c
   rw [Rows.EnterExact.enterMember_cases]
   by_cases ha : ((stepAt t p).1.phase == Accepting) = true
   · rw [if_pos ha]
-    refine HandAny.trans' ?_ (handAny_tellEnded _ _)
-    exact HandAny.of_only (HandGroup.Only.of_eq rfl rfl rfl rfl rfl rfl rfl rfl rfl) [] (List.append_nil _).symm
-      fun _ hf => absurd hf List.not_mem_nil
+    dsimp only
+    split
+    · exact handAny_tellEnded _ _
+    · refine HandAny.trans' ?_ (handAny_notice _ _)
+      refine HandAny.trans' ?_ (handAny_tellEnded _ _)
+      exact HandAny.of_only (HandGroup.Only.of_eq rfl rfl rfl rfl rfl rfl rfl rfl rfl) [] (List.append_nil _).symm
+        fun _ hf => absurd hf List.not_mem_nil
   · rw [if_neg ha]
     by_cases hbz : memberBusy q.s (memberView t p) (stepAt t p).1 (claimOf q.s (memberView t p) p) = true
     · rw [if_pos hbz]
@@ -1624,7 +1638,7 @@ theorem group_keeps (q : Stepping) (hq : q.effects = []) (start : Owe) (ti : Nat
   have hsame : ∀ u ∈ q.s.tasks, u.id = (q.s.tasks.getD ti default).id → u = q.s.tasks.getD ti default :=
     fun u hu hut => same_task hd hti hu hut
   have hs0 : isStepPlace (q.s.tasks.getD ti default) (q.s.tasks.getD ti default).«at» = true :=
-    C5Frames.isStepPlace_of_grouped hg
+    isStepPlace_of_grouped hg
   have hspAll : ∀ p ∈ groupOf (q.s.tasks.getD ti default), isStepPlace (q.s.tasks.getD ti default) p = true :=
     fun p hp => mem_groupOf_isStepPlace hs0 hp
   -- the ids the hand-off mints are distinct
@@ -1787,8 +1801,8 @@ theorem group_keeps (q : Stepping) (hq : q.effects = []) (start : Owe) (ti : Nat
   by_cases hms : memberStarted q.s t t.«at» = true
   · -- the first member was started: the hand-off passes it, and its start stands as it stood
     rw [if_pos hms] at hX
-    subst hX
-    have hWaits : WaitsAt out.s t ↔ WaitsAt st1.s t := by
+    subst st1
+    have hWaits : WaitsAt out.s t ↔ WaitsAt q.s t := by
       refine ⟨hwaitsDown, fun ⟨w, hw, hwt', hwp, hwv⟩ => hwaitsUp w hw hwt' hwp hwv fun g hg' he => ?_⟩
       have he0 : w.episode = 0 := by
         by_cases hne : w.episode = 0
@@ -1797,10 +1811,10 @@ theorem group_keeps (q : Stepping) (hq : q.effects = []) (start : Owe) (ti : Nat
       have h := hpos2 g hg'
       rw [he, he0] at h
       exact Int64.lt_irrefl h
-    have hLive : LiveTask out.s t ↔ LiveTask st1.s t := by
+    have hLive : LiveTask out.s t ↔ LiveTask q.s t := by
       unfold LiveTask
       have ho : (∃ o ∈ out.s.owed, o.task = t.id ∧ o.place = t.«at» ∧ o.role = (stepAt t t.«at»).1.role) ↔
-          (∃ o ∈ st1.s.owed, o.task = t.id ∧ o.place = t.«at» ∧ o.role = (stepAt t t.«at»).1.role) := by
+          (∃ o ∈ q.s.owed, o.task = t.id ∧ o.place = t.«at» ∧ o.role = (stepAt t t.«at»).1.role) := by
         constructor
         · rintro ⟨o, ho, h1, h2, h3⟩
           exact ⟨o, (hownH o h2).1 ho, h1, h2, h3⟩
@@ -1820,7 +1834,6 @@ theorem group_keeps (q : Stepping) (hq : q.effects = []) (start : Owe) (ti : Nat
         ⟨t, htmem, hat.symm, hpa.symm, hLive.1 hlt, (hres t).1 hrt⟩ ((hliveId _ _ hbt).1 hlb)
   · -- the first member is entered
     rw [if_neg hms] at hX
-    subst hX
     have hm : (stepAt t t.«at»).1.phase ≠ Merging := (isStepPlace_eq_true hs0).2.2
     have hmem : t.«at» ∈ groupOf t := by rw [HandGroup.groupOf_eq_cons hs0]; exact List.mem_cons_self
     have hquiet : ¬ (LiveTask out.s t ∧ Reserves out.s t) →
@@ -1836,31 +1849,30 @@ theorem group_keeps (q : Stepping) (hq : q.effects = []) (start : Owe) (ti : Nat
         exact absurd ⟨(hLiveT _ hla).2.1, (hLiveT _ hla).2.2⟩ hX
       exact ⟨hsnapOf fun hlt hrt => absurd ⟨hlt, hrt⟩ hX, hapBut, fun _ => hapartOf hH, fun _ => hapartOf hH⟩
     rcases HandGroup.enterMember_at q t t.«at» start.movedBack start.report start.reason default true start.failed hm
-      with ⟨hacc, -⟩ | ⟨hna, hbusy, -, hnoOwe, -⟩ | ⟨hna, hfreeB, ⟨o0, ho0, ho0t, ho0p, ho0r⟩, -, hag1⟩
+      with ⟨hacc, -⟩ | ⟨hna, hbusy, -, hnoOwe, -⟩ | ⟨hna, hfreeB, -, -, hag1⟩
     · -- an acceptance reserves no agent
       exact hquiet fun h => h.2.2.2.2.2.2 hacc
     · -- the agent is busy: the first member's start waits in the agent queue, and nothing owes it
       apply hquiet
-      rintro ⟨⟨hrun, -, ⟨hw, hnw⟩ | ⟨o, ho, hot, hop, hor⟩⟩, -⟩
+      rintro ⟨⟨hrun, -, -, ⟨hw, hnw⟩ | ⟨o, ho, hot, hop, hor⟩⟩, -⟩
       · obtain ⟨w0, hw0, h0t, h0p, h0v⟩ := HandGroup.enterMember_busy_valid q t t.«at» start.movedBack start.report
           start.reason default true start.failed hidx htdef hrun hw hg hmem hs0 hna hbusy
         obtain ⟨f, hf, hfe⟩ := busy_wait_id q t t.«at» start.movedBack start.report start.reason default start.failed
           hna hbusy w0 hw0 h0t h0p
-        rw [e1, hq] at hf
+        rw [hX] at hw0 h0v
+        simp only [hX, e1, hq, List.length_nil, List.drop_zero] at hf
         exact hnw (hwaitsUp w0 hw0 h0t h0p h0v fun g hg' he => hcross f hf g hg' (hfe.trans he.symm))
-      · exact hnoOwe o ((hownH o hop).1 ho) ⟨hot, hop, hor⟩
+      · exact hnoOwe o (by rw [hX]; exact (hownH o hop).1 ho) ⟨hot, hop, hor⟩
     · -- the agent is free: the first member's start is owed, its occupant recorded where its step reserves one
-      have hLiveO : ∃ o ∈ out.s.owed, o.task = t.id ∧ o.place = t.«at» ∧ o.role = (stepAt t t.«at»).1.role :=
-        ⟨o0, (hownH o0 ho0p).2 ho0, ho0t, ho0p, ho0r⟩
       by_cases hcond : q.s.runningAgentsKnown = true ∧ t.id ≠ "" ∧ claimOf q.s (memberView t t.«at») t.«at» ≠ "" ∧
           (stepAt t t.«at»).1.owner = false ∧ (stepAt t t.«at»).1.phase ≠ Merging
       · obtain ⟨-, hidne, hcne, howner, hmerge⟩ := hcond
         let I := startIdentity q.s (memberView t t.«at») (stepAt t t.«at»).1
           (claimOf q.s (memberView t t.«at») t.«at»)
-        let v : AgentOccupant := { task := t.id, place := t.«at», agent := I.planned, claimAgent := I.claim,
-          childrenHeld := false }
+        let v : AgentOccupant :=
+          { task := t.id, place := t.«at», agent := I.planned, claimAgent := I.claim, childrenHeld := false }
         have hv1 : v ∈ st1.s.runningAgents := by
-          rw [hag1]
+          rw [← hX, hag1]
           unfold HandGroup.memberAgents
           rw [if_pos ⟨hk, hidne, hcne, howner, hmerge⟩]
           exact mem_put_self _ _ _
@@ -1940,11 +1952,15 @@ theorem handoff_decides_one_live_start (s : State) (e : Event) (he : e.kind = Ev
         w.place = (s.tasks.getD ti default).«at» ∧ w.episode ≠ 0 ∧ invalidAgentWait s w = ""
     · rw [← h, AwaitAgentRepeat.awaitAgent_held_valid s e.«at» e.agentStart ti stp hT hval]
       exact ⟨hsnap, hap, fun ⟨f, hf, _⟩ => by simp at hf⟩
-    · have G := group_keeps { { s, effects := [], «at» := e.«at» } with
-          carry := (HandGroup.handStart s ti e.agentStart).groupReports } rfl (HandGroup.handStart s ti e.agentStart)
-        ti hd hfound.1 hg (fun w hw h1 h2 h3 h4 h5 => hval ⟨w, hw, h1, h2, h3, h4, h5⟩) hsnap
-        (by show OccupantsApartBut s (s.tasks.getD ti default).id; rw [hfound.2.2]; exact hap) hpos
-      rw [HandGroup.handGroup_out]
+    · let start := HandGroup.handStart s ti e.agentStart
+      let q : Stepping := { s, effects := [], «at» := e.«at», carry := start.groupReports }
+      have hnone : ∀ w ∈ s.agentWaiters, w.generation = s.generation → w.task = (s.tasks.getD ti default).id →
+          w.place = (s.tasks.getD ti default).«at» → w.episode ≠ 0 → invalidAgentWait s w ≠ "" :=
+        fun w hw hg' ht hp hep hv => hval ⟨w, hw, hg', ht, hp, hep, hv⟩
+      have hApart : OccupantsApartBut s (s.tasks.getD ti default).id := by rw [hfound.2.2]; exact hap
+      rw [HandGroup.handGroup_out] at hpos ⊢
+      change IdsPositive (handMembers ti start (groupOf (s.tasks.getD ti default)) q).effects at hpos
+      have G := group_keeps q rfl start ti hd hfound.1 hg hnone hsnap hApart hpos
       dsimp only at G ⊢
       rw [hfound.2.2, hT.2.2.1] at G
       exact ⟨G.1, G.2.1, fun hf => ⟨G.2.2.1 hf, oneLiveStart_of G.1 (G.2.2.1 hf)⟩⟩
@@ -1972,11 +1988,15 @@ theorem handoff_keeps_one_live_start (s : State) (e : Event) (he : e.kind = Even
         w.place = (s.tasks.getD ti default).«at» ∧ w.episode ≠ 0 ∧ invalidAgentWait s w = ""
     · rw [← h, AwaitAgentRepeat.awaitAgent_held_valid s e.«at» e.agentStart ti stp hT hval]
       exact ⟨hsnap, hap, oneLiveStart_of hsnap hap⟩
-    · have G := StartAgent.group_keeps { { s, effects := [], «at» := e.«at» } with
-          carry := (HandGroup.handStart s ti e.agentStart).groupReports } rfl (HandGroup.handStart s ti e.agentStart)
-        ti hd hfound.1 hg (fun w hw h1 h2 h3 h4 h5 => hval ⟨w, hw, h1, h2, h3, h4, h5⟩) hsnap
-        (by show OccupantsApartBut s (s.tasks.getD ti default).id; exact apartBut_of hap _) hpos
-      rw [HandGroup.handGroup_out]
+    · let start := HandGroup.handStart s ti e.agentStart
+      let q : Stepping := { s, effects := [], «at» := e.«at», carry := start.groupReports }
+      have hnone : ∀ w ∈ s.agentWaiters, w.generation = s.generation → w.task = (s.tasks.getD ti default).id →
+          w.place = (s.tasks.getD ti default).«at» → w.episode ≠ 0 → invalidAgentWait s w ≠ "" :=
+        fun w hw hg' ht hp hep hv => hval ⟨w, hw, hg', ht, hp, hep, hv⟩
+      have hApart : OccupantsApartBut s (s.tasks.getD ti default).id := apartBut_of hap _
+      rw [HandGroup.handGroup_out] at hpos ⊢
+      change IdsPositive (handMembers ti start (groupOf (s.tasks.getD ti default)) q).effects at hpos
+      have G := StartAgent.group_keeps q rfl start ti hd hfound.1 hg hnone hsnap hApart hpos
       dsimp only at G ⊢
       exact ⟨G.1, G.2.2.2 hap, oneLiveStart_of G.1 (G.2.2.2 hap)⟩
 
@@ -2141,9 +2161,11 @@ def implementer : LineStep :=
 def state (agent : String) : State :=
   { (default : State) with
     issue := "L-7", generation := 3, runningAgentsKnown := true,
-    tasks := [{ (default : Task) with id := "a", line := [planner, tester, checker agent], «at» := 2,
-                state := TaskRunning },
-              { (default : Task) with id := "b", line := [planner, implementer], «at» := 2, state := TaskRunning }],
+    tasks := [
+      { (default : Task) with
+        id := "a", line := [planner, tester, checker agent], «at» := 2, state := TaskRunning },
+      { (default : Task) with
+        id := "b", line := [planner, implementer], «at» := 2, state := TaskRunning }],
     runningAgents := [{ task := "a", place := 2, agent := "t", claimAgent := "t", childrenHeld := false },
                       { task := "a", place := 3, agent, claimAgent := "c", childrenHeld := false },
                       { task := "b", place := 2, agent := "x", claimAgent := "i", childrenHeld := false }] }
@@ -2262,9 +2284,11 @@ def implementer (agent : String) : LineStep :=
 def before (agent : String) : State :=
   { (default : State) with
     issue := "L-7", generation := 3, runningAgentsKnown := true,
-    tasks := [{ (default : Task) with id := "a", line := [planner, tester, checker], «at» := 2, state := TaskRunning },
-              { (default : Task) with id := "b", line := [planner, implementer agent], «at» := 2,
-                state := TaskRunning }],
+    tasks := [
+      { (default : Task) with
+        id := "a", line := [planner, tester, checker], «at» := 2, state := TaskRunning },
+      { (default : Task) with
+        id := "b", line := [planner, implementer agent], «at» := 2, state := TaskRunning }],
     runningAgents := [{ task := "b", place := 2, agent, claimAgent := "i", childrenHeld := false }] }
 
 /-- The state `a`'s entry at place 2 leaves. -/
@@ -2325,9 +2349,11 @@ def implementer : LineStep :=
 def stored (claim : String) : State :=
   { (default : State) with
     issue := "L-7", generation := 3, runningAgentsKnown := true, lastEffect := 5,
-    tasks := [{ (default : Task) with id := "a", line := [planner, tester, checker], «at» := 2, state := TaskRunning,
-                wait := WaitAgent },
-              { (default : Task) with id := "b", line := [planner, implementer], «at» := 2, state := TaskRunning }],
+    tasks := [
+      { (default : Task) with
+        id := "a", line := [planner, tester, checker], «at» := 2, state := TaskRunning, wait := WaitAgent },
+      { (default : Task) with
+        id := "b", line := [planner, implementer], «at» := 2, state := TaskRunning }],
     runningAgents := [{ task := "a", place := 2, agent := "", claimAgent := claim, childrenHeld := false },
                       { task := "b", place := 2, agent := "", claimAgent := "z", childrenHeld := false }] }
 
@@ -2357,11 +2383,11 @@ end GroupStoredClaim
 #guard_msgs in #print axioms handoff_keeps_one_live_start
 /-- info: 'Workflow.oneLiveStart_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms oneLiveStart_of
-/-- info: 'Workflow.snapshot_old_of' depends on axioms: [propext] -/
+/-- info: 'Workflow.snapshot_old_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms snapshot_old_of
-/-- info: 'Workflow.apart_iff_old' depends on axioms: [propext] -/
+/-- info: 'Workflow.apart_iff_old' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms apart_iff_old
-/-- info: 'Workflow.inv_old_of' depends on axioms: [propext] -/
+/-- info: 'Workflow.inv_old_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms inv_old_of
 /-- info: 'Workflow.MemberWaitsOnOther.witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms MemberWaitsOnOther.witness
