@@ -3,12 +3,14 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 
+import { onFakeClock, onRealTurns, settle, tick } from "../../__tests__/fake-clock";
 import { whoAmIQuery } from "../../api/queries";
 import type { GoingRun } from "./going-run";
 import {
   continueRun,
   goingState,
   newestRun,
+  offersContinue,
   openConversation,
   openRun,
   resetGoingStore,
@@ -108,23 +110,152 @@ test("TestRunEventsReadOnFromTheLastEventIdAfterADrop", async () => {
   }
 });
 
-test("a closed stream without an end never presents a partial reply as final", async () => {
-  const fetch = serve((path, init) => {
-    if (path === RUNS && init?.method === "POST") {
-      return Response.json(record("first", "Watch the moons"), { status: 201 });
+test("a closed stream without an end never presents a partial reply as final", () =>
+  onFakeClock(async () => {
+    const fetch = serve((path, init) => {
+      if (path !== `${RUNS}/first/events`) throw new Error(`Unexpected request ${path}`);
+      return new Headers(init?.headers).get("Last-Event-ID") === "0"
+        ? stream(reply(1, "An unfinished reply"))
+        : stream("");
+    });
+    try {
+      openConversation([record("first", "Watch the moons")]);
+      await onRealTurns(() => newestRun()?.reconnecting === true, "drop after the partial reply");
+      await tick(5_000);
+      expect(newestRun()?.unreadable).toBeUndefined();
+      await tick(120_000);
+      const run = newestRun();
+      expect(run?.unreadable).toBeDefined();
+      expect(run?.frames.replies).toEqual(["An unfinished reply"]);
+      expect(run?.frames.state).not.toBe("done");
+      expect(run?.frames.end).toBeUndefined();
+      expect(run?.reconnecting).toBe(false);
+    } finally {
+      resetGoingStore();
+      fetch.mockRestore();
     }
-    if (path !== `${RUNS}/first/events`) throw new Error(`Unexpected request ${path}`);
-    return new Headers(init?.headers).get("Last-Event-ID") === "0"
-      ? stream(reply(1, "An unfinished reply"))
-      : stream('event: keepalive\ndata: {}\n\n');
-  });
+  }));
+
+test("a 503 and a failed connection reopen from the same Last-Event-ID", () =>
+  onFakeClock(async () => {
+    const cursors: (string | null)[] = [];
+    const fetch = serve((path, init) => {
+      if (path !== `${RUNS}/first/events`) throw new Error(`Unexpected request ${path}`);
+      const cursor = new Headers(init?.headers).get("Last-Event-ID");
+      cursors.push(cursor);
+      switch (cursors.length) {
+        case 1:
+          return stream(reply(1, "A saved reply"));
+        case 2:
+          return new Response(null, { status: 503 });
+        case 3:
+          throw new TypeError("connection lost");
+        default:
+          return cursor === "1" ? stream(done(2)) : new Response(null, { status: 409 });
+      }
+    });
+    try {
+      openConversation([record("first", "Watch the moons")]);
+      await onRealTurns(() => newestRun()?.reconnecting === true, "first dropped stream");
+      await tick(600);
+      await settle();
+      expect(cursors).toEqual(["0", "1"]);
+      expect(newestRun()?.unreadable).toBeUndefined();
+      await tick(1_510);
+      expect(cursors).toEqual(["0", "1", "1", "1"]);
+      expect(newestRun()?.frames.state).toBe("done");
+      expect(newestRun()?.frames.replies).toEqual(["A saved reply"]);
+    } finally {
+      resetGoingStore();
+      fetch.mockRestore();
+    }
+  }));
+
+test("idle keepalive closes do not exhaust retries or mark the run as reconnecting", () =>
+  onFakeClock(async () => {
+    const cursors: (string | null)[] = [];
+    const fetch = serve((path, init) => {
+      if (path !== `${RUNS}/first/events`) throw new Error(`Unexpected request ${path}`);
+      const cursor = new Headers(init?.headers).get("Last-Event-ID");
+      cursors.push(cursor);
+      const idle = 'event: keepalive\ndata: {}\n\n';
+      if (cursors.length === 1) return stream(reply(1, "A saved reply") + idle);
+      if (cursor !== "1") return new Response(null, { status: 409 });
+      return stream(cursors.length <= 4 ? idle : done(2));
+    });
+    try {
+      openConversation([record("first", "Watch the moons")]);
+      await onRealTurns(() => newestRun()?.frames.replies.length === 1, "first saved reply");
+      await settle();
+      expect(newestRun()?.reconnecting).toBe(false);
+      for (let opened = 2; opened <= 5; opened += 1) {
+        await tick(500);
+        await settle();
+        expect(cursors).toHaveLength(opened);
+        expect(newestRun()?.unreadable).toBeUndefined();
+        expect(newestRun()?.reconnecting).toBe(false);
+      }
+      expect(cursors).toEqual(["0", "1", "1", "1", "1"]);
+      expect(newestRun()?.frames.state).toBe("done");
+    } finally {
+      resetGoingStore();
+      fetch.mockRestore();
+    }
+  }));
+
+test("an absent run is refused once, not retried like a dropped connection", async () => {
+  const fetch = serve(() => new Response(null, { status: 404 }));
   try {
-    expect(await startRun("Watch the moons", CONTEXT, "alice")).toBe(true);
-    await waitFor(() => expect(newestRun()?.unreadable).toBeDefined(), { timeout: 5000 });
+    openConversation([record("first", "Watch the moons")]);
+    await onRealTurns(() => newestRun()?.unreadable !== undefined, "the run's 404 refusal");
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(newestRun()?.reconnecting).toBe(false);
+  } finally {
+    resetGoingStore();
+    fetch.mockRestore();
+  }
+});
+
+test("opening saved turns waits for a reader slot rather than exceeding twenty", async () => {
+  const reads: ((response: Response) => void)[] = [];
+  const fetch = serve(() => {
+    const held = Promise.withResolvers<Response>();
+    reads.push(held.resolve);
+    return held.promise;
+  });
+  const records = Array.from({ length: 21 }, (_, i) =>
+    record(`r-${i}`, `Question ${i}`, { state: "done" })
+  );
+  try {
+    openConversation(records);
+    await onRealTurns(() => reads.length >= 20, "twenty saved turn readers");
+    expect(reads).toHaveLength(20);
+    reads[0]?.(stream(done(1)));
+    await onRealTurns(() => reads.length === 21, "the delayed reader after a slot opens");
+    for (const read of reads) read(stream(done(1)));
+    await onRealTurns(
+      () => records.every((run) => goingState().runs.get(run.id)?.frames.state === "done"),
+      "all saved turns finished reading"
+    );
+  } finally {
+    resetGoingStore();
+    for (const read of reads) read(stream(""));
+    fetch.mockRestore();
+  }
+});
+
+test("a stopped turn whose model sent no answer offers Continue", async () => {
+  const fetch = serve(() =>
+    stream(frame(1, "end", { offers: [], reason: "MODEL_EMPTY_REPLY", state: "stopped" }))
+  );
+  try {
+    openConversation([
+      record("first", "Watch the moons", { state: "stopped", stop_reason: "MODEL_EMPTY_REPLY" }),
+    ]);
+    await onRealTurns(() => newestRun()?.frames.end !== undefined, "recorded stopped turn");
     const run = newestRun();
-    expect(run?.frames.state).not.toBe("done");
-    expect(run?.frames.end).toBeUndefined();
-    expect(run?.reconnecting).toBe(false);
+    if (run === undefined) throw new Error("No panel run");
+    expect(offersContinue(run)).toBe(true);
   } finally {
     resetGoingStore();
     fetch.mockRestore();
