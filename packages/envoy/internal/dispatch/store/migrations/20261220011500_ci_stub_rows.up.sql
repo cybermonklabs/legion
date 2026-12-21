@@ -47,11 +47,13 @@
 -- heads of a workflow run stored in the last 30 days, never a former head of an open pull request.
 -- Need 10 is of any head. An object that is gone is no need's.
 --
--- Its shared parts are not materialized, so a reader of one head's needs (cievents.Read's gave-up
--- gap) can push its head filter into most of them; Postgres does not push it into a DISTINCT ON
--- subquery on another column (need 7's newest attempt, need 9's suites), which it builds over
--- every askable or quiet head. Measure that read's plan at production size before a hot path
--- calls it.
+-- Its shared parts are not materialized, and each DISTINCT ON key names the head first, so a reader
+-- of one head's needs (cievents.Read's gave-up gap) reads only that head's rows through the
+-- record's head indexes: Postgres moves the head filter into a DISTINCT ON subquery only where its
+-- keys name every column the filter does (TestTheReadOfOneHeadsGiveUpsReadsOnlyThatHeadsRows). A
+-- suite or a run belongs to one head, so the head in the key changes no row, but for an id stored
+-- under two spellings of a repository name, which gives one row a spelling; the step and the
+-- reader lower the name and keep one.
 --
 -- Three functions give the suite facts the needs share, and the record's reader serves the same
 -- two (cievents.Suite.Current and Short), so one rule decides both: ci_suite_newest_attempt, the
@@ -233,11 +235,11 @@ need1 as (
 -- The GitHub Actions suites a held run names, with the suite's row or stub where the record holds
 -- one.
 named_suites as not materialized (
-    select distinct on (r.check_suite_id) r.check_suite_id as suite_id, r.repo, r.head_sha,
+    select distinct on (r.repo, r.head_sha, r.check_suite_id) r.check_suite_id as suite_id, r.repo, r.head_sha,
         coalesce(r.first_delivery_at, r.first_stored_at) as named_at
     from held_runs r
     where not r.stub and r.app_id = 15368 and r.check_suite_id <> 0
-    order by r.check_suite_id, coalesce(r.first_delivery_at, r.first_stored_at)
+    order by r.repo, r.head_sha, r.check_suite_id, coalesce(r.first_delivery_at, r.first_stored_at)
 ),
 -- 2: such a suite the record lacks (no row or a stub), holds not completed, or holds completed by
 -- an attempt older than its newest, while its newest attempt's workflow run is stored completed.
@@ -336,9 +338,9 @@ need7 as (
         coalesce(above.check_suite_id, 0), k.attempt, 7, above.at, stub.read_at, stub.read_status,
         coalesce(stub.gone, false), true, 1
     from (
-        select distinct on (w.run_id) w.run_id, w.repo, w.head_sha, w.run_attempt
+        select distinct on (w.repo, w.head_sha, w.run_id) w.run_id, w.repo, w.head_sha, w.run_attempt
         from held_attempts w
-        order by w.run_id, w.run_attempt desc
+        order by w.repo, w.head_sha, w.run_id, w.run_attempt desc
     ) newest
     cross join lateral generate_series(greatest(1, newest.run_attempt - 99), newest.run_attempt - 1) as k (attempt)
     cross join lateral (
@@ -395,12 +397,12 @@ need9 as (
         coalesce(s.last_delivery_at, n.named_at), s.read_at, s.read_status,
         coalesce(s.gone, false), true, 1
     from (
-        select distinct on (r.check_suite_id) r.check_suite_id as suite_id, r.repo, r.head_sha,
+        select distinct on (r.repo, r.head_sha, r.check_suite_id) r.check_suite_id as suite_id, r.repo, r.head_sha,
             coalesce(r.first_delivery_at, r.first_stored_at) as named_at
         from quiet_heads q
         join ci_check_runs r on lower(r.repo) = q.repo and r.head_sha = q.head_sha
         where not r.stub and r.app_id = 15368 and r.check_suite_id <> 0
-        order by r.check_suite_id, coalesce(r.first_delivery_at, r.first_stored_at)
+        order by r.repo, r.head_sha, r.check_suite_id, coalesce(r.first_delivery_at, r.first_stored_at)
     ) n
     left join ci_check_suites s on s.check_suite_id = n.suite_id
     where s.check_suite_id is null or s.stub
