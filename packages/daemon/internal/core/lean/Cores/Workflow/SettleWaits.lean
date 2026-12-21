@@ -1,5 +1,6 @@
 import Cores.Workflow.ProofsSettle
 import Cores.Workflow.Rows.EnterFields
+set_option maxErrors 100000
 
 /-!
 # A task the settle leaves waiting for its attestation is one it found so
@@ -61,9 +62,9 @@ theorem Waits.whole {a b c : Stepping} (h1 : Waits a b) (h2 : Whole b c) : Waits
 theorem putTask_getD {l : List Task} {k : Nat} {u : Task} (h : k < l.length) : (putTask l k u).getD k default = u :=
   getD_set_self h
 
-theorem holdsStart_wait (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice) (k : Nat)
+theorem holdsStart_wait (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice) (k : Nat)
     (hkk : (taskIndex st.s.tasks t.id).1 = k) (hkl : k < st.s.tasks.length) (hget : st.s.tasks.getD k default = t) :
-    ((holdsStart st t mb c ended).2.s.tasks.getD k default).wait = t.wait := by
+    ((holdsStart st t mb c reason ended).2.s.tasks.getD k default).wait = t.wait := by
   unfold holdsStart
   simp only [Id.run_bind, Id.run_pure, Rows.id_pure, Rows.id_run, hkk]
   split
@@ -95,7 +96,8 @@ theorem enterReady_wait (st : Stepping) (t : Task) (step : LineStep) (claim : St
   unfold enterReady
   simp only [Id.run_bind, Id.run_pure, Rows.id_pure, Rows.id_run, Rows.id_bind, Rows.ite_s_tasks,
     Rows.ite_id_s_tasks, ite_self, Rows.emit_tasks, Rows.tellEnded_tasks, Rows.owe_tasks,
-    Rows.rememberRunningAgent_tasks, Rows.mootOwed_tasks, Rows.mootAgentTask_tasks, Rows.takeMerge_tasks]
+    Rows.rememberRunningAgent_tasks, Rows.mootOwed_tasks, Rows.mootAgentTask_tasks, Rows.mootAgentMember_tasks,
+    Rows.takeMerge_tasks]
   repeat' split
   all_goals first | exact Or.inl rfl | exact Or.inr rfl
 
@@ -105,15 +107,15 @@ theorem enter_wait (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason 
     ((enter st t mb c reason ended).s.tasks.getD k default).wait = t.wait ∨
       ((enter st t mb c reason ended).s.tasks.getD k default).wait = WaitAgent := by
   have hk : Rows.key t = Rows.key (st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default) := by rw [hkk, hget]
-  have hf := Rows.holdsStart_frame (forgetRunningAgent st t.id) t mb c ended
+  have hf := Rows.holdsStart_frame (forgetRunningAgent st t.id) t mb c reason ended
     (by rw [Rows.forgetRunningAgent_tasks]; exact hk)
   rw [Rows.forgetRunningAgent_tasks, hkk] at hf
-  have hH := holdsStart_wait (forgetRunningAgent st t.id) t mb c ended k
+  have hH := holdsStart_wait (forgetRunningAgent st t.id) t mb c reason ended k
     (by rw [Rows.forgetRunningAgent_tasks]; exact hkk) (by rw [Rows.forgetRunningAgent_tasks]; exact hkl)
     (by rw [Rows.forgetRunningAgent_tasks]; exact hget)
   unfold enter
   simp only [Id.run_bind, Id.run_pure, Rows.id_pure, Rows.id_run]
-  generalize holdsStart (forgetRunningAgent st t.id) t mb c ended = p at hf hH ⊢
+  generalize holdsStart (forgetRunningAgent st t.id) t mb c reason ended = p at hf hH ⊢
   obtain ⟨holds, st2⟩ := p
   dsimp only at hf hH ⊢
   have hi : (taskIndex st2.s.tasks t.id).1 = k := by rw [hf.taskIndex t.id, hkk]
@@ -124,6 +126,11 @@ theorem enter_wait (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason 
   split
   · rw [Rows.rememberHeldRetroAgent_tasks]; exact Or.inl hH
   · split
+    · rename_i hg
+      have hsp := ((Bool.and_eq_true _ _).mp hg).2
+      rw [Rows.enterGroup_tasks _ _ _ _ _ _ hsp, hself, putTask_getD hl2]
+      exact Or.inl hH
+    split
     · simp only [Rows.tellEnded_tasks]; exact Or.inl hH
     · split
       · split
@@ -224,6 +231,9 @@ theorem moveOn_waits (x : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : St
   revert hrun hwa
   unfold moveOn
   dsimp only [Id.run, pure, bind]
+  split
+  · intro _ _
+    rfl
   have hheld := passAttested_held_task x j hj hw hs
   have hthru := passAttested_through_wait x j hj hw
   generalize passAttested x j = p at hF hheld hthru ⊢

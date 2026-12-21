@@ -1,4 +1,5 @@
 import Cores.Workflow.SettlePasses
+set_option maxErrors 100000
 
 /-!
 # The stationary move is no settle
@@ -42,7 +43,9 @@ theorem stationary_is_not_a_settle :
     intro m h
     unfold AttestRule at h
     obtain ⟨-, -, h3, -⟩ := h
-    obtain ⟨-, hmv⟩ := h3 normal_case.1 (Or.inl normal_case.2)
+    have hs := h3 normal_case.1 (Or.inl normal_case.2)
+    rw [ite_eq_right (show ¬ (settleAt before 0).group.isSome = true by decide +kernel)] at hs
+    obtain ⟨-, hmv⟩ := hs
     have hw := movedOn_last_wait hmv (by decide +kernel)
     exact absurd hw (by decide +kernel)
   refine ⟨hRule _, ?_⟩

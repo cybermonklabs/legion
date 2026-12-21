@@ -1,5 +1,6 @@
 import Cores.Workflow.Proofs
 import Cores.Workflow.C5
+set_option maxErrors 100000
 
 /-!
 # B1: an attesting plan's valid pass dropped
@@ -37,7 +38,8 @@ theorem drops_a_valid_pass :
 `broken` leaves the task neither waiting nor done and emits nothing. -/
 theorem refutes : ¬ ValidReportAdvances broken := by
   intro h
-  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, h14, -, -, -, -, -, -, -⟩ := h.at gated 200 (tester VerdictPass)
+  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, h14, -, -, -, -, -, -⟩ :=
+    h.at gated 200 (tester VerdictPass) (by decide +kernel)
   have hcase : Valid gated (tester VerdictPass) ∧ gated.attests = true ∧ ¬ LateReviewed gated (tester VerdictPass) ∧
       (Case.stands gated (tester VerdictPass) = Testing ∨ Case.stands gated (tester VerdictPass) = StepPhase) ∧
       (tester VerdictPass).verdict = VerdictPass ∧ GateHolds gated 200 (tester VerdictPass) := by

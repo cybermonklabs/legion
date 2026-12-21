@@ -1,4 +1,5 @@
 import Cores.Workflow.Proofs
+set_option maxErrors 100000
 
 /-!
 # B3, second step: a taken report that resets the allocator
@@ -32,7 +33,8 @@ theorem reset_allocator_reuses_an_effect_id :
 the allocator at 0. -/
 theorem refutes : ¬ ValidReportAdvances resetAllocator := by
   intro h
-  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, hn, -, -, -, -, -, -⟩ := h.at (at_ 1) 200 planner
+  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, hn, -, -, -, -, -⟩ :=
+    h.at (at_ 1) 200 planner (by decide +kernel)
   exact absurd hn (by decide +kernel)
 
 /-- info: 'Workflow.Faults.ResetAllocator.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/

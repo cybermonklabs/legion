@@ -1,5 +1,6 @@
 import Cores.Workflow.ProgressCloseRead
 import Cores.Workflow.ProgressPassHead
+set_option maxErrors 100000
 
 /-!
 # What the close leaves of the attesting tasks (INFRA-6532)
@@ -404,6 +405,7 @@ structure FixRel (Z : Stepping) (S : State) : Prop where
   rows : ∀ j, Attesting (S.tasks.getD j default) → ∀ p r,
     rowOf S.rows (S.tasks.getD j default).id p r = rowOf Z.s.rows (S.tasks.getD j default).id p r
   fix : settlePass Z = Z
+  noTake : Z.group = none
 
 theorem FixRel.views {Z : Stepping} {S : State} (h : FixRel Z S) : ViewsAgree Z.s.tasks S.tasks :=
   ⟨h.length, fun j => (h.moved j).view⟩
@@ -627,7 +629,7 @@ theorem FixRel.joinInputs_eq {Z : Stepping} {S : State} (hI : Inv S) (hF : FixRe
   refine joinInputs_back hF.views.1 hF.moved hN fun id hid => ?_
   have hfound : ∃ u ∈ S.tasks, u.id = id := by
     rcases List.mem_append.mp hid with h | h
-    · exact hI.1.2.2.2.2.2.2.2.2.2 v hv id h
+    · exact hI.1.base.2.2.2.2.2.2.2.2.2 v hv id h
     · obtain ⟨u, hu, hid', -⟩ := implInput_task hI h; exact ⟨u, hu, hid'⟩
   obtain ⟨u, hu, rfl⟩ := hfound
   have := joinInputs_passed S.tasks v hready u.id hid
@@ -696,7 +698,7 @@ theorem uncovered_input {Z : Stepping} {S : State} (hI : Inv S) (hP : PassReadHe
         unfold SettleAttest.JoinReady
         rw [hF.joinInputs_eq hI hv.1 hready]
         exact hready
-      have hrule := fix_rule Z hZN hZa hZl hF.fix (hF.oneMerge hI) j hjZ
+      have hrule := fix_rule Z hZN hZa hZl hF.fix hF.noTake (hF.oneMerge hI) j hjZ
       rw [hZj] at hrule
       have hnp : stepsPassed v = false := by
         cases h : stepsPassed v
@@ -765,7 +767,7 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
     (hR : CloseRel A S) (hF : FixRel Z S) : AttestSettled S := by
   have hN := nodup_of_inv hI
   have hl : S.lingers = false := hI.2.1.1
-  have hNK : ∀ t ∈ S.tasks, ∀ n ∈ t.needs, ∃ u ∈ S.tasks, u.id = n := hI.1.2.2.2.2.2.2.2.2.2
+  have hNK : ∀ t ∈ S.tasks, ∀ n ∈ t.needs, ∃ u ∈ S.tasks, u.id = n := hI.1.base.2.2.2.2.2.2.2.2.2
   have hV := hR.views
   have hVZ := hF.views
   have hZN : (Z.s.tasks.map (·.id)).Nodup := by rw [← hVZ.ids]; exact hN
@@ -778,7 +780,7 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
     intro t ht ha
     obtain ⟨j, hj, -, hZj⟩ := hF.attesting ht ha
     have hZa : Z.s.attests = true := hF.attests ▸ attests_of_attesting hI ht ha
-    obtain ⟨r1, r2, r3⟩ := fix_rule Z hZN hZa hZl hF.fix (hF.oneMerge hI) j hj
+    obtain ⟨r1, r2, r3⟩ := fix_rule Z hZN hZa hZl hF.fix hF.noTake (hF.oneMerge hI) j hj
     rw [hZj] at r1 r2 r3
     have hfa := firstAttesting_ok t (line_pos_of_attesting hI ht ha) (hI.1.1.2.2 t ht)
     rw [hfa] at r2
