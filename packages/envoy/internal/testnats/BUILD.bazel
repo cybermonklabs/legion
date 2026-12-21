@@ -1,5 +1,8 @@
 load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test", "go_test_part")
 
+# gazelle:build_tags natslive
+# gazelle:build_tags odatrace
+
 go_library(
     name = "testnats",
     srcs = [
@@ -37,6 +40,7 @@ go_library(
         "routed_subscription.go",
         "serverwrite.go",
         "snapshot.go",
+        "socket_buffer.go",
         "socketqueues.go",
         "stall.go",
         "statistics.go",
@@ -185,6 +189,7 @@ go_test(
         "routes_settled_test.go",
         "server_version_test.go",
         "silent_websocket_test.go",
+        "socket_buffer_test.go",
         "stall_test.go",
         "start_wait_test.go",
         "statistics_test.go",

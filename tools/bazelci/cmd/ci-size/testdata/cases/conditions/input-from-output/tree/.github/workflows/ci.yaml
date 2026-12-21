@@ -1,0 +1,11 @@
+on: pull_request
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo plan
+  lint:
+    needs: [plan]
+    uses: ./.github/workflows/called.yaml
+    with:
+      x: ${{ needs.plan.outputs.x }}
