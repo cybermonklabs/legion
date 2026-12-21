@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/cievents/statuses.go b/packages/envoy/internal/dispatch/cievents/statuses.go
+index e987086dd7b..b54ade987cc 100644
+--- a/packages/envoy/internal/dispatch/cievents/statuses.go
++++ b/packages/envoy/internal/dispatch/cievents/statuses.go
+@@ -378,7 +378,7 @@ func (in incomingStatus) onto(held statusRow, found bool) *statusRow {
+ 			newest.CreatedAt.Equal(*held.CreatedAt) && in.readsAfterMarker(held.rowFacts) {
+ 			// GitHub's GraphQL read gives no status id: at an equal created_at, an answer begun at or
+ 			// after the held position is the newer read, and the held id stays (plan §5).
+-			newest.StatusID, order = held.StatusID, cievidence.Newer
++			newest.StatusID = held.StatusID
+ 		}
+ 		switch order {
+ 		case cievidence.Newer:
