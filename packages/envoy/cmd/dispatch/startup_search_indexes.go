@@ -20,9 +20,12 @@ import (
 // while another session holds the build's key, which on so small a table is another process
 // building them at the same time, it tries again after a pause until the key is granted and finds
 // them built, with the pauses of the migration runner's poll for its key (store.KeyPollFirstPause,
-// store.NextKeyPollPause). A read or a build that fails leaves them to the background task, logged,
-// rather than stop the boot: everything serves without them, and a search of the present reads
-// around the ones that are not built (api's searchIndexesMissing).
+// store.NextKeyPollPause). Where another session builds a partial or expression index
+// (store.ErrIndexBuildDeferred), whose table scan, up to an hour, each build's last wait would wait
+// for, it leaves them to the background task, logged at INFO, rather than hold the boot behind that
+// scan. A read or a build that fails leaves them to the background task, logged, rather than stop
+// the boot: everything serves without them, and a search of the present reads around the ones that
+// are not built (api's searchIndexesMissing).
 //
 // Every database a test, a developer or the browser harness boots on is kilobytes to a few
 // megabytes, so each of them serves with search ready from its first request, as when a migration
@@ -62,6 +65,10 @@ func buildSearchIndexesAtBoot(ctx context.Context, database *store.Store, forceB
 			slog.Info(searchIndexesBeforeServingLine, "built", len(built), "search_items_bytes", size, "took", time.Since(started).String())
 			return false
 		}
+		if errors.Is(err, store.ErrIndexBuildDeferred) {
+			slog.Info(searchIndexesDeferredLine, "why", err, "built", built)
+			return true
+		}
 		if !errors.Is(err, store.ErrSearchIndexBuildHeld) {
 			slog.Error("dispatch: building the search indexes before serving failed; building them in the background", "error", err, "built", built)
 			return true
@@ -79,11 +86,12 @@ func buildSearchIndexesAtBoot(ctx context.Context, database *store.Store, forceB
 	}
 }
 
-// The boot's two lines on the search indexes it found missing: built before serving, or left to
-// the background task.
+// The boot's three lines on the search indexes it found missing: built before serving, or left to
+// the background task, for the table's size or for another session's build.
 const (
 	searchIndexesBeforeServingLine = "dispatch: built the search indexes before serving"
 	searchIndexesBackgroundLine    = "dispatch: search_items is too large to build the search indexes before serving; building them in the background while this process serves"
+	searchIndexesDeferredLine      = "dispatch: another session builds a partial or expression index, which the search index builds would wait behind; building them in the background while this process serves"
 )
 
 // startSearchIndexBuild starts the background build of the search indexes where the boot left it

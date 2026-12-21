@@ -18,6 +18,8 @@ load(":checkout_builds.bzl", "dispatch_checkout_builds")  # keep
 # nothing beside them.
 # keep
 ALONE = [
+    "TestAProcessMigratedFromEmptyReportsNoIndexItsSetDrops",
+    "TestAProcessNeitherBuildsNorReportsAnIndexNoLongerOwed",
     "TestAProcessReportsASilentNATSCutWithinSeconds",
     "TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce",
     "TestHNSWFreezeDiscoversATableCreatedAfterItsFirstPass",

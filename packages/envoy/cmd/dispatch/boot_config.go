@@ -257,6 +257,21 @@ type bootConfig struct {
 	// the migration runner recorded as owed. Only DISPATCH_TEST_INDEX_BUILD_JOB_OFF=1, under the test
 	// hooks, sets it, so a test holds an index owed while the process serves.
 	IndexBuildJobOff bool
+	// IndexBuildRetry replaces the owed index build's pause between rounds (api.OwedIndexBuildRetry,
+	// a minute), zero for that. Only DISPATCH_TEST_INDEX_BUILD_RETRY, under the test hooks, sets it,
+	// so a test whose held key or lock keeps a round off sees the next round soon after it is free;
+	// resolveBootConfig refuses one longer than a minute.
+	IndexBuildRetry time.Duration
+	// IndexBuildOverdue replaces the age past which the overdue check reports an owed index
+	// (api.IndexBuildOverdueAfter, six hours), zero for that. Only DISPATCH_TEST_INDEX_BUILD_OVERDUE,
+	// under the test hooks, sets it, so a test sees an index owed for seconds reported;
+	// resolveBootConfig refuses one longer than six hours.
+	IndexBuildOverdue time.Duration
+	// IndexBuildOverdueEvery replaces the overdue check's interval between reads
+	// (api.IndexBuildOverdueEvery, an hour), zero for that. Only
+	// DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY, under the test hooks, sets it, so a test sees several
+	// reads; resolveBootConfig refuses one longer than an hour.
+	IndexBuildOverdueEvery time.Duration
 	// NoLongerOwedIndexes are indexes, each its schema and name joined by a dot, that the store owes
 	// no longer beside store.NoLongerOwedIndexes (store.WithNoLongerOwedIndexes), nil for none. Only
 	// DISPATCH_TEST_NO_LONGER_OWED_INDEXES, under the test hooks, sets it, so a test process stops

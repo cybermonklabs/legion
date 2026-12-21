@@ -47,6 +47,9 @@ func resolveBootTestSettings(env settingValues, boot bootConfig) (bootConfig, er
 		{"DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT", &boot.SearchFillReadTimeout},
 		{"DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY", &boot.SearchFillStandbyRetry},
 		{"DISPATCH_TEST_SEARCH_INDEX_RETRY", &boot.SearchIndexRetry},
+		{"DISPATCH_TEST_INDEX_BUILD_RETRY", &boot.IndexBuildRetry},
+		{"DISPATCH_TEST_INDEX_BUILD_OVERDUE", &boot.IndexBuildOverdue},
+		{"DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY", &boot.IndexBuildOverdueEvery},
 		{"DISPATCH_TEST_HTTP_DRAIN", &boot.HTTPDrain},
 		{"DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT", &boot.ShutdownProbe},
 		{"DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT", &boot.SearchFillReleaseTimeout},
@@ -127,6 +130,20 @@ func resolveBootTestSettings(env settingValues, boot bootConfig) (bootConfig, er
 	}
 	if err := testHookBool(env, "DISPATCH_TEST_INDEX_BUILD_JOB_OFF", boot.TestHooksEnabled, &boot.IndexBuildJobOff); err != nil {
 		return bootConfig{}, err
+	}
+	for _, bound := range []struct {
+		name        string
+		value, most time.Duration
+		what        string
+	}{
+		{"DISPATCH_TEST_INDEX_BUILD_RETRY", boot.IndexBuildRetry, api.OwedIndexBuildRetry, "a deployment's pause between two rounds of the owed index build"},
+		{"DISPATCH_TEST_INDEX_BUILD_OVERDUE", boot.IndexBuildOverdue, api.IndexBuildOverdueAfter, "the age past which a deployment's overdue check reports an owed index"},
+		{"DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY", boot.IndexBuildOverdueEvery, api.IndexBuildOverdueEvery, "a deployment's interval between two reads of the overdue check"},
+	} {
+		if bound.value > bound.most {
+			return bootConfig{}, fmt.Errorf("%s=%q (expected at most %s, %s: a test shortens it, never lengthens it)",
+				bound.name, strings.TrimSpace(env.get(bound.name)), bound.most, bound.what)
+		}
 	}
 	if raw := strings.TrimSpace(env.get("DISPATCH_TEST_NO_LONGER_OWED_INDEXES")); raw != "" {
 		if !boot.TestHooksEnabled {

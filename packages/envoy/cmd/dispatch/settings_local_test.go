@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
@@ -842,6 +843,23 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("%s unset: IndexBuildJobOff true", name)
 		}
 		refusedWith(t, map[string]string{name: "1"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
+		// Its reader, a process that starts no owed index build and still reports the index overdue,
+		// is TestABootStartsTheOwedIndexBuildAndTheOverdueCheck.
+	},
+	"DISPATCH_TEST_INDEX_BUILD_RETRY": func(t *testing.T) {
+		requireBoundedTestDuration(t, "DISPATCH_TEST_INDEX_BUILD_RETRY", api.OwedIndexBuildRetry, func(boot bootConfig) time.Duration { return boot.IndexBuildRetry })
+		// Its reader, the owed index build's pause between rounds, is the round after the held key in
+		// TestABootOpensWithTheStepsIndexBuildBudget.
+	},
+	"DISPATCH_TEST_INDEX_BUILD_OVERDUE": func(t *testing.T) {
+		requireBoundedTestDuration(t, "DISPATCH_TEST_INDEX_BUILD_OVERDUE", api.IndexBuildOverdueAfter, func(boot bootConfig) time.Duration { return boot.IndexBuildOverdue })
+		// Its reader, the overdue check's age, is TestABootStartsTheOwedIndexBuildAndTheOverdueCheck,
+		// whose index, owed for seconds, six hours would never report.
+	},
+	"DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY": func(t *testing.T) {
+		requireBoundedTestDuration(t, "DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY", api.IndexBuildOverdueEvery, func(boot bootConfig) time.Duration { return boot.IndexBuildOverdueEvery })
+		// Its reader, the overdue check's interval, is TestAProcessNeitherBuildsNorReportsAnIndexNoLongerOwed,
+		// which waits for two reads an hour would keep apart.
 	},
 	"DISPATCH_TEST_NO_LONGER_OWED_INDEXES": func(t *testing.T) {
 		const name = "DISPATCH_TEST_NO_LONGER_OWED_INDEXES"
@@ -1206,6 +1224,29 @@ func openedServerStore(t *testing.T, databaseURL string, values map[string]strin
 	}
 	t.Cleanup(opened.Pool.Close)
 	return opened
+}
+
+// requireBoundedTestDuration holds the test-only duration setting name to the field of the boot
+// resolved that field reads: zero unset, the value set where it is a positive Go duration of at
+// most most, and a refusal past most, of a value that is no positive duration, and without the
+// test hooks.
+func requireBoundedTestDuration(t *testing.T, name string, most time.Duration, field func(bootConfig) time.Duration) {
+	t.Helper()
+	if got := field(resolveWith(t, nil)); got != 0 {
+		t.Errorf("%s unset: %v, want 0, the deployment's %v", name, got, most)
+	}
+	for _, want := range []time.Duration{200 * time.Millisecond, most} {
+		if got := field(resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: want.String()})); got != want {
+			t.Errorf("%s=%s: %v, want %v", name, want, got, want)
+		}
+	}
+	for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: invalid},
+			fmt.Sprintf("%s=%q (expected a positive Go duration)", name, invalid))
+	}
+	past := (most + time.Millisecond).String()
+	refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: past}, fmt.Sprintf("%s=%q (expected at most %s", name, past, most))
+	refusedWith(t, map[string]string{name: "1s"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
 }
 
 // owes says whether database's owed set (store.OwableIndexes) holds index, its schema and name

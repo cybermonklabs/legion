@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"log/slog"
 	"time"
 
@@ -117,6 +118,24 @@ func (startup *startupState) startStoreLoops() {
 	// nothing retired stands, dropped by this process or another, and then stops.
 	// Boot pass with retries.
 	go api.RunIndexRetirement(ctx, database, api.IndexRetirementRetry, startup.serving)
+	// The indexes the migration runner recorded as owed, each a marked build on a table above the
+	// store's bound or one the step's budget left (the store's README, "Background index builds"),
+	// built one at a time once the process serves and never before, so a build of minutes to hours
+	// holds neither the boot nor readiness (api.RunOwedIndexBuild). It takes no lease: its own
+	// advisory key keeps a second process from building beside it, and a round that finds the key
+	// held builds nothing. It never stops, since a hand drop makes a built index owed again.
+	// DISPATCH_TEST_INDEX_BUILD_JOB_OFF starts none, so a test holds an index owed while it serves.
+	if !boot.IndexBuildJobOff {
+		// Timer that stays.
+		go api.RunOwedIndexBuild(ctx, database, cmp.Or(boot.IndexBuildRetry, api.OwedIndexBuildRetry), startup.serving)
+	}
+	// Every process, whether or not it runs the job, reports each index owed too long, from its own
+	// owed set or the declarations of any build, so an index the job has not built is reported
+	// while any process serves, a process of a build that never declared it among them
+	// (api.RunIndexBuildOverdueCheck).
+	// Timer that stays.
+	go api.RunIndexBuildOverdueCheck(ctx, database, cmp.Or(boot.IndexBuildOverdueEvery, api.IndexBuildOverdueEvery),
+		cmp.Or(boot.IndexBuildOverdue, api.IndexBuildOverdueAfter))
 	// priority_members (migrations 20261203101732 to 20261203101734) stores the materialized
 	// `advances` membership projection kept by deferred constraint triggers. The fill populates
 	// rows written before the triggers existed, once, in the background on the shared pool with no
