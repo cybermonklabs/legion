@@ -9,6 +9,7 @@ import (
 	"maps"
 	"math"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
@@ -25,6 +26,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
+	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -1138,6 +1141,143 @@ func TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff(t *
 	t.Run("stale done after stream replacement", func(t *testing.T) {
 		testPausedProbeStaleDoneAfterStreamReplacement(t)
 	})
+	t.Run("direct Send becomes one user turn after a minute", testDelayedDirectSendBecomesOneUserTurn)
+}
+
+// A live session can answer connection probes while the relay has paused on an earlier
+// unanswered frame. A Send made during that pause must not become a card merely because
+// Dispatch opened the attempt more than a minute before the relay first sent its frame.
+func testDelayedDirectSendBecomesOneUserTurn(t *testing.T) {
+	const sessionID = "ses_delayed_direct_send"
+	const body = "Take this as my next turn."
+	database := migratedDispatchDatabase(t)
+	relay, fake := newRelayRigUnownedOnFakeClock(t)
+	routes, tokenFile := dispatchsListener(t, relay.deps, relay.mux)
+	listener := httptest.NewServer(routes)
+	t.Cleanup(listener.Close)
+	dispatch := &dispatchRig{
+		database: database,
+		dispatch: queueingDispatchMux(t, database, listener.URL, nil, nil, func(input *dispatchapi.DepsInput) {
+			presentAccountToken(input, tokenFile)
+		}),
+	}
+
+	// The stand-in still answers connection probes. The test answers data frames itself.
+	standIn := startSessionStandIn(t, relay.url, sessionID, nil)
+	relay.register(t, sessionID, deliveryModes(nil))
+	relay.relays.setOwned(true)
+	blocker, _ := relay.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
+	requireFrames(t, standIn.receive(t, 1), blocker)
+	awaitSessionConsumerStored(t, relay.harness.client.Conn, sessionID)
+	expireReceiptWait(t, fake)
+	sentAt := fake.Now()
+	backoff := relayPauseFirst
+	resume := sentAt.Add(backoff)
+	fake.AwaitArmedAt(t, "the relay's first pause backoff", resume)
+
+	created := dispatch.asHuman(t, http.MethodPost, "/api/v1/agents/"+sessionID+"/messages", map[string]any{
+		"body": body, "delivery": "steer",
+	})
+	if created.Code != http.StatusCreated {
+		t.Fatalf("direct Send: status=%d body=%s, want 201", created.Code, created.Body.String())
+	}
+	message := decodeRigBody[model.Message](t, created)
+	try := dispatch.awaitTry(t, "the direct Send to settle", messageTry, settled, message.ID)
+	if try.attempt.State != "sent" || try.attempt.SessionID == nil || *try.attempt.SessionID != sessionID {
+		t.Fatalf("direct Send: %s, want sent to %s", try, sessionID)
+	}
+	if standIn.probed.Load() == 0 {
+		t.Fatal("the listener never checked the target session's connection")
+	}
+
+	for resume.Sub(sentAt) <= time.Minute {
+		requireRelayStillPaused(t, fake, resume, standIn)
+		fake.Set(resume)
+		requireFrames(t, standIn.receive(t, 1), blocker)
+		expireReceiptWait(t, fake)
+		backoff = min(backoff*2, relayPauseMax)
+		resume = fake.Now().Add(backoff)
+		fake.AwaitArmedAt(t, "the relay's next pause backoff", resume)
+	}
+	requireRelayStillPaused(t, fake, resume, standIn)
+
+	// Postgres, not the relay's fake clock, timestamps the attempt and judges its age.
+	// Move only the attempt's creation time by the delay the listener is about to reach.
+	var envelopeID string
+	if err := database.Pool.QueryRow(t.Context(), `
+		update message_deliveries
+		set created_at = now() - $3::bigint * interval '1 millisecond'
+		where message_id = $1 and attempt = 1 and session_id = $2 and accepted_at is null
+		returning envelope_id
+	`, message.ID, sessionID, resume.Sub(sentAt).Milliseconds()).Scan(&envelopeID); err != nil {
+		t.Fatalf("age the pinned Send attempt: %v", err)
+	}
+
+	fake.Set(resume)
+	probe := standIn.receive(t, 1)[0]
+	requireFrames(t, []relayedFrame{probe}, blocker)
+	standIn.reply(probe, relayReplyDone)
+	frame := standIn.receive(t, 1)[0]
+	if frame.item.EventID == blocker.EventID {
+		standIn.reply(frame, relayReplyDone)
+		frame = standIn.receive(t, 1)[0]
+	}
+	if frame.item.EventID != envelopeID {
+		t.Fatalf("first Send frame after the pause: envelope %s, want %s", frame.item.EventID, envelopeID)
+	}
+	var payload struct {
+		Event struct {
+			Payload struct {
+				ID string `json:"id"`
+			} `json:"payload"`
+		} `json:"event"`
+		Delivery struct {
+			Attempt int `json:"attempt"`
+		} `json:"delivery"`
+	}
+	if err := json.Unmarshal([]byte(frame.item.Payload), &payload); err != nil {
+		t.Fatalf("decode the Send frame: %v", err)
+	}
+	if payload.Event.Payload.ID != message.ID || payload.Delivery.Attempt != 1 {
+		t.Fatalf("the Send frame names %s attempt %d, want %s attempt 1",
+			payload.Event.Payload.ID, payload.Delivery.Attempt, message.ID)
+	}
+	standIn.reply(frame, relayReplyReceived)
+
+	path := fmt.Sprintf("/api/v1/messages/%s/deliveries/%d/accept", payload.Event.Payload.ID, payload.Delivery.Attempt)
+	actor := map[string]any{"actor": map[string]string{"kind": "session", "id": sessionID}}
+	type refusal struct {
+		Code string `json:"code"`
+	}
+	accepted := dispatch.asSession(t, http.MethodPost, path, actor)
+	if accepted.Code != http.StatusOK {
+		t.Fatalf("accept the delayed Send: got %d %s, want 200 user_turn; body=%s",
+			accepted.Code, decodeRigBody[refusal](t, accepted).Code, accepted.Body.String())
+	}
+	turn := decodeRigBody[struct {
+		model.MessageDelivery
+		Body string `json:"body"`
+	}](t, accepted)
+	if turn.AcceptedAs == nil || *turn.AcceptedAs != "user_turn" || turn.AcceptedAt == nil ||
+		turn.MessageID != message.ID || turn.Attempt != 1 || turn.SessionID != sessionID ||
+		turn.Delivery != "steer" || turn.Body != body {
+		t.Fatalf("accepted Send: %s, want attempt 1 to %s accepted as user_turn with the stored body",
+			accepted.Body.String(), sessionID)
+	}
+	standIn.reply(frame, relayReplyDone)
+	again := dispatch.asSession(t, http.MethodPost, path, actor)
+	if again.Code != http.StatusConflict || decodeRigBody[refusal](t, again).Code != "ACCEPT_ALREADY_ACCEPTED" {
+		t.Fatalf("accept the same frame again: got %d %s, want 409 ACCEPT_ALREADY_ACCEPTED", again.Code, again.Body.String())
+	}
+	var events int
+	if err := database.Pool.QueryRow(t.Context(), `
+		select count(*) from events where type = 'message.accepted' and payload ->> 'message_id' = $1
+	`, message.ID).Scan(&events); err != nil {
+		t.Fatalf("count the Send's acceptance events: %v", err)
+	}
+	if events != 1 {
+		t.Fatalf("message.accepted events for the Send = %d, want one", events)
+	}
 }
 
 func testPausedRelayProbeRewinds(t *testing.T, resume string) {
