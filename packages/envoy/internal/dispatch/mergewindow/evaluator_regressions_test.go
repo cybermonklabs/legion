@@ -133,9 +133,8 @@ func TestEvaluatorPostOrderCountsCappedPostsAsDeferred(t *testing.T) {
 		"o/r": {pull(1, mergewindow.DeliveryRank{}, atHead(held), failedChecks)},
 	}
 	h.Evaluator.Repos = []string{"o/r", "o/q"}
-	h.Evaluator.Load = func(_ context.Context, repo string, _ time.Time) (mergewindow.Snapshot, error) {
-		return mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: base,
-			RequiredChecks: []string{"ci-ok"}, PullRequests: prs[repo]}, nil
+	h.Evaluator.Load = func(_ context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
+		return liveWindow(repo, base, now, prs[repo]...), nil
 	}
 	h.GitHub.RefuseCheckMints("o/r", http.StatusBadGateway, 1)
 	h.Pass()

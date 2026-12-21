@@ -2,7 +2,6 @@ package mergewindow_test
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -92,7 +91,7 @@ func newVerdictRig(t *testing.T) *verdictRig {
 	attributor := delivery.NewAttributor()
 	h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
 		s, err := attributor.LoadEveryWindowSnapshot(ctx, h.Store.Pool, repo, now)
-		s.Producer = mergewindow.AdmissionProducer{App: mergebot.MergeBotApp, Bot: true}
+		s.Producer = mergewindow.AdmissionProducer{App: mergebot.MergeBotApp, Check: mergewindow.BotCheckRunName, Bot: true}
 		return s, err
 	}
 	h.Evaluator.OnEvaluation = func(_ context.Context, _ string, s mergewindow.Snapshot, e mergewindow.Evaluation) {
@@ -224,32 +223,17 @@ func testLegionWindowIgnoresStaleVerification(t *testing.T) {
 			r.h.Settle(1, head)
 			r.h.Approve(1, head)
 			lower := r.open(2, "ACME-2", true, "s.txt")
-			r.h.Reconcile()
-
-			// Keep the GitHub observation and the writer's passing check fixed throughout.
-			// The test changes only the direct fact that the bot reads for the window.
-			for i, sha := range []string{head, lower} {
-				p := mergewindow.PullRequest{Number: i + 1, Head: sha, BaseRef: "main"}
-				mergewindowtest.SetGitHubInputs(&p, r.base)
-				o := p.GitHubReadiness
-				o.Rules.Required = append(o.Rules.Required, "Dispatch verification")
-				o.Rules.Checks.CheckApps["Dispatch verification"] = []int64{5341305}
-				o.HeadChecks.Contexts = append(o.HeadChecks.Contexts, mergewindow.GitHubCheckEvidence{
-					Name: "Dispatch verification", App: 5341305, Run: 2, State: "COMPLETED", Conclusion: "SUCCESS",
-				})
-				raw, err := json.Marshal(o)
-				if err != nil {
-					t.Fatal(err)
-				}
-				tag, err := r.h.Store.Pool.Exec(t.Context(), `update pull_request_window_facts set github_readiness=$3
-					where repo=$1 and number=$2 and head_sha=$4`, mergewindowtest.Repo, p.Number, raw, sha)
-				if err != nil || tag.RowsAffected() != 1 {
-					t.Fatalf("writing the observation for #%d at %s: %s, %v", p.Number, sha, tag, err)
-				}
+			// Keep GitHub's required check passing throughout. Only the direct issue
+			// fact changes after the control pass.
+			r.h.GitHub.PinCheck("Dispatch verification", 5341305)
+			for _, sha := range []string{head, lower} {
+				r.h.GitHub.SetHeadRollup(sha,
+					mergewindow.GitHubCheckEvidence{Name: "ci-ok", App: mergewindowtest.RequiredCheckApp, Run: 1, State: "COMPLETED", Conclusion: "SUCCESS"},
+					mergewindow.GitHubCheckEvidence{Name: "Dispatch verification", App: 5341305, Run: 2, State: "COMPLETED", Conclusion: "SUCCESS"})
 			}
-			r.h.Exec(`update merge_window_repositories set github_readiness_complete_at=$2,
-				required_checks=array_append(required_checks, 'Dispatch verification') where repo=$1`,
-				mergewindowtest.Repo, r.h.Clock.Now())
+			r.h.RequireChecks("ci-ok", "Dispatch verification")
+			r.namePullRequestByDaemon(t, 1, "ACME-1", "ACME")
+			r.h.Reconcile()
 			r.pass(false)
 			r.requireHeld(t, "all direct facts pass", 2, 1)
 

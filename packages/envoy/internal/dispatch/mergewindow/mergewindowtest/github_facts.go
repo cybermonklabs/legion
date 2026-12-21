@@ -1,6 +1,12 @@
 package mergewindowtest
 
-import "github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+import (
+	"maps"
+	"slices"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+)
 
 // GitHubInputCase changes one observed fact while the older approval and CI records stay unchanged.
 // The window and merge bot use the same cases against their own admission paths.
@@ -26,6 +32,127 @@ func SetGitHubInputs(p *mergewindow.PullRequest, base string) {
 			Contexts: []mergewindow.GitHubCheckEvidence{{Name: "ci-ok", Run: 1, App: RequiredCheckApp, State: "COMPLETED", Conclusion: "SUCCESS"}},
 		},
 		MergeChecks: &mergewindow.GitHubReadinessChecks{Commit: "test-merge"},
+	}
+}
+
+// SetHeadRollup gives a GitHub check rollup at head. Zero runs is a readable empty rollup.
+func (g *GitHub) SetHeadRollup(head string, checks ...mergewindow.GitHubCheckEvidence) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.headRollups[head] = slices.Clone(checks)
+}
+
+// HideHeadRollup makes a read of GitHub's checks at head incomplete.
+func (g *GitHub) HideHeadRollup(head string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	delete(g.headRollups, head)
+}
+
+// SetMergeRollup gives GitHub's check results at the test merge of this exact head and base.
+func (g *GitHub) SetMergeRollup(base, head string, checks ...mergewindow.GitHubCheckEvidence) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.mergeRollups[[2]string{base, head}] = slices.Clone(checks)
+}
+
+// PinCheck names the Apps GitHub requires for a check. RequireChecks sets the names.
+func (g *GitHub) PinCheck(name string, apps ...int64) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.requiredCheckApps[name] = slices.Clone(apps)
+}
+
+// ReadGitHub records a targeted observation, without renewing repository-wide coverage.
+// Tests that deliver a raw event can stop before this read to exercise an invalidation.
+func (h *Harness) ReadGitHub(numbers ...int) {
+	h.t.Helper()
+	h.observeGitHub(false, numbers)
+}
+
+// ReadGitHubSweep records the fake GitHub's complete open-pull census at the current base.
+// The fixture does not claim a completed sweep if a current subject or a required rollup is unread.
+func (h *Harness) ReadGitHubSweep() {
+	h.t.Helper()
+	h.observeGitHub(true, nil)
+}
+
+func (h *Harness) observeGitHub(sweep bool, numbers []int) {
+	h.t.Helper()
+	if !sweep && len(numbers) == 0 {
+		return
+	}
+	at := h.Clock.Now().UTC().Truncate(time.Microsecond)
+	g := h.GitHub
+	g.mu.Lock()
+	var pulls []Pull
+	if sweep {
+		pulls = g.sorted()
+	} else {
+		pulls = make([]Pull, 0, len(numbers))
+		for _, n := range numbers {
+			if p, ok := g.pulls[n]; ok {
+				pulls = append(pulls, p)
+			}
+		}
+	}
+	base := g.base
+	bases := map[string]string{"main": base}
+	branches := make(map[string]int, len(g.pulls))
+	for _, p := range g.pulls {
+		if first := branches[p.HeadRef]; p.HeadRef != "" && p.HeadRef != "main" && !p.Cross && (first == 0 || p.Number < first) {
+			branches[p.HeadRef] = p.Number
+			bases[p.HeadRef] = p.Head
+		}
+	}
+	pins := maps.Clone(g.requiredCheckApps)
+	required := slices.Clone(g.requiredChecks)
+	reviews := mergewindow.ReviewRules{Approvals: 1, CodeOwners: g.codeOwners != ""}
+	read := make(map[int]mergewindow.GitHubReadiness, len(pulls))
+	for _, p := range pulls {
+		ref := p.BaseRef
+		if p.Stack != nil {
+			ref = p.Stack.Trunk
+		}
+		o := mergewindow.GitHubReadiness{Head: p.Head, BaseRef: p.BaseRef, Base: bases[p.BaseRef],
+			Review: p.ReviewDecision, Conflict: p.Mergeable, ReadAt: at,
+			Rules: &mergewindow.GitHubReadinessRules{Ref: ref, Required: required, Reviews: reviews, ReadAt: at,
+				Checks: mergewindow.BranchRules{Read: true, CheckApps: pins}}}
+		if runs, ok := g.headRollups[p.Head]; ok {
+			o.HeadChecks = &mergewindow.GitHubReadinessChecks{Commit: p.Head, Contexts: runs}
+		}
+		if o.Conflict == mergewindow.MergeableYes && o.Base != "" {
+			o.MergeChecks = &mergewindow.GitHubReadinessChecks{Commit: queueGroupHead(o.Base + ":" + p.Head),
+				Contexts: g.mergeRollups[[2]string{o.Base, p.Head}]}
+		}
+		read[p.Number] = o
+	}
+	g.mu.Unlock()
+	complete := sweep
+	for _, p := range pulls {
+		o, found := read[p.Number]
+		if !found {
+			continue
+		}
+		tag := h.Exec(`update pull_request_window_facts f set github_readiness=$5
+			from pull_request_heads h where f.repo=$1 and f.number=$2 and f.head_sha=$3
+			and h.repo=f.repo and h.number=f.number and h.head_sha=$3 and h.base_ref=$4 and h.state='open'`,
+			Repo, p.Number, o.Head, o.BaseRef, o)
+		settled := o.Conflict == mergewindow.MergeableConflicting || o.Review == "REVIEW_REQUIRED" ||
+			o.Review == "CHANGES_REQUESTED" || o.Rules.Ref != "main"
+		complete = complete && tag.RowsAffected() == 1 && o.Base != "" && o.Review != "" && o.Conflict != "" &&
+			(settled || o.HeadChecks != nil && (o.Conflict != mergewindow.MergeableYes || o.MergeChecks != nil))
+	}
+	if complete {
+		h.Exec(`update merge_window_repositories set github_readiness_complete_at=$2 where repo=$1 and base_sha=$3
+			and (select count(*) from pull_request_heads where repo=$1 and state='open')=$4
+			and not exists (
+				select from pull_request_heads h left join pull_request_window_facts f on f.repo=h.repo and f.number=h.number
+				where h.repo=$1 and h.state='open' and
+				((f.github_readiness->>'head') is distinct from h.head_sha or
+				 (f.github_readiness->>'base_ref') is distinct from h.base_ref or
+				 (f.github_readiness->>'read_at')::timestamptz is distinct from $2)
+			)`, Repo, at, base, len(read))
 	}
 }
 

@@ -28,9 +28,8 @@ func TestQueueCapSetting(t *testing.T) {
 			t.Fatalf("ParseQueueCaps(%q): %v", value, err)
 		}
 		e := &mergewindow.Evaluator{QueueCaps: caps, Load: func(_ context.Context, repo string, _ time.Time) (mergewindow.Snapshot, error) {
-			s := window(append(queuedPulls(1), pull(10, issueAt("ACME", 25)), pull(11, issueAt("ACME", 35)), pull(12, issueAt("ACME", 45)))...)
-			s.Repo, s.Queue = repo, inQueue(1)
-			s.RequiredChecks = append(s.RequiredChecks, mergewindow.CheckRunName)
+			s := capped(0, inQueue(1), append(queuedPulls(1), pull(10, issueAt("ACME", 25)), pull(11, issueAt("ACME", 35)), pull(12, issueAt("ACME", 45)))...)
+			s.Repo = repo
 			return s, nil
 		}}
 		s, err := e.PassSnapshot(t.Context(), repo, time.Now())
@@ -129,9 +128,20 @@ func TestQueueCapRequiresTheWindowCheck(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			s.RequiredChecks, s.Queue = row.required, inQueue(row.queued...)
 			s.PullRequests = queuedPulls(row.queued...)
+			s.Producer = mergewindow.AdmissionProducer{App: 1, Check: mergewindow.CheckRunName}
+			for i := range s.PullRequests {
+				s.PullRequests[i].GitHubReadiness.Rules.Required = row.required
+			}
 			for _, n := range []int{4, 5} {
 				s.PullRequests = append(s.PullRequests, pull(n, issueAt("ACME", 40), func(p *mergewindow.PullRequest) {
-					p.PassedChecks = []string{"ci-ok", "pr-title", "Merge-window", "merge-window-extra"}
+					o := p.GitHubReadiness
+					o.Rules.Required = row.required
+					o.Rules.Checks.CheckApps[mergewindow.CheckRunName] = []int64{s.Producer.App}
+					for i, name := range []string{"pr-title", "Merge-window", "merge-window-extra"} {
+						o.HeadChecks.Contexts = append(o.HeadChecks.Contexts, mergewindow.GitHubCheckEvidence{
+							Name: name, App: 9, Run: int64(i + 2), State: "COMPLETED", Conclusion: "SUCCESS",
+						})
+					}
 				}))
 			}
 			var err error
@@ -156,7 +166,7 @@ func TestQueueCapWithoutRequiredCheckKeepsOtherHolds(t *testing.T) {
 	t.Parallel()
 	s := window(append(queuedPulls(1, 2, 3, 4),
 		pull(50, issueAt("ACME", 50)), pull(51, issueAt("ACME", 41)),
-		pull(52, noIssue, func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadChecks} }))...)
+		pull(52, noIssue, unreadChecks))...)
 	s.Queue = inQueue(1, 2, 3, 4)
 	e := &mergewindow.Evaluator{QueueCaps: mergewindow.QueueCaps{s.Repo: 3}, Load: func(context.Context, string, time.Time) (mergewindow.Snapshot, error) {
 		return s, nil
@@ -168,5 +178,5 @@ func TestQueueCapWithoutRequiredCheckKeepsOtherHolds(t *testing.T) {
 	verdicts := evaluate(s, edge{headOf(50), headOf(51)}).Heads
 	requireKind(t, verdicts, 50, mergewindow.Held, "Held by #51", 51)
 	requireKind(t, verdicts, 51, mergewindow.Free, freeTitle(51))
-	requireKind(t, verdicts, 52, mergewindow.NotJudged, "Not judged: the checks of #52 at h52")
+	requireKind(t, verdicts, 52, mergewindow.NotJudged, "Not judged: the required checks of #52")
 }

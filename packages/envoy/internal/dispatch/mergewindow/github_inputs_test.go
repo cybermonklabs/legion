@@ -18,7 +18,7 @@ func TestWindowReadyFromGitHubInputs(t *testing.T) {
 			s := window(p)
 			mergewindowtest.SetGitHubInputs(&p, s.BaseSHA)
 			tc.Change(&p)
-			got := mergewindow.WindowReadiness(p, s.BaseSHA, mergewindow.AdmissionProducer{App: ownApp})
+			got := mergewindow.WindowReadiness(p, s.BaseSHA, mergewindow.AdmissionProducer{App: ownApp, Check: mergewindow.CheckRunName})
 			if got.Ready != tc.Ready || got.Failed != tc.Failed {
 				t.Fatalf("Ready = %+v; want ready=%v, failed=%q", got, tc.Ready, tc.Failed)
 			}
@@ -30,6 +30,7 @@ func TestWindowReadyFromGitHubInputs(t *testing.T) {
 		pins     []int64
 		observed []mergewindow.GitHubCheckEvidence
 		want     bool
+		producer string
 	}{
 		{
 			name:  "own_check_missing",
@@ -37,13 +38,18 @@ func TestWindowReadyFromGitHubInputs(t *testing.T) {
 		},
 		{
 			name:  "own_check_failed",
-			check: "Legion merge order", pins: []int64{ownApp}, want: true,
+			check: "Legion merge order", pins: []int64{ownApp}, want: true, producer: mergewindow.OrderCheckRunName,
 			observed: []mergewindow.GitHubCheckEvidence{{Name: "Legion merge order", App: ownApp, Run: 40, State: "COMPLETED", Conclusion: "FAILURE"}},
 		},
 		{
 			name:  "own_name_wrong_app",
 			check: "merge-window", pins: []int64{ownApp, foreignApp},
 			observed: []mergewindow.GitHubCheckEvidence{{Name: "merge-window", App: foreignApp, Run: 41, State: "COMPLETED", Conclusion: "FAILURE"}},
+		},
+		{
+			name:  "other_window_name_not_exempt",
+			check: mergewindow.OrderCheckRunName, pins: []int64{ownApp},
+			observed: []mergewindow.GitHubCheckEvidence{{Name: mergewindow.OrderCheckRunName, App: ownApp, Run: 42, State: "COMPLETED", Conclusion: "FAILURE"}},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -58,7 +64,11 @@ func TestWindowReadyFromGitHubInputs(t *testing.T) {
 				HeadChecks:  &mergewindow.GitHubReadinessChecks{Commit: p.Head, Contexts: tc.observed},
 				MergeChecks: &mergewindow.GitHubReadinessChecks{Commit: "merge-commit"},
 			}
-			got := mergewindow.WindowReadiness(p, s.BaseSHA, mergewindow.AdmissionProducer{App: ownApp})
+			check := tc.producer
+			if check == "" {
+				check = mergewindow.CheckRunName
+			}
+			got := mergewindow.WindowReadiness(p, s.BaseSHA, mergewindow.AdmissionProducer{App: ownApp, Check: check})
 			if got.Ready != tc.want {
 				t.Errorf("Ready = %+v; want ready=%v", got, tc.want)
 			}
@@ -90,7 +100,7 @@ func TestWindowReadyFromGitHubInputs(t *testing.T) {
 			}
 			p1.GitHubReadiness.Review = "CHANGES_REQUESTED"
 			s := capped(tc.cap, inQueue(1), p1, p2, p3)
-			s.Producer = mergewindow.AdmissionProducer{App: ownApp}
+			s.Producer = mergewindow.AdmissionProducer{App: ownApp, Check: mergewindow.CheckRunName}
 			e := evaluate(s)
 			requireKind(t, e.Heads, 1, mergewindow.Queued, queuedTitle(1))
 			want := map[int]mergewindow.VerdictKind{2: tc.high, 3: mergewindow.WaitsForCap}
@@ -192,7 +202,10 @@ func TestReadinessExpiryKeepsNativeGiveWayButNotLegionSuccess(t *testing.T) {
 					{PullRequest: pull(2, issueAt("ACME", 2), queued), CheckedAt: &now},
 				},
 			}, now)
-			s.Producer = mergewindow.AdmissionProducer{App: 7, Bot: row.bot}
+			s.Producer = mergewindow.AdmissionProducer{App: 7, Check: mergewindow.CheckRunName, Bot: row.bot}
+			if row.bot {
+				s.Producer.Check = mergewindow.BotCheckRunName
+			}
 			e := evaluate(s)
 			head, verdict := verdictOf(t, e.Heads, 1)
 			if head.Conclusion != row.post || verdict.Kind != row.kind {

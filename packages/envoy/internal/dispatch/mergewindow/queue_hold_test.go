@@ -91,7 +91,7 @@ func TestWindowHoldsBehindAConflictingQueueEntry(t *testing.T) {
 				p.Unread = []string{mergewindow.UnreadQueue}
 			}, "Not judged: the queue of #2"},
 			{"queued false, unapproved", func(p *mergewindow.PullRequest) {
-				p.Approvals = nil
+				reviewRequired(p)
 				p.Unread = []string{mergewindow.UnreadQueue}
 			}, "Not judged: the queue of #2"},
 			{"queued false, approved and ready at lower rank", func(p *mergewindow.PullRequest) {
@@ -151,7 +151,7 @@ func TestWindowHoldsBehindAConflictingQueueEntry(t *testing.T) {
 		})
 		t.Run("an entry not in the queue whose queue place is unread with no queue head", func(t *testing.T) {
 			s := window(pull(1, issueAt("ACME", 20)), pull(2, issueAt("ACME", 40), func(p *mergewindow.PullRequest) {
-				p.Approvals = nil
+				reviewRequired(p)
 				p.QueueHead = ""
 				p.Unread = []string{mergewindow.UnreadQueue}
 			}))
@@ -205,7 +205,7 @@ func TestWindowHoldsBehindAConflictingQueueEntry(t *testing.T) {
 		})
 		t.Run("a higher-ranked unapproved entry on a read trunk that is not the default branch", func(t *testing.T) {
 			s := window(pull(1, issueAt("ACME", 20)), pull(2, issueAt("ACME", 10), func(p *mergewindow.PullRequest) {
-				p.Approvals = nil
+				reviewRequired(p)
 				p.BaseRef, p.StackKnown, p.Stack = "feature", true, nil
 				p.QueueHead = "q2"
 				p.Unread = []string{mergewindow.UnreadQueue}
@@ -228,7 +228,7 @@ func TestWindowHoldsBehindAConflictingQueueEntry(t *testing.T) {
 		s := window(
 			pull(1, issueAt("ACME", 20)),
 			pull(2, issueAt("ACME", 40), func(p *mergewindow.PullRequest) {
-				p.Approvals = nil
+				reviewRequired(p)
 				p.BaseRef, p.StackKnown, p.Stack = "feature", true, nil
 				p.Unread = []string{mergewindow.UnreadQueue}
 			}),
@@ -257,7 +257,7 @@ func TestWindowHoldsBehindAConflictingQueueEntry(t *testing.T) {
 				p.Head, p.FactsHead, p.ChecksHead = "", "", ""
 			}},
 			{"queue place unread with empty head", func(p *mergewindow.PullRequest) {
-				p.Approvals = nil
+				reviewRequired(p)
 				p.Unread = []string{mergewindow.UnreadQueue}
 				p.Head, p.FactsHead, p.ChecksHead = "", "", ""
 			}},
@@ -281,7 +281,7 @@ func TestWindowHoldsBehindAConflictingQueueEntry(t *testing.T) {
 		}{
 			{"stale facts head", func(p *mergewindow.PullRequest) {
 				queued(p)
-				p.FactsHead = "older"
+				p.GitHubReadiness.Head = "older"
 			}},
 			{"unread state", func(p *mergewindow.PullRequest) {
 				queued(p)

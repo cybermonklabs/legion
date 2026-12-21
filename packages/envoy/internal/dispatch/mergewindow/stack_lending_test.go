@@ -30,7 +30,7 @@ func TestTheWindowsStackLendingNamesEveryEligibleReadyUpperLayer(t *testing.T) {
 	layer := func(n int, base string, r mergewindow.DeliveryRank, change ...func(*mergewindow.PullRequest)) mergewindow.PullRequest {
 		return pull(n, r, append([]func(*mergewindow.PullRequest){layerOf(7, base)}, change...)...)
 	}
-	notApproved := func(p *mergewindow.PullRequest) { p.Approvals = nil }
+	notApproved := reviewRequired
 	stackUnread := func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadStack} }
 	rankUnread := mergewindow.DeliveryRank{Unread: "the dependency closure exceeds the delivery rank issue limit"}
 	for _, row := range []struct {

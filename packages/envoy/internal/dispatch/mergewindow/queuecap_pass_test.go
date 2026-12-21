@@ -249,6 +249,7 @@ func newTwoRepositories(t *testing.T) *twoRepositories {
 			return s, err
 		}
 		s.Repo, s.Queue, s.QueueUnread = repo, x.queues[repo], ""
+		s.Producer = mergewindow.AdmissionProducer{App: 1, Check: mergewindow.CheckRunName}
 		s.PullRequests = slices.DeleteFunc(s.PullRequests, func(p mergewindow.PullRequest) bool { return !slices.Contains(members[repo], p.Number) })
 		return s, nil
 	}
@@ -404,12 +405,7 @@ func TestEvaluatorPostOrderRenewsNoTokenInsideAnotherReplicasMintRetry(t *testin
 	first := created[slices.IndexFunc(created, func(p mergewindowtest.PostedCheckRun) bool { return p.Head == heads[1] })].Token
 	// readNow stores a complete read of the window at the clock's time, so that no pass here is at
 	// the give-way bound, whose one mint is the start of a pass's alone.
-	readNow := func() {
-		t.Helper()
-		if _, err := h.Store.Pool.Exec(t.Context(), `update merge_window_repositories set read_at = $1`, h.Clock.Now()); err != nil {
-			t.Fatal(err)
-		}
-	}
+	readNow := h.ReadGitHubSweep
 	h.Clock.Advance(50 * time.Minute)
 	readNow()
 	x.grow(mergewindowtest.Repo)

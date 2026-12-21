@@ -2,6 +2,7 @@ package mergewindow_test
 
 import (
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -15,9 +16,28 @@ import (
 // limit and whose merge queue holds entries, front first.
 func capped(limit int, entries []mergewindow.QueueEntry, prs ...mergewindow.PullRequest) mergewindow.Snapshot {
 	s := window(prs...)
-	s.RequiredChecks = append(s.RequiredChecks, mergewindow.CheckRunName)
+	requireNativeCheck(&s)
 	s.QueueCap, s.Queue = limit, entries
 	return s
+}
+
+func requireNativeCheck(s *mergewindow.Snapshot) {
+	if !slices.Contains(s.RequiredChecks, mergewindow.CheckRunName) {
+		s.RequiredChecks = append(s.RequiredChecks, mergewindow.CheckRunName)
+	}
+	s.Producer = mergewindow.AdmissionProducer{App: 1, Check: mergewindow.CheckRunName}
+	for i := range s.PullRequests {
+		p := &s.PullRequests[i]
+		o := *p.GitHubReadiness
+		rules := *o.Rules
+		if !slices.Contains(rules.Required, mergewindow.CheckRunName) {
+			rules.Required = append(slices.Clone(rules.Required), mergewindow.CheckRunName)
+			rules.Checks.CheckApps = maps.Clone(rules.Checks.CheckApps)
+			rules.Checks.CheckApps[mergewindow.CheckRunName] = []int64{s.Producer.App}
+		}
+		o.Rules = &rules
+		p.GitHubReadiness = &o
+	}
 }
 
 // inQueue is a merge queue that holds pull requests numbers, front first, each at its head h<n>
@@ -228,10 +248,8 @@ func TestQueueCapRanksByDeliveryRankNotByArrival(t *testing.T) {
 	}
 }
 
-// At equal rank, the pull request that became ready first, by the time of the approval that
-// makes it ready, takes the place; at the same time the lower number does; a time no record holds
-// comes after every time one does. Two different issues always have an order, so equal ranks are
-// of one issue, or of no issue.
+// At equal rank GitHub's decision supplies no readiness time, so the lower
+// pull request number takes the one open place regardless of local review times.
 func TestQueueCapBreaksATieAtEqualRankByReadySinceThenNumber(t *testing.T) {
 	t.Parallel()
 	nine, ten := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC), time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
@@ -241,15 +259,39 @@ func TestQueueCapBreaksATieAtEqualRankByReadySinceThenNumber(t *testing.T) {
 		a, b       mergewindow.PullRequest
 		free, wait int
 	}{
-		{"the earlier approval", pull(30, same, approvedAt(ten)), pull(31, same, approvedAt(nine)), 31, 30},
-		{"the earlier approval with no issue", pull(30, noIssue, approvedAt(ten)), pull(31, noIssue, approvedAt(nine)), 31, 30},
+		{"the earlier approval", pull(30, same, approvedAt(ten)), pull(31, same, approvedAt(nine)), 30, 31},
+		{"the earlier approval with no issue", pull(30, noIssue, approvedAt(ten)), pull(31, noIssue, approvedAt(nine)), 30, 31},
 		{"the lower number at one time", pull(30, same, approvedAt(nine)), pull(31, same, approvedAt(nine)), 30, 31},
-		{"a known time before an unknown one", pull(30, same), pull(31, same, approvedAt(ten)), 31, 30},
+		{"a known time before an unknown one", pull(30, same), pull(31, same, approvedAt(ten)), 30, 31},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			v := evaluate(capped(3, inQueue(1, 2), append(queuedPulls(1, 2), row.a, row.b)...)).Heads
 			requireKind(t, v, row.free, mergewindow.Free, freeTitle(row.free))
 			requireKind(t, v, row.wait, mergewindow.WaitsForCap, "")
+		})
+	}
+}
+
+func TestCompareAdmissionReadiness(t *testing.T) {
+	t.Parallel()
+	nine := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
+	ten := nine.Add(time.Hour)
+	for _, tc := range []struct {
+		name         string
+		first, later mergewindow.Admission
+	}{
+		{"earlier readiness before lower number", mergewindow.Admission{Number: 31, Since: nine}, mergewindow.Admission{Number: 30, Since: ten}},
+		{"lower number at one time", mergewindow.Admission{Number: 30, Since: nine}, mergewindow.Admission{Number: 31, Since: nine}},
+		{"known time before unknown time", mergewindow.Admission{Number: 31, Since: ten}, mergewindow.Admission{Number: 30}},
+		{"lower number when neither time is known", mergewindow.Admission{Number: 30}, mergewindow.Admission{Number: 31}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := mergewindow.CompareAdmissionReadiness(tc.first, tc.later); got >= 0 {
+				t.Errorf("CompareAdmissionReadiness(%+v, %+v) = %d; want negative", tc.first, tc.later, got)
+			}
+			if got := mergewindow.CompareAdmissionReadiness(tc.later, tc.first); got <= 0 {
+				t.Errorf("CompareAdmissionReadiness(%+v, %+v) = %d; want positive", tc.later, tc.first, got)
+			}
 		})
 	}
 }
@@ -342,9 +384,10 @@ func TestQueueCapNotJudgesOnAQueueReadOlderThanTheLastCompleteRead(t *testing.T)
 	t.Parallel()
 	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
 	stale := now.Add(-time.Minute)
-	s := mergewindow.BuildSnapshot(mergewindow.SnapshotInput{Repo: "acme/widgets", ReadAt: &now, DefaultBranch: "main", BaseSHA: "base",
+	s := mergewindow.BuildSnapshot(mergewindow.SnapshotInput{Repo: "acme/widgets", ReadAt: &now, GitHubReadinessCompleteAt: &now, DefaultBranch: "main", BaseSHA: "base",
 		RequiredChecks: []string{"ci-ok", mergewindow.CheckRunName}, Queue: inQueue(), QueueReadAt: &stale,
 		PullRequests: []mergewindow.SnapshotPullRequest{{PullRequest: pull(10, mergewindow.DeliveryRank{}), CheckedAt: &now}}}, now)
+	requireNativeCheck(&s)
 	s.QueueCap = 3
 	requireKind(t, evaluate(s).Heads, 10, mergewindow.NotJudged, "Not judged: the merge queue of acme/widgets")
 }
@@ -467,8 +510,8 @@ func TestQueueCapAnswersTheRankedAdmissionList(t *testing.T) {
 			t.Fatalf("admission %d = %+v, want #%d kind %d at %s, its reason saying %q", k, got[k], w.number, w.kind, headOf(w.number), w.reason)
 		}
 	}
-	if a := got[0]; !strings.Contains(a.Rank, "ACME-25 at board rank 0025") || a.Readiness != "approved at h11" || !a.Since.IsZero() {
-		t.Fatalf("admission %+v, want its rank with its board rank, approved at h11, with no time recorded", a)
+	if a := got[0]; !strings.Contains(a.Rank, "ACME-25 at board rank 0025") || a.Readiness != "GitHub approved" || !a.Since.IsZero() {
+		t.Fatalf("admission %+v, want its board rank and GitHub approval without a local timestamp", a)
 	}
 	if slices.ContainsFunc(got, func(a mergewindow.Admission) bool { return a.Number == 1 || a.Number == 2 }) {
 		t.Fatalf("admissions %+v name a pull request already in the queue", got)
@@ -711,7 +754,7 @@ func requireBelow(t *testing.T, verdicts []mergewindow.HeadVerdict, n, below int
 // with no cap, the upper layer is freed.
 func TestQueueCapNeverFreesAnUpperLayerWhoseLowerLayerCannotEnter(t *testing.T) {
 	t.Parallel()
-	lower := pull(30, issueAt("ACME", 35), layerOf(7, "main"), func(p *mergewindow.PullRequest) { p.Approvals = nil })
+	lower := pull(30, issueAt("ACME", 35), layerOf(7, "main"), reviewRequired)
 	upper := pull(31, issueAt("ACME", 25), layerOf(7, "b30"))
 	other := pull(40, issueAt("ACME", 45))
 	for _, limit := range []int{3, 5} {
@@ -757,7 +800,7 @@ func TestQueueCapPlacesAStackWhoseBottomIsNotReadyAfterEveryReadyPullRequest(t *
 // with no pull request above it.
 func TestQueueCapCountsNoLayerAboveAWaitWhoseLowerLayerCannotEnter(t *testing.T) {
 	t.Parallel()
-	lower := pull(30, issueAt("ACME", 35), layerOf(7, "main"), func(p *mergewindow.PullRequest) { p.Approvals = nil })
+	lower := pull(30, issueAt("ACME", 35), layerOf(7, "main"), reviewRequired)
 	upper := pull(31, issueAt("ACME", 15), layerOf(7, "b30"))
 	e := evaluate(capped(3, inQueue(1, 2), append(queuedPulls(1, 2), lower, upper, pull(40, issueAt("ACME", 45)), pull(41, issueAt("ACME", 55)))...))
 	requireBelow(t, e.Heads, 31, 30)
@@ -771,7 +814,7 @@ func TestQueueCapCountsNoLayerAboveAWaitWhoseLowerLayerCannotEnter(t *testing.T)
 // #51 alone above it.
 func TestQueueCapCountsNoLayerAfterTheStopWhoseLowerLayerCannotEnter(t *testing.T) {
 	t.Parallel()
-	lower := pull(30, issueAt("ACME", 35), layerOf(7, "main"), func(p *mergewindow.PullRequest) { p.Approvals = nil })
+	lower := pull(30, issueAt("ACME", 35), layerOf(7, "main"), reviewRequired)
 	upper := pull(31, issueAt("ACME", 36), layerOf(7, "b30"))
 	prs := append(queuedPulls(1, 2), pull(50, issueAt("ACME", 25)), pull(51, issueAt("ACME", 35)), lower, upper, pull(41, issueAt("ACME", 55)))
 	e := evaluate(capped(3, inQueue(1, 2), prs...))
@@ -790,7 +833,7 @@ func TestQueueCapCountsALayerAboveAWaitWhoseLowerLayerWaitsForTheCap(t *testing.
 	t.Parallel()
 	bottom := pull(30, issueAt("ACME", 35), layerOf(7, "main"))
 	top := pull(31, issueAt("ACME", 35), layerOf(7, "b30"))
-	unapproved := pull(60, issueAt("ACME", 45), layerOf(8, "main"), func(p *mergewindow.PullRequest) { p.Approvals = nil })
+	unapproved := pull(60, issueAt("ACME", 45), layerOf(8, "main"), reviewRequired)
 	blocked := pull(61, issueAt("ACME", 45), layerOf(8, "b60"))
 	prs := append(queuedPulls(1, 2), pull(50, issueAt("ACME", 25)), bottom, top, unapproved, blocked, pull(41, issueAt("ACME", 55)))
 	e := evaluate(capped(3, inQueue(1, 2), prs...))
@@ -861,8 +904,8 @@ func TestQueueCapLogsEachAdmissionWithItsRankReadinessAndReason(t *testing.T) {
 		t.Fatalf("logged %q, want two admissions", lines)
 	}
 	for k, want := range [][]string{
-		{"#11 free", "rank ACME-25 at board rank 0025 made 0001-01-01T00:00:00Z", "approved at h11", "ready since 2026-12-05T09:00:00Z", "a free place goes to it at its rank"},
-		{"#10 waits", "rank ACME-36 at board rank 0036 made 0001-01-01T00:00:00Z", "approved at h10", "ready since unknown", "no pull request waits above it"},
+		{"#11 free", "rank ACME-25 at board rank 0025 made 0001-01-01T00:00:00Z", "GitHub approved", "ready since unknown", "a free place goes to it at its rank"},
+		{"#10 waits", "rank ACME-36 at board rank 0036 made 0001-01-01T00:00:00Z", "GitHub approved", "ready since unknown", "no pull request waits above it"},
 	} {
 		for _, said := range want {
 			if !strings.Contains(lines[k], said) {

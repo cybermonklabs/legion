@@ -135,6 +135,7 @@ func TestMergeWindowVerdictForEveryPullRequestDecidesWithin30Seconds(t *testing.
 		r.h.Settle(n, head)
 		r.h.GitHub.Edit(n, func(p *mergewindowtest.Pull) {
 			p.Mergeable = mergewindow.MergeableYes
+			p.ReviewDecision = "APPROVED"
 			p.Approvals = []mergewindowtest.Review{{Reviewer: "alice", Commit: head, WriteAccess: true, ID: int64(n), SubmittedAt: time.Now().UTC()}}
 		})
 	}
