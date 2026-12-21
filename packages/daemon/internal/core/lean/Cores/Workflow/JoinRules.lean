@@ -30,11 +30,9 @@ with a control or a planted fault, so that each check is one that can fail.
    naming no run (`serving = 0`) is refused `HANDOFF_NO_RUN`, its key unspent, for a task that stands at a group as
    for any other. The settle after a group's decision ends every member's run, but the route's `claimServes` still
    names that run's generation for the member's claim, so a member's report sent after the settle carries
-   `serving = generation`: while its task waits (the decision held it), it is refused `HANDOFF_NO_RUN` too, in words
-   that tell its agent to end its turn (`lateMember`). The planted copy of `Faults.HeldGroupReport` takes such a report
-   into its held group. Rule 3 answers before every rule that
-   reads the task's step, so it stays before rule 9a (`HANDOFF_NOT_CURRENT_STEP`) when R2 lands: on branch
-   `infra-6532/report-place` at 11a8ec07, `Step.lean:694-697` answer rule 3 and `:753` rule 9a.
+   `serving = generation`: while its task waits, that claim still names the ended run. The reviewer may report on
+   the rejected head after the rejection has returned the inputs (`JoinedLateReview.tellsAndSpends`); other ended
+   members' reports are refused without spending their keys.
 4. **A completion with no fail passes for the group** (`readMember_passed`): a member that is no reviewer passes exactly
    where its row completed with no fail (`rowPasses`), so a group holding the planner or the implementer moves on when
    every member passed.
@@ -395,11 +393,10 @@ theorem settleGroup_return {st : Stepping} {ti : Nat} (h : Decided st ti) (hs : 
   simp only [Id.run, c1, c2, c3, c4, c5, hf, Bool.false_eq_true, ↓reduceIte, Bool.not_false, Bool.not_true]
   try rfl
 
-/-- Rule 2, the return: where the attestation gate holds nothing, the group's return is one return of the task, to
-`groupReturnTarget`, carrying every member's report (`groupReportsOf`), its own run end a failed member's
-(`failedOwn`). -/
+/-- Rule 2: off main, where the attestation gate holds nothing, the group returns the task once to
+`groupReturnTarget`, carrying every member's report. The run ended as failed belongs to `failedOwn`. -/
 theorem returnGroup_once {st : Stepping} {ti : Nat} {reports : List MemberReport}
-    (h : (returnGroupAttested st ti reports).1 = false) :
+    (hm : onMain (st.s.tasks.getD ti default) = false) (h : (returnGroupAttested st ti reports).1 = false) :
     returnGroup st ti reports =
       let t := st.s.tasks.getD ti default
       let target := groupReturnTarget t (returnPlace (memberView t t.«at») 0) reports
@@ -410,8 +407,15 @@ theorem returnGroup_once {st : Stepping} {ti : Nat} {reports : List MemberReport
           ti target (carriedReport (carriedOf reports true)) (rejectionOf reports) ended.2.1 ended.2.2 with
         carry := [] } := by
   unfold returnGroup
-  simp only [h, Bool.false_eq_true, ↓reduceIte]
-  try rfl
+  simp only [hm, h, Bool.false_eq_true, ↓reduceIte]
+
+/-- Rule 2: where the task's work is on main, the group tells the failing members and does not return the task. -/
+theorem returnGroup_onMain {st : Stepping} {ti : Nat} {reports : List MemberReport}
+    (hm : onMain (st.s.tasks.getD ti default) = true) :
+    returnGroup st ti reports = tellGroupFailuresOnMain st (st.s.tasks.getD ti default) reports := by
+  unfold returnGroup
+  dsimp only
+  exact ite_eq_left hm
 
 /-- Rule 2, each run ends with its own report: where a member failed, the member whose run the return ends failed as
 its own (`failedOwn`) failed, whatever report the return carries. -/
@@ -680,15 +684,11 @@ theorem report_noRun_refused {s : State} {t : Core.Time} {r : Report} (h : NoRun
       lastEffect := s.lastEffect + 1 } = _
     rw [hr]
 
-/-- Rule 3, a late member report: the report of a member of a group whose task waits (its group's decision held it at
-the gate, or for its children), carrying the generation of the run the settle ended (`serving` is the issue's
-generation, as the route's `claimServes` gives it for a claim whose run ended), is refused 409 `HANDOFF_NO_RUN` by one
-effect, in words that tell its agent to end its turn (`lateMemberRefusedWords`): the state is the input's but for the
-allocator, so no task, no member's row and no spent key changes. This is the report `HeldGroupReport`'s planted copy
-takes into its held group. -/
+/-- Outside the late-review case, an ended group's run no longer supplies a reportable member. -/
 theorem report_lateMember_refused {s : State} {t : Core.Time} {r : Report} {ti : Nat} {m : Int64} (hF : Fresh s r)
     (hg : r.serving = s.generation) (hg' : r.generation = s.generation) (h0 : r.serving ≠ 0)
-    (hrm : reportMember s r = (ti, m)) (hm0 : m ≠ 0) (hst : memberStanding (s.tasks.getD ti default) m = false) :
+    (hrm : reportMember s r = (ti, m)) (hm0 : m ≠ 0) (hst : memberStanding (s.tasks.getD ti default) m = false)
+    (hreview : lateMemberReview s (s.tasks.getD ti default) m r = false) :
     (report s t r).1 = { s with lastEffect := s.lastEffect + 1 } ∧ (report s t r).1.applied = s.applied ∧
       (report s t r).2.map (fun f => (f.kind, f.refuse.status, f.refuse.code, f.refuse.words)) =
         [(EffectRefuse, 409, "HANDOFF_NO_RUN", lateMemberRefusedWords s.issue (s.tasks.getD ti default).id r.role)] := by
@@ -702,7 +702,7 @@ theorem report_lateMember_refused {s : State} {t : Core.Time} {r : Report} {ti :
   have c4 : (r.generation != s.generation) = false := by simp [hg']
   rw [report_late hrm hm0 hst]
   unfold lateMember
-  simp only [c1, c2, c3, c4, Bool.or_false, Bool.false_eq_true, ↓reduceIte]
+  simp only [c1, c2, c3, c4, Bool.or_false, Bool.false_eq_true, ↓reduceIte, reportMember_place hrm hm0, hreview]
   exact ⟨rfl, rfl⟩
 
 /-! ## 4. A completion with no fail passes for the group -/
@@ -1086,6 +1086,9 @@ theorem twoStale_take_turns :
 /-- info: 'Workflow.JoinRules.returnGroup_once' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms returnGroup_once
 
+/-- info: 'Workflow.JoinRules.returnGroup_onMain' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms returnGroup_onMain
+
 /-- info: 'Workflow.JoinRules.rerunTask_clears' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms rerunTask_clears
 
@@ -1097,5 +1100,92 @@ theorem twoStale_take_turns :
 
 /-- info: 'Workflow.JoinRules.member_free_starts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms member_free_starts
+
+namespace JoinedLateReview
+
+private def testing : LineStep :=
+  { (default : LineStep) with phase := Testing, role := Tester, claim := "t", attests := true, type := TypeTesting }
+
+private def reviewing : LineStep :=
+  { (default : LineStep) with
+    phase := Reviewing, role := Reviewer, claim := "v", attests := true, type := TypeReview, together := true }
+
+private def input : Task :=
+  { (default : Task) with
+    id := "a", line := [implStep], «at» := 1, state := TaskRunning, pass := 1,
+    passedHead := "a1", joinedHead := "a1", pullState := PullRequestOpen, pullHead := "a1" }
+
+private def integration : Task :=
+  { (default : Task) with
+    id := "c", line := [testing, reviewing], «at» := 1, state := TaskRunning, needs := ["a"],
+    wait := WaitAttestation, joinedHead := "c1", joinedInputs := [{ key := "a", head := "a1" }],
+    joinAttempt := 1, pullState := PullRequestOpen, pullHead := "c1" }
+
+private def review : Report :=
+  { (default : Report) with
+    key := "late-review", claim := "v", role := Reviewer, task := "c", serving := 3, generation := 3, entry := 1,
+    commit := "c1", body := "{\"review\":1}", record := "review-rec", version := 1, session := "reviewer" }
+
+private def pull : PullRequest :=
+  { (default : PullRequest) with state := PullRequestOpen, head := "c1", task := "c", mergeState := "clean" }
+
+private def implementerRun : Run :=
+  { (default : Run) with task := "a", place := 1, role := Implementer, claim := "i", entry := 1, given := true }
+
+private def reviewerRun : Run :=
+  { (default : Run) with task := "c", place := 2, role := Reviewer, claim := "v", entry := 1, given := true }
+
+private def decision : ReviewDecision :=
+  { (default : ReviewDecision) with state := DecisionChangesRequested, head := "c1", body := "fix a" }
+
+private def reviewerRow : Row :=
+  { (default : Row) with task := "c", place := 2, role := Reviewer, decision }
+
+private def failedInput : Attestation :=
+  { (default : Attestation) with
+    task := "a", attester := "c", position := 2, entry := 1, attempt := 1,
+    sourceHead := "a1", readHead := "c1", verdict := VerdictFail }
+
+private def afterReturn : State :=
+  { (default : State) with
+    issue := "L-7", generation := 3, attests := true, tasks := [input, integration], pullRequest := pull,
+    runs := [implementerRun, reviewerRun], rows := [reviewerRow], evidence := [failedInput] }
+
+private def serial : State :=
+  { afterReturn with tasks := [input, { integration with «at» := 2, line := [testing, { reviewing with together := false }] }] }
+
+private def taken : State × List Effect := report afterReturn 200 review
+
+theorem tellsAndSpends :
+    (taken.1.applied.map (·.key)) = ["late-review"] ∧ taken.2.map (·.kind) = [EffectLateReview, EffectReportStep] ∧
+    (taken.2.headD default).late.task = "a" ∧ ((taken.1.tasks.getD 1 default).«at» = 1) := by
+  decide +kernel
+
+theorem refutesLateMemberRefused :
+    Fresh afterReturn review ∧ review.serving = afterReturn.generation ∧ review.generation = afterReturn.generation ∧
+    review.serving ≠ 0 ∧ reportMember afterReturn review = (1, 2) ∧ (2 : Int64) ≠ 0 ∧
+    memberStanding integration 2 = false ∧ lateMemberReview afterReturn integration 2 review = true ∧
+    taken.1.applied.map (·.key) ≠ afterReturn.applied.map (·.key) := by
+  decide +kernel
+
+theorem serialControl :
+    (reportMember serial review).2 = 0 ∧ ((report serial 200 review).2.map (·.kind)) = [EffectLateReview, EffectReportStep] ∧
+    ((report serial 200 review).2.headD default).late.task = "a" := by
+  decide +kernel
+
+/-- info: 'Workflow.JoinRules.JoinedLateReview.tellsAndSpends' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms tellsAndSpends
+
+/--
+info: 'Workflow.JoinRules.JoinedLateReview.refutesLateMemberRefused' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms refutesLateMemberRefused
+
+/-- info: 'Workflow.JoinRules.JoinedLateReview.serialControl' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms serialControl
+
+end JoinedLateReview
 
 end Workflow.JoinRules
