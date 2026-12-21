@@ -7022,8 +7022,9 @@ two streams' stored messages, under the inbox prefix `_INBOX_envoy._consumer_age
 workload uses `capture-read/-/*=system:serviceaccount:<namespace>:<name>`, with the CONNECT user
 `capture-read`, its projected token as the password, and `_INBOX_envoy._capture_read` as the inbox
 prefix. It can read `ENVOY_NOTIFICATIONS` stream info, stored messages, and the
-`clickhouse-notifications` consumer's info. It cannot create or pull a consumer. List at most
-one `proof-frontier` entry for the dedicated Kubernetes workload below. ClickHouse's NATS
+`clickhouse-notifications` consumer's info. It cannot create or pull a consumer. Its workload
+must be allowed to read message bodies from the whole notification stream. List at most one
+`proof-frontier` entry for the dedicated Kubernetes workload below. ClickHouse's NATS
 reader is no entry: it presents the CONNECT user `clickhouse` and, as its password, a NATS user JWT
 that the account key `BROKER_NATS_CLICKHOUSE_ISSUER` names signed, at most 30 days long, and is
 answered with `natsgrant.ClickHouse`. The CONNECT user selects the grant for the account's
@@ -7149,8 +7150,8 @@ at its start, naming the entry. A client asks for a `stepdown` entry with the CO
 `stepdown` (`natscred.StepDownUser`; the credential `natscred.StepDown` presents it at each
 connect and each renewal probe) beside its platform token. An account can have separate
 `stepdown`, `capture-read` and `service` entries. Each connection gets only the grant
-selected by its CONNECT user. The broker refuses an account with no entry for that user, and
-refuses duplicate entries for the same account and CONNECT user.
+selected by its CONNECT user. A connection gets a refusal if the account has no entry for that
+user. Duplicate entries for the same account and CONNECT user are refused at broker startup.
 
 `natsgrant.OSSVFind()` is the grant of the OSS Verify find-index runner, which reads GitHub push
 events from the one durable consumer `ossv-find-builder` of `ENVOY_NOTIFICATIONS`
