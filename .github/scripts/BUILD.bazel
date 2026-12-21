@@ -1,3 +1,4 @@
+load("//bazel/go:defs.bzl", "all_files")  # keep
 load(":families/browser.bzl", "browser_targets")
 load(":families/ci_run.bzl", "ci_run_targets")
 load(":families/ci_size.bzl", "ci_size_targets")
@@ -88,6 +89,8 @@ exports_files(
         "check-intake-receiver-image.sh",
         "check-operating-limits-linked.sh",
         "check-private-names.sh",
+        # It and proof-sdk-offline.sh: the action of @proof_sdk_offline_fetch (proof_sdk_offline.bzl).
+        "ci-fault-proxy.py",
         "ci-graph.sh",
         "ci-targets/targets.py",
         "ci-tools.sh",
@@ -111,6 +114,7 @@ exports_files(
         "go_build_tags.py",
         "gofmt-check.sh",
         "postgres-service-settings.sh",
+        "proof-sdk-offline.sh",
         "repo-paths.sh",
         "squawk-migrations.sh",
         "test-intake-receiver-image.sh",
@@ -121,9 +125,5 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
-# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
-filegroup(
-    name = "all_files",
-    srcs = glob(["**"]),
-    visibility = ["//visibility:public"],
-)
+# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
+all_files()

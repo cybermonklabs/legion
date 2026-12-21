@@ -23,7 +23,7 @@ import (
 // names no -parallel. Every test calls t.Parallel as its first statement but those that cannot
 // run beside the others, each of which says why in a `//nolint:paralleltest` directive above the function: it
 // changes something the whole process shares, it is a helper process that exits the binary, or it
-// holds a wall-clock bound the parallel tests' load could make it miss (docs/testing.md says
+// holds a wall-clock bound the parallel tests' load could make it miss (docs/testing/a-test-in-a-daemon-package-that-states-the-rule-runs-beside-the-others.md says
 // which). Those run first, one at a time.
 // Each parallel test clones a database and boots daemons whose pools hold up to four connections
 // each, and go test's default of GOMAXPROCS would run as many at once as the machine has cores:
