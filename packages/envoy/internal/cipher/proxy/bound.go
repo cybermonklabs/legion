@@ -505,9 +505,42 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	}
 	var account githubAccount
 	var graphql githubGraphQL
+	operationChecked := false
+	operationRefused := func() bool {
+		if operationChecked {
+			return false
+		}
+		operationChecked = true
+		operation := proxyrules.Operation(rules, grant, request)
+		if operation == "" {
+			return false
+		}
+		if !graphql.attempted {
+			if body, whole := readBoundedBody(r); whole {
+				graphql = parseGitHubGraphQL(body)
+			}
+		}
+		if why := graphQLOperationRefusal(graphql, operation); why != "" {
+			s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeNotAllowed, "not allowed by rule: its allow admits it by rows of the GraphQL operation "+operation+" alone, and "+why)
+			return true
+		}
+		return false
+	}
 	if holdsPlaceholder && strings.HasPrefix(chosen.slot, requests.SlotGitHubPrefix) &&
 		isGitHubHost(info.host, s.gitHubAPIHost) && request.HostHeader == info.host && request.SNI == info.host {
+		// The enclosing grant and its rules do not change when the App's slot changes.
+		// Reject forbidden GraphQL requests before any installation spends a lookup.
+		graphQLPath := info.host == s.gitHubAPIHost && request.Path == "/graphql"
+		if graphQLPath {
+			if _, why := proxyrules.Admit(rules, grant, request); why != "" {
+				s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeNotAllowed, why)
+				return
+			}
+		}
 		graphql = readGitHubGraphQL(r, s.gitHubAPIHost, info.host)
+		if graphQLPath && operationRefused() {
+			return
+		}
 		app := boundGitHubApp{name: chosen.name, slots: info.grant.Names[chosen.name].Slots, value: secret}
 		owners := githubOwnerLookup{s: s, line: func(asked ownerAsk) {
 			c := call{grant: info.grant, host: s.gitHubAPIHost, chosen: pair{name: chosen.name, slot: asked.slot, way: chosen.way}}
@@ -580,23 +613,6 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeNotAllowed, why)
 		}
 		return !allowed
-	}
-	// Reuse the installation binder's parse when an allow row restricts the GraphQL operation.
-	operationRefused := func() bool {
-		operation := proxyrules.Operation(rules, grant, request)
-		if operation == "" {
-			return false
-		}
-		if !graphql.attempted {
-			if body, whole := readBoundedBody(r); whole {
-				graphql = parseGitHubGraphQL(body)
-			}
-		}
-		if why := graphQLOperationRefusal(graphql, operation); why != "" {
-			s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeNotAllowed, "not allowed by rule: its allow admits it by rows of the GraphQL operation "+operation+" alone, and "+why)
-			return true
-		}
-		return false
 	}
 	if exchange {
 		if refused() || operationRefused() {

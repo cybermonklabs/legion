@@ -289,14 +289,24 @@ func splitRepository(text string) (owner, repository string, ok bool) {
 	return owner, repository, ok && owner != "" && repository != "" && !strings.Contains(repository, "/")
 }
 
+var githubRepositoryHeader = http.CanonicalHeaderKey(proxyrules.CipherRepositoryHeader)
+
 // namedAccounts reads a request's repository header, path, GraphQL names and search
 // qualifiers in that order. A malformed repository header is refused.
 func namedAccounts(r *http.Request, host, apiHost string, graphql githubGraphQL) ([]githubName, *accountRefusal) {
 	var names githubNames
-	for _, value := range r.Header.Values(proxyrules.CipherRepositoryHeader) {
+	// On create the parsed resource is the repository we will record, not a routing hint.
+	if eventSubscriptionCreate(r, host, apiHost) {
+		name, refusal := resourceURLName(r)
+		if refusal != nil {
+			return nil, refusal
+		}
+		names.add(name)
+	}
+	for _, value := range r.Header[githubRepositoryHeader] {
 		owner, repository, ok := splitRepository(strings.TrimSpace(value))
 		if !ok {
-			return nil, &accountRefusal{http.StatusBadRequest, codeGitHubAccountUnnamed, "the " + http.CanonicalHeaderKey(proxyrules.CipherRepositoryHeader) + " header " + strconv.Quote(value) + " is no OWNER/REPO; " + accountUnnamed}
+			return nil, &accountRefusal{http.StatusBadRequest, codeGitHubAccountUnnamed, "the " + githubRepositoryHeader + " header " + strconv.Quote(value) + " is no OWNER/REPO; " + accountUnnamed}
 		}
 		names.add(githubName{account: fold.ASCII(owner), repository: fold.ASCII(repository), source: sourceHeader})
 	}
@@ -304,14 +314,6 @@ func namedAccounts(r *http.Request, host, apiHost string, graphql githubGraphQL)
 		names.add(name)
 	}
 	for _, name := range graphQLNames(graphql) {
-		names.add(name)
-	}
-	// An Event Streams create names the pull request it subscribes to in its body's resource_url.
-	if eventSubscriptionCreate(r, host, apiHost) {
-		name, refusal := resourceURLName(r)
-		if refusal != nil {
-			return nil, refusal
-		}
 		names.add(name)
 	}
 	if host == apiHost && strings.HasPrefix(r.URL.Path, "/search/") {

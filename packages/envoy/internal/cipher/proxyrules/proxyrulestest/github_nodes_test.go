@@ -38,19 +38,16 @@ func standCall(t *testing.T, service *Service, method, path, body, token string)
 	return answerOf(t, clientOf(service), request)
 }
 
-// TestTheGitHubStandsNodeIDsAreGitHubsOwn: the ids the stand mints are the form GitHub gives
-// them, so a row that writes a real id and a row that mints one read the same repository: the
-// MessagePack array [0, repository id, object id] of a pull request, and [0, repository id] of a
-// repository's own id, each number in the 32-bit form GitHub writes below 2^32 and the 64-bit one
-// above. These vectors use synthetic repository and object IDs.
-func TestTheGitHubStandsNodeIDsAreGitHubsOwn(t *testing.T) {
+// These synthetic vectors cover the documented MessagePack layouts for repository, pull
+// request, and review IDs, including both 32-bit and 64-bit integer encodings.
+func TestGitHubStandEncodesSyntheticNodeIDVectors(t *testing.T) {
 	for _, c := range []struct{ got, want string }{
 		{GitHubNodeID("PR", 1900000202, 1), "PR_kwDOcT-zys4AAAAB"},
 		{GitHubNodeID("PRR", 1900000202, 5000000001), "PRR_kwDOcT-zys8AAAABKgXyAQ"},
 		{GitHubRepositoryNodeID(1900000202), "R_kgDOcT-zyg"},
 	} {
 		if c.got != c.want {
-			t.Errorf("the stand minted %q; want GitHub's own %q", c.got, c.want)
+			t.Errorf("the stand encoded %q; want synthetic vector %q", c.got, c.want)
 		}
 	}
 }

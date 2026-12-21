@@ -616,7 +616,7 @@ head does not build (no pass), and last `check <id>: passed`, `check <id>: faile
 DEV_BROKER_POSTGRES_URL="$LEGION_TEST_PG_DSN" packages/envoy/scripts/airlock-check.sh k3
 ```
 
-`<id>` is `k1`, `k2`, `k3`, `k4`, `k5`, `k6`, `k7`, `k8`, `k9`, `k15`, `k47` or `routed`.
+`<id>` is `k1`, `k2`, `k3`, `k4`, `k5`, `k6`, `k7`, `k8`, `k9`, `k15`, `k47` or `bound-github`.
 `--keep-stack` leaves the stack and the run's work directory up to look at a failure
 with, `--help` prints the usage, and a usage error exits 2. `k9` is a long run — ten
 minutes of connections and two stacks, about twenty-five minutes in all; `k47` builds
@@ -771,7 +771,7 @@ It needs bash, curl, jq, go, python3, openssl, node and psql; `k2` and `k7` also
 script, which `AIRLOCK_OLD_CLI_TAG` overrides, and `k7`'s consumer files come from
 `sjawhar/dotfiles`), `k6` and `k7` need `bun`,
 `wget`, `git`, `uv` and the clients `airlock-clients.sh` installs, `k9` needs `git`,
-and `k15` needs `lake` from the Lean toolchain the environment names; `routed` fetches its gh from
+and `k15` needs `lake` from the Lean toolchain the environment names; `bound-github` fetches its gh from
 github.com. Each bound host
 listens on one loopback address and port 443, so only one stack runs on a machine at a
 time.

@@ -15,7 +15,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/fold"
 )
@@ -172,8 +171,8 @@ func (s *Server) recordedSubscriptionAccount(r *http.Request, id string, app bou
 		return githubAccount{}, &accountRefusal{http.StatusForbidden, codeGitHubRepositoryNotServed,
 			"event subscription " + strconv.Quote(id) + " does not belong to an installation granted to " + app.name}
 	}
-	for _, hint := range r.Header.Values(proxyrules.CipherRepositoryHeader) {
-		if fold.ASCII(strings.TrimSpace(hint)) != fold.ASCII(record.Repository) {
+	for _, hint := range r.Header[githubRepositoryHeader] {
+		if !fold.EqualASCII(strings.TrimSpace(hint), record.Repository) {
 			return githubAccount{}, &accountRefusal{http.StatusForbidden, codeGitHubRepositoryNotServed,
 				"the repository hint conflicts with the recorded repository for event subscription " + strconv.Quote(id)}
 		}

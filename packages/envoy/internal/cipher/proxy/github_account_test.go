@@ -655,6 +655,35 @@ func TestBoundAppGraphQLQueryAllowRejectsMutationAndBatch(t *testing.T) {
 	}
 }
 
+func TestGraphQLPolicyRefusesBeforeRepositoryLookup(t *testing.T) {
+	queryApp, restApp := appGrant(routedApp, "acme"), appGrant(routedOther, "acme")
+	queryApp.allow = []proxyrules.Allow{{Method: http.MethodPost, PathPrefix: "/graphql", Operation: proxyrules.OperationQuery}}
+	restApp.allow = []proxyrules.Allow{{Method: http.MethodGet, PathPrefix: "/repos/"}}
+	rr := newRoutedRig(t, routedStand(), queryApp, restApp)
+	knownID := proxyrulestest.GitHubNodeID("PR", 101, 4)
+	query := graphQL(`query($id:ID!){node(id:$id){id}}`, `{"id":"`+knownID+`"}`)
+	for _, row := range []struct{ name, holder, request, reason string }{
+		{"query on a REST-only App", rr.holder(routedOther, "acme"), query, "not allowed by the profile's rule"},
+		{"mutation for a known repository", rr.holder(routedApp, "acme"), enqueueByID(knownID), "not allowed by rule: its allow admits it by rows of the GraphQL operation query alone, and its document holds a mutation"},
+		{"mutation for an unknown repository", rr.holder(routedApp, "acme"), enqueueByID(proxyrulestest.GitHubNodeID("PR", 999, 4)), "not allowed by rule: its allow admits it by rows of the GraphQL operation query alone, and its document holds a mutation"},
+	} {
+		answer, body := rr.call(http.MethodPost, "/graphql", row.request, row.holder)
+		checkRefused(t, rr.rig, row.name, answer, body, http.StatusForbidden, codeNotAllowed, row.reason)
+	}
+	if calls := rr.standCalls(0); len(calls) != 0 {
+		t.Errorf("GraphQL policy refused requests after upstream calls: %+v; want zero", calls)
+	}
+	answer, body := rr.call(http.MethodPost, "/graphql", query, rr.holder(routedApp, "acme"))
+	if answer.StatusCode != http.StatusOK || !strings.Contains(body, `"data":{"node":{`) {
+		t.Fatalf("allowed query answered %d %q; want 200 and the node", answer.StatusCode, body)
+	}
+	calls := rr.standCalls(0)
+	if len(calls) != 2 || calls[0].Method != http.MethodGet || calls[0].Path != "/repositories/101" || calls[0].Installation != 7001 ||
+		calls[1].Method != http.MethodPost || calls[1].Path != "/graphql" || calls[1].Installation != 7001 {
+		t.Errorf("stand saw %+v; want one lookup and one allowed request under installation 7001", calls)
+	}
+}
+
 // TestManyNodeIDsAreRefusedUnasked: each repository a call names by node id is one owner lookup at
 // GitHub under the bound App, spent from its installations' budgets, so a call naming more
 // than eight of them is refused 400 GITHUB_ACCOUNT_UNNAMED before any lookup, saying to send fewer

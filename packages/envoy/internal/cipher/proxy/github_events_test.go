@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/cipher/secrets"
 )
 
 // refusedSubscriptionUnknown is the code of a call by the id of a subscription the broker holds no
@@ -154,6 +155,63 @@ func TestAnEventStreamByTheCreatedIDGoesToTheSameInstallation(t *testing.T) {
 		}
 		// The create's line is the first; each row's is the next.
 		checkAccountLine(t, row.method+" "+row.path, rr.logs.callsAtLeast(t, j+2)[j+1], routedApp, requests.GitHubSlot("beta"), "beta", "subscription", 7002)
+	}
+}
+
+func TestSubscriptionCreateRecordsResourceURLInsteadOfHint(t *testing.T) {
+	fake := newFakeGrants()
+	grants := newSubscriptionGrants(fake)
+	rr := newRoutedRigOn(t, fake, grants, routedStand(), appGrant(routedApp, "acme", "beta"))
+	held := rr.holder(routedApp, "acme")
+	answer, body := rr.call(http.MethodPost, "/event-subscriptions", subscribe("https://github.com/beta/b/pull/4"), held, "Cipher-Repository", "beta/other")
+	if answer.StatusCode != http.StatusCreated {
+		t.Fatalf("create answered %d %q; want 201", answer.StatusCode, body)
+	}
+	id := subscriptionID(t, rr.standCalls(0)[0])
+	record := grants.recorded()[id]
+	if record.Repository != "beta/b" || record.Installation != 7002 {
+		t.Errorf("recorded repository %q, installation %d; want beta/b, installation 7002", record.Repository, record.Installation)
+	}
+	path := "/event-subscriptions/" + id
+	answer, body = rr.call(http.MethodGet, path, "", held, "Cipher-Repository", "BETA/B")
+	if answer.StatusCode != http.StatusOK || !strings.Contains(body, `"resource_url":"https://github.com/beta/b/pull/4"`) {
+		t.Errorf("read with the actual repository hint answered %d %q; want 200 and the subscribed URL", answer.StatusCode, body)
+	}
+	answer, body = rr.call(http.MethodGet, path, "", held, "Cipher-Repository", "beta/other")
+	checkRefused(t, rr.rig, "read with the stale hint from create", answer, body, http.StatusForbidden, refusedNotServed)
+}
+
+func TestRecordedSubscriptionHintComparisonUsesOnlyASCIIWithoutAllocations(t *testing.T) {
+	grants := newSubscriptionGrants(newFakeGrants())
+	slot := requests.GitHubSlot("beta")
+	if err := grants.RecordEventSubscription(t.Context(), requests.EventSubscription{
+		ID: "es_fixture", Secret: routedApp, Slot: slot, Account: "beta", Repository: "beta/kit", Installation: 7002,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	app := boundGitHubApp{
+		name: routedApp, slots: map[string]string{slot: "fixture-placeholder"},
+		value: requests.AirlockSecret{
+			Slots: map[string]string{slot: "fixture-token"}, GitHubScopes: map[string]secrets.TokenScope{slot: {InstallationID: 7002}},
+		},
+	}
+	server := &Server{grants: grants}
+	r, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://example.com/event-subscriptions/es_fixture", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Header.Set("Cipher-Repository", "BETA/KIT")
+	if n := testing.AllocsPerRun(100, func() {
+		picked, refusal := server.recordedSubscriptionAccount(r, "es_fixture", app)
+		if picked.Repository != "beta/kit" || refusal != nil {
+			t.Fatalf("ASCII hint picked %+v, refused %+v; want beta/kit", picked, refusal)
+		}
+	}); n != 0 {
+		t.Errorf("matching a mixed-case ASCII hint allocated %.1f times per call; want zero", n)
+	}
+	r.Header.Set("Cipher-Repository", "BETA/\u212aIT")
+	if _, refusal := server.recordedSubscriptionAccount(r, "es_fixture", app); refusal == nil || refusal.code != refusedNotServed {
+		t.Fatalf("Kelvin-sign lookalike produced refusal %+v; want %s", refusal, refusedNotServed)
 	}
 }
 

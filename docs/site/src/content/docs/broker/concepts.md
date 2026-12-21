@@ -2569,7 +2569,8 @@ repository is unknown. Repository and permission limits still come from the auth
 installation token and the profile's `allow` rows. The GitHub App operations API has its own
 caller bindings and repository restrictions; Airlock does not use it for repository requests.
 
-An Event Streams create (`POST /event-subscriptions`) names a pull request in `resource_url`.
+An Event Streams create (`POST /event-subscriptions`) records the repository of the pull
+request in `resource_url`, even when the request also supplies a repository hint.
 Later requests by subscription ID use the recorded slot only if it still has the recorded
 installation of the already bound App. A conflicting repository hint or a changed installation
 is refused. If there is no record, an explicit repository hint or the App's only installation

@@ -6,4 +6,4 @@
  	var account githubAccount
  	var graphql githubGraphQL
 +	_ = readGitHubGraphQL(r, s.gitHubAPIHost, info.host)
- 	if holdsPlaceholder && strings.HasPrefix(chosen.slot, requests.SlotGitHubPrefix) &&
+ 	operationChecked := false
