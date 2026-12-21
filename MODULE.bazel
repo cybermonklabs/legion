@@ -773,6 +773,33 @@ change_base(
     paths = [".github/ci-images.yaml"],
 )
 
+# What //.github/scripts:check_daemon_api_contract reads at the change base: the bytes of
+# version.go, the entry files beside it and the frozen records, and by blob id the entry fixtures
+# and every changelog fragment (check-daemon-api-contract-ci.sh says why ids suffice). A .changes
+# directory a package adds goes in listed: the check fails, naming this repository, while a
+# fragment of the head lies outside the paths it reads.
+change_base(
+    name = "daemon_api_contract_base",
+    listed = [
+        "packages/claude-envoy/.changes/",
+        "packages/contracts/.changes/",
+        "packages/contracts/fixtures/daemon-api/contracts/",
+        "packages/daemon/.changes/",
+        "packages/envoy-client/.changes/",
+        "packages/envoy/.changes/",
+        "packages/pi-envoy/.changes/",
+        "packages/pi-legion/.changes/",
+    ],
+    paths = [
+        "packages/contracts/fixtures/daemon-api/answers.json",
+        "packages/contracts/fixtures/daemon-api/contract-shapes.json",
+        "packages/contracts/fixtures/daemon-api/enumerated-fields.json",
+        "packages/contracts/fixtures/daemon-api/released-contracts.json",
+        "packages/contracts/fixtures/daemon-api/request-shapes.json",
+        "packages/daemon/internal/api/",
+    ],
+)
+
 # The servers //packages/envoy/cmd/dispatch-readme-guard:readme_guard compares below the working
 # tree, picked as the guard picks them and keyed on the change base (LEGION_BASE_SHA, REGISTRY_MODE,
 # REGISTRY_HEAD_SHA and CI_COMPARISON_KIND in Bazel's client environment), each built by a cached

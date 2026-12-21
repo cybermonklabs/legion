@@ -13,9 +13,13 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
-# The image-input check reads the context trees declared by this script.
+# The image-input check reads the context trees declared by this script, and the harness of
+# check-daemon-api-contract-ci.sh writes its change-base repositories with change-base.sh.
 exports_files(
-    ["tree-aggregates.sh"],
+    [
+        "change-base.sh",
+        "tree-aggregates.sh",
+    ],
     visibility = ["//.github/scripts:__pkg__"],
 )
 

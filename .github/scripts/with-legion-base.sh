@@ -3,9 +3,9 @@
 # root, with the environment variable NAME set to the change base, the commit LEGION_BASE_SHA
 # names, once the checkout holds that commit.
 #
-# The Bazel targets of the checks that compare a change with its base run through it: the daemon
-# API contract check (NAME DAEMON_API_CONTRACT_BASE), ShellCheck over the changed shell files
-# (NAME BASE) and the Dispatch boundary check (NAME DISPATCH_MODULES_BASE). The base is the one
+# The Bazel targets of the checks that compare a change with its base in the checkout run through
+# it: ShellCheck over the changed shell files (NAME BASE) and the Dispatch boundary check (NAME
+# DISPATCH_MODULES_BASE). The base is the one
 # the targets job computes with .github/scripts/edited-migrations-base.sh and writes to base.txt:
 # on a merge group main's commit under the group, on a dispatch its migration-base or the merge
 # base with main. The leg passes it to the
@@ -22,7 +22,7 @@
 # A run with no base carries the no-base fact CI_COMPARISON_KIND=none in place of LEGION_BASE_SHA
 # (edited-migrations-base.sh writes it outside Actions alone, and ci-leg.sh exports it): then this
 # script sets no NAME and runs the command as it is, and a checker that reads the fact
-# (check-daemon-api-contract.sh among #8626's readers) runs its head-only rules. The fact beside a
+# (dispatch-boundary.sh among #8626's readers) runs its head-only rules. The fact beside a
 # LEGION_BASE_SHA, or a CI_COMPARISON_KIND of another value, is refused: a run has its base or none.
 #
 # Exits 2 when LEGION_BASE_SHA is unset or empty without the no-base fact, when both are set, or

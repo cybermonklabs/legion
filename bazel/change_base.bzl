@@ -16,9 +16,17 @@ A change_base repository holds:
   files/<p>  under `base`, the bytes the base holds at each path p that it holds as a file, and at
              each file below a directory's path, which bazel/change-base.sh reads from the
              checkout's objects, or from its origin where the checkout lacks the commit;
-and one target, :base, whose file is state and whose runfiles hold paths and files/. None of them
-holds the base's commit id: a test's key holds the bytes it compares, so a new base that holds the
-same bytes leaves the key, and the cached result, as they were.
+and, for a repository that names listed directories:
+  listed     the directories it lists, one a line, each ending in /;
+  listing    under `base`, for each file the base holds below a listed directory,
+             `<mode> <blob id>\t<path>`, NUL-terminated and sorted by path, and none of its bytes
+             (change-base.sh --list); empty in the other states. A blob id is the hash of a
+             file's bytes, so a test learns which of its own files differ from the base's by
+             their ids, for sets too large to read whole at each new base;
+and one target, :base, whose file is state and whose runfiles hold paths, files/ and, where it
+lists, listed and listing. None of them holds the base's commit id: a test's key holds the bytes
+(or the ids of the bytes) it compares, so a new base that holds the same bytes leaves the key,
+and the cached result, as they were.
 
 A CI_COMPARISON_KIND other than none, that fact beside a LEGION_BASE_SHA, and a base
 change-base.sh cannot read (a LEGION_BASE_SHA that is no full commit id among them: a key on a ref
@@ -29,7 +37,7 @@ _BUILD = """\
 filegroup(
     name = "base",
     srcs = ["state"],
-    data = ["paths"] + glob(["files/**"], allow_empty = True),
+    data = {data} + glob(["files/**"], allow_empty = True),
     visibility = ["//visibility:public"],
 )
 """
@@ -48,7 +56,8 @@ def _change_base_impl(rctx):
         reader = rctx.path(rctx.attr._reader)
         rctx.watch(reader)
         result = rctx.execute(
-            ["bash", reader, rctx.path(rctx.attr._workspace).dirname, commit, rctx.path(".")] + rctx.attr.paths,
+            ["bash", reader] + [arg for path in rctx.attr.listed for arg in ("--list", path)] +
+            [rctx.path(rctx.attr._workspace).dirname, commit, rctx.path(".")] + rctx.attr.paths,
             timeout = 600,
         )
         if result.return_code != 0:
@@ -57,11 +66,18 @@ def _change_base_impl(rctx):
         state = "unset"
     rctx.file("state", state + "\n", executable = False)
     rctx.file("paths", "".join([path + "\n" for path in rctx.attr.paths]), executable = False)
-    rctx.file("BUILD.bazel", _BUILD, executable = False)
+    data = ["paths"]
+    if rctx.attr.listed:
+        rctx.file("listed", "".join([path + "\n" for path in rctx.attr.listed]), executable = False)
+        if state != "base":
+            rctx.file("listing", "", executable = False)
+        data += ["listed", "listing"]
+    rctx.file("BUILD.bazel", _BUILD.format(data = repr(data)), executable = False)
 
 change_base = repository_rule(
     implementation = _change_base_impl,
     attrs = {
+        "listed": attr.string_list(default = [], doc = "Directories below the repository's root, each ending in /, whose files at the base it lists by mode, blob id and path, without their bytes, in listing."),
         "paths": attr.string_list(mandatory = True, allow_empty = False, doc = "The paths below the repository's root whose bytes at the base a test compares: a file's, or a directory's, which ends in / and takes each file below it."),
         "_reader": attr.label(default = "//bazel:change-base.sh", allow_single_file = True),
         "_workspace": attr.label(default = "//:MODULE.bazel", allow_single_file = True),

@@ -1,25 +1,49 @@
 #!/usr/bin/env bash
-# change-base.sh <checkout> <commit> <out> <path>...: writes <out>/files/<path>, the bytes the
-# commit holds at each path it holds as a file, for the repository of the change base
-# (bazel/change_base.bzl). A path that ends in / names a directory: it writes each file the commit
-# holds below it, at any depth, so a test reads a set whose members the base alone decides. A path
-# the commit does not hold writes nothing. A file's path the commit holds as a directory, a
-# symbolic link or a submodule fails, as does a directory's path it holds as no directory or a
-# symbolic link or a submodule below one, and a commit that neither the checkout nor its origin
-# holds: a test must not compare with a base it did not read.
+# change-base.sh [--list <directory>/]... <checkout> <commit> <out> <path>...: writes
+# <out>/files/<path>, the bytes the commit holds at each path it holds as a file, for the
+# repository of the change base (bazel/change_base.bzl). A path that ends in / names a directory: it
+# writes each file the commit holds below it, at any depth, so a test reads a set whose members the
+# base alone decides. A path the commit does not hold writes nothing. A file's path the commit holds
+# as a directory, a symbolic link or a submodule fails, as does a directory's path it holds as no
+# directory or a symbolic link or a submodule below one, and a commit that neither the checkout nor
+# its origin holds: a test must not compare with a base it did not read.
 #
-# It reads the checkout's own objects. Where the checkout lacks the commit (a clone one commit
-# deep), it fetches the commit alone from the checkout's origin, one commit deep and without the
-# files' bytes, into a scratch repository of its own; git fetches the bytes of each path as it
-# reads them. The scratch borrows none of the checkout's objects: a fetch would take a shallow
-# clone's commits as whole histories and leave out the older commit it asked for. The scratch goes
-# when the script ends, so no ref, shallow list or object of the checkout's is written.
+# With --list, it also writes <out>/listing: for each file the commit holds below each listed
+# directory, `<mode> <blob id>\t<path>`, each NUL-terminated, sorted, and no byte of the files. A
+# blob id is the hash of a file's bytes, so a test that compares the listing with its own files'
+# ids learns which files differ without reading the base's bytes. A listed directory the commit
+# does not hold lists nothing; one it holds as no directory, or with a symbolic link or a submodule
+# below it, fails, as a directory's path does.
+#
+# It reads the checkout's own objects, every file's bytes through one `git cat-file --batch`. Where
+# the checkout lacks the commit (a clone one commit deep), it fetches the commit alone from the
+# checkout's origin, one commit deep and without the files' bytes, into a scratch repository of its
+# own; git fetches the bytes of each path as it reads them. The scratch borrows none of the
+# checkout's objects: a fetch would take a shallow clone's commits as whole histories and leave out
+# the older commit it asked for. The scratch goes when the script ends, so no ref, shallow list or
+# object of the checkout's is written.
+#
+# It needs GNU head, whose -c reads no byte past the count from a pipe, as CI's runners and the
+# Linux dev boxes have.
 #
 # Exit codes: 0 done, 1 a read that failed (its reason on stderr), 2 a usage error.
 set -euo pipefail
 
+usage='usage: change-base.sh [--list <directory>/]... <checkout> <commit> <out> <path>...'
+listed=()
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --list)
+      [ "$#" -ge 2 ] || { echo "$usage" >&2; exit 2; }
+      [[ $2 == */ ]] || { echo "change-base.sh: --list $2 is no directory's path, which ends in /" >&2; exit 2; }
+      listed+=("$2")
+      shift 2
+      ;;
+    *) break ;;
+  esac
+done
 if [ "$#" -lt 4 ]; then
-  echo "usage: change-base.sh <checkout> <commit> <out> <path>..." >&2
+  echo "$usage" >&2
   exit 2
 fi
 checkout=$1 commit=$2 out=$3
@@ -35,7 +59,7 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY G
 # A fetch that needs a credential fails by name rather than waiting on a prompt no one answers.
 export GIT_TERMINAL_PROMPT=0 LC_ALL=C
 
-for path in "$@"; do
+for path in "$@" ${listed[@]+"${listed[@]}"}; do
   name=${path%/}
   if [[ -z $name || $name == /* || $name == */ || /$name/ == */../* || /$name/ == */./* || /$name/ == *//* ]]; then
     echo "change-base.sh: $path is not a file's or a directory's path below the repository's root" >&2
@@ -49,8 +73,8 @@ git -C "$checkout" rev-parse --git-dir > /dev/null ||
 
 store=(git -C "$checkout")
 scratch=
-listing=
-trap '[ -z "$listing" ] || rm -f -- "$listing"; [ -z "$scratch" ] || rm -rf -- "$scratch"' EXIT
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"; [ -z "$scratch" ] || rm -rf -- "$scratch"' EXIT
 if ! git -C "$checkout" cat-file -e "$commit^{commit}" 2> /dev/null; then
   origin=$(git -C "$checkout" remote get-url origin) ||
     fail "the checkout lacks $commit and names no origin to fetch it from"
@@ -67,33 +91,75 @@ if ! git -C "$checkout" cat-file -e "$commit^{commit}" 2> /dev/null; then
     fail "the fetch of $commit from $origin did not bring it"
 fi
 
-# write_file <path> <mode> <type> <oid>: writes the blob oid, which the commit holds at path, to
-# <out>/files/<path>, and fails on an entry that is no file.
-write_file() {
-  if [ "$3" != blob ] || { [ "$2" != 100644 ] && [ "$2" != 100755 ]; }; then
-    fail "$commit holds $1 as a $3 of mode $2, not as a file"
-  fi
-  mkdir -p "$(dirname "$out/files/$1")"
-  "${store[@]}" cat-file blob "$4" > "$out/files/$1" ||
-    fail "could not read $1 ($4) at $commit"
-}
-
-for path in "$@"; do
-  name=${path%/}
+# collect <path> <into>: appends to the file <into>, NUL-terminated, `<mode> <type> <oid>\t<path>`
+# for the file the commit holds at a file's path, or for each file it holds below a directory's
+# path, and nothing where it holds no such path. It fails on an entry that is no file, and on a
+# directory's path held as no directory.
+collect() {
+  local path=$1 into=$2 name=${1%/} entry mode type oid line
   entry=$("${store[@]}" --literal-pathspecs ls-tree --full-tree "$commit" -- "$name") ||
     fail "could not list $name at $commit"
-  [ -n "$entry" ] || continue
+  [ -n "$entry" ] || return 0
   read -r mode type oid _ <<< "$entry"
   if [ "$name" = "$path" ]; then
-    write_file "$path" "$mode" "$type" "$oid"
-    continue
+    printf '%s %s %s\t%s\0' "$mode" "$type" "$oid" "$path" > "$work/scan"
+  else
+    [ "$type" = tree ] || fail "$commit holds $name as a $type of mode $mode, not as a directory"
+    "${store[@]}" --literal-pathspecs ls-tree -r -z --full-tree "$commit" -- "$path" > "$work/scan" ||
+      fail "could not list the files below $name at $commit"
   fi
-  [ "$type" = tree ] || fail "$commit holds $name as a $type of mode $mode, not as a directory"
-  [ -n "$listing" ] || listing=$(mktemp)
-  "${store[@]}" --literal-pathspecs ls-tree -r -z --full-tree "$commit" -- "$path" > "$listing" ||
-    fail "could not list the files below $name at $commit"
   while IFS= read -r -d '' line; do
     read -r mode type oid <<< "${line%%$'\t'*}"
-    write_file "${line#*$'\t'}" "$mode" "$type" "$oid"
-  done < "$listing"
+    if [ "$type" != blob ] || { [ "$mode" != 100644 ] && [ "$mode" != 100755 ]; }; then
+      fail "$commit holds ${line#*$'\t'} as a $type of mode $mode, not as a file"
+    fi
+  done < "$work/scan"
+  cat "$work/scan" >> "$into"
+}
+
+# The listing: each listed file's mode, blob id and path, sorted by path, with no byte read.
+if [ "${#listed[@]}" -gt 0 ]; then
+  : > "$work/listed"
+  for path in "${listed[@]}"; do
+    collect "$path" "$work/listed"
+  done
+  : > "$work/listing"
+  while IFS= read -r -d '' line; do
+    read -r mode _ oid <<< "${line%%$'\t'*}"
+    printf '%s %s\t%s\0' "$mode" "$oid" "${line#*$'\t'}" >> "$work/listing"
+  done < <(sort -z -t $'\t' -k 2 "$work/listed")
+  mkdir -p "$out"
+  mv "$work/listing" "$out/listing"
+fi
+
+# The bytes of each file, read through one `git cat-file --batch`, whose answer for each object
+# is a line `<oid> blob <size>`, the object's bytes and a newline, or `<oid> missing`.
+: > "$work/files"
+for path in "$@"; do
+  collect "$path" "$work/files"
 done
+oids=() paths=()
+while IFS= read -r -d '' line; do
+  read -r _ _ oid <<< "${line%%$'\t'*}"
+  oids+=("$oid")
+  paths+=("${line#*$'\t'}")
+done < "$work/files"
+if [ "${#oids[@]}" -gt 0 ]; then
+  printf '%s\n' "${oids[@]}" > "$work/requests"
+  exec {batch}< <("${store[@]}" cat-file --batch < "$work/requests")
+  reader=$!
+  for i in "${!oids[@]}"; do
+    path=${paths[$i]} header=
+    IFS= read -r header <&"$batch" || true
+    read -r got type size <<< "$header"
+    [ "$got" = "${oids[$i]}" ] && [ "$type" = blob ] ||
+      fail "could not read $path (${oids[$i]}) at $commit: git answered '$header'"
+    mkdir -p "$(dirname "$out/files/$path")"
+    head -c "$size" <&"$batch" > "$out/files/$path"
+    [ "$(wc -c < "$out/files/$path")" -eq "$size" ] ||
+      fail "could not read $path (${oids[$i]}) at $commit: git sent fewer than its $size bytes"
+    head -c 1 <&"$batch" > /dev/null
+  done
+  exec {batch}<&-
+  wait "$reader" || fail "git cat-file --batch at $commit exited $?"
+fi

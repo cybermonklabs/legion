@@ -2,12 +2,15 @@
 # Harness for bazel/change-base.sh over scratch repositories: the bytes of a file, a nested file,
 # an executable file and a file of NUL, CR and non-UTF-8 bytes, each as the commit holds it, and
 # nothing for a path the commit lacks; a directory's path, which writes each file below it as the
-# commit holds them; a file's path the commit holds as a directory, a symbolic link or a submodule
-# refused by name, and a directory's path it holds as a file or with a symbolic link or a
-# submodule below it; a commit a clone one commit deep lacks, fetched from its origin with no ref,
-# shallow list or object of the clone's written and no scratch left, also where the origin is a
-# path relative to the clone; and a commit no one holds, a checkout with no origin, a directory
-# that is no checkout, and bad arguments refused.
+# commit holds them; many files in one read, an empty one, one with no last newline and one larger
+# than a pipe's buffer among them, each with its own bytes; a file's path the commit holds as a
+# directory, a symbolic link or a submodule refused by name, and a directory's path it holds as a
+# file or with a symbolic link or a submodule below it; listed directories (--list), whose files'
+# modes, blob ids and paths it writes, sorted, and none of their bytes, refused as a directory's
+# path is; a commit a clone one commit deep lacks, fetched from its origin with no ref, shallow list
+# or object of the clone's written and no scratch left, also where the origin is a path relative to
+# the clone; and a commit no one holds, a checkout with no origin, a directory that is no checkout,
+# and bad arguments refused.
 #
 # Run from anywhere: bash bazel/change-base.test.sh
 set -euo pipefail
@@ -51,6 +54,11 @@ chmod +x "$origin/run.sh"
 printf 'a\0b\r\n\377\376\n' > "$origin/bytes.bin"
 printf 'inside\n' > "$origin/dir/inside.txt"
 printf 'deep\n' > "$origin/dir/nested/deep.txt"
+mkdir -p "$origin/batch"
+: > "$origin/batch/empty"
+printf 'no last newline' > "$origin/batch/nonl"
+head -c 200000 /dev/urandom > "$origin/batch/large.bin"
+printf 'after\n' > "$origin/batch/zz-after.txt"
 ln -s top.txt "$origin/link"
 printf 'beside\n' > "$origin/linked/beside.txt"
 ln -s beside.txt "$origin/linked/link"
@@ -78,6 +86,7 @@ done
 check "the file of NUL, CR and non-UTF-8 bytes keeps its 8 bytes" "$(is "$(wc -c < "$out/files/bytes.bin")" 8)"
 check "it writes nothing for the paths the commit lacks" \
   "$(is "$(cd "$out/files" && find . -type f | sort | paste -sd ' ')" "./bytes.bin ./run.sh ./top.txt ./web/scripts/baseline.json")"
+check "with no listed directory it writes no listing" "$([ ! -e "$out/listing" ] && echo true || echo false)"
 out=$work/second
 run "$out" "$origin" "$second" "$out" web/scripts/baseline.json
 check "another commit's bytes are its own" \
@@ -106,6 +115,15 @@ run "$out" "$origin" "$second" "$out" dir/
 check "another commit's directory holds its own files" \
   "$(is "$(cd "$out/files" && find . -type f | sort | paste -sd ' ')" "./dir/added.txt ./dir/inside.txt")"
 
+echo "case: many files in one read"
+out=$work/batch
+run "$out" "$origin" "$first" "$out" batch/ top.txt
+check "it exits 0" "$(is "$status" 0)"
+for path in batch/empty batch/nonl batch/large.bin batch/zz-after.txt top.txt; do
+  check "it writes $path as the commit holds it" \
+    "$(cmp -s "$out/files/$path" <(git -C "$origin" cat-file blob "$first:$path") && echo true || echo false)"
+done
+
 echo "case: a directory's path held as no directory, or with no file below it"
 for given in "top.txt/|holds top.txt as a blob of mode 100644, not as a directory" \
   "linked/|holds linked/link as a blob of mode 120000, not as a file" \
@@ -115,6 +133,37 @@ for given in "top.txt/|holds top.txt as a blob of mode 100644, not as a director
   run "$out" "$origin" "$second" "$out" "$path"
   check "$path: it exits 1" "$(is "$status" 1)"
   check "$path: it names what the commit holds" "$(contains "$err" "${given#*|}")"
+done
+
+echo "case: listed directories"
+out=$work/listed
+run "$out" --list dir/ --list web/ --list missing/ "$origin" "$first" "$out" top.txt
+check "it exits 0" "$(is "$status" 0)"
+expected=$work/expected-listing
+: > "$expected"
+for path in dir/inside.txt dir/nested/deep.txt web/scripts/baseline.json; do
+  printf '100644 %s\t%s\0' "$(git -C "$origin" rev-parse "$first:$path")" "$path" >> "$expected"
+done
+check "it lists each file below each listed directory the commit holds by mode, blob id and path, sorted, and nothing for the one it lacks" \
+  "$(cmp -s "$out/listing" "$expected" && echo true || echo false)"
+check "it reads no byte of a listed file" "$(is "$(cd "$out/files" && find . -type f | sort | paste -sd ' ')" "./top.txt")"
+out=$work/listed-order
+run "$out" --list web/ --list dir/ "$origin" "$first" "$out" top.txt
+check "the listing is sorted by path whatever the order of the listed directories" \
+  "$(cmp -s "$out/listing" "$expected" && echo true || echo false)"
+out=$work/listed-second
+run "$out" --list dir/ "$origin" "$second" "$out" top.txt
+check "another commit's listing holds its own files" \
+  "$(is "$(tr '\0' '\n' < "$out/listing" | cut -f 2 | paste -sd ' ')" "dir/added.txt dir/inside.txt")"
+for given in "top.txt/|holds top.txt as a blob of mode 100644, not as a directory" \
+  "linked/|holds linked/link as a blob of mode 120000, not as a file" \
+  "sub/|holds sub/module as a commit of mode 160000, not as a file"; do
+  path=${given%%|*}
+  out=$work/listed-kind-${path%/}
+  run "$out" --list "$path" "$origin" "$second" "$out" top.txt
+  check "--list $path: it exits 1" "$(is "$status" 1)"
+  check "--list $path: it names what the commit holds" "$(contains "$err" "${given#*|}")"
+  check "--list $path: it writes no listing" "$([ ! -e "$out/listing" ] && echo true || echo false)"
 done
 
 echo "case: a commit a clone one commit deep lacks, which its origin holds"
@@ -127,13 +176,19 @@ before_shallow=$(cat "$clone/.git/shallow")
 before_objects=$(find "$clone/.git/objects" -type f | sort)
 before_config=$(cat "$clone/.git/config")
 out=$work/fetched
-run "$out" "$clone" "$first" "$out" web/scripts/baseline.json bytes.bin missing.txt dir/
+run "$out" --list dir/ "$clone" "$first" "$out" web/scripts/baseline.json bytes.bin missing.txt dir/
 check "it exits 0" "$(is "$status" 0)"
 for path in web/scripts/baseline.json bytes.bin dir/inside.txt dir/nested/deep.txt; do
   check "it writes $path as the fetched commit holds it" \
     "$(cmp -s "$out/files/$path" <(git -C "$origin" cat-file blob "$first:$path") && echo true || echo false)"
 done
 check "it writes nothing for the path the commit lacks" "$(is "$(find "$out/files" -type f | wc -l)" 4)"
+: > "$expected"
+for path in dir/inside.txt dir/nested/deep.txt; do
+  printf '100644 %s\t%s\0' "$(git -C "$origin" rev-parse "$first:$path")" "$path" >> "$expected"
+done
+check "it lists the listed directory as the fetched commit holds it" \
+  "$(cmp -s "$out/listing" "$expected" && echo true || echo false)"
 check "the clone's refs are as they were" "$(is "$(git -C "$clone" for-each-ref --format='%(refname) %(objectname)')" "$before_refs")"
 check "the clone's shallow list is as it was" "$(is "$(cat "$clone/.git/shallow")" "$before_shallow")"
 check "the clone's objects are as they were" "$(is "$(find "$clone/.git/objects" -type f | sort)" "$before_objects")"
@@ -186,6 +241,16 @@ done
 run "$out" "$origin" main "$out" top.txt
 check "a branch name for a commit id: it exits 1" "$(is "$status" 1)"
 check "it says it is no full commit id" "$(contains "$err" "main is not a full commit id")"
+run "$out" --list dir "$origin" "$first" "$out" top.txt
+check "--list of a path with no last /: it exits 2" "$(is "$status" 2)"
+check "it says a listed path is a directory's" "$(contains "$err" "--list dir is no directory's path, which ends in /")"
+for path in ../ / dir//; do
+  run "$out" --list "$path" "$origin" "$first" "$out" top.txt
+  check "--list '$path': it exits 2" "$(is "$status" 2)"
+done
+run "$out" --list
+check "--list with no directory: it exits 2" "$(is "$status" 2)"
 check "the bad arguments wrote no file" "$(is "$(find "$out" -path "$out/files/*" -type f | wc -l)" 0)"
+check "the bad arguments wrote no listing" "$([ ! -e "$out/listing" ] && echo true || echo false)"
 
 summary "change-base.sh writes the change base's files from the checkout or its origin, and refuses what it cannot read"

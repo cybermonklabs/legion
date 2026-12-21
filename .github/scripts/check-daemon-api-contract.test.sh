@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tests for `check-daemon-api-contract.sh`: each of the six refusals of its header, with a change
 # the rule passes beside each one it refuses; the two bases CI reads, a merge group's (main's commit
-# under the group, which ci.yaml's targets job finds and with-legion-base.sh hands the check as
+# under the group, which ci.yaml's targets job finds and check-daemon-api-contract-ci.sh hands the check as
 # DAEMON_API_CONTRACT_BASE; a merge group's run without it is refused, and the payload's base_sha,
 # the head of the group ahead, is never read) and a pull request's (the merge ref's first parent,
 # which the checkout holds); a base, a head or an event the check cannot read; and the no-base
@@ -519,7 +519,7 @@ out=$(env -u DAEMON_API_CONTRACT_BASE -u GITHUB_EVENT_NAME "$root/.github/script
 status=$?
 set -e
 check "exits 1" "$(is "$status" 1)"
-check "says what it runs on" "$(contains "$out" "this check runs on a pull request, whose base it reads from the merge ref, or with DAEMON_API_CONTRACT_BASE=<rev>, which with-legion-base.sh hands a merge group from the base ci.yaml's targets job finds, and GITHUB_EVENT_NAME is unset")"
+check "says what it runs on" "$(contains "$out" "this check runs on a pull request, whose base it reads from the merge ref, or with DAEMON_API_CONTRACT_BASE=<rev>, which check-daemon-api-contract-ci.sh hands a merge group from the base ci.yaml's targets job finds, and GITHUB_EVENT_NAME is unset")"
 
 # shallow_checkout <root> <commit> <name>: what actions/checkout leaves of <commit> of the
 # miniature, one commit deep, with the real script linked in. The run's ref is a branch of the
@@ -566,7 +566,7 @@ run_event() {
 # names as its base_sha. Compared with it, the second group holds its own entry alone, a fragment,
 # and passes; the queue may then land the first entry's numbered entry on the second group's pass.
 # So a merge group's base is main's commit under the group, which ci.yaml's targets job finds and
-# with-legion-base.sh hands the check as DAEMON_API_CONTRACT_BASE, and the check never reads the
+# check-daemon-api-contract-ci.sh hands the check as DAEMON_API_CONTRACT_BASE, and the check never reads the
 # payload's base_sha.
 root=$(repository group-behind)
 base=$(git -C "$root" rev-parse base)
@@ -582,7 +582,7 @@ echo "case: a merge group whose run names no DAEMON_API_CONTRACT_BASE is refused
 run_event "$root" merge_group
 check "exits 1" "$(is "$status" 1)"
 check "names where the base comes from" \
-  "$(contains "$out" "this merge_group run names no DAEMON_API_CONTRACT_BASE: a merge group's base is main's commit under the group, which ci.yaml's targets job finds and with-legion-base.sh hands this check")"
+  "$(contains "$out" "this merge_group run names no DAEMON_API_CONTRACT_BASE: a merge group's base is main's commit under the group, which ci.yaml's targets job finds and check-daemon-api-contract-ci.sh hands this check")"
 check "it does not compare with the head of the group ahead" "$(is "$(contains "$out" "($ahead)")" false)"
 check "no traceback" "$(is "$(contains "$out" 'Traceback')" false)"
 

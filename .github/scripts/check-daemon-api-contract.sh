@@ -46,7 +46,7 @@
 #
 # The base is the commit the change is compared with. For a merge group it is main's commit under
 # the group, which ci.yaml's targets job finds with .github/scripts/edited-migrations-base.sh and
-# .github/scripts/with-legion-base.sh hands this check as DAEMON_API_CONTRACT_BASE:
+# check-daemon-api-contract-ci.sh hands this check as DAEMON_API_CONTRACT_BASE:
 # the queue builds each group on the head of the group ahead of it (the payload's
 # merge_group.base_sha), and against that commit a group would check its own entry alone, while
 # from main it checks every entry ahead of it too, so a group that passes has checked every entry
@@ -84,8 +84,10 @@
 # Run from anywhere: .github/scripts/check-daemon-api-contract.sh, with GITHUB_EVENT_NAME of a
 # pull request, with DAEMON_API_CONTRACT_BASE=<rev>, which a merge group's run must set, or with
 # CI_COMPARISON_KIND=none, with no base.
-# CI runs it as //.github/scripts:check_daemon_api_contract, through with-legion-base.sh, and its
-# tests as //.github/scripts:check_daemon_api_contract_test, each in a test leg of ci.yaml.
+# CI runs it as //.github/scripts:check_daemon_api_contract, through check-daemon-api-contract-ci.sh,
+# which hands it a base read from the change-base repository in a repository of the target's own
+# files, and its tests as //.github/scripts:check_daemon_api_contract_test, each in a test leg of
+# ci.yaml.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -276,14 +278,14 @@ else:
         fatal(
             WORKFLOW,
             f"this check runs on a pull request, whose base it reads from the merge ref, or with "
-            f"DAEMON_API_CONTRACT_BASE=<rev>, which with-legion-base.sh hands a merge group from the base "
+            f"DAEMON_API_CONTRACT_BASE=<rev>, which check-daemon-api-contract-ci.sh hands a merge group from the base "
             f"ci.yaml's targets job finds, and GITHUB_EVENT_NAME is {one_line(event_name) or 'unset'}",
         )
     if event_name == "merge_group":
         fatal(
             WORKFLOW,
             "this merge_group run names no DAEMON_API_CONTRACT_BASE: a merge group's base is main's "
-            "commit under the group, which ci.yaml's targets job finds and with-legion-base.sh hands "
+            "commit under the group, which ci.yaml's targets job finds and check-daemon-api-contract-ci.sh hands "
             "this check, and never the payload's merge_group.base_sha, the head "
             "of the group ahead, against which the group would check its own entry alone",
         )

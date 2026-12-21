@@ -551,33 +551,77 @@ def tree_checks_targets():
         tags = ["requires-network"],
     )
 
-    # Job test-arm64: the two halves of the check "Check the daemon API contract: no numbered entry
+    # Job test-arm64: the first half of the check "Check the daemon API contract: no numbered entry
     # is added or renumbered, an entry and its fixture stay, and no file commits a number; then
-    # every shell file the change adds or edits with ShellCheck at error severity", each a target of
-    # its own. Both compare the change with its base, LEGION_BASE_SHA, which with-legion-base.sh
-    # hands each once it has checked that the checkout holds the commit; git fetches a file of the
-    # base that the blobless checkout lacks as it reads it (requires-network). With no
-    # LEGION_BASE_SHA each fails, naming it, but where the run carries the no-base fact
-    # CI_COMPARISON_KIND=none, which the daemon API contract check reads for its head-only rules.
+    # every shell file the change adds or edits with ShellCheck at error severity"; ShellCheck is
+    # shellcheck_changed below. check-daemon-api-contract-ci.sh runs the check in the target's copy
+    # of its files against the change base, which @daemon_api_contract_base (bazel/change_base.bzl,
+    # keyed on LEGION_BASE_SHA in Bazel's environment) holds: the base's bytes of version.go, the
+    # entry files and the frozen records, and the blob ids of its entry fixtures and changelog
+    # fragments. The head's files are those the check reads, which tree_files picks from the whole
+    # tree: the ones it compares with the base (daemon_api_contract_compared, whose paths the script
+    # holds to the repository's) and the ones it reads at the head alone. So its key holds those
+    # files and the base's: an edit to another file leaves its result cached, as does a new base
+    # whose read files are the same. With the no-base fact CI_COMPARISON_KIND=none it runs the
+    # head-only rules; with neither variable it fails, naming LEGION_BASE_SHA.
+    tree_files(
+        name = "daemon_api_contract_compared",
+        srcs = ["//:tree"],
+        directory_names = [".changes"],
+        path_prefixes = [
+            "packages/contracts/fixtures/daemon-api/answers.json",
+            "packages/contracts/fixtures/daemon-api/contract-shapes.json",
+            "packages/contracts/fixtures/daemon-api/contracts/",
+            "packages/contracts/fixtures/daemon-api/enumerated-fields.json",
+            "packages/contracts/fixtures/daemon-api/released-contracts.json",
+            "packages/contracts/fixtures/daemon-api/request-shapes.json",
+            "packages/daemon/internal/api/contract_",
+            "packages/daemon/internal/api/version.go",
+        ],
+    )
+    native.filegroup(
+        name = "daemon_api_contract_compared_paths",
+        srcs = [":daemon_api_contract_compared"],
+        output_group = "paths",
+    )
+    tree_files(
+        name = "daemon_api_contract_head",
+        srcs = ["//:tree"],
+        names = ["package.json"],
+        path_prefixes = [
+            "packages/contracts/fixtures/daemon-api/state",
+            "packages/contracts/fixtures/daemon-api/version.json",
+        ],
+    )
     harness_test(
         name = "check_daemon_api_contract",
-        src = "with-legion-base.sh",
-        args = [
-            "DAEMON_API_CONTRACT_BASE",
-            ".github/scripts/check-daemon-api-contract.sh",
-        ],
-        checkout = True,
+        src = "check-daemon-api-contract-ci.sh",
         data = [
             "check-daemon-api-contract.sh",
-            "//:tree",
+            ":daemon_api_contract_compared",
+            ":daemon_api_contract_compared_paths",
+            ":daemon_api_contract_head",
+            "@daemon_api_contract_base//:base",
         ],
-        env_inherit = [
-            "CI_COMPARISON_KIND",
-            "LEGION_BASE_SHA",
-        ],
-        tags = [
-            "no-sandbox",
-            "requires-network",
+        env = {
+            "CHANGE_BASE_STATE": "$(rlocationpath @daemon_api_contract_base//:base)",
+            "COMPARED_PATHS": "$(rlocationpath :daemon_api_contract_compared_paths)",
+        },
+    )
+
+    # Job test-arm64: check-daemon-api-contract-ci.sh over scratch repositories, with change-base
+    # repositories that bazel/change-base.sh writes: a head that holds the base's files passes; a
+    # renumbered entry, an edited fragment held by its id, a frozen record edited without a correction
+    # and a deleted fixture are refused; a compared file below no path the repository reads fails by
+    # name; the no-base fact runs the head-only rules and no base fails, naming LEGION_BASE_SHA.
+    harness_test(
+        name = "check_daemon_api_contract_ci_test",
+        src = "check-daemon-api-contract-ci.test.sh",
+        data = [
+            "check-daemon-api-contract.sh",
+            "check-daemon-api-contract-ci.sh",
+            "test-lib.sh",
+            "//bazel:change-base.sh",
         ],
     )
 
