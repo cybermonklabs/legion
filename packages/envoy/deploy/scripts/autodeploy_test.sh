@@ -151,13 +151,15 @@ held_migration_commits() {
 }
 case "$1" in
   buildx)
-    # docker buildx imagetools inspect --raw IMAGE:TAG
-    if [[ -n "${AUTODEPLOY_TEST_MANIFESTS:-}" ]]; then
-      all="$*"
-      tag="${all##*:}"
-      mf="$AUTODEPLOY_TEST_MANIFESTS/$tag"
-      if [[ -f "$mf" ]]; then cat "$mf"; exit 0; fi
+    # docker buildx imagetools inspect --format <the revision annotation> IMAGE:TAG
+    if [[ $# != 6 || "$2 $3 $4" != 'imagetools inspect --format' ||
+      "$5" != '{{index .Manifest.Annotations "org.opencontainers.image.revision"}}' ]]; then
       exit 1
+    fi
+    mf="${AUTODEPLOY_TEST_MANIFESTS:-}/${6##*:}"
+    if [[ -n "${AUTODEPLOY_TEST_MANIFESTS:-}" && -f "$mf" ]]; then
+      exec jq -j '(.annotations // {})["org.opencontainers.image.revision"] |
+        if . == null then "" elif type == "string" then . else error("invalid revision annotation") end' "$mf"
     fi
     exit 1
     ;;
@@ -1081,6 +1083,21 @@ fi
 printf 'PASS: %s\n' 'a failed pull changes nothing, and the next --once pass tries the pull again'
 }
 
+latest_refused() {
+  local case_name=$1 diagnostic=$2
+  fresh_env
+  output=$(test_stderr_fd=2 deploy_once 2>"$root/latest.stderr") ||
+    fail "$case_name: deployer exited $?"
+  if [[ -s "$log" ]] || ! grep -qx 'ENVOY_IMAGE_TAG=old-image' "$compose/.env"; then
+    fail "$case_name: deployment attempted"
+  fi
+  [[ ! -s "$root/latest.stderr" ]] ||
+    fail "$case_name: unexpected stderr: $(<"$root/latest.stderr")"
+  [[ "$output" == *"$diagnostic"* ]] ||
+    fail "$case_name: missing '$diagnostic' on stdout"
+  printf 'PASS: %s leaves the deployed tag unchanged and logs on stdout\n' "$case_name"
+}
+
 group_latest_selector() {
 # The deployer selects the main commit whose image `latest` names (its revision annotation),
 # not the newest commit with any published image.
@@ -1096,32 +1113,41 @@ printf '{"mediaType":"application/vnd.oci.image.index.v1+json","config":{"digest
 jq -n --arg sha new-image '{"mediaType":"application/vnd.oci.image.index.v1+json","annotations":{"org.opencontainers.image.revision":$sha}}' > "$manifests/latest"
 
 fresh_env
-output=$(AUTODEPLOY_TEST_REDIRECT=http://browser.test:8766/auth/callback deploy_once 2>&1) || true
+output=$(AUTODEPLOY_TEST_REDIRECT=http://browser.test:8766/auth/callback deploy_once) ||
+  fail "deployer exited $? for a readable latest"
 if [[ "$output" == *"deployed new-image ("* ]]; then
   printf 'PASS: %s\n' 'deployer selects the commit latest names (new-image), not the newest published (newer-image)'
 else
   fail "deployer did not deploy new-image; output: $output"
 fi
+grep -qx 'ENVOY_IMAGE_TAG=new-image' "$compose/.env" ||
+  fail "deployer did not persist new-image"
 # The deployer must not have tried newer-image at all.
 if [[ "$output" == *"newer-image"* ]]; then
   fail "deployer mentioned newer-image, which it should never consider"
 fi
 printf 'PASS: %s\n' 'deployer did not consider the newer published commit'
 
-# No readable latest: latest file is absent.
 rm -f "$manifests/latest"
-fresh_env
-# log writes to fd 3 (exec 3>&1 in autodeploy.sh), so capture it alongside stdout and stderr.
-output=$(AUTODEPLOY_TEST_REDIRECT=http://browser.test:8766/auth/callback deploy_once 3>&1 2>&1) || true
-if [[ "$output" == *"deployed newer-image"* || "$output" == *"deployed new-image"* ]]; then
-  fail "deployer deployed an image when latest cannot be read"
-fi
-printf 'PASS: %s\n' 'deployer deploys nothing when latest cannot be read'
-if [[ "$output" == *"could not read latest"* ]]; then
-  printf 'PASS: %s\n' 'deployer logs that it could not read latest'
-else
-  fail "deployer did not log 'could not read latest'; output: $output"
-fi
+latest_refused 'missing latest' 'could not read latest image'
+
+printf '%s\n' '{' >"$manifests/latest"
+latest_refused 'malformed latest index' 'could not read latest image'
+
+printf '%s\n' '{}' >"$manifests/latest"
+latest_refused 'missing annotations' 'latest image has no readable revision annotation'
+
+printf '%s\n' '{"annotations":null}' >"$manifests/latest"
+latest_refused 'null annotations' 'latest image has no readable revision annotation'
+
+printf '%s\n' '{"annotations":{"org.opencontainers.image.revision":null}}' >"$manifests/latest"
+latest_refused 'null revision' 'latest image has no readable revision annotation'
+
+printf '%s\n' '{"annotations":{"org.opencontainers.image.revision":123}}' >"$manifests/latest"
+latest_refused 'non-string revision' 'could not read latest image'
+
+printf '%s\n' '{"annotations":{"org.opencontainers.image.revision":"off-main"}}' >"$manifests/latest"
+latest_refused 'revision outside the selected main history' 'no published image among the last 30 main commits'
 
 # Restore defaults.
 export AUTODEPLOY_TEST_MANIFESTS="$default_manifests"

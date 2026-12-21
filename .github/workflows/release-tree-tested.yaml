@@ -1,14 +1,13 @@
 name: Release tree check
 # A reusable workflow that decides whether the commit's tree was tested by a passing CI run.
-# Called by release.yaml, release-envoy-listener.yaml and release-envoy-infra.yaml before their
-# build jobs, so a release tag is cut only from a tree some CI run passed.
+# Called by release.yaml, release-envoy-listener.yaml and release-envoy-infra.yaml.
 # why: .github/ci-notes/release.md#why-a-release-is-cut-only-from-a-tested-tree
 
 on:
   workflow_call:
     outputs:
       tested:
-        description: "'true' when the tree was tested; empty off main and 'false' on main when untested"
+        description: "'true' when tested, empty off main or when the check step fails, and 'false' on main when untested"
         value: ${{ jobs.check.outputs.tested }}
 
 permissions: {}

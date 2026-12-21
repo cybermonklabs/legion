@@ -457,19 +457,18 @@ schema_label() {
 }
 
 newest_published_main() {
-  local sha latest_raw latest_sha
+  local sha latest_sha
   jj -R "$REPO" git fetch >/dev/null 2>&1
   # Follow `latest`: release-envoy-listener.yaml annotates it with the commit SHA it promotes,
-  # and moves it only for commits whose tree was tested by a passing CI run. Read the
-  # org.opencontainers.image.revision annotation from the raw index manifest, because
-  # `docker manifest inspect` drops index annotations. Error messages go to fd 3, the deployer's
-  # own stdout (exec 3>&1), so they reach the log without polluting the sha run_once captures.
-  latest_raw=$(timeout 60 docker buildx imagetools inspect --raw "$IMAGE:latest" 2>/dev/null) || true
-  if [[ -z "$latest_raw" ]]; then
+  # and moves it only for commits whose tree was tested by a passing CI run.
+  # imagetools' template reads the index's org.opencontainers.image.revision annotation,
+  # which `docker manifest inspect` drops. Send diagnostics to the deployer's original stdout
+  # (fd 3) without polluting the commit ID run_once captures.
+  if ! latest_sha=$(timeout 60 docker buildx imagetools inspect \
+    --format '{{index .Manifest.Annotations "org.opencontainers.image.revision"}}' "$IMAGE:latest" 2>/dev/null); then
     log "could not read latest image" >&3
     return 1
   fi
-  latest_sha=$(printf '%s\n' "$latest_raw" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("annotations",{}).get("org.opencontainers.image.revision",""))')
   if [[ -z "$latest_sha" ]]; then
     log "latest image has no readable revision annotation" >&3
     return 1

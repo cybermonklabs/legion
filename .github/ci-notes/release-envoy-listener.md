@@ -550,8 +550,6 @@ holds contents: write, the deploy key and the rest, so it runs no script to deri
 tags and reads back, and takes it from targets' output, which `needs` carries only to a job naming
 targets directly.
 
-`latest` moves only to this run's own index, which `attest` attested and whose tree `tree_tested` found tested.
-
 ## Why release_publish queues every run
 
 release_publish runs one at a time, and every run's turn comes: `queue: max` keeps up to 100 jobs
@@ -625,9 +623,9 @@ So once the GitHub release of `legion-envoy-vX.Y.Z` exists, Tag the Envoy image 
 version tags `envoy:X.Y.Z` on this run's attested index, as release.yaml's worker_image_release tags
 the worker image: it verifies the index's attestation, makes the tag with `--prefer-index=false`,
 which with one source writes a copy of the source's manifest rather than a new index, and fails
-unless the tag names that same digest. It tags only the index this run built and attested, never a
-newer one that Determine latest picked, so `envoy:X.Y.Z` is the build of the commit
-`legion-envoy-vX.Y.Z` names. The merge-window image gets no version tag: its pin follows the commit
+unless the tag names that same digest. It tags only the index this run built and attested, so
+`envoy:X.Y.Z` is the build of the commit `legion-envoy-vX.Y.Z` names. The merge-window image
+gets no version tag: its pin follows the commit
 of the Dispatch release it is paired with, not a release order of its own. `latest` and its
 annotation stay as they are for their readers. A failure of this step leaves the release whole. A
 failed attestation check comes before any registry write, so this attempt writes no version tag,

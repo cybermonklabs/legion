@@ -103,10 +103,12 @@ The recipe has a directory of its own: `ci_images.recipe_sha256` hashes every fi
 
 ## Why the workflow has build-only and attest-only calls
 
-`release.yaml` calls this workflow twice in one run.
-Its build-only call sets `skip_attest`, builds the image and pushes its `sha-` tag, or keeps the image that tag already names ([its section](#why-the-build-keeps-the-image-its-commits-tag-already-names)).
-Its attest-only call sets `attest_digest` to that digest and skips the build.
-It attests after the caller's own publish job, only when the build-only call built and pushed the image.
+`release.yaml` calls this workflow first to build the worker image.
+This call sets `skip_attest` and pushes the image's `sha-` tag only for a tested tree.
+It can also keep the image that tag already names ([its section](#why-the-build-keeps-the-image-its-commits-tag-already-names)).
+An untested tree gets a probe build and no digest.
+The attest-only call runs after the caller's publish job and only when the first call returned a digest.
+It sets `attest_digest` to that digest, which skips the build.
 The attest-only call also sets `skip_attest` when the plugin pair did not publish or the build-only call's `kept` output is `true`.
 When the build-only call kept an image, both jobs in the attest-only call skip, so that call reports `skipped`.
 `worker_image_release` admits a skipped call only together with the build-only call's `kept=true`, then verifies that digest before tagging or naming it.
@@ -149,11 +151,11 @@ non-release run on that push would then keep an image main never built and could
 main's build.
 
 worker-image.yaml's push and its Record digest step require `inputs.publish`, and the `attest` job
-requires the same term alongside its build-result and `skip_attest` terms. Its callers keep the
-default true and push, or keep the image their commit's tag names, and attest only a digest they
-built and pushed: release.yaml's two calls, on a push to main or a dispatch of release.yaml, and a
-dispatch of worker-image.yaml itself, of main or of a branch. A dispatch with `publish: false`
-builds and probes and pushes nothing.
+requires the same term alongside its build-result and `skip_attest` terms.
+`release.yaml`'s build-only call passes `publish: true` only for a tested tree.
+A dispatch of `worker-image.yaml` keeps the default `publish: true`. It pushes and attests a new image
+or keeps the image the commit's tag already names without adding an attestation.
+Any call or dispatch with `publish: false` builds and probes but pushes nothing.
 
 ## Why the build is grouped by commit and never cancelled
 
@@ -186,9 +188,9 @@ GitHub keeps one running and one pending run a
 group, and a newer run replaces the pending one whatever cancel-in-progress says: a manual
 `gh workflow run worker-image.yaml` at main's commit can replace release.yaml's pending build.
 release.yaml's worker_image then fails, so worker_image_attest and worker_image_release skip and
-nothing names an unattested image: that fails closed. Of a release run's two calls only the
-build-only one's build enters the group: the attest-only call's build skips on its `if:`, and a
-job its `if:` skips enters no job-level group.
+nothing names an unattested image. Only the first call can enter the build group. When the first call
+returns no digest, `worker_image_attest` skips. When it returns a digest, the attest-only call
+passes that digest and the reusable workflow skips its build job.
 
 ## Why the build keeps the image its commit's tag already names
 
@@ -410,7 +412,9 @@ The proof job's `if:` is `!cancelled() && needs.select.result == 'success' && (n
 Every other proof skips that job and runs as it did, and a failure or a cancellation of that job holds the kind proof back, so it never starts on an image that no successful `build` job of its commit built.
 
 Only a row that is `dispatch_only` may carry the key, and the selector refuses it on any other row.
-The nightly runs main's head, passes over every `dispatch_only` row and builds no worker image; main's head may have no image yet, because release.yaml's automatic builds depend on the push's paths.
+The nightly runs main's head, skips the `dispatch_only` rows and builds no worker image.
+`release.yaml` builds the worker image on every main push but pushes its `sha-` tag only for
+a tested tree. The nightly cannot rely on that tag.
 
 Before it dispatches, the script reads worker-image.yaml's runs with `event=workflow_dispatch` and `head_sha=$SHA`, every page (`--paginate`, `per_page=100`), through `.github/scripts/gh-read.sh#gh_read`.
 Before selecting a reusable run, `.github/scripts/workflow-run-pages.jq` checks that every page gives the same nonnegative integer `total_count`, that the distinct run IDs account for that count, and that no ID occurs twice.

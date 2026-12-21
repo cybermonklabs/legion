@@ -10,9 +10,10 @@ In the text moved here, "this workflow" refers to `.github/workflows/release.yam
 
 ## Why a release is cut only from a tested tree
 
-The `tree_tested` job (`release-tree-tested.yaml`, called by each release workflow) gates the release: a release is cut only from a main commit whose tree a passing CI run tested.
-The merge bot lands a tested group as one squash commit per PR on main, so each group's last member's tree equals the tested tree and the earlier members' do not.
-Without this gate, each push to main could cut a release tag from an untested prefix tree.
+The `tree_tested` job (`release-tree-tested.yaml`, called by each release workflow) requires a
+passing CI run of the exact main tree before release. The merge bot merges one squash commit
+per pull request. The last commit in a group matches the staging tree; earlier commits usually
+do not, so their pushes cannot rely on the staging run.
 
 The job runs `.github/scripts/release-tree-check.sh`, which queries GitHub for merge-group runs, ci-ok check runs and recent successful push and dispatch CI runs whose `head_commit.tree_id` matches the commit's tree, within a three-day window.
 Its test (`.github/scripts/release-tree-check.test.sh`) drives it from a stub `gh` with no network.
@@ -22,8 +23,14 @@ A tree counts as tested when any of:
 
 - a CI run whose head's tree equals this commit's tree concluded success and has a passing ci-ok (or ci-ok (dispatch)) check run in its own check suite (a merge-bot staging push on `automation/merge-bot/**`, a train dispatch on `force-march/**` or a bypass dispatch on main tested a tree this commit names).
 
-Off main the check skips its lookup and leaves `tested` empty; production build and publish jobs that read `tested == 'true'` then skip, and off-main candidate builds proceed.
-Each release workflow's build or publish jobs depend on `tree_tested` and skip when the tree is not tested; in `release.yaml`, `publish` depends on `tree_tested` directly (not through `legion_build`, which the image check refuses to gate).
+Off main the check skips its lookup and leaves `tested` empty. The production jobs that require
+`tested == 'true'` skip, and off-main listener candidate builds proceed.
+On main, `legion_build`, the worker image build and the listener image builds can run without a
+passing tree check. The gate still prevents those runs from publishing packages or pushing images.
+
+If the merge bot merges a group whose staging CI run failed, the failed run cannot authorize
+a release. Without a separate passing CI run of that tree, the group's changes ship with the
+next tested tree. Each package's version step includes changes since that package's last tag.
 
 A direct (bypass) push to main triggers each release workflow, but the tree has no passing CI run yet, so the release skips.
 The bypass check (`.github/workflows/main-bypass-check.yaml`) dispatches `ci.yaml` on main's tip.
@@ -87,7 +94,7 @@ read through its empty outputs. check-release-credentials.sh rule 5 pins it.
 Only one run at a time by design, and a pending run GitHub replaces with a newer one loses
 nothing: each build releases every commit in its package's paths since that package's last tag,
 not this run's commit alone, so the next run that passes the tree check releases every commit a replaced run would have.
-A run whose tree is not tested skips without releasing; the group's last member's tree is tested and that run releases the group's commits.
+A run whose tree is not tested skips publication. If the group's final tree passed CI, its run releases the group's commits.
 
 ## What the version argument lists are, and the Envoy plugin's own
 
@@ -169,7 +176,7 @@ The worker image compiles `legion-carry` from those paths and those module files
 A tools-only fix must release a new legion version so `worker_image_release` names its image on a release and the pin route can deliver it.
 No check verifies that `LEGION_VERSION_ARGS` covers the carry's source files.
 When the carry build gains an input, add it to that list by hand.
-`.github/ci-notes/ci-job-worker-image.md`, "Why the worker image reads the tools module", records the exclusions, what is not an input, the checks of the image target and release push paths, and the carry's dependency and embed reading.
+`.github/ci-notes/ci-job-worker-image.md`, "Why the worker image reads the tools module", records the exclusions, what is not an input, the checks of the image target, and the carry's dependency and embed reading.
 
 ## Why GOPROXY falls through to direct
 

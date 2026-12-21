@@ -1099,8 +1099,8 @@ jobs:
       pi_envoy_version: ${{ needs.legion_build.outputs.pi_envoy_version }}
 
   worker_image_attest:
-    needs: [worker_image, publish, tree_tested]
-    if: always() && needs.worker_image.result == 'success'
+    needs: [worker_image, publish]
+    if: always() && needs.worker_image.result == 'success' && needs.worker_image.outputs.digest != ''
     uses: ./.github/workflows/worker-image.yaml
     permissions:
       contents: read
@@ -1113,7 +1113,6 @@ jobs:
       attest_digest: ${{ needs.worker_image.outputs.digest }}
       image: ${{ needs.worker_image.outputs.image }}
       skip_attest: ${{ needs.publish.outputs.pair_ok != 'true' || needs.worker_image.outputs.kept == 'true' }}
-      publish: ${{ needs.tree_tested.outputs.tested == 'true' }}
 
   worker_image_release:
     needs: [worker_image, worker_image_attest, publish]
