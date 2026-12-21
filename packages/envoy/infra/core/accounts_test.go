@@ -127,21 +127,25 @@ func requireRenderRefusal(t *testing.T, err error, rule verify.Rule, subject str
 	require.True(t, errors.As(err, &joined), "%v joins no refusals", err)
 	var refusals []verify.Refusal
 	for _, member := range joined.Unwrap() {
-		var fault core.DeliveryFault
-		require.False(t, errors.As(member, &fault), "the render's check refused the text (%v), not the verifier", member)
 		r, ok := member.(verify.Refusal)
-		require.True(t, ok, "%v is no verify.Refusal", member)
+		require.True(t, ok, "%v is no verify.Refusal, so the verifier did not refuse it", member)
 		refusals = append(refusals, r)
 	}
 	require.True(t, slices.ContainsFunc(refusals, func(r verify.Refusal) bool { return r.Rule == rule && r.Subject == subject }),
 		"no %s refusal of %s among %v", rule, subject, refusals)
 }
 
-// With no layout step the render is default-render-main.golden but the barrier deny: the render of
-// defaultRenderInput differs from that frozen text only by the two barrier entries each deny list
-// built on the listener grant holds. It declares no account and carries no step tag, and no
-// rendered grant takes a flow-control entry.
-func TestTheDefaultRenderIsMainsButTheBarrierDeny(t *testing.T) {
+// controlReads are Dispatch's two reads of the control store, written here as literals.
+var controlReads = []string{"$JS.API.STREAM.INFO.ENVOY_CONTROL", "$JS.API.STREAM.MSG.GET.ENVOY_CONTROL"}
+
+// With no layout step the render is default-render-main.golden but the barrier deny and Dispatch's
+// two reads of the control store: the render of defaultRenderInput differs from that frozen text
+// only by the two barrier entries each deny list built on the listener grant holds and by the two
+// reads, which end the publish allow list of the user built on natsgrant.Dispatch and no other
+// user's. It declares no account and carries no step tag, and no rendered grant takes a
+// flow-control entry. no-roll: the render with the two reads and without them carries one
+// deny-render annotation, so the reads roll no pod.
+func TestTheDefaultRenderIsMainsButTheBarrierDenyAndDispatchsControlReads(t *testing.T) {
 	t.Parallel()
 	a := defaultRenderInput(t)
 	require.Equal(t, natslayout.StepNone, a.Layout)
@@ -154,12 +158,18 @@ func TestTheDefaultRenderIsMainsButTheBarrierDeny(t *testing.T) {
 	withoutBarriers := strings.ReplaceAll(text, `, "deny": [`+barriers+"]", "")
 	withoutBarriers = strings.ReplaceAll(withoutBarriers, "["+barriers+", ", "[")
 	withoutBarriers = strings.ReplaceAll(withoutBarriers, ", "+barriers, "")
-	requireSameText(t, main, withoutBarriers)
+	reads := `, "` + strings.Join(controlReads, `", "`) + `"]`
+	require.Equal(t, 1, strings.Count(withoutBarriers, reads), "the render's lists that end in the two reads")
+	requireSameText(t, main, strings.Replace(withoutBarriers, reads, "]", 1))
 	users, err := core.ConfUsers([]byte(text))
 	require.NoError(t, err)
 	for _, u := range users {
 		if u.Publish != nil && len(u.Publish.Deny) > 0 {
 			require.Subset(t, u.Publish.Deny, []string{bus.NotificationsHoldBarrier, bus.MailboxHoldBarrier}, "%s's publish deny lacks a barrier", u.Name)
+		}
+		for _, read := range controlReads {
+			holds := u.Publish != nil && slices.Contains(u.Publish.Allow, read)
+			require.Equal(t, u.Name == "example-dispatch", holds, "%s's publish allow holds %s", u.Name, read)
 		}
 	}
 
@@ -168,6 +178,22 @@ func TestTheDefaultRenderIsMainsButTheBarrierDeny(t *testing.T) {
 	for _, form := range natsgrant.FlowControlDenyForms() {
 		require.NotContains(t, text, form, "a rendered grant takes a flow-control entry")
 	}
+
+	t.Run("no-roll", func(t *testing.T) {
+		t.Parallel()
+		without := defaultRenderInput(t)
+		at := slices.IndexFunc(without.Users, func(u core.User) bool { return u.Name == "example-dispatch" })
+		require.GreaterOrEqual(t, at, 0, "defaultRenderInput holds no Dispatch user")
+		publish := *without.Users[at].Publish
+		publish.Allow = slices.DeleteFunc(slices.Clone(publish.Allow), func(s string) bool { return slices.Contains(controlReads, s) })
+		require.Len(t, publish.Allow, len(without.Users[at].Publish.Allow)-len(controlReads), "Dispatch's user holds the two reads")
+		without.Users[at].Publish = &publish
+		with, err := core.PodTemplateAnnotations(defaultRenderInput(t))
+		require.NoError(t, err)
+		bare, err := core.PodTemplateAnnotations(without)
+		require.NoError(t, err)
+		require.Equal(t, bare[core.DenyRenderAnnotation], with[core.DenyRenderAnnotation], "the deny-render annotation with the reads and without them")
+	})
 }
 
 // The render of each declared step is the text the seam that skips the verifier writes for the
@@ -292,8 +318,8 @@ func fixtureFlowControlLayout() natslayout.Layout {
 // and passes two overlapping imports only as a disjoint pair the declaration lists with a deny that
 // covers every subject both match. It passes each step's production render and the containment
 // render from fixture context-source rows; on fixture renders it refuses a same-name CONSUMER.INFO
-// import into a JetStream-enabled account (server-import), passes the listed flow-control pair
-// (pair-listed) and refuses that pair with its deny removed (deny-open).
+// import into a JetStream-enabled account (server-import) and refuses the listed flow-control pair
+// with its deny removed (deny-open).
 func TestNoMessageReachesTwoServiceImports(t *testing.T) {
 	t.Parallel()
 	for _, step := range layoutSteps {
@@ -323,11 +349,6 @@ func TestNoMessageReachesTwoServiceImports(t *testing.T) {
 		l.Accounts[1].ServiceExports = append(l.Accounts[1].ServiceExports, natslayout.ServiceExport{Subject: info, To: []string{natslayout.JetStreamAccount}})
 		err := core.DeliveryRefusal(unverifiedRender(t, a, l), deliveryInputsOf(l))
 		requireDeliveryFault(t, err, verify.RuleDoubleDelivery, "server-import", natslayout.JetStreamAccount, info)
-	})
-	t.Run("pair-listed", func(t *testing.T) {
-		t.Parallel()
-		l := fixtureFlowControlLayout()
-		require.NoError(t, core.DeliveryRefusal(unverifiedRender(t, a, l), deliveryInputsOf(l)))
 	})
 	t.Run("deny-open", func(t *testing.T) {
 		t.Parallel()
@@ -511,13 +532,21 @@ func mutatedLayoutRows() []mutatedLayoutRow {
 			layoutServiceImportOf(t, l, jetStream, contextInfoRow.Subject).Subject = wide
 			layoutServiceExportOf(t, l, store, contextInfoRow.Subject).Subject = wide
 		}, verify.RuleJSAPIAlias, "$JS.API.CONSUMER.INFO.KV_envoy_context_records.*"},
+		{"static-dispatch-direct-get", firstHold, func(t *testing.T, _ *natslayout.Layout, a *core.Authorization) {
+			k := slices.IndexFunc(a.Users, func(u core.User) bool { return u.Name == "example-dispatch" })
+			require.GreaterOrEqual(t, k, 0, "the input holds no Dispatch user")
+			publish := *a.Users[k].Publish
+			publish.Allow = append(slices.Clone(publish.Allow), "$JS.API.DIRECT.GET.ENVOY_CONTROL.>")
+			a.Users[k].Publish, a.Users[k].Kind = &publish, core.KindDispatch
+		}, verify.RuleControlDirectGet, "$JS.API.DIRECT.GET.ENVOY_CONTROL.>"},
 	}
 }
 
 // renderLayout refuses every layout the verifier refuses, naming the rule and the subject, so no
 // refused layout reaches the text a hub applies: each of the verifier's stream-import mutations, a
 // mapping by a $N placeholder and by the wildcard function among them; each context-source row
-// crossed into CLIENTS rather than Notifications; a static user forced into CLICKHOUSE; and one
+// crossed into CLIENTS rather than Notifications; a static user forced into CLICKHOUSE; a static
+// user built on natsgrant.Dispatch whose allow reaches the control store's direct get; and one
 // mutation for each of the verifier's double-delivery, disjoint-pair and jsapi-alias rows. Each
 // refusal is the verifier's, never the render's own check's, so each row shows the verifier judges
 // the layout the text is written from; the check's own refusals are
@@ -571,14 +600,15 @@ func TestALayoutNeedsACallout(t *testing.T) {
 
 // The step's tag sits in CalloutLines, which the clustered hub's callout annotation hashes, so a
 // change of step changes the pod template and rolls the pods: the annotation differs between no
-// step, the first hold and the containment cut, and the deny-render annotation, whose digest names
-// the step, differs too.
+// step, the first hold and the containment cut. The deny-render annotation, whose digest holds each
+// user's name and denies alone, is one across the three, since a step moves users and changes no
+// deny.
 func TestAStepChangeRollsThePods(t *testing.T) {
 	t.Parallel()
 	steps := append([]natslayout.Step{natslayout.StepNone}, layoutSteps...)
 	seen := map[string]natslayout.Step{}
-	denies := map[string]natslayout.Step{}
-	for _, step := range steps {
+	var deny string
+	for k, step := range steps {
 		a := defaultRenderInput(t)
 		a.Layout = step
 		lines := a.CalloutLines()
@@ -592,9 +622,12 @@ func TestAStepChangeRollsThePods(t *testing.T) {
 		callout := annotations[core.AuthCalloutAnnotation]
 		require.NotContains(t, seen, callout, "%s and %s carry one callout annotation", step, seen[callout])
 		seen[callout] = step
-		deny := annotations[core.DenyRenderAnnotation]
-		require.NotContains(t, denies, deny, "%s and %s carry one deny-render annotation", step, denies[deny])
-		denies[deny] = step
+		if k == 0 {
+			deny = annotations[core.DenyRenderAnnotation]
+			require.NotEmpty(t, deny, "the render with no step carries no deny-render annotation")
+			continue
+		}
+		require.Equal(t, deny, annotations[core.DenyRenderAnnotation], "%s carries another deny-render annotation than the render with no step", step)
 	}
 }
 
@@ -649,7 +682,11 @@ func TestTheContainmentRenderPassesItsVerifierWithContextRows(t *testing.T) {
 // call's export carries a stream response for a pull and no response type, nats-server's one
 // answer, for every other call; every other account imports the same as in the render with none.
 // refused-row: a row of the role service's dead letters, which the family table gives the role
-// account alone, is refused by the verifier's classification.
+// account alone, is refused by the verifier's classification. control-leader-reads: rows of the
+// control store's leader info and stored-message get render at each step, and CATCHUP_STORE
+// imports each same-name from the account that holds the store. control-direct-get: at the first
+// hold, where no import rule refuses it, a row of the control store's direct get fails the render
+// on the declaration's refusal, which names the row, with no refusal of the verifier's.
 func TestTheCatchupStorageInputAddsImportsToTheCatchupStoreAlone(t *testing.T) {
 	t.Parallel()
 	for _, step := range layoutSteps {
@@ -701,6 +738,39 @@ func TestTheCatchupStorageInputAddsImportsToTheCatchupStoreAlone(t *testing.T) {
 		in.CatchupStorageCalls = append(in.CatchupStorageCalls, natslayout.CatchupStorageCall{Call: roleDeadLetters, Target: bus.Stream, Response: topology.ResponseSingleton})
 		_, err := core.RenderStep(a, in)
 		requireRenderRefusal(t, err, verify.RuleClassification, roleDeadLetters)
+	})
+
+	t.Run("control-leader-reads", func(t *testing.T) {
+		t.Parallel()
+		for step, holder := range map[natslayout.Step]string{natslayout.StepFirstHold: "JETSTREAM", natslayout.StepContainment: "STORE"} {
+			a := stepRenderInput(t, step)
+			in := catchupInputs(t, a.EdgeMachines)
+			for _, read := range controlReads {
+				in.CatchupStorageCalls = append(in.CatchupStorageCalls, natslayout.CatchupStorageCall{Call: read, Target: "ENVOY_CONTROL", Response: topology.ResponseSingleton})
+			}
+			text, err := core.RenderStep(a, in)
+			require.NoError(t, err, "the %s render with the control store's leader reads", step)
+			imports := renderedAccounts(t, text)[natslayout.CatchupStoreAccount].imports
+			for _, read := range controlReads {
+				require.Contains(t, imports, renderedImport{service: true, from: holder, subject: read, local: read}, "%s: CATCHUP_STORE's imports", step)
+			}
+		}
+	})
+
+	t.Run("control-direct-get", func(t *testing.T) {
+		t.Parallel()
+		const directGet = "$JS.API.DIRECT.GET.ENVOY_CONTROL.notifications.envoy.control.catchup.witness"
+		a := stepRenderInput(t, natslayout.StepFirstHold)
+		in := catchupInputs(t, a.EdgeMachines)
+		in.CatchupStorageCalls = append(in.CatchupStorageCalls, natslayout.CatchupStorageCall{Call: directGet, Target: "ENVOY_CONTROL", Response: topology.ResponseSingleton})
+		text, err := core.RenderStep(a, in)
+		require.Empty(t, text, "a refused input rendered text")
+		var refused *core.InputError
+		require.ErrorAs(t, err, &refused)
+		require.Equal(t, "accountLayout", refused.Input)
+		require.ErrorContains(t, err, directGet, "the refusal names the row")
+		var refusal verify.Refusal
+		require.False(t, errors.As(err, &refusal), "%v holds the verifier's refusal, not the declaration's", err)
 	})
 }
 

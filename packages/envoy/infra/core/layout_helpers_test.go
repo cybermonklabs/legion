@@ -223,16 +223,16 @@ func contextInputs() natslayout.Inputs {
 }
 
 // The fixture of catch-up's storage: a fixture subject of the catch-up requests stream; the filter
-// of catch-up's retirement durable; the notification stream's two catch-up families, which no
-// stream of this module captures; catch-up's buckets, each by its stream; and its two durables,
-// each with the stream it reads.
+// of catch-up's retirement durable; the notification stream's catch-up families, the old pair of
+// catch-up's records and its dead letters, which no stream of this module captures; catch-up's
+// buckets, each by its stream; and its two durables, each with the stream it reads.
 const (
 	catchupRequestsFixture = "layout.catchup.requests.>"
 	catchupRetirements     = "notifications.envoy.retire.*"
 )
 
 var (
-	catchupFamilies = []string{"notifications.envoy.catchup.visibility", "notifications.envoy.deadletter.*.*"}
+	catchupFamilies = []string{"notifications.envoy.catchup.visibility", "notifications.envoy.catchup.witness", "notifications.envoy.deadletter.*.*"}
 	catchupBuckets  = []string{"KV_" + native.ContextRecordsBucket, "KV_" + native.TransfersBucket, "KV_" + native.PositionsBucket, "KV_" + topology.SenderBudgetBucket}
 	catchupDurables = []struct{ name, stream string }{
 		{topology.CatchupRequestsDurable, topology.CatchupRequestsStream},
@@ -240,16 +240,17 @@ var (
 	}
 )
 
-// catchupStoreStreams are the streams of catch-up's seven stores.
+// catchupStoreStreams are the streams of catch-up's stores but the control store, which only the
+// tests that name it reach.
 func catchupStoreStreams() []string {
 	return append([]string{native.MailboxStream, bus.Stream, topology.CatchupRequestsStream}, catchupBuckets...)
 }
 
 // catchupInputs are a hub's production inputs for edgeMachines with catch-up's storage calls as a
-// fixture: the stored publishes of the notification stream's two catch-up families and of a
-// request, an info of each of the seven stores, a put and a direct get of each bucket, and an info,
+// fixture: the stored publishes of the notification stream's catch-up families and of a request,
+// an info of each store of catchupStoreStreams, a put and a direct get of each bucket, and an info,
 // a pull and the acknowledgements of each durable; with the requests stream's fixture subject and
-// the two catch-up families as the subjects the notification stream adds.
+// the catch-up families as the subjects the notification stream adds.
 func catchupInputs(t *testing.T, edgeMachines []string) natslayout.Inputs {
 	t.Helper()
 	single, streamed := topology.ResponseSingleton, topology.ResponseStream

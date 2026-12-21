@@ -9,6 +9,6 @@
  		native.MailboxStream, bus.Stream, kvStream + native.ContextRecordsBucket, topology.CatchupRequestsStream,
 -		kvStream + native.TransfersBucket, kvStream + native.PositionsBucket, kvStream + topology.SenderBudgetBucket,
 +		kvStream + native.TransfersBucket, kvStream + native.PositionsBucket, kvStream + topology.SenderBudgetBucket, kvStream + native.PresenceBucket,
+ 		topology.ControlStream,
  	} {
  		targets[stream] = catchupTarget{stream: stream}
- 	}

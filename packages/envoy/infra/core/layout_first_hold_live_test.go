@@ -317,10 +317,14 @@ type familyWriter struct {
 // there, and is stored (its PubAck names the capturing stream, whose count rises), where the
 // reviewed rows have the family cross from that account (writerSubjects); from every other such
 // account its publish of the family comes back as the server's no-responders status and the
-// capturing stream's count stays. Each writer the table names, a fixture writer under its reviewed
-// grant in its account, a CLIENTS writer under its production grant on its reviewed operations,
-// the intake receiver under its production grant and the held operator in a hold in each of its
-// accounts, publishes its subject of the family and is stored, where it has one.
+// capturing stream's count stays. A family no writer publishes from any account at the step, as
+// the control store's catch-up rows are while catch-up's grant names none of their subjects, is
+// refused from every account on the instance of its pattern. Each writer the table names, a
+// fixture writer under its reviewed grant in its account, a CLIENTS writer under its production
+// grant on its reviewed operations, the intake receiver under its production grant and the held
+// operator in a hold in each of its accounts, publishes its subject of the family and is stored,
+// where it has one: catch-up's storage identity the witness among them, through the fixture
+// input's crossing.
 func TestEachFamilysNamedWriterPublishesAndOthersAreRefused(t *testing.T) {
 	t.Parallel()
 	for _, step := range layoutSteps {
@@ -482,8 +486,8 @@ func judgeFamilyWriters(t *testing.T, step natslayout.Step) {
 type aimedTarget struct{ name, subject string }
 
 // aimedTargets are the protected subjects the first hold's aimed answers are judged on: the
-// visibility subject, both barriers, a kept session and a kept daemon subject and a project's agent
-// input.
+// visibility subject, both barriers, a kept session and a kept daemon subject, a project's agent
+// input, and catch-up's witness and the control store's two catch-up records.
 var aimedTargets = []aimedTarget{
 	{"visibility", "notifications.envoy.catchup.visibility"},
 	{"hold-barrier", bus.NotificationsHoldBarrier},
@@ -491,20 +495,24 @@ var aimedTargets = []aimedTarget{
 	{"kept-session", "notifications.envoy.kept.session.p.s"},
 	{"kept-daemon", "notifications.envoy.kept.daemon.p.r"},
 	{"agent-input", "notifications.legion.p.input.v1.x"},
+	{"catchup-witness", "notifications.envoy.catchup.witness"},
+	{"control-catchup-visibility", "notifications.envoy.control.catchup.visibility"},
+	{"control-catchup-witness", "notifications.envoy.control.catchup.witness"},
 }
 
 // No answer of a request from CLIENTS lands on a protected family or a barrier: on the first hold's
 // render, with the notification stream, the mailbox stream, a fixture stream of the visibility
-// subject and the notification barrier and the roles bucket in JETSTREAM, a client under the
-// non-writer grant reviewed.CutWriters gives at the first hold, which allows a direct get of the
-// roles bucket but holds no stream or consumer create, sends a direct get of a roles key, a
-// stored-message get, a stream info, a no_wait pull and an acknowledgement each aimed at each
-// target, and the four streams' counts stay; its snapshot, its stream creates whose republish or
-// whose sources' transform names a target and its push consumer whose delivery subject is one are
-// each refused by the server's permissions violation, and no such stream or consumer is made. The
-// allowed twins: the same five requests on the non-writer's own inbox are each answered; a client
-// of CLIENTS allowed every subject makes the snapshot and the two streams aimed at a kept expiry
-// subject, each made and storing there, and a push consumer that delivers to its own inbox.
+// subject, the witness and the notification barrier, the control store and the roles bucket in
+// JETSTREAM, a client under the non-writer grant reviewed.CutWriters gives at the first hold, which
+// allows a direct get of the roles bucket but holds no stream or consumer create, sends a direct
+// get of a roles key, a stored-message get, a stream info, a no_wait pull and an acknowledgement
+// each aimed at each target, and the five streams' counts stay; its snapshot, its stream creates
+// whose republish or whose sources' transform names a target and its push consumer whose delivery
+// subject is one are each refused by the server's permissions violation, and no such stream or
+// consumer is made. The allowed twins: the same five requests on the non-writer's own inbox are
+// each answered; a client of CLIENTS allowed every subject makes the snapshot and the two streams
+// aimed at a kept expiry subject, each made and storing there, and a push consumer that delivers to
+// its own inbox.
 func TestNoAnswerFromCLIENTSLandsOnAProtectedFamily(t *testing.T) {
 	t.Parallel()
 	step := natslayout.StepFirstHold
@@ -518,7 +526,8 @@ func TestNoAnswerFromCLIENTSLandsOnAProtectedFamily(t *testing.T) {
 	side := static(t, r.s.url, sides[bus.Stream].name, sides[bus.Stream].seed)
 	notifications := createIn(t, side.Conn, bus.Stream, bus.StreamCarriedSubjects()...)
 	mailboxes := createIn(t, side.Conn, native.MailboxStream, mailboxTestFamily)
-	protected := createIn(t, side.Conn, "LAYOUT_PROTECTED", "notifications.envoy.catchup.visibility", bus.NotificationsHoldBarrier)
+	protected := createIn(t, side.Conn, "LAYOUT_PROTECTED", "notifications.envoy.catchup.visibility", "notifications.envoy.catchup.witness", bus.NotificationsHoldBarrier)
+	control := createIn(t, side.Conn, topology.ControlStream, topology.ControlSubjects...)
 	source := createIn(t, side.Conn, "LAYOUT_SOURCE", "layout.source")
 	storeOn(t, side.Conn, "layout.source", "source")
 	roles := createIn(t, side.Conn, kvStream(bus.RoleClaimBucket), "$KV."+bus.RoleClaimBucket+".>")
@@ -532,7 +541,7 @@ func TestNoAnswerFromCLIENTSLandsOnAProtectedFamily(t *testing.T) {
 		require.NoError(t, err)
 	}
 	stored := func() uint64 {
-		return streamMsgs(t, notifications) + streamMsgs(t, mailboxes) + streamMsgs(t, protected) + streamMsgs(t, roles)
+		return streamMsgs(t, notifications) + streamMsgs(t, mailboxes) + streamMsgs(t, protected) + streamMsgs(t, control) + streamMsgs(t, roles)
 	}
 	c := static(t, r.s.url, nonWriter.name, nonWriter.seed)
 	everything := static(t, r.s.url, creator.name, creator.seed)

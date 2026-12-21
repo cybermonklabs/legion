@@ -3,11 +3,11 @@
 # must fail: TestTheReadinessGetAnswersOnceInClientsAndRole/containment/clients
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -228,7 +228,6 @@
+@@ -263,7 +263,6 @@
  				}
  			}
  		}
 -		b.service(holder(fanoutStream), ClientsAccount, readiness, singleResponse)
- 	}
- 	for _, family := range clientsFamilies() {
- 		b.service(holder(bus.Stream), ClientsAccount, family, Response{})
+ 		for _, read := range natsgrant.DispatchControlReads() {
+ 			b.service(holder(topology.ControlStream), ClientsAccount, read, Response{})
+ 		}

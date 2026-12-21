@@ -285,6 +285,55 @@ func mailboxRowExcludesBarrier(families []Family) error {
 	return nil
 }
 
+// Catch-up's records have their rows, written here as literals: the old pair in the notification
+// stream, and the control pair with their lane in the control store, each a never-joining family
+// whose one writer is catch-up's storage identity, writing from CATCHUP_STORE at each step, and
+// captured in the account that holds its stream; and the route-exclusion rows cover each of the four
+// records, holding the control lane itself, so no record of the lane is left to a literal row.
+func TestCatchupsRecordsHaveTheirRows(t *testing.T) {
+	const lane = "notifications.envoy.control.catchup.>"
+	captured := map[string]map[string]string{
+		"notifications.envoy.catchup.visibility":         {"first-hold": "JETSTREAM", "containment": "JETSTREAM"},
+		"notifications.envoy.catchup.witness":            {"first-hold": "JETSTREAM", "containment": "JETSTREAM"},
+		"notifications.envoy.control.catchup.>":          {"first-hold": "JETSTREAM", "containment": "STORE"},
+		"notifications.envoy.control.catchup.visibility": {"first-hold": "JETSTREAM", "containment": "STORE"},
+		"notifications.envoy.control.catchup.witness":    {"first-hold": "JETSTREAM", "containment": "STORE"},
+	}
+	for pattern, accounts := range captured {
+		family, ok := familyOf(Families(), pattern)
+		if !ok {
+			t.Errorf("no family row for %s", pattern)
+			continue
+		}
+		if family.Class != ClassNeverJoins {
+			t.Errorf("the row %s has the class %q, not %q", pattern, family.Class, ClassNeverJoins)
+		}
+		if !slices.Equal(family.Writers, []string{IdentityCatchupStore}) {
+			t.Errorf("the row %s names the writers %q, not %s alone", pattern, family.Writers, IdentityCatchupStore)
+		}
+		for _, step := range steps {
+			if !slices.Equal(family.WriterAccounts[step], []string{"CATCHUP_STORE"}) {
+				t.Errorf("the row %s puts its writers in %q at %s, not CATCHUP_STORE alone", pattern, family.WriterAccounts[step], step)
+			}
+			if family.CaptureAccount[step] != accounts[step] {
+				t.Errorf("the row %s is captured in %q at %s, not %s", pattern, family.CaptureAccount[step], step, accounts[step])
+			}
+		}
+	}
+	exclusions := RouteExclusions()
+	for pattern := range captured {
+		if pattern == lane {
+			continue
+		}
+		if !slices.ContainsFunc(exclusions, func(row string) bool { return bus.SubjectContains(row, pattern) }) {
+			t.Errorf("no route-exclusion row covers %s among %q", pattern, exclusions)
+		}
+	}
+	if !slices.Contains(exclusions, lane) {
+		t.Errorf("the route-exclusion rows %q do not hold the lane %s", exclusions, lane)
+	}
+}
+
 func TestTheReviewedKindsAreNatsgrantKinds(t *testing.T) {
 	kinds := []string{
 		natsgrant.KindDispatch, natsgrant.KindListener, natsgrant.KindWebhookListener, natsgrant.KindDaemon,

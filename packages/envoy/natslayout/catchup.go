@@ -18,7 +18,7 @@ import (
 type catchupTarget struct{ stream, durable string }
 
 // catchupTargets are the targets of catch-up's storage calls by the name a row gives each: its
-// seven stores, a bucket by its stream, and its two durables, each on the stream it reads.
+// eight stores, a bucket by its stream, and its two durables, each on the stream it reads.
 func catchupTargets() map[string]catchupTarget {
 	targets := map[string]catchupTarget{
 		topology.CatchupRequestsDurable:    {stream: topology.CatchupRequestsStream, durable: topology.CatchupRequestsDurable},
@@ -27,6 +27,7 @@ func catchupTargets() map[string]catchupTarget {
 	for _, stream := range []string{
 		native.MailboxStream, bus.Stream, kvStream + native.ContextRecordsBucket, topology.CatchupRequestsStream,
 		kvStream + native.TransfersBucket, kvStream + native.PositionsBucket, kvStream + topology.SenderBudgetBucket,
+		topology.ControlStream,
 	} {
 		targets[stream] = catchupTarget{stream: stream}
 	}
@@ -41,8 +42,9 @@ func catchupStores() []string {
 
 // declaredCaptures are the subjects each stream of the table captures as this module declares it,
 // with what in adds to catch-up's target streams: the notification stream's carried subjects, a
-// bucket's keys, an object store's subjects, and the subjects topology's table and the intake
-// stores give their streams; none for a stream whose subjects neither names.
+// bucket's keys, an object store's subjects, the subjects topology's table and the intake stores
+// give their streams, and the control store's, unless topology's table declares it; none for a
+// stream whose subjects none of them names.
 func declaredCaptures(in Inputs) map[string][]string {
 	captures := map[string][]string{bus.Stream: bus.StreamCarriedSubjects()}
 	for _, st := range stores() {
@@ -54,6 +56,9 @@ func declaredCaptures(in Inputs) map[string][]string {
 		if s.Stream != nil {
 			captures[s.Name()] = slices.Clone(s.Config().Subjects)
 		}
+	}
+	if _, ok := captures[topology.ControlStream]; !ok {
+		captures[topology.ControlStream] = slices.Clone(topology.ControlSubjects)
 	}
 	for _, s := range intakestores.Declared(intakestores.Copies) {
 		switch {
@@ -75,10 +80,11 @@ func declaredCaptures(in Inputs) map[string][]string {
 // overlaps a capture of another declared stream, and when it overlaps catch-up's census subject,
 // which stays in the account it is published in, so no row, which lies inside a capture, reaches
 // it. A row is refused with no call or no response type, when its target is none of catch-up's
-// seven stores and two durables, and when its call does not name its target: a JetStream API
-// request or an acknowledgement whose stream is not its target's, or, for a durable, whose consumer
-// is not the durable (jsNames), and any other call, a put or a stored publish, that no capture of
-// its target's stream holds whole, which no durable's does.
+// eight stores and two durables, when its call is a direct get of the control store, which sets
+// no allow_direct and which catch-up reads at its leader alone, and when its call does not name
+// its target: a JetStream API request or an acknowledgement whose stream is not its target's, or,
+// for a durable, whose consumer is not the durable (jsNames), and any other call, a put or a
+// stored publish, that no capture of its target's stream holds whole, which no durable's does.
 func checkCatchupStorage(in Inputs) error {
 	targets := catchupTargets()
 	captures := declaredCaptures(in)
@@ -112,6 +118,9 @@ func checkCatchupStorage(in Inputs) error {
 			return fmt.Errorf("natslayout: the catch-up storage call %s targets %q, which is none of catch-up's stores and durables", c.Call, c.Target)
 		case c.Response != topology.ResponseSingleton && c.Response != topology.ResponseStream:
 			return fmt.Errorf("natslayout: the catch-up storage call %s of %s names no response type", c.Call, c.Target)
+		}
+		if get := jsAPI + "DIRECT.GET." + topology.ControlStream; natsgrant.SubjectsOverlap(c.Call, get) || natsgrant.SubjectsOverlap(c.Call, get+".>") {
+			return fmt.Errorf("natslayout: the catch-up storage call %s of %s is a direct get of %s", c.Call, c.Target, topology.ControlStream)
 		}
 		if strings.HasPrefix(c.Call, jsAPI) || strings.HasPrefix(c.Call, jsAck) {
 			if stream, consumer := jsNames(c.Call); stream != target.stream || (target.durable != "" && consumer != target.durable) {

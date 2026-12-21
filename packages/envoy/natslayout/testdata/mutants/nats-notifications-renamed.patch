@@ -3,8 +3,8 @@
 # must fail: TestNotificationsIsJETSTREAMInEveryStep
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -57,7 +57,7 @@
- // them; nor are catch-up's three, which only CATCHUP_STORE's reach.
+@@ -60,7 +60,7 @@
+ // no row of it that today's clients reach.
  func stores() []store {
  	rows := []store{
 -		{bus.Stream, JetStreamAccount, true},
@@ -12,7 +12,7 @@
  		{natsgrant.HoldBarrierStream, JetStreamAccount, false},
  		{native.MailboxStream, MailboxesAccount, false},
  	}
-@@ -155,6 +155,7 @@
+@@ -160,6 +160,7 @@
  	PresenceAccount:       "The sessions' presence alone, which fan-out reads through its provisioned readers and no other store's consumer creator reaches.",
  	RedeliveryAccount:     "The webhook redelivery records alone, which Dispatch writes, apart from the listeners' stores.",
  	StoreAccount:          "Every other store, where no ordinary principal creates a consumer.",

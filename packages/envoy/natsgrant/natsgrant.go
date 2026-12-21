@@ -692,6 +692,14 @@ func DispatchDurables() []string {
 	return []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable, bus.DispatchLegionStateDurable}
 }
 
+// DispatchControlReads are Dispatch's two reads of the control store (topology.ControlStream), each
+// answered by the stream's leader: its info, the stream's identity, and its stored-message get, by
+// subject for the newest confirmation and by sequence for the pass record a confirmation names. The
+// control store sets no allow_direct, and a direct get there is no read of Dispatch's.
+func DispatchControlReads() []string {
+	return []string{jsAPI + "STREAM.INFO." + topology.ControlStream, jsAPI + "STREAM.MSG.GET." + topology.ControlStream}
+}
+
 // Dispatch is the grant of Dispatch's one NATS user, which envoy-dispatch and the envoy-listener
 // beside it share: the listener grant (listenerGrant) of the listener's machine id, then what
 // Dispatch itself needs. It holds no session-consumer call (sessionConsumerCalls), so the listener
@@ -705,8 +713,9 @@ func DispatchDurables() []string {
 // notification; and a consumer it creates can deliver any payload onto a session's frames, since
 // NATS checks no push consumer's deliver subject. Publish, in this order: the stream calls and
 // acknowledgements of each durable Dispatch binds, the KV calls for its webhook-redelivery bucket,
-// and every session's agent stream control subject. Subscribe: every session's agent stream
-// frames.
+// every session's agent stream control subject, the document-room subjects, and the control
+// store's two leader reads (DispatchControlReads), allows with no deny beside them, so a hub takes
+// them by a reload and no deny digest changes. Subscribe: every session's agent stream frames.
 //
 // Its publish deny is the listener grant's with Dispatch's lane (dispatchLane) and the CI lane
 // (ciLane) taken off. It allows Dispatch's lane, since envoy-dispatch's outbox publishes every
@@ -754,6 +763,7 @@ func Dispatch(machineID string) Permissions {
 	}
 	publish = append(publish, KVWrite(bus.WebhookRedeliveryBucket)...)
 	publish = append(publish, contracts.AgentStreamControlSubject("*"), bus.RoomSubjectPrefix+">")
+	publish = append(publish, DispatchControlReads()...)
 	return built(Permissions{
 		Publish:     publish,
 		Subscribe:   append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">"),

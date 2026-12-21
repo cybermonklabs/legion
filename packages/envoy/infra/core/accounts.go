@@ -39,12 +39,14 @@ func renderStep(a Authorization, in natslayout.Inputs) (string, error) {
 }
 
 // renderLayout is the text of l, a's layout, once the verifier passes l with the grants of a's
-// static users, and once that text passes the render's own check (deliveryRefusal), whose inputs
-// beside the text come from the input the verifier judged; the verifier is judged on the very
-// layout the text is written from. A refusal is an InputError naming accountLayout that joins the
-// verifier's refusals, each a verify.Refusal, or else the check's, each a deliveryFault.
+// static users and the kinds of those its rules read (staticKinds), and once that text passes the
+// render's own check (deliveryRefusal), whose inputs beside the text come from the input the
+// verifier judged; the verifier is judged on the very layout the text is written from. A refusal
+// is an InputError naming accountLayout that joins the verifier's refusals, each a verify.Refusal,
+// or else the check's, each a deliveryFault.
 func renderLayout(a Authorization, l natslayout.Layout) (string, error) {
 	in := verify.InputFor(l, staticGrants(a))
+	in.StaticKinds = staticKinds(a)
 	if refusals := verify.Check(in); len(refusals) > 0 {
 		errs := make([]error, len(refusals))
 		for i, r := range refusals {
@@ -75,6 +77,22 @@ func staticGrants(a Authorization) verify.Grants {
 		}
 	}
 	return grants
+}
+
+// verifiedKinds are the natsgrant kinds of the static users whose kind a rule of the verifier
+// reads, by the hub's kind of each: Dispatch's.
+var verifiedKinds = map[UserKind]string{KindDispatch: natsgrant.KindDispatch}
+
+// staticKinds are the natsgrant kinds of a's keyed users whose kind verifiedKinds names, by the
+// user's name, as staticGrants keys their grants.
+func staticKinds(a Authorization) map[string]string {
+	kinds := map[string]string{}
+	for _, u := range a.Users {
+		if kind, ok := verifiedKinds[u.Kind]; ok && u.NKey != "" {
+			kinds[u.Name] = kind
+		}
+	}
+	return kinds
 }
 
 // layoutText is the text of l for a, whose Layout is l's step, with no header: the accounts block,
@@ -161,6 +179,9 @@ const jsAPIPrefix = "$JS.API."
 
 var serverDropped = []string{jsAPIPrefix + "DIRECT.GET.>", jsAPIPrefix + "CONSUMER.MSG.NEXT.>"}
 
+// The render's check keeps its own copies of these values of the verifier's, so that a fault in
+// the verifier's copies cannot also pass the configuration text.
+
 // The context records' stream, and the keys of its bucket, which the bucket's source copies into
 // the notification stream.
 var (
@@ -173,9 +194,9 @@ var (
 // domain (chart_domain.go).
 var reservedAliasTokens = []string{"ACK", "FC", "SNAPSHOT", "EVENT"}
 
-// The clauses of the render's check, each the name its deliveryFault values carry: of rule 1
-// (double-delivery), of rule 2 (disjoint-pair), of rule 3 (jsapi-alias), and of the protected
-// stream-import refusal, in that order.
+// The clauses of the render's check, each the name its deliveryFault values carry: of
+// double-delivery, of disjoint-pair, of jsapi-alias, and of the protected stream-import refusal,
+// in that order.
 const (
 	clausePairUnlisted = "pair-unlisted"
 	clauseServerImport = "server-import"
@@ -288,7 +309,7 @@ func (in checkInputs) capturedFamilies(account string) []reviewed.Family {
 // that holds a fault is refused even where its declaration would pass the verifier. It returns
 // every refusal it finds, each a deliveryFault, joined.
 //
-// Rule 1, double-delivery: nats-server v2.15.4 subscribes each service import of an account
+// Double-delivery: nats-server v2.15.4 subscribes each service import of an account
 // (accounts.go addServiceImportSub) and delivers a message to every subscription that matches it
 // (client.go processMsgResults), so a subject that reaches two service imports of an account is
 // answered twice. No two service imports of an account overlap unless in lists them as a pair of
@@ -297,12 +318,12 @@ func (in checkInputs) capturedFamilies(account string) []reviewed.Family {
 // JetStream-disabled account gets that import only where no import of its covers $JS.API.INFO,
 // which the verifier's jsapi-info rule refuses.
 //
-// Rule 2, disjoint-pair: each listed pair is the context source's flow-control pair in the account
+// Disjoint-pair: each listed pair is the context source's flow-control pair in the account
 // that holds the notification stream, from the account that holds the context records; its forms
 // share no subject and each lies under exactly one of its imports; its client deny covers every
 // subject both imports match; and no user the text places in its account publishes such a subject.
 //
-// Rule 3, jsapi-alias: a JetStream API request, but a direct get or a pull's next request, that a
+// Jsapi-alias: a JetStream API request, but a direct get or a pull's next request, that a
 // JetStream-enabled account imports from another account crosses under an alias, which the
 // account's own JetStream does not answer: a literal under $JS.<alias>.API. whose alias token is no
 // token JetStream writes under, onto one literal subject, that lies under no other import of the
@@ -322,7 +343,7 @@ func deliveryRefusal(text string, in checkInputs) error {
 	if err != nil {
 		return err
 	}
-	c := deliveryCheck{in: in, accounts: textAccounts(parsed), users: users}
+	c := deliveryCheck{in: in, accounts: textAccounts(parsed), users: users, context: in.holder(contextStream)}
 	for _, a := range c.accounts {
 		c.deliveries(a)
 		c.aliases(a)
@@ -338,7 +359,15 @@ type textAccount struct {
 	name      string
 	jetStream bool
 	services  []natslayout.ServiceImport
-	streams   []natslayout.StreamImport
+	streams   []textStream
+}
+
+// textStream is a stream import of a text's account, with the subject its messages arrive on
+// (verify.EffectiveImportSubject), or the error of a mapping the server would refuse.
+type textStream struct {
+	natslayout.StreamImport
+	arrives string
+	err     error
 }
 
 // textAccounts are the accounts of parsed by name: each service import under its "to" as Alias,
@@ -368,7 +397,9 @@ func textAccounts(parsed map[string]any) []textAccount {
 			case prefix != "":
 				local = natslayout.WithPrefix(prefix)
 			}
-			a.streams = append(a.streams, natslayout.StreamImport{Subject: confString(ref, "subject"), From: confString(ref, "account"), Local: local})
+			s := natslayout.StreamImport{Subject: confString(ref, "subject"), From: confString(ref, "account"), Local: local}
+			arrives, err := verify.EffectiveImportSubject(s)
+			a.streams = append(a.streams, textStream{StreamImport: s, arrives: arrives, err: err})
 		}
 		out = append(out, a)
 	}
@@ -396,12 +427,13 @@ func jetStreamEnabled(value any) bool {
 	return false
 }
 
-// deliveryCheck is one run of the render's check: its inputs, the text's accounts and users, and
-// the faults found so far.
+// deliveryCheck is one run of the render's check: its inputs, the text's accounts and users, the
+// account that holds the context records, and the faults found so far.
 type deliveryCheck struct {
 	in       checkInputs
 	accounts []textAccount
 	users    []ConfUser
+	context  string
 	faults   []error
 }
 
@@ -418,7 +450,7 @@ func (c *deliveryCheck) account(name string) (textAccount, bool) {
 	return c.accounts[i], true
 }
 
-// deliveries judges a's service imports by rule 1.
+// deliveries judges a's service imports by double-delivery.
 func (c *deliveryCheck) deliveries(a textAccount) {
 	for k, x := range a.services {
 		for _, y := range a.services[:k] {
@@ -435,13 +467,13 @@ func (c *deliveryCheck) deliveries(a textAccount) {
 	}
 }
 
-// listings judges each listed pair by rule 2.
+// listings judges each listed pair by disjoint-pair.
 func (c *deliveryCheck) listings() {
-	notifications, context := c.in.holder(bus.Stream), c.in.holder(contextStream)
+	notifications := c.in.holder(bus.Stream)
+	held, ok := c.account(notifications)
 	pairImport := func(local string) bool {
-		a, ok := c.account(notifications)
-		return ok && slices.ContainsFunc(a.services, func(i natslayout.ServiceImport) bool {
-			return i.From == context && i.LocalSubject() == local && natsgrant.OverlapsFlowControlForm(local)
+		return ok && slices.ContainsFunc(held.services, func(i natslayout.ServiceImport) bool {
+			return i.From == c.context && i.LocalSubject() == local && natsgrant.OverlapsFlowControlForm(local)
 		})
 	}
 	for _, d := range c.in.Disjoint {
@@ -474,7 +506,7 @@ func (c *deliveryCheck) listings() {
 	}
 }
 
-// aliases judges a's service imports by rule 3.
+// aliases judges a's service imports by jsapi-alias.
 func (c *deliveryCheck) aliases(a textAccount) {
 	if !a.jetStream {
 		return
@@ -513,8 +545,8 @@ func (c *deliveryCheck) aliases(a textAccount) {
 			}
 		}
 		for _, s := range a.streams {
-			if local, err := verify.EffectiveImportSubject(s); err == nil && server.SubjectMatchesFilter(alias, local) {
-				refuse(clauseAliasUnderStream, "its alias %s lies under the stream import %s", alias, local)
+			if s.err == nil && server.SubjectMatchesFilter(alias, s.arrives) {
+				refuse(clauseAliasUnderStream, "its alias %s lies under the stream import %s", alias, s.arrives)
 			}
 		}
 		for _, f := range c.in.Families {
@@ -535,28 +567,21 @@ func (c *deliveryCheck) aliases(a textAccount) {
 
 // streamImports judges a's stream imports by the protected stream-import refusal.
 func (c *deliveryCheck) streamImports(a textAccount) {
+	families := c.in.capturedFamilies(a.name)
 	for _, s := range a.streams {
-		local, err := verify.EffectiveImportSubject(s)
-		if err != nil {
-			c.fault(clauseImportMapping, verify.RuleImportMapping, a.name, s.LocalSubject(), "the stream import of %s from %s: %v", s.Subject, s.From, err)
+		if s.err != nil {
+			c.fault(clauseImportMapping, verify.RuleImportMapping, a.name, s.LocalSubject(), "the stream import of %s from %s: %v", s.Subject, s.From, s.err)
 			continue
 		}
-		for _, f := range c.in.capturedFamilies(a.name) {
-			if reaches(local, f) {
-				c.fault(clauseStreamFamily, verify.RuleProtectedStreamImport, a.name, local, "the stream import from %s reaches %s, which a stream of %s captures", s.From, f.Pattern, a.name)
+		for _, f := range families {
+			if reaches(s.arrives, f) {
+				c.fault(clauseStreamFamily, verify.RuleProtectedStreamImport, a.name, s.arrives, "the stream import from %s reaches %s, which a stream of %s captures", s.From, f.Pattern, a.name)
 			}
 		}
-		if a.name == c.in.holder(contextStream) && natsgrant.SubjectsOverlap(local, contextKeys) {
-			c.fault(clauseContextKeys, verify.RuleProtectedStreamImport, a.name, local, "the stream import from %s reaches a context record's key, which the bucket's source copies into the notification stream", s.From)
+		if a.name == c.context && natsgrant.SubjectsOverlap(s.arrives, contextKeys) {
+			c.fault(clauseContextKeys, verify.RuleProtectedStreamImport, a.name, s.arrives, "the stream import from %s reaches a context record's key, which the bucket's source copies into the notification stream", s.From)
 		}
 	}
-}
-
-// reaches reports whether some subject of pattern is f's own: pattern meets f's pattern outside
-// every row f leaves out, as the verifier asks it.
-func reaches(pattern string, f reviewed.Family) bool {
-	meet, ok := natsgrant.SubjectsMeet(pattern, f.Pattern)
-	return ok && !slices.ContainsFunc(f.Except, func(e string) bool { return server.SubjectMatchesFilter(meet, e) })
 }
 
 // publishes reports whether rules, a user's publish permission in the text, let it publish some
@@ -577,6 +602,16 @@ func publishes(rules *Rules, pattern string) bool {
 		}
 	}
 	return false
+}
+
+// The render's check keeps its own copies of these helpers of the verifier's, so that a fault in
+// the verifier's copies cannot also pass the configuration text.
+
+// reaches reports whether some subject of pattern is f's own: pattern meets f's pattern outside
+// every row f leaves out, as the verifier asks it.
+func reaches(pattern string, f reviewed.Family) bool {
+	meet, ok := natsgrant.SubjectsMeet(pattern, f.Pattern)
+	return ok && !slices.ContainsFunc(f.Except, func(e string) bool { return server.SubjectMatchesFilter(meet, e) })
 }
 
 // literal reports whether subject holds no wildcard token.

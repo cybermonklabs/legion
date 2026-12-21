@@ -347,6 +347,9 @@ var (
 	mailboxCapture       = []string{"notifications.envoy.mailbox.>"}
 	readerPresenceReset  = "$JS.API.CONSUMER.RESET.KV_envoy_presence.fanout-presence-0"
 	readerPresenceCreate = "$JS.API.CONSUMER.CREATE.KV_envoy_presence.fanout-presence-0"
+	dispatchOccupant     = natslayout.Occupant{Kind: natsgrant.KindDispatch, User: natscred.ServiceUser}
+	controlKeyGets       = "$JS.API.DIRECT.GET.ENVOY_CONTROL.>"
+	operatorFanoutLane   = natsgrant.Permissions{Publish: []string{"notifications.envoy.control.fanout.zz"}, Subscribe: []string{natsgrant.OperatorInbox + ".>"}}
 )
 
 // verifierRow is one mutated declaration, grant or reviewed row: it must draw a refusal of rule
@@ -855,6 +858,50 @@ func verifierRows() []verifierRow {
 		{"booking-delete-remapped", containment, func(t *testing.T, in *Input) {
 			importService(t, &in.Layout, natslayout.FanoutAccount, natslayout.JetStreamAccount, notificationsDelete, "fanout.fixture.delete")
 		}, RuleBookingImport, notificationsDelete, false},
+		{"control-direct-get-in-dispatchs-grant", firstHold, func(t *testing.T, in *Input) {
+			grant, ok := in.Grants[dispatchOccupant]
+			require.True(t, ok, "the step's grants hold no %v", dispatchOccupant)
+			grant.Publish = append(slices.Clone(grant.Publish), controlKeyGets)
+			in.Grants[dispatchOccupant] = grant
+		}, RuleControlDirectGet, controlKeyGets, false},
+		{"control-direct-get-in-static-dispatch", firstHold, func(t *testing.T, in *Input) {
+			static := natslayout.Occupant{Kind: natslayout.KindStatic, User: "example-dispatch"}
+			grant := natsgrant.Dispatch(testMachine)
+			grant.Publish = append(grant.Publish, controlKeyGets)
+			in.Grants[static] = grant
+			in.StaticKinds = map[string]string{static.User: natsgrant.KindDispatch}
+		}, RuleControlDirectGet, controlKeyGets, false},
+		{"control-direct-get-into-clients", containment, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, controlKeyGets, "")
+		}, RuleControlDirectGet, controlKeyGets, false},
+		{"control-direct-get-into-fanout", containment, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.FanoutAccount, natslayout.StoreAccount, controlKeyGets, "")
+		}, RuleControlDirectGet, controlKeyGets, false},
+		{"control-direct-get-into-catchup-store", containment, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.CatchupStoreAccount, natslayout.StoreAccount, controlKeyGets, "")
+		}, RuleControlDirectGet, controlKeyGets, false},
+		{"control-lane-row-dropped", containment, func(t *testing.T, in *Input) {
+			in.rows.families = slices.DeleteFunc(in.rows.families, func(f reviewed.Family) bool { return f.Pattern == "notifications.envoy.control.catchup.>" })
+		}, RuleFamilyCoverage, "notifications.envoy.control.>", false},
+		{"third-writer-under-catchup-lane", containment, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.FanoutAccount, natslayout.StoreAccount, "notifications.envoy.control.catchup.zz", "")
+		}, RuleClassification, "notifications.envoy.control.catchup.>", false},
+		{"third-writer-under-fanout-lane", firstHold, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.JetStreamAccount, "notifications.envoy.control.fanout.zz", "")
+		}, RuleClassification, "notifications.envoy.control.fanout.zz", false},
+		{"witness-route-excluded", firstHold, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.ServingAccount, "notifications.envoy.catchup.witness", "")
+		}, RuleRouteExclusion, "notifications.envoy.catchup.witness", false},
+		{"catchup-lane-route-excluded", firstHold, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.ServingAccount, "notifications.envoy.control.catchup.zz", "")
+		}, RuleRouteExclusion, "notifications.envoy.control.catchup.>", false},
+		{"fanout-lane-residual-operator-grant", containment, func(t *testing.T, in *Input) {
+			place(&in.Layout, releasedOperator, natslayout.StoreAccount)
+			in.Grants[releasedOperator] = operatorFanoutLane
+		}, RuleCaptureResidual, "notifications.envoy.control.fanout.zz", false},
+		{"fanout-lane-residual-held-operator-grant", containment, func(t *testing.T, in *Input) {
+			in.Grants[natslayout.Occupant{Kind: natsgrant.KindOperator, User: natslayout.OperatorUser(natslayout.StoreAccount)}] = operatorFanoutLane
+		}, RuleCaptureResidual, "", true},
 	}
 }
 
@@ -872,6 +919,32 @@ func TestTheVerifierRefuses(t *testing.T) {
 				return
 			}
 			requireRefusal(t, refusals, row.rule, row.subject)
+		})
+	}
+}
+
+// On each step's declaration with a fixture catch-up input, whose rows are catch-up's storage
+// identity's stored publishes of the old pair into the notification stream with the pair as the
+// captures the input adds there, and its input with the pair added to that stream's captures as the
+// input adds them, the verifier refuses no family-coverage or classification: catch-up's crossing
+// of the witness from CATCHUP_STORE passes the family table as the visibility record's does.
+func TestCatchupsRecordCapturesPassTheFamilyTable(t *testing.T) {
+	pair := []string{"notifications.envoy.catchup.visibility", "notifications.envoy.catchup.witness"}
+	catchup := natslayout.Inputs{CatchupStreamSubjects: map[string][]string{bus.Stream: pair}}
+	for _, subject := range pair {
+		catchup.CatchupStorageCalls = append(catchup.CatchupStorageCalls, natslayout.CatchupStorageCall{Call: subject, Target: bus.Stream, Response: topology.ResponseSingleton})
+	}
+	for _, step := range []natslayout.Step{firstHold, containment} {
+		t.Run(string(step), func(t *testing.T) {
+			l := declared(t, step, catchup)
+			for _, subject := range pair {
+				require.Contains(t, mustAccount(t, &l, natslayout.CatchupStoreAccount).ServiceImports, natslayout.ServiceImport{Subject: subject, From: natslayout.JetStreamAccount}, "CATCHUP_STORE's imports")
+			}
+			in := InputFor(l, kindGrants(t, l))
+			in.Captures[bus.Stream] = append(in.Captures[bus.Stream], pair...)
+			refusals := Check(in)
+			requireNoRefusal(t, refusals, RuleFamilyCoverage)
+			requireNoRefusal(t, refusals, RuleClassification)
 		})
 	}
 }

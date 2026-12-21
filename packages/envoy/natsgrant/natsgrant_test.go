@@ -145,6 +145,51 @@ func withRoomSubjects(dispatch set) set {
 	}
 }
 
+// controlReads are the control store's two leader reads, its info and its stored-message get,
+// written here as literals.
+var controlReads = []string{"$JS.API.STREAM.INFO.ENVOY_CONTROL", "$JS.API.STREAM.MSG.GET.ENVOY_CONTROL"}
+
+// withControlReads is dispatch, a Dispatch set of the merge-base fixture, with the control store's
+// two leader reads Dispatch gained after the merge base as the last entries of its publish list.
+func withControlReads(dispatch set) set {
+	return set{Publish: slices.Concat(dispatch.Publish, controlReads), Subscribe: dispatch.Subscribe}
+}
+
+// allowsSomeOf reports whether grant publishes some subject of pattern: an allow entry meets it
+// and no deny entry covers that meeting whole, by the server's matcher.
+func allowsSomeOf(grant natsgrant.Permissions, pattern string) bool {
+	for _, allow := range grant.Publish {
+		meet, ok := natsgrant.SubjectsMeet(allow, pattern)
+		if ok && !slices.ContainsFunc(grant.PublishDeny, func(deny string) bool { return natsserver.SubjectMatchesFilter(meet, deny) }) {
+			return true
+		}
+	}
+	return false
+}
+
+// Dispatch reads the control store at its leader alone: its grant publishes the stream's info and
+// its stored-message get, which no deny of it refuses; no entry of its publish, less its denies,
+// reaches the stream's direct get, $JS.API.DIRECT.GET.ENVOY_CONTROL or a subject under it; and no
+// other entry names the stream. Its deny list is the listener grant's, which lanes_test.go reads.
+func TestDispatchReadsTheControlStoreAtItsLeaderAlone(t *testing.T) {
+	for _, id := range []string{"example-dispatch", "example-hub"} {
+		grant := natsgrant.Dispatch(id)
+		for _, read := range controlReads {
+			require.True(t, publishes(grant, read), "Dispatch(%q) does not publish %s", id, read)
+		}
+		for _, get := range []string{"$JS.API.DIRECT.GET.ENVOY_CONTROL", "$JS.API.DIRECT.GET.ENVOY_CONTROL.>"} {
+			require.False(t, allowsSomeOf(grant, get), "Dispatch(%q) publishes a subject of %s", id, get)
+		}
+		var named []string
+		for _, entry := range grant.Publish {
+			if slices.Contains(strings.Split(entry, "."), "ENVOY_CONTROL") {
+				named = append(named, entry)
+			}
+		}
+		require.Equal(t, controlReads, named, "Dispatch(%q)'s entries that name the control store", id)
+	}
+}
+
 // The fixture pins the order rendered into each hub's authorization, since a change to that text
 // can replace a VM hub. Each intentional difference must be explicit in the expected set.
 func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
@@ -158,7 +203,7 @@ func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
 		}{
 			"Listener":     {withHandOver(t, withSelectionBucket(withMergeStatePurge(t, withStateBuckets(t, base.Listener[id], id)))), natsgrant.Listener(id)},
 			"ListenerHost": {withHandOver(t, withSelectionBucket(withMergeStatePurge(t, withStateBuckets(t, base.ListenerHost[id], id)))), natsgrant.ListenerHost(id)},
-			"Dispatch":     {withRoomSubjects(withLegionStateDurable(t, withStateBuckets(t, base.Dispatch[id], id))), natsgrant.Dispatch(id)},
+			"Dispatch":     {withControlReads(withRoomSubjects(withLegionStateDurable(t, withStateBuckets(t, base.Dispatch[id], id)))), natsgrant.Dispatch(id)},
 			"Host":         {withoutStreamConfiguration(t, withStateBuckets(t, base.Host[id], id)), natsgrant.Host(id)},
 		} {
 			name := name + "(" + strconv.Quote(id) + ")"

@@ -54,7 +54,10 @@ type store struct {
 // stores are every stream and bucket that bus, topology's table and names, consumernames,
 // natsgrant's hold barrier and listenerwire/native name, in the order the store accounts list
 // them. The intake receiver's two stores are no ordinary principal's: only INTAKE's crossings reach
-// them; nor are catch-up's three, which only CATCHUP_STORE's reach.
+// them; nor are catch-up's three, which only CATCHUP_STORE's reach; nor is the control store, which
+// today's clients do not reach and from which CLIENTS takes Dispatch's two reads alone. The control
+// store's row comes before topology's table, so that the table, once it declares the store, adds
+// no row of it that today's clients reach.
 func stores() []store {
 	rows := []store{
 		{bus.Stream, JetStreamAccount, true},
@@ -80,6 +83,7 @@ func stores() []store {
 	bucket(bus.PrivateProjectsBucket, StoreAccount, true)
 	bucket(consumernames.SessionBucket, StoreAccount, true)
 	bucket(bus.ConsumerRepairsBucket, StoreAccount, true)
+	rows = append(rows, store{topology.ControlStream, StoreAccount, false})
 	for _, declared := range topology.Declared() {
 		if !slices.ContainsFunc(rows, func(st store) bool { return st.stream == declared.Name() }) {
 			rows = append(rows, store{declared.Name(), StoreAccount, true})
@@ -239,8 +243,8 @@ func declare(step Step, in Inputs) (Layout, error) {
 	deliveries, bodies, routes := intakeStores()
 
 	// CLIENTS: at the first hold every JetStream call through JETSTREAM's whole API; at the
-	// containment cut each store's calls from the account that holds it, and the readiness get,
-	// which the first hold's API import already carries.
+	// containment cut each store's calls from the account that holds it, the readiness get, which
+	// the first hold's API import already carries, and Dispatch's two reads of the control store.
 	if step == StepFirstHold {
 		b.service(JetStreamAccount, ClientsAccount, jsAPI+">", streamedResponse)
 		b.service(JetStreamAccount, ClientsAccount, jsAck+">", Response{})
@@ -250,7 +254,7 @@ func declare(step Step, in Inputs) (Layout, error) {
 			b.service(JetStreamAccount, ClientsAccount, subject, readResponse)
 		}
 		for _, st := range table {
-			if st.stream != contextStream && st.stream != deliveries && st.stream != bodies && !slices.Contains(catchupStores(), st.stream) {
+			if st.stream != contextStream && st.stream != deliveries && st.stream != bodies && st.stream != topology.ControlStream && !slices.Contains(catchupStores(), st.stream) {
 				b.service(holder(st.stream), ClientsAccount, jsFlow+st.stream+".>", Response{})
 			}
 			if st.today {
@@ -260,6 +264,9 @@ func declare(step Step, in Inputs) (Layout, error) {
 			}
 		}
 		b.service(holder(fanoutStream), ClientsAccount, readiness, singleResponse)
+		for _, read := range natsgrant.DispatchControlReads() {
+			b.service(holder(topology.ControlStream), ClientsAccount, read, Response{})
+		}
 	}
 	for _, family := range clientsFamilies() {
 		b.service(holder(bus.Stream), ClientsAccount, family, Response{})

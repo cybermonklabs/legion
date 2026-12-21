@@ -66,6 +66,7 @@ const (
 	RuleClosedListCaptured     Rule = "closed-list-captured"
 	RuleClosedListCrossed      Rule = "closed-list-crossed"
 	RuleExportDestination      Rule = "export-destination"
+	RuleControlDirectGet       Rule = "control-direct-get"
 )
 
 // Refusal is one fault of a step: the rule it breaks, the account it is in, the subject or
@@ -84,8 +85,9 @@ type Grants map[natslayout.Occupant]natsgrant.Permissions
 
 // Input is what Check judges: the step's layout, the grants of its occupants, the writer sets each
 // planned cut leaves (judged at the containment step in place of Grants for each occupant they
-// name), the subjects each stream captures by its name, the context source's consumer names, and
-// each account's consumers by their names.
+// name), the subjects each stream captures by its name, the context source's consumer names, each
+// account's consumers by their names, and the kind, as natsgrant names it, of each static user
+// whose grant a kind's builder makes, by the user's name, where a rule reads that kind.
 type Input struct {
 	Layout           natslayout.Layout
 	Grants           Grants
@@ -93,6 +95,7 @@ type Input struct {
 	Captures         map[string][]string
 	ConsumerNames    []string
 	AccountConsumers map[string][]string
+	StaticKinds      map[string]string
 
 	rows *reviewedRows
 }
@@ -133,12 +136,13 @@ func CutWriters(step natslayout.Step) Grants {
 }
 
 // InputFor is l's input with grants: the captures of the notification stream (its carried
-// subjects), each bucket (its keys), each topology stream (its subjects) and the intake receiver's
-// delivery stream (its subjects) and object store (its chunks and metadata) that l places, and of
-// no other stream l places, the hold barrier, the mailboxes and catch-up's requests among them;
-// each account's consumers that topology and the intake stores declare on the streams l places
-// there; and the writer sets each planned cut leaves at l's step. It names no consumer of the
-// context source: those come from the tests.
+// subjects), each bucket (its keys), each topology stream (its subjects), the intake receiver's
+// delivery stream (its subjects) and object store (its chunks and metadata) and the control store
+// (controlCaptures) that l places, and of no other stream l places, the hold barrier, the
+// mailboxes and catch-up's requests among them; each account's consumers that topology and the
+// intake stores declare on the streams l places there; and the writer sets each planned cut leaves
+// at l's step. It names no consumer of the context source, those come from the tests, and no
+// static user's kind, which the render sets.
 func InputFor(l natslayout.Layout, grants Grants) Input {
 	declared := map[string]topology.Store{}
 	for _, s := range topology.Declared() {
@@ -178,6 +182,8 @@ func InputFor(l natslayout.Layout, grants Grants) Input {
 				in.Captures[stream] = slices.Clone(store.Config().Subjects)
 			case intake[stream] != nil:
 				in.Captures[stream] = slices.Clone(intake[stream])
+			case stream == topology.ControlStream:
+				in.Captures[stream] = controlCaptures()
 			}
 			if consumers := intakeConsumers[stream]; len(consumers) > 0 {
 				in.AccountConsumers[a.Name] = append(in.AccountConsumers[a.Name], consumers...)
@@ -190,6 +196,17 @@ func InputFor(l natslayout.Layout, grants Grants) Input {
 		}
 	}
 	return in
+}
+
+// controlCaptures are the subjects the control store captures: those topology's table gives it
+// where the table declares it, else topology.ControlSubjects.
+func controlCaptures() []string {
+	for _, s := range topology.Declared() {
+		if s.Name() == topology.ControlStream && s.Stream != nil {
+			return slices.Clone(s.Config().Subjects)
+		}
+	}
+	return slices.Clone(topology.ControlSubjects)
 }
 
 // intakeCaptures are the subjects each of the intake receiver's stores captures, by its stream, as

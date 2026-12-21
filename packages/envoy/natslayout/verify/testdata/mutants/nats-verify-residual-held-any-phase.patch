@@ -2,6 +2,7 @@
 # package: ./natslayout/verify/
 # must fail: TestTheVerifierRefuses/residual-grant
 # must fail: TestTheVerifierRefuses/residual-aimed-answer
+# must fail: TestTheVerifierRefuses/fanout-lane-residual-operator-grant
 --- a/packages/envoy/natslayout/verify/verify.go
 +++ b/packages/envoy/natslayout/verify/verify.go
 @@ -14,7 +14,6 @@

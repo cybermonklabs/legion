@@ -4,10 +4,10 @@
 # must fail: TestTheRenderRefusesWhatTheVerifierRefuses/map-wildcard-function
 --- a/packages/envoy/infra/core/accounts.go
 +++ b/packages/envoy/infra/core/accounts.go
-@@ -45,7 +45,10 @@
- // verifier's refusals, each a verify.Refusal, or else the check's, each a deliveryFault.
+@@ -47,7 +47,10 @@
  func renderLayout(a Authorization, l natslayout.Layout) (string, error) {
  	in := verify.InputFor(l, staticGrants(a))
+ 	in.StaticKinds = staticKinds(a)
 -	if refusals := verify.Check(in); len(refusals) > 0 {
 +	refusals := slices.DeleteFunc(verify.Check(in), func(r verify.Refusal) bool {
 +		return r.Rule == verify.RuleProtectedStreamImport && strings.Contains(r.Subject, "*")

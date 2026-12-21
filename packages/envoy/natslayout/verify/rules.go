@@ -35,6 +35,7 @@ var rules = []func(*judge){
 	clickHouseAccount,
 	deleteImport,
 	bookingImport,
+	controlDirectGet,
 	wakeCrossing,
 	familyCoverage,
 	captureResidual,
@@ -67,6 +68,7 @@ var (
 	checkpointGet         = streamLevelGet + "." + kvKeys + topology.FanoutStateBucket + "." + bus.FanoutCheckpointKeyPrefix + "*"
 	mailboxMsgDelete      = jsAPI + "STREAM.MSG.DELETE." + native.MailboxStream
 	notificationMsgDelete = jsAPI + "STREAM.MSG.DELETE." + bus.Stream
+	controlGets           = []string{jsAPI + "DIRECT.GET." + topology.ControlStream, jsAPI + "DIRECT.GET." + topology.ControlStream + ".>"}
 )
 
 // reaches reports whether some subject of pattern is f's own: pattern overlaps f's pattern outside
@@ -457,6 +459,49 @@ func bookingImport(j *judge) {
 			}
 		}
 	}
+}
+
+// controlDirectGet: no identity that reads the control store reaches its direct get, which a store
+// with no allow_direct leaves to no responder, so a probe cannot judge it: no publish allow of a
+// Dispatch occupant, or of a static user of Dispatch's kind, less the denies that cover it, and,
+// from the containment cut, no service import into an account that holds a Dispatch, fan-out or
+// catch-up storage occupant, on the exported subject it reaches.
+func controlDirectGet(j *judge) {
+	reachesGet := func(grant natsgrant.Permissions) bool {
+		return slices.ContainsFunc(controlGets, func(get string) bool { return publishes(grant, get) })
+	}
+	for _, o := range j.occupants() {
+		if !o.hasGrant || !j.dispatch(o.Occupant) {
+			continue
+		}
+		for _, allow := range o.grant.Publish {
+			if reachesGet(natsgrant.Permissions{Publish: []string{allow}, PublishDeny: o.grant.PublishDeny}) {
+				j.refuse(RuleControlDirectGet, o.account, allow, "%s publishes a direct get of %s", occupantName(o.Occupant), topology.ControlStream)
+			}
+		}
+	}
+	if j.l.Step == natslayout.StepFirstHold {
+		return
+	}
+	readers := func(o occupant) bool {
+		return j.dispatch(o.Occupant) || o.Kind == natsgrant.KindFanout || o.Kind == natsgrant.KindCatchupStore
+	}
+	for _, a := range j.l.Accounts {
+		if !slices.ContainsFunc(j.placed(a.Name), readers) {
+			continue
+		}
+		for _, i := range a.ServiceImports {
+			if slices.ContainsFunc(controlGets, func(get string) bool { return natsgrant.SubjectsOverlap(i.Subject, get) }) {
+				j.refuse(RuleControlDirectGet, a.Name, i.Subject, "the import from %s reaches a direct get of %s", i.From, topology.ControlStream)
+			}
+		}
+	}
+}
+
+// dispatch reports whether o is Dispatch's: of its kind, or a static user whose kind the render
+// names as Dispatch's.
+func (j *judge) dispatch(o natslayout.Occupant) bool {
+	return o.Kind == natsgrant.KindDispatch || (o.Kind == natslayout.KindStatic && j.in.StaticKinds[o.User] == natsgrant.KindDispatch)
 }
 
 // A wake crossing into the account that holds the notification stream is one of the wake lanes'

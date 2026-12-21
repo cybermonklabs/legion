@@ -56,6 +56,7 @@ var containmentHolders = map[string]string{
 	"ENVOY_CATCHUP_REQUESTS":      "STORE",
 	"KV_envoy_transfers":          "STORE",
 	"KV_envoy_sender_budget":      "STORE",
+	"ENVOY_CONTROL":               "STORE",
 }
 
 // containmentWords are the containment cut's store accounts, each with its account word.
@@ -932,11 +933,11 @@ const fixtureCatchupRequests = "layout.catchup.requests.>"
 // catchupDurables are catch-up's two durables, each with the stream it reads.
 var catchupDurables = map[string]string{"envoy-catchup": "ENVOY_CATCHUP_REQUESTS", "catchup-retirements": "ENVOY_NOTIFICATIONS"}
 
-// fixtureCatchupInputs are catch-up's storage calls as a fixture: an info of each of its seven
-// stores, a put and a direct get of each bucket, the stored publishes of the visibility record,
-// the dead letters and a request, and an info, a pull and the acknowledgements of each of its two
-// durables; with the requests stream's fixture subject and the notification stream's two catch-up
-// families, which no stream of this module captures.
+// fixtureCatchupInputs are catch-up's storage calls as a fixture: an info of each of its stores but
+// the control store, a put and a direct get of each bucket, the stored publishes of the visibility
+// record, the dead letters and a request, and an info, a pull and the acknowledgements of each of
+// its two durables; with the requests stream's fixture subject and the notification stream's two
+// catch-up families, which no stream of this module captures.
 func fixtureCatchupInputs() Inputs {
 	single, streamed := topology.ResponseSingleton, topology.ResponseStream
 	calls := []CatchupStorageCall{
@@ -1060,16 +1061,17 @@ func TestTheCatchupStorageCallsCrossIntoTheCatchupStoreAccountAlone(t *testing.T
 }
 
 // A catch-up storage row is refused, naming its call and its target, when its target is none of
-// catch-up's seven stores and two durables, or its call does not name its target: a JetStream API
+// catch-up's eight stores and two durables, or its call does not name its target: a JetStream API
 // request or an acknowledgement whose stream token is not its target's stream, or, for a durable,
 // whose consumer token is not the durable, and any other call, a put or a stored publish, that no
 // capture of its target's stream holds whole, a durable's included; a call that only overlaps a
-// capture is refused too. A row with no call or no response type is refused. A stream subject the
-// input adds is refused, naming it, when it is given for another stream than catch-up's three, is
-// empty, reaches catch-up's census subject, or overlaps a capture of another stream, a bucket's
-// keys, an object store's subjects and another added subject among them. With no captures added,
-// a stored publish on the requests stream, on the mailbox stream, or on a notification subject no
-// stream captures is refused.
+// capture is refused too. A direct get of the control store is refused, naming it, while its two
+// leader reads are taken. A row with no call or no response type is refused. A stream subject the
+// input adds is refused, naming it, when it is given for a bucket, a durable or no stream of
+// catch-up's, is empty, reaches catch-up's census subject, or overlaps a capture of another stream,
+// a bucket's keys, an object store's subjects and another added subject among them. With no
+// captures added, a stored publish on the requests stream, on the mailbox stream, or on a
+// notification subject no stream captures is refused.
 func TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget(t *testing.T) {
 	t.Parallel()
 	single := topology.ResponseSingleton
@@ -1080,6 +1082,8 @@ func TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget(t *testing.T)
 		named   []string
 	}{
 		{"no-catchup-store", CatchupStorageCall{Call: "$JS.API.STREAM.INFO.KV_envoy_presence", Target: "KV_envoy_presence", Response: single}, nil, []string{"$JS.API.STREAM.INFO.KV_envoy_presence", "KV_envoy_presence"}},
+		{"control-direct-get", CatchupStorageCall{Call: "$JS.API.DIRECT.GET.ENVOY_CONTROL.notifications.envoy.control.catchup.witness", Target: "ENVOY_CONTROL", Response: single}, nil, []string{"$JS.API.DIRECT.GET.ENVOY_CONTROL.notifications.envoy.control.catchup.witness", "ENVOY_CONTROL"}},
+		{"control-stream-level-direct-get", CatchupStorageCall{Call: "$JS.API.DIRECT.GET.ENVOY_CONTROL", Target: "ENVOY_CONTROL", Response: single}, nil, []string{"$JS.API.DIRECT.GET.ENVOY_CONTROL", "ENVOY_CONTROL"}},
 		{"another-stores-info", CatchupStorageCall{Call: "$JS.API.STREAM.INFO.KV_envoy_presence", Target: "KV_envoy_transfers", Response: single}, nil, []string{"$JS.API.STREAM.INFO.KV_envoy_presence", "KV_envoy_transfers"}},
 		{"another-streams-durable", CatchupStorageCall{Call: "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_presence.envoy-catchup", Target: "envoy-catchup", Response: topology.ResponseStream}, nil, []string{"$JS.API.CONSUMER.MSG.NEXT.KV_envoy_presence.envoy-catchup", "envoy-catchup"}},
 		{"another-durable", CatchupStorageCall{Call: "$JS.API.CONSUMER.INFO.ENVOY_CATCHUP_REQUESTS.other", Target: "envoy-catchup", Response: single}, nil, []string{"$JS.API.CONSUMER.INFO.ENVOY_CATCHUP_REQUESTS.other", "envoy-catchup"}},
@@ -1143,5 +1147,66 @@ func TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget(t *testing.T)
 				require.ErrorContains(t, err, row.Target)
 			}
 		})
+	}
+
+	t.Run("control-leader-reads", func(t *testing.T) {
+		t.Parallel()
+		in := fixtureCatchupInputs()
+		for _, read := range []string{"$JS.API.STREAM.INFO.ENVOY_CONTROL", "$JS.API.STREAM.MSG.GET.ENVOY_CONTROL"} {
+			in.CatchupStorageCalls = append(in.CatchupStorageCalls, CatchupStorageCall{Call: read, Target: "ENVOY_CONTROL", Response: single})
+		}
+		for _, step := range declaredSteps {
+			_, err := Declared(step, in)
+			require.NoError(t, err, "%s refuses the control store's leader reads", step)
+		}
+	})
+}
+
+// The control store sits in JETSTREAM at the first hold, where CLIENTS' whole-API import from
+// JETSTREAM carries Dispatch's two reads of it, and in STORE at the containment cut, where CLIENTS
+// imports from STORE exactly those two reads, each same-name, the stream's info and its
+// stored-message get, whose exports answer once, nats-server's one answer: no flow control,
+// acknowledgement, key, publish or other call of the stream crosses into CLIENTS. The reads are
+// written here as literals.
+func TestTheControlStoreCrossesIntoCLIENTSAsDispatchsTwoReadsAlone(t *testing.T) {
+	t.Parallel()
+	const control = "ENVOY_CONTROL"
+	reads := []string{"$JS.API.STREAM.INFO.ENVOY_CONTROL", "$JS.API.STREAM.MSG.GET.ENVOY_CONTROL"}
+
+	first := declared(t, StepFirstHold, Inputs{})
+	require.Equal(t, "JETSTREAM", holderOf(first, control), "the first hold's holder of %s", control)
+	clients := mustAccount(t, first, "CLIENTS")
+	for _, read := range reads {
+		k := slices.IndexFunc(clients.ServiceImports, func(i ServiceImport) bool { return bus.SubjectContains(i.Subject, read) })
+		require.GreaterOrEqual(t, k, 0, "no import of CLIENTS carries %s at the first hold", read)
+		require.Equal(t, ServiceImport{Subject: "$JS.API.>", From: "JETSTREAM"}, clients.ServiceImports[k], "the first hold's import that carries %s", read)
+	}
+
+	contained := declared(t, StepContainment, Inputs{})
+	require.Equal(t, "STORE", holderOf(contained, control), "the containment cut's holder of %s", control)
+	forms := []string{
+		"$JS.API.*." + control, "$JS.API.*." + control + ".>", "$JS.API.*.*." + control, "$JS.API.*.*." + control + ".>",
+		"$JS.ACK." + control + ".>", "$JS.FC." + control + ".>", "notifications.envoy.control.>",
+	}
+	reaches := func(subject string) bool {
+		named, _ := jsNames(subject)
+		return named == control || slices.ContainsFunc(forms, func(form string) bool { return natsgrant.SubjectsOverlap(subject, form) })
+	}
+	var got []ServiceImport
+	for _, i := range mustAccount(t, contained, "CLIENTS").ServiceImports {
+		if reaches(i.Subject) || reaches(i.LocalSubject()) {
+			got = append(got, i)
+		}
+	}
+	require.ElementsMatch(t, []ServiceImport{{Subject: reads[0], From: "STORE"}, {Subject: reads[1], From: "STORE"}}, got, "CLIENTS' imports of %s's calls", control)
+	for _, i := range mustAccount(t, contained, "CLIENTS").StreamImports {
+		require.False(t, reaches(i.Subject) || reaches(i.LocalSubject()), "CLIENTS imports the stream %s, which reaches %s", i.Subject, control)
+	}
+	store := mustAccount(t, contained, "STORE")
+	for _, read := range reads {
+		k := slices.IndexFunc(store.ServiceExports, func(e ServiceExport) bool { return e.Subject == read })
+		require.GreaterOrEqual(t, k, 0, "STORE exports no %s", read)
+		require.Contains(t, store.ServiceExports[k].To, "CLIENTS", "STORE's export of %s", read)
+		require.Equal(t, Response{}, store.ServiceExports[k].Response, "the response of STORE's export of %s", read)
 	}
 }

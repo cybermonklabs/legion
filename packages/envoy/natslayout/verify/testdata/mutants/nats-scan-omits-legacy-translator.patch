@@ -11,4 +11,4 @@
 +var reviewedTranslators = []string{"CanonicalTopic"}
  
  // TestEveryConstantSubjectUnderACaptureLiesUnderARow scans the module's production Go source for
- // every constant string value under a capture of the notification stream that the family table
+ // every constant string value under a capture of the notification stream or of the control store

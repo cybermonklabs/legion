@@ -28,8 +28,9 @@ import (
 var reviewedTranslators = []string{"CanonicalTopic", "LegacyTwin"}
 
 // TestEveryConstantSubjectUnderACaptureLiesUnderARow scans the module's production Go source for
-// every constant string value under a capture of the notification stream that the family table
-// governs, and judges each by the family table: no hand-kept list of constructors decides it.
+// every constant string value under a capture of the notification stream or of the control store
+// that the family table governs, and judges each by the family table: no hand-kept list of
+// constructors decides it.
 func TestEveryConstantSubjectUnderACaptureLiesUnderARow(t *testing.T) {
 	m := loadModule(t, moduleRoot(t))
 
@@ -83,6 +84,12 @@ var _ = strings.HasPrefix
 		s := fixture(t, `var _ = contracts.CanonicalTopic
 
 const keptZZ = bus.KeptTopicPrefix + "zz."`)
+		require.Len(t, s.findings, 1, "%v", s.findings)
+	})
+	t.Run("uncovered-control-constant", func(t *testing.T) {
+		s := fixture(t, `var _ = contracts.CanonicalTopic
+
+const controlFanoutFence = "notifications.envoy.control.fanout.fence.0"`)
 		require.Len(t, s.findings, 1, "%v", s.findings)
 	})
 	t.Run("covered-constructor-and-filters", func(t *testing.T) {
@@ -281,17 +288,19 @@ func (m *scanModule) scanFixture(t *testing.T, source string) *scanResult {
 	return s
 }
 
-// governedCapture is a capture of the notification stream in the space the family table governs:
-// its pattern, its bare prefix (the pattern less its last > token) and whether one row covers it
-// whole.
+// governedCapture is a capture of the notification stream or of the control store in the space the
+// family table governs: its pattern, its bare prefix (the pattern less its last > token) and
+// whether one row covers it whole.
 type governedCapture struct {
 	pattern, prefix string
 	whole           bool
 }
 
+// governedCaptures are the governed wildcard captures of the notification stream's carried subjects
+// and of the control store's subjects, as InputFor gives them (controlCaptures).
 func governedCaptures() []governedCapture {
 	var out []governedCapture
-	for _, c := range bus.StreamCarriedSubjects() {
+	for _, c := range slices.Concat(bus.StreamCarriedSubjects(), controlCaptures()) {
 		if !slices.ContainsFunc(governed, func(space string) bool { return subjectUnder(c, space) }) || !strings.HasSuffix(c, ".>") {
 			continue
 		}
