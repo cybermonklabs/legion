@@ -1072,6 +1072,32 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		refusedWith(t, map[string]string{"DISPATCH_TEST_EMBEDDER_OFF": "1"}, "DISPATCH_TEST_HOOKS=1 required")
 	},
+	"DISPATCH_TEST_EMBEDDER_FILE": func(t *testing.T) {
+		// The path is read and not opened: the file is the embedder's to read, when the server
+		// selects it (selectEmbedder).
+		const path = "/srv/test/vectors.json"
+		if boot := resolveWith(t, map[string]string{
+			"DISPATCH_TEST_HOOKS":         "1",
+			"DISPATCH_TEST_EMBEDDER_FILE": " " + path + " ",
+		}); boot.EmbedderFile != path {
+			t.Errorf("DISPATCH_TEST_EMBEDDER_FILE=%q: EmbedderFile = %q, want %q", " "+path+" ", boot.EmbedderFile, path)
+		}
+		for _, unset := range []string{"", "  "} {
+			if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_EMBEDDER_FILE": unset}); boot.EmbedderFile != "" {
+				t.Errorf("DISPATCH_TEST_EMBEDDER_FILE=%q: EmbedderFile = %q, want it unset", unset, boot.EmbedderFile)
+			}
+		}
+		refusedWith(t, map[string]string{"DISPATCH_TEST_EMBEDDER_FILE": path}, "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_EMBEDDER_FILE")
+		// Each of the two decides the server's embedder, so a test that set both would get one
+		// it did not ask for.
+		refusedWith(t, map[string]string{
+			"DISPATCH_TEST_HOOKS":         "1",
+			"DISPATCH_TEST_EMBEDDER_FILE": path,
+			"DISPATCH_TEST_EMBEDDER_OFF":  "1",
+		}, "DISPATCH_TEST_EMBEDDER_FILE set beside DISPATCH_TEST_EMBEDDER_OFF=1")
+		// Its reader, the selection of the server's embedder, is
+		// TestTheEmbedderFileIsTheServersEmbedder and the tests beside it.
+	},
 	"DISPATCH_TEST_CREATE_STAGED": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_CREATE_STAGED": "1"}); !boot.CreateStaged {
 			t.Error("DISPATCH_TEST_CREATE_STAGED=1: CreateStaged false")

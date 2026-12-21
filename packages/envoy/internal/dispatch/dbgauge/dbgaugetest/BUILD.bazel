@@ -1,0 +1,41 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "dbgaugetest",
+    srcs = [
+        "readings.go",
+        "serve.go",
+    ],
+    embedsrcs = [
+        "testdata/README.md",
+        "testdata/admit/capture.json",
+        "testdata/admit/cpu-reserved_cores-page-1.json",
+        "testdata/admit/cpu-reserved_cores-page-2.json",
+        "testdata/admit/cpu-utilization-page-1.json",
+        "testdata/admit/cpu-utilization-page-2.json",
+        "testdata/admit/disk-bytes_used-page-1.json",
+        "testdata/admit/disk-quota-page-1.json",
+        "testdata/admit/instance.json",
+        "testdata/refuse/capture.json",
+        "testdata/refuse/cpu-reserved_cores-page-1.json",
+        "testdata/refuse/cpu-reserved_cores-page-2.json",
+        "testdata/refuse/cpu-utilization-page-1.json",
+        "testdata/refuse/cpu-utilization-page-2.json",
+        "testdata/refuse/disk-bytes_used-page-1.json",
+        "testdata/refuse/disk-quota-page-1.json",
+        "testdata/refuse/instance.json",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/dbgauge/dbgaugetest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/internal/dispatch/dbgauge"],
+)
+
+go_test(
+    name = "dbgaugetest_test",
+    srcs = ["readings_test.go"],
+    data = glob(["testdata/**"]),
+    deps = [
+        ":dbgaugetest",
+        "//packages/envoy/internal/dispatch/indexupkeep",
+    ],
+)

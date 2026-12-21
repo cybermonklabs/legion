@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net"
 	"os"
 	"slices"
@@ -15,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -55,9 +57,12 @@ func TestAnOrphanVacuumBackendExcludesTheNextPass(t *testing.T) {
 }
 
 // TestACutShortFirstPassStillLogsEveryRunLineAndItsInventory: a pass that read the catalog keeps
-// R3's lines however it ends. The server's shutdown cancels the first pass while its VACUUM of
-// cut_short waits for a lock; later_past, past the threshold too, still gets its run line, and the
-// inventory comes last. The next pass logs no second inventory.
+// its run lines, its oldest-relation line and its inventory however it ends. The server's shutdown
+// cancels the first pass while its VACUUM of cut_short waits for a lock. Every relation past the
+// threshold still gets its run line, in the pass's order: each one the pass reached before
+// cut_short completed, and cut_short, later_past and every relation after them fail on the ended
+// context. The oldest-relation line follows the last run line and the inventory comes last. The
+// next pass logs its own oldest-relation line and no second inventory.
 func TestACutShortFirstPassStillLogsEveryRunLineAndItsInventory(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -73,12 +78,9 @@ func TestACutShortFirstPassStillLogsEveryRunLineAndItsInventory(t *testing.T) {
 			}
 		}
 	}
-	// Every HNSW heap past the threshold, in the pass's own order: the template's tables too.
-	rows, err := db.Pool.Query(ctx, `select format('%I.%I', n.nspname, c.relname) from pg_class c
-		join pg_namespace n on n.oid=c.relnamespace
-		where c.relkind in ('r', 'm') and c.relpersistence <> 't' and age(c.relfrozenxid) > 1 and exists(select from pg_index i join pg_class idx on idx.oid=i.indexrelid
-			join pg_am a on a.oid=idx.relam where i.indrelid=c.oid and a.amname='hnsw')
-		order by n.nspname, c.relname`)
+	// Every relation past the threshold, in the pass's own order: the template's and the catalogs'
+	// too.
+	rows, err := db.Pool.Query(ctx, `select name from (`+vacuumable+`) r where r.age > 1 order by r.nspname, r.relname`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,8 +88,9 @@ func TestACutShortFirstPassStillLogsEveryRunLineAndItsInventory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(past) < 2 || past[0] != "public.cut_short" || !slices.Contains(past, "public.later_past") {
-		t.Fatalf("the fixture must put cut_short first and later_past after it, past the threshold: %v", past)
+	cut := slices.Index(past, "public.cut_short")
+	if cut < 0 || slices.Index(past, "public.later_past") <= cut {
+		t.Fatalf("the fixture must put cut_short and then later_past past the threshold: %v", past)
 	}
 	tx, err := db.Pool.Begin(ctx)
 	if err != nil {
@@ -107,7 +110,7 @@ func TestACutShortFirstPassStillLogsEveryRunLineAndItsInventory(t *testing.T) {
 		var queued bool
 		if err := db.Pool.QueryRow(ctx, `select exists(select from pg_stat_activity a join pg_locks l on l.pid=a.pid
 			where a.datname=current_database() and a.application_name=$1
-			and l.relation='cut_short'::regclass and not l.granted)`, ApplicationName).Scan(&queued); err != nil {
+			and l.relation='cut_short'::regclass and not l.granted)`, store.MaintenanceFreezeApplication).Scan(&queued); err != nil {
 			t.Fatal(err)
 		}
 		return fmt.Sprintf("queued=%t", queued), queued
@@ -116,27 +119,37 @@ func TestACutShortFirstPassStillLogsEveryRunLineAndItsInventory(t *testing.T) {
 	<-ended
 	first := output.String()
 	var runs []string
-	inventoryAfterRuns := false
+	oldestAfterRuns, inventoryAfterOldest := false, false
 	for line := range strings.Lines(first) {
-		switch msg, _ := horizontest.Field(line, "msg"); msg {
+		switch msg := logField(line, "msg"); msg {
 		case "dispatch: HNSW freeze":
-			table, _ := horizontest.Field(line, "table")
-			if outcome, _ := horizontest.Field(line, "outcome"); outcome != "error" {
-				t.Fatalf("the cut-short pass logged a run that did not fail on its ended context:\n%s", first)
+			table := logField(line, "table")
+			if oldestAfterRuns {
+				t.Fatalf("a run line for %s follows the oldest-relation line:\n%s", table, first)
 			}
-			if errText, _ := horizontest.Field(line, "error"); !strings.HasSuffix(errText, "context canceled") {
-				t.Fatalf("a run after the cut must name the shutdown's error, got %q:\n%s", errText, first)
+			outcome := logField(line, "outcome")
+			if len(runs) < cut && outcome != "done" {
+				t.Fatalf("a run the pass reached before cut_short did not complete:\n%s", line)
+			}
+			if len(runs) >= cut && (outcome != "error" || !strings.HasSuffix(logField(line, "error"), "context canceled")) {
+				t.Fatalf("a run at or after the cut must fail on the shutdown's error:\n%s", line)
 			}
 			runs = append(runs, table)
+		case oldestMessage:
+			oldestAfterRuns = len(runs) == len(past)
 		case "dispatch: HNSW freeze inventory":
-			inventoryAfterRuns = len(runs) == len(past)
+			inventoryAfterOldest = oldestAfterRuns
 		}
 	}
 	if !slices.Equal(runs, past) {
-		t.Fatalf("the cut-short pass logged run lines for %v, want one for each table past the threshold %v:\n%s", runs, past, first)
+		t.Fatalf("the cut-short pass logged run lines for %d relations, want one for each of the %d past the threshold, in its order; first difference at %d:\n%s",
+			len(runs), len(past), firstDifference(runs, past), first)
 	}
-	if !inventoryAfterRuns {
-		t.Fatalf("the first pass read the catalog, was cut short and logged no inventory after its run lines:\n%s", first)
+	if !oldestAfterRuns {
+		t.Fatalf("the cut-short pass logged no oldest-relation line after its run lines:\n%s", first)
+	}
+	if !inventoryAfterOldest {
+		t.Fatalf("the first pass read the catalog, was cut short and logged no inventory after its oldest-relation line:\n%s", first)
 	}
 	if err = tx.Commit(ctx); err != nil {
 		t.Fatal(err)
@@ -144,7 +157,7 @@ func TestACutShortFirstPassStillLogsEveryRunLineAndItsInventory(t *testing.T) {
 	testwait.Until(t, "the cut-short pass's backend to end", func() (string, bool) {
 		var left int
 		if err := db.Pool.QueryRow(ctx, `select count(*) from pg_stat_activity
-			where datname=current_database() and application_name=$1`, ApplicationName).Scan(&left); err != nil {
+			where datname=current_database() and application_name=$1`, store.MaintenanceFreezeApplication).Scan(&left); err != nil {
 			t.Fatal(err)
 		}
 		return fmt.Sprintf("freeze sessions left=%d", left), left == 0
@@ -162,6 +175,100 @@ func TestACutShortFirstPassStillLogsEveryRunLineAndItsInventory(t *testing.T) {
 	}
 	if got := strings.Count(output.String(), `msg="dispatch: HNSW freeze inventory"`); got != 1 {
 		t.Fatalf("want one inventory line across both passes, got %d:\n%s", got, output.String())
+	}
+	if got := strings.Count(output.String(), `msg="`+oldestMessage+`"`); got != 2 {
+		t.Fatalf("want one oldest-relation line for each of the two passes, got %d:\n%s", got, output.String())
+	}
+}
+
+// firstDifference is the first index at which a and b differ, or the shorter one's length.
+func firstDifference(a, b []string) int {
+	for i := range min(len(a), len(b)) {
+		if a[i] != b[i] {
+			return i
+		}
+	}
+	return min(len(a), len(b))
+}
+
+// oldestMessage is the freeze's oldest-relation line as a reader of the log matches it.
+const oldestMessage = "dispatch: freeze oldest relation"
+
+// vacuumable is every relation the freeze may vacuum, as a login that owns its database sees it,
+// with its age, the older of its own and its TOAST table's. It is written out here rather than
+// read from FreezePopulation and Age, so a wrong population is not its own oracle.
+const vacuumable = `select pg_catalog.format('%I.%I', n.nspname, c.relname) as name,
+	greatest(age(c.relfrozenxid), coalesce(age(t.relfrozenxid), 0))::bigint as age,
+	c.oid, n.nspname, c.relname
+	from pg_class c join pg_namespace n on n.oid = c.relnamespace
+	left join pg_class t on t.oid = c.reltoastrelid
+	where c.relkind in ('r', 'm') and c.relpersistence <> 't' and not c.relisshared`
+
+// logField reads one field of a text-handler line, or "" when it has none.
+func logField(line, key string) string {
+	value, _ := horizontest.Field(line, key)
+	return value
+}
+
+// TestTheFreezeBackendCarriesTheMaintenanceIdentity: the freeze's VACUUM runs on a backend named
+// dispatch-maintenance:freeze, which store.MaintenanceBackend matches, so a repair gate leaves it
+// out. The VACUUM is held on a lock and found by its statement, on a table with an HNSW index that
+// every build of the freeze vacuums, so a build that names its session otherwise still queues and
+// fails on the name rather than the wait.
+func TestTheFreezeBackendCarriesTheMaintenanceIdentity(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	db := storetest.Open(t)
+	for _, sql := range []string{
+		`create table identity_slow (embedding vector(3)) with (autovacuum_enabled = false)`,
+		`insert into identity_slow values ('[1,0,0]')`,
+		`create index on identity_slow using hnsw (embedding vector_cosine_ops)`,
+	} {
+		if _, err := db.Pool.Exec(ctx, sql); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+	tx, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err = tx.Exec(ctx, `lock table identity_slow in share update exclusive mode`); err != nil {
+		t.Fatal(err)
+	}
+	var output logtest.Buffer
+	w := Worker{Pool: db.Pool, Threshold: 1, Logger: slog.New(slog.NewTextHandler(&output, nil))}
+	ended := make(chan struct{})
+	go func() { w.Pass(ctx); close(ended) }()
+	type backend struct {
+		name        string
+		maintenance bool
+	}
+	found := testwait.Until(t, "the freeze's VACUUM of identity_slow queued on the held lock, or the pass ending", func() (backend, bool) {
+		select {
+		case <-ended:
+			t.Fatalf("the pass ended without queuing a VACUUM on identity_slow:\n%s", output.String())
+		default:
+		}
+		var b backend
+		err := db.Pool.QueryRow(ctx, `select a.application_name, (`+store.MaintenanceBackend+`)
+			from pg_stat_activity a join pg_locks l on l.pid = a.pid
+			where a.datname = current_database() and a.query like 'VACUUM %'
+			and l.relation = 'identity_slow'::regclass and not l.granted`).Scan(&b.name, &b.maintenance)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return b, false
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b, true
+	})
+	if err = tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	<-ended
+	if found.name != store.MaintenanceFreezeApplication || !found.maintenance {
+		t.Errorf("the freeze's VACUUM ran as application_name %q (store.MaintenanceBackend matches: %t), want %q", found.name, found.maintenance, store.MaintenanceFreezeApplication)
 	}
 }
 
@@ -266,7 +373,7 @@ func TestAVacuumOutlivesADatabaseTransactionTimeout(t *testing.T) {
 		if err := db.Pool.QueryRow(ctx, `select coalesce(max(extract(epoch from clock_timestamp() - a.query_start)), 0)::float8
 			from pg_stat_activity a join pg_locks l on l.pid = a.pid
 			where a.datname = current_database() and a.application_name = $1
-			and l.relation = 'slow_lock'::regclass and not l.granted`, ApplicationName).Scan(&waited); err != nil {
+			and l.relation = 'slow_lock'::regclass and not l.granted`, store.MaintenanceFreezeApplication).Scan(&waited); err != nil {
 			t.Fatal(err)
 		}
 		return fmt.Sprintf("the VACUUM has waited %.1f s", waited), waited >= 2
@@ -292,11 +399,12 @@ func TestAVacuumOutlivesADatabaseTransactionTimeout(t *testing.T) {
 	}
 }
 
-// The freeze reads only heaps it can freeze: a table or materialized view with an HNSW index. A
+// The freeze reads only relations it can freeze: a table, a partition or a materialized view. A
 // partitioned table's HNSW index is the parent of its partitions' indexes; the parent holds no rows
 // and its relfrozenxid is 0, which age() reads as 2147483647, so a VACUUM of it every pass would
 // freeze every partition and report no heap of its own. Another session's temporary table is that
-// session's alone, and VACUUM skips it. Each partition and the materialized view are frozen.
+// session's alone, and VACUUM skips it. Each partition and the materialized view are frozen and
+// named in the inventory, each of them holding an HNSW index.
 func TestTheFreezeReadsPartitionsAndViewsButNoPartitionedParentOrTemporaryTable(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -447,7 +555,7 @@ func TestAnUnchangedFreezeReportNeedsNoNewFrozenXID(t *testing.T) {
 	t.Parallel()
 	raw := "finished vacuuming \"db.public.heap\": index scans: 0\npages: 0 removed, 1 remain\nremovable cutoff: 785, which was 1 XIDs old when operation ended\n"
 	report, err := parseReport(raw)
-	if err != nil || report.cutoff != "785" || report.cutoffAge != 1 || report.reported != "" || report.scans != 0 {
+	if err != nil || report.cutoff != 785 || report.cutoffAge != 1 || report.reported != "" || report.scans != 0 {
 		t.Fatalf("%+v, %v", report, err)
 	}
 	if _, err := parseReport("finished vacuuming a heap without its cutoff"); err == nil {
@@ -479,7 +587,12 @@ func TestAnEmptyCatalogLogsAnEmptyInventoryOnlyOnce(t *testing.T) {
 		}
 	}
 	var output logtest.Buffer
-	w := Worker{Pool: db.Pool, Logger: slog.New(slog.NewTextHandler(&output, nil))}
+	// No relation qualifies at a threshold no age reaches. Since R5 the freeze judges every table,
+	// the database's own catalogs among them, so the server's threshold (autovacuum_freeze_max_age
+	// less Margin) would let a cluster old enough pass it: at 50,010,000 the threshold is 10,000, and
+	// a cloned template's information_schema tables read 74,999 (builds run
+	// 20261219T091723Z-353f8f57e3b0-f0b0).
+	w := Worker{Pool: db.Pool, Threshold: math.MaxInt32, Logger: slog.New(slog.NewTextHandler(&output, nil))}
 	w.Pass(ctx)
 	w.Pass(ctx)
 	if strings.Count(output.String(), `msg="dispatch: HNSW freeze inventory"`) != 1 ||

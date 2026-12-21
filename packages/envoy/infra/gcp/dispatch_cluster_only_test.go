@@ -177,6 +177,8 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"signInWorkspaceDomains", func(a *gcp.DispatchArgs) { a.SignInWorkspaceDomains = []string{"example.net"} }},
 		{"parentStatusRule", func(a *gcp.DispatchArgs) { a.ParentStatusRule = true }},
 		{"issueCreateScope", func(a *gcp.DispatchArgs) { a.IssueCreateScope = true }},
+		{"databaseGauge", func(a *gcp.DispatchArgs) { a.DatabaseGauge = pulumi.BoolRef(true) }},
+		{"indexUpkeepTables", func(a *gcp.DispatchArgs) { a.IndexUpkeepTables = []string{"public.meaning_vectors_p_*"} }},
 		{"publicOrigin", func(a *gcp.DispatchArgs) { a.PublicOrigin = dispatchPublicOrigin }},
 		{"servedOrigins", func(a *gcp.DispatchArgs) { a.ServedOrigins = []string{dispatchServedOrigin} }},
 		{"formerOrigins", func(a *gcp.DispatchArgs) { a.FormerOrigins = []string{dispatchFormerOrigin} }},

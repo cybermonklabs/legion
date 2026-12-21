@@ -1,0 +1,28 @@
+kind: Added
+body: |-
+  Dispatch's server runs the index upkeep: a pass every minute under the lease `index-upkeep`
+  rebuilds the HNSW indexes of each table `DISPATCH_INDEX_UPKEEP_TABLES` names, one after
+  another with `REINDEX INDEX CONCURRENTLY`, then runs one `VACUUM (INDEX_CLEANUP ON, PARALLEL
+  0)` of the table, and owns that table's `vacuum_index_cleanup`. It starts a rebuild only while
+  the gauge `DISPATCH_DATABASE_GAUGE` names reads enough free disk and idle cores; with no gauge
+  it starts no rebuild and says so once. The two settings a deployment sets are those two; the
+  build, the guards and the warnings have settings of their own
+  (`DISPATCH_INDEX_UPKEEP_CPU_BAR`, `_BUILD_WORKERS`, `_BUILD_MEMORY`, `_DISK_FACTOR`,
+  `_RESTART_WINDOW`, `_CYCLE_DEADLINE` and `DISPATCH_DATABASE_GAUGE_FAILING_AGE`), and a build
+  memory above 44 GiB with build workers refuses the start. Every maintenance backend names
+  itself `dispatch-maintenance:<kind>` in `application_name`, and the lock watch of a migration
+  and of the server's own index builds and drops cancels one that holds the upkeep's key, and logs
+  `dispatch: index upkeep gave way`. Each statement of the upkeep runs on one direct connection
+  of its own, so the lease pool holds 37 connections and a process opens at most 130. Another
+  part of the server can want a rebuild of a named table's HNSW indexes (`store.WantIndexUpkeep`)
+  and read the table's clean horizon (`store.IndexUpkeepCleanHorizon`): each rebuild records the
+  snapshot xmin it read before its `REINDEX`, and a wanted table's rebuilds take turns with a due
+  cycle's until that cycle has been due for half `_CYCLE_DEADLINE`, and only while the last
+  recorded durations of the wanted rebuild and of the cycle's statements left show room before
+  `_CYCLE_DEADLINE`: while one of them has none, the cycle goes first. Every server process records
+  once a minute which tables its own setting names, and a pass resets the option of a table, and
+  forgets it, only once no server has stamped it for 10 minutes, so while a roll that changes the
+  setting runs servers of the old setting beside servers of the new, neither undoes the other.
+time: 2026-12-17T14:01:01Z
+custom:
+  Issue: INFRA-8789

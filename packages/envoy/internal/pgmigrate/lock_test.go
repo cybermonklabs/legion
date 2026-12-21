@@ -2953,7 +2953,7 @@ func TestAPreCutReadingIsBoundedByTheCut(t *testing.T) {
 				<-ctx.Done()
 				return nil, nil, context.Canceled
 			}
-			w := startWatch(context.Background(), fake, interval, dial, 1, deadline, true)
+			w := startWatch(context.Background(), fake, interval, dial, 1, deadline, true, nil, "")
 			// stop ends the watch's context before it lets the cutting dial return, so the dial ends
 			// on the stop and not on its own bound, and a test that fails early still ends the watch.
 			var release sync.Once
@@ -3034,7 +3034,7 @@ func TestAPreCutReadingIsBoundedByTheCut(t *testing.T) {
 			budget   = 1 * time.Second
 		)
 		deadline := start.Add(budget)
-		w := startWatch(ctx, fake, interval, dial, 1, deadline, true)
+		w := startWatch(ctx, fake, interval, dial, 1, deadline, true, nil, "")
 		defer w.stop()
 		fake.AwaitArmedAt(t, "the first pre-D watch tick", start.Add(interval))
 		// The watch arms the cut after arming its first tick timer. A move between
@@ -3232,7 +3232,7 @@ func TestAStopDuringACuttingReadingKeepsItsCancel(t *testing.T) {
 		start := time.Unix(0, 0).UTC()
 		fake := clocktest.New(start)
 		deadline := start.Add(time.Second)
-		w := startWatch(ctx, fake, 200*time.Millisecond, dial, pid, deadline, true)
+		w := startWatch(ctx, fake, 200*time.Millisecond, dial, pid, deadline, true, nil, "")
 		running.Store(w)
 		defer w.stop()
 		fake.AwaitArmedAt(t, fmt.Sprintf("attempt %d's cut", attempt), deadline)
@@ -3415,7 +3415,7 @@ func TestAStopEndsACuttingReadingTakenAfterTheBackendWasSignalled(t *testing.T) 
 	fake := clocktest.New(start)
 	cut := start.Add(time.Second)
 	var signallingBounds atomic.Int32
-	w := startWatch(ctx, fake, 200*time.Millisecond, dial, pid, cut, true, withSignallingBound(func() time.Duration {
+	w := startWatch(ctx, fake, 200*time.Millisecond, dial, pid, cut, true, nil, "", withSignallingBound(func() time.Duration {
 		if signallingBounds.Add(1) > 1 {
 			return deadlineCancelTimeout
 		}
@@ -3453,6 +3453,125 @@ func TestAStopEndsACuttingReadingTakenAfterTheBackendWasSignalled(t *testing.T) 
 	}
 	if wait == nil || wait.Object != "t" || wait.Mode != "AccessExclusiveLock" {
 		t.Errorf("wait = %+v, want AccessExclusiveLock on t, the wait the first cutting reading read", wait)
+	}
+}
+
+// A watch with a GiveWay sends no give-way once a cutting reading's row has said the waiter was
+// signalled. From then the waiter's statement is ending with 57014, so a maintenance backend the
+// give-way cancelled would free nothing; and a cutting reading taken then runs on the watch's own
+// context (#10302's rule), where the stop could end a give-way whose rows are the only record of
+// whom it signalled. Here the watch runs through an attempt's cut with a GiveWay set: the first
+// cutting reading sends the give-way, then the cut's query, which signals the waiter; the test
+// then lets the next cutting reading run, and that reading must send the cut's query alone. The
+// watch is stopped as that query starts, as in
+// TestAStopEndsACuttingReadingTakenAfterTheBackendWasSignalled: the reading runs on the watch's own
+// context with its one-second bound, which a loaded database could outlast, and a give-way it sent
+// has been counted by then.
+//
+// The first cutting reading's give-way is the test's control that the give-way is live in a cut,
+// and the second cutting reading must start, or the test fails rather than pass on a reading that
+// never came. No maintenance backend exists, so the give-way signals nobody.
+//
+// Control: drop `!(cancels && backendSignalled)` from the watch's give-way condition, and the
+// second cutting reading sends the give-way before the cut's query.
+func TestAGiveWayIsNotSentOnceACuttingReadingHasSignalledTheWaiter(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	url := testpg.URL(t)
+	pid, blockedErr := waitBehindAReader(t, ctx, url)
+
+	config, err := pgx.ParseConfig(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.DefaultQueryExecMode = pgx.QueryExecModeExec
+	// signalled is set as the first cutting reading's query returns; the give-ways sent before and
+	// after it are counted apart.
+	var running atomic.Pointer[watch]
+	var signalled atomic.Bool
+	var cuttingReadings, giveWaysBefore, giveWaysAfter atomic.Int32
+	firstEnded := make(chan error, 1)
+	secondEnded := make(chan error, 1)
+	config.Tracer = &watchQueryTracer{
+		onStart: func(sql string) {
+			switch sql {
+			case giveWayQuery:
+				if signalled.Load() {
+					giveWaysAfter.Add(1)
+				} else {
+					giveWaysBefore.Add(1)
+				}
+			case cancelWaitQuery:
+				if cuttingReadings.Add(1) == 2 {
+					running.Load().cancel()
+				}
+			}
+		},
+		onEnd: func(sql string, err error) {
+			if sql != cancelWaitQuery {
+				return
+			}
+			switch cuttingReadings.Load() {
+			case 1:
+				signalled.Store(true)
+				firstEnded <- err
+			case 2:
+				secondEnded <- err
+			}
+		},
+	}
+	dial := handedConnections(t, ctx, config)
+	var gave atomic.Int32
+	giveWay := &GiveWay{Namespace: 1, Key: 2, ApplicationPrefix: "dispatch-maintenance:", Gave: func(GaveWay) { gave.Add(1) }}
+	start := time.Unix(0, 0).UTC()
+	fake := clocktest.New(start)
+	cut := start.Add(time.Second)
+	// As in TestAStopEndsACuttingReadingTakenAfterTheBackendWasSignalled, the first cutting reading
+	// is bounded by the test's give-up, so a loaded database still gives it its row.
+	var signallingBounds atomic.Int32
+	w := startWatch(ctx, fake, 200*time.Millisecond, dial, pid, cut, true, giveWay, "a migration", withSignallingBound(func() time.Duration {
+		if signallingBounds.Add(1) > 1 {
+			return deadlineCancelTimeout
+		}
+		if end, bounded := testwait.GiveUpAt(t); bounded {
+			return time.Until(end)
+		}
+		return 1<<63 - 1
+	}))
+	running.Store(w)
+	defer w.stop()
+	fake.AwaitArmedAt(t, "the attempt's cut", cut)
+	fake.Advance(time.Second)
+	if err := testwait.Receive(t, "the first cutting reading to end", firstEnded); err != nil {
+		t.Fatalf("the first cutting reading ended with %v, want its row", err)
+	}
+	err = testwait.Receive(t, "the blocked statement to be cancelled by the first cutting reading", blockedErr)
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != queryCanceled {
+		t.Fatalf("the blocked statement ended with %v, want SQLSTATE %s", err, queryCanceled)
+	}
+	fake.AwaitArmedAt(t, "the second cutting reading's tick", cut.Add(deadlineInterval))
+	fake.Advance(deadlineInterval)
+	// The stop ended the second reading as its query started, so it reads nothing; the watch records
+	// no error for a reading the stop ends after the backend was signalled.
+	if err := testwait.Receive(t, "the second cutting reading to end", secondEnded); err != nil && !errors.Is(err, pgx.ErrNoRows) && !errors.Is(err, context.Canceled) {
+		t.Fatalf("the second cutting reading ended with %v, want its read of the wait or the stop's cancel", err)
+	}
+	_, cancelled, watchErr := w.stop()
+	if watchErr != nil {
+		t.Errorf("the stop returned the watch error %v, want none", watchErr)
+	}
+	if !cancelled {
+		t.Errorf("the watch reports no cancel, want one: the first cutting reading signalled the waiter")
+	}
+	if n := giveWaysBefore.Load(); n == 0 {
+		t.Errorf("the watch sent no give-way before the waiter was signalled, want at least one: the give-way is not live in a cut, so this test says nothing")
+	}
+	if n := giveWaysAfter.Load(); n != 0 {
+		t.Errorf("the watch sent %d give-ways after a cutting reading's row said the waiter was signalled, want none: the waiter's statement is ending, so a give-way then frees nothing", n)
+	}
+	if n := gave.Load(); n != 0 {
+		t.Errorf("the give-way told of %d backends, want none: no maintenance backend exists", n)
 	}
 }
 
@@ -3517,7 +3636,7 @@ func TestACuttingReadingAfterAFailedOneKeepsItsScanPastTheStop(t *testing.T) {
 	start := time.Unix(0, 0).UTC()
 	fake := clocktest.New(start)
 	cut := start.Add(time.Second)
-	w := startWatch(ctx, fake, 2*time.Second, dial, pid, cut, true)
+	w := startWatch(ctx, fake, 2*time.Second, dial, pid, cut, true, nil, "")
 	running.Store(w)
 	defer w.stop()
 	fake.AwaitArmedAt(t, "the attempt's cut", cut)
@@ -3569,7 +3688,7 @@ func TestAWatchDialsNothingOnceStopped(t *testing.T) {
 				<-ctx.Done()
 				return nil, nil, ctx.Err()
 			}
-			w := startWatch(context.Background(), fake, interval, dial, 1, time.Time{}, false)
+			w := startWatch(context.Background(), fake, interval, dial, 1, time.Time{}, false, nil, "")
 			defer w.stop()
 			fake.AwaitArmedAt(t, "the watch's first tick", start.Add(interval))
 			fake.Advance(interval)

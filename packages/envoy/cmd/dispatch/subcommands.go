@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
+	"github.com/sjawhar/envoy/internal/dispatch/indexupkeep"
 	"github.com/sjawhar/envoy/internal/dispatch/openapifiles"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
@@ -84,6 +85,7 @@ var subcommands = []subcommand{
 	{"census", func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 		return census(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
+	{"database-gauge", databaseGauge},
 	{"versions", func(ctx context.Context, _ []string, env settingValues, stdout, stderr io.Writer) int {
 		return versions(ctx, env.get("DATABASE_URL"), stdout, stderr)
 	}},
@@ -333,14 +335,18 @@ func openMigrated(ctx context.Context, label, databaseURL string, out io.Writer)
 // current schema, and installs no block schema. backfill-files and keyword-versions-restore open
 // their database here: the one moves file bytes and the other writes keyword versions' vectors,
 // and neither parses a document, so the store's types are nothing they read, and a store whose
-// types this build cannot install is no reason for them to refuse. It reports each failure on out
-// under the subcommand's label. The caller closes the returned store's pool.
+// types this build cannot install is no reason for them to refuse. It opens the store with the
+// boot's give-way (giveWayOption), so a migration it runs cancels a maintenance statement that
+// blocks it (R10), and binds the give-ways to the store once the migrations have run, as the boot
+// does. It reports each failure on out under the subcommand's label. The caller closes the
+// returned store's pool.
 func openMigratedWithoutBlockSchema(ctx context.Context, label, databaseURL string, out io.Writer) (*store.Store, bool) {
 	if strings.TrimSpace(databaseURL) == "" {
 		fmt.Fprintln(out, label+": DATABASE_URL is required")
 		return nil, false
 	}
-	database, err := store.Open(ctx, databaseURL)
+	var giveWays indexupkeep.GiveWays
+	database, err := store.Open(ctx, databaseURL, giveWayOption(&giveWays))
 	if err != nil {
 		fmt.Fprintf(out, "%s: open database: %v\n", label, err)
 		return nil, false
@@ -350,6 +356,7 @@ func openMigratedWithoutBlockSchema(ctx context.Context, label, databaseURL stri
 		database.Pool.Close()
 		return nil, false
 	}
+	giveWays.Bind(database)
 	return database, true
 }
 

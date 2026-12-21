@@ -137,8 +137,7 @@ func (s *Store) BuildMeaningVectorIndexes(ctx context.Context) (built []string, 
 	if len(missing) != 0 {
 		slog.Info("dispatch: meaning vector partitions awaiting indexes", "partitions", missing)
 	}
-	locking := s.locking
-	locking.WatchConn = s.searchIndexWatchConn
+	locking := s.IndexBuildLocking()
 	for _, part := range partitions {
 		name := part + "_hnsw"
 		result, err := s.createMeaningVectorIndex(ctx, pooled, locking, part, name)
@@ -189,8 +188,15 @@ func (s *Store) createMeaningVectorIndex(ctx context.Context, pooled *pgxpool.Co
 	}
 	start := time.Now()
 	slog.Info("dispatch: building a meaning vector index", "index", name, "leftover", state == searchIndexLeftover)
-	outlived, err := s.buildOutlivingContext(ctx, pooled, name, table, func(sent func()) error {
-		return locking.ExecIndexBuildOutlivingCancel(ctx, conn, build, nil, sent)
+	var outlived bool
+	// A build that meets a maintenance rebuild in a deadlock is tried again, so its watch gives way
+	// (pgmigrate.DeadlockWithMaintenanceError); a build left to outlive ctx ends the retries.
+	err = locking.RetryMaintenanceDeadlocks(ctx, build.Name, func(ctx context.Context) error {
+		var err error
+		outlived, err = s.buildOutlivingContext(ctx, pooled, name, table, func(sent func()) error {
+			return locking.ExecIndexBuildOutlivingCancel(ctx, conn, build, nil, sent)
+		})
+		return err
 	})
 	if err != nil {
 		return meaningVectorIndexResult{outlived: outlived}, fmt.Errorf("build meaning vector index %s: %w", name, err)

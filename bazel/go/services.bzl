@@ -60,6 +60,15 @@ SERVICES = {
         },
         data = [],
     ),
+    # The server that keeps its dynamic shared memory in /dev/shm (//bazel/postgres:server_posix_dsm),
+    # for the index upkeep's shared-memory refusal cases.
+    "postgres_posix_dsm": struct(
+        label = "//bazel/postgres:server_posix_dsm",
+        env = {
+            "DISPATCH_POSIX_DSM_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_posix_dsm",
+        },
+        data = [],
+    ),
     # nats-server 2.15.4 with no JetStream and no users, as CI's jobs run their NATS service for the
     # Bun suites that read LEGION_TEST_NATS_URL (bazel/nats/nats_server.sh): its client URL, and
     # its monitoring endpoint's base URL, the pair a test that reads one reads beside the other

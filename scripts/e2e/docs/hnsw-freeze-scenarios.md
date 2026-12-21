@@ -20,7 +20,7 @@ Start that scratch server with `autovacuum_freeze_max_age=50010000` and `autovac
 The resulting production threshold is 10000, so the proof exercises the real subtraction of 50000000 without consuming 150 million transaction IDs or changing a production flag.
 No threshold override is set in cases a–e and g.
 Case f sets an absolute threshold above every table's age.
-Allow at least two full-size Dispatch processes plus the proof's clients in `max_connections`; 1055 also supports the named Go tests.
+Allow at least two full-size Dispatch processes plus the proof's clients in `max_connections`; 1071 also supports the named Go tests.
 Use disk-backed PostgreSQL storage; the two slowed-autovacuum cases each build about 4000 heap pages and their HNSW index.
 
 The driver runs `Migrate` followed by `BuildSearchIndexes` on each empty scenario database before the harness creates controlled fixtures, locks or snapshots.
@@ -29,7 +29,7 @@ Case e then holds one repeatable-read snapshot across both freeze passes.
 
 The cases check:
 
-- a: two HNSW heaps and one plain heap, each with live rows and dead row versions committed before the pass, including two indexes on one HNSW heap: the HNSW heaps freeze with zero index scans, and each one's catalog `relfrozenxid` equals the removable cutoff its run line names; the plain heap does not change.
+- a: two HNSW heaps and one plain heap, each with live rows and dead row versions committed before the pass, including two indexes on one HNSW heap: each heap freezes with zero index scans, the plain heap too since the freeze covers every relation it may vacuum ([`hnsw-freeze-all.sh`](hnsw-freeze-all.md)), and each one's catalog `relfrozenxid` equals the removable cutoff its run line names.
   The live rows matter: only tuples that survive pruning can hold a vacuum without `FREEZE` short of the cutoff.
   The case takes a checkpoint before it creates its tables and refuses a run in which another checkpoint is performed before the pass (predicate `checkpoint`): PostgreSQL also freezes a page without `FREEZE` when the vacuum writes its first full-page image after a checkpoint, so only then does the no-`FREEZE` wrong build fail.
 

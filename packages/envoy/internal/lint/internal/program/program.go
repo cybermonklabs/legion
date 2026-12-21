@@ -452,8 +452,9 @@ type Literal struct {
 }
 
 // RuntimeWrite is one write whose table is built at run time: its verb ("insert into", "delete
-// from", "update"), the expression its table is named by, and the text after that table, each
-// runtime part of it written as {expression}. At is the line of the write's head.
+// from", "update"), its table - the expression that names it, after the schema the statement
+// qualifies it by where it names one (`public.name`, `schema.name`) - and the text after that
+// table, each runtime part of it written as {expression}. At is the line of the write's head.
 type RuntimeWrite struct {
 	At    Pos
 	Verb  string

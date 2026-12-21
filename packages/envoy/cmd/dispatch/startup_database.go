@@ -18,20 +18,23 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
+	"github.com/sjawhar/envoy/internal/dispatch/indexupkeep"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
 // openServerStore opens the server's database (store.Open), applying any test-only pool options
 // boot carries: DISPATCH_TEST_POOL_BUDGET (store.WithPoolBudget), whose scaled pool sizes
 // (store.PoolSizes) it logs so a test can read them, and DISPATCH_TEST_POOL_IDLE
-// (store.WithMaxConnIdleTime). When neither is set it passes no options and keeps production's
-// pool sizes and DATABASE_URL's idle time and health-check period, else pgxpool's 30m and 1m.
-func openServerStore(ctx context.Context, boot bootConfig) (*store.Store, error) {
+// (store.WithMaxConnIdleTime), and then extra. When neither is set and extra is empty it passes
+// no options and keeps production's pool sizes and DATABASE_URL's idle time and health-check
+// period, else pgxpool's 30m and 1m.
+func openServerStore(ctx context.Context, boot bootConfig, extra ...store.OpenOption) (*store.Store, error) {
 	var opts []store.OpenOption
 	if boot.PoolBudget > 0 {
 		opts = append(opts, store.WithPoolBudget(boot.PoolBudget))
@@ -39,6 +42,7 @@ func openServerStore(ctx context.Context, boot bootConfig) (*store.Store, error)
 	if boot.PoolIdle > 0 {
 		opts = append(opts, store.WithMaxConnIdleTime(boot.PoolIdle))
 	}
+	opts = append(opts, extra...)
 	database, err := store.Open(ctx, boot.DatabaseURL, opts...)
 	if err != nil {
 		return nil, err
@@ -52,9 +56,28 @@ func openServerStore(ctx context.Context, boot bootConfig) (*store.Store, error)
 	return database, nil
 }
 
+// giveWayOption is the give-way every lock watch runs on a store this binary opens to migrate: a
+// migration and the server's own index builds each cancel a blocker that holds the index upkeep's
+// key (indexupkeep.KeyNamespace, key 0) and names itself a maintenance backend
+// (store.MaintenanceApplicationPrefix), and tell gave. The boot's store (openStore) and a DB
+// subcommand's (openMigratedWithoutBlockSchema) both take it.
+func giveWayOption(gave *indexupkeep.GiveWays) store.OpenOption {
+	return store.WithGiveWay(pgmigrate.GiveWay{
+		Namespace: indexupkeep.KeyNamespace, Key: 0,
+		ApplicationPrefix: store.MaintenanceApplicationPrefix,
+		Gave:              gave.Gave,
+	})
+}
+
+// openStore opens the server's store (openServerStore) with the give-way (giveWayOption), which
+// tells startup.giveWays.
+func (startup *startupState) openStore() (*store.Store, error) {
+	return openServerStore(startup.ctx, startup.boot, giveWayOption(&startup.giveWays))
+}
+
 func (startup *startupState) openDatabase() {
 	ctx, boot, appCfg := startup.ctx, startup.boot, startup.appCfg
-	database, err := openServerStore(ctx, boot)
+	database, err := startup.openStore()
 	if err != nil {
 		slog.Error("dispatch: open database", "error", err)
 		os.Exit(1)
@@ -64,6 +87,9 @@ func (startup *startupState) openDatabase() {
 		slog.Error("dispatch: migrate database", "error", explainMigrateError(err))
 		os.Exit(1)
 	}
+	// A give-way the migrations' lock watch heard was logged at once; it is recorded now, against
+	// the record the migrations have made sure of, and every later one as it is heard.
+	startup.giveWays.Bind(database)
 	// Every process reads display trees, even when its fill is disabled. Record its build before
 	// it serves or starts retention; otherwise a peer could delete trees it still reads.
 	if err := texttreefill.RecordBuild(ctx, database.Pool, buildCommit); err != nil {

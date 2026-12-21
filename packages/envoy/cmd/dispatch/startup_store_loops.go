@@ -2,11 +2,13 @@ package main
 
 import (
 	"log/slog"
+	"os"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
+	"github.com/sjawhar/envoy/internal/dispatch/indexupkeep"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
@@ -215,6 +217,9 @@ func (startup *startupState) startStoreLoops() {
 	// Timer that stays.
 	go (&hnswfreeze.Worker{Pool: database.Pool, Threshold: boot.HNSWFreezeThreshold,
 		Every: boot.HNSWFreezeInterval}).Run(ctx, leases.hnswFreeze)
+	// The index upkeep's leased pass, every minute from a tick at start; its maintenance statements
+	// run on the one counted direct connection its Upkeep owns.
+	startup.startIndexUpkeep()
 	// Each document's edit notice goes once its quiet window after a person's last
 	// settled version ends, as one artifact.human_edited event; the window is a row, so a notice
 	// still pending when this process stops is sent by the next sweep of either process. The sweep
@@ -252,6 +257,24 @@ func (startup *startupState) startStoreLoops() {
 	// reopens during a roll are withdrawn or restored every interval after the boot's own pass.
 	// Timer that stays.
 	go api.RunIssueAskRepair(ctx, appCtx.APIDeps(), issueAskRepairLeases)
+}
+
+// startIndexUpkeep builds the process's one Upkeep (indexupkeep.New) from boot's index upkeep
+// settings and gauge, which owns the one maintenance connection store.IndexUpkeepConnections
+// counts, and runs its leased loop under its own reservation of the lease pool. With no gauge it
+// starts no rebuild, and its first pass says so. resolveBootConfig has already refused every
+// setting New refuses, so a refusal here is a wiring mistake, and the boot ends on it as on a
+// refused setting.
+func (startup *startupState) startIndexUpkeep() {
+	boot := startup.boot
+	upkeep, err := indexupkeep.New(indexupkeep.Options{Store: startup.database, Gauge: boot.DatabaseGauge,
+		GaugeConfig: boot.DatabaseGaugeConfig, Config: boot.IndexUpkeep})
+	if err != nil {
+		slog.Error("dispatch: build the index upkeep", "error", err)
+		os.Exit(1)
+	}
+	// Timer that stays.
+	go upkeep.Run(startup.ctx, startup.leases.indexUpkeep)
 }
 
 // decisionsStepInterval is the pause startStoreLoops gives the decisions step between ticks:

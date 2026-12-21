@@ -1,0 +1,26 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "dbgauge",
+    srcs = [
+        "cloudsql.go",
+        "fixed.go",
+        "gauge.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/dbgauge",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "dbgauge_test",
+    srcs = [
+        "cloudsql_test.go",
+        "fixed_test.go",
+        "gauge_test.go",
+    ],
+    embed = [":dbgauge"],
+    deps = [
+        "//packages/envoy/internal/dispatch/dbgauge/dbgaugetest",
+        "//packages/envoy/internal/dispatch/indexupkeep",
+    ],
+)

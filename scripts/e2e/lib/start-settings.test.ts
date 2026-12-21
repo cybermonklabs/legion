@@ -2300,16 +2300,16 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "checkpoint's callers (hnsw-freeze.sh:80, :123, :132, :152, :167, :209) pass closed evidence files (stage records, identities, hashes and proof results) and their names. checkpoint constructs name from cf-$mode and that evidence name (:41), then launches RT_STORE put with only PATH and TMPDIR in its environment (:44). The $1 and $name words are file/name inputs, not shell source or secret-named settings; these exceptions cover only that forwarding site.",
+        why: "checkpoint's callers pass closed evidence files and their names: proof-stages.sh's own stage records and binary hashes (:58, :101), and the source identities, wrong-build identities, control evidence, judge-controls summary and verdict of hnsw-freeze.sh (:44, :60, :77, :142) and index-upkeep.sh (:91, :123, :140, :149, :225, :240, :281). checkpoint builds name from cf-$mode and that evidence name (proof-stages.sh:19), then runs RT_STORE put with only PATH and TMPDIR in its environment (:22). The $1 and $name words are file and name inputs, not shell source or secret-named settings; these exceptions cover only that forwarding site.",
         refused: [
-          'scripts/e2e/lib/hnsw-freeze.sh:44: ""$1"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
-          'scripts/e2e/lib/hnsw-freeze.sh:44: ""$name"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
+          'scripts/e2e/lib/proof-stages.sh:22: ""$1"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
+          'scripts/e2e/lib/proof-stages.sh:22: ""$name"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
         ],
       },
       {
-        why: "run_stage shifts its label and log (hnsw-freeze.sh:70) before forwarding the remaining arguments (:72). Its inspected callers run go build/clean, rm, freeze-test, or the local fetch_baseline/archive_baseline functions (:97-101, :129-130, :147-163, :195-203). Those literal commands take build options, scratch/evidence paths, proof modes and commit identities, not secret-named settings; DATABASE_URL stays in the environment. This exception covers the forwarding site, not arbitrary shell programs.",
+        why: "run_stage shifts its label and log (proof-stages.sh:48) before running the remaining arguments (:50). Its callers run go clean and rm in cleanup (:75-79), go build (:98-99), the local fetch_baseline and archive_baseline functions (hnsw-freeze.sh:128-130, index-upkeep.sh:249-251), bash with the committed lib/index-upkeep-judge-controls.sh and an output directory (index-upkeep.sh:138-139), and the built freeze-test and upkeep-test drivers with their modes, paths, cases, sizes and pgvector version (hnsw-freeze.sh:58-59, :71-73, :89-91, :107-109, :133-136; index-upkeep.sh:117-119, :144-148, :221, :237-239, :271-273). Those commands take build options, scratch and evidence paths, proof settings and commit identities, not secret-named settings; DATABASE_URL stays in the environment. The shell among them runs that committed script, not text a caller gives. This exception covers the forwarding site, not arbitrary shell programs.",
         refused: [
-          'scripts/e2e/lib/hnsw-freeze.sh:72: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
+          'scripts/e2e/lib/proof-stages.sh:50: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
         ],
       },
       {

@@ -13,9 +13,9 @@ load(":checkout_builds.bzl", "dispatch_checkout_builds")  # keep
 # gazelle:build_tags taskprogressroll
 # gazelle:build_tags twobuild
 
-# The rows whose bound is on time, and the HNSW freeze rows, which need the PostgreSQL server's
-# transaction-ID counter and snapshot horizon to themselves: dispatch_alone_test runs them with
-# nothing beside them.
+# The rows whose bound is on time, and the HNSW freeze rows and the index upkeep's near-limit row,
+# which need the PostgreSQL server's transaction-ID counter and snapshot horizon to themselves:
+# dispatch_alone_test runs them with nothing beside them.
 # keep
 ALONE = [
     "TestAProcessReportsASilentNATSCutWithinSeconds",
@@ -25,12 +25,17 @@ ALONE = [
     "TestHNSWFreezeLetsPostgresCancelOrdinaryAutovacuum",
     "TestHNSWFreezeReportsTheOldSnapshotCutoffAndUnchangedXID",
     "TestHNSWFreezeRunsOneVacuumAcrossTwoServerProcesses",
-    "TestHNSWFreezeSkipsIndexesAndNonHNSWHeaps",
+    "TestHNSWFreezeSkipsIndexCleanupAndFreezesEveryTable",
     "TestHealthzAnswersWhilePostgresAndTheBucketBothStopAnswering",
     "TestHealthzAnswersWhilePostgresStopsAnswering",
+    "TestIndexUpkeepCancelsARebuildNearTheFreezeLimit",
+    "TestIndexUpkeepCancelsARebuildNearTheFreezeLimitWhateverTheDatabasesStartingAge",
     "TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument",
     "TestSIGTERMWithOpenStreamsExitsPromptlyAndSettlesTheOwedDocument",
     "TestTheFirstFreezePassNamesEveryHNSWTableAndItsAge",
+    "TestTheFreezeCoversEveryTableItMayVacuumButNoSharedCatalog",
+    "TestTheFreezeJudgesATableByItsToastAge",
+    "TestTheOldestRelationLineFollowsThePass",
 ]
 
 # The rows that run builds of envoy-dispatch no go_binary stands for, which :checkout_builds makes
@@ -42,6 +47,16 @@ ALONE = [
 CHECKOUT_BUILDS = [
     "TestAnOlderBuildServesOverANewerStoreSchema",
     "TestLegionObservationsProcess",
+]
+
+# The index upkeep's shared-memory rows (index_upkeep_test.go), whose parallel build's segment only
+# a server that keeps its dynamic shared memory in /dev/shm refuses: dispatch_posix_dsm_test runs
+# them on that server.
+# keep
+POSIX_DSM = [
+    "TestACycleCopyWhoseBuildSegmentTheServerCannotHoldIsAPrerequisiteFailure",
+    "TestACycleCopyWhoseBuildSegmentTheServerHoldsIsAdmitted",
+    "TestIndexUpkeepRetriesARebuildWhoseSharedMemoryIsRefused",
 ]
 
 # The whole-process merge bot proofs (merge_bot_runtime_test.go, merge_bot_results_runtime_test.go,
@@ -183,6 +198,7 @@ go_library(
         "//packages/envoy/internal/dispatch/cireconcile",
         "//packages/envoy/internal/dispatch/config",
         "//packages/envoy/internal/dispatch/dashboard",
+        "//packages/envoy/internal/dispatch/dbgauge",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/deliveryaudit",
         "//packages/envoy/internal/dispatch/docs",
@@ -199,6 +215,8 @@ go_library(
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/hnswfreeze",
         "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/indexupkeep",
+        "//packages/envoy/internal/dispatch/indexupkeep/namedtables",
         "//packages/envoy/internal/dispatch/issuerecords",
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/legion/statetoken",
@@ -238,6 +256,7 @@ go_library(
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/pglisten",
+        "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/principal",
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/roles",
@@ -403,11 +422,11 @@ go_test(
     # here. Gazelle keeps the glob (keep) and still writes deps.
     srcs = glob(["*_test.go"]),  # keep
     # The skip takes the rows dispatch_alone_test, dispatch_checkout_builds_test,
-    # dispatch_merge_bot_runtime_test and event_store_containers_test run, all untagged, so a
-    # tagged run's --test_filter still selects its tag's rows.
+    # dispatch_merge_bot_runtime_test, dispatch_posix_dsm_test and event_store_containers_test run,
+    # all untagged, so a tagged run's --test_filter still selects its tag's rows.
     args = [
         "-test.skip",
-        anchored(ALONE + CHECKOUT_BUILDS + MERGE_BOT_RUNTIME + TEXTSEARCH_REFUSALS + MEASUREMENTS + EVENT_STORE),
+        anchored(ALONE + CHECKOUT_BUILDS + MERGE_BOT_RUNTIME + POSIX_DSM + TEXTSEARCH_REFUSALS + MEASUREMENTS + EVENT_STORE),
     ],  # keep
     data = _DISPATCH_TEST_DATA,  # keep
     deadline = 3600,  # keep
@@ -453,6 +472,8 @@ go_test(
         "//packages/envoy/internal/dispatch/brokertokens",
         "//packages/envoy/internal/dispatch/cireconcile",
         "//packages/envoy/internal/dispatch/config",
+        "//packages/envoy/internal/dispatch/dbgauge",
+        "//packages/envoy/internal/dispatch/dbgauge/dbgaugetest",
         "//packages/envoy/internal/dispatch/decisionread",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/deliveryrank",
@@ -472,8 +493,12 @@ go_test(
         "//packages/envoy/internal/dispatch/graphcensus",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/graphstore/graphstoretest",
+        "//packages/envoy/internal/dispatch/hnswfreeze",
         "//packages/envoy/internal/dispatch/hnswfreeze/freezetest",
         "//packages/envoy/internal/dispatch/horizontest",
+        "//packages/envoy/internal/dispatch/indexupkeep",
+        "//packages/envoy/internal/dispatch/indexupkeep/namedtables",
+        "//packages/envoy/internal/dispatch/indexupkeep/upkeeptest",
         "//packages/envoy/internal/dispatch/itemblocks",
         "//packages/envoy/internal/dispatch/legion/legiontest",
         "//packages/envoy/internal/dispatch/legionfacts",
@@ -602,6 +627,26 @@ go_test_part(
     ],
     deadline = 600,
     tags = ["exclusive"],
+    tools = ["source_tree_git"],
+)
+
+# POSIX_DSM, on the Postgres server that keeps its dynamic shared memory in /dev/shm
+# (DISPATCH_POSIX_DSM_DATABASE_URL, which the env names as storetest's server) in place of
+# dispatch_test's, with dispatch_test's declared binaries, in the sandbox.
+# keep
+go_test_part(
+    name = "dispatch_posix_dsm_test",
+    of = "dispatch_test",
+    args = [
+        "-test.run",
+        anchored(POSIX_DSM),
+    ],
+    deadline = 600,
+    env = {
+        "DISPATCH_TEST_DATABASE_URL_FROM": "DISPATCH_POSIX_DSM_DATABASE_URL",
+        "ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES),
+    },
+    services = ["postgres_posix_dsm"],
     tools = ["source_tree_git"],
 )
 

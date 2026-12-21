@@ -2,6 +2,7 @@ load("//bazel:controls.bzl", "control_inventory_test", "ts_control_test")
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "harness_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test")
 
 # Job test-x86_64: the Stage 1 live proof (`bash scripts/e2e/stage1-skeleton.sh`). It builds the
 # daemon's legion with the host go, checks its vcs stamp against the checkout's HEAD and boots it on
@@ -88,6 +89,23 @@ harness_test(
         "e2e/github_mix.py",
         "e2e/test_github_mix.py",
     ],
+)
+
+# Job test-x86_64: the ported copy harness's unittest module (`bash
+# scripts/index-upkeep-copy-ported.test.sh`): the generator at seed 8789 reproduces the committed
+# statistics, a copy that differs fails the comparison, the writer's classes sum to its offered
+# rate, its scheduler offers each statement at its rate, and the rate check fails a shortfall or a
+# failed statement. It needs numpy, which no runner's Python is held to, so the declared uv (x86_64
+# alone) fetches the copy's builds Jobs' Python 3.14.7 and numpy 2.5.5: requires-network.
+tool_harness_test(
+    name = "index_upkeep_copy_ported_test",
+    src = "index-upkeep-copy-ported.test.sh",
+    data = glob(["e2e/index-upkeep-copy/**"]),
+    tags = [
+        "requires-network",
+        "x86_64",
+    ],
+    tools = ["uv"],
 )
 
 # Job test-arm64: the red-at-base tool's test (`bash scripts/red-at-base.test.sh`). The tool builds

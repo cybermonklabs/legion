@@ -1,0 +1,14 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "vacuumreport",
+    srcs = ["report.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/vacuumreport",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "vacuumreport_test",
+    srcs = ["report_test.go"],
+    embed = [":vacuumreport"],
+)

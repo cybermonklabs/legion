@@ -1,0 +1,10 @@
+{
+  "check": "cf-production",
+  "table": "public.embeddings",
+  "release": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
+  "deploy_at": "2026-12-22T00:30:00Z",
+  "from": "2026-12-22T00:30:00Z",
+  "cycle_due_at": "2026-12-23T01:50:00Z",
+  "watch_interval": "12s",
+  "collected_at": "2026-12-23T04:50:00Z"
+}

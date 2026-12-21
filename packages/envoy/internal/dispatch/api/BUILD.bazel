@@ -774,6 +774,7 @@ go_library(
         "search_opened_hits.go",
         "search_origins.go",
         "search_pipeline.go",
+        "search_plan.go",
         "search_record.go",
         "search_records_read.go",
         "search_records_sweep.go",

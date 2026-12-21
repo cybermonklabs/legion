@@ -2,12 +2,16 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "hnswfreeze",
-    srcs = ["freeze.go"],
+    srcs = [
+        "freeze.go",
+        "population.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/hnswfreeze",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/vacuumreport",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
@@ -16,12 +20,17 @@ go_library(
 
 go_test(
     name = "hnswfreeze_test",
-    srcs = ["freeze_test.go"],
+    srcs = [
+        "freeze_all_test.go",
+        "freeze_test.go",
+        "population_test.go",
+    ],
     embed = [":hnswfreeze"],
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
     deps = [
         "//packages/envoy/internal/dispatch/horizontest",
+        "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testwait",

@@ -3,7 +3,7 @@
 // per window of an item's neighbouring blocks (Windows), embedded after commit through
 // embedqueue's durable retry queue, and one query vector per search request that asks for it.
 // A local harness embeds at neither place: DevClient hashes words into a vector and calls
-// nothing.
+// nothing, and a test process's FileClient answers from a file of vectors.
 package embed
 
 import (
@@ -132,7 +132,8 @@ type Embedder interface {
 // The places meaning search embeds at, as an embedder identity names them (IdentityPlace) and
 // as DISPATCH_EMBEDDER selects them: Cohere Embed v4 on AWS Bedrock or on Azure AI Foundry, and
 // the local harness's own embedder (DevClient), which DISPATCH_DEV_EMBEDDER builds and no
-// deployment runs.
+// deployment runs. A test process's FileClient, which DISPATCH_TEST_EMBEDDER_FILE builds, names
+// the dev place too.
 const (
 	PlaceBedrock = "bedrock"
 	PlaceAzure   = "azure"

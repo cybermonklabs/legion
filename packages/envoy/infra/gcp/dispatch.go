@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/netaddr"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/indexupkeep/namedtables"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/statetoken"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -129,10 +130,11 @@ const (
 
 // dispatchConnectionsPerPod is the most connections one app pod opens to Postgres: envoy-dispatch's
 // store.ConnectionsPerProcess (packages/envoy/internal/dispatch/store/pool.go), the sum of its
-// counted pools, permanent listeners and the direct HNSW freeze connection. The listener's and the front door's pods open none.
+// counted pools, permanent listeners and the direct HNSW freeze and index upkeep connections. The
+// listener's and the front door's pods open none.
 // TestDispatchConnectionsPerPodIsTheServers fails when a counted pool's size changes and this
 // does not.
-const dispatchConnectionsPerPod = 128
+const dispatchConnectionsPerPod = 130
 
 // Autopilot's bounds for the app pod's total request, the general-purpose compute class's for a pod
 // with pod anti-affinity, which every Dispatch pod carries, or with the safe-to-evict annotation,
@@ -361,6 +363,21 @@ type DispatchArgs struct {
 	// before Dispatch creates an issue. Leave it false until the setting's rollout prerequisites
 	// hold (packages/envoy/cmd/dispatch/settings_issue_create.go). False leaves the variable unset.
 	IssueCreateScope bool `pulumi:"issueCreateScope,optional"`
+	// DatabaseGauge, true, renders DISPATCH_DATABASE_GAUGE with the connection name of the Cloud
+	// SQL instance the app pod's cloud-sql-proxy sidecar connects to, the component's own or the
+	// one existingDatabaseInstance names: the instance whose free disk and busy cores Dispatch's
+	// index upkeep reads from Cloud Monitoring and the Cloud SQL Admin API before it starts a
+	// rebuild, as the server's Google identity, which then needs monitoring.timeSeries.list and
+	// cloudsql.instances.get. Unset or false renders nothing, and Dispatch starts no rebuild.
+	// Refused with clusterOnly.
+	DatabaseGauge *bool `pulumi:"databaseGauge,optional"`
+	// IndexUpkeepTables names the tables whose HNSW indexes Dispatch keeps up, each
+	// <schema>.<table> or <schema>.<prefix>*, as the catalog spells them, * only last, rendered
+	// comma-joined, in the order given, as DISPATCH_INDEX_UPKEEP_TABLES. Each entry is held to
+	// Dispatch's own reader of the setting (namedtables.Parse), so no pod renders a list its boot
+	// refuses, and an empty entry is refused too. Unset renders nothing, and Dispatch keeps up no
+	// table's indexes. Refused with clusterOnly.
+	IndexUpkeepTables []string `pulumi:"indexUpkeepTables,optional"`
 	// PublicOrigin is Dispatch's canonical address where the deployment serves it from an entrance
 	// of its own, such as a load balancer, which forwards to the app's Service <hostname> on 8766:
 	// the address a reader is sent back to, DISPATCH_SERVER_URL and the url output. It is an origin
@@ -1168,6 +1185,11 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 			return fmt.Sprintf("trustedProxyRanges[%d]", i), true
 		}
 	}
+	for i, table := range args.IndexUpkeepTables {
+		if bus.HoldsSeed(table) {
+			return fmt.Sprintf("indexUpkeepTables[%d]", i), true
+		}
+	}
 	if args.AzureFederationAudience != nil && bus.HoldsSeed(*args.AzureFederationAudience) {
 		return "azureFederationAudience", true
 	}
@@ -1299,6 +1321,10 @@ type Dispatch struct {
 // natsAudience is the audience of the projected token each pod presents to the NATS auth service,
 // and "" where both pods connect by the seed natsSeedSecret holds (newDispatchNATSCredential).
 // apiV1End is "" when its input is unset, where the component renders no end of /api/v1.
+// databaseGauge is whether the input of that name is true, where the app renders
+// DISPATCH_DATABASE_GAUGE with the connection name the proxy connects to (a Pulumi Input, and so
+// no field here); indexUpkeepTables is what DISPATCH_INDEX_UPKEEP_TABLES renders, empty where
+// nothing renders.
 // callerOwnsNetworkAdmissionAndSeedIam is the input of that name, where the network half registers
 // no Router, RouterNat or Connection. natsSeedGrantsByName and natsSeedGrantsByUID decide the NATS
 // seed's grants, once, for the database half and the pods' credential alike: by name where the
@@ -1322,6 +1348,8 @@ type dispatchSettings struct {
 	signInWorkspaceDomains                      []string
 	parentStatusRule                            bool
 	issueCreateScope                            bool
+	databaseGauge                               bool
+	indexUpkeepTables                           []string
 	// legionStateTokens are the project keys of legionStateTokens, in its order, each named once,
 	// and legionStateTokenURLs the DISPATCH_LEGION_STATE_TOKEN_URLS that binds each to its stateUrl.
 	legionStateTokens                           []string
@@ -1702,6 +1730,8 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"signInWorkspaceDomains", len(args.SignInWorkspaceDomains) > 0},
 		{"parentStatusRule", args.ParentStatusRule},
 		{"issueCreateScope", args.IssueCreateScope},
+		{"databaseGauge", args.DatabaseGauge != nil},
+		{"indexUpkeepTables", len(args.IndexUpkeepTables) > 0},
 		{"legionStateTokens", len(args.LegionStateTokens) > 0},
 		{"publicOrigin", args.PublicOrigin != ""},
 		{"servedOrigins", len(args.ServedOrigins) > 0},
@@ -2079,6 +2109,24 @@ func refuseDispatchTrustedProxyRanges(args *DispatchArgs) error {
 			return core.InputErrorf("trustedProxyRanges", "trustedProxyRanges[%d] %q must be written as the network it names, %s", i, cidr, prefix.Masked())
 		case errors.Is(err, netaddr.ErrRangeEveryPeer):
 			return core.InputErrorf("trustedProxyRanges", "trustedProxyRanges[%d] %q trusts every peer's X-Forwarded-For, so any caller would pick the address it is logged and rate limited by: name the proxies' own ranges, such as 130.211.0.0/22", i, cidr)
+		}
+	}
+	return nil
+}
+
+// refuseDispatchIndexUpkeepTables holds each indexUpkeepTables entry to Dispatch's own reader of
+// DISPATCH_INDEX_UPKEEP_TABLES (namedtables.Parse), which refuses the boot on an entry it cannot
+// read, so no pod is rendered with a list its boot refuses. That reader takes an empty setting as
+// naming no table, so an empty or blank entry is refused here by a rule of its own: joined with
+// the others it would be an empty entry of the setting, which the reader refuses. A seed in an
+// entry is refused already, so a refusal may quote one.
+func refuseDispatchIndexUpkeepTables(tables []string) error {
+	for i, table := range tables {
+		if strings.TrimSpace(table) == "" {
+			return core.InputErrorf("indexUpkeepTables", "indexUpkeepTables[%d] %q names no table: write <schema>.<table> or <schema>.<prefix>*", i, table)
+		}
+		if _, err := namedtables.Parse(table); err != nil {
+			return core.InputErrorf("indexUpkeepTables", "indexUpkeepTables[%d] %q: %v", i, table, err)
 		}
 	}
 	return nil
@@ -2772,6 +2820,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if err := refuseDispatchTrustedProxyRanges(args); err != nil {
 		return dispatchSettings{}, err
 	}
+	if err := refuseDispatchIndexUpkeepTables(args.IndexUpkeepTables); err != nil {
+		return dispatchSettings{}, err
+	}
 	// The app's two images, which the app's pod runs in either mode: they belong to no group, so
 	// every consumer sets both and neither refusal trails a clause. The front door's two are the
 	// tailnet group's, held to this same digest rule by that group's own function.
@@ -2985,6 +3036,8 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	s.signInOutside = args.SignInOutside
 	s.parentStatusRule = args.ParentStatusRule
 	s.issueCreateScope = args.IssueCreateScope
+	s.databaseGauge = args.DatabaseGauge != nil && *args.DatabaseGauge
+	s.indexUpkeepTables = slices.Clone(args.IndexUpkeepTables)
 	if s.legionStateTokens, s.legionStateTokenURLs, err = dispatchLegionStateTokens(args.LegionStateTokens); err != nil {
 		return dispatchSettings{}, err
 	}

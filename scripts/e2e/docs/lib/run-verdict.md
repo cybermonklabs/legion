@@ -3,7 +3,7 @@
 A proof's last line, and the mark it rests on: the one rule for every script here whose `EXIT` trap prints PASS.
 Sourced by each of them, never run.
 Every other `EXIT` trap here that prints a verdict prints FAIL only, from a mark of its own, and its script does not source the lib.
-[`lib/live-daemon-proof.sh`](./live-daemon-proof.md#liblive-daemon-proofsh), [`lib/two-builds.sh`](./two-builds.md#libtwo-buildssh) and [`lib/hnsw-freeze.sh`](./hnsw-freeze.md#libhnsw-freezesh) source it for the proofs that make their runs, and `burstable-kind.sh`, `controller-sweep-kind.sh`, `share-volumes-kind.sh`, `shared-clone-kind.sh`, `sandbox-patch-answers-kind.sh`, `gateway-class-kind.sh`, `cache-remake-kind.sh`, `issue-pod-start-kind.sh`, `claude-plugin-layout-kind.sh`, `dispatch-claimant-delivery.sh`, `dispatch-served-addresses.sh`, `verification-results.sh`, `typed-block-parity.sh`, `check-states-publish.sh`, `plan-pointer-drive.sh`, `dispatch-session-settings.sh`, `clean-session-stop-tmux.sh`, `envoy-session-states.sh`, `hook-prompt-two-builds.sh` and `tar-pin.sh` source it themselves.
+[`lib/live-daemon-proof.sh`](./live-daemon-proof.md#liblive-daemon-proofsh), [`lib/two-builds.sh`](./two-builds.md#libtwo-buildssh) and [`lib/proof-stages.sh`](./proof-stages.md#libproof-stagessh), the stages of [`lib/hnsw-freeze.sh`](./hnsw-freeze.md#libhnsw-freezesh) and [`lib/index-upkeep.sh`](./index-upkeep.md#libindex-upkeepsh), source it for the proofs that make their runs, and `burstable-kind.sh`, `controller-sweep-kind.sh`, `share-volumes-kind.sh`, `shared-clone-kind.sh`, `sandbox-patch-answers-kind.sh`, `gateway-class-kind.sh`, `cache-remake-kind.sh`, `issue-pod-start-kind.sh`, `claude-plugin-layout-kind.sh`, `dispatch-claimant-delivery.sh`, `dispatch-served-addresses.sh`, `verification-results.sh`, `typed-block-parity.sh`, `check-states-publish.sh`, `plan-pointer-drive.sh`, `dispatch-session-settings.sh`, `clean-session-stop-tmux.sh`, `envoy-session-states.sh`, `hook-prompt-two-builds.sh` and `tar-pin.sh` source it themselves.
 
 ```sh
 . "$root/scripts/e2e/lib/run-verdict.sh"     # sourced, never run
@@ -34,8 +34,8 @@ A `HUP`, which none of them traps, reaches their `EXIT` trap as status 0 and rea
 `dispatch-session-settings.sh` starts each process it stops in a process group of its own, so in an issue pod those stops hang up none of its callers ([its section](../dispatch-session-settings.md#dispatch-session-settingssh)).
 Its `EXIT` trap ignores `HUP` once it starts, so a second signal does not cut its cleanup or its verdict short.
 
-Unlike those body-level traps, [`lib/hnsw-freeze.sh`](./hnsw-freeze.md#libhnsw-freezesh) installs INT and TERM handlers only after EXIT cleanup begins.
-During proof work it leaves both signals untrapped.
+Unlike those body-level traps, [`lib/proof-stages.sh`](./proof-stages.md#cleanup-and-verdict)'s `cleanup`, the `EXIT` trap of `lib/hnsw-freeze.sh` and `lib/index-upkeep.sh`, installs INT and TERM handlers only once it begins.
+During proof work those scripts leave both signals untrapped.
 During cleanup, it records a signal without skipping either cleanup attempt; an existing proof failure keeps its original status.
 
 Each item below names a function, then what it does.
@@ -68,6 +68,7 @@ It also holds every script here to the rule: no `EXIT` trap prints PASS but thro
 A `run_end` put last in `controller-sweep-kind.sh`'s `left()`, which the script calls after the sweep's driver and again after the negative control's, fails that row at both calls, since more of the script runs after each.
 A call of `busy-relaunch-delivery.sh`'s `negative_control` with `&& note x` after it on its line fails it too, since `note x` runs after the call.
 A one-line `if …; then …; fi` in an `else` branch, with more after its `fi` or not, closes its own `if`, and so does a `fi` before a comment, so the line after the outer `fi` is still read.
+A trap's run reaches a `run_end` when the script that installs the trap, or the file that defines its function, calls one: `lib/hnsw-freeze.sh` with its `run_end` removed fails the row of that rule, since the cleanup its trap runs is `lib/proof-stages.sh`'s and neither file then marks an end.
 `lib/approved-version-news-runs.test.ts` drives the real `approved-version-news.sh --part one` over stand-ins of `go`, the `nats-server`, `python3` and the driver (`lib/live-daemon-proof-fixture.ts`), killed in its setup and in its driver by a signal to the whole process group, and run to its end.
 It also drives both parts over the same stand-ins, from a scratch checkout whose first commit is its base, whose next commit is the change, and whose `HEAD` names that change in its copy of the script's `news_change`, with prompt inputs this harness owns.
 Part two receives that base's prompt files rather than `HEAD`'s.

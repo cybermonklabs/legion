@@ -38,8 +38,17 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Dispatch, not the daemon, posts the `merge-window` check; its conflict questions go to `cmd/merge-window`, which has no authentication of its own, so its deployment admits Dispatch's pods alone.
 
-- Dispatch's hourly leased pass (`internal/dispatch/hnswfreeze`) freezes each HNSW heap before wraparound autovacuum is due, on one counted direct PostgreSQL connection, with `INDEX_CLEANUP OFF`, so ordinary autovacuum keeps index cleanup.
+- Dispatch's hourly leased pass (`internal/dispatch/hnswfreeze`) freezes every relation of its database that its login may vacuum, never a shared catalog, before wraparound autovacuum is due, on one counted direct PostgreSQL connection, with `INDEX_CLEANUP OFF`, so index cleanup stays with autovacuum and the index upkeep.
   Its live proofs (`internal/dispatch/hnswfreeze/freezetest`, `cmd/dispatch-freeze-test`) are app-owned proof support, not server maintenance.
+
+- The index upkeep (`internal/dispatch/indexupkeep`), a leased pass every minute, is the only owner of maintenance on the tables `DISPATCH_INDEX_UPKEEP_TABLES` names, and of their `vacuum_index_cleanup`: it rebuilds their HNSW indexes with `REINDEX INDEX CONCURRENTLY` and then runs one vacuum with index cleanup, because a vacuum's repair of an HNSW graph costs far more than the graph's build.
+  Another part of the server that needs a named table's dead graph entries gone asks for a rebuild with `store.WantIndexUpkeep` and reads `store.IndexUpkeepCleanHorizon`, and runs no maintenance statement of its own on that table.
+  Each maintenance statement holds the session advisory key `UPKP` on its own connection until its backend ends, also after its server stops, so one runs at a time across processes and builds; each process has one direct connection for them (`store.IndexUpkeepConnections`).
+  Each maintenance backend names itself `dispatch-maintenance:<kind>` (`store.MaintenanceApplicationPrefix`), and the store's lock watch cancels one that holds `UPKP` and blocks a migration or one of the server's own index builds, so maintenance never holds up a release.
+  The drop of a retired index (`store.RetireIndexes`) instead waits: it sends no drop while an index build of that index's table is in progress, and tries again a minute later.
+  It cancels a rebuild only where one starts in the round trip between that last check and the drop, and it runs in the background after the server serves, so its wait holds no release.
+  A rebuild reads the database instance's free disk and load through `internal/dispatch/dbgauge`, the Cloud SQL gauge `DISPATCH_DATABASE_GAUGE` names, and a server with no gauge starts none.
+  `cmd/dispatch` starts the upkeep and the freeze with its other leased loops, and opens the store with the give-way.
 
 - The listener and Dispatch share `internal/mergestate`, the merge-state reads owed to pull requests with a subscribed session, kept in the `envoy_merge_state` bucket, which has no expiry.
   A push to such a pull request's head or base, a new subscription and the listener's store becoming ready owe a read; Dispatch's reader reads GitHub through the configured App client, and the listener stores each confirmed conflict once for each head on each subscribed session's own consumer.

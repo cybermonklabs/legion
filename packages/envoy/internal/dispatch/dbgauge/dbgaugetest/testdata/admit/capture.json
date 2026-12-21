@@ -1,0 +1,111 @@
+{
+  "connection_name": "example-project:us-central1:example-instance",
+  "captured_at": "2026-12-17T08:06:02Z",
+  "page_size": 10,
+  "requests": [
+    {
+      "method": "GET",
+      "path": "/v1/projects/example-project/instances/example-instance",
+      "status": 200,
+      "file": "instance.json"
+    },
+    {
+      "method": "GET",
+      "path": "/v3/projects/example-project/timeSeries",
+      "query": {
+        "aggregation.alignmentPeriod": ["60s"],
+        "aggregation.perSeriesAligner": ["ALIGN_MEAN"],
+        "filter": [
+          "metric.type=\"cloudsql.googleapis.com/database/cpu/utilization\" AND resource.labels.database_id=\"example-project:example-instance\""
+        ],
+        "interval.endTime": ["2026-12-17T08:06:02Z"],
+        "interval.startTime": ["2026-12-17T07:51:02Z"],
+        "pageSize": ["10"]
+      },
+      "status": 200,
+      "file": "cpu-utilization-page-1.json"
+    },
+    {
+      "method": "GET",
+      "path": "/v3/projects/example-project/timeSeries",
+      "query": {
+        "aggregation.alignmentPeriod": ["60s"],
+        "aggregation.perSeriesAligner": ["ALIGN_MEAN"],
+        "filter": [
+          "metric.type=\"cloudsql.googleapis.com/database/cpu/utilization\" AND resource.labels.database_id=\"example-project:example-instance\""
+        ],
+        "interval.endTime": ["2026-12-17T08:06:02Z"],
+        "interval.startTime": ["2026-12-17T07:51:02Z"],
+        "pageSize": ["10"],
+        "pageToken": ["page-2"]
+      },
+      "status": 200,
+      "file": "cpu-utilization-page-2.json"
+    },
+    {
+      "method": "GET",
+      "path": "/v3/projects/example-project/timeSeries",
+      "query": {
+        "aggregation.alignmentPeriod": ["60s"],
+        "aggregation.perSeriesAligner": ["ALIGN_MEAN"],
+        "filter": [
+          "metric.type=\"cloudsql.googleapis.com/database/cpu/reserved_cores\" AND resource.labels.database_id=\"example-project:example-instance\""
+        ],
+        "interval.endTime": ["2026-12-17T08:06:02Z"],
+        "interval.startTime": ["2026-12-17T07:51:02Z"],
+        "pageSize": ["10"]
+      },
+      "status": 200,
+      "file": "cpu-reserved_cores-page-1.json"
+    },
+    {
+      "method": "GET",
+      "path": "/v3/projects/example-project/timeSeries",
+      "query": {
+        "aggregation.alignmentPeriod": ["60s"],
+        "aggregation.perSeriesAligner": ["ALIGN_MEAN"],
+        "filter": [
+          "metric.type=\"cloudsql.googleapis.com/database/cpu/reserved_cores\" AND resource.labels.database_id=\"example-project:example-instance\""
+        ],
+        "interval.endTime": ["2026-12-17T08:06:02Z"],
+        "interval.startTime": ["2026-12-17T07:51:02Z"],
+        "pageSize": ["10"],
+        "pageToken": ["page-2"]
+      },
+      "status": 200,
+      "file": "cpu-reserved_cores-page-2.json"
+    },
+    {
+      "method": "GET",
+      "path": "/v3/projects/example-project/timeSeries",
+      "query": {
+        "aggregation.alignmentPeriod": ["60s"],
+        "aggregation.perSeriesAligner": ["ALIGN_MEAN"],
+        "filter": [
+          "metric.type=\"cloudsql.googleapis.com/database/disk/bytes_used\" AND resource.labels.database_id=\"example-project:example-instance\""
+        ],
+        "interval.endTime": ["2026-12-17T08:06:02Z"],
+        "interval.startTime": ["2026-12-17T07:56:02Z"],
+        "pageSize": ["10"]
+      },
+      "status": 200,
+      "file": "disk-bytes_used-page-1.json"
+    },
+    {
+      "method": "GET",
+      "path": "/v3/projects/example-project/timeSeries",
+      "query": {
+        "aggregation.alignmentPeriod": ["60s"],
+        "aggregation.perSeriesAligner": ["ALIGN_MEAN"],
+        "filter": [
+          "metric.type=\"cloudsql.googleapis.com/database/disk/quota\" AND resource.labels.database_id=\"example-project:example-instance\""
+        ],
+        "interval.endTime": ["2026-12-17T08:06:02Z"],
+        "interval.startTime": ["2026-12-17T07:56:02Z"],
+        "pageSize": ["10"]
+      },
+      "status": 200,
+      "file": "disk-quota-page-1.json"
+    }
+  ]
+}

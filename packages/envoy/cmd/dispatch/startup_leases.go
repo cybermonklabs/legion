@@ -54,6 +54,10 @@ func (startup *startupState) reserveLeases() {
 	leases.documentCompaction = reserve("document compaction")
 	leases.editNotices = reserve("edit notices")
 	leases.hnswFreeze = reserve("HNSW freeze")
+	// The index upkeep's (indexupkeep.Upkeep.Run): a leased loop like the rest, reserved here so
+	// that this process's count is the same whatever its settings name. Its statements run on its
+	// own direct connection (store.IndexUpkeepConnections), not this one.
+	leases.indexUpkeep = reserve("index upkeep")
 	leases.blockIndex = reserve("block index")
 	// The reference forms drain's, a caller of its own beside the block index's: the two passes
 	// run on their own goroutines under their own leases, so each can hold a connection while the

@@ -5,10 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/netip"
 	"net/url"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -16,8 +19,11 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/netaddr"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	dispatchcipher "github.com/sjawhar/envoy/internal/dispatch/cipher"
+	"github.com/sjawhar/envoy/internal/dispatch/dbgauge"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/indexupkeep"
+	"github.com/sjawhar/envoy/internal/dispatch/indexupkeep/namedtables"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
@@ -95,6 +101,17 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 		if err := testHookBool(env, setting.name, boot.TestHooksEnabled, setting.target); err != nil {
 			return bootConfig{}, err
 		}
+	}
+	if path := strings.TrimSpace(env.get("DISPATCH_TEST_EMBEDDER_FILE")); path != "" {
+		if !boot.TestHooksEnabled {
+			return bootConfig{}, errors.New("DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_EMBEDDER_FILE")
+		}
+		// Each of the two decides the server's embedder, so a test that set both would get one it
+		// did not ask for.
+		if boot.EmbedderOff {
+			return bootConfig{}, errors.New("DISPATCH_TEST_EMBEDDER_FILE set beside DISPATCH_TEST_EMBEDDER_OFF=1: the file answers meaning search and the switch turns it off; unset one")
+		}
+		boot.EmbedderFile = path
 	}
 	if boot.ParentStatusRule, err = strictOnOffSetting(env, "DISPATCH_PARENT_STATUS_RULE"); err != nil {
 		return bootConfig{}, err
@@ -235,6 +252,14 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 	if boot.RUM, err = resolveRUMConfig(env, localRUMFixture); err != nil {
 		return bootConfig{}, err
 	}
+	if boot.IndexUpkeep, err = indexUpkeepSettings(env, boot.IndexUpkeep); err != nil {
+		return bootConfig{}, err
+	}
+	// The freezing guard judges by the freeze's own threshold, its test override included.
+	boot.IndexUpkeep.FreezeThreshold = boot.HNSWFreezeThreshold
+	if boot.DatabaseGauge, boot.DatabaseGaugeConfig, err = databaseGaugeChoice(env, boot.DatabaseGaugeFile); err != nil {
+		return bootConfig{}, err
+	}
 	if boot.ClickHouse, err = clickHouseConfig(env); err != nil {
 		return bootConfig{}, err
 	}
@@ -277,6 +302,94 @@ func strictOnOffSetting(env settingValues, name string) (bool, error) {
 	default:
 		return false, fmt.Errorf("%s=%q (expected on, off or unset)", name, value)
 	}
+}
+
+// indexUpkeepSettings is config, which holds the test hooks resolveBootTestSettings read, with the
+// index upkeep's production settings: the named tables (namedtables.Parse), the load guard's bar,
+// the build's workers and memory (indexupkeep.ParseMemory, held under the shared-memory ceiling by
+// indexupkeep.ValidateBuildMemory at those workers), the disk factor, the restart window, the cycle
+// deadline and the gauge's failing age, each its default where unset. A value any of them refuses
+// refuses the start, naming its setting.
+func indexUpkeepSettings(env settingValues, config indexupkeep.Config) (indexupkeep.Config, error) {
+	var err error
+	if config.Tables, err = namedtables.Parse(strings.TrimSpace(env.get("DISPATCH_INDEX_UPKEEP_TABLES"))); err != nil {
+		return indexupkeep.Config{}, fmt.Errorf("DISPATCH_INDEX_UPKEEP_TABLES: %w", err)
+	}
+	config.CPUBar = indexupkeep.DefaultCPUBar
+	if raw := strings.TrimSpace(env.get("DISPATCH_INDEX_UPKEEP_CPU_BAR")); raw != "" {
+		bar, err := strconv.ParseFloat(raw, 64)
+		if err != nil || !(bar > 0 && bar <= 1) {
+			return indexupkeep.Config{}, fmt.Errorf("DISPATCH_INDEX_UPKEEP_CPU_BAR=%q (expected a fraction above 0 and at most 1, such as %g)", raw, indexupkeep.DefaultCPUBar)
+		}
+		config.CPUBar = bar
+	}
+	config.BuildWorkers = indexupkeep.DefaultBuildWorkers
+	if raw := strings.TrimSpace(env.get("DISPATCH_INDEX_UPKEEP_BUILD_WORKERS")); raw != "" {
+		workers, err := strconv.Atoi(raw)
+		if err != nil || (workers != 0 && (workers < 2 || workers > 4)) {
+			return indexupkeep.Config{}, fmt.Errorf("DISPATCH_INDEX_UPKEEP_BUILD_WORKERS=%q (expected 0, 2, 3 or 4)", raw)
+		}
+		config.BuildWorkers = workers
+	}
+	config.BuildMemory = indexupkeep.DefaultBuildMemory
+	if raw := strings.TrimSpace(env.get("DISPATCH_INDEX_UPKEEP_BUILD_MEMORY")); raw != "" {
+		config.BuildMemory = raw
+	}
+	if config.BuildMemoryBytes, err = indexupkeep.ParseMemory(config.BuildMemory); err != nil {
+		return indexupkeep.Config{}, fmt.Errorf("DISPATCH_INDEX_UPKEEP_BUILD_MEMORY: %w", err)
+	}
+	if err := indexupkeep.ValidateBuildMemory(config.BuildMemoryBytes, config.BuildWorkers); err != nil {
+		return indexupkeep.Config{}, fmt.Errorf("DISPATCH_INDEX_UPKEEP_BUILD_MEMORY=%q: %w", config.BuildMemory, err)
+	}
+	config.DiskFactor = indexupkeep.DefaultDiskFactor
+	if raw := strings.TrimSpace(env.get("DISPATCH_INDEX_UPKEEP_DISK_FACTOR")); raw != "" {
+		factor, err := strconv.ParseFloat(raw, 64)
+		if err != nil || !(factor > 1) || math.IsInf(factor, 1) {
+			return indexupkeep.Config{}, fmt.Errorf("DISPATCH_INDEX_UPKEEP_DISK_FACTOR=%q (expected a number above 1, such as %g)", raw, indexupkeep.DefaultDiskFactor)
+		}
+		config.DiskFactor = factor
+	}
+	for _, setting := range []struct {
+		name   string
+		target *time.Duration
+		unset  time.Duration
+	}{
+		{"DISPATCH_INDEX_UPKEEP_RESTART_WINDOW", &config.RestartWindow, indexupkeep.DefaultRestartWindow},
+		{"DISPATCH_INDEX_UPKEEP_CYCLE_DEADLINE", &config.CycleDeadline, indexupkeep.DefaultCycleDeadline},
+		{"DISPATCH_DATABASE_GAUGE_FAILING_AGE", &config.FailingAge, indexupkeep.DefaultFailingAge},
+	} {
+		*setting.target = setting.unset
+		raw := strings.TrimSpace(env.get(setting.name))
+		if raw == "" {
+			continue
+		}
+		value, err := time.ParseDuration(raw)
+		if err != nil || value <= 0 {
+			return indexupkeep.Config{}, fmt.Errorf("%s=%q (expected a positive Go duration, such as %s)", setting.name, raw, setting.unset)
+		}
+		*setting.target = value
+	}
+	return config, nil
+}
+
+// databaseGaugeChoice is the gauge the index upkeep's rebuild guards read and its name as the
+// upkeep's record keeps it: the Cloud SQL gauge DISPATCH_DATABASE_GAUGE names
+// (databaseGaugeSetting), or the fixed gauge of file, DISPATCH_TEST_DATABASE_GAUGE_FILE under the
+// test hooks, or none. A fixed gauge stands in for Cloud SQL's, so both at once refuse the start,
+// naming both, rather than one silently winning.
+func databaseGaugeChoice(env settingValues, file string) (dbgauge.Gauge, string, error) {
+	cloud, ok, err := databaseGaugeSetting(env)
+	switch {
+	case err != nil:
+		return nil, "", err
+	case ok && file != "":
+		return nil, "", errors.New("DISPATCH_TEST_DATABASE_GAUGE_FILE stands in for the Cloud SQL gauge DISPATCH_DATABASE_GAUGE names; set one of them, not both")
+	case ok:
+		return cloud, "cloudsql:" + cloud.ConnectionName(), nil
+	case file != "":
+		return dbgauge.Fixed{Path: file}, "fixed:" + file, nil
+	}
+	return nil, "", nil
 }
 
 // rumIntakeHosts are Datadog's supported production sites and their Browser SDK intake hosts.

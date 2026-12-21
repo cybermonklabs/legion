@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  Dispatch's freeze now covers every table, partition and materialized view of its database that
+  its login may vacuum, `pg_catalog`'s tables among them and never a shared catalog, not only those
+  with an HNSW index; a table's age is the older of its own and its TOAST table's. This replaces
+  the HNSW-only freeze that the freeze's first entry names, and the index upkeep's ceiling of 130
+  connections for each process replaces the 128 that entry gives. After each pass that read the
+  catalog it logs `dispatch: freeze oldest relation` with the relation the freeze may vacuum whose
+  age is the greatest, that age and the time of the reading, read after the pass's last vacuum. The
+  freeze's backend now names itself `dispatch-maintenance:freeze` in `application_name`, where it
+  named itself `dispatch-hnsw-freeze`. The first pass's inventory line still names only the tables
+  with an HNSW index.
+time: 2026-12-18T07:18:08Z
+custom:
+  Issue: INFRA-8789

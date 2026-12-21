@@ -10,14 +10,16 @@
 // closure holds. It names every statement that writes a projected table: an insert into or a
 // delete from one, which makes or unmakes a row, and an update of one, held where it sets a column
 // the store states (censustest.ProjectedColumns) or a set list the rule cannot read; an update of
-// a comment's anchor that sets only keys its anchored_to tuple does not state is not held. A held
-// write must sit in a function that a store write covers: one that calls a graphstore writer
-// (graphstoretest.WriteFunctions) itself, or one such a function reaches through its calls, the
-// two then running in one call and so in one transaction. A function's body holds its function
+// a comment's anchor that sets only keys its anchored_to tuple does not state is not held. The
+// table may be qualified by ONLY and by its schema: `update only public.comments` writes comments.
+// A held write must sit in a function that a store write covers: one that calls a graphstore
+// writer (graphstoretest.WriteFunctions) itself, or one such a function reaches through its calls,
+// the two then running in one call and so in one transaction. A function's body holds its function
 // literals', as one function.
 //
 // A statement whose table is built at run time (a + chain or a fmt.Sprintf whose table is an
-// expression) is judged by RuntimeTableSites, which names each such site with the projected
+// expression, bare or after a schema the statement spells or builds: `update public.` + name,
+// `update %s.%s`) is judged by RuntimeTableSites, which names each such site with the projected
 // tables it reaches and what it sets there: a site it does not name is reported, and so is a site
 // it names where no such statement stands any longer. The held writes of comments are held to
 // CommentsRowWriters as well: another function that makes, unmakes or sets a projected column of
@@ -131,6 +133,27 @@ var RuntimeTableSites = []RuntimeTableSite{
 	// The partition attach moves rows only into the newly created meaning-vector partition,
 	// which is not a node or tuple projection.
 	{Function: Function{"internal/dispatch/store/meaning_vectors_partitions.go", "store.attachMeaningVectorPartitionInTx"}, Verb: "insert into", Table: "child"},
+	// The index upkeep's proof harness (cmd/dispatch-upkeep-test): each a scratch table that a case
+	// of the proof makes for itself in the harness's own schema, upkeep_proof (upkeeptest's
+	// qualified), and names at run time from the case's table. None of them is projected.
+	{Function: Function{"internal/dispatch/indexupkeep/upkeeptest/cases.go", "upkeeptest.Harness.makeTable"}, Verb: "insert into", Table: "name"},
+	{Function: Function{"internal/dispatch/indexupkeep/upkeeptest/cases.go", "upkeeptest.Harness.grow"}, Verb: "update", Table: "qualified(name)"},
+	{Function: Function{"internal/dispatch/indexupkeep/upkeeptest/cases.go", "upkeeptest.Harness.caseB"}, Verb: "insert into", Table: "qualified(name)"},
+	{Function: Function{"internal/dispatch/indexupkeep/upkeeptest/cases_guards.go", "upkeeptest.Harness.caseE"}, Verb: "update", Table: "qualified(t.name)"},
+	{Function: Function{"internal/dispatch/indexupkeep/upkeeptest/cases_release.go", "upkeeptest.Harness.caseG"}, Verb: "insert into", Table: "name"},
+	{Function: Function{"internal/dispatch/indexupkeep/upkeeptest/cases_release.go", "upkeeptest.Harness.deadlockRun"}, Verb: "insert into", Table: "name"},
+	{Function: Function{"internal/dispatch/indexupkeep/upkeeptest/cases_tools.go", "upkeeptest.Harness.consumeXIDs"}, Verb: "insert into", Table: `qualified("xids")`},
+	// Case c of the same proof writes rows of the partitions of public.meaning_vectors it makes
+	// under project keys no project holds (upkeeptest's partition), each named at run time:
+	// meaning_vectors is not projected.
+	{Function: Function{"internal/dispatch/indexupkeep/upkeeptest/cases.go", "upkeeptest.Harness.caseC"}, Verb: "update", Table: "public.b"},
+	{Function: Function{"internal/dispatch/indexupkeep/upkeeptest/cases.go", "upkeeptest.Harness.caseC"}, Verb: "delete from", Table: "public.b"},
+	{Function: Function{"internal/dispatch/indexupkeep/upkeeptest/cases.go", "upkeeptest.Harness.caseC"}, Verb: "update", Table: "public.c"},
+	{Function: Function{"internal/dispatch/indexupkeep/upkeeptest/cases.go", "upkeeptest.Harness.caseC"}, Verb: "delete from", Table: "public.c"},
+	// The HNSW freeze's proof harness (cmd/dispatch-freeze-test): a scratch table in its own
+	// schema, freeze_proof, which it names at run time and which is not projected.
+	{Function: Function{"internal/dispatch/hnswfreeze/freezetest/scenarios.go", "freezetest.Harness.makeTable"}, Verb: "insert into", Table: "freeze_proof.name"},
+	{Function: Function{"internal/dispatch/hnswfreeze/freezetest/scenarios.go", "freezetest.Harness.makeTable"}, Verb: "delete from", Table: "freeze_proof.name"},
 	// A migration runner's version table, which its caller names: schema_migrations for
 	// Dispatch's store (store.versionTable) and the broker's own for the broker. pgmigrate
 	// records each migration it applies and fills the identity of a row an earlier runner wrote;

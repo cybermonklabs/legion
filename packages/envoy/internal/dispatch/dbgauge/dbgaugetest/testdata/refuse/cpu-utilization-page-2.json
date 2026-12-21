@@ -1,0 +1,58 @@
+{
+  "timeSeries": [
+    {
+      "metric": {
+        "type": "cloudsql.googleapis.com/database/cpu/utilization"
+      },
+      "resource": {
+        "type": "cloudsql_database",
+        "labels": {
+          "database_id": "example-project:example-instance",
+          "project_id": "example-project",
+          "region": "us-central1"
+        }
+      },
+      "metricKind": "GAUGE",
+      "valueType": "DOUBLE",
+      "points": [
+        {
+          "interval": {
+            "startTime": "2026-12-17T08:08:45Z",
+            "endTime": "2026-12-17T08:08:45Z"
+          },
+          "value": {
+            "doubleValue": 0.13411043886047386
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-17T08:07:45Z",
+            "endTime": "2026-12-17T08:07:45Z"
+          },
+          "value": {
+            "doubleValue": 0.12827612192439422
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-17T08:06:45Z",
+            "endTime": "2026-12-17T08:06:45Z"
+          },
+          "value": {
+            "doubleValue": 0.0960060361136281
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-17T08:05:45Z",
+            "endTime": "2026-12-17T08:05:45Z"
+          },
+          "value": {
+            "doubleValue": 0.10232740282363011
+          }
+        }
+      ]
+    }
+  ],
+  "unit": "10^2.%"
+}

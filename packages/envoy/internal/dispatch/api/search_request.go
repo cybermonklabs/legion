@@ -298,6 +298,12 @@ func searchKeyForms(q string) (keys []string, number int) {
 // searchOwnIssueKeys resolves bare numbers in project order. The issue arm matches explicit
 // and compact key candidates directly, so neither form needs a separate database read.
 func (s *server) searchOwnIssueKeys(ctx context.Context, q, scope string) ([]string, error) {
+	return searchOwnIssueKeysOn(ctx, s.deps.Store.Pool, q, scope)
+}
+
+// searchOwnIssueKeysOn is searchOwnIssueKeys read on db, which ExplainSearch reads in the
+// transaction it explains the search's statement in.
+func searchOwnIssueKeysOn(ctx context.Context, db queryer, q, scope string) ([]string, error) {
 	keys, number := searchKeyForms(q)
 	if len(keys) != 0 {
 		return keys, nil
@@ -305,7 +311,7 @@ func (s *server) searchOwnIssueKeys(ctx context.Context, q, scope string) ([]str
 	if number == 0 {
 		return []string{}, nil
 	}
-	rows, err := s.deps.Store.Pool.Query(ctx,
+	rows, err := db.Query(ctx,
 		`select key from issues where number = $1 and ($2 = '' or project_key = $2) order by project_key`, number, scope)
 	if err != nil {
 		return nil, err

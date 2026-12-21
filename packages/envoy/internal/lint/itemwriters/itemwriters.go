@@ -28,7 +28,10 @@
 // statement's text, and a table a runtime value fills (`update ` + tables.state + ` set ...`,
 // refs/item_blocks.go), which leaves no table word in the folded statement and is read off the
 // expression instead. The second is deliberately loose: a batch label built the same way
-// ("update "+table+" anchor") is read beside the statement it labels, and the entry says so. A
+// ("update "+table+" anchor") is read beside the statement it labels, and the entry says so. Every
+// shape, a table named by a literal among them, is read under the ONLY and the schema that may
+// qualify its table (tableQualifier): `update public.comments` is a write of comments, and `update
+// public.` + name a write of a table the rule cannot read, as the same writes are unqualified. A
 // statement declared outside any function, a package-level constant holding SQL, is no writer:
 // the function that runs it folds that constant and is found there. A test writes these rows
 // directly on purpose, so test files are outside the rule.
@@ -79,23 +82,29 @@ var itemRowTables = []string{
 	"comment_block_state", "message_block_state", "ask_block_state",
 }
 
+// tableQualifier is what may stand between a write's verb and its table in a statement the rule
+// reads: ONLY, then the schema the table is qualified by and its dot - a name (`public.`), a quoted
+// name (`"upkeep_proof".`) or a format verb (`%s.`). A write of public.comments, or of `public.` +
+// a runtime name, is a write of the table it names unqualified.
+const tableQualifier = `(?:only\s+)?(?:(?:\w+|"[^"]+"|%[sq])\.)?`
+
 // The writes the rule reads, their words apart by \s+ so this source folds to no write of its
 // own; on a folded statement, whose whitespace is one space, \s+ reads that one space.
 var (
 	// itemRowWrite matches a statement that writes an item row by name, wherever in the
 	// statement it sits.
 	itemRowWrite = regexp.MustCompile(
-		`\b(?:insert\s+into|update|delete\s+from)\s+(?:` + strings.Join(itemRowTables, "|") + `)\b`)
+		`\b(?:insert\s+into|update|delete\s+from)\s+` + tableQualifier + `(?:` + strings.Join(itemRowTables, "|") + `)\b`)
 	// formattedTableWrite matches a write whose table is a format verb (`update %s as target`,
 	// docs/anchor_refresh.go): the statement writes a table the rule cannot read, which may be an
 	// item row. The verb must be a string's, and an update must reach its `set` with no second
 	// verb in between, so that an error message counting a document's updates ("the room took
 	// the update %s ago", docs/append_gate.go) is not read as one.
 	formattedTableWrite = regexp.MustCompile(
-		`\b(?:insert\s+into|delete\s+from)\s+%[sq]\b|\bupdate\s+%[sq]\b[^%]*\bset\b`)
+		`\b(?:insert\s+into|delete\s+from)\s+` + tableQualifier + `%[sq]\b|\bupdate\s+` + tableQualifier + `%[sq]\b[^%]*\bset\b`)
 	// writeKeywordTail matches the left half of a concatenation whose next operand is the table:
-	// `update ` + tables.state + ` set ...` (refs/item_blocks.go).
-	writeKeywordTail = regexp.MustCompile(`\b(?:insert\s+into|update|delete\s+from)\s+$`)
+	// `update ` + tables.state + ` set ...` (refs/item_blocks.go), or `update public.` + name.
+	writeKeywordTail = regexp.MustCompile(`\b(?:insert\s+into|update|delete\s+from)\s+` + tableQualifier + `$`)
 )
 
 // itemOwnerLockRule is what an unlisted writer is told: the rule it broke, and where the rule is
@@ -122,13 +131,14 @@ const itemOwnerLockRule = "Every writer of a comment, a message, an ask or one o
 // next why their write is safe, and whoever adds an entry writes the reason the entry above
 // theirs is written in - the lock named, and the caller or helper that takes it.
 //
-// Seventeen entries take no owner lock - eight exceptions, since cmd/dispatch-seed's three loaders
-// share one, the migration runners' four writers of their version tables share another and the
-// broker's hold store's five writers share a third - and each says why. Everything else on the
-// list holds the item's owner, which is what makes the advisory lock at refs.LockItemOwner enough:
-// those that take it in a transaction they open are rows of the lock table, which proves it by
-// holding it (item_row_owner_lock_test.go), and those that write inside a transaction their caller
-// opened rest on the lock that caller took, which no test here or there drives; the gap map
+// Twenty-six entries take no owner lock - ten exceptions, since cmd/dispatch-seed's three loaders
+// share one, the migration runners' four writers of their version tables share another, the
+// broker's hold store's five writers share a third and the index upkeep's proof harness's eight
+// writers share a fourth - and each says why. Everything else on the list holds the item's owner,
+// which is what makes the advisory lock at refs.LockItemOwner enough: those that take it in a
+// transaction they open are rows of the lock table, which proves it by holding it
+// (item_row_owner_lock_test.go), and those that write inside a transaction their caller opened
+// rest on the lock that caller took, which no test here or there drives; the gap map
 // (itemRowLockNoRow, item_writer_census_test.go) names each with why, and
 // TestTheLockTablePlacesEveryWriterTheCensusNames keeps every entry in one of the two. That any of
 // them still takes or holds it is read off no entry here.
@@ -244,6 +254,20 @@ var ItemRowWriters = map[string]map[string]string{
 		"writeAskBatch": "the owner locks of the batch's asks, taken first in the transaction it " +
 			"opens (lockAskOwners, events.LockOwnerRows)",
 	},
+	"internal/dispatch/hnswfreeze/freezetest/scenarios.go": {
+		"makeTable": "none, and none to take: the table is a scratch table of the HNSW freeze's " +
+			"proof harness, in its own schema, freeze_proof, which it names at run time, never an " +
+			"item row",
+	},
+	"internal/dispatch/indexupkeep/upkeeptest/cases.go": {
+		"caseB":     upkeepProofException,
+		"caseC":     upkeepProofException,
+		"grow":      upkeepProofException,
+		"makeTable": upkeepProofException,
+	},
+	"internal/dispatch/indexupkeep/upkeeptest/cases_guards.go":  {"caseE": upkeepProofException},
+	"internal/dispatch/indexupkeep/upkeeptest/cases_release.go": {"caseG": upkeepProofException, "deadlockRun": upkeepProofException},
+	"internal/dispatch/indexupkeep/upkeeptest/cases_tools.go":   {"consumeXIDs": upkeepProofException},
 	"internal/dispatch/refs/comment_nodes.go": {
 		"Queue": "the owner lock of every comment it names, which each of its callers takes before it " +
 			"reads the rows (LockCommentOwners): the backfill's comment batch (graphcensus's " +
@@ -367,6 +391,19 @@ const holdTableException = "none, and none to take: the tables are the broker's 
 	"hold tables (nats_hold, nats_hold_log, nats_hold_records, nats_hold_record_deletes, " +
 	"nats_cutover), which natshold.Store names at run time with its schema, never an item row, " +
 	"in the broker's database, which no item's owner lock reaches"
+
+// upkeepProofException is why the index upkeep's proof harness's writers are on the census with no
+// lock. Each writes a scratch table that a case of the proof makes for itself and names at run
+// time, so the rule cannot read it (a table a runtime value or a format verb fills): a table of
+// the harness's own schema, upkeep_proof (upkeeptest's qualified), or a partition of
+// public.meaning_vectors under a project key no project holds (upkeeptest's partition, which caseC
+// writes). None is an item row: cmd/dispatch-upkeep-test runs each case in a migrated database it
+// makes for that case, and the item rows there are the servers' own, which the harness never
+// writes.
+const upkeepProofException = "none, and none to take: the table is a scratch table that a case " +
+	"of the index upkeep's proof makes and names at run time, in the harness's own schema, " +
+	"upkeep_proof, or a partition of meaning_vectors under a project key no project holds, never " +
+	"an item row"
 
 // located is one write the rule finds in a function: where it is, the function by its own name,
 // and the statement as the rule reads it.

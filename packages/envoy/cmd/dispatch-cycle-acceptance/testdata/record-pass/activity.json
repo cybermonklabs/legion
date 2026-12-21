@@ -1,0 +1,68 @@
+{
+  "reads": [
+    {
+      "read_at": "2026-12-22T06:00:02Z",
+      "rows": [
+        {
+          "pid": 4101,
+          "database": "dispatch",
+          "user": "dispatch",
+          "application": "dispatch",
+          "state": "idle",
+          "xact_start": null,
+          "xmin_age": null
+        },
+        {
+          "pid": 4177,
+          "database": "dispatch",
+          "user": "dispatch",
+          "application": "dispatch-maintenance:freeze",
+          "state": "active",
+          "xact_start": "2026-12-22T05:59:20Z",
+          "xmin_age": 1200
+        },
+        {
+          "pid": 5230,
+          "database": "dispatch",
+          "user": "cycle-acceptance-reader",
+          "application": "dispatch-cycle-acceptance",
+          "state": "active",
+          "xact_start": "2026-12-22T06:00:00Z",
+          "xmin_age": 0
+        }
+      ]
+    },
+    {
+      "read_at": "2026-12-23T04:40:02Z",
+      "rows": [
+        {
+          "pid": 4101,
+          "database": "dispatch",
+          "user": "dispatch",
+          "application": "dispatch",
+          "state": "idle",
+          "xact_start": null,
+          "xmin_age": null
+        },
+        {
+          "pid": 4177,
+          "database": "dispatch",
+          "user": "dispatch",
+          "application": "dispatch-maintenance:freeze",
+          "state": "active",
+          "xact_start": "2026-12-23T04:39:20Z",
+          "xmin_age": 1200
+        },
+        {
+          "pid": 5230,
+          "database": "dispatch",
+          "user": "cycle-acceptance-reader",
+          "application": "dispatch-cycle-acceptance",
+          "state": "active",
+          "xact_start": "2026-12-23T04:40:00Z",
+          "xmin_age": 0
+        }
+      ]
+    }
+  ]
+}

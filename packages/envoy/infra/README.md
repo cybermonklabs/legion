@@ -1887,7 +1887,7 @@ SQL's default `max_connections` follows the instance's memory, and from 15 to un
 500 ([Configure database flags](https://cloud.google.com/sql/docs/postgres/flags),
 `max_connections`). Every app pod opens up to `ConnectionsPerProcess` connections
 (`packages/envoy/internal/dispatch/store/pool.go`: the sum of its counted pools, its
-`LISTEN` connections and the direct HNSW freeze connection); the listener's and the front door's pods open none. During a roll, every
+`LISTEN` connections and the direct HNSW freeze and index upkeep connections); the listener's and the front door's pods open none. During a roll, every
 app pod that holds connections, the replicas, the surge pod and pods still terminating for up to
 their grace period, times `ConnectionsPerProcess` must fit in the instance's `max_connections` less
 PostgreSQL's 3 superuser-reserved slots, so a consumer sets `databaseTier` for its replica count.
@@ -2167,6 +2167,22 @@ Every other access, P0 and parent rule still applies.
 False leaves the variable unset and existing pods unchanged; `clusterOnly` refuses it because that mode runs no Dispatch.
 Leave it false until the rollout prerequisites in `packages/envoy/cmd/dispatch/settings_issue_create.go` hold.
 An image predating the setting ignores it, so deploying the input alone does not establish enforcement.
+
+`databaseGauge`, unset by default, renders `DISPATCH_DATABASE_GAUGE` on the `envoy-dispatch` container when true, in every mode that runs Dispatch, right before `DISPATCH_LISTEN_HOST`.
+Its value is the connection name of the instance the app pod's `cloud-sql-proxy` sidecar connects to: the component's own, or the one `existingDatabaseInstance` names.
+Before Dispatch's index upkeep starts a rebuild on a table `indexUpkeepTables` names, it reads that instance's free disk and busy cores from Cloud Monitoring and the Cloud SQL Admin API as the app's Google identity, `principal`.
+That identity then needs `monitoring.timeSeries.list` on the instance's project and `cloudsql.instances.get` on the instance.
+`roles/cloudsql.client`, which the proxy needs, holds the second; the consumer grants the first as it grants that role (the `principal` output's paragraph below), since the component writes no project IAM member.
+Unset or false renders nothing, and Dispatch then starts no rebuild; `clusterOnly` refuses it.
+
+`indexUpkeepTables`, unset by default, names the tables whose HNSW indexes Dispatch keeps up: each `<schema>.<table>` or `<schema>.<prefix>*`, as the catalog spells them, with `*` only last.
+It renders `DISPATCH_INDEX_UPKEEP_TABLES` on the `envoy-dispatch` container, the entries comma-joined in the order given, in every mode that runs Dispatch, right before `DISPATCH_LISTEN_HOST` and right after `DISPATCH_DATABASE_GAUGE` where that renders.
+The component holds each entry to Dispatch's own reader of the setting, so no pod renders a list its boot refuses.
+It refuses, naming `indexUpkeepTables` and the entry's index, an entry with no schema, a `*` that is not an entry's last character, a prefix that names every table of its schema, and an empty entry; `clusterOnly` refuses the input.
+Unset or empty, it renders nothing, and Dispatch keeps up no table's indexes.
+What Dispatch does on a named table is `DISPATCH_INDEX_UPKEEP_TABLES`' entry in its settings reference (`packages/envoy/cmd/dispatch/settings_index_upkeep.go`).
+An `envoyImage` whose `envoy-dispatch` predates either setting ignores it, as it ignores every variable its settings table does not list.
+Setting, changing or unsetting either input replaces the app's pods as any change to its pod template does.
 
 `priorityClassName`, `appPdbMinAvailable`, `frontDoorPdbMinAvailable` and
 `listenerPdbMinAvailable` protect the pods from being displaced; with none set the component
@@ -2468,6 +2484,7 @@ a `servedOrigins` or `formerOrigins` entry that is not an origin written as a br
 a `servedOrigins` entry that is `http` or whose host Google refuses in a redirect URI while the sign-in inputs are set,
 a `trustedProxyRanges` entry that is no CIDR written as its network, is an IPv4-mapped IPv6 prefix or is `/0`,
 a `conversationFrameOrigins` entry that is not an `https` origin written as a browser writes it or that shares a host name with an address of Dispatch's (the canonical address, the front door's name, a `servedOrigins` or a `formerOrigins` entry),
+an `indexUpkeepTables` entry that is empty, names no schema, holds a `*` that is not its last character or is a prefix that names every table of its schema,
 a `preStopSeconds` below 1, a `terminationGracePeriodSeconds` under `preStopSeconds` plus 30,
 a `loadBalancerSourceRanges` or `networkEndpointGroupName` beside the tailnet inputs,
 an `iapAudience` without `publicOrigin` or `signInDomain` or beside

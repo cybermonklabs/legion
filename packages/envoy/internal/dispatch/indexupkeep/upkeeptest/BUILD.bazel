@@ -1,0 +1,45 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "upkeeptest",
+    srcs = [
+        "cases.go",
+        "cases_cycle.go",
+        "cases_guards.go",
+        "cases_release.go",
+        "cases_roll.go",
+        "cases_stops.go",
+        "cases_tools.go",
+        "copy.go",
+        "cyclecopy.go",
+        "gauge.go",
+        "harness.go",
+        "judge.go",
+        "reads.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/indexupkeep/upkeeptest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/hnswfreeze",
+        "//packages/envoy/internal/dispatch/horizontest",
+        "//packages/envoy/internal/dispatch/indexupkeep",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/pgmigrate",
+        "//packages/envoy/internal/testpg/testdb",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)
+
+go_test(
+    name = "upkeeptest_test",
+    srcs = [
+        "harness_test.go",
+        "judge_test.go",
+    ],
+    embed = [":upkeeptest"],
+    deps = [
+        "//packages/envoy/internal/dispatch/dbgauge",
+        "//packages/envoy/internal/dispatch/indexupkeep",
+    ],
+)

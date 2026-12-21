@@ -1410,6 +1410,10 @@ const (
 	searchCountWorkMemReset = `set local work_mem to default`
 )
 
+// presentSearchTx is a search of the present's transaction (beginSearchScan says why it is
+// REPEATABLE READ and READ ONLY), which ExplainSearch opens too.
+var presentSearchTx = pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
+
 // searchScanSettings puts the timeout before the other transaction settings.
 func searchScanSettings(scan []string, bound time.Duration) []string {
 	settings := make([]string, 0, len(scan)+1)
@@ -1465,7 +1469,7 @@ func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.
 		}
 		return tx, nil
 	}
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.deps.Store.Pool.BeginTx(ctx, presentSearchTx)
 	if err != nil {
 		return nil, err
 	}

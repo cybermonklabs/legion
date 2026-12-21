@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
+	"github.com/sjawhar/envoy/internal/dispatch/indexupkeep"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/redact"
@@ -69,6 +70,9 @@ func resolveBootTestSettings(env settingValues, boot bootConfig) (bootConfig, er
 			return bootConfig{}, fmt.Errorf("DISPATCH_TEST_HNSW_FREEZE_THRESHOLD=%q (expected a positive int64 age)", raw)
 		}
 		boot.HNSWFreezeThreshold = value
+	}
+	if err := indexUpkeepTestSettings(env, &boot); err != nil {
+		return bootConfig{}, err
 	}
 	if err := testHookDeadline(env, "DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE", boot.TestHooksEnabled, &boot.CIReconcilePassDeadline); err != nil {
 		return bootConfig{}, err
@@ -140,6 +144,77 @@ func resolveBootTestSettings(env settingValues, boot bootConfig) (bootConfig, er
 		}
 	}
 	return boot, nil
+}
+
+// indexUpkeepTestSettings reads the index upkeep's test hooks into boot: its fixed gauge's file
+// (DISPATCH_TEST_DATABASE_GAUGE_FILE, which resolveBootFeatures makes boot.DatabaseGauge), its
+// cadence, a rebuild's lock wait and an option change's, each a duration a test shortens and never
+// lengthens, its near-limit age, the indexes it treats as retired beside the server's own list, and
+// whether it only stamps the tables its setting names and makes no pass. Each is refused without
+// DISPATCH_TEST_HOOKS=1.
+func indexUpkeepTestSettings(env settingValues, boot *bootConfig) error {
+	if raw := strings.TrimSpace(env.get("DISPATCH_TEST_DATABASE_GAUGE_FILE")); raw != "" {
+		if !boot.TestHooksEnabled {
+			return fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_DATABASE_GAUGE_FILE")
+		}
+		boot.DatabaseGaugeFile = raw
+	}
+	for _, setting := range []struct {
+		name          string
+		target        *time.Duration
+		least, most   time.Duration
+		postgresWaits bool
+	}{
+		{"DISPATCH_TEST_INDEX_UPKEEP_INTERVAL", &boot.IndexUpkeep.Interval, 0, indexupkeep.Interval, false},
+		// Both reach PostgreSQL as a lock_timeout in whole milliseconds, which reads 0ms as none.
+		{"DISPATCH_TEST_INDEX_UPKEEP_REBUILD_WAIT", &boot.IndexUpkeep.RebuildWait, time.Millisecond, indexupkeep.RebuildWait, true},
+		{"DISPATCH_TEST_INDEX_UPKEEP_OPTION_WAIT", &boot.IndexUpkeep.OptionWait, time.Millisecond, indexupkeep.OptionWait, true},
+	} {
+		if err := testHookDuration(env, setting.name, boot.TestHooksEnabled, setting.target); err != nil {
+			return err
+		}
+		if value := *setting.target; value > 0 && (value < setting.least || value > setting.most) {
+			why := "a test shortens it, never lengthens it"
+			if setting.postgresWaits {
+				why += ", and PostgreSQL takes it in whole milliseconds"
+			}
+			return fmt.Errorf("%s=%q (expected a Go duration of at least %s and at most %s: %s)",
+				setting.name, strings.TrimSpace(env.get(setting.name)), max(setting.least, time.Nanosecond), setting.most, why)
+		}
+	}
+	if raw := strings.TrimSpace(env.get("DISPATCH_TEST_INDEX_UPKEEP_NEAR_LIMIT")); raw != "" {
+		if !boot.TestHooksEnabled {
+			return fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_INDEX_UPKEEP_NEAR_LIMIT")
+		}
+		value, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || value <= 0 || strings.TrimLeft(raw, "0123456789") != "" {
+			return fmt.Errorf("DISPATCH_TEST_INDEX_UPKEEP_NEAR_LIMIT=%q (expected a positive int64 age)", raw)
+		}
+		boot.IndexUpkeep.NearLimit = value
+	}
+	if raw := strings.TrimSpace(env.get("DISPATCH_TEST_INDEX_UPKEEP_RETIRED")); raw != "" {
+		if !boot.TestHooksEnabled {
+			return fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_INDEX_UPKEEP_RETIRED")
+		}
+		for entry := range strings.SplitSeq(raw, ",") {
+			entry = strings.TrimSpace(entry)
+			schema, name, found := strings.Cut(entry, ".")
+			if !found || schema == "" || name == "" || strings.Contains(entry, "*") {
+				return fmt.Errorf("DISPATCH_TEST_INDEX_UPKEEP_RETIRED=%q: the entry %q is no <schema>.<index> as the catalog spells it", raw, entry)
+			}
+			boot.IndexUpkeep.ExtraRetired = append(boot.IndexUpkeep.ExtraRetired, entry)
+		}
+	}
+	if raw := strings.TrimSpace(env.get("DISPATCH_TEST_INDEX_UPKEEP_NO_PASSES")); raw != "" {
+		if !boot.TestHooksEnabled {
+			return fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_INDEX_UPKEEP_NO_PASSES")
+		}
+		if raw != "1" {
+			return fmt.Errorf("DISPATCH_TEST_INDEX_UPKEEP_NO_PASSES=%q (expected 1)", raw)
+		}
+		boot.IndexUpkeep.NoPasses = true
+	}
+	return nil
 }
 
 // oidcDiscoveryRetryBound is the most DISPATCH_TEST_OIDC_DISCOVERY_RETRY may set: oidc's first

@@ -98,21 +98,11 @@ func (startup *startupState) configureRuntime() {
 	appCfg, agentStream, agentPublisher := startup.appCfg, startup.agentStream, startup.agentPublisher
 	fileStore, serviceTokens := startup.fileStore, startup.serviceTokens
 	mergeWindow := startup.mergeWindow
-	// embedder is nil (meaning search off, search answers keyword-only and says so) when Bedrock,
-	// the default place, finds no AWS region/credentials at boot - a CI job or a devbox with no
-	// AWS_REGION set - which newEmbedder logs as a warning rather than a reason to refuse to boot.
-	// DISPATCH_TEST_EMBEDDER_OFF=1 is the same nil without that check, for a test process that
-	// does have the variables and no model service to spend them on.
-	var embedder embed.Embedder
-	if boot.EmbedderOff {
-		slog.Warn("dispatch: meaning search unavailable", "error", "DISPATCH_TEST_EMBEDDER_OFF=1")
-	} else {
-		client, err := newEmbedder(ctx, boot.Embedder)
-		if err != nil {
-			slog.Error("dispatch: build the embedder", "error", err)
-			os.Exit(1)
-		}
-		embedder = client
+	// embedder is nil where meaning search is off, in the cases selectEmbedder names.
+	embedder, err := selectEmbedder(ctx, boot)
+	if err != nil {
+		slog.Error("dispatch: build the embedder", "error", err)
+		os.Exit(1)
 	}
 
 	// pacer is the process's one pacer of model deployments (modelpace): every part of the server
@@ -243,6 +233,32 @@ func (startup *startupState) configureRuntime() {
 	startup.serving = make(chan struct{})
 	startup.built = built
 	startup.met = met
+}
+
+// selectEmbedder builds the server's embedder. It is nil (meaning search off, search answers
+// keyword-only and says so) when Bedrock, the default place, finds no AWS region/credentials at
+// boot - a CI job or a devbox with no AWS_REGION set - which newEmbedder logs as a warning rather
+// than a reason to refuse to boot. DISPATCH_TEST_EMBEDDER_OFF=1 is the same nil without that check,
+// for a test process that does have the variables and no model service to spend them on.
+// DISPATCH_TEST_EMBEDDER_FILE builds the file's embedder (embed.NewFile) in place of the one
+// DISPATCH_EMBEDDER names, for a test process that searches by meaning with no model service. A
+// file it cannot build from is an error, which refuses the boot as a place newEmbedder cannot
+// build does, since the test asked for meaning search and would otherwise search by keyword alone.
+func selectEmbedder(ctx context.Context, boot bootConfig) (embed.Embedder, error) {
+	if boot.EmbedderOff {
+		slog.Warn("dispatch: meaning search unavailable", "error", "DISPATCH_TEST_EMBEDDER_OFF=1")
+		return nil, nil
+	}
+	if boot.EmbedderFile != "" {
+		client, err := embed.NewFile(boot.EmbedderFile)
+		if err != nil {
+			return nil, err
+		}
+		slog.Warn("dispatch: meaning search embeds from DISPATCH_TEST_EMBEDDER_FILE, which calls no model service; its vectors rank nothing a model embedded",
+			"place", embed.PlaceDev, "identity", client.Identity(), "file", boot.EmbedderFile)
+		return client, nil
+	}
+	return newEmbedder(ctx, boot.Embedder)
 }
 
 // newDocumentService is the document service main serves the document websocket and the API's

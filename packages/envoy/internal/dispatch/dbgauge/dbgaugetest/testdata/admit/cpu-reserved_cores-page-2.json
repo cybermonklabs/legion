@@ -1,0 +1,49 @@
+{
+  "timeSeries": [
+    {
+      "metric": {
+        "type": "cloudsql.googleapis.com/database/cpu/reserved_cores"
+      },
+      "resource": {
+        "type": "cloudsql_database",
+        "labels": {
+          "project_id": "example-project",
+          "region": "us-central1",
+          "database_id": "example-project:example-instance"
+        }
+      },
+      "metricKind": "GAUGE",
+      "valueType": "DOUBLE",
+      "points": [
+        {
+          "interval": {
+            "startTime": "2026-12-17T07:54:02Z",
+            "endTime": "2026-12-17T07:54:02Z"
+          },
+          "value": {
+            "doubleValue": 32
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-17T07:53:02Z",
+            "endTime": "2026-12-17T07:53:02Z"
+          },
+          "value": {
+            "doubleValue": 32
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-17T07:52:02Z",
+            "endTime": "2026-12-17T07:52:02Z"
+          },
+          "value": {
+            "doubleValue": 32
+          }
+        }
+      ]
+    }
+  ],
+  "unit": "1"
+}

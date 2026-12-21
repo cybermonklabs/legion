@@ -273,6 +273,11 @@ type Locking struct {
 	// again at its next reading; the statement watched never waits for it and never fails by it
 	// (TestAWatchConnIsWhereTheLockWatchReads).
 	WatchConn func(ctx context.Context) (conn *pgx.Conn, release func(), err error)
+	// GiveWay, where it is set, has the lock watch of every statement this Locking runs cancel a
+	// maintenance backend that holds that statement up, so neither a release's migration nor the
+	// server's own index builds and drops wait for a rebuild or a cleanup vacuum (GiveWay says which
+	// backend is one). Nil cancels no blocker.
+	GiveWay *GiveWay
 	// firstLockMode is the mode Exec's first lock takes, as LOCK TABLE's IN … MODE clause writes
 	// it; empty is share update exclusive, production's (FirstLockTimeout says why). A test sets
 	// one that conflicts with a plain write, as the control of the rule that no plain write waits
@@ -692,17 +697,20 @@ func RetryLockTimeouts(ctx context.Context, migration string, attempt func(conte
 }
 
 // RetryLockTimeouts runs attempt, which applies the migration named migration, until it succeeds,
-// fails with anything but a *LockTimeoutError, or has timed out with what its budget has spent,
-// plus the next pause, past l's RetryBudget (LockTimeoutRetryBudget in production), or with a
-// pause that woke past it, whatever the attempt's number. The budget is l's run's (ForRun), or one
+// fails with anything but a *LockTimeoutError or a *DeadlockWithMaintenanceError (retriable), or
+// has timed out with what its budget has spent, plus the next pause, past l's RetryBudget
+// (LockTimeoutRetryBudget in production), or with a pause that woke past it, whatever the attempt's
+// number. A deadlock with a maintenance backend is tried again as a timed-out attempt is, and spends
+// the budget as one does. The budget is l's run's (ForRun), or one
 // of this call's own where ForRun was not called, and only the attempts that time out, with their
 // diagnoses, and the pauses spend it, on l's Clock. It makes the first attempt whatever the budget:
 // a run whose budget is spent past its end has already ended at the step that spent it. Once each
 // attempt returns, it runs the diagnosis of the holders that the attempt's *LockTimeoutError holds
 // (DiagnoseLockTimeout). Dispatch has released its attempt's connection and session key by then;
 // the broker keeps its acquired connection and, on a mixed run, its session key until the run ends.
-// It logs each timed-out attempt at WARN with its number, what the
-// budget has spent, the budget and its error, which names the lock, the sessions holding it and
+// It logs each timed-out attempt, and each deadlock with a maintenance backend, at WARN with its
+// number, what the budget has spent, the budget and its error, which names the lock, the sessions
+// holding it and
 // their diagnoses (LockTimeoutError), and pauses on l's Clock before the next, doubling from
 // LockTimeoutRetryPause up to LockTimeoutRetryPauseMax (2 s, 4 s, 8 s, then 10 s). The last
 // attempt's error comes back, wrapped with the number of attempts, so errors.As still finds the
@@ -711,10 +719,7 @@ func RetryLockTimeouts(ctx context.Context, migration string, attempt func(conte
 // there would roll back the earlier migrations too, and retrying inside it would hold their locks
 // across the pause.
 func (l Locking) RetryLockTimeouts(ctx context.Context, migration string, attempt func(context.Context) error) error {
-	return l.retryLockTimeouts(ctx, "a migration", "migration", migration, func(err error) bool {
-		var lockTimeout *LockTimeoutError
-		return errors.As(err, &lockTimeout)
-	}, attempt)
+	return l.retryLockTimeouts(ctx, "a migration", "migration", migration, retriable, attempt)
 }
 
 // RetryVersionTableLockTimeouts is the zero Locking's RetryVersionTableLockTimeouts,
@@ -1089,14 +1094,18 @@ func (l Locking) execWatched(ctx context.Context, conn *pgx.Conn, migration Migr
 }
 
 // watchExec runs fn on conn while a diagnostic watch reads what conn's backend waits for, every
-// watchInterval of bound's Timeout on l's Clock. From the attempt's cut on (budgetCut), it
-// cancels each observed wait that holds readers (cancelWaitQuery). The watch and deferred holder
+// watchInterval of bound's Timeout on l's Clock. Where l's GiveWay is set, each reading first
+// cancels each maintenance backend that holds that backend up and tells GiveWay's Gave of it, bound's
+// Migration as the waiter (giveWayQuery). From the attempt's cut on (budgetCut), it cancels each
+// observed wait that holds readers (cancelWaitQuery). The watch and deferred holder
 // diagnosis read on a connection from WatchConn, or one dialed using conn's configuration and
 // signIn. SQLSTATE 55P03, or 57014 other than statement_timeout after the watch sent a cancel,
 // returns a *LockTimeoutError with the last wait, watch error and Postgres error; RunDeadline is
-// set for the latter. The diagnosis is deferred until the attempt returns and its failed transaction
-// has ended (DiagnoseLockTimeout); a caller may retain a session lock. Where outlives is true, its
-// diagnosis can run after ctx ends.
+// set for the latter. Where l's GiveWay is set, SQLSTATE 40P01 in a cycle with a maintenance backend
+// of its, read on a connection from the same dial once the statement has ended (maintenanceParty),
+// returns a *DeadlockWithMaintenanceError. The diagnosis is deferred until the attempt returns and
+// its failed transaction has ended (DiagnoseLockTimeout); a caller may retain a session lock. Where
+// outlives is true, its diagnosis and the deadlock's read can run after ctx ends.
 func (l Locking) watchExec(ctx context.Context, conn *pgx.Conn, bound LockTimeoutError, signIn func(context.Context, *pgx.ConnConfig) error, outlives bool, fn func(context.Context) error) error {
 	dial := l.WatchConn
 	if dial == nil {
@@ -1115,7 +1124,7 @@ func (l Locking) watchExec(ctx context.Context, conn *pgx.Conn, bound LockTimeou
 		}
 	}
 	cut, cuts := l.budgetCut()
-	watch := startWatch(ctx, l.clock(), watchInterval(bound.Timeout), dial, conn.PgConn().PID(), cut, cuts)
+	watch := startWatch(ctx, l.clock(), watchInterval(bound.Timeout), dial, conn.PgConn().PID(), cut, cuts, l.GiveWay, bound.Migration)
 	err := fn(ctx)
 	wait, cancelled, watchErr := watch.stop()
 	if err == nil {
@@ -1124,6 +1133,18 @@ func (l Locking) watchExec(ctx context.Context, conn *pgx.Conn, bound LockTimeou
 	var pgErr *pgconn.PgError
 	if !errors.As(err, &pgErr) {
 		return fmt.Errorf("migration %s: %w", bound.Migration, err)
+	}
+	if pgErr.Code == deadlockDetected && l.GiveWay != nil {
+		readCtx := ctx
+		if outlives {
+			readCtx = context.WithoutCancel(ctx)
+		}
+		readCtx, cancel := l.Deadline.WithTimeout(l.clock(), readCtx, LockTimeout)
+		pid, application, found := maintenanceParty(readCtx, dial, l.GiveWay, conn.PgConn().PID(), deadlockPIDs(pgErr.Detail))
+		cancel()
+		if found {
+			return &DeadlockWithMaintenanceError{Migration: bound.Migration, PID: pid, Application: application, Err: err}
+		}
 	}
 	deadlineCut := cancelled && pgErr.Code == queryCanceled && !isStatementTimeout(pgErr)
 	if pgErr.Code != lockNotAvailable && !deadlineCut {
@@ -1620,6 +1641,75 @@ const cancelWaitQuery = lockWaitColumns + `,
 		else false
 		end` + lockWaitRows
 
+// giveWayQuery cancels, with pg_cancel_backend, each backend that holds backend $1 up
+// (pg_blocking_pids) and is a maintenance backend of GiveWay's: one of this login in this
+// database, whose application_name begins with $4, that holds the granted session advisory lock
+// ($2, $3) of the two-int form (objsubid 2). The key alone is not enough, since another program
+// can take it, and neither is the name; the key also finds a backend whose server has stopped,
+// which holds its session's key until it ends. It answers each such backend with its
+// backend_start, its name, $1's ungranted lock as "<mode> on <object>" (LockWait's Mode and
+// Object), and whether pg_cancel_backend signalled it: false where the backend ended first. The
+// read and the cancel are one statement, so the cancel goes only to a backend that holds $1 up as
+// the statement reads it.
+const giveWayQuery = `
+	select a.pid, a.backend_start, a.application_name,
+		coalesce((select w.mode || ' on ' || coalesce(w.relation::regclass::text, w.locktype)
+			from pg_locks w where w.pid = $1 and not w.granted limit 1), ''),
+		pg_cancel_backend(a.pid)
+	from pg_stat_activity a
+	where a.pid = any(pg_blocking_pids($1))
+		and a.datname = current_database() and a.usename = current_user
+		and starts_with(a.application_name, $4)
+		and exists (select 1 from pg_locks k
+			where k.pid = a.pid and k.locktype = 'advisory' and k.granted
+				and k.classid::bigint = $2 and k.objid::bigint = $3 and k.objsubid = 2)`
+
+// gaveBackend is one backend a watch told Gave of, by its pid and its backend_start in
+// microseconds, Postgres's precision: a pid alone could be a later backend's, once the first has
+// ended.
+type gaveBackend struct {
+	pid   uint32
+	start int64
+}
+
+// giveWayTo runs giveWayQuery for backend pid on conn, under g's key and name, and tells g's Gave
+// of each backend it signalled that told does not hold yet, waiter as the statement that waited,
+// then adds it to told. A backend that outlives one cancel, such as one idle in its transaction,
+// which a cancel does not interrupt, is signalled again at each reading and told of once. Each
+// backend read before an error is told of too, since the statement signalled it.
+func giveWayTo(ctx context.Context, conn *pgx.Conn, g *GiveWay, pid uint32, waiter string, told map[gaveBackend]bool) error {
+	rows, err := conn.Query(ctx, giveWayQuery, pid, int64(uint32(g.Namespace)), int64(uint32(g.Key)), g.ApplicationPrefix)
+	if err != nil {
+		return err
+	}
+	var gave []GaveWay
+	for rows.Next() {
+		w := GaveWay{Waiter: waiter}
+		var signalled bool
+		if err = rows.Scan(&w.PID, &w.BackendStart, &w.Application, &w.Lock, &signalled); err != nil {
+			break
+		}
+		if signalled {
+			gave = append(gave, w)
+		}
+	}
+	rows.Close()
+	if err == nil {
+		err = rows.Err()
+	}
+	for _, w := range gave {
+		backend := gaveBackend{w.PID, w.BackendStart.UnixMicro()}
+		if told[backend] {
+			continue
+		}
+		told[backend] = true
+		if g.Gave != nil {
+			g.Gave(w)
+		}
+	}
+	return err
+}
+
 // watchCloseTimeout bounds the close of the lock watch's own connection, on the wall clock, not on
 // the Locking's Clock: it guards a transport that has failed, which no test waits out, and on a
 // fake that a test never moves it would bound nothing.
@@ -1642,6 +1732,13 @@ const watchCloseTimeout = 1 * time.Second
 // by the cut. From the cut on, readings run cancelWaitQuery, first at once and then every
 // min(watchInterval, deadlineInterval), each bounded by deadlineCancelTimeout; once one's row has
 // said it signalled the backend, the stop ends those after it too.
+//
+// With a GiveWay, each reading first runs giveWayQuery, which cancels each maintenance backend
+// that holds the backend up: the one statement of the watch that signals a session other than the
+// runner's own. It runs before the cut's cancelWaitQuery, so a waiter the give-way frees may get its
+// lock before the cut would end its wait. Outside the cut it runs detached from the watch's stop,
+// under deadlineCancelTimeout, since its rows are the only record of whom it signalled, and a stop
+// that comes as the freed statement returns would otherwise drop a backend it signalled untold.
 type watch struct {
 	cancel context.CancelFunc
 	done   chan struct{}
@@ -1677,18 +1774,20 @@ func withSignallingBound(bound func() time.Duration) watchOption {
 }
 
 // startWatch starts a watch of backend pid, reading every interval on c, which from cut on cancels
-// each reader-holding wait it sees (cancelWaitQuery) where cuts is true.
-func startWatch(ctx context.Context, c clock.Clock, interval time.Duration, dial func(context.Context) (*pgx.Conn, func(), error), pid uint32, cut time.Time, cuts bool, opts ...watchOption) *watch {
+// each reader-holding wait it sees (cancelWaitQuery) where cuts is true, and which at each reading
+// cancels each maintenance backend that holds pid up where giveWay is not nil, telling its Gave of
+// each, waiter as the statement that waited.
+func startWatch(ctx context.Context, c clock.Clock, interval time.Duration, dial func(context.Context) (*pgx.Conn, func(), error), pid uint32, cut time.Time, cuts bool, giveWay *GiveWay, waiter string, opts ...watchOption) *watch {
 	ctx, cancel := context.WithCancel(ctx)
 	w := &watch{cancel: cancel, done: make(chan struct{})}
 	for _, opt := range opts {
 		opt(w)
 	}
-	go w.run(ctx, c, interval, dial, pid, cut, cuts)
+	go w.run(ctx, c, interval, dial, pid, cut, cuts, giveWay, waiter)
 	return w
 }
 
-func (w *watch) run(ctx context.Context, c clock.Clock, interval time.Duration, dial func(context.Context) (*pgx.Conn, func(), error), pid uint32, cut time.Time, cuts bool) {
+func (w *watch) run(ctx context.Context, c clock.Clock, interval time.Duration, dial func(context.Context) (*pgx.Conn, func(), error), pid uint32, cut time.Time, cuts bool, giveWay *GiveWay, waiter string) {
 	defer close(w.done)
 	var conn *pgx.Conn
 	// release is what dial answered with conn, called once conn is closed (Locking.WatchConn).
@@ -1707,6 +1806,8 @@ func (w *watch) run(ctx context.Context, c clock.Clock, interval time.Duration, 
 		}
 	}
 	defer closeConn()
+	// told is each maintenance backend this watch has told giveWay's Gave of.
+	told := map[gaveBackend]bool{}
 	// backendSignalled is true once a cutting reading's row has said it signalled the backend. Only
 	// the watch's goroutine touches it. Unlike w.cancelled, a cutting Scan that failed does not set
 	// it: that query may never have reached Postgres, and the reading after it may be the one that
@@ -1748,6 +1849,26 @@ func (w *watch) run(ctx context.Context, c clock.Clock, interval time.Duration, 
 				w.err = queryCtx.Err()
 			}
 			return
+		}
+		// The give-way runs only while it can still free the waiter: once a cutting reading's row has
+		// said the waiter was signalled, its statement is ending with 57014, and a maintenance backend
+		// cancelled then would free nothing. Skipping it there also keeps #10302's rule that the stop
+		// ends every reading after the signalling one at once: a give-way, whose rows are the only
+		// record of whom it signalled, would have to outlive the stop, as it does before the cut.
+		if giveWay != nil && !(cancels && backendSignalled) {
+			giveCtx := queryCtx
+			if !cancels {
+				var cancelGive context.CancelFunc
+				giveCtx, cancelGive = context.WithTimeout(context.WithoutCancel(ctx), deadlineCancelTimeout)
+				defer cancelGive()
+			}
+			if err := giveWayTo(giveCtx, conn, giveWay, pid, waiter, told); err != nil {
+				if ctx.Err() == nil {
+					w.err = err
+				}
+				closeConn()
+				return
+			}
 		}
 		var wait LockWait
 		var signals bool

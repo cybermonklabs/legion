@@ -85,6 +85,16 @@ var itemRowLockNoRow = map[string]map[string]string{
 		"CheckVersionsOfAnEarlierRunner": itemRowNoOwnerLock,
 		"RunIdentityChecks":              itemRowNoOwnerLock,
 	},
+	"internal/dispatch/hnswfreeze/freezetest/scenarios.go": {"makeTable": itemRowNoOwnerLock},
+	"internal/dispatch/indexupkeep/upkeeptest/cases.go": {
+		"caseB":     itemRowNoOwnerLock,
+		"caseC":     itemRowNoOwnerLock,
+		"grow":      itemRowNoOwnerLock,
+		"makeTable": itemRowNoOwnerLock,
+	},
+	"internal/dispatch/indexupkeep/upkeeptest/cases_guards.go":  {"caseE": itemRowNoOwnerLock},
+	"internal/dispatch/indexupkeep/upkeeptest/cases_release.go": {"caseG": itemRowNoOwnerLock, "deadlockRun": itemRowNoOwnerLock},
+	"internal/dispatch/indexupkeep/upkeeptest/cases_tools.go":   {"consumeXIDs": itemRowNoOwnerLock},
 	"internal/dispatch/refs/rebuild.go": {
 		"RebuildAll": itemRowNoOwnerLock,
 		// The drain's settle runs under the owner lock the drain took for the row it settles.
