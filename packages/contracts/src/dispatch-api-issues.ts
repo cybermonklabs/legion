@@ -501,8 +501,8 @@ export const CHECK_CI_CASES_NOT_ENDED = [
  *  release that appends it publishes); a state `no` for `no_result` before any CI run of its
  *  check ended, where the check held no state at the head (each check of a push's new head, a
  *  check a version of the Verification document adds) or after a state of no result there; the
- *  `yes` of a check new at a head that already holds states, since a check added makes no head
- *  ready; or the set form of a head whose set lost checks, unless the loss made the head ready:
+ *  `yes` of a check new at a head that already holds states, since a check added alone makes no
+ *  head ready; or the set form of a head whose set lost checks, unless the loss made the head ready:
  *  every state it still holds is `yes`, and a check it lost was not `yes` there.
  *  `fixtures/dispatch-events/check-state-changed.json` holds both forms as Go writes them. */
 export const CheckStateChangedEventPayloadSchema = z

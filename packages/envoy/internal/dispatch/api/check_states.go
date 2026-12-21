@@ -68,7 +68,7 @@ import (
 // there: it tells a follower of no change it can act on. A state of no result that replaces a
 // pass, a fail or unknown, or that follows a CI run that ended proving nothing, is not quiet. The
 // yes of a check new at a head that already holds states, as a check a version adds is, is quiet
-// too, since a check added makes no head ready; its fail and its unknown are not. And the set form
+// too, since a check added alone makes no head ready; its fail and its unknown are not. And the set form
 // of a head whose set lost checks, which a version that removes a check publishes at each open
 // head, is quiet unless the loss made the head ready (readyByRemoval): every state the head still
 // holds is yes, and a check it lost held a state there that was not yes. A row such a release
