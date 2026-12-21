@@ -41,6 +41,42 @@ func wtobEnvoyRefusedAudience(c *identifierWToBCase, want expectedWriteRecipient
 	return wtobEnvoyRefused(c) && !want.Known && len(want.Items) == 0 && len(want.EventIDs) > 0
 }
 
+// ---- WB-14a (amended): B refuses every restore ----
+
+// wtobWB14aRefusal is the body B's restoreArtifact builds for the restore c requests since
+// a1356b078d: 409 RESTORE_NOT_AVAILABLE naming the slug and name of the document's artifacts row
+// in B's rows after the window (restoreNotAvailable, api/artifact_removal.go:539-541 at
+// afce0e52). The refusal changes no row, appends no event and makes no call; of B's rows only the
+// keyed layer's copy of the answer under the request's own key may change, which WB-11b's own rule
+// holds to the answer B sent and to being the only row (wtobFxRefusedWrite.requestKey). Any other
+// effect is an error naming it.
+func wtobWB14aRefusal(c *identifierWToBCase) (any, error) {
+	d := c.B.RequestEffects
+	if !identifierRequestEffectsObserved(d) {
+		return nil, errors.New("WB-14a: B's refused restore's effects were not observed")
+	}
+	for _, table := range slices.Sorted(maps.Keys(d.Tables)) {
+		for _, row := range d.Tables[table] {
+			if table == "request_keys" && c.Request.IdempotencyKey != "" && wtobFxOperation(row) == "added" &&
+				strings.HasSuffix(row.Key, "idempotency_key="+c.Request.IdempotencyKey) {
+				continue
+			}
+			return nil, fmt.Errorf("WB-14a: B's refused restore changed %s row %s", table, row.Key)
+		}
+	}
+	for _, log := range slices.Sorted(maps.Keys(d.Calls)) {
+		if n := len(d.Calls[log]); n > 0 {
+			return nil, fmt.Errorf("WB-14a: B's refused restore made %d %s calls", n, log)
+		}
+	}
+	artifact, err := wtobAfterRow(c, "artifacts", "id", wtobPathSegment(c, 1))
+	if err != nil {
+		return nil, fmt.Errorf("WB-14a binds the refused restore's document: %w", err)
+	}
+	return wtobNormalJSON(map[string]any{"code": "RESTORE_NOT_AVAILABLE", "error": fmt.Sprintf(
+		"artifact %s (%s) is not restored: this Dispatch does not restore documents yet", wtobFxText(artifact["slug"]), wtobFxText(artifact["name"]))})
+}
+
 // ---- WB-9d: the agreements read answers where W had no route ----
 
 var wtobWB9dPatterns = []string{"/api/v1/me/agreements"}

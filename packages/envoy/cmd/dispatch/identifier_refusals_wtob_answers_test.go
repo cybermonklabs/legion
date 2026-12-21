@@ -3499,6 +3499,23 @@ func wtobWB14aAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
 			return err
 		}
 		rule = wtobRefusedWriteRule("WB-14a", c, wBody, object, want)
+	case c.B.Status == http.StatusConflict && !wtobActorEmpty(c):
+		want, err := wtobWB14aRefusal(c)
+		if err != nil {
+			return err
+		}
+		rule = wtobRule("WB-14a")
+		rule.AllowStatusChange = &struct{ LeftStatus, RightStatus int }{LeftStatus: c.W.Status, RightStatus: http.StatusConflict}
+		rule.UnwrapBody = func(left, right any, _ identifierComparisonConfig, res *identifierComparisonResult) (any, any, bool, error) {
+			if err := wBody(left); err != nil {
+				return nil, nil, false, err
+			}
+			if !jsonEqualExact(right, want) {
+				return nil, nil, false, fmt.Errorf("WB-14a requires B's refusal to be %s", wtobFxShownJSON(want))
+			}
+			res.Bindings = append(res.Bindings, identifierBindingRecord{Path: "$", Kind: "compat", Source: "WB-14a"})
+			return nil, nil, true, nil
+		}
 	default:
 		return nil
 	}
