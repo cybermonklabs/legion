@@ -143,9 +143,11 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 // acceptanceAt answers whether issueKey's plan requires the owner's acceptance and whether it
 // stands at head: each acceptance step passed at head, or at a commit from which head adds only
 // merges of base, whatever tree each records. A worker built before base_merges_only was added
-// sends ForwardMergeOnly alone, so a clean merge of the base still carries through it.
+// sends ForwardMergeOnly alone, so a clean merge of the base still carries through it. Only a run
+// the issue's project's Legion daemon made counts (legionDaemonSessionOf): an acceptance the
+// issue's assignee recorded is a record of its own and satisfies no gate.
 func (g *GateReader) acceptanceAt(ctx context.Context, issueKey, head, repo, base string) (bool, bool, error) {
-	steps, err := workflowstore.AcceptanceSteps(ctx, g.s.deps.Store.Pool, issueKey)
+	steps, err := workflowstore.AcceptanceSteps(ctx, g.s.deps.Store.Pool, issueKey, legionDaemonSessionOf(issueKey))
 	if err != nil || len(steps) == 0 {
 		return false, false, err
 	}

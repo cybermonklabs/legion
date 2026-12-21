@@ -3186,7 +3186,8 @@ export const dispatchToolSpecs = [
       "and the fixed maximum size N for that pass from DISPATCH_MERGE_BOT_GROUP_SIZES. " +
       "Each omitted pull request has a reason code. Merge-group runs appear oldest first, " +
       "with their conclusions, members, each member's outcome and the bot's group beside them. " +
-      "Membership is unknown when no queue read holds the merge group. Each failed run's cause " +
+      "Membership is unknown when no queue read holds the merge group, or the only reads " +
+      "that hold it have places that repeat or skip. Each failed run's cause " +
       "comes from the recorded cause for that run, attempt and merge-group commit, not from " +
       "member outcomes. Missing or unknown causes stay unknown. The comparison gives a bot " +
       "verdict only when the proposed group exactly matches the run's ordered members and heads. " +

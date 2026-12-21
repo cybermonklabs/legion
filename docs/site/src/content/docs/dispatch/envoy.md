@@ -73,6 +73,19 @@ left, as GitHub words it, such as `MERGE` where it left by merging. GitHub sends
 the auto-merge actions too. A payload of any other action has no `reason`, and neither does one
 from a listener older than the key.
 
+A session whose interest names the pull request by its number and matches
+`notifications.github.<owner>.<repo>.pr.<n>.merge_state` (for example `pr.<n>.>` or
+`pr.<n>.merge_state`) is told when the pull request's head conflicts with its base. An interest
+that does not name the number, such as `notifications.github.<owner>.>`, owes no read and is not
+told. The listener does
+not broadcast this event on the GitHub subject: it stores one copy for each subscribed session on
+that session's own consumer, once for each head, from GitHub sources (`source: "github"`). The
+payload (`kind: "merge_state"`) has `repo`, `number`, `url`, `head_sha`, `base_ref`,
+`mergeable` (`CONFLICTING`) and `confirmed_at`. Dispatch confirms a conflict with two reads of one
+head and base at least a minute apart. A push to the head or base, a new subscription and the
+listener's merge-state store becoming ready each owe a read. No periodic read covers a lost
+GitHub delivery.
+
 The `checks` settlement leaves out the check suites of the verdict App (`ENVOY_VERDICT_APP_ID`)
 and every `legion-verdict` run: the App's suite is the empty one GitHub makes on each push, and
 `legion-verdict` is the Legion daemon's own output, not a CI result. A `legion-verdict` run of
@@ -914,6 +927,17 @@ So a daemon that reads only
 `notifications.legion.<token>.wake` for any one token, with `400` naming the subject.
 An edge listener's earlier `403` can refuse it first.
 Neither refusal stores a message or raises a wake.
+
+A daemon whose `legion.yaml` sets `consumer_names: fresh` keeps those three names, and its hand-off consumer's `legion-go-<token>-answers`, as logical names
+only: each creation of a durable is a consumer named `<logical name>~<id>`, never made twice,
+carrying the metadata `envoy.logical=<logical name>`, and the logical name's row in the daemon's
+own `intake_consumers` table selects the one it reads. Every call on such a name goes on a NATS
+connection of its own, named `<logical name>/<id>` and followed by the daemon's build token,
+` legion@<commit>`, as its own connection's name is. The grant below covers those names as it
+covers the fixed ones. The daemon deletes none of those names: a name it retired is the
+operator's `envoy-infra consumer-names cleanup` to delete. An absent key, or one with no value
+(null), is the fixed names above, as `fixed` is, and an empty string or any other value stops the
+daemon at its start.
 
 For those consumers, the NATS user the daemon connects as needs these permissions:
 
