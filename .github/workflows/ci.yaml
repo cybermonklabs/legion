@@ -277,8 +277,8 @@ jobs:
           STEP_TIMEOUT_MINUTES: 10 # this step's timeout-minutes, for gh-read.sh's wait
         run: '"$GITHUB_WORKSPACE/.github/scripts/pr-title-check.sh"'
 
-      # The quality report's steps decide nothing and run after a failed text check; the two lint
-      # steps among them decide on a ready pull request. The base is the one base writer's.
+      # The quality report's steps decide nothing and run after a failed text check; the lint step
+      # among them, Biome, decides on a ready pull request. The base is the one base writer's.
       # why: .github/ci-notes/ci-job-targets.md#the-comparison-base
       - name: Find the commit the quality report measures the change against
         id: quality-base
