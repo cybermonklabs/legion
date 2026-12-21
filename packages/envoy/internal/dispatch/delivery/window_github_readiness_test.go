@@ -70,6 +70,7 @@ func readGitHubReadinessTest(t *testing.T, r *WindowReconcile) map[string]any {
 }
 
 func TestGitHubReadinessRepair(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, mergeable, parent, conflict string
 	}{
@@ -340,6 +341,7 @@ func testGitHubReadinessCoverage(t *testing.T) {
 }
 
 func TestGitHubReadinessDoesNotReplaceMergeabilityRepair(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	r, fake := newReadinessTestReconcile(t)
 	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
@@ -388,6 +390,7 @@ func TestGitHubReadinessDoesNotReplaceMergeabilityRepair(t *testing.T) {
 }
 
 func TestGitHubReadinessRecoversAfterApproval(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	r, fake := newReadinessTestReconcile(t)
 	p := readinessTestPull("MERGEABLE", "base")
@@ -414,6 +417,7 @@ func TestGitHubReadinessRecoversAfterApproval(t *testing.T) {
 }
 
 func TestGitHubReadinessBasePushPreservesHeadEvidence(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	r, fake := newReadinessTestReconcile(t)
 	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
@@ -443,6 +447,7 @@ func TestGitHubReadinessBasePushPreservesHeadEvidence(t *testing.T) {
 }
 
 func TestGitHubReadinessApprovalDoesNotEraseAnEarlierDenial(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	r, fake := newReadinessTestReconcile(t)
 	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
@@ -468,6 +473,7 @@ func TestGitHubReadinessApprovalDoesNotEraseAnEarlierDenial(t *testing.T) {
 }
 
 func TestGitHubReadinessFencedSubjectDoesNotExpireRepository(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	r, fake := newReadinessTestReconcile(t)
 	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
@@ -511,6 +517,7 @@ func TestGitHubReadinessFencedSubjectDoesNotExpireRepository(t *testing.T) {
 }
 
 func TestGitHubReadinessContinuesAfterAnIncompleteRollup(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	r, fake := newReadinessTestReconcile(t)
 	firstPull := readinessTestPull("MERGEABLE", "base")
@@ -546,6 +553,7 @@ func TestGitHubReadinessContinuesAfterAnIncompleteRollup(t *testing.T) {
 }
 
 func TestGitHubReadinessRepairsAStagingMemberBeforeOlderDebt(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	const repo = "acme/widgets"
 	const member = 900
@@ -597,6 +605,7 @@ func TestGitHubReadinessRepairsAStagingMemberBeforeOlderDebt(t *testing.T) {
 }
 
 func TestGitHubReadinessDoesNotWriteAcrossASettlementChange(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	const repoName = "acme/widgets"
 	r, fake := newReadinessTestReconcile(t)
