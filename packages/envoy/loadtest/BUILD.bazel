@@ -375,6 +375,17 @@ harness_test(
     tags = ["x86_64"],
 )
 
+# Job test-x86_64: the local replay's seed restore ends by marking every issue for the backlink
+# count (fakes pg_restore and stack.sh's helpers; no PostgreSQL).
+# keep
+harness_test(
+    name = "replay_restore_test",
+    src = "replay-restore.test.sh",
+    data = ["replay.sh"],
+    deadline = 900,
+    tags = ["x86_64"],
+)
+
 # Job test-x86_64: cluster.sh's thirteen parts (fakes kubectl, gh and curl; no cluster): harness.sh
 # runs each part that --parts prints, spread over four shards, and hands the parts of a shard one
 # deadline, LEGION_PROOF_DEADLINE_MS, the shard's own timeout less 30 s. Part units compares

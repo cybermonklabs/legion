@@ -1013,10 +1013,14 @@ count leaves the marks in place; the next version with it counts them.
 A write that fires no trigger leaves no mark, so the counts it changed are not counted again:
 
 - **A restore.** `pg_restore` and a plain dump's SQL load every table's rows before they make its
-  triggers. The move of `packages/envoy/scripts/dev-postgres.sh` to a new container prints
-  commands that mark each restored database, and stop at a mark that fails. A dump made before the
-  backlink count existed holds no stored count and no such function, and is restored as before,
-  its counts filled once a server migrates it. After a restore of your own, run
+  triggers. The restores this repository runs end by marking every issue, and fail when that mark
+  fails: the operator-run restore task of `envoy-infra:aws:Dispatch`, the move of
+  `packages/envoy/scripts/dev-postgres.sh` to a new container (the commands it prints mark each
+  restored database), and the load test's restores of its seed (`stack.sh replay-get` and
+  `cluster.sh replay-prepare` under `packages/envoy/loadtest`). A dump made before the backlink
+  count existed holds no stored count and no such function, and is restored as before, its counts
+  filled once a server migrates it. After any other restore, Cloud SQL's restore of a backup and
+  its point-in-time recovery among them, run
   `psql "$DATABASE_URL" -c "select issue_backlink_mark_every_issue('restore')"` on the restored database.
 - **A bulk load with the triggers off**, under `session_replication_role = replica` or with
   `alter table … disable trigger`: end it by running
