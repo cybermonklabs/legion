@@ -344,7 +344,8 @@ theorem reviewOn_frame (st : Stepping) (ti : Nat) (rv : Review) {m0 : String}
 `ti` in `s`: it is not consumed while the review step waits for its agent, it is no review of an earlier run of the
 review step (a person's review with no submission time is of this run), it is newer than the reviews the task's pull
 request consumed, and it is the review App's for the reviewer's claim at the pull request's head, or a person's with
-write access. -/
+write access; and under `review_on_github: comment` it is no review of the review App (Go 3b21d9cd, `reviewOn`).
+Restated for Go 3b21d9cd (old form: without the last conjunct). -/
 def Decides (s : State) (ti : Nat) (rv : Review) : Prop :=
   let t := s.tasks.getD ti default
   let run := entryRun s.runs t.id (rolePlace t Reviewer) Reviewer
@@ -353,7 +354,8 @@ def Decides (s : State) (ti : Nat) (rv : Review) : Prop :=
   ¬ (rv.byApp = false ∧ rv.submitted ≠ 0 ∧ run.1.raisedAt ≠ 0 ∧ rv.submitted + answerSkew < run.1.raisedAt) ∧
   reviewFresh s.pullRequest rv = true ∧
   (rv.byApp = true → reviewerClaim s t ≠ "" ∧ rv.claim = reviewerClaim s t ∧ rv.head = s.pullRequest.head) ∧
-  (rv.byApp = false → rv.canWrite = true)
+  (rv.byApp = false → rv.canWrite = true) ∧
+  ¬ (rv.byApp = true ∧ s.pullRequest.commentReviews = true)
 
 /-- A review of the task's own pull request: it is held, and the review names its repository and number. -/
 def OwnReview (s : State) (rv : Review) : Prop :=
@@ -416,7 +418,7 @@ theorem reviewOn_reset (s : State) (t : Core.Time) (ti : Nat) (rv : Review) (ho 
   unfold reviewOn
   simp only [hown, Id.run, id_pure, id_bind, id_run, Bool.not_true, Bool.false_and, Bool.false_eq_true,
     ↓reduceIte, Bool.true_and, Bool.true_or]
-  rcases hr with ⟨hd, hid⟩ | ⟨hc, hD1, hD2, hD3, hD4, hD5, hD6⟩
+  rcases hr with ⟨hd, hid⟩ | ⟨hc, hD1, hD2, hD3, hD4, hD5, hD6, hD7⟩
   · have hd' : (rv.state == "dismissed") = true := by simp [hd]
     have hid' : (rv.id == 0) = false := by simpa using hid
     simp only [hd', hid', ↓reduceIte, Bool.false_eq_true]
@@ -441,6 +443,9 @@ theorem reviewOn_reset (s : State) (t : Core.Time) (ti : Nat) (rv : Review) (ho 
          simpa using h)
       | exact absurd (by simpa using h) hD1
       | exact absurd (by simpa using h) hD2
+      -- Go 3b21d9cd: under `review_on_github: comment` a review of the review App decides nothing (`Decides`'s last
+      -- conjunct).
+      | exact absurd ⟨by assumption, by assumption⟩ hD7
       | (exfalso
          revert h
          simp only [Bool.and_eq_true, decide_eq_true_eq]

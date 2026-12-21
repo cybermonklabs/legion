@@ -189,6 +189,12 @@ structure PullRequest where
   resetWhy : String := ""
   /-- The merger's mark, `<status>@<head>` (A8): the merger is told once for each head and status. -/
   mergerTold : String := ""
+  /-- The project's `review_on_github: comment` (Go `PullRequest.CommentReviews`, `core/workflow/types.go` at
+  CoreDeletions-2's 3b21d9cd; the engine's `Config.CommentReviews`), which the loader gives every pull request: no review
+  of the review App decides its round, the reviewer's own included, so the reviewer's verdict at its completion decides
+  it (#9843's rule, moved from the engine's `DecidesRound` and `RefusesRound` into the core). The codec reads it after
+  `mergerTold`, mark `+31`, in the order of S3's Go `leancopy/codec.go` at 44f01db7 (this branch's Go has no such field). -/
+  commentReviews : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.ChildrenWait` (`tree.go`). -/
