@@ -321,22 +321,23 @@ function AskByline({
         </span>
       )}
       <span
-        className="flex min-w-0 items-baseline gap-x-2 @max-[21rem]/ask-body:flex-wrap"
+        className="flex min-w-0 flex-wrap items-start gap-x-2"
         data-byline-line=""
       >
-        {/* Keep room for the badge below the provenance when both cannot share the line. */}
-        <span className="flex min-h-(--byline-box) min-w-0 max-w-full flex-wrap items-baseline gap-x-2 @max-[21rem]/ask-body:basis-full">
+        {/* The name wraps inside this group; Asked and the age never move to a flex line alone. */}
+        <span
+          className="inline-flex min-h-(--byline-box) min-w-0 max-w-full items-baseline gap-x-2 @max-[24rem]/ask-body:gap-x-1"
+          data-byline-provenance=""
+        >
           {author.id === "" ? null : (
             <span
-              className={`grow basis-[min-content] font-medium [overflow-wrap:normal] ${tooltips ? "min-w-min max-w-max" : "min-w-0 max-w-full"}`}
+              className="min-w-min font-medium [overflow-wrap:normal]"
               data-byline-name=""
             >
               {named}
             </span>
           )}
-          <span
-            className={`inline-flex items-baseline gap-x-2 ${tooltips ? "shrink-0 whitespace-nowrap" : "min-w-0 max-w-full flex-wrap"}`}
-          >
+          <span className="inline-flex min-w-min items-baseline gap-x-2 @max-[24rem]/ask-body:gap-x-1">
             <span
               className="inline-flex min-h-(--byline-box) items-center"
               data-byline-asked=""
@@ -350,7 +351,7 @@ function AskByline({
               {`${author.id === "" ? "" : " "}${ASK_LINE_WORDS.asked} `}
             </span>
             <span
-              className={tooltips ? undefined : "min-w-0"}
+              className="min-w-min [&>time]:[overflow-wrap:normal]"
               data-byline-time=""
               {...marks?.authorText}
             >
@@ -358,6 +359,7 @@ function AskByline({
             </span>
           </span>
         </span>
+        {/* Always reserve the widest state, on the provenance line if it fits or just below it. */}
         <span className="relative grid w-max shrink-0" data-byline-badge-room="">
           <RewriteBadgeSizes box={BYLINE_BADGE_BOX} />
           <span className={`${BYLINE_BADGE_BOX} absolute inset-0 min-w-0 empty:hidden`}>
