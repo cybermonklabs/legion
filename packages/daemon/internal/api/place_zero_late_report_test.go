@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -403,6 +404,7 @@ func TestANumberedAgentsLateReportBesideAJoinedStep(t *testing.T) {
 			})
 			c := lrClaim(t, h, key, claim.RoleReviewer, second, phase.Reviewing, tc.served)
 			before := lrWritten(t, h)
+			beforeRow, beforeRowHeld := lrRow(t, h, key, claim.RoleReviewer, "t", 0)
 
 			resp := h.complete(HandoffCompleteRequest{GrantID: c.grant(t), Summary: "reviewed t", Commit: "head-t", Report: c.report("review", 1)})
 
@@ -430,8 +432,9 @@ func TestANumberedAgentsLateReportBesideAJoinedStep(t *testing.T) {
 					t.Errorf("the refusal = %s, want it to say %q (#11248's worker refusal, the core's)", body, want)
 				}
 			}
-			if heldT0 && t0.Completed() {
-				t.Errorf("t's own row = %+v, want it untouched: the core's refusal records nothing", t0)
+			if heldT0 != beforeRowHeld || !reflect.DeepEqual(t0, beforeRow) {
+				t.Errorf("t's own row changed from %+v (held %t) to %+v (held %t); want it untouched",
+					beforeRow, beforeRowHeld, t0, heldT0)
 			}
 			if len(keys) != 0 {
 				t.Errorf("completion keys = %q, want none: the refusal leaves the key unspent", keys)
