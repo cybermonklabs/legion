@@ -1281,7 +1281,7 @@ def groupEvent (s : State) (p : PullRequestEvent) : Bool :=
 /-- Go's `pullRequestEvent` (`held.go`). A task that stands at a group of joined steps settles the group
 (`settleGroup`) on the pull request as the event leaves it: the engine takes each end of a joined reviewer's round as
 that member's report and raises this event, and raises it too where a later fact of GitHub invalidates a round the
-group already took. A group holds no implementation step (plan intake refuses one), so no held completion stands at it.
+group already took. This is the group's settle, not an individual member's move.
 -/
 def pullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
   if groupEvent s p then
@@ -1863,5 +1863,141 @@ def step (s : State) (e : Event) : State × List Effect :=
   else if e.kind == EventSettleStart then settleStart s e.«at» e.starting
   else if e.kind == EventWorkPoint && e.point.kind == "start" then agentAvailable s e.«at» s.generation (some e.point)
   else (s, [])
+
+end Workflow
+
+
+namespace Workflow
+
+namespace AwaitAgentRepeat
+
+private def runKeyCmp : Run → Run → Ordering :=
+  compareLex (compareOn (·.task)) (compareLex (compareOn (·.place))
+    (compareLex (compareOn (·.role)) (compareOn (·.entry))))
+
+def RunsOrdered (runs : List Run) : Prop := runs.Pairwise (fun a b => (runKeyCmp a b).isLE)
+
+instance (runs : List Run) : Decidable (RunsOrdered runs) := by unfold RunsOrdered; infer_instance
+
+end AwaitAgentRepeat
+
+open AwaitAgentRepeat (RunsOrdered)
+
+
+namespace GroupEpisode0
+
+def planner : LineStep := { (default : LineStep) with phase := Planning, role := Planner, claim := "p" }
+
+def tester : LineStep := { (default : LineStep) with phase := Testing, role := Tester, claim := "t", agent := "x" }
+
+/-- The checker, joined to the tester before it, under `x`. -/
+def checker : LineStep :=
+  { (default : LineStep) with phase := StepPhase, role := "checker", claim := "c", agent := "x", together := true }
+
+def implementer : LineStep :=
+  { (default : LineStep) with phase := Implementing, role := Implementer, claim := "i", agent := "x", implements := true }
+
+/-- `a` at its tester on `line`, `b` running its implementer under `x`, the last id `last`. -/
+def state (line : List LineStep) (last : Int64) : State :=
+  { (default : State) with
+    issue := "L-7", generation := 3, runningAgentsKnown := true, lastEffect := last,
+    tasks := [{ (default : Task) with id := "a", line, «at» := 2, state := TaskRunning },
+              { (default : Task) with id := "b", line := [planner, implementer], «at» := 2, state := TaskRunning }],
+    runningAgents := [{ task := "b", place := 2, agent := "x", claimAgent := "i", childrenHeld := false }] }
+
+/-- `a` in a group of the tester and the checker, from the last id -3. -/
+def grouped3 : State := state [planner, tester, checker] (-3)
+
+/-- `a` in no group, from the last id -1. -/
+def alone1 : State := state [planner, tester] (-1)
+
+/-- `a`'s tester start handed over. -/
+def hand : Event :=
+  NewAwaitAgent 300 { (default : Owe) with claim := "t", role := Tester, task := "a", place := 2, phase := Testing }
+
+/-- In the group, an `await_agent` of id 0 is the checker's: the head's has id -2. The old premise holds, the new one
+fails, and the second hand-off changes nothing. -/
+theorem witness :
+    (∃ f ∈ (step grouped3 hand).2, f.kind = EffectAwaitAgent ∧ f.id = 0) ∧
+    (∃ f ∈ (step grouped3 hand).2, f.kind = EffectAwaitAgent ∧ f.owe.place = 2 ∧ f.id ≠ 0) ∧
+    ¬ (∃ f ∈ (step grouped3 hand).2, f.kind = EffectAwaitAgent ∧ f.id = 0 ∧ f.owe.task = hand.agentStart.task ∧
+      f.owe.place = hand.agentStart.place) ∧
+    (step (step grouped3 hand).1 hand).2 = [] := by
+  decide +kernel
+
+/-- The control: in no group the old and the new premise both hold, and the second hand-off holds the start again. -/
+theorem control :
+    (∃ f ∈ (step alone1 hand).2, f.kind = EffectAwaitAgent ∧ f.id = 0) ∧
+    (∃ f ∈ (step alone1 hand).2, f.kind = EffectAwaitAgent ∧ f.id = 0 ∧ f.owe.task = hand.agentStart.task ∧
+      f.owe.place = hand.agentStart.place) ∧
+    (∃ f ∈ (step (step alone1 hand).1 hand).2, f.kind = EffectAwaitAgent ∨ f.kind = EffectOweTask) := by
+  decide +kernel
+end GroupEpisode0
+
+
+
+namespace GroupAcceptanceReplay
+
+open GroupEpisode0 (planner tester checker state hand)
+
+def accepting : LineStep :=
+  { (default : LineStep) with phase := Accepting, role := "owner", together := true, owner := true }
+
+def free : LineStep := { checker with role := "free", claim := "f", agent := "y" }
+
+def input (line : List LineStep) : State :=
+  { state line 5 with
+    openRuns := [{ (default : OpenRun) with task := "a", place := 2, generation := 3 }]
+    runs := [{ (default : Run) with task := "a", place := 1, entry := 1 },
+      { (default : Run) with task := "a", place := 1, entry := 2 },
+      { (default : Run) with task := "a", place := 1, entry := 3 },
+      { (default : Run) with task := "a", place := 4 },
+      { (default : Run) with task := "a", place := 1, entry := 4 }] }
+
+def groupedInput : State := input [planner, tester, accepting, free, checker]
+
+def serialInput : State := input [planner, tester]
+
+def orderedInput : State :=
+  { groupedInput with runs := groupedInput.runs.take 3 ++ groupedInput.runs.drop 4 ++
+      [groupedInput.runs.getD 3 default] }
+
+theorem witness :
+    (0 ≤ groupedInput.lastEffect.toInt ∧
+      groupedInput.lastEffect.toInt + groupedInput.owed.length + groupedInput.agentWaiters.length +
+        2 * (groupOf (groupedInput.tasks.getD (taskIndex groupedInput.tasks hand.agentStart.task).1 default)).length <
+          2 ^ 63 - 1 ∧
+      (∀ w ∈ groupedInput.agentWaiters, w.task = hand.agentStart.task → w.episode ≤ groupedInput.lastEffect)) ∧
+    ¬ RunsOrdered groupedInput.runs ∧
+    (∃ f ∈ (step groupedInput hand).2, f.kind = EffectAwaitAgent) ∧
+    (step groupedInput hand).1.runs.map (·.place) = [1, 1, 1, 4, 1, 3, 4] ∧
+    (step (step groupedInput hand).1 hand).1.runs.map (·.place) = [1, 1, 1, 3, 4, 1, 3, 4] ∧
+    (step (step groupedInput hand).1 hand).2 = [] := by
+  decide +kernel
+
+theorem control :
+    (∃ f ∈ (step serialInput hand).2, f.kind = EffectAwaitAgent) ∧
+    step (step serialInput hand).1 hand = ((step serialInput hand).1, []) := by
+  decide +kernel
+
+theorem ordered_control :
+    RunsOrdered orderedInput.runs ∧
+    (∃ f ∈ (step orderedInput hand).2, f.kind = EffectAwaitAgent) ∧
+    step (step orderedInput hand).1 hand = ((step orderedInput hand).1, []) := by
+  decide +kernel
+end GroupAcceptanceReplay
+
+
+/-- info: 'Workflow.GroupAcceptanceReplay.witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+
+#guard_msgs in #print axioms GroupAcceptanceReplay.witness
+
+/-- info: 'Workflow.GroupAcceptanceReplay.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+
+#guard_msgs in #print axioms GroupAcceptanceReplay.control
+
+/-- info: 'Workflow.GroupAcceptanceReplay.ordered_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+
+#guard_msgs in #print axioms GroupAcceptanceReplay.ordered_control
 
 end Workflow
