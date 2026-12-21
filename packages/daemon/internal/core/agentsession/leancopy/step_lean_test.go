@@ -356,13 +356,29 @@ func TestCodecAgreesWithLean(t *testing.T) {
 		}
 	}
 	checkpoint(legacy, s)
+	sparse := s
+	sparse.OneTurn = true
+	// A non-minimal zero count is legal if its terminating byte is at or before byte ten.
+	withQueueCount := func(tail []byte) []byte {
+		b := append(slices.Clone(legacy), 1)
+		b = append(b, tail...)
+		return append(b, 0, 0) // rewindWriting, empty reappending
+	}
+	checkpoint(withQueueCount(append(bytes.Repeat([]byte{0x80}, 9), 0)), sparse)
 	s.OneTurn = true
 	s.Rewinds = []agentsession.RewindReq{{Seq: 3, To: 1}}
 	s.RewindWriting = true
 	s.Reappending = []int64{7, 8}
 	b := agentsession.EncodeState(s)
 	checkpoint(b, s)
-	for _, invalid := range [][]byte{append(slices.Clone(legacy), 1), append(slices.Clone(b), 0)} {
+	for _, invalid := range [][]byte{
+		append(slices.Clone(legacy), 1), append(slices.Clone(b), 0),
+		withQueueCount(append(bytes.Repeat([]byte{0x80}, 10), 0)),
+		withQueueCount(append(bytes.Repeat([]byte{0x80}, 9), 2)),
+	} {
+		if _, err := agentsession.Init(invalid); err == nil {
+			t.Fatal("Go loaded malformed checkpoint")
+		}
 		if h, err := leancopy.AgentSession.Load(invalid); err == nil {
 			h.Close()
 			t.Fatal("Lean loaded malformed checkpoint")

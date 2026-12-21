@@ -121,7 +121,7 @@ private def putStatePrefix (x : State) (rest : List UInt8) : List UInt8 :=
   Wire.put x.method <| Wire.put x.coversTo <| Wire.put x.session <| Wire.put x.endCode <|
   Wire.put x.lost rest
 
-private def getStatePrefix (bs : List UInt8) : Option (State × List UInt8) := do
+private def getStatePrefix [CountReader] (bs : List UInt8) : Option (State × List UInt8) := do
     let (seq, bs) ← Wire.get (α := Int64) bs
     let (parent, bs) ← Wire.get bs
     let (turn, bs) ← Wire.get bs
@@ -147,7 +147,7 @@ private def getStatePrefix (bs : List UInt8) : Option (State × List UInt8) := d
       waiting, calls, floor, compacting, method, coversTo, session, endCode, lost, false, [],
       false, []⟩, bs)
 
-private def getRewindFields (s : State) (bs : List UInt8) : Option (State × List UInt8) := do
+private def getRewindFields [CountReader] (s : State) (bs : List UInt8) : Option (State × List UInt8) := do
   let (oneTurn, bs) ← Wire.get bs
   let (rewinds, bs) ← Wire.get bs
   let (rewindWriting, bs) ← Wire.get bs
@@ -156,7 +156,7 @@ private def getRewindFields (s : State) (bs : List UInt8) : Option (State × Lis
 
 /-- The checkpoint's original format has no rewind fields; only the end of the value can
 disambiguate that from the extension. -/
-def getCheckpointState (bs : List UInt8) : Option (State × List UInt8) := do
+def getCheckpointState [CountReader] (bs : List UInt8) : Option (State × List UInt8) := do
   let (s, rest) ← getStatePrefix bs
   if rest.isEmpty then pure (s, rest) else getRewindFields s rest
 
