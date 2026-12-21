@@ -103,55 +103,6 @@ func documentNameExtension(name string) (stem, extension string) {
 	return name[:dot], strings.ToLower(candidate)
 }
 
-// SearchPullRequestLinkPattern is a pull request's own URL as an issue's external link names it,
-// https://github.com/<owner>/<repo>/pull/<number>, with the scheme and the host in any case: the
-// text of refs.PullRequestURLPattern, by which delivery reads the pull requests an issue links,
-// written out here because refs imports this package. api's
-// TestTheSearchTableReadsAPullRequestLinkAsDeliveryDoes holds the two to one text.
-const SearchPullRequestLinkPattern = `^[hH][tT][tT][pP][sS]://[gG][iI][tT][hH][uU][bB]\.[cC][oO][mM]/([A-Za-z0-9][A-Za-z0-9_-]{0,38})/([A-Za-z0-9._-]+)/pull/([1-9][0-9]{0,8})$`
-
-// issuePullRequestLines is the lines of the pull requests linked to the issue i, read in the issue
-// source's lateral join: one line a pull request, `<repo>#<number> <title>`, or `<repo>#<number>`
-// where it has no title, joined by newlines in the order of the repository in lower case and the
-// number, through search_text as the rest of the text is; null where the issue has none.
-//
-// The link set is the union of two sources, one row a pull request, keyed by its repository,
-// compared without case as delivery's linkedHeadJoin compares it, and its number. One is the pull
-// requests attributed to the issue (pull_request_heads.issue_key), the attribution the issue page
-// and the results read take an issue's pull requests from. The other is the pull requests its
-// external links name by their own URL (SearchPullRequestLinkPattern), which is how a person or an
-// agent ties an issue to a pull request the attribution gave another issue, or none: an umbrella
-// issue links each pull request of its parts. delivery_pull_requests is no source: it follows
-// pull_request_heads (delivery/stored_attribution.go), and holds no row in production. A pull
-// request's title is its head row's; a link to one no head row holds has no title and spells the
-// repository as the link does. A pull request linked from two issues is a line of both rows.
-//
-// No count bounds the lines. A bound that dropped the oldest would leave an umbrella issue's old
-// pull request unfindable through it, the very miss the lines repair, and BM25's length
-// normalization and saturation of a term's frequency bound what a long list adds to the score of
-// any one query. Each head row and each link is one probe of an index the two tables hold:
-// pull_request_heads_issue_head for the attribution, the primary key of issue_external_links for
-// the issue's links, and pull_request_heads_number for a link's head.
-const issuePullRequestLines = `
-		select search_text(string_agg(p.repo || '#' || p.number || case when p.title = '' then '' else ' ' || p.title end,
-		                              E'\n' order by lower(p.repo), p.number)) as lines
-		  from (
-		    select distinct on (lower(l.repo), l.number) l.repo, l.number, l.title
-		      from (
-		        select h.repo, h.number, h.title, 0 as source
-		          from pull_request_heads h
-		         where h.issue_key = i.key
-		        union all
-		        select coalesce(h.repo, u.part[1] || '/' || u.part[2]), u.part[3]::integer, coalesce(h.title, ''), 1
-		          from issue_external_links e
-		         cross join lateral regexp_match(e.url, '` + SearchPullRequestLinkPattern + `') as u (part)
-		          left join pull_request_heads h
-		            on lower(h.repo) = lower(u.part[1] || '/' || u.part[2]) and h.number = u.part[3]::integer
-		         where e.issue_key = i.key and u.part is not null
-		      ) l
-		     order by lower(l.repo), l.number, l.source
-		  ) p`
-
 // searchItemSource is one kind's source: the statement that reads the current row of each of
 // its items from the live tables, exactly the rows today's arm of that kind searches, and the
 // key the fill walks it by.
@@ -193,31 +144,22 @@ type searchItemSource struct {
 // of its latest version's markdown. A document's name and slug are in its text and its name, and
 // not in its vector, as they are not in the vector today's arm matches: a vector of the two
 // beside the markdown would pass Postgres's 1 MB limit where the markdown's alone does not, and
-// search_vector would then keep only the markdown's first half. An issue's text and vector add
-// the line of each pull request linked to it (issuePullRequestLines). A strict function is never
-// handed a null: a null spec is the empty spec, a null markdown the empty markdown, and a null
-// vector the empty vector. The insert then adds the words of the text's slash-joined tokens to
-// both, a document's name and slug among them (search_items' trigger, upsertSearchItemsQuery).
+// search_vector would then keep only the markdown's first half. A strict function is never handed
+// a null: a null spec is the empty spec, a null markdown the empty markdown, and a null vector the
+// empty vector. The insert then adds, to an issue's row, the lines of the pull requests linked to
+// it (search_items_lines, migration 20261220191941), and to every row the words of the text's
+// slash-joined tokens, a document's name and slug among them (search_items' triggers,
+// upsertSearchItemsQuery).
 var searchItemSources = withSearchItemStatements([]searchItemSource{
 	{
 		kind: "issue",
-		// The pull requests' lines follow the line of the key and the title and come before the spec,
-		// with a newline after them, and only where there are any, and their lexemes follow the
-		// issue's own in the vector, through search_vector_with_words (migration 20261217015906): it
-		// keeps the vector as it was where the two would pass Postgres's 1 MB limit of a tsvector, and
-		// leaves eight empty positions before each line, so a quoted phrase does not run from one
-		// pull request's title into the next one's. An issue with no linked pull request keeps the
-		// text and the vector this source wrote before the lines, byte for byte, so the refresh that
-		// writes every row again (RefreshSearchItemsWhen) leaves its row as it is.
 		selected: `
 		select i.key, i.project_key, i.key, i.created_by::text, i.created_at, 'issue', i.key,
 		       i.key, i.title,
-		       search_text(i.key) || ' ' || search_text(i.title) || E'\n' || coalesce(linked.lines || E'\n', '') ||
+		       search_text(i.key) || ' ' || search_text(i.title) || E'\n' ||
 		         search_document_text(coalesce(issue_embedding_spec(i.key), '')),
-		       case when linked.lines is null then coalesce(i.search, ''::tsvector)
-		            else search_vector_with_words(coalesce(i.search, ''::tsvector), linked.lines) end::text
-		  from issues i
-		  left join lateral (` + issuePullRequestLines + `) linked on true`,
+		       coalesce(i.search, ''::tsvector)::text
+		  from issues i`,
 		key: "i.key", keyType: "text",
 		nameParts: SearchNameOfIssue,
 	},
@@ -639,11 +581,22 @@ const searchItemsFillProgressEvery = 30 * time.Second
 // 20261217015906 creates in search_items_refresh.
 var ErrSearchItemsRefreshGone = errors.New("the search items refresh has no progress row to read")
 
-// searchItemsWalk is one of the two walks over every item through searchItemSources and the
-// upsert: the fill, whose record a search of the present waits on (api's searchItemsReady), and
-// the refresh, which writes every row again after a change to what a row holds and gates no
-// search, so a row it has not reached yet answers in the form it was written in. Each keeps its
-// cursor in a one-row table of the same shape, and the queries are that table's.
+// ErrIssueLinesRefreshGone is ErrSearchItemsFillGone for the lines pass's record, the row
+// 20261220191941 creates in search_items_lines_refresh.
+var ErrIssueLinesRefreshGone = errors.New("the issue lines pass has no progress row to read")
+
+// IssueLinesBatch is the most items one batch of the lines pass (RefreshIssueLinesWhen) reads and
+// writes, a bound of its own below SearchItemsFillBatch: the pass reads only issues, whose rows hold
+// their specs, and it runs on a serving database, where a worker batch that comes while a pass batch
+// holds the search items lock waits for it.
+const IssueLinesBatch = 50
+
+// searchItemsWalk is one of the three walks through searchItemSources and the upsert: the fill,
+// whose record a search of the present waits on (api's searchItemsReady); the refresh, which writes
+// every row again after a change to what a row holds and gates no search, so a row it has not
+// reached yet answers in the form it was written in; and the lines pass, which writes every
+// issue's row again once search_items' trigger writes the lines of its pull requests. Each keeps
+// its cursor in a one-row table of the same shape, and the queries are that table's.
 type searchItemsWalk struct {
 	// gone is the walk's sentinel for its record not being there to read (progressRowGone).
 	gone error
@@ -660,9 +613,13 @@ type searchItemsWalk struct {
 	recordQuery, doneQuery, cursorQuery, moveQuery string
 	// paced is a walk that asks its pause before each batch and rests after each as long as the
 	// batch took, on the store's clock (clk), since each row it rewrites costs an entry in every
-	// index on the table: the refresh. The fill, whose record every search of the present waits
-	// on, runs at once.
+	// index on the table: the refresh and the lines pass. The fill, whose record every search of
+	// the present waits on, runs at once.
 	paced bool
+	// issuesOnly is a walk that finishes at the end of the issue kind, the first: the lines pass.
+	issuesOnly bool
+	// most is the most items one batch reads, 0 for SearchItemsFillBatch.
+	most int
 }
 
 // Each walk's queries are written out whole, not built from its table's name, so the source
@@ -693,7 +650,29 @@ var (
 	update search_items_refresh
 	   set kind = $1, id = $2, done = $3, completed_at = case when $3 then now() end`,
 	}
+	searchItemsLines = searchItemsWalk{
+		gone: ErrIssueLinesRefreshGone, what: "issue lines pass", paced: true, issuesOnly: true, most: IssueLinesBatch,
+		beganLine:    "dispatch: the issue lines pass began",
+		writingLine:  "dispatch: the issue lines pass is writing",
+		finishedLine: "dispatch: the issue lines pass finished",
+		recordQuery:  `select kind, id, done from search_items_lines_refresh`,
+		doneQuery:    `select done from search_items_lines_refresh`,
+		cursorQuery:  `select kind, id, done from search_items_lines_refresh for update`,
+		moveQuery: `
+	update search_items_lines_refresh
+	   set kind = $1, id = $2, done = $3, completed_at = case when $3 then now() end`,
+	}
 )
+
+// beginIssueLinesQuery records the lines pass begun once the words refresh is done, and answers
+// whether its record reads begun. It runs under the search items lock (beginIssueLines).
+const beginIssueLinesQuery = `
+	with begun as (
+	  update search_items_lines_refresh
+	     set begun = true
+	   where not begun and (select done from search_items_refresh)
+	  returning begun)
+	select coalesce((select begun from begun), (select begun from search_items_lines_refresh))`
 
 // SearchItemsFillDone answers whether the fill has recorded itself finished: the one column of
 // the cursor row a reader outside the pass needs, the loop that keeps trying for the fill's lease
@@ -706,6 +685,12 @@ func (s *Store) SearchItemsFillDone(ctx context.Context) (bool, error) {
 // SearchItemsFillDone answers it of the fill.
 func (s *Store) SearchItemsRefreshDone(ctx context.Context) (bool, error) {
 	return s.searchItemsWalkDone(ctx, searchItemsRefresh)
+}
+
+// IssueLinesRefreshDone answers whether the lines pass has recorded itself finished, as
+// SearchItemsFillDone answers it of the fill.
+func (s *Store) IssueLinesRefreshDone(ctx context.Context) (bool, error) {
+	return s.searchItemsWalkDone(ctx, searchItemsLines)
 }
 
 func (s *Store) searchItemsWalkDone(ctx context.Context, walk searchItemsWalk) (bool, error) {
@@ -751,6 +736,61 @@ func (s *Store) RefreshSearchItemsWhen(ctx context.Context, pause func(context.C
 	return s.walkSearchItems(ctx, searchItemsRefresh, pause)
 }
 
+// RefreshIssueLinesWhen makes the lines pass, and answers how many rows it changed: once the words
+// refresh's record reads done, it records the pass begun (beginIssueLines), from which moment
+// search_items' trigger writes every issue row with the lines of its pull requests
+// (search_items_add_lines, migration 20261220191941), and it then writes every issue's row again,
+// as RefreshSearchItemsWhen writes every item's, in batches of at most IssueLinesBatch, paced as
+// the refresh paces itself. The upsert leaves an issue with no linked pull request as it is. While
+// the words refresh is not done, the pass writes nothing, leaves its record not begun and says so,
+// so the two passes never merge into one. A pass already finished costs one read of its record and
+// writes no line.
+func (s *Store) RefreshIssueLinesWhen(ctx context.Context, pause func(context.Context) error) (int64, error) {
+	if pause == nil {
+		pause = func(context.Context) error { return nil }
+	}
+	done, err := s.IssueLinesRefreshDone(ctx)
+	if err != nil || done {
+		return 0, err
+	}
+	begun, err := s.beginIssueLines(ctx)
+	if err != nil {
+		return 0, err
+	}
+	if !begun {
+		slog.Info("dispatch: the issue lines pass waits for the search items refresh to finish")
+		return 0, nil
+	}
+	return s.walkSearchItems(ctx, searchItemsLines, pause)
+}
+
+// beginIssueLines records the lines pass begun where the words refresh is done, under the search
+// items lock (lockSearchItemsQuery), and answers whether its record reads begun. Under the lock, a
+// worker or fill batch either committed before the record turned, and the pass writes its rows
+// again, or reads the record after it, through the trigger, and writes the lines itself.
+func (s *Store) beginIssueLines(ctx context.Context) (bool, error) {
+	ctx = poolguard.WithTransactionTracking(ctx)
+	tx, err := s.Pool.Begin(ctx)
+	if err != nil {
+		return false, fmt.Errorf("begin the issue lines pass: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, lockSearchItemsQuery); err != nil {
+		return false, fmt.Errorf("take the search items lock: %w", err)
+	}
+	var begun *bool
+	if err := tx.QueryRow(ctx, beginIssueLinesQuery).Scan(&begun); err != nil {
+		return false, fmt.Errorf("record the issue lines pass begun: %w", err)
+	}
+	if begun == nil {
+		return false, fmt.Errorf("record the issue lines pass begun: %w", ErrIssueLinesRefreshGone)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return false, fmt.Errorf("commit the issue lines pass's beginning: %w", err)
+	}
+	return *begun, nil
+}
+
 // walkSearchItems is FillSearchItems' loop over walk's record; a paced walk calls pause before
 // each batch and rests after it as long as it took.
 func (s *Store) walkSearchItems(ctx context.Context, walk searchItemsWalk, pause func(context.Context) error) (int64, error) {
@@ -789,7 +829,11 @@ func (s *Store) walkSearchItems(ctx context.Context, walk searchItemsWalk, pause
 			slog.Info(walk.finishedLine, "rows", written, "batches", batches, "duration", time.Since(started))
 			return written, nil
 		}
-		size = nextSearchItemsFillBatch(size, SearchItemsFillBatch, batch.held, batch.newKind)
+		most := walk.most
+		if most == 0 {
+			most = SearchItemsFillBatch
+		}
+		size = nextSearchItemsFillBatch(size, most, batch.held, batch.newKind)
 		if now := time.Now(); now.Sub(said) >= searchItemsFillProgressEvery {
 			said = now
 			slog.Info(walk.writingLine, "rows", written, "batches", batches, "batch", size, "elapsed", now.Sub(started))
@@ -824,8 +868,8 @@ type searchItemsFillBatchResult struct {
 // then up to limit items of the cursor's kind past the cursor's id, in key order, from the kind's
 // source: the very read the worker makes, by keyset rather than by id. It writes them and moves
 // the cursor to the last id it read. A batch that read fewer than limit has read the kind to its
-// end, and moves the cursor to the next kind, at its start; after the message kind, the last, it
-// records the pass done and when.
+// end, and moves the cursor to the next kind, at its start; after the message kind, the last, or
+// after the issue kind in a walk of issues alone (the lines pass), it records the pass done and when.
 func (s *Store) walkSearchItemsBatch(ctx context.Context, walk searchItemsWalk, limit int) (searchItemsFillBatchResult, error) {
 	ctx = poolguard.WithTransactionTracking(ctx)
 	tx, err := s.Pool.Begin(ctx)
@@ -868,7 +912,7 @@ func (s *Store) walkSearchItemsBatch(ctx context.Context, walk searchItemsWalk, 
 	}
 	finished, newKind := false, false
 	if len(items) < limit {
-		if at+1 < len(searchItemSources) {
+		if at+1 < len(searchItemSources) && !walk.issuesOnly {
 			nextKind, nextID, newKind = searchItemSources[at+1].kind, "", true
 		} else {
 			finished = true

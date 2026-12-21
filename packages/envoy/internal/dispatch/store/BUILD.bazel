@@ -281,6 +281,7 @@ go_test(
         "search_index_config_test.go",
         "search_indexes_test.go",
         "search_items_document_bound_test.go",
+        "search_items_lines_test.go",
         "search_items_migrations_test.go",
         "search_items_pull_requests_test.go",
         "search_items_slash_words_test.go",

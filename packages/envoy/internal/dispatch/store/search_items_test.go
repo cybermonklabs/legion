@@ -421,7 +421,7 @@ func TestSearchTableFillFillsEveryItem(t *testing.T) {
 	if len(want) != 10 {
 		t.Fatalf("the live tables hold %d searchable items, want the fixture's 10: the expectation reads the wrong rows", len(want))
 	}
-	if lines := "SRCH-1 Search table\nexample/kite#99\nexample/orrery#7 feat(sextant): the sextant reads the sky at dusk\n"; !strings.HasPrefix(
+	if lines := "SRCH-1 Search table\nexample/kite\n#99\nexample/orrery\n#7 feat sextant the reads sky at dusk\n"; !strings.HasPrefix(
 		want[searchItemKey{"issue", f.issue}][searchItemText], lines) {
 		t.Fatalf("the expected issue's text = %.200q, want it to begin %q: the expectation reads no pull request", want[searchItemKey{"issue", f.issue}][searchItemText], lines)
 	}

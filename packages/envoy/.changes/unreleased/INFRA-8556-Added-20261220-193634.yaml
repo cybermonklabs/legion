@@ -4,11 +4,14 @@ body: |-
   linked to it: the pull requests attributed to the issue and those its external links name by
   their own URL. A question about what a pull request did, such as "which pull request added the
   per-route JavaScript byte budgets", now finds the issue that pull request was for, where it found
-  only a comment that named it, or nothing. Triggers on pull_request_heads and issue_external_links
-  keep the issue's row current, and migration 20261220191941 reopens the search items refresh,
-  which rewrites the rows of the issues that have a linked pull request; run the repack of
-  search_items after it reads done. An issue hit's snippet, a search at a past time and meaning
-  search are unchanged.
+  only a comment that named it, or nothing. Each repository is written once and each title word
+  once an issue, so an issue linked to hundreds of pull requests does not rank first for a word its
+  titles repeat. A trigger on search_items writes the lines, so every build writes them, the
+  release before during a rollback too, and queue triggers on pull_request_heads and
+  issue_external_links keep them current. Migration 20261220191941 adds an issue lines pass, which
+  runs after the search items refresh finishes and rewrites the rows of the issues that have a
+  linked pull request; run the repack of search_items after its record reads done. An issue hit's
+  snippet, a search at a past time and meaning search are unchanged.
 time: 2026-12-20T19:36:34Z
 custom:
   Issue: INFRA-8556

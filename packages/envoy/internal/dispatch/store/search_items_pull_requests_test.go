@@ -45,12 +45,14 @@ func searchItemsIssueText(t *testing.T, store *Store, issue string) string {
 	return text
 }
 
-// An issue's row holds a line `<repo>#<number> <title>` for each pull request linked to it, by its
-// attribution (pull_request_heads.issue_key) and by an external link to the pull request's own URL,
-// after the line of its key and title and before its spec, in the order of the repository and the
-// number; and its vector holds each line's words, so a search of a pull request's title or of its
-// repository and number finds the issue. Every row is the one the design's expression gives
-// (searchtest.ExpectedItemsQuery).
+// An issue's row holds the pull requests linked to it, by its attribution
+// (pull_request_heads.issue_key) and by an external link to the pull request's own URL, after the
+// line of its key and title and before its spec: each repository on a line of its own, in the
+// order of the repository, and under it a line `#<number>` and the title's words for each of its
+// pull requests, newest first; and its vector holds those lines' words, so a search of a pull
+// request's title or of its repository and number finds the issue. The newest pull request, #12,
+// writes all its words; #7 writes only the ones no earlier line wrote, so `the` is written once.
+// Every row is the one the design's expression gives (searchtest.ExpectedItemsQuery).
 //
 // Negative control: the issue source of the build before, its key, title and spec alone, fails the
 // text and the vector; seen failing so at 8a97005a.
@@ -65,8 +67,8 @@ func TestAnIssueRowHoldsTheNumberAndTitleOfEachLinkedPullRequest(t *testing.T) {
 	drainSearchItems(t, store)
 
 	want := "SRCH-1 Search table\n" +
-		"example/astrolabe#12 fix: the astrolabe keeps its zero\n" +
-		"example/orrery#7 feat(sextant): the sextant reads the sky at dusk\n" +
+		"example/astrolabe\n#12 fix the astrolabe keeps its zero\n" +
+		"example/orrery\n#7 feat sextant reads sky at dusk\n" +
 		"## Summary\n"
 	if text := searchItemsIssueText(t, store, f.issue); !strings.HasPrefix(text, want) {
 		t.Errorf("the issue's text = %q, want it to begin %q", text, want)
@@ -85,10 +87,10 @@ func TestAnIssueRowHoldsTheNumberAndTitleOfEachLinkedPullRequest(t *testing.T) {
 	requireSearchItems(t, storedSearchItems(t, store), expectedSearchItems(t, store))
 }
 
-// A pull request an issue holds by its attribution and by two links is one line: the link set is
-// keyed by the repository, compared without case, and the number, so a link that spells the
-// repository in other capitals, as a person may type it, adds no second line. The line spells the
-// repository as the pull request's head row does.
+// A pull request an issue holds by its attribution and by two links is written once: the link set
+// is keyed by the repository, compared without case, and the number, so a link that spells the
+// repository in other capitals, as a person may type it, adds no second line. The repository is
+// spelled as the pull request's head row spells it.
 //
 // Negative control: the base's source writes no line; a link set with no key by repository and
 // number writes the pull request three times.
@@ -103,9 +105,9 @@ func TestALinkedPullRequestIsOneLineHoweverOftenItIsLinked(t *testing.T) {
 	drainSearchItems(t, store)
 
 	text := searchItemsIssueText(t, store, issue)
-	want := "SRCH-2 Keep the sextant calibrated\nExample/Orrery#7 feat(sextant): the sextant reads the sky at dusk\n"
-	if !strings.HasPrefix(text, want) || strings.Count(text, "#7 ") != 1 {
-		t.Errorf("the issue's text = %q, want it to begin %q and to name #7 once", text, want)
+	want := "SRCH-2 Keep the sextant calibrated\nExample/Orrery\n#7 feat sextant the reads sky at dusk\n"
+	if !strings.HasPrefix(text, want) || strings.Count(text, "#7") != 1 || strings.Count(text, "Example/Orrery") != 1 {
+		t.Errorf("the issue's text = %q, want it to begin %q and to name #7 and its repository once", text, want)
 	}
 	requireSearchItems(t, storedSearchItems(t, store), expectedSearchItems(t, store))
 }
@@ -126,7 +128,7 @@ func TestAPullRequestLinkedFromTwoIssuesIsALineOfBoth(t *testing.T) {
 	drainSearchItems(t, store)
 
 	for issue, title := range map[string]string{attributed: "Keep the sextant calibrated", linking: "Read the sky at dusk"} {
-		want := issue + " " + title + "\nexample/orrery#7 feat(sextant): the sextant reads the sky at dusk\n"
+		want := issue + " " + title + "\nexample/orrery\n#7 feat sextant the reads sky at dusk\n"
 		if text := searchItemsIssueText(t, store, issue); !strings.HasPrefix(text, want) {
 			t.Errorf("%s's text = %q, want it to begin %q", issue, text, want)
 		}
@@ -134,8 +136,8 @@ func TestAPullRequestLinkedFromTwoIssuesIsALineOfBoth(t *testing.T) {
 	requireSearchItems(t, storedSearchItems(t, store), expectedSearchItems(t, store))
 }
 
-// A link to a pull request no head row holds, one Dispatch has had no event of, adds the
-// repository and the number alone, `example/kite#99`; a link to anything but a pull request's own
+// A link to a pull request no head row holds, one Dispatch has had no event of, adds its
+// repository and `#<number>` alone, `example/kite` and `#99`; a link to anything but a pull request's own
 // URL adds nothing: an issue of the repository, a pull request's files, a number with a leading
 // zero, and another host.
 //
@@ -158,17 +160,70 @@ func TestALinkToAPullRequestWithNoHeadAddsItsNumberAlone(t *testing.T) {
 	drainSearchItems(t, store)
 
 	text := searchItemsIssueText(t, store, issue)
-	if want := "SRCH-2 Keep the kite aloft\nexample/kite#99\n"; !strings.HasPrefix(text, want) || strings.Count(text, "#") != 1 {
+	if want := "SRCH-2 Keep the kite aloft\nexample/kite\n#99\n"; !strings.HasPrefix(text, want) || strings.Count(text, "#") != 1 {
 		t.Errorf("the issue's text = %q, want it to begin %q and to name no other number", text, want)
+	}
+	requireSearchItems(t, storedSearchItems(t, store), expectedSearchItems(t, store))
+}
+
+// The lines write each repository once, in the order of the repository, and under it each of its
+// pull requests newest first; a title's word is written by the newest pull request of the issue
+// that holds it, compared without case and across the issue's repositories, and by no older one, so
+// `the`, `sextant`, `sky` and `fix` are written once each, and `The` and `Sky` keep the case they
+// were first written in. Every number is written, a pull request whose words newer ones all wrote
+// among them.
+//
+// Negative control: at cc7ab7fe, whose lines write `<repo>#<number> <title>` whole, the text holds
+// each title in full; a form that dedupes words within a title alone writes `fix` and `the` again.
+func TestTheLinesWriteEachRepositoryOnceAndEachWordOnce(t *testing.T) {
+	t.Parallel()
+	store := openMigratedTestStore(t, latestVersion)
+	seedSearchItemsProject(t, store)
+	issue := seedSearchItemsIssue(t, store, 2, "Keep the sextant calibrated")
+	seedSearchItemsHead(t, store, "example/orrery", 7, "feat(sextant): the sextant reads the sky", issue)
+	seedSearchItemsHead(t, store, "example/orrery", 9, "fix(sextant): The Sky at dusk", issue)
+	seedSearchItemsHead(t, store, "example/astrolabe", 3, "fix: keep the zero", issue)
+	seedSearchItemsHead(t, store, "example/astrolabe", 4, "fix: the sky", issue)
+	drainSearchItems(t, store)
+
+	want := "SRCH-2 Keep the sextant calibrated\n" +
+		"example/astrolabe\n#4\n#3 keep zero\n" +
+		"example/orrery\n#9 fix sextant The Sky at dusk\n#7 feat reads\n"
+	if text := searchItemsIssueText(t, store, issue); !strings.HasPrefix(text, want) {
+		t.Errorf("the issue's text = %q, want it to begin %q", text, want)
+	}
+	requireSearchItems(t, storedSearchItems(t, store), expectedSearchItems(t, store))
+}
+
+// A word of a title is a token of Postgres's default parser: a hyphenated word (`re-rank`) is
+// written as its parts and not whole, and an issue key with its number (`INFRA-1588`), which the
+// parser reads as the word `INFRA` and the number `-1588`, writes `INFRA` once an issue and each
+// number once. The parser reads an underscore run's underscores as spaces, so the run is the words
+// `seg` and `end`.
+//
+// Negative control: a form that keeps a hyphenated word whole writes `re-rank`.
+func TestAHyphenatedTitleWordIsWrittenAsItsParts(t *testing.T) {
+	t.Parallel()
+	store := openMigratedTestStore(t, latestVersion)
+	seedSearchItemsProject(t, store)
+	issue := seedSearchItemsIssue(t, store, 2, "Keep the sextant calibrated")
+	seedSearchItemsHead(t, store, "example/orrery", 7, "fix(sextant): the zero (INFRA-1588)", issue)
+	seedSearchItemsHead(t, store, "example/orrery", 9, "feat(sextant): re-rank at dusk (INFRA-1600) "+strings.Repeat("seg_", 16)+"end", issue)
+	drainSearchItems(t, store)
+
+	text := searchItemsIssueText(t, store, issue)
+	want := "SRCH-2 Keep the sextant calibrated\nexample/orrery\n#9 feat sextant re rank at dusk INFRA -1600 seg end\n#7 fix the zero -1588\n"
+	if !strings.HasPrefix(text, want) || strings.Count(text, "INFRA") != 1 {
+		t.Errorf("the issue's text = %q, want it to begin %q and to write INFRA once", text, want)
 	}
 	requireSearchItems(t, storedSearchItems(t, store), expectedSearchItems(t, store))
 }
 
 // An issue no pull request is linked to keeps the row the build before this one wrote, its text
 // and its vector byte for byte: its key, its title and its spec, and the issue's own vector. So the
-// refresh this change reopens leaves its row unwritten, since the upsert skips a row that is not
-// distinct, and of rows written in the build before's form it rewrites the linked issue's alone,
-// leaving the others' tuples where they were.
+// words refresh leaves its row unwritten, since the upsert skips a row that is not distinct, and of
+// rows written in the build before's form, once the lines have begun, it rewrites the linked
+// issue's alone, leaving the others' tuples where they were.
 //
 // Negative control: the base's source writes the linked issue's row in the build before's form,
 // failing its check and the refresh's count; a source that writes the newline after the lines
@@ -341,37 +396,4 @@ func TestALinkedPullRequestsWritesQueueItsIssues(t *testing.T) {
 		drainSearchItems(t, store)
 		requireSearchItems(t, storedSearchItems(t, store), expectedSearchItems(t, store))
 	}
-}
-
-// The migration reopens the refresh on a database whose search table holds a row, so the rows
-// written before it take their linked pull requests' lines, and leaves it done on a database with
-// no search item, which never runs a pass.
-//
-// Negative control: the base has no such migration, and a finished refresh stays done; a
-// migration that reopens the refresh on every database fails the first subtest.
-func TestTheIssuePullRequestsMigrationReopensTheRefresh(t *testing.T) {
-	t.Parallel()
-	t.Run("a database with no search item reads done", func(t *testing.T) {
-		t.Parallel()
-		store := openMigratedTestStore(t, latestVersion)
-		if kind, id, done, completed := searchItemsRefreshRecord(t, store); !done || !completed || kind != "" || id != "" {
-			t.Fatalf("the refresh's record = (%q, %q, done %v, completed_at set %v), want done with completed_at and no cursor",
-				kind, id, done, completed)
-		}
-	})
-	t.Run("a database whose search table holds a row reads not done", func(t *testing.T) {
-		t.Parallel()
-		before := migrationBefore(t, searchItemsIssuePullRequestsVersion)
-		store := openMigratedTestStore(t, before)
-		seedSearchItemsExec(t, store, "a row written before the lines", `
-			insert into search_items (kind, id, project_key, issue_key, written_at, node_kind, node_id, name, text, search)
-			values ('issue', 'SRCH-1', 'SRCH', 'SRCH-1', now(), 'issue', 'SRCH-1', 'srch 1 notes', E'SRCH-1 Notes\n',
-			        to_tsvector('english', 'SRCH-1 Notes'))`)
-		seedSearchItemsExec(t, store, "the refresh before it finished", `
-			update search_items_refresh set kind = '', id = '', done = true, completed_at = now()`)
-		migrateAbove(t, store, before, latestVersion)
-		if kind, id, done, completed := searchItemsRefreshRecord(t, store); done || completed || kind != "" || id != "" {
-			t.Fatalf("the refresh's record = (%q, %q, done %v, completed_at set %v), want open from its start", kind, id, done, completed)
-		}
-	})
 }

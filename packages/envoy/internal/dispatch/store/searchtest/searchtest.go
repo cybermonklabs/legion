@@ -32,23 +32,29 @@ func DistinctWords(n int, paragraph string) string {
 // two parts the name is made of, which the test makes the name of), text and search (as text).
 // Each search is the vector today's arm of the kind matches: the item's own search column, and
 // for a document the search column of its latest version with markdown, which document_search
-// holds a copy of; a document's name and slug are in its text and not in its vector. An issue's
-// text holds, after its key and title and before its spec, a line `<repo>#<number> <title>` for
-// each pull request attributed to it or named by its own URL in one of its external links, once a
-// pull request, and its vector holds those lines' lexemes. Each text and each vector then hold
-// the words of the text's slash-joined tokens and URLs, after the text on lines of their own and
-// after the vector's lexemes, as search_items' trigger adds them, unless the text already ends
-// with them. The rows are written apart from the store's own read (store.searchItemSources) so
-// that the two do not share a mistake: an issue's spec by its own join of the primary document's
-// latest version; its pull requests grouped by repository and number where the store's read keeps
-// the first of each, a link told by its URL's parts where the store's read matches a pattern, and
-// joined to its head row by the URL the head's repository and number spell where the store's
-// read joins by the parts it reads from the link; a document's latest version with markdown by a
-// lateral over artifact_versions rather than through document_search; a project by scalar reads
-// rather than joins. The words are not: the expression calls the trigger's own functions,
-// search_token_words and search_vector_with_words, so a fault in either is caught by their own
-// tests in the store package, not by this one. The `offset 0` keeps the planner from inlining the
-// words' subquery into each of their three uses, so search_token_words runs once a row.
+// holds a copy of; a document's name and slug are in its text and not in its vector. Once the
+// lines pass's record reads begun, an issue's text holds, after its key and title and before its
+// spec, the pull requests attributed to it or named by their own URL in one of its external links:
+// each repository once on a line of its own, in the order of the repository in lower case, and
+// under it, newest first, `#<number>` and the words of the pull request's title that no newer
+// pull request of the issue wrote, compared without case, a word being a token of Postgres's
+// default parser and a hyphenated word its parts; and its vector holds those lines'
+// lexemes, as search_items_lines adds them. Each text and each vector then hold the words of the
+// text's slash-joined tokens and URLs, after the text on lines of their own and after the vector's
+// lexemes, as search_items_words adds them, unless the text already ends with them. The rows are
+// written apart from the store's own read and triggers so that the two do not share a mistake: an
+// issue's spec by its own join of the primary document's latest version; its pull requests grouped
+// by repository and number where the trigger keeps the first of each; a link told by its URL's
+// parts where the trigger matches a pattern, and joined to its head row by the URL the head's
+// repository and number spell where the trigger joins by the parts it reads from the link; a word
+// kept where no earlier word is the same, where the trigger numbers each word's occurrences, and
+// the parser's tokens chosen by a kind the test names rather than by a join of its own; a
+// document's latest version with markdown by a lateral over artifact_versions rather than through
+// document_search; a project by scalar reads rather than joins. The words are not: the expression
+// calls the triggers' own functions, search_token_words and search_vector_with_words, so a fault in
+// either is caught by their own tests in the store package, not by this one. The `offset 0` keeps
+// the planner from inlining the words' subquery into each of their three uses, so
+// search_token_words runs once a row.
 const ExpectedItemsQuery = `
 	select e.kind, e.id, e.project_key, e.issue_key, e.author, e.written_at, e.node_kind, e.node_id, e.first, e.second,
 	       e.text || case when w.adds then E'\n' || w.words else '' end as text,
@@ -66,24 +72,47 @@ const ExpectedItemsQuery = `
 	                     else search_vector_with_words(coalesce(i.search, ''::tsvector), pulls.lines) end, ''::tsvector)::text as search
 	  from issues i
 	  left join lateral (
-	    select string_agg(search_text(n.repo || '#' || n.number || coalesce(nullif(' ' || n.title, ' '), '')), E'\n'
-	                      order by lower(n.repo), n.number) as lines
+	    with named as (
+	      select h.repo, h.number, h.title from pull_request_heads h where h.issue_key = i.key
+	      union all
+	      select coalesce(h.repo, split_part(m.path, '/', 1) || '/' || split_part(m.path, '/', 2)),
+	             split_part(m.path, '/', 4)::integer, coalesce(h.title, '')
+	        from issue_external_links e
+	        cross join lateral (select substr(e.url, 20) as path) m
+	        left join pull_request_heads h on lower(e.url) = lower('https://github.com/' || h.repo || '/pull/' || h.number)
+	       where e.issue_key = i.key and lower(left(e.url, 19)) = 'https://github.com/'
+	         and m.path ~ '^[A-Za-z0-9][A-Za-z0-9_-]{0,38}/[A-Za-z0-9._-]+/pull/[1-9][0-9]{0,8}$'
+	    ), pull as (
+	      select min(named.repo) as repo, named.number, max(named.title) as title
+	        from named group by lower(named.repo), named.number
+	    ), word as (
+	      select p.repo, p.number, w.token as word, w.at, lower(w.token) as folded
+	        from pull p
+	        cross join lateral ts_parse('pg_catalog.default', search_text(p.title)) with ordinality as w (tokid, token, at)
+	       where w.tokid not in (select t.tokid from ts_token_type('pg_catalog.default') t
+	                              where t.alias in ('blank', 'numhword', 'asciihword', 'hword'))
+	    ), kept as (
+	      select x.repo, x.number, x.word, x.at from word x
+	       where not exists (
+	         select from word y
+	          where y.folded = x.folded
+	            and (y.number > x.number
+	                 or (y.number = x.number and lower(y.repo) < lower(x.repo))
+	                 or (y.number = x.number and lower(y.repo) = lower(x.repo) and y.at < x.at)))
+	    ), titled as (
+	      select p.repo, p.number,
+	             first_value(p.repo) over (partition by lower(p.repo) order by p.number desc) as name,
+	             (select string_agg(k.word, ' ' order by k.at) from kept k where k.repo = p.repo and k.number = p.number) as words
+	        from pull p
+	    )
+	    select search_text(string_agg(b.block, E'\n' order by b.repo_key)) as lines
 	      from (
-	        select min(named.repo) as repo, named.number, max(named.title) as title
-	          from (
-	            select h.repo, h.number, h.title from pull_request_heads h where h.issue_key = i.key
-	            union all
-	            select coalesce(h.repo, split_part(m.path, '/', 1) || '/' || split_part(m.path, '/', 2)),
-	                   split_part(m.path, '/', 4)::integer, coalesce(h.title, '')
-	              from issue_external_links e
-	              cross join lateral (select substr(e.url, 20) as path) m
-	              left join pull_request_heads h on lower(e.url) = lower('https://github.com/' || h.repo || '/pull/' || h.number)
-	             where e.issue_key = i.key and lower(left(e.url, 19)) = 'https://github.com/'
-	               and m.path ~ '^[A-Za-z0-9][A-Za-z0-9_-]{0,38}/[A-Za-z0-9._-]+/pull/[1-9][0-9]{0,8}$'
-	          ) named
-	         group by lower(named.repo), named.number
-	      ) n
-	  ) pulls on true
+	        select lower(t.repo) as repo_key,
+	               t.name || E'\n' || string_agg('#' || t.number || coalesce(' ' || t.words, ''), E'\n' order by t.number desc) as block
+	          from titled t
+	         group by lower(t.repo), t.name
+	      ) b
+	  ) pulls on (select r.begun from search_items_lines_refresh r)
 	union all
 	select 'document', a.id::text, a.project_key, a.issue_key, a.created_by::text, latest.created_at, 'artifact', a.ref_key,
 	       a.name, a.slug,

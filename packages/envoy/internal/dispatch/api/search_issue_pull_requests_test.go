@@ -1,27 +1,36 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // The search table reads an issue's external link as a pull request by the pattern delivery reads
 // the pull requests an issue links by, so an issue is found by every pull request the results read
-// takes for its link and by no other. store writes the pattern out, since refs imports store.
+// takes for its link and by no other: the function that makes an issue's lines
+// (search_items_issue_lines, migration 20261220191941) matches each link against the very text of
+// refs.PullRequestURLPattern.
 //
-// Negative control: a store pattern that drops the case of the scheme and the host fails.
+// Negative control: a function whose pattern drops the case of the scheme and the host fails.
 func TestTheSearchTableReadsAPullRequestLinkAsDeliveryDoes(t *testing.T) {
 	t.Parallel()
-	if store.SearchPullRequestLinkPattern != refs.PullRequestURLPattern {
-		t.Fatalf("store.SearchPullRequestLinkPattern = %q, want refs.PullRequestURLPattern %q",
-			store.SearchPullRequestLinkPattern, refs.PullRequestURLPattern)
+	database := storetest.Open(t)
+	var source string
+	if err := database.Pool.QueryRow(context.Background(),
+		`select prosrc from pg_proc where oid = 'public.search_items_issue_lines(text)'::regprocedure`).Scan(&source); err != nil {
+		t.Fatalf("read search_items_issue_lines' source: %v", err)
+	}
+	if !strings.Contains(source, "'"+refs.PullRequestURLPattern+"'") {
+		t.Fatalf("search_items_issue_lines matches no link by refs.PullRequestURLPattern %q:\n%s", refs.PullRequestURLPattern, source)
 	}
 }
 

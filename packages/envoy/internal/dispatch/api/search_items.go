@@ -137,19 +137,25 @@ var searchItemsRefreshPauseLines = sessionanswers.PauseLines{
 	Continues: "dispatch: the search items refresh continues",
 }
 
-// RunSearchItemsRefresh makes the search items refresh's pass (store.RefreshSearchItemsWhen) under
-// searchItemsFillLease, pausing before each batch while the answers reads are slow and resting
-// after each as long as it took, since each row it rewrites costs the database an entry in every
-// index on search_items. The boot runs it on the search items fill's goroutine once
-// RunSearchItemsFill returns, so it holds the same reservation and lease
-// (cmd/dispatch/startup_store_loops.go).
+// issueLinesPauseLines are the issue lines pass's own words for the same pause.
+var issueLinesPauseLines = sessionanswers.PauseLines{
+	Paused:    "dispatch: the issue lines pass paused for slow answers reads",
+	Continues: "dispatch: the issue lines pass continues",
+}
+
+// RunSearchItemsRefresh makes the search items refresh's pass (store.RefreshSearchItemsWhen) and
+// then the issue lines pass (store.RefreshIssueLinesWhen) under searchItemsFillLease, pausing before
+// each batch while the answers reads are slow and resting after each as long as it took, since each
+// row they rewrite costs the database an entry in every index on search_items. The boot runs it on
+// the search items fill's goroutine once RunSearchItemsFill returns, so it holds the same
+// reservation and lease (cmd/dispatch/startup_store_loops.go).
 //
 // It takes nothing and writes nothing until serving closes, once the process listens and the
 // registry of live server processes admitted it, as the keyword fill does (textversions'
 // Config.Serving): its pause reads the answers reads this process serves, and a process the
 // registry has not admitted serves none, so before then the pause would never hold the refresh
 // back. ctx ending before serving closes returns at once. A search of the present never waits for
-// it (searchItemsReady reads the fill alone).
+// either pass (searchItemsReady reads the fill alone).
 func RunSearchItemsRefresh(ctx context.Context, database *store.Store, leases duty.Leases, latency *sessionanswers.Latency, serving <-chan struct{}) {
 	if untilServing(ctx, serving) {
 		runSearchItemsRefreshOn(ctx, clock.Real(), database, leases, latency)
@@ -157,9 +163,11 @@ func RunSearchItemsRefresh(ctx context.Context, database *store.Store, leases du
 }
 
 // runSearchItemsRefreshOn is RunSearchItemsRefresh once the process serves, with its wait between
-// tries and its pause on c; a nil latency pauses never, and the refresh still rests after each
-// batch. A finished refresh, the state of every boot after the pass, takes no lease and writes no
-// line.
+// tries and its pause on c; a nil latency pauses never, and each pass still rests after each
+// batch. The lines pass runs once the refresh's loop returns, which it does when the refresh is
+// done, its record is gone or ctx ended; the lines pass itself begins only once the refresh's
+// record reads done, so the two never merge. A finished pass, the state of every boot after it,
+// takes no lease and writes no line.
 func runSearchItemsRefreshOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases, latency *sessionanswers.Latency) {
 	pause := answersPause(c, latency, searchItemsRefreshPauseLines)
 	loop := fillLoop{
@@ -173,4 +181,19 @@ func runSearchItemsRefreshOn(ctx context.Context, c clock.Clock, database *store
 		goneLine:       "dispatch: the search items refresh has no record to keep its place in, so this process will not try to refresh again",
 	}
 	loop.runLeasedUnlessDone(ctx, c, leases, searchItemsFillLease)
+	if ctx.Err() != nil {
+		return
+	}
+	linesPause := answersPause(c, latency, issueLinesPauseLines)
+	lines := fillLoop{
+		fill:           func(ctx context.Context) (int64, error) { return database.RefreshIssueLinesWhen(ctx, linesPause) },
+		done:           database.IssueLinesRefreshDone,
+		retry:          searchItemsFillRetry,
+		gone:           store.ErrIssueLinesRefreshGone,
+		table:          "search_items_lines_refresh",
+		failedLine:     "dispatch: the issue lines pass failed",
+		doneFailedLine: "dispatch: reading whether the issue lines pass is finished failed",
+		goneLine:       "dispatch: the issue lines pass has no record to keep its place in, so this process will not try to write the lines again",
+	}
+	lines.runLeasedUnlessDone(ctx, c, leases, searchItemsFillLease)
 }
