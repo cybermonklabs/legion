@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-  The `legion` tool's `register_plan` text says that Legion refuses a later version that removes a task with implementation work (its own branch, a pull request in any state or a run of it, or work an earlier run of the issue left under its id and did not merge: a step run, its branch and an open pull request there), and a task of more than 64 steps, and to keep such a task in the plan: removing that work needs a recorded disposition, which this release cannot take. It no longer tells an owner to stop a task with `stop_task` before removing it, and `stop_task`'s text no longer says that a later version can replace a stopped task with implementation work.
+  The `legion` tool's `register_plan` text tells the owner to keep a task with implementation work in later versions of the plan. Legion refuses to remove that work without a recorded disposition, which this release cannot take. Neither `register_plan` nor `stop_task` tells the owner to stop a task to remove its work.
 time: 2026-12-18T02:00:19Z
 custom:
     Issue: plan-drop-refusal

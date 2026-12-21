@@ -374,24 +374,6 @@ func TestValidateRefusesAKeyLongerThanAnAgentsName(t *testing.T) {
 	}
 }
 
-// A task's line holds at most MostSteps steps: Validate refuses a longer line with the one reason
-// that names its length, and takes a line at the bound. The fault it catches is a line with no
-// bound (its control: Validate without the check, under which the longer lines are taken).
-func TestValidateRefusesALineLongerThanMostSteps(t *testing.T) {
-	t.Parallel()
-	d := Deployment{Roles: BuiltinRoles()}
-	for _, n := range []int{1, MostSteps, MostSteps + 1, 1 << 16} {
-		p := oneTask("a", "implementer"+strings.Repeat(" reviewer", n-1))
-		var want []Refusal
-		if n > MostSteps {
-			want = []Refusal{{Task: "a", Reason: fmt.Sprintf("task a names %d steps, and a task's line holds at most %d.", n, MostSteps)}}
-		}
-		if got := Validate(p, d); !reflect.DeepEqual(got, want) {
-			t.Fatalf("Validate of a line of %d steps =\n%+v\nwant\n%+v", n, got, want)
-		}
-	}
-}
-
 // Validate refuses each role of a plan that Legion cannot run, each with its own reason: a name
 // Dispatch's step record cannot hold, a name the deployment or Legion holds already, a type the
 // step record cannot hold, and a model the deployment does not list, at the first step of each task

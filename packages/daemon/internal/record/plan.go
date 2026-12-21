@@ -1148,6 +1148,29 @@ func (s *Postgres) TasksAdded(ctx context.Context, tx pgx.Tx, issue string, gene
 	return added, nil
 }
 
+// EarlierPlanTasks reads branch ownership before generation, newest plan first. As in branch
+// assignment, work from before the newest next change belongs to a merge, not to this run.
+func (s *Postgres) EarlierPlanTasks(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]PlanTask, error) {
+	rows, err := tx.Query(ctx, `select generation, task, branch, needs, state, running_kind, position
+		from plan_tasks where issue = $1 and generation > 0 and generation < $2
+		and generation >= coalesce((select newest_next_change from issues where key = $1 and newest_next_change <= $2), 0)
+		order by generation desc, task collate "C"`, issue, int64(generation))
+	if err != nil {
+		return nil, fmt.Errorf("read earlier plan tasks of %s: %w", issue, err)
+	}
+	tasks, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (PlanTask, error) {
+		var generation int64
+		task := PlanTask{Issue: issue}
+		err := row.Scan(&generation, &task.Task, &task.Branch, &task.Needs, &task.State, &task.Place.Kind, &task.Place.Position)
+		task.Generation = uint64(generation)
+		return task, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read earlier plan tasks of %s: %w", issue, err)
+	}
+	return tasks, nil
+}
+
 // Plan reads the highest version, its tasks, steps and roles at generation, or nil with no rows.
 // The version statement also reads the run's line, attestation rules and ordered role arrays.
 func (s *Postgres) Plan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (*StoredPlan, error) {

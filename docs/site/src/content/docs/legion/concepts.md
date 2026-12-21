@@ -282,7 +282,7 @@ at a first step: the plan waits at generation 0, and that step runs it. Legion r
 in the order the plan names them, then the merge with the retro beside it, so an issue with that plan runs no
 planner and no tester. Legion refuses with `PLAN_REFUSED` and its reasons a plan that breaks a
 rule it checks, among them the roles and their order, the keys `acceptance` and the other roles
-take, a key's 32 bytes, a task's line of at most 64 steps, and collisions between effective claim slots and the runtime's volume or GitHub-directory names.
+take, a key's 32 bytes, and collisions between effective claim slots and the runtime's volume or GitHub-directory names.
 The answer holds the
 first reasons of each kind of cause, and one more reason for each kind with more that counts the
 rest of it. Each reason quotes the plan's words and lists its task ids within a bound of bytes,
@@ -293,24 +293,19 @@ no steps, runs the project's default steps, `projects.<KEY>.default_steps` in `l
 which are `planner implementer tester reviewer acceptance:owner` unless the project sets others;
 so does an issue whose work started before its owner gave it a plan: a later version can change
 its task `default`, but not remove it once it has implementation work.
-A task has implementation work once it holds a branch of its own, a pull request in any state or a
-run of a step, and also where an earlier run of the issue left work under its id that has not
-merged: a run of one of its steps, the branch that run worked on and an open pull request there.
+A task has implementation work if it holds a branch, a pull request or a run of a step.
+Unmerged work that the record still attributes to the task from an earlier run also counts.
 A later version that removes such a task is refused with `PLAN_REFUSED` whatever the task's state,
 but done or left, with a reason that names the task and its work: removing that work needs a
 recorded disposition of it, which this release cannot take, so keep the task in the plan.
-A run's first plan, given before its first step, is refused the same way where it leaves out such
-a task of the plan the first step would carry, or the task `default` of the project's default
-steps, which the first step writes where no owner gave the earlier plan.
-This also applies when the plan waits for a parked child to restart or for another tree to release it.
+A plan that waits for a parked child to restart or for another tree to release it is judged against the work that run would carry.
+Giving the same waiting version again as a different owner does not bypass the check.
 Set `default_steps` only once every daemon that reads the file runs a release that knows it: an
 earlier daemon refuses the whole file (`Unknown key "projects.<KEY>.default_steps"`).
 A version of `plan.md` that Dispatch serves as a stored file's bytes, one the document keeps from the file it was before a Markdown upload under `plan.md` made it the plan, is no plan: `register_plan` refuses it `409 PLAN_VERSION_STORED_FILE`, which names the version and asks for a version of the plan written as Markdown, and records nothing, never a plan with no tasks.
-An issue that leaves its tree, as an orphan admitted again as a root of its own does, takes no plan
-its earlier owner gave: at its first step Legion deletes that plan, logs
-`workflow: a plan of an earlier owner is not taken`, and tells the issue's architect once, in a
-`plan-not-taken` notice, which version it did not take and which plan the step runs instead, the
-new owner's or the default steps.
+When an issue enters another tree or starts again as its own root, its first step normally takes the new owner's plan or the default steps.
+If that selection would omit unmerged work from an earlier owner's plan, Legion keeps the earlier plan and tells the receiving owner why.
+If the first step's role or model is no longer available, Legion keeps the plan and holds the task until the owner can give it a runnable step.
 An issue that a project's experiment drew into a group whose issues run the project's default
 steps (an arm's `plan: default`) runs the task `default`.
 Its owner can give a version that changes nothing but the text of that running task, which Legion

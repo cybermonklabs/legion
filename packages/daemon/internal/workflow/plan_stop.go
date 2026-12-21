@@ -319,10 +319,12 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 	}
 	switch {
 	case !target.walk.Stored && beforeItsWork(*issue):
-		waiting, err := e.ownersPlanForFirstStep(ctx, tx, *issue)
+		var work issueWork
+		choice, err := e.selectFirstPlan(ctx, tx, issue, false, &work)
 		if err != nil {
 			return intake.Result{}, err
 		}
+		waiting := choice.plan
 		tasks := []string{defaultTask}
 		if waiting != nil {
 			tasks = tasks[:0]
