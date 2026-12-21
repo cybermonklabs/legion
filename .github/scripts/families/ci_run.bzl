@@ -25,6 +25,7 @@ def ci_run_targets():
         src = "ci-leg.test.sh",
         data = [
             "ci-leg.sh",
+            "dispatch-browser-runtime-inputs.sh",
             "fetch-main-history.sh",
             "leg-evidence.sh",
             "leg-failed-targets.sh",

@@ -97,6 +97,8 @@ spec:
 @POD_SH@
         - browser-job
         - https://github.com/cybermonklabs/legion
+        - |
+@RUNTIME_INPUTS_SH@
         volumeMounts:
         - {name: work, mountPath: /work}
         - {name: work, mountPath: /tmp}

@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# pod.sh <repository URL>: one browser-job.sh run inside the image ci.yaml's test-browser job runs
+# pod.sh <repository URL> <browser runtime script>: one browser-job.sh run in the image CI uses
 # in, as its uid 1001: `bazel test --config=ci` of BJ_TARGETS at BJ_COMMIT, with the tools, the
 # preparation and the runtime identities a test-browser leg gives its targets (setup-bazel,
 # ci-leg.sh prepare and dispatch-e2e-prepare.sh, ci-leg.sh service), then the targets' records.
@@ -37,6 +37,7 @@ selected_labels() {
 # Sourced, as pod-selection.test.ts sources it, the file defines selected_labels and runs nothing.
 if [ -n "${BASH_SOURCE[0]:-}" ] && [ "${BASH_SOURCE[0]}" != "$0" ]; then return 0; fi
 repo_url=$1
+browser_inputs_from_launcher=$2
 W=/work
 OUT=$W/out
 tree=$W/repo
@@ -236,14 +237,13 @@ if [ -s "$labels" ]; then
     && bun packages/contracts/scripts/gen-api.ts >> "$W/prepare.log" 2>&1 \
     && (cd packages/contracts && bun run build:dispatch) >> "$W/prepare.log" 2>&1 \
     || { tail -n 60 "$W/prepare.log"; fail_setup "the browser preparation failed"; }
-  bazel build --config=ci //tools/bazelci/cmd/runtime-inputs > "$W/runtime.log" 2>&1 \
-    && root=$(bazel info --config=ci execution_root 2> /dev/null) \
-    && program=$root/$(bazel cquery --config=ci --output=files //tools/bazelci/cmd/runtime-inputs 2> /dev/null) \
-    && identities=$("$program" browser 2>> "$W/runtime.log") \
-    || { tail -n 40 "$W/runtime.log"; fail_setup "runtime-inputs browser failed"; }
-  want='^LEGION_SERVICE_IMAGES=[^[:space:]]+'$'\n''LEGION_SERVICE_SETTINGS=[^[:space:]]+$'
-  [[ $identities =~ $want ]] || fail_setup "runtime-inputs browser printed '$identities', not the two identities"
-  sed 's/^/test:ci --test_env=/' <<< "$identities" > "$W/runtime.bazelrc"
+  browser_inputs=.github/scripts/dispatch-browser-runtime-inputs.sh
+  if [ -f "$browser_inputs" ]; then
+    bash "$browser_inputs" --bazelrc "$W/runtime.bazelrc"
+  else
+    # A compatible commit can predate the shared script. Use the launcher's copy.
+    bash -s -- --bazelrc "$W/runtime.bazelrc" <<< "$browser_inputs_from_launcher"
+  fi > "$W/runtime.log" 2>&1 || { tail -n 40 "$W/runtime.log"; fail_setup "the browser runtime inputs are unknown"; }
   say "prepared in $(( $(date +%s) - t )) s; $(wc -l < "$labels") targets to test"
   space "before the test run"
 

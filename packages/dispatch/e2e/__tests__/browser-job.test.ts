@@ -74,7 +74,9 @@ function trapped(): { bin: string; called: string } {
 
 /** A repository of the test's own holding each of `copiedTools` where the real one sits, and one
  *  commit for each ci.yaml text, in order; answers the repository and the commits. */
-function repository(...ciTexts: readonly string[]): {
+function repository(
+  ...ciTexts: readonly (string | { workflow: string; runtimeSource: string })[]
+): {
   env: Record<string, string>;
   repo: string;
   shas: string[];
@@ -83,6 +85,11 @@ function repository(...ciTexts: readonly string[]): {
   const repo = join(dir, "repo");
   const e2eCopy = join(repo, "packages", "dispatch", "e2e");
   mkdirSync(join(e2eCopy, "tools", "job"), { recursive: true });
+  const runtimeInputs = join(repo, "tools", "bazelci", "cmd", "runtime-inputs");
+  mkdirSync(runtimeInputs, { recursive: true });
+  const helper = ".github/scripts/dispatch-browser-runtime-inputs.sh";
+  mkdirSync(join(repo, ".github", "scripts"), { recursive: true });
+  cpSync(fileURLToPath(new URL(`../../../../${helper}`, import.meta.url)), join(repo, helper));
   for (const tool of copiedTools) {
     cpSync(fileURLToPath(new URL(tool, import.meta.url)), join(e2eCopy, tool.slice("../".length)));
   }
@@ -94,9 +101,16 @@ function repository(...ciTexts: readonly string[]): {
   };
   git("init", "-q");
   const shas: string[] = [];
-  for (const text of ciTexts) {
+  for (const fixture of ciTexts) {
     mkdirSync(join(repo, ".github", "workflows"), { recursive: true });
-    writeFileSync(join(repo, ".github", "workflows", "ci.yaml"), text);
+    writeFileSync(
+      join(repo, ".github", "workflows", "ci.yaml"),
+      typeof fixture === "string" ? fixture : fixture.workflow
+    );
+    writeFileSync(
+      join(runtimeInputs, "main.go"),
+      typeof fixture === "string" ? "func browser() {}\n" : fixture.runtimeSource
+    );
     git("add", "-A");
     git(
       "-c",
@@ -174,11 +188,6 @@ describe("browser-job.sh refuses a bad command line before it reaches anything",
       "another --via",
       () => ["--commit", sha, "--targets", "//a:b", "--out", out(), "--via", "cloud"],
       /--via is job or local, not cloud/,
-    ],
-    [
-      "the removed --lane option",
-      () => ["--commit", sha, "--targets", "//a:b", "--out", out(), "--lane", "full"],
-      /unknown argument --lane/,
     ],
     [
       "--no-cache beside --cache-read-only",
@@ -388,6 +397,36 @@ describe("browser-job.sh runs the image ci.yaml names at the commit it runs", ()
     },
     rowLimit("short", "short", "short", "short", "short")
   );
+
+  for (const [form, runtimeSource] of [
+    ["needs a browser lane", "func browser(lane string) {}\n"],
+    ["has no browser command", "func identities() {}\n"],
+  ] as const) {
+    test(
+      `refuses a commit whose runtime-inputs ${form} before starting a job`,
+      async () => {
+        const { env, repo, shas } = repository({ workflow: fixture("ci.yaml"), runtimeSource });
+        const { bin, called } = trapped();
+        const ran = await browserJob(
+          join(repo, "packages/dispatch/e2e/tools/browser-job.sh"),
+          ["--commit", shas[0], "--targets", "//a:b", "--out", join(scratch(), "out"), "--dry-run"],
+          {
+            ...env,
+            PATH: `${bin}:${env.PATH}`,
+            BROWSER_JOB_CATALOG_VALUES: join(fixtures, "catalog-values.txt"),
+          }
+        );
+        expect(ran.code).toBe(2);
+        expect(ran.stderr).toContain(
+          `${shas[0]} does not support runtime-inputs browser without a lane`
+        );
+        expect(ran.stderr).toContain("688f1614");
+        expect(ran.stdout).toBe("");
+        expect(existsSync(called)).toBe(false);
+      },
+      rowLimit("short")
+    );
+  }
 
   test(
     "a commit this clone does not hold is refused by name",

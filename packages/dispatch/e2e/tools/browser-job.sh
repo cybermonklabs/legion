@@ -109,6 +109,14 @@ tries=${BROWSER_JOB_STATE_TRIES:-20}
 root=$(git -C "$here" rev-parse --show-toplevel) || refuse "$here is in no git checkout"
 git -C "$root" cat-file -e "$commit^{commit}" 2> /dev/null \
   || refuse "$commit is not a commit of this clone ($root): fetch it, and push it, since the pod fetches it from GitHub"
+runtime_inputs_source=tools/bazelci/cmd/runtime-inputs/main.go
+if ! git -C "$root" merge-base --is-ancestor 688f1614fb4afcc40de5b52bab863c11e68f37a6 "$commit" 2>/dev/null &&
+   { ! runtime_api=$(git -C "$root" show "$commit:$runtime_inputs_source" 2>/dev/null) ||
+     [[ $runtime_api != *'func browser()'* ]]; }; then
+  refuse "$commit does not support runtime-inputs browser without a lane. Choose 688f1614 or a later commit with that command."
+fi
+runtime_inputs_script=$root/.github/scripts/dispatch-browser-runtime-inputs.sh
+[ -r "$runtime_inputs_script" ] || refuse "cannot read $runtime_inputs_script"
 work=$(mktemp -d "${TMPDIR:-/tmp}/browser-job.XXXXXX")
 exec 3>&2
 note() { printf 'browser-job.sh %s: %s\n' "$(date -u +%H:%M:%SZ)" "$*" >&3; }
@@ -217,6 +225,7 @@ if [ "$via" = job ] || [ "$dry_run" = 1 ]; then
   BJ_TARGETS="${target_list[*]}" BJ_BUILD="${build_list[*]}" BJ_PATCH=$([ -n "$patch" ] && echo 1 || echo 0) \
   BJ_SELECT=$selecting BJ_CACHE_SAVE=$cache_save BJ_CACHE=$cache BJ_CACHE_OBJECT=$cache_object \
   BJ_PATCH_OBJECT=$patch_object BJ_OUT_OBJECT=$out_object BJ_RUN=$run \
+  BJ_RUNTIME_INPUTS_SCRIPT=$runtime_inputs_script \
     bash "$here/job/render.sh" > "$work/job.yaml" 2> "$work/render.err" || refuse "$(cat "$work/render.err")"
   if [ "$dry_run" = 1 ]; then
     cat "$work/job.yaml"
@@ -268,7 +277,8 @@ if [ "$via" = local ]; then
   set +e
   docker run --rm --name "legion-$run" --user 1001 --init --shm-size=4g --security-opt seccomp=unconfined \
     --cpus "$cpu" --memory "${mem%i}" -v "$w:/work" -v "$store:/store" "${env_args[@]}" "$image" \
-    bash -c "$(cat "$here/job/pod.sh")" browser-job https://github.com/cybermonklabs/legion 2>&1 | tee "$log" >&3
+    bash -c "$(cat "$here/job/pod.sh")" browser-job https://github.com/cybermonklabs/legion \
+    "$(cat "$runtime_inputs_script")" 2>&1 | tee "$log" >&3
   set -e
   # Hand what the container wrote back to this user, then remove the run's directory.
   docker run --rm --user 0 -v "$w:/work" "$image" chown -R "$(id -u):$(id -g)" /work > /dev/null 2>&1 || note "could not take back $w"
