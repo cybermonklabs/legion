@@ -683,8 +683,8 @@ A case whose sentence its document no longer holds is refused by the runner and 
 
 Set `DISPATCH_URL` to the deployment's URL and `DISPATCH_TOKEN_FILE` to the path of a file that contains its bearer token.
 Where the session's Dispatch credential is the broker's (`DISPATCH_TOKEN_BROKER=1`), there is no token file: run each command whose client names no token under `dispatch proxy --socket "$(mktemp -d)/socket" -- <command>`, and its reads of `DISPATCH_URL` go through the proxy with the session's broker token.
-Those commands are `run_search.py --url "$DISPATCH_URL"` with no `--token`, as here, `harvest.py`, `quality_candidates.py`, `copy_run.py run` and `keyword-agreement`, and `score_set.py`'s `read-set`, `score`, `outcome`, `gate` and `gate-check`.
-`score_set.py run` still needs `--bearer-file`, and `score_set.py production` still needs `DISPATCH_TOKEN_FILE`; `analyze.py` reads no Dispatch and needs none.
+Those commands are `run_search.py --url "$DISPATCH_URL"` with no `--token`, as here, `harvest.py`, `quality_candidates.py`, `copy_run.py run` and `keyword-agreement`, and `score_set.py`'s `read-set`, `run --url "$DISPATCH_URL"` with no `--bearer-file`, `score`, `outcome`, `gate` and `gate-check`.
+Without the proxy, `score_set.py run` needs `--bearer-file`, and `score_set.py production` still needs `DISPATCH_TOKEN_FILE`; `analyze.py` reads no Dispatch and needs none.
 A command given an explicit `--url` with a token keeps the bearer, and so does one given a `--url` other than `DISPATCH_URL`, since the proxy sends only to the session's Dispatch.
 Use one worker and leave at least one second between search starts to limit load on the deployment's shared database.
 Each run is serial, so pass its output as both the main and serial input to `analyze.py`.

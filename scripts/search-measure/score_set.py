@@ -655,7 +655,8 @@ def main(argv=None):
     run = commands.add_parser("run", help="run searches and save ranked answers")
     run.add_argument("--set", required=True, type=Path)
     run.add_argument("--url", required=True)
-    run.add_argument("--bearer-file", required=True, type=Path)
+    run.add_argument("--bearer-file", type=Path,
+                     help="file holding the server's bearer; omit it to read DISPATCH_URL through `dispatch proxy`")
     run.add_argument("--set-issue", default=REFERENCE_SET_ISSUE,
                      help="issue owning a canonical set (used for its validation)")
     run.add_argument("--half", choices=HALF_CHOICES, default="all")

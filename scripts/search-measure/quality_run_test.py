@@ -3,6 +3,7 @@
 import gzip
 import json
 import os
+import socketserver
 import subprocess
 import sys
 import tempfile
@@ -369,3 +370,89 @@ class RunnerTest(unittest.TestCase):
                                              "rank": 1, "score": None, "block_id": None}])
         self.assertEqual(second["results"][0]["id"], "ACME-2")
         self.assertEqual(runs["keywords_only"].lines[0]["results"], [])
+
+
+class ProxyRunnerTest(unittest.TestCase):
+    """The runner's route through a stand-in `dispatch proxy` socket: a session that holds a broker
+    token, as INFRA's controller does, has no bearer file, so it reads DISPATCH_URL through the
+    proxy, which adds the session's token (dispatch_read.py)."""
+
+    DISPATCH_URL = "https://dispatch.example.invalid"
+
+    def setUp(self):
+        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.socket = str(self.directory / "socket")
+        self.proxy = self.serve(socketserver.ThreadingUnixStreamServer(self.socket, SearchHandler))
+        self.set_path, self.out = self.directory / "set.gz", self.directory / "run.gz"
+        write_rows(self.set_path, {"meta": {"version": 2}},
+                   {"id": "Q1", "text": "find a parcel", "filters": {"project": "ACME"}},
+                   {"id": "Q2", "text": "a box", "filters": {}})
+        # clear=True: no DISPATCH_TOKEN, no DISPATCH_TOKEN_FILE and no HTTP proxy reach the runner.
+        self.enterContext(patch.dict(os.environ, {"DISPATCH_URL": self.DISPATCH_URL,
+                                                  "DISPATCH_PROXY_SOCKET": self.socket}, clear=True))
+
+    def serve(self, server):
+        self.addCleanup(server.server_close)
+        server.requests, server.answers = [], []
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02})
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+        return server
+
+    def test_without_a_bearer_file_the_run_reads_dispatch_url_through_the_proxy(self):
+        self.proxy.answers = [(200, {"results": [{"id": "ACME-1", "kind": "issue", "owner": {"key": "ACME-1"}}],
+                                     "took_ms": 7}),
+                              (200, {"results": [], "degraded": "no vectors"})]
+        run = run_set(self.set_path, self.DISPATCH_URL + "/", None, "keywords_only", 0, "trial", self.out)
+        self.assertEqual([route for _, route, *_ in self.proxy.requests], ["/api/v1/search/results"] * 2)
+        self.assertEqual(self.proxy.requests[0][2], {"q": ["find a parcel"], "limit": ["50"], "project": ["ACME"],
+                                                     "keywords_only": ["true"]})
+        self.assertEqual({(agent, bearer) for *_, agent, bearer in self.proxy.requests}, {(SEARCH_USER_AGENT, None)})
+        self.assertEqual([[(r["status"], r["took_ms"], r["degraded"], r["error"]) for r in line["requests"]]
+                          for line in run.lines], [[(200, 7, None, None)], [(200, None, "no vectors", None)]])
+        self.assertEqual(run.lines[0]["results"][0]["id"], "ACME-1")
+        self.assertEqual(read_saved_run(self.out), run)
+
+    def test_a_proxy_answer_other_than_200_is_recorded_as_the_bearer_route_records_it(self):
+        # The proxy follows no redirect, so a 302 is an attempt that failed, as NoRedirect makes it.
+        self.proxy.answers = [(500, {}), (200, {"results": []}), (302, {}), (200, {"results": []})]
+        run = run_set(self.set_path, self.DISPATCH_URL, None, "full", 0, "trial", self.out, retry_wait_s=0)
+        self.assertEqual([[(r["status"], r["error"]) for r in line["requests"]] for line in run.lines],
+                         [[(500, "HTTPError 500"), (200, None)], [(302, "HTTPError 302"), (200, None)]])
+
+    def test_an_unreachable_proxy_is_a_transport_failure(self):
+        os.environ["DISPATCH_PROXY_SOCKET"] = str(self.directory / "absent")
+        with self.assertRaisesRegex(RunRefused, r"^query Q1: last try FileNotFoundError$"):
+            run_set(self.set_path, self.DISPATCH_URL, None, "full", 0, "trial", self.out, retry_wait_s=0)
+        self.assertFalse(self.out.exists())
+
+    def test_without_a_bearer_file_a_run_the_proxy_cannot_carry_is_refused_before_any_request(self):
+        # The proxy sends to the session's Dispatch alone, so another server needs a bearer.
+        for url, environment in (("http://127.0.0.1:1", {}), (self.DISPATCH_URL, {"DISPATCH_PROXY_SOCKET": None})):
+            with self.subTest(url=url, environment=environment):
+                for name, value in environment.items():
+                    os.environ.pop(name) if value is None else os.environ.__setitem__(name, value)
+                with self.assertRaisesRegex(RunRefused, r"^--bearer-file: required unless --url is DISPATCH_URL "
+                                                        r"under `dispatch proxy`"):
+                    run_set(self.set_path, url, None, "full", 0, "trial", self.out)
+        self.assertEqual(self.proxy.requests, [])
+        self.assertFalse(self.out.exists())
+
+    def test_a_bearer_file_keeps_the_bearer_route_under_the_proxy(self):
+        server = self.serve(HTTPServer(("127.0.0.1", 0), SearchHandler))
+        server.answers = [(200, {"results": []}), (200, {"results": []})]
+        bearer = self.directory / "bearer"
+        bearer.write_text("stand-in-token\n", encoding="utf-8")
+        run_set(self.set_path, f"http://127.0.0.1:{server.server_port}", bearer, "full", 0, "trial", self.out)
+        self.assertEqual({request[4] for request in server.requests}, {"Bearer stand-in-token"})
+        self.assertEqual(self.proxy.requests, [])
+
+    def test_cli_run_without_a_bearer_file_under_the_proxy(self):
+        self.proxy.answers = [(200, {"results": []}), (200, {"results": []})]
+        with patch("sys.stderr"):
+            self.assertEqual(main(["run", "--set", str(self.set_path), "--url", self.DISPATCH_URL,
+                                   "--mode", "keywords_only", "--pace", "0", "--label", "production-keywords_only",
+                                   "--out", str(self.out)]), 0)
+        self.assertEqual(read_saved_run(self.out).header["label"], "production-keywords_only")
+        self.assertEqual(len(self.proxy.requests), 2)

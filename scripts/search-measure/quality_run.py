@@ -16,7 +16,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from dispatch_read import NoRedirect, ReadOnlyDispatch, SEARCH_QUALITY_VERSION, SEARCH_USER_AGENT
+from dispatch_read import (NoRedirect, ProxyConnection, ReadOnlyDispatch, SEARCH_QUALITY_VERSION, SEARCH_USER_AGENT,
+                           proxy_socket_for)
 from quality_set import HALF_CHOICES, REFERENCE_SET_ISSUE, jsonl_object_lines, read_set, select_half
 
 MODES = ("full", "keywords_only")
@@ -238,29 +239,48 @@ def _now():
 
 
 class _SearchDispatch(ReadOnlyDispatch):
-    """One GET per call: the runner owns retries so it can record every attempt."""
+    """One GET per call: the runner owns retries so it can record every attempt.
+
+    With no token it reads DISPATCH_URL through `dispatch proxy` (ReadOnlyDispatch), which adds
+    the session's broker token, so the request names no bearer."""
 
     def __init__(self, base, token):
         super().__init__(base=base, token=token, user_agent=SEARCH_USER_AGENT)
         self.opener = urllib.request.build_opener(NoRedirect())
 
-    def search(self, parameters, *, result_hook=None):
-        path = "/api/v1/search/results?" + urllib.parse.urlencode(parameters)
+    def _answer(self, path):
+        """The status and the parsed body of a 200, else the error name, as one GET answered."""
+        if self.proxy_socket:
+            # The proxy follows no redirect; any answer outside 2xx is named as urllib's opener
+            # names it on the bearer route, so both routes record an attempt alike.
+            connection = ProxyConnection(self.proxy_socket, self.timeout)
+            try:
+                connection.request("GET", path, headers={"User-Agent": self.user_agent})
+                answer = connection.getresponse()
+                status = answer.status
+                if status == 200:
+                    return status, json.load(answer), None
+                answer.read()
+            finally:
+                connection.close()
+            return status, None, None if 200 <= status < 300 else f"HTTPError {status}"
         request = urllib.request.Request(self.base + path, method="GET", headers={
             "Authorization": "Bearer " + self.token, "User-Agent": self.user_agent,
         })
-        at, started = _now(), time.monotonic()
-        status, error_name, body = None, None, None
         try:
             with self.opener.open(request, timeout=self.timeout) as answer:
-                status = answer.status
-                if status == 200:
-                    body = json.load(answer)
+                return answer.status, json.load(answer) if answer.status == 200 else None, None
         except urllib.error.HTTPError as error:
-            status, error_name = error.code, f"{type(error).__name__} {error.code}"
             error.close()
+            return error.code, None, f"{type(error).__name__} {error.code}"
+
+    def search(self, parameters, *, result_hook=None):
+        path = "/api/v1/search/results?" + urllib.parse.urlencode(parameters)
+        at, started = _now(), time.monotonic()
+        try:
+            status, body, error_name = self._answer(path)
         except (OSError, http.client.HTTPException) as error:
-            status, error_name = None, type(error).__name__
+            status, body, error_name = None, None, type(error).__name__
         except (ValueError, RecursionError):
             raise RunRefused("search answered 200 with invalid JSON") from None
         wall_ms = (time.monotonic() - started) * 1000
@@ -337,7 +357,15 @@ def run_set(set_path, base_url, bearer_file, mode, pace_s, label, out_path, comm
     if settings is not None and not isinstance(settings, dict):
         raise RunRefused("settings: expected a JSON object")
     check_search_url(base_url, "--url")
-    token = read_search_token(bearer_file, "--bearer-file")
+    # With no bearer file, the run reads DISPATCH_URL through `dispatch proxy`, which adds the
+    # session's broker token; it never falls back to a token from the environment.
+    if bearer_file is not None:
+        token = read_search_token(bearer_file, "--bearer-file")
+    elif proxy_socket_for(base_url):
+        token = None
+    else:
+        raise RunRefused("--bearer-file: required unless --url is DISPATCH_URL under `dispatch proxy` "
+                         "(DISPATCH_PROXY_SOCKET)")
     _check_output(out_path)
     version, queries = _run_input(set_path, half=half, set_issue=set_issue)
     dispatch = _SearchDispatch(base_url, token)

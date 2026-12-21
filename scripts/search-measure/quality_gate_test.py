@@ -918,7 +918,10 @@ class EarlyRefusalTest(unittest.TestCase):
         case("run", "invalid URL", "--url", {"--url": "invalid"})
         case("run", "URL ending in ?", "--url", {"--url": url + "?"})
         case("run", "URL ending in #", "--url", {"--url": url + "/#"})
-        case("run", "missing bearer option", "--bearer-file", {"--bearer-file": None}, status=2)
+        # --bearer-file is optional for a run that reads DISPATCH_URL through `dispatch proxy`; this
+        # run names another server with no proxy, so run_set refuses it before any read.
+        case("run", "missing bearer option", "--bearer-file: required unless --url is DISPATCH_URL",
+             {"--bearer-file": None})
         for name, path in (("unreadable", missing), ("empty", empty), ("invalid", multiline)):
             case("run", f"{name} bearer file", "bearer file", {"--bearer-file": path})
         case("run", "invalid mode", "--mode", {"--mode": "unknown"}, status=2)

@@ -63,7 +63,7 @@ class _SameOriginRedirect(urllib.request.HTTPRedirectHandler):
         return redirect
 
 
-class _ProxyConnection(http.client.HTTPConnection):
+class ProxyConnection(http.client.HTTPConnection):
     """A connection to `dispatch proxy`'s unix socket. The proxy reads no host, so the Host
     header names "dispatch", as `dispatch proxy --help` writes it."""
 
@@ -75,6 +75,16 @@ class _ProxyConnection(http.client.HTTPConnection):
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.sock.settimeout(self.timeout)
         self.sock.connect(self.socket_path)
+
+
+def proxy_socket_for(base):
+    """The `dispatch proxy` socket a caller that names no token reads base through, else None.
+
+    The proxy sends to the session's Dispatch alone, so only DISPATCH_URL goes through it."""
+    proxy_socket, dispatch_url = os.environ.get("DISPATCH_PROXY_SOCKET"), os.environ.get("DISPATCH_URL")
+    if proxy_socket and dispatch_url and base.rstrip("/") == dispatch_url.rstrip("/"):
+        return proxy_socket
+    return None
 
 
 class ReadOnlyDispatch:
@@ -92,10 +102,11 @@ class ReadOnlyDispatch:
                 and not os.environ.get("DISPATCH_TOKEN", "").strip()):
             raise RuntimeError('this session uses a broker token; run under '
                                '`dispatch proxy --socket "$(mktemp -d)/socket" -- <command>`')
-        if not token and proxy_socket and dispatch_url and self.base == dispatch_url.rstrip("/"):
+        proxied = None if token else proxy_socket_for(self.base)
+        if proxied:
             # The proxy sends to the session's Dispatch alone, so any other server is read with a
             # bearer, and so is this one when the caller names a token.
-            self.proxy_socket, self.token = proxy_socket, None
+            self.proxy_socket, self.token = proxied, None
         else:
             self.proxy_socket, self.token = None, token or _token()
         self.timeout = timeout
@@ -144,7 +155,7 @@ class ReadOnlyDispatch:
         2xx raises as urllib's opener raises one, so both routes share _get's rule for what is
         refused and what is tried again.
         """
-        connection = _ProxyConnection(self.proxy_socket, self.timeout)
+        connection = ProxyConnection(self.proxy_socket, self.timeout)
         try:
             connection.request("GET", path, headers=headers)
             answer = connection.getresponse()
