@@ -18,35 +18,22 @@ head at a review, else the task's own pull request's head, and Legion opens that
 branch holds a commit its base lacks (`daemon/outbox_task_branch.go:219-223`). So the planner's completion of such a
 task's last step, with no own pull request, records "" (`HeadsRecorded` false).
 
-The rule (rule 16b of `Proofs.lean`'s statement, `passesHeadless`): a current completion whose taking passes its task's
-step where that pass records a head, and that names none, is refused `HANDOFF_HEAD_REQUIRED`, unspent.
-
-`report` here is the copy's `report` at `origin/infra-6532/settle-fixpoint` e35f4e35, before the rule. `HeadRule` is
-rule 16b as a property of a report function; the copy keeps it (`rule`, from `clause6`) and today's `report` does not
-(`refutes`), on `before ""`: task `p` implements nothing, needs the done `u`, and runs its one step, the planner's,
-with no pull request of its own; the planner completes it naming no commit. `controls`: the copy refuses that
-completion and changes nothing but its allocator, today's `report` takes it and leaves `p` passed at the head "", and
-the copy takes the same completion naming a commit, or with `p`'s own pull request open, and records that head.
+Rule 16b is withdrawn. The headless pass is the named stall `headsUnrecorded_stalls`
+(`Witnesses/HeadsUnrecordedStall.lean` on `infra-6532/progress-spec-path` at 2f9899fb). `HeadRule`, `rule`,
+`old_rule_refuted`, `facts`, and `refutes` are removed; `controls` no longer asserts the withdrawn refusal.
+The plant still takes the planner's completion with no commit and records `""` as the task's passed head, while
+the controls with a named commit or a pull request record their heads.
 -/
 
 namespace Workflow.Faults.HeadsUnrecorded
 
 open Workflow
 
-/-- The copy's `report` at e35f4e35, before rule 16b. -/
+/-- The report without the withdrawn rule 16b, using the current mirror's report cases. -/
 def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect := Id.run do
   let mut st : Stepping := { s, effects := [], «at» }
   if r.returnTo < 0 then
     return refuse st 400 "INVALID_RETURN_TO" (invalidReturnToWords r.returnTo)
-  let (a, ok) := appliedOf s.applied r.key
-  if ok then
-    if a.report == r.body then
-      return (s, [])
-    return refuse st 409 "HANDOFF_RETRY_CHANGED" (retryChangedWords s.issue)
-  if r.write == WriteKeyReused then
-    return refuse st 409 "HANDOFF_RETRY_CHANGED" (retryChangedWords s.issue)
-  else if r.write == WriteFailed then
-    return refuse st 502 "DISPATCH_WRITE_FAILED" (writeFailedWords s.issue)
   if r.serving == 0 then
     let (ti, found) := taskIndex s.tasks r.task
     if found then
@@ -77,8 +64,11 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
     worker := claimOf s t place
   if t.id != "" && worker != "" && r.claim != "" && r.claim != worker then
     return refuse st 409 "HANDOFF_NOT_THE_STEPS_WORKER" (notTheStepsWorkerWords r.claim r.role s.issue worker)
+  let superseding := supersedingEntry s.owed t.id place r.role entry.entry
+  if superseding > entry.entry then
+    return refuse st 409 "HANDOFF_RUN_SUPERSEDED" (runSupersededWords s.issue r.role stands entry.entry superseding)
   if r.entry != 0 && entry.entry != 0 && r.entry != entry.entry then
-    if !runsAt s.tasks stands r.role then
+    if !_root_.Workflow.runsAt s stands r.role then
       return refuse st 409 "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
     else if r.entry > entry.entry then
       return refuse st 409 "HANDOFF_STALE_ENTRY" (unraisedEntryWords s.issue r.role stands entry.entry r.entry)
@@ -96,7 +86,7 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
           st := owe st EffectOweEntry owed
       return refuse st 409 "HANDOFF_STALE_ENTRY" (staleEntryWords s.issue r.role stands entry.entry r.entry clause)
   let reported := reportedPhase s r stands
-  let current := reported == stands && (stands != StepPhase || runsAt s.tasks StepPhase r.role)
+  let current := reported == stands && (stands != StepPhase || _root_.Workflow.runsAt s StepPhase r.role)
   if !current && !leftItsPhase s t row entry r then
     return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
   if s.lingers then
@@ -177,7 +167,7 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   else if stands == Implementing then
     if r.gitHubUnread && pr.state == PullRequestOpen && pr.head != r.commit then
       st := tellPullRequestAtAnotherHead st t r.commit pr
-    else if letsImplementationMove pr then
+    else if appliesImplementation pr then
       st := moveOn st ti carried ended worked
   else if stands == Testing || stands == StepPhase then
     if stands == StepPhase then
@@ -202,23 +192,6 @@ where
     let st := settleAttestations st
     (st.s, st.effects)
 
-/-- Rule 16b as a property of a report function `rep`: a report that passes rule 9a and rules 10 to 16, and whose
-taking passes its task's step where that pass records a head, naming none (`HeadMissing`), is refused
-`HANDOFF_HEAD_REQUIRED`, unspent. Rule 9a tests exactly `JoinWaiting`: a current report of a task waiting for its join
-is refused `HANDOFF_JOIN_WAITING` first (`Step.lean:720-725` at da1894cd; `JoinWaitingRules.join_waiting_refused`).
-That refusal leaves the key unspent and changes nothing but the effect allocator (`join_waiting_refused_case`). -/
-def HeadRule (rep : State → Core.Time → Report → State × List Effect) : Prop :=
-  ∀ s t r, Judged s r → (Current s r ∨ Left s r) → ¬ JoinWaiting s r → s.lingers = false →
-    ¬ ReturnRefused s r → ¬ ForwardFenced s r → ¬ AttestationRefused s r → ¬ BodyMismatch s r →
-    ¬ RatingMismatch s r → HeadMissing s r → Refused s 400 "HANDOFF_HEAD_REQUIRED" (rep s t r)
-
-/-- The copy keeps rule 16b for reports rule 9a passes: clause 6 of the statement (`clause6`). -/
-theorem rule : HeadRule Workflow.report := by
-  intro s t r hJ hcl hjw hl hRet hF hAt hB hRat hH
-  have hI : Invalid s r :=
-    Or.inr (Or.inr ⟨hJ, Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl hH)))))))⟩)
-  exact (clause6 (t := t) hI).2.2.2.2.2.2.2.2.2.2.2.1 hJ hcl hjw hl hRet hF hAt hB hRat hH
-
 /-- The excluded case is refused 409 `HANDOFF_JOIN_WAITING`, with the key unspent and the state unchanged except for
 the effect allocator (`JoinWaitingRules.join_waiting_refused`). -/
 theorem join_waiting_refused_case {s : State} {t : Core.Time} {r : Report}
@@ -226,13 +199,9 @@ theorem join_waiting_refused_case {s : State} {t : Core.Time} {r : Report}
     Refused s 409 "HANDOFF_JOIN_WAITING" (Workflow.report s t r) ∧
       (Workflow.report s t r).1 = { s with lastEffect := s.lastEffect + 1 } ∧
       (Workflow.report s t r).2 = [JoinWaitingRules.joinWaitingEffect s r] ∧
-      (appliedOf (Workflow.report s t r).1.applied r.key).2 = (appliedOf s.applied r.key).2 :=
-  JoinWaitingRules.join_waiting_refused ⟨hJ, hW⟩
-
-/-- The old `HeadRule` without the rule-9a exclusion is false of the copy. The kernel-checked witness is
-`LateReportJoinWait.head_required_cx`, whose `HeadRequiredBefore9a` is the old statement. -/
-theorem old_rule_refuted : ¬ LateReportJoinWait.HeadRequiredBefore9a Workflow.report :=
-  LateReportJoinWait.head_required_cx.2.2.2
+      (Workflow.report s t r).1.applied = s.applied := by
+  have h := JoinWaitingRules.join_waiting_refused (t := t) ⟨hJ, hW⟩
+  exact ⟨h.1, h.2.1, h.2.2.1, by rw [h.2.1]⟩
 
 /-! ## The planner's completion of a task that implements nothing -/
 
@@ -268,25 +237,16 @@ def before (pull : String) : State :=
 def planReport (commit : String) : Report :=
   { (default : Report) with
     key := "p-plan:" ++ commit, claim := cPlanner, role := Planner, task := "p", generation := 2, serving := 2,
-    entry := 1, commit, summary := "planned", body := "{\"plan\":\"done\"}", write := WriteWritten,
+    entry := 1, commit, summary := "planned", body := "{\"plan\":\"done\"}",
     record := "rec-p", version := 1, session := "s-planner" }
 
-/-! ## The facts, the controls and the refutation -/
+/-! ## The controls -/
 
-/-- On `before ""` the planner's completion naming no commit passes rules 10 to 16 and is rule 16b's case. -/
-theorem facts :
-    Judged (before "") (planReport "") ∧ Current (before "") (planReport "") ∧ (before "").lingers = false ∧
-    ¬ ReturnRefused (before "") (planReport "") ∧ ¬ ForwardFenced (before "") (planReport "") ∧
-    ¬ AttestationRefused (before "") (planReport "") ∧ ¬ BodyMismatch (before "") (planReport "") ∧
-    ¬ RatingMismatch (before "") (planReport "") ∧ HeadMissing (before "") (planReport "") := by
-  decide +kernel
-
-/-- The controls: the copy refuses the headless completion, its state changed only in its allocator; today's `report`
-takes it and leaves `p` passed at the head ""; the copy takes the same completion naming `p2`, or with `p`'s own pull
-request open at `p1`, and records that head as `p`'s passed head. -/
+/-- The plant takes the headless completion and leaves `p` passed at head ""; the copy takes the same completion
+naming `p2`, or with `p`'s own pull request open at `p1`, and records that head. The withdrawn rule 16b refusal is
+outside these controls; the headless pass is the named stall `headsUnrecorded_stalls` in
+`Witnesses/HeadsUnrecordedStall.lean` on `infra-6532/progress-spec-path` at 2f9899fb. -/
 theorem controls :
-    ((step (before "") (NewReport 200 (planReport ""))).2.map (·.refuse.code)) = ["HANDOFF_HEAD_REQUIRED"] ∧
-    (step (before "") (NewReport 200 (planReport ""))).1 = { before "" with lastEffect := (before "").lastEffect + 1 } ∧
     ((report (before "") 200 (planReport "")).1.tasks.getD 1 default).state = TaskPassed ∧
     ((report (before "") 200 (planReport "")).1.tasks.getD 1 default).passedHead = "" ∧
     ((step (before "") (NewReport 200 (planReport "p2"))).1.tasks.getD 1 default).state = TaskPassed ∧
@@ -295,28 +255,14 @@ theorem controls :
     ((step (before PullRequestOpen) (NewReport 200 (planReport ""))).1.tasks.getD 1 default).passedHead = "p1" := by
   decide +kernel
 
-/-- Today's `report` takes the completion rule 16b refuses. -/
-theorem refutes : ¬ HeadRule report := by
-  intro h
-  obtain ⟨hJ, hc, hl, hRet, hF, hAt, hB, hRat, hH⟩ := facts
-  have hR := (h (before "") 200 (planReport "") hJ (Or.inl hc) (by decide +kernel)
-    hl hRet hF hAt hB hRat hH).1
-  have hP : ((report (before "") 200 (planReport "")).1.tasks.getD 1 default).state = TaskPassed := controls.2.2.1
-  rw [hR] at hP
-  exact absurd hP (by decide +kernel)
-
-/-- info: 'ProgressLine.Workflow.Faults.HeadsUnrecorded.rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms rule
-/-- info: 'ProgressLine.Workflow.Faults.HeadsUnrecorded.join_waiting_refused_case' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'ProgressLine.Workflow.Faults.HeadsUnrecorded.join_waiting_refused_case' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
 #guard_msgs in #print axioms join_waiting_refused_case
-/-- info: 'ProgressLine.Workflow.Faults.HeadsUnrecorded.old_rule_refuted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms old_rule_refuted
-/-- info: 'ProgressLine.Workflow.Faults.HeadsUnrecorded.facts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms facts
 /-- info: 'ProgressLine.Workflow.Faults.HeadsUnrecorded.controls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms controls
-/-- info: 'ProgressLine.Workflow.Faults.HeadsUnrecorded.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
 
 end Workflow.Faults.HeadsUnrecorded
 

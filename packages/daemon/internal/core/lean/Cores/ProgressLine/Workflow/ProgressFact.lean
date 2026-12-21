@@ -105,9 +105,17 @@ theorem run_keeps_progress_step_of (hR : EventKeeps step EventReport) (hD : Even
 end Progress
 end Workflow
 
-/-- info: 'ProgressLine.Workflow.Progress.fact_keeps_progress_excluded_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'ProgressLine.Workflow.Progress.fact_keeps_progress_excluded_of' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
 #guard_msgs in #print axioms _root_.ProgressLine.Workflow.Progress.fact_keeps_progress_excluded_of
-/-- info: 'ProgressLine.Workflow.Progress.run_keeps_progress_excluded_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'ProgressLine.Workflow.Progress.run_keeps_progress_excluded_of' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
 #guard_msgs in #print axioms _root_.ProgressLine.Workflow.Progress.run_keeps_progress_excluded_of
 /-- info: 'ProgressLine.Workflow.Progress.fact_keeps_progress_step_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms _root_.ProgressLine.Workflow.Progress.fact_keeps_progress_step_of

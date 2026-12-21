@@ -99,9 +99,17 @@ theorem not_current_not_join_waiting {s : State} {r : Report} (hc : ¬ Current s
 #guard_msgs in #print axioms join_waiting_refused
 /-- info: 'ProgressLine.Workflow.JoinWaitingRules.join_wait_kept' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms join_wait_kept
-/-- info: 'ProgressLine.Workflow.JoinWaitingRules.join_waiting_refused_step' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'ProgressLine.Workflow.JoinWaitingRules.join_waiting_refused_step' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
 #guard_msgs in #print axioms join_waiting_refused_step
-/-- info: 'ProgressLine.Workflow.JoinWaitingRules.not_current_not_join_waiting' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'ProgressLine.Workflow.JoinWaitingRules.not_current_not_join_waiting' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
 #guard_msgs in #print axioms not_current_not_join_waiting
 
 end Workflow.JoinWaitingRules
