@@ -236,6 +236,10 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 
 	treeSum := sha256.Sum256([]byte(origSpec))
 	treeJSON := []byte(`{"type":"doc","text":"` + marker + `"}`)
+	// text_trees holds a row only in its version's partition, which the server makes at boot.
+	if err := store.EnsureTextTreePartition(ctx, database.Pool, 1); err != nil {
+		t.Fatalf("make text_trees' partition of version 1: %v", err)
+	}
 
 	var msgID string
 	if err := database.Pool.QueryRow(ctx, `
