@@ -75,12 +75,6 @@ type Reconcile struct {
 	clock reconcileClock
 	// parentReadEvery is what ReadParentPullRequestsEvery set, zero for ParentPullRequestReadEvery.
 	parentReadEvery time.Duration
-	// installedParents is each repository, lowercased, that the parent pull requests step found the
-	// App installed on, and notParents each row its guard left, its repository lowercased
-	// (moveParentPullRequests), both for the process's life. Only runOnce touches them, and the loop
-	// runs it on one goroutine.
-	installedParents map[string]bool
-	notParents       map[pullRequestKey]bool
 	// buildCommit is the commit this process serves (ServesBuild), "" for an unstamped build: the
 	// move of the parent pull requests runs only while every live process serves it
 	// (processes.EveryLiveServes, moveParentPullRequests).

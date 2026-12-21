@@ -27,9 +27,10 @@
 -- The results read takes such a row's head as a commit of the fork and names its basis by the
 -- parent (`delivery.AttributedHead.PullRepo`), so a pass recorded at the fork's commit stands at
 -- it. The delivery reconcile reads each open such row once an hour, a read that failed included,
--- and moves to the parent's key, in code at every pass rather than in this migration, each row the
--- release before keyed under the fork whose url names the fork's parent and whose head a guard read
--- shows lives in the fork (`delivery.Reconcile.Run`).
+-- and moves to the parent's key, in code rather than in this migration, each row the release before
+-- keyed under the fork whose url names the fork's parent and whose head a guard read shows lives in
+-- the fork, once a write owes the row that check (`20261221042812_pull_request_moves_owed`,
+-- `delivery.Reconcile.ReadParentPullRequests`).
 --
 -- Null on every row this migration finds. A nullable column with no default writes the catalog
 -- alone, so the statement holds pull_request_heads' ACCESS EXCLUSIVE lock for milliseconds and

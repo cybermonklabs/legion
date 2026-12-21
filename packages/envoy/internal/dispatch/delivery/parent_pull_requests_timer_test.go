@@ -155,16 +155,16 @@ func messagesOf(logged []map[string]any, message string) []map[string]any {
 // of the url's pull request with the old key's token shows its head lives in the old key's
 // repository: the row's issue, read time, former heads and texts go with it, and a row the parent
 // already holds takes the fork's row onto it (rekeyAndDropHead), appending the move where the two
-// credit different issues. A repository the App is installed on (a rename) is not moved and is
-// remembered as installed; a row the guard refuses (a transfer: its head is another repository's)
-// is not moved, is named at WARN once, and is not read again. An installation lookup that finds no
-// installation is asked again at the next pass, so a row the release before writes during the roll
-// moves then.
+// credit different issues. A row of a repository the App is installed on (a rename) is not moved and
+// its owe is settled; a row the guard refuses (a transfer: its head is another repository's) is not
+// moved, is named at WARN once, and its owe is settled, so neither is read again. An installation
+// lookup that finds no installation is asked again at the next pass that holds an owe of that
+// repository, so a row the release before writes during the roll moves then.
 //
 // Mutants: no installation test (row 8's guard read, a second WARN); a plain update over a row the
-// parent holds (row 10, the primary key); a memo of every repository looked up (row 11 stays); no
-// guard read (row 12 moves); no memo of the rows the guard refused (row 12 read again); a write to
-// a row of an installed repository (row 8's read time).
+// parent holds (row 10, the primary key); a lookup's answer kept for later passes (row 11 stays); no
+// guard read (row 12 moves); a refusal that settles no owe (row 12 read again); a write to a row of
+// an installed repository (row 8's read time).
 func TestTheParentRowsStoredUnderTheForkMoveToTheirOwnRepository(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -300,7 +300,7 @@ func TestTheParentRowsStoredUnderTheForkMoveToTheirOwnRepository(t *testing.T) {
 		}
 	}
 	if got := reads.of("elsewhere/widgets#12"); len(got) != 1 {
-		t.Errorf("row 12's pull request was read %d times, want once: the refusal is remembered", len(got))
+		t.Errorf("row 12's pull request was read %d times, want once: the refusal settled its owe", len(got))
 	}
 }
 
