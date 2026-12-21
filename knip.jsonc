@@ -71,6 +71,7 @@
         "e2e/lib/dispatch-session-settings.ts",
         // packages/envoy/scripts/e2e-api.sh.
         "e2e/lib/dispatch-live-events.ts",
+        "e2e/lib/answer-browser-proof.ts",
         // scripts/e2e/answer-loop.sh runs these for Collaborators and smoke pull requests.
         "e2e/lib/dispatch-user-turns.ts",
         "e2e/lib/smoke-pull-request.ts",
