@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // The rig's stand-in roles load no session. Let their short settling timer run without
@@ -184,7 +186,7 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned bool)
 	})
 	if production != "" {
 		noticeMark = len(writtenNotices(t, pool, m, ""))
-		if got := writtenNotices(t, pool, m, string(record.CloseWaitNoResultNotice)); len(got) != 1 {
+		if got := writtenNotices(t, pool, m, record.CloseWaitNoResultNotice); len(got) != 1 {
 			t.Fatalf("%s's production-check-end notices = %+v, want one", m, got)
 		}
 		dispatchMessages = r.daemonMessages(m)
@@ -318,15 +320,15 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned bool)
 		if t.Failed() {
 			return
 		}
-		testwait.Eventually(t, fmt.Sprintf("the day %d idle pass to decide %s", day, m), func() bool {
-			if outboxWrites(t, pool, m, record.OutboxKindIssueRelease) > 0 {
-				return true
-			}
+		// The failure prints the hold last read, so a run that never records verifying names the
+		// rule's actual answer for the pod.
+		hold := testwait.Until(t, fmt.Sprintf("the day %d idle pass to record %s's own verifying hold", day, m), func() (*api.PodHoldView, bool) {
 			hold := r.d.state().Issues[m].PodHold
-			return hold != nil && hold.Reason == "verifying" && !hold.At.Before(at)
+			return hold, outboxWrites(t, pool, m, record.OutboxKindIssueRelease) > 0 ||
+				hold != nil && hold.Reason == workflow.IdleHoldVerifying.String() && !hold.At.Before(at)
 		})
 		if got := outboxWrites(t, pool, m, record.OutboxKindIssueRelease); got != 0 {
-			t.Fatalf("day %d: release requested for %s's pod: %d rows", day, m, got)
+			t.Fatalf("day %d: release requested for %s's pod: %d rows (its hold then %+v)", day, m, got, hold)
 		}
 		t.Logf("day %d: %s status, held row, pod %q, launches, notices and obligations read", day, m, pod)
 

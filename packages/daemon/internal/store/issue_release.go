@@ -542,6 +542,13 @@ func (s *Store) IssueReleaseCheck(ctx context.Context, project, issue string, ro
 // drop the wakes the record already counted. A release whose teardown the runtime was authorized
 // to carry out (ReleaseDecision.Committed, CommitIssueRelease) is answered ReleaseActs for the same
 // reason: the runtime may have taken the pod before a later step of it failed.
+//
+// This is IssueSuspension's shape with its authorization inverted: a close acts only once its
+// issue has left the workflow or its tree lingers, and a release acts only while the issue is
+// in the workflow, not verifying, and its tree is live, or while an open production check or a
+// retro after a close uses the pod of an issue that left the workflow. The two order against
+// each other because each waits on the other's role stops: both read the same `suspend`,
+// `issue_close` and `release` ops.
 func (s *Store) IssueRelease(ctx context.Context, project string, release IssueReleased, outOfWorkflow func(status string) bool) (ReleaseDecision, error) {
 	return s.issueRelease(ctx, project, release, outOfWorkflow, false)
 }

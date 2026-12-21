@@ -33,7 +33,7 @@ const (
 // standingNotice is the close-wait-standing notice the workflow queues on LEGION-2 while it waits
 // in verifying, worded as the workflow words it (workflow's tellEachStanding).
 var standingNotice = record.Notice{Kind: record.CloseWaitStandingNotice, Role: claim.RoleArchitect,
-	Reason: "LEGION-2 still waits in verifying for its close. Its child LEGION-3 is open in Dispatch. Read the whole wait in close-wait.md."}
+	Reason: "LEGION-2 still waits in verifying for its close. Other terms that hold it:\n- Its child LEGION-3 is open in Dispatch at in_progress since 2026-01-01T00:00:00Z.\nRead the whole wait in close-wait.md."}
 
 var productionNoResultNotice = record.Notice{Kind: record.CloseWaitNoResultNotice, Role: claim.RoleArchitect,
 	Reason: "The production check of LEGION-2 closed as not_run, at generation 1 and merge commit merge-2. These checks have no pass:\n- c-done (no, no_result)\nLEGION-2 stays open in verifying. Read what its close waits for in close-wait.md."}
