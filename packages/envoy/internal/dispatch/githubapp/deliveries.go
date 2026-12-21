@@ -152,7 +152,8 @@ var ErrNoDelivery = errors.New("GitHub no longer has the delivery")
 // Redeliver asks GitHub to attempt a recorded delivery again
 // (`POST /app/hook/deliveries/{id}/attempts`). GitHub answers 202 and delivers asynchronously;
 // the outcome appears in the listing as a new attempt under the delivery's GUID. A rate-limited
-// answer is a *RateLimitError, and a 404 is ErrNoDelivery.
+// answer is a *RateLimitError, a 404 is ErrNoDelivery, and any other answer but 202 a *StatusError,
+// so a caller tells GitHub's refusal, which sends nothing, from a request whose answer was lost.
 func (c *Client) Redeliver(ctx context.Context, deliveryID int64) error {
 	if c == nil {
 		return ErrNoAppKey
@@ -170,7 +171,7 @@ func (c *Client) Redeliver(ctx context.Context, deliveryID int64) error {
 		return fmt.Errorf("POST %s: status %d: %w", ShownBody(target), status, ErrNoDelivery)
 	}
 	if status != http.StatusAccepted {
-		return fmt.Errorf("POST %s: %s", ShownBody(target), StatusText(status, body))
+		return fmt.Errorf("POST %s: %w", ShownBody(target), &StatusError{Status: status, Body: string(body)})
 	}
 	return nil
 }

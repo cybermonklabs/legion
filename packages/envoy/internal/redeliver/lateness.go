@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -119,6 +120,29 @@ func (r *sweepRun) widenedUntil(was time.Time) time.Time {
 			append(r.s.hookAttrs(), "max_lateness", r.report.MaxLateness, "lookback", listingLookback, "widen_at", widenAt, "until", until.Format(time.RFC3339))...)
 	}
 	return until
+}
+
+// stopShort keeps what a sweep that does not finish leaves the next: its listing progress
+// (keepProgress) and the widening it measured (keepWidening).
+func (r *sweepRun) stopShort(cursor cursorRecord, revision uint64) {
+	r.keepProgress()
+	r.keepWidening(cursor, revision)
+}
+
+// keepWidening writes the widening a sweep that does not finish measured into the cursor read at
+// its start, which keeps the rest as it was: such a sweep writes no cursor of its own, and the
+// failures it decided now hold their seen, so no later sweep would count them late and widen. A
+// cursor another sweep wrote meanwhile stands.
+func (r *sweepRun) keepWidening(cursor cursorRecord, revision uint64) {
+	until := r.widenedUntil(cursor.WidenedUntil)
+	if revision == 0 || !until.After(cursor.WidenedUntil) {
+		return
+	}
+	cursor.WidenedUntil = until
+	if _, err := writeState(r.s.state, r.s.key(cursorKey), cursor, revision); err != nil && !bus.IsCASConflict(err) {
+		r.s.Logger.Warn("webhook redelivery widening not written; the next sweep lists only 30 seconds below its judged attempt",
+			append(r.s.hookAttrs(), "until", until.Format(time.RFC3339), "error", bucketErr(err))...)
+	}
 }
 
 // lateContext is ctx with the requests sent on it counted under LateCaller (observeLate), for a

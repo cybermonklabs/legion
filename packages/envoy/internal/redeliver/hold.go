@@ -73,25 +73,59 @@ func (s *Sweeper) limitHeld(context.Context) error {
 	return nil
 }
 
-// rateLimited ends a sweep at a rate-limited answer and strikes the hold (hold.struck). A strike
-// another sweep wrote between this one's read and its write stands, and this one is not written:
-// both are struck from the same answer of GitHub's.
+// rateLimited ends a sweep at a rate-limited answer and strikes the hold (hold.struck), keeping a
+// later hold another sweep wrote meanwhile (updateHold).
 func (s *Sweeper) rateLimited(_ context.Context, report *Report, limited *githubapp.RateLimitError) {
 	now := s.now()
-	current, revision, err := s.readHold()
-	next := current.struck(now, limited.Wait)
-	if err == nil {
-		_, err = writeState(s.state, s.key(holdKey), next, revision)
-		if bus.IsCASConflict(err) {
-			err = nil
-		}
-	}
+	next, err := s.updateHold(func(current hold) (hold, bool) { return current.struck(now, limited.Wait), true })
 	if err != nil {
+		next = hold{}.struck(now, limited.Wait)
 		s.Logger.Error("webhook redelivery rate limit not recorded; the next sweep may ask GitHub before it passes",
 			append(s.hookAttrs(), "until", next.Until.Format(time.RFC3339), "error", bucketErr(err))...)
 	}
 	report.Complete, report.RateLimitedUntil = false, next.Until
 	s.Logger.Warn("webhook redelivery rate-limited by GitHub", append(s.hookAttrs(), "status", limited.Status, "until", next.Until.Format(time.RFC3339), "strikes", next.Strikes, "error", limited.Error())...)
+}
+
+// holdWriteTries is how many times updateHold reads the hold again after another sweep wrote over
+// the one it read, before it gives up.
+const holdWriteTries = 5
+
+// updateHold writes revise's hold over the one the bucket holds. A sweep that wrote between this
+// one's read and its write makes the write a conflict, and the hold is read again and revised
+// again, so neither hold is lost: two requests in flight at once can come back with different
+// waits, and the later Until must stand whichever lands first (hold.struck and holdUntil keep the
+// later). revise answers false when there is nothing to write. The hold answered is the one
+// written, or the one the bucket holds when there was nothing to write.
+func (s *Sweeper) updateHold(revise func(hold) (hold, bool)) (hold, error) {
+	var err error
+	for range holdWriteTries {
+		var current hold
+		var revision uint64
+		if current, revision, err = s.readHold(); err != nil {
+			return hold{}, err
+		}
+		next, write := revise(current)
+		if !write {
+			return current, nil
+		}
+		if _, err = writeState(s.state, s.key(holdKey), next, revision); !bus.IsCASConflict(err) {
+			return next, err
+		}
+	}
+	return hold{}, err
+}
+
+// holdUntil is updateHold's revise for a hold with no strike until until: the hold the bucket holds
+// when it already ends at or after until, which stands, and otherwise that hold ending at until.
+func holdUntil(until time.Time) func(hold) (hold, bool) {
+	return func(current hold) (hold, bool) {
+		if !until.After(current.Until) {
+			return current, false
+		}
+		current.Until = until
+		return current, true
+	}
 }
 
 // clearHold forgets the hold a sweep read at its start once the sweep has finished clear of it, so

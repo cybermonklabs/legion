@@ -56,6 +56,11 @@ const defaultGitHubAPIBase = "https://api.github.com"
 // best practices ask of a large number of POSTs (redeliver.Sweeper.Pace).
 const webhookRedeliveryPace = time.Second
 
+// webhookRedeliveryListingPace spaces the sweep's listing requests at least 200 milliseconds apart
+// (redeliver.Sweeper.ListingPace): at most 300 a minute, so two sweepers that overlap during a
+// rollout stay under GitHub's 900 points a minute for the endpoint.
+const webhookRedeliveryListingPace = 200 * time.Millisecond
+
 // webhookRedeliveryIntervalBuild is a test build's interval between sweeps, as time.ParseDuration
 // reads it, which every test build of the listener sets with -ldflags (promptListenerBuildFlags),
 // so a process test sees a second sweep within its own run; it acts only on a listener whose test
@@ -182,14 +187,15 @@ func newWebhookRedeliverySweeper(settings *webhookRedelivery, client *bus.Client
 		return redeliver.OpenState(ctx, conn, client.JS(), replicas)
 	}
 	return &redeliver.Sweeper{
-		GitHub:   settings.github,
-		Hook:     settings.hook,
-		Open:     open,
-		Logger:   logger,
-		Requests: settings.requests,
-		Sweeps:   settings.sweeps,
-		Clock:    clock.Real(),
-		Pace:     webhookRedeliveryPace,
+		GitHub:      settings.github,
+		Hook:        settings.hook,
+		Open:        open,
+		Logger:      logger,
+		Requests:    settings.requests,
+		Sweeps:      settings.sweeps,
+		Clock:       clock.Real(),
+		Pace:        webhookRedeliveryPace,
+		ListingPace: webhookRedeliveryListingPace,
 	}
 }
 

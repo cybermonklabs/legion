@@ -43,3 +43,22 @@ var Backoff = backoff
 // SweepAndReport is one sweep of Run's loop and the line it logs, without the loop's waits, for a
 // test that reads that line.
 func (s *Sweeper) SweepAndReport(ctx context.Context) { s.sweepAndReport(ctx) }
+
+// HoldUntilRacing writes a hold until until as the budget floor does (updateHold with holdUntil),
+// running racer once, after updateHold's first read of the hold and before its write, as another
+// sweep that writes between them does.
+func (s *Sweeper) HoldUntilRacing(ctx context.Context, until time.Time, racer func()) error {
+	if err := s.openState(ctx); err != nil {
+		return err
+	}
+	raced := false
+	revise := holdUntil(until)
+	_, err := s.updateHold(func(current hold) (hold, bool) {
+		if !raced {
+			raced = true
+			racer()
+		}
+		return revise(current)
+	})
+	return err
+}

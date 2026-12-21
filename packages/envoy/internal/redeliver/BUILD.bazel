@@ -39,6 +39,7 @@ go_test(
         "lateness_test.go",
         "listing_answers_test.go",
         "listing_judged_test.go",
+        "listing_pace_test.go",
         "listing_resume_test.go",
         "listing_window_test.go",
         "main_test.go",

@@ -8,7 +8,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
 
@@ -162,14 +161,16 @@ type sweepRun struct {
 	// answers is what this sweep's listing of OK attempts read for the answers to its requests, and
 	// awaiting the deliveries whose answers it read for, with the time of each one's request.
 	// answersRead is the last stretch of OK attempts this sweep read ending clear, every page of it
-	// finished, and answersStop the link of the first page of it the sweep did not finish when it
-	// did not end clear, empty when that is the newest page. answersHeld is the bucket holding an
-	// unfinished listing of OK attempts (answersProgress).
-	answers     answerWindow
-	awaiting    map[string]time.Time
-	answersRead bool
-	answersStop string
-	answersHeld bool
+	// finished; answersStop is the link of the first page of it the sweep did not finish when it
+	// did not end clear, empty when that is the newest page; and answersUpper is the delivered_at of
+	// the oldest attempt on the last page it finished, above answersStop. answersHeld is the bucket
+	// holding stretches of OK attempts still owed (answersProgress).
+	answers      answerWindow
+	awaiting     map[string]time.Time
+	answersRead  bool
+	answersStop  string
+	answersUpper time.Time
+	answersHeld  bool
 }
 
 // newRun starts a sweep. Its context observes every request the sweep's GitHub client sends
@@ -265,17 +266,9 @@ func (r *sweepRun) halted() bool {
 // holdForBudget holds every sweep until GitHub resets the App's budget, GitHub's X-RateLimit-Reset
 // or an interval on when the answer named none, so no sweep sends a request while the budget stays
 // under the floor. It is the hold any limit sets (limitHeld), with no strike: it is not GitHub's
-// refusal. A hold already later stands.
+// refusal. A hold already later stands, whichever sweep wrote it (updateHold).
 func (s *Sweeper) holdForBudget(_ context.Context, until time.Time) {
-	current, revision, err := s.readHold()
-	if err == nil && until.After(current.Until) {
-		current.Until = until
-		_, err = writeState(s.state, s.key(holdKey), current, revision)
-		if bus.IsCASConflict(err) {
-			err = nil
-		}
-	}
-	if err != nil {
+	if _, err := s.updateHold(holdUntil(until)); err != nil {
 		s.Logger.Warn("webhook redelivery hold for the App's budget not recorded; the next sweep may spend a request before the budget resets",
 			append(s.hookAttrs(), "until", until.UTC().Format(time.RFC3339), "error", bucketErr(err))...)
 	}
@@ -348,6 +341,14 @@ func (r *sweepRun) read(seg segment) (limited bool, err error) {
 			r.report.Complete = false
 			return false, nil
 		}
+		// Every listing request but the sweep's first waits ListingPace, so one sweeper sends at most
+		// a minute's worth of them under GitHub's 900 points a minute for the endpoint, and two that
+		// overlap during a rollout do too.
+		if r.s.ListingPace > 0 && r.report.ListingRequests > 0 {
+			if err := r.s.clock().Sleep(r.ctx, r.s.ListingPace); err != nil {
+				return false, err
+			}
+		}
 		if err := r.s.limitHeld(r.ctx); err != nil {
 			if r.s.stoppedAtLimit(r.ctx, &r.report, err) {
 				return true, nil
@@ -391,6 +392,9 @@ func (r *sweepRun) read(seg segment) (limited bool, err error) {
 			unfinished = unfinished || !finished
 			if !unfinished {
 				r.answersStop = page.Next
+				if len(page.Attempts) > 0 {
+					r.answersUpper = page.Attempts[len(page.Attempts)-1].DeliveredAt
+				}
 			}
 			if ended {
 				r.answersRead = !unfinished

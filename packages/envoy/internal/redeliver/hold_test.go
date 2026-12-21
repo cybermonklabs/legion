@@ -1,6 +1,7 @@
 package redeliver_test
 
 import (
+	"encoding/json"
 	"net/http"
 	"testing"
 	"time"
@@ -106,5 +107,33 @@ func TestASweepThatFinishesClearOfTheHoldDeletesIt(t *testing.T) {
 	h.sweep()
 	if held := h.hold(); !held.Until.Equal(struck.Add(time.Minute)) || held.Strikes != 1 {
 		t.Fatalf("the limit after a sweep finished clear held %+v, want the first strike of a new run, a minute on", held)
+	}
+}
+
+// Two sweeps can write the hold at once, each from GitHub's answer to its own request, and the
+// later Until stands whichever writes first: a sweep whose write meets another's reads the hold
+// again and writes the later of the two. Here a sweep holds for ten minutes, and another sweep's
+// one-minute hold lands between its read and its write; the bucket keeps the ten minutes. A sweep
+// that dropped its write at the conflict would leave one minute, and the next sweep would ask
+// GitHub nine minutes too soon.
+func TestAHoldWrittenOverAnotherKeepsTheLaterUntil(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	now := h.clock.Now()
+	longer := now.Add(10 * time.Minute)
+	err := h.sweeper().HoldUntilRacing(t.Context(), longer, func() {
+		shorter, err := json.Marshal(storedHold{Until: now.Add(time.Minute)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.state.Put("hold", shorter); err != nil {
+			t.Fatalf("write the other sweep's hold: %v", err)
+		}
+	})
+	if err != nil {
+		t.Fatalf("hold until %s: %v", longer.Format(time.RFC3339), err)
+	}
+	if held := h.hold(); !held.Until.Equal(longer) {
+		t.Fatalf("the bucket holds until %s, want %s: the later of the two holds", held.Until.Format(time.RFC3339), longer.Format(time.RFC3339))
 	}
 }

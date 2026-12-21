@@ -2,6 +2,7 @@ package redeliver
 
 import (
 	"encoding/json"
+	"slices"
 	"time"
 )
 
@@ -20,42 +21,53 @@ import (
 // Dispatch's sweep redelivered, from a listing of every status, had a status code of 500, 502, 503
 // or 504 (its "webhook redelivered" log lines).
 
-// answersKey is the key of a listing of OK attempts a sweep left unfinished (answersProgress).
+// answersKey is the key of the stretches of GitHub's OK attempts a sweep left unread
+// (answersProgress).
 const answersKey = "answers"
 
-// answersProgress is how far a listing of OK attempts read for answers got when a cap, a rate limit
-// or a failure cut it short: Top is the start of the sweep that began it, and every OK attempt
-// GitHub logged between Top and the page Next names is read, but not those from that page down to
-// Bound. The next sweep reads the rest, so the answers to requests behind a gap of any length are
-// read once, over as many sweeps as the page cap needs, and never given up.
+// answersProgress is what of GitHub's listing of OK attempts the sweeps still owe the requests
+// awaiting their answers, when a cap, a rate limit or a failure cut a sweep's listing short. Top is
+// the start of the last sweep that read the OK attempts: every OK attempt GitHub logged from Top
+// less listingLookback up to that sweep's first page is read, and so is everything below, down to
+// the oldest request's bound, but the stretches in Owed, newest first. The next sweep reads its
+// newest OK attempts down to Top less listingLookback, then each stretch in Owed, all under the one
+// page cap, and writes what it did not reach, so the answers to requests behind a gap of any length
+// are read once, over as many sweeps as the cap needs, and an answer GitHub logs meanwhile is read
+// too.
 type answersProgress struct {
-	Top   time.Time `json:"top"`
+	Top  time.Time        `json:"top"`
+	Owed []answersStretch `json:"owed,omitempty"`
+}
+
+// answersStretch is a stretch of GitHub's listing of OK attempts still unread: from the page Next
+// names down to the first attempt older than Bound. Upper is the delivered_at of the oldest attempt
+// read above Next, so no unread attempt of the stretch is newer than it.
+type answersStretch struct {
 	Next  string    `json:"next"`
+	Upper time.Time `json:"upper"`
 	Bound time.Time `json:"bound"`
 }
 
-func (p answersProgress) held() bool { return p.Next != "" }
+func (p answersProgress) held() bool { return len(p.Owed) > 0 }
 
-// answerWindow is what a sweep's listing of OK attempts read for the answers to its requests: the
-// head, every OK attempt from headFrom to the sweep's start, when headRead; and the rest an earlier
-// sweep left unfinished, every one from restFrom to restTo, when restRead.
+// answerWindow is what this sweep's listing of OK attempts read for the answers to its requests:
+// newest reports that it read its newest OK attempts to their end, and unread holds the Upper of
+// each stretch still owed after it, none of which it read.
 type answerWindow struct {
-	headFrom         time.Time
-	headRead         bool
-	restFrom, restTo time.Time
-	restRead         bool
+	newest bool
+	unread []time.Time
 }
 
-// covers reports whether the window read the answer to a request made at since, listingLookback or
-// more before now, the sweep's start, by when GitHub has logged its attempt.
+// covers reports whether the sweep read every OK attempt that could answer a request made at
+// since: the request is listingLookback or more before now, the sweep's start, by when GitHub has
+// logged its attempt; the sweep read its newest OK attempts to their end; and no stretch still
+// owed reaches above since less listingLookback.
 func (w answerWindow) covers(since, now time.Time) bool {
-	switch {
-	case since.After(now.Add(-listingLookback)):
+	if !w.newest || since.After(now.Add(-listingLookback)) {
 		return false
-	case w.headRead && !since.Before(w.headFrom):
-		return true
 	}
-	return w.restRead && !since.Before(w.restFrom) && !since.After(w.restTo)
+	from := since.Add(-listingLookback)
+	return !slices.ContainsFunc(w.unread, func(upper time.Time) bool { return !upper.Before(from) })
 }
 
 // awaited is each due delivery this sweep has not decided whose request's answer no sweep has read
@@ -71,66 +83,60 @@ func (r *sweepRun) awaited(due []openRecord) map[string]time.Time {
 }
 
 // readAnswers reads GitHub's OK attempts for the answers awaiting holds, and closes each record
-// whose OK attempt it finds (decidePage). With no unfinished listing held, it reads one stretch,
-// from the newest OK attempt down to the oldest request less listingLookback. With one held, whose
-// sweep began at Top, it reads from the newest down to the oldest request made after Top less
-// listingLookback, which that sweep's listing did not reach, and then the held rest, from its Next
-// down to its Bound, lowered to the oldest request older than that when there is one. A stretch it
-// does not finish is written as progress (answersProgress); a rest it does finish, or one no
-// request still needs, is deleted. A rest whose first page fails for anything but a rate limit or
-// the sweep's own end is deleted too, so a link GitHub no longer takes does not stop every sweep
-// there: the next sweep reads those answers from the newest OK attempts instead.
+// whose OK attempt it finds (decidePage). It reads its newest OK attempts down to the oldest
+// request less listingLookback, or, with progress held, down to the progress's Top less
+// listingLookback, and then each owed stretch, the oldest lowered to the oldest request less
+// listingLookback when that is older; all of it under the sweep's page cap. What it does not reach
+// is written as progress, Top this sweep's start; with nothing owed, or no request awaiting, the
+// progress is deleted. An owed stretch whose first page fails for anything but a rate limit or the
+// sweep's own end deletes the progress, so a link GitHub no longer takes does not stop every sweep
+// there: the next sweep reads from the newest OK attempts down to the oldest request instead, and
+// this one counts no answer read.
 func (r *sweepRun) readAnswers(awaiting map[string]time.Time, held answersProgress) (limited bool, err error) {
 	r.awaiting, r.answersHeld = awaiting, held.held()
-	split := time.Time{}
-	if held.held() {
-		split = held.Top.Add(-listingLookback)
+	if len(awaiting) == 0 {
+		r.saveAnswers(answersProgress{})
+		return false, nil
 	}
-	var headFrom, restFrom time.Time
+	var oldest time.Time
 	for _, since := range awaiting {
-		if held.held() && !since.After(split) {
-			restFrom = earliest(restFrom, since)
-		} else {
-			headFrom = earliest(headFrom, since)
-		}
+		oldest = earliest(oldest, since)
 	}
 	floor := r.now.Add(-retention)
-	if !headFrom.IsZero() {
-		bound := later(headFrom.Add(-listingLookback), floor)
-		r.answers.headFrom = bound.Add(listingLookback)
-		limited, err := r.read(segment{bound: bound, answers: true})
-		r.answers.headRead = r.answersRead
-		if !r.answersRead && !held.held() && r.answersStop != "" {
-			r.saveAnswers(answersProgress{Top: r.now, Next: r.answersStop, Bound: bound})
+	owed := slices.Clone(held.Owed)
+	newest := answersStretch{Upper: r.now, Bound: oldest.Add(-listingLookback)}
+	if held.held() {
+		newest.Bound = held.Top.Add(-listingLookback)
+		last := &owed[len(owed)-1]
+		last.Bound = earliest(last.Bound, oldest.Add(-listingLookback))
+	}
+	stretches := append([]answersStretch{newest}, owed...)
+	for i, stretch := range stretches {
+		r.answersUpper = stretch.Upper
+		limited, err := r.read(segment{from: stretch.Next, bound: later(stretch.Bound, floor), answers: true})
+		if i == 0 {
+			r.answers.newest = r.answersRead
 		}
-		if limited || err != nil || !r.answersRead {
-			return limited, err
+		if r.answersRead {
+			continue
 		}
+		if i > 0 && err != nil && !limited && r.answersStop == stretch.Next && r.ctx.Err() == nil {
+			r.s.Logger.Warn("webhook redelivery cannot take up the listing of OK attempts an earlier sweep left unfinished; the next sweep reads those answers from the newest OK attempts instead",
+				append(r.s.hookAttrs(), "bound", stretch.Bound.Format(time.RFC3339), "error", err)...)
+			r.saveAnswers(answersProgress{})
+			r.answers = answerWindow{}
+			r.report.Complete = false
+			return false, nil
+		}
+		left := append([]answersStretch{{Next: r.answersStop, Upper: r.answersUpper, Bound: stretch.Bound}}, stretches[i+1:]...)
+		for _, unread := range left {
+			r.answers.unread = append(r.answers.unread, unread.Upper)
+		}
+		r.saveAnswers(answersProgress{Top: r.now, Owed: left})
+		return limited, err
 	}
-	if !held.held() {
-		return false, nil
-	}
-	if restFrom.IsZero() {
-		r.saveAnswers(answersProgress{})
-		return false, nil
-	}
-	bound := later(earliest(held.Bound, restFrom.Add(-listingLookback)), floor)
-	r.answers.restFrom, r.answers.restTo = bound.Add(listingLookback), split
-	limited, err = r.read(segment{from: held.Next, bound: bound, answers: true})
-	r.answers.restRead = r.answersRead
-	switch {
-	case err != nil && !limited && r.answersStop == held.Next && r.ctx.Err() == nil:
-		r.s.Logger.Warn("webhook redelivery cannot take up the listing of OK attempts an earlier sweep left unfinished; the next sweep reads those answers from the newest OK attempts instead",
-			append(r.s.hookAttrs(), "bound", bound.Format(time.RFC3339), "error", err)...)
-		r.saveAnswers(answersProgress{})
-		r.report.Complete = false
-		return false, nil
-	case r.answersRead:
-		r.saveAnswers(answersProgress{})
-	case r.answersStop != "":
-		r.saveAnswers(answersProgress{Top: held.Top, Next: r.answersStop, Bound: bound})
-	}
-	return limited, err
+	r.saveAnswers(answersProgress{})
+	return false, nil
 }
 
 // readAnswersProgress reads the unfinished listing of OK attempts the bucket holds, the zero value

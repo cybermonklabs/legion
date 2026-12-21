@@ -3,6 +3,7 @@ package main
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/redeliver"
@@ -48,5 +49,19 @@ func TestTheListenersSweeperCarriesBothCounters(t *testing.T) {
 	if sweeper.Requests != settings.requests || sweeper.Sweeps != settings.sweeps {
 		t.Errorf("the sweeper carries requests %v and sweeps %v; want the registered %v and %v",
 			sweeper.Requests, sweeper.Sweeps, settings.requests, settings.sweeps)
+	}
+}
+
+// A sweeper the listener builds paces its listing requests so that two sweepers overlapping during
+// a rollout send fewer than GitHub's 900 points a minute for the endpoint, a point a request.
+func TestTheListenersSweeperPacesItsListing(t *testing.T) {
+	t.Parallel()
+	settings, err := webhookRedeliverySetting(redeliveryEnv(redeliveryOn(t, nil)))
+	if err != nil {
+		t.Fatalf("read the sweep's settings: %v", err)
+	}
+	pace := newWebhookRedeliverySweeper(settings, nil, 1, nil).ListingPace
+	if pace <= 0 || 2*int64(time.Minute/pace) >= 900 {
+		t.Errorf("the sweeper's listing pace is %s: two sweepers send %d listing requests a minute, want fewer than 900", pace, 2*int64(time.Minute/max(pace, 1)))
 	}
 }

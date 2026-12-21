@@ -247,6 +247,11 @@ type Sweeper struct {
 	// second between POSTs ("Best practices for using the REST API"), under a secondary limit of
 	// 900 points a minute per endpoint at 5 points a POST.
 	Pace time.Duration
+	// ListingPace is the pause before each listing request of a sweep but its first, on the
+	// sweeper's clock; zero pauses none. GitHub's secondary limit is 900 points a minute for an
+	// endpoint, a point a GET, and the page cap bounds a sweep's requests but not how fast it sends
+	// them, so two sweepers that overlap during a rollout could otherwise send 1,200 in a minute.
+	ListingPace time.Duration
 	// MaxRequests caps redelivery requests per sweep; zero is 300.
 	MaxRequests int
 	// MaxDecisions caps the deliveries a sweep decides before it stops at the end of a page and
@@ -464,7 +469,7 @@ func (s *Sweeper) Sweep(ctx context.Context) (Report, error) {
 		return run.report, err
 	}
 	if limited, err := run.read(head); limited || err != nil {
-		run.keepProgress()
+		run.stopShort(cursor, cursorRevision)
 		return run.report, err
 	}
 	// The answers to the requests earlier sweeps made: a failed one is in the head, which has
@@ -475,7 +480,7 @@ func (s *Sweeper) Sweep(ctx context.Context) (Report, error) {
 	awaiting := run.awaited(unlisted)
 	if len(awaiting) > 0 || heldAnswers.held() {
 		if limited, err := run.readAnswers(awaiting, heldAnswers); limited || err != nil {
-			run.keepProgress()
+			run.stopShort(cursor, cursorRevision)
 			return run.report, err
 		}
 	}
@@ -488,13 +493,13 @@ func (s *Sweeper) Sweep(ctx context.Context) (Report, error) {
 			break
 		}
 		if _, limited, err := run.act(open.guid, []githubapp.Delivery{open.record.Delivery}, run.delivered[open.guid], nil); limited || err != nil {
-			run.keepProgress()
+			run.stopShort(cursor, cursorRevision)
 			return run.report, err
 		}
 	}
 	if run.backlog != nil {
 		if limited, err := run.read(*run.backlog); limited || err != nil {
-			run.keepProgress()
+			run.stopShort(cursor, cursorRevision)
 			return run.report, err
 		}
 	}
@@ -505,7 +510,7 @@ func (s *Sweeper) Sweep(ctx context.Context) (Report, error) {
 		s.writeCursor(now, run.judged, run.widenedUntil(cursor.WidenedUntil), cursorRevision)
 		run.dropProgress()
 	} else {
-		run.keepProgress()
+		run.stopShort(cursor, cursorRevision)
 	}
 	return run.report, nil
 }
@@ -630,14 +635,20 @@ func (s *Sweeper) decide(ctx context.Context, guid string, attempts []githubapp.
 		switch {
 		case decision.unseen && newest.ID > current.Delivery.ID:
 			// GitHub logged a failed attempt after the one the last request named: the answer.
-		case answers.covers(since, now):
-			// The sweep read every OK attempt GitHub logged since the request, and none of them
-			// was the delivery's.
-		default:
+			current.Awaiting = time.Time{}
+		case !answers.covers(since, now):
 			decision.held = true
 			return decision, false, nil
+		case now.Before(current.NextAttemptAt):
+			// The sweep read every OK attempt GitHub logged since since, and none of them was the
+			// delivery's; the answer can still come before the next request is due, so the record
+			// awaits it from this sweep's start, and the next sweep reads on from there.
+			current.Awaiting = now
+		default:
+			// No OK attempt of the delivery up to this sweep's read, and its next request is due:
+			// this sweep asks, as a listing of every status would have.
+			current.Awaiting = time.Time{}
 		}
-		current.Awaiting = time.Time{}
 		current.Seen = max(current.Seen, current.Delivery.ID)
 		seenStored = false
 	}
@@ -694,10 +705,14 @@ func (s *Sweeper) decide(ctx context.Context, guid string, attempts []githubapp.
 	}
 	answered := current
 	answered.LastAttemptAt = claim.ClaimedAt
-	// Every request awaits its answer, a refused one too: a lost 202 reads as a refusal, and GitHub
-	// may have redelivered under it. The record is due at once (attention), so the next sweep reads
-	// for that answer.
-	answered.Awaiting = claim.ClaimedAt
+	// A request GitHub accepted, or one whose answer was lost, awaits its answer: GitHub may have
+	// redelivered under it, and an OK answer is only in GitHub's listing of OK attempts. The record
+	// is due at once (attention), so the next sweep reads for that answer. A request GitHub
+	// refused with a status sent nothing, and awaits nothing.
+	var refused *githubapp.StatusError
+	if err == nil || !errors.As(err, &refused) {
+		answered.Awaiting = claim.ClaimedAt
+	}
 	// The next request is due nine tenths of the backoff after this request, not the whole of it,
 	// and not after the sweep began: a sweep paces its requests, up to five minutes for its cap, and
 	// a due time taken from its start would already be past for its last requests, which a sweep
