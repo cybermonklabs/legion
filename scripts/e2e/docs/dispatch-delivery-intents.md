@@ -27,6 +27,11 @@ Each item below names an input and its default, then what it means.
 
   when set, save the Dispatch server log as `dispatch.log` in this directory, on a pass or failure; the run fails if it cannot save the log
 
+- `DELIVERY_INTENTS_E2E_CASE` — unset, which runs every case
+
+  one case's name below: the run does its setup and then that case alone.
+  A name that is no case runs nothing and fails the run, so a misspelled name never passes
+
 Neither port is an input.
 The listener serves on a port the kernel chose, held from that choice until it serves on it (`lib/rig.sh`'s `start_held`), and the server's port is one keeper's for the whole run (`keep_port`):
 each of the nine or so starts the driver makes serves on a copy of that one listening socket (`held-port.py exec --from`, `DISPATCH_LISTEN_FD`), so no other process can take the port between two servers.
@@ -69,7 +74,9 @@ Each item below names a case and how it is driven, then what each session's cons
 
 - `message-direct-during-registration` — the driver leaves a direct message pending, restarts Dispatch with PostgreSQL holding its admission lock, then sends a second direct message to the retained listening socket before releasing the lock
 
-  no send before admission, then one copy of each message for `dintents-a`, none for `dintents-b`, and the second create answers `sent` within its normal wait
+  no send before admission, then one copy of each message for `dintents-a`, none for `dintents-b`, and the second create answers `sent` within its normal wait.
+  The driver also reads the log the new server wrote while the lock held its registration, up to just before the lock's release:
+  an outbox takes its publisher hold only once its server is admitted, so a line `dispatch outbox: took the publisher hold` there fails the case with `the outbox tried to send before registration`, and the case notes the line it found, or that it found none, before it judges the create's answer
 
 - `message-direct-killed` — the person sends a direct message to `dintents-a`; the driver kills and restarts the server after the create answers
 
@@ -100,7 +107,7 @@ one that expects none listens 25 s with the server up and its outbox holding the
 The 60 s is for the kill cases:
 a process that is killed holds its outbox hold until its successor reports it lost, which is within six seconds of its last renewal, and the successor relays the intent on the pass after that.
 
-Every case runs and prints `== <case>`, what it read, and `ok <case>` or `FAIL <case>: <why>`;
+Every case runs, or the one `DELIVERY_INTENTS_E2E_CASE` names, and prints `== <case>`, what it read, and `ok <case>` or `FAIL <case>: <why>`;
 a summary follows, and any FAIL exits 1.
 The work directory, under `TMPDIR`, holds the binaries and the logs of natsd, fixturebuckets, the issuer, the listener and every server the driver started:
 removed when the run passes, kept (without the binaries) and named when it fails.

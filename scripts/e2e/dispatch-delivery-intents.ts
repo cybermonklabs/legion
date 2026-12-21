@@ -10,6 +10,7 @@
 //     DELIVERY_INTENTS_E2E_DISPATCH_SOCKET=<keeper socket> DELIVERY_INTENTS_E2E_HELD_PORT=<held-port.py> \
 //     DELIVERY_INTENTS_E2E_PYTHON=<python3> \
 //     [DELIVERY_INTENTS_E2E_MODE=cases|timing] [DELIVERY_INTENTS_E2E_TIMING_BOUNDS=1] \
+//     [DELIVERY_INTENTS_E2E_CASE=<case>] \
 //     bun scripts/e2e/dispatch-delivery-intents.ts <dispatch-url> <nats-url> <listener-url>
 //
 // The script holds every other process - NATS, the listener, the OIDC issuer - and hands this
@@ -24,8 +25,10 @@
 // stranger that took the pid since.
 //
 // Each case prints `== <case>`, what it read, then `ok <case>` or `FAIL <case>: <why>`; every case
-// runs, a summary line follows, and the exit status is 1 when any case failed. A step outside the
-// cases that fails (a registration, the project, a process that will not start) exits 2 naming it.
+// runs, a summary line follows, and the exit status is 1 when any case failed. With
+// DELIVERY_INTENTS_E2E_CASE set, the setup runs and then that one case alone, and a name that is no
+// case runs nothing and exits 1, so a misspelled name never passes. A step outside the cases that
+// fails (a registration, the project, a process that will not start) exits 2 naming it.
 import { openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 
 import { connect, StringCodec } from "nats";
@@ -43,6 +46,7 @@ const python = process.env.DELIVERY_INTENTS_E2E_PYTHON ?? "";
 const listenerToken = process.env.DELIVERY_INTENTS_E2E_LISTENER_TOKEN ?? "";
 const mode = process.env.DELIVERY_INTENTS_E2E_MODE ?? "cases";
 const judgeTiming = process.env.DELIVERY_INTENTS_E2E_TIMING_BOUNDS === "1";
+const onlyCase = process.env.DELIVERY_INTENTS_E2E_CASE ?? "";
 if (
   dispatchUrl === undefined ||
   natsUrl === undefined ||
@@ -96,6 +100,9 @@ const requestLine = 'msg="dispatch: request"';
 /** The one line a server booted with DISPATCH_TEST_DELIVERY_COMMIT=hold writes from inside the
  *  transaction of a write that makes a delivery (cmd/dispatch's deliveryHoldMessage). */
 const holdLine = "test hold: delivery write held before commit";
+/** The line an outbox writes once it takes the publisher hold (outbox/lease.go), the first thing
+ *  it does after the server is admitted, before it sends anything (cmd/dispatch/startup_outbox.go). */
+const outboxHoldLine = "dispatch outbox: took the publisher hold";
 /** The route of a person's send to one session, as its access line names it. */
 const agentMessageRoute = "/api/v1/agents/{session_id}/messages";
 /** What R5 holds the server's own time of a message create to (plan v9, c-answers-keep). */
@@ -656,6 +663,7 @@ function deliveryState(answer: unknown): string {
 const results: { name: string; ok: boolean }[] = [];
 
 async function runCase(name: string, body: () => Promise<string | undefined>): Promise<void> {
+  if (onlyCase !== "" && name !== onlyCase) return;
   console.log(`== ${name}`);
   let failure: string | undefined;
   try {
@@ -890,7 +898,9 @@ await runCase("message-direct", async () => {
 
 // The first create is queued on the retained socket while the restarted process is waiting to
 // register. A message from before the restart gives the outbox work at boot. Sending it before
-// admission, or backing it off when the relay is not ready, both violate the startup order.
+// admission, or backing it off when the relay is not ready, both violate the startup order. Since
+// the outbox takes its publisher hold only once the server is admitted, the log the new process
+// writes while the registry lock holds its registration holds no line of that hold.
 await runCase("message-direct-during-registration", async () => {
   const pending = markerFor("message-before-registration");
   const marker = markerFor("message-direct-during-registration");
@@ -909,7 +919,8 @@ await runCase("message-direct-during-registration", async () => {
     stdout: "ignore",
     stderr: "inherit",
   });
-  const logStart = readFileSync(dispatchLogFile, "utf8").length;
+  const logStart = Bun.file(dispatchLogFile).size;
+  let logEnd = logStart;
   let create: Promise<PromiseSettledResult<unknown>[]> | undefined;
   let earlyRelay = false;
   let releaseFailure: string | undefined;
@@ -926,6 +937,7 @@ await runCase("message-direct-during-registration", async () => {
     while (countOf(sessionA, pending) === 0 && Date.now() < deadline) await Bun.sleep(20);
     earlyRelay = countOf(sessionA, pending) !== 0;
   } finally {
+    logEnd = Bun.file(dispatchLogFile).size;
     try {
       await admission.stdin.end();
       if ((await admission.exited) !== 0) releaseFailure = "psql did not release the registry lock";
@@ -935,14 +947,23 @@ await runCase("message-direct-during-registration", async () => {
     if (releaseFailure) note(releaseFailure);
   }
   if (releaseFailure) return releaseFailure;
+  const registrationLog = await Bun.file(dispatchLogFile).slice(logStart, logEnd).text();
+  const heldBeforeRegistration = registrationLog
+    .split("\n")
+    .find((line) => line.includes(outboxHoldLine));
+  note(
+    heldBeforeRegistration === undefined
+      ? `while the registry lock held its registration the new process logged no ${JSON.stringify(outboxHoldLine)}`
+      : `while the registry lock held its registration the new process logged: ${heldBeforeRegistration}`
+  );
   const [answer] = (await create) ?? [];
   if (answer?.status === "rejected") throw answer.reason;
   const state = deliveryState(answer?.value);
-  const startupLog = readFileSync(dispatchLogFile, "utf8").slice(logStart);
-  const startupRefusal = startupLog.includes("the API server is not registered yet");
   note(`the first create queued before registration answered ${state}`);
   if (state !== "sent") return `expected the queued create to answer sent, read ${state}`;
-  if (earlyRelay || startupRefusal) return "the outbox tried to send before registration";
+  if (earlyRelay || heldBeforeRegistration !== undefined) {
+    return "the outbox tried to send before registration";
+  }
   await settledCopies(pending, { [sessionA]: 1, [sessionB]: 0 }, 0);
   await settledCopies(marker, { [sessionA]: 1, [sessionB]: 0 });
   return (
@@ -1137,8 +1158,12 @@ await runCase("killed-before-the-commit", async () => {
 });
 
 const failed = results.filter((result) => !result.ok).map((result) => result.name);
+if (onlyCase !== "" && results.length === 0) {
+  failed.push(onlyCase);
+  console.log(`FAIL ${onlyCase}: DELIVERY_INTENTS_E2E_CASE names no case of this driver`);
+}
 console.log(
-  `summary: ${results.length - failed.length} ok, ${failed.length} FAIL${failed.length === 0 ? "" : ` (${failed.join(", ")})`}`
+  `summary: ${results.filter((result) => result.ok).length} ok, ${failed.length} FAIL${failed.length === 0 ? "" : ` (${failed.join(", ")})`}`
 );
 await killDispatch();
 await nats.close();

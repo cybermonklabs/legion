@@ -26,7 +26,14 @@
 #                              down: the holder at delivery gets it, the holder at the write none
 #   message-direct             a direct message to a running session, whose create answers the
 #                              attempt sent (R5): one copy
-#   message-direct-killed      the same with the server SIGKILLed on its answer: still one copy
+#   message-direct-during-registration
+#                              a message queued before a restart and one created while the new
+#                              process waits on the registry lock: each sent once, after
+#                              registration, and the log the new process wrote while the lock held
+#                              its registration holds no line of the outbox taking its publisher
+#                              hold
+#   message-direct-killed      the same as message-direct with the server SIGKILLed on its answer:
+#                              still one copy
 #   broadcast                  a broadcast to both sessions: one copy each
 #   broadcast-killed           the same with the server SIGKILLed on its answer
 #   rolled-back                a write under DISPATCH_TEST_DELIVERY_COMMIT=rollback: no copy, and
@@ -59,6 +66,8 @@
 #                                      creates a database of its own there and drops it on exit
 #   DELIVERY_INTENTS_E2E_BASE_REPO     this checkout, the repository --build-from takes its
 #                                      worktree from
+#   DELIVERY_INTENTS_E2E_CASE          every case: one case's name above runs the setup and that
+#                                      case alone; a name that is no case runs nothing and fails
 #
 # The listener and the server each serve on a port the kernel chose, held from that choice until
 # the service serves on it (lib/rig.sh's start_held and keep_port): the server's is a keeper's for
