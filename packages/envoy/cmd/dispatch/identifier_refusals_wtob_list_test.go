@@ -303,6 +303,12 @@ type identifierWToBFixture struct {
 	// it with, which WB-1's person-inbox read (2) of a session's reply in its thread is built from
 	// (wtobDirectRootPerson).
 	DirectRoot *identifierWToBDirectRoot
+	// RereadRoutes are the keyed routes whose replay re-reads its post, as B's own route table
+	// names them (identifierKeyedRereadRoutes), and StoredHeaders the headers B's request_keys row
+	// stored when the key's first request wrote it: WB-4b holds the replay of such a route to the
+	// Vary those headers hold.
+	RereadRoutes  map[identifierWToBRouteKey]bool
+	StoredHeaders http.Header
 }
 
 // identifierWToBPlannedAttempt is one attempt a case's inputs plan: its number, its delivery mode,

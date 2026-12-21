@@ -29,6 +29,7 @@ func TestIdentifierWToBListV3Entries(t *testing.T) {
 	t.Run("WB-1-planned-attempts", wtobV3TestWB1PlannedAttempts)
 	t.Run("WB-1-direct-reply", wtobV3TestWB1DirectReply)
 	t.Run("WB-4b-in-flight", wtobV3TestWB4bInFlight)
+	t.Run("WB-4b-reread-replay", wtobV3TestWB4bRereadReplay)
 	t.Run("WB-5-direct-reply-replay", wtobV3TestWB5DirectReplyReplay)
 	t.Run("WB-6a-amendment", wtobV3TestWB6a)
 	t.Run("WB-9d", wtobV3TestWB9d)
@@ -116,6 +117,46 @@ func wtobV3TestWB1DirectReply(t *testing.T) {
 	})
 	wtobFxExpect(t, "the same rules in B-to-H", false, wtobFxAnswers(compareBToH, recorded, wtobWB1Answer))
 	wtobFxExpect(t, "no rule", false, wtobFxAnswers(compareWToB, recorded))
+}
+
+// wtobV3TestWB4bRereadReplay holds WB-4b's amendment to the replay of the successor branch's first
+// reply of reply-controls/reply-message-v1 as the focused run at 6fe5f3cb recorded it (run
+// 20261221T162106Z-6fe5f3cb99e7-41b0, B 58d974a3): POST /api/v1/messages/{id}/reply re-reads its
+// post on a replay, so B sends the Vary its key's row stored, the handler's two lines, where its
+// first answer merged them; every other keyed route's replay keeps the merged line.
+func wtobV3TestWB4bRereadReplay(t *testing.T) {
+	const pattern = "/api/v1/messages/{id}/reply"
+	rereads := map[identifierWToBRouteKey]bool{{http.MethodPost, pattern}: true}
+	stored := http.Header{"Vary": wtobVaryLines}
+	replay := func(pattern, path string) wtobTestRequest {
+		return wtobTestKeyed(http.MethodPost, pattern, path, "k-1").with(func(r *wtobTestRequest) { r.replay = wtobReplayBCreated })
+	}
+	reply := replay(pattern, "/api/v1/messages/m-1/reply")
+	comment := replay("/api/v1/issues/{key}/comments", "/api/v1/issues/K-1/comments")
+	answer := func(side int, vary []string) identifierObservedAnswer {
+		return wtobTestAnswer(side, 201, `{"id":"m-2"}`+"\n", wtobTestHeaders("Vary", vary, "Idempotency-Replayed", wtobReplayedLine))
+	}
+	build := func(r wtobTestRequest, bVary []string, fixture identifierWToBFixture) identifierWToBCase {
+		return wtobTestCase(r, answer(0, wtobVaryLines), answer(1, bVary), fixture)
+	}
+	fixture := identifierWToBFixture{RereadRoutes: rereads, StoredHeaders: stored}
+	recorded := build(reply, wtobVaryLines, fixture)
+	// The runner's passing case also asks that B answering as W fail, which holds only where the
+	// entry says B differs; on a reread replay B sends W's two lines, so its pass is held below.
+	wtobTestRunAnswers(t, []wtobTestAnswerCase{
+		{"a-merged-line-on-a-reread-replay", build(reply, wtobVaryMerged, fixture), wtobShapeObject, wtobWB4bAnswer, wtobTestFails},
+		{"two-lines-on-a-replay-outside-the-reread-routes", build(comment, wtobVaryLines, fixture), wtobShapeObject, wtobWB4bAnswer, wtobTestFails},
+		{"the-merged-line-on-a-replay-outside-the-reread-routes", build(comment, wtobVaryMerged, fixture), wtobShapeObject, wtobWB4bAnswer, wtobTestPasses},
+		{"another-vary-value", build(reply, []string{"Accept-Encoding"}, fixture), wtobShapeObject, wtobWB4bAnswer, wtobTestFails},
+		{"another-stored-value", build(reply, wtobVaryLines, identifierWToBFixture{RereadRoutes: rereads, StoredHeaders: http.Header{"Vary": wtobVaryMerged}}), wtobShapeObject, wtobWB4bAnswer, wtobTestFails},
+		{"no-stored-headers", build(reply, wtobVaryLines, identifierWToBFixture{RereadRoutes: rereads}), wtobShapeObject, wtobWB4bAnswer, wtobTestRefused},
+		{"the-route-table-not-read", build(reply, wtobVaryLines, identifierWToBFixture{StoredHeaders: stored}), wtobShapeObject, wtobWB4bAnswer, wtobTestFails},
+	})
+	wtobFxExpect(t, "the stored lines on a reread replay", true, wtobFxAnswers(compareWToB, recorded, wtobWB4bAnswer))
+	wtobFxExpect(t, "the same rules in B-to-H", false, wtobFxAnswers(compareBToH, recorded, wtobWB4bAnswer))
+	// W sends the same two lines on its replay, so the pair is equal with no rule at all: the
+	// amendment's work is the merged line WB-4b demands without it (the-route-table-not-read).
+	wtobFxExpect(t, "no rule", true, wtobFxAnswers(compareWToB, recorded))
 }
 
 // wtobV3TestWB5DirectReplyReplay holds WB-5's amendment to the replay of the successor branch's
