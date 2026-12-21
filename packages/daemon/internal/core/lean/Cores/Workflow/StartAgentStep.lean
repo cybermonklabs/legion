@@ -22,6 +22,7 @@ agent, makes the copy owe a second start of a busy agent (`StaleEntry.stale_entr
 namespace Workflow
 
 open AwaitAgentRepeat StartAgent
+open Progress (IdsPositive)
 
 set_option linter.unusedSimpArgs false
 
@@ -33,6 +34,7 @@ def OwedAt (s : State) (t : Task) : Prop :=
 
 theorem liveTask_iff (s : State) (t : Task) :
     LiveTask s t ↔ t.state = TaskRunning ∧ t.agentHeldByChildren = false ∧
+      (grouped t = true → tookReport t t.«at» = false) ∧
       ((t.wait = "" ∧ ¬ WaitsAt s t) ∨ OwedAt s t) := Iff.rfl
 
 /-- The loader's contract, but for the tasks of `xs`: a step entering a task has ended its old start and not yet
@@ -137,6 +139,17 @@ theorem EntryAgents.keep {L R : List AgentOccupant} {x : String} (h : EntryAgent
 
 theorem EntryAgents.sorted {L R : List AgentOccupant} {x : String} (h : EntryAgents L R x)
     (hl : L.Pairwise OccBefore) : R.Pairwise OccBefore := h.2.2.1 hl
+
+theorem EntryAgents.trans {L R S : List AgentOccupant} {x : String}
+    (h1 : EntryAgents L R x) (h2 : EntryAgents R S x) : EntryAgents L S x :=
+  ⟨fun _ ha hx => h1.mem (h2.mem ha hx) hx, fun _ ha hx => h2.keep (h1.keep ha hx) hx,
+    fun ho => h2.sorted (h1.sorted ho), fun _ hp => (h2.find? hp).trans (h1.find? hp)⟩
+
+theorem EntryAgents.of_memberOccupants {L R : List AgentOccupant} {x : String} {P : Int64 → Prop}
+    (h : HandGroup.OnlyMemberOccupants L R x P) : EntryAgents L R x :=
+  ⟨fun a ha hx => (h.mem_iff a fun hxp => hx hxp.1).1 ha,
+    fun a ha hx => (h.mem_iff a fun hxp => hx hxp.1).2 ha,
+    h.pairwise, fun _ hp => h.find?_eq fun a hax _ => hp a hax⟩
 
 theorem EntryFrame.agent {B S : State} {i : Nat} {x : String} {X : Task} (F : EntryFrame B S i x X)
     (hR : EntryAgents B.runningAgents S.runningAgents x) {u : Task} (hux : u.id ≠ x) : agentOf S u = agentOf B u := by
@@ -298,11 +311,11 @@ theorem calm_of_tasks {X Y : State} (ht : Y.tasks = X.tasks) (hk : Y.runningAgen
     (ha : Y.ownArchitect = X.ownArchitect) (hr : Y.runningAgents = X.runningAgents)
     (ho : ∀ o ∈ Y.owed, o ∈ X.owed) (hw : ∀ u ∈ X.tasks, WaitsAt X u → WaitsAt Y u) : Calm X Y := by
   refine ⟨hk, ha, hr, by rw [ht], fun u hu hl _ => ⟨u, by rw [← ht]; exact hu, rfl, rfl, rfl, rfl, ?_⟩⟩
-  obtain ⟨h1, h2, h3⟩ := hl
-  refine ⟨h1, h2, ?_⟩
-  rcases h3 with ⟨h3, h4⟩ | ⟨o, hoY, h4⟩
-  · exact Or.inl ⟨h3, fun hX => h4 (hw u (by rw [← ht]; exact hu) hX)⟩
-  · exact Or.inr ⟨o, ho o hoY, h4⟩
+  obtain ⟨h1, h2, h3, h4⟩ := hl
+  refine ⟨h1, h2, h3, ?_⟩
+  rcases h4 with ⟨hw0, hnw⟩ | ⟨o, hoY, hot⟩
+  · exact Or.inl ⟨hw0, fun hX => hnw (hw u (by rw [← ht]; exact hu) hX)⟩
+  · exact Or.inr ⟨o, ho o hoY, hot⟩
 
 /-- A change that keeps the agent queue keeps every held start held. -/
 theorem waits_of_eq {X Y : State} (h : Y.agentWaiters = X.agentWaiters) (hg : Y.generation = X.generation)
@@ -387,14 +400,6 @@ def groupEntry (B : Stepping) (i : Nat) (T' : Task) (mb : Bool) (c : Handoff) (r
     Stepping :=
   enterMembers (groupEntryStart B i T') (groupEntryTask T') mb c reason (groupOf (groupEntryTask T')) ended
 
-/-- Occupants of the task put in one after another keep the shape an entry leaves. -/
-theorem EntryAgents.foldl {L : List AgentOccupant} {x : String} :
-    ∀ (vs : List AgentOccupant) {R : List AgentOccupant}, (∀ v ∈ vs, v.task = x) → EntryAgents L R x →
-      EntryAgents L (vs.foldl (fun l v => Workflow.put l v byTaskPlace) R) x
-  | [], _, _, h => h
-  | v :: vs, _, hv, h => EntryAgents.foldl vs (fun u hu => hv u (List.mem_cons_of_mem _ hu))
-      (h.put (hv v List.mem_cons_self))
-
 /-- A move's entry of a group of joined steps keeps the loader's contract and the occupants of live starts apart, from
 a stepping where they hold but for the entering task. Each member enters at its own place, and a task's live start is
 its start at its own place (`LiveId`), its group's head: the head accepts and reserves no agent, or waits on a held
@@ -406,7 +411,8 @@ theorem group_entry_keeps {B : Stepping} {i : Nat} {T' : Task} {S : State} {L : 
     (hlt : i < B.s.tasks.length) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice)
     (hd : C5Frames.DistinctTasks B.s) (hsnap : SnapshotBut B.s [T'.id]) (hap : ApartBut B.s [T'.id])
     (hgr : (grouped T' && isStepPlace T' T'.«at») = true)
-    (hG : S = { (groupEntry B i T' mb c reason ended).s with lastEffect := L,
+    (hG : S = { (groupEntry B i T' mb c reason ended).s with
+      lastEffect := L
       runningAgents := (groupEntry B i T' mb c reason ended).s.runningAgents } ∧ P)
     (h0 : 0 ≤ B.s.lastEffect.toInt)
     (hpos : ∀ e ∈ (groupEntry B i T' mb c reason ended).effects.drop B.effects.length, 0 < e.id) :
@@ -464,7 +470,11 @@ theorem group_entry_keeps {B : Stepping} {i : Nat} {T' : Task} {S : State} {L : 
   have hSarch : S.ownArchitect = B.s.ownArchitect := by
     rw [hS]; exact hO2.architect.trans (hO1.architect.trans h1arch)
   have hSgen : S.generation = B.s.generation := by
-    rw [hS]; exact hO2.generation.trans (hO1.generation.trans h1gen)
+    have hEntry : (groupEntry B i T' mb c reason ended).s.generation = B.s.generation :=
+      hO2.generation.trans (hO1.generation.trans h1gen)
+    have hProj : S.generation = (groupEntry B i T' mb c reason ended).s.generation :=
+      congrArg State.generation hS
+    exact hProj.trans hEntry
   have hown : ∀ o : Owed, o.task ≠ T'.id → (o ∈ S.owed ↔ o ∈ B.s.owed) := by
     intro o ho
     have e1 := hO2.owed o (fun h => ho (h.1.trans hWid))
@@ -495,18 +505,13 @@ theorem group_entry_keeps {B : Stepping} {i : Nat} {T' : Task} {S : State} {L : 
     ⟨hd, hlt, hidB, hWid, hStasks, hSknown, hSarch, hSowed, hSwaits, hSvalid⟩
   -- the occupants: the task's forgotten, then the members' put in
   have hR : EntryAgents B.s.runningAgents S.runningAgents T'.id := by
-    obtain ⟨vs1, hv1, e1⟩ := hO1.agents
-    obtain ⟨vs2, hv2, e2⟩ := hO2.agents
     have hA : EntryAgents B.s.runningAgents (groupEntryStart B i T').s.runningAgents T'.id := by
       rw [h1agents, left_eq hk]; exact EntryAgents.forget _ _
-    have hB : EntryAgents B.s.runningAgents (enterMember (groupEntryStart B i T') (groupEntryTask T')
-        (groupEntryTask T').«at» mb c reason ended false default).s.runningAgents T'.id := by
-      rw [e1]; exact EntryAgents.foldl vs1 (fun v hv => (hv1 v hv).1.trans hWid) hA
-    have hC : EntryAgents B.s.runningAgents (enterMembers (groupEntryStart B i T') (groupEntryTask T') mb c reason
-        (groupOf (groupEntryTask T')) ended).s.runningAgents T'.id := by
-      rw [e2]; exact EntryAgents.foldl vs2 (fun v hv => (hv2 v hv).1.trans hWid) hB
+    have h1 := EntryAgents.of_memberOccupants hO1.agents
+    have h2 := EntryAgents.of_memberOccupants hO2.agents
+    rw [hWid] at h1 h2
     rw [hS]
-    exact hC
+    exact hA.trans (h1.trans h2)
   -- the task is found at its index, written as the entry writes it
   have hidx1 : taskIndex (groupEntryStart B i T').s.tasks (groupEntryTask T').id = (i, true) := by
     rw [h1tasks, taskIndex_set (by rw [hidB, hWid]), hWid]
@@ -524,7 +529,7 @@ theorem group_entry_keeps {B : Stepping} {i : Nat} {T' : Task} {S : State} {L : 
     exact entered_quiet F hR hsnap hap (fun h => h.2.2.2.2.2.2 hacc)
   · -- the head waits on a held start the queue keeps valid, and is owed nothing at its place and role
     refine entered_quiet F hR hsnap hap ?_
-    rintro ⟨⟨hrun, -, ⟨hw, hnw⟩ | ⟨o, ho, hot, hop, hor⟩⟩, -⟩
+    rintro ⟨⟨hrun, -, -, ⟨hw, hnw⟩ | ⟨o, ho, hot, hop, hor⟩⟩, -⟩
     · apply hnw
       obtain ⟨w, hwH, hwt, hwp, hwv⟩ := HandGroup.enterMember_busy_valid (groupEntryStart B i T')
         (groupEntryTask T') (groupEntryTask T').«at» mb c reason ended false default hidx1 hget1 hrun hw hgW hhead
@@ -553,8 +558,9 @@ theorem group_entry_keeps {B : Stepping} {i : Nat} {T' : Task} {S : State} {L : 
         (stepAt (groupEntryTask T') (groupEntryTask T').«at»).1
         (claimOf (groupEntryStart B i T').s (memberView (groupEntryTask T') (groupEntryTask T').«at»)
           (groupEntryTask T').«at»)
-      let v : AgentOccupant := { task := (groupEntryTask T').id, place := (groupEntryTask T').«at»,
-        agent := I.planned, claimAgent := I.claim, childrenHeld := false }
+      let v : AgentOccupant :=
+        { task := (groupEntryTask T').id, place := (groupEntryTask T').«at»,
+          agent := I.planned, claimAgent := I.claim, childrenHeld := false }
       have hvH : v ∈ (enterMember (groupEntryStart B i T') (groupEntryTask T') (groupEntryTask T').«at» mb c reason
           ended false default).s.runningAgents := by
         rw [hHa]
@@ -562,13 +568,10 @@ theorem group_entry_keeps {B : Stepping} {i : Nat} {T' : Task} {S : State} {L : 
         rw [if_pos ⟨hk1, hidne, hcne, howner, hmerge⟩]
         exact mem_put_self _ _ _
       have hvS : v ∈ S.runningAgents := by
-        obtain ⟨vs2, hv2, e2⟩ := hO2.agents
         rw [hS]
         show v ∈ (enterMembers (groupEntryStart B i T') (groupEntryTask T') mb c reason
           (groupOf (groupEntryTask T')) ended).s.runningAgents
-        rw [e2]
-        exact mem_foldl_put vs2 hvH (fun u hu h => hnot (show v.place ∈ groupAfter (groupEntryTask T')
-          (groupEntryTask T').«at» from h.2 ▸ (hv2 u hu).2.1))
+        exact (hO2.agents.mem_iff v fun h => hnot h.2).2 hvH
       have hsortS : S.runningAgents.Pairwise OccBefore := hR.sorted hsnap.2.1
       have hcl : I.claim ≠ "" := startIdentity_claim_ne _ _ _ hcne
       refine entered_started F (v := v) hWid rfl hR hvS rfl ?_ ?_ hsnap hap
@@ -673,12 +676,17 @@ theorem move_entry_keeps {B : Stepping} {i : Nat} {T' : Task}
   have hc' : childrenHold B T' ended.phase = false := by simpa using hc
   -- a group of joined steps: the group's entry
   by_cases hgr : (grouped T' && isStepPlace T' T'.«at») = true
-  · have hGr := hGroup hh' hc' hgr
-    refine group_entry_keeps hidB hti hlt mb c reason ended hd hsnap hap hgr hGr h0 ?_
-    intro e he
-    apply hpos e
-    rw [hGr.2, List.drop_append_eq_append_drop]
-    exact List.mem_append_left _ he
+  · let G := groupEntry B i T' mb c reason ended
+    have hGr : S = { G.s with lastEffect := stampedLast G.s.lastEffect [], runningAgents := G.s.runningAgents } ∧
+        (enter { B with s.tasks := B.s.tasks.set i T' } T' mb c reason ended).effects =
+          G.effects ++ stamped G.s.lastEffect [] := hGroup hh' hc' hgr
+    have hGroupPos : ∀ e ∈ G.effects.drop B.effects.length, 0 < e.id := by
+      intro e he
+      apply hpos e
+      rw [hGr.2, List.drop_append_eq_append_drop]
+      exact List.mem_append_left _ he
+    exact group_entry_keeps (B := B) (i := i) (T' := T') (S := S) (L := stampedLast G.s.lastEffect [])
+      (P := True) hidB hti hlt mb c reason ended hd hsnap hap hgr ⟨hGr.1, trivial⟩ h0 hGroupPos
   have hgr' : (grouped T' && isStepPlace T' T'.«at») = false := by simpa using hgr
   -- an acceptance
   by_cases ha : (stepAt T' T'.«at»).fst.phase = Accepting
@@ -702,7 +710,7 @@ theorem move_entry_keeps {B : Stepping} {i : Nat} {T' : Task}
         (by rw [List.append_nil]))
       (sameWaits_filter_put B.s.agentWaiters T'.id _ rfl _ (fun _ _ h => waiterCmp_eq h) B.s _ rfl rfl))
       hLE hsnap hap ?_
-    rintro ⟨⟨-, -, ⟨hw, -⟩ | ⟨o, ho, hot, hop, hor⟩⟩, -⟩
+    rintro ⟨⟨-, -, -, ⟨hw, -⟩ | ⟨o, ho, hot, hop, hor⟩⟩, -⟩
     · simp only at hw
       exact absurd hw (by decide)
     · simp only [List.mem_filter, Bool.not_eq_true'] at ho
@@ -822,13 +830,11 @@ end StartAgentStep
 leaves at most one live start per agent. The merger's hand-off is one of those events; a merge reserves no agent on
 this core, so this says nothing of a merger's agent (`MergerHandOff`, `StartAgentExclusive.lean`).
 
-The step's effects have ids above 0 (`IdsPositive`, the store's `check (id > 0)`) from a last id at or above 0: its ids
-do not wrap. A wrap needs about 2^64 effects in one step; in a group's entry it could give a later member's held start
-the episode of the first member's, whose wait the later one would then replace (`EpisodeWrap`, CHECK's ruling of
-2026-12-21 03:16Z). -/
+Non-wrapping ids cannot give two new waits the same episode (`EpisodeWrap`). Input episodes are at most the last
+minted id, so a new wait cannot replace an earlier one with the same time and task. -/
 def StepKeepsOneLiveStart (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (e : Event), AgentInv s → IdsPositive (stepFn s e).2 → 0 ≤ s.lastEffect →
-    OneLiveStartPerAgent (stepFn s e).1
+    (∀ w ∈ s.agentWaiters, w.episode ≤ s.lastEffect) → OneLiveStartPerAgent (stepFn s e).1
 
 /-! ## What the no-wrap premise excludes: an episode wrap drops a member's held start
 
@@ -968,8 +974,12 @@ end StaleEntry
 #guard_msgs in #print axioms StartAgentStep.entered_quiet
 /-- info: 'Workflow.StartAgentStep.entered_started' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms StartAgentStep.entered_started
-/-- info: 'Workflow.StartAgentStep.move_entry_keeps' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound] -/
+/-- info: 'Workflow.StartAgentStep.move_entry_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms StartAgentStep.move_entry_keeps
+/-- info: 'Workflow.StartAgentStep.EntryAgents.trans' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms StartAgentStep.EntryAgents.trans
+/-- info: 'Workflow.StartAgentStep.EntryAgents.of_memberOccupants' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms StartAgentStep.EntryAgents.of_memberOccupants
 /-- info: 'Workflow.StaleEntry.stale_entry_waiting_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms StaleEntry.stale_entry_waiting_refused
 /-- info: 'Workflow.StaleEntry.stale_entry_attestation_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/

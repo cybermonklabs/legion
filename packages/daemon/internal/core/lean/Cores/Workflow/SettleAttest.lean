@@ -2620,8 +2620,10 @@ theorem rejoin_exact (x : Stepping) (n : Nat) (hn : n < x.s.tasks.length)
   · obtain ⟨l, hl', hf⟩ := emit_effect (a := x) (b := clearRejoinedRound
       { mootOwed x (fun o => o.task == T.id) Core.EntrySuperseded with
         s.tasks := putTask (mootOwed x (fun o => o.task == T.id) Core.EntrySuperseded).s.tasks n
-          { T with «at» := firstAttesting T, state := TaskRunning, wait := WaitJoin, pass := T.pass + 1,
-                   joinAttempt := T.joinAttempt + 1 } }
+          { T with
+            «at» := firstAttesting T, state := TaskRunning, wait := WaitJoin, pass := T.pass + 1,
+            joinAttempt := T.joinAttempt + 1 },
+        s.runningAgents := (forgetRunningAgent (mootOwed x (fun o => o.task == T.id) Core.EntrySuperseded) T.id).s.runningAgents }
       { T with «at» := firstAttesting T, state := TaskRunning, wait := WaitJoin, pass := T.pass + 1,
                joinAttempt := T.joinAttempt + 1 } (firstAttesting T) step)
       (by rw [clearRejoinedRound_eq, mootOwed_eq]; exact ⟨_, rfl⟩) _
@@ -2641,6 +2643,7 @@ def rejoinedFrom (X : Stepping) (k : Nat) : Stepping :=
       tasks := X.s.tasks.set k (Rejoined T), owed := X.s.owed.filter (fun o => !(o.task == T.id)), lastEffect := L + 1,
       rows := X.s.rows.map (fun row => if row.task == T.id && row.place == firstAttesting T && row.role == step.role
         then rejoinedRow row else row),
+      runningAgents := (forgetRunningAgent X T.id).s.runningAgents,
       linked := if step.role == Reviewer then withoutLinkedDecisions X.s.linked else X.s.linked },
     effects := X.effects ++ emitted (mootOf X.s.issue Core.EntrySuperseded) X.s.lastEffect owedT ++
       [{ (default : Effect) with
@@ -2660,7 +2663,7 @@ theorem rejoin_full (x : Stepping) (n : Nat) (hi : implements (x.s.tasks.getD n 
   dsimp only at hok ⊢
   subst hok
   simp only [hi, Bool.not_true, Bool.or_false, Bool.false_eq_true, ↓reduceIte, emit_eq, mootOwed_eq, putTask,
-    clearRejoinedRound_eq, List.append_assoc, List.singleton_append]
+    forgetRunningAgent_left, clearRejoinedRound_eq, List.append_assoc, List.singleton_append]
   rfl
 
 theorem rejoin_noop (x : Stepping) (n : Nat)
@@ -3481,8 +3484,16 @@ theorem grows_rejoin (x : Stepping) (n : Nat) : Grows x (rejoinAttester x n) := 
   dsimp only [Id.run, pure, bind]
   split
   · exact Grows.refl _
-  · exact (((grows_mootOwed _ _ _).trans (grows_with_tasks _ _)).trans (grows_clearRejoinedRound _ _ _ _)).trans
-      (grows_emit _ _)
+  · let T := x.s.tasks.getD n default
+    let q := mootOwed x (fun o => o.task == T.id) Core.EntrySuperseded
+    let u : Task := { T with
+      «at» := firstAttesting T, state := TaskRunning, wait := WaitJoin, pass := T.pass + 1,
+      joinAttempt := T.joinAttempt + 1 }
+    let next : Stepping := { q with
+      s.tasks := putTask q.s.tasks n u,
+      s.runningAgents := (forgetRunningAgent q T.id).s.runningAgents }
+    have h : Grows x next := (grows_mootOwed x _ _).trans (grows_of_eq rfl)
+    exact (h.trans (grows_clearRejoinedRound _ _ _ _)).trans (grows_emit _ _)
 
 theorem settleBody_grows (settled : State) (t : Task) (x : Stepping) :
     ∀ y, settleBody settled t x = ForInStep.yield y → Grows x y := by
