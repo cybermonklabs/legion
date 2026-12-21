@@ -73,4 +73,56 @@ theorem standing_step_breaks_saved_read_approval :
     approvalEvidence approveWithStandingStep "reviewed" "reviewed" ≠ (true, [(VerdictPass, "first-run", 1)]) := by
   decide +kernel
 
+private def tester : Task :=
+  { reviewer with line := [{ (default : LineStep) with phase := Testing, role := Tester, attests := true }] }
+
+private def reportingRun : Run :=
+  { replacement with role := Tester, claim := "L-7/tester", stepID := "reporting-run" }
+
+private def standingRun : Run := { reportingRun with entry := 2, stepID := "standing-run" }
+
+private def report : Report :=
+  { (default : Report) with task := "c", role := Tester, claim := "L-7/tester", entry := 1, verdict := VerdictPass,
+    commit := "tested", record := "test-report",
+    read := { task := "c", position := 1, entry := 2, attempt := 1, head := "tested",
+              inputs := [{ key := "a", head := "input" }] } }
+
+private def reportState : State :=
+  { (default : State) with attests := true, tasks := [input, tester], runs := [standingRun] }
+
+private def competingRuns : State :=
+  { reportState with runs := [standingRun, { reportingRun with claim := "other" },
+    reportingRun, { reportingRun with stepID := "second-match" }] }
+
+private def loadedRunState : State :=
+  { competingRuns with attestationRun := { reportingRun with stepID := "loaded-run" } }
+
+/-- Restore the old stamp on the same rows, without changing which reports are accepted. -/
+def reportWithStandingStep (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) (current late : Bool) :
+    List Attestation × String × String :=
+  let (kept, code, words) := attestationOf s t row entry r current late
+  (kept.map (fun a => { a with stepID := entry.stepID }), code, words)
+
+private def reportEvidence
+    (f : State → Task → Row → Run → Report → Bool → Bool → List Attestation × String × String)
+    (s : State) (r : Report) : List (String × String × Int64) × String :=
+  let (kept, code, _) := f s tester default standingRun r true false
+  (kept.map (fun a => (a.verdict, a.stepID, a.entry)), code)
+
+/-- The older report is accepted against entry 2, but it names its reporting step. The separately loaded run
+takes priority over matching rows in `runs`; without it, the first matching row wins. A nonmatch does not
+borrow the standing step, while a report from the standing entry still names it. -/
+theorem earlier_entry_report_step :
+    reportEvidence attestationOf loadedRunState report = ([(VerdictPass, "loaded-run", 2)], "") ∧
+    reportEvidence attestationOf competingRuns report = ([(VerdictPass, "reporting-run", 2)], "") ∧
+    reportEvidence attestationOf reportState report = ([(VerdictPass, "", 2)], "") ∧
+    reportEvidence attestationOf reportState { report with entry := 2 } = ([(VerdictPass, "standing-run", 2)], "") := by
+  decide +kernel
+
+/-- The old stamp accepts the earlier report but names the newer, standing run. -/
+theorem standing_step_breaks_earlier_entry_report :
+    reportEvidence reportWithStandingStep loadedRunState report = ([(VerdictPass, "standing-run", 2)], "") ∧
+    reportEvidence reportWithStandingStep loadedRunState report ≠ ([(VerdictPass, "loaded-run", 2)], "") := by
+  decide +kernel
+
 end Workflow.Faults.AttestationSteps

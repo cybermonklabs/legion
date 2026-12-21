@@ -239,7 +239,9 @@ var approvalAfterRejoin = leanlink.NewTheorems("../../lean", "Cores.Workflow.Fau
 
 var attestationSteps = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.AttestationSteps",
 	"Workflow.Faults.AttestationSteps.saved_read_approval_step",
-	"Workflow.Faults.AttestationSteps.standing_step_breaks_saved_read_approval")
+	"Workflow.Faults.AttestationSteps.standing_step_breaks_saved_read_approval",
+	"Workflow.Faults.AttestationSteps.earlier_entry_report_step",
+	"Workflow.Faults.AttestationSteps.standing_step_breaks_earlier_entry_report")
 
 func TestLean_Faults_AttestationSteps_saved_read_approval_step(t *testing.T) {
 	attestationSteps.Check(t, "Workflow.Faults.AttestationSteps.saved_read_approval_step")
@@ -247,6 +249,14 @@ func TestLean_Faults_AttestationSteps_saved_read_approval_step(t *testing.T) {
 
 func TestLean_Faults_AttestationSteps_standing_step_breaks_saved_read_approval(t *testing.T) {
 	attestationSteps.Check(t, "Workflow.Faults.AttestationSteps.standing_step_breaks_saved_read_approval")
+}
+
+func TestLean_Faults_AttestationSteps_earlier_entry_report_step(t *testing.T) {
+	attestationSteps.Check(t, "Workflow.Faults.AttestationSteps.earlier_entry_report_step")
+}
+
+func TestLean_Faults_AttestationSteps_standing_step_breaks_earlier_entry_report(t *testing.T) {
+	attestationSteps.Check(t, "Workflow.Faults.AttestationSteps.standing_step_breaks_earlier_entry_report")
 }
 
 func TestLean_RejoinRound_rowOf_map(t *testing.T) {

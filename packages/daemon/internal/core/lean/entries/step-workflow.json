@@ -5307,6 +5307,11 @@
       "test": "TestLean_Faults_AttestationSteps_saved_read_approval_step"
     },
     {
+      "name": "Workflow.Faults.AttestationSteps.earlier_entry_report_step",
+      "module": "Cores.Workflow.Faults.AttestationSteps",
+      "test": "TestLean_Faults_AttestationSteps_earlier_entry_report_step"
+    },
+    {
       "name": "Workflow.Faults.ApprovalAfterRejoin.fires_ii_round",
       "module": "Cores.Workflow.Faults.ApprovalAfterRejoin",
       "test": "TestLean_Faults_ApprovalAfterRejoin_fires_ii_round"
@@ -8977,6 +8982,12 @@
       "refutes": "TestCodecAgreesWithLean"
     },
     {
+      "id": "codec-drops-attestation-run",
+      "kind": "go",
+      "test": "TestCodecRejectsDroppedAttestationRun",
+      "refutes": "TestCodecAgreesWithLean"
+    },
+    {
       "id": "acc-done-mid-loop-mid-out",
       "kind": "lean",
       "module": "Cores.Acceptance.Settle.DoneMidLoop",
@@ -10101,6 +10112,16 @@
       "test": "TestLean_Faults_AttestationSteps_standing_step_breaks_saved_read_approval",
       "valid": "Workflow.Faults.AttestationSteps.saved_read_approval_step",
       "valid_test": "TestLean_Faults_AttestationSteps_saved_read_approval_step"
+    },
+    {
+      "id": "earlier-report-stamps-standing-step",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.AttestationSteps",
+      "refutes": "Workflow.Faults.AttestationSteps.earlier_entry_report_step",
+      "witness": "Workflow.Faults.AttestationSteps.standing_step_breaks_earlier_entry_report",
+      "test": "TestLean_Faults_AttestationSteps_standing_step_breaks_earlier_entry_report",
+      "valid": "Workflow.Faults.AttestationSteps.earlier_entry_report_step",
+      "valid_test": "TestLean_Faults_AttestationSteps_earlier_entry_report_step"
     },
     {
       "id": "rejoin-approval-on-kept-report",

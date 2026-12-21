@@ -73,11 +73,11 @@ theorem runs_update_same {x : Stepping} {issue tree : String} {generation : Int6
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot}
     {linked : List PullRequest} {closeHeld : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter}
     {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits : Bool}
-    {mergeCannotLand : Bool} {effects : List Effect} {at_ : Core.Time} (h : RunsAt a x) :
+    {mergeCannotLand : Bool} {attestationRun : Run} {effects : List Effect} {at_ : Core.Time} (h : RunsAt a x) :
     RunsAt a ⟨⟨issue, tree, generation, owner, lingers, mergerOwed, receipts, attests, evidence, told,
       pullRequest, implementer, movedAt, tasks, x.s.runs, rows, applied, owed, lastEffect, planRoles, outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
-      agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand⟩,
+      agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand, attestationRun⟩,
       effects, at_⟩ :=
   h
 
@@ -129,11 +129,11 @@ theorem runs_update_put {x : Stepping} {run : Run} {issue tree : String} {genera
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot}
     {linked : List PullRequest} {closeHeld : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter}
     {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits : Bool}
-    {mergeCannotLand : Bool} {effects : List Effect} {at_ : Core.Time} (h : RunsAt a x) :
+    {mergeCannotLand : Bool} {attestationRun : Run} {effects : List Effect} {at_ : Core.Time} (h : RunsAt a x) :
     RunsAt a ⟨⟨issue, tree, generation, owner, lingers, mergerOwed, receipts, attests, evidence, told,
       pullRequest, implementer, movedAt, tasks, putRun x.s.runs run, rows, applied, owed, lastEffect, planRoles,
       outOfWorkflow, ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld,
-      entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand⟩,
+      entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand, attestationRun⟩,
       effects, at_⟩ := by
   intro r hr
   obtain ⟨r1, h1, ht, hp⟩ := h r hr
@@ -149,12 +149,12 @@ theorem runs_update_map {x : Stepping} {issue tree : String} {generation : Int64
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot}
     {linked : List PullRequest} {closeHeld : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter}
     {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits : Bool}
-    {mergeCannotLand : Bool} {effects : List Effect} {at_ : Core.Time} (h : RunsAt a x) :
+    {mergeCannotLand : Bool} {attestationRun : Run} {effects : List Effect} {at_ : Core.Time} (h : RunsAt a x) :
     RunsAt a ⟨⟨issue, tree, generation, owner, lingers, mergerOwed, receipts, attests, evidence, told,
       pullRequest, implementer, movedAt, tasks, x.s.runs.map (fun run => { run with beforeWait := true }), rows, applied,
       owed, lastEffect, planRoles, outOfWorkflow, ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath,
       resting, linked, closeHeld, entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits,
-      mergeCannotLand⟩, effects, at_⟩ := by
+      mergeCannotLand, attestationRun⟩, effects, at_⟩ := by
   intro r hr
   obtain ⟨r1, h1, ht, hp⟩ := h r hr
   exact ⟨{ r1 with beforeWait := true }, List.mem_map_of_mem h1, ht, hp⟩

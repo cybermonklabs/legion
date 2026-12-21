@@ -258,7 +258,6 @@ structure Run where
   role : String
   claim : String
   entry : Int64
-  /-- The run's step record ID; empty until the store starts the run. -/
   stepID : String := ""
   movedBack : Bool
   given : Bool
@@ -439,6 +438,8 @@ structure State where
   openRuns : List OpenRun := []
   treeWaits : Bool := false
   mergeCannotLand : Bool := false
+  /-- The reporting run loaded to identify its step, not a replacement for a standing run in `runs`. -/
+  attestationRun : Run := default
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.EventKind`. The restart (`EventRestart`, `NewRestart`) is gone: the core had no case for it, and #10082
