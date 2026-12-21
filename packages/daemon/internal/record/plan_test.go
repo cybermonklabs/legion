@@ -54,6 +54,8 @@ func TestPlanRowsRoundTrip(t *testing.T) {
 	tasks[0].State, tasks[0].StoppedReason = TaskStopped, "task a of LEGION-208 was stopped by its owner"
 	tasks[0].Place = TaskPlace{Kind: PlaceStep, Position: 2}
 	tasks[0].Counts = ReturnCounts{Pass: 3, BackwardMoves: map[string]int{"reviewing-implementing": 2}}
+	// A task PutPlan adds takes its shadow at its pass, so it reads back at gap 0 (PlanTask.PassGap).
+	tasks[0].PassShadow = 3
 	steps[1].Together = true
 	early, earlyTasks, earlySteps := ownersPlan(unrecorded, 0, 1, otherOwner, planGivenAt.Add(time.Hour))
 
@@ -242,6 +244,7 @@ func TestARerunCopiesTheOwnersPlanFresh(t *testing.T) {
 	tasks[0].Task, steps[0].Task, steps[1].Task = "c", "c", "c"
 	tasks[0].State, tasks[0].Place = TaskRunning, TaskPlace{Kind: PlaceStep, Position: 2}
 	tasks[0].Counts = ReturnCounts{Pass: 2, BackwardMoves: map[string]int{"reviewing-implementing": 1}}
+	tasks[0].PassShadow = 2
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, recordtest.WriteIssue(ctx, tx, NewStore(), issue))
 		putPlan(t, tx, v, tasks, steps)
@@ -252,7 +255,7 @@ func TestARerunCopiesTheOwnersPlanFresh(t *testing.T) {
 	fresh.Generation = 2
 	freshTask := tasks[0]
 	freshTask.Generation, freshTask.State, freshTask.Place = 2, TaskWaiting, TaskPlace{}
-	freshTask.Counts = ReturnCounts{}
+	freshTask.Counts, freshTask.PassShadow = ReturnCounts{}, 0
 	var freshSteps []PlanStep
 	for _, step := range steps {
 		step.Generation = 2
@@ -279,6 +282,8 @@ func TestACarriedPlanKeepsWhereEachTaskStands(t *testing.T) {
 	v, tasks, steps := ownersPlan(planIssue, 1, 2, planOwner, planGivenAt)
 	tasks[0].State, tasks[0].Place = TaskRunning, TaskPlace{Kind: PlaceStep, Position: 2}
 	tasks[0].Counts = ReturnCounts{Pass: 2, BackwardMoves: map[string]int{"reviewing-implementing": 1}}
+	// The carry keeps the pass and its shadow together (PlanTask.PassShadow).
+	tasks[0].PassShadow = 2
 	inTx(t, st, func(tx pgx.Tx) {
 		putPlan(t, tx, v, tasks, steps)
 		must(t, NewStore().CarryPlan(ctx, tx, planIssue, 1, 2, true))
@@ -852,6 +857,7 @@ func TestPlanTasksOfReadsEachIssuesTaskAtItsGenerationInOneQuery(t *testing.T) {
 	v, tasks, steps := ownersPlan(current.Key, current.Generation, 2, planOwner, planGivenAt)
 	tasks[0].State, tasks[0].Place = TaskRunning, TaskPlace{Kind: PlaceStep, Position: 2}
 	tasks[0].Counts = ReturnCounts{Pass: 5, BackwardMoves: map[string]int{"reviewing-implementing": 3, "testing-implementing": 2}}
+	tasks[0].PassShadow = 5
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, issue := range []Issue{current, older, elsewhere} {
 			must(t, recordtest.WriteIssue(ctx, tx, records, issue))

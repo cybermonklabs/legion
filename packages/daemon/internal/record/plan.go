@@ -299,11 +299,16 @@ type PlanTask struct {
 	StoppedReason  string
 	Place          TaskPlace
 	Counts         ReturnCounts
-	Branch         string
-	JoinConflicts  []string
-	JoinUnmerged   bool
-	JoinAttempt    int
-	HoldReason     HoldReason
+	// PassShadow is plan_tasks.pass_shadow: this release raises it in every statement that raises
+	// Counts.Pass, by the same amount (PutPlan, CarryPlan, PutReturnCounts), so the gap between
+	// them (PassGap) moves only where a release before 20261221115904 wrote Pass alone. A reader
+	// does not write it: the store keeps it.
+	PassShadow    int
+	Branch        string
+	JoinConflicts []string
+	JoinUnmerged  bool
+	JoinAttempt   int
+	HoldReason    HoldReason
 	// HoldOriginUnknown says that the hold of a held or stopped task at no act came from no phase
 	// the record knows: a hold an earlier release left with no phase (issues.held_from null), which
 	// store migration 20261207052831_step_runs keeps on the task (plan_tasks.hold_origin_unknown)
@@ -332,6 +337,14 @@ type PlanTask struct {
 	JoinedInputs     map[string]string
 	JoinReported     []int
 	JoinReturnTo     int
+}
+
+// PassGap is the count of returns of t that a release before 20261221115904 made alone: Counts.Pass
+// less PassShadow. No write of this release moves it, so a receipt of a fail that keeps it
+// (Receipt, Attestation.ReturnedFor) stands through every return this release makes, and a return
+// of the release before, which raises Pass alone, leaves that receipt answering another gap.
+func (t PlanTask) PassGap() int {
+	return t.Counts.Pass - t.PassShadow
 }
 
 // WaitedStart is what the start of the step at a running task's place keeps on the task's row when
@@ -964,9 +977,11 @@ func (s *Postgres) PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks 
 		if needs == nil {
 			needs = []string{}
 		}
+		// A task this write adds takes its shadow at its pass (PassShadow), so its gap starts at 0;
+		// a task it keeps keeps both, as the conflict leaves them.
 		if _, err := tx.Exec(ctx, `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, merges,
-			steps_by_default, state, stopped_reason, running_kind, position, pass, backward_moves)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+			steps_by_default, state, stopped_reason, running_kind, position, pass, pass_shadow, backward_moves)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $13, $14)
 			on conflict (issue, generation, task) do update set plan_version = excluded.plan_version, block_text = excluded.block_text,
 			needs = excluded.needs, merges = excluded.merges, steps_by_default = excluded.steps_by_default`,
 			v.Issue, int64(v.Generation), task.Task, task.PlanVersion, task.BlockText, needs, task.Merges,
@@ -1356,7 +1371,7 @@ func (s *Postgres) PlanTasksOf(ctx context.Context, tx pgx.Tx, project string) (
 const planTaskColumns = `plan_tasks.issue, plan_tasks.generation, plan_tasks.task, plan_tasks.plan_version,
 	plan_tasks.block_text, plan_tasks.needs, plan_tasks.merges,
 	plan_tasks.steps_by_default, plan_tasks.state, plan_tasks.stopped_reason, plan_tasks.running_kind, plan_tasks.position,
-	plan_tasks.pass, plan_tasks.backward_moves,
+	plan_tasks.pass, plan_tasks.pass_shadow, plan_tasks.backward_moves,
 	plan_tasks.branch, plan_tasks.join_conflicts, plan_tasks.hold_reason, plan_tasks.hold_origin_unknown,
 	plan_tasks.step_wait, plan_tasks.step_wait_since, plan_tasks.start_reason,
 	plan_tasks.step_wait_from, plan_tasks.start_report, plan_tasks.start_task, plan_tasks.start_moved_back, plan_tasks.start_readmission,
@@ -1398,7 +1413,7 @@ func (s *planTaskScan) targets() []any {
 	task := &s.read
 	return []any{&task.Issue, &s.generation, &task.Task, &task.PlanVersion, &task.BlockText, &task.Needs,
 		&task.Merges, &task.StepsByDefault, &task.State, &task.StoppedReason, &task.Place.Kind, &task.Place.Position,
-		&task.Counts.Pass, &s.moves,
+		&task.Counts.Pass, &task.PassShadow, &s.moves,
 		&task.Branch, &task.JoinConflicts, &task.HoldReason, &task.HoldOriginUnknown,
 		&task.StepWait, &task.StepWaitSince, &task.StartReason,
 		&task.StepWaitFrom, &task.StartReport, &task.StartTask, &task.StartMovedBack, &s.startReadmission,
@@ -1599,15 +1614,17 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 		from plan_tasks where issue = $1 and generation = $2`
 	var names []string
 	if carried {
+		// A carried run keeps its pass and its shadow together (PassShadow), so the gap the carried
+		// receipts answer (task_attestations.returned_for) is the gap they read.
 		tasks = `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, merges,
-			steps_by_default, state, stopped_reason, hold_reason, hold_origin_unknown, running_kind, position, pass,
+			steps_by_default, state, stopped_reason, hold_reason, hold_origin_unknown, running_kind, position, pass, pass_shadow,
 			backward_moves, branch, join_conflicts,
 			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_readmission,
 			start_pull_known, start_pull_repo, start_pull_number, start_first,
 			join_unmerged, join_attempt, passed_head, passed_head_on_base, joined_head, joined_inputs,
 			join_reported, join_return_to)
 			select issue, $3, task, plan_version, block_text, needs, merges, steps_by_default,
-			state, stopped_reason, hold_reason, hold_origin_unknown, running_kind, position, pass,
+			state, stopped_reason, hold_reason, hold_origin_unknown, running_kind, position, pass, pass_shadow,
 			backward_moves, branch, join_conflicts,
 			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_readmission,
 			start_pull_known, start_pull_repo, start_pull_number, start_first,
@@ -1909,7 +1926,10 @@ func ImplementerCounts(rows []PhaseRow) ReturnCounts {
 // PutReturnCounts writes the counts of returns of task where ReturnCounts reads them, and nothing
 // else: the task's other columns, or every other column of the implementer's phases row, which it
 // reads and writes back whole (a row the record does not hold yet is written for the implementer
-// with the counts alone).
+// with the counts alone). On a task it moves the task's shadow by what it moves its pass
+// (PlanTask.PassShadow), in the same statement, so no count this release writes moves the task's
+// gap (PlanTask.PassGap). A phases row keeps no shadow: no attestation, and so no receipt, is kept
+// for an issue with no plan rows.
 func (s *Postgres) PutReturnCounts(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, c ReturnCounts) error {
 	describe := fmt.Sprintf("put the counts of returns of task %s of %s at generation %d", task, issue, generation)
 	has, err := s.HasPlan(ctx, tx, issue, generation)
@@ -1930,7 +1950,7 @@ func (s *Postgres) PutReturnCounts(ctx context.Context, tx pgx.Tx, issue string,
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}
-	tag, err := tx.Exec(ctx, `update plan_tasks set pass = $4, backward_moves = $5
+	tag, err := tx.Exec(ctx, `update plan_tasks set pass = $4, pass_shadow = pass_shadow + ($4 - pass), backward_moves = $5
 		where issue = $1 and generation = $2 and task = $3`,
 		issue, int64(generation), task, c.Pass, moves)
 	if err != nil {

@@ -107,9 +107,9 @@ func msTesterReport(task, commit string, failed []string) Report {
 }
 
 // msCaseALate: row 8 (a) with c already waiting for attestation, a's failure at c1 kept: the late
-// path. a went back for that failure, which raised its count of returns to 1 and which its fail keeps
-// the receipt of under that count (Attestation.ReturnedFor), so the request still joins c again
-// (returnedFailure).
+// path. a went back for that failure, which raised its count of returns to 1 and left its gap at 0
+// (Task.PassGap), and its fail keeps the receipt of that return under that gap
+// (Attestation.ReturnedFor), so the request still joins c again (returnedFailure).
 func msCaseALate() State {
 	s := msIntegration(PullRequestMerged, msDecision(DecisionChangesRequested, "c1"), nil)
 	c := msCIntegration()
@@ -118,7 +118,7 @@ func msCaseALate() State {
 	a.Pass = 1
 	s.Tasks = []Task{a, c}
 	s.Evidence = []Attestation{{Task: "a", Attester: "c", Position: 1, Entry: 1, Attempt: 1, SourceHead: "a1", ReadHead: "c1",
-		Verdict: VerdictFail, ReturnedFor: receiptKey(1, 1, true, 1), ReturnedKnown: true}}
+		Verdict: VerdictFail, ReturnedFor: receiptKey(1, 1, true, 0), ReturnedKnown: true}}
 	return s
 }
 

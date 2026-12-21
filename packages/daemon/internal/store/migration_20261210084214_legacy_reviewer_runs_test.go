@@ -362,6 +362,9 @@ func TestTheLegacyReviewerRunsMigrationServesTheEarlierReviewDecision(t *testing
 	store.ApplyVersion(t, st, store.PullRequestDraftVersion)
 	store.ApplyVersion(t, st, store.CoreAgentWaitVersion)
 	store.ApplyVersion(t, st, store.PassedHeadOnBaseVersion)
+	// record's reads and writes of a plan's tasks name plan_tasks.pass_shadow, which that migration
+	// adds with a default.
+	store.ApplyVersion(t, st, store.PassShadowVersion)
 
 	keys := []string{"LEGION-301", "LEGION-303", "LEGION-305", "LEGION-307"}
 	const reviewer305 = "legion-legion-legion-305-reviewer"
