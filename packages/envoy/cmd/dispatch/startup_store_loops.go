@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	"log/slog"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
@@ -221,7 +223,7 @@ func (startup *startupState) startStoreLoops() {
 		slog.Info(textTreeFillDeferredLine, "setting", "DISPATCH_TEXT_TREE_FILL", "value", "off")
 	} else {
 		// Timer that stays.
-		go texttreefill.Run(ctx, database.Pool, database.TextTreeVersions(), startup.budget, textTreeFillLeases, buildCommit)
+		go runTextTreeFill(ctx, database, startup.budget, textTreeFillLeases)
 	}
 	// Freeze HNSW heaps before wraparound autovacuum is due, with no index pass.
 	// The worker owns one counted direct connection, not a shared request connection.
@@ -275,4 +277,13 @@ func decisionsStepInterval(boot bootConfig) time.Duration {
 		return boot.DecisionsStepInterval
 	}
 	return docs.BlockIndexReconcileInterval
+}
+
+// runTextTreeFill runs the display tree fill (texttreefill.Run) on database's shared pool with
+// database's own set of display-tree versions, the set the boot's ensure
+// (ensureTextTreePartitionAtBoot) and the stores of display trees (texttrees.For) check too, so a
+// version whose partition one of them made or found is one the others trust with no read of the
+// catalog.
+func runTextTreeFill(ctx context.Context, database *store.Store, budget store.Budget, leases duty.Leases) {
+	texttreefill.Run(ctx, database.Pool, database.TextTreeVersions(), budget, leases, buildCommit)
 }
