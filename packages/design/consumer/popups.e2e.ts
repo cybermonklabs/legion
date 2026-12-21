@@ -16,7 +16,10 @@ async function activate(trigger: Locator) {
 async function expectActiveOption(input: Locator, option: Locator) {
   await expect(option).toBeVisible();
   await expect(option).toHaveAttribute("id", /.+/);
-  await expect(input).toHaveAttribute("aria-activedescendant", (await option.getAttribute("id")) ?? "");
+  await expect(input).toHaveAttribute(
+    "aria-activedescendant",
+    (await option.getAttribute("id")) ?? ""
+  );
   await expect(input).toBeFocused();
 }
 
@@ -147,9 +150,8 @@ for (const width of [1440, 390]) {
               const top = Math.max(a.top, b.top);
               const bottom = Math.min(a.bottom, b.bottom);
               if (right <= left || bottom <= top) return "no overlap";
-              return node.contains(document.elementFromPoint((left + right) / 2, (top + bottom) / 2))
-                ? "popover"
-                : "covered";
+              const topmost = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
+              return node.contains(topmost) ? "popover" : "covered";
             }),
           { message: "the popover owns the overlap with the modal" }
         )
@@ -215,6 +217,18 @@ for (const width of [1440, 390]) {
       );
     });
 
+    test("the single combobox fills its input and closes after a choice", async ({ page }) => {
+      await open(page, width);
+      const single = page.getByRole("combobox", { name: "Search assignee" });
+      await single.press("ArrowDown");
+      const list = page.getByRole("listbox", { name: "Assignees" });
+      await expect(list).toBeVisible();
+      await list.getByRole("option", { name: "Jo" }).click();
+      await expect(single).toHaveValue("Jo");
+      await expect(list).toBeHidden();
+      await expect(single).toBeFocused();
+    });
+
     for (const scheme of SCHEMES) {
       test(`no serious or critical axe finding in ${scheme}`, async ({ page }) => {
         await open(page, width, scheme);
@@ -223,12 +237,13 @@ for (const width of [1440, 390]) {
           ["button", "Actions", page.getByRole("menu", { name: "Actions" })],
           ["combobox", "Priority", page.getByRole("listbox")],
           ["combobox", "Search labels", page.getByRole("listbox")],
+          ["combobox", "Search assignee", page.getByRole("listbox")],
           ["button", "Open popover", page.getByRole("dialog", { name: "Popover example" })],
           ["button", "Open dialog", page.getByRole("dialog", { name: "Preferences" })],
           ["button", "Remove project", page.getByRole("alertdialog", { name: "Remove project?" })],
         ] as const) {
           const trigger = page.getByRole(role, { name, exact: true });
-          if (name === "Search labels") await trigger.press("ArrowDown");
+          if (name.startsWith("Search ")) await trigger.press("ArrowDown");
           else await activate(trigger);
           await expect(openPopup, name).toBeVisible();
           expect(await seriousAxeFindings(page), `${name} open`).toEqual([]);
