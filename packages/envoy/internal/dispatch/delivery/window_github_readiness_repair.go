@@ -91,11 +91,12 @@ func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (bool, err
 			left join merge_window_repositories w on w.repo = f.repo
 			left join landing l on l.number = f.number and l.head = h.head_sha
 			where f.repo = $1 and (
-				f.github_readiness_invalidated_at >= (f.github_readiness->>'read_at')::timestamptz
+				f.github_readiness_invalidated_at >= coalesce((f.github_readiness->>'read_at')::timestamptz, '-infinity')
+				or f.github_readiness_fence->>'retry' = 'true'
 				or l.number is not null and h.base_ref = w.default_branch and (
 					f.github_readiness->>'base' is distinct from w.base_sha
 					or f.github_readiness->>'conflict' = 'UNKNOWN'))
-			order by landing desc, f.github_readiness_invalidated_at, f.number limit $2`, full, windowRepairReads+1)
+			order by landing desc, (f.github_readiness->>'read_at')::timestamptz nulls first, f.number limit $2`, full, windowRepairReads+1)
 		if err != nil {
 			errs = append(errs, err)
 			continue

@@ -153,10 +153,10 @@ func serveSigned(handler http.Handler, event, delivery string, body []byte, targ
 // notifications.github.<owner>.<repo>.ci.<event>.<action> (a status's state in place of the
 // action), with GitHub's body byte for byte as its payload, under the delivery's key and that
 // subject as its message id, which no envelope the route normalizes from the delivery carries.
-// Beside it the stream holds once each the envelopes contracts.GithubEnvelopes gives the delivery,
-// payload for payload, and nothing else; a reader of GitHub's lane but the CI copies
-// (contracts.GithubFiltersWithoutCI) is handed those envelopes and no copy; and the CI lane holds
-// each workflow_job and workflow_run once, as before. A pull request opened is no CI delivery and
+// Beside it the stream holds the ordinary normalized envelopes and any authorized readiness
+// invalidation, once each. A reader of GitHub's lane but the CI copies (contracts.GithubFiltersWithoutCI)
+// receives these envelopes but not the raw copy. The CI lane still holds each workflow_job and
+// workflow_run once. A pull request opened is no CI delivery and
 // has no copy.
 func TestEachCIDeliveryIsStoredOnceOnItsGitHubLaneCISubject(t *testing.T) {
 	t.Parallel()
@@ -171,16 +171,18 @@ func TestEachCIDeliveryIsStoredOnceOnItsGitHubLaneCISubject(t *testing.T) {
 				}
 			}
 			normalized := githubLaneEnvelopes(t, row.event, delivery, row.body)
-			if row.event == "status" {
+			if row.event == "status" || row.event == "check_run" {
 				var body map[string]any
 				if err := json.Unmarshal(row.body, &body); err != nil {
 					t.Fatal(err)
 				}
 				item, ok := contracts.GithubReadinessEnvelope(contracts.GithubEnvelopeInput{Event: row.event, Delivery: delivery, Body: body})
-				if !ok {
+				if !ok && row.event == "status" {
 					t.Fatal("the authorized status has no readiness envelope")
 				}
-				normalized[item.Topic] = item
+				if ok {
+					normalized[item.Topic] = item
+				}
 			}
 			var subjects []string
 			for _, msg := range rig.notificationMessages(t) {
@@ -343,8 +345,10 @@ func TestACopyThatIsNotStoredIsAnswered503AfterTheRecordAndTheEnvelopes(t *testi
 				topics = append(topics, item.Topic)
 			}
 			want := slices.Collect(maps.Keys(githubLaneEnvelopes(t, row.event, delivery, row.body)))
-			if row.event == "status" {
-				want = append(want, "notifications.github.example-org.Hello-World.repository")
+			if item, ok := contracts.GithubReadinessEnvelope(contracts.GithubEnvelopeInput{
+				Event: row.event, Delivery: delivery, Body: payload,
+			}); ok {
+				want = append(want, item.Topic)
 			}
 			slices.Sort(topics)
 			slices.Sort(want)

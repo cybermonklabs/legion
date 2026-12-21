@@ -262,6 +262,10 @@ It reads the complete merge queue and lists every open pull request.
 It reads the default branch's effective rules once and asks for check rollups in batches of 20, only for possible candidates whose trunk is that branch.
 For a native stack, the trunk can be the default branch even when the pull request's immediate base is another branch.
 Other pull requests count toward coverage without a rules or rollup read.
+A review dismissal leaves approval unread until GitHub reports the named review dismissed and confirms the aggregate for the observed head.
+A ruleset event leaves the rules unread until the default branch's rules reflect the delivered policy.
+A status or check-run event can leave a required check unread before the combined check result settles.
+That invalidation applies to the observed head or validated test merge, and a check run from an App other than the one required by the rule does not replace its result.
 It starts at most once per five-minute period and allows six minutes and 30 seconds per repository.
 The separate readiness coverage clock records the start of the last sweep that covered every subject and read the queue.
 A missing page is not coverage.

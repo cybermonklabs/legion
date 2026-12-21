@@ -56,13 +56,27 @@ func GithubEnvelope(input GithubEnvelopeInput) Envelope {
 }
 
 // GithubReadinessEnvelope normalizes an invalidation from the configured readiness App's
-// webhook. Only that route calls it; the ordinary GitHub event normalizer leaves these kinds out.
+// webhook. The ordinary GitHub event normalizer never emits this readiness envelope.
 func GithubReadinessEnvelope(input GithubEnvelopeInput) (Envelope, bool) {
-	if input.Event != "status" && input.Event != "repository_ruleset" {
+	if input.Event != "status" && input.Event != "repository_ruleset" && input.Event != "check_run" {
 		return Envelope{}, false
 	}
 	owner, repo := githubRepo(input.Body)
 	item := GithubEnvelope(input)
+	if input.Event == "check_run" {
+		run, _ := input.Body["check_run"].(map[string]any)
+		o, ok := GithubCIObservation(input.Event, run, owner, repo, "")
+		if !ok || o.AppID == "" || o.Status == "" {
+			return Envelope{}, false
+		}
+		payload, _ := json.Marshal(map[string]string{
+			"kind": "readiness_check_run", "repo": owner + "/" + repo, "sha": o.SHA,
+			"context": o.CheckName, "state": o.Status, "conclusion": o.Conclusion,
+			"created_at": o.ObservedAt, "run": strconv.FormatUint(o.CheckRunID, 10), "app": o.AppID,
+			"action": stringValue(input.Body["action"]),
+		})
+		item.Payload = string(payload)
+	}
 	if item.Payload == "" || owner == "unknown" || repo == "unknown" {
 		return Envelope{}, false
 	}
@@ -1249,11 +1263,16 @@ func githubPayload(event string, body map[string]any) string {
 			"commit_id":    nestedString(body, "review", "commit_id"),
 			"head_sha":     nestedString(body, "pull_request", "head", "sha"),
 		}
+		if node := nestedString(body, "review", "node_id"); node != "" {
+			data["review_node_id"] = node
+		}
 		markLegionFooter(data, reviewBody)
 		addCappedBody(data, reviewBody)
 	case "repository_ruleset":
 		if nestedString(body, "repository_ruleset", "target") == "branch" {
-			data = map[string]string{"kind": "policy", "repo": repo, "action": action}
+			data = map[string]string{"kind": "policy", "repo": repo, "action": action,
+				"ruleset_id":         nestedNumberString(body, "repository_ruleset", "id"),
+				"ruleset_updated_at": nestedString(body, "repository_ruleset", "updated_at")}
 		}
 	case "status":
 		if sha, name, state := stringValue(body["sha"]), stringValue(body["context"]), stringValue(body["state"]); sha != "" && name != "" && state != "" {

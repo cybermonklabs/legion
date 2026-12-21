@@ -242,12 +242,22 @@ func (r *WindowReconcile) readReadinessBatch(ctx context.Context, repo windowRea
 }
 
 func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windowReadinessRepo, subjects []windowReadinessSubject, cost *windowPassCost) error {
+	if len(subjects) == 0 {
+		return nil
+	}
+	dismissals, err := r.readinessDismissals(ctx, repo.full, cost)
+	if err != nil {
+		return err
+	}
 	var incomplete error
 	for _, subject := range subjects {
 		p := subject.pull
 		var observation *mergewindow.GitHubReadiness
 		if p.State == "OPEN" {
 			observation = r.githubReadiness(ctx, repo, p, subject.started, cost)
+			if observation != nil && (observation.Review == "APPROVED" || observation.Review == "NONE") {
+				p.dismissedReadinessReviews = r.readAppliedDismissals(ctx, repo.windowRepo, p, observation.Review, dismissals[p.Number], cost)
+			}
 		}
 		covered, err := r.storeReadinessSubject(ctx, repo, p, subject.started, observation)
 		if err != nil {
@@ -293,6 +303,9 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 		return false, err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
+	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock_shared(`+readinessPolicyLockKey+`)`, repo.full); err != nil {
+		return false, err
+	}
 	if _, err := tx.Exec(ctx, `insert into pull_request_window_facts (repo, number, head_sha) values ($1, $2, $3)
 		on conflict do nothing`, repo.full, p.Number, p.Head); err != nil {
 		return false, err
@@ -302,19 +315,21 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 	var invalidated *time.Time
 	var settlement []byte
 	var checkVersion *int64
+	var policyAt *time.Time
 	checkHead := ""
 	if o != nil && o.HeadChecks != nil {
 		checkHead = o.Head
 	}
 	if err := tx.QueryRow(ctx, `
-		select f.github_readiness, f.github_readiness_fence, f.github_readiness_invalidated_at, c.settlement, c.version
+		select f.github_readiness, f.github_readiness_fence, f.github_readiness_invalidated_at, c.settlement, c.version,
+			(select max(x.recorded_at) from merge_window_readiness_policy_fences x where x.repo = f.repo)
 		from pull_request_window_facts f left join pull_request_window_checks c
 			on c.repo = f.repo and c.number = f.number and c.head_sha = $3 and not c.unread
 		where f.repo = $1 and f.number = $2 for update of f`,
-		repo.full, p.Number, checkHead).Scan(&held, &fence, &invalidated, &settlement, &checkVersion); err != nil {
+		repo.full, p.Number, checkHead).Scan(&held, &fence, &invalidated, &settlement, &checkVersion, &policyAt); err != nil {
 		return false, err
 	}
-	if invalidated != nil && !started.After(*invalidated) {
+	if (invalidated != nil && !started.After(*invalidated)) || (policyAt != nil && !started.After(*policyAt)) {
 		// The event explicitly marked this subject unread. Leave the old answer masked
 		// and let the event reader repair it without expiring repository coverage.
 		return true, nil
@@ -323,12 +338,19 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 		return o != nil && held.Head == o.Head && held.BaseRef == o.BaseRef && held.Base == o.Base && repo.covered(p, held), nil
 	}
 	if o != nil {
+		if policyAt != nil && o.Rules != nil && !o.Rules.PolicyAt.Equal(*policyAt) {
+			o.Rules, o.HeadChecks, o.MergeChecks = nil, nil, nil
+		}
 		if fence != nil {
-			fence.apply(o)
+			fence.apply(o, p.dismissedReadinessReviews)
 		}
 		if !readinessChecksNotBehind(o.HeadChecks, o.Rules, settlement) {
 			o.HeadChecks = nil
 		}
+	}
+	covered := repo.covered(p, o)
+	if fence != nil {
+		fence.Retry = !covered && (invalidated != nil || len(fence.Statuses) > 0)
 	}
 	// The join's snapshot can predate a check settlement that committed while the
 	// facts lock was contended. Recheck its version at the write's fresh snapshot.
@@ -348,5 +370,5 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 	if err != nil || !checksUnchanged {
 		return false, err
 	}
-	return repo.covered(p, o), tx.Commit(ctx)
+	return covered, tx.Commit(ctx)
 }

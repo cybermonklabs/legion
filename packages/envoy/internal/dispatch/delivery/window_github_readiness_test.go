@@ -116,10 +116,7 @@ func testGitHubReadinessEvents(t *testing.T) {
 				})
 			case "policy":
 				unread = "rules"
-				e = readinessDelivery(t, "repository_ruleset", map[string]any{
-					"action": "edited", "repository": map[string]any{"full_name": "acme/widgets"},
-					"repository_ruleset": map[string]any{"id": 71, "target": "branch", "enforcement": "active"},
-				})
+				e = readinessPolicy(t, "ci-new")
 			case "label_only":
 				e = windowBodyEnvelope(t, "label", "pr.7", "pull_request", windowPullRequestBody("unlabeled", 7, "head-7", "2026-09-03T12:03:00Z", 1, 2, 1))
 			default:
@@ -214,6 +211,8 @@ func testReadinessRepairWhileCensusWaits(t *testing.T, r *WindowReconcile, fake 
 	switch kind {
 	case "review_change":
 		fresh["reviewDecision"] = "CHANGES_REQUESTED"
+	case "policy":
+		fake.readinessBranchRules = []any{readinessBranchRule("ci-new")}
 	case "status":
 		fresh["readinessHead"] = map[string]any{
 			"commit": map[string]any{"oid": "head-7"},

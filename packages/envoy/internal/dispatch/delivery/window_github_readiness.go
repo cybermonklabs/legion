@@ -14,7 +14,7 @@ import (
 // The current target is baseRef.target, not baseRefOid: GitHub can retain the latter after
 // the branch moves. A positive merge answer must also name both parents of the test merge.
 const windowReadinessRollupNodes = `totalCount pageInfo{hasNextPage endCursor} nodes{__typename
-  ... on CheckRun{id name databaseId status conclusion checkSuite{app{databaseId}}}
+  ... on CheckRun{id name databaseId status conclusion startedAt completedAt checkSuite{app{databaseId}}}
   ... on StatusContext{id context state createdAt}}`
 
 const windowReadinessRollup = `{commit{oid} contexts(first:100){` + windowReadinessRollupNodes + `}}`
@@ -37,18 +37,19 @@ type windowReadinessMerge struct {
 type windowReadinessRuleKey struct{ repo, branch string }
 
 type windowReadinessRuleResult struct {
-	rules   windowRulesRead
-	err     error
-	started time.Time
+	rules    windowRulesRead
+	err      error
+	started  time.Time
+	policyAt time.Time
 }
 
 // A pass reads effective rules once per target. An older read cannot settle a policy
 // invalidation just because a later subject reused it.
-func (c *windowPassCost) rememberReadinessRules(repo windowRepo, rules windowRulesRead, err error, started time.Time) windowReadinessRuleResult {
+func (c *windowPassCost) rememberReadinessRules(repo windowRepo, rules windowRulesRead, err error, started, policyAt time.Time) windowReadinessRuleResult {
 	if c.readinessRules == nil {
 		c.readinessRules = make(map[windowReadinessRuleKey]windowReadinessRuleResult)
 	}
-	result := windowReadinessRuleResult{rules: rules, err: err, started: started}
+	result := windowReadinessRuleResult{rules: rules, err: err, started: started, policyAt: policyAt}
 	c.readinessRules[windowReadinessRuleKey{repo.full, rules.branch}] = result
 	return result
 }
@@ -96,6 +97,8 @@ func (r *WindowReconcile) windowReadinessChecks(ctx context.Context, repo window
 					Context    string    `json:"context"`
 					State      string    `json:"state"`
 					At         time.Time `json:"createdAt"`
+					Started    time.Time `json:"startedAt"`
+					Completed  time.Time `json:"completedAt"`
 					Suite      struct {
 						App struct {
 							ID int64 `json:"databaseId"`
@@ -136,8 +139,12 @@ func (r *WindowReconcile) windowReadinessChecks(ctx context.Context, repo window
 					return nil
 				}
 				if slices.Contains(required, n.Name) {
+					at := n.Completed
+					if at.IsZero() {
+						at = n.Started
+					}
 					out.Contexts = append(out.Contexts, mergewindow.GitHubCheckEvidence{Name: n.Name,
-						App: n.Suite.App.ID, Run: n.Run, State: n.Status, Conclusion: n.Conclusion})
+						App: n.Suite.App.ID, Run: n.Run, State: n.Status, Conclusion: n.Conclusion, At: at})
 				}
 			case "StatusContext":
 				if n.Context == "" || n.State == "" || n.At.IsZero() {
@@ -188,6 +195,9 @@ func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowReadin
 	merge := p.ReadinessMerge
 	mergeMatches := merge != nil && merge.OID != "" && len(merge.Parents.Nodes) == 2 &&
 		merge.Parents.Nodes[0].OID == base && merge.Parents.Nodes[1].OID == p.Head
+	if mergeMatches {
+		out.MergeCommit = merge.OID
+	}
 	if p.Mergeable == "CONFLICTING" || p.Mergeable == "MERGEABLE" && mergeMatches {
 		out.Conflict = p.Mergeable
 	}
@@ -202,19 +212,27 @@ func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowReadin
 			cost.leftUnread(repo.full, p.Number, err.Error(), "github_readiness_rules")
 			return out
 		}
+		policies, policyAt, err := r.readReadinessPolicies(ctx, repo.full)
+		if err != nil {
+			cost.leftUnread(repo.full, p.Number, err.Error(), "github_readiness_policy")
+			return out
+		}
 		begin := r.clock.Now()
 		cost.readinessRuleReads++
 		rules, err := r.readRules(ctx, repo.windowRepo, ref)
-		cost.readinessRuleTime += r.clock.Now().Sub(begin)
 		rules.branch = ref
-		result = cost.rememberReadinessRules(repo.windowRepo, rules, err, rulesStarted)
+		if err == nil {
+			err = r.verifyReadinessPolicies(ctx, repo.windowRepo, rules, policies)
+		}
+		cost.readinessRuleTime += r.clock.Now().Sub(begin)
+		result = cost.rememberReadinessRules(repo.windowRepo, rules, err, rulesStarted, policyAt)
 	}
 	if result.err != nil {
 		cost.leftUnread(repo.full, p.Number, result.err.Error(), "github_readiness_rules")
 		return out
 	}
 	rules := result.rules
-	out.Rules = &mergewindow.GitHubReadinessRules{Ref: ref, Required: rules.required, Reviews: rules.reviews, ReadAt: result.started,
+	out.Rules = &mergewindow.GitHubReadinessRules{Ref: ref, Required: rules.required, Reviews: rules.reviews, ReadAt: result.started, PolicyAt: result.policyAt,
 		Checks: mergewindow.BranchRules{Read: true, CheckApps: rules.checkApps, MergeQueue: rules.mergeQueue}}
 	out.HeadChecks = r.windowReadinessChecks(ctx, repo.windowRepo, cost, p.ReadinessHead, p.Head, rules.required)
 	if mergeMatches {
