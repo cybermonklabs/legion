@@ -33,10 +33,11 @@ import { createDoc, type EditorHandle } from "../doc/editor";
 import { EDITOR_BOXES } from "../doc/editor-attributes";
 import { DocumentRuntime } from "../doc/runtime";
 import { compiledBlockSchema } from "../doc/schema";
-import { editorMarkdownPaint, MarkdownBody } from "../refs/MarkdownBody";
+import { MarkdownBody, markFirstTextBlock } from "../refs/MarkdownBody";
 import { ReadTogether } from "../refs/reference-reads-together";
 import { watchPicturePath } from "../refs/reference-target";
-import { WHOLE_TEXT } from "../refs/task-comments";
+import { drawnTree, WHOLE_TEXT } from "../refs/task-comments";
+import type { PaintMarkdown } from "../refs/useRenderedMarkdown";
 import {
   answered,
   arrival,
@@ -56,35 +57,47 @@ const DESCRIPTION_BOX = dispatchWritingBox("priority-description", "priority-des
 const NOT_MARKDOWN =
   "Dispatch cannot read this description as markdown, so it cannot be edited on this page.";
 
-/** Draw the titles the description read already holds, before its editor is built. Insert
- *  the editor's own title links after the body removes ordinary Dispatch links. */
-function descriptionPaint(titles: ReferenceTitles | undefined) {
-  return editorMarkdownPaint((tree, { renderSpec, serializer }, beforeAttach) => {
+/** Give the stand-in the editor's boxes so the editor can take its place at the same height. */
+function editorBoxes(body: ReactNode): ReactNode {
+  return (
+    <div className={EDITOR_BOXES.root}>
+      <div className={EDITOR_BOXES.container}>{body}</div>
+    </div>
+  );
+}
+
+/** Draw the visible tree as the editor does. Add seeded title links after the body removes
+ *  ordinary Dispatch links, and attach and mark the text before the browser paints. */
+function descriptionPaint(titles: ReferenceTitles | undefined): PaintMarkdown {
+  return (element, parsed, { renderSpec, serializer }, taskComments, beforeAttach) => {
+    const tree = drawnTree(parsed, taskComments);
+    let fragment: DocumentFragment;
     if (titles === undefined) {
-      const fragment = document.createDocumentFragment();
+      fragment = document.createDocumentFragment();
       serializer.serializeFragment(tree.content, undefined, fragment);
       beforeAttach?.(fragment);
-      return fragment;
-    }
-    const slots: [HTMLElement, EditorReferenceTarget][] = [];
-    const fragment = serializeWithTitles(
-      tree,
-      serializer,
-      renderSpec,
-      titles,
-      document,
-      (target) => {
-        const slot = document.createElement("span");
-        slots.push([slot, target]);
-        return slot;
+    } else {
+      const slots: [HTMLElement, EditorReferenceTarget][] = [];
+      fragment = serializeWithTitles(
+        tree,
+        serializer,
+        renderSpec,
+        titles,
+        document,
+        (target) => {
+          const slot = document.createElement("span");
+          slots.push([slot, target]);
+          return slot;
+        }
+      );
+      beforeAttach?.(fragment);
+      for (const [slot, target] of slots) {
+        slot.replaceWith(drawReferenceTitle(document, target, titles.statusMark));
       }
-    );
-    beforeAttach?.(fragment);
-    for (const [slot, target] of slots) {
-      slot.replaceWith(drawReferenceTitle(document, target, titles.statusMark));
     }
-    return fragment;
-  });
+    element.replaceChildren(fragment);
+    markFirstTextBlock(element, element.getAttribute("elementtiming"));
+  };
 }
 
 /** The editor a description is drawn in, and where it stands against the server's text
@@ -451,7 +464,15 @@ export function PriorityDescription({
   // The titles the read answered for the references the description cites, drawn before the
   // editor is built and over it alike.
   const seed = useMemo(() => referenceSeed(references), [references]);
-  const initialPaint = useMemo(() => descriptionPaint(seed?.titles), [seed?.titles]);
+  const titles = seed?.titles;
+  const standIn = useMemo(
+    () => ({
+      className: EDITOR_BOXES.view,
+      paint: descriptionPaint(titles),
+      wrap: editorBoxes,
+    }),
+    [titles]
+  );
   const failed = failure?.text === description ? failure.reason : undefined;
   // A reader who may not write it has nothing to read in an empty editor.
   const drawn = failed === undefined && (canWrite || !none);
@@ -671,18 +692,14 @@ export function PriorityDescription({
             // No text: the empty editor's own three boxes, which its stylesheet holds at the
             // editor's least height, as the empty editor will stand once it is built. The renderer
             // draws an empty text 16 px taller than the empty editor stands.
-            <div className={EDITOR_BOXES.root}>
-              <div className={EDITOR_BOXES.container}>
-                <div className={EDITOR_BOXES.view} />
-              </div>
-            </div>
+            editorBoxes(<div className={EDITOR_BOXES.view} />)
           ) : (
             // The server's text as the editor will draw it, until the editor is built here
             // (`priority-description`): each reference the read answered as the title the editor
             // draws over it, and each other as its words, as the editor draws one until its title
             // is read, so no reference is read for this.
             <MarkdownBody
-              editorPaint={initialPaint}
+              editor={standIn}
               markdown={description}
               resolveReferences={false}
               surface="priority-description"

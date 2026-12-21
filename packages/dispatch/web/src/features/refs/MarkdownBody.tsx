@@ -4,7 +4,6 @@ import { type ReactNode, useCallback, useRef } from "react";
 
 import type { DisplayTree } from "../../api/types";
 import { useNamedScrollers } from "../../components/scroll-box-names";
-import { EDITOR_BOXES } from "../doc/editor-attributes";
 import { type MarkdownEngine, markdownClassName, type SoftBreaks } from "./markdown-engine";
 import { paintInlineMarkdown } from "./paint-inline-markdown";
 import { nodeCount, type SliceYield } from "./reconcile-markdown";
@@ -37,7 +36,7 @@ export function finishBlock(element: HTMLElement): void {
 
 // Chromium reports text paint for a layout container, not every ancestor of the text.
 // Use the first rendered Markdown block as well as the root (plain-text fallback).
-function markFirstTextBlock(root: HTMLElement, marker: string | null): void {
+export function markFirstTextBlock(root: HTMLElement, marker: string | null): void {
   if (marker !== null) {
     root.querySelector("p, li, pre, h1, h2, h3, h4, h5, h6")?.setAttribute("elementtiming", marker);
   }
@@ -52,22 +51,6 @@ const paintBlock: PaintMarkdown = (element, parsed, { serializer }, taskComments
   finishBlock(element);
   markFirstTextBlock(element, element.getAttribute("elementtiming"));
 };
-
-/** Build a whole editor-shaped paint without unwrapping tight lists or drawing task boxes.
- *  The caller serializes the visible tree and runs `beforeAttach` before adding any editor-only
- *  links; this body owns attachment and the first-text timing mark. */
-export function editorMarkdownPaint(
-  serialize: (
-    tree: ProseMirrorNode,
-    engine: Parameters<PaintMarkdown>[2],
-    beforeAttach: BeforeMarkdownAttach | undefined
-  ) => DocumentFragment
-): PaintMarkdown {
-  return (element, parsed, engine, taskComments, beforeAttach) => {
-    element.replaceChildren(serialize(drawnTree(parsed, taskComments), engine, beforeAttach));
-    markFirstTextBlock(element, element.getAttribute("elementtiming"));
-  };
-}
 
 /**
  * One node into `parent`, yielding where the work can be cut: a node holding several block
@@ -252,8 +235,15 @@ type MarkdownBodyProps = {
    *  block, a heading cut from a decision - in which a leading U+FEFF is its first character. */
   wholeText?: boolean;
 } & (
-  | { variant: "editor"; editorPaint: PaintMarkdown }
-  | { variant?: "block" | "inline"; editorPaint?: never }
+  | {
+      variant: "editor";
+      editor: {
+        className: string;
+        paint: PaintMarkdown;
+        wrap: (body: ReactNode) => ReactNode;
+      };
+    }
+  | { variant?: "block" | "inline"; editor?: never }
 );
 
 /**
@@ -324,7 +314,7 @@ export function MarkdownBody(props: MarkdownBodyProps): ReactNode {
 /** The body as a host that draws markup draws it: painted, with its references linked where the
  *  host links them, and the card under a body that is one reference and nothing else. */
 function PaintedBody({
-  editorPaint,
+  editor,
   elementTiming,
   markdown,
   namesScrollers = true,
@@ -374,7 +364,7 @@ function PaintedBody({
     inline ? inlineRoot : blockRoot,
     markdown,
     tree,
-    inline ? paintInlineMarkdown : (editorPaint ?? paintBlock),
+    inline ? paintInlineMarkdown : (editor?.paint ?? paintBlock),
     {
       decorate: !inline && preservePaintedNodes ? markPreservedBlock : undefined,
       pictures: inline ? "inline" : "block",
@@ -410,35 +400,23 @@ function PaintedBody({
       </span>
     );
   }
-  if (asEditor) {
-    // The editor draws no card under its document, so the body that stands in for it draws none.
-    return (
-      <div className={EDITOR_BOXES.root}>
-        <div className={EDITOR_BOXES.container}>
-          <div
-            className={EDITOR_BOXES.view}
-            data-markdown-fallback={isFallback || undefined}
-            data-markdown-pending={isPending || undefined}
-            {...{ elementtiming: elementTiming }}
-            ref={blockRoot}
-          >
-            {links}
-          </div>
-        </div>
-      </div>
-    );
+  const block = (
+    <div
+      className={editor?.className ?? `${markdownClassName} max-w-none`}
+      data-markdown-fallback={isFallback || undefined}
+      data-markdown-pending={isPending || undefined}
+      {...{ elementtiming: elementTiming }}
+      ref={blockRoot}
+    >
+      {links}
+    </div>
+  );
+  if (editor !== undefined) {
+    return editor.wrap(block);
   }
   return (
     <>
-      <div
-        className={`${markdownClassName} max-w-none`}
-        data-markdown-fallback={isFallback || undefined}
-        data-markdown-pending={isPending || undefined}
-        {...{ elementtiming: elementTiming }}
-        ref={blockRoot}
-      >
-        {links}
-      </div>
+      {block}
       {/* A card is a link, so a body inside a link or a button draws none: there is nothing for
           the card to be. One line of a card has no room for one either, which is why the
           `inline` variant above ends there. The cards are read from the readings this body was
