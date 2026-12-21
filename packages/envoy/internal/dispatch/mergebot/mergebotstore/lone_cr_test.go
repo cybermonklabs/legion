@@ -118,7 +118,7 @@ func TestRefuseMergeTakesARefusalThatDiffersOnlyInALoneCR(t *testing.T) {
 				t.Fatal(err)
 			}
 			for range 2 {
-				if err := s.RefuseMerge(t.Context(), id, row.retry); err != nil {
+				if err := s.RefuseMerge(t.Context(), id, mergebot.RefusedByGitHub, row.retry); err != nil {
 					t.Fatalf("RefuseMerge(%q) over %q = %v; want it recorded", row.retry, row.stored, err)
 				}
 				var refused string
@@ -129,7 +129,7 @@ func TestRefuseMergeTakesARefusalThatDiffersOnlyInALoneCR(t *testing.T) {
 					t.Fatalf("refused_reason = %q after RefuseMerge(%q) over %q, want %q", refused, row.retry, row.stored, withLF)
 				}
 			}
-			if err := s.RefuseMerge(t.Context(), id, "status 405: Pull Request is not mergeable"); err == nil {
+			if err := s.RefuseMerge(t.Context(), id, mergebot.RefusedByGitHub, "status 405: Pull Request is not mergeable"); err == nil {
 				t.Fatalf("another refusal was recorded over %q", withLF)
 			}
 		})
