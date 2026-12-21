@@ -62,9 +62,9 @@ type retroHold struct {
 }
 
 // holdsStart says whether the move that put t at its place holds the start there rather than
-// entering it, and makes that hold; reason is the move's reason and ended its notice of the step it
-// ended. A task that enters its retro enters a new run of it, whose holds its owner has not been
-// told yet.
+// entering it, and makes that hold; carried and reason are the report and the reason the move
+// would start the step with, and ended is the move's notice of the step it ended. A task that
+// enters its retro enters a new run of it, whose holds its owner has not been told yet.
 func (st *stepping) holdsStart(t Task, movedBack bool, carried Handoff, reason string, ended Notice) bool {
 	ti, _ := taskIndex(st.s.Tasks, t.ID)
 	if hold, ok := retroHoldOf(st.s, t); ok {
@@ -188,7 +188,7 @@ func (st *stepping) awaitChildren(ti int, t Task, movedBack bool, carried Handof
 		}
 	}
 	st.emit(Effect{Kind: EffectAwaitChildren, Owe: Owe{Claim: claimOf(st.s, t, t.At), Role: step.Role, Task: t.ID, Place: t.At,
-		Phase: step.Phase, MovedBack: movedBack, Report: carried, Reason: reason}, Notice: Notice{Why: cause}})
+		Phase: step.Phase, MovedBack: movedBack, Report: carried, Reason: reason, GroupReports: st.carry}, Notice: Notice{Why: cause}})
 	st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: s.Owner, Kind: NoticeAwaitingChildren, Task: t.ID, Place: t.At,
 		Role: Architect, Phase: from, Summary: carried.Summary, Verdict: carried.Verdict,
 		Why: awaitingChildrenWords(s.Issue, t, cause, s.OpenChildren)}})

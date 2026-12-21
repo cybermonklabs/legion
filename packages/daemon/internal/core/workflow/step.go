@@ -43,11 +43,15 @@ func Step(s State, e Event) (State, []Effect) {
 }
 
 // stepping is one step under way: the state it writes, the effects it has emitted, each with the id
-// it minted from the state, and the time of its event.
+// it minted from the state, and the time of its event. group is the report of a member of a group
+// under way, whose moves the group takes in place of making (moveOn, returnWork); carry is the
+// report of each member of a group the move under way carries (Owe.GroupReports).
 type stepping struct {
 	s       State
 	effects []Effect
 	at      core.Time
+	group   *groupTake
+	carry   []GroupReport
 }
 
 func (st *stepping) emit(e Effect) core.EffectID {
@@ -71,8 +75,49 @@ func (st *stepping) spend(r Report) {
 	st.s.Applied = putApplied(st.s.Applied, Applied{Key: r.Key, Report: r.Body})
 }
 
+// report applies r. A report of a member of a group (reportMember) is read at the member's own
+// place (memberView), and the group takes what it came to (afterMemberReport), while the member
+// stands (memberStanding). A member's report while its task waits (its group's decision held the
+// task at the gate, or for its children) serves no run: the settle after the decision ended every
+// member's run, though the member's claim still names that run's generation (lateMember).
 func report(s State, at core.Time, r Report) (State, []Effect) {
+	ti, member := reportMember(s, r)
 	st := &stepping{s: s, at: at}
+	if member != 0 && !memberStanding(s.Tasks[ti], member) {
+		st.lateMember(s, r, ti)
+		return st.s, st.effects
+	}
+	var first int64
+	if member != 0 {
+		first = s.Tasks[ti].At
+		s.Tasks = putTask(s.Tasks, ti, memberView(s.Tasks[ti], member))
+		st.s = s
+		st.group = &groupTake{place: member}
+	}
+	st.reportOn(s, at, r)
+	if member != 0 {
+		st.afterMemberReport(ti, first)
+	}
+	return st.s, st.effects
+}
+
+// lateMember answers r, the report of a member of the group of the task at ti, which waits: rule 1
+// (a negative step to return to) and the checks of its generation (rules 3 and 4) as reportOn
+// answers them. Else no member's run of that group stands, since its group's decision ended the
+// step's run: the report is refused HANDOFF_NO_RUN, unspent, in words that tell its agent to end
+// its turn (lateMemberRefusedWords), so no taken report, step to return to, row or spent key
+// changes.
+func (st *stepping) lateMember(s State, r Report, ti int) {
+	t := s.Tasks[ti]
+	switch {
+	case r.ReturnTo < 0, r.Serving == 0, r.Serving != s.Generation || r.Generation != s.Generation:
+		st.reportOn(s, st.at, r)
+	default:
+		st.refuse(409, "HANDOFF_NO_RUN", lateMemberRefusedWords(s.Issue, t.ID, r.Role))
+	}
+}
+
+func (st *stepping) reportOn(s State, at core.Time, r Report) (State, []Effect) {
 	if r.ReturnTo < 0 {
 		return st.refuse(400, "INVALID_RETURN_TO", invalidReturnToWords(r.ReturnTo))
 	}
@@ -90,7 +135,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	if r.Role == Architect {
 		return st.refuseSpent(r, "ACCEPTANCE_IS_SIGN_OFF", signOffWords(s.Issue))
 	}
-	site, found := ReportSiteOf(s, r)
+	site, found := reportSite(s, r, false)
 	if !found {
 		return st.refuseSpent(r, "HANDOFF_NOT_CURRENT_PHASE", noStepOfPlanWords(r.Role, s.Issue))
 	}
@@ -123,7 +168,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		}
 		word, _ := handoffOf(stands)
 		if clause := behindClause(word != "", r.Commit, s.PullRequest.Head, entry.MovedBack); clause != "" {
-			if runsFreeAt(s.Tasks, entry.Task, entry.Place) {
+			if runsFreeAt(s, entry.Task, entry.Place) {
 				step, _ := stepAt(t, entry.Place)
 				owe := Owe{Claim: r.Claim, Role: entry.Role, Task: entry.Task, Place: entry.Place, Phase: step.Phase, Entry: entry.Entry, MovedBack: entry.MovedBack}
 				if owes(s.Owed, r.Claim, entry) {
@@ -213,7 +258,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 			st.emit(Effect{Kind: EffectReportStep, Step: StepRecord{Task: entry.Task, Place: entry.Place, Role: r.Role, Claim: row.Claim,
 				Entry: entry.Entry, Record: row.Record}})
 		}
-		st.settleAttestations()
+		st.settleReport()
 		return st.s, st.effects
 	}
 	if !takes {
@@ -228,7 +273,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 			st.emit(Effect{Kind: EffectReportStep, Step: StepRecord{Task: entry.Task, Place: entry.Place, Role: r.Role, Claim: row.Claim,
 				Entry: entry.Entry, Record: row.Record}})
 		}
-		st.settleAttestations()
+		st.settleReport()
 		return st.s, st.effects
 	}
 	ended, worked := endingOf(s, t, stands, row, entry)
@@ -263,7 +308,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	if deferred {
 		st.emit(Effect{Kind: EffectReadMergeState, Read: PullRequestKey{Repo: pr.Repo, Number: pr.Number}})
 	}
-	st.settleAttestations()
+	st.settleReport()
 	return st.s, st.effects
 }
 
@@ -293,6 +338,10 @@ func endingOf(s State, t Task, stands Phase, row Row, entry Run) (Notice, StepRe
 // owed to it there is mooted, no longer wanted, before the move writes it, so no obligation
 // outlives its task's standing.
 func (st *stepping) moveOn(ti int, carried Handoff, ended Notice, worked StepRecord) {
+	if st.group != nil {
+		st.group.reported = true
+		return
+	}
 	if worked.Result == "" {
 		worked.Result = ResultPassed
 	}
@@ -331,6 +380,10 @@ func (st *stepping) moveOn(ti int, carried Handoff, ended Notice, worked StepRec
 // longer wanted; a return to its own place, the step run again, leaves nothing, and its entry
 // withdraws the start owed there as any entry does.
 func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason string, ended Notice, worked StepRecord) {
+	if g := st.group; g != nil {
+		g.reported, g.failed, g.returnTo, g.reason = true, true, returnTo, reason
+		return
+	}
 	waited := st.s.Tasks[ti].Wait == WaitAttestation
 	if st.returnAttested(ti, carried) {
 		if !waited {
@@ -395,6 +448,10 @@ func (st *stepping) enterFresh(t Task, movedBack bool, carried Handoff, reason s
 	// result for the busy wait and the ready entry below, rather than the task the move passed in.
 	ti, _ := taskIndex(st.s.Tasks, t.ID)
 	t = st.s.Tasks[ti]
+	if grouped(t) && isStepPlace(t, t.At) {
+		st.enterGroup(t, movedBack, carried, reason, ended, fresh)
+		return
+	}
 	step := t.Line[t.At-1]
 	claim := claimOf(st.s, t, t.At)
 	if step.Phase == Accepting {
@@ -407,19 +464,22 @@ func (st *stepping) enterFresh(t Task, movedBack bool, carried Handoff, reason s
 			st.s.Rows = putRow(st.s.Rows, row)
 		}
 		st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At && o.Role == step.Role }, core.EntrySuperseded)
-		st.waitAgent(t, step, Owe{Claim: claim, MovedBack: movedBack, Report: carried, Reason: reason, Fresh: fresh}, st.at)
+		st.waitAgent(t, step, Owe{Claim: claim, MovedBack: movedBack, Report: carried, Reason: reason, Fresh: fresh, GroupReports: st.carry}, st.at)
 		st.tellEnded(ended)
 		return
 	}
 	st.enterReady(t, step, claim, movedBack, carried, reason, ended, false, FailedInput{}, fresh)
 }
 
-// enterReady raises the entry only after the start's holds and agent wait have cleared. fresh is the
-// Fresh of the held start a release owes (agentAvailable, awaitAgent): a start held fresh is owed
-// fresh; every move's own entry passes false.
+// enterReady raises the entry after its holds and waits clear. The group member's entry withdraws
+// its own earlier waits only. A released fresh start keeps Fresh.
 func (st *stepping) enterReady(t Task, step LineStep, claim string, movedBack bool, carried Handoff, reason string, ended Notice, fromAgent bool, failed FailedInput, fresh bool) {
 	if !fromAgent {
-		st.mootAgentTask(t.ID, core.EntrySuperseded)
+		if grouped(t) {
+			st.mootAgentMember(t.ID, t.At, core.EntrySuperseded)
+		} else {
+			st.mootAgentTask(t.ID, core.EntrySuperseded)
+		}
 	}
 	if !fromAgent {
 		if row, stands := enteredRow(st.s, t, step); stands {
@@ -442,12 +502,16 @@ func (st *stepping) enterReady(t Task, step LineStep, claim string, movedBack bo
 		return
 	}
 	entry := max(highestEntry(st.s.Runs, step.Role), roleEntry(st.s.Entries, step.Role)) + 1
-	st.s.Runs = putRun(st.s.Runs, Run{Task: t.ID, Place: t.At, Role: step.Role, Claim: claim, Entry: entry, MovedBack: movedBack, Given: true})
+	run := Run{Task: t.ID, Place: t.At, Role: step.Role, Claim: claim, Entry: entry, MovedBack: movedBack, Given: true}
+	if grouped(t) {
+		run.StartHead = carried.Head
+	}
+	st.s.Runs = putRun(st.s.Runs, run)
 	if step.Role == Reviewer {
 		st.s.Linked = withoutLinkedDecisions(st.s.Linked)
 	}
 	st.owe(EffectOweTask, Owe{Claim: claim, Role: step.Role, Task: t.ID, Place: t.At, Phase: step.Phase, Entry: entry,
-		MovedBack: movedBack, Report: carried, Reason: reason, Failed: failed, FromAgentWait: fromAgent, Fresh: fresh})
+		MovedBack: movedBack, Report: carried, Reason: reason, Failed: failed, FromAgentWait: fromAgent, Fresh: fresh, GroupReports: st.carry})
 	st.rememberRunningAgent(t, step, claim)
 	st.tellEnded(ended)
 	if step.Phase == Merging && onMainByOwnPullRequest(t) {
@@ -468,9 +532,8 @@ const EffectAwaitAgent EffectKind = "await_agent"
 // agentBusyUnder says whether the step of t at its place waits for the agent identity rather than
 // starts (the engine's waitForAgent): a claim of it works the step of another task, running there
 // with no wait, or another task already waits for it. A task with no plan rows, a merge and a step
-// its owner works reserve no agent (stepAgentsAt). It reads the one step at the task's place: no
-// plan the daemon registers runs two steps together (plan.Refusals refuses every join), and the
-// pull request that turns joins back on gives this read the join's steps first.
+// its owner works reserve no agent (stepAgentsAt). The members of t's own group are not another
+// task: a member's busy read adds them (memberBusy, groupAgentRunning).
 func agentBusyUnder(s State, t Task, step LineStep, claim string, identity agentIdentity) bool {
 	if t.ID == "" || claim == "" || step.Phase == Merging || step.Owner {
 		return false
@@ -818,10 +881,8 @@ func reportedRun(s State, r Report) (Run, bool) {
 
 // ActivePlace says the place of task's line is one of t's active places, where t's current runs
 // stand (rule 9a): today t's own place on t's own line, the one place a task stands at, and never a
-// place off its line (0). It is rule 9a's one reading of where t stands: ReportPlaced reads every
-// place through it, t's own place, the report's role's and the report's run's, and runsStep reads
-// the place it admitted, so a task that stands at several places at once widens this function
-// alone. A wait for the agent is the task's own (Task.Wait), not its step's.
+// place off its line (0). A group's report reads its active member as the task's place, so a
+// different member's run does not stand in for it.
 func ActivePlace(t Task, task string, place int64) bool {
 	return task == t.ID && place >= 1 && place == t.At
 }
@@ -872,7 +933,7 @@ func StepStands(p ReportPlace, superseding, entry int64) bool {
 func reportPlaced(s State, t Task, place int64, r Report) bool {
 	step, ok := stepAt(t, place)
 	run, found := reportedRun(s, r)
-	return ReportPlaced(ReportPlace{Task: t, Place: place, RunsStep: !ok || runsStep(s, t, place, step),
+	return ReportPlaced(ReportPlace{Task: t, Place: place, RunsStep: !ok || runsStep(s, t, place, step) && !heldStartAt(s, t.ID, place),
 		Own: found && run.Role == r.Role, RunTask: run.Task, RunPlace: run.Place})
 }
 
@@ -893,11 +954,20 @@ type ReportSite struct {
 // (roleEntryRun). It is false where no task of s is r's. The workflow core's adapter reads a report
 // the step applied on the same site.
 func ReportSiteOf(s State, r Report) (ReportSite, bool) {
+	return reportSite(s, r, true)
+}
+
+func reportSite(s State, r Report, projectMember bool) (ReportSite, bool) {
 	ti, found := taskIndex(s.Tasks, scopeTask(s, r))
 	if !found {
 		return ReportSite{}, false
 	}
 	t := s.Tasks[ti]
+	if projectMember && t.State == TaskRunning && grouped(t) {
+		if member := groupMember(t, r.Role); memberStanding(t, member) {
+			t = memberView(t, member)
+		}
+	}
 	place := rolePlace(t, r.Role)
 	row := rowAt(s.Rows, t.ID, place, r.Role)
 	entry, ran := entryRun(s.Runs, t.ID, place, r.Role)
@@ -1022,10 +1092,21 @@ func scopeTask(s State, r Report) string {
 
 // runsFreeAt reports whether the task id runs at place and waits for nothing: the one case where a
 // report behind its role's entry sends that entry again (rule 8c). A task in any wait gets the
-// refusal alone, and the release of its wait owes a fresh entry.
-func runsFreeAt(tasks []Task, id string, place int64) bool {
-	i, ok := taskIndex(tasks, id)
-	return ok && tasks[i].State == TaskRunning && tasks[i].Wait == "" && tasks[i].At == place
+// refusal alone, and the release of its wait owes a fresh entry. A group's first member whose start
+// waits in the agent queue is in a wait although its task waits for nothing (waitMember): a valid
+// held start of the task at place counts as a wait.
+func runsFreeAt(s State, id string, place int64) bool {
+	i, ok := taskIndex(s.Tasks, id)
+	if !ok || s.Tasks[i].State != TaskRunning || s.Tasks[i].Wait != "" || s.Tasks[i].At != place {
+		return false
+	}
+	return !heldStartAt(s, id, place)
+}
+
+func heldStartAt(s State, id string, place int64) bool {
+	return slices.ContainsFunc(s.AgentWaiters, func(w AgentWaiter) bool {
+		return w.Task == id && w.Place == place && invalidAgentWait(s, w) == ""
+	})
 }
 
 func taskIndex(tasks []Task, id string) (int, bool) {

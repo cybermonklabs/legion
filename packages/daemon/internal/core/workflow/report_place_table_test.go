@@ -311,3 +311,46 @@ func TestReportPlaceNamesTheRetroItRefusesAt(t *testing.T) {
 		t.Fatalf("the refusal left the state\n%s\nwant it as it was but for its effect id\n%s", encoded(got), encoded(whole))
 	}
 }
+
+func TestReportPlaceReadsTheJoinedMembersOwnRunAndWait(t *testing.T) {
+	t.Parallel()
+	line := []LineStep{
+		{Phase: StepPhase, Role: "next", Claim: rpNext},
+		{Phase: StepPhase, Role: "other", Claim: rpOther},
+		{Phase: StepPhase, Role: "next", Claim: rpNext, Together: true},
+	}
+	r := olReport("next-pass", rpNext, "next", "a", 1, VerdictPass, "next on a", 0)
+	for _, tc := range []struct {
+		name             string
+		place            int64
+		waiting, refused bool
+	}{
+		{"own current member", 3, false, false},
+		{"run of the earlier step", 1, false, true},
+		{"member waiting for its agent", 3, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			start := rpState(line, 2, false, olRun("a", tc.place, "next", rpNext, 1))
+			if tc.waiting {
+				start.AgentWaiters = []AgentWaiter{{Task: "a", Role: "next", Claim: rpNext, Place: 3, Generation: start.Generation}}
+			}
+			site, found := ReportSiteOf(start, r)
+			if !found || site.Place != 3 {
+				t.Fatalf("report site = %+v, found %v; want the member at place 3", site, found)
+			}
+			got, effects := Step(start, NewReport(200, r))
+			if tc.refused {
+				if len(effects) != 1 || effects[0].Kind != EffectRefuse || effects[0].Refuse.Code != "HANDOFF_NOT_CURRENT_STEP" {
+					t.Fatalf("effects = %s; want only HANDOFF_NOT_CURRENT_STEP", encoded(effects))
+				}
+				if want := with(start, func(s *State) { s.LastEffect++ }); !reflect.DeepEqual(got, want) {
+					t.Fatalf("refusal changed the work: state = %s", encoded(got))
+				}
+				return
+			}
+			if !reflect.DeepEqual(got.Tasks[0].GroupTaken, []int64{3}) {
+				t.Fatalf("group took %v, want its member at place 3; effects = %s", got.Tasks[0].GroupTaken, encoded(effects))
+			}
+		})
+	}
+}

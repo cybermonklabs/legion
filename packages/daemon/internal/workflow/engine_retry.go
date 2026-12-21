@@ -500,11 +500,22 @@ func (e *Engine) retryPhaseAs(ctx context.Context, tx pgx.Tx, s TaskScope, role 
 			stuck = ": " + r.reason
 		}
 	}
-	// Retry each unreported step. Only the reviewer's task includes the reason its round is stuck.
+	// Leave a joined step that waits for its agent to the core. A retry here must not start it twice.
 	for _, step := range s.stepsToStart() {
 		stepRole := role
 		if s.walk.joins() {
 			stepRole = step.walk.endingRole(step.walk.placePhase())
+		}
+		if s.walk.joins() {
+			held, err := e.coreEvents.Held(ctx, tx, step.issue.Key, step.walk.Task, step.walk.Place)
+			if err != nil {
+				return "", err
+			}
+			if held {
+				e.logOnCommit(ctx, "workflow: a joined step's start waits for its agent, and the retry leaves it to the core", "issue", step.issue.Key,
+					"task", step.walk.Task, "place", placeWords(step.walk.Place), "role", stepRole)
+				continue
+			}
 		}
 		why := reason
 		if stepRole == claim.RoleReviewer {

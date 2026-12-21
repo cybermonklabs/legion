@@ -440,9 +440,9 @@ type ProjectSettings struct {
 	// DefaultSteps is `default_steps` as the file writes it (plan.Written): the steps a task runs
 	// when its plan block names neither steps nor a sub-owner, and the steps of the one task of an
 	// issue whose owner gives no plan or whose experiment's group takes none. It is what the project
-	// runs by default (config.Project.RunsByDefault), so a project that names none shows today's
-	// serial line up to the owner's acceptance, rather than no step. plan.Written can render a
-	// stored join with `+`, but this release's configuration loader refuses public joined defaults.
+	// runs by default (config.Project.RunsByDefault), so a project that names none shows the default
+	// line up to the owner's acceptance, the tester and the reviewer joined with `+`, rather than no
+	// step.
 	DefaultSteps []string `json:"default_steps"`
 	// Deploys is `projects.<KEY>.deploys`, reported while the loader still accepts the key and
 	// reads nothing from it (config's readProject, which warns a project that sets it): no

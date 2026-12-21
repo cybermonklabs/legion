@@ -1,7 +1,5 @@
 package plan
 
-import "strings"
-
 // Words is steps one word each, in order, each its own word `role` or `role:key` (Step.String)
 // with no JoinMark, so the word of the step at place n (from 1) is the answer's n-1: what a reader
 // that names each step by its place reads (the workflow's text of a step), and the steps of a
@@ -60,37 +58,4 @@ func JoinStart(at int, together func(place int) bool) int {
 		start--
 	}
 	return start
-}
-
-// joins is each join of steps, a run of two or more steps each but the first of which runs
-// together with the step before it (Step.Together), in step order: the part of steps it is and the
-// place (from 1) of its first step. Each join reaches as JoinEnd says.
-func joins(steps []Step) []join {
-	var found []join
-	together := func(place int) bool { return steps[place-1].Together }
-	for first := 1; first <= len(steps); {
-		last := JoinEnd(len(steps), first, together)
-		if last > first {
-			found = append(found, join{steps: steps[first-1 : last], at: first})
-		}
-		first = last + 1
-	}
-	return found
-}
-
-// join is one join of a task's steps (joins).
-type join struct {
-	steps []Step
-	at    int
-}
-
-// word is the join as the plan writes it, one word (Written), built only for a reason that names
-// it, so a plan of many joins builds no word for a cause past the bound of its kind.
-func (j join) word() string {
-	return strings.Join(Words(j.steps), JoinMark)
-}
-
-// last is the place (from 1) of the join's last step.
-func (j join) last() int {
-	return j.at + len(j.steps) - 1
 }
