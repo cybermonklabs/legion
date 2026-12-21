@@ -2512,7 +2512,7 @@ tools/bazelci/cmd/bazel-cache and the stable-proof evaluator read it; a run give
 once in one action keeps the last run's report.
 
 After the run, each of the two wrappers checks the target's row count with
-`bun e2e/tools/blob-rows.ts shard <lane>-shard-<n>` or `bun e2e/tools/blob-rows.ts alone <project>`,
+`bun e2e/tools/blob-rows.ts shard full-shard-<n>` or `bun e2e/tools/blob-rows.ts alone <project>`,
 run from this package.
 It fails the target when the blob report of this attempt is missing (or, for a shard target, its row
 lists), and when the blob report holds another number of rows than the list reporter printed.

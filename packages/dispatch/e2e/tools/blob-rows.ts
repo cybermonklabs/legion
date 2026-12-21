@@ -1,4 +1,4 @@
-/** `bun e2e/tools/blob-rows.ts shard <lane>-shard-<n>` or `bun e2e/tools/blob-rows.ts alone <project>`,
+/** `bun e2e/tools/blob-rows.ts shard full-shard-<n>` or `bun e2e/tools/blob-rows.ts alone <project>`,
  *  from packages/dispatch: the row-count check of one Dispatch browser target.
  *
  * Who runs it: .github/scripts/dispatch-browser-shard-suite.sh for a shard target, and
@@ -25,7 +25,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 
-const usage = "usage: bun e2e/tools/blob-rows.ts shard <lane>-shard-<n> | alone <project>";
+const usage = "usage: bun e2e/tools/blob-rows.ts shard full-shard-<n> | alone <project>";
 
 class Fault extends Error {}
 
