@@ -21,10 +21,10 @@ const HELP_WORDS =
  * Expects `field`, a box where a person writes, to be described by no help text, and `area`, an
  * element that holds it, to hold no help text and no help control. The area's text is read one
  * text node at a time, shown or visually hidden, so words of two elements side by side stay two
- * words, with each element's `alt`, `aria-description`, `aria-label`, `placeholder` and `title`,
- * what its `aria-describedby` and `aria-labelledby` point to, whether drawn or not, and every
- * element's accessible name and role as the browser computes them. `state` names the moment the
- * row reads it in each failure.
+ * words; each element's attributes that carry words to a reader or a screen reader are read, and
+ * what an attribute points to by id is read whether it is drawn or not; and every element's
+ * accessible name and role, as the browser computes them, are read too. `state` names the moment
+ * the row reads it in each failure.
  */
 export async function expectNoHelpText(field: Locator, area: Locator, state: string) {
   for (const words of [KEY_NAMES, HELP_WORDS]) {
@@ -39,10 +39,20 @@ export async function expectNoHelpText(field: Locator, area: Locator, state: str
     const walker = owner.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     while (walker.nextNode()) texts.push(walker.currentNode.textContent ?? "");
     for (const element of [root, ...root.querySelectorAll("*")]) {
-      for (const name of ["alt", "aria-description", "aria-label", "placeholder", "title"]) {
+      for (const name of [
+        "alt",
+        "aria-description",
+        "aria-keyshortcuts",
+        "aria-label",
+        "aria-placeholder",
+        "aria-roledescription",
+        "data-placeholder",
+        "placeholder",
+        "title",
+      ]) {
         texts.push(element.getAttribute(name) ?? "");
       }
-      for (const name of ["aria-describedby", "aria-labelledby"]) {
+      for (const name of ["aria-describedby", "aria-details", "aria-labelledby"]) {
         for (const id of (element.getAttribute(name) ?? "").split(/\s+/u)) {
           if (id !== "") texts.push(owner.getElementById(id)?.textContent ?? "");
         }
