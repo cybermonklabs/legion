@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"runtime"
 	"testing"
 	"time"
 
@@ -15,13 +16,13 @@ import (
 
 // settleStartGuard is the core's door with each SettleStart checked before it goes through: one the
 // engine raises for a place its task does not stand at must find a start the core owes or holds
-// there (an open obligation of that task and place, core_live_obligations). offPlace counts those it
-// checked, so a run that raised none reads as an empty check, not a pass; bad names each that found
-// none.
+// there (an open obligation of that task and place, core_live_obligations). checked names each it
+// checked with the engine function that raised it, so a run that raised none reads as an empty
+// check, not a pass; bad names each that found none.
 type settleStartGuard struct {
 	CoreEvents
-	offPlace int
-	bad      []string
+	checked []string
+	bad     []string
 }
 
 func (g *settleStartGuard) SettleStart(ctx context.Context, tx pgx.Tx, issue, key, task string, place record.TaskPlace, entry int64, role string) error {
@@ -33,14 +34,20 @@ func (g *settleStartGuard) SettleStart(ctx context.Context, tx pgx.Tx, issue, ke
 		return fmt.Errorf("read where task %s of %s stands: %w", task, issue, err)
 	}
 	if kind != string(place.Kind) || position != place.Position {
-		g.offPlace++
+		// The source is the engine function that called settleStart, two frames up.
+		source := "unknown"
+		if pc, _, _, ok := runtime.Caller(2); ok {
+			source = runtime.FuncForPC(pc).Name()
+		}
+		call := fmt.Sprintf("%s task %s at %s/%d (it stands at %s/%d), from %s", issue, task, place.Kind, place.Position, kind, position, source)
+		g.checked = append(g.checked, call)
 		var open int
 		if err := tx.QueryRow(ctx, `select count(*) from core_live_obligations where core = $1 and issue = $2 and subject like $3`,
 			workflowcore.Name, issue, fmt.Sprintf("%s/%s/%d/%%", issue, task, place.Position)).Scan(&open); err != nil {
 			return fmt.Errorf("read the obligations of task %s of %s at %d: %w", task, issue, place.Position, err)
 		}
 		if open == 0 {
-			g.bad = append(g.bad, fmt.Sprintf("%s task %s at %s/%d (it stands at %s/%d)", issue, task, place.Kind, place.Position, kind, position))
+			g.bad = append(g.bad, call)
 		}
 	}
 	return g.CoreEvents.SettleStart(ctx, tx, issue, key, task, place, entry, role)
@@ -70,7 +77,8 @@ func TestNoSettleStartOffItsTasksPlaceWithoutAStartThere(t *testing.T) {
 	if task := taskOf(t, r.pool, r.engine, key); len(task.Reruns) != 1 {
 		t.Fatalf("premise: task a after the dismissal has reruns %v, want the reviewer's one", task.Reruns)
 	}
-	if guard.offPlace == 0 {
+	t.Logf("SettleStart raised off its task's place: %v", guard.checked)
+	if len(guard.checked) == 0 {
 		t.Fatalf("no SettleStart was raised off its task's place, so the check saw nothing: the rerun's start should be one")
 	}
 	if len(guard.bad) != 0 {
