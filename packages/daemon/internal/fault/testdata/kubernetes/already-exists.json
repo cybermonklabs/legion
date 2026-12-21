@@ -1,0 +1,14 @@
+{
+  "kind": "Status",
+  "apiVersion": "v1",
+  "metadata": {},
+  "status": "Failure",
+  "message": "jobs.batch \"existing-job\" already exists",
+  "reason": "AlreadyExists",
+  "details": {
+    "name": "existing-job",
+    "group": "batch",
+    "kind": "jobs"
+  },
+  "code": 409
+}

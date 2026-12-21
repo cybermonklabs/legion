@@ -129,6 +129,7 @@ go_library(
         "//packages/daemon/internal/xdgstate",
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
+        "//packages/envoy/consumernames",
         "//packages/envoy/listenfd",
         "//packages/envoy/programfile",
         "//packages/envoy/tlstimeout",
@@ -207,6 +208,8 @@ go_test(
         "gh_token_capture_test.go",
         "gh_watch_test.go",
         "git_commit_test.go",
+        "git_fifo_linux_test.go",
+        "git_fifo_other_test.go",
         "git_isolated_test.go",
         "git_isolated_values_test.go",
         "git_test.go",
@@ -278,6 +281,7 @@ go_test(
         "workspace_init_pins_test.go",
         "workspace_init_steps_test.go",
         "workspace_init_test.go",
+        "workspace_init_watchman_test.go",
     ],
     data = glob(["testdata/**"]) + [
         "//:.github/go-release-targets.json",  # keep
@@ -370,6 +374,7 @@ go_test(
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/treelifecycle",
         "//packages/daemon/internal/workflow",
+        "//packages/daemon/internal/workflow/workflowtest",
         "//packages/daemon/internal/workspace",
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
@@ -426,6 +431,14 @@ exports_files(
     ],
 )
 
+# The saved gh help's version, which //.github/scripts:check_gh_version holds to the worker
+# image's gh pin.
+# keep
+exports_files(
+    ["testdata/gh-help/VERSION"],
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
 # Files the tests of other packages read, each named in the data of that test.
 # keep
 filegroup(
@@ -443,6 +456,7 @@ filegroup(
     srcs = glob(["testdata/gh-help/*"]),
     visibility = [
         "//packages/daemon/internal/ghroute:__pkg__",
+        "//packages/daemon/internal/ghtool:__pkg__",
     ],
 )
 

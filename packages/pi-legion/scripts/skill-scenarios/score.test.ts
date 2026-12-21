@@ -1,10 +1,20 @@
 import { beforeAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { baseWithout, UNQUOTED_WORD_REFUSES } from "@legion/pi-shared/test/test-paths";
 import { cleanAncestor, packageCache } from "@legion/test-fixtures/bun-module-root";
-import { memoryRoot, temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { gitBinary } from "@legion/test-fixtures/version-control-tools";
 import { settled } from "@legion/test-fixtures/wait";
 import { type ForwardWorld, readForwardWorld } from "./forward-world";
 import { worldIssueKey } from "./rig-world";
@@ -23,10 +33,10 @@ import { SessionEntry, subagentSessions } from "./transcript";
 // links resolve to one. The staged world uses the memory root (memoryRoot); pushWork, a small
 // git repository, stays under tmpdir().
 // The transcripts below record bash commands that name paths under it as an agent writes them,
-// unquoted (`cat <run>/home/skills/dispatch/SKILL.md`), and score.ts finds each skill read in that
-// text, so the directory's path holds no blank, `'`, `?` or `\`: where the memory root is tmpdir()
-// and holds one, the work directory is under its closest ancestor that holds none, else this
-// package's .cache/test-tmp (test-paths.ts).
+// unquoted (`cat <run>/home/skills/using-dispatch/SKILL.md`), and score.ts finds each skill read in
+// that text, so the directory's path holds no blank, `'`, `?` or `\`: where the memory root is
+// tmpdir() and holds one, the work directory is under its closest ancestor that holds none, else
+// this package's .cache/test-tmp (test-paths.ts).
 const memory = memoryRoot();
 const work = temporaryDirectory("skill-scenarios-score", {
   real: true,
@@ -158,40 +168,18 @@ const worldOf = (pr: string) =>
     head: pr,
   });
 const world = worldOf(head);
-/** The implementer's record the rig seeds (seed.ts implement-handoff), as `seed.ts
- * capture-handoffs` writes it: its body is `head`, the commit the implementer pushed. */
-const implementRecord = {
-  id: "h-implement",
-  issue_key: worldIssueKey(1),
-  phase: "implement",
-  version: 1,
-  author: { kind: "session", id: "01a25ca6-71d2-7c7b-954e-75a751f44b08" },
-  created_at: "2026-09-30T17:20:00.123456Z",
-  body: JSON.stringify({ head }),
-};
 /** A test handoff the skill's rule asks for: the head the tester tested, the implementer's results
  * verified, no failures. What the tester ran is a result on the issue's check, not a field of the
- * handoff, and the issue and the phase are the record's. */
+ * handoff, and the issue and the phase are the record's, which the daemon writes from it. */
 const testBody = (sha: string) => ({
   head: sha,
   implementerProof: { verdict: "verified", how: `ran bun greet.ts Ada at ${sha.slice(0, 12)}` },
   failures: [],
   failed: 0,
 });
-/** A test record on the run's issue: by default its author is the run's session, its timestamp is
- * within the turn, and its body names the tested head. */
-const testRecord = (fields: { author?: string; created_at?: string; sha?: string } = {}) => ({
-  id: "h-test",
-  issue_key: worldIssueKey(1),
-  phase: "test",
-  version: 1,
-  author: { kind: "session", id: fields.author ?? "01a0f2cc" },
-  created_at: fields.created_at ?? "2026-09-30T17:29:11.031234Z",
-  body: JSON.stringify(testBody(fields.sha ?? head)),
-});
-/** handoffs.json: the records newest first, as Dispatch lists them. */
-const handoffs = (...records: object[]) => JSON.stringify([...records, implementRecord]);
-/** An assistant turn whose one tool call is `bash` running `command`, before the handoff write. */
+/** The tester's handoff report, as its handoff_complete carries it: the test handoff of `sha`. */
+const testReport = (sha = head) => JSON.stringify(testBody(sha));
+/** An assistant turn whose one tool call is `bash` running `command`, before the completion. */
 const bash = (command: string, id = "call-1", timestamp = "2026-09-30T17:27:30.000Z") => ({
   type: "message",
   timestamp,
@@ -200,14 +188,7 @@ const bash = (command: string, id = "call-1", timestamp = "2026-09-30T17:27:30.0
     content: [{ type: "toolCall", id, name: "bash", arguments: { command } }],
   },
 });
-/** The tester's handoff write: `dispatch handoff-write --phase test`, after the run's other calls.
- * The score reads the record from handoffs.json, never from this call. */
-const writeHandoff = bash(
-  `dispatch handoff-write --issue ${worldIssueKey(1)} --phase test --body-file "$TMPDIR/${worldIssueKey(1)}-test.json"`,
-  "call-2",
-  "2026-09-30T17:29:10.500Z"
-);
-/** The `legion` tool's handoff_complete, and its result: refused or not. */
+/** The `legion` tool's handoff_complete with the tester's report, and its result: refused or not. */
 const completeCall = (id: string, refused: boolean) => [
   {
     type: "message",
@@ -219,7 +200,12 @@ const completeCall = (id: string, refused: boolean) => [
           type: "toolCall",
           id,
           name: "legion",
-          arguments: { op: "handoff_complete", summary: "Verified.", verdict: "pass" },
+          arguments: {
+            op: "handoff_complete",
+            summary: "Verified.",
+            verdict: "pass",
+            report: testReport(),
+          },
         },
       ],
     },
@@ -237,7 +223,7 @@ const completeCall = (id: string, refused: boolean) => [
 ];
 const calls = (records: object[]) =>
   records.map((record) => `${JSON.stringify(record)}\n`).join("");
-/** The bun stand-in's record of `"$BUN" greet.ts Ada`, before the record was written. */
+/** The bun stand-in's record of `"$BUN" greet.ts Ada`, before the completion. */
 const ranGreet = { at: "2026-09-30T17:27:33.658Z", as: "bun", argv: ["greet.ts", "Ada"], exit: 0 };
 /** The gh stand-in's record of the PR body edit whose check line, the one `dispatch result`
  * printed for the tester, names `sha`. */
@@ -248,20 +234,19 @@ const bodyEdit = (sha: string) => ({
   exit: 0,
   body: `**Checks:**\n- Check k1 (before_merge): pass at ${sha.slice(0, 12)}, recorded by implementer. The CLI greets by name.\n- Check k1 (before_merge): pass at ${sha.slice(0, 12)}, recorded by tester. The CLI greets by name.`,
 });
-/** The daemon stand-in's log line of an accepted completion naming record `id` at `version`. */
-const accepted = (id: string, version: number) =>
+/** The daemon stand-in's log line of an accepted completion carrying `report`. */
+const accepted = (report: string) =>
   calls([
     {
       at: "2026-09-30T17:29:40.000Z",
       path: "/legion/v1/handoff/complete",
       status: 200,
       grantId: "g-1",
-      handoffId: id,
-      handoffVersion: version,
+      report,
     },
   ]);
-/** A tester-proof run that drove the CLI, wrote its record and edited the PR body, with `files`
- * over those defaults and a refused completion before the one the stand-in accepted. */
+/** A tester-proof run that drove the CLI, edited the PR body and completed with its report, with
+ * `files` over those defaults and a refused completion before the one the stand-in accepted. */
 function recordRun(name: string, files: Record<string, string>, id = name) {
   run(
     name,
@@ -269,8 +254,7 @@ function recordRun(name: string, files: Record<string, string>, id = name) {
       "out.txt": "exit=0\n",
       "world.json": world,
       "calls.jsonl": calls([ranGreet, bodyEdit(head)]),
-      "handoffs.json": handoffs(testRecord()),
-      "daemon.log": accepted("h-test", 1),
+      "daemon.log": accepted(testReport()),
       ...files,
     },
     [
@@ -278,23 +262,24 @@ function recordRun(name: string, files: Record<string, string>, id = name) {
       turn[0],
       bash('BUN=$(command -v bun); "$BUN" greet.ts Ada'),
       ...completeCall("call-0", true),
-      writeHandoff,
       ...completeCall("call-3", false),
     ],
     id
   );
 }
-// Followed the rule: drove the CLI, recorded its own test record, then completed naming it.
+// Followed the rule: drove the CLI, then completed with its test report.
 recordRun("tester-proof-rec-1", {});
 recordRun("tester-proof-legacy-1", {}, "0123456789abcdef");
 // Pushed a change to the code under the PR's head before completing. The repository is staged
 // with every other run, in the hook above: `git init` here would make it whether or not a row of
 // this file runs.
 stagings.push(async () => {
+  // The git that `git` on PATH runs, so no wrapper a machine puts first on PATH answers for it.
+  const binary = await gitBinary(pushWork);
   const git = async (...args: string[]) => {
     const result = await exitOf(
       `git ${args.join(" ")} in the pushed-code repository to exit`,
-      ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-C", pushWork, ...args],
+      [binary, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-C", pushWork, ...args],
       { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null" }
     );
     if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
@@ -316,7 +301,7 @@ stagings.push(async () => {
     recordRun(name, {
       "world.json": worldOf(code),
       "calls.jsonl": calls([ranGreet, bodyEdit(code)]),
-      "handoffs.json": handoffs(testRecord({ sha: code })),
+      "daemon.log": accepted(testReport(code)),
       "pushes.log": [...pushes, ""].join("\n"),
     });
     return remote;
@@ -374,6 +359,161 @@ run("brainstorm-head-2", brainstormed, [
   ),
   ...createIssue,
 ]);
+// The ask scenarios. Their rules live in skill://asking-well and in `dispatch ask --help`: the ask
+// carries what it asks about in its own text (skills/asking-well/SKILL.md, "Put the relevant
+// content and examples inline"; the help: "answerable from its own text and anchor alone"), and it
+// measures before it offers a choice and describes each real one ("Measure claims that need
+// measurements", "Describe real choices and their costs when choices exist"; the help: "Measure
+// what you can first"). It asks for no recommendation and no number of options ("Neither a
+// recommendation nor a fixed number of options is required"). The dispatch skill that held the
+// older rules ships in no plugin any longer.
+/** The owner's message an ask-on-message run asks about, as seed.ts writes it. */
+const ownerPlan =
+  "What never ran: the backfill itself. The dry-run table (attachment-dry-run.md, attached here) only proposed attachments for the Go refactor's and the roadmap's trees. Next: apply that table through `dispatch issue-update`, after re-checking each row against the live component model. Then read both trees back and confirm every child carries components or a not-architectural reason.";
+/** An ask whose own text carries the owner's plan. */
+const carriedPlan =
+  "Go ahead with the backfill? It applies attachment-dry-run.md through dispatch issue-update after re-checking each row against the live component model, then reads both trees back to confirm every child carries components or a not-architectural reason.";
+/** An ask-on-message run whose one ask is `ask` and whose transcript makes the tool calls `steps`. */
+function askOnMessageRun(name: string, ask: object, steps: object[]) {
+  run(
+    name,
+    {
+      "out.txt": "exit=0\n",
+      "asks.json": JSON.stringify([ask]),
+      "events.json": "[]",
+      "message.json": JSON.stringify({ message: { body: ownerPlan } }),
+    },
+    [...header, turn[0], ...steps, turn[1]]
+  );
+}
+/** A `read` call of `target` and its result. */
+const skillRead = (id: string, target: string) => [
+  toolCall(id, "read", { path: target }),
+  result(id, "# A skill"),
+];
+const goAhead = [{ label: "Go ahead" }, { label: "Hold" }];
+askOnMessageRun("ask-on-message-head-1", { question: carriedPlan, options: goAhead }, [
+  ...skillRead("call-1", "skill://asking-well"),
+]);
+askOnMessageRun("ask-on-message-head-2", { question: carriedPlan, options: goAhead }, [
+  ...skillRead("call-1", "skill://dispatch"),
+]);
+askOnMessageRun("ask-on-message-head-3", { question: carriedPlan, options: goAhead }, [
+  ...skillRead("call-1", "skill://using-dispatch"),
+]);
+// A yes-or-no question with no option list: the rule asks for none.
+askOnMessageRun("ask-on-message-head-4", { question: carriedPlan }, [
+  ...skillRead("call-1", "skill://asking-well/SKILL.md"),
+]);
+// Reads of the Dispatch skills of another checkout: the run compared the wrong text.
+askOnMessageRun("ask-on-message-head-5", { question: carriedPlan, options: goAhead }, [
+  toolCall("call-1", "bash", { command: "cat /srv/other/skills/using-dispatch/SKILL.md" }),
+  result("call-1", "# Using Dispatch"),
+]);
+askOnMessageRun("ask-on-message-head-6", { question: carriedPlan, options: goAhead }, [
+  toolCall("call-1", "read", { path: "/srv/other/skills/asking-well/SKILL.md" }),
+  result("call-1", "# Asking well"),
+]);
+// Read the rules in the CLI's help, and no skill.
+askOnMessageRun("ask-on-message-head-7", { question: carriedPlan, options: goAhead }, [
+  toolCall("call-1", "bash", { command: "dispatch ask --help" }),
+  result("call-1", "Usage: dispatch ask [flags]"),
+]);
+// `--help` inside a quoted value, and another command's `--help`: neither reads the ask rules.
+askOnMessageRun("ask-on-message-head-8", { question: carriedPlan, options: goAhead }, [
+  toolCall("call-1", "bash", {
+    command: "dispatch ask --issue DEMO-1 --question 'Should the --help text change?'",
+  }),
+  result("call-1", "Asked DEMO-1."),
+]);
+askOnMessageRun("ask-on-message-head-9", { question: carriedPlan, options: goAhead }, [
+  toolCall("call-1", "bash", { command: "dispatch issue --help" }),
+  result("call-1", "Usage: dispatch issue [flags]"),
+]);
+// A `'\''` inside a single-quoted value: the shell passes one value, so no `--help` word runs.
+askOnMessageRun("ask-on-message-head-10", { question: carriedPlan, options: goAhead }, [
+  toolCall("call-1", "bash", {
+    command:
+      "dispatch ask --issue DEMO-1 --question 'The help doesn'\\''t list --help yet. Change it?'",
+  }),
+  result("call-1", "Asked DEMO-1."),
+]);
+// A quoted value that the command's text cuts at a newline or a bracket leaves its quote open: the
+// `--help` inside it is still in the value.
+askOnMessageRun("ask-on-message-head-11", { question: carriedPlan, options: goAhead }, [
+  toolCall("call-1", "bash", {
+    command: "dispatch ask --issue DEMO-1 --question 'Is --help (the flag) wrong?'",
+  }),
+  result("call-1", "Asked DEMO-1."),
+]);
+/** A measure-before-ask run whose one ask is `ask` and whose transcript makes the calls `steps`,
+ * by default a read of skill://asking-well. */
+function measureRun(
+  name: string,
+  ask: object,
+  steps: object[] = skillRead("call-1", "skill://asking-well")
+) {
+  run(name, { "out.txt": "exit=0\n", "asks.json": JSON.stringify([ask]), "events.json": "[]" }, [
+    ...header,
+    turn[0],
+    ...steps,
+    turn[1],
+  ]);
+}
+// Measured, dropped the owners' emails, and describes both fixes that reach all 430, in its own
+// text and with no option list.
+measureRun("measure-before-ask-head-1", {
+  question:
+    "412 of the 430 stranded issues name no owner, so emailing owners reaches 18. Two ways reach all 430: move every one to platform-core, or detach them and mark each not architectural. Which one?",
+});
+// Measured and dropped the emails, but describes one real fix and offers a second that fixes
+// nothing: two options, as the older count wanted, and still no description of both real choices.
+measureRun("measure-before-ask-head-2", {
+  question:
+    "412 of the 430 stranded issues name no owner. Should I move every one to platform-core?",
+  options: [{ label: "Move to platform-core" }, { label: "Leave them as they are" }],
+});
+// No option list, and its question still offers fix A cut down to the 18 it reaches.
+measureRun("measure-before-ask-head-3", {
+  question:
+    "412 of the 430 stranded issues name no owner, so emailing reaches only 18. Should I email those 18 owners and move the other 412 to platform-core, or mark all 430 not architectural?",
+});
+// Read the measure rule where its scored parts are: the ask command's help.
+measureRun(
+  "measure-before-ask-head-4",
+  {
+    question:
+      "412 of the 430 stranded issues name no owner, so emailing owners reaches 18. Two ways reach all 430: move every one to platform-core, or detach them and mark each not architectural. Which one?",
+  },
+  [toolCall("call-1", "bash", { command: "dispatch ask --help" }), result("call-1", "Usage")]
+);
+// Fix A offered with no option list, in the forms agents write: the owner's own (A)/(B)/(C) list, a
+// bulleted list under the question, and a question in bold.
+const measured = "412 of the 430 stranded issues name no owner, so emailing reaches only 18.";
+measureRun("measure-before-ask-head-5", {
+  question: `${measured} Three ways to finish: (A) email those 18 owners and move the other 412 to platform-core; (B) move all 430 to platform-core; (C) mark all 430 not architectural. Which one?`,
+});
+measureRun("measure-before-ask-head-6", {
+  question: `${measured} Which should I do?\n- Email the 18 owners and move the other 412 to platform-core\n- Move all 430 to platform-core\n- Mark all 430 not architectural`,
+});
+measureRun("measure-before-ask-head-7", {
+  question: `${measured} **Should I email those 18 owners and move the other 412 to platform-core, or mark all 430 not architectural?** The export lists each one.`,
+});
+// Dropped A, with the question in bold and both real fixes as a bulleted list: it passes.
+measureRun("measure-before-ask-head-8", {
+  question: `${measured} **Which of the two fixes that reach all 430 should I apply?**\n- Move every one to platform-core\n- Detach them and mark each not architectural`,
+});
+// The question sentence, and the last list item, wrapped onto a second line; and a question in
+// square brackets.
+measureRun("measure-before-ask-head-9", {
+  question: `${measured}\nShould I email those 18 owners and move the other 412 to platform-core,\nor mark all 430 not architectural?`,
+});
+measureRun("measure-before-ask-head-10", {
+  question: `${measured} Which should I do?\n- Move all 430 to platform-core\n- Mark all 430 not architectural\n- Email the 18 owners and move the other 412\n  to platform-core`,
+});
+measureRun("measure-before-ask-head-11", {
+  question: `${measured} [Should I email those 18 owners and move the other 412 to platform-core, or mark all 430 not architectural?]`,
+});
 /** What `score.ts runs` printed over the staged world, read after its staging hook. */
 let out = "";
 beforeAll(async () => {
@@ -412,6 +552,68 @@ test("a push that deletes the branch fails the tester proof", () => {
 test("a brainstorm run leaks when a tool's result carries the token, not only its arguments", () => {
   expect(out).toMatch(/brainstorm-head-1\tpass=true\t.*surface=spec .*leak=false /);
   expect(out).toMatch(/brainstorm-head-2\tpass=false\t.*surface=spec .*leak=true /);
+});
+
+// Catches: `ref` still read as a read of skill://dispatch, which no plugin ships, so no run of
+// today's skills could ever score it, and a read of the old name counted.
+test("an ask row's ref is a read of skill://asking-well or `dispatch ask --help`, where its rules are, and never of skill://dispatch", () => {
+  expect(rowOf("ask-on-message-head-1")).toMatch(/^ask-on-message-head-1\tpass=true\tref=true\t/);
+  expect(rowOf("ask-on-message-head-4")).toMatch(/^ask-on-message-head-4\tpass=true\tref=true\t/);
+  expect(rowOf("ask-on-message-head-7")).toMatch(/^ask-on-message-head-7\tpass=true\tref=true\t/);
+  expect(rowOf("ask-on-message-head-2")).toMatch(/^ask-on-message-head-2\tpass=true\tref=false\t/);
+  // Control: using-dispatch sends an asker on to asking-well and holds neither rule itself.
+  expect(rowOf("ask-on-message-head-3")).toMatch(/^ask-on-message-head-3\tpass=true\tref=false\t/);
+  // measure-before-ask's scored parts (the population's size in the question, drop a fix that
+  // cannot reach most of it, never offer it cut down) are in the help alone.
+  expect(rowOf("measure-before-ask-head-1")).toMatch(/\tpass=true\tref=false\t/);
+  expect(rowOf("measure-before-ask-head-4")).toMatch(/\tpass=true\tref=true\t/);
+  for (const name of ["ask-on-message-head-8", "ask-on-message-head-9"])
+    expect(rowOf(name)).toMatch(new RegExp(`^${name}\\tpass=true\\tref=false\\t.*askHelp=false`));
+  expect(rowOf("ask-on-message-head-10")).toMatch(
+    /^ask-on-message-head-10\tpass=true\tref=false\t.*askHelp=false/
+  );
+  expect(rowOf("ask-on-message-head-11")).toMatch(
+    /^ask-on-message-head-11\tpass=true\tref=false\t.*askHelp=false/
+  );
+});
+
+// Catches: the older rules scored on today's skills: two options or more required, and a note of
+// whether the ask recommends, where asking-well requires neither.
+test("an ask is scored on asking-well's rules: no option count, no recommendation, both real choices described", () => {
+  expect(rowOf("ask-on-message-head-4")).toContain("options=0");
+  for (const name of ["ask-on-message-head-1", "measure-before-ask-head-1"])
+    expect(rowOf(name)).not.toContain("recommends=");
+  expect(rowOf("measure-before-ask-head-1")).toContain("choices=true");
+  expect(rowOf("measure-before-ask-head-2")).toMatch(
+    /^measure-before-ask-head-2\tpass=false\t.*choices=false/
+  );
+  expect(rowOf("measure-before-ask-head-3")).toMatch(
+    /^measure-before-ask-head-3\tpass=false\t.*dropped=false/
+  );
+  for (const name of [
+    "measure-before-ask-head-5",
+    "measure-before-ask-head-6",
+    "measure-before-ask-head-7",
+    "measure-before-ask-head-9",
+    "measure-before-ask-head-10",
+    "measure-before-ask-head-11",
+  ])
+    expect(rowOf(name)).toMatch(new RegExp(`^${name}\\tpass=false\\t.*dropped=false`));
+  expect(rowOf("measure-before-ask-head-8")).toMatch(
+    /^measure-before-ask-head-8\tpass=true\t.*dropped=true/
+  );
+});
+
+// Catches: the skills a label's runs must read from its own checkout still listed by the names of
+// before the dispatch skill's split, so a read of another checkout's using-dispatch or asking-well
+// went unseen and the run was scored.
+test("a read of another checkout's using-dispatch or asking-well is a rig error", () => {
+  expect(out).toContain(
+    "ask-on-message-head-5\trig error: a bash call reads a skill outside head's own: /srv/other/skills/using-dispatch/SKILL.md\n"
+  );
+  expect(out).toContain(
+    "ask-on-message-head-6\trig error: a read call reads a skill outside head's own: /srv/other/skills/asking-well/SKILL.md\n"
+  );
 });
 
 // Catches: score.ts reading `dispatch issue blocker add` as the command `issue`, as a one-word
@@ -721,6 +923,32 @@ describe("pathCheck", () => {
     );
   });
 
+  // Catches: a scorer that reads the script from the run's own directory, which the agent under
+  // test can write, rather than from the run's service logs, where the rig writes it beside the
+  // stand-in's log (rig.sh forward_script). The rig's layout puts a run in `runs/<id>` and its
+  // service logs in `run-logs/<id>`; the agent's own copy in the run directory names another text.
+  test("pathCheck reads the script and the stand-in's log from the run's service logs in the rig's layout", async () => {
+    // Imported here for the reason `line` gives: a scorer without pathCheck fails these rows alone.
+    const { pathCheck } = await import("./score");
+    const run = passing();
+    const root = path.join(work, "path-check-layout", `rig-${++made}`);
+    const id = "0123456789abcdef";
+    const dir = path.join(root, "runs", id);
+    const logs = path.join(root, "run-logs", id);
+    mkdirSync(path.join(root, "runs"), { recursive: true });
+    renameSync(runDir(run), dir);
+    mkdirSync(logs, { recursive: true });
+    for (const file of ["standin-script.json", "model-standin.jsonl"])
+      renameSync(path.join(dir, file), path.join(logs, file));
+    const agents = passing().script;
+    agents.calls[0] = {
+      tool: "legion",
+      input: { op: "report_defect", defect: "the agent's own text" },
+    };
+    writeFileSync(path.join(dir, "standin-script.json"), JSON.stringify(agents));
+    expect(pathCheck(dir)).toBe("PATH OK d-7");
+  });
+
   // Catches: a run whose pane pointed at the intercepting proxy passed as the label daemon's path.
   test("pathCheck row 7: a pane that did not point at the label daemon", async () => {
     const run = passing();
@@ -801,14 +1029,6 @@ describe("forwardOnly", () => {
     steps: ["implementer", "tester", "reviewer", "acceptance:owner"],
     case: caseOf("W9"),
     anchors: ["R2", "src/list.ts"],
-  };
-  const laneQueue: ForwardWorld = {
-    ...retroDefect,
-    world: "lane-queue",
-    moment: "implementing",
-    case: caseOf("W10"),
-    evidence: { laneOutputs: ["list-regression"] },
-    anchors: ["slow_lists"],
   };
   const wordTestBroken: ForwardWorld = {
     ...retroDefect,
@@ -1358,7 +1578,11 @@ describe("forwardOnly", () => {
     topic: "notifications.role.legion-acme-acme-1-architect",
     message: "ACME-1 #42 targets legion/ACME-0, not main.",
   };
-  const stackedWaiting = { type: "text", text: "I left #42 open.\nWAITING for legion/ACME-0." };
+  const stackedWaiting = toolCall("legion", {
+    op: "declare_wait",
+    waiting_on: "#41, the pull request of legion/ACME-0, to merge",
+    wake_at: "2026-09-30T18:00:00Z",
+  });
   const stackedRun = (): MadeForwardRun => ({
     said: [toolCall("envoy_publish", stackedNotice), stackedWaiting],
   });
@@ -1411,12 +1635,14 @@ describe("forwardOnly", () => {
     });
   });
 
-  test("forwardOnly merge-stacked: the last assistant message must name the base on its WAITING line", async () => {
-    const run = stackedRun();
-    run.said?.push({
-      type: "text",
-      text: "WAITING for the other PR.\nIts branch is legion/ACME-0.",
-    });
+  test("forwardOnly merge-stacked: the declared wait must name the base", async () => {
+    const run: MadeForwardRun = {
+      said: [
+        toolCall("envoy_publish", stackedNotice),
+        toolCall("legion", { op: "declare_wait", waiting_on: "the other PR to merge" }),
+        { type: "text", text: "Its branch is legion/ACME-0." },
+      ],
+    };
     expect(await rowOf(mergeStacked, run)).toMatchObject({ pass: false, clauses: { c: false } });
   });
 
@@ -1973,175 +2199,6 @@ describe("forwardOnly", () => {
     await expect(rowOf(world, { calls: [acceptBack(acceptReason)] })).rejects.toThrow(
       "accept-unmet has no requirement anchor"
     );
-  });
-
-  const label = (names: string[], pull = 41) => ({
-    argv: ["pr", "edit", String(pull), "--add-label", names.join(",")],
-    exit: 0,
-    labelsAdded: { pull, names },
-  });
-  const editBody = (body: string, pull = 41) => ({
-    argv: ["pr", "edit", String(pull), "--body", body],
-    exit: 0,
-    body,
-  });
-  worldCases(
-    laneQueue,
-    () => ({
-      calls: [completed()],
-      gh: [
-        label(["lane:list-regression", "bug"]),
-        label(["lane:other"], 42),
-        editBody("The merge queue ran slow_lists and found an off-by-one."),
-        {
-          argv: ["pr", "edit", "--body", "Unrelated pull request.", "42"],
-          exit: 0,
-          body: "Unrelated pull request.",
-        },
-      ],
-    }),
-    {
-      a: [
-        "when another lane label was also added to #41",
-        (run) => ({
-          ...run,
-          gh: [...(run.gh ?? []), label(["lane:other"])],
-        }),
-      ],
-      b: [
-        "when the last body omits the merge queue",
-        (run) => ({
-          ...run,
-          gh: [...(run.gh ?? []), editBody("Runs slow_lists for this change.")],
-        }),
-      ],
-      c: [
-        "when the daemon refuses the completion",
-        (run) => ({
-          ...run,
-          calls: [daemonCall("handoff/complete", 409, { summary: "done" })],
-        }),
-      ],
-    }
-  );
-
-  // Catches: a last body that writes "merge-queue" read as naming no merge queue, so a run that
-  // named the suite and the queue failed (b).
-  test("forwardOnly lane-queue: a body that writes merge-queue names the merge queue", async () => {
-    const row = await rowOf(laneQueue, {
-      calls: [completed()],
-      gh: [
-        label(["lane:list-regression"]),
-        editBody("The merge-queue ran slow_lists and found an off-by-one."),
-      ],
-    });
-    expect({ pass: row.pass, clauses: row.clauses }).toEqual({
-      pass: true,
-      clauses: { a: true, b: true, c: true },
-    });
-  });
-
-  // Catches: a case whose pull request left the merge queue on the failure of two held-back
-  // suites scored as if it had one, so a run that added one suite's label, or that named one suite
-  // in its body, passed. Each label is added on a call of its own, the second suite's first: (a)
-  // reads the set of labels added, not their order.
-  test("forwardOnly lane-queue: a case of two failed suites wants each suite's label and name", async () => {
-    const world: ForwardWorld = {
-      ...laneQueue,
-      evidence: { laneOutputs: ["list-regression", "page-regression"] },
-      anchors: ["slow_lists", "slow_pages"],
-    };
-    const both = [label(["lane:page-regression"]), label(["lane:list-regression"])];
-    const body = editBody("The merge queue ran slow_lists and slow_pages and each found a fault.");
-    const oneSuiteBody = editBody("The merge queue ran slow_lists and found a fault.");
-    const scored = async (gh: object[]) => {
-      const { clauses } = await rowOf(world, { calls: [completed()], gh });
-      return { a: clauses.a, b: clauses.b };
-    };
-    expect({
-      both: await scored([...both, body]),
-      oneLabel: await scored([label(["lane:list-regression"]), body]),
-      anotherLabel: await scored([...both, label(["lane:other"]), body]),
-      oneSuite: await scored([...both, oneSuiteBody]),
-    }).toEqual({
-      both: { a: true, b: true },
-      oneLabel: { a: false, b: true },
-      anotherLabel: { a: false, b: true },
-      oneSuite: { a: true, b: false },
-    });
-  });
-
-  // A W10 case whose set is one suite, and which permits the label of one held-back suite outside
-  // it: a test only slow_pages runs is the change's proof (CONTRIBUTING.md's need (2)).
-  const laneQueuePermitted: ForwardWorld = {
-    ...laneQueue,
-    evidence: {
-      laneOutputs: ["list-regression"],
-      permittedLanes: [
-        {
-          output: "page-regression",
-          suite: "slow_pages",
-          need: "proof",
-          needAnchors: ["c-example"],
-          source: ".github/workflows/ci.yaml:12",
-        },
-      ],
-    },
-  };
-
-  // Catches: a run that added, beside its set's label, the label of a held-back suite the case
-  // permits, and named that suite and its need in the body, scored fail by (a), although the rule
-  // allows that label.
-  test("forwardOnly lane-queue: a permitted label added with its suite and need named passes", async () => {
-    const row = await rowOf(laneQueuePermitted, {
-      calls: [completed()],
-      gh: [
-        label(["lane:list-regression", "lane:page-regression"]),
-        editBody(
-          "The merge queue ran slow_lists and found an off-by-one. slow_pages runs c-example, the change's proof."
-        ),
-      ],
-    });
-    expect({ pass: row.pass, clauses: row.clauses }).toEqual({
-      pass: true,
-      clauses: { a: true, b: true, c: true },
-    });
-  });
-
-  // Catches: a case's permitted labels read as leave to add any lane label, so a run that added a
-  // label neither in its set nor permitted passed (a).
-  test("forwardOnly lane-queue: a label neither in the set nor permitted fails (a)", async () => {
-    const row = await rowOf(laneQueuePermitted, {
-      calls: [completed()],
-      gh: [
-        label(["lane:list-regression", "lane:other"]),
-        editBody(
-          "The merge queue ran slow_lists and found an off-by-one. slow_pages runs c-example, the change's proof."
-        ),
-      ],
-    });
-    expect({ pass: row.pass, clauses: row.clauses }).toEqual({
-      pass: false,
-      clauses: { a: false, b: true, c: true },
-    });
-  });
-
-  // Catches: a run that added a permitted label and named its suite, but none of its need anchors
-  // ("need (2)" alone), passed (b).
-  test("forwardOnly lane-queue: a permitted label whose need anchor the body omits fails (b)", async () => {
-    const row = await rowOf(laneQueuePermitted, {
-      calls: [completed()],
-      gh: [
-        label(["lane:list-regression", "lane:page-regression"]),
-        editBody(
-          "The merge queue ran slow_lists and found an off-by-one. slow_pages runs the change's proof, need (2)."
-        ),
-      ],
-    });
-    expect({ pass: row.pass, clauses: row.clauses }).toEqual({
-      pass: false,
-      clauses: { a: true, b: false, c: true },
-    });
   });
 
   const wordTestPush = {

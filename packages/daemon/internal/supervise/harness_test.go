@@ -480,17 +480,55 @@ func (s *memStore) PutClaim(_ context.Context, c Claim) error {
 	c.WorkAdvance = WorkAdvance{}
 	c.CompletionWrite = PhaseCompletion{}
 	c.Step = held.Step
-	// So are the four activity columns PutClaimActivity's (reportActivity), with the store's one
+	// So are the five activity columns PutClaimActivity's (reportActivity), with the store's one
 	// exception: a write that moves the generation is a launch, and it clears them, as an insert
 	// leaves them at their defaults.
 	c.ActivityAt, c.ActivityBackground, c.ActivityKinds, c.ActivityNextReminderAt = time.Time{}, false, nil, time.Time{}
+	c.ActivityBackgroundSince = time.Time{}
 	if stored && held.Generation == c.Generation {
 		c.ActivityAt, c.ActivityBackground = held.ActivityAt, held.ActivityBackground
 		c.ActivityKinds, c.ActivityNextReminderAt = slices.Clone(held.ActivityKinds), held.ActivityNextReminderAt
+		c.ActivityBackgroundSince = held.ActivityBackgroundSince
+	}
+	// So is the message mark the store's own (markMessage), which a write never sets and a move
+	// into retired clears, as the store's putClaim keeps it.
+	c.MessageMarkAt = time.Time{}
+	if stored && c.State != StateRetired {
+		c.MessageMarkAt = held.MessageMarkAt
 	}
 	s.claims[c.Token] = c
 	s.puts = append(s.puts, c)
 	return nil
+}
+
+// markMessage is the store's mark of token's claim for a message that has waited since at, by the
+// rule store.MarkClaimMessageTx keeps, and the mark it answers: the mark it wrote, or else the mark
+// that stands. A retired claim and a token of no claim take none, and at replaces a mark the role
+// has worked past and never an earlier one that stands.
+func (s *memStore) markMessage(token claim.Token, at time.Time) time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, ok := s.claims[token]
+	if !ok || c.State == StateRetired {
+		return time.Time{}
+	}
+	if c.MessageMarked() && !(at.Before(c.MessageMarkAt) && at.After(c.LastTurnStart)) {
+		return c.MessageMarkAt
+	}
+	c.MessageMarkAt = at
+	s.claims[token] = c
+	return at
+}
+
+// markMessage is the daemon's mark of m's claim for a message that has waited since at: the store's
+// write of the mark (store.MarkClaimMessage), then, where the store answers a mark, the
+// MessageMarked the daemon posts with that answer once the write has committed.
+func (h *harness) markMessage(m *Machine, at time.Time) {
+	h.t.Helper()
+	token := m.Claim().Token
+	if mark := h.store.markMessage(token, at); !mark.IsZero() {
+		h.mustPostTo(m, MessageMarked{Claim: token, At: mark})
+	}
 }
 
 func (s *memStore) AdmitClaim(ctx context.Context, c Claim) (Claim, error) {
@@ -681,7 +719,10 @@ func (s *memStore) PutClaimStep(_ context.Context, token claim.Token, step StepR
 // reportActivity is a session's activity report reaching the store, with the rules the real one
 // holds to (store.Store.PutClaimActivity): it is written onto the launch it names alone, so a
 // report of a launch the claim has moved past is refused, and one older than the report recorded
-// is dropped. It answers whether the store holds the claim at that launch.
+// is dropped. A report of running work keeps the start of the stretch the recorded report is in,
+// or starts one where the recorded report said nothing runs. A dropped report that says nothing
+// runs, from inside the recorded stretch, moves the stretch's start to the recorded report's
+// moment and nothing else. It answers whether the store holds the claim at that launch.
 func (s *memStore) reportActivity(token claim.Token, generation uint64, report ActivityReport) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -690,9 +731,24 @@ func (s *memStore) reportActivity(token claim.Token, generation uint64, report A
 		return false
 	}
 	if !c.ActivityAt.IsZero() && report.At.Before(c.ActivityAt) {
+		if !report.Background && c.ActivityBackground && !c.ActivityBackgroundSince.IsZero() &&
+			!c.ActivityBackgroundSince.After(report.At) {
+			c.ActivityBackgroundSince = c.ActivityAt
+			s.claims[token] = c
+		}
 		return true
 	}
+	since := time.Time{}
+	if report.Background {
+		since = report.At
+		if c.ActivityBackground && !c.ActivityBackgroundSince.IsZero() {
+			since = c.ActivityBackgroundSince
+		} else if c.ActivityBackground {
+			since = c.ActivityAt
+		}
+	}
 	c.ActivityAt, c.ActivityBackground, c.ActivityKinds = report.At, report.Background, slices.Clone(report.Kinds)
+	c.ActivityBackgroundSince = since
 	s.claims[token] = c
 	return true
 }
@@ -710,7 +766,8 @@ func (s *memStore) ClaimActivity(_ context.Context, token claim.Token, generatio
 	if !known || c.Generation != generation || c.ActivityAt.IsZero() {
 		return ActivityReport{}, false, nil
 	}
-	return ActivityReport{At: c.ActivityAt, Background: c.ActivityBackground, Kinds: slices.Clone(c.ActivityKinds)}, true, nil
+	return ActivityReport{At: c.ActivityAt, Background: c.ActivityBackground, BackgroundSince: c.ActivityBackgroundSince,
+		Kinds: slices.Clone(c.ActivityKinds)}, true, nil
 }
 
 // step is the record the store holds for token, as a claim read carries it back.

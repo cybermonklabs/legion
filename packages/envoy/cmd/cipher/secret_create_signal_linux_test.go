@@ -44,7 +44,10 @@ import (
 // a signal, so the signal arrives while it is in flight whatever the load; <method>:self-<SIGNAL>
 // (self-INT, self-HUP) sends this process that signal as the call begins and holds the call until
 // the signal is received and from then on, never answering it, so the call ends only at its own
-// deadline, which the signal is sure to come before. AGENT_SECRETS_CREATE_DEADLINE
+// deadline, which the signal is sure to come before. AGENT_SECRETS_CREATE_HELD_ANSWER=DeadlineExceeded
+// makes the GCP store answer a self-held call DEADLINE_EXCEEDED once the signal is received, as a
+// call whose time ran out answers, and print DEADLINE <method> <time left> with the time the call had
+// left of its deadline when it arrived. AGENT_SECRETS_CREATE_DEADLINE
 // is the deadline on each store call (testStores.callDeadline). It prints READING at its first read of
 // the value, CALL <method> at each store call (on AWS, CreateSecret alone), CREATED once a held GCP
 // CreateSecret has made the secret, SIGNALLED <signal> each time it receives a signal it does not
@@ -64,6 +67,10 @@ func TestCreateSignalHelper(t *testing.T) {
 	}
 	signalled := acknowledgeSignals()
 	held, holdFor, _ := strings.Cut(os.Getenv("AGENT_SECRETS_CREATE_HOLD"), ":")
+	heldAnswer := os.Getenv("AGENT_SECRETS_CREATE_HELD_ANSWER")
+	if heldAnswer != "" && heldAnswer != "DeadlineExceeded" {
+		t.Fatalf("AGENT_SECRETS_CREATE_HELD_ANSWER is %q; it answers DeadlineExceeded alone", heldAnswer)
+	}
 	var hold func()
 	switch name, self := strings.CutPrefix(holdFor, "self-"); {
 	case holdFor == "signal":
@@ -78,6 +85,9 @@ func TestCreateSignalHelper(t *testing.T) {
 				t.Error(err)
 			}
 			<-signalled
+			if heldAnswer != "" {
+				return
+			}
 			select {}
 		}
 	default:
@@ -118,9 +128,25 @@ func TestCreateSignalHelper(t *testing.T) {
 			}
 			fake.AnswerAfter["CreateSecret"] = codes.Unavailable
 		}
+		if heldAnswer != "" {
+			if fake.RefuseMethods == nil {
+				fake.RefuseMethods = map[string]codes.Code{}
+			}
+			fake.RefuseMethods[held] = codes.DeadlineExceeded
+		}
 		fake.BeforeCall = func(method string) {
 			fmt.Println("CALL", method)
 			if method == held && method != "CreateSecret" {
+				if heldAnswer != "" {
+					fake.Mu.Lock()
+					i := len(fake.Methods) - 1
+					for i > 0 && fake.Methods[i] != method {
+						i--
+					}
+					left := fake.Deadlines[i]
+					fake.Mu.Unlock()
+					fmt.Println("DEADLINE", method, left.Round(time.Second))
+				}
 				hold()
 			}
 		}
@@ -480,29 +506,42 @@ func TestCreateFirstSignalDuringAnAWSCreateSaysWhatTheStoreMayHold(t *testing.T)
 	}
 }
 
-// TestCreateSignalWaitsOnAnAddTheStoreNeverAnswersNoLongerThanItsDeadline: a signal that comes
-// while the store holds the add of the value without answering waits for that add no longer than
-// the deadline on each store call (AGENT_SECRETS_CREATE_DEADLINE, here 500 ms): the add then ends as one
-// that ran out of time, which may have stored the value or may still, so the create lists the
-// secret's versions, finds none, keeps the secret, says a late add may still land, asks the broker
-// to reread the name, and ends by the signal, though the store never answers the add. The helper
-// sends itself the signal as the add begins (self-INT), so the signal comes inside the deadline
-// however loaded the machine.
-func TestCreateSignalWaitsOnAnAddTheStoreNeverAnswersNoLongerThanItsDeadline(t *testing.T) {
+// TestCreateSignalWaitsOnAnAddUntilItsTimeRunsOut: a signal that comes while the add of the value is
+// in flight waits for that add, which carries the deadline on each store call, and the add then ends
+// as one that ran out of time (DEADLINE_EXCEEDED), which may have stored the value or may still: the
+// create lists the secret's versions, finds none, keeps the secret, says a late add may still land,
+// asks the broker to reread the name, and ends by the signal. The helper sends itself the signal as
+// the add begins (self-INT), so the signal comes while the add is in flight however loaded the
+// machine, and the store answers the add DEADLINE_EXCEEDED once the signal has come.
+//
+// The store answers the add, rather than the add running out at a short deadline, because the one
+// deadline bounds every store call of the create: at 500 ms, a loaded runner kept the fake's answer
+// to the cleanup's read of the secret past it (#10199's merge group, run 50173848175), and the
+// create then left the secret unread. The row runs at heldDeadline, so no call the store answers
+// can run out, and checks that the add arrived with that deadline. That a call the store never
+// answers ends at its deadline is TestSecretCreateEndsAStoreCallThatNeverAnswersAtItsDeadline's.
+func TestCreateSignalWaitsOnAnAddUntilItsTimeRunsOut(t *testing.T) {
 	t.Parallel()
-	p := startCreate(t, helperCommand(), "AGENT_SECRETS_CREATE_HOLD=AddSecretVersion:self-INT", "AGENT_SECRETS_CREATE_DEADLINE=500ms")
+	p := startCreate(t, helperCommand(), "AGENT_SECRETS_CREATE_HOLD=AddSecretVersion:self-INT", "AGENT_SECRETS_CREATE_HELD_ANSWER=DeadlineExceeded", heldDeadline)
 	p.waitFor("READING")
 	_, _ = io.WriteString(p.stdin, "shh")
 	_ = p.stdin.Close()
 	p.waitFor("SIGNALLED interrupt")
 	out := p.endedBy(syscall.SIGINT)
-	for _, want := range []string{"CALL ListSecretVersions", "a late add may still land", "REREAD NEW_TEST"} {
+	for _, want := range []string{"CALL ListSecretVersions", "answered DeadlineExceeded", "a late add may still land", "REREAD NEW_TEST"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("output %q; want %q", out, want)
 		}
 	}
 	if strings.Contains(out, "CALL DeleteSecret") {
 		t.Fatalf("output %q; want no delete after an add whose answer was lost", out)
+	}
+	// The add arrived with the deadline on each store call, an hour, less the time it took to reach
+	// the store.
+	_, after, found := strings.Cut(out, "DEADLINE AddSecretVersion ")
+	left, err := time.ParseDuration(strings.TrimSpace(strings.SplitN(after, "\n", 2)[0]))
+	if !found || err != nil || left <= 59*time.Minute || left > time.Hour {
+		t.Fatalf("output %q; want the add to arrive with the hour of heldDeadline left of its deadline (%v)", out, err)
 	}
 }
 

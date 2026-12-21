@@ -13,32 +13,28 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// untilGiveUp is the time left to t's shared give-up (testwait.GiveUpAt), and a span past any test
-// under -timeout 0: the request wait a row gives its client and its registry, so a call the server
-// answers late is not ended at their 10 s (WithSessionRequestWait).
-func untilGiveUp(t *testing.T) time.Duration {
-	if end, bounded := testwait.GiveUpAt(t); bounded {
-		return time.Until(end)
-	}
-	return time.Duration(1 << 60)
-}
-
 // relayedDeletes dials a client through a relay that drops the sends of subject once armed, opens
-// the registry on that client's connection, both with the time left to the shared give-up as
-// their request wait (untilGiveUp), and registers sessionID with entry, the record each row's read
-// reads before the cut and again after it. It returns the relay, the client's connection and the
-// registry.
+// the registry on that client's connection, and registers sessionID with entry, the record each
+// row's read reads before the cut and again after it. It returns the relay, the client's
+// connection and the registry. The client's reads from the bucket stream's leader
+// (bus.WithBucketReadTimeout) and its JetStream requests (bus.WithRequestWait, which the
+// delete-marker read and each write's and delete's acknowledgement wait), and the registry's reads
+// (WithSessionRequestWait), wait until the test's give-up (untilGiveUp) rather than their 10 s
+// defaults, which a loaded runner can pass: a call made with no deadline of its own, as each row's
+// call made again after the reconnect is under -timeout 0, would otherwise end there. The cut call
+// must fail at the drop, before any reconnect (testnats' RequireLost). The registry is opened with
+// no expiry (WithSessionTTL(0)): no row tests expiry, and a record that expired during a slow run
+// would change what each row reads.
 func relayedDeletes(t *testing.T, subject, sessionID string, entry SessionEntry) (*testnats.UnansweredRelay, *natsgo.Conn, *SessionRegistry) {
 	t.Helper()
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), subject)
-	wait := untilGiveUp(t)
-	client, err := bus.Connect([]string{relay.URL()}, bus.WithRequestWait(wait))
+	client, err := bus.Connect([]string{relay.URL()}, bus.WithBucketReadTimeout(untilGiveUp(t)), bus.WithRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("connect through the relay: %v", err)
 	}
 	t.Cleanup(client.Close)
 	bustest.Fixture(client.Conn)
-	registry := openBindingRegistry(t, client, WithSessionRequestWait(wait))
+	registry := openBindingRegistry(t, client, WithSessionTTL(0), WithSessionRequestWait(untilGiveUp(t)))
 	if err := registry.Put(sessionID, entry); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
 	}

@@ -289,10 +289,11 @@ func TestASpawnWhosePlaceWasLetOutLongAgoIsPacedAgain(t *testing.T) {
 
 // A parked wake runs at the turn its claim's view names, however far the clock moved between the
 // decision's read of it and the arm of the timer of the turn its place waits for (Clock.At). Here
-// the pacer's arm moves the clock a second, as the test goroutine of internal/daemon's
-// TestNoMinuteOfAFleetsRefreshWaveHoldsMoreThanTheRateAndTheBurst moved the wave clock inside
-// another goroutine's park, which failed it with "timed out waiting for the launch of … at its
-// turn" (awaitLaunchAtItsTurn).
+// the pacer's arm of that turn, which its join makes (pacerMethod), moves the clock a second, as
+// the test goroutine of internal/daemon's TestNoMinuteOfAFleetsRefreshWaveHoldsMoreThanTheRateAndTheBurst
+// moved the wave clock inside another goroutine's park, which failed it with "timed out waiting
+// for the launch of … at its turn" (awaitLaunchAtItsTurn). The timer of the bound on the claim's
+// owed start (boundPlace) is armed too, and moves nothing.
 func TestAWakeRunsAtItsTurnWhenTheClockMovesBeforeItsTimerIsArmed(t *testing.T) {
 	t.Parallel()
 	const moved = time.Second
@@ -300,7 +301,7 @@ func TestAWakeRunsAtItsTurnWhenTheClockMovesBeforeItsTimerIsArmed(t *testing.T) 
 	h = pacedHarness(t, wakeRate, func(d *Deps) {
 		limiter, clock := wakepace.New(wakeRate, 1, func(time.Duration) time.Duration { return wakePart }), d.Clock
 		d.WakePace.Pacer = wakepace.NewPacer(limiter, clock.Now, func(at time.Time, f func()) {
-			if at.After(clock.Now()) {
+			if at.After(clock.Now()) && pacerMethod() == "(*Pacer).join" {
 				h.clock.Advance(moved)
 			}
 			clock.At(at, f)
@@ -499,7 +500,7 @@ func TestAMessageWakeLetOutLongAfterItsMarkSaysItCameLate(t *testing.T) {
 			second := h.machineFor(wakeClaim(secondToken, StateSuspended))
 
 			h.must(RequestSpawn{Claim: h.token})
-			h.mustPostTo(second, MessageMarked{Claim: secondToken, At: h.clock.Now().Add(-row.marked)})
+			h.markMessage(second, h.clock.Now().Add(-row.marked))
 			h.mustPostTo(second, RequestRuleResume{Claim: secondToken, Reason: "it owns its issue's phase"})
 			h.wantStarts(secondToken, 0)
 			h.clock.Advance(wakeInterval + wakePart)
@@ -514,6 +515,154 @@ func TestAMessageWakeLetOutLongAfterItsMarkSaysItCameLate(t *testing.T) {
 				t.Fatalf("the wake's line is a warning: %t, want %t: %s", warned, row.late, line)
 			}
 		})
+	}
+}
+
+// A message mark made before a claim retired never marks it (markMessage): the retirement cleared
+// the mark in the store, and the claim takes the mark the store holds when the event reaches it,
+// none while it is retired. The daemon posts MessageMarked once the store holds the mark, with the
+// mark its write answered. The event waits in the machine's inbox behind every decision posted
+// before it, the retirement among them, and it can also wait behind the start that then brings the
+// claim back, which the outbox hands the machine directly. Taken from the event either time, the
+// mark would live on in memory alone, and the token's next run would wait in the message queue for
+// a message Envoy dropped long before, and say it came late for it. Here the store takes a mark,
+// the claim retires before the event reaches it, and a retry brings it back. The event marks the
+// claim neither while it is retired nor once the retry has brought it back, and the retry's wake
+// waits in the second queue and names no reason. A mark the store takes after the retry marks the
+// brought-back claim, and the retry's wake waits in the message queue.
+//
+// The negative controls: markMessage taking the event's mark in every state holds it while the
+// claim is retired; a guard of the retired state alone holds it once the retry has brought the
+// claim back; and a guard that drops every mark of a claim that has retired fails the second row.
+func TestAMessageMarkMadeBeforeAClaimRetiredNeverMarksIt(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		// fresh is whether the store takes a mark of its own after the retry brought the claim back.
+		fresh bool
+		queue string
+	}{
+		{name: "the event of a mark made before the retirement", queue: "other"},
+		{name: "a mark made after the retry", fresh: true, queue: "message"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			h := pacedHarness(t, wakeRate)
+			second := h.machineFor(wakeClaim(secondToken, StateSuspended))
+
+			h.must(RequestSpawn{Claim: h.token})
+			// The daemon's write of the mark commits; the event it posts waits behind the retirement.
+			late := MessageMarked{Claim: secondToken, At: h.store.markMessage(secondToken, h.clock.Now().Add(-50*time.Minute))}
+			if late.At.IsZero() {
+				t.Fatal("fixture: the store took no mark of the suspended claim")
+			}
+			h.mustPostTo(second, RequestStop{Claim: secondToken, By: SuspendedByController})
+			if state := second.Claim().State; state != StateRetired {
+				t.Fatalf("the stopped claim is %s, want %s", state, StateRetired)
+			}
+			h.mustPostTo(second, late)
+			if c := second.Claim(); !c.MessageMarkAt.IsZero() {
+				t.Fatalf("the retired claim holds message mark %s; want none: a retired claim takes no mark", c.MessageMarkAt)
+			}
+
+			h.mustPostTo(second, RequestRetry{Claim: secondToken})
+			h.wantStarts(secondToken, 0)
+			if row.fresh {
+				made := h.clock.Now()
+				h.markMessage(second, made)
+				if c := second.Claim(); !c.MessageMarkAt.Equal(made) || !c.MessageMarked() {
+					t.Fatalf("the brought-back claim holds message mark %s, standing %t; want the mark the store took after the retry, %s, standing",
+						c.MessageMarkAt, c.MessageMarked(), made)
+				}
+			} else {
+				h.mustPostTo(second, late)
+				if c := second.Claim(); !c.MessageMarkAt.IsZero() {
+					t.Fatalf("the brought-back claim holds message mark %s, which its retirement ended; want none", c.MessageMarkAt)
+				}
+			}
+
+			h.clock.Advance(wakeInterval + wakePart)
+			second.Wait()
+			h.wantStarts(secondToken, 1)
+			if line := h.wantWakeLine(secondToken, "queue="+row.queue); !row.fresh {
+				wantNoReason(t, line)
+			}
+		})
+	}
+}
+
+// A claim whose retirement's store write is still owed takes no message mark (markMessage). The
+// machine holds the claim retired, while the store's row still holds it live, with the mark the
+// retirement ended: that write failed, and the claim's next decision makes it again (repair). A
+// MessageMarked that reaches the claim then leaves it with no mark, though the row it would read
+// holds one, and the repair of the retirement still fails in that decision. Read from the row, the
+// mark would stand in memory over a retired claim, and come back with the token's next run.
+//
+// The negative control is markMessage without its check of the retired state: it reads the row's
+// mark and holds it.
+func TestAClaimWhoseRetirementIsOwedTakesNoMessageMark(t *testing.T) {
+	t.Parallel()
+	h := pacedHarness(t, wakeRate)
+	second := h.machineFor(wakeClaim(secondToken, StateSuspended))
+	mark := MessageMarked{Claim: secondToken, At: h.store.markMessage(secondToken, h.clock.Now().Add(-time.Minute))}
+	if mark.At.IsZero() {
+		t.Fatal("fixture: the store took no mark of the suspended claim")
+	}
+
+	owed := brokenConnection()
+	h.store.fail("PutClaim", owed)
+	if err := h.postTo(second, RequestStop{Claim: secondToken, By: SuspendedByController}); !errors.Is(err, owed) {
+		t.Fatalf("the stop answered %v, want the store's failure", err)
+	}
+	if state := second.Claim().State; state != StateRetired {
+		t.Fatalf("the stopped claim is %s in memory, want %s", state, StateRetired)
+	}
+	second.mu.Lock()
+	owing := second.owedWrite != nil
+	second.mu.Unlock()
+	if !owing {
+		t.Fatal("control: the retirement's write is not owed")
+	}
+	if row := h.store.load(secondToken); row.State != StateSuspended || !row.MessageMarkAt.Equal(mark.At) {
+		t.Fatalf("control: the row reads %s holding mark %s, want it suspended holding %s", row.State, row.MessageMarkAt, mark.At)
+	}
+
+	h.mustPostTo(second, mark)
+	if c := second.Claim(); !c.MessageMarkAt.IsZero() || c.MessageMarked() {
+		t.Fatalf("the claim whose retirement is owed holds message mark %s, standing %t; want none", c.MessageMarkAt, c.MessageMarked())
+	}
+}
+
+// A MessageMarked whose read of the store fails marks the claim with the event's mark
+// (markMessage), and the claim's wake that waits in the pacing's second queue moves to the first:
+// the event is the claim's one word of the mark, and a wake left in the second queue could wait
+// there past the hour Envoy keeps the message. The decision does not fail, so the event is not
+// dropped with it.
+//
+// The negative control is markMessage failing the decision on a failed read: the claim holds no
+// mark, and its wake stays in the second queue.
+func TestAMessageMarkWhoseReadFailsTakesTheEventsMark(t *testing.T) {
+	t.Parallel()
+	h := pacedHarness(t, wakeRate)
+	second := h.machineFor(wakeClaim(secondToken, StateSuspended))
+	h.must(RequestSpawn{Claim: h.token}) // Spend the burst.
+	h.mustPostTo(second, RequestRuleResume{Claim: secondToken, Reason: "it owns its issue's phase"})
+	if place := waitingPlace(t, second); place.Queue() != wakepace.Second {
+		t.Fatalf("fixture: the unmarked launch waits in %s, want the second queue", place.Queue())
+	}
+	mark := MessageMarked{Claim: secondToken, At: h.store.markMessage(secondToken, h.clock.Now())}
+	if mark.At.IsZero() {
+		t.Fatal("fixture: the store took no mark of the suspended claim")
+	}
+
+	h.store.fail("ReadClaim", brokenConnection())
+	if err := h.postTo(second, mark); err != nil {
+		t.Fatalf("the mark whose read failed answered %v, want the decision to go on", err)
+	}
+	if c := second.Claim(); !c.MessageMarkAt.Equal(mark.At) || !c.MessageMarked() {
+		t.Fatalf("the claim holds message mark %s, standing %t; want the event's mark %s, standing", c.MessageMarkAt, c.MessageMarked(), mark.At)
+	}
+	if place := waitingPlace(t, second); place.Queue() != wakepace.First {
+		t.Fatalf("the marked launch waits in %s, want the first queue", place.Queue())
 	}
 }
 

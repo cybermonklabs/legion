@@ -19,7 +19,8 @@
 -- A column with a constant default, or a nullable one, writes the catalog alone and rewrites no
 -- row; the ALTER holds ACCESS EXCLUSIVE on deploys for that write, and the index holds SHARE on it
 -- while it reads the table, which holds one row per deploy. The release before this one names its
--- columns in each insert, so the default serves every row it writes. The census answers 0.
+-- columns in each insert, so the default serves every row it writes.
+-- replaces: 20261203074731_deploy_fan_out.up.sql sha256:e640b91bb81c14d5b9577045c3ea504a69f62b0c3eb4c2b8dc80d25d53d7185d
 --
 -- The way back is an image rollback alone. By hand, with no process of this release serving:
 --

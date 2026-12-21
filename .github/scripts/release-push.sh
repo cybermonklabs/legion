@@ -489,7 +489,7 @@ leak_engine=''
 # it. That rule file alone is run, and no shared check: this job holds no
 # credential for the private repository that publishes the shared one and needs
 # none, since every refusal of the measured window was of this repository's own
-# four classes.
+# classes.
 #
 # <write> names the write in the refusal. It is a fixed phrase, never anything
 # read from the release, so the refusal carries no private name of its own. An
@@ -590,7 +590,7 @@ leak_guard() {
   # name carrying that comment would publish a private name this lane is here
   # to refuse. The daemon's own engine is turned off the same way
   # (packages/daemon/internal/leakguard/rules.go). The cost is that a
-  # legitimate text holding those two words beside a name of one of the four
+  # legitimate text holding those two words beside a name of one of the three
   # classes is refused like any other, and its writer rewrites the name.
   printf '%s' "$material" |
     "$leak_engine" stdin --config "$leak_rules" --no-banner \

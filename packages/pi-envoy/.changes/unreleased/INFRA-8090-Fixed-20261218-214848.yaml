@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The package's tests no longer fail a person's `!command` on a slow machine: a row that is not about the command limit gives its command the time the row has left, or on the session surface's shared shell session the command's one guard, in place of a fixed 2 s, 10 s or 20 s or the default two minutes, and the shell rows of `envoy.test.ts` and the restart rows of the session surface take the command's one guard in place of a guard of their own. A shell row of `envoy.test.ts` that fails ends its command with its session, so no loop of it runs into the rows after it. On the session surface's shared shell session, a command that a failed row leaves running holds the session until it ends, at most 266 s after it started, and the next row's `!command` is refused with that command's name. The tmux place test runs the tmux `LEGION_TEST_TMUX` names, which the Bazel `tmux` tool now sets, and reads a window's layout in both forms tmux writes, tmux 3.8's JSON form included; its row outside tmux runs without one.
+time: 2026-12-18T21:48:48Z
+custom:
+  Issue: INFRA-8090

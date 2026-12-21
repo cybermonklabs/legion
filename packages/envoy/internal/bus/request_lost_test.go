@@ -6,12 +6,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net"
 	"net/url"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -883,7 +881,10 @@ type heldFlushLink struct {
 // heldFlushRelay drops the selected request and holds its following PING on the same link. The
 // PING's arrival proves FlushWithContext registered its pending flush before the link is cut.
 // forward passes the selected request on instead of dropping it, so its reply can come before the
-// cut; refuse closes every link the client dials, so a reconnect cannot finish.
+// cut; refuse closes every link the client dials, so a reconnect cannot finish. replied reports
+// the selected request's reply once the relay has written it to the client, with how many messages
+// (MSG and HMSG) it had written on that link by then, the reply included: the relay knows the reply
+// by the request's reply subject, whatever else the server sends the client.
 type heldFlushRelay struct {
 	url      string
 	subject  string
@@ -892,8 +893,13 @@ type heldFlushRelay struct {
 	refuse   atomic.Bool
 	sends    atomic.Int64
 	pending  chan heldFlushLink
+	replied  chan uint64
 	stop     chan struct{}
 	stopOnce sync.Once
+
+	mu        sync.Mutex
+	reply     string
+	replyOnce sync.Once
 }
 
 func startHeldFlushRelay(t *testing.T, target, subject string) *heldFlushRelay {
@@ -912,6 +918,7 @@ func startHeldFlushRelay(t *testing.T, target, subject string) *heldFlushRelay {
 		url:     relayed.String(),
 		subject: subject,
 		pending: make(chan heldFlushLink, 1),
+		replied: make(chan uint64, 1),
 		stop:    make(chan struct{}),
 	}
 	t.Cleanup(func() {
@@ -943,37 +950,27 @@ func (r *heldFlushRelay) relay(client, server net.Conn) {
 	defer client.Close()
 	defer server.Close()
 	go func() {
-		_, _ = io.Copy(client, server)
+		r.down(client, server)
 		_ = client.Close()
 	}()
 	reader := bufio.NewReader(client)
 	dropped := false
 	for {
-		line, err := reader.ReadString('\n')
+		line, payload, fields, err := testnats.ReadMessage(reader, "PUB", "HPUB")
 		if err != nil {
 			return
 		}
-		fields := strings.Fields(line)
-		var payload []byte
-		if len(fields) >= 3 && (fields[0] == "PUB" || fields[0] == "HPUB") {
-			size, err := strconv.Atoi(fields[len(fields)-1])
-			if err != nil {
-				return
-			}
-			payload = make([]byte, size+2)
-			if _, err := io.ReadFull(reader, payload); err != nil {
-				return
-			}
-			if r.armed.Load() && fields[1] == r.subject {
-				if r.sends.Add(1) == 1 {
-					dropped = true
-					if !r.forward.Load() {
-						continue
-					}
+		isPub := len(fields) >= 3 && (strings.EqualFold(fields[0], "PUB") || strings.EqualFold(fields[0], "HPUB"))
+		if isPub && r.armed.Load() && fields[1] == r.subject {
+			if r.sends.Add(1) == 1 {
+				dropped = true
+				if !r.forward.Load() {
+					continue
 				}
+				r.noteReply(fields)
 			}
 		}
-		if dropped && strings.TrimSpace(line) == "PING" {
+		if dropped && len(fields) == 1 && strings.EqualFold(fields[0], "PING") {
 			select {
 			case r.pending <- heldFlushLink{client: client, server: server}:
 			case <-r.stop:
@@ -982,13 +979,46 @@ func (r *heldFlushRelay) relay(client, server net.Conn) {
 			<-r.stop
 			return
 		}
-		if _, err := io.WriteString(server, line); err != nil {
+		if _, err := server.Write(append(line, payload...)); err != nil {
 			return
 		}
-		if len(payload) != 0 {
-			if _, err := server.Write(payload); err != nil {
-				return
-			}
+	}
+}
+
+// noteReply notes the reply subject of the selected request it forwards, from its PUB or HPUB line
+// (fields), before the request reaches the server, so no reply can come first.
+func (r *heldFlushRelay) noteReply(fields []string) {
+	// `PUB <subject> <reply> <bytes>` and `HPUB <subject> <reply> <header bytes> <bytes>`.
+	if (strings.EqualFold(fields[0], "PUB") && len(fields) == 4) || (strings.EqualFold(fields[0], "HPUB") && len(fields) == 5) {
+		r.mu.Lock()
+		r.reply = fields[2]
+		r.mu.Unlock()
+	}
+}
+
+// down relays what the server sends to client, a protocol line at a time, counting the messages
+// (MSG and HMSG) it writes, and reports the selected request's reply through replied once written.
+func (r *heldFlushRelay) down(client, server net.Conn) {
+	reader := bufio.NewReader(server)
+	var msgs uint64
+	for {
+		line, payload, fields, err := testnats.ReadMessage(reader, "MSG", "HMSG")
+		if err != nil {
+			return
+		}
+		if _, err := client.Write(append(line, payload...)); err != nil {
+			return
+		}
+		isMsg := len(fields) >= 4 && (strings.EqualFold(fields[0], "MSG") || strings.EqualFold(fields[0], "HMSG"))
+		if !isMsg {
+			continue
+		}
+		msgs++
+		r.mu.Lock()
+		reply := r.reply
+		r.mu.Unlock()
+		if reply != "" && fields[1] == reply {
+			r.replyOnce.Do(func() { r.replied <- msgs })
 		}
 	}
 }
@@ -1051,7 +1081,7 @@ func interruptedFlushCases(t *testing.T, core bool) {
 					if err != nil {
 						t.Fatalf("subscribe the core responder: %v", err)
 					}
-					if err := owner.Connection().FlushWithContext(testwait.Context(t)); err != nil {
+					if err := owner.Connection().FlushWithContext(testnats.Context(t)); err != nil {
 						t.Fatalf("flush the core responder: %v", err)
 					}
 				} else if _, err := owner.JS().Publish(KeptRoleSubject("held-flush"), []byte(replyData)); err != nil {
@@ -1071,7 +1101,6 @@ func interruptedFlushCases(t *testing.T, core bool) {
 			t.Cleanup(gate.unblock)
 			conn := client.Connection()
 			before := conn.Stats().Reconnects
-			incomingBefore := conn.Stats().InMsgs
 			subscriptionsBefore := conn.NumSubscriptions()
 			connected := conn.StatusChanged(nats.CONNECTED)
 			defer conn.RemoveStatusListener(connected)
@@ -1103,12 +1132,24 @@ func interruptedFlushCases(t *testing.T, core bool) {
 				if subscriptions := conn.NumSubscriptions(); subscriptions != subscriptionsBefore+1 {
 					t.Fatalf("the request connection has %d subscriptions, want exactly one more than its initial %d", subscriptions, subscriptionsBefore)
 				}
-				// The reply is the only message this connection can receive. Its read loop must
-				// finish enqueueing it before it processes EOF and reconnects after the cut.
-				testwait.Until(t, "the response to reach the request connection", func() (uint64, bool) {
+				// The relay counts the messages it writes to this connection, which has used one
+				// link through it (checked below), and names how many it had written once it wrote
+				// the reply; once the connection's read loop has taken that many, it is handing the
+				// reply to the request's subscription, which it finishes before it processes EOF and
+				// reconnects after the cut.
+				// A count alone would not do: a late answer to the client's connect-time read of the
+				// stream's subjects can reach its response subscription in the same window.
+				replyAt := testwait.Receive(t, "the relay to write the request's reply to the client", relay.replied)
+				testwait.Until(t, "the request connection to take the reply (the last read is the messages it took)", func() (uint64, bool) {
 					in := conn.Stats().InMsgs
-					return in, in > incomingBefore
+					return in, in >= replyAt
 				})
+				// nats.go counts a reconnect once the new link's socket is up, before it reads a
+				// message on it, so none counted now means every message the connection took came
+				// over the one link the relay counted.
+				if reconnects := conn.Stats().Reconnects; reconnects != 0 {
+					t.Fatalf("control: the connection reconnected %d times before it took the reply, so the relay's count of one link is not the connection's", reconnects)
+				}
 			}
 			relay.refuse.Store(row.refuse)
 			if row.close {
@@ -1258,11 +1299,18 @@ func TestAConfirmedRequestWhoseFlushFollowsTheDropAnswersTheLossAtTheDrop(t *tes
 // drops between its publish and its flush answers that answer, not the loss: the server took the
 // request in and answered it, and the request reads its inbox at the loss (readyReply, and
 // PendingForward.Wait for a stored forward, whose acknowledgement wins over the loss). Each row
-// holds the request at its flush (pausedFlushClock), waits until the server's answer has reached a
-// subscription on every inbox of the client's connection and flushes that connection once more,
-// so the request's own inbox holds the answer too, then cuts the link, waits for RECONNECTING,
-// restores the link, waits for the reconnect, and lets the flush go. The request must answer
-// before the shared give-up (testwait.Context), which is also every other wait's (testwait).
+// holds the request at its flush (pausedFlushClock), waits until the hold has forwarded the
+// server's answer to the request to the client (ReplyHold.WatchReply, which knows the answer by the
+// request's reply subject), and flushes the connection: the PONG of that flush reaches the client
+// behind the answer, and nats.go's read loop hands a message to its subscription before it reads
+// the next, so the flush's answer says the request's inbox holds it. A flush sent before the answer
+// came says nothing, since the server can answer the flush first, and neither does a count of the
+// messages the connection took, since a late answer to the client's own read of the stream's
+// subjects when it connected can come in the same window. The row then cuts the link, waits for
+// RECONNECTING, restores the link, waits for the reconnect, and lets the flush go. Every wait is the
+// test's own deadline (testwait), and the request runs under it too, through testnats.Context, which
+// shows a deadline even under -timeout 0, as a stored forward needs: a request that answers the
+// loss fails the row by its answer, however long the cut and the reconnect take.
 //
 // The negative control is a stored forward whose flush the loss ended answering that loss
 // without reading its inbox (startStoredForward), where the stored forward row fails.
@@ -1287,20 +1335,14 @@ func TestAConfirmedRequestWhoseAnswerIsInItsInboxAtTheDropAnswersIt(t *testing.T
 			t.Cleanup(client.Close)
 			t.Cleanup(gate.unblock)
 			conn := client.Connection()
-			answered := make(chan *nats.Msg, 16)
-			if _, err := conn.ChanSubscribe("_INBOX.>", answered); err != nil {
-				t.Fatalf("subscribe to every inbox of the client's connection: %v", err)
-			}
-			flushConn(t, "the client's subscription to its inboxes", conn)
 			reconnects := conn.Stats().Reconnects
-			ctx := testwait.Context(t)
+			answered := hold.WatchReply(form.prefix)
+			ctx := testnats.Context(t)
 			gate.armed.Store(true)
 			answers := make(chan error, 1)
 			go func() { answers <- form.call(ctx, client) }()
 			testwait.Receive(t, "the request's flush", gate.entered)
-			testwait.Receive(t, "the server's answer to the request on the client's connection", answered)
-			// nats.go's one read loop hands on every message the server sent before this flush's
-			// PONG, the copy for the request's own inbox among them.
+			testwait.Receive(t, "the hold to forward the server's answer to the request to the client", answered)
 			flushConn(t, "the client's connection once the answer came", conn)
 			hold.Cut()
 			testwait.Until(t, "the connection to read RECONNECTING once the hold was cut (the last read is its status)", func() (nats.Status, bool) {
@@ -1314,8 +1356,8 @@ func TestAConfirmedRequestWhoseAnswerIsInItsInboxAtTheDropAnswersIt(t *testing.T
 			})
 			gate.unblock()
 			got := testwait.Receive(t, "the request's answer", answers)
-			if got != nil || ctx.Err() != nil {
-				t.Fatalf("a request whose answer was in its inbox when its connection dropped before its flush answered %v (the loss: %t, unsent: %t, the shared give-up came: %v), want the server's answer", got, errors.Is(got, ErrRequestLostWithConnection), RequestUnsent(got), ctx.Err())
+			if got != nil {
+				t.Fatalf("a request whose answer was in its inbox when its connection dropped before its flush answered %v (the loss: %t, unsent: %t), want the server's answer", got, errors.Is(got, ErrRequestLostWithConnection), RequestUnsent(got))
 			}
 		})
 	}
@@ -1449,9 +1491,11 @@ func confirmedRequestForms(session string) []confirmedRequestForm {
 }
 
 // flushConn flushes conn within the test's deadline, failing the test naming what the flush was for.
+// The context is testnats.Context, which shows a deadline even under -timeout 0, as nats.go's
+// FlushWithContext requires.
 func flushConn(t *testing.T, what string, conn *nats.Conn) {
 	t.Helper()
-	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush %s: %v", what, err)
 	}
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 	"github.com/sjawhar/legion/daemon/internal/testpg/commitfixture"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func classPool(t *testing.T, max int32) *Pool {
@@ -204,8 +205,7 @@ func TestEachClassExportsItsConnectionsInUseAndItsWait(t *testing.T) {
 	t.Run("classes do not limit each other", func(t *testing.T) {
 		t.Parallel()
 		pool := classPool(t, 5)
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
+		ctx := testwait.Context(t)
 		var held []pgx.Tx
 		defer func() {
 			for _, tx := range held {
@@ -277,8 +277,7 @@ func (c *acquireNotice) Done() <-chan struct{} {
 func testClassWait(t *testing.T) {
 	t.Parallel()
 	pool := classPool(t, 1)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+	ctx := testwait.Context(t)
 	held, err := pool.BeginRaw(Track(ctx, ClassFacts), pgx.TxOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -376,8 +375,7 @@ func TestOneShotStatementsDoNotMarkTheirCaller(t *testing.T) {
 			}
 			pool := Wrap(raw)
 			t.Cleanup(pool.Close)
-			ctx, cancel := context.WithTimeout(Track(context.Background(), ClassAPI), 10*time.Second)
-			defer cancel()
+			ctx := Track(testwait.Context(t), ClassAPI)
 			unblock := sync.OnceFunc(func() { close(tracer.release) })
 			defer unblock()
 			done := make(chan error, 1)
