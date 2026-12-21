@@ -8,6 +8,7 @@ go_library(
         "proxy.go",
         "rows.go",
         "scan_cancel.go",
+        "skip.go",
         "template.go",
         "testdb.go",
     ],
@@ -28,6 +29,7 @@ go_test(
     srcs = [
         "commit_faults_test.go",
         "rows_test.go",
+        "skip_test.go",
         "template_test.go",
         "testdb_test.go",
     ],
