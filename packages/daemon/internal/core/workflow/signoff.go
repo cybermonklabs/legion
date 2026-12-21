@@ -14,7 +14,7 @@ import (
 // signOff): refused, 409, by its judgement (signOffJudged), changing nothing but the effect
 // counter; otherwise the acceptance's row completes at at, keeping a completion it holds (the
 // store's MarkSignedOff keeps the first moment), and the attestation settle runs, each of its rounds
-// beginning with the settle's sign-off pass (settleAttestations): one rule, with one guard, for the event
+// ending with the settle's sign-off pass (settleAttestations): one rule, with one guard, for the event
 // and the settle. An acceptance that is the task's first step accepts no step's report and hands on
 // none (acceptedReport).
 //
