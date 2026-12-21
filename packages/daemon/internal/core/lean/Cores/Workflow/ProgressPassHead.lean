@@ -1149,7 +1149,9 @@ theorem good_enginePassRead {ev : List Attestation} {t : Task} {entry : Int64} {
   · rename_i hc
     refine good_put h (good_of_head ?_)
     simp only [Bool.and_eq_true, beq_iff_eq] at hc
-    exact h _ (DoneOnly.evidenceOf_found hc.1.1.1).1 (Or.inr (by simpa using hc.2))
+    have hm := (DoneOnly.evidenceOf_found hc.1.1.1).1
+    have hg : (evidenceOf ev id t.id t.«at»).1.readHead ≠ "" := h _ hm (Or.inr hc.2)
+    exact hg
   · exact h
 
 theorem good_engineReadsToPasses {t : Task} {entry : Int64} (inputs : List String) :
