@@ -111,3 +111,15 @@ filegroup(
     ],
     visibility = ["//visibility:public"],
 )
+
+# The models command reads both Quint models and their patches, as well as the
+# manifest, when the runner tests it inside a copied tree.
+# keep
+filegroup(
+    name = "nested_manifest_paths",
+    srcs = ["manifest.json"] + glob([
+        "fixture/**",
+        "stall-notice-envoy/**",
+    ]),
+    visibility = ["//tools/models/internal/runner:__pkg__"],
+)
