@@ -87,8 +87,14 @@ export interface OutstandingAnswerWriteOptions<TData, TVariables extends AskPres
   /** Whether a press's own `onSuccess` reads again what a landing with no answer from Dispatch
    *  leaves unread, so the writes read nothing more for it (`WriteSpec.refreshesUnanswered`). */
   readonly refreshesUnanswered?: (variables: TVariables) => boolean;
-  /** Called after the row is back, so a refusal the surface reads is read on the restored list. */
-  readonly onError?: (error: Error, variables: TVariables, before: InboxRowsBefore) => void;
+  /** Called after the row is back, so a refusal the surface reads is read on the restored list,
+   *  with the press the write began under (`pressOfWrite`), or null where it began under none. */
+  readonly onError?: (
+    error: Error,
+    variables: TVariables,
+    before: InboxRowsBefore,
+    focus: WritePress
+  ) => void;
   /** Called for a kept Retry's refusal (`KeyedWriteOptions.onKeptError`). Under `KeptRetryHold`,
    *  the hold chooses the surface, which may be a remounted instance. Return `true` where the
    *  surface keeps the refusal in a store that outlives it, so the Inbox holds nothing more. */
@@ -191,7 +197,7 @@ function outstandingAnswerWrite<TData, TVariables extends AskPress>(
         queryClient.setQueryData(inboxQuery().queryKey, before.rows);
         void queryClient.invalidateQueries({ queryKey: inboxQuery().queryKey });
       }
-      surfaceOf(press).onError?.(error, press, before);
+      surfaceOf(press).onError?.(error, press, before, attempt?.focus ?? null);
     },
     onSettled: (_data, _error, press) => {
       void queryClient.invalidateQueries({ queryKey: myAsksKey });

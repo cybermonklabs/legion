@@ -29,11 +29,11 @@ import {
   type WritePress,
 } from "../../components/focus-place";
 import { closestMatching } from "../shell/roving";
+import { changeAskOf, landAfterChangeEnd } from "./change-ends";
 import { ROW_SELECTOR } from "./inbox-row";
-import { type InboxListRow, rowId } from "./list-row";
+import type { InboxListRow } from "./list-row";
 import type { PhoneMore } from "./PhoneReadingView";
 import type { PaneSelection } from "./pane-selection";
-import { endedByReader } from "./reader-ends";
 import type { InboxDismissRow } from "./useInboxDismiss";
 
 const dismissSelector = "[data-inbox-dismiss]";
@@ -57,6 +57,7 @@ type HandOff = {
 export function useInboxHandOff({
   answerRecorded,
   byId,
+  changeEndedByReader,
   dismissRows,
   inboxRef,
   listScroller,
@@ -66,12 +67,15 @@ export function useInboxHandOff({
   paneScroller,
   paneSelection,
   reach,
+  readerTook,
   rowFocusPending,
   rows,
-  takenByReader,
 }: {
   answerRecorded: (id: string) => boolean;
   byId: ReadonlyMap<string, InboxListRow>;
+  /** Whether the reader's own act ended a change of the answer of the ask item `id` holds, while
+   *  that act's press is live (`changeEndedByReader` in `Inbox.tsx`). */
+  changeEndedByReader: (id: string) => boolean;
   dismissRows: (rows: readonly InboxDismissRow[]) => void;
   inboxRef: RefObject<HTMLElement | null>;
   listScroller: RefObject<HTMLElement | null>;
@@ -81,18 +85,18 @@ export function useInboxHandOff({
   ownSendLeaving: (id: string) => boolean;
   paneRef: RefObject<HTMLElement | null>;
   paneScroller: () => HTMLElement | null;
-  paneSelection: Pick<PaneSelection, "id" | "nextAfterSelected" | "retained">;
+  paneSelection: Pick<PaneSelection, "id" | "nextAfterSelected">;
   reach: PhoneMore["reach"];
   /** Whether the Dismissed window still owns a focus request for a row, which it lands once it
    *  draws that row (`DismissedWindowHandle`'s `focusTarget`). A move of the focus meanwhile
    *  cancels that request. */
   rowFocusPending: () => boolean;
   rows: () => readonly HTMLElement[];
-  /** Whether a write of the reader's own is taking item `id` out of the list, or took it
-   *  (`takenByReader` in `Inbox.tsx`): with a live Cancel of theirs on the item once the column no
-   *  longer shows it (`endedByReader`), what this hand-off accepts as the cause of an item's loss.
-   *  A live press with no such record, such as a Reply out or a write Dispatch refused, is none. */
-  takenByReader: (id: string) => boolean;
+  /** Whether the reader caused item `id` to go (`readerTook` in `Inbox.tsx`): a write of theirs
+   *  took it, or their own act ended the change the column kept it for, once the column no longer
+   *  shows it. The one cause this hand-off accepts for an item's loss; a live press with no such
+   *  record, such as a Reply out or a write Dispatch refused, is none. */
+  readerTook: (id: string) => boolean;
 }) {
   const keyDismiss = useRef<WritePress>(null);
   /** Whether the reader's last press was a pointer's rather than a key's. */
@@ -114,9 +118,9 @@ export function useInboxHandOff({
   const readingHandOff = useRef<HandOff | null>(null);
   const itemPlace = useRef<ItemPlace | null>(null);
   const ownSendLoss = useRef<WritePress>(null);
-  /** The press live at a loss of the item that no write of the reader's took (`takenByReader`).
-   *  This owner answers that loss by moving nothing, so the held-control watch, which asks it
-   *  after the commit, does not walk the focus on while that press lives. */
+  /** The press live at a loss of the item that the reader did not cause (`readerTook`). This
+   *  owner answers that loss by moving nothing, so the held-control watch, which asks it after
+   *  the commit, does not walk the focus on while that press lives. */
   const passiveLoss = useRef<WritePress>(null);
 
   const clearReadingHandOff = useCallback(() => {
@@ -177,14 +181,18 @@ export function useInboxHandOff({
     }
     const remaining = rows();
     if (remaining.length === 0) return listScroller.current ?? inboxRef.current;
-    // An item the column kept past its list stood at no row: the row the column moves to is its
-    // place now.
+    // An item no row of the list drew when the focus came to it - one the column kept past the
+    // list, or a Dismissed-window row not drawn then - stood at no row (`index` -1): the row the
+    // column moves to is its place now, and the walk back starts there.
     const next = place.kind === "pane" && place.index < 0 ? nextItemOf(place) : undefined;
     const moved =
       next === undefined ? undefined : remaining.find((row) => row.dataset.inboxRow === next);
-    if (moved !== undefined && inSightNow(moved, new Map())) return moved;
     const clips = new Map<Element, boolean>();
-    const start = Math.min(Math.max(place.index, 0), remaining.length - 1);
+    if (moved !== undefined && inSightNow(moved, clips)) return moved;
+    const start =
+      moved === undefined
+        ? Math.min(Math.max(place.index, 0), remaining.length - 1)
+        : remaining.indexOf(moved);
     for (let at = start; at >= 0; at -= 1) {
       const row = remaining[at];
       if (row !== undefined && inSightNow(row, clips)) return row;
@@ -237,16 +245,23 @@ export function useInboxHandOff({
           place.container !== paneRef.current ||
           !byId.has(place.id);
     if (!gone) return false;
-    // Only a write of the reader's own takes the item (`takenByReader`), or their Cancel of a
-    // change that let go of an item the column drew past its list (`endedByReader`), once the
-    // column no longer shows it (`retained`). Another write's removal leaves the focus on the body,
-    // whatever press of theirs is live, save a Cancel on that item while its press lives.
-    const shown = paneSelection.retained();
-    const ended =
-      itemId !== undefined &&
-      endedByReader(itemId) &&
-      (shown === undefined || rowId(shown) !== itemId);
-    if (itemId === undefined || !(takenByReader(itemId) || ended)) {
+    // Only the reader's own act takes the item (`readerTook`). Their act that ended a change of
+    // its answer while the column still shows it (`changeEndedByReader`, which `readerTook`
+    // answers only once the column no longer shows the item) took only the change form: the focus
+    // lands as Done's swap lands it (`landAfterChangeEnd`). Any other loss of an item the reader
+    // did not take - another write's removal of its row - leaves the focus on the body, whatever
+    // press of theirs is live.
+    if (itemId === undefined || !readerTook(itemId)) {
+      const column = paneRef.current;
+      if (
+        itemId !== undefined &&
+        place.kind === "pane" &&
+        column !== null &&
+        changeEndedByReader(itemId) &&
+        landAfterChangeEnd(column, changeAskOf(itemId), pressOfWrite())
+      ) {
+        return true;
+      }
       passiveLoss.current = pressOfWrite();
       return true;
     }

@@ -27,6 +27,7 @@ import type {
   AskRead,
   AskWithTrees,
 } from "../../api/types";
+import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { useHeldThroughAnswer } from "../../components/held-press";
 import { useFocusGrant } from "../../components/reader-acts";
 import { useTooltips } from "../../components/tooltips";
@@ -79,6 +80,7 @@ import { type AskAnswerFailure, answerFailure, withRefusalReason } from "./answe
 import { formPlaceAtPress } from "./answer-form-press";
 import { askCommentRequest } from "./ask-comment";
 import type { AskPress } from "./ask-writes";
+import { recordChangeEnd } from "./change-ends";
 import { clarificationSubject, keptClarificationText } from "./clarification-write";
 import { emptyDraftRefusal } from "./draft-store";
 import { readInboxAfterSend } from "./inbox-read-back";
@@ -92,7 +94,6 @@ import { askSendReadKey, useInboxAskForm, useInboxSendHold } from "./own-send-la
 import { invalidateOwnerReads, ownerListKeys } from "./owner-reads";
 import { useQuestionLabel } from "./question-label";
 import { isQuestionShapedAnswer } from "./question-shaped-answer";
-import { markEndedByReader } from "./reader-ends";
 import { useAskThreadRead } from "./useAskThreadRead";
 
 interface UseAskAnswerFormOptions {
@@ -482,6 +483,8 @@ export function useAskAnswerForm({
   // carries the line as it reads at the press, while the form is drawn for that ask: a Retry
   // made once a host has drawn the form for the next one names the question it answers.
   const question = useQuestionLabel(ask);
+  /** The open change's own mark in `answer-changes.ts`, set while the change is open. */
+  const changeMark = useRef<symbol | null>(null);
   // A refusal of an answer, whichever press it answers: the card's own (`onError`), or a kept
   // Retry's refusal this card is chosen to receive (`onKeptError`, `KeptRetryHold`).
   // Dispatch refuses either for the same reasons, and
@@ -496,7 +499,8 @@ export function useAskAnswerForm({
     targetAsk: Ask,
     at: FormRefusalPress,
     isCurrent: boolean,
-    fromKept: boolean
+    fromKept: boolean,
+    writePress: WritePress = null
   ): boolean => {
     // The two refusals below, which the same answer meets again however often it is sent, keep
     // no form refusal, so each ends the watch of the press (`settlePress`), which nothing reads
@@ -530,6 +534,8 @@ export function useAskAnswerForm({
       void queryClient.invalidateQueries({ queryKey: ["ask-thread", targetAsk.id] });
       settlePress(at);
       if (isCurrent) {
+        // The refusal answers the reader's own Save, so the change it closes is theirs to end.
+        if (changeMark.current !== null) recordChangeEnd(targetAsk.id, writePress);
         replacing.current = undefined;
         setJustAnswered(null);
         setChanging(false);
@@ -613,9 +619,9 @@ export function useAskAnswerForm({
       if (!press.inboxSend) return;
       if (!changesAnswer(press)) inboxHost?.onAskSendStart(press, true);
     },
-    onError: (error, press) => {
+    onError: (error, press, _before, focus) => {
       if (press.inboxSend) inboxHost?.onAskSendRefused(press);
-      handleAnswerRefusal(error, press.ask, press.at, drawnFor(press), false);
+      handleAnswerRefusal(error, press.ask, press.at, drawnFor(press), false, focus);
     },
     onSettled: () => {
       submitGuard.release();
@@ -625,6 +631,8 @@ export function useAskAnswerForm({
       settlePress(press.at);
       const changed = changesAnswer(press);
       if (drawnFor(press)) {
+        // A change that lands is the reader's own Save ending it.
+        if (changeMark.current !== null) recordChangeEnd(press.ask.id, focus);
         justAnsweredByReader.current = true;
         replacing.current = undefined;
         setChanging(false);
@@ -839,16 +847,14 @@ export function useAskAnswerForm({
     setQuestionChoice(false);
     setChanging(true);
   };
-  /** The open change's own mark in `answer-changes.ts`, set while the change is open. */
-  const changeMark = useRef<symbol | null>(null);
   // Cancelling leaves the recorded answer where it was recorded: the box's words fall back to the
   // draft that stood before the change, which is empty on a card the reader only read. A row the
-  // Inbox kept only for this change goes with it, by this press (`markEndedByReader`), in the
+  // Inbox kept only for this change goes with it, by this press (`recordChangeEnd`), in the
   // commit that closes the change: the keep ends here, not in the effect's cleanup a commit later,
   // so the Inbox reads the row as gone in the commit that takes Cancel away.
   const cancelChanging = () => {
     replacing.current = undefined;
-    markEndedByReader(ask.id);
+    recordChangeEnd(ask.id, pressOfWrite());
     if (changeMark.current !== null) markAnswerChange(ask.id, changeMark.current, false);
     mutation.reset();
     setChanging(false);

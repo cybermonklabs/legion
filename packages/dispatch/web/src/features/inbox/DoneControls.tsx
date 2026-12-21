@@ -82,6 +82,10 @@ export interface DoneView {
   /** The change press `press` opened is over: its form closed, or the card that drew it went.
    *  The same function on every render. */
   readonly changeEnded: (press: number) => void;
+  /** Whether the reader's own act ended the change of the answer of the ask `id` names - their
+   *  Cancel, their Save that landed, or the refusal that closed it - while that act's press is
+   *  live: the Inbox's one answer (`Inbox.tsx`'s `changeEndedByReader`). */
+  readonly changeEndedByReader: (id: string) => boolean;
   /** Keeps the row of `answered` at the place it has, so a change of its answer saved from the
    *  ask's card moves no row (R4): what Change answer's press does, and what a press of the ask's
    *  card's own Change answer does in Done's column and card (`DonePane.tsx`). */

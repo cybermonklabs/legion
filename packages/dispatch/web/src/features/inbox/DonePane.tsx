@@ -21,12 +21,7 @@ import {
 import { askThreadQuery } from "../../api/queries";
 import type { AskRead, MyAnswerRow } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
-import {
-  focusLost,
-  focusNoScroll,
-  keepFocusThroughRedraw,
-  pressOfWrite,
-} from "../../components/focus-place";
+import { focusLost, pressOfWrite } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { LabelPill, Pill } from "../../components/Pill";
 import { textMutedOnCanvas } from "../../theme/classes";
@@ -50,6 +45,7 @@ import { textSourceOf } from "../refs/text-references";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
 import { AskCard } from "./AskCard";
 import { AskOwnerLink } from "./AskOwnerLink";
+import { landAfterChangeEnd } from "./change-ends";
 import { DismissControl } from "./DismissControl";
 import {
   DoneActLine,
@@ -62,7 +58,6 @@ import { answeredThroughApproveToken, REQUEST_CHANGES } from "./done";
 import { DONE_WORDS } from "./done-words";
 import { type AnsweredAsk, answeredReferenceRoute } from "./list-row";
 import { PaneFrame } from "./PaneDocument";
-import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
 import { PaneHead } from "./reading-view-slots";
 import { ThreadBody } from "./ThreadBody";
 import { AskThreadPane } from "./ThreadPane";
@@ -354,9 +349,9 @@ function useKeepPlaceOnChange(answered: AnsweredAsk): (event: MouseEvent) => voi
  * answer is on and the thread in its place once the change ends (`AnsweredPane`). The reader's
  * Cancel or Save closes the form a commit before the change ends, and the card's own walk then
  * puts the focus on the card's Change answer, which the swap takes away. So in the commit that
- * draws the thread, while a press of the reader's is live and the focus is lost, the focus lands
- * on this ask's Change answer in the thread's card, else on the column's scroller, with no
- * scroll: the control now at the place of the one the swap took away.
+ * draws the thread, where the reader's own act ended that change (`DoneView.changeEndedByReader`)
+ * and the focus is lost, it lands as the column's hand-off lands such a loss
+ * (`landAfterChangeEnd`); a change that ended otherwise takes nothing of the reader's.
  */
 function useChangeEndHandOff(
   root: RefObject<HTMLDivElement | null>,
@@ -364,20 +359,15 @@ function useChangeEndHandOff(
   changeOn: boolean,
   threadDrawn: boolean
 ): void {
+  const view = useContext(DoneViewContext);
   const changeWasOn = useRef<string | null>(null);
   useLayoutEffect(() => {
     const ended = changeWasOn.current === askId && !changeOn;
     changeWasOn.current = changeOn ? askId : null;
     if (!ended || !threadDrawn || !focusLost()) return;
-    const press = pressOfWrite();
     const frame = root.current;
-    if (press === null || frame === null) return;
-    const id = CSS.escape(askId);
-    const target =
-      frame.querySelector<HTMLElement>(
-        `[data-ask-card="${id}"] ${ASK_CHANGE_ANSWER_SELECTOR}, [data-ask-record="${id}"] ${ASK_CHANGE_ANSWER_SELECTOR}`
-      ) ?? frame.querySelector<HTMLElement>(PANE_SCROLLER_SELECTOR);
-    if (target !== null && focusNoScroll(target)) keepFocusThroughRedraw(press, target);
+    if (frame === null || view?.changeEndedByReader(askId) !== true) return;
+    landAfterChangeEnd(frame, askId, pressOfWrite());
   });
 }
 

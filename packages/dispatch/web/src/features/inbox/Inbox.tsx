@@ -146,6 +146,7 @@ import { askUrgency } from "./ask-urgency";
 import { InAskRowContext, useHeldRefusalOf, useInboxWrites } from "./ask-writes";
 import { blockedOnYouText, needsYou, waitingOnHuman } from "./BlockedOnYou";
 import { ComposeDialog } from "./ComposeDialog";
+import { changeEndRecorded } from "./change-ends";
 import { DismissControl, RowDismissContext } from "./DismissControl";
 import {
   DONE_AGREE_SELECTOR,
@@ -2133,9 +2134,9 @@ function InboxBody({
    *  (`priorityTakes`) while it is out or once it landed, or a review from the column's head.
    *  Unlike `leftByReader`, a write Dispatch refused or the reader stopped takes no row, so another
    *  write's removal of that row is no act of the reader's. It is the one cause the hand-offs below
-   *  accept for a removal (`focusEmptyList`). Each landing's mark ends only after those hand-offs
-   *  have read each commit (below them), so the commit that lets a landed write's row go still
-   *  reads that landing. */
+   *  accept for a removal (`focusEmptyList`); the column's hand-off reads it inside `readerTook`.
+   *  Each landing's mark ends only after those hand-offs have read each commit (below them), so
+   *  the commit that lets a landed write's row go still reads that landing. */
   const takenByReader = (id: string): boolean =>
     ownSend.tookRow(id) ||
     dismissWrite.pending.has(id) ||
@@ -2148,6 +2149,23 @@ function InboxBody({
     askBackLanded(id) ||
     priorityTakes(id) ||
     reviewedHere.current.has(id);
+  /** Whether the reader's own act ended a change of the answer of the ask the row with this id
+   *  holds - their Cancel, their Save that landed, or Dispatch's refusal of that Save, which
+   *  closes the change - while that act's own press is live (`change-ends.ts`). What the column's
+   *  hand-off reads for a change form an item the column still shows lost, and what Done's
+   *  change-end hand-off reads (`useChangeEndHandOff`). */
+  const changeEndedByReader = (id: string): boolean => changeEndRecorded(id);
+  /** Whether the reader caused the row with this id to go: a write of theirs took it
+   *  (`takenByReader`), or their own act ended the change the column kept the row for, once the
+   *  column no longer shows it. The one answer the column's hand-off (`useInboxHandOff`) and the
+   *  reading view's settling (`usePaneSelection`) read for a removal. `paneSelection` is read
+   *  only after it is drawn: the hand-off and the settling run after the commit. */
+  const readerTook = (id: string): boolean => {
+    if (takenByReader(id)) return true;
+    if (!changeEndedByReader(id)) return false;
+    const shown = paneSelection.retained();
+    return shown === undefined || rowId(shown) !== id;
+  };
   /** Whether Dispatch refused the Snooze that `name` (`snoozedHere`) keeps for the row with this
    *  id: the row's own write, or the bar's pick. Both `snoozeTakes` and the names' end read it. */
   const snoozeNameRefused = (id: string, name: SnoozeName): boolean =>
@@ -2199,6 +2217,7 @@ function InboxBody({
     onOpenRowLeft: (id) => {
       if (!inInbox(id)) setRowLeft(true);
     },
+    readerTook,
     openFoldedBand,
     // The selection calls these from its effect or from `showing` below, after both hooks run.
     ownSendLanded: (id) => ownSend.landed(id),
@@ -2342,6 +2361,7 @@ function InboxBody({
     ? {
         changeAnswer,
         changeEnded,
+        changeEndedByReader,
         changeOpened,
         changeOwed: (press) => press > changeSpent.current,
         changing,
@@ -2399,6 +2419,7 @@ function InboxBody({
     dismissRows,
     inboxRef: regionRef,
     answerRecorded,
+    changeEndedByReader,
     listScroller,
     mode,
     ownSendLeaving: (id) => ownSend.leaving(id),
@@ -2406,9 +2427,9 @@ function InboxBody({
     paneScroller,
     paneSelection,
     reach,
+    readerTook,
     rowFocusPending: () => dismissedWindow.current?.focusTarget() !== undefined,
     rows,
-    takenByReader,
   });
   const step = (delta: 1 | -1, onFocus?: (id: string) => void) => {
     const current = rowAround(document.activeElement);

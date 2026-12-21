@@ -43,6 +43,7 @@ import {
 } from "./inbox-page-fixture";
 import { buildInboxPath } from "./inbox-route";
 import { layDismissedRows } from "./inbox-window-fixture";
+import { clearReplyDraft } from "./reply-drafts";
 import { threadSendKey } from "./ThreadBody";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, so the file
@@ -1184,6 +1185,52 @@ test("beside the list, an answered question's thread kept for a change of its re
     expect(within(screen.getByTestId("inbox-pane")).getByTestId(`ask-${NEXT}`)).toBeTruthy();
     expect(screen.queryByText(LEFT_LINE)).toBeNull();
   } finally {
+    unmount();
+    width();
+    reads.restore();
+  }
+});
+
+// A reply written in the thread's box keeps the row too, so Cancel of the change ends only the
+// change: the column still shows the thread, and the focus Cancel lost goes to the ask's Change
+// answer, the control now at Cancel's place, as Done's column lands it.
+test("beside the list, Cancel of a change pressed from the keyboard in an answered question's thread that a written reply still keeps hands the focus to its Change answer", async () => {
+  const user = userEvent.setup();
+  const width = widenToReadingPane();
+  const reads = ownAnsweredAskThread();
+  const { queryClient, unmount } = renderInbox(buildInboxPath({ item: "reply:ask-done" }));
+  try {
+    const first = await screen.findByTestId("inbox-pane");
+    const reply = await within(first).findByRole("textbox", { name: "Reply" });
+    await user.click(reply);
+    await user.keyboard("Hold for review");
+    act(() => reply.blur());
+    const { pane } = await reads.change(user);
+    await reads.leave(queryClient);
+    expect(screen.getByTestId("inbox-pane")).toBe(pane);
+    const cancel = within(pane).getByRole("button", { name: "Cancel" });
+    act(() => cancel.focus());
+
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(within(pane).queryByLabelText("Your answer")).toBeNull());
+    await afterFrameAndTasks();
+    const focused = document.activeElement;
+    expect({
+      address: address(),
+      cancel: cancel.isConnected,
+      onChangeAnswer:
+        focused?.matches("[data-ask-change-answer]") === true && pane.contains(focused),
+      reply: within(pane).getByRole<HTMLTextAreaElement>("textbox", { name: "Reply" }).value,
+    }).toEqual({
+      address: buildInboxPath({ item: "reply:ask-done" }),
+      cancel: false,
+      onChangeAnswer: true,
+      reply: "Hold for review",
+    });
+  } finally {
+    act(() => {
+      clearReplyDraft("ask-done", "Hold for review");
+    });
     unmount();
     width();
     reads.restore();

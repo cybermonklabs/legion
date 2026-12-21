@@ -31,9 +31,9 @@ import { ROW_SELECTOR } from "./row-marker";
  * `focusAfterPin`), which keeps a pin made from the row holding the focus until the commit that
  * draws it. The Inbox's reading column, row and empty-list hand-offs move the focus only on a
  * record of the reader's own act that took the row or moved the selection (`Inbox.tsx`'s
- * `takenByReader` and `readerStep`, its own Send's `tookRow`, and `reader-ends.ts`'s record of a
- * Cancel of a change, the act that lets go of a row the column kept for that change), so a press
- * alone hands nothing on. A hold on what answers the press keeps it live (`holdHandOff`) - a hold
+ * `readerTook` - their writes that take a row, and their act that ended a change the column kept a
+ * row for (`change-ends.ts`) - and `readerStep`, and its own Send's `tookRow`), so a press alone
+ * hands nothing on. A hold on what answers the press keeps it live (`holdHandOff`) - a hold
  * over a write holds the press that write began under (`pressOfWrite`), never a later press of the
  * reader's - and so does its control's own hold, up to the write deadline and only until a hold on
  * what answers the press has begun: a control still held once that hold has ended says only that
