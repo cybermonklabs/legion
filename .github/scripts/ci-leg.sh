@@ -868,6 +868,57 @@ test_target_of() {
   done
 }
 
+# The unread-file pair of a scratch branch (never merged; the pair patch adds
+# .github/drill/unread-pair, which names a new file under .git/, a directory REPO.bazel's
+# ignore_directories keeps from every target): the ordinary run sees that file's first bytes, and,
+# once it ends uncut, the same bazel test runs again with its own compact execution log in
+# leg/unread-pair/, after only the file's bytes changed. Each run's fixed state is recorded beside
+# it, so the two key sets compare at one commit, ref, history, configuration and runner.
+PAIR_FILE=.github/drill/unread-pair
+
+# pair_state <file>: the state the two runs must share, and the unread file's digest, which they
+# must not.
+pair_state() {
+  {
+    echo "head $(git rev-parse HEAD)"
+    echo "origin/main $(git rev-parse --verify -q refs/remotes/origin/main || echo none)"
+    echo "status $(git --no-optional-locks status --porcelain=v1 --untracked-files=all | sha256sum | cut -d ' ' -f 1)"
+    echo "runtime.bazelrc $(sha256sum < "$rc" | cut -d ' ' -f 1)"
+    echo "requested $(sha256sum < "$part" | cut -d ' ' -f 1)"
+    echo "options ${fresh[*]}"
+    echo "runner-tools ${LEGION_RUNNER_TOOLS:-unset}"
+    echo "unread .git/$pair_name $(sha256sum < ".git/$pair_name" | cut -d ' ' -f 1)"
+  } > "$1"
+}
+
+# pair_first: before the ordinary run, the unread file with its first bytes.
+pair_first() {
+  pair_name=$(sed -n '/^[^#]/{p;q}' "$PAIR_FILE")
+  [[ $pair_name =~ ^[A-Za-z0-9._-]+$ ]] || fail "$PAIR_FILE names \"$pair_name\", not one file name"
+  [ "${CI_LEG_FRESH:-}" = true ] ||
+    fail "the unread-file pair runs every test uncached: dispatch it with -f fresh=true (CI_LEG_FRESH is \"${CI_LEG_FRESH:-}\")"
+  [ -d .git ] && [ ! -e ".git/$pair_name" ] || fail "the unread-file pair needs a .git directory without .git/$pair_name"
+  mkdir -p "$legdir/unread-pair"
+  printf 'first\n' > ".git/$pair_name"
+  pair_state "$legdir/unread-pair/state-first.txt"
+}
+
+# pair_second: after the ordinary run, the same run again with only the unread file's bytes changed.
+pair_second() {
+  local dir=$legdir/unread-pair status=0
+  [ -f "$legdir/ordinary/execution-log.binpb.zst" ] ||
+    fail "the ordinary run left no compact execution log, so the pair has no first key set: apply the execution-log patch too"
+  printf 'second\n' > ".git/$pair_name"
+  pair_state "$dir/state-second.txt"
+  echo "ci-leg: $job leg $leg: unread-file pair: the same run again, .git/$pair_name changed and nothing else"
+  bazel --bazelrc="$rc" test --config=ci "${fresh[@]}" --experimental_remote_cache_eviction_retries=0 \
+    --build_event_json_file="$dir/bep.json" --nobuild_event_json_file_path_conversion \
+    --execution_log_compact_file="$dir/execution-log.binpb.zst" \
+    --nozip_undeclared_test_outputs --target_pattern_file="$part" || status=$?
+  printf '%s\n' "$status" > "$dir/status"
+  echo "ci-leg: $job leg $leg: unread-file pair: the second run exited $status"
+}
+
 # go_ledger <run> <the labels file the run requests>: the run's Go ledger before Bazel starts,
 # which leg-evidence.sh writes (its ledger form) and its evidence form completes.
 go_ledger() {
@@ -922,6 +973,10 @@ cmd_ordinary() {
   [[ $step_minutes =~ ^[0-9]+$ ]] && [ "$step_minutes" -ge 2 ] ||
     fail "the selection manifest gives $job leg $leg the test step limit $step_minutes; want whole minutes, at least 2 (targets.py's step_minutes)"
   [[ $margin =~ ^[0-9]+$ ]] || fail "CI_LEG_DEADLINE_MARGIN_SECONDS is $margin; want whole seconds"
+  local pair_name=
+  if [ -f "$PAIR_FILE" ]; then
+    pair_first
+  fi
   go_ledger ordinary "$part"
   # A line of the machine as the run starts and every 15 s while it lasts, in this step's own log,
   # which GitHub keeps as the step writes it: when a hosted runner is lost mid-run, no later step of
@@ -947,6 +1002,7 @@ cmd_ordinary() {
   # simple command would start it with SIGINT ignored.
   (exec bazel --bazelrc="$rc" test --config=ci "${fresh[@]}" "${fast[@]}" --experimental_remote_cache_eviction_retries=0 \
     --build_event_json_file="$legdir/ordinary/bep.json" --nobuild_event_json_file_path_conversion \
+    --execution_log_compact_file="$legdir/ordinary/execution-log.binpb.zst" \
     --nozip_undeclared_test_outputs --target_pattern_file="$part") &
   pid=$!
   trap 'forward_cut SIGINT' INT
@@ -1000,6 +1056,9 @@ cmd_ordinary() {
   # The verdict step compares uncached attempt work with this wall time.
   printf '%s\n' "$((SECONDS - started))" > "$legdir/ordinary/wall-seconds"
   echo "ci-leg: $job leg $leg: the ordinary run exited $status; the verdict step judges its BEP"
+  if [ -f "$PAIR_FILE" ] && [ -z "$cut" ]; then
+    pair_second
+  fi
   case "$cut" in
     '') ;;
     deadline*)
@@ -1030,6 +1089,7 @@ cmd_daily() {
   local status=0
   bazel --output_base="$fresh_base" --bazelrc="$rc" test --config=ci "${FROM_NOTHING[@]}" \
     --build_event_json_file="$legdir/fresh/bep.json" --nobuild_event_json_file_path_conversion \
+    --execution_log_compact_file="$legdir/fresh/execution-log.binpb.zst" \
     --nozip_undeclared_test_outputs --target_pattern_file="$legdir/daily/set.txt" || status=$?
   printf '%s\n' "$status" > "$legdir/fresh/status"
   # Its server holds memory the steps after it need.

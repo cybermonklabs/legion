@@ -1,0 +1,4 @@
+# The name of the new file under .git/ whose bytes alone change between the two runs of
+# ci-leg.sh's unread-file pair (pair_first, pair_second): .git is one of REPO.bazel's
+# ignore_directories, so no target can hold it.
+legion-unread-pair
