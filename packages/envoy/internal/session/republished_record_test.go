@@ -93,7 +93,7 @@ func TestARegistrationOverARepublishedRecordHealsAtItsTrueSequence(t *testing.T)
 	// -timeout 0 leaves with no deadline (TestARegistrationCarriesUnknownKeysOnlyFromARecordBoundToItsKey
 	// names the option of each call); no row here judges an age.
 	client := setupNATS(t, bus.WithRequestWait(untilGiveUp(t)), bus.WithBucketReadTimeout(untilGiveUp(t)))
-	r := openBindingRegistry(t, client, WithSessionTTL(0), WithSessionRequestWait(untilGiveUp(t)))
+	r := openBindingRegistry(t, client, WithSessionRequestWait(untilGiveUp(t)))
 	kv, err := client.JS().KeyValue(bus.SessionBucket)
 	if err != nil {
 		t.Fatalf("open %s: %v", bus.SessionBucket, err)
