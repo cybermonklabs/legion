@@ -50,15 +50,22 @@ type editedFile struct {
 	edited  []byte
 }
 
+// nextReleaseVariable names the directory of this tree's next releases that a Bazel target holds
+// (dispatch_next_release_build, packages/envoy/scripts/defs.bzl): for each set of migrations a row
+// edits, a directory named by their file names joined with commas, which holds release N+1's
+// envoy-dispatch, built from this tree with each of them edited, and each edited file. The
+// target's runner (packages/envoy/scripts/dispatch-build-test.sh --declare) names it by its
+// absolute path.
+const nextReleaseVariable = "DISPATCH_NEXT_RELEASE_BUILDS"
+
 // nextRelease is release N+1: this tree, N, with each of names edited in place as a pull request
 // edits a shipped migration, declaring N's identity of the file in the replaces line the pre-merge
-// check requires (pgmigrate.CheckEdits). It is built with go build -overlay, so the tree is not
-// changed. It answers the binary and, in the order of names, each file as N loads it with N+1's
-// text of it.
+// check requires (pgmigrate.CheckEdits). It answers the binary and, in the order of names, each
+// file as N loads it with N+1's text of it. The binary is the one the target declares
+// (nextReleaseVariable), whose edited files must be the texts this row edits them to; with none
+// declared, it is built here with go build -overlay, so the checkout is not changed.
 func nextRelease(t *testing.T, names ...string) (twoBuildExecutable, []editedFile) {
 	t.Helper()
-	dir := t.TempDir()
-	replace := map[string]string{}
 	set, err := pgmigrate.Load(os.DirFS(filepath.Join("..", "..", "internal", "dispatch", "store")), "migrations")
 	if err != nil {
 		t.Fatalf("load this tree's migrations: %v", err)
@@ -70,16 +77,36 @@ func nextRelease(t *testing.T, names ...string) (twoBuildExecutable, []editedFil
 			t.Fatalf("this tree has no migration %s", name)
 		}
 		release := set[index]
+		edited := []byte(release.SQL + "\n-- an edit of release N+1\n-- replaces: " + release.Identity().String() + "\n")
+		files = append(files, editedFile{release: release, edited: edited})
+	}
+	current := currentTwoBuildExecutable(t)
+	current.input.Control = "migration-overlay"
+	if builds, declared := os.LookupEnv(nextReleaseVariable); declared {
+		variant := filepath.Join(builds, strings.Join(names, ","))
+		for _, file := range files {
+			got, err := os.ReadFile(filepath.Join(variant, file.release.Name))
+			if err != nil {
+				t.Fatalf("%s holds no next release editing %s: %v", nextReleaseVariable, strings.Join(names, ", "), err)
+			}
+			if string(got) != string(file.edited) {
+				t.Fatalf("the declared next release's %s is not the text this row edits it to:\n%s\nwant:\n%s", file.release.Name, got, file.edited)
+			}
+		}
+		current.path = filepath.Join(variant, "envoy-dispatch")
+		return current, files
+	}
+	dir := t.TempDir()
+	replace := map[string]string{}
+	for _, file := range files {
 		// The overlay's key is the migration in the checkout, where cmdtest's go build reads it:
 		// under Bazel the working directory is the runfiles tree, whose path no build reads.
-		source := testcheckout.In(t, filepath.Join("..", "..", "internal", "dispatch", "store", "migrations", name))
-		edited := []byte(release.SQL + "\n-- an edit of release N+1\n-- replaces: " + release.Identity().String() + "\n")
-		replacement := filepath.Join(dir, name)
-		if err := os.WriteFile(replacement, edited, 0o644); err != nil {
+		source := testcheckout.In(t, filepath.Join("..", "..", "internal", "dispatch", "store", "migrations", file.release.Name))
+		replacement := filepath.Join(dir, file.release.Name)
+		if err := os.WriteFile(replacement, file.edited, 0o644); err != nil {
 			t.Fatal(err)
 		}
 		replace[source] = replacement
-		files = append(files, editedFile{release: release, edited: edited})
 	}
 	overlay, err := json.Marshal(map[string]map[string]string{"Replace": replace})
 	if err != nil {
@@ -89,11 +116,9 @@ func nextRelease(t *testing.T, names ...string) (twoBuildExecutable, []editedFil
 	if err := os.WriteFile(overlayFile, overlay, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	current := currentTwoBuildExecutable(t)
 	command := cmdtest.StampedCommand("envoy-dispatch-next", current.stamp)
 	command.Flags = append(command.Flags, "-overlay", overlayFile)
 	current.path = cmdtest.BuildCommand(t, command)
-	current.input.Control = "migration-overlay"
 	return current, files
 }
 

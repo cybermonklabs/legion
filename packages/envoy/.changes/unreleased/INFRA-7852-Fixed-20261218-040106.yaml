@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A migration attempt that the run's budget cut could fail the start up to a second later than the
+  bound `pgmigrate` documents (the cut, then 100 ms, then 8 s). Once a reading of the lock watch
+  had cancelled the wait, the watch read the wait again every 100 ms until the runner's statement
+  returned, and the stop then waited for the reading in flight up to its own 1 s bound. A reading
+  after the cancel now ends at the stop, and the watch no longer records that reading's timeout as
+  its error.
+time: 2026-12-18T04:01:06Z
+custom:
+  Issue: INFRA-7852
