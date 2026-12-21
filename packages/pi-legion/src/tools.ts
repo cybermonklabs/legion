@@ -175,7 +175,10 @@ const OPERATION_FIELDS: Readonly<Record<string, readonly string[]>> = {
   discard_give_up: ["giveUp", "consumer", "throughSeq", "reason"],
 };
 
-const ISSUE_STATUSES = ["todo", "backlog", "icebox"] as const;
+// The statuses set_status writes. Backlog is not one: Dispatch takes a move to backlog only from a
+// person or the project's controller under its own credential, never from the daemon, so the
+// controller moves an issue to backlog in Dispatch itself.
+const ISSUE_STATUSES = ["todo", "icebox"] as const;
 
 const jsonSuccess = (details: Readonly<Record<string, unknown>>): ToolResult =>
   toolSuccess(JSON.stringify(details), details);
@@ -1193,7 +1196,10 @@ export function createLegionTool(deps: {
         "(none for one GitHub has not answered yet), one line per recorded issue, and under each issue " +
         "Legion still runs its slot, hold, gate and each claim's state with its last turn times — and with issue, issues, " +
         "phase or settings returns the full records it names; " +
-        "set_status (issue, status, sequence) moves an issue to todo, backlog or icebox. " +
+        "set_status (issue, status, sequence) moves an issue to todo or icebox. It does not write backlog: Dispatch takes a move " +
+        "to backlog, which stops the issue and every issue under it, only from a person or the project's controller under its " +
+        "own credential, never from the daemon, so move an issue to backlog in Dispatch yourself " +
+        "(dispatch issue-update --issue <KEY> --status backlog). " +
         "sequence is the last_seq of your newest reading of the issue: .last_seq of dispatch api --path /api/v1/issues/<KEY>, read " +
         "right before the call and after your own last write on the issue (its legion label, a comment or a message), or, where " +
         "that read fails, the issue's last_seq in dispatch api --path '/api/v1/issues?project=<PROJECT>'. The daemon writes the " +
@@ -1205,9 +1211,9 @@ export function createLegionTool(deps: {
         "for one issue in one turn, leave the issue to the next wake and say so in your reply. The daemon refuses an issue of " +
         "another Dispatch project before any write (ISSUE_OF_ANOTHER_PROJECT). " +
         "Follow the controller's role and deployment instructions for moves to backlog or icebox. Cite the reason on the issue. " +
-        "To restart a root, set it to backlog. Use read_state on the root to check its architect and worker claims. " +
-        "Set it to todo only when each of those claims is queued or failed to start. Read last_seq again before that write. " +
-        "If a claim has not stopped, or three ISSUE_CHANGED refusals prevent the todo write, comment within 10 minutes of the backlog write. " +
+        "To restart a root, move it to backlog in Dispatch yourself. Use read_state on the root to check its architect and worker claims. " +
+        "Set it to todo with set_status only when each of those claims is queued or failed to start. Read last_seq again before that write. " +
+        "If a claim has not stopped, or three ISSUE_CHANGED refusals prevent the todo write, comment within 10 minutes of the backlog move. " +
         "Start the comment with 'Parked by Legion while it waits on:' and name the reason the restart cannot finish. " +
         "End the turn and check again on the next wake. " +
         "The controller's replace_pod (issue) asks the daemon to replace the pod that runs the roles of an issue of its " +
@@ -1306,7 +1312,7 @@ export function createLegionTool(deps: {
         "stop ends the agent: the daemon stops it at once, also in a turn, which loses that turn, and " +
         "leaves its claim queued with its session kept on record. Only retry, or a start of its issue's phase, runs " +
         "it again. A stop of a tree's root architect leaves its claim queued like any agent's; to keep the " +
-        "tree's work off, set the root issue to backlog. " +
+        "tree's work off, move the root issue to backlog in Dispatch. " +
         "retry starts an agent that failed to start, or that a stop left queued, again in the session its claim recorded, with " +
         "new launch budgets. A phase worker is started through its issue's current phase, so it has that " +
         "phase's work, and the answer can show it failed to start or queued until that start runs. Where that start waits " +
@@ -1520,6 +1526,12 @@ export function createLegionTool(deps: {
           if (operation !== "set_status")
             throw new Error(`Unsupported legion operation: ${operation}`);
           const issue = requiredString(parameters, operation, "issue");
+          if (parameters.status === "backlog") {
+            throw new Error(
+              "set_status does not write backlog: Dispatch takes a move to backlog only from a person or the project's " +
+                `controller under its own credential. Move it in Dispatch yourself: dispatch issue-update --issue ${issue} --status backlog`
+            );
+          }
           const status = ISSUE_STATUSES.find((candidate) => candidate === parameters.status);
           if (status === undefined) {
             throw new Error(`set_status requires status ${ISSUE_STATUSES.join(", ")}`);
