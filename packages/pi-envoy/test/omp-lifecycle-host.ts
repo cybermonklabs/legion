@@ -32,7 +32,7 @@ import {
   topLevelSession,
 } from "./extension-harness";
 import { advanceRowGeneration, natsState, responseWithRegistration } from "./listener-stand-in";
-import type { RowSessionStorage } from "./session-storage";
+import { keysIn, type RowSessionStorage } from "./session-storage";
 import type { SessionContext } from "./stand-in-host";
 
 /** The bus channel the release sends a subagent's lifecycle frames on
@@ -165,10 +165,16 @@ export class Disk {
     return journal;
   }
 
-  /** The files as file storage reads them (`readText`, `readTextFrom`;
-   *  `session/session-storage.ts:2207-2239`), from memory, so a read ends within the turns a
+  /** The files as file storage reads them (`readText`, `readTextFrom`, `listFilesSync`;
+   *  `session/session-storage.ts:2166-2239`), from memory, so a read ends within the turns a
    *  caller lets run. */
   readonly #files: HostSessionStorage = {
+    listFilesSync: (dir, pattern) =>
+      keysIn(
+        [...this.#journals].flatMap(([key, journal]) => (journal.lines.length > 0 ? [key] : [])),
+        dir,
+        pattern
+      ),
     readText: async (key) => this.#text(key),
     readTextFrom: async (key, offset) => {
       const bytes = Buffer.from(this.#text(key));
@@ -218,17 +224,20 @@ const RETENTION_MS = 5 * 60 * 1000;
  *  `session/async-job-views.ts:32-44`). */
 export class JobList {
   running: AsyncJob[] = [];
-  recent: AsyncJob[] = [];
+  /** Every settled job the retention keeps, a cancelled one with no end time yet among them. */
+  settled: AsyncJob[] = [];
 
-  /** The list on the clock its caller set: a job settled longer than the retention ago is gone. */
+  /** The list on the clock its caller set: a job settled longer than the retention ago is gone,
+   *  and of the rest the five newest by their start (`getRecentJobs(5)`,
+   *  `async/job-manager.ts:715-719`). */
   snapshot(): AsyncJobSnapshot {
     const now = Date.now();
-    this.recent = this.recent.filter(
+    this.settled = this.settled.filter(
       (job) => job.endTime === undefined || now - job.endTime < RETENTION_MS
     );
     return {
       delivery: { delivering: false, pendingJobIds: [], queued: 0 },
-      recent: this.recent,
+      recent: this.settled.toSorted((one, other) => other.startTime - one.startTime).slice(0, 5),
       running: this.running,
     };
   }
@@ -243,14 +252,14 @@ export class JobList {
     const job = this.running.find((each) => each.id === id);
     if (job === undefined) return;
     this.running = this.running.filter((each) => each !== job);
-    this.recent = [{ ...job, status: "cancelled" as const }, ...this.recent].slice(0, 5);
+    this.settled = [...this.settled, { ...job, status: "cancelled" as const }];
   }
 
   /** The job's run settled at `at`; a cancelled one keeps its status. */
   settle(id: string, status: AsyncJob["status"], at: number): void {
-    const cancelled = this.recent.find((each) => each.id === id && each.endTime === undefined);
+    const cancelled = this.settled.find((each) => each.id === id && each.endTime === undefined);
     if (cancelled !== undefined) {
-      this.recent = this.recent.map((each) =>
+      this.settled = this.settled.map((each) =>
         each === cancelled ? { ...each, endTime: at } : each
       );
       return;
@@ -258,8 +267,7 @@ export class JobList {
     const job = this.running.find((each) => each.id === id);
     if (job === undefined) return;
     this.running = this.running.filter((each) => each !== job);
-    // The list keeps the five newest settled jobs (`getRecentJobs(5)`).
-    this.recent = [{ ...job, endTime: at, status }, ...this.recent].slice(0, 5);
+    this.settled = [...this.settled, { ...job, endTime: at, status }];
   }
 }
 
@@ -359,17 +367,32 @@ export class Binding {
   }
 
   /** The release's `async-result` message for `jobs`, written at `at`
-   *  (`session/async-job-delivery.ts:173-200`). */
+   *  (`session/async-job-delivery.ts:173-200`), which a run takes as its input, so it carries
+   *  `startedTurn` (`session/agent-session.ts:6529-6537`). */
   async jobsEnded(jobs: readonly Fields[], at: number): Promise<void> {
     const details = {
       jobs,
       meta: { source: { type: "report", value: "background job delivery" } },
     };
     const content = "Background jobs ended.";
-    const message = { content, customType: "async-result", details, display: true, role: "custom" };
+    const message = {
+      content,
+      customType: "async-result",
+      details,
+      display: true,
+      role: "custom",
+      startedTurn: true,
+    };
     await this.hook("message_start", { message: { ...message, timestamp: at } });
     this.journal().add(
-      { content, customType: "async-result", details, display: true, type: "custom_message" },
+      {
+        content,
+        customType: "async-result",
+        details,
+        display: true,
+        startedTurn: true,
+        type: "custom_message",
+      },
       at
     );
     await this.hook("message_end", { message: { ...message, timestamp: at } });

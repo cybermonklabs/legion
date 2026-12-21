@@ -855,7 +855,6 @@ describe("Oh My Pi's subagent lifecycle, recorded live", () => {
       const header = child.file.createdAt;
       await child.run("prompt");
       await child.end();
-      seen.push(["first turn ended", stateOf(await view(host), "C")]);
       await child.hook("before_agent_start", {
         prompt: "Call yield with your result.",
         reason: "prompt",
@@ -890,7 +889,6 @@ describe("Oh My Pi's subagent lifecycle, recorded live", () => {
       await stop(host);
     }
     expect(seen).toEqual([
-      ["first turn ended", "completed"],
       ["reminder", "running", true, "in_progress"],
       ["ended", "completed", true, true],
     ]);

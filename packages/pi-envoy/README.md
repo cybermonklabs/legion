@@ -683,7 +683,7 @@ lanes on another machine.
 
 The lifecycle model's generated test (`extensions/agent-stream-lifecycle-model.test.ts`) runs in a
 process of its own too, `bun run test:lifecycle-model` (`//packages/pi-envoy:bun_test_lifecycle_model`):
-600 sequences from its fixed seed, about a minute and under 1 GiB.
+600 sequences from its fixed seed and its 83 fixed rows, about 80 s in an issue pod and under 1 GiB.
 `LIFECYCLE_SEED` and `LIFECYCLE_RUNS` run another seed or more sequences, a run kept to a pod, not CI.
 
 ## Published package

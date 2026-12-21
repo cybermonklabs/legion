@@ -226,18 +226,18 @@ export function planSnapshot(raw: unknown): PlanSnapshot | undefined {
 
 /** The list `branch` held right before the update the `todo` call `toolCallId` made: the newest
  *  list a record before that call's result holds whole (`planSnapshot`), a person's edit of it
- *  included, empty where none does; undefined where the branch holds no such result. */
-export function planBefore(
-  branch: readonly unknown[],
-  toolCallId: string
-): AgentStreamPlan | undefined {
-  const at = branch.findLastIndex((raw) => {
+ *  included, empty where none does. Where the branch holds no such result yet, as at the result's
+ *  `message_end`, which the host hears before it appends the result (`session/agent-session.ts:
+ *  6529-6548`, `:7165-7170`, `:7222` at the pinned release), every record the branch holds comes
+ *  before that update, so the newest list it holds at all. */
+export function planBefore(branch: readonly unknown[], toolCallId: string): AgentStreamPlan {
+  const result = branch.findLastIndex((raw) => {
     const entry = fields(raw);
     const message = entry?.type === "message" ? fields(entry.message) : undefined;
     return message?.role === "toolResult" && message.toolCallId === toolCallId;
   });
-  if (at === -1) return undefined;
-  for (let index = at - 1; index >= 0; index -= 1) {
+  const before = result === -1 ? branch.length : result;
+  for (let index = before - 1; index >= 0; index -= 1) {
     const snapshot = planSnapshot(branch[index]);
     if (snapshot !== undefined) return snapshot.plan;
   }

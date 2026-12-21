@@ -304,9 +304,10 @@ import {
   REPLAY_STATE_ENTRY,
   replaySnapshot,
 } from "../src/missed-messages";
-import { entryTime } from "../src/omp-jobs";
-import { type OmpLiveLeft, OmpLiveRuns, TASK_SUBAGENT_LIFECYCLE } from "../src/omp-live-runs";
+import type { OmpLiveLeft } from "../src/omp-live-binding";
+import { OmpLiveRuns, TASK_SUBAGENT_LIFECYCLE } from "../src/omp-live-runs";
 import { watchChildSession } from "../src/omp-session-file";
+import { entryTime } from "../src/omp-turn-rules";
 import { opensAsk } from "../src/opens-ask";
 import {
   createRegistrationState,
@@ -4373,6 +4374,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         imageData: (answerSession, locator) => tools.image(locator, source(answerSession)),
         now: () => Date.now(),
         journalOrder: true,
+        dispatchCards: true,
         publish: (subject, payload) => connection?.publish(subject, codec.encode(payload)),
       });
       ring = created;
@@ -4680,29 +4682,42 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   };
 
   /** The host moved back to `session` while a viewer kept its ring, which takes it up as a restore
-   *  does (`OmpAgentStreamTools.takeUp`): what the session gained while the host was away is read
-   *  first, another process's records among them, as the release loads the session's file anew on
-   *  the move (`session/session-manager.ts:6624`), then each exit of an earlier process the file
-   *  holds off the branch, before any of it is published (`OmpAgentStreamTools.movedBack`). */
+   *  does (`OmpAgentStreamTools.moveBack`): what the session gained while the host was away is read
+   *  into its tool records first, another process's records among them, as the release loads the
+   *  session's file anew on the move (`session/session-manager.ts:6624`), then each exit of an
+   *  earlier process the file holds off the branch ends its work, then the host's list takes the
+   *  session up; only then does the ring draw those records, so no frame shows their work as it
+   *  stood before the take-up. */
   const takeUpKeptStream = (session: string, context: SessionContext): void => {
     const ring = agentStreams.get(session);
     const tools = ring === undefined ? undefined : agentStreamTools.get(ring);
     const snapshot = context.getAsyncJobSnapshot?.();
     if (tools === undefined || snapshot === undefined || snapshot === null) return;
     const manager = context.sessionManager;
-    tools.movedBack(manager.getBranch?.() ?? [], manager.getEntries());
-    recordStreamBranchEvents(session, context);
-    tools.takeUp([...snapshot.running, ...snapshot.recent]);
+    const branch = manager.getBranch?.() ?? [];
+    const gained = () => branch;
+    tools.moveBack(
+      branch,
+      manager.getEntries(),
+      () => recordStreamBranchEvents(session, context, gained, false, "tools"),
+      [...snapshot.running, ...snapshot.recent]
+    );
+    recordStreamBranchEvents(session, context, gained, false, "ring");
     publishAgentStreamTools(session);
   };
 
   /** Read new records in journal order. A branch move or reset replaces the conversation;
-   *  a linear compaction adds its summary without republishing the turns already shown. */
+   *  a linear compaction adds its summary without republishing the turns already shown.
+   *  `pass` reads them in two halves: `tools` into the tool records alone, drawing nothing and
+   *  leaving the ring where it was, then `ring` into the ring alone, drawn and published; a read
+   *  that replaces the conversation or fills an empty ring restores the tool records itself, so
+   *  it is the `ring` half's alone. */
   const recordStreamBranchEvents = (
     session: string,
     context: SessionContext,
     readBranch = () => context.sessionManager.getBranch?.() ?? [],
-    settled = false
+    settled = false,
+    pass?: "tools" | "ring"
   ): void => {
     if (sessionID === "" || session === "" || context.sessionManager.getSessionId() !== session) {
       return;
@@ -4735,6 +4750,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           "type" in entry &&
           entry.type === "reset_boundary";
       }
+      if (pass === "tools" && (replace || from === -1)) return;
       if (replace) {
         refreshAgentStreamBranch(session, context, {
           branch,
@@ -4786,7 +4802,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         const entryOf = (id: string) => context.sessionManager.getEntry?.(id);
         for (let index = from + 1; index < end; index += 1) {
           const entry = order === undefined ? branch[index] : order.entries[index - from - 1];
-          tools?.entry(entry);
+          if (pass !== "ring") tools?.entry(entry);
+          if (pass === "tools") continue;
           for (const { event, id } of retriedReplyEvents(entry, entryOf)) {
             stream.reviseEvent(subject, id, event);
           }
@@ -4814,8 +4831,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             "journal"
           );
         }
-        tools?.exitsOffBranch();
       }
+      if (pass === "tools") return;
       endAgentStreamTurns(stream, session, false);
       const inspected = end === branch.length ? tip : transcriptEntryId(branch[end - 1]);
       if (inspected === undefined) agentStreamTip.delete(stream);

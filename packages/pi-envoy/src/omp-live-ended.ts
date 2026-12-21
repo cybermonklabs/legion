@@ -3,17 +3,27 @@
 // gave each subagent's last run, and when a move last cancelled every job the session owned. No
 // record holds them, so a later take-up of the session in this process reads them here.
 
-import path from "node:path";
 import type { AgentWorkEnd, AgentWorkServed } from "@legion/pi-shared/agent-work";
 import { rememberBoundedEntry } from "@legion/pi-shared/bounded-set";
 
 /** What the events of this process gave of a subagent's last run in a serving whose facts went:
  *  whether this process saw a run of it start, the start of that run where it was a later run (a
- *  wake's or a revive's), and when and how it ended. */
+ *  wake's or a revive's), when and how it ended, and until when this process ran it (`until`,
+ *  `Infinity` while that run was open). */
 export interface OmpLiveEarlier {
   readonly ran: boolean;
   readonly start?: number;
   readonly end?: { readonly at: number; readonly state: AgentWorkEnd };
+  readonly until?: number;
+}
+
+/** The cut that ended a job the host's list gives, made by a move of this process away from the
+ *  session that job was of: when, whether that session is the one asked of (`here`), and whether
+ *  the job ran a later run of its subagent, a wake's, as this process's events gave it then. */
+export interface OmpLiveCut {
+  readonly at: number;
+  readonly here: boolean;
+  readonly later: boolean;
 }
 
 /** What the process keeps of the servings it left of each session, the newest `bound` of each
@@ -21,7 +31,7 @@ export interface OmpLiveEarlier {
 export class EndedServings {
   readonly #bound: number;
   /** Each job a move of this process away from a session cut, by its id and start: that session
-   *  and its file, the job's id and the cut's time (`cut`). */
+   *  and its file, the job's id, the cut's time, and whether the job ran a later run (`cut`). */
   readonly #cuts = new Map<
     string,
     {
@@ -29,6 +39,7 @@ export class EndedServings {
       readonly file?: string;
       readonly id: string;
       readonly at: number;
+      readonly later: boolean;
     }
   >();
   /** The servings of each session this process ended (`AgentWorkServed.earlier`). */
@@ -69,44 +80,49 @@ export class EndedServings {
 
   /** The host left `left.left` with a move that cancelled every job it owns, at `left.at`, from
    *  its file `left.file`: each job `jobs` gives as cancelled was that session's, and its work
-   *  ended at that cut (`cutOf`). */
+   *  ended at that cut (`cutOf`), where `laterRun` says whether it ran a later run of the subagent
+   *  it names. */
   cut(
     left: { readonly left: string; readonly at: number; readonly file?: string },
-    jobs: readonly { readonly id: string; readonly status: string; readonly startTime?: number }[]
+    jobs: readonly {
+      readonly id: string;
+      readonly agentId?: string;
+      readonly status: string;
+      readonly startTime?: number;
+    }[],
+    laterRun: (agent: string) => boolean
   ): void {
     const { at, file, left: session } = left;
     for (const job of jobs) {
       const key = JSON.stringify([job.id, job.startTime ?? null]);
       if (job.status !== "cancelled" || this.#cuts.has(key)) continue;
-      rememberBoundedEntry(this.#cuts, key, { at, file, id: job.id, session }, this.#bound);
+      const later = job.agentId !== undefined && laterRun(job.agentId);
+      rememberBoundedEntry(this.#cuts, key, { at, file, id: job.id, later, session }, this.#bound);
     }
   }
 
-  /** The cut that ended the job `id` the host's list gives with `startTime`: when, and whether
-   *  the session its move left is `session`. Undefined for a job no move cut here. */
-  cutOf(
-    session: string,
-    id: string,
-    startTime: number | undefined
-  ): { readonly at: number; readonly here: boolean } | undefined {
+  /** The cut that ended the job `id` the host's list gives with `startTime`, asked of `session`.
+   *  Undefined for a job no move cut here. */
+  cutOf(session: string, id: string, startTime: number | undefined): OmpLiveCut | undefined {
     const cut = this.#cuts.get(JSON.stringify([id, startTime ?? null]));
-    return cut === undefined ? undefined : { at: cut.at, here: cut.session === session };
+    return cut === undefined
+      ? undefined
+      : { at: cut.at, here: cut.session === session, later: cut.later };
   }
 
   /** The session of the end frame at `at` of the subagent `frame.id` that no serving placed by its
    *  call or file: the one where a move of this process away cut that subagent's job, whose run
    *  the frame ends. Where moves cut a job of that id in several sessions, the frame is of the one
-   *  whose file its own file lies beside (`session/session-manager.ts:673-675`). */
+   *  whose file is `frame.parentFile`, the file its own lies beside. */
   cutSession(
-    frame: { readonly id: string; readonly sessionFile?: string },
+    frame: { readonly id: string; readonly parentFile?: string },
     at: number
   ): string | undefined {
     const sessions = new Map<string, string | undefined>();
     for (const cut of this.#cuts.values()) {
       if (cut.id === frame.id && cut.at <= at) sessions.set(cut.session, cut.file);
     }
-    const beside =
-      frame.sessionFile === undefined ? undefined : `${path.dirname(frame.sessionFile)}.jsonl`;
+    const beside = frame.parentFile;
     const cuts = [...sessions];
     const found =
       cuts.length > 1 && beside !== undefined ? cuts.filter(([, file]) => file === beside) : cuts;
@@ -120,11 +136,13 @@ export class EndedServings {
     const kept = this.#earlierEnds.get(key);
     const end = earlier.end ?? kept?.end;
     const start = earlier.start ?? kept?.start;
+    const until = earlier.until ?? kept?.until;
     const now = {
       ran: earlier.ran || kept?.ran === true,
       session,
       ...(end !== undefined && { end }),
       ...(start !== undefined && { start }),
+      ...(until !== undefined && { until }),
     };
     if (!now.ran && end === undefined) return;
     rememberBoundedEntry(this.#earlierEnds, key, now, this.#bound);
@@ -150,7 +168,15 @@ export class EndedServings {
         last.stopped !== true && { end: { at: last.end, state: last.state } }),
       ran: runs.some((run) => run.start !== undefined),
       ...(last?.first === false && last.start !== undefined && { start: last.start }),
+      ...(last !== undefined && { until: last.end ?? Number.POSITIVE_INFINITY }),
     });
+  }
+
+  /** Whether this process ran the subagent `id` of `session` at or after `since`, as what was kept
+   *  of it gives (`OmpLiveEarlier.until`). */
+  ranSince(session: string, id: string, since: number): boolean {
+    const until = this.#earlierEnds.get(JSON.stringify([session, id]))?.until;
+    return until !== undefined && until >= since;
   }
 
   /** What was kept of the subagent `id` of `session` (`keep`); undefined where it gives neither a

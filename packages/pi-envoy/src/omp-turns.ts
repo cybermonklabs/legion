@@ -1,15 +1,9 @@
 // The turns of an Oh My Pi session as its journal records them, read in their order, the same
 // live as the journal grows and in a later read of the records: the live view's pinned to-do list
 // and subagents keep what the newest turn holds.
-import {
-  asyncResultChildren,
-  entryTime,
-  replyEnd,
-  SESSION_EXIT,
-  terminalYield,
-  turnInput,
-} from "./omp-jobs";
-import { fields } from "./omp-tool-kinds";
+import { asyncResultChildren } from "./omp-jobs";
+import { fields, text } from "./omp-tool-kinds";
+import { entryTime, replyEnd, SESSION_EXIT, terminalYield, turnInput } from "./omp-turn-rules";
 
 /** A turn of the session: when the message that started it was written, and the children whose
  *  end it reports where an `async-result` started it. */
@@ -33,31 +27,48 @@ export interface OmpTurn {
  */
 export class OmpTurns {
   #runEnded = true;
-  #newest: OmpTurn | undefined;
+  #newest:
+    | { readonly at: number; readonly input: Record<string, unknown>; reported?: string[] }
+    | undefined;
 
-  /** The newest turn read, undefined before the first. */
+  /** The newest turn read, undefined before the first; the children it reports are read of its
+   *  `async-result` only here, since that record may lie behind a compaction's cut. */
   get newest(): OmpTurn | undefined {
-    return this.#newest;
+    const newest = this.#newest;
+    if (newest === undefined) return undefined;
+    const { input } = newest;
+    newest.reported ??= input.type === "custom_message" ? asyncResultChildren(input) : [];
+    return { at: newest.at, reported: newest.reported };
   }
 
-  /** Reads the entry `raw`, the session's next: whether it started a turn. */
-  note(raw: unknown): boolean {
+  /**
+   * Reads the entry `raw`, the session's next: whether it started a turn. An entry behind a
+   * compaction's cut (`cold`) is read only by what Oh My Pi keeps of it in memory, its type, its
+   * custom type, a custom message's `startedTurn`, a message's role and its stop reason and tool
+   * name (`session/cold-entries.ts:65-105` at the pinned release), every other field being read
+   * back from the session's store: a reply that stopped to run its calls (`toolUse`) goes on, and
+   * one with any other stop ended its run.
+   */
+  note(raw: unknown, cold = false): boolean {
     const entry = fields(raw);
     if (entry === undefined) return false;
     if (turnInput(raw)) {
       const at = this.#runEnded ? entryTime(raw) : undefined;
       this.#runEnded = false;
       if (at === undefined) return false;
-      this.#newest = {
-        at,
-        reported: entry.type === "custom_message" ? asyncResultChildren(entry) : [],
-      };
+      this.#newest = { at, input: entry };
       return true;
     }
     if (entry.type === "custom" && entry.customType === SESSION_EXIT) this.#runEnded = true;
     const message = entry.type === "message" ? fields(entry.message) : undefined;
-    if (message?.role === "assistant") this.#runEnded = replyEnd(message) !== undefined;
-    else if (terminalYield(message)) this.#runEnded = true;
+    if (message?.role === "assistant") {
+      const stop = text(message.stopReason);
+      this.#runEnded = cold
+        ? stop !== undefined && stop !== "toolUse"
+        : replyEnd(message) !== undefined;
+    } else if (message?.role === "toolResult" && message.toolName === "yield") {
+      if (terminalYield(message)) this.#runEnded = true;
+    }
     return false;
   }
 

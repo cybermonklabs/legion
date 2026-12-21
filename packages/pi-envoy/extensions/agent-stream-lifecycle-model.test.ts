@@ -22,7 +22,6 @@ import {
   type AgentStreamStartedChild,
   type AgentStreamSubagent,
   agentStreamSubagentEnded,
-  agentStreamSubagentPinned,
 } from "@legion/contracts";
 import { resetEnvoyPluginInterfaceForTests } from "@legion/pi-shared/interface";
 import { testAgentRoster } from "@legion/pi-shared/test/host-registry";
@@ -90,6 +89,11 @@ type Step =
   /** The run's `agent_end`; `pause`, a reply that stopped normally or failed while the run's own
    *  work runs, which waits on that work (`session/agent-session.ts:8876-8888`). */
   | { readonly k: "end"; readonly agent: string; readonly stop: Stop; readonly pause: boolean }
+  /** A terminal `yield` of the run its `task` call began while the run's own work runs: the
+   *  release parks the run with an abort, whose `agent_end` carries no `willContinue`, then goes
+   *  on from it with its notice turn, a prompt inside the run (`task/executor.ts:2143-2150`,
+   *  `:1673-1684`, `:2845-2868`). */
+  | { readonly k: "yield"; readonly agent: string }
   /** The run's end frame on its spawner's bus, once the run is finalized after its `agent_end`
    *  (`task/executor.ts:3231-3245`). */
   | { readonly k: "frame"; readonly agent: string; readonly status: Judgment }
@@ -169,11 +173,13 @@ interface ModelRun {
   judged?: Judgment;
 }
 
-/** A call of a subagent's own, which its page lists. */
-type OwnCall =
+/** A call of a subagent's own, by its id (`call`), which its page lists. */
+type OwnCall = { readonly call: string } & (
   | { readonly kind: "read" }
+  | { readonly kind: "yield" }
   | { readonly kind: "bash"; readonly job: string; readonly process: number }
-  | { readonly kind: "task"; readonly agent: string };
+  | { readonly kind: "task"; readonly agent: string }
+);
 
 interface ModelAgent {
   readonly key: string;
@@ -226,6 +232,13 @@ interface ModelJob {
   recorded?: boolean;
 }
 
+/** A session's turns as its own records give them (`Model.turns`). */
+interface Turns {
+  at?: number;
+  reported: readonly string[];
+  ended: boolean;
+}
+
 /** What the release holds, and the times of its records, as the generated events make it. */
 class Model {
   process = 1;
@@ -264,24 +277,30 @@ class Model {
     readonly at: number;
     readonly retry: Extract<Step, { readonly k: "reply" }>["retry"];
   }[] = [];
-  /** Of each session, its turns as its own records give them: when the newest started, and
-   *  whether the session's run has ended. */
-  readonly turns = new Map<SessionKey, { at?: number; ended: boolean }>();
+  /** Of each session, its turns as its own records give them: when the newest started, the
+   *  subagents whose end the delivery that started it reports, and whether the session's run has
+   *  ended. */
+  readonly turns = new Map<SessionKey, Turns>();
 
-  turnsOf(session: SessionKey): { at?: number; ended: boolean } {
+  turnsOf(session: SessionKey): Turns {
     let turns = this.turns.get(session);
     if (turns === undefined) {
-      turns = { ended: true };
+      turns = { ended: true, reported: [] };
       this.turns.set(session, turns);
     }
     return turns;
   }
 
-  /** A prompt of `session`'s agent written at `at`, which starts a turn where its run had ended
-   *  (`packages/agent/src/agent-loop.ts:730`), and joins the run's turn while it goes on. */
-  prompted(session: SessionKey, at: number): void {
+  /** A prompt of `session`'s agent written at `at`, or a delivery it takes as its input, an
+   *  `async-result` reporting the end of the subagents `reported` among them, which starts a turn
+   *  where its run had ended (`packages/agent/src/agent-loop.ts:730`,
+   *  `session/agent-session.ts:6529-6537`), and joins the run's turn while it goes on. */
+  prompted(session: SessionKey, at: number, reported: readonly string[] = []): void {
     const turns = this.turnsOf(session);
-    if (turns.ended) turns.at = at;
+    if (turns.ended) {
+      turns.at = at;
+      turns.reported = reported;
+    }
     turns.ended = false;
   }
 
@@ -443,6 +462,7 @@ function choices(model: Model): [Step, number][] {
         for (const stop of ["stop", "error"] as const) {
           out.push([{ agent: agent.key, k: "end", pause: true, stop }, weight]);
         }
+        if (turn.first) out.push([{ agent: agent.key, k: "yield" }, 1]);
       }
     }
     // A run its `agent_end` ended is finalized next; one the release cancelled before its
@@ -516,25 +536,8 @@ function choices(model: Model): [Step, number][] {
     [{ clean: true, k: "restart", late: true }, 1]
   );
   if (model.lateExit !== undefined) out.push([{ k: "exited" }, 3]);
-  // Another process's records are the newest of the stretch they lie in only while no subagent of
-  // this process can still write in that session.
-  const other = model.session === "a" ? "b" : "a";
-  if (model.foreigners < 2 && !writes(model, other)) out.push([{ k: "foreign" }, 1]);
+  if (model.foreigners < 2) out.push([{ k: "foreign" }, 1]);
   return out;
-}
-
-/** Whether a subagent of this process can still write a record in `session` while the host is on
- *  the other session: any not gone with its process nor parked, but one never launched whose
- *  cancelled job sends no result of its own. */
-function writes(model: Model, session: SessionKey): boolean {
-  return [...model.agents.values()].some(
-    (agent) =>
-      agent.session === session &&
-      agent.process === model.process &&
-      agent.gone === undefined &&
-      !agent.parked &&
-      !(agent.runs.length === 0 && agent.job === "cancelled" && (agent.framed || !inTurn(agent)))
-  );
 }
 
 function pick<T>(next: () => number, weighted: readonly [T, number][]): T {
@@ -715,7 +718,7 @@ function advance(model: Model, event: Event, at: number): void {
           session: model.session,
           ...(parent !== undefined && { parent: parent.key }),
         });
-        parent?.calls.push({ agent: key, kind: "task" });
+        parent?.calls.push({ agent: key, call, kind: "task" });
       }
       model.wrote(at);
       if (parent === undefined) model.called(model.session);
@@ -742,7 +745,7 @@ function advance(model: Model, event: Event, at: number): void {
       const agent = model.agent(step.agent);
       const run = agent.runs.at(-1);
       if (run !== undefined) run.hooked = true;
-      if (step.k === "work") agent.calls.push({ kind: "read" });
+      if (step.k === "work") agent.calls.push({ call: `w${++model.calls}`, kind: "read" });
       model.wrote(at, agent.session);
       return;
     }
@@ -757,7 +760,7 @@ function advance(model: Model, event: Event, at: number): void {
         session,
       };
       model.jobs.push(job);
-      owner?.calls.push({ job: job.id, kind: "bash", process: job.process });
+      owner?.calls.push({ call: job.call, job: job.id, kind: "bash", process: job.process });
       model.wrote(at, session);
       if (owner === undefined) model.called(session);
       return;
@@ -770,14 +773,17 @@ function advance(model: Model, event: Event, at: number): void {
       job.recorded = true;
       model.wrote(at, job.session);
       if (job.owner !== "Main") resume(model.agent(job.owner));
+      else model.prompted(job.session, at);
       return;
     }
-    case "end": {
+    case "end":
+    case "yield": {
       const agent = model.agent(step.agent);
       const run = agent.runs.at(-1);
       model.wrote(at, agent.session);
       if (run === undefined) return;
-      if (step.pause) {
+      if (step.k === "yield" || step.pause) {
+        if (step.k === "yield") agent.calls.push({ call: `yield-${at}`, kind: "yield" });
         run.paused = true;
         return;
       }
@@ -819,6 +825,7 @@ function advance(model: Model, event: Event, at: number): void {
       agent.job = "delivered";
       model.wrote(at, agent.session);
       if (agent.parent !== undefined) resume(model.agent(agent.parent));
+      else model.prompted(agent.session, at, [agent.name]);
       return;
     }
     case "wake":
@@ -1131,23 +1138,25 @@ function viewOf(frames: readonly AgentStreamFrame[]): View {
   return { notices, results, started: startedOf(frames), subagents };
 }
 
-/** A child's own page: the status it gives each of the child's calls, oldest first, and the
+/** A child's own page: the status it gives each of the child's calls, by call id, and the
  *  children each of those calls says it started. */
 interface Page {
-  readonly statuses: readonly (string | undefined)[];
+  readonly statuses: ReadonlyMap<string, string | undefined>;
   readonly started: ReadonlyMap<string, readonly AgentStreamStartedChild[]>;
 }
 
-/** What a viewer sees after an event: live, on a fresh replay, and on each child's own page. */
+/** What a viewer sees after an event: live, on a fresh replay, and on each child's own page, with
+ *  the children whose row gives a page that did not answer. */
 interface Views {
   readonly live: View;
   readonly replayed: View;
   readonly pages: ReadonlyMap<string, Page>;
+  readonly unanswered: readonly string[];
 }
 
-/** The status a page of a child's own rows gives each of its calls, oldest first: its result's,
+/** The status a page of a child's own rows gives each of its calls, by call id: its result's,
  *  else its call's. */
-function pageStatuses(frames: readonly AgentStreamFrame[]): (string | undefined)[] {
+function pageStatuses(frames: readonly AgentStreamFrame[]): Map<string, string | undefined> {
   const calls = new Map<string, string | undefined>();
   const results = new Map<string, string | undefined>();
   for (const frame of frames) {
@@ -1157,7 +1166,9 @@ function pageStatuses(frames: readonly AgentStreamFrame[]): (string | undefined)
       if (part.type === "tool-call") calls.set(part.toolCallId, part.status);
     }
   }
-  return [...calls].map(([id, status]) => (results.has(id) ? results.get(id) : status));
+  return new Map(
+    [...calls].map(([id, status]) => [id, results.has(id) ? results.get(id) : status])
+  );
 }
 
 /** One generated sequence run against the extension, with the model kept beside it. */
@@ -1343,7 +1354,7 @@ class Trial {
       case "work": {
         advance(model, event, at);
         const binding = this.binding(event.agent);
-        const call = `w${++model.calls}`;
+        const call = model.agent(event.agent).calls.at(-1)?.call ?? "";
         await binding.call(call, "read", { path: "README.md" }, at);
         await binding.result(call, "read", {}, at);
         return;
@@ -1394,6 +1405,36 @@ class Trial {
           messages: [{ ...reply, completedAt: at, timestamp: at }],
           ...(event.pause && { awaitingAsyncWork: true, willContinue: true }),
         });
+        return;
+      }
+      case "yield": {
+        advance(model, event, at);
+        const binding = this.binding(event.agent);
+        const call = { arguments: {}, id: `yield-${at}`, name: "yield", type: "toolCall" };
+        const asked = { content: [call], role: "assistant", stopReason: "toolUse" };
+        await binding.message(asked, at);
+        const result = {
+          content: [{ text: "", type: "text" }],
+          details: {},
+          isError: false,
+          role: "toolResult",
+          toolCallId: call.id,
+          toolName: "yield",
+        };
+        await binding.message(result, at);
+        await binding.hook("agent_end", {
+          messages: [
+            { ...asked, completedAt: at, timestamp: at },
+            { ...result, timestamp: at },
+          ],
+        });
+        await binding.hook("before_agent_start", {
+          prompt: "",
+          reason: "prompt",
+          systemPrompt: [],
+        });
+        await binding.hook("agent_start");
+        await binding.message({ content: "Your background jobs still run.", role: "user" }, at);
         return;
       }
       case "frame": {
@@ -1513,7 +1554,7 @@ class Trial {
           // `session_switch` (`session/agent-session.ts:5316-5317`, `:20304`,
           // `async/job-manager.ts:899-907`).
           this.syncJobs(hookAt);
-          main.jobs.recent = main.jobs.recent.filter((job) => job.status === "cancelled");
+          main.jobs.settled = main.jobs.settled.filter((job) => job.status === "cancelled");
           this.process.current = this.current;
         }
         const previousSessionFile = this.disk.sessionFile(from);
@@ -1716,25 +1757,37 @@ class Trial {
       ]);
       if (now === previous) {
         this.#base = { frames, from, session: this.current };
-        return { live, pages: await this.#pages(replayed), replayed };
+        return { live, replayed, ...(await this.#pages(replayed)) };
       }
       previous = now;
     }
     throw new Error("the views never settled");
   }
 
-  /** The page of each child of the session with calls of its own, where its card in `view` gives
-   *  a page that answers. */
-  async #pages(view: View): Promise<ReadonlyMap<string, Page>> {
+  /** The page of each child of the session with calls of its own whose row gives a cursor: its
+   *  card in `view`, else the row the call that started it shows, on the session's view or on its
+   *  parent's page; and the children whose page did not answer. */
+  async #pages(view: View): Promise<Pick<Views, "pages" | "unanswered">> {
     const pages = new Map<string, Page>();
-    for (const agent of this.model.here()) {
-      const cursor = view.subagents.find((card) => card.id === agent.name)?.transcript;
-      if (agent.calls.length === 0 || cursor === undefined) continue;
+    const unanswered: string[] = [];
+    const agents = this.model.here().sort((one, other) => one.depth - other.depth);
+    for (const agent of agents) {
+      if (agent.calls.length === 0) continue;
+      const parent = agent.parent === undefined ? undefined : this.model.agent(agent.parent).name;
+      const row = (parent === undefined ? view : pages.get(parent))?.started
+        .get(agent.call)
+        ?.find((each) => each.id === agent.name);
+      const card = view.subagents.find((each) => each.id === agent.name);
+      const cursor = card?.transcript ?? row?.transcript;
+      if (cursor === undefined) continue;
       const frames = await childPage(this.current, cursor);
-      if (frames === undefined) continue;
+      if (frames === undefined) {
+        unanswered.push(agent.key);
+        continue;
+      }
       pages.set(agent.name, { started: startedOf(frames), statuses: pageStatuses(frames) });
     }
-    return pages;
+    return { pages, unanswered };
   }
 
   async stop(): Promise<void> {
@@ -1767,7 +1820,7 @@ function expectedOf(agent: ModelAgent): {
 
 /** The status a subagent's own page gives its own call. */
 function ownCallStatus(model: Model, call: OwnCall): string {
-  if (call.kind === "read") return "completed";
+  if (call.kind === "read" || call.kind === "yield") return "completed";
   if (call.kind === "task") {
     const { state } = expectedOf(model.agent(call.agent));
     return state === "running" ? "in_progress" : state;
@@ -1784,7 +1837,7 @@ function check(trial: Trial, views: Views): Violation[] {
   const found: Violation[] = [];
   const flag = (invariant: number, kind: string, subject: string, detail: string) =>
     found.push({ detail, invariant, kind, subject });
-  const turnAt = model.turnsOf(model.session).at;
+  const { at: turnAt, reported } = model.turnsOf(model.session);
   for (const [name, view] of [
     ["live", views.live],
     ["replay", views.replayed],
@@ -1806,12 +1859,14 @@ function check(trial: Trial, views: Views): Violation[] {
       const tag = `${name}: ${agent.key}`;
       const want = expectedOf(agent);
       // (4) A child leaves the `subagents` frame once a turn of the session started after its
-      // end (`agentStreamSubagentPinned`), and the result of the call that started it keeps its
-      // state, a child's own call's on that child's page.
-      const pinned = agentStreamSubagentPinned(
-        { endedAt: want.end, state: want.state === "running" ? "running" : want.state },
-        turnAt
-      );
+      // end, but for one the delivery that started that turn reports, and the result of the call
+      // that started it keeps its state, a child's own call's on that child's page.
+      const pinned =
+        want.state === "running" ||
+        want.end === undefined ||
+        turnAt === undefined ||
+        want.end >= turnAt ||
+        reported.includes(agent.name);
       if (!pinned) {
         if (card !== undefined) {
           const detail = `${tag} reads ${card.state} after the turn that started at ${turnAt}`;
@@ -1930,11 +1985,15 @@ function check(trial: Trial, views: Views): Violation[] {
       const siblings = model.here().filter((each) => each.call === agent.call);
       // A call that started several children reads by the newest of them; one child alone is read.
       if (siblings.length > 1) continue;
-      const { state } = expectedOf(agent);
+      const { end, state } = expectedOf(agent);
       const want = state === "running" ? "in_progress" : state;
       if (result.status !== want) {
         const detail = `${name}: ${agent.call} of ${agent.key} reads ${result.status}, the release holds ${want}`;
         flag(state === "running" ? 2 : 3, `task call reads ${result.status}`, agent.call, detail);
+      } else if (result.endedAt !== end) {
+        // (5) The call ends when its one child's run ended, as the child's card does.
+        const detail = `${name}: ${agent.call} of ${agent.key} ended at ${result.endedAt}, the release ended it at ${end}`;
+        flag(5, "task call end moved", agent.call, detail);
       }
     }
     // (7) A reply's notice of how it ended is there where the release's terminal draws a line
@@ -1956,14 +2015,20 @@ function check(trial: Trial, views: Views): Violation[] {
       }
     }
   }
-  // A child's page lists its own calls, each by the work it started.
+  // A child's page lists its own calls, each by the work it started, and the page of every child
+  // whose row gives one answers.
+  for (const key of views.unanswered) {
+    flag(4, "page did not answer", key, `${key}'s row gives a page that did not answer`);
+  }
   for (const agent of model.here()) {
     const listed = views.pages.get(agent.name)?.statuses;
     if (listed === undefined) continue;
-    const own = agent.calls.map((call) => ownCallStatus(model, call));
-    if (listed.length === own.length && JSON.stringify(listed) !== JSON.stringify(own)) {
-      const detail = `${agent.key}'s page lists ${JSON.stringify(listed)}, the release holds ${JSON.stringify(own)}`;
-      flag(own.includes("in_progress") ? 2 : 3, "page calls", agent.key, detail);
+    for (const call of agent.calls) {
+      const own = ownCallStatus(model, call);
+      const shown = listed.get(call.call);
+      if (shown === own) continue;
+      const detail = `${agent.key}'s page lists ${call.call} ${shown}, the release holds ${own}`;
+      flag(own === "in_progress" ? 2 : 3, "page calls", agent.key, detail);
     }
   }
   // (7) Every notice reads alike live and on a replay: there or not, its words and its place.
@@ -1992,8 +2057,14 @@ const BASE = Date.UTC(2026, 11, 20, 12);
 let trials = 0;
 
 /** Runs `events` against a fresh process and model, and reads every invariant after each. A break
- *  counts at the event after which it first showed, not at those after it that it outlives. */
-async function trial(events: readonly Event[], storage: Storage): Promise<Outcome> {
+ *  counts at the event after which it first showed, not at those after it that it outlives.
+ *  `after` reads the run once the views after each event were read, with where the frames that
+ *  event published start. */
+async function trial(
+  events: readonly Event[],
+  storage: Storage,
+  after?: (run: Trial, step: number, from: number) => void
+): Promise<Outcome> {
   advanceRowGeneration();
   resetNatsStandIn();
   testAgentRoster().splice(0);
@@ -2018,6 +2089,7 @@ async function trial(events: readonly Event[], storage: Storage): Promise<Outcom
     for (const [index, event] of events.entries()) {
       at += event.long ? 301_000 : event.idle ? 31_000 : 1_000;
       if (!choices(run.model).some(([step]) => sameStep(step, event))) return "invalid";
+      const from = natsState.published.length;
       await run.drive(event, at);
       const now = new Set<string>();
       const reconnect = event.idle || event.k === "switch" || event.k === "restart";
@@ -2029,6 +2101,7 @@ async function trial(events: readonly Event[], storage: Storage): Promise<Outcom
         if (!seen.some((each) => signature(each) === signature(found))) seen.push(found);
       }
       before = now;
+      after?.(run, index, from);
     }
     return seen;
   } finally {
@@ -2428,9 +2501,10 @@ describe("Oh My Pi's subagent lifecycle, at the shortest sequences of a revived 
   }
 });
 
-/** The sequences of a subagent run that outlives the host's moves: a wake run's grandchild runs
- *  on after a `/resume` away and back, past the host's retention of the wake's cancelled job, and
- *  the first run of such a grandchild that ends after the move back reaps its own work. */
+/** The sequences of a subagent run that outlives the host's moves: a wake run's grandchild and
+ *  background job run on after a `/resume` away and back, past the host's retention of the wake's
+ *  cancelled job or within it, where the wake run itself ends at the move's cut, and the first run
+ *  of such a grandchild that ends after the move back reaps its own work. */
 const CARRIED: readonly (readonly [string, readonly Event[]])[] = [
   [
     "a grandchild a wake run started reads running after the host leaves past its watch and the list's retention and comes back",
@@ -2468,6 +2542,39 @@ const CARRIED: readonly (readonly [string, readonly Event[]])[] = [
       row({ k: "switch", update: false }),
       row({ k: "switch", update: false }),
       row({ agent: "H@a", k: "end", pause: false, stop: "aborted" }),
+    ],
+  ],
+  [
+    "a wake run whose job a move cut reads ended at the cut, and the grandchild it started running, once the host comes back within the list's retention after its watch lapsed",
+    [
+      row({ foreground: false, k: "spawn", names: ["A"] }),
+      row({ agent: "A@a", k: "launch" }),
+      row({ agent: "A@a", k: "bind" }),
+      row({ agent: "A@a", k: "begin" }),
+      row({ agent: "A@a", k: "end", pause: false, stop: "stop" }),
+      row({ agent: "A@a", k: "frame", status: "completed" }),
+      row({ agent: "A@a", k: "wake" }),
+      row({ k: "gspawn", name: "H", parent: "A@a" }),
+      row({ agent: "H@a", k: "launch" }),
+      row({ k: "switch", update: false }, { idle: true }),
+      row({ k: "switch", update: false }),
+    ],
+  ],
+  [
+    "a wake run's background job reads running after the host leaves past its watch and the list's retention and comes back",
+    [
+      row({ foreground: false, k: "spawn", names: ["A"] }),
+      row({ agent: "A@a", k: "launch" }),
+      row({ agent: "A@a", k: "bind" }),
+      row({ agent: "A@a", k: "begin" }),
+      row({ agent: "A@a", k: "end", pause: false, stop: "stop" }),
+      row({ agent: "A@a", k: "frame", status: "completed" }),
+      row({ agent: "A@a", k: "wake" }),
+      row({ k: "bash", owner: "A@a" }),
+      row({ k: "switch", update: false }, { idle: true }),
+      row({ agent: "A@a", k: "end", pause: false, stop: "aborted" }),
+      row({ agent: "A@a", k: "frame", status: "aborted" }),
+      row({ k: "switch", update: false }, { idle: true, long: true }),
     ],
   ],
 ];
@@ -3070,11 +3177,43 @@ describe("Oh My Pi's subagent lifecycle, at the shortest sequences of a move's c
     }
     expect(outcomes).toEqual([[], []]);
   });
+  test("a terminal yield the release parks while the run's own work runs leaves that work running, live and on a replay, until a restart", async () => {
+    const events = [
+      row({ foreground: false, k: "spawn", names: ["A"] }),
+      row({ agent: "A@a", k: "launch" }),
+      row({ agent: "A@a", k: "bind" }),
+      row({ agent: "A@a", k: "begin" }),
+      row({ k: "bash", owner: "A@a" }),
+      row({ agent: "A@a", k: "yield" }),
+      row({ clean: false, k: "restart" }),
+    ];
+    for (const storage of storagesOf(events)) expect(await trial(events, storage)).toEqual([]);
+  });
 });
 
 /** The shortest sequences the generator found once it gave another process's take-up, a late
  *  exit and a retried reply, each kept. */
 const SHAPES: readonly (readonly [string, readonly Event[]])[] = [
+  ...[true, false].map((kept): readonly [string, readonly Event[]] => [
+    `a job another process ran ends at that process's newest record as the host comes back, though a grandchild this process ran on wrote later in the session, the session's view ${kept ? "kept" : "let lapse"} meanwhile`,
+    [
+      row({ foreground: false, k: "spawn", names: ["A"] }),
+      row({ agent: "A@a", k: "launch" }),
+      row({ agent: "A@a", k: "bind" }),
+      row({ agent: "A@a", k: "begin" }),
+      row({ agent: "A@a", k: "end", pause: false, stop: "stop" }),
+      row({ agent: "A@a", k: "frame", status: "completed" }),
+      row({ agent: "A@a", k: "wake" }),
+      row({ k: "gspawn", name: "H", parent: "A@a" }),
+      row({ agent: "H@a", k: "launch" }),
+      row({ agent: "H@a", k: "bind" }),
+      row({ agent: "H@a", k: "begin" }),
+      row({ k: "switch", update: false }, { idle: !kept }),
+      row({ k: "foreign" }),
+      row({ agent: "H@a", k: "work" }),
+      row({ k: "switch", update: false }),
+    ],
+  ]),
   [
     "a job another process ran under the id of this process's job a move cut ends at that process's newest record as the host comes back, though the host's list still names the cut job",
     [
@@ -3218,6 +3357,85 @@ describe("Oh My Pi's subagent lifecycle, at the shortest sequences of another pr
       for (const storage of storagesOf(events)) expect(await trial(events, storage)).toEqual([]);
     });
   }
+  test("a move back to a session a viewer kept draws the records the session gained only once the take-up ended their work", async () => {
+    const events = [
+      row({ k: "bash", owner: "Main" }),
+      row({ k: "switch", update: false }),
+      row({ k: "foreign" }),
+      row({ k: "switch", update: false }),
+    ];
+    for (const storage of storagesOf(events)) {
+      const shown = new Set<string | undefined>();
+      const outcome = await trial(events, storage, (run, step, from) => {
+        if (step !== events.length - 1) return;
+        const call = run.model.jobs.find((job) => job.process < 0)?.call;
+        for (const frame of published(run.sessionId("a"), from)) {
+          if (frame.kind === "tool-result" && frame.result.toolCallId === call) {
+            shown.add(frame.result.status);
+          }
+        }
+      });
+      expect([outcome, [...shown]]).toEqual([[], ["incomplete"]]);
+    }
+  });
+});
+
+describe("Oh My Pi's to-do list, live", () => {
+  test("a to-do update's result says what it changed in its first live frame, as a replay says it", async () => {
+    advanceRowGeneration();
+    resetNatsStandIn();
+    testAgentRoster().splice(0);
+    resetEnvoySessionsForTests();
+    resetEnvoyPluginInterfaceForTests();
+    const session = "ses_lm_todo";
+    clockAt(BASE);
+    const process = await OmpProcess.start(0, new Disk(ROOT), session);
+    const phases = (first: string, second: string) => ({
+      op: "update",
+      phases: [
+        {
+          name: "Work",
+          tasks: [
+            { content: "Read the notes", status: first },
+            { content: "Count the files", status: second },
+          ],
+        },
+      ],
+    });
+    const resultOf = (frames: readonly AgentStreamFrame[]) =>
+      frames.find((frame) => frame.kind === "tool-result" && frame.result.toolCallId === "t2");
+    try {
+      await process.main.hook("session_start");
+      await replay(session);
+      await process.main.call("t1", "todo", { op: "update" }, BASE + 100);
+      await process.main.result("t1", "todo", phases("in_progress", "pending"), BASE + 200);
+      const from = natsState.published.length;
+      await process.main.call("t2", "todo", { op: "update" }, BASE + 300);
+      await process.main.result("t2", "todo", phases("completed", "in_progress"), BASE + 400);
+      await settle();
+      const live = resultOf(published(session, from));
+      const replayed = resultOf(await replay(session));
+      expect(live?.kind === "tool-result" ? live.result.view : undefined).toEqual({
+        changes: [
+          { content: "Read the notes", from: "in_progress", to: "completed" },
+          { content: "Count the files", from: "pending", to: "in_progress" },
+        ],
+        kind: "plan",
+        plan: {
+          entries: [
+            { content: "Read the notes", phase: "Work", status: "completed" },
+            { content: "Count the files", phase: "Work", status: "in_progress" },
+          ],
+        },
+      });
+      expect(replayed?.kind === "tool-result" ? replayed.result.view : undefined).toEqual(
+        live?.kind === "tool-result" ? live.result.view : undefined
+      );
+    } finally {
+      await process.stop();
+      advanceRowGeneration();
+    }
+  });
 });
 
 /** Runs `RUNS` sequences from `SEED`, then shrinks, for each signature, the sequence that broke it

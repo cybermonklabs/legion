@@ -10,20 +10,26 @@
 // subagent of one name.
 
 import path from "node:path";
-import type { AgentWorkEnd, AgentWorkOwned, AgentWorkServed } from "@legion/pi-shared/agent-work";
+import type { AgentWorkEnd } from "@legion/pi-shared/agent-work";
 import { rememberBounded, rememberBoundedEntry } from "@legion/pi-shared/bounded-set";
+import type {
+  OmpLiveAgent,
+  OmpLiveBinding,
+  OmpLiveLeft,
+  OmpLiveProgress,
+} from "./omp-live-binding";
+import { EndedServings } from "./omp-live-ended";
+import type { OmpLiveSource } from "./omp-live-source";
+import { fields, text } from "./omp-tool-kinds";
 import {
   ASYNC_RESULT,
   type CallResult,
   callResult,
   isTime,
-  type OmpLiveRun,
   replyEnd,
   startsTurnMessage,
-} from "./omp-jobs";
-import type { OmpLiveAgent, OmpLiveBinding, OmpLiveProgress } from "./omp-live-binding";
-import { EndedServings, type OmpLiveEarlier } from "./omp-live-ended";
-import { fields, text } from "./omp-tool-kinds";
+  terminalYield,
+} from "./omp-turn-rules";
 
 /** The channel of the session's bus the release sends each subagent run's start and end on
  *  (`TASK_SUBAGENT_LIFECYCLE_CHANNEL`, `packages/tui/src/overlays/session-observer-registry.ts:7`).
@@ -68,6 +74,9 @@ interface Run {
   /** Whether its binding's stop ended it, which says nothing of how it went: the release's end
    *  frame that may follow still judges it (`task/executor.ts:5436`, then `:5583`). */
   stopped?: boolean;
+  /** Whether its `agent_end` came at a terminal `yield`'s result, one the release may have parked
+   *  rather than finalized (`#settled`). */
+  parked?: boolean;
   /** Whether its start is the record of the message that started its turn (`#turnStarted`). */
   startRecorded?: boolean;
   /** The serving of its session it started in. */
@@ -132,82 +141,17 @@ interface LiveSub {
   serving: Serving;
 }
 
-/** The session a move left with a cancel of every job it owns, and when the move's first hook
- *  came, the cut of that session's work; `file`, that session's file, beside which its
- *  subagents' own files lie (`session/session-manager.ts:673-675`). */
-export interface OmpLiveLeft {
-  readonly left: string;
-  readonly at: number;
-  readonly file?: string;
-}
-
-/** What this process's own events say of one session (`OmpLiveRuns.source`). */
-export interface OmpLiveSource {
-  /** The runs of the child `id`, oldest first: empty for one whose own binding took its session
-   *  but started none, undefined for one no event of this process reported. */
-  readonly runs: (id: string) => readonly OmpLiveRun[] | undefined;
-  /** The active branch of the child `id`'s own session, read off its binding in this process;
-   *  undefined where none reports it. */
-  readonly entries: (id: string) => readonly unknown[] | undefined;
-  /** Any entry of the child `id`'s own session by its id, one off its branch included, read off
-   *  its binding's session manager (`getEntry`); undefined where no binding reports the session.
-   *  It throws where the release refuses the read (an entry behind the newest compaction's
-   *  cut). */
-  readonly entry: (id: string, entryId: string) => unknown;
-  /** When the child `id`'s own session's header was written, read off its binding in this
-   *  process; undefined where none reports it. */
-  readonly openedAt: (id: string) => number | undefined;
-  /** Whether a binding of this process reports the child `id`'s own session (`entries`), asked
-   *  without reading its branch. */
-  readonly reported: (id: string) => boolean;
-  /** The call results the binding of the child `id` heard end that its branch may not hold
-   *  yet. */
-  readonly results: (id: string) => Iterable<CallResult>;
-  /** A read of the child `id`'s branch found there the result of its call `toolCallId`, which
-   *  `results` then leaves out. */
-  readonly confirmed: (id: string, toolCallId: string) => void;
-  /** Whether work under the session's call `rootCall`, and under the children `ids`, is work the
-   *  serving process saw start. */
-  readonly owned: AgentWorkOwned;
-  /** The newest progress of each `task` call of the session's own (`agent` undefined), or of its
-   *  child `agent`, that the serving process saw, which no journal keeps an entry of. */
-  readonly progress: (agent?: string) => Iterable<OmpLiveProgress>;
-  /** The session's work forgot the child `id` past its limit: its facts go with those of every
-   *  subagent below it, and no later fact of it is kept, one that comes before any other
-   *  included. */
-  readonly forgotten: (id: string) => void;
-  /** The times this process served the session (`AgentWorkServed`): the start of the serving it
-   *  is in now, `Infinity` while the host is on another session, and each earlier serving, to the
-   *  move that left it, oldest first, under whatever id it was served, which a heal moved to this
-   *  one. A record dated in one of them is this process's own, and work this process ran in an
-   *  earlier one that no record ended ended as the move left it. */
-  readonly served: () => AgentWorkServed;
-  /** The cut that ended the job `id` the host's list gives with `startTime`, made by a move of
-   *  this process away from the session that job was of (`OmpLiveBinding.cut`): when, and whether
-   *  that session is this one. The host lists the jobs of every session the process served under
-   *  its one agent (`session/async-job-views.ts:32-44`), whose ids name work within one session,
-   *  so a job another session's move cut is none of this session's work. Undefined for a job no
-   *  move cut here. */
-  readonly cutOf: (
-    id: string,
-    startTime: number | undefined
-  ) => { readonly at: number; readonly here: boolean } | undefined;
-  /** What this process's events gave the last run of the child `id` in a serving of the session
-   *  whose facts went, the end frame of a run a move cut that came after them included; undefined
-   *  where the current serving's facts hold the child, or none was heard. A take-up of the
-   *  session in this process gives it, since no record need hold it. */
-  readonly earlierEnd: (id: string) => OmpLiveEarlier | undefined;
-}
-
 /** A lifecycle frame's own fields, where it has them; any other value is no frame. The release's
  *  frame carries no time of its own (`SubagentLifecyclePayload`,
- *  `session-observer-registry.ts:23-40`), so a frame is dated as it arrives. */
+ *  `session-observer-registry.ts:23-40`), so a frame is dated as it arrives. `parentFile` is the
+ *  file of the session whose subagent it is, the one its own `sessionFile` lies beside, as the
+ *  release finds a session's parent (`session/session-manager.ts:673-675`). */
 function lifecycleFrame(data: unknown):
   | {
       readonly id: string;
       readonly status: string;
       readonly parentToolCallId?: string;
-      readonly sessionFile?: string;
+      readonly parentFile?: string;
     }
   | undefined {
   const frame = fields(data);
@@ -221,7 +165,7 @@ function lifecycleFrame(data: unknown):
     id,
     status,
     ...(parentToolCallId && { parentToolCallId }),
-    ...(sessionFile && { sessionFile }),
+    ...(sessionFile && { parentFile: `${path.dirname(sessionFile)}.jsonl` }),
   };
 }
 
@@ -303,7 +247,8 @@ export class OmpLiveRuns {
     this.#listeners.add(changed);
     /** The subagent with the serving it reports to: the newest serving of its session, which a
      *  later serving holds from then, the host back on it, as the release keeps the subagent alive
-     *  across the host's moves and its binding reports to the session it belongs to; while that
+     *  across the host's moves and its binding reports to the session it belongs to, with the
+     *  calls its binding saw start, whose subagents' first frames may come only then; while that
      *  session's facts went, the serving they went with, so its open run's end is known when the
      *  host comes back (`#begin`). */
     const served = (): LiveSub | undefined => {
@@ -311,8 +256,10 @@ export class OmpLiveRuns {
       const now = this.#sessions.get(sub.serving.key);
       if (now === undefined || now === sub.serving) return sub;
       if (now.number < sub.serving.number) return undefined;
+      const calls = sub.serving.agents.get(sub.id)?.calls ?? [];
       const facts = this.#agent(now.key, sub.id, subSpawner);
       if (facts === undefined) return undefined;
+      for (const call of calls) rememberBounded(facts.calls, call, REMEMBERED);
       ownReads(facts);
       sub.serving = now;
       return sub;
@@ -370,7 +317,8 @@ export class OmpLiveRuns {
         // The run ended with its last reply, which the release stamps at that reply's
         // `message_end` (`session/agent-session.ts:7161-7163`), before this hook comes.
         const at = Number.isFinite(reply?.completedAt) ? Number(reply?.completedAt) : Date.now();
-        this.#settled(own.serving, own.id, at, event.willContinue, reply);
+        const yielded = terminalYield(event.messages?.at(-1));
+        this.#settled(own.serving, own.id, at, event.willContinue, reply, yielded);
       },
       agentStarted: (agent, session) => {
         const main = mainOf(agent);
@@ -398,7 +346,12 @@ export class OmpLiveRuns {
         const own = role === "sub" ? served() : undefined;
         if (own !== undefined) this.#frame(own, data, at);
       },
-      cut: (left, jobs) => this.#kept.cut(left, jobs),
+      cut: (left, jobs) =>
+        this.#kept.cut(
+          left,
+          jobs,
+          (agent) => this.#sessions.get(left.left)?.agents.get(agent)?.runs.at(-1)?.first === false
+        ),
       dropped: (session) => this.#drop(session),
       messageEnded: (agent, message) => {
         const facts = mainOf(agent) === undefined ? subFacts() : undefined;
@@ -531,13 +484,15 @@ export class OmpLiveRuns {
         this.#release(serving, id);
         rememberBounded(serving.forgotten, id, REMEMBERED);
       },
-      owned: (ids, rootCall) => {
+      owned: (ids, rootCall, child) => {
         const serving = this.#sessions.get(session);
         if (serving === undefined) return false;
         if (rootCall !== undefined && serving.calls.has(rootCall)) return true;
         return ids.some(
           (id) =>
-            serving.agents.get(id)?.runs.some((run) => run.serving === serving.number) === true
+            serving.agents.get(id)?.runs.some((run) => run.serving === serving.number) === true ||
+            (id !== child &&
+              [...this.#subs].some((sub) => sub.id === id && sub.serving.key === session))
         );
       },
       progress: (agent) => {
@@ -560,12 +515,23 @@ export class OmpLiveRuns {
           ...(run.end !== undefined && { end: run.end }),
           ...(run.state !== undefined && { state: run.state }),
           ...(run.stopped === true && { stopped: true }),
+          ...(run.framedEnd && { framed: true }),
+          ...(run.parked === true && { parked: true }),
         }));
       },
-      served: () => ({
-        earlier: this.#kept.earlier(session),
-        start: this.#sessions.get(session)?.start ?? Number.POSITIVE_INFINITY,
-      }),
+      served: () => {
+        const serving = this.#sessions.get(session);
+        const current = [...this.#mains.values()].includes(session) ? serving : undefined;
+        return {
+          earlier: this.#kept.earlier(session),
+          ran: (id, since) =>
+            serving?.agents
+              .get(id)
+              ?.runs.some((run) => (run.end ?? Number.POSITIVE_INFINITY) >= since) === true ||
+            this.#kept.ranSince(session, id, since),
+          start: current?.start ?? Number.POSITIVE_INFINITY,
+        };
+      },
       cutOf: (id, startTime) => this.#kept.cutOf(session, id, startTime),
       earlierEnd: (id) => (facts(id) === undefined ? this.#kept.kept(session, id) : undefined),
     };
@@ -741,9 +707,11 @@ export class OmpLiveRuns {
    *  which its start frame or a stop that waited on its work left open. A prompt with no start
    *  frame before it, after the run's own `agent_end` and before its end frame, goes on with that
    *  run: the release's own reminder to answer through `yield`, which it sends inside the run a
-   *  call began (`task/executor.ts:2736-2790`, through `session.prompt`, `:2666-2697`), each with
-   *  an `agent_end` of its own (`session/agent-session.ts:8850-8857`), while a later run, a wake
-   *  or a follow-up, sends its start frame first (`task/executor.ts:3615-3626`, `:4152-4167`). */
+   *  call began (`task/executor.ts:2736-2790`, through `session.prompt`, `:2666-2697`), and its
+   *  notice to a run it parked at a terminal `yield` while the run's own jobs ran (`:2845-2868`),
+   *  each with an `agent_end` of its own (`session/agent-session.ts:8850-8857`), while a later
+   *  run, a wake or a follow-up, sends its start frame first (`task/executor.ts:3615-3626`,
+   *  `:4152-4167`). */
   #started(serving: Serving, id: string, at: number): void {
     const facts = serving.agents.get(id);
     if (facts === undefined) return;
@@ -760,6 +728,7 @@ export class OmpLiveRuns {
     ) {
       last.end = undefined;
       last.state = undefined;
+      last.parked = undefined;
     } else {
       this.#push(facts, facts.reason === undefined || facts.reason === "prompt", {
         framedEnd: false,
@@ -774,11 +743,21 @@ export class OmpLiveRuns {
 
   /** The subagent `id`'s `agent_end` at `at`: its run ends, as its last reply `reply` says until
    *  its end frame judges it, unless the release goes on with it (`willContinue`, which a stop
-   *  waiting on its background work also sets, `agent-session.ts:8876-8888`). A run an earlier
-   *  serving of the session saw start that this serving did not take up ends here too, since the
-   *  release runs the subagent on across the host's moves, as a late end frame of such a run does
-   *  (`#frame`). */
-  #settled(serving: Serving, id: string, at: number, willContinue: unknown, reply: unknown): void {
+   *  waiting on its background work also sets, `agent-session.ts:8876-8888`). One whose last
+   *  message is a terminal `yield`'s result (`yielded`) may be one the release parked there while
+   *  the run's own jobs ran, which it goes on from with a notice turn rather than finalize
+   *  (`task/executor.ts:2143-2150`, `:1673-1684`, `:2845-2868`): only its end frame or its
+   *  binding's stop says it was finalized (`OmpLiveRun.parked`). A run an earlier serving of the
+   *  session saw start that this serving did not take up ends here too, since the release runs
+   *  the subagent on across the host's moves, as a late end frame of such a run does (`#frame`). */
+  #settled(
+    serving: Serving,
+    id: string,
+    at: number,
+    willContinue: unknown,
+    reply: unknown,
+    yielded: boolean
+  ): void {
     const facts = serving.agents.get(id);
     if (facts === undefined || willContinue === true) return;
     const open = this.#open(facts, serving);
@@ -788,6 +767,7 @@ export class OmpLiveRuns {
     if (open !== undefined) {
       open.end = at;
       open.state = state;
+      if (yielded) open.parked = true;
     } else if (facts.runs.at(-1)?.serving !== serving.number) {
       this.#push(facts, false, {
         end: at,
@@ -795,6 +775,7 @@ export class OmpLiveRuns {
         serving: serving.number,
         source: "hook",
         state,
+        ...(yielded && { parked: true }),
       });
     } else {
       return;
@@ -830,9 +811,8 @@ export class OmpLiveRuns {
    * ends its child's last run in the serving that subagent reports to, its facts kept or not, as a
    * take-up of it gives (`OmpLiveSource.earlierEnd`); one of no known shape changes nothing.
    * A frame on the session's own bus whose call no serving holds is of the session the host is on
-   * (`host.current`) where its `sessionFile`, the subagent's own file, lies beside that session's
-   * file (`host.hostFile`), as the release finds a session's parent (`session/session-manager.ts:
-   * 673-675`): a wake or revive turn's frame names the call that first spawned the subagent
+   * (`host.current`) where the file its own lies beside is that session's file (`host.hostFile`,
+   * `parentFile`): a wake or revive turn's frame names the call that first spawned the subagent
    * (`task/executor.ts:3615-3626`), which a later serving of that session never saw start. The
    * run a `task` call of the spawner began is the first.
    */
@@ -845,9 +825,7 @@ export class OmpLiveRuns {
     const frame = lifecycleFrame(data);
     if (frame === undefined) return;
     const byCall = sub?.serving.key ?? this.#framedSession(frame);
-    const besideHost =
-      frame.sessionFile !== undefined &&
-      `${path.dirname(frame.sessionFile)}.jsonl` === host.hostFile;
+    const besideHost = frame.parentFile !== undefined && frame.parentFile === host.hostFile;
     const byFile = byCall === undefined && besideHost ? host.current : undefined;
     const session = byCall ?? byFile;
     const serving =

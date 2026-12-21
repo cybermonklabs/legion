@@ -3,9 +3,10 @@
 // up, which the release keeps as a side branch, the leaf staying this process's
 // (`session/session-manager.ts:3500-3546`, `:3548-3560` at 18.18.6-sami.20261219-064046).
 import type { HostSessionStorage } from "@legion/pi-shared/pi-types";
-import { jobRecord, SESSION_EXIT } from "./omp-jobs";
+import { jobRecord } from "./omp-jobs";
 import { storedTextFrom } from "./omp-session-file";
 import { fields, text } from "./omp-tool-kinds";
+import { SESSION_EXIT } from "./omp-turn-rules";
 
 /** The marker each `session_exit` line holds, which saves parsing every other line. */
 const EXIT_MARK = JSON.stringify(SESSION_EXIT);

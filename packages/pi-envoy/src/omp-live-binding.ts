@@ -3,7 +3,14 @@
 // runs, a subagent's included (`sdk.ts:2347-2377` at 18.18.6-sami.20261219-064046), and each
 // binding hands its hooks to the record through a handle of its own.
 
-import type { OmpLiveLeft } from "./omp-live-runs";
+/** The session a move left with a cancel of every job it owns, and when the move's first hook
+ *  came, the cut of that session's work; `file`, that session's file, beside which its
+ *  subagents' own files lie (`session/session-manager.ts:673-675`). */
+export interface OmpLiveLeft {
+  readonly left: string;
+  readonly at: number;
+  readonly file?: string;
+}
 
 /** What a binding's context names of its agent (`ctx.agent`, `extensibility/extensions/types.ts:
  *  635-658`). */
@@ -110,7 +117,12 @@ export interface OmpLiveBinding {
    *  and its work ended at that cut in this process (`OmpLiveSource.cutOf`). */
   cut(
     left: OmpLiveLeft,
-    jobs: readonly { readonly id: string; readonly status: string; readonly startTime?: number }[]
+    jobs: readonly {
+      readonly id: string;
+      readonly agentId?: string;
+      readonly status: string;
+      readonly startTime?: number;
+    }[]
   ): void;
   /** The binding stopped: every serving it began goes, with its subagents' facts. */
   stop(): void;

@@ -39,4 +39,69 @@ describe("what this Oh My Pi process's events say of a session's subagents", () 
     main.stop();
     expect(owned).toBe(true);
   });
+
+  test("a session the host left while its facts are kept for a view is served by no serving, and its subagent's own records after the move are the process's own while it ran that subagent on", () => {
+    const live = new OmpLiveRuns();
+    const main = live.bind(() => undefined, 0);
+    const agent = { id: "Main", kind: "main" } as const;
+    const frame = (status: string, at: number) =>
+      main.frame(
+        { id: "H", parentToolCallId: "t1", sessionFile: "/s/S1/H.jsonl", status },
+        at,
+        "/s/S1.jsonl"
+      );
+    main.sessionStarted(agent, "S1", false);
+    main.toolStarted(agent, "S1", { toolCallId: "t1" });
+    frame("started", 5);
+    main.beforeSwitch(agent, "S1", false, 10);
+    main.switched(agent, "S2", "resume");
+    const served = () => live.source("S1").served();
+    const left = served();
+    frame("completed", 20);
+    const ran = () => [served().ran?.("H", 10), served().ran?.("H", 25)];
+    const kept = ran();
+    main.dropped("S1");
+    const dropped = ran();
+    main.stop();
+    expect([left.start, left.earlier, left.ran?.("H", 10), kept, dropped]).toEqual([
+      Number.POSITIVE_INFINITY,
+      [{ end: 10, start: 0 }],
+      true,
+      [true, false],
+      [true, false],
+    ]);
+  });
+
+  test("a subagent's start frame on the bus of a subagent whose run a move cut reaches the session's next serving where it names a call that subagent started before the move", () => {
+    const live = new OmpLiveRuns();
+    const main = live.bind(() => undefined, 0);
+    const agent = { id: "Main", kind: "main" } as const;
+    main.sessionStarted(agent, "S1", false);
+    main.toolStarted(agent, "S1", { toolCallId: "t1" });
+    main.frame(
+      { id: "A", parentToolCallId: "t1", sessionFile: "/s/S1/A.jsonl", status: "started" },
+      5,
+      "/s/S1.jsonl"
+    );
+    const sub = live.bind(() => undefined, 0);
+    const spawned = { id: "A", kind: "sub", parentId: "Main" } as const;
+    sub.sessionStarted(
+      spawned,
+      "S1-A",
+      true,
+      () => [],
+      () => undefined,
+      () => undefined
+    );
+    sub.toolStarted(spawned, "S1-A", { toolCallId: "a1" });
+    main.beforeSwitch(agent, "S1", false, 10);
+    main.switched(agent, "S2", "resume");
+    main.beforeSwitch(agent, "S2", false, 20);
+    main.switched(agent, "S1", "resume");
+    sub.frame({ id: "H", parentToolCallId: "a1", status: "started" }, 30);
+    const runs = live.source("S1").runs("H");
+    sub.stop();
+    main.stop();
+    expect(runs?.map(({ start }) => start)).toEqual([30]);
+  });
 });

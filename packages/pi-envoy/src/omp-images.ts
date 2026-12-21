@@ -1,8 +1,8 @@
 // The pictures an Oh My Pi message holds inline, as the live view lists them and answers their
 // bytes: each named by its message, its place in it, and the child whose own file holds it.
 import type { AgentStreamHostImage } from "@legion/pi-shared/agent-stream";
-import { isTime } from "./omp-jobs";
 import { fields, text } from "./omp-tool-kinds";
+import { isTime } from "./omp-turn-rules";
 
 /** Oh My Pi's prefix for an image its session file keeps in its blob store, not inline. */
 const BLOB_REFERENCE = "blob:";

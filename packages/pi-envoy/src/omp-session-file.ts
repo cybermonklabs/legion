@@ -7,14 +7,13 @@ import type { HostSessionStorage } from "@legion/pi-shared/pi-types";
 import {
   type BranchCall,
   BranchCalls,
-  type CallResult,
   type ChildKeeper,
   type ChildTimes,
-  entryTime,
   noteWork,
   type OpenTaskCall,
 } from "./omp-jobs";
 import { fields, text } from "./omp-tool-kinds";
+import { type CallResult, entryTime } from "./omp-turn-rules";
 
 /** The entries of an Oh My Pi session transcript a branch is made of, in order: each with an id,
  *  apart from the header; and when its first record that has a time was written, the header,

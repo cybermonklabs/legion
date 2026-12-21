@@ -2,8 +2,8 @@
 // host's live `tool_execution_*` events, the journal's `tool_execution_start` entries and each
 // call's result, and from the older part of a restored branch, read back only when a page needs a
 // call stamped there.
-import { callResult, entryTime, isTime, TOOL_EXECUTION_START } from "./omp-jobs";
 import { fields, text } from "./omp-tool-kinds";
+import { callResult, entryTime, isTime, TOOL_EXECUTION_START } from "./omp-turn-rules";
 
 export interface CallRecord {
   startedAt?: number;
