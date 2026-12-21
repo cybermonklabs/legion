@@ -78,7 +78,7 @@ func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head, repo, base s
 	if err := g.s.requireIssueExists(ctx, issueKey); err != nil {
 		return mergebot.IssueResults{}, err
 	}
-	claims := &gateOpenHeads{repo: repo}
+	claims := &gateOpenHeads{repo: repo, number: number}
 	body, _, ciHeads, err := g.s.readIssueChecks(ctx, issueKey, head, &ciSnapshotEvidence{repo: repo, checks: checks}, nil, claims)
 	if err != nil {
 		return mergebot.IssueResults{}, err

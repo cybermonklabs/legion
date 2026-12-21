@@ -164,8 +164,8 @@ func TestTheGateAnswersBranchlessCIForTheExplicitBodyClaim(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(ctx, `
-		insert into merge_bot_pull_request_claims (repo, number, head_sha, updated_at, body_issue_key)
-		select repo, number, head_sha, event_at, $2
+		insert into merge_bot_pull_request_claims (repo, number, head_sha, updated_at, body_issue_key, head_in_repo)
+		select repo, number, head_sha, event_at, $2, true
 		from pull_request_heads where repo = $1 and number = 70`, r.repo, r.issue); err != nil {
 		t.Fatal(err)
 	}

@@ -65,8 +65,8 @@ func TestMergeBotGroupUsesTheClaimedIssueAndNotAMention(t *testing.T) {
 	w.h.Open(11444, "INFRA-9400", head, "help", "main")
 	w.h.Exec(`update pull_request_heads set title = 'fix(dispatch): clarify issue title help (INFRA-9400)'
 		where repo = $1 and number = 11444`, mergewindowtest.Repo)
-	w.h.Exec(`insert into merge_bot_pull_request_claims (repo, number, head_sha, updated_at, body_issue_key)
-		select repo, number, head_sha, event_at, '' from pull_request_heads where repo = $1 and number = 11444`, mergewindowtest.Repo)
+	w.h.Exec(`insert into merge_bot_pull_request_claims (repo, number, head_sha, updated_at, body_issue_key, head_in_repo)
+		select repo, number, head_sha, event_at, '', true from pull_request_heads where repo = $1 and number = 11444`, mergewindowtest.Repo)
 	w.h.GitHub.Edit(11444, func(p *mergewindowtest.Pull) { p.Mergeable = mergewindow.MergeableYes })
 	w.h.Settle(11444, head)
 	w.h.Approve(11444, head)

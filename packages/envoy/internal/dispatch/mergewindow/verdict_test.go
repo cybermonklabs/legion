@@ -350,8 +350,8 @@ func TestMergeWindowVerdictForEveryPullRequest(t *testing.T) {
 				r.open(1, "", true, "s.txt")
 				r.open(2, "ACME-1", true, "s.txt")
 				if tc.read {
-					r.h.Exec(`insert into merge_bot_pull_request_claims (repo, number, head_sha, updated_at, body_issue_key)
-						select repo, number, head_sha, event_at, $2
+					r.h.Exec(`insert into merge_bot_pull_request_claims (repo, number, head_sha, updated_at, body_issue_key, head_in_repo)
+						select repo, number, head_sha, event_at, $2, true
 						from pull_request_heads where repo = $1 and number = 1`, mergewindowtest.Repo, tc.body)
 				}
 				r.pass(true)
@@ -734,8 +734,8 @@ func TestMergeWindowJournalsOnlyTheExplicitIssueClaim(t *testing.T) {
 	r.open(2, "", true, "two.txt")
 	r.open(3, "", true, "three.txt")
 	r.h.Exec(`update pull_request_heads set issue_key = 'ACME-2' where repo = $1 and number in (1, 3)`, mergewindowtest.Repo)
-	r.h.Exec(`insert into merge_bot_pull_request_claims (repo, number, head_sha, updated_at, body_issue_key)
-		select repo, number, head_sha, event_at, case number when 2 then 'ACME-1' else '' end
+	r.h.Exec(`insert into merge_bot_pull_request_claims (repo, number, head_sha, updated_at, body_issue_key, head_in_repo)
+		select repo, number, head_sha, event_at, case number when 2 then 'ACME-1' else '' end, true
 		from pull_request_heads where repo = $1 and number in (2, 3)`, mergewindowtest.Repo)
 	claimed := appendIssueEvent(t, r, "ACME-1", "result.recorded")
 	broad := appendIssueEvent(t, r, "ACME-2", "result.recorded")

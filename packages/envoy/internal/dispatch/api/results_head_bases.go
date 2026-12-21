@@ -18,9 +18,11 @@ import (
 // `after_merge` or a `default_branch` check compares with and where each result's commit stands,
 // is results_comparison.go's.
 
-// gateOpenHeads shares the explicit-claim lookup between the gate's named-head and ordinary reads.
+// gateOpenHeads shares the explicit-claim lookup between the gate's named-head and ordinary reads
+// of pull request number of repo.
 type gateOpenHeads struct {
 	repo    string
+	number  int
 	byIssue map[string][]delivery.AttributedHead
 }
 
@@ -34,7 +36,7 @@ func (g *gateOpenHeads) forIssue(ctx context.Context, s *server, issue string, b
 			broadOpen = append(broadOpen, h.Number)
 		}
 	}
-	heads, err := delivery.MergeBotClaimedHeads(ctx, s.deps.Store.Pool, g.repo, issue, broadOpen)
+	heads, err := delivery.MergeBotClaimedHeads(ctx, s.deps.Store.Pool, g.repo, issue, g.number, broadOpen)
 	if err != nil {
 		return nil, err
 	}

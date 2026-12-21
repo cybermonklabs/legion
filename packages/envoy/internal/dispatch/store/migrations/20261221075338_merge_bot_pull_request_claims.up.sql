@@ -2,6 +2,9 @@
 -- Dispatch line. An empty key means that a read found no line. No current row
 -- means the bot has not read the claim. The head and event time fence a stale
 -- read out after a push or edit. Exact external links still take precedence.
+-- head_in_repo is whether the same read found the head branch in the pull
+-- request's own repository: a fork's claim decides only the fork's own issue,
+-- and its branch names no branch of the repository it targets.
 --
 -- This adds an empty table and index. It does not backfill or rewrite heads.
 -- The foreign key briefly locks pull_request_heads while it is installed.
@@ -15,6 +18,7 @@ create table merge_bot_pull_request_claims (
     head_sha text not null,
     updated_at timestamptz,
     body_issue_key text not null check (octet_length(body_issue_key) <= 21),
+    head_in_repo boolean not null,
     primary key (repo, number),
     foreign key (repo, number) references pull_request_heads (repo, number) on delete cascade on update cascade
 );

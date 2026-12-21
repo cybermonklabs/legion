@@ -215,7 +215,8 @@ snapshot holds no view; and a snapshot read at another head. Each leaves the pul
 The gate uses the bot's issue assignment for both reads in the judged repository, even when no check names branches.
 Where a check names branches, the bot also reads without naming a commit and reads check runs from GitHub.
 If that read places the pull request on a check that CI proves, its GitHub answer decides the check, not the snapshot.
-An unread claim does not remove a possible open part from check placement. The ordinary results routes do not use the bot's issue assignment.
+An unread claim does not remove a possible open part from check placement, whether its earlier claim or the broader attribution proposed it. Only a current claim of another issue removes it. The ordinary results routes do not use the bot's issue assignment.
+A fork's claim decides the fork's own issue, rank and readiness. A fork's branch never matches a branch of the repository it targets, and an unlinked fork is no pull request of another pull request's checks.
 
 Each step that read results for the window's judgements logs
 `dispatch: merge bot: read the issues' results` with `reads`, `failed`, `ci_reads`, `ci_heads` and

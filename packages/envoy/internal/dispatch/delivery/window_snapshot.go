@@ -30,32 +30,43 @@ var windowPrioritiesQuery = `
 	where i.key = any($1)`
 
 // Read only the requested issue's links and body claims before applying the same precedence as
-// the window. A body claim does not win where a link names a different issue.
+// the window. A body claim does not win where a link names a different issue. A candidate stays
+// unless its current, complete claim names another issue: an unread claim keeps it, whether its
+// earlier claim or the broader attribution proposed it. A fork's head, as its claim's read found
+// it (head_in_repo), else as the window's facts say, never takes a branch name of the repository,
+// and an unlinked fork is a head of the requested pull request ($4) alone. A candidate whose
+// head neither says is one the broader attribution or a link proposed, and attribution credits
+// only a branch of the repository.
 const windowClaimedHeads = `with candidates as materialized (
 		select number from merge_bot_claim_candidates($2) where repo = lower($1)
 		union
 		select unnest($3::int[])
 	), claims as materialized (
-		select h.repo, h.number, h.head_sha, h.head_ref, h.checked_at, h.event_at,
+		select h.repo, h.number, h.head_sha, h.head_ref, h.checked_at, h.event_at, h.url,
+			coalesce(c.head_in_repo, not f.cross_repository, true) as in_repo,
 			merge_bot_claimed_issue(h) as issue_key,
 			h.checked_at is null or exists (
 				select from pull_request_link_reads l where l.repo = lower(h.repo) and l.number = h.number
 			) as unread
-		from candidates c join pull_request_heads h on h.number = c.number and lower(h.repo) = lower($1)
+		from candidates n join pull_request_heads h on h.number = n.number and lower(h.repo) = lower($1)
+		left join merge_bot_pull_request_claims c on c.repo = h.repo and c.number = h.number
+		left join pull_request_window_facts f on lower(f.repo) = lower(h.repo) and f.number = h.number
 		where h.state = 'open'
 	)
-	select repo, number, head_sha, head_ref, checked_at, event_at from claims
-	where issue_key = $2
-		or (unread or issue_key is null) and number = any($3::int[])
+	select repo, number, head_sha, case when in_repo then head_ref else '' end, checked_at, event_at from claims
+	where (issue_key = $2 or unread or issue_key is null)
+		and (in_repo or number = $4 or merge_bot_linked_issue(url) is not null)
 	order by number`
 
-// MergeBotClaimedHeads returns the open heads explicitly claimed by issue. A possible subject
-// with an unread claim stays in branch placement: unread is not proof that its check is not due.
-func MergeBotClaimedHeads(ctx context.Context, q store.Queryer, repo, issue string, broadOpen []int) ([]AttributedHead, error) {
+// MergeBotClaimedHeads returns the open heads of issue in repo for the gate of pull request
+// requested: each head explicitly claimed by issue, and each possible one whose claim is unread,
+// since unread is not proof that its check is not due. A fork's head names no branch, and an
+// unlinked fork is a head of its own gate alone (windowClaimedHeads).
+func MergeBotClaimedHeads(ctx context.Context, q store.Queryer, repo, issue string, requested int, broadOpen []int) ([]AttributedHead, error) {
 	if broadOpen == nil {
 		broadOpen = []int{}
 	}
-	rows, err := q.Query(ctx, windowClaimedHeads, repo, issue, broadOpen)
+	rows, err := q.Query(ctx, windowClaimedHeads, repo, issue, broadOpen, requested)
 	if err != nil {
 		return nil, err
 	}

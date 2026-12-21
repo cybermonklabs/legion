@@ -2,10 +2,13 @@ package api
 
 import (
 	"cmp"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
 	"slices"
+	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -52,18 +55,82 @@ type gateRig struct {
 // verification; the App's installation covers acme/widgets and each of more.
 func newGateRig(t *testing.T, verification string, more ...string) gateRig {
 	t.Helper()
+	return newGateRigServing(t, verification, nil, more...)
+}
+
+// newGateRigServing is newGateRig whose GitHub also answers routes.
+func newGateRigServing(t *testing.T, verification string, routes []gitHubRoute, more ...string) gateRig {
+	t.Helper()
 	github := newCIEachHeadGitHub()
 	repos := map[string]bool{"acme/widgets": true}
 	for _, repo := range more {
 		repos[repo] = true
 	}
 	handler, _, served := resultsGitHubServed(t, repos, nil, "main",
-		func(string, string) (int, string) { return http.StatusOK, "diverged" }, github.serve)
+		func(string, string) (int, string) { return http.StatusOK, "diverged" }, github.serve, routes...)
 	issue := issueInRepository(t, handler, "GATE", "acme/widgets", "The gate's answer at a head")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", verification)
 	r := gateRig{handler: handler, served: served, gate: NewGateReader(served.deps, nil), github: github, issue: issue.Key, repo: "acme/widgets"}
 	r.head(t, 70, "legion/work", headCommit, nil)
 	return r
+}
+
+// gatePulls is GitHub's answer to the REST read of each pull request of acme/widgets it holds, by
+// number, for a test that stores a pull request as the merge bot's read of GitHub stores it
+// (gateRig.readClaim).
+type gatePulls struct {
+	mu    sync.Mutex
+	pulls map[int]map[string]any
+}
+
+// set makes GitHub answer pull request number open on branch at commit, from a branch of
+// headRepo, with body, updated at updated.
+func (p *gatePulls) set(number int, branch, commit, headRepo, body string, updated time.Time) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.pulls == nil {
+		p.pulls = map[int]map[string]any{}
+	}
+	p.pulls[number] = map[string]any{
+		"number": number, "title": "feat: change the widget", "body": body,
+		"html_url": fmt.Sprintf("https://github.com/acme/widgets/pull/%d", number),
+		"state":    "open", "merged": false, "updated_at": updated.UTC().Format(time.RFC3339),
+		"head": map[string]any{"ref": branch, "sha": commit, "repo": map[string]any{"full_name": headRepo}},
+		"base": map[string]any{"ref": "main"},
+	}
+}
+
+// routes are the stand-in's answers to the pull request read and its commit list, which holds no
+// commit; a pull request p does not hold is not found.
+func (p *gatePulls) routes() []gitHubRoute {
+	return []gitHubRoute{
+		{pattern: "GET /repos/acme/widgets/pulls/{number}", handler: func(w http.ResponseWriter, r *http.Request) {
+			number, _ := strconv.Atoi(r.PathValue("number"))
+			p.mu.Lock()
+			pull, held := p.pulls[number]
+			p.mu.Unlock()
+			if !held {
+				w.WriteHeader(http.StatusNotFound)
+				fmt.Fprint(w, `{"message":"Not Found"}`)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(pull)
+		}},
+		{pattern: "GET /repos/acme/widgets/pulls/{number}/commits", handler: func(w http.ResponseWriter, _ *http.Request) {
+			fmt.Fprint(w, `[]`)
+		}},
+	}
+}
+
+// readClaim stores pull request number of the rig's repository as the merge bot's read of GitHub
+// stores it, the claim of its body with it (delivery.Attributor.WithMergeBotClaims), from GitHub's
+// answer in the rig's gatePulls.
+func (r gateRig) readClaim(t *testing.T, number int) {
+	t.Helper()
+	a := delivery.NewAttributor().WithMergeBotClaims([]string{r.repo})
+	if err := a.RefreshPullRequestHead(t.Context(), r.served.deps.Store.Pool, r.served.deps.GitHub, nil, nil, r.repo, number, time.Now()); err != nil {
+		t.Fatalf("read the claim of %s#%d: %v", r.repo, number, err)
+	}
 }
 
 // pass records a pass of check at commit, and answers its id.
@@ -380,6 +447,109 @@ func TestTheGateKeepsUnreadOpenPartsInBranchPlacement(t *testing.T) {
 			}
 			if results, ready := r.readinessAt(t, newHeadCommit, 71); ready.Ready || !slices.Contains(results.Failing, "w1") {
 				t.Fatalf("the unread part must keep w1 out: results=%+v readiness=%+v", results, ready)
+			}
+		})
+	}
+}
+
+// TestTheGateKeepsAPartWhoseEarlierClaimNamedTheIssue holds a part in branch placement while its
+// explicit claim is unread, even where the broader attribution names another issue: #70's body
+// claimed the rig's issue at its last read, the broader attribution names OTHER, and an update
+// since leaves the claim unread. The whole issue's w1 stays out at #71 until a read of #70 finds
+// a claim of another issue.
+func TestTheGateKeepsAPartWhoseEarlierClaimNamedTheIssue(t *testing.T) {
+	t.Parallel()
+	const partBranch, wholeBranch = "legion/GATE-1-p1", "legion/GATE-1"
+	var pulls gatePulls
+	r := newGateRigServing(t, ":::check{#p1 surface=\"cli\" run=\"go test ./...\" branches=\""+partBranch+"\"}\nThe part passes.\n:::\n\n"+
+		":::check{#w1 surface=\"cli\" run=\"go test ./...\"}\nThe whole issue passes.\n:::\n", pulls.routes())
+	other := issueInRepository(t, r.handler, "OTHER", r.repo, "The issue the part's title mentions")
+	ctx, pool := t.Context(), r.served.deps.Store.Pool
+	if _, err := pool.Exec(ctx, `delete from issue_external_links where url = 'https://github.com/acme/widgets/pull/70'`); err != nil {
+		t.Fatal(err)
+	}
+	pulls.set(70, partBranch, headCommit, r.repo, "Make the part.\n\nDispatch: "+r.issue, time.Now().Add(-time.Hour))
+	r.readClaim(t, 70)
+	if _, err := pool.Exec(ctx, `update pull_request_heads set issue_key = $1 where repo = $2 and number = 70`, other.Key, r.repo); err != nil {
+		t.Fatal(err)
+	}
+	r.head(t, 71, wholeBranch, newHeadCommit, nil)
+	r.head(t, 72, partBranch, ciEachHeadH3, nil)
+	r.pass(t, "p1", ciEachHeadH3)
+	merged := time.Now()
+	r.head(t, 72, partBranch, ciEachHeadH3, &merged)
+	r.pass(t, "w1", newHeadCommit)
+	if results, ready := r.readinessAt(t, newHeadCommit, 71); ready.Ready || !slices.Contains(results.Failing, "w1") {
+		t.Fatalf("the part whose current claim names the issue must keep w1 out: results=%+v readiness=%+v", results, ready)
+	}
+	if _, err := pool.Exec(ctx, `update pull_request_heads set event_at = clock_timestamp() where repo = $1 and number = 70`, r.repo); err != nil {
+		t.Fatal(err)
+	}
+	if results, ready := r.readinessAt(t, newHeadCommit, 71); ready.Ready || !slices.Contains(results.Failing, "w1") {
+		t.Fatalf("the part whose earlier claim named the issue must keep w1 out while its claim is unread: results=%+v readiness=%+v", results, ready)
+	}
+	pulls.set(70, partBranch, headCommit, r.repo, "Make the part.\n\nDispatch: "+other.Key, time.Now().Add(time.Hour))
+	r.readClaim(t, 70)
+	if results, ready := r.readinessAt(t, newHeadCommit, 71); !ready.Ready || len(results.Failing) != 0 {
+		t.Fatalf("a read of #70 that claims another issue must let w1 stand: results=%+v readiness=%+v", results, ready)
+	}
+}
+
+// TestTheGateKeepsAForkOffTheTargetsBranches holds a fork's pull request off the branches of the
+// repository it targets. #70's body claims the rig's issue from a branch named as the issue's part
+// branch p1. From a branch of acme/widgets, it is a part and keeps the whole issue's w1 out at #71.
+// From a fork, linked or not, its branch is not acme/widgets' branch, so w1 stands at #71; an
+// unlinked fork is not a pull request of #71's checks at all, even with its claim unread. The
+// fork's own gate still takes its claim: w1 passing at the fork's head lets it in.
+func TestTheGateKeepsAForkOffTheTargetsBranches(t *testing.T) {
+	t.Parallel()
+	const partBranch, wholeBranch = "legion/GATE-1-p1", "legion/GATE-1"
+	for _, tc := range []struct {
+		name           string
+		headRepo       string
+		linked, branch bool
+	}{
+		{name: "a branch of the repository", headRepo: "acme/widgets", branch: true},
+		{name: "an unlinked fork", headRepo: "fork/widgets"},
+		{name: "a linked fork", headRepo: "fork/widgets", linked: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var pulls gatePulls
+			r := newGateRigServing(t, ":::check{#p1 surface=\"cli\" run=\"go test ./...\" branches=\""+partBranch+"\"}\nThe part passes.\n:::\n\n"+
+				":::check{#w1 surface=\"cli\" run=\"go test ./...\"}\nThe whole issue passes.\n:::\n", pulls.routes())
+			ctx, pool := t.Context(), r.served.deps.Store.Pool
+			if !tc.linked {
+				if _, err := pool.Exec(ctx, `delete from issue_external_links where url = 'https://github.com/acme/widgets/pull/70'`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			pulls.set(70, partBranch, headCommit, tc.headRepo, "Make the part.\n\nDispatch: "+r.issue, time.Now().Add(-time.Hour))
+			r.readClaim(t, 70)
+			r.head(t, 71, wholeBranch, newHeadCommit, nil)
+			r.head(t, 72, partBranch, ciEachHeadH3, nil)
+			r.pass(t, "p1", ciEachHeadH3)
+			merged := time.Now()
+			r.head(t, 72, partBranch, ciEachHeadH3, &merged)
+			r.pass(t, "w1", newHeadCommit)
+			if results, ready := r.readinessAt(t, newHeadCommit, 71); ready.Ready == tc.branch || slices.Contains(results.Failing, "w1") != tc.branch {
+				t.Fatalf("#71 with #70 from %s: results=%+v readiness=%+v; want w1 out only for a branch of the repository", tc.headRepo, results, ready)
+			}
+			if tc.branch {
+				return
+			}
+			r.pass(t, "w1", headCommit)
+			if results, own := r.readinessAt(t, headCommit, 70); !own.Ready || len(results.Failing) != 0 {
+				t.Fatalf("the fork's own gate did not take its claim: results=%+v readiness=%+v", results, own)
+			}
+			if tc.linked {
+				return
+			}
+			if _, err := pool.Exec(ctx, `update pull_request_heads set event_at = clock_timestamp() where repo = $1 and number = 70`, r.repo); err != nil {
+				t.Fatal(err)
+			}
+			if results, ready := r.readinessAt(t, newHeadCommit, 71); !ready.Ready || len(results.Failing) != 0 {
+				t.Fatalf("an unread unlinked fork changed #71's checks: results=%+v readiness=%+v", results, ready)
 			}
 		})
 	}
