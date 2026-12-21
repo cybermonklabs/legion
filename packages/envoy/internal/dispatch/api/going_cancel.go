@@ -29,7 +29,7 @@ type goingCancellation struct {
 // names the ending the run stores (goingCancelEndings). No body, {} and an empty reason are the
 // person's stop.
 type goingCancelInput struct {
-	Reason string `json:"reason,omitempty" enum:"stopped,superseded"`
+	Reason string `json:"reason,omitempty" enum:",stopped,superseded"`
 }
 
 // The reasons a cancel names, and the ending each stores: the person stopped the answer

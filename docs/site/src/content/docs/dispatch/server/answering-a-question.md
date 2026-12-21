@@ -11,7 +11,7 @@ The model the server answers with is the command bar's model group, the `DISPATC
 The two are separate requests because the server wraps this keyed `POST` in its [idempotency layer](/legion/dispatch/server/keyed-writes/) and that layer holds a whole answer rather than streaming it, and because a deployment of more than one pod spreads two requests across pods:
 the run's frames are rows of `going_events`, so any pod serves any reader, and a reader that drops resumes with `Last-Event-ID` after the last sequence it saw.
 A repeat of the `POST` under one `Idempotency-Key` answers the first run's id, and its stream replays the same stored frames.
-`POST /api/v2/going-requests/{id}/cancel` stops an answer for the credential that asked it. The bar uses `stopped` when a person presses Stop and `superseded` when a new question replaces it. An answer that already ended keeps that ending.
+`PUT /api/v2/going-requests/{id}/cancellation` stops an answer for the credential that asked it. The bar uses `stopped` when a person presses Stop and `superseded` when a new question replaces it. Repeating the cancellation returns the same timestamp, and an answer that already ended keeps that ending.
 A run belongs to the credential that asked it, which the stream compares its reader with, so the `POST` refuses a credential that names nobody
 — the deployment's shared token, which resolves as `{}` — with `403 GOING_ASKER_NAMES_NOBODY` and records nothing:
 no reader of such a run could ever be served it.

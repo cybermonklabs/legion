@@ -43,7 +43,7 @@ type tourRefusal struct {
 // tourRefusals are the refusals of tourRefusal by the route their step calls, "<method>
 // /api/v2<pattern>". Each is listed in its operation's x-refusal-codes at its status, with a declared response body.
 var tourRefusals = map[string][]tourRefusal{
-	"POST /api/v2/going-requests/{id}/cancel": {
+	"PUT /api/v2/going-requests/{id}/cancellation": {
 		{Name: "a reason the route does not accept", Change: refusalBody("reason", "pause"), Code: apicode.InvalidBody},
 	},
 	"GET /api/v2/deploy-runs/{id}": {

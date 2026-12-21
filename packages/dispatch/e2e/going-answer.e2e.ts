@@ -53,11 +53,11 @@ test("a pause asks once and the stop button cancels the real server request", as
     await expect
       .poll(async () => (await modelRequests()).filter((request) => request.model === model).length)
       .toBe(1);
-    const cancelPath = (await stream).replace(/\/stream$/u, "/cancel");
+    const cancelPath = (await stream).replace(/\/stream$/u, "/cancellation");
     const card = bar.getByTestId("going-answer");
     const stopped = page.waitForResponse(
       (response) =>
-        new URL(response.url()).pathname === cancelPath && response.request().method() === "POST"
+        new URL(response.url()).pathname === cancelPath && response.request().method() === "PUT"
     );
     await card.getByRole("button", { name: "Stop" }).click();
     // The server acknowledged this stop; aborting the browser's read must not say it failed.
@@ -101,7 +101,10 @@ test("typing again replaces the card's answer", async ({ browser }) => {
     const writes: string[] = [];
     page.on("request", (request) => {
       const path = new URL(request.url()).pathname;
-      if (request.method() === "POST" && (path === requestPath || path.endsWith("/cancel"))) {
+      if (
+        (request.method() === "POST" && path === requestPath) ||
+        (request.method() === "PUT" && path.endsWith("/cancellation"))
+      ) {
         writes.push(path);
       }
     });
@@ -116,10 +119,10 @@ test("typing again replaces the card's answer", async ({ browser }) => {
       .toBe(1);
     await expect(card.getByRole("button", { name: "Stop" })).toBeVisible();
     const streamPath = await oldStream;
-    const cancelPath = streamPath.replace(/\/stream$/u, "/cancel");
+    const cancelPath = streamPath.replace(/\/stream$/u, "/cancellation");
     const cancelled = page.waitForResponse(
       (response) =>
-        new URL(response.url()).pathname === cancelPath && response.request().method() === "POST"
+        new URL(response.url()).pathname === cancelPath && response.request().method() === "PUT"
     );
     await box.fill(revised);
     const response = await cancelled;

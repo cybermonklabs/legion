@@ -175,6 +175,7 @@ test("a key press with the bar open, twenty presses", async ({ browser }) => {
       times.push(Number(await box.getAttribute("data-key-paint-ms")));
     }
     times.sort((left, right) => left - right);
+    console.log(`command bar keypress: ${times.length} presses; p90 ${times[17]} ms`);
     expect(times[17]).toBeLessThanOrEqual(200);
   } finally {
     await session.close();

@@ -80,11 +80,9 @@ const (
 	scopeDeployment writeScope = "deployment"
 	// scopeProjectInBody is a write that belongs to one project the request's body names rather
 	// than its path: the issue create, whose project comes from the body, and the question of an
-	// answer run. There is no object to resolve before the handler runs. So createIssueFrom, the
-	// create both versions make, and createGoingRequestFrom each read that project's visibility and
-	// ask access.CredentialCovers once they have read that project. Each answers a private project
-	// that the credential does not name, and a project that does not exist, with one answer at that
-	// one step: createIssueFrom 404 NOT_FOUND, and createGoingRequestFrom 404 PROJECT_NOT_FOUND.
+	// answer run. There is no object to resolve before the handler runs. createIssueFrom and
+	// createGoingRequest each check project visibility and give the same refusal for an inaccessible
+	// private project or a missing project: 404 NOT_FOUND and 404 PROJECT_NOT_FOUND, respectively.
 	// The delivery rank of issues of any projects (POST /api/v1/delivery-rank) is a read whose
 	// body names those issues, so there is no path object to resolve.
 	// withinProjectScope passes the row through by this class rather than by a name it compares.

@@ -213,7 +213,7 @@ func miscTourSteps() []tourStep {
 			Missing: []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.GoingRequestNotFound}},
 		},
 		{
-			Method: http.MethodPost, Pattern: "/going-requests/{id}/cancel", Status: http.StatusOK,
+			Method: http.MethodPut, Pattern: "/going-requests/{id}/cancellation", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				return tourRequest{Path: map[string]string{"id": tour.goingRequest(t)}, Body: map[string]any{"reason": "stopped"}, As: alice}
 			},

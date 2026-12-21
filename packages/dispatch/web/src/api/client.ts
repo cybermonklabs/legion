@@ -1893,24 +1893,12 @@ export class DispatchApiClient {
     return this.read("/api/v1/going/capability", {});
   }
 
-  createGoingRequest(
-    input: Body<"/api/v2/going-requests", "post"> & {
-      context: { path: string; project: string; issue: string; block: string };
-    },
-    bounds: WriteBounds
-  ) {
+  createGoingRequest(input: Body<"/api/v2/going-requests", "post">, bounds: WriteBounds) {
     return this.post("/api/v2/going-requests", {}, input, bounds);
   }
 
   cancelGoingRequest(id: string, reason: "stopped" | "superseded", bounds: WriteBounds) {
-    return this.send(
-      {
-        body: { reason },
-        method: "POST",
-        path: `/api/v2/going-requests/${encodeURIComponent(id)}/cancel`,
-      },
-      bounds
-    );
+    return this.put("/api/v2/going-requests/{id}/cancellation", { id }, { reason }, bounds);
   }
 
   /**

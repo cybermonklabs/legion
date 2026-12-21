@@ -203,7 +203,7 @@ func TestEveryProjectsSourcesLinkEachProjectTheyHold(t *testing.T) {
 // forward that first flush, so the link is present on the header the client actually receives.
 func TestTheV1StreamFlushesThroughItsSuccessorLink(t *testing.T) {
 	t.Parallel()
-	handler := linkSuccessor(apiRoute{Successor: successorIs(http.MethodGet, "/widgets/{id}/stream")},
+	handler := linkSuccessor(apiRoute{Pattern: "/api/v1/widgets/{id}/stream", Successor: successorIs(http.MethodGet, "/widgets/{id}/stream")},
 		func(w http.ResponseWriter, _ *http.Request) {
 			if err := http.NewResponseController(w).Flush(); err != nil {
 				t.Fatalf("flush through successor writer: %v", err)
