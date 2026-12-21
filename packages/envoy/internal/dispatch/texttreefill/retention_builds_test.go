@@ -592,7 +592,7 @@ func TestARollbackToAVersionANewerBuildLeftPendingStoresAtItOnItsFirstPass(t *te
 	partition := fmt.Sprintf("text_trees_v%d", now)
 	storetest.LeaveTextTreePartitionPending(t, database, partition)
 
-	pass(ctx, database.Pool, unpaced(), "current")
+	pass(ctx, database.Pool, fillPurpose(t, database), unpaced(), "current")
 	if p, found := partitionCalled(t, database, partition); !found || p.DetachPending || p.From != now || p.To != now+1 {
 		t.Fatalf("%s is %+v (found %t) after the first pass, want it attached from %d to %d", partition, p, found, now, now+1)
 	}
@@ -612,7 +612,7 @@ func passLog(t *testing.T, database *store.Store) []map[string]any {
 	var logs logtest.Buffer
 	pace := unpaced()
 	pace.logger = slog.New(slog.NewJSONHandler(&logs, nil))
-	pass(context.Background(), database.Pool, pace, "current")
+	pass(context.Background(), database.Pool, fillPurpose(t, database), pace, "current")
 	return logtest.JSONLines(t, logs.String())
 }
 
