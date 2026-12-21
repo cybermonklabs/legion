@@ -85,6 +85,66 @@ func TestATargetedGraphQLReadFinishesWhileABulkReadIsStalled(t *testing.T) {
 	}
 }
 
+func TestGraphQLWaitersOnOneInstallationDoNotFillItsLanePool(t *testing.T) {
+	gate := newGraphQLSlotRig(t, false)
+	otherToken, err := gate.short.Token(gate.ctx, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	holder := make(chan error, 1)
+	go func() {
+		holder <- gate.query(gate.ctx, gate.window, gate.windowToken, "query Window { viewer { login } }")
+	}()
+	testwait.Receive(t, "the first installation's holder reaching GitHub", gate.windowArrived)
+	aCtx, stopA := context.WithCancel(gate.ctx)
+	defer stopA()
+	first := gate.shortQuery(aCtx)
+	gate.awaitQueue(t)
+	second := gate.shortQuery(aCtx)
+
+	// Give the second A reader a chance to enter the slot path. Before the local
+	// guard it takes the other connection and queues on the same Postgres lock.
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	observe := time.NewTimer(250 * time.Millisecond)
+	defer observe.Stop()
+	var waiting int
+observeWaiters:
+	for {
+		if err := gate.pool.QueryRow(gate.ctx, `select count(*) from pg_locks
+			where not granted and locktype = 'advisory'
+			and database = (select oid from pg_database where datname = current_database())`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting == 2 {
+			break
+		}
+		select {
+		case <-tick.C:
+		case <-observe.C:
+			break observeWaiters
+		}
+	}
+	bCtx, stopB := context.WithTimeout(gate.ctx, 2*time.Second)
+	defer stopB()
+	if err := gate.query(bCtx, gate.short, otherToken, "query Short { viewer { login } }"); err != nil {
+		t.Errorf("installation B could not reach GitHub while %d A reads occupied Postgres: %v", waiting, err)
+	}
+	if waiting != 1 {
+		t.Errorf("installation A occupied %d connections while queued, want one", waiting)
+	}
+	stopA()
+	for _, done := range []<-chan error{first, second} {
+		if err := testwait.Receive(t, "a canceled waiter ending", done); !errors.Is(err, context.Canceled) {
+			t.Errorf("cancel installation A's waiting reader: %v", err)
+		}
+	}
+	gate.release()
+	if err := testwait.Receive(t, "the holder ending", holder); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestAQueuedGraphQLReadSeesTheSecondaryLimitThatTheSlotHolderRecorded(t *testing.T) {
 	gate := newGraphQLSlotRig(t, true)
 	windowDone := make(chan error, 1)
