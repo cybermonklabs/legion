@@ -424,11 +424,23 @@ interface InboxRowProps {
 /** The checkbox a row draws for its mark (`MarkCheckbox`), the one checkbox every row has. */
 const MARK_SELECTOR = 'input[type="checkbox"]';
 
+/** A drawer card can stay under focus after leaving its list. Show the notice in that card,
+ *  so viewport anchoring does not have to move the drawer for a notice above the list. */
+function DrawerRowLeftNotice({ id, show }: { id: string; show: InboxShow }): ReactNode {
+  const rowsLeft = useContext(RowsLeftContext);
+  return (
+    <p className={`text-sm empty:sr-only ${textMutedOnCanvas}`} role="status">
+      {rowsLeft.has(id) ? ROW_LEFT_WORDS[show] : null}
+    </p>
+  );
+}
+
 /** The `<li>` both layouts sit in: where the row is, what the reader's hand does to it, and the
  *  marks the selected row carries. Only the short row is selectable, so only it is ever drawn
  *  as the selected one. */
 function InboxRowShell({
   children,
+  drawerShow,
   group: groupKey,
   onRelease,
   onSelect,
@@ -437,6 +449,7 @@ function InboxRowShell({
   selected,
 }: {
   children: ReactNode;
+  drawerShow?: InboxShow;
   group: string;
   onRelease: (() => void) | undefined;
   /** Selects this row, which is what the reading column shows; the short row alone has one. */
@@ -490,6 +503,7 @@ function InboxRowShell({
       ref={slot?.measure}
       tabIndex={-1}
     >
+      {drawerShow === undefined ? null : <DrawerRowLeftNotice id={id} show={drawerShow} />}
       {children}
     </li>
   );
@@ -971,6 +985,7 @@ function AnsweredShortRow({
  */
 function InboxCardRow({
   ask,
+  drawerShow,
   group: groupKey,
   marked,
   onAnswered,
@@ -983,6 +998,7 @@ function InboxCardRow({
   viewer,
 }: InboxRowProps & {
   ask: InboxRow;
+  drawerShow: InboxShow;
   onAnswered: AskAnswered;
   /** Timestamp of the Inbox snapshot that supplied this row's initial thread. */
   threadUpdatedAt: number;
@@ -996,6 +1012,7 @@ function InboxCardRow({
   const assign = useAskAssign(ask.id);
   return (
     <InboxRowShell
+      drawerShow={drawerShow}
       group={groupKey}
       onRelease={onRelease}
       onSelect={undefined}
@@ -1045,6 +1062,7 @@ function InboxCardRow({
 /** A Reply or an Agent row where the question rows are cards: the row's mark over the card's
  *  shell, whose thread body - and whose **Dismiss** - is written elsewhere. */
 function ThreadCardRow({
+  drawerShow,
   group: groupKey,
   marked,
   onMark,
@@ -1052,9 +1070,10 @@ function ThreadCardRow({
   row,
   section,
   thread,
-}: InboxRowProps & { thread: MyReplyRow }): ReactNode {
+}: InboxRowProps & { drawerShow: InboxShow; thread: MyReplyRow }): ReactNode {
   return (
     <InboxRowShell
+      drawerShow={drawerShow}
       group={groupKey}
       onRelease={onRelease}
       onSelect={undefined}
@@ -1078,15 +1097,17 @@ function ThreadCardRow({
  *  as a thread's card draws them (`ThreadRowCard`). */
 function AnsweredCardRow({
   answered,
+  drawerShow,
   group: groupKey,
   marked,
   onMark,
   onRelease,
   row,
   section,
-}: InboxRowProps & { answered: AnsweredAsk }): ReactNode {
+}: InboxRowProps & { answered: AnsweredAsk; drawerShow: InboxShow }): ReactNode {
   return (
     <InboxRowShell
+      drawerShow={drawerShow}
       group={groupKey}
       onRelease={onRelease}
       onSelect={undefined}
@@ -4561,7 +4582,7 @@ function InboxBody({
       threads.rows.some(
         (row) => row.kind === "answered" && row.answered.id === subject.answered.id
       );
-    const someLeft = cardsLeft.size > 0 || (subjectLeft && !askStillListed);
+    const someLeft = subjectLeft && !askStillListed;
     // The row's reading pane: the same one beside the list and in the reading view. Its head's
     // approval chip tells this list of a review from its press (`reviewedHere`).
     const readingPane =
@@ -4878,6 +4899,7 @@ function InboxBody({
         <InboxCardRow
           {...shared}
           ask={row.ask}
+          drawerShow={show}
           key={id}
           onAnswered={recordAnswered}
           threadUpdatedAt={inbox.dataUpdatedAt}
@@ -4886,9 +4908,9 @@ function InboxBody({
       );
     }
     if (row.kind === "answered") {
-      return <AnsweredCardRow {...shared} answered={row.answered} key={id} />;
+      return <AnsweredCardRow {...shared} answered={row.answered} drawerShow={show} key={id} />;
     }
-    return <ThreadCardRow {...shared} key={id} thread={row.thread} />;
+    return <ThreadCardRow {...shared} drawerShow={show} key={id} thread={row.thread} />;
   };
 
   // One list, keyed by row id, with the band headings as items between the rows: a row that
