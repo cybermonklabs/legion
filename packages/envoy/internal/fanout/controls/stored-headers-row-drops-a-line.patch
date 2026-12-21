@@ -1,0 +1,19 @@
+Control stored-headers-row-drops-a-line of the capacity rows' header lines (f-caprows): the rows'
+list of a write conditional on its subject's last sequence leaves out the Nats-Expected-Stream
+line, which every fence version, control record and validation record stores.
+It must fail TestEachStoredRecordKindCarriesTheHeaderLinesItsRowCounts:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestEachStoredRecordKindCarriesTheHeaderLinesItsRowCounts$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/stored_headers_live_test.go
++++ b/packages/envoy/internal/fanout/store/stored_headers_live_test.go
+@@ -70,7 +70,9 @@
+ }
+ 
+ func rowConditional(fenced bool) []string {
+-	lines := []string{"Nats-Expected-Stream", "Nats-Expected-Last-Subject-Sequence"}
++	// Control stored-headers-row-drops-a-line: the rows' conditional write counts no
++	// Nats-Expected-Stream line.
++	lines := []string{"Nats-Expected-Last-Subject-Sequence"}
+ 	if fenced {
+ 		lines = append(lines, "Nats-Expected-Last-Subject-Sequence-Subject")
+ 	}
