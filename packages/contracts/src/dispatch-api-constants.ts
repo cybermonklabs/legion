@@ -453,9 +453,11 @@ export const REFERENCE_TARGETS_MAX = 256;
  * first answer's status with `IDEMPOTENCY_ANSWER_NOT_KEPT`, and where one of the five routes above
  * answers a repeat of an answer a delete so ended from what it made, that replay keeps none of the
  * first answer's other members, such as its `advice`. A post named only in a text, a citation,
- * holds no part of it and ends nothing, and a stored refusal is replayed as it was. A write
- * without the header is run as it always was, with no replay (the IETF `Idempotency-Key` draft;
- * Google AIP-155).
+ * holds no part of it and ends nothing, and a stored refusal is replayed as it was. A repeat of
+ * `PUT /api/v2/issues/{key}/attestations/{generation}/{task}/{attester}/{place}` is its kept
+ * answer with only its `writer` answered as the repeat's caller may see it. A write without the
+ * header is run as it always was, with no replay (the IETF `Idempotency-Key` draft; Google
+ * AIP-155).
  */
 export const IDEMPOTENCY_KEY_HEADER = "Idempotency-Key";
 

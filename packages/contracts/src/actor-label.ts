@@ -36,9 +36,13 @@ export function actorActText(person: string, act: ActorAct | WrittenActorAct | u
 }
 
 /** `session:01234567…` — how an untitled session reads everywhere. The Legion daemon's write
- *  identity, `legion-daemon:<PROJECT>`, reads whole: its first 8 characters name nobody. */
+ *  identity, `legion-daemon:<PROJECT>`, reads whole: its first 8 characters name nobody. So does
+ *  `legion-daemon` alone, which Dispatch answers in its place to a reader who cannot see that
+ *  project. */
 export function shortSessionId(id: string): string {
-  return id.startsWith("legion-daemon:") ? id : `session:${id.slice(0, 8)}…`;
+  return id === "legion-daemon" || id.startsWith("legion-daemon:")
+    ? id
+    : `session:${id.slice(0, 8)}…`;
 }
 
 export function sessionLabel(sessionId: string, title: string | undefined): string {
