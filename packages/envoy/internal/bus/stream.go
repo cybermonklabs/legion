@@ -65,8 +65,7 @@ const (
 	// read request open it by.
 	CIStateBucket = cievidence.BucketName
 	// MergeStateBucket holds the merge-state reads owed to pull requests with a subscribed session
-	// (internal/mergestate); its records must outlive the expiring CI observations. The topology
-	// table declares it (topology.MergeStateBucket).
+	// (internal/mergestate); its records must outlive the expiring CI observations.
 	MergeStateBucket = topology.MergeStateBucket
 	// LegionAgentBucket holds the Legion agent registry: each Legion session the daemon ran, under
 	// session.<id>, and the same entry under its issue (issue.<ISSUE>.<id>) and its role token
@@ -82,8 +81,7 @@ const (
 	// answered before serving anything (proofSpend.release in cmd/listener).
 	DPoPProofBucket = "envoy_dpop_proofs"
 	// WebhookRedeliveryBucket holds the cursor and records of Dispatch's sweep of the GitHub App
-	// webhook's failed deliveries (internal/dispatch/redeliver). The topology table declares it
-	// (topology.WebhookRedeliveryBucket).
+	// webhook's failed deliveries (internal/dispatch/redeliver).
 	WebhookRedeliveryBucket = topology.WebhookRedeliveryBucket
 	// ListenerStateBucket is for a machine's delivery lease (ListenerLeaseKey), the clean-hand-back
 	// marks of its stopping pods (ListenerHandBackPrefix) and its delivery ledger

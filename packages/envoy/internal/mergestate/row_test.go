@@ -13,13 +13,10 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// mergeStateStream is the merge-state bucket's stream.
 const mergeStateStream = "KV_" + bus.MergeStateBucket
 
-// noEnvironment is a program's environment with nothing set, StreamsOperatorMadeEnvVar among it.
 func noEnvironment(string) (string, bool) { return "", false }
 
-// operatorMade is a program's environment with StreamsOperatorMadeEnvVar set to 1 alone.
 func operatorMade(name string) (string, bool) {
 	if name == bus.StreamsOperatorMadeEnvVar {
 		return "1", true
@@ -27,7 +24,6 @@ func operatorMade(name string) (string, bool) {
 	return "", false
 }
 
-// mergeStateRow is the topology table's row of the merge-state bucket, alone.
 func mergeStateRow(t *testing.T) []topology.Store {
 	t.Helper()
 	for _, store := range topology.Declared() {
@@ -39,7 +35,6 @@ func mergeStateRow(t *testing.T) []topology.Store {
 	return nil
 }
 
-// connect is a client of the program's environment environment on url, closed when t ends.
 func connect(t *testing.T, url string, environment func(string) (string, bool)) *bus.Client {
 	t.Helper()
 	client, err := bus.Connect([]string{url}, bus.WithEnvironment(environment))

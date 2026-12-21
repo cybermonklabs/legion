@@ -535,13 +535,13 @@ func copiesBehind(info *nats.StreamInfo, replicas int) string {
 // SetKeyValueMaxAge sets the maximum age of the existing bucket's stream to maxAge when it carries
 // another, and returns the age the bucket carries once it has: maxAge, whether it was written now
 // or already there; with StreamsOperatorMadeEnvVar set, where it writes no age, the age the
-// bucket carries, whatever maxAge is; and 0 only when no age was asked for and the bucket was left
-// alone - so a caller that must know the age it is expiring against is answered by this call and
-// makes no second read of its own. As raiseStream does for the copies, the update writes back the
-// stream's deployed configuration with only its MaxAge changed, so the bucket's replicas, history,
-// discard policy, direct get, rollup, delete settings, metadata and the rest stay as they are. A
-// non-positive maxAge sets none: a caller whose setting is unset leaves the bucket's own age
-// standing (ParseSessionMaxAge), as it leaves one copy alone.
+// bucket carries, whatever positive maxAge was asked for; and 0 only when no age was asked for and
+// the bucket was left alone - so a caller that must know the age it is expiring against is
+// answered by this call and makes no second read of its own. As raiseStream does for the copies,
+// the update writes back the stream's deployed configuration with only its MaxAge changed, so the
+// bucket's replicas, history, discard policy, direct get, rollup, delete settings, metadata and
+// the rest stay as they are. A non-positive maxAge sets none: a caller whose setting is unset
+// leaves the bucket's own age standing (ParseSessionMaxAge), as it leaves one copy alone.
 // An age an answer never came for succeeds when the stream, read again, carries it, and is sent
 // again, set on that read, while it does not; one the server refused as overlapping the bucket's
 // own stream is sent again (updateStream). Its error names the bucket's stream:
@@ -595,8 +595,7 @@ func setKeyValueMaxAge(ctx context.Context, conn *nats.Conn, js nats.JetStreamCo
 		return 0, fmt.Errorf("set %s max age: %w", stream, namedRequest(read, err))
 	}
 	if info.Config.MaxAge == maxAge || operatorMade {
-		// With StreamsOperatorMadeEnvVar set the bucket's age is its maker's, and this answers the
-		// age it carries.
+		// With StreamsOperatorMadeEnvVar set the bucket's age is its maker's.
 		return info.Config.MaxAge, nil
 	}
 	age := func(current *nats.StreamInfo) (nats.StreamConfig, bool) {

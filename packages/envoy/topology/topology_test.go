@@ -208,9 +208,6 @@ func TestThePresenceRowHoldsItsOwnersSpec(t *testing.T) {
 	if !reflect.DeepEqual(*row.Stream, want) {
 		t.Errorf("the presence row declares\n%+v\nwant the bucket's stream with rollup headers refused\n%+v", *row.Stream, want)
 	}
-	if row.Stream.SubjectDeleteMarkerTTL != 0 {
-		t.Errorf("the presence row sets a subject delete marker of %s, want none", row.Stream.SubjectDeleteMarkerTTL)
-	}
 }
 
 // measuredReading is one reading of a file of topology/testdata.

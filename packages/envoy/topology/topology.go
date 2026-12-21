@@ -422,10 +422,9 @@ func Declared() []Store {
 	}
 }
 
-// presenceStream is PresenceBucket's stream: the one bucketStream builds for a bucket of history 1,
-// an age of one hour, file storage and 3 replicas, but with rollup headers refused, which a bucket
-// row always allows, and no subject delete marker. Its subjects, history and age are a bucket's,
-// so a client opens it as the bucket.
+// presenceStream is PresenceBucket's stream with rollup headers refused, which a bucket row always
+// allows, and no subject delete marker; its subjects, history and age stay a bucket's, so a client
+// opens it as the bucket.
 func presenceStream() *nats.StreamConfig {
 	stream := bucketStream(&nats.KeyValueConfig{Bucket: PresenceBucket, History: 1, TTL: time.Hour, Storage: nats.FileStorage, Replicas: 3})
 	stream.AllowRollup = false

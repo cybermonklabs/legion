@@ -90,8 +90,6 @@ type hub struct {
 	dir    string
 	seeds  map[string]string
 	tokens map[string]string
-	// urls and monitors are the Hub's URLs and Monitors, by the names the steps read.
-	urls, monitors []string
 }
 
 // newHub writes the static users' seeds and the services' tokens into a temporary directory of its
@@ -147,7 +145,6 @@ func newHub(t *testing.T, bin binaries, cutConsumerCreate bool) *hub {
 		Authorization: testnats.CalloutAuthorization(keys, users...),
 		AdminSeed:     adminSeed,
 	})
-	h.urls, h.monitors = h.URLs, h.Monitors
 	return h
 }
 
@@ -174,8 +171,6 @@ func (h *hub) startCallout(t *testing.T, omitTopology bool, flags ...string) {
 	require.NoError(t, h.StartCallout(t, append(args, flags...)...))
 }
 
-func (h *hub) stopCallout(t *testing.T) { h.StopCallout(t) }
-
 // metaLeader is the server name of the JetStream meta leader, as member from's /jsz names it.
 func (h *hub) metaLeader(t *testing.T, from int) string {
 	t.Helper()
@@ -193,7 +188,7 @@ func (h *hub) metaLeader(t *testing.T, from int) string {
 func (h *hub) follower(t *testing.T) int {
 	t.Helper()
 	leader := h.metaLeader(t, 0)
-	for i := range h.monitors {
+	for i := range h.Monitors {
 		if fmt.Sprintf("n%d", i+1) != leader {
 			return i
 		}
@@ -244,10 +239,6 @@ func (h *hub) stop(t *testing.T, i int) (continueAfter func(time.Duration)) {
 	}
 }
 
-func (h *hub) request(reads *testnats.ReadLimit, conn *nats.Conn, subject string, body []byte) (*nats.Msg, error) {
-	return h.Request(reads, conn, subject, body)
-}
-
 // reloadPoolSize rewrites member i's cluster block with a route pool of size connections, sends
 // the member its reload signal, and returns once each other member holds size pooled routes to it,
 // none of them one it held before. A member whose pool size changes closes each of its pooled
@@ -272,7 +263,7 @@ func (h *hub) reloadPoolSize(t *testing.T, i, size int) {
 		return rids, err
 	}
 	before := map[int][]uint64{}
-	for member := range h.monitors {
+	for member := range h.Monitors {
 		if member == i {
 			continue
 		}
@@ -310,7 +301,7 @@ type probe struct {
 
 func (h *hub) open(t *testing.T, id identity) *probe {
 	t.Helper()
-	return h.connect(t, id, h.urls[0])
+	return h.connect(t, id, h.URLs[0])
 }
 
 func (h *hub) connect(t *testing.T, id identity, server string) *probe {
@@ -420,9 +411,6 @@ func dispatchPulls() bool {
 	return slices.ContainsFunc(grant.Publish, admits) && !slices.ContainsFunc(grant.PublishDeny, admits)
 }
 
-// cleanEnvironment prevents an inherited credential, server or naming mode changing a case.
-var cleanEnvironment = processhub.CleanEnvironment
-
 // result keeps the shipped command's separate outputs, real exit code and wall time.
 type result struct {
 	stdout, stderr string
@@ -486,7 +474,7 @@ func (w *lineWriter) Write(p []byte) (int, error) {
 // lacks a flag.
 func calloutFlags(t *testing.T, path string) []string {
 	t.Helper()
-	help := runCommand(t, path, []string{"-h"}, cleanEnvironment(), nil)
+	help := runCommand(t, path, []string{"-h"}, processhub.CleanEnvironment(), nil)
 	var names []string
 	for line := range strings.Lines(help.stdout + help.stderr) {
 		rest, ok := strings.CutPrefix(line, "  -")
@@ -501,7 +489,7 @@ func calloutFlags(t *testing.T, path string) []string {
 // topology runs every apply/check through the shipped program, with exactly one credential file.
 func (h *hub) topology(t *testing.T, word string, id identity, mode string, extra ...string) result {
 	t.Helper()
-	return h.topologyThrough(t, h.urls, nil, word, id, mode, extra...)
+	return h.topologyThrough(t, h.URLs, nil, word, id, mode, extra...)
 }
 
 // topologyThrough is topology with --servers naming servers alone, handing each line of the
@@ -514,7 +502,7 @@ func (h *hub) topologyThrough(t *testing.T, servers []string, stderrLine func(st
 	} else {
 		args = append(args, "--token-file", h.tokens[id.name])
 	}
-	env := cleanEnvironment()
+	env := processhub.CleanEnvironment()
 	if mode != "" {
 		env = append(env, "ENVOY_CONSUMER_NAMES="+mode)
 		t.Logf("ENVOY_CONSUMER_NAMES=%s", mode)

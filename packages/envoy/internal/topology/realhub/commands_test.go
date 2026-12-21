@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testnats/processhub"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -40,7 +41,7 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 		infra:   bazelBinary(t, "envoy-infra", *infraPath),
 		callout: bazelBinary(t, "calloutd", *calloutPath),
 	}
-	version := runCommand(t, bin.server, []string{"--version"}, cleanEnvironment(), nil)
+	version := runCommand(t, bin.server, []string{"--version"}, processhub.CleanEnvironment(), nil)
 	version.want(t, 0, "nats-server: v2.15.4")
 	// The operator-made case and its control exist only where calloutd takes
 	// -streams-operator-made. This test holds neither, so it fails where the calloutd it was given
@@ -132,9 +133,9 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 				i := h.follower(t)
 				h.reloadPoolSize(t, i, poolSize)
 				continueAfter := h.stop(t, i)
-				require.NotEqual(t, fmt.Sprintf("n%d", i+1), h.metaLeader(t, (i+1)%len(h.monitors)), "member n%d leads after its reload", i+1)
+				require.NotEqual(t, fmt.Sprintf("n%d", i+1), h.metaLeader(t, (i+1)%len(h.Monitors)), "member n%d leads after its reload", i+1)
 				var answered time.Time
-				applied := h.topologyThrough(t, slices.Delete(slices.Clone(h.urls), i, i+1), func(line string) {
+				applied := h.topologyThrough(t, slices.Delete(slices.Clone(h.URLs), i, i+1), func(line string) {
 					if answered.IsZero() && strings.Contains(line, offline+"; applying again until") {
 						answered = time.Now()
 						continueAfter(hold)
@@ -418,7 +419,7 @@ func stepUnlisted(t *testing.T, h *hub) {
 }
 
 func stepAdmissionRecovers(t *testing.T, h *hub) {
-	h.stopCallout(t)
+	h.StopCallout(t)
 	h.startCallout(t, false, "-refuse-services-for", "25s")
 	got := h.topology(t, "check", service("topology"), "", "--admit-wait", "1m")
 	got.want(t, 0)
@@ -491,7 +492,7 @@ func controlDirectGet(t *testing.T, bin binaries) {
 	testwait.Until(t, "admin direct get returns the known payload", func() (string, bool) {
 		data := body(t, map[string]any{"seq": seq})
 		t.Logf("$ NATS request as admin: %s %s", directSubject, data)
-		msg, err := h.request(reads, admin.conn, directSubject, data)
+		msg, err := h.Request(reads, admin.conn, directSubject, data)
 		if err != nil {
 			t.Logf("direct get error: %v", err)
 			return err.Error(), false

@@ -154,11 +154,10 @@ func TestAStartStopsOnAMissingStream(t *testing.T) {
 	require.Equal(t, time.Hour, info.Config.MaxAge, "the start changed the bucket the operator made")
 }
 
-// Beside the auth service a missing copied bucket (bus.CopiedBuckets) is ErrBucketMissing, as it
-// is everywhere: only `envoy-infra buckets create` makes one, and a listener's start waits for it
-// again on that error alone (cmd/listener's openExisting), so the start holds at its gates rather
-// than ending. The start asks the server for no stream write. Control: the operator-made case
-// read before the copied bucket's, which answered ErrStreamNotMade.
+// With StreamsOperatorMadeEnvVar set a missing copied bucket (bus.CopiedBuckets) is
+// ErrBucketMissing, as it is everywhere: only `envoy-infra buckets create` makes one, and a
+// listener's start waits for it again on that error alone (cmd/listener's openExisting), so the
+// start holds at its gates rather than ending. The start asks the server for no stream write.
 func TestAnOperatorMadeStartAnswersAMissingCopiedBucketAsMissing(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)

@@ -203,7 +203,6 @@ type attempt struct {
 	cancel context.CancelCauseFunc
 }
 
-// admitted connects through awaitAdmission and returns the attempt of the connection.
 func admitted(ctx context.Context, servers, tokenFile, seedFile string, wait time.Duration, end time.Time, stderr io.Writer) (*attempt, error) {
 	work, cancel := context.WithCancelCause(ctx)
 	handler := nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {

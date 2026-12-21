@@ -99,7 +99,6 @@ func ensureCIEventsStream(ctx context.Context, conn reconcile.Requester, operato
 	}
 }
 
-// streamCreatePrefix is the subject prefix of a JetStream stream create.
 const streamCreatePrefix = "$JS.API.STREAM.CREATE."
 
 // operatorMadeStreams is the requester of a start that makes no stream

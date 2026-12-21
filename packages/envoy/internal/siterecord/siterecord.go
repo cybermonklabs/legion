@@ -16,19 +16,14 @@ import (
 // Token carries a goroutine's callers to a goroutine it starts (Spawn, Adopt).
 type Token struct{}
 
-// JetStream returns js.
 func JetStream(js nats.JetStreamContext) nats.JetStreamContext { return js }
 
-// JetStreamNew returns js.
 func JetStreamNew(js jetstream.JetStream) jetstream.JetStream { return js }
 
-// Raw does nothing.
 func Raw(string) {}
 
-// Spawn returns an empty Token.
 func Spawn() Token { return Token{} }
 
-// Adopt returns a release that does nothing.
 func (Token) Adopt() (release func()) { return nothing }
 
 func nothing() {}

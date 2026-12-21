@@ -42,7 +42,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 		clk, logger := clock.Real(), slog.Default()
 		streamState := checkStreamAtStart(state.ctx, natsClient, clk, logger)
 		if streamState == streamMissing {
-			slog.Error("dispatch: refusing the start until the NATS stream exists", "stream", bus.Stream, "repair", bus.MissingStoreRepair(bus.Stream).String())
+			slog.Error("dispatch: refusing the start", "stream", bus.Stream, "error", bus.StoreNotMade(bus.Stream, false, nil))
 			natsClient.Close()
 			os.Exit(1)
 		}

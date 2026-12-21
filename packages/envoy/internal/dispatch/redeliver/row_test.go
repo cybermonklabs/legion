@@ -12,10 +12,8 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// redeliveryStream is the webhook redelivery bucket's stream.
 const redeliveryStream = "KV_" + bus.WebhookRedeliveryBucket
 
-// redeliveryRow is the topology table's row of the webhook redelivery bucket, alone.
 func redeliveryRow(t *testing.T) []topology.Store {
 	t.Helper()
 	for _, store := range topology.Declared() {
@@ -27,7 +25,6 @@ func redeliveryRow(t *testing.T) []topology.Store {
 	return nil
 }
 
-// jetStreamOf is a connection of its own to url with its JetStream context, closed when t ends.
 func jetStreamOf(t *testing.T, url string) (*nats.Conn, nats.JetStreamContext) {
 	t.Helper()
 	conn := testnats.Connect(t, url)

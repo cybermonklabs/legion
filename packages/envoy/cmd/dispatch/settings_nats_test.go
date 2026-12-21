@@ -133,9 +133,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if err := natsConnect(map[string]string{"ENVOY_STREAMS_OPERATOR_MADE": "yes"}, localNATS); err == nil || !strings.Contains(err.Error(), `invalid ENVOY_STREAMS_OPERATOR_MADE "yes"`) {
 			t.Errorf("ENVOY_STREAMS_OPERATOR_MADE=yes: connect = %v, want the value refused by name", err)
 		}
-		// The publisher's start check still refuses a confirmed missing notification stream.
-		// The sweep opens the redelivery bucket read-only and names it when it is missing.
-		// Neither path creates a stream.
 		_, url := testnats.Start(t)
 		writes := testnats.WatchStreamWrites(t, url)
 		env := bootEnvironment(map[string]string{"ENVOY_STREAMS_OPERATOR_MADE": "1"})

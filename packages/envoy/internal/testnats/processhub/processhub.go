@@ -470,9 +470,9 @@ func (h *Hub) routeSet() (string, bool, error) {
 // Request sends one JetStream API request, bounded as testnats.ReadWithin bounds a read: only the
 // meta leader answers some requests, so one sent across a leader change gets no answer, and its
 // caller, inside testwait.Until, sends it again under the longer wait the ReadLimit has grown to.
-// The placement probe's create and delete go through it too, and were sent again on a lost answer
-// before: a create of the config the server already holds is answered as one, and after a delete
-// the server applied but did not answer, the probe's next round creates the stream again.
+// The placement probe's create and delete go through it too, and a resend of either is safe: a
+// create of the config the server already holds is answered as one, and after a delete the server
+// applied but did not answer, the probe's next round creates the stream again.
 func (h *Hub) Request(reads *testnats.ReadLimit, conn *nats.Conn, subject string, body []byte) (*nats.Msg, error) {
 	return testnats.ReadWithin(h.ctx, reads, func(ctx context.Context) (*nats.Msg, error) {
 		return conn.RequestWithContext(ctx, subject, body)

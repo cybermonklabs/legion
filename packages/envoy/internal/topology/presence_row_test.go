@@ -69,7 +69,6 @@ func TestThePresenceRowOpensAsABucket(t *testing.T) {
 	})
 }
 
-// requirePresent fails t unless kv holds presenceKey.
 func requirePresent(t *testing.T, kv nats.KeyValue) {
 	t.Helper()
 	entry, err := kv.Get(presenceKey)
