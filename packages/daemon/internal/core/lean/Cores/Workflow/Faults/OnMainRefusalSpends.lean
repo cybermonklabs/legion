@@ -36,7 +36,7 @@ theorem refutes : ¬ ValidReportAdvances spends := by
   intro h
   obtain ⟨hA, -⟩ := all_on_main_refused
   obtain ⟨-, -, -, hne, -⟩ := spend_differs
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, h14c, _⟩ := h.at allOnMain 200 tReport
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, h14c, _⟩ := h.at allOnMain 200 tReport (by decide +kernel)
   obtain ⟨hs, -⟩ := h14c hA
   have happ := congrArg State.applied hs
   rw [plant_at] at happ

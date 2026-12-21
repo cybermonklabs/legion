@@ -1,5 +1,5 @@
-import Cores.Workflow.StartAgentReport
-import Cores.Workflow.StartAgentRelease
+import Cores.Workflow.C5Starts
+import Cores.Workflow.StartAgentGroup
 
 /-!
 # At most one live start per agent at any time
@@ -60,19 +60,21 @@ theorem awaitAgent_keeps (s : State) (at_ : Core.Time) (start : Owe) (h : AgentI
   rw [awaitAgent_ids s at_ start h.1.1]
   exact h.2.2
 
-/-- Every event the copy's `step` takes keeps the per-agent invariant, the merger's hand-off among them, where the
-step's ids do not wrap (`IdsPositive` from a last id at or above 0; `StepKeepsOneLiveStart`). -/
+/-- Each step preserves the per-agent invariant when effect ids do not wrap and input waits use ids already minted.
+The latter prevents a member's wait from replacing another member's wait in the queue. -/
 theorem step_keeps_inv (s : State) (e : Event) (h : AgentInv s) (hpos : IdsPositive (step s e).2)
-    (h0 : 0 ≤ s.lastEffect) : AgentInv (step s e).1 := by
+    (h0 : 0 ≤ s.lastEffect) (hminted : ∀ w ∈ s.agentWaiters, w.episode ≤ s.lastEffect) : AgentInv (step s e).1 := by
+  have h0' : 0 ≤ s.lastEffect.toInt := by
+    simpa only [Int64.toInt_zero] using Int64.le_iff_toInt_le.1 h0
   unfold step at hpos ⊢
   by_cases h1 : (e.kind == EventReport) = true
-  · rw [if_pos h1]; exact report_keeps s e.«at» e.report h
+  · rw [if_pos h1] at hpos ⊢; exact report_keeps s e.«at» e.report h h0' hpos
   rw [if_neg h1] at hpos ⊢
   by_cases h2 : (e.kind == EventDelivered) = true
   · rw [if_pos h2]; exact delivered_keeps s e.effect h
   rw [if_neg h2] at hpos ⊢
   by_cases h3 : (e.kind == EventPullRequest) = true
-  · rw [if_pos h3]; exact pullRequest_keeps s e.«at» e.pullRequest h
+  · rw [if_pos h3] at hpos ⊢; exact pullRequest_keeps s e.«at» e.pullRequest h h0' hminted hpos
   rw [if_neg h3] at hpos ⊢
   by_cases h4 : (e.kind == EventAgentAvailable) = true
   · rw [if_pos h4]; exact agentAvailable_keeps s e.«at» e.agentGeneration none h
@@ -81,7 +83,7 @@ theorem step_keeps_inv (s : State) (e : Event) (h : AgentInv s) (hpos : IdsPosit
   · rw [if_pos h5] at hpos ⊢; exact awaitAgent_keeps s e.«at» e.agentStart h hpos h0
   rw [if_neg h5] at hpos ⊢
   by_cases h6 : (e.kind == EventSettle) = true
-  · rw [if_pos h6]; exact settle_keeps s e.«at» h
+  · rw [if_pos h6] at hpos ⊢; exact settle_keeps s e.«at» h h0' hpos
   rw [if_neg h6] at hpos ⊢
   by_cases h7 : (e.kind == EventSettleStart) = true
   · rw [if_pos h7]; exact settleStart_keeps s e.«at» e.starting h
@@ -91,10 +93,9 @@ theorem step_keeps_inv (s : State) (e : Event) (h : AgentInv s) (hpos : IdsPosit
   rw [if_neg h8]
   exact h
 
-/-- At most one live start per agent after every event the copy's `step` takes from a state that meets the
-invariant, where its ids do not wrap: the whole step, the merger's hand-off included. -/
+/-- At most one live start per agent after each whole step, including a merger's hand-off. -/
 theorem step_keeps_one_live_start : StepKeepsOneLiveStart step :=
-  fun s e h hpos h0 => (step_keeps_inv s e h hpos h0).one
+  fun s e h hpos h0 hminted => (step_keeps_inv s e h hpos h0 hminted).one
 
 /-- The state a run of events leaves. -/
 def runFrom (s : State) (es : List Event) : State := es.foldl (fun x e => (step x e).1) s
@@ -105,21 +106,25 @@ def RunIdsPositive : State → List Event → Prop
   | _, [] => True
   | s, e :: es => IdsPositive (step s e).2 ∧ 0 ≤ s.lastEffect ∧ RunIdsPositive (step s e).1 es
 
-/-- At any time: every state a run of the copy reaches from one that meets the invariant, where no id of the run
-wraps, keeps it, so at most one live start per agent stands there. -/
-theorem run_keeps_one_live_start (s : State) (es : List Event) (h : AgentInv s) (hp : RunIdsPositive s es) :
+/-- The initial episode bound holds at each later step because `step_keeps_idsBelow` preserves it. -/
+theorem run_keeps_one_live_start (s : State) (es : List Event) (h : AgentInv s) (hp : RunIdsPositive s es)
+    (hminted : ∀ w ∈ s.agentWaiters, w.episode ≤ s.lastEffect) :
     AgentInv (runFrom s es) ∧ OneLiveStartPerAgent (runFrom s es) := by
   induction es generalizing s with
   | nil => exact ⟨h, h.one⟩
-  | cons e es ih => exact ih (step s e).1 (step_keeps_inv s e h hp.1 hp.2.1) hp.2.2
+  | cons e es ih =>
+    have h0 : 0 ≤ s.lastEffect.toInt := by
+      simpa only [Int64.toInt_zero] using Int64.le_iff_toInt_le.1 hp.2.1
+    exact ih (step s e).1 (step_keeps_inv s e h hp.1 hp.2.1 hminted) hp.2.2
+      (step_keeps_idsBelow s e hminted h0 hp.1)
 
-/-- info: 'Workflow.step_keeps_inv' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound] -/
+/-- info: 'Workflow.step_keeps_inv' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms step_keeps_inv
-/-- info: 'Workflow.step_keeps_one_live_start' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound] -/
+/-- info: 'Workflow.step_keeps_one_live_start' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms step_keeps_one_live_start
-/-- info: 'Workflow.run_keeps_one_live_start' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound] -/
+/-- info: 'Workflow.run_keeps_one_live_start' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms run_keeps_one_live_start
-/-- info: 'Workflow.awaitAgent_keeps' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound] -/
+/-- info: 'Workflow.awaitAgent_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms awaitAgent_keeps
 
 end Workflow

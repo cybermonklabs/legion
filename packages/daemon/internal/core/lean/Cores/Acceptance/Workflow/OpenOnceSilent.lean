@@ -48,7 +48,7 @@ theorem spend_only_rejected_c5 : ¬ Transport.AllC5 spendOnly := by
 
 theorem spend_only_rejected : ¬ ValidReportAdvances spendOnly := by
   intro h
-  have hc := (h.at (at_ 1) 200 { planner with returnTo := -1 }).1 (by decide)
+  have hc := (h.at (at_ 1) 200 { planner with returnTo := -1 } (by decide +kernel)).1 (by decide)
   obtain ⟨_, f, hf, _⟩ := hc
   have hn : (spendOnly (at_ 1) (NewReport 200 { planner with returnTo := -1 })).2 = [] := by
     unfold spendOnly; split <;> rfl
