@@ -175,7 +175,7 @@ func (s *selection) answer(name string) Answer {
 func (s *selection) choose(name string) choice {
 	app := s.head.Map.AppOf(name)
 	if s.head.Unread != nil {
-		if reason, touched := s.head.Unread(name, app); touched {
+		if reason, touched := s.head.Unread(name, 0); touched {
 			return choice{answer: Answer{Case: CaseReadFailed, Detail: s.gapDetail(name, reason)}, held: true, app: app}
 		}
 	}
