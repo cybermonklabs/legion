@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -532,5 +533,46 @@ func TestTheIntakeTakingTheHoldMarksEveryOpenHeadOwed(t *testing.T) {
 	}
 	if count == 0 {
 		t.Errorf("the intake that took the hold left %s unmarked, want its open head marked owed", issue)
+	}
+}
+
+// A bind that takes the hold and then cannot bind the durable marks nothing: while NATS cannot
+// answer for the stream, the intake retries its bind every bindEvery, and a mark at each try would
+// write a row and a notification for every issue with an open head each time, and settle each of
+// them again, for as long as the outage lasts. The mark comes once the durable is bound.
+//
+// Mutant: the mark made right after the hold is taken (the issue is marked at each failed try;
+// fails).
+func TestABindThatCannotBindTheDurableMarksNothing(t *testing.T) {
+	t.Parallel()
+	r := newCIRig(t, cievents.Default(), ciRigOptions{noDurable: true})
+	ctx := t.Context()
+	head := strings.Repeat("ab", 20)
+	issue := seedHeadIssue(t, ctx, r.pool, 43)
+	readAt := time.Now()
+	if err := UpsertPullRequestHead(ctx, r.pool, nil, PullRequestHead{
+		Repo: "octo-org/octo-repo", Number: 43, HeadSHA: head, HeadRef: "legion/" + issue, BaseRef: "main", State: "open",
+		IssueKey: &issue, AttributionSource: string(sourceBranch), AttributionComplete: true, Title: "the work",
+		URL: "https://github.com/octo-org/octo-repo/pull/43", EventAt: &readAt, CheckedAt: &readAt,
+	}); err != nil {
+		t.Fatalf("store octo-org/octo-repo#43 at %s: %v", head, err)
+	}
+	if err := r.js.DeleteStream(bus.Stream); err != nil {
+		t.Fatalf("delete %s, so no bind can read it: %v", bus.Stream, err)
+	}
+	if _, err := r.pool.Exec(ctx, `delete from check_states_owed`); err != nil {
+		t.Fatalf("clear the marks the head's own write made: %v", err)
+	}
+	r.start()
+	testwait.Until(t, "three binds that took the hold and could not bind the durable", func() (int, bool) {
+		tries := strings.Count(r.logs.String(), "dispatch ci intake: bind the durable")
+		return tries, tries >= 3
+	})
+	var count int
+	if err := r.pool.QueryRow(ctx, `select count(*) from check_states_owed where issue_key = $1`, issue).Scan(&count); err != nil {
+		t.Fatalf("count the marks of %s: %v", issue, err)
+	}
+	if count != 0 {
+		t.Errorf("binds that could not bind the durable marked %s %d times, want none", issue, count)
 	}
 }
