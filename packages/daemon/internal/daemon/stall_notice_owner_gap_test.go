@@ -560,6 +560,7 @@ func (r *ownerGapRig) requireRows(want int, allowArchitectChecksRed ...bool) {
 }
 
 func TestStallOwnerGapHeldTester(t *testing.T) {
+	t.Parallel()
 	r := newOwnerGapRig(t)
 	issue := r.root(r.key, phase.Held)
 	issue.Hold = &record.Hold{From: phase.Testing, Reason: record.HoldEscalated}
@@ -580,6 +581,7 @@ func TestStallOwnerGapHeldTester(t *testing.T) {
 }
 
 func TestStallOwnerGapRestartCredit(t *testing.T) {
+	t.Parallel()
 	r := newOwnerGapRig(t)
 	r.bootAt(r.root(r.key, phase.Testing), claim.RoleTester)
 	c := r.claim(r.token(r.key, claim.RoleTester))
@@ -607,6 +609,7 @@ func TestStallOwnerGapRestartCredit(t *testing.T) {
 }
 
 func TestStallOwnerGapCapturedReads(t *testing.T) {
+	t.Parallel()
 	r := newOwnerGapRig(t)
 	r.bootAt(r.root(r.key, phase.Testing), claim.RoleTester, claim.RoleReviewer)
 	r.live(claim.RoleReviewer)
@@ -635,6 +638,7 @@ func TestStallOwnerGapCapturedReads(t *testing.T) {
 }
 
 func TestStallOwnerGapCleanRestart(t *testing.T) {
+	t.Parallel()
 	r := newOwnerGapRig(t)
 	r.bootAt(r.root(r.key, phase.Testing), claim.RoleTester)
 	c := r.claim(r.token(r.key, claim.RoleTester))
@@ -670,6 +674,7 @@ func TestStallOwnerGapCleanRestart(t *testing.T) {
 }
 
 func TestStallOwnerGapTransientAttempt(t *testing.T) {
+	t.Parallel()
 	r := newOwnerGapRig(t)
 	r.bootAt(r.root(r.key, phase.Testing), claim.RoleTester)
 	c := r.claim(r.token(r.key, claim.RoleTester))
@@ -745,6 +750,7 @@ func (r *ownerGapRig) live(role claim.Role) (supervise.Claim, *nats.Subscription
 }
 
 func TestStallOwnerGapAwaitingChildren(t *testing.T) {
+	t.Parallel()
 	r := newOwnerGapRig(t)
 	child := r.issue(2)
 	r.board.place(child, "todo", r.key, true)
@@ -769,6 +775,7 @@ func TestStallOwnerGapAwaitingChildren(t *testing.T) {
 }
 
 func TestStallOwnerGapPlannerBeforeImplementer(t *testing.T) {
+	t.Parallel()
 	r := newOwnerGapRig(t)
 	r.plan("planner", "implementer", "reviewer")
 	r.bootAt(r.root(r.key, phase.Planning), claim.RolePlanner, claim.RoleImplementer)
@@ -796,6 +803,7 @@ func (r *ownerGapRig) acceptingConflict() ownerGapRow {
 }
 
 func TestStallOwnerGapNonfinalAcceptance(t *testing.T) {
+	t.Parallel()
 	r := newOwnerGapRig(t)
 	row := r.acceptingConflict()
 	c, sub := r.live(claim.RoleArchitect)
@@ -843,6 +851,7 @@ func (r *ownerGapRig) askCredit(role claim.Role, from phase.Phase, launch uint64
 }
 
 func TestStallOwnerGapMergerReadiness(t *testing.T) {
+	t.Parallel()
 	r := newOwnerGapRig(t)
 	r.bootAt(r.root(r.key, phase.Merging), claim.RoleMerger, claim.RoleImplementer)
 	one, sub := r.live(claim.RoleMerger)
@@ -873,6 +882,7 @@ func TestStallOwnerGapMergerReadiness(t *testing.T) {
 }
 
 func TestStallOwnerGapUnknownChecks(t *testing.T) {
+	t.Parallel()
 	r := newOwnerGapRig(t)
 	seed := r.claimSeed(claim.RoleReviewer)
 	seed.ReviewLaunchHead, seed.ReviewLaunchGeneration = ownerGapHead, seed.Generation
@@ -902,6 +912,7 @@ func TestStallOwnerGapUnknownChecks(t *testing.T) {
 }
 
 func TestStallOwnerGapDeferredReviewRestart(t *testing.T) {
+	t.Parallel()
 	r := newOwnerGapRig(t)
 	r.bootAt(r.root(r.key, phase.Reviewing), claim.RoleReviewer, claim.RoleArchitect)
 	c, sub := r.live(claim.RoleArchitect)
@@ -948,6 +959,7 @@ func TestStallOwnerGapDeferredReviewRestart(t *testing.T) {
 }
 
 func TestStallOwnerGapReviewHold(t *testing.T) {
+	t.Parallel()
 	r := newOwnerGapRig(t)
 	seed := r.claimSeed(claim.RoleReviewer)
 	seed.ReviewLaunchHead, seed.ReviewLaunchGeneration = ownerGapHead, seed.Generation
@@ -973,6 +985,7 @@ func TestStallOwnerGapReviewHold(t *testing.T) {
 }
 
 func TestStallOwnerGapAskOrigin(t *testing.T) {
+	t.Parallel()
 	r := newOwnerGapRig(t)
 	r.plan("implementer", "planner")
 	r.bootAt(r.root(r.key, phase.Planning), claim.RolePlanner, claim.RoleImplementer)
@@ -1075,6 +1088,7 @@ func (r *ownerGapRig) resumeNoticeHolder(was supervise.Claim, since int) supervi
 }
 
 func TestStallOwnerGapPauseRestart(t *testing.T) {
+	t.Parallel()
 	r := newOwnerGapRig(t)
 	seed := r.claimSeed(claim.RoleTester)
 	// The fixture starts with a running tester of the same profile that the resume will use.
@@ -1104,6 +1118,7 @@ func TestStallOwnerGapPauseRestart(t *testing.T) {
 }
 
 func TestStallOwnerGapPauseOwnerChange(t *testing.T) {
+	t.Parallel()
 	r := newOwnerGapRig(t)
 	r.bootAt(r.root(r.key, phase.Testing), claim.RoleTester, claim.RoleReviewer)
 	r.live(claim.RoleTester)
@@ -1146,6 +1161,7 @@ func TestStallOwnerGapPauseOwnerChange(t *testing.T) {
 // The old unknown-to-follow trajectory is superseded by #6334. A fresh base
 // push is new debt even though an unknown answer did not keep the first debt.
 func TestStallOwnerGapMergingUnknown(t *testing.T) {
+	t.Parallel()
 	r := newOwnerGapRig(t)
 	r.o.mergeStateRetry = 20 * time.Millisecond
 	r.bootAt(r.root(r.key, phase.Merging), claim.RoleMerger, claim.RoleImplementer)
@@ -1281,6 +1297,7 @@ func (r *ownerGapRig) refuseOnce(row ownerGapRow, capture string) {
 }
 
 func TestStallOwnerGapPermanentRefusals(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, fixture string }{
 		{"capability", "403-capability"},
 		{"grant", "403-publish-denied"},
@@ -1323,6 +1340,7 @@ func TestStallOwnerGapPermanentRefusals(t *testing.T) {
 }
 
 func TestStallOwnerGapKeptArchitectHead(t *testing.T) {
+	t.Parallel()
 	for _, replace := range []bool{false, true} {
 		t.Run(fmt.Sprintf("replace=%t", replace), func(t *testing.T) {
 			r := newOwnerGapRig(t)

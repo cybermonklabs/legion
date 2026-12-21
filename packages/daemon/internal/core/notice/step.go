@@ -53,8 +53,10 @@ func keepLeft(l Limits, s State, x Notice) core.Time {
 
 // hasKeepLeft says at least one grain of x's keep is left: the core publishes x again only while
 // it is (onResult's Failed). With less left, the notice waits at its recipient for its bound or its
-// dead letter, as with none left, since Envoy takes no keep under one grain.
-func hasKeepLeft(l Limits, s State, x Notice) bool { return s.Now+l.Grain <= x.Sent+l.Keep }
+// dead letter, as with none left, since Envoy takes no keep under one grain. It compares the keep
+// left with the grain, not the clock plus the grain with the keep's end: Sent plus Keep less the
+// clock fits an int64 wherever notice.go's domain holds, and the clock plus a grain need not.
+func hasKeepLeft(l Limits, s State, x Notice) bool { return l.Grain <= x.Sent+l.Keep-s.Now }
 
 // sendTo is the publish of x's current attempt to its recipient, asking for the keep left.
 func sendTo(l Limits, s State, x Notice) []Effect {
