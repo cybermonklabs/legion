@@ -1578,7 +1578,7 @@ func (e *Engine) tellEachStanding(ctx context.Context, tx pgx.Tx, issues []recor
 			continue
 		}
 		if len(stored.Defects) > 0 {
-			lingers, err := record.TreeLingers(ctx, tx, e.store, issue.Tree)
+			lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)
 			if err != nil {
 				return err
 			}
