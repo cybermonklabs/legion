@@ -105,6 +105,7 @@ go_library(
         "task_copy.go",
         "tasks.go",
         "uncounted_runs.go",
+        "verification_branches.go",
         "wait.go",
         "wake.go",
     ],

@@ -580,6 +580,11 @@ type DispatchArtifact struct {
 	// (NeedsEventLog). It is 0 when no later event changed the status, and for every fact
 	// nothing read the log for.
 	StatusChangedSeq int64
+	// VerificationBranches is the branches attribute of each check of the approved version, set
+	// for a person's approval of the issue's Verification document while the issue's plan in force
+	// has a task that does not merge by itself (the daemon's prepareArtifact and seedGateDocument),
+	// so the workflow can tell the owner of a check that names that task's branch.
+	VerificationBranches []plan.CheckBranches
 	// The hash-gate fields: each nil or zero where the event or the read sent none, which is a
 	// Dispatch that gives no verdict and keeps today's rules.
 	// DigestOwed is an artifact.version's or a read's digest_owed, whether Dispatch still owes the
@@ -2349,10 +2354,11 @@ type GateRegistered struct {
 	// DigestOwed, Verdict, VerdictMark and CurrentSHA256 are what the read found of Dispatch's
 	// hash-gate verdict, as DispatchArtifact's fields of the same names say: each nil or zero where
 	// the read found none.
-	DigestOwed    *bool
-	Verdict       *bool
-	VerdictMark   record.EventMark
-	CurrentSHA256 string
+	DigestOwed           *bool
+	Verdict              *bool
+	VerdictMark          record.EventMark
+	CurrentSHA256        string
+	VerificationBranches []plan.CheckBranches
 	// By and Generation are the architect's register_gate (api's gateRegister): its claim and the
 	// root's generation its route read, which the workflow judges again under the fact lock
 	// (ArchitectRequest). A registration the workflow makes itself carries neither.
@@ -2413,12 +2419,13 @@ func (f GateRegistered) namedIssue() (string, bool) { return f.Issue, true }
 // applies it at once, in its own process (ApplyFact records its id alone), so Held and Adopting
 // change no fact a release before reads.
 type PlanGiven struct {
-	Issue      string
-	Generation uint64
-	Plan       plan.Plan
-	GivenBy    claim.Token
-	Held       HeldPlan
-	Adopting   string
+	Issue                string
+	Generation           uint64
+	Plan                 plan.Plan
+	GivenBy              claim.Token
+	Held                 HeldPlan
+	Adopting             string
+	VerificationBranches []plan.CheckBranches
 }
 
 func (f PlanGiven) namedIssue() (string, bool) { return f.Issue, true }
@@ -3360,11 +3367,24 @@ type Refusal struct {
 // (MergeMovedFromRunningTask). The message holds every reason given, in its order, so a reader of
 // the sentence alone reads every reason the list holds.
 func PlanRefused(reasons []plan.Refusal) *Refusal {
+	return &Refusal{Status: 409, Code: "PLAN_REFUSED", Message: "Legion refused this plan and recorded nothing: " + reasonsText(reasons), Reasons: reasons}
+}
+
+// GateBranchEntryRefused is register_gate's 409 GATE_NON_MERGING_CHECK_BRANCH refusal of a
+// Verification version whose checks name the branch of a task of the plan in force that does not
+// merge by itself. Its message holds every reason, and it carries no reasons list, as no gate
+// refusal does.
+func GateBranchEntryRefused(reasons []plan.Refusal) *Refusal {
+	return &Refusal{Status: 409, Code: "GATE_NON_MERGING_CHECK_BRANCH",
+		Message: "Legion refused this Verification registration and recorded nothing: " + reasonsText(reasons)}
+}
+
+func reasonsText(reasons []plan.Refusal) string {
 	texts := make([]string, len(reasons))
 	for i, reason := range reasons {
 		texts[i] = reason.Reason
 	}
-	return &Refusal{Status: 409, Code: "PLAN_REFUSED", Message: "Legion refused this plan and recorded nothing: " + strings.Join(texts, " "), Reasons: reasons}
+	return strings.Join(texts, " ")
 }
 
 // MergeMovedFromRunningTask is the reason a later version of the plan is refused when it moves the

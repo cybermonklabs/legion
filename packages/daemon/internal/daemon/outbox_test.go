@@ -2720,7 +2720,7 @@ func TestOutboxGateSeedAppliesApprovedFactAndReturnsApprovalFailure(t *testing.T
 	if err := runner.execute(context.Background(), row); err != nil {
 		t.Fatalf("execute gate seed: %v", err)
 	}
-	if got := handler.facts(); len(got) != 1 || got[0] != (intake.DispatchArtifact{Key: "LEGION-208", ArtifactID: "artifact-208", Kind: intake.DispatchArtifactApproved, Version: 3, Latest: 3,
+	if got := handler.facts(); len(got) != 1 || !reflect.DeepEqual(got[0], intake.DispatchArtifact{Key: "LEGION-208", ArtifactID: "artifact-208", Kind: intake.DispatchArtifactApproved, Version: 3, Latest: 3,
 		Actor: dispatch.Actor{Kind: "user", ID: "alice"}}) {
 		t.Fatalf("gate facts = %#v, want approved artifact naming who approved it", got)
 	}
@@ -2761,7 +2761,7 @@ func TestOutboxGateSeedRaisesTheGateToTheVersionDispatchHolds(t *testing.T) {
 			if err := runner.execute(context.Background(), row); err != nil {
 				t.Fatalf("execute gate seed: %v", err)
 			}
-			if got := handler.facts(); len(got) != 1 || got[0] != tc.want {
+			if got := handler.facts(); len(got) != 1 || !reflect.DeepEqual(got[0], tc.want) {
 				t.Fatalf("gate facts = %#v, want %#v", got, tc.want)
 			}
 		})
@@ -2791,7 +2791,7 @@ func TestOutboxGateSeedAppliesAChangesRequestWithItsMark(t *testing.T) {
 	seed()
 	first := intake.DispatchArtifact{Key: "LEGION-208", ArtifactID: "artifact-208", Kind: intake.DispatchArtifactChangesRequested, Version: 3, Latest: 3, Reason: reason,
 		Mark: record.EventMark{Seq: 9, At: reviewed}}
-	if got := handler.facts(); len(got) != 1 || got[0] != first {
+	if got := handler.facts(); len(got) != 1 || !reflect.DeepEqual(got[0], first) {
 		t.Fatalf("gate facts after two seeds of one review = %#v, want the changes request once: %#v", got, first)
 	}
 	client.approval.Seq, client.approval.At = 12, reviewed.Add(time.Minute)

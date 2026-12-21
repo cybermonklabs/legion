@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -172,7 +173,9 @@ func TestPrepareIssueReadsWhoSetTheLabelOfAnUnrecordedTriageRoot(t *testing.T) {
 // root whose primary document is the one approved): a person's approval of an issue the listing
 // does not hold, and one with no sequence, read the listing alone, and a failed read of the log
 // fails the preparation, naming the issue. The log served here is empty, so it leaves
-// StatusChangedSeq at 0, and every prepared fact is the decoded one apart from its view.
+// StatusChangedSeq at 0, and the store records no plan, so no approval reads a Verification
+// document's checks (approvedVerificationBranches): every prepared fact is the decoded one apart
+// from its view.
 func TestPrepareArtifactReadsTheParkedListingOnlyForAPersonsOwnApproval(t *testing.T) {
 	t.Parallel()
 	const project, key, other = "LEGION", "LEGION-755", "LEGION-100"
@@ -185,6 +188,7 @@ func TestPrepareArtifactReadsTheParkedListingOnlyForAPersonsOwnApproval(t *testi
 	// listing names it first.
 	otherRoot := dispatch.Issue{Key: other, Status: "icebox", Title: other, Rank: "B", HandedOver: true, Labels: []string{dispatch.LegionLabel},
 		PrimaryArtifactID: "art-2", LastSeq: 12}
+	pool := isolatedOutboxPool(t)
 	for _, tc := range []struct {
 		name string
 		fact func(fact intake.DispatchArtifact) intake.DispatchArtifact
@@ -265,7 +269,7 @@ func TestPrepareArtifactReadsTheParkedListingOnlyForAPersonsOwnApproval(t *testi
 			if tc.failing {
 				client.failing = key
 			}
-			w := &workflowRuntime{dispatch: client, log: quietLogger()}
+			w := &workflowRuntime{pool: pool, records: record.NewStore(), dispatch: client, log: quietLogger()}
 			fact := tc.fact(approval)
 
 			got, err := w.prepareArtifact(context.Background(), fact)
@@ -291,7 +295,7 @@ func TestPrepareArtifactReadsTheParkedListingOnlyForAPersonsOwnApproval(t *testi
 				if got.Issue != nil {
 					t.Fatalf("Issue = %#v, want no view for a review that queues nothing", *got.Issue)
 				}
-				if got != fact {
+				if !reflect.DeepEqual(got, fact) {
 					t.Fatalf("prepareArtifact = %#v, want the fact unchanged, %#v", got, fact)
 				}
 				return
@@ -301,7 +305,7 @@ func TestPrepareArtifactReadsTheParkedListingOnlyForAPersonsOwnApproval(t *testi
 				t.Fatalf("Issue = %#v, want the listing's row of %s", got.Issue, key)
 			}
 			got.Issue = nil
-			if got != fact {
+			if !reflect.DeepEqual(got, fact) {
 				t.Fatalf("prepareArtifact = %#v, want the fact as decoded apart from its view, %#v", got, fact)
 			}
 		})

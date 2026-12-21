@@ -2814,6 +2814,11 @@ func (w *workflowRuntime) labelSetter(ctx context.Context, key string) (string, 
 // with no view, which queues nothing. An approval that is no person's is logged once, by the
 // workflow that applies it, so the preparation writes no line of it.
 //
+// Such an approval of the issue's Verification document, while the issue's plan in force has a
+// task that does not merge by itself, also reads the approved version's checks
+// (approvedVerificationBranches): the document's approval for its part on the issue, then that
+// version's blocks, for the workflow to tell the owner of a check that names such a task's branch.
+//
 // The view is the issue's row in the listing of its project's parked labelled issues
 // (dispatch.Client.ParkedLabelled), the issues among which such an approval can queue a root, and
 // no view where the listing holds no row of the issue: an issue that is not parked or carries no
@@ -2837,6 +2842,17 @@ func (w *workflowRuntime) prepareArtifact(ctx context.Context, fact intake.Dispa
 	if !fact.PersonApproval() {
 		return fact, nil
 	}
+	checks, err := approvedVerificationBranches(ctx, w.pool, w.records, w.dispatch, fact.Key, fact.ArtifactID, fact.Version, func() (string, error) {
+		approval, err := w.dispatch.Approval(ctx, fact.ArtifactID)
+		if err != nil {
+			return "", fmt.Errorf("read Dispatch approval %s of %s for its part on the issue: %w", fact.ArtifactID, fact.Key, err)
+		}
+		return approval.Role, nil
+	})
+	if err != nil {
+		return fact, err
+	}
+	fact.VerificationBranches = checks
 	project, _, _ := strings.Cut(fact.Key, "-")
 	parked, err := w.dispatch.ParkedLabelled(ctx, project)
 	if err != nil {

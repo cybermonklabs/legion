@@ -363,6 +363,10 @@ const BaseMergedNotice NoticeKind = "base-merged"
 // (validNoticeKinds says when it is written).
 const TaskJoinFailedNotice NoticeKind = "task-join-failed"
 
+// VerificationBranchEntryNotice is the owner's notice of an approved Verification check that names
+// the branch of a task that does not merge by itself (validNoticeKinds says when it is written).
+const VerificationBranchEntryNotice NoticeKind = "verification-branch-entry"
+
 // HookPromptUndeliveredNotice is the architect's notice of a hook's prompt that ended undelivered
 // (validNoticeKinds says when it is written).
 const HookPromptUndeliveredNotice NoticeKind = "hook-prompt-undelivered"

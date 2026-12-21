@@ -116,6 +116,15 @@ func (e *Engine) gateRegistered(ctx context.Context, tx pgx.Tx, fact intake.Gate
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
+	if len(fact.VerificationBranches) != 0 {
+		violations, err := e.storedBranchViolations(ctx, tx, *issue, fact.VerificationBranches)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		if len(violations) != 0 {
+			return intake.Result{Refusal: intake.GateBranchEntryRefused(verificationBranchRefusals(violations)), Unspent: true}, nil
+		}
+	}
 	if fact.Basis != nil && record.Stopped(*issue) {
 		e.logOnCommit(ctx, "workflow: a registration on a basis of a root out of the workflow takes no basis", "issue", issue.Key,
 			"step", fact.Step.OrSpec(), "ancestor", fact.Basis.Issue, "basis", fact.Basis.ArtifactID, "basis_version", fact.Basis.Version,
@@ -982,6 +991,9 @@ func (e *Engine) dispatchArtifact(ctx context.Context, tx pgx.Tx, fact intake.Di
 		return intake.Result{}, err
 	}
 	if err := e.verificationChanged(ctx, tx, fact); err != nil {
+		return intake.Result{}, err
+	}
+	if err := e.tellNonMergingBranches(ctx, tx, fact); err != nil {
 		return intake.Result{}, err
 	}
 	handover, err := e.personHandover(ctx, tx, fact)

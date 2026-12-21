@@ -541,6 +541,12 @@ func (s *server) gateRegister(w http.ResponseWriter, r *http.Request) {
 		RequestAsk: approval.AskID, RequestWaitsOnAgent: approval.AskID != "" && approval.WaitingOn == "agent",
 		DigestOwed: read.DigestOwed, Verdict: read.Verdict, VerdictMark: read.VerdictMark, CurrentSHA256: read.CurrentSHA256,
 		By: grant.Claim, Generation: recorded.Generation}
+	if approval.Role == dispatch.ArtifactRoleVerification {
+		fact.VerificationBranches, ok = s.verificationBranches(w, r, req.Issue, artifactID, req.Version, "register_gate")
+		if !ok {
+			return
+		}
+	}
 	switch read.Kind {
 	case intake.DispatchArtifactApproved:
 		fact.ApprovedVersion, fact.ApprovedMark = read.Version, read.Mark

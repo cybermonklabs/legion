@@ -581,6 +581,15 @@ func (p *StoredPlan) TaskOf(id string) (PlanTask, bool) {
 	return p.Tasks[at], true
 }
 
+// Blocks is each task of p as its plan block (PlanTask.Block), in p's order.
+func (p *StoredPlan) Blocks() []plan.Task {
+	blocks := make([]plan.Task, len(p.Tasks))
+	for i := range p.Tasks {
+		blocks[i] = p.Tasks[i].Block()
+	}
+	return blocks
+}
+
 // MergingTask is the task of p whose work is the issue's that merges: the one task no task needs
 // (plan.Sinks), whatever the plan's count of tasks, and none (false) where the plan holds no task,
 // or more than one task no task needs, which plan.Supported refuses.

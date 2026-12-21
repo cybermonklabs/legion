@@ -258,6 +258,12 @@ It takes `legion/<KEY>` for `default` or `legion/<KEY>.<task slug>` for any othe
 A task keeps its recorded branch, including the branch of an existing pull request.
 A later task can join the work of its needed tasks for testing and review, and its attestation of their joined work gates the merge.
 
+A bare branch name in a Verification check can name a task's branch only when that task's work merges by itself.
+For example, if only task `b` merges and it needs task `a`, name `legion/ACME-1.b`, not `legion/ACME-1.a`.
+Legion refuses a plan or Verification registration that pairs the check with the nonmerging task and names both in its answer.
+If a person approves such a check for a plan already in force, Legion tells the architect once without changing the plan.
+The check holds the issue's close, not another task's pull request.
+
 The owner writes the plan as the issue's `plan.md` document, with a `plan_task` block for each task,
 such as `:::plan_task{#a steps="implementer reviewer"}`, whose text says what the task must deliver, and
 gives that version to Legion with the `legion` tool's `register_plan` before the issue's work

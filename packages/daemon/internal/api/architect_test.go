@@ -678,8 +678,15 @@ func (r *statusRecorder) DeliveryRank(context.Context, string, []string, []strin
 func (r *statusRecorder) ArtifactChanges(context.Context, string, int, int) (dispatch.ArtifactChanges, error) {
 	return dispatch.ArtifactChanges{}, nil
 }
-func (r *statusRecorder) ApprovedVersionBefore(context.Context, string, int) (int, []dispatch.Review, error) {
-	return 0, nil, nil
+func (r *statusRecorder) ApprovedVersionBefore(ctx context.Context, artifact string, version int) (int, []dispatch.Review, error) {
+	reviews, err := r.Reviews(ctx, artifact)
+	approved := 0
+	for _, review := range reviews {
+		if review.State == "approved" && review.ByPerson() && review.Version < version {
+			approved = max(approved, review.Version)
+		}
+	}
+	return approved, nil, err
 }
 
 func (r *statusRecorder) PutGatedSteps(_ context.Context, project string, _ []string) error {

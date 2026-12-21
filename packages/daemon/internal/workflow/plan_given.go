@@ -264,6 +264,9 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 	if refused := branchRefusals(fact.Issue, given.stored, given.tasks); len(refused) != 0 {
 		return givenVersion{}, intake.PlanRefused(refused), nil
 	}
+	if violations := plan.NonMergingCheckBranches(fact.Issue, fact.Plan.Tasks, assignedBranches(fact.Issue, given.stored), fact.VerificationBranches); len(violations) != 0 {
+		return givenVersion{}, intake.PlanRefused(verificationBranchRefusals(violations)), nil
+	}
 	earlier, err := e.store.PlanStepsOf(ctx, tx, fact.Issue)
 	if err != nil {
 		return givenVersion{}, nil, err

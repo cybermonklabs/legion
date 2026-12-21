@@ -36,6 +36,7 @@ go_library(
         "settle.go",
         "status_change.go",
         "statuses.go",
+        "verification_branches.go",
         "wait.go",
         "watched_workflows.go",
     ],

@@ -138,6 +138,108 @@ func TestRegisterPlanRefusesToMakeTheTesterAnImplementationRole(t *testing.T) {
 	}
 }
 
+func TestRegisterPlanRefusesChecksOnNonMergingTaskBranches(t *testing.T) {
+	for _, tc := range []struct {
+		name, branches string
+		wantRefusal    bool
+	}{
+		{name: "nonmerging task", branches: "legion/LEGION-209.a", wantRefusal: true},
+		{name: "merging task", branches: "legion/LEGION-209.b"},
+		{name: "repository qualified", branches: "org/repo:legion/LEGION-209.a"},
+		{name: "default", branches: "default"},
+		{name: "unknown branch", branches: "legion/LEGION-209.unknown"},
+		{name: "no branches"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newPlanWorld(t, true)
+			board := w.h.handoffs
+			const issue = "LEGION-209"
+			board.documents[verificationDoc] = issue
+			board.reviews = map[string][]dispatch.Review{
+				verificationDoc: {{Version: 1, State: "approved", Actor: dispatch.Actor{Kind: "user", ID: "reviewer@example.com"}}},
+			}
+			board.artifacts = map[string][]dispatch.Artifact{
+				issue: {{ID: verificationDoc, Role: dispatch.ArtifactRoleVerification, Kind: "doc", LatestVersion: 2}},
+			}
+			block := dispatch.DocumentBlock{ID: "working-check", Type: "check"}
+			if tc.branches != "" {
+				block.Attributes = map[string]string{"branches": tc.branches}
+			}
+			board.givePlan(verificationDoc, 1, block)
+			draft := block
+			// A draft would reverse each verdict if it displaced the approved version.
+			draft.Attributes = map[string]string{"branches": "legion/LEGION-209.a"}
+			if tc.wantRefusal {
+				draft.Attributes["branches"] = "legion/LEGION-209.b"
+			}
+			board.givePlan(verificationDoc, 2, draft)
+			board.givePlan(childDoc, 1, taskBlock("a", "implementer"),
+				needing(taskBlock("b", "reviewer acceptance:owner"), "a"))
+
+			answer := registerPlan(w.h, w.root.grant(t), issue, childDoc, 1)
+			versions, tasks := w.versionsOf(t, 1), w.tasksOf(t, 1)
+			if tc.wantRefusal {
+				if answer.Code != http.StatusConflict {
+					t.Fatalf("status = %d, want 409; body %s", answer.Code, answer.Body)
+				}
+				var refusal PlanRefusal
+				decodeInto(t, answer, &refusal)
+				if refusal.Code != "PLAN_REFUSED" || len(refusal.Reasons) != 1 || refusal.Reasons[0].Task != "a" ||
+					!strings.Contains(refusal.Reasons[0].Reason, "working-check") {
+					t.Errorf("refusal = %+v; want one reason naming check working-check and task a", refusal)
+				}
+				if len(versions) != 0 || len(tasks) != 0 {
+					t.Errorf("refused plan wrote versions %+v and tasks %v", versions, tasks)
+				}
+				return
+			}
+			if answer.Code != http.StatusOK || len(versions) != 1 || !slices.Equal(tasks, []string{"a", "b"}) {
+				t.Fatalf("registration returned %d: %s; versions %+v and tasks %v, want one version with a and b",
+					answer.Code, answer.Body, versions, tasks)
+			}
+		})
+	}
+}
+
+func TestRegisterGateRefusesTheRequestedVerificationVersion(t *testing.T) {
+	w := newPlanWorld(t, true)
+	board := w.h.handoffs
+	const issue = "LEGION-208"
+	board.documents[planDoc] = issue
+	board.approvals[planDoc] = dispatch.Approval{LatestVersion: 1}
+	board.givePlan(planDoc, 1, taskBlock("a", "implementer"),
+		needing(taskBlock("b", "reviewer acceptance:owner"), "a"))
+	grant := w.root.grant(t)
+	if answer := registerPlan(w.h, grant, issue, planDoc, 1); answer.Code != http.StatusOK {
+		t.Fatalf("take the plan before installing Verification: %d %s", answer.Code, answer.Body)
+	}
+
+	board.documents[verificationDoc] = issue
+	board.approvals[verificationDoc] = dispatch.Approval{Role: dispatch.ArtifactRoleVerification, LatestVersion: 2}
+	check := dispatch.DocumentBlock{ID: "working-check", Type: "check", Attributes: map[string]string{"branches": "legion/LEGION-208.a"}}
+	board.givePlan(verificationDoc, 1, check)
+	check.Attributes = map[string]string{"branches": "legion/LEGION-208.b"}
+	board.givePlan(verificationDoc, 2, check)
+	register := func(version int) *httptest.ResponseRecorder {
+		return w.h.request(http.MethodPost, "/legion/v1/gates/register", GateRegisterRequest{
+			GrantID: grant, Issue: issue, ArtifactID: verificationDoc, Version: version, Step: record.DesignStepCriteria,
+		}, nil)
+	}
+	answer := register(1)
+	if answer.Code != http.StatusConflict || !strings.Contains(answer.Body.String(), "GATE_NON_MERGING_CHECK_BRANCH") ||
+		!strings.Contains(answer.Body.String(), "working-check") || !strings.Contains(answer.Body.String(), "task a") {
+		t.Errorf("register invalid Verification version: %d %s; want GATE_NON_MERGING_CHECK_BRANCH naming check working-check and task a", answer.Code, answer.Body)
+	}
+	var count int
+	if err := w.h.store.Pool().QueryRow(t.Context(),
+		`select count(*) from design_gates where issue = $1 and artifact_id = $2`, issue, verificationDoc).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("refused version left %d gates, read error %v", count, err)
+	}
+	if answer := register(2); answer.Code != http.StatusOK {
+		t.Fatalf("register corrected Verification version: %d %s", answer.Code, answer.Body)
+	}
+}
+
 // register_plan takes a plan from the architect of the issue's tree alone, at a version Dispatch
 // has, and answers each cause of a plan this release does not carry out with its own reason
 // (plan.Supported) and a role nobody defines with plan.Validate's: both checks run, so a plan

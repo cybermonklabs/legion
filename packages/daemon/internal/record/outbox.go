@@ -679,6 +679,17 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 // lacks. No earlier release decodes it, so the way back of migration 20261204062900_join_wait
 // deletes its unsent rows.
 //
+// `verification-branch-entry` (VerificationBranchEntryNotice) is a check of a version of the
+// issue's Verification document that a person approved and that names the branch of a task of the
+// plan in force that does not merge by itself, told to the issue's own architect (workflow's
+// tellNonMergingBranches). Its reason names the version and each such check with its branch and
+// task. The plan, its steps and its phase stay as they are, since the approval reached a plan the
+// registrations already took. It is told once for each check, branch and task of the document, so
+// a later approval that keeps the check, a redelivery and a reread of the approval tell nobody
+// again, also after a restart. No earlier release decodes it, so a rollback deletes its unsent rows
+// first (docs/kubernetes/the-ways-back-a-rollback-runs.md, "Queued Verification branch-entry
+// notices").
+//
 // Three kinds are of an issue with several pull requests, its tasks' and the ones it links in
 // Dispatch: `pr-closed-others-open`, `pr-holds-close` and `pr-link-refused`,
 // each told to the issue's architect, and each naming a pull request as
@@ -714,7 +725,7 @@ var validNoticeKinds = []NoticeKind{
 	WorkspaceNoReaderNotice,
 	HookPromptUndeliveredNotice, BranchRefusedNotice,
 	CoreObligationOwnerNotice,
-	OwnerStepNotice, BaseMergedNotice, TaskJoinFailedNotice,
+	OwnerStepNotice, BaseMergedNotice, TaskJoinFailedNotice, VerificationBranchEntryNotice,
 }
 
 // basisNoticeKinds are the notices of a step on an ancestor's approval, which may carry the
