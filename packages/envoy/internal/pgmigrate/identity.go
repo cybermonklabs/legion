@@ -409,7 +409,7 @@ func (r *Refusal) Error() string {
 	if r.Text {
 		line, ok := replacesLineFor(Identity{Name: file.Name, Checksum: r.Recorded.Applied}, version)
 		head := fmt.Sprintf("version %d is recorded as %s, which this build's file of version %d, %s%s, accepts, but the text applied under it has sha256 %s, which neither that file nor its replaces lines name: %s, which is also the remedy where a later release created this database from empty",
-			version, r.Recorded.Identity, version, file.Identity(), declared, r.Recorded.Applied, reset)
+			version, r.Recorded.Identity, version, file.Identity(), declared, r.Recorded.Identity.Checksum, reset)
 		if !ok {
 			return head + "; no replaces line can name that text, so a reset is the one remedy"
 		}
