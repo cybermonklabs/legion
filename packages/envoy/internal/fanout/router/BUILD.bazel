@@ -4,6 +4,7 @@ go_library(
     name = "router",
     srcs = [
         "arm.go",
+        "lanes.go",
         "owner.go",
         "route.go",
         "router.go",

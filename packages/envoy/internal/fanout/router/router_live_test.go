@@ -3,6 +3,7 @@
 package router_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -145,9 +146,8 @@ func TestTheRouterCopiesEveryEligibleSourceOnceInOrderAcrossARouterCrash(t *test
 // three checkpoint intervals neither the router's checkpoint nor its acknowledgements pass it. Once
 // the stream accepts again, both copies are stored, and the router's checkpoint and
 // acknowledgements pass both sources. Partition 0's authority writer passes once, as its owner
-// takes the partition, and not again in the test: a pass record concerns every partition, and the
-// router routes no later source until every owner a source concerns has confirmed it, which
-// partition 1's cannot while it is gone.
+// takes the partition, and not again in the test: a pass record concerns every partition, and one
+// routed while partition 1's owner is gone would wait for it beside the source.
 func TestTheRouterAcknowledgesNoSourceBeforeEveryConcernedOwnerConfirms(t *testing.T) {
 	const partitions = 2
 	w := startWorld(t, partitions, fanouttest.Options{MailboxesMaxBytes: hardLimit})
@@ -167,26 +167,10 @@ func TestTheRouterAcknowledgesNoSourceBeforeEveryConcernedOwnerConfirms(t *testi
 	w.awaitMarker(t, s1, ctxN(1))
 	w.awaitCheckpoint(t, store.RouterSlot, registered)
 
-	// requireUnacknowledged fails the test unless, through three checkpoint intervals, neither the
-	// router's checkpoint nor its durable's acknowledgements reach seq.
-	requireUnacknowledged := func(what string, seq uint64) {
-		t.Helper()
-		deadline := time.Now().Add(3 * store.CheckpointEvery)
-		for time.Now().Before(deadline) {
-			if got := w.checkpointOf(t, store.RouterSlot); got >= seq {
-				t.Fatalf("%s: the router's checkpoint is at %d, past source %d", what, got, seq)
-			}
-			if got := w.ackFloor(t); got >= seq {
-				t.Fatalf("%s: the router's durable holds every source through %d acknowledged, past source %d", what, got, seq)
-			}
-			time.Sleep(100 * time.Millisecond)
-		}
-	}
-
 	owner1.crash(t)
 	gone := w.topic(t, alpha)
 	w.awaitCopies(t, "with partition 1's owner gone", s0, ctxN(1), gone)
-	requireUnacknowledged("with partition 1's owner gone", gone)
+	w.requireUnacknowledged(t, "with partition 1's owner gone", gone)
 	w.requireCopies(t, "with partition 1's owner gone", s1, ctxN(1))
 
 	w.startOwners(t, 1, w.config("owner-1-again"), 1)
@@ -197,7 +181,7 @@ func TestTheRouterAcknowledgesNoSourceBeforeEveryConcernedOwnerConfirms(t *testi
 	w.fillUp(t)
 	waiting := w.topic(t, alpha)
 	quiet := w.topic(t, gamma)
-	requireUnacknowledged("with ENVOY_MAILBOXES full", waiting)
+	w.requireUnacknowledged(t, "with ENVOY_MAILBOXES full", waiting)
 	for _, sid := range []string{s0, s1} {
 		w.requireCopies(t, "with ENVOY_MAILBOXES full", sid, ctxN(1), gone)
 	}
@@ -213,6 +197,144 @@ func TestTheRouterAcknowledgesNoSourceBeforeEveryConcernedOwnerConfirms(t *testi
 	}
 	w.awaitCheckpoint(t, store.RouterSlot, quiet)
 	w.awaitAckFloor(t, quiet)
+}
+
+// requireUnacknowledged fails the test unless, through three checkpoint intervals, neither the
+// router's checkpoint nor its durable's acknowledgements reach seq.
+func (w *world) requireUnacknowledged(t *testing.T, what string, seq uint64) {
+	t.Helper()
+	deadline := time.Now().Add(3 * store.CheckpointEvery)
+	for time.Now().Before(deadline) {
+		if got := w.checkpointOf(t, store.RouterSlot); got >= seq {
+			t.Fatalf("%s: the router's checkpoint is at %d, past source %d", what, got, seq)
+		}
+		if got := w.ackFloor(t); got >= seq {
+			t.Fatalf("%s: the router's durable holds every source through %d acknowledged, past source %d", what, got, seq)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// A source two partitions concern holds the router's checkpoint and acknowledgements until both
+// owners have confirmed its copy step, though each has stored its copy, while the router routes
+// later sources of the other partition. With partition 1's owner's confirmations held back on their
+// way to the router, the router routes a source on alpha, which a context of each partition
+// follows, and then direct mail to partition 0's session: partition 0's owner copies both,
+// partition 1's copies the first, and for three checkpoint intervals neither the router's
+// checkpoint nor its durable's acknowledgements pass the first. Once the confirmation comes, both
+// pass the direct mail.
+func TestTheRouterHoldsASourceUntilEveryPartitionConfirmsItsCopyStep(t *testing.T) {
+	const partitions = 2
+	w := startWorld(t, partitions, fanouttest.Options{})
+	s0, s1 := w.sessionIn(t, "ses_confirm", 0), w.sessionIn(t, "ses_confirm", 1)
+	cfg := w.config("owner-0")
+	// A pass record concerns every partition: only the source the test routes is held.
+	cfg.Authority.PassEvery = time.Hour
+	w.startOwners(t, 0, cfg, 0)
+	_, owner1 := w.startOwners(t, 1, w.config("owner-1"), 1)
+	w.startRouter(t, 2, w.config("router"))
+	w.register(t, s0, ctxN(1), alpha)
+	registered := w.register(t, s1, ctxN(1), alpha)
+	w.awaitMarker(t, s0, ctxN(1))
+	w.awaitMarker(t, s1, ctxN(1))
+	w.awaitCheckpoint(t, store.RouterSlot, registered)
+
+	held := owner1.proxy.Withhold("", `"status":"`+string(router.StatusCopied)+`"`)
+	src := w.topic(t, alpha)
+	later := w.directMail(t, s0)
+	w.awaitCopies(t, "with partition 1's confirmation held back", s0, ctxN(1), src, later)
+	w.awaitCopies(t, "with partition 1's confirmation held back", s1, ctxN(1), src)
+	testwait.Receive(t, "partition 1's owner's confirmation of its copy step", held.Held())
+	w.requireUnacknowledged(t, "with partition 1's confirmation held back", src)
+
+	held.Release()
+	w.awaitCheckpoint(t, store.RouterSlot, later)
+	w.awaitAckFloor(t, later)
+}
+
+// The router sends no copy step after another partition's confirmation: the copy steps of the
+// sources it takes together go to their partitions at once, and so do a source's copy steps to
+// each partition it concerns. Router A routes the registration of a context of a session of each
+// of three partitions, each following alpha, commits them and drains. Direct mail to each session
+// is stored while no router runs, and router B, its connection traced and 45 ms each round trip
+// away from its server (fanouttest.TakeoverRoundTrip), takes the router over and routes the three:
+// each copy step is written before the answer to any other is read. Then a source on alpha is
+// stored, and its three copy steps go out the same way.
+func TestTheRouterSendsTheCopyStepsOfEveryPartitionTogether(t *testing.T) {
+	const partitions = 3
+	w := startWorld(t, partitions, fanouttest.Options{})
+	cfg := w.config("owners")
+	// A pass record concerns every partition: only the sources the test stores are routed.
+	cfg.Authority.PassEvery = time.Hour
+	w.startOwners(t, 0, cfg)
+	_, routerA := w.startRouter(t, 1, w.config("router-a"))
+	var sessions [partitions]string
+	var registered uint64
+	for p := range uint32(partitions) {
+		sessions[p] = w.sessionIn(t, "ses_together", p)
+		registered = w.register(t, sessions[p], ctxN(1), alpha)
+	}
+	for _, sid := range sessions {
+		w.awaitMarker(t, sid, ctxN(1))
+	}
+	w.awaitCheckpoint(t, store.RouterSlot, registered)
+	routerA.drained(t)
+
+	var mails [partitions]uint64
+	for p, sid := range sessions {
+		mails[p] = w.directMail(t, sid)
+	}
+	trace := &fanouttest.SocketTrace{}
+	conn, proxy := w.rig.ConnectFanout(t, 2, trace.Dialer())
+	routerB, err := router.ActivateRouter(testnats.Context(t), conn, w.config("router-b"))
+	if err != nil {
+		t.Fatalf("acquire the router as router-b: %v", err)
+	}
+	t.Cleanup(routerB.Close)
+	proxy.SetLatency(fanouttest.TakeoverRoundTrip)
+	start(t, "the router of router-b", conn, routerB.Drain, routerB.Run)
+	for p, sid := range sessions {
+		w.awaitCopies(t, "under router B", sid, ctxN(1), mails[p])
+	}
+	requireCopyStepsTogether(t, "the direct mail to each partition", trace.Exchanges(),
+		copyStep{0, mails[0]}, copyStep{1, mails[1]}, copyStep{2, mails[2]})
+
+	topic := w.topic(t, alpha)
+	for p, sid := range sessions {
+		w.awaitCopies(t, "under router B", sid, ctxN(1), mails[p], topic)
+	}
+	requireCopyStepsTogether(t, "a source on alpha", trace.Exchanges(),
+		copyStep{0, topic}, copyStep{1, topic}, copyStep{2, topic})
+}
+
+// copyStep is a copy step of the source at seq to partition.
+type copyStep struct {
+	partition uint32
+	seq       uint64
+}
+
+// requireCopyStepsTogether fails the test unless exchanges, a router's trace of its connection,
+// hold a copy step of each of steps, each to a partition of its own, and the first of each went out
+// together with the others: each written before any other's first answer was read
+// (fanouttest.RequireSentTogether).
+func requireCopyStepsTogether(t *testing.T, what string, exchanges []fanouttest.Exchange, steps ...copyStep) {
+	t.Helper()
+	var sent []fanouttest.Exchange
+	var requests []fanouttest.Request
+	for _, step := range steps {
+		subject := router.RouteSubject(step.partition)
+		i := slices.IndexFunc(exchanges, func(e fanouttest.Exchange) bool {
+			var route router.Route
+			return e.Subject == subject && json.Unmarshal(e.Data, &route) == nil && route.Step == router.StepCopy && route.Seq == step.seq
+		})
+		if i < 0 {
+			t.Fatalf("%s: the router's trace holds no copy step of the source at %d to partition %d:\n%s", what, step.seq, step.partition, fanouttest.Describe(exchanges))
+		}
+		sent = append(sent, exchanges[i])
+		requests = append(requests, fanouttest.Request{Subject: subject})
+	}
+	slices.SortStableFunc(sent, func(a, b fanouttest.Exchange) int { return a.Wrote - b.Wrote })
+	fanouttest.RequireSentTogether(t, what, sent, requests...)
 }
 
 // A copy that fits under ENVOY_MAILBOXES' byte limit is stored at once, however full the stream:
@@ -297,11 +419,11 @@ func TestACopyThatFitsUnderTheByteLimitIsStoredAtOnce(t *testing.T) {
 // is settled, the owner commits at once, before it takes another route, rather than wait for the
 // router's commit step once each second. So the owner never holds a full window half a second after
 // its first source settled, and the backlog, a hundred windows, drains in under fifty seconds; an
-// owner that waits for the router's commit step does not drain at all, since the router sends none
-// while the route that owner holds back waits. Its checkpoint passes the last mail, and every copy
-// is stored once, in source order. The owner's counts name four as its most decided sources above
-// its committed checkpoint at once, and at least three commits within one second, past the two an
-// owner that commits once a second reaches.
+// owner that waits for the router's commit step drains one window a second at most, a hundred
+// seconds. Its checkpoint passes the last mail, and every copy is stored once, in source order.
+// The owner's counts name four as its most decided sources above its committed checkpoint at once,
+// and at least three commits within one second, past the two an owner that commits once a second
+// reaches.
 func TestADrainingOwnerCommitsAtOnceWhenBatchSourcesSitAboveItsCheckpoint(t *testing.T) {
 	const batch, mails = 4, 400
 	w := startWorld(t, 1, fanouttest.Options{})
