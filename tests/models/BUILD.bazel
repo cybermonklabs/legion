@@ -124,6 +124,7 @@ filegroup(
     name = "nested_manifest_paths",
     srcs = ["manifest.json"] + glob([
         "fixture/**",
+        "role-epoch/**",
         "stall-notice-envoy/**",
     ]),
     visibility = ["//tools/models/internal/runner:__pkg__"],
