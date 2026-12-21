@@ -126,6 +126,12 @@ var routesReadingNoBody = map[string]bool{
 	"POST /legion/v1/operator/claims/{token}/compact":       true,
 	"POST /legion/v1/operator/claims/{token}/release-names": true,
 	"POST /legion/v1/operator/claims/{token}/close":         true,
+	// The routes that wrote a status for their caller, which answer every call with their refusal
+	// (RemovedRoutes).
+	"POST /legion/v1/issues/status":  true,
+	"POST /legion/v1/waves/release":  true,
+	"POST /legion/v1/children/park":  true,
+	"POST /legion/v1/children/rerun": true,
 }
 
 // requestFieldPaths is every field path typ declares, read from its json tags as an answer's key

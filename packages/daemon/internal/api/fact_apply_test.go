@@ -236,8 +236,12 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 				return withdrawDefectAs(r.h, architect.grant(t), "LEGION-208", "1", "same as an earlier defect")
 			}}}
 		}},
-		"POST /legion/v1/escalations":   {none: "it applies no fact: it queues the architect's escalation to the controller in a transaction of its own"},
-		"POST /legion/v1/stall/stopped": {none: "it applies no fact: it queues a root architect's stopped stall watch as an alert in a transaction of its own"},
+		"POST /legion/v1/escalations":    {none: "it applies no fact: it queues the architect's escalation to the controller in a transaction of its own"},
+		"POST /legion/v1/issues/status":  {none: "a removed route's refusal; " + noFact},
+		"POST /legion/v1/waves/release":  {none: "a removed route's refusal; " + noFact},
+		"POST /legion/v1/children/park":  {none: "a removed route's refusal; " + noFact},
+		"POST /legion/v1/children/rerun": {none: "a removed route's refusal; " + noFact},
+		"POST /legion/v1/stall/stopped":  {none: "it applies no fact: it queues a root architect's stopped stall watch as an alert in a transaction of its own"},
 		"POST /legion/v1/phase/retry": {waits: func(t *testing.T, r *awaitRig) []agentRequest {
 			// A failure of the architect's claim holds an issue in accepting, whose role is the
 			// architect's (workflow's claimFailed), and the held run is the step of the phase its

@@ -715,6 +715,10 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 		"POST /legion/v1/project/resume":               {notRead: "resumes the paused project and returns only the pause record"},
 		"POST /legion/v1/project/p0-bound":             {notRead: "sets the project's P0 bound and returns only the bound"},
 		"POST /legion/v1/project/p0-bound/clear":       {notRead: "clears the project's P0 bound and returns only the bound"},
+		"POST /legion/v1/issues/status":                {notRead: "removed route that always refuses with a static message"},
+		"POST /legion/v1/waves/release":                {notRead: "removed route that always refuses with a static message"},
+		"POST /legion/v1/children/park":                {notRead: "removed route that always refuses with a static message"},
+		"POST /legion/v1/children/rerun":               {notRead: "removed route that always refuses with a static message"},
 		"POST /legion/v1/operator/claims/{token}/close": {
 			search: func(t *testing.T) {
 				// Refusal on a non-root workflow claim carrying a pending look task.
