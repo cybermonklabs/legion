@@ -42,6 +42,7 @@ test("records one line per envelope, naming the session the subject was watched 
         topic: "notifications.agent.rig-asker",
         dedupe_key: "agent.rig-asker.1",
         in_reply_to: "evt-1",
+        source_session: "session-answer",
         payload: "the answer",
       })
     )
@@ -52,6 +53,11 @@ test("records one line per envelope, naming the session the subject was watched 
   expect(entry.text).toBe(
     "In Reply To: evt-1\nMessage:\nthe answer\n\nTopic: notifications.agent.rig-asker"
   );
+  expect(entry).toMatchObject({
+    source_session: "session-answer",
+    in_reply_to: "evt-1",
+    topic: "notifications.agent.rig-asker",
+  });
   expect(Number.isNaN(Date.parse(entry.at))).toBe(false);
 });
 
