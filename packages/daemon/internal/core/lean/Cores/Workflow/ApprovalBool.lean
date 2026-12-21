@@ -534,30 +534,10 @@ private theorem readAsked_pull (t : Core.Time) (p : PullRequestEvent) (out : Sta
   unfold PullRequestRules.readAsked
   split <;> rfl
 
-private theorem fold_keeps_pull {α : Type} (write : Stepping → α → Stepping)
-    (keep : ∀ st item, (write st item).s.pullRequest = st.s.pullRequest)
-    (items : List α) (st : Stepping) :
-    (items.foldl write st).s.pullRequest = st.s.pullRequest := by
-  induction items generalizing st with
-  | nil => rfl
-  | cons item rest ih => rw [List.foldl_cons, ih, keep]
-
 private theorem technicalAfter_pull (s : State) (e : Event) (out : State × List Effect) :
     (PullRequestRules.technicalAfter s e out).1.pullRequest = out.1.pullRequest := by
-  rcases out with ⟨next, fs⟩
-  unfold PullRequestRules.technicalAfter
-  split
-  · rfl
-  · change (reconcileTechnicalReads { s := next, effects := fs, «at» := e.«at» } s e).s.pullRequest = _
-    unfold reconcileTechnicalReads
-    rw [fold_keeps_pull (reconcileTechnicalReadOrphan s) (by
-      intro st ref
-      unfold reconcileTechnicalReadOrphan
-      split <;> rfl)]
-    apply fold_keeps_pull
-    intro st row
-    unfold reconcileTechnicalReadRow finishTechnicalReadReconciliation
-    repeat' split <;> rfl
+  have frame := congrArg State.pullRequest (PullRequestRules.technicalAfter_state_frame s e out)
+  exact frame
 
 private theorem step_pull_projection (s : State) (e : Event) (hk : e.kind = EventPullRequest) :
     (step s e).1.pullRequest = (pullRequestStep s e.«at» e.pullRequest).1.pullRequest := by

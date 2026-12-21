@@ -376,7 +376,7 @@ private theorem technicalAfter_suffix (s : State) (e : Event) (out : State × Li
       ∀ f ∈ suffix, (∃ old ∈ s.rows, TechnicalReadMootOf f (technicalReadRef s.issue old)) ∨
         ∃ ref ∈ s.technicalReads, TechnicalReadMootOf f ref := by
   rcases out with ⟨next, fs⟩
-  unfold PullRequestRules.technicalAfter
+  simp only [PullRequestRules.technicalAfter]
   split
   · exact ⟨[], by simp, by simp⟩
   · exact reconcile_technical_reads_suffix _ _ _
@@ -929,7 +929,7 @@ private theorem readAsked_implRow (t : Core.Time) (p : PullRequestEvent) (out : 
 private theorem technicalAfter_implRow (s : State) (e : Event) (out : State × List Effect) (T : Task) :
     implRow (PullRequestRules.technicalAfter s e out).1.rows T = implRow out.1.rows T := by
   rcases out with ⟨next, fs⟩
-  unfold PullRequestRules.technicalAfter
+  simp only [PullRequestRules.technicalAfter]
   split
   · rfl
   · change implRow (reconcileTechnicalReads { s := next, effects := fs, «at» := e.«at» } s e).s.rows T = _
