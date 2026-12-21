@@ -4994,8 +4994,9 @@ script's header describes in full:
   10's test runs where the issue pod cannot compile it); then `stack.sh reset` and
   `loadgen continuation-cost`, below; then the run's updates of `issues` and how many of them were
   heap-only (`pg_stat_user_tables`), read until two readings 11 s apart agree, in
-  `issues-updates.tsv`; then, where the judge gave a verdict, `loadgen continuation-writes` on the
-  same database, below, into `writes/`, whose figures no term judges; and
+  `issues-updates.tsv`; then, where the judge gave a verdict, once the reads' continuations are
+  truncated and `issues` vacuumed, `loadgen continuation-writes` on the same database, below, into
+  `writes/`, whose figures no term judges; and
   the stack's PostgreSQL log, whose checkpoints the judge names, in `pg-log.tar.gz`.
 - `negative-control`: the same without the built-server test and the write phases, after `git apply` of
   `job/continuation-negative-control.patch` onto the cloned head before anything is built, so

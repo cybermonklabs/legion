@@ -58,7 +58,8 @@
 #                     runs, go to wal-io.tsv (wal_watch_start). Then the run's updates of issues on
 #                     dispatch and how many of them were heap-only, to issues-updates.tsv
 #                     (issues_updates). With CONTINUATION_SQL_AFTER, its SQL file then runs on
-#                     dispatch (the SQL hooks, below). Then, where the judge gave a verdict, loadgen
+#                     dispatch (the SQL hooks, below). Then, where the judge gave a verdict, once the
+#                     reads' continuations are truncated and issues vacuumed, loadgen
 #                     continuation-writes on dispatch: each kind's 1,000 writes without the triggers
 #                     of issue_list_times, with them and without them again, into writes/
 #                     (measure_writes), whose figures no term judges. The
@@ -637,15 +638,21 @@ measure_cost() {
 # ran on (loadgen continuation-writes): each kind's 1,000 writes without the triggers of
 # issue_list_times, with them and without them again, into writes/, which reaches the bucket within
 # a minute of each write. First it installs pg_walinspect, which gives each write's WAL by relation,
-# and moves the time and WAL size of a timed checkpoint past the run, so the only checkpoints are
-# the CHECKPOINT each phase starts with. Its figures are reports, which no term judges; a run that
-# does not end with its `continuation-writes: done` line ends the mode here with 4.
+# moves the time and WAL size of a timed checkpoint past the run, so the only checkpoints are the
+# CHECKPOINT each phase starts with, truncates the reads' continuations and vacuums issues. Its
+# figures are reports, which no term judges; a run that does not end with its
+# `continuation-writes: done` line ends the mode here with 4.
 measure_writes() {
   local url=$1 pgfile=$2 port=$3
+  # The reads leave thousands of continuations, about 2 GB of key rows, which the maintenance sweep
+  # deletes 1,000 at a pass once they expire; those deletes and their vacuums write hundreds to
+  # thousands of WAL records a second, so no quiet window of a write phase holds. The reads are
+  # done: the continuations go, and a vacuum of issues takes the window dirty groups' dead rows.
   logged writes-setup "$pg_bin/psql" -X -q -v ON_ERROR_STOP=1 -d "postgres://postgres@127.0.0.1:$port/dispatch?sslmode=disable" \
     -c 'create extension if not exists pg_walinspect' -c "alter system set checkpoint_timeout = '30min'" \
-    -c "alter system set max_wal_size = '16GB'" -c 'select pg_reload_conf()' ||
-    fail "could not install pg_walinspect or set the write phases' checkpoint settings (writes-setup.log)"
+    -c "alter system set max_wal_size = '16GB'" -c 'select pg_reload_conf()' \
+    -c 'truncate issue_continuations, issue_continuation_keys' -c 'vacuum (analyze) issues' ||
+    fail "could not ready the database for the write phases (writes-setup.log)"
   mkdir -p -- "$out/writes"
   sync_outputs "$out/writes" "$bucket/writes" &
   syncer=$!
