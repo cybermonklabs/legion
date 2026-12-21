@@ -69,18 +69,18 @@ var technicalReads = leanlink.NewTheorems("../../lean", "Cores.Daemon.TableTechn
 	"Daemon.technical_read_retries",
 	"Daemon.technical_read_never_escalates",
 	"Daemon.technical_read_work_point",
-	"Daemon.technical_read_routes_before_retry",
 	"Daemon.technical_read_retry_keeps_normal",
 	"Daemon.normal_retry_points_step",
 	"Daemon.normal_retry_points_reachable",
 	"Daemon.TechnicalReadWitness.fabricated_retry_point_is_excluded",
-	"Daemon.TechnicalReadWitness.standalone_unknown_kind_is_normal",
+	"Daemon.TechnicalReadWitness.standalone_unknown_kind_is_normal")
+
+var technicalReadRoute = leanlink.NewTheorems("../../lean", "Cores.Daemon.TechnicalReadRouteWitness",
+	"Daemon.technical_read_routes_before_retry",
 	"Daemon.TechnicalReadWitness.held_review_retries_same_episode",
 	"Daemon.TechnicalReadWitness.resumed_review_expires_same_episode",
 	"Daemon.TechnicalReadWitness.clean_expiry_notice_plant",
-	"Daemon.TechnicalReadWitness.retry_request_dropped_plant")
-
-var technicalReadRoute = leanlink.NewTheorems("../../lean", "Cores.Daemon.TechnicalReadRouteWitness",
+	"Daemon.TechnicalReadWitness.retry_request_dropped_plant",
 	"Daemon.TechnicalReadRouteWitness.route_omission_plant",
 	"Daemon.TechnicalReadRouteWitness.owner_check_instead_of_retry_plant",
 	"Daemon.TechnicalReadRouteWitness.foreign_pull_loader_plant",

@@ -388,7 +388,7 @@ MODULES = {
         "Cores.Daemon.TableRules",
     ],
     "Cores.Daemon.TableTechnicalRead": [
-        "Cores.Daemon.Workflow",
+        "Cores.Daemon.Table",
     ],
     "Cores.Daemon.TableWire": [
         "Cores.Codec",
@@ -1669,6 +1669,7 @@ MODULES = {
         "Cores.Workflow.ProofsBase",
         "Cores.Workflow.ProofsReturn",
         "Cores.Workflow.ProofsSettle",
+        "Cores.Workflow.PullRequestRules",
         "Cores.Workflow.RoundRules",
     ],
     "Cores.Workflow.ProofsAttest": [
@@ -1991,7 +1992,7 @@ MODULES = {
         "Cores.Workflow.SettlePasses",
     ],
     "Cores.Workflow.Witnesses.TechnicalRead": [
-        "Cores.Workflow.Step",
+        "Cores.Workflow.Proofs",
     ],
     "Cores.Workflow.Witnesses.UnreadReturn": [
         "Cores.Workflow.Witnesses.OwnHeadRead",
