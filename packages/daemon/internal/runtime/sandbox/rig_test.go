@@ -943,6 +943,9 @@ func withResumesBySession() rigOption { return func(g *rig, _ *Options) { g.resu
 // each workspace-work request with answer, as a launcher of this release answers the daemon's read
 // of a pod no role process reads through (R6 of #5285).
 func withWorkspaceRead(answer shimwire.WorkspaceWorkResult) rigOption {
+	if answer.OK {
+		answer.SideHeads = true
+	}
 	return func(g *rig, _ *Options) { g.readsWorkspace, g.workspaceAnswer = true, answer }
 }
 
