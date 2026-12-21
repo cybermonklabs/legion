@@ -1899,6 +1899,68 @@ for (const refusal of [
   });
 }
 
+// SLOW(>=2s): one ask on the real stack, a held snooze, then its refusal and retry.
+test("phone row keeps a refused snooze and Retry below its compact lines @phone @phone-only", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Rebuild the mirror" });
+  const ask = await createAsk(issue.key, { question: "Rebuild during the next window?" }, session);
+  const alice = await asUser(browser, "alice");
+  const requested = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const reason = "snoozed_until must be in the future";
+  try {
+    const page = await alice.newPage();
+    await page.route(
+      `**/api/v1/me/asks/${ask.id}/snooze`,
+      async (route) => {
+        requested.resolve();
+        await release.promise;
+        await route.fulfill({
+          json: { code: "INVALID_SNOOZE", error: reason },
+          status: 400,
+        });
+      },
+      { times: 1 }
+    );
+    await page.goto("/");
+    const controls = await askControls(page, ask.id);
+    await pickFromList(listTrigger(controls, new RegExp(`^Snooze ${issue.key}\\b`)), "Tomorrow");
+    await requested.promise;
+    await page.getByRole("button", { name: "Back to the Inbox list" }).click();
+
+    const row = page.locator(`[data-inbox-row="${ask.id}"]`);
+    const lines = row.locator("[data-inbox-phone-row]");
+    await expect(lines).toBeVisible();
+    const pending = row.getByText("Snoozing…", { exact: true });
+    await expect(pending).toBeVisible();
+    release.resolve();
+
+    const alert = row.getByRole("alert");
+    await expect(alert).toHaveCount(1);
+    await expect(alert).toContainText(reason);
+    const [block, note] = await Promise.all([lines.boundingBox(), alert.boundingBox()]);
+    if (block === null || note === null) throw new Error("the compact block or refusal is absent");
+    expect(block.height, "the two lines stay 56 px even when the write fails").toBe(56);
+    expect(note.y, "the refusal stays under the two lines").toBeGreaterThanOrEqual(
+      block.y + block.height
+    );
+
+    const retry = row.getByRole("button", { name: "Retry" });
+    const saved = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === `/api/v1/me/asks/${ask.id}/snooze` && response.ok()
+    );
+    await retry.click();
+    await saved;
+    await expect(alert).toHaveCount(0);
+  } finally {
+    release.resolve();
+    await alice.close();
+  }
+});
+
 test("an ask card's time stays with its author, never opening a line of its own @phone @phone-only", async ({
   browser,
 }) => {
