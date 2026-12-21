@@ -71,6 +71,7 @@ type DispatchIssue struct {
 	Rank         string
 	// HandedOver is whether the event's own labels carried dispatch.LegionLabel.
 	HandedOver bool
+	AncestorInBacklog *bool
 	// Priority is the issue's own Dispatch priority as the observation showed it: an event's
 	// payload, the listing's or the detail's (record.DispatchPriority over Dispatch's 0 to 3 or
 	// null). The record takes it wherever it takes the observation's rank.
@@ -336,7 +337,7 @@ func (i DispatchIssue) UnderParentOfItsProject() bool {
 // over. The daemon's preparation of an event and of its boot listing read an unrecorded issue's
 // repository and its view in Dispatch only for such an event.
 func (i DispatchIssue) AdmissionBound() bool {
-	return i.Status == "todo" && (i.HandedOver || i.UnderParentOfItsProject())
+	return i.Status == "todo" && (i.AncestorInBacklog == nil || !*i.AncestorInBacklog) && (i.HandedOver || i.UnderParentOfItsProject())
 }
 
 // QueuesUnderParent says whether the fact's issue, recorded as recorded (nil when the workflow does
@@ -436,7 +437,8 @@ func ListedIssue(issue dispatch.IssueSummary) DispatchIssue {
 	}
 	return DispatchIssue{Key: issue.Key, Seq: issue.LastSeq, RankRevision: issue.RankRevision, Status: issue.Status, Title: issue.Title, Parent: parent,
 		Rank: issue.Rank, Priority: dispatchPriority(issue.Priority), Resolved: dispatchResolved(issue.Resolved), HandedOver: issue.HandedOver,
-		ResolvedRepo: issue.ResolvedRepo, Blockers: issue.BlockedBy, ClaimedBy: issue.ClaimedBy, ClaimKnown: !issue.ClaimUnread}
+		ResolvedRepo: issue.ResolvedRepo, Blockers: issue.BlockedBy, ClaimedBy: issue.ClaimedBy, ClaimKnown: !issue.ClaimUnread,
+		AncestorInBacklog: issue.AncestorInBacklog}
 }
 
 // dispatchPriority is level, the priority a Dispatch read serves, as the record keeps it. The

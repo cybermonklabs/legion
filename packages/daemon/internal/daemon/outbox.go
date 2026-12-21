@@ -4287,6 +4287,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	}
 	switch payload.Op {
 	case "start":
+		if issue.WantsBacklogStop() || issue.BacklogAt != nil {
+			return routineWaiting{err: fmt.Errorf("%s is stopped for Dispatch backlog", issue.Key)}
+		}
 		// An issue the workflow has taken out — closed, parked, iceboxed, sent back to triage —
 		// has had its Sandbox given back by the departure that took it out, so a start that
 		// reaches the runner behind that departure would build the pod again and pick up the
@@ -5451,6 +5454,9 @@ func (r *outbox) stopWithoutMachine(ctx context.Context, row record.OutboxRow, t
 func (r *outbox) suspendIssue(ctx context.Context, row record.OutboxRow, value record.IssueSuspend) error {
 	if r.supervisor == nil {
 		return errors.New("issue suspension executor has no claim supervisor")
+	}
+	if value.BacklogAt != nil {
+		return r.stopForBacklog(ctx, row, value)
 	}
 	suspender, ok := r.supervisor.deps.Runtime.(runtime.IssueSuspender)
 	if !ok {

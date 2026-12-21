@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -492,7 +493,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	// or needs_remove: it reads the links it merges into under these locks, which every write of
 	// an issue's links takes, so two such writes of one issue merge one after the other and each
 	// keeps the change of the other.
-	dependencyWrite := waitsProvided || changesBlockers || parentProvided || priorityProvided || input.RefuseOpenForeignChildren
+	mayRemoveLegion := input.Labels != nil && !hasLegionLabel(*input.Labels)
+	mayMoveBacklog := input.Status != nil || mayRemoveLegion || parentProvided
+	dependencyWrite := waitsProvided || changesBlockers || priorityProvided || input.RefuseOpenForeignChildren || mayMoveBacklog
 	// The lock step below reads each target's and the parent's project again, and asks
 	// access.CredentialCovers about each of another project before any lock is taken
 	// (lockIssueDependencyWrite).
@@ -540,6 +543,21 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			}
 		}
 	}
+	var backlogDescendants []refs.IssueDescendant
+	if mayMoveBacklog {
+		var wasBacklog, hadLegion bool
+		if err := tx.QueryRow(ctx, `select status = 'backlog',
+			exists (select 1 from unnest(labels) label where `+legion.LabelSQL+`)
+			from issues where key = $1`, key).Scan(&wasBacklog, &hadLegion); err != nil {
+			return issueWriteResult{}, err
+		}
+		if parentProvided || status == "backlog" || wasBacklog || mayRemoveLegion && hadLegion {
+			backlogDescendants, err = refs.IssueDescendantRows(ctx, tx, key)
+			if err != nil {
+				return issueWriteResult{}, err
+			}
+		}
+	}
 
 	// A PATCH takes the owner lock of every issue it names in one lock order before it reads any
 	// of them: the issue, its current parent when a status change or a reparent appends to it, the
@@ -547,7 +565,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	// it (lockPatchOwners, lockPatchOwnersAndParent). It never holds one of those locks while
 	// waiting for another that a second write holds. Validation, the dependency walk and the rank
 	// reads below are plain reads of issues whose locks it holds.
-	named := make([]string, 0, 3+len(inheriting))
+	named := make([]string, 0, 3+len(inheriting)+len(backlogDescendants))
 	if parent != nil {
 		named = append(named, *parent)
 	}
@@ -569,8 +587,11 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	for _, below := range inheriting {
 		named = append(named, below.Key)
 	}
+	for _, below := range backlogDescendants {
+		named = append(named, below.Key)
+	}
 	lock := lockPatchOwners
-	if input.Status != nil || parentProvided {
+	if mayMoveBacklog {
 		lock = lockPatchOwnersAndParent
 	}
 	if err := lock(ctx, tx, key, named...); err != nil {
@@ -686,12 +707,35 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			return issueWriteResult{}, err
 		}
 	}
+	removeLegion := input.Labels != nil && hasLegionLabel(before.Labels) && !hasLegionLabel(labels)
+	enterBacklog := status == "backlog" && before.Status != "backlog"
+	if removeLegion || enterBacklog {
+		if actor := call.writer.actor; actor.Kind == "session" {
+			role, err := controllerP0Role(ctx, tx, call.writer, before.Project)
+			if err != nil {
+				return issueWriteResult{}, err
+			}
+			// A proven daemon can carry a historical owner stop into the issue's status.
+			conversion := !removeLegion && provesIssueDaemon(call.writer.credential, key)
+			if role == "" && !conversion {
+				return issueWriteResult{}, errorf(apicode.LegionStopWriter, "only a person or the project's controller moves %s to backlog or removes its legion label", key)
+			}
+		}
+	}
+	if removeLegion {
+		if input.Status != nil && status != "backlog" {
+			return issueWriteResult{}, errorf(apicode.InvalidStatus, "removing the legion label moves %s to backlog; do not set a different status in the same write", key)
+		}
+		status = "backlog"
+		input.Status = &status
+	}
 	afterParent := before.Parent
 	if parentProvided {
 		afterParent = parent
 	}
 	statusChanged := input.Status != nil && before.Status != status
 	parentChanged := parentProvided && !stringPointersEqual(before.Parent, afterParent)
+	backlogChanged := parentChanged || statusChanged && (before.Status == "backlog" || status == "backlog")
 	var labelsAfter *[]string
 	if input.Labels != nil || (input.LabelsAdd != nil && labelsMerged == nil) {
 		labelsAfter = &labels
@@ -984,6 +1028,11 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	for _, below := range inheriting {
 		addOwner(&below.Key)
 	}
+	if backlogChanged {
+		for _, below := range backlogDescendants {
+			addOwner(&below.Key)
+		}
+	}
 	if len(owners) > 1 {
 		if err := s.deps.Events.LockOwners(ctx, tx, owners...); err != nil {
 			return issueWriteResult{}, err
@@ -1208,6 +1257,13 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			return issueWriteResult{}, err
 		}
 		appended = append(appended, inherited...)
+	}
+	if backlogChanged && len(backlogDescendants) > 0 {
+		stopEvents, err := s.queueBacklogAncestorEvents(ctx, tx, ledger, actor, key, payload.Ancestors, backlogDescendants)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+		appended = append(appended, stopEvents...)
 	}
 	if appended, err = s.appendRankRunEvents(ctx, tx, ledger, actor, key, rankPlaced.Rewritten, appended); err != nil {
 		return issueWriteResult{}, err
@@ -1459,6 +1515,13 @@ func (s *server) queueInheritedPriorityEvents(
 	if err != nil {
 		return nil, err
 	}
+	var backlogged map[string]bool
+	if slices.Contains(changed, "ancestor_in_backlog") {
+		backlogged, err = refs.AncestorsInBacklog(ctx, tx, keys)
+		if err != nil {
+			return nil, err
+		}
+	}
 	queued := make([]*model.Event, 0, len(keys))
 	for _, key := range keys {
 		issue, stored := issues[key]
@@ -1468,6 +1531,10 @@ func (s *server) queueInheritedPriorityEvents(
 		payload := model.NewIssueEventPayload(issue, model.ReferenceChanges{})
 		payload.Changed = changed
 		payload.Ancestors = chains[key]
+		if backlogged != nil {
+			stopped := backlogged[key]
+			payload.AncestorInBacklog = &stopped
+		}
 		event, err := s.queueEvent(ledger, issueOwner(key).event("issue.updated", actor, payload))
 		if err != nil {
 			return nil, err
@@ -1475,6 +1542,19 @@ func (s *server) queueInheritedPriorityEvents(
 		queued = append(queued, event)
 	}
 	return queued, nil
+}
+
+func hasLegionLabel(labels []string) bool {
+	return slices.ContainsFunc(labels, func(label string) bool {
+		return strings.EqualFold(strings.TrimSpace(label), legion.Label)
+	})
+}
+
+func (s *server) queueBacklogAncestorEvents(
+	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, actor model.Actor, written string, ancestors []string,
+	below []refs.IssueDescendant,
+) ([]*model.Event, error) {
+	return s.queueInheritedPriorityEvents(ctx, tx, ledger, actor, written, ancestors, below, []string{"ancestor_in_backlog"})
 }
 
 // askIDs is the ids of asks, in their order.

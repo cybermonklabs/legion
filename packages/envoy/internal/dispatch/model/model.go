@@ -1149,6 +1149,7 @@ type IssueSummary struct {
 	PrimaryArtifactID string        `json:"primary_artifact_id"`
 	OpenAsks          int           `json:"open_asks"`
 	Progress          IssueProgress `json:"progress"`
+	AncestorInBacklog *bool         `json:"ancestor_in_backlog,omitempty"`
 }
 
 // IssueSummaryPage is one page of GET /api/v1/issues?limit=&offset=: the issues at [offset,
@@ -2971,6 +2972,7 @@ type IssueEventPayload struct {
 	ReferenceChangesPayload
 	Changed      []string      `json:"changed,omitzero"`
 	Ancestors    []string      `json:"ancestors,omitzero"`
+	AncestorInBacklog *bool  `json:"ancestor_in_backlog,omitempty"`
 	ThreadLogins []string      `json:"thread_logins,omitzero"`
 	Forced       *ForcedCreate `json:"forced,omitempty"`
 	// P0Role is present only on the main event of a write that needed the controller's authority.

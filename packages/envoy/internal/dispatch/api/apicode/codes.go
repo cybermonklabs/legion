@@ -347,6 +347,7 @@ var (
 	LabelsInput              = both("LABELS_INPUT", http.StatusBadRequest)
 	LegionNotConfigured      = both("LEGION_NOT_CONFIGURED", http.StatusNotFound)
 	LegionSettingInput       = both("LEGION_SETTING_INPUT", http.StatusBadRequest)
+	LegionStopWriter         = both("LEGION_STOP_WRITER", http.StatusForbidden)
 	MentionInput             = both("MENTION_INPUT", http.StatusBadRequest)
 	MessageIDInput           = both("MESSAGE_ID_INPUT", http.StatusBadRequest)
 	MessageInput             = both("MESSAGE_INPUT", http.StatusBadRequest)

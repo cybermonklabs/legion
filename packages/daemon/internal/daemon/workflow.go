@@ -692,6 +692,9 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 			w.stampRecordedBoot()
 		}
 	}()
+	if err := w.backlogLegacyOwnerStops(ctx); err != nil {
+		return nil, err
+	}
 	// The boot writes through the bare records, so it asks for no follow of a record it fills:
 	// backfillRepositories says why.
 	left, err := backfillRepositories(ctx, repositoryBackfill{

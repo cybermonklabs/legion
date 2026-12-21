@@ -27,12 +27,9 @@ questions, approve the spec, and review the pull request. Everything happens in
 1. Open the issue in Dispatch and add the label **`legion`** from the issue header.
 2. For a new issue (status `triage`), that is the whole handover: your label is queued by the
    daemon, and the issue moves to `todo` itself. For a parked issue (`backlog` or `icebox`), set
-   its status to **`todo`**, or approve its spec: your approval queues it the same way when the
-   issue has no parent or a parent of another project. An approval that Dispatch carries in your
-   name from an earlier one does
-   not queue it. An approval that Legion applies after the issue's status changed again (it reached
-   Legion late, or the operator replayed it) does not queue the issue either: set its status to
-   `todo` instead.
+   its status to **`todo`**, or approve its primary spec. An approval queues the issue only if
+   its parent is in another project or it has no parent. An approval that Dispatch carries from
+   an earlier version, or one Legion receives after a later status change, does not queue it.
 
 When a slot is free the daemon admits the issue and the status changes to `in_progress`; when
 every slot is taken, the issue waits in `todo` for a free slot, in the order the line gives it ([Admission and the `legion` label](/legion/legion/concepts/#admission-and-the-legion-label)).
@@ -69,6 +66,18 @@ the work first: an issue starts no phase of its own while Dispatch shows an open
 so a parent's own pull request is built and merged after its children's. A child filed under an
 issue already at work stops that issue's phase. The issue waits, shown `in_progress`, and goes on
 by itself once its children are done ([Concepts](/legion/legion/concepts/#trees-and-the-architect)).
+
+## Stop and return to the same work
+
+Move the issue to **`backlog`** or remove its **`legion`** label. Only a person or the project
+controller can do this. Removing the label also moves the issue to `backlog`.
+Legion stops the issue and the descendants linked under it in Dispatch, including descendants
+run by another project. The descendants keep their own statuses.
+
+Legion saves no unpushed work and does not take pull requests out of GitHub's merge queue. Remove
+those pull requests yourself if you also want them out of the queue. Return the issue to `todo`
+to resume the same work through the admission line. A descendant in backlog on its own does not
+return with its parent.
 
 ## Ask Legion in Slack
 

@@ -88,6 +88,15 @@ func newIssueEventPayload(ctx context.Context, tx pgx.Tx, issue model.Issue, cha
 	payload := model.NewIssueEventPayload(issue, changes)
 	payload.Changed = changed
 	payload.Ancestors = ancestors
+	ancestorInBacklog := false
+	if issue.Parent != nil {
+		backlogged, err := refs.AncestorsInBacklog(ctx, tx, []string{issue.Key})
+		if err != nil {
+			return model.IssueEventPayload{}, err
+		}
+		ancestorInBacklog = backlogged[issue.Key]
+	}
+	payload.AncestorInBacklog = &ancestorInBacklog
 	return payload, nil
 }
 

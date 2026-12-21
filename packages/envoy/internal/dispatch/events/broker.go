@@ -548,7 +548,7 @@ func Quiet(e model.Event) bool {
 		// same test (resolvedOnly in packages/daemon/internal/intake/decode.go). No other
 		// issue.updated names only those fields: the written issue's own event names at least the
 		// field its write moved, and one whose write moved no value names none, which is not quiet.
-		if resolvedPriorityOnly(e.Payload) {
+		if inheritedIssueStateOnly(e.Payload) {
 			return true
 		}
 		// A board move between equal neighbours rewrites the rank of each issue of their run, in
@@ -724,18 +724,18 @@ func quietCheckState(payload any) bool {
 	}
 }
 
-// resolvedPriorityOnly reports whether an issue event's changed is not empty and names only
-// resolved_priority and priority_from, from either payload shape, as targetedMessage reads its
-// field: the typed model.IssueEventPayload at append time and the map the outbox decodes at
-// publish time.
-func resolvedPriorityOnly(payload any) bool {
+// inheritedIssueStateOnly reports whether the event names only changes inherited from an ancestor.
+func inheritedIssueStateOnly(payload any) bool {
+	inherited := func(field string) bool {
+		return resolvedPriorityField(field) || field == "ancestor_in_backlog"
+	}
 	switch update := payload.(type) {
 	case model.IssueEventPayload:
 		if len(update.Changed) == 0 {
 			return false
 		}
 		for _, field := range update.Changed {
-			if !resolvedPriorityField(field) {
+			if !inherited(field) {
 				return false
 			}
 		}
@@ -748,7 +748,7 @@ func resolvedPriorityOnly(payload any) bool {
 			return false
 		}
 		for _, name := range names {
-			if field, _ := name.(string); !resolvedPriorityField(field) {
+			if field, _ := name.(string); !inherited(field) {
 				return false
 			}
 		}
@@ -759,7 +759,7 @@ func resolvedPriorityOnly(payload any) bool {
 }
 
 // rankCaused reports whether an issue event's cause is a board move (model.IssueEventCauseRank),
-// from either payload shape, as resolvedPriorityOnly reads its field.
+// from either payload shape, as inheritedIssueStateOnly reads its fields.
 func rankCaused(payload any) bool {
 	switch update := payload.(type) {
 	case model.IssueEventPayload:
