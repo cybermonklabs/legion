@@ -58,7 +58,7 @@ function LabelPicker() {
       value={selected}
       onValueChange={setSelected}
     >
-      <ComboboxChips aria-label="Selected labels">
+      <ComboboxChips aria-label={selected.length === 0 ? undefined : "Selected labels"}>
         {selected.map((label) => (
           <ComboboxChip key={label}>
             {label}
