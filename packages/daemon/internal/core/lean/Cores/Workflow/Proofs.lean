@@ -122,9 +122,9 @@ event's time `t` and report `r` (`ValidReportAdvancesOn`; `ValidReportAdvances.a
     emitted something: every move the settle makes ends a run, every rejoin tells its attester, and while a
     task verifies the settle moves no task but to wait for that verifying (`settle_soFarWait`). Where the
     state the report read has distinct task ids, as the loader's contract keeps them, the verifying T waits
-    for is a task of the state the step leaves (`KeptFrom`, `settle_soFar`): the settle writes the task its
-    `taskIndex` finds by the id it read, so the ids are what makes its guard a guard on the task it writes
-    (`SettleFrame.settle_moves_false_dup` without them, `SettleFrame.settle_moves_coverage` with them). So a
+    for is a task of the state the step leaves (`KeptFrom`). The preservation proof (`settle_soFar`)
+    keeps that witness even if task IDs repeat. The separate movement frame requires distinct task IDs
+    (`SettleFrame.settle_moves_false_dup` and `SettleFrame.settle_moves_coverage`). So a
     step that takes such a pass and then neither moves T nor leaves it waiting, emitting nothing, fails this
     clause: `Faults/AttestingPass.lean` (the acceptance's B1) refutes the statement so.
 15. Every report: the step's effects are numbered one after another from `s.lastEffect + 1`, and the
@@ -5934,10 +5934,9 @@ attestation, for a verifying that holds it, or it is done (`KeptWait`); and wher
 every state the daemon loads keeps them (`Rows.Contract`, the store's unique index on the task id), a wait for a
 verifying names a task of `out` that verifies.
 
-The ids carry the second part, and the clause states them rather than assuming them: the settle writes the task its
-`taskIndex` finds by the id of the task it read, so where two tasks share an id it can write one task while its guard
-read another, the written one verifying. `SettleFrame.settle_moves_false_dup` refutes the settle's frame for such a
-state, and `SettleFrame.settle_moves_coverage` is its control, the same reading on a state whose ids are distinct.
+The clause states distinct IDs in its conclusion rather than assuming them. `settle_soFar` proves that a kept task
+retains its verifying witness even without that condition. The settle's separate movement frame requires distinct
+IDs because `taskIndex` finds the first task with a given ID (`SettleFrame.settle_moves_false_dup`).
 The copy records a wait for a verifying only while one verifies (`waitVerifying`), and the release of the
 next `Settle` ends that wait once none does (`releaseVerifying`), so a wait that outlives its verifying is the stall
 this clause rules out (LEGION's rule and ruling (a)). -/
@@ -6067,16 +6066,11 @@ theorem clause_gate (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ LateRevie
     rw [hP, ← s2, ← f2]
     exact hwd.congr ((getD_id_of_noTaskMoves s6 _).symm.trans hidM.symm)
       ((getD_at_of_noTaskMoves0 s6 _).symm.trans hatM.symm)
-  -- the ids the step read, at the state the settle runs on: the step moves no task, and the pass writes one
-  have hNq : (s.tasks.map (·.id)).Nodup →
-      ((passAttested (stepTaken s t r) (Case.index s r)).2.s.tasks.map (·.id)).Nodup := fun hNs => by
-    rw [(passAttested_frameAt _ _).2.1]
-    exact nodup_of_noTaskMoves s6 hNs
   by_cases hw : ((Case.task s r).wait == WaitAttestation) = true
   · simp only [hw, ↓reduceIte]
     refine ⟨_, rfl, HeldTaken.of_frame (stepTaken_attestTaken hc ha) (passAttested_heldFrame hg), hmov,
       hruns, hats, hW, ⟨l, moots, [], by rw [heff, List.append_nil], hall, hwd', ?_⟩,
-      settle_keptFrom s _ _ hNq hW⟩
+      settle_keptFrom s _ _ hW⟩
     unfold heldPassEnd
     rw [hw]
     rfl
@@ -6088,8 +6082,7 @@ theorem clause_gate (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ LateRevie
         (passAttested_heldFrame hg)).last _, by rw [emit_eq]; exact hmov, by rw [emit_eq]; exact hruns,
       by rw [emit_eq]; exact hats, hW',
       ⟨l, moots, [{ endE with id := q.s.lastEffect + 1 }], ?_, hall, by rw [emit_eq]; exact hwd', ?_⟩,
-      settle_keptFrom s _ _ (fun hNs => by
-        rw [(SettleFrame.same_emit _ _).1]; exact hNq hNs) hW'⟩
+      settle_keptFrom s _ _ hW'⟩
     · simp [emit_eq, q, heff, endE, endStepOf, List.append_assoc]
     · have hw' : ((Case.task s r).wait == WaitAttestation) = false := by simpa using hw
       unfold heldPassEnd
@@ -8080,7 +8073,7 @@ theorem clause_inputsReturn (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ L
     rw [this]
     exact hi
   have hR := returnAttested_returns (failBase s t r) (Case.index s r) (carried s t r)
-    hlen katt himp hin hf hvf
+    hlen katt himp hin hf
   have hP := returnAttested_places (failBase s t r) (Case.index s r) (carried s t r)
     hlen katt himp hin hf hvf
   obtain ⟨hr, hap, hmat, hids, hw, hat, hother, m, hm⟩ := hR
@@ -8365,11 +8358,7 @@ theorem clause_heldAny (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ LateRe
   have hSF : ∃ m, (report s t r).2 = (afterTaken s t r).effects ++ m ∧
       (m ≠ [] ∨ KeptFrom s ((report s t r).1.tasks.getD (Case.index s r) default) (report s t r).1) := by
     rw [report_afterTaken hv.1]
-    refine settle_keptFrom s _ _ (fun hNs => ?_) hW'
-    rw [hm', hL, hheldS]
-    show ((passAttested (passBase s t r) (Case.index s r)).2.s.tasks.map (·.id)).Nodup
-    rw [(passAttested_frameAt _ _).2.1]
-    exact nodup_of_noTaskMoves p6 hNs
+    exact settle_keptFrom s _ _ hW'
   have hqP : q = waitAttestation M (Case.index s r) := hP
   have hmov : q.s.movedAt = t := by rw [hqP, hs]; exact f4.trans p4
   have hruns : q.s.runs = s.runs := by rw [hqP, hs]; exact f1.trans p1
