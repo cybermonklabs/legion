@@ -198,14 +198,15 @@ def tellTestingWait (st : Stepping) (t : Task) (row : Row) (move : TestingMove) 
       summary := row.summary, why := move.sentence, head := move.head, waitsFor := move.waitsFor,
       waiting := move.waiting } }).2
 
-/-- Go's `testingReportKey`: one tester's report of `t`'s step, for a once-only notice. -/
-def testingReportKey (s : State) (t : Task) (row : Row) (entry : Run) : String :=
-  s!"{s.issue}:{s.generation}:{t.id}:{entry.entry}:{row.completed}"
+/-- Go's `testingReportKey`: one tester's report of `t`'s step, for a once-only notice. It names no run's entry: a new
+run of the step leaves the report that waits as it is. -/
+def testingReportKey (s : State) (t : Task) (row : Row) : String :=
+  s!"{s.issue}:{s.generation}:{t.id}:{row.completed}"
 
 /-- Go's `tellTestingBoundOnce`: the tell of the wait's bound, or the tell at a report that has no tested head, which
 stands in for it, once per report (`ToldTestingBound`). -/
-def tellTestingBoundOnce (st : Stepping) (t : Task) (row : Row) (entry : Run) (move : TestingMove) : Stepping :=
-  let told : Told := { kind := ToldTestingBound, key := testingReportKey st.s t row entry }
+def tellTestingBoundOnce (st : Stepping) (t : Task) (row : Row) (_entry : Run) (move : TestingMove) : Stepping :=
+  let told : Told := { kind := ToldTestingBound, key := testingReportKey st.s t row }
   if st.s.told.contains told then st
   else tellTestingWait { st with s.told := putTold st.s.told told } t row move
 
@@ -230,9 +231,9 @@ def failedOnMain (st : Stepping) (t : Task) (row : Row) : List String × Bool :=
     (failed, onMainFailure st.s failed)
 
 /-- Go's `tellTestingOnMain`. -/
-def tellTestingOnMain (st : Stepping) (t : Task) (row : Row) (entry : Run) (move : TestingMove)
+def tellTestingOnMain (st : Stepping) (t : Task) (row : Row) (_entry : Run) (move : TestingMove)
     (failed : List String) : Stepping :=
-  let told : Told := { kind := ToldTestingOnMain, key := testingReportKey st.s t row entry }
+  let told : Told := { kind := ToldTestingOnMain, key := testingReportKey st.s t row }
   if st.s.told.contains told then st
   else
     let st := { st with s.told := putTold st.s.told told }

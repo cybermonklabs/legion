@@ -706,20 +706,19 @@ def decideTesting (st : Stepping) (ti : Nat) (cause : String) : Bool × Stepping
     worked)
 
 /-- Go's `testingEvent` (`testing.go`): the end of a read and a wait's bound act only on the task their wait names,
-while that wait's report still stands; attestations settle only where a decision moved a task; a wait's bound also
-drops that wait from the pending bounds, last. -/
+while that wait's report still stands (a later run of the step leaves the report as it is); attestations settle only
+where a decision moved a task; a wait's bound also drops that wait from the pending bounds, last. -/
 def testingEvent (s : State) («at» : Core.Time) (e : TestingEvent) : State × List Effect := Id.run do
   let mut st : Stepping := { s, effects := [], «at» }
   let mut moved := false
   for ti in [0:st.s.tasks.length] do
     let t := st.s.tasks.getD ti default
-    let (row, entry, ok) := waitingTester st.s t
+    let (row, _, ok) := waitingTester st.s t
     if !ok then
       continue
     if e.cause == CauseHeadUnread || e.cause == CauseWaitBound then
       let w := e.wait
-      if w.task != t.id || w.entry != entry.entry || w.completed != row.completed || w.record != row.record ||
-          w.serial != row.serial then
+      if w.task != t.id || w.completed != row.completed || w.record != row.record || w.serial != row.serial then
         continue
     let (decided, next) := decideTesting st ti e.cause
     st := next
