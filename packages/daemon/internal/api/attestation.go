@@ -83,7 +83,7 @@ func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p compl
 			repo, err := p.issue.Repository()
 			if err == nil {
 				repo = s.serving(repo)
-				lease, mintErr := s.tokens.Token(r.Context(), appauth.Implement, repo.Owner(), []string{repo.Name()})
+				lease, mintErr := s.tokens.Token(r.Context(), appauth.Implement, repo.Owner())
 				err = mintErr
 				github = githubrest.Client{Token: lease.Token, API: githubrest.RepositoryAPI(s.githubAPI, repo)}
 			}

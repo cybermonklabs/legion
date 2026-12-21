@@ -1,19 +1,3 @@
-// Package intake turns durable Envoy notifications and Go API observations into one transactional fact path.
-//
-// Hand-offs. The Envoy listener hands the Legion daemon every message for one of its agents that is
-// not running, in place of refusing or dropping it: a direct send to the agent's session, a publish
-// to its role, and a bus message on its agent topic that no listener delivers. It publishes each
-// one, wrapped as a Handoff, to the retained subject notifications.legion.<P>.agents.<session>
-// (listenerwire.LegionHandoffSubject), P the Legion project token role tokens carry
-// (claim.ProjectToken, not the Dispatch project key) and session the agent session the message is
-// for, with a JetStream message id derived from the envelope's dedupe key, so the copies two
-// listeners publish for one bus message collapse. The notification stream retains
-// notifications.legion.> (packages/envoy/internal/bus/stream.go), and the daemon reads every
-// hand-off of its project through one durable consumer on notifications.legion.<P>.agents.>
-// (OpenHandoffs), which hands each to the answer loop and acknowledges it only once the loop has
-// recorded it; one the loop keeps failing on is delivered again, given up and kept as an intake
-// message is (consumeHandoff). The same shape is the TypeScript contract's LegionAgentHandoffSchema
-// (packages/contracts/src/legion-handoff.ts).
 package intake
 
 import (
@@ -2322,6 +2306,16 @@ func (f GateRegistered) namedIssue() (string, bool) { return f.Issue, true }
 // group runs the project's default steps, passes it over. GivenBy is the claim of the architect
 // whose grant gave it, which is how the first step tells its owner's plan from an earlier owner's.
 //
+// Adopting is the giver's tree where the record holds the issue in another tree and Dispatch's
+// parent chain of the issue reaches the giver's tree, as the route read it: an issue the giver's
+// release_children would adopt (workflow's AdoptionRefusal), such as a member of a parked tree a
+// person moved under the giver's tree. Its plan is given at generation 0 too, where it waits for
+// the first step of the issue's run in the giver's tree, which the release starts, so the plan is
+// given before that release as it is for an issue the daemon has not recorded. The workflow takes
+// it only while that release would adopt the issue and the plan would wait (workflow's
+// requestRefusal and waitsAtZero), and refuses it ISSUE_OUTSIDE_TREE otherwise. Adopting is ""
+// for every other give.
+//
 // The workflow judges the giver and the generation again in the fact's own transaction, since
 // the route read them before the fact lock: a giver that owns the issue no longer is refused
 // ISSUE_OUTSIDE_TREE (IssueOutsideTree), and a plan of a run the issue has left
@@ -2351,14 +2345,15 @@ func (f GateRegistered) namedIssue() (string, bool) { return f.Issue, true }
 // refuses a give whose plan in force is no longer the version Held read (HeldPlan.Reads).
 //
 // No release encodes a PlanGiven or reads one another release made: the route makes it and
-// applies it at once, in its own process (ApplyFact records its id alone), so Held changes
-// no fact a release before reads.
+// applies it at once, in its own process (ApplyFact records its id alone), so Held and Adopting
+// change no fact a release before reads.
 type PlanGiven struct {
 	Issue      string
 	Generation uint64
 	Plan       plan.Plan
 	GivenBy    claim.Token
 	Held       HeldPlan
+	Adopting   string
 }
 
 func (f PlanGiven) namedIssue() (string, bool) { return f.Issue, true }
@@ -2500,20 +2495,24 @@ type EnteredRequest interface {
 
 // Request is one architect's request on one issue as its route read it: Issue the issue the
 // request names, By the claim of the architect that made it, and Generation the issue's
-// generation the route read, 0 where it read no record of the issue, which only register_plan
-// takes (that plan waits at generation 0 for the issue's first step). Owners is the rule of who
-// owns the issue for the request, the one its route judges, and Operation the request's name, which
-// a refusal names.
+// generation the route read. Generation is 0 where the route read no record of the issue, or read
+// it recorded in another tree, which a release by the architect's tree (Adopting) would adopt.
+// Only register_plan takes 0: that plan waits at generation 0 for the issue's first step. Owners is
+// the rule of who owns the issue for the request, the one its route judges. Operation is the
+// request's name, which a refusal names. Adopting is that architect's tree, up to which the route
+// read the issue's Dispatch parent chain (PlanGiven.Adopting), and "" for every other request.
 type Request struct {
 	Issue      string
 	By         claim.Token
 	Generation uint64
 	Owners     record.OwnerRule
 	Operation  string
+	Adopting   string
 }
 
 func (f PlanGiven) Request() (Request, bool) {
-	return Request{Issue: f.Issue, By: f.GivenBy, Generation: f.Generation, Owners: record.OwnerOfTree, Operation: "register_plan"}, true
+	return Request{Issue: f.Issue, By: f.GivenBy, Generation: f.Generation, Owners: record.OwnerOfTree, Operation: "register_plan",
+		Adopting: f.Adopting}, true
 }
 
 func (f PlanGiven) StaleGeneration(now uint64) *Refusal {
@@ -3217,17 +3216,18 @@ type WorkerSilent struct {
 func (f WorkerSilent) namedIssue() (string, bool) { return f.Issue, true }
 
 // WorkerBackgroundStalled is one claim the daemon's minute sweep read as a phase worker waiting
-// on background work of its own (Kinds) whose session's report, at ReportedAt, is older than
-// Bound (config.Config.WorkerBackground). The sweep applies it from the live claims, never from
-// an event, and its handler tells the architect and sends nothing (internal/daemon's
-// workerBackgroundEventID says what its id is). Claim is the claim the sweep read, as
-// WorkerSilent's is.
+// on background work of its own (Kinds, as its newest report named them) whose session first
+// reported that work running at Since, in the stretch of reports that have each said it runs
+// since then, more than Bound ago (config.Config.WorkerBackground, supervise.Claim's
+// ActivityBackgroundSince). The sweep applies it from the live claims, never from an event, and
+// its handler tells the architect and sends nothing (internal/daemon's workerBackgroundEventID
+// says what its id is). Claim is the claim the sweep read, as WorkerSilent's is.
 type WorkerBackgroundStalled struct {
 	Issue      string
 	Role       claim.Role
 	Claim      claim.Token
 	Generation uint64
-	ReportedAt time.Time
+	Since      time.Time
 	Kinds      []string
 	Bound      time.Duration
 }

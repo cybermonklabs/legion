@@ -444,8 +444,8 @@ func TestAnUnrelatedTaskKeepsAdmissionWhileItsSiblingWaitsForChildren(t *testing
 // The re-admission of a carried hand-over, admission's own move that opens a generation (readmit),
 // clears the wait on open children of the generation it leaves with the wait's owner: no task of the
 // new generation, a's namesake among them, takes the wait or its start, task text, reason or moment.
-// A child of the root, whose tree lingers after its close, waits in awaiting_children
-// on its own open child, holding the start of its one task a's reviewing; the root handed
+// A child of the root, whose tree's linger after its close has ended, waits in awaiting_children
+// on its own open child, holding the start of its one task a's reviewing; the linger's end handed
 // it over, and Dispatch's todo of it re-admits it as a root of its own at generation 2, carrying its
 // run. Any wait it holds there is one that generation began, of a task of that generation. The
 // workflow's moves that open a generation are held in internal/workflow's test of this name.
@@ -462,7 +462,9 @@ func TestEveryGenerationAdvanceClearsTheChildWaitOwner(t *testing.T) {
 		engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
 			Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 		const root, child, grandchild, artifact = "LEGION-208", "LEGION-209", "LEGION-210", "7d1e3a5c-9b2f-4c6e-8a40-3f5d7b9e1c26"
-		until, waited := fixedNow.Add(time.Hour), fixedNow.Add(-2*time.Hour)
+		// The hand-over row stands only once the root's linger has ended: the linger's expiry writes
+		// it (workflow's lingerExpired).
+		until, waited := fixedNow.Add(-time.Minute), fixedNow.Add(-2*time.Hour)
 		parent := root
 		version := record.PlanVersion{Issue: child, Generation: 1, Version: 2, ArtifactID: "artifact-plan-209", Source: record.PlanSourceOwner,
 			GivenBy: "legion-legion-legion-208-architect", GivenAt: fixedNow.Add(-3 * time.Hour)}
