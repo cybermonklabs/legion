@@ -94,7 +94,7 @@ def attestationOfS2 (s : State) (t : Task) (row : Row) (entry : Run) (r : Report
     if r.commit == "" || !(r.commit == «in».head || t.joinedHead == r.commit && headOf t.joinedInputs «in».key == «in».head ||
         proved) then
       return ([], "ATTESTATION_OLD_HEAD", oldHeadWords r.commit «in».key «in».head)
-  let kept := attestationsKept s t row entry r
+  let kept := attestationsKept s t row entry r entry.stepID
   if onMainFailureS2 s t entry.entry kept then
     return ([], "FAILED_INPUTS_ON_MAIN", onMainWords t.id (failedOnceKeptS2 s t entry.entry kept))
   return (kept, "", "")

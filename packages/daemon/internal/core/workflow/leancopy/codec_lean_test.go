@@ -498,6 +498,28 @@ func TestCodecRejectsDroppedStepID(t *testing.T) {
 	})
 }
 
+func TestCodecRejectsDroppedAttestationRun(t *testing.T) {
+	t.Parallel()
+	requireLean(t)
+
+	states := []workflow.State{{AttestationRun: workflow.Run{
+		Task: "c", Place: 1, Role: workflow.Tester, Claim: "LEG-7/tester", Entry: 1, StepID: "reporting-run",
+	}}}
+	if err := leancodec.RoundTrip(leancopy.Copy, leancopy.KindState, states,
+		leancopy.PutState, leancopy.GetState, leancopy.MarkState); err != nil {
+		t.Fatal(err)
+	}
+	putWithoutRun := func(w *leancodec.Writer, s workflow.State) {
+		s.AttestationRun = workflow.Run{}
+		leancopy.PutState(w, s)
+	}
+	err := leancodec.RoundTrip(leancopy.Copy, leancopy.KindState, states,
+		putWithoutRun, leancopy.GetState, leancopy.MarkState)
+	if err == nil || !strings.Contains(err.Error(), "StepID:#44") || !strings.Contains(err.Error(), "StepID:reporting-run#44") {
+		t.Fatalf("dropped State.AttestationRun: want a decoded empty step ID at 1+37+6 instead of reporting-run, got %v", err)
+	}
+}
+
 func TestAgentWaitIdentityCodecRejectsSwappedAgents(t *testing.T) {
 	requireLean(t)
 	put := func(w *leancodec.Writer, a workflow.AgentWaitIdentity) {

@@ -428,10 +428,10 @@ def attestationReport (task : String) (inputs failed : List String) (fails : Boo
     return (inputs, "", "")
   return (failed, "", "")
 
-/-- The attestations a report at `t`'s attesting place keeps, one per input the step attests, of the run `entry` and
-`t`'s join attempt, read at the report's commit: `fail` for each input it fails, else `read` for a reviewer's approval,
-else `pass`. -/
-def attestationsKept (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) : List Attestation := Id.run do
+/-- One row per input the step attests, at the standing entry and join attempt, with the reporting step ID.
+Each row records the report's commit: `fail` for a failed input, else `read` for a reviewer's approval, else `pass`. -/
+def attestationsKept (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) (stepID : String) :
+    List Attestation := Id.run do
   let inputs := attestedInputs s t t.«at»
   let fails := r.verdict == VerdictFail ||
     r.role == Reviewer && (r.failedTasks.length > 0 || row.decision.state == DecisionChangesRequested)
@@ -444,7 +444,7 @@ def attestationsKept (s : State) (t : Task) (row : Row) (entry : Run) (r : Repor
       verdict := VerdictRead
     if failed.contains id then
       verdict := VerdictFail
-    kept := kept ++ [{ task := id, attester := t.id, position := t.«at», entry := entry.entry, stepID := entry.stepID,
+    kept := kept ++ [{ task := id, attester := t.id, position := t.«at», entry := entry.entry, stepID,
                        attempt := t.joinAttempt, sourceHead := headOf expected id, readHead := r.commit,
                        verdict, report := r.record }]
   return kept
@@ -515,6 +515,19 @@ def mergedAtAnotherHeadWords (task commit : String) (pr : PullRequest) : String 
 def settledPullRequestWords (task commit : String) (pr : PullRequest) : String :=
   if pr.state == PullRequestClosed then closedPullRequestWords task pr else mergedAtAnotherHeadWords task commit pr
 
+/-- An earlier report may attest the current head but must not name a later launch's step. -/
+def attestationStepID (s : State) (t : Task) (entry : Run) (r : Report) : String :=
+  if r.entry <= 0 || r.entry >= entry.entry then entry.stepID
+  else
+    let matchesRun := fun (run : Run) =>
+      run.task == t.id && run.place == t.«at» && run.role == r.role && r.claim != "" &&
+        run.claim == r.claim && run.entry == r.entry
+    if matchesRun s.attestationRun then s.attestationRun.stepID
+    else
+      match s.runs.find? matchesRun with
+      | some run => run.stepID
+      | none => ""
+
 def attestationOf (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) (current late : Bool) :
     List Attestation × String × String := Id.run do
   if current && ownOnMainFailure t row r then
@@ -551,7 +564,8 @@ def attestationOf (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) 
     if r.commit == "" || !(r.commit == «in».head || t.joinedHead == r.commit && headOf t.joinedInputs «in».key == «in».head ||
         proved) then
       return ([], "ATTESTATION_OLD_HEAD", oldHeadWords r.commit «in».key «in».head)
-  return (attestationsKept s t row entry r, "", "")
+  let stepID := attestationStepID s t entry r
+  return (attestationsKept s t row entry r stepID, "", "")
 
 /-- doc.go rule 14b: the late review is judged on "the reviewer's run of T's place" and T's row of that place, so the
 run and the row are T's (`entry.task == t.id`, `row.task == t.id`). Model first: LEGION chose this reading on

@@ -3069,6 +3069,14 @@ func stepCases() []stepCase {
 	failA.Read = workflow.AttestationRead{Task: "c", Position: 1, Entry: 1, Attempt: 1, Head: "c1",
 		Inputs: []workflow.Input{{Key: "a", Head: "a1"}, {Key: "b", Head: "b1"}}}
 
+	earlier := caseAttesting()
+	earlier.AttestationRun = earlier.Runs[2]
+	earlier.Runs[2].Entry, earlier.Runs[2].StepID = 2, "latest-c"
+	earlierPass := caseReport("c-pass-earlier-entry", workflow.Tester, 1, workflow.VerdictPass, "tests pass", caseTestBody)
+	earlierPass.Task, earlierPass.Commit = "c", "c1"
+	earlierPass.Read = failA.Read
+	earlierPass.Read.Entry = 2
+
 	reviewPull := workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h2", Repo: "o/r", Number: 7, MergeState: workflow.MergeStateClean}
 	linkedRejects := caseReviewing(workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "h2"}, reviewPull, false)
 	linkedRejects.Linked = []workflow.PullRequest{{State: workflow.PullRequestOpen, Head: "l1", Repo: "o/r", Number: 9,
@@ -3294,6 +3302,23 @@ func stepCases() []stepCase {
 					return a.Task == "a" && a.Attester == "c" && a.Verdict == workflow.VerdictFail && a.StepID == "run-c"
 				}) {
 					t.Fatalf("evidence %+v: want c's failure of a to name run-c", s.Evidence)
+				}
+			},
+		},
+		{
+			name:   "attest_earlier_entry_uses_reporting_run",
+			start:  earlier,
+			events: []workflow.Event{workflow.NewReport(200, earlierPass)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				s := states[0]
+				if s.Tasks[2].State != workflow.TaskPassed || len(s.Evidence) != 2 {
+					t.Fatalf("earlier report: task c is %s, evidence %+v, effects %+v; want c passed with two attestations",
+						s.Tasks[2].State, s.Evidence, effects[0])
+				}
+				for _, a := range s.Evidence {
+					if a.Attester != "c" || a.Entry != 2 || a.StepID != "run-c" || a.Verdict != workflow.VerdictPass {
+						t.Fatalf("earlier report evidence %+v; want a pass from c's run-c at standing entry 2", a)
+					}
 				}
 			},
 		},
