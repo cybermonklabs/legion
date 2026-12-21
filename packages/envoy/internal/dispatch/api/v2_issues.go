@@ -621,29 +621,6 @@ func (s *server) listIssuesV2(w http.ResponseWriter, r *http.Request) {
 	s.answerIssueListV2(w, r, viewer, projects, keys, query.issueFiltersV2)
 }
 
-// withinSeenProjectIssueList refuses missing and hidden projects before query decoding.
-func (s *server) withinSeenProjectIssueList(next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		r = s.withResolvedCaller(r)
-		caller, _, err := s.optionalActor(r)
-		if err != nil {
-			s.writeAuthenticationError(w, r, err)
-			return
-		}
-		r = requestWithViewer(r, caller)
-		viewer, err := s.requestViewer(r.Context())
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		if !viewerReads(viewer, r.PathValue("key")) {
-			s.writeHandlerError(w, r, errProjectNotFound())
-			return
-		}
-		next(w, r)
-	}
-}
-
 // listProjectIssuesV2 lists issues after the route has admitted the project.
 func (s *server) listProjectIssuesV2(w http.ResponseWriter, r *http.Request) {
 	viewer, err := s.requestViewer(r.Context())
@@ -699,7 +676,7 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	}
 	// Restrict candidates before counting or cutting the page. In SQL an empty filter means
 	// every project, so answer an empty intersection here.
-	if !viewer.All && (!viewer.Open || viewer.AnyPrivate) {
+	if needsProjectFilter(viewer) {
 		if len(projects) == 0 {
 			projects = viewer.Sees
 		} else {

@@ -1471,7 +1471,7 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 		labelsFrom, labelsTo}
 	// The legacy filter names at most one project. Use the indexed single-project shape
 	// where it is visible; otherwise bind the allowed project array before counting or paging.
-	scoped := !viewer.All && (!viewer.Open || viewer.AnyPrivate) && (project == "" || !viewerReads(viewer, project))
+	scoped := needsProjectFilter(viewer) && (project == "" || !viewerReads(viewer, project))
 	if scoped {
 		if project == "" {
 			arguments[0] = viewer.Sees

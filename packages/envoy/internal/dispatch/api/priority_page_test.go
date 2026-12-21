@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strings"
@@ -16,6 +17,40 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
+
+func TestPriorityPageScopesMembershipBeforePaging(t *testing.T) {
+	t.Parallel()
+	handler, db, _ := newTestServer(t, testServerOptions{})
+	private := createInteractionIssue(t, handler, "VAULT", "Private priority issue", "")
+	public := createInteractionIssue(t, handler, "OPEN", "Public priority issue", "")
+	seedExec(t, db, "restrict VAULT", `update projects set owner='alice', visibility='private' where key='VAULT'`)
+	const priority = "sight-test"
+	at := time.Now()
+	copySeededRows(t, db, "priority_nodes", seededNodeColumns, [][]any{seededPriorityNode(t, priority, "Sight", "", "alice", "U", at)})
+	copySeededRows(t, db, "priority_tuples", seededTupleColumns, [][]any{seededAdvancesTuple(private.Key, priority, at), seededAdvancesTuple(public.Key, priority, at)})
+	fillPriorityMembers(t, db)
+	trace := &speedTrace{}
+	handler, _, _, _ = newRegisteredTestServer(t, testServerOptions{store: db, identity: headerIdentity(db), tracer: trace})
+	path := "/api/v1/issues?advances=" + priority + "&limit=1"
+	owner := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
+	request := httptest.NewRequestWithContext(context.WithValue(t.Context(), countedRead{}, true), http.MethodGet, path, nil)
+	request.Header.Set("X-Dispatch-User", "bob")
+	other := httptest.NewRecorder()
+	handler.ServeHTTP(other, request)
+	if owner.Code != http.StatusOK || other.Code != http.StatusOK {
+		t.Fatalf("owner=%d %s; nonmember=%d %s", owner.Code, owner.Body.String(), other.Code, other.Body.String())
+	}
+	alice, bob := decodeBody[model.IssueSummaryPage](t, owner), decodeBody[model.IssueSummaryPage](t, other)
+	if alice.Total != 2 || bob.Total != 1 || len(bob.Issues) != 1 || bob.Issues[0].Key != public.Key || bob.NextAfter != "" {
+		t.Fatalf("priority page: owner=%d; nonmember=%s", alice.Total, other.Body.String())
+	}
+	statements, _ := trace.take()
+	if !slices.ContainsFunc(statements, func(statement speedStatement) bool {
+		return statement.sql == scopedPriorityPageTexts.stored.atOffset || statement.sql == scopedPriorityPageTexts.resolved.atOffset
+	}) {
+		t.Error("the nonmember's request did not exercise the scoped indexed priority page")
+	}
+}
 
 // The page of one priority's issues that the priorities page sends for its first rows, and the
 // limit of it: `advances=<id>&open=true&limit=200&offset=0`.

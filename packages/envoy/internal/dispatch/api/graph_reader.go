@@ -140,8 +140,28 @@ func (s *server) readsDocumentProjectOf(w http.ResponseWriter, r *http.Request, 
 	return r, true
 }
 
+// withinSeenProjectIssueList applies the project sight rule to a route whose key is the project.
+func (s *server) withinSeenProjectIssueList(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		r, ok := s.readsDocumentProjectOf(w, r, projectPathKey, func(w http.ResponseWriter, r *http.Request) {
+			s.writeHandlerError(w, r, errProjectNotFound())
+		})
+		if ok {
+			next(w, r)
+		}
+	}
+}
+
+func projectPathKey(_ context.Context, _ queryer, r *http.Request) (string, bool, error) {
+	return r.PathValue("key"), false, nil
+}
+
 func viewerReads(viewer model.Viewer, project string) bool {
 	return viewer.All || slices.Contains(viewer.Sees, project)
+}
+
+func needsProjectFilter(viewer model.Viewer) bool {
+	return !viewer.All && (!viewer.Open || viewer.AnyPrivate)
 }
 
 // callerViewer is the projects the caller of a request a gate already admitted may read now

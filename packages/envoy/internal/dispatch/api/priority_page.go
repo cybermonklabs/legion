@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"slices"
@@ -210,10 +211,17 @@ const (
 //
 // The complete form keeps every member in priority_page and counts that term, with no second
 // membership scan and no synthetic empty-page row.
-func priorityPageQuery(source issueListingSource, from priorityPageFrom) string {
-	if from == priorityPageAll {
-		return priorityPageAllQuery(source)
+func priorityPageQuery(source issueListingSource, from priorityPageFrom, scoped bool) string {
+	parameters := 2
+	switch from {
+	case priorityPageAll:
+		return priorityPageAllQuery(source, priorityPageMembership(scoped, parameters))
+	case priorityPageAtOffset:
+		parameters += 2
+	case priorityPageAfter:
+		parameters += 5
 	}
+	members := priorityPageMembership(scoped, parameters)
 	cursor, offset, position := "", "\n\t\toffset $4", "p.place - $4"
 	if from == priorityPageAfter {
 		cursor, offset, position = `
@@ -223,17 +231,17 @@ func priorityPageQuery(source issueListingSource, from priorityPageFrom) string 
 	return `with recursive priority_page as materialized (
 		select m.issue_key as key, row_number() over (order by ` + priorityPageOrder + `) as place
 		from priority_members m
-		where ` + priorityPageMembers + ` and ` + priorityPageLive + cursor + `
+		where ` + members + ` and ` + priorityPageLive + cursor + `
 		order by ` + priorityPageOrder + `
 		limit $3 + 1` + offset + `
 	), priority_page_count as materialized (
 		select count(*) as total
 		from priority_members m
-		where ` + priorityPageMembers + ` and ` + priorityPageLive + `
+		where ` + members + ` and ` + priorityPageLive + `
 	), listed as (
 		select p.key, p.place, true as in_page from priority_page p where ` + position + ` <= $3
 		union all
-		select (select m.issue_key from priority_members m where ` + priorityPageMembers + ` limit 1), 0, false
+		select (select m.issue_key from priority_members m where ` + members + ` limit 1), 0, false
 		where not exists (select 1 from priority_page) and (select c.total from priority_page_count c) > 0
 	), subjects as (
 		select key from listed
@@ -247,6 +255,13 @@ func priorityPageQuery(source issueListingSource, from priorityPageFrom) string 
 `
 }
 
+func priorityPageMembership(scoped bool, parameters int) string {
+	if !scoped {
+		return priorityPageMembers
+	}
+	return priorityPageMembers + " and " + access.IssueProjectClause("m.issue_key", fmt.Sprintf("$%d", parameters+1))
+}
+
 // priorityPageMovedColumns are the two null move cells for indexed single-priority listings,
 // which never carry `?moved=true` (priorityPageKeys) and therefore need no lateral move join.
 const priorityPageMovedColumns = `null::timestamptz, null::jsonb`
@@ -258,11 +273,11 @@ const priorityPageMovedColumns = `null::timestamptz, null::jsonb`
 // other live priorities, joins all narrow per-key relations first, and joins the scanned issue
 // rows once at the end. Key joins compare in byte order so the generic plan keeps hash joins
 // rather than probing default-collation indexes per member.
-func priorityPageAllQuery(source issueListingSource) string {
+func priorityPageAllQuery(source issueListingSource, members string) string {
 	membersBase := `select m.issue_key as key, m.own, m.inherited,
 		       row_number() over (order by ` + priorityPageOrder + `) as place
 		from priority_members m
-		where ` + priorityPageMembers + ` and ` + priorityPageLive
+		where ` + members + ` and ` + priorityPageLive
 	const (
 		issuesScan = `issues_scan as materialized (
 		select ` + issueListRowColumns + `
@@ -422,11 +437,11 @@ type priorityPageShapes struct {
 	unpaged, atOffset, after string
 }
 
-func priorityPageShapesOf(source issueListingSource) priorityPageShapes {
+func priorityPageShapesOf(source issueListingSource, scoped bool) priorityPageShapes {
 	return priorityPageShapes{
-		unpaged:  priorityPageQuery(source, priorityPageAll),
-		atOffset: priorityPageQuery(source, priorityPageAtOffset),
-		after:    priorityPageQuery(source, priorityPageAfter),
+		unpaged:  priorityPageQuery(source, priorityPageAll, scoped),
+		atOffset: priorityPageQuery(source, priorityPageAtOffset, scoped),
+		after:    priorityPageQuery(source, priorityPageAfter, scoped),
 	}
 }
 
@@ -436,23 +451,10 @@ type priorityPageSources struct {
 	stored, resolved priorityPageShapes
 }
 
-var priorityPageTexts = priorityPageSources{stored: priorityPageShapesOf(listingStored), resolved: priorityPageShapesOf(listingResolved)}
-
-// Scope the indexed membership scans themselves, including their count and the empty-page row.
-// This keeps the cursor and ordering even when only some projects are visible.
-var scopedPriorityPageTexts = priorityPageSources{
-	stored: scopePriorityPageShapes(priorityPageTexts.stored), resolved: scopePriorityPageShapes(priorityPageTexts.resolved),
-}
-
-func scopePriorityPageShapes(shapes priorityPageShapes) priorityPageShapes {
-	scope := func(sql, param string) string {
-		return strings.ReplaceAll(sql, priorityPageMembers,
-			priorityPageMembers+" and "+access.IssueProjectClause("m.issue_key", param))
-	}
-	return priorityPageShapes{
-		unpaged: scope(shapes.unpaged, "$3"), atOffset: scope(shapes.atOffset, "$5"), after: scope(shapes.after, "$8"),
-	}
-}
+var (
+	priorityPageTexts       = priorityPageSources{stored: priorityPageShapesOf(listingStored, false), resolved: priorityPageShapesOf(listingResolved, false)}
+	scopedPriorityPageTexts = priorityPageSources{stored: priorityPageShapesOf(listingStored, true), resolved: priorityPageShapesOf(listingResolved, true)}
+)
 
 func (sources priorityPageSources) of(source issueListingSource) priorityPageShapes {
 	if source == listingResolved {
@@ -463,35 +465,35 @@ func (sources priorityPageSources) of(source issueListingSource) priorityPageSha
 
 // priorityPageStatement is the text and the arguments of a listing of one priority's issues,
 // open ones alone where open, read from source: the complete listing where page is nil.
-func priorityPageStatement(source issueListingSource, priority string, open bool, page *issuePage) (string, []any) {
+func priorityPageStatement(viewer model.Viewer, source issueListingSource, priority string, open bool, page *issuePage) (string, []any) {
 	texts := priorityPageTexts.of(source)
-	if page == nil {
-		return texts.unpaged, []any{priority, open}
+	scoped := needsProjectFilter(viewer)
+	if scoped {
+		texts = scopedPriorityPageTexts.of(source)
 	}
-	arguments := []any{priority, open, page.limit}
-	if after := page.after; after != nil {
-		return texts.after, append(arguments, after.Status, after.Rank, after.CreatedAt, after.Key)
+	text := texts.unpaged
+	arguments := []any{priority, open}
+	if page != nil {
+		arguments = append(arguments, page.limit)
+		if after := page.after; after != nil {
+			text = texts.after
+			arguments = append(arguments, after.Status, after.Rank, after.CreatedAt, after.Key)
+		} else {
+			text = texts.atOffset
+			arguments = append(arguments, page.offset)
+		}
 	}
-	return texts.atOffset, append(arguments, page.offset)
+	if scoped {
+		arguments = append(arguments, access.VisibilityArgument(viewer))
+	}
+	return text, arguments
 }
 
 // readPriorityPage reads the complete listing or page of one priority's issues, finished as
 // every listing is (finishIssueListing). Both API versions use the same statement and scan,
 // and write their own envelope. A refusal is written here and answers ok false.
 func (s *server) readPriorityPage(w http.ResponseWriter, r *http.Request, viewer model.Viewer, source issueListingSource, priority string, open bool, page *issuePage) (issues []model.IssueSummary, total int, more, ok bool) {
-	text, arguments := priorityPageStatement(source, priority, open, page)
-	if !viewer.All && (!viewer.Open || viewer.AnyPrivate) {
-		texts := scopedPriorityPageTexts.of(source)
-		switch {
-		case page == nil:
-			text = texts.unpaged
-		case page.after != nil:
-			text = texts.after
-		default:
-			text = texts.atOffset
-		}
-		arguments = append(arguments, access.VisibilityArgument(viewer))
-	}
+	text, arguments := priorityPageStatement(viewer, source, priority, open, page)
 	issues, total, more, err := s.scanPriorityPage(r.Context(), text, arguments, page)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

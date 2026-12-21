@@ -38,8 +38,7 @@ const (
 )
 
 var (
-	// rankListingsV1 are /api/v1's texts in the one board order, by scope: each scope before
-	// rankScopeProjects, since /api/v1 names one project at most.
+	// rankListingsV1 serves unrestricted or single-project reads. Scoped reads use a project array.
 	rankListingsV1 = [rankScopeProjects]rankListingTexts{
 		rankScopeAll:        rankListingTextsOf(false, rankArmAllV1, issuelist.Terms(issuelist.Keys{Sort: issuelist.SortRank}), true),
 		rankScopeOneProject: rankListingTextsOf(false, rankArmOne, issuelist.Terms(issuelist.Keys{Sort: issuelist.SortRank}), true),

@@ -179,7 +179,7 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 	g.p0Heard = nil
 	sent := 0
 	switch {
-	case g.views[spec.sharedKey()] != view:
+	case g.views[spec.key] != view:
 		// Every sub left while it read, and the generation stopped if they were the last.
 	case refused:
 		view.body, view.expiry, view.seq = nil, time.Time{}, read.seq
@@ -487,7 +487,7 @@ func (h *deliveryHub) expire(g *hubGeneration, view *deliveryView) {
 	view.computing = false
 	sent := 0
 	switch {
-	case g.views[spec.sharedKey()] != view:
+	case g.views[spec.key] != view:
 	case err != nil:
 		slog.Error("dispatch: delivery live expiry could not encode its body", "view", spec.kind, "error", err)
 		view.expiry = time.Time{}

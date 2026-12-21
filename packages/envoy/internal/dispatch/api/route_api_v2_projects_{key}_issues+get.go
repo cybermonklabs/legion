@@ -9,7 +9,8 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/projects/{key}/issues", Auth: authAny, Versions: onlyV2,
-		Read: declaredRead("GET /api/v1/issues"),
+		Read:                declaredRead("GET /api/v1/issues"),
+		RequiresSeenProject: true,
 		Description: "List one project's issues, filtered: the rows GET /api/v2/issues?project={key} answers for the " +
 			"same filters. " + issueListText + " A project that does not exist or that the caller cannot see answers 404 PROJECT_NOT_FOUND before filters are checked.",
 		Handler:  s.listProjectIssuesV2,

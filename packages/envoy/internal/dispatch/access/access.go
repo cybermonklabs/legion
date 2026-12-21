@@ -594,6 +594,17 @@ func ResolvesAlike(a, b model.Actor) bool {
 		slices.Equal(a.Credential.Projects, b.Credential.Projects) && (a.Credential.Session == "") == (b.Credential.Session == "")
 }
 
+// ResolutionKey partitions cached reads by the credential inputs Resolve uses. Equal keys
+// have the same access inputs; cached readers must still resolve current project access.
+func ResolutionKey(actor model.Actor) string {
+	var viewer model.Viewer
+	args, err := resolveArgs(actor, &viewer)
+	if err != nil {
+		return "unresolved"
+	}
+	return fmt.Sprintf("%q:%q:%t:%t:%q", viewer.Person, viewer.Session, args[1], args[2], actor.Credential.Projects)
+}
+
 // RecordedViewer answers what the person a stored row records as its author may see now, in one
 // read of VisibleProjectsSQL: the person a user author names, or a session author's owner, read as
 // that person at a browser (their member kind and every project access names them on, restricted

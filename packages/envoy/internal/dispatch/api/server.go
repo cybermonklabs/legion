@@ -1453,7 +1453,7 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// refused 400 QUERY_KEY_UNKNOWN before any lookup or write (R4).
 		handler = s.readV2Query(decoder, handler)
 	}
-	if route.Method == http.MethodGet && route.Pattern == "/api/v2/projects/{key}/issues" {
+	if route.RequiresSeenProject {
 		handler = s.withinSeenProjectIssueList(handler)
 	}
 	if len(route.OAuthScopes) > 0 {

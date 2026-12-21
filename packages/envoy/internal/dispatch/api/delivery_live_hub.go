@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"net/url"
 	"strconv"
@@ -12,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -69,23 +69,8 @@ func (h *deliveryHub) Subscribe(conn deliveryLiveConn, frame deliverySubscriptio
 		conn.Send(*refusal)
 		return false
 	}
-	if spec.kind == legionIssueView {
-		if frame.caller.Credential == nil {
-			conn.Send(liveRefusal(frame.Sub, "ISSUE_NOT_FOUND", "no issue "+spec.issue))
-			return false
-		}
-		ctx := poolguard.WithTransactionTracking(h.lifetime)
-		reads, err := h.server.callerReadsIssue(ctx, frame.caller, spec.issue)
-		if err != nil {
-			conn.Send(liveRefusal(frame.Sub, "INTERNAL", "could not read the issue"))
-			return false
-		}
-		if !reads {
-			conn.Send(liveRefusal(frame.Sub, "ISSUE_NOT_FOUND", "no issue "+spec.issue))
-			return false
-		}
-		spec.caller = frame.caller
-		spec.scopedKey = legionIssueViewKey(spec.key, frame.caller)
+	if spec.kind == legionIssueView && !h.admitLegionIssue(conn, frame, &spec) {
+		return false
 	}
 	var held *DeliveryLiveRevs
 	if frame.Resume != nil {
@@ -127,10 +112,10 @@ func (h *deliveryHub) Subscribe(conn deliveryLiveConn, frame deliverySubscriptio
 		// conn keeps a sub, so the generation runs on.
 		g.leaveLocked(replaced)
 	}
-	view := g.views[spec.sharedKey()]
+	view := g.views[spec.key]
 	if view == nil {
 		view = &deliveryView{spec: spec, subs: map[*deliverySub]struct{}{}}
-		g.views[spec.sharedKey()] = view
+		g.views[spec.key] = view
 	}
 	sub := &deliverySub{id: frame.Sub, conn: conn, view: view, needsSnapshot: held == nil, needsVerdict: true}
 	if held != nil {
@@ -146,6 +131,27 @@ func (h *deliveryHub) Subscribe(conn deliveryLiveConn, frame deliverySubscriptio
 	default:
 		h.markDirtyLocked(g, view, now, deliveryCauseSubscribe)
 	}
+	return true
+}
+
+// admitLegionIssue checks current sight before Subscribe can reuse a cached answer.
+func (h *deliveryHub) admitLegionIssue(conn deliveryLiveConn, frame deliverySubscription, spec *deliveryLiveSpec) bool {
+	reads := false
+	if frame.caller.Credential != nil {
+		ctx := poolguard.WithTransactionTracking(h.lifetime)
+		var err error
+		reads, err = h.server.callerReadsIssue(ctx, frame.caller, spec.issue)
+		if err != nil {
+			conn.Send(liveRefusal(frame.Sub, "INTERNAL", "could not read the issue"))
+			return false
+		}
+	}
+	if !reads {
+		conn.Send(liveRefusal(frame.Sub, "ISSUE_NOT_FOUND", "no issue "+spec.issue))
+		return false
+	}
+	spec.caller = frame.caller
+	spec.key += "\x00" + access.ResolutionKey(frame.caller)
 	return true
 }
 
@@ -196,7 +202,7 @@ func (h *deliveryHub) dropLocked(conn deliveryLiveConn, id string) {
 // leaveLocked takes sub out of its view, and drops the view it leaves without a sub.
 func (g *hubGeneration) leaveLocked(sub *deliverySub) {
 	delete(sub.view.subs, sub)
-	if key := sub.view.spec.sharedKey(); len(sub.view.subs) == 0 && g.views[key] == sub.view {
+	if key := sub.view.spec.key; len(sub.view.subs) == 0 && g.views[key] == sub.view {
 		delete(g.views, key)
 	}
 }
@@ -418,28 +424,9 @@ type deliveryLiveSpec struct {
 	project string
 	// issue is the issue a legion_issue view shows (DeliveryLiveView.Issue), which a write of one
 	// of its runs marks (dirtyLegionIssue); every other kind names none.
-	issue     string
-	key       string
-	caller    model.Actor
-	scopedKey string
-}
-
-func (s deliveryLiveSpec) sharedKey() string {
-	if s.scopedKey != "" {
-		return s.scopedKey
-	}
-	return s.key
-}
-
-// An issue's retained view is shared only by callers with the same access inputs. The
-// recompute checks current access again, so removing access stops later updates.
-func legionIssueViewKey(key string, actor model.Actor) string {
-	var owner string
-	if actor.Owner != nil {
-		owner = *actor.Owner
-	}
-	return fmt.Sprintf("%s\x00%q:%q:%q:%t:%t:%q", key, actor.Kind, actor.ID, owner,
-		actor.Act != nil, actor.Credential.Session != "", actor.Credential.Projects)
+	issue  string
+	key    string
+	caller model.Actor
 }
 
 // deliveryFreshnessHeard is the freshness row as the hub last heard it, and the population's
