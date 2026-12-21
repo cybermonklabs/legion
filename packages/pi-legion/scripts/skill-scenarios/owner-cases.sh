@@ -76,9 +76,9 @@ owner_cases_inputs() {
 # commit, starts the owner's session in it (`rig.sh owner-cases-session`), and writes case.json
 # and captured-reads.json once that session ends. It gives owner-cases-run.ts the label's feature
 # record, $P/features.json, as SKILL_SCENARIOS_LABEL_FEATURES, and the original source head's,
-# SKILL_SCENARIOS_SOURCE_FEATURES, which scored-job.sh sets: a control's run without it is refused,
-# and a head run without it takes head's own. A failure prints its own reason, which this leaves the
-# last line that names one (owner-cases-run.ts's header).
+# SKILL_SCENARIOS_SOURCE_FEATURES, the record `rig.sh source-features` writes: a control's run
+# without it is refused, and a head run without it takes head's own. A failure prints its own
+# reason, which this leaves the last line that names one (owner-cases-run.ts's header).
 run_owner_cases() {
   local name=$1 run_case=$2 kase arm family entry guidance bundle status=0 source=${SKILL_SCENARIOS_SOURCE_FEATURES:-}
   require_label_texts "$co" "$3"
@@ -145,7 +145,7 @@ cmd_owner_cases_session() {
     on_exit owner_cases_replay_stop
   else
     # The owner's service logs go where cmd_run put them, outside the run's writable tree
-    # (run_logs_dir), which store_scored_run packs and scored-job.sh's rig_error_tails reads.
+    # (run_logs_dir), which store_scored_run packs.
     evidence=$(run_logs_dir "$R")
     on_exit stop_run
   fi
@@ -424,7 +424,9 @@ owner_cases_world() {
 # owner_cases_task ANSWER writes $R/task.txt, the record of the owner's task as given: the publish
 # of the catch-up of the owner's world answer ANSWER as the owner receives it, the message of the
 # one publish of the label's launch answer ($R/texts/launch-answer.json) under the outbox key of
-# that notice's row (`legion-outbox:<row>`, as the daemon keys each publish of a notice row), a
+# that notice's row (`legion-outbox:<row>`, as the rig's launch keys each publish of a notice row:
+# it runs no store whose row has a created_at, so its keys are the form of a release before, which
+# the daemon still reads), a
 # blank line, then the notice's payload, compact (`jq -c`), so two runs of one record write the
 # same bytes. A launch answer that holds other than one such publish is a rig error that names it.
 owner_cases_task() {

@@ -49,9 +49,6 @@ func whoMakers() []whoMaker {
 	smoke := dispatch.Actor{Kind: "user", ID: "smoke"}
 	return []whoMaker{
 		{name: "a person", actor: smoke, kind: new("person"), person: true},
-		// A person through a session is Dispatch's `act` beside the person's own actor, which the
-		// daemon's actor does not keep: the rule reads the person.
-		{name: "a person through a session", actor: smoke, kind: new("person"), person: true},
 		{name: "a person with no kind key", actor: smoke, person: true},
 		{name: "a carry of a person's approval", actor: smoke, kind: new("person"), carries: new(1), person: true},
 		{name: "a session", actor: dispatch.Actor{Kind: "session", ID: "session-architect"}, kind: new("person")},
