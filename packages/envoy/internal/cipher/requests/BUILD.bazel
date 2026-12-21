@@ -280,8 +280,10 @@ go_test(
     ],
 )
 
-# ONE_WRITER, on requests_test's binary (shared), with every file of packages/envoy, the .sh files
-# among them: the one requests target a change to any of them reruns. It reads no database.
+# ONE_WRITER, on requests_test's binary (shared): its scan walks packages/envoy from its runfiles and
+# reads every non-test .go file and every .sh file there (one_writer_test.go's writersUnder), so its
+# data is those two kinds of packages/envoy and a change to any other file leaves it cached. It reads
+# no database.
 # keep
 go_test_part(
     name = "requests_one_writer_test",
@@ -290,7 +292,10 @@ go_test_part(
         "-test.run",
         anchored(ONE_WRITER),
     ],
-    data = ["//packages/envoy:tree"],
+    data = [
+        "//packages/envoy:go_source_tree",
+        "//packages/envoy:shell_script_tree",
+    ],
     deadline = 600,
     services = [],
     shared = True,

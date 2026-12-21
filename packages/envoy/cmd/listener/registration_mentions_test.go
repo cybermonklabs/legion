@@ -168,8 +168,8 @@ var repairMentions = []repairMention{
 // It runs both mention searches, the phrase on one line and the phrase wrapped across a // line
 // break, over the non-test Go files of cmd/listener, internal/session, internal/store and
 // internal/bus in the module directory above this package's. Under Bazel that is the target's
-// runfiles, which hold only the files its data declares (//packages/envoy:tree), so it reads no
-// file of the checkout the target does not declare. It keys each
+// runfiles, which hold only the files its data declares (those four packages' go_files), so it
+// reads no file of the checkout the target does not declare. It keys each
 // mention as repairMention does, by its file, the declaration that encloses it (a function,
 // Type.Method, a type, Type.Field, or a const or var) and its sentence: the comment's lines with
 // the comment markers taken off, joined and with their runs of white space made one space, cut at

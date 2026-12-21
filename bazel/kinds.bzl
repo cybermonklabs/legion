@@ -22,4 +22,7 @@ KINDS = {
     "go_test_source": struct(name_suffixes = ["_test.go"]),
     "operating_limits": struct(names = ["operating_limits.go"]),
     "typescript_source": struct(name_suffixes = [".ts", ".tsx"]),
+
+    # The requests package's one-writer scan of Envoy's .go and .sh files.
+    "shell_script": struct(name_suffixes = [".sh"]),
 }
