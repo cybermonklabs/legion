@@ -799,7 +799,7 @@ func ciAnswerOf(check displaymodel.CheckBlock, name string, head delivery.Newest
 		return ciUnconcluded(check, name, &head, model.CIStateNoResult, ciCaseAbsent,
 			fmt.Sprintf("No CI run named %s is on %s.", name, at), words), nil
 	case ciOKProvesNothing(run):
-		return ciUnconcluded(check, name, &head, model.CIStateNoResult, ciCaseAbsent, ciOKUntestedDetail(run, at), words), nil
+		return ciUnconcluded(check, name, &head, model.CIStateNoResult, ciCaseAbsent, ciOKProvesNothingDetail(run, at), words), nil
 	case run.status != ciRunCompleted:
 		return ciUnconcluded(check, name, &head, model.CIStateNoResult, ciCaseNotCompleted,
 			fmt.Sprintf("CI run %s is %s at %s, and has not concluded.", run.name, run.status, at), words), nil
@@ -855,14 +855,14 @@ func ciOKRunProvesNothing(name string, started time.Time) bool {
 	return contracts.NamesCIOK(name) && !contracts.CIOKRunProves(started)
 }
 
-// ciOKUntestedDetail is the detail of a run of ci-ok's at at that proves nothing
+// ciOKProvesNothingDetail is the detail of a run of ci-ok's at at that proves nothing
 // (ciOKProvesNothing).
-func ciOKUntestedDetail(run *ciRun, at string) string {
+func ciOKProvesNothingDetail(run *ciRun, at string) string {
 	if run.startedAt.IsZero() {
-		return fmt.Sprintf("CI run %s at %s holds no start, so nothing shows it started before %s, from when a pull request's run of ci.yaml tests nothing: it proves no check.",
+		return fmt.Sprintf("CI run %s at %s holds no start, so nothing shows it started before %s, from when ci-ok proves no check: a check names the job or the test target that proves it, and ci-ok, which judges every job of its run, names neither.",
 			run.name, at, ciOKEvidenceEndText)
 	}
-	return fmt.Sprintf("CI run %s at %s started at %s, at or after %s, from when a pull request's run of ci.yaml tests nothing: it proves no check.",
+	return fmt.Sprintf("CI run %s at %s started at %s, at or after %s, from when ci-ok proves no check: a check names the job or the test target that proves it, and ci-ok, which judges every job of its run, names neither.",
 		run.name, at, run.startedAt.UTC().Format(time.RFC3339), ciOKEvidenceEndText)
 }
 
