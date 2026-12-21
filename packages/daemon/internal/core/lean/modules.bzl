@@ -1608,7 +1608,6 @@ MODULES = {
     ],
     "Cores.Workflow.TestingFrame": [
         "Cores.Workflow.Rows.Frame",
-        "Cores.Workflow.TestingRules",
     ],
     "Cores.Workflow.TestingRules": [
         "Cores.Workflow.Step",

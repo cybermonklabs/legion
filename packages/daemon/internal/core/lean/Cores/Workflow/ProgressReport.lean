@@ -164,14 +164,14 @@ theorem testingKeeps_of (parts : Parts) (P : List (String × Int64)) (st : Stepp
     rw [hE]
     exact h.frame (by constructor <;> rfl) (ProgressEntry.grows_of_eq rfl rfl)
   movedAt := fun _ _ h => h.frame (by constructor <;> rfl) (ProgressEntry.grows_of_eq rfl rfl)
-  moveOn := fun q c n w hq hW h => by
-    have hlt := TestingFrame.waits_lt hW
-    obtain ⟨hok, hrun, -⟩ := hW
+  moveOn := fun q c n w hq hS _ h => by
+    have hlt := TestingFrame.standing_lt hS
+    obtain ⟨hok, hrun, -⟩ := TestingFrame.standingTester_ok hS
     rw [← hq] at hlt hok hrun
     exact parts.moveOn P q ti c n w h hlt hrun hok
-  returnWork := fun q rt c reason n w hq hW hr h => by
-    have hlt := TestingFrame.waits_lt hW
-    obtain ⟨hok, hrun, -⟩ := hW
+  returnWork := fun q rt c reason n w hq hS _ hr h => by
+    have hlt := TestingFrame.standing_lt hS
+    obtain ⟨hok, hrun, -⟩ := TestingFrame.standingTester_ok hS
     rw [← hq] at hlt hok hrun
     exact parts.returnWork P q ti rt c reason n w h hlt hrun hok
       (fun hp => stepAt_before hok hp (returnRefusal_lt _ _ _ _ _ (hr hp)))
