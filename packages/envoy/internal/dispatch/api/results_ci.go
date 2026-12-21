@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -716,15 +717,17 @@ func ciUnreadDetail(head delivery.NewestHead, err error) string {
 		head.Repo, head.HeadSHA, gitHubErrorText(err)), ciUnreadDetailRunes)
 }
 
-// gitHubErrorText is the text of err, a GitHub read's error. Where GitHub refused the read
-// (githubapp.StatusError) or rate-limited it (githubapp.RateLimitError), the body the error's
-// text ends with, as githubapp.ShownBody shows it, is replaced by the `message` GitHub writes in
-// the JSON it refuses a request with, read from the whole body, and left out where the body holds
-// none (withGitHubMessage). Any other error keeps its text.
+// gitHubErrorText uses GitHub's message from a structured refusal rather than showing its JSON.
+// An ordinary refusal may instead carry a gateway page, whose bounded excerpt and size are the
+// only detail GitHub returned.
 func gitHubErrorText(err error) string {
 	var refused *githubapp.StatusError
 	if errors.As(err, &refused) {
-		return withGitHubMessage(err.Error(), githubapp.ShownBody(refused.Body), refused.Message())
+		message := refused.Message()
+		if message == "" && !json.Valid([]byte(refused.Body)) {
+			return err.Error()
+		}
+		return withGitHubMessage(err.Error(), githubapp.ShownBody(refused.Body), message)
 	}
 	if limited, ok := githubapp.AsRateLimit(err); ok {
 		return withGitHubMessage(err.Error(), githubapp.ShownBody(limited.Body), limited.Message())
