@@ -3555,8 +3555,8 @@ func RetryOfStoppedTask(issue, task, reason string) *Refusal {
 }
 
 // RetryOfPlanSinksHold is the refusal of the operator's restart of a role (RestartPhase, which
-// api's claim retry sends where it read the issue unheld) once the issue is held for the tasks of
-// its plan that no task needs (record.HoldPlanSinks): code is record.PlanSinksHeldCode and words
+// api's claim retry sends where it read the issue unheld) once the issue is held for its plan's
+// unrecorded needs (record.HoldPlanSinks): code is record.PlanSinksHeldCode and words
 // are the hold's own (record.PlanSinksWords), the words its architect was told and its agents'
 // completions are refused with, which name the version that ends the hold, and then that the call
 // changed nothing and that only that version ends the hold (record.PlanSinksArchitectCallInstruction).

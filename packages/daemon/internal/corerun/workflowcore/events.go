@@ -54,8 +54,8 @@ func (e Events) PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task str
 	return heldApply(result, fmt.Sprintf("apply the pull request event of %s#%d to %s", pr.Repo, pr.Number, issue))
 }
 
-// heldApply is the error of an apply the core refused for the hold of its issue's plan's tasks that
-// no task needs (corerun.Result.Held, Core.Load), and nil for an apply it took: what did that
+// heldApply is the error of an apply the core refused for the hold of its issue's plan's unrecorded
+// needs (corerun.Result.Held, Core.Load), and nil for an apply it took: what did that
 // apply names it, and its caller answers it or reads it with errors.Is against
 // corerun.ErrSubjectHeld. No caller of an apply takes a held result for a taken one: the core
 // applied nothing and spent no key, so work finished on it is work lost. The delivery of an owe,

@@ -335,8 +335,8 @@ func (runs *factRuns) handsOffAt(issue, task string, place record.TaskPlace) boo
 // entry, the fact already left, which would otherwise stand as the start's own live start. The
 // hand-off rides on ctx to the start the core owes at once (givenStartKey, StartHandedStep). A start
 // that waits for its agent, and one the core made nothing of, which is no start any more, each log
-// a line naming the step and its agent. A start of an issue the core holds for its plan's tasks that
-// no task needs is deferred to the version that ends the hold (endSinksHold) and logs its own line
+// a line naming the step and its agent. A start of an issue the core holds for its plan's
+// unrecorded needs is deferred to the version that ends the hold (endSinksHold) and logs its own line
 // (sinksDeferredStartLine). Once it holds no start of an issue, the parts of its moves that read
 // their starts run (afterStarts), in the order the fact held them, and a start one of them makes is
 // given in turn.
@@ -365,7 +365,7 @@ func (e *Engine) giveStarts(ctx context.Context, tx pgx.Tx, runs *factRuns, issu
 			h.begun.StartReason, h.begun)
 		args := []any{"issue", h.issue, "tree", h.tree, "task", h.task, "place", placeWords(h.place), "role", h.role, "agent", h.agents.name()}
 		if errors.Is(err, corerun.ErrSubjectHeld) {
-			// The issue is held for its plan's tasks that no task needs, and the core steps none of
+			// The issue is held for its plan's unrecorded needs, and the core steps none of
 			// its work: the fact is applied and the task's move written, and the start is deferred,
 			// never failed and never lost. The version that ends the hold starts each task that
 			// then stands at a step with no run (endSinksHold). An agent's own call on such an
@@ -512,7 +512,7 @@ func (e *Engine) settleStart(ctx context.Context, tx pgx.Tx, issue, task string,
 }
 
 // pastTheSinksHold is nil for the error of a core event the core refused because it holds the
-// issue for its plan's tasks that no task needs (corerun.ErrSubjectHeld, the core's Load): the
+// issue for its plan's unrecorded needs (corerun.ErrSubjectHeld, the core's Load): the
 // hold's work is that the core steps nothing of such an issue, and nothing of these events is lost
 // to it, since the record keeps what they carry and the next load reads it again — the runs the
 // settle would end, the agents it would hand on, the pull request rows the fact wrote. The fact

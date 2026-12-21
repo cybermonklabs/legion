@@ -87,8 +87,8 @@ func (e *Engine) closeRoot(ctx context.Context, tx pgx.Tx, fact intake.CloseRoot
 
 // CloseRootRefusal is the refusal the root architect's close_root fact meets as the daemon records
 // its root now, nil where the close is taken, and nil for an issue it does not record: the fences
-// every architect's request meets (requestRefusal), then the hold of a root for its plan's tasks
-// that no task needs (sinksHeldCall), as the fact meets them in the same order (Engine.apply), then
+// every architect's request meets (requestRefusal), then the hold of a root for its plan's
+// unrecorded needs (sinksHeldCall), as the fact meets them in the same order (Engine.apply), then
 // every refusal of closeRoot, read and never written, so the close_root route judges a close in a
 // read-only transaction before it writes anything in Dispatch, and the fact judges it again in its
 // own. So a root so held is answered PLAN_SINKS_HELD before its branches are read (api's

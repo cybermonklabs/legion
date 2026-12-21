@@ -32,10 +32,10 @@ import (
 // reads them back once the fact is taken (record.Store.PlanAdded), for a give of the version in
 // force as for its first, so a give again is answered what the first was.
 //
-// A version written over a plan that held its recorded issue for its tasks that no task needs
-// (record.HoldPlanSinks) ends that hold before the write starts anything (endSinksHold): intake
-// holds the version to one such task, and a held issue is judged as any other, so its architect's
-// version is never refused for the hold.
+// A version written over a plan that held its recorded issue for its unrecorded needs
+// (record.HoldPlanSinks) ends that hold before the write starts anything (endSinksHold): every
+// version intake takes records the needs of a plan of two or more tasks, and a held issue is judged
+// as any other, so its architect's version is never refused for the hold.
 //
 // Apply judged the plan already on the record as the fact reads it, since the route read the
 // record, or Dispatch, before the fact lock (requestRefusal): a giver that owns the issue no

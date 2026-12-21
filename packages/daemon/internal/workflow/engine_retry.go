@@ -91,7 +91,7 @@ func (e *Engine) releaseHeldRoot(ctx context.Context, tx pgx.Tx, issue record.Is
 		return err
 	}
 	if sinks, held := record.SinksHold(released, stored); held {
-		// A root held for its plan's tasks that no task needs keeps that hold: no task of such a
+		// A root held for its plan's unrecorded needs keeps that hold: no task of such a
 		// plan merges, nothing of it starts again here, and the one thing that ends it is the
 		// version its architect registers (record.PlanSinksWords). The observation is kept, as a
 		// todo on a root held before its retro keeps it, and the record's own status goes back over
@@ -331,7 +331,7 @@ func (e *Engine) stepMovedRefusal(ctx context.Context, tx pgx.Tx, s TaskScope, r
 // role. A restart that asks for a new session (`--fresh-session`) says so on the start it
 // queues, so the claim forgets its recorded session in the retry that start makes and no refusal
 // above can leave a session discarded for a restart that never happened. An issue held for its
-// plan's tasks that no task needs is refused PLAN_SINKS_HELD with the hold's words before any scope
+// plan's unrecorded needs is refused PLAN_SINKS_HELD with the hold's words before any scope
 // is read (record.SinksHold, intake.RetryOfPlanSinksHold), whatever role is named; any other issue
 // its plan holds is refused as the architect's retry is (planHoldRefusal). The phase is that of
 // the step the restart's claim runs (scopeOfRole: the claim's step, else the step the role runs),
@@ -345,7 +345,7 @@ func (e *Engine) restartPhase(ctx context.Context, tx pgx.Tx, fact intake.Restar
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
-	// An issue held for its plan's tasks that no task needs is answered by that hold before any
+	// An issue held for its plan's unrecorded needs is answered by that hold before any
 	// scope is read: no task of such a plan merges, so the scope of a role that runs no step of it,
 	// read on the task that stands where the issue stands, has no task to fall back on
 	// (mergingScopeOn), and a restart of any role of it would start work the core steps nothing of.

@@ -71,7 +71,7 @@ import (
 // force defines or of a role the plan defines on a model the deployment no longer lists
 // (stopLostRoles), comes next, so the resume finds each of those issues held, or waiting where no
 // role works, on a person or on its children, and starts no such role. The hold of each issue not
-// at done whose plan has other than one task that no task needs follows (holdSinksAtBoot), so the
+// at done whose plan of two or more tasks records no needs follows (holdSinksAtBoot), so the
 // resume starts no role of one either, and its line counts it. Then each start the engine
 // refused because the deployment no longer defined its step's role or model starts where this
 // boot's deployment defines the role or lists the model again (handBackRefusedStarts); a start

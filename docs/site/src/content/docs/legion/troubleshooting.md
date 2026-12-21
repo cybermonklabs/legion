@@ -1091,8 +1091,8 @@ failed with no earlier step of the type implementation to take its work back, wh
 task) or `children` (a parent waits, after its last step passed, for the issues beneath it, the roots that
 rest on its approval or its open Dispatch children, and the refusal names which) is no failure,
 and a retry of it is refused with `TASK_STOPPED` or `HELD_FOR_CHILDREN`. A hold whose `holdReason`
-is `plan-sinks` is no failure either: the issue's plan has other than one task that no task needs,
-and only a later version of the plan ends it (see `PLAN_SINKS_HELD` under the refused completions
+is `plan-sinks` is no failure either: the issue's plan has two or more tasks and records no needs
+for any of them, and only a later version of the plan ends it (see `PLAN_SINKS_HELD` under the refused completions
 below). A root's
 architect that failed (`architect.state` is `failed` on the root) leaves nobody to act on the
 notices that come to it, and the controller is woken. Unless the root's `phase` is `done`, the
@@ -2442,44 +2442,43 @@ These arrive as messages on the Dispatch issue:
   queued for the phase the issue has left, so the daemon drops it unsent and owes the claim
   none.
 - **A worker's completion refused `PLAN_SINKS_HELD`, and the issue held with `holdReason:
-  plan-sinks`.** The issue's plan has more or fewer than one task that no task needs. Intake
-  refuses such a plan and no writer of a plan stores one, but nothing checks stored plan rows
-  again, so rows that hold one anyway (a fault, or rows written by hand) would run, and no task of
-  it would merge. This release takes an issue's merge only from the one such task. Until the
-  issue's change merges, the daemon holds it (at its boot, when it loads the issue, and when a
-  first step or a re-admission carries the plan) and steps none of its work. It logs `workflow:
-  this release holds an issue whose plan has other than one task that no task needs` once when the
-  hold begins, naming the issue and the plan's version, and `workflow: a completion of an issue
-  held for its plan's tasks that no task needs is refused` once for each
-  refused completion. The architect is told once, in a `held` notice that names the version and
-  the version that ends the hold: one that keeps every task with the steps and the needs Legion
-  stored for it, which the notice lists, even where the plan's document names other needs, and
-  adds one task that needs every task that no task needs. A later version can change only the text
-  of a task that has started, so a version that gives one of them other needs is refused. Each
+  plan-sinks`.** The issue's plan has two or more tasks and records no needs for any of them: a
+  plan whose needs were never recorded, as Legion stored plans before it recorded task needs
+  (legion-v26.9.0). Every task of such a plan is needed by no task, and this release takes an
+  issue's merge only from the one such task, so no task of it would merge. A plan whose needs are
+  recorded is not held, whatever number of its tasks no task needs. Until the issue's change
+  merges, the daemon holds it (at its boot, when it loads the issue, and when a first step or a
+  re-admission carries the plan) and steps none of its work. It logs `workflow: this release holds
+  an issue whose plan of two or more tasks records no needs` once when the hold begins, naming the
+  issue and the plan's version, and `workflow: a completion of an issue held for its plan's
+  unrecorded needs is refused` once for each refused completion. The architect is told once, in a
+  `held` notice that names the version and the version that ends the hold: one that keeps every
+  task with its steps and no needs, which the notice lists, even where the plan's document names
+  needs for them, and adds one task that needs every task. A later version can change only the
+  text of a task that has started, so a version that gives one of them needs is refused. Each
   completion the issue's agents send is refused unspent, and the refusal tells the worker, in the
   words the `legion` tool's description gives for the code
   (`packages/contracts/fixtures/daemon-api/plan-sinks-held.json` holds the two equal), not to give
   up: keep the work, end the turn, and send the same completion again once the architect has
   registered the new version. An issue in verifying or at done is not held, and neither is an
-  issue at its merge where one task that no task needs stands at its merge and every other is
-  done: that task's merged pull request is the issue's merge. Where two such tasks stand at their
-  merges, or one there while another has work, the issue is held at merging and no merger starts;
-  a person's merge of one of those pull requests on GitHub moves that task alone on, done at its
-  merge, and the issue stays held, its notice standing, until the version that ends the hold.
-  Every other call of an agent that moves the issue's work or records an act of it (a move back,
-  a sign-off, a retro report, a stop of a task, a report or withdrawal of a defect, a close of a
-  root, a declared wait, the architect's retry or escalation and an operator's `legion claims
-  retry`) is refused the same way, 409 `PLAN_SINKS_HELD` with the hold's words, then told that the
-  call changed nothing and that sending it again changes nothing while the hold stands (a worker to
-  keep its work and wait, the architect to register the version first; only a completion is told
-  to send itself again), and logs `workflow: a call of an agent on an issue held for its plan's
-  tasks that no task needs is refused` once for each call. A person's todo on such a root is taken
-  and keeps the hold. A
-  GitHub, Dispatch or daemon fact whose move would start a step of the held issue (a merge, a
-  review, a join's end) is applied, and the start waits: the daemon logs `workflow: a start of an
-  issue held for its plan's tasks that no task needs waits for the version that ends the hold`,
-  and the version that ends the hold starts each task it leaves standing at a step with no run,
-  logging `workflow: the version that ends the hold of its issue starts a task that stood at a
+  issue at its merge where one task stands at its merge and every other is done: that task's
+  merged pull request is the issue's merge. Where two tasks stand at their merges, or one there
+  while another has work, the issue is held at merging and no merger starts; a person's merge of
+  one of those pull requests on GitHub moves that task alone on, done at its merge, and the issue
+  stays held, its notice standing, until the version that ends the hold. Every other call of an
+  agent that moves the issue's work or records an act of it (a move back, a sign-off, a retro
+  report, a stop of a task, a report or withdrawal of a defect, a close of a root, a declared
+  wait, the architect's retry or escalation and an operator's `legion claims retry`) is refused
+  the same way, 409 `PLAN_SINKS_HELD` with the hold's words, then told that the call changed
+  nothing and that sending it again changes nothing while the hold stands (a worker to keep its
+  work and wait, the architect to register the version first; only a completion is told to send
+  itself again), and logs `workflow: a call of an agent on an issue held for its plan's unrecorded
+  needs is refused` once for each call. A person's todo on such a root is taken and keeps the
+  hold. A GitHub, Dispatch or daemon fact whose move would start a step of the held issue (a
+  merge, a review, a join's end) is applied, and the start waits: the daemon logs `workflow: a
+  start of an issue held for its plan's unrecorded needs waits for the version that ends the
+  hold`, and the version that ends the hold starts each task it leaves standing at a step with no
+  run, logging `workflow: the version that ends the hold of its issue starts a task that stood at a
   step with no run`.
 
 The per-issue read, merge-state ladder, base's batch and conflict confirm follow a newer open

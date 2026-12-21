@@ -361,7 +361,7 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 	if refusal, err := e.requestRefusal(ctx, tx, fact); err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal, Unspent: refusal != nil}, err
 	}
-	// An agent's call on an issue held for its plan's tasks that no task needs is refused before
+	// An agent's call on an issue held for its plan's unrecorded needs is refused before
 	// any handler writes (sinksHeldCall), unspent, so the same call is judged again once the version
 	// that ends the hold is registered.
 	if refusal, err := e.sinksHeldCall(ctx, tx, fact); err != nil || refusal != nil {

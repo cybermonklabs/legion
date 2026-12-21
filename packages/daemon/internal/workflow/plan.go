@@ -433,7 +433,7 @@ func (e *Engine) rateRetro(ctx context.Context, tx pgx.Tx, s TaskScope, rating r
 // before its first step), and the parent's retro starts once nothing holds it (StartHeldRetro). A
 // run with no plan rows holds no task, so no plan holds it.
 //
-// The hold of an issue for its plan's tasks that no task needs (record.HoldPlanSinks) is not one:
+// The hold of an issue for its plan's unrecorded needs (record.HoldPlanSinks) is not one:
 // it is the issue's, and each task of it stands at its step with its run open, its worker keeping
 // its work for the version that ends the hold. A task here stands in no step (standingStep), so a
 // plan-sinks hold here would end those runs (runOver) and open none at the boot
@@ -454,8 +454,8 @@ func planHold(s TaskScope) bool {
 // and nil for any other hold. A retry would start the role of the phase the hold is from and an
 // escalation would overwrite the reason, so each is refused with what starts the work again: for a
 // stopped task a later version of its plan (RetryOfStoppedTask), and for a parent held for its
-// children why it still waits (heldParentWait's refusal). An issue held for its plan's tasks that
-// no task needs never reaches it: each caller refuses that hold first (sinksHeldCall,
+// children why it still waits (heldParentWait's refusal). An issue held for its plan's unrecorded
+// needs never reaches it: each caller refuses that hold first (sinksHeldCall,
 // restartPhase).
 func (e *Engine) planHoldRefusal(ctx context.Context, tx pgx.Tx, s TaskScope) (*intake.Refusal, error) {
 	issue, w := s.issue, s.walk

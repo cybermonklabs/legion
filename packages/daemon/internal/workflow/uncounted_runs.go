@@ -67,7 +67,7 @@ func (e *Engine) OpenUncountedRuns(ctx context.Context, tx pgx.Tx) (int, error) 
 		if err != nil {
 			return 0, err
 		}
-		// An issue held for its plan's tasks that no task needs gets no run: a step of it with no
+		// An issue held for its plan's unrecorded needs gets no run: a step of it with no
 		// run may be a start a fact made during the hold, which the core refused and the version
 		// that ends the hold makes (giveStarts, endSinksHold), and an open run there would read as
 		// that start made, so the version would start nothing and the start would be lost.

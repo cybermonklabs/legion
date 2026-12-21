@@ -3,12 +3,15 @@ package api
 import "github.com/sjawhar/legion/daemon/internal/record"
 
 // 20261220062702 plan-sinks-hold: an issue whose change has not merged and whose plan of its
-// generation has no one task that merges (other than one task that no task needs, and not one of
-// them at its merge with every other done) is held, at merging included, and the workflow core
-// steps none of its work. Intake refuses such a plan and no writer of a plan stores one, but nothing
-// checks stored rows again, and a carry copies them into the next generation; no task of it merges,
-// so its work would end done with no merge, or each such task passed with no merge to wait for. An
-// issue in verifying or at done is not held (record.SinksHold).
+// generation records no needs among two or more tasks (record.NeedsUnrecorded), with no one task
+// that merges (not one at its merge with every other done), is held, at merging included, and the
+// workflow core steps none of its work. That is the shape of a plan whose needs were never
+// recorded: Legion stored plans before it recorded task needs (legion-v26.9.0), and no intake has
+// taken a plan of two or more tasks without needs since. Every task of such a plan is needed by no
+// task and this release merges only the one such task, so its work would end done with no merge,
+// or each task passed with no merge to wait for. A plan whose needs are recorded is not held, and
+// neither is an issue in verifying or at done (record.SinksHold). The wire values name the release
+// that first took the hold: `plan-sinks`, `PLAN_SINKS_HELD`.
 // `GET /legion/v1/state` and the issue's record serve such an issue at `phase: held` with
 // `holdReason: plan-sinks` (record.HoldPlanSinks) and the phase the hold is from in `heldFrom`. A
 // caller below this entry's contract reads `holdReason` with a `z.enum` of the three reasons before
@@ -33,8 +36,8 @@ import "github.com/sjawhar/legion/daemon/internal/record"
 // (record.PlanSinksWorkerCallInstruction, record.PlanSinksArchitectCallInstruction); only the
 // completion is told to send itself again.
 // `register_plan` takes a later version of the held issue's plan as it takes one of any issue, and
-// intake holds every version to one task that no task needs, so each version it takes ends the
-// hold. No request or answer shape changes.
+// every version intake takes records the needs of a plan of two or more tasks, or holds one task,
+// so each version it takes ends the hold. No request or answer shape changes.
 const planSinksHoldContract = 20261220062702
 
 func init() {

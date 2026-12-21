@@ -894,7 +894,7 @@ type Issue struct {
 	// it ran (record.HoldTaskStopped), `children` while a parent whose task's last step is not
 	// the owner's acceptance waits, before its retro, for the issues beneath it, the roots that rest
 	// on its approval or its open Dispatch children (record.HoldForChildren), and `plan-sinks` while
-	// its plan has other than one task that no task needs (record.HoldPlanSinks). A hold of any but
+	// its plan of two or more tasks records no needs (record.HoldPlanSinks). A hold of any but
 	// the first is no architect's to retry or escalate: a later version of the plan
 	// starts a stopped task again and ends a plan-sinks hold, and a parent's retro starts once none
 	// of those holds it. A caller below the contract a reason arrived at is served no reason for it

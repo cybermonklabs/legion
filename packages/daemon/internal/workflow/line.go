@@ -664,7 +664,7 @@ func (e *Engine) ReleaseHeldTasks(ctx context.Context, tx pgx.Tx, issue record.I
 // move of a task, and over the issue's own states the caller set: OwnState, Awaiting,
 // ChildrenWait). The caller's copy of the phase names where it stands in one thing alone: whether
 // its change has merged (record.ChangeMerged, the copy in verifying or at done), which decides the
-// hold of a plan with other than one task that no task needs (record.SinksHold); a caller that
+// hold of a plan whose needs were never recorded (record.SinksHold); a caller that
 // moves the issue past its merge writes that copy, or its own state, and the write reads it.
 func (e *Engine) WriteIssue(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	_, err := e.writeIssue(ctx, tx, issue)

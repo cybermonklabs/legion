@@ -1109,7 +1109,7 @@ func carriesRun(p phase.Phase) bool {
 // a step handler's (putScope) and the aggregate write of the workflow and of admission
 // (WriteIssue). No caller hands it a phase of its own: each moves a task or sets the issue's own
 // states, and the function reads those. A write that puts an issue into the hold of its plan's
-// tasks that no task needs (record.HoldPlanSinks) out of a copy not so held begins that hold
+// unrecorded needs (record.HoldPlanSinks) out of a copy not so held begins that hold
 // (sinksHoldBegan), whichever writer first derives it: a load, the boot, a first step, a carry, or
 // the move of a task that leaves its plan with no one task that merges.
 func (e *Engine) putStanding(ctx context.Context, tx pgx.Tx, issue record.Issue, at phase.Phase, hold *record.Hold) (record.Issue, error) {
@@ -1163,11 +1163,12 @@ func (e *Engine) tasksStanding(ctx context.Context, tx pgx.Tx, s TaskScope) (pha
 // so a generation with no plan rows and no state of its own stands at admitted, and a copy left
 // stale is written over at the next write. The one writer writes what it answers (putStanding).
 //
-// Over every one of those, an issue whose change has not merged and whose plan has no one task
-// that merges stands held for it (record.HoldPlanSinks, sinksHeld), at merging included: no task of
-// such a plan merges, and the workflow core steps none of its work. The hold ends with the version
-// that leaves one task that no task needs. Whether the change merged is the issue's record, never
-// where its tasks put it (record.ChangeMerged: its copy in verifying or done, or its own state
+// Over every one of those, an issue whose change has not merged and whose plan's needs were never
+// recorded (two or more tasks, no needs among them) with no one task that merges stands held for it
+// (record.HoldPlanSinks, sinksHeld), at merging included: no task of such a plan merges, and the
+// workflow core steps none of its work. The hold ends with the version that records the needs of
+// its tasks, as every version intake takes does. Whether the change merged is the issue's record,
+// never where its tasks put it (record.ChangeMerged: its copy in verifying or done, or its own state
 // verifying or done): tasks that each stand done or passed derive done with no merge of the issue
 // taken, as a person's merge of one held task's pull request leaves them (takeHeldTaskMerge), and
 // such an issue stays held, its hold never lost to a write between. An issue whose record shows its
@@ -1180,7 +1181,7 @@ func derivedStanding(issue record.Issue, tasks []Walk) (phase.Phase, *record.Hol
 	return phase.Held, &record.Hold{From: sinksHoldFrom(issue, at, hold), Reason: record.HoldPlanSinks}
 }
 
-// tasksStandingOf is derivedStanding before the hold of a plan's tasks that no task needs: where
+// tasksStandingOf is derivedStanding before the hold of a plan's unrecorded needs: where
 // issue's tasks and its own states put it.
 func tasksStandingOf(issue record.Issue, tasks []Walk) (phase.Phase, *record.Hold) {
 	if owner := waitingOwner(issue, tasks); owner >= 0 {

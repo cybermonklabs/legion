@@ -125,11 +125,11 @@ func sinksSeen(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) str
 		noticesOf(t, pool, key, "held"))
 }
 
-// A plan with two tasks that no task needs, which intake refuses and no writer of a plan stores,
-// written to its rows directly, holds its issue where its state is loaded, and the workflow core steps none
-// of its work. Before the hold, the pass of b's implementation, b's last step, moved b on through
-// the core's move past its last step, as no task of such a plan merges: on a run of the earlier
-// rule b ended done, and the issue with it, with no merge and no linger; on a run of task
+// A plan of two tasks with no needs recorded, as Legion stored plans before it recorded task needs
+// (record.NeedsUnrecorded), holds its issue where its state is loaded, and the workflow core steps
+// none of its work. Before the hold, the pass of b's implementation, b's last step, moved b on
+// through the core's move past its last step, as no task of such a plan merges: on a run of the
+// earlier rule b ended done, and the issue with it, with no merge and no linger; on a run of task
 // attestation b ended passed beside a, each waiting for a merge's gate that no task holds, with
 // nothing left to move either. Now the completion is refused PLAN_SINKS_HELD, unspent, b stands
 // running at its step, the issue is held for the plan from implementing, its architect is told the

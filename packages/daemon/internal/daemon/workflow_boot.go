@@ -266,7 +266,7 @@ func (w *workflowRuntime) owedTaskDelivered(ctx context.Context, issue string, i
 // reached is an error, and its row runs again on the outbox's backoff.
 //
 // A point of an issue the core holds and steps no event of (corerun.ErrPointHeld: an issue held for
-// its plan's tasks that no task needs, record.HoldPlanSinks) is a wait, not a failure: the point
+// its plan's unrecorded needs, record.HoldPlanSinks) is a wait, not a failure: the point
 // applies once the hold ends, and nothing of the daemon repairs it before then, so the row waits on
 // its backoff and the outbox logs it as a wait rather than ERROR on every attempt (wait.ErrWaiting,
 // the outbox's settle).

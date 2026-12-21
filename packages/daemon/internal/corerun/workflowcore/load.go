@@ -37,14 +37,16 @@ import (
 // issue applied. A task that breaks the core's contract on the tasks that merge is refused, naming
 // it (mergeContract).
 //
-// An issue whose change has not merged (record.ChangeMerged) and whose plan has no one task that
-// merges (record.SinksHold: other than one task that no task needs, and not one of them standing at
-// its merge with every other done) is held for it, at merging included, and its load is refused
-// with the hold's words (corerun.HeldSubject), so the core steps no event of it and starts no
-// merger: for any event but the delivery of an owe, the loader gives the core a plan of other than
-// one such task only of an issue whose one such task at its merge takes the issue's merge
-// (record.StoredPlan.MergingTask), or of an issue in verifying or at done (the copy's
-// Progress.OneSink, which states that exception). The engine writes the hold, and the write that
+// An issue whose change has not merged (record.ChangeMerged) and whose plan's needs were never
+// recorded (record.SinksHold: two or more tasks and no needs among them, record.NeedsUnrecorded,
+// and not one of them standing at its merge with every other done) is held for it, at merging
+// included, and its load is refused with the hold's words (corerun.HeldSubject), so the core steps
+// no event of it and starts no merger. A plan whose needs are recorded loads, whatever number of
+// its tasks no task needs: intake holds such a version to one (plan.Supported), so the loader gives
+// the core a plan of several such tasks, for any event but the delivery of an owe, only of an issue
+// whose one such task at its merge takes the issue's merge (record.StoredPlan.MergingTask), of an
+// issue in verifying or at done, or from rows no writer of a plan stores (the copy's
+// Progress.OneSink states these cases). The engine writes the hold, and the write that
 // begins it tells the architect once (Engine.HoldForSinks); the load of a completion's report, the
 // one event a caller sends, logs the refusal of that call once (Engine.RefusedForSinks), and the
 // load of any other event logs nothing.

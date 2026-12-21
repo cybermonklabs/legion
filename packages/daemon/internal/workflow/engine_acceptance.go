@@ -335,7 +335,7 @@ func acceptedRoleOn(issue record.Issue, w Walk) (claim.Role, error) {
 // SignOffRefusal is the refusal the architect's sign_off fact meets as the daemon records its
 // issue now, nil where the sign-off is taken: the fences every architect's request meets
 // (requestRefusal: the tree's architect, the generation and the run of accepting the route read),
-// then the hold of an issue for its plan's tasks that no task needs (sinksHeldCall), as the fact
+// then the hold of an issue for its plan's unrecorded needs (sinksHeldCall), as the fact
 // meets them in the same order (Engine.apply), then every hold of signOff, read and never
 // written, so the sign_off route judges a sign-off in a read-only transaction before it writes
 // anything in Dispatch, and the fact judges it again in its own. It reads the task the fact names,

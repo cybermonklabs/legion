@@ -196,19 +196,19 @@ func TestAnArchitectsRequestIsJudgedOnTheRecordItsFactReads(t *testing.T) {
 	}
 }
 
-// The same requests on an issue held for its plan's tasks that no task needs (record.HoldPlanSinks),
-// whose answer names the plan's tasks and their needs: the record judges each request before the
-// hold does (Engine.apply: requestRefusal, then sinksHeldCall). LEGION-211 is the target above, at
-// implementing, with a second task z that no task needs beside its task a, written to its rows
-// directly, since no writer of a plan stores such a plan, so the boot holds it. An adoption that took the
-// sub-architect's own issue out of the tree answers ISSUE_OUTSIDE_TREE, and a fact of the
-// generation before the one the issue stands at answers the request's own STALE_GENERATION, each
-// unspent with nothing changed and none of the hold's words; the control, the owning architect's
-// request of the generation the issue stands at, with the open run its route read
-// (record.Store.OpenStep), answers 409 PLAN_SINKS_HELD. Each route's fact is built as the route
-// builds it (api's signOff, phaseBackward, phaseRetry and stopTask). close_root is not among them:
-// its route sends it for a tree's root alone, and its own architect is the only one above a root,
-// but it passes the same two guards in the same order.
+// The same requests on an issue held for its plan's unrecorded needs (record.HoldPlanSinks), whose
+// answer names the plan's tasks and their needs: the record judges each request before the hold
+// does (Engine.apply: requestRefusal, then sinksHeldCall). LEGION-211 is the target above, at
+// implementing, with a second task z beside its task a and no needs recorded for either, written to
+// its rows directly as Legion stored plans before it recorded task needs, so the boot holds it. An
+// adoption that took the sub-architect's own issue out of the tree answers ISSUE_OUTSIDE_TREE, and
+// a fact of the generation before the one the issue stands at answers the request's own
+// STALE_GENERATION, each unspent with nothing changed and none of the hold's words; the control,
+// the owning architect's request of the generation the issue stands at, with the open run its
+// route read (record.Store.OpenStep), answers 409 PLAN_SINKS_HELD. Each route's fact is built as
+// the route builds it (api's signOff, phaseBackward, phaseRetry and stopTask). close_root is not
+// among them: its route sends it for a tree's root alone, and its own architect is the only one
+// above a root, but it passes the same two guards in the same order.
 func TestAnArchitectsRequestOnAHeldPlanIsJudgedOnTheRecordBeforeTheHold(t *testing.T) {
 	t.Parallel()
 	requests := []struct {

@@ -55,7 +55,7 @@ const AlreadyRecordedCode = "HANDOFF_ALREADY_RECORDED"
 // CompletionResult is the intake result of result, the runner's apply of f. A completion already
 // recorded, its key spent before, is a 409 AlreadyRecordedCode refusal, since intake.ApplyHandlers
 // carries a handler's refusal and no handler's Duplicate. A completion of an issue the core holds
-// for its plan's tasks that no task needs (corerun.Result.Held) is a 409 record.PlanSinksHeldCode
+// for its plan's unrecorded needs (corerun.Result.Held) is a 409 record.PlanSinksHeldCode
 // refusal, unspent, so the same completion is judged again once the version its architect registers
 // ends the hold: the hold's words, then what its worker does (record.PlanSinksHeldInstruction). A
 // refusal of the step is answered with its status, code and words, and leaves the fact's key
