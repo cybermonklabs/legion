@@ -71,6 +71,13 @@ export const INBOX_OPEN_HOLDER_KINDS: readonly InboxOpenHolderKind[] = [
     part: "option",
   },
   {
+    // The base draws a resolved ask's reason inline in its record line's flex item, beside the
+    // line's other words, where the candidate draws it in a box of its own.
+    base: "[data-ask-record-row] > span:has(> .dispatch-markdown)",
+    candidate: "[data-ask-resolution-reason][data-inbox-open-text]",
+    part: "reason",
+  },
+  {
     // The base draws a failed picture's words inline in the Markdown block that holds its link.
     base: ":is(p, li, td, th, h1, h2, h3, h4, h5, h6):has([data-dispatch-picture])",
     candidate: "[data-dispatch-picture] [data-inbox-open-text]",

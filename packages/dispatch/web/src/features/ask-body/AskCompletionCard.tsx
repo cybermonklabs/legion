@@ -9,6 +9,7 @@ import type {
   AskResolution,
   AskWithTrees,
 } from "../../api/types";
+import { InboxOpenWordsBox } from "../../components/InboxOpenWordsBox";
 import { useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
 import { INBOX_OPEN_BODY_ATTRIBUTE } from "../../lib/timing-contract";
 import {
@@ -36,6 +37,7 @@ import {
 } from "../../theme/shell-classes";
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { askResolutionReason } from "../refs/actor";
+import { WRAPPING_NAME_CLASS } from "../refs/byline-classes";
 import { type DocumentOwner, issueArtifactItemPath } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { askTextSource } from "../refs/text-references";
@@ -492,6 +494,17 @@ function ResolvedAsk({
   const inBlock = frame === "block";
   const notchRoom = useNotchRoom(ask, inBlock);
   const reason = askResolutionReason(resolution);
+  const reasonBox = useInboxOpenElementTiming();
+  const reasonWords =
+    reason === undefined
+      ? null
+      : renderText({
+          markdown: reason,
+          source: askTextSource(ask),
+          surface: "resolved-ask",
+          tree: ask.resolution.reason_tree,
+          variant: "inline",
+        });
   const tones = TONES[palette];
   return (
     <AskRecord
@@ -519,13 +532,20 @@ function ResolvedAsk({
               <>
                 {" "}
                 -{" "}
-                {renderText({
-                  markdown: reason,
-                  source: askTextSource(ask),
-                  surface: "resolved-ask",
-                  tree: ask.resolution.reason_tree,
-                  variant: "inline",
-                })}
+                {reasonBox === undefined ? (
+                  reasonWords
+                ) : (
+                  // Inside an Inbox result the reason's words stand in a box of their own, which
+                  // Chromium times apart from the line's block while they wrap with the line.
+                  <InboxOpenWordsBox
+                    attributes={{ "data-ask-resolution-reason": "" }}
+                    className={WRAPPING_NAME_CLASS}
+                    identifier={reasonBox}
+                    shows={[reason]}
+                  >
+                    {reasonWords}
+                  </InboxOpenWordsBox>
+                )}
               </>
             )}
           </>

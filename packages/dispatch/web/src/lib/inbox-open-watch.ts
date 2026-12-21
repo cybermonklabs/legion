@@ -144,7 +144,7 @@ interface OpenWatch {
   readonly latestInsertion: (element: Element, moment: number) => number | undefined;
   readonly frameSampledAt: (time: number) => number | undefined;
   readonly journal: Journal;
-  /** Whether the last completion pass found the result still drawing: a visible body's Markdown
+  /** Whether the last completion pass found the result still drawing: Markdown in view still
    *  pending, a visible picture still loading, a stand-in for replies still to draw in view, or a
    *  byline in view whose session the agent registry has not settled. No frame bound is taken
    *  then, so the one-second wait for a native paint starts only once the result is drawn. */
@@ -347,9 +347,9 @@ function completeContent(
   const { root, selector } = open;
   const at = performance.now();
   // Each visibility read lays the page out, so a body's answer is kept for this pass and an
-  // element in a body that is not shown takes none of its own, but for a picture still loading
-  // or words still formatting, which a body's box does not show: a long thread holds thousands of
-  // tagged elements, nearly all of them below the fold.
+  // element in a body that is not shown takes none of its own, but for a picture still loading,
+  // which a body's box does not show: a long thread holds thousands of tagged elements, nearly all
+  // of them below the fold.
   const shown = new Map<Element, boolean>();
   const bodyShown = (body: Element): boolean => {
     let answer = shown.get(body);
@@ -373,22 +373,27 @@ function completeContent(
     // Chromium makes no entry for an image until it has fully loaded, though its box can
     // stand on the page from its first byte, at no size where nothing sizes it, so a picture
     // still loading holds where its box lies in view; a failed load ends the wait as a loaded
-    // one does. Words still formatting are no different: a body or a part of one waiting for
-    // its engine stands empty, at no size, until it is drawn.
+    // one does.
     const loading = element instanceof HTMLImageElement && !element.complete;
-    const pending = element.closest("[data-markdown-pending]") !== null;
     const body = element.closest(INBOX_OPEN_BODIES);
     if (
-      loading || pending
+      loading
         ? !inboxOpenInView(element, "placed")
         : (body !== null && !bodyShown(body)) || !inboxOpenInView(element)
     ) {
       continue;
     }
-    if (pending) return stopAt(open, INBOX_OPEN_INCOMPLETE.pendingMarkdown, []);
     if (loading) return stopAt(open, INBOX_OPEN_INCOMPLETE.pictureLoading, []);
     if (isOwn(open.prefix, identifier)) witnesses.push(element);
     if (inboxOpenDemanded(element)) inView.push(element);
+  }
+  // Words still formatting hold as a picture still loading does, where they are placed in view:
+  // a body, a part of one, or an inline body, which lies in no body, inside the part that times
+  // its words, stands empty at no size while it waits for its engine.
+  for (const pending of root.querySelectorAll("[data-markdown-pending]")) {
+    if (pending.closest(selector) !== null && inboxOpenInView(pending, "placed")) {
+      return stopAt(open, INBOX_OPEN_INCOMPLETE.pendingMarkdown, inView);
+    }
   }
   // A visible body can precede the final text that Chromium is allowed to time. A body's box
   // can reach into view above its first line, where Chromium paints nothing of it, so a body
@@ -404,16 +409,6 @@ function completeContent(
   let unwitnessed = false;
   for (const body of root.querySelectorAll(INBOX_OPEN_BODIES)) {
     if (body.closest(selector) === null) continue;
-    // A body still formatting, or a part of one, holds where it is placed in view, whatever its
-    // size: one waiting for its engine stands empty, at no size, until it is drawn.
-    if (body.closest("[data-markdown-pending]") !== null && inboxOpenInView(body, "placed")) {
-      return stopAt(open, INBOX_OPEN_INCOMPLETE.pendingMarkdown, inView);
-    }
-    for (const pending of body.querySelectorAll("[data-markdown-pending]")) {
-      if (inboxOpenInView(pending, "placed")) {
-        return stopAt(open, INBOX_OPEN_INCOMPLETE.pendingMarkdown, inView);
-      }
-    }
     if (!bodyShown(body)) continue;
     if (witnesses.some((witness) => body.contains(witness))) {
       bodies++;
