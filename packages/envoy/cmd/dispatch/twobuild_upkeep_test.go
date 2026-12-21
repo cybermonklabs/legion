@@ -809,10 +809,11 @@ func requireNoUpkeepMarks(t *testing.T, db *store.Store) {
 // standingUpkeepMarks describes each standing mark of the worker's own sources, in id order: its
 // source and kind, the owner and row its key names, its items, the transaction that wrote it and
 // when, beside the read's own time and the queue and vector rows of that key, so a failure names
-// the write that marked after a drain and what it marked.
+// the write that marked after a drain and what it marked. kepttriggers.DropSQL drops
+// embeddings.dead, so on that schema the vector row's description names no dead.
 func standingUpkeepMarks(t *testing.T, db *store.Store) []string {
 	t.Helper()
-	rows, err := db.Pool.Query(t.Context(), `select format(
+	query := `select format(
 		'id=%s source=%s kind=%s owner=%s row=%s items=%s xid=%s written_at=%s read_at=%s queue=%s vector=%s',
 		m.id, m.source, coalesce(m.kind, ''), split_part(coalesce(m.key, ''), '#', 1), split_part(coalesce(m.key, ''), '#', 2),
 		coalesce(m.items::text, ''), m.xid, m.written_at, clock_timestamp(),
@@ -820,7 +821,11 @@ func standingUpkeepMarks(t *testing.T, db *store.Store) []string {
 			where q.kind = m.kind and q.id = m.key), 'none'),
 		coalesce((select format('hash=%s embedded=%s dead=%s', e.content_hash, e.embedded_hash, e.dead) from embeddings e
 			where e.kind = m.kind and e.id = m.key), 'none'))
-		from search_upkeep_marks m where m.source = any($1) order by m.id`, upkeep.OwnSources)
+		from search_upkeep_marks m where m.source = any($1) order by m.id`
+	if !upkeepSQLBool(t, db, `select exists(select from pg_attribute where attrelid = 'public.embeddings'::regclass and attname = 'dead' and not attisdropped)`) {
+		query = strings.Replace(query, "e.embedded_hash, e.dead)", "e.embedded_hash, 'dropped')", 1)
+	}
+	rows, err := db.Pool.Query(t.Context(), query, upkeep.OwnSources)
 	upkeepRequire(t, err)
 	marks, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	upkeepRequire(t, err)
