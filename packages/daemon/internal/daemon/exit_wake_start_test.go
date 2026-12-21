@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -93,6 +94,71 @@ func TestAStartForARootArchitectItsOwnExitSuspendedResumesIt(t *testing.T) {
 			if len(resumes) != 0 || held.State != tc.state || held.LastStartRow != 0 || held.Pending != nil {
 				t.Fatalf("the start of an architect %s by %q: %d resumes, claim %s, start row %d, task %+v; "+
 					"want no resume, no start and no task", tc.state, tc.source, len(resumes), held.State, held.LastStartRow, held.Pending)
+			}
+		})
+	}
+}
+
+func TestA28TaskKeepMatchesTheArchitectStartAndBothHoldsBlockIt(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		source         supervise.SuspendSource
+		bypassKeep     bool
+		bypassHold     bool
+	}{
+		{"bypass kept task", supervise.SuspendedByExit, true, false},
+		{"kept task", supervise.SuspendedByExit, false, false},
+		{"bypass operator hold", supervise.SuspendedByOperator, false, true},
+		{"operator hold", supervise.SuspendedByOperator, false, false},
+		{"bypass controller hold", supervise.SuspendedByController, false, true},
+		{"controller hold", supervise.SuspendedByController, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newNewsReconcileRig(t)
+			r.member(reconcileRoot, "", phase.Implementing)
+			seenByStart := tc.source
+			if tc.bypassHold {
+				seenByStart = supervise.SuspendedByExit
+			}
+			token := r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateSuspended, seenByStart, 0)
+			machine := r.machine(reconcileRoot, claim.RoleArchitect, supervise.StateSuspended, seenByStart, 0)
+			const task = "Review the A28 fixture case: cobalt."
+			row := mustOutboxRow(t, reconcileRoot, record.SuperviseRequest{
+				Op: "start", Tree: reconcileRoot, Role: claim.RoleArchitect, Generation: 1, Task: task,
+			}, time.Now())
+			if tc.bypassKeep {
+				// Deliver directly to the executor without committing a kept task.
+				if err := r.pool.QueryRow(r.ctx, "select nextval(pg_get_serial_sequence('outbox', 'id'))").Scan(&row.ID); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				row = leasedOutboxRow(t, r.pool, r.records, row)
+			}
+			var kept bool
+			if err := r.pool.QueryRow(r.ctx, `select exists(select 1 from outbox where id=$1 and issue=$2
+				and kind=$3 and payload->>'task'=$4 and payload->>'role'='architect')`,
+				row.ID, reconcileRoot, string(record.OutboxKindSupervise), task).Scan(&kept); err != nil {
+				t.Fatal(err)
+			}
+			err := r.runner.execute(r.ctx, row)
+			machine.Wait()
+			claimAfter := machine.Claim()
+			starts := len(resumesOf(r.rt, token))
+			if tc.source != supervise.SuspendedByExit && !tc.bypassHold {
+				if !kept || err == nil || starts != 0 || claimAfter.LastStartRow != 0 || claimAfter.SuspendedBy != tc.source || claimAfter.Pending != nil {
+					t.Fatalf("held task %d: kept %t, err %v, starts %d, claim %+v", row.ID, kept, err, starts, claimAfter)
+				}
+				return
+			}
+			if err != nil || starts != 1 || claimAfter.LastStartRow != row.ID || claimAfter.Pending == nil ||
+				claimAfter.Pending.ID != fmt.Sprintf("outbox:%d", row.ID) || claimAfter.Pending.Task != task {
+				t.Fatalf("task %d did not produce its exact single architect start: err %v, starts %d, claim %+v", row.ID, err, starts, claimAfter)
+			}
+			if tc.source != supervise.SuspendedByExit && starts == 0 {
+				t.Fatal("the hold-bypass control did not break the no-start assertion")
+			}
+			if kept == tc.bypassKeep {
+				t.Fatalf("the durable task read = %t during %s; the start alone cannot prove a keep", kept, tc.name)
 			}
 		})
 	}
