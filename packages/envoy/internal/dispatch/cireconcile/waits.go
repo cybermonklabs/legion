@@ -218,10 +218,10 @@ type pendingHeads struct {
 // listener that marks records verifyForget past the time it was due at, and beside the older
 // listener UnrecordedRetryMax after its last read, but never one a rate limit still holds (held),
 // whose hold can outlast either, a stamped head's among them: the pass waits on it until the limit
-// ends. A head a limit holds that another reader met, the verify loop's (heldHeads), is waited on
-// too, by its repository lower-cased, which the read of the heads compares without case, and
-// counted once where the pass waits on it as well.
-func (r *Reconciler) waitingHeads(now time.Time, marks bool) pendingHeads {
+// ends. A head a limit holds that another reader met, the verify loop's (heldHeads; shared, a
+// snapshot of those holds read at now), is waited on too, by its repository lower-cased, which the
+// read of the heads compares without case, and counted once where the pass waits on it as well.
+func (r *Reconciler) waitingHeads(now time.Time, marks bool, shared []heldKey) pendingHeads {
 	var pending pendingHeads
 	waited := map[heldKey]bool{}
 	for key, wait := range r.headWaits {
@@ -252,7 +252,7 @@ func (r *Reconciler) waitingHeads(now time.Time, marks bool) pendingHeads {
 			pending.readTimes = append(pending.readTimes, wait.readAt)
 		}
 	}
-	for _, key := range r.heldHeadsAt(now) {
+	for _, key := range shared {
 		number, err := strconv.ParseInt(key.number, 10, 64)
 		if err != nil || waited[key] {
 			continue

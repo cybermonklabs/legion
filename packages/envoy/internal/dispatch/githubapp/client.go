@@ -1285,14 +1285,15 @@ func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, var
 	if err != nil {
 		if status != 0 {
 			if limited, _ := graphQLRateLimitAt(status, header, body, c.limitNow()); limited != nil {
-				// The lost bytes may have held GitHub's secondary-limit wording, which makes a
-				// whole answer secondary whatever else it says, or a RATE_LIMITED entry, which makes
-				// a whole answer with no such wording a limit on the GraphQL points even where its
-				// status and headers alone read secondary (graphQLRateLimitAt). So the answer holds
-				// the installation only where the bytes received still carry that wording
-				// (githubrate.NamesSecondaryLimit), which no cut can add; any other incomplete
-				// limit is held on queries alone. An incomplete answer is never used.
-				c.recordGraphQLLimit(ctx, installation, limited, githubrate.NamesSecondaryLimit(body))
+				// An incomplete answer holds the installation's queries alone. Its bytes cannot
+				// show which limit GitHub meant: a whole answer is secondary by GitHub's wording
+				// in its envelope's message fields, which the cut may have taken or left half read,
+				// and a limit on the GraphQL points by a RATE_LIMITED entry even where its status
+				// and headers read secondary, which the cut may have taken too; and the same words
+				// in the bytes received can be a repository's own, in `data`, which no whole
+				// answer reads (graphQLRateLimitAt). A whole answer decides; an incomplete one is
+				// never used.
+				c.recordGraphQLLimit(ctx, installation, limited, false)
 				err = errors.Join(err, limited)
 			}
 		}

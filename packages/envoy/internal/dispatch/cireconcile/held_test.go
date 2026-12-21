@@ -524,7 +524,7 @@ func TestARepairOfAHeadNoReadListsIsForgotten(t *testing.T) {
 	r.noteHeld(heldKeyOf("acme/widgets", "4", headSHA), &stop{scope: "installation:1/core/1", until: harnessStart.Add(3 * heldForget)})
 	r.noteHeld(heldKeyOf(gitHubRepository, "5", headSHA), &stop{scope: "installation:1/core/1", until: harnessStart.Add(time.Minute)})
 
-	r.forgetRepairs(now)
+	r.forgetRepairs(now, r.heldHeadsAt(now))
 
 	for _, row := range []struct {
 		name string
@@ -540,5 +540,43 @@ func TestARepairOfAHeadNoReadListsIsForgotten(t *testing.T) {
 		if _, kept := r.carriedRepairs[row.key]; kept != row.kept {
 			t.Errorf("the repair of %s is kept %t, want %t", row.name, kept, row.kept)
 		}
+	}
+}
+
+// A repair is forgotten against the holds the pass chose its heads by, not against a later reading
+// of them. The repaired head is held by the verify loop alone until a minute into the pass, so the
+// read of the heads leaves it out, and its repair was last listed longer than heldForget ago. The
+// start read of another head's deferred rollup then asks GitHub, and the clock moves past the
+// hold's end while it does. The repair must outlive that pass: forgotten against a reading taken
+// after the start read, it is gone though no pass could have listed its head.
+func TestARepairOutlivesAHoldThatEndsWhileThePassChoosesItsHeads(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, verdictAppID)
+	h.besideAListenerThatMarksRecords()
+	advance := h.clockAt(h.ciClock.Now())
+	h.pass()
+	repaired, deferred := head(531), head(532)
+	h.staleHead(repaired, longAgo, h.marked(h.runningRecord()))
+	h.staleHead(deferred, longAgo.Add(time.Minute), h.marked(h.runningRecord()))
+	keyOf := func(pull fakePull) headKey {
+		return headKey{repo: gitHubRepository, number: int(pull.number), sha: pull.sha}
+	}
+	now := h.reconciler.clock()
+	h.reconciler.carriedRepairs = map[headKey]time.Time{keyOf(repaired): now.Add(-heldForget - time.Minute)}
+	h.reconciler.deferredRollups = map[headKey]time.Time{keyOf(deferred): now.Add(-time.Minute)}
+	h.reconciler.noteHeld(heldKeyOf(gitHubRepository, strconv.Itoa(int(repaired.number)), repaired.sha), &stop{scope: "installation:1/core/1", until: now.Add(time.Minute)})
+	h.github.onRequest(graphQLPath, func() { advance(2 * time.Minute) })
+	from := h.github.count()
+
+	h.pass()
+
+	if queried := len(h.github.sincePath(from, graphQLPath)); queried != 1 {
+		t.Fatalf("control: the pass sent %d rollup queries, want the one of the deferred head, during which the hold ended", queried)
+	}
+	if !h.reconciler.clock().After(now.Add(time.Minute)) {
+		t.Fatalf("control: the clock reads %s after the pass, want past the hold's end %s", h.reconciler.clock(), now.Add(time.Minute))
+	}
+	if _, kept := h.reconciler.carriedRepairs[keyOf(repaired)]; !kept {
+		t.Fatal("the pass forgot the repair of a head its own read of the heads left out for a hold, once the hold ended during its start read")
 	}
 }

@@ -106,11 +106,11 @@ const authoritativeRow = `not exists (select 1 from pull_request_heads c
 // unreadHeads reads at most limit heads for the pass to take up, whose event is at least grace
 // old: the open heads an event left unread for CI (unreadHeadsQuery), and with stamped every open
 // head, those a pass stamped included (openHeadsQuery), the newest event first. It leaves out the
-// heads the pass waits on at now beside a listener that marks records or not (marks), and beside
-// the older listener takes the heads it read before after the rest. It answers how many heads it
-// left out.
-func (r *Reconciler) unreadHeads(ctx context.Context, grace time.Duration, limit int, now time.Time, marks, stamped bool) ([]unreadHead, int, error) {
-	pending := r.waitingHeads(now, marks)
+// heads the pass waits on at now beside a listener that marks records or not (marks), those the
+// holds of shared (heldHeads, read at now) hold among them, and beside the older listener takes
+// the heads it read before after the rest. It answers how many heads it left out.
+func (r *Reconciler) unreadHeads(ctx context.Context, grace time.Duration, limit int, now time.Time, marks, stamped bool, shared []heldKey) ([]unreadHead, int, error) {
+	pending := r.waitingHeads(now, marks, shared)
 	held := len(pending.waitRepos)
 	query := unreadHeadsQuery
 	if stamped {
@@ -764,10 +764,16 @@ func (r *Reconciler) Pass(ctx context.Context) {
 // states. A later pass runs the start read again for the heads it takes up whose rollup a rate
 // limit kept a start read from asking about, once that limit has ended (dueRollups), and keeps its
 // own order. Every pass reads whole each head a start read marked to repair (carriedRepairs), and
-// forgets a repair of a head no read of the heads has listed for long enough (forgetRepairs).
+// forgets a repair of a head no read of the heads has listed for long enough (forgetRepairs). The
+// heads are chosen, the repairs listed and the repairs forgotten at one moment, the pass's clock as
+// it reads the heads, against one snapshot of the shared holds read then: a hold that ends while
+// the start read asks GitHub left its head out of this pass's heads, and keeps its repair until a
+// pass that can list the head.
 func (r *Reconciler) headsToTakeUp(ctx context.Context, writer Writer, c *counts, stamped bool, marks bucketMarks) []unreadHead {
-	r.forgetGivenUp(r.clock())
-	heads, held, err := r.unreadHeads(ctx, UnreadGrace, UnreadPerPass, r.clock(), c.marks, stamped)
+	at := r.clock()
+	r.forgetGivenUp(at)
+	shared := r.heldHeadsAt(at)
+	heads, held, err := r.unreadHeads(ctx, UnreadGrace, UnreadPerPass, at, c.marks, stamped, shared)
 	c.held = held
 	if err != nil {
 		if !r.cutShort(ctx, c) {
@@ -780,14 +786,13 @@ func (r *Reconciler) headsToTakeUp(ctx context.Context, writer Writer, c *counts
 	} else if due := r.dueRollups(heads, r.clock()); len(due) > 0 {
 		r.readStart(ctx, writer, due, c, marks)
 	}
-	now := r.clock()
 	for i := range heads {
 		if _, repair := r.carriedRepairs[heads[i].key()]; repair {
 			heads[i].readCarried = true
-			r.carriedRepairs[heads[i].key()] = now
+			r.carriedRepairs[heads[i].key()] = at
 		}
 	}
-	r.forgetRepairs(now)
+	r.forgetRepairs(at, shared)
 	if hooks := r.hooks; hooks != nil && hooks.headsListed != nil {
 		hooks.headsListed(heads)
 	}
@@ -795,17 +800,18 @@ func (r *Reconciler) headsToTakeUp(ctx context.Context, writer Writer, c *counts
 }
 
 // forgetRepairs forgets each repair of a head (carriedRepairs) that no read of the heads has listed
-// for heldForget and that the pass waits on no more: the head closed, moved to another commit, or
-// another process stamped it, so no pass takes it up again. A head the pass still waits on is kept,
-// whether by its own wait (headWaits) or by a hold another reader of the head met (heldHeads, the
-// verify loop's among them), a hold of any length: the read of the heads leaves it out until the
-// wait ends, and lists it again then. It reads nothing, of GitHub or the database.
-func (r *Reconciler) forgetRepairs(now time.Time) {
+// for heldForget by now and that the pass waits on no more: the head closed, moved to another
+// commit, or another process stamped it, so no pass takes it up again. A head the pass still waits
+// on is kept, whether by its own wait (headWaits) or by one of the holds of shared, the snapshot of
+// the holds another reader of the head met (heldHeads, the verify loop's among them) that left it
+// out of the read of the heads, a hold of any length: the read lists the head again once the wait
+// ends. It reads nothing, of GitHub or the database.
+func (r *Reconciler) forgetRepairs(now time.Time, shared []heldKey) {
 	if len(r.carriedRepairs) == 0 {
 		return
 	}
-	held := map[heldKey]bool{}
-	for _, key := range r.heldHeadsAt(now) {
+	held := make(map[heldKey]bool, len(shared))
+	for _, key := range shared {
 		held[key] = true
 	}
 	for key, listed := range r.carriedRepairs {

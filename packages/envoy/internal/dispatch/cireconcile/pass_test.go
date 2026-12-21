@@ -2212,7 +2212,7 @@ func TestAStampedHeadARateLimitHoldsIsWaitedOnBesideEitherListener(t *testing.T)
 	held := headWait{readAt: now.Add(-UnrecordedRetryMax - time.Hour), retryAt: now.Add(time.Hour), limitUntil: now.Add(time.Hour), stamped: true}
 	for _, marks := range []bool{true, false} {
 		r := &Reconciler{headWaits: map[headKey]headWait{key: held}}
-		pending := r.waitingHeads(now, marks)
+		pending := r.waitingHeads(now, marks, nil)
 		if !slices.Equal(pending.waitSHAs, []string{headSHA}) {
 			t.Errorf("beside a listener that marks records %t, the pass waits on %v, want the held head", marks, pending.waitSHAs)
 		}
@@ -2221,7 +2221,7 @@ func TestAStampedHeadARateLimitHoldsIsWaitedOnBesideEitherListener(t *testing.T)
 		}
 	}
 	r := &Reconciler{headWaits: map[headKey]headWait{key: held}}
-	if pending := r.waitingHeads(now.Add(2*time.Hour), true); len(pending.waitSHAs) != 0 {
+	if pending := r.waitingHeads(now.Add(2*time.Hour), true, nil); len(pending.waitSHAs) != 0 {
 		t.Errorf("control: once the limit ended, the pass waits on %v, want nothing", pending.waitSHAs)
 	}
 	if _, kept := r.headWaits[key]; kept {
