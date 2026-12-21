@@ -933,6 +933,11 @@ export function useAskAnswerForm({
     answerOutAtAttach.current ? null : undefined
   );
   if (!answerHeld && !answerHoldOn) answerOutAtAttach.current = false;
+  // A kept answer's Retry leaves with the notice that drew it as its write goes out again, so no
+  // held control keeps its press live: this hold does, until the write and its commit are drawn,
+  // where the change it ends is the reader's (`endChange`).
+  const keptRetryPress = useRef<WritePress>(null);
+  useHeldThroughAnswer(mutation.keptPending, keptRetryPress.current);
   const answerOut = answerWriting || mutation.keptPending;
   const questionBackOut = clarification.isPending || clarification.keptPending;
   // Holds the form while its own press or any kept answer/question back of this ask is out, so a
@@ -1198,10 +1203,11 @@ export function useAskAnswerForm({
           kept: {
             ...keptAnswer,
             retry: () => {
-              pressOn(refusalSurface, formRefusalVersionsOf(displayedAsk), formPlaceAtPress(), {
-                id: keptAnswer.id,
-                queryClient,
-              });
+              keptRetryPress.current =
+                pressOn(refusalSurface, formRefusalVersionsOf(displayedAsk), formPlaceAtPress(), {
+                  id: keptAnswer.id,
+                  queryClient,
+                }).handOff ?? null;
               keptAnswer.retry();
             },
           },

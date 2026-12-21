@@ -646,6 +646,15 @@ export const coverage: readonly CoverageEntry[] = [
     { reason: REASONS[18] }
   ),
   ...answers('useInboxHandOff | - | form | if (mode === "list") return …', { reason: REASONS[18] }),
+  // An item a read moved to another row id hands the focus to that row, or below the column's
+  // width to its scroller: a focus branch like the others, which changes no reply box or draft.
+  ...answers('useInboxHandOff | - | form | (mode === "reading" && place.kind === "pane") ? …', {
+    reason: REASONS[18],
+  }),
+  ...answers(
+    "useInboxHandOff | - | form | if (target !== null && landAt(place, target, press)) return …",
+    { reason: REASONS[18] }
+  ),
   // The end of the Inbox's record of a Priority pick (`prioritizedHere`) once no drawn row or pane
   // holds its issue, or a current read lists it, draws, hides and re-keys no box: it decides only
   // whether a later removal of that issue's item is the reader's own (`readerTook`).
@@ -727,6 +736,10 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers("usePaneSelection | - | form | (selectedId === undefined) ? …", {
     reason: REASONS[13],
   }),
+  ...answers(
+    "usePaneSelection | - | form | (selectedId === undefined || keepStart.current?.id === selectedId) ? …",
+    { reason: REASONS[13] }
+  ),
   ...answers("usePaneSelection | - | form | if (selectedId === undefined)", {
     reason: REASONS[13],
   }),

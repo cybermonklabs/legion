@@ -92,6 +92,24 @@ function itemAfter(drawn: readonly PlacedRow[], acted: ReadonlySet<string>): str
   return undefined;
 }
 
+/**
+ * The row among `rows` that `ask`'s change is made on, other than `from`: where a read lists that
+ * ask under another row id, the row it moved to, which stands at the place of `from`. Done lists
+ * an answered ask under its thread's id while the reader has that thread dismissed, and their own
+ * change of the answer dismisses it again. None for no ask.
+ */
+export function askMovedTo(
+  rows: Iterable<InboxListRow>,
+  ask: string | undefined,
+  from: string
+): string | undefined {
+  if (ask === undefined) return undefined;
+  for (const row of rows) {
+    if (rowId(row) !== from && changedAskOf(row) === ask) return rowId(row);
+  }
+  return undefined;
+}
+
 /** WebKit reveals a collapsed caret a removed reading view strands in the list. With the focus
  *  lost, a collapsed caret outside an editable host draws nothing, so dropping it changes
  *  nothing the reader sees. The withdrawal's layout effect runs after the view's DOM leaves. */
@@ -223,7 +241,8 @@ export interface PaneSelection {
    *  theirs still settling. */
   keptForWriting: () => boolean;
   /** Where the selection goes when the row it is on leaves the bands: the row below where that
-   *  one stood, else the row above it, read off the list as it stood while it still held it. */
+   *  one stood, else the row above it, read off the list as it stood while it still held it, else,
+   *  where it stood alone, the first other row the list draws now, which stands at its place. */
   nextAfterSelected: () => string | undefined;
   /** The bar's Dismiss, or Move to Inbox, over the threads `ids`, which `dismiss` presses: its
    *  optimistic removal is immediate and a refusal shows above the list, so the hand-off is
@@ -343,11 +362,33 @@ export function usePaneSelection({
   // same reason: the row is gone from that commit's list, and where it was heading is exactly
   // what the settling effect is about to read this for.
   const stoodBetween = useRef<Neighbours>({ above: undefined, below: undefined });
-  /** Where the selection goes when the row it is on leaves the bands: the next row the reader
-   *  can see after it, else the nearest above it, so the column always shows something they
-   *  can act on. */
-  const nextAfterSelected = (): string | undefined =>
+  /** The ask a change on the selected row changes (`changedAskOf`), read with `stoodBetween`. */
+  const selectedAsk = useRef<string | undefined>(undefined);
+  /** The rows the selected one stood between, below first. */
+  const neighbourOfSelected = (): string | undefined =>
     stoodBetween.current.below ?? stoodBetween.current.above;
+  /** The row the list draws now for the selected row's ask under another id (`askMovedTo`). A
+   *  row the column last kept past the list leaves when that keep ends, by the rules for any row
+   *  that leaves: what the list drew for its ask meanwhile did not move it. */
+  const movedSelected = (): string | undefined =>
+    selectedId === undefined || keepStart.current?.id === selectedId
+      ? undefined
+      : askMovedTo(
+          presented.current.map(({ row }) => row),
+          selectedAsk.current,
+          selectedId
+        );
+  /** Where the selection goes when the row it is on leaves the bands: the row its ask moved to,
+   *  else the next row the reader can see after it, else the nearest above it, else - where it
+   *  stood alone - the first other row the list draws now, at its place, so the column always
+   *  shows something they can act on. Done lists a kept thread's ask under the ask's own id once
+   *  the thread's row goes, say. */
+  const nextAfterSelected = (): string | undefined => {
+    const neighbour = movedSelected() ?? neighbourOfSelected();
+    if (neighbour !== undefined) return neighbour;
+    const first = presented.current.find(({ row }) => rowId(row) !== selectedId);
+    return first === undefined ? undefined : rowId(first.row);
+  };
   /** Whether the selection's next change brings its row into view. A step, a pick, an address
    *  naming a row the list holds and an answer the reader recorded do. A selection the settling
    *  effect hands on - from a row that left the bands, whatever took it, or onto the first row
@@ -736,6 +777,7 @@ export function usePaneSelection({
     // while the row was still there.
     if (selectedId === undefined) {
       stoodBetween.current = { above: undefined, below: undefined };
+      selectedAsk.current = undefined;
     } else if (!snoozing.has(selectedId) && bulkSnoozing.size === 0) {
       const at = visible.findIndex(({ row }) => rowId(row) === selectedId);
       if (at !== -1) {
@@ -743,6 +785,8 @@ export function usePaneSelection({
           above: visible[at - 1] === undefined ? undefined : rowId(visible[at - 1].row),
           below: visible[at + 1] === undefined ? undefined : rowId(visible[at + 1].row),
         };
+        const placed = visible[at];
+        selectedAsk.current = placed === undefined ? undefined : changedAskOf(placed.row);
       }
     }
     return paneRow(visible.find(({ row }) => rowId(row) === selectedId)?.row);
@@ -826,7 +870,8 @@ export function usePaneSelection({
     // heading, a pick of the column's own staying its own, down to the first row the reader can
     // see, and to naming no row at all when the list has none left to show.
     const pressed = handedTo();
-    const next = pressed ?? nextAfterSelected();
+    // Where the row stood alone the column takes the first row as its own pick, below.
+    const next = pressed ?? movedSelected() ?? neighbourOfSelected();
     if (shown(visible, next)) {
       select(next, entry.inboxDefaultPick === true ? "column-default" : "replace");
       revealNext.current = false;
@@ -886,6 +931,12 @@ export function usePaneSelection({
         select(handOff.target);
         return;
       }
+    }
+    // A row whose ask the list draws under another id has moved, not left: the view follows it.
+    const moved = movedSelected();
+    if (moved !== undefined && shown(visible, moved)) {
+      select(moved);
+      return;
     }
     // The list is hidden behind the view, so a row that left on its own is not swapped for one
     // the reader never opened: the list comes back at that place, and says the row left.

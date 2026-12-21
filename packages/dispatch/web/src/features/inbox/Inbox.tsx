@@ -223,7 +223,7 @@ import {
 import { PaneDivider, usePaneWidth } from "./PaneDivider";
 import { PhoneInboxBar } from "./PhoneInboxBar";
 import { type PhoneMore, PhoneReadingView } from "./PhoneReadingView";
-import { type PlacedRow, usePaneSelection } from "./pane-selection";
+import { askMovedTo, type PlacedRow, usePaneSelection } from "./pane-selection";
 import { PhoneBackButton, PhoneShape, phoneControl } from "./phone-controls";
 import { useFoldedGroups } from "./preferences";
 import { ReadingPane } from "./ReadingPane";
@@ -1834,8 +1834,9 @@ function InboxBody({
   const clarificationsOutBefore = useRef<ReadonlySet<string>>(clarificationsOut);
   /** The asks whose Assign to me or hand-on landed while this list still drew their rows. */
   const takenHere = useRef<Set<string>>(new Set());
-  /** The asks whose question back landed while this list still drew their rows. */
-  const askedBackHere = useRef<Set<string>>(new Set());
+  /** The asks whose question back landed while this list still drew their rows, each with the
+   *  Inbox read current when it landed. */
+  const askedBackHere = useRef<Map<string, unknown>>(new Map());
   const writes = useWrites();
   const prioritiesOut = useWriteSelection(
     "inbox-priority-picks-out",
@@ -2917,7 +2918,9 @@ function InboxBody({
    *  this list draws its row, whatever a write of another kind does, and a Priority pick's also
    *  while the column shows a row of its issue: the pick's own read takes the row out of a
    *  priority filter at its press, before the column lets it go. A current read that lists the row
-   *  ends its mark; an older read kept by `adoptedInbox` does not. */
+   *  ends its mark; an older read kept by `adoptedInbox` does not, and nor does a question back's
+   *  own landing read: the question back reads nothing back, so the read it lands with was taken
+   *  before it and still lists the row that the next read drops. */
   useLayoutEffect(() => {
     for (const id of assignsOutBefore.current) {
       if (takeLanded(id)) takenHere.current.add(id);
@@ -2926,16 +2929,18 @@ function InboxBody({
       if (takeLanded(id)) takenHere.current.add(id);
     }
     for (const id of clarificationsOutBefore.current) {
-      if (askBackLanded(id)) askedBackHere.current.add(id);
+      if (askBackLanded(id) && !askedBackHere.current.has(id)) {
+        askedBackHere.current.set(id, inbox.data);
+      }
     }
-    for (const marks of [takenHere.current, askedBackHere.current]) {
-      for (const id of marks) {
-        if (
-          !presented.current.some(({ row }) => rowId(row) === id) ||
-          (adoptedInbox === inbox.data && byId.has(id))
-        ) {
-          marks.delete(id);
-        }
+    const drawsRow = (id: string) => presented.current.some(({ row }) => rowId(row) === id);
+    const listsRow = (id: string) => adoptedInbox === inbox.data && byId.has(id);
+    for (const id of takenHere.current) {
+      if (!drawsRow(id) || listsRow(id)) takenHere.current.delete(id);
+    }
+    for (const [id, landedWith] of askedBackHere.current) {
+      if (!drawsRow(id) || (listsRow(id) && inbox.data !== landedWith)) {
+        askedBackHere.current.delete(id);
       }
     }
     const shownIssue = paneSelection.id === undefined ? undefined : issueOfRow(paneSelection.id);
@@ -3919,8 +3924,14 @@ function InboxBody({
   for (const placed of presented.current) {
     const id = rowId(placed.row);
     const listed = byId.get(id);
+    // A row whose ask the list draws under another id has moved there (`askMovedTo`), so the hand
+    // holds no second copy of it where it stood.
     const inHand =
-      (seen !== undefined && rowId(seen.row) === id && (listed !== undefined || !takeLanded(id))) ||
+      (seen !== undefined &&
+        rowId(seen.row) === id &&
+        (listed !== undefined ||
+          (!takeLanded(id) &&
+            askMovedTo(byId.values(), changedAskOf(placed.row), id) === undefined))) ||
       (paneSelection.id === id && focusInPane() && ownSend.hasNewerPress(id));
     const out = sameLayout && (snoozing.has(id) || bulkSnoozing.has(id));
     const written =

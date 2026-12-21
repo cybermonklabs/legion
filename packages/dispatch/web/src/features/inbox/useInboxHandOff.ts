@@ -34,7 +34,7 @@ import { changedAskOf, changeEndPress } from "./answer-changes";
 import { ROW_SELECTOR } from "./inbox-row";
 import { type InboxListRow, rowId } from "./list-row";
 import type { PhoneMore } from "./PhoneReadingView";
-import type { PaneSelection } from "./pane-selection";
+import { askMovedTo, type PaneSelection } from "./pane-selection";
 import type { InboxDismissRow } from "./useInboxDismiss";
 
 const dismissSelector = "[data-inbox-dismiss]";
@@ -43,6 +43,9 @@ type ItemPlace = {
   element: Element;
   container: HTMLElement;
   ask: boolean;
+  /** The ask a change on the item changes (`changedAskOf`), as the list held the item when the
+   *  focus came to it: a read that lists that ask under another row id moved the item there. */
+  changes: string | undefined;
 } & ({ kind: "row"; index: number } | { kind: "pane"; id: string });
 
 type PanePlace = Extract<ItemPlace, { kind: "pane" }>;
@@ -276,6 +279,21 @@ export function useInboxHandOff({
     // before the keep - leaves the focus on the body, whatever press of theirs is live.
     if (itemId === undefined || !readerTook(itemId)) {
       const press = pressOfWrite();
+      // An item the column last kept past the list leaves when that keep ends, as above: what the
+      // list drew for its ask meanwhile did not move it.
+      const moved =
+        itemId === undefined || paneSelection.keepBegun(itemId) !== undefined
+          ? undefined
+          : askMovedTo(byId.values(), place.changes, itemId);
+      if (moved !== undefined) {
+        // The item moved rather than left: the focus follows it, to its row beside the column and
+        // to its scroller below it.
+        const target =
+          mode === "reading" && place.kind === "pane"
+            ? nextPaneControl(place, "scroller")
+            : (rows().find((row) => row.dataset.inboxRow === moved) ?? null);
+        if (target !== null && landAt(place, target, press)) return true;
+      }
       if (place.kind === "pane" && place.container === paneRef.current && press !== null) {
         const shown = paneSelection.retained();
         const begun = paneSelection.keepBegun(place.id);
@@ -299,6 +317,10 @@ export function useInboxHandOff({
     }
     const target = replacementOf(place);
     if (target === null) return false;
+    return landAt(place, target, press);
+  };
+  /** Lands the focus a loss of `place` took on `target`, under `press`. */
+  const landAt = (place: ItemPlace, target: HTMLElement, press: WritePress): boolean => {
     // The Inbox and its list are stops only while they hold a focus handed to them, as
     // `focusOwnStop` makes them, so a press between the rows still leaves the focus where it put
     // it.
@@ -373,17 +395,20 @@ export function useInboxHandOff({
     const element = event.target;
     if (paneSelection.id !== undefined && paneRef.current?.contains(element)) {
       const id = paneSelection.id;
+      const listed = byId.get(id);
       itemPlace.current = {
         kind: "pane",
         element,
         id,
         container: paneRef.current,
-        ask: byId.get(id)?.kind === "ask",
+        ask: listed?.kind === "ask",
+        changes: listed === undefined ? undefined : changedAskOf(listed),
       };
     } else {
       const row = closestMatching(element, ROW_SELECTOR);
       const id = row?.dataset.inboxRow;
       const index = row === null ? -1 : rows().indexOf(row);
+      const listed = id === undefined ? undefined : byId.get(id);
       itemPlace.current =
         row === null || index < 0
           ? null
@@ -392,7 +417,8 @@ export function useInboxHandOff({
               element,
               container: row,
               index,
-              ask: id !== undefined && byId.get(id)?.kind === "ask",
+              ask: listed?.kind === "ask",
+              changes: listed === undefined ? undefined : changedAskOf(listed),
             };
     }
     noteFocus(event);
