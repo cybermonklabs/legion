@@ -111,8 +111,11 @@ func poolBeforeTheLegacyWaitConversion(t *testing.T) (*pgxpool.Pool, *store.Stor
 			t.Fatalf("apply %s: %v", migration.Name, err)
 		}
 	}
-	if err := st.BuildClaimIndexes(ctx); err != nil {
-		t.Fatalf("build the claims' indexes: %v", err)
+	// The release before builds this index while it serves, not in its migrations.
+	// Its predicate uses retired; the current builder requires the later over column.
+	if _, err := st.Pool().Exec(ctx, `create index claims_architect on claims (tree)
+		with (deduplicate_items = off) where role = 'architect' and not retired`); err != nil {
+		t.Fatalf("build the release-before claims_architect index: %v", err)
 	}
 	config, err := pg.PoolConfig(url)
 	if err != nil {
