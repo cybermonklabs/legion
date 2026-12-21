@@ -9,7 +9,7 @@
 # packages/daemon/docker/worker.Dockerfile) once died after 864 s on `stream error INTERNAL_ERROR`
 # asking sum.golang.org for two modules.
 # A workspace download asks the checksum database only for a hash no committed file holds.
-# With every hash committed, the download needs only the module proxy.
+# With every hash committed, the download needs only the module proxy (key-checkout control).
 # This part does not cover downloads that do not read the root go.work.sum: a tool's build from its
 # own module outside the workspace (each module under tools/pinned, such as the one
 # scripts/go-third-party-notices.sh builds go-licenses from, whose go.sum holds every checksum that
