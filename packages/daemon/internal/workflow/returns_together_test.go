@@ -21,21 +21,22 @@ import (
 func TestAttestationReturnsTogether(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		walk func(*testing.T, bool)
-		vary bool
+		name       string
+		walk       func(*testing.T, bool)
+		vary       bool
+		needsRerun bool
 	}{
-		{"same_head_dependent_first", returnsAtOneHead, false},
-		{"same_head_own_tester_first", returnsAtOneHead, true},
-		{"queued_rerun_check_after_push", returnsOverRerun(false), false},
-		{"queued_rerun_check_before_push", returnsOverRerun(false), true},
-		{"working_rerun_check_after_push", returnsOverRerun(true), false},
-		{"working_rerun_check_before_push", returnsOverRerun(true), true},
-		{"shared_rework_rejection_first", returnsShareRework, false},
-		{"shared_rework_review_report_first", returnsShareRework, true},
+		{"same_head_dependent_first", returnsAtOneHead, false, true},
+		{"same_head_own_tester_first", returnsAtOneHead, true, true},
+		{"queued_rerun_check_after_push", returnsOverRerun(false), false, true},
+		{"queued_rerun_check_before_push", returnsOverRerun(false), true, true},
+		{"working_rerun_check_after_push", returnsOverRerun(true), false, true},
+		{"working_rerun_check_before_push", returnsOverRerun(true), true, true},
+		{"shared_rework_rejection_first", returnsShareRework, false, false},
+		{"shared_rework_review_report_first", returnsShareRework, true, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			if !strings.HasPrefix(row.name, "shared_rework_") {
+			if row.needsRerun {
 				t.Skip("p-attest-rerun must queue the stale tester before this scenario can run")
 			}
 			row.walk(t, row.vary)
