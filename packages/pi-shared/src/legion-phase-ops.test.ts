@@ -18,8 +18,8 @@ import {
   PhaseOpArguments,
   type PhaseOpField,
   type PhaseOpRuntime,
-  phaseOpParameters,
   PLAN_SINKS_HELD_INSTRUCTION,
+  phaseOpParameters,
   RUN_SUPERSEDED_INSTRUCTION,
   STALE_ENTRY_INSTRUCTION,
 } from "./legion-phase-ops";
