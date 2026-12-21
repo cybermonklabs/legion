@@ -47,7 +47,10 @@
  *  A NON-DASH target, measured in this tree, where the target is a spec path and the reading is
  *  the listing it produced. These two rows are the evidence for the other half of the OPTIONAL
  *  rule - what such an option does with a token that does NOT begin with a dash
- *  - which is the half `timingFileWithoutProject` rests on.
+ *  - which is the half `timingFileWithoutProject` rests on, and
+ *  `e2e/__tests__/clock-selection.test.ts` holds a row of its own for each of them, "a
+ *  wall-clock path behind `--shuffle`, which Playwright takes as the seed" and "a wall-clock
+ *  path behind `--only-changed`, which Playwright takes as a git ref".
  *
  *    --list --shuffle e2e/claim.e2e.ts       listed 1,373 tests in 191 files, exit 0: the
  *                                            default selection, the path taken as the seed and

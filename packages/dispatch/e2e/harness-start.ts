@@ -118,8 +118,8 @@ export interface HarnessOptions {
    *  (`e2e/harness-pool.ts`), so one process can start a harness per stack. Absent, the harness
    *  is this process's environment, which is what every other starter gives it. */
   readonly env?: Readonly<Record<string, string>>;
-  /** Listener table to start instead of `targetedListeners()`: the IAP pair starts its own proxy
-   *  and Dispatch pair this way (`e2e/iap-pair.ts`). */
+  /** Listener table to start instead of `targetedListeners()`: a test seam for harness tests that
+   *  run stand-in listeners (`e2e/__tests__/harness-control.test.ts`). */
   readonly listeners?: readonly HarnessListener[];
   /** A directory for each process's output, as `<id>.log`; unset, it goes to this process's
    *  stderr. */

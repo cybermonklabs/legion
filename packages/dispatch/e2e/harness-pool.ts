@@ -40,7 +40,7 @@ import { text } from "node:stream/consumers";
 import { setTimeout as sleep } from "node:timers/promises";
 import { type StackBus, stackBus } from "./harness-bus";
 import { githubEventsRun, webhookSecretVariable } from "./harness-github-events";
-import { harnessSigningKey } from "./harness-listeners";
+import { type HarnessListener, harnessSigningKey } from "./harness-listeners";
 import {
   pgBinVariable,
   pgImageVariable,
@@ -79,6 +79,9 @@ export interface StackPoolOptions {
   /** Whether each stack runs a bus (`e2e/harness-bus.ts`): the run's projects are all bus
    *  projects (`busRunOf`, e2e/configurations.ts), which `e2e/global-setup.ts` reads. */
   readonly bus?: boolean;
+  /** Listener table forwarded to `startHarness`, for harness tests that run stand-in listeners
+   *  (`e2e/__tests__/harness-control.test.ts`). */
+  readonly listeners?: readonly HarnessListener[];
 }
 
 /** Per-stack Node HTTP control server for two-process mode, closed when the stack stops. */
@@ -573,6 +576,7 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
         }
         harness = await startHarness({
           env: own,
+          listeners: options.listeners,
           logDir,
           processLogDir,
           signal: stopping.signal,

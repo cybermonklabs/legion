@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { fileURLToPath } from "node:url";
 
-import type { FakeModelRequests } from "../fake-model";
+import type { FakeModelRequests, FakeModelRule } from "../fake-model";
 import { withoutHarnessPort } from "../harness-ports";
 import { eventually, rowLimit } from "./bounded-subprocess";
 

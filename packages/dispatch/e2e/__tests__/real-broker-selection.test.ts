@@ -11,10 +11,11 @@
  *  (`e2e/harness-listeners.ts`), which is what `e2e/harness-start.ts` starts.
  *
  *  Every command line is written as the whole `process.argv` its process reads, through
- *  `playwrightArgv` (`playwright-listing.ts`) for a runner's. The table is built as its module
- *  evaluates, so each reading of it is a process of its own, which sets its own `process.argv`
- *  before it imports the table. A row starts its readings at once, and the row of a worker and a
- *  listener starts theirs once the runners whose answers they read have ended.
+ *  `playwrightArgv` (`playwright-listing.ts`) for a runner's, as in `clock-selection.test.ts`. The
+ *  table is built as its module evaluates, so each reading of it is a process of its own, which
+ *  sets its own `process.argv` before it imports the table. A row starts its readings at once,
+ *  and the row of a worker and a listener starts theirs once the runners whose answers they read
+ *  have ended.
  */
 import { describe, expect, test } from "bun:test";
 import { tmpdir } from "node:os";

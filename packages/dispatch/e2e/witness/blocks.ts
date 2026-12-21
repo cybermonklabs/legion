@@ -160,7 +160,7 @@ function aligned<T, U>(
 
 /** Each block of `fixture` that `surface` lacks, as the module's header says. `deleted` holds the
  *  words the steps delete on purpose. */
-export function missingBlocks(
+function missingBlocks(
   fixture: DocumentJSON,
   surface: DocumentJSON,
   deleted: readonly string[]
