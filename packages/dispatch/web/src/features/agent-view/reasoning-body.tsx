@@ -45,15 +45,13 @@ export const ReasoningTurn = createContext<ReasoningTurnFacts>({
   turn: "",
 });
 
-/** How many characters a line of a held block holds in the live view's column, as estimated:
- *  `heldLines`' one guess at a width the block has not been drawn at yet. */
+/** A guess at the characters a line of 12 px text holds in a desktop pane's column: a held
+ *  block counts on it only until the browser has drawn the block once and keeps its height. */
 const HELD_LINE_CHARS = 95;
 
 /** How many lines a held block takes while the browser skips its layout (`content-visibility:
- *  auto`), until it has drawn the block once and keeps the drawn height instead: one for each of
- *  the text's lines, a final line break drawing none, and one more for each wrap of a long line.
- *  A block far from the screen then costs no layout of its words, and the transcript's height
- *  stays near what drawing them would give. */
+ *  auto`); a final line break draws no line of its own. A block far from the screen then costs
+ *  no layout of its words, and the transcript's height stays near what drawing them would give. */
 export function heldLines(text: string): number {
   const lines = (text.endsWith("\n") ? text.slice(0, -1) : text).split("\n");
   let count = 0;
@@ -117,7 +115,8 @@ export function ReasoningBody({ text }: { text: string }): ReactNode {
   }
   return (
     // A body that shows its own text, as while the worker parses it, keeps its line breaks as
-    // the held block did, so the part reflows once, when the parse lands.
+    // the held block did, so a part the browser has drawn reflows once, when the parse lands; one
+    // it has not drawn yet first moves from its estimated height to its text's.
     <div className="[&>[data-markdown-source]]:whitespace-pre-wrap">
       <MarkdownBody
         taskComments={WHOLE_TEXT}

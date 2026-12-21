@@ -210,44 +210,49 @@ test("a held part shows its words in the commit that mounts it, as a near one do
 
   try {
     await act(() => worker.waitForRequests(1));
-    // No frame shows a held part's toggle over an empty block: the browser's skipped layout,
-    // not a later render, keeps a page of earlier turns from laying their words out.
+    // No frame shows a held part's toggle over an empty block.
     expect(firstDraw).toEqual([{ held: long("Held."), near: long("Newest.") }]);
   } finally {
     view.unmount();
   }
 });
 
-test("a held block's estimate counts one line for an empty text and each short line, none for a final line break, and each wrap of a long line", () => {
+test("a held block's estimate counts one line for an empty text and each line, a blank one too, none for a final line break, and each wrap of a long line", () => {
   expect(heldLines("")).toBe(1);
   expect(heldLines("one\ntwo\nthree")).toBe(3);
+  expect(heldLines("one\n\nthree")).toBe(3);
   expect(heldLines("one\ntwo\nthree\n")).toBe(3);
-  // 95 characters a line: a line of 95 fits, one of 96 wraps once, one of 191 twice.
+  expect(heldLines("one\n\n")).toBe(2);
   expect(heldLines("x".repeat(95))).toBe(1);
   expect(heldLines("x".repeat(96))).toBe(2);
   expect(heldLines("x".repeat(191))).toBe(3);
 });
 
-test("a held block's layout waits until it nears the screen, at its estimated height, and the formatted body's does not", async () => {
+/** Each element of `root` whose layout waits until it nears the screen, with the size it takes
+ *  meanwhile. */
+function skippedLayouts(root: HTMLElement): { text: string; size: string }[] {
+  return Array.from(root.querySelectorAll<HTMLElement>("*"))
+    .filter((element) => element.style.getPropertyValue("content-visibility") === "auto")
+    .map((element) => ({
+      size: element.style.getPropertyValue("contain-intrinsic-block-size"),
+      text: element.textContent ?? "",
+    }));
+}
+
+test("only a held block's layout waits until it nears the screen, sized by its estimate", async () => {
   const worker = installFakeParseWorker();
   const { cards, comeNear } = nearCards();
   const view = render(<Thread cards={cards} holdLine={() => () => {}} />);
 
   try {
     await act(() => worker.waitForRequests(1));
-    const block = view.container.querySelector<HTMLElement>("[data-markdown-held]");
-    if (block === null) throw new Error("no held block");
-    expect(block.style.getPropertyValue("content-visibility")).toBe("auto");
-    expect(block.style.getPropertyValue("contain-intrinsic-block-size")).toBe(
-      `auto ${heldLines(long("Held."))}lh`
-    );
+    expect(skippedLayouts(view.container)).toEqual([
+      { size: `auto ${heldLines(long("Held."))}lh`, text: long("Held.") },
+    ]);
 
-    // The swap keeps the part's element, which then holds the formatted body.
     act(() => comeNear("held"));
     expect(view.container.querySelector("[data-markdown-held]")).toBeNull();
-    expect(block.isConnected).toBe(true);
-    expect(block.style.getPropertyValue("content-visibility")).toBe("");
-    expect(block.style.getPropertyValue("contain-intrinsic-block-size")).toBe("");
+    expect(skippedLayouts(view.container)).toEqual([]);
   } finally {
     view.unmount();
   }
