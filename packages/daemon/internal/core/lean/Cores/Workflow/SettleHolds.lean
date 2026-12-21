@@ -176,7 +176,7 @@ theorem settlePass_holds (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) {
     rw [hti]
     try dsimp only
     split
-    · exact ⟨_, rfl, rejoin_step hxI hW.2, hrej⟩
+    · exact ⟨_, rfl, rejoin_step hxI (fun _ _ _ _ => hW.2 n), hrej⟩
     split
     · exact ⟨_, rfl, hxI.skip, hxQ⟩
     rename_i hB
@@ -205,7 +205,7 @@ theorem settlePass_holds (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) {
     all_goals refine ⟨_, rfl, ?_⟩
     all_goals first
       | with_reducible exact ⟨hxI.skip, hxQ⟩
-      | with_reducible exact ⟨rejoin_step hxI hS, hrej⟩
+      | with_reducible exact ⟨rejoin_step hxI (fun _ _ _ _ => hS n), hrej⟩
       | with_reducible exact ⟨move_step hxI hS hxl hxN hr hwt _ _ _ (endingOf_task _ _ _ _ _), hmove _ _ _⟩
 
 /-- A task verifies after a part of the settle where one did before it, where the part keeps the tasks' ids and leaves

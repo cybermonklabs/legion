@@ -1067,11 +1067,12 @@ theorem Inv.step {st0 x y : Stepping} {S : List Task} {n : Nat} (h : Inv st0 S n
   · exact (hM j).done (hrest j hj) hv l
 
 theorem rejoin_step {st0 x : Stepping} {S : List Task} {n : Nat} (h : Inv st0 S n x)
-    (hS : ∀ k, DoneOrSame (st0.s.tasks.getD k default) (S.getD k default)) :
+    (hS : aTaskVerifies x.s.tasks = true → holdable (x.s.tasks.getD n default) = true →
+      (x.s.tasks.getD n default).wait ≠ WaitVerifying →
+      (rejoinAttester x n).s.tasks.getD n default = { x.s.tasks.getD n default with wait := WaitVerifying } →
+      DoneOrSame (st0.s.tasks.getD n default) (S.getD n default)) :
     Inv st0 S (n + 1) (rejoinAttester x n) := by
   obtain ⟨hF, hr⟩ := rejoin_frame x n
-  have hx0 : DoneOrSame (st0.s.tasks.getD n default) (x.s.tasks.getD n default) :=
-    (hS n).trans (h.2 n (Nat.le_refl n))
   have hv : aTaskVerifies x.s.tasks = true → aTaskVerifies (rejoinAttester x n).s.tasks = true := by
     intro hv
     rcases hr with he | ⟨-, -, -, -, he⟩ | ⟨-, hf, -⟩
@@ -1082,7 +1083,9 @@ theorem rejoin_step {st0 x : Stepping} {S : List Task} {n : Nat} (h : Inv st0 S 
   rcases hr with hr | ⟨hvx, hp, hw, -, e⟩ | ⟨hi, -, -, l', hl', f, hf, hk, ht⟩
   · rw [hr] at hl ⊢
     exact hM.done (DoneOrSame.refl _) id l
-  · rcases hx0 with h0 | ⟨-, h0⟩
+  · have hx0 : DoneOrSame (st0.s.tasks.getD n default) (x.s.tasks.getD n default) :=
+      (hS hvx hp hw e).trans (h.2 n (Nat.le_refl n))
+    rcases hx0 with h0 | ⟨-, h0⟩
     · exact Or.inr (Or.inr (Or.inr ⟨by rwa [h0] at hp, hv hvx, by rwa [h0] at hw, by rw [e, h0]⟩))
     · rw [h0] at hp
       revert hp
@@ -1165,7 +1168,7 @@ theorem settled_pass (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
     rw [hti]
     try dsimp only
     split
-    · exact ⟨_, rfl, rejoin_step hx hW.2⟩
+    · exact ⟨_, rfl, rejoin_step hx (fun _ _ _ _ => hW.2 n)⟩
     split
     · exact ⟨_, rfl, hx.skip⟩
     rename_i hB
@@ -1175,7 +1178,7 @@ theorem settled_pass (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
     all_goals refine ⟨_, rfl, ?_⟩
     all_goals first
       | with_reducible exact hx.skip
-      | with_reducible exact rejoin_step hx hS
+      | with_reducible exact rejoin_step hx (fun _ _ _ _ => hS n)
       | with_reducible exact move_step hx hS hxl hxN hr hw _ _ _ (endingOf_task _ _ _ _ _)
 
 theorem pass_idle (st : Stepping) (h : st.s.attests = false ∨ st.s.lingers = true) : settlePass st = st := by

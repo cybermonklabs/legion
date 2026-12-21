@@ -2826,7 +2826,8 @@ theorem Ok.settlePass {st : Stepping} (h : Ok s e A st) (hset : SettleOK s e st)
     rw [hti]
     try dsimp only
     split
-    · exact ⟨_, rfl, Ok.rejoinAttester hx hev hsa hsl, fun _ => SettleFrame.rejoin_step hxi' hW.2⟩
+    · exact ⟨_, rfl, Ok.rejoinAttester hx hev hsa hsl,
+        fun _ => SettleFrame.rejoin_step hxi' (fun _ _ _ _ => hW.2 n)⟩
     split
     · exact ⟨_, rfl, hx, fun _ => hxi'.skip⟩
     rename_i hB
@@ -2851,7 +2852,7 @@ theorem Ok.settlePass {st : Stepping} (h : Ok s e A st) (hset : SettleOK s e st)
       | exact Ok.rejoinAttester hx hev hsa hsl
       | exact Ok.moveOn hx hmv
       | exact hxi'.skip
-      | exact SettleFrame.rejoin_step hxi' hS
+      | exact SettleFrame.rejoin_step hxi' (fun _ _ _ _ => hS n)
       | exact SettleFrame.move_step hxi' hS hxl hxN hr hw _ _ _ (SettleFrame.endingOf_task _ _ _ _ _)
   · try dsimp only
     repeat' split

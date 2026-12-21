@@ -309,7 +309,7 @@ theorem waits_pass (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) : Waits
       rw [← getD_id (hx.1.1.2.2.1.trans hids.symm) n]
       exact taskIndex_nodup hxN hxl
     have hrej : Inv st (finishAttested st).s.tasks (n + 1) (rejoinAttester x n) ∧ Waits st (rejoinAttester x n) :=
-      ⟨rejoin_step hx.1 hW.2, hx.2.frame (rejoin_frame x n).1 fun _ hw => by
+      ⟨rejoin_step hx.1 (fun _ _ _ _ => hW.2 n), hx.2.frame (rejoin_frame x n).1 fun _ hw => by
         rcases rejoin_task x n hxl with h | ⟨h, -⟩ | ⟨-, -, -, h⟩
         · exact h
         · rw [h] at hw; exact absurd hw (by decide)
