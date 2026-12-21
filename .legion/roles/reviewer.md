@@ -6,9 +6,9 @@
 | A change to a role prompt, a skill or a task agent | `skill://writing-skills` |
 
 - **CI lanes.**
-  A pull request leaves out every test tagged `slow` or `merge-group-placement`; the merge group runs them, and no label changes that.
+  A pull request's run builds the targets the change reaches and runs the reached tests whose timeout is short or moderate and that are not tagged `external`; the merge group or the merge bot's train runs every required test before the merge, the others among them, and no label changes that.
   A test's result is found by its Bazel label in the run's `bazel-bep-*` artifacts, never by a leg: packing moves a test between legs from run to run.
-  So a `before_merge` `ci_check` names no leg's check run, such as `test-arm64 (3)`.
+  So a `before_merge` `ci_check` names no test job or leg, such as `test-arm64 (3)`, nor `ci-ok`: a check that needs a test's result runs `bazel test` on its label at the head, in the pod or, where the pod cannot run it, through `legion-remote-test.sh`.
   A change that puts a slow suite on the pull request is a smaller finding.
   So is a job that runs the same tests twice on one tree.
 

@@ -45,6 +45,7 @@ Every other run's group is `private-names-<number>`: the one event family carrie
 ## Why the job has a check name of its own, and skips a fork's pull request
 
 The job's check run is named `private-names`, and rule 9 of .github/scripts/check-workflow-files.sh refuses every other job that can carry that name, plainly or as a literal of its name expression (workflow_paths.CHECK_POSTERS maps the name to this file), but a job of a workflow that runs only when another calls it, which posts its check under the caller job's name, so it carries none.
+The rule's failure fails a pull request's ci-ok and its `workflow-files` check (.github/workflows/workflow-files.yaml), and a merge group's ci-ok.
 A passing check of that name from any other job would read as this scan's pass.
 The rule holds in a pull request that leaves rule 9 as main has it:
 a pull request runs its own copy of the rule, and a name built another way (a `format()` call, a matrix value) is not read, so the review of a pull request's workflow files holds back a hostile one.

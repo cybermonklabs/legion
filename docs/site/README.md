@@ -4,7 +4,7 @@ The source of the site GitHub Pages serves this repository at, <https://cybermon
 today and derived from the repository the build runs in (`repo-paths.ts`, from
 `.github/scripts/repo-paths.sh`): an [Astro Starlight](https://starlight.astro.build/)
 site covering Legion, Dispatch and the Secrets Broker.
-The test target `//docs/site:build`, which a leg of the `test-x86_64` job of `.github/workflows/ci.yaml` runs, builds it on every pull request whose change reaches that target and in every merge group.
+The test target `//docs/site:build`, which a leg of the `test-x86_64` job of `.github/workflows/ci.yaml` runs, builds it in every merge group and train.
 `.github/workflows/docs-pages.yaml` builds it on each push to `main` and publishes that build to GitHub Pages.
 
 Of the pushes to `main` waiting at once, only the newest builds: the workflow's runs share one concurrency group keyed on the ref, which runs one at a time, keeps one run waiting and replaces that waiting run with the next arrival.
