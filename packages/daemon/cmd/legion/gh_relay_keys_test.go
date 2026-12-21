@@ -966,3 +966,134 @@ func TestAnAddCommentTheRelayCannotRebuildIsPostedUnkeyed(t *testing.T) {
 			rerun.code, held.Round(time.Second), mutations, reads)
 	}
 }
+
+// ghRelayProxyMarker is the marker the airlock's proxy ends a comment's text with, after the
+// relay's own, when the relay's post goes out through it.
+const ghRelayProxyMarker = "\n\n<!-- cipher-key: 0123456789abcdef -->"
+
+// ghRelayProxyMarkerRows are the rows of the two tests below: a comment whose text ends with the
+// relay's marker and then the proxy's is the attempt's, found by the first read, whether the run
+// again comes inside the relay's lag (which it then never waits out) or after it, when the proxy's
+// own attempt is done and a post would be a new attempt there, and a second comment. The control:
+// two of the proxy's markers after the relay's, which no one write through the proxy makes, is no
+// comment of the attempt's, and the run past the lag posts again.
+var ghRelayProxyMarkerRows = []struct {
+	name  string
+	age   time.Duration
+	after string
+	found bool
+}{
+	{"inside the lag", ghKeyedSettle + 5*time.Second, ghRelayProxyMarker, true},
+	{"past the lag, where the proxy's own attempt is done", ghKeyedLag + 5*time.Second, ghRelayProxyMarker, true},
+	{"control: two of the proxy's markers after the relay's", ghKeyedLag + 5*time.Second, ghRelayProxyMarker + ghRelayProxyMarker, false},
+}
+
+// The airlock's proxy keys a comment the relay posts through it as well, and ends its text with
+// the proxy's own marker after the relay's (ghRelayProxyMarkerRows). A REST post whose answer was
+// lost, run again, reads the issue's comments once and answers gh with the one ending with both
+// markers, posting nothing. A relay that took only a text ending with its own marker for the
+// attempt's would read until its lag passed and then post a second comment.
+func TestARetriedCommentPostTheProxyAlsoMarkedIsFoundByOneRead(t *testing.T) {
+	t.Parallel()
+	for _, row := range ghRelayProxyMarkerRows {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			env, proxy := ghRelayRig(t)
+			const comments = "/repos/acme/widgets/issues/7/comments"
+			ghRelaySetRequests(t, env, ghRelayRequest{Method: "POST", URI: comments, Body: `{"body":"Review done."}`})
+			proxy.relayReplies("api.github.com", "POST", comments, ghRelayReply{Close: true}, ghRelayReply{Status: 201, Body: `{"id":43}`})
+			args := []string{"api", "--method", "POST", comments[1:], "-f", "body=Review done."}
+			if run := ghRelayRun(t, env, args...); run.code == 0 {
+				t.Fatalf("the post whose answer was lost exited 0: stdout %q", run.stdout)
+			}
+			sent := ghRelayPosts(proxy.relayTake(), "POST", comments)
+			var first struct {
+				Body string `json:"body"`
+			}
+			if len(sent) != 1 || json.Unmarshal([]byte(sent[0].body), &first) != nil || !ghRelayKeyMarker.MatchString(first.Body) {
+				t.Fatalf("the first run posted %v, want one post whose text ends with the relay's marker", sent)
+			}
+			ghRelayAgeJournal(t, env, row.age)
+			took := fmt.Sprintf(`[{"id":42,"body":%q,"created_at":%q}]`, first.Body+row.after, time.Now().UTC().Format(time.RFC3339))
+			proxy.relayReplies("api.github.com", "GET", comments+"?*", ghRelayReply{Status: 200, Body: took})
+			rerun := ghRelayRun(t, env, args...)
+			seen := proxy.relayTake()
+			posts, lists := len(ghRelayPosts(seen, "POST", comments)), len(ghRelayPosts(seen, "GET", comments))
+			if !row.found {
+				if posts != 1 {
+					t.Fatalf("the run again posted %d times, want once: the comment is no one write's through the proxy", posts)
+				}
+				return
+			}
+			if posts != 0 || lists != 1 || rerun.code != 0 || !strings.Contains(rerun.stdout, `"id":42`) {
+				t.Fatalf("the run again = exit %d, %d posts and %d list reads, stdout %q, stderr %q; want exit 0, no post, one read and the comment #42",
+					rerun.code, posts, lists, rerun.stdout, rerun.stderr)
+			}
+		})
+	}
+}
+
+// TestARetriedCommentCreateTheProxyAlsoMarkedIsFoundByOneRead is the REST test above for gh's own
+// CommentCreate (GraphQL addComment): the run again reads the subject's comments once and answers
+// CommentCreate's shape from the one ending with both markers, sending no second mutation.
+func TestARetriedCommentCreateTheProxyAlsoMarkedIsFoundByOneRead(t *testing.T) {
+	t.Parallel()
+	const mutation = `mutation CommentCreate($input:AddCommentInput!){addComment(input: $input){commentEdge{node{url}}}}`
+	for _, row := range ghRelayProxyMarkerRows {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			env, proxy := ghRelayRig(t)
+			request, err := json.Marshal(map[string]any{"query": mutation, "variables": map[string]any{"input": map[string]any{"body": "Review done.", "subjectId": "PR_kwDOfixture7"}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ghRelaySetRequests(t, env, ghRelayRequest{Method: "POST", URI: "/graphql", Body: string(request)})
+			proxy.relayReplies("api.github.com", "POST", "/graphql#CommentCreate", ghRelayReply{Close: true},
+				ghRelayReply{Body: `{"data":{"addComment":{"commentEdge":{"node":{"url":"https://github.com/acme/widgets/pull/7#issuecomment-43"}}}}}`})
+			args := []string{"api", "graphql", "-f", "query=" + mutation}
+			if run := ghRelayRun(t, env, args...); run.code == 0 {
+				t.Fatalf("the mutation whose answer was lost exited 0: stdout %q", run.stdout)
+			}
+			sentBodies := func(seen []ghRelayCapturedRequest, name string) []string {
+				var bodies []string
+				for _, posted := range ghRelayPosts(seen, "POST", "/graphql") {
+					if strings.Contains(posted.body, name) {
+						bodies = append(bodies, posted.body)
+					}
+				}
+				return bodies
+			}
+			sent := sentBodies(proxy.relayTake(), "CommentCreate")
+			var first struct {
+				Variables struct {
+					Input struct {
+						Body string `json:"body"`
+					} `json:"input"`
+				} `json:"variables"`
+			}
+			if len(sent) != 1 || json.Unmarshal([]byte(sent[0]), &first) != nil || !ghRelayKeyMarker.MatchString(first.Variables.Input.Body) {
+				t.Fatalf("the first run sent %v, want one CommentCreate whose text ends with the relay's marker", sent)
+			}
+			ghRelayAgeJournal(t, env, row.age)
+			now := time.Now().UTC().Format(time.RFC3339)
+			comments := fmt.Sprintf(`{"data":{"node":{"comments":{"pageInfo":{"hasPreviousPage":false,"startCursor":"Y3Vyc29yOjE="},"nodes":[`+
+				`{"url":"https://github.com/acme/widgets/pull/7#issuecomment-42","body":%q,"createdAt":%q}]}}}}`,
+				first.Variables.Input.Body+row.after, now)
+			proxy.relayReplies("api.github.com", "POST", "/graphql#LegionKeyedComments", ghRelayReply{Body: comments})
+			rerun := ghRelayRun(t, env, args...)
+			seen := proxy.relayTake()
+			mutations, reads := len(sentBodies(seen, "CommentCreate")), len(sentBodies(seen, "LegionKeyedComments"))
+			if !row.found {
+				if mutations != 1 {
+					t.Fatalf("the run again sent CommentCreate %d times, want once: the comment is no one write's through the proxy", mutations)
+				}
+				return
+			}
+			want := `{"data":{"addComment":{"commentEdge":{"node":{"url":"https://github.com/acme/widgets/pull/7#issuecomment-42"}}}}}`
+			if mutations != 0 || reads != 1 || rerun.code != 0 || strings.TrimSpace(rerun.stdout) != want {
+				t.Fatalf("the run again = exit %d, %d mutations and %d comment reads, stdout %q, stderr %q; want exit 0, no mutation, one read and %s",
+					rerun.code, mutations, reads, rerun.stdout, rerun.stderr, want)
+			}
+		})
+	}
+}
