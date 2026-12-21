@@ -396,7 +396,7 @@ harness_test(
 # the module cache (go mod download fetches what it lacks) and patches with
 # internal/testnats/testdata/hooked: no-sandbox, requires-network. Its other cases run
 # forced-order.sh on packages/envoy's hooktest packages, which the host go builds in the module of
-# the checkout, as the sibling forced_order_*_test targets run it.
+# the checkout, as forced_order_daemon_test and forced_order_v2_10_29_test run it.
 harness_test(
     name = "forced_order_test",
     timeout = "long",
@@ -647,12 +647,14 @@ exports_files(
     visibility = ["//packages/envoy/internal/dispatch/processes:__pkg__"],
 )
 
-# The forced-order runs of the daemon's and envoy's forced-order packages:
-# forced-order.sh copies nats-server out of the module cache, patches it with
-# internal/testnats/testdata/hooked and runs the host go's `go test -tags odatrace -race` of the
-# packages against the copy, in the checkout: no-sandbox, requires-network. It fails a package
-# whose forced-order tests all skipped. Each holds what that go test compiles (go_srcs, and the
-# packages' own files, whose odatrace files no default build compiles) and the hooks.
+# The forced-order runs copy nats-server from the Go module cache, patch it with
+# internal/testnats/testdata/hooked and run `go test -tags odatrace -race` against the copy.
+# The intake and linked runs use declared Go and jq tools, a declared module proxy, and a copy
+# of their declared sources; of this directory they hold forced-order.sh alone, so a change to
+# another script here leaves their cached results. The daemon and v2.10.29 runs use the host Go
+# and the checkout.
+# Each target holds what its go test compiles (go_srcs, and the packages' own files, whose odatrace
+# files no default build compiles) and the hooks. A package whose forced-order tests all skip fails.
 # A run that names no -server hooks the nats-server the workspace links, 2.15.4, which the
 # clustered hub runs: when go.mod moves to a version testdata/hooked has no hooks for, the script
 # refuses it and the run fails until the hooks are ported.
@@ -663,9 +665,8 @@ exports_files(
 # (internal/dispatch/legion) and the consumer remake's row (internal/topology), under the
 # 10-minute GO_TEST_TIMEOUT the target sets (env). Most of internal/bus's rows, and two of
 # consumernames', run on one copy, an R1 cluster and R3. Each package's timeout runs from that
-# package's own start, so for every package that starts within the first 300 s it ends inside the
-# target's 900-second deadline, and Go's timeout ends a hung package, with its dump, first; CI's
-# reading of when each starts is in .github/ci-notes/forced-order.md.
+# package's own start. Bazel's deadline also includes compilation, so it can stop a late-starting
+# package before Go prints a timeout dump; .github/ci-notes/forced-order.md records the timing.
 # The v2.10.29 run takes hooktest and consumernames alone: the session consumers and the listener
 # refuse 2.10.29 (natsversion.Refusal), and cmd/listener's row also holds the hooked server where
 # a stream update has re-armed its purge of remembered duplicate ids and not stored the new window
@@ -706,20 +707,23 @@ harness_test(
 # forced-order.sh fails a package whose forced-order tests all skipped. The target's postgres
 # service, a server of its own (bazel/postgres/pg_server.sh), gives it LEGION_TEST_PG_DSN, as it
 # gives forced_order_linked_test's Legion rows DISPATCH_TEST_DATABASE_URL: neither reads a server
-# the job runs. Each stays external for its no-sandbox run in the checkout.
+# the job runs.
+# resources and cpu: on the declared go it compiles its race build from an empty Go cache inside
+# its own action. Its process tree's summed RSS, read once a second in a 4-CPU x86_64 build Job,
+# peaked at 1,518,848 KiB, and it reserves that and a tenth more, with cpu:2 as the tests that
+# compile with go do (.github/ci-notes/ci-job-test-arm64.md) (INFRA-6469).
 # keep
-harness_test(
+with_tools_test(
     name = "forced_order_intake_test",
     timeout = "long",
-    src = "forced-order.sh",
     args = [
+        "packages/envoy/scripts/forced-order.sh",
         "-C",
         "packages/daemon",
         "./internal/intake/",
     ],
-    checkout = True,
     data = [
-        ":files",
+        "forced-order.sh",
         ":forced_order_intake_go_srcs",
         "//:go_work",
         "//packages/daemon/internal/intake:all_files",
@@ -730,20 +734,30 @@ harness_test(
     deadline = 900,
     services = ["postgres"],
     tags = [
-        "no-sandbox",
-        "requires-network",
+        "cpu:2",
+        "resources:memory:1700",
         "x86_64",
+    ],
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "go",
+        "jq",
+        "source_tree",
     ],
 )
 
-# resources:memory: its processes held 1,688 MB at once (run 50601219288's test-arm64 (10), its
-# leg's `ci-leg: machine` line at 08:31:35Z), with a tenth more (INFRA-6469).
+# resources and cpu: on the declared go it compiles its race build from an empty Go cache inside
+# its own action, the dispatch API package among it (cmd/listener's tests import it). Its process
+# tree's summed RSS, read once a second in a 4-CPU arm64 build Job, peaked at 2,981,976 KiB, and it
+# reserves that and a tenth more, with cpu:2 as the tests that compile with go do
+# (.github/ci-notes/ci-job-test-arm64.md). As a host-go test with go-envoy-race restored it held
+# 1,688 MB (run 50601219288's test-arm64 (10)) (INFRA-6469).
 # keep
-harness_test(
+with_tools_test(
     name = "forced_order_linked_test",
     timeout = "long",
-    src = "forced-order.sh",
     args = [
+        "packages/envoy/scripts/forced-order.sh",
         "-C",
         "packages/envoy",
         "./internal/testnats/hooktest/",
@@ -754,9 +768,8 @@ harness_test(
         "./internal/dispatch/legion/",
         "./internal/topology/",
     ],
-    checkout = True,
     data = [
-        ":files",
+        "forced-order.sh",
         ":forced_order_go_srcs",
         ":forced_order_linked_go_srcs",
         "//:go_work",
@@ -773,9 +786,14 @@ harness_test(
     env = {"GO_TEST_TIMEOUT": "10m"},
     services = ["postgres"],
     tags = [
-        "no-sandbox",
-        "requires-network",
-        "resources:memory:1900",
+        "cpu:2",
+        "resources:memory:3300",
+    ],
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "go",
+        "jq",
+        "source_tree",
     ],
 )
 

@@ -194,12 +194,11 @@ The fill's x86_64 leg also builds the test binary of every package (`go test -c 
 and the race build of five packages, whose objects are cache entries of their own: internal/daemon,
 internal/intake, internal/launcher, internal/sessionproxy and internal/shimwire. They were the
 builds of the daemon-go job, which the graph-only CI deleted: the daemon's tests are Bazel targets
-now, whose objects Bazel's own caches hold. The race build's host-go readers are the daemon
-module's forced-order targets (`forced_order_daemon_test` and `forced_order_intake_test`, in
-ci.yaml's test-x86_64 legs): forced-order.sh runs `go test -tags odatrace -race ./internal/testnats/`
-(the intake's target `./internal/intake/`) in the daemon module, in a copy of go.work with absolute
-`use` paths and nats-server replaced by a hooked
-copy in a new temporary directory. Go keys a compile on the package's directory
+now, whose objects Bazel's own caches hold. The race build's host-go reader is
+`forced_order_daemon_test` in ci.yaml's test-x86_64 legs: forced-order.sh runs
+`go test -tags odatrace -race ./internal/testnats/` in the daemon module, in a copy of go.work
+with absolute `use` paths and nats-server replaced by a hooked copy in a new temporary directory.
+`forced_order_intake_test` uses the declared Go tool and caches of its own. Go keys a compile on the package's directory
 (cmd/go/internal/work/exec.go, `dir %s`), so nats-server's packages and the packages that import
 one cannot share an entry with a build of the checkout: they compile in each run, whatever the
 fill built (and in the checkout internal/testnats/hooks.go does not compile under `-tags
@@ -303,7 +302,8 @@ fill's build and needed the module cache made writable first.
 
 go-envoy-race holds the race test binaries of the packages its readers build under -race.
 The envoy-race job fills it on ubuntu-24.04-arm on every push to main.
-ci.yaml's test-arm64 legs restore it for the host go's race builds of the forced-order targets.
+ci.yaml's test-arm64 legs restore it for the host-go race builds of `forced_order_test` and `forced_order_v2_10_29_test`.
+`forced_order_linked_test` uses the declared Go tool and caches of its own.
 Bazel's own caches hold the objects of the targets Bazel builds. The connection sizing program
 that every leg's `.github/scripts/pg-connection-ceiling.sh` reads is one of them: the script runs
 `bazel run --config=ci //packages/envoy/internal/dispatch/store/cmd/connections`, which the remote
@@ -348,8 +348,8 @@ the version) and compiles everything; the readers' restore-keys carry no version
 the old Go's entry, whose modules they use and whose objects the new toolchain does not, and they
 compile everything too, as every run did before this family.
 
-The three forced-order targets compile a hooked copy of nats-server under `-tags odatrace -race`.
-This entry gives them the race standard library, modules, and reusable objects and vet facts for unchanged dependencies shared with the fill.
+The forced-order targets compile a hooked copy of nats-server under `-tags odatrace -race`.
+This entry gives the host-go targets the race standard library, modules, and reusable objects and vet facts for unchanged dependencies shared with the fill.
 The linked target also compiles `./internal/bus/`, `./consumernames/`, `./internal/dispatch/legion/` and `./internal/topology/`; their full closure is not covered by the hooktest and cmd/listener measurement below.
 For hooktest and cmd/listener, `go list -race -tags odatrace -deps -test` found 638 shared packages outside the standard library, 899 with it, excluding test variants and packages belonging to or importing nats-server.
 Those runs compiled the hooked copy and what imports it each time (22 build actions for the linked-server run).
