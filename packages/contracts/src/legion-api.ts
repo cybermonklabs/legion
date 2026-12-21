@@ -3816,23 +3816,6 @@ export const LegionPhaseBackwardRequest = z.strictObject({
   task: nonEmptyString.optional(),
 });
 
-/** `api.PhaseRetryRequest`, the retry-or-escalate decision of the architect that owns a held issue.
- * `reason` says why the decision was made, and both decisions carry it: a retry writes it into
- * the task the restarted role is given and into the daemon's own log line for the release, and
- * an escalation sends it to the controller in the held notice, beside the cause that hold
- * already names. A request that names none is unchanged: the restarted role is told the
- * daemon's own words, and the escalation's notice carries no such field. `task` names the held
- * task of the issue's plan the decision is of (entry 20261130093045, owner-acts-task): a request
- * that names none is of the one held task, and the daemon answers `409 TASK_REQUIRED` where two
- * or more are held and `409 TASK_NOT_AT_PHASE` for a named task that is not held. */
-export const LegionPhaseRetryRequest = z.strictObject({
-  grantId: nonEmptyString,
-  issue: nonEmptyString,
-  decision: z.enum(["retry", "escalate"]),
-  reason: nonEmptyString.optional(),
-  task: nonEmptyString.optional(),
-});
-
 /** `api.EscalateRequest`, an architect's escalation to its project's controller (`POST
  * /legion/v1/escalations`, entry 20261130065724, architect-escalation): its grant; `requestId`, the
  * UUID the call names itself by and keeps across its retries; and `reason`, the architect's words
@@ -3879,10 +3862,9 @@ export const LegionStallStoppedRequest = z.strictObject({
  * (`SIGNOFF_STALE_ENTRY`).
  * Open children and issues beneath it can hold the default task's sign-off
  * (`SIGNOFF_CHILD_OPEN` and `SIGNOFF_CHILD_IN_WORKFLOW`). They do not hold tasks in the owner's
- * plan that do not use them. A root whose design-gate step rests on the issue's approval and is
- * still in the workflow can hold sign-off (`SIGNOFF_RESTING_ROOT_IN_WORKFLOW`). On an
- * issue in `awaiting_children` it is refused `WAITING_ON_CHILDREN`, naming its open Dispatch
- * children and the start it holds, before any of those (R11). `task` names the task of the
+ * plan that do not use them. On an issue in `awaiting_children` it is refused
+ * `WAITING_ON_CHILDREN`, naming its open Dispatch children and the start it holds, before any of
+ * those (R11). `task` names the task of the
  * issue's plan it accepts (entry 20261130093045, owner-acts-task): a sign-off that names none is
  * of the one task at `accepting`, and the daemon answers `409 TASK_REQUIRED`, naming the tasks,
  * where two or more tasks of the issue each have a step that started and has not ended (entry
@@ -3903,10 +3885,9 @@ export const LegionSignOffRequest = z.strictObject({
 });
 
 /** `api.RootCloseRequest`, a root architect's close of its tree before the tree's first phase starts,
- * with the reason the daemon posts on the issue. It is refused with the sign-off's three codes, in
- * the same order (`SIGNOFF_CHILD_IN_WORKFLOW`, `SIGNOFF_RESTING_ROOT_IN_WORKFLOW`,
- * `SIGNOFF_CHILD_OPEN`). It writes `done` in Dispatch before the daemon records the close, and
- * the daemon records nothing where that write is refused or not made, with the sign-off's answers
+ * with the reason the daemon posts on the issue. Like sign-off, it can refuse
+ * `SIGNOFF_CHILD_IN_WORKFLOW` or `SIGNOFF_CHILD_OPEN`. It writes `done` in Dispatch before the
+ * daemon records the close, and records nothing where that write is refused or not made
  * (`409 SIGNOFF_CHILD_OPEN`, `409 ISSUE_CHANGED`, `500 RECORD_UNAVAILABLE`, or a `502` that
  * carries `DISPATCH_FAILED` or Dispatch's own code). The architect does what the refusal's own
  * message says. */

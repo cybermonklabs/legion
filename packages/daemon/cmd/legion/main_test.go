@@ -3688,7 +3688,7 @@ func TestPlainStateNamesTheClaimsNothingWillWake(t *testing.T) {
 		`{"issue":"LEGION-210","role":"reviewer","state":"failed"}]`
 	// main.go's strandedPhrases names failed and retired claims that need a workflow start.
 	// It also names the actions that queue that start.
-	const workflowStart = "failed or retired, needs a workflow start: the architect's retry_or_escalate of a held phase, a transition into the phase, or a tree close and re-admission"
+	const workflowStart = "failed or retired, needs a workflow start: use legion claims retry for the current worker, or wait for the workflow to start the role"
 	for _, tc := range []struct {
 		name, stranded, want string
 		// claims is the record the case serves, which the operator claim list names too.
