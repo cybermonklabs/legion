@@ -70,11 +70,11 @@ func hundred(backgroundLoopDef) int64 { return 100 }
 // The pre-window phase's pass is judged where a base is present: each covered loop's base at least
 // 20 and its start within 10% of M times its base (compaction's lower side alone, at least 90%),
 // each pod's stop within the compaction tail, and the two runs' latest stops within a minute, each
-// line failing by its loop's or pod's name, so the plan's controls fail as it says: a phase or a
-// raise at half the multiple, an overshoot, a base under 20, a late pod and runs whose stops are
-// apart. A base of another T, or a count the files do not hold, is unmeasured by name; a run above
-// multiple 1 with no base, or no phase, has no line; and a run at multiple 1 is its own base, with
-// no second run to compare stops with.
+// line failing by its loop's or pod's name; the controls that fail are a phase or a raise at half
+// the multiple, an overshoot, a base under 20, a late pod and runs whose stops are apart. A base of
+// another T, or a count the files do not hold, is unmeasured by name; a run above multiple 1 with
+// no base, or no phase, has no line; and a run at multiple 1 is its own base, with no second run to
+// compare stops with.
 func TestThePrewindowPhaseIsJudgedByEachLoopAndPod(t *testing.T) {
 	if tail, err := serverDuration("internal/dispatch/docs.compactTail"); err != nil || tail != prewindowCompactionTail {
 		t.Fatalf("the judge holds each pod's stop to %s, and the server's compactTail is %s (%v)", prewindowCompactionTail, tail, err)

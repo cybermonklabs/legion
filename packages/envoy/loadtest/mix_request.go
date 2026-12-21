@@ -72,7 +72,6 @@ func (s *mixSetup) drawn(e *mixEntry) bool {
 	return s.opt.phaseCopies == 0 || e.Kind == kindWrite
 }
 
-// drawnPerSecond is the rate of the entries the replay draws (drawn).
 func (s *mixSetup) drawnPerSecond() float64 {
 	var t float64
 	for _, e := range s.entries {

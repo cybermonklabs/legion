@@ -71,7 +71,6 @@ func credentialTestMix(t *testing.T, kinds map[string]float64, credentials map[s
 	return doc
 }
 
-// writeSecretFile writes b to name under dir, mode 600, and answers its path.
 func writeSecretFile(t *testing.T, dir, name string, b []byte) string {
 	t.Helper()
 	path := filepath.Join(dir, name)

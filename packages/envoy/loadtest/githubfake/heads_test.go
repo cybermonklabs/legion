@@ -288,8 +288,8 @@ func TestAFragmentIsCheckedAgainstItsType(t *testing.T) {
 
 // The command reads the copy's open, closed and merged heads from the copy's database (-pg-file),
 // each at its commit, however many it holds: 6,500 rows here, past the 1 MB a ConfigMap of their
-// list held (about 4,500 heads); the fake it serves lists the open ones, answers each at its commit
-// and a closed one closed.
+// list can hold (about 4,500 heads); the fake it serves lists the open ones, answers each at its
+// commit and a closed one closed.
 func TestTheCommandReadsTheCopysHeadsFromItsDatabase(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

@@ -237,14 +237,11 @@ func runProcessScraper(ctx context.Context, s *processScraper, interval time.Dur
 	}
 }
 
-// writeRecords writes, for each scraped address in first-seen order, one judgeProcessRecord for
-// each -pods record of that address, with its pod, container start, end, final metrics log and
-// unstamped total, and one record with an empty pod, a zero start and an empty final log for an
-// address no record names; then one record with no scrape for each -pods record whose address the
-// scraper never reached, a pod that started and ended between two scrapes, whose final log the
-// judge still reads. An address pods held in turn (a pod gone and its address given to a later one)
-// has its scrapes split among them by their starts (scrapesByPod), so each pod's record holds its
-// own scrapes and keeps its own final log.
+// writeRecords writes, beside each scraped address's records, one with no scrape for each -pods
+// record whose address the scraper never reached: a pod that started and ended between two
+// scrapes, whose final log the judge still reads. An address pods held in turn (a pod gone and its
+// address given to a later one) has its scrapes split among them by their starts (scrapesByPod), so
+// each pod's record keeps its own final log.
 func (s *processScraper) writeRecords(out string, pods []podEntry) error {
 	f, err := os.Create(out)
 	if err != nil {

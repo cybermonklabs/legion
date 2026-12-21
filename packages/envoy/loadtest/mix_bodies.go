@@ -77,12 +77,10 @@ func genIssueCreate(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session stri
 	return map[string]any{"project": project, "title": s.text(r, marker, 40), "spec": s.text(r, marker, size)}, project
 }
 
-// genComment is a comment's body, of its route's answer size.
 func genComment(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session string) (any, string) {
 	return map[string]any{"body": s.text(r, marker, answerSize(e, r))}, ""
 }
 
-// genAsk is an ask with two options.
 func genAsk(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session string) (any, string) {
 	return map[string]any{"question": s.text(r, marker, 80), "urgency": "low",
 		"options": []map[string]string{{"label": "Yes", "description": "Go on"}, {"label": "No", "description": "Stop"}}}, ""

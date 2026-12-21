@@ -10,7 +10,7 @@
 # --github-fake-image the loadtest image by digest whose loadgen serves it; --ci-revisions-seed
 # seeds the copy of intake's CI record through the copy's Dispatch, for a build that reads it. It
 # sets GITHUB_FAKE_LATENCY and GITHUB_FAKE_IMAGE ("" for a run with no fake). A run with no fake
-# keeps today's Dispatch, with no GitHub App.
+# runs Dispatch with no GitHub App.
 GITHUB_FAKE_LATENCY="" GITHUB_FAKE_IMAGE=""
 github_fake_opts() {
   GITHUB_FAKE_LATENCY=${OPT[github-fake]:-} GITHUB_FAKE_IMAGE=${OPT[github-fake-image]:-}

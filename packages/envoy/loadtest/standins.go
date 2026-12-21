@@ -346,7 +346,6 @@ func (s stubSample) textLine(i int, of string, read []string) ([]lineField, erro
 	return fields, nil
 }
 
-// lineValues is fields by key.
 func lineValues(fields []lineField) map[string]string {
 	values := make(map[string]string, len(fields))
 	for _, field := range fields {
@@ -463,7 +462,6 @@ func (c *standInCounts) count(r *http.Request, key string, outcome, status int) 
 	}
 }
 
-// failedPublish counts a message the stand-in failed to publish under key.
 func (c *standInCounts) failedPublish(key string) {
 	c.of(key).failedPublishes.Add(1)
 }

@@ -130,7 +130,6 @@ func (c backgroundCopy) phaseRecord(t *testing.T, multiple int) string {
 	return path
 }
 
-// copyFile writes a copy.json of a copy at multiple and answers its path.
 func copyFile(t *testing.T, multiple int) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "copy.json")

@@ -352,7 +352,6 @@ func TellMerge(ctx context.Context, client *http.Client, base string, m Merge) e
 	return nil
 }
 
-// selectHeads reads the copy's open, closed and merged pull request heads.
 const selectHeads = `select repo, number, head_sha, state from pull_request_heads where state in ('open', 'closed', 'merged') order by repo, number`
 
 // ReadHeads reads the open, closed and merged pull request heads of the copy's dispatch database at

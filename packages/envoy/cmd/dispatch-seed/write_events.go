@@ -575,10 +575,7 @@ func fillerMessagePayload(position int) string {
 // publishes no backlog of a million events on the first boot after the seed. Each event takes its
 // type and its payload from fillerEvent, so the keyword fill reads the whole log to its newest
 // event: it passes over the turns' types and reads what the issues' creates, their updates and
-// the person's messages carry. Its actor is eventActor's: an issue's create is the seed's person's,
-// or the filing session's where a Legion session filed the issue, and every other event the turn's
-// (fillerActor), but where the Legion history names it (legionPlan.actor): on an issue Legion
-// worked the sessions of its roles and the daemon's own.
+// the person's messages carry. Its actor is eventActor's.
 //
 // That choice, types the fill passes over rather than payloads that name seeded items, keeps what
 // the measured statements read of the log. Every event keeps the id, the owner, the seq and the

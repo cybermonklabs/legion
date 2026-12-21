@@ -42,13 +42,8 @@ func judgeStatus(err error) error {
 
 // judgeCommand is loadgen judge with where its Google access tokens come from and how far apart its
 // Cloud Logging reads go: the command reads with googleTokenSource at loggingQuota, a test with a
-// static source and no wait. Without -job it judges the step as it is (today's judge -step). With
-// -job it first fetches the Job's files from the Job's log over [-from, -to) into -step (as
-// job-files-fetch does); for a step whose files hold no db-cpu.json (a database outside the pod)
-// it reads the Cloud SQL instance's CPU over the measured window (the window from
-// judge-input.json's run) into cloudsql-cpu.json (as cloudsql-cpu does); and then judges. It ends
-// with the run's verdict as an exitStatusError (1 a fail, 2 an unmeasured), nil when every gated
-// measure passed, and a refused flag under exitJudgeUsage.
+// static source and no wait. It ends with the run's verdict as an exitStatusError (1 a fail, 2 an
+// unmeasured), nil when every gated measure passed, and a refused flag under exitJudgeUsage.
 func judgeCommand(ctx context.Context, args []string, tokenSource func(context.Context) (oauth2.TokenSource, error), pacing loggingPacing) error {
 	usage := func(err error) error { return exitStatusError{status: exitJudgeUsage, err: err} }
 	fs := newCommandFlagSet("judge", "", "")
@@ -204,16 +199,15 @@ func reportOf(in judgeInput, run reportRun, measures []measure) report {
 
 // cloudsqlDiskReadOpsMetric and cloudsqlDiskWriteOpsMetric are Cloud Monitoring's delta counts of
 // the instance's disk read and write operations. judge -job sums each over the window for R3's
-// disk-operations diagnostic (the plan, P-195 item 1: "CPU, disk operations, lock waits").
+// disk-operations diagnostic.
 const (
 	cloudsqlDiskReadOpsMetric  = "cloudsql.googleapis.com/database/disk/read_ops_count"
 	cloudsqlDiskWriteOpsMetric = "cloudsql.googleapis.com/database/disk/write_ops_count"
 )
 
-// writeDiskOpsIntoJudgeInput reads the instance's disk read and write operations over [ws, we)
-// from Cloud Monitoring (cloudsqlcpu.go's reader), sums each series over the window, writes the two
-// sums into judge-input.json's disk_read_ops and disk_write_ops so the file's R3 diagnostics hold
-// them, and returns them so the judge need not decode the file again. It runs before the judge judges.
+// writeDiskOpsIntoJudgeInput sums the instance's disk read and write operations over [ws, we) into
+// judge-input.json, so the file's R3 diagnostics hold them, and returns both so the judge need not
+// decode the file again.
 func writeDiskOpsIntoJudgeInput(ctx context.Context, api string, tokens oauth2.TokenSource, project, instance, step string, ws, we time.Time) (float64, float64, error) {
 	databaseID := cloudsqlDatabaseID(project, instance)
 	readPts, err := readCloudSQLSeries(ctx, shortClient, api, tokens, project, cloudsqlDiskReadOpsMetric, databaseID, ws, we)

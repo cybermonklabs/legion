@@ -275,7 +275,6 @@ func httpProjectsSeen(client *http.Client, dispatch, token string) projectsSeen 
 	}
 }
 
-// phaseLoop is one loop the phase drains, with its drain.
 type phaseLoop struct {
 	def   backgroundLoopDef
 	drain phaseDrain
@@ -364,15 +363,10 @@ func (l phaseLoop) owedReads(ctx context.Context, conn *pgx.Conn, seen projectsS
 	return docs, visible, nil
 }
 
-// drainPhaseLoops is step 1, within total of its start: for each loop of defs the phase drains, its
-// drain, the compaction sweep's live documents read first within its bound, then every loop's count
-// read back each poll until it is 0 or its bound has passed; a drain with a mark counts only its
-// rows at or below the mark it read at the start, and the compaction sweep's only its live
-// documents, those it sets apart at the start counted and those its reads set apart recorded, and
-// neither counted from then on. It answers each loop's drain and an error naming every loop that
-// still owed work at its bound or at total, with the reads Dispatch refused and the documents its
-// bound left unread; or one that has no drain, whose count does not measure, or whose reads could
-// not learn which projects the reader sees.
+// drainPhaseLoops is step 1, within total of its start: each loop of defs the phase drains, by its
+// drain (phaseDrain), its count read back each poll until it is 0 or its bound has passed. It
+// answers each loop's drain and an error naming every loop that still owed work at its bound or at
+// total.
 func drainPhaseLoops(ctx context.Context, conn *pgx.Conn, js nats.JetStreamContext, defs []backgroundLoopDef, total, poll time.Duration, read documentReader, seen projectsSeen, sleep func(context.Context, time.Duration) bool) ([]backgroundDrained, error) {
 	type waiting struct {
 		phaseLoop

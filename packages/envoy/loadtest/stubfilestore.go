@@ -133,7 +133,6 @@ func newStubFileStore(opts stubFileStoreOptions, lg *log.Logger) *stubFileStore 
 	return &stubFileStore{opts: opts, lg: lg, streamed: map[string]int{}, held: map[string]stubFileStoreObject{}}
 }
 
-// handler serves the store's calls behind the count of what the stand-in served.
 func (s *stubFileStore) handler() http.Handler {
 	return countStandIn(s, s.lg, func(*http.Request) string { return stubFileStoreKey }, stubFileStoreKey)
 }

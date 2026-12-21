@@ -170,7 +170,6 @@ type phaseWrites struct {
 	sender         *webhooksSummary
 }
 
-// readPhaseWrites reads step 3's directory, writes.
 func readPhaseWrites(writes string) (phaseWrites, error) {
 	meta, err := readStepMeta(writes)
 	if err != nil {

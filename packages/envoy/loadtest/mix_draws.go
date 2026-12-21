@@ -46,7 +46,6 @@ func (h *mixHoleDraw) draw(r *rand.Rand) (value string, pooled bool) {
 	return "", false
 }
 
-// planHoles builds the draws of every entry's holes.
 func (s *mixSetup) planHoles() {
 	for _, r := range s.doc.Routes {
 		if r.Method == "GET" && r.Route == "/api/v1/issues/{key}" {
@@ -177,7 +176,7 @@ func (s *mixSetup) project(r *rand.Rand) string {
 	return s.projects[min(i, len(s.projects)-1)]
 }
 
-// replicaKey maps a source key to one of its m replicas evenly (decision 3's key rule, K4):
+// replicaKey maps a source key to one of its m replicas evenly (K4's key rule):
 // replica r of P-n is P-(n + r*N_P). A key the copy does not hold (its project has no span, or n
 // is past it) draws an issue of the same project, or of the copy when its project is not held,
 // and is remapped.
@@ -229,10 +228,9 @@ func copyReplicaID(id string, replica int) string {
 
 // remapIssueNumber draws an issue number in 1..span for a key the copy does not hold, by the
 // copy's issue sizes (K4's issue_bytes quantiles): a request is remapped more often to a larger
-// issue, as production reads larger issues more (the plan's "Items", "by the copy's issue sizes").
-// K4 holds the aggregate quantiles, not each held issue's bytes, so this models an issue's bytes
-// by its rank through the quantile curve (sizeWeightedRank); per-issue sizes in K4 would let it
-// weight each held issue by its own bytes.
+// issue, as production reads larger issues more. K4 holds the aggregate quantiles, not each held
+// issue's bytes, so this models an issue's bytes by its rank through the quantile curve
+// (sizeWeightedRank).
 func (s *mixSetup) remapIssueNumber(span int, r *rand.Rand) int {
 	if span <= 1 || s.copy.Census.Sizes.Copy.IssueBytes.Max <= 0 {
 		return 1 + r.IntN(span)

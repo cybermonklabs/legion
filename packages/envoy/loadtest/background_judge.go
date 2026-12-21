@@ -33,14 +33,7 @@ const (
 )
 
 // prewindowMeasures are the pre-window phase's gated measures, none where the step holds no phase
-// or no base (prewindowBase). For each loop of backgroundLoops whose ratio is gated: its base, at
-// least prewindowBaseFloor; and its start against M times its base, its deviation from it at most
-// prewindowStartBand, or where only its lower side is gated its share of it at least
-// prewindowLowerShare. For each pod step 4 stopped, its stop's seconds after the phase's last
-// write, at most prewindowCompactionTail; and where the base is another run's, the difference of
-// the two runs' latest stops, at most prewindowStopsApart. A count the files do not hold, a base of
-// another T or of none, and a run whose files record no pod make the lines they decide unmeasured,
-// each by its loop's or pod's name.
+// or no base (prewindowBase).
 func prewindowMeasures(bg reportBackground) []measure {
 	p := bg.Prewindow
 	base, _ := prewindowBase(bg)

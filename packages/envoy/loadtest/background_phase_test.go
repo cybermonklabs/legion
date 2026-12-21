@@ -54,7 +54,6 @@ func openBackgroundConn(t *testing.T, c backgroundCopy) *pgx.Conn {
 	return conn
 }
 
-// drainDefs are backgroundLoops, each drain's bound set to bound.
 func drainDefs(bound time.Duration) []backgroundLoopDef {
 	defs := slices.Clone(backgroundLoops)
 	for i := range defs {
@@ -67,7 +66,6 @@ func drainDefs(bound time.Duration) []backgroundLoopDef {
 	return defs
 }
 
-// withBound is defs with loop's drain bound set to bound.
 func withBound(defs []backgroundLoopDef, loop string, bound time.Duration) []backgroundLoopDef {
 	defs = slices.Clone(defs)
 	for i := range defs {
@@ -80,7 +78,6 @@ func withBound(defs []backgroundLoopDef, loop string, bound time.Duration) []bac
 	return defs
 }
 
-// loopDef is backgroundLoops' loop of name.
 func loopDef(t *testing.T, name string) backgroundLoopDef {
 	t.Helper()
 	i := slices.IndexFunc(backgroundLoops, func(def backgroundLoopDef) bool { return def.name == name })

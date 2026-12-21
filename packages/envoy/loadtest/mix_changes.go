@@ -32,7 +32,6 @@ type mixChange struct {
 	method, route, query string
 }
 
-// parseMixChange reads one -mix-change.
 func parseMixChange(text string) (mixChange, error) {
 	f := strings.Fields(text)
 	c := mixChange{Text: text}

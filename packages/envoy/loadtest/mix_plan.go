@@ -83,7 +83,6 @@ func (s *mixSetup) sessionIDs() []string {
 	return ids
 }
 
-// totalPerSecond is every entry's rate together.
 func (s *mixSetup) totalPerSecond() float64 {
 	var t float64
 	for _, e := range s.entries {

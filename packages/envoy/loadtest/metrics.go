@@ -374,7 +374,7 @@ func summarizeMetrics(ss []sample, answered int) metricsSummary {
 	return out
 }
 
-// --- the judge's per-process sampler (Part D of dispatch://INFRA-7159's plan) --------------------
+// --- the judge's per-process sampler ---------------------------------------------------------------
 //
 // The judge reads the series envoy_dispatch_* (not the load test's own dispatch_*) from each
 // Dispatch process's API port over the measured window. cluster.sh adds a headless Service whose

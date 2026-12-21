@@ -942,7 +942,7 @@ case $verb in
       # for the file store's, FAKE_SERVED_ABANDONED abandoned calls for the answerer's and
       # FAKE_SERVED_FAILED_PUBLISHES failed publishes for the Legion daemons'; a host
       # FAKE_SERVED_DOWN names is not reached, and one FAKE_SERVED_NO_ABANDONED names answers no
-      # abandoned count, as a stand-in from before it counted them.
+      # abandoned count.
       *"curl -fsS"*"/loadgen/served")
         served_host=${cmd[-1]#*://}
         served_host=${served_host%%[.:]*}

@@ -358,7 +358,6 @@ func mixQueryReads(s *mixSetup) []mixQueryRead {
 	return out
 }
 
-// plannedQuery is whether a read's query template holds draw (mixQueryReads).
 func plannedQuery(s *mixSetup, draw mixQueryDraw) bool {
 	return slices.ContainsFunc(mixQueryReads(s), func(read mixQueryRead) bool { return read.query.uses(draw) })
 }
@@ -378,7 +377,6 @@ func queryKeys(s *mixSetup, draw mixQueryDraw) []string {
 	return keys
 }
 
-// loadMixHandoffs reads the handoff ids of the issues keys names.
 func loadMixHandoffs(ctx context.Context, conn *pgx.Conn, p *mixPools, keys []string) error {
 	rows, err := conn.Query(ctx, `select issue_key, array_agg(id::text order by md5(id::text)) from public.handoffs where issue_key = any($1) group by issue_key order by issue_key`, keys)
 	if err != nil {
@@ -459,7 +457,6 @@ func loadMixDocs(ctx context.Context, conn *pgx.Conn, p *mixPools, keys []string
 	return err
 }
 
-// loadMixPhases reads each issue's handoff phases.
 func loadMixPhases(ctx context.Context, conn *pgx.Conn, p *mixPools, keys []string) error {
 	if len(keys) == 0 {
 		return nil
@@ -478,7 +475,6 @@ func loadMixPhases(ctx context.Context, conn *pgx.Conn, p *mixPools, keys []stri
 	return err
 }
 
-// loadMixPairs reads q's two text columns into pairs, bounded by mixDocPairLimit.
 func loadMixPairs(ctx context.Context, conn *pgx.Conn, q string) ([][2]string, error) {
 	rows, err := conn.Query(ctx, q, mixDocPairLimit)
 	if err != nil {

@@ -116,10 +116,6 @@ func TestEveryIssueOpensWithItsCreate(t *testing.T) {
 		func(tb testing.TB) { assertEveryIssueOpensWithItsCreate(tb, control) })
 }
 
-// writeCreateFixture writes on database, named by what in its failures, the fixture
-// TestEveryIssueOpensWithItsCreate runs the seed's event writer on: the two projects and their
-// three issues, whose rows it inserts as writeFixtureEvents does, and a run whose plan holds them
-// and two sessions (planSessions), sized at six events, over which it calls writeEvents.
 func writeCreateFixture(t *testing.T, what string, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
