@@ -1,20 +1,25 @@
 """Read a live issue-level experiment and its separate post-shipment holdback.
 
-Give each eligible issue one binary failure outcome at a predeclared assessment
-age. Supply daily increments, not cumulative totals, counting each issue once
-in its original assigned arm. For the primary experiment, a row's day is the
-scheduled calendar day when its finalized outcomes first enter the reader. Day
-1 is the experiment's first day, even if there are no outcomes that day. Use a
-zero row to mark a read with no new outcomes. An omitted day makes no look and
-its error budget is not transferred. The reader never derives dates from its
-clock, record order, or the date of the first observed outcome.
+Give each assigned issue one binary failure outcome at a predeclared assessment
+age, in its original assigned arm, regardless of whether delivery was verified,
+missing, mixed, or stale. Supply daily increments, not cumulative totals. Count
+each issue once in the pooled input for its phase; do not recreate pooled counts
+from delivery subsets. Primary and holdback enrollments must be disjoint.
 
-The primary bound assumes independent Bernoulli outcomes with constant risk
-within each arm and an outcome-independent schedule of issue inclusion and
-assessment. For hypothetical new-to-old failure odds ratio r, conditional on
-arm sizes and total failures m, the probability of k new-arm failures is
-proportional to C(n_new, k) * C(n_old, m-k) * r**k (Fisher's noncentral
-hypergeometric law). At each look, invert the exact lower-tail test to get a
+For the primary phase, a row's day is the scheduled calendar day when its
+finalized outcomes first enter the reader. Day 1 is the experiment's first day,
+even if there are no outcomes that day. Supply a zero pooled row for a scheduled
+read with no new outcomes. An omitted pooled day makes no look and its error
+budget is not transferred. The reader never derives the primary schedule from
+delivery subsets, its clock, or the date of the first observed outcome.
+
+Only the pooled assigned-arm counts enter the primary bound. It assumes
+independent Bernoulli outcomes with constant risk within each arm and an
+outcome-independent schedule of issue inclusion and assessment. For hypothetical
+new-to-old failure odds ratio r, conditional on arm sizes and total failures m,
+the probability of k new-arm failures is proportional to
+C(n_new, k) * C(n_old, m-k) * r**k (Fisher's noncentral hypergeometric law).
+At each look, invert the exact lower-tail test to get a
 one-sided upper bound for r. The per-look errors are 0.01/21 on days 7–27 and
 0.04 on day 28. A union bound gives at least 95% simultaneous coverage over
 those calendar looks; taking running minima keeps that coverage. This does
@@ -22,12 +27,18 @@ not cover unplanned looks, outcome-dependent inclusion, clustered issues, or
 within-arm risk drift. A bound below 1 supports a benefit; reaching day 28
 without a crossing is inconclusive, not evidence of no effect.
 
+The optional delivery series describe outcomes by original assignment through
+the pooled stopping day, capped at day 28. An issue can enter at most one
+surface series; neither surface includes mixed or unknown delivery. An issue
+with stale delivery may also appear in a surface series. These comparisons
+neither change the stopping decision nor estimate the effect of a surface.
+
 After shipment the holdback uses separate cohorts, indexed by enrollment day
 on the same calendar. Enrollment on the shipment day means after the change
 ships. A tenth of the assignment buckets keep the old text for new enrollments
 on that day and the next 13 days; existing issues keep their assigned arm.
-Compare the observed failure rates descriptively, not as another primary look
-or as evidence for the primary stopping decision.
+Compare holdback outcomes descriptively overall and by delivery. None of these
+comparisons enters the primary stopping decision.
 """
 
 from __future__ import annotations
@@ -120,7 +131,7 @@ class SequentialResult:
 
 
 @dataclass(frozen=True, slots=True)
-class HoldbackComparison:
+class OutcomeComparison:
     old_issues: int
     old_failures: int
     new_issues: int
@@ -137,7 +148,13 @@ class HoldbackComparison:
 @dataclass(frozen=True, slots=True)
 class LiveReading:
     primary: SequentialResult
-    holdback: HoldbackComparison | None
+    holdback: OutcomeComparison | None = None
+    system_prompt_primary: OutcomeComparison | None = None
+    developer_message_primary: OutcomeComparison | None = None
+    stale_primary: OutcomeComparison | None = None
+    system_prompt_holdback: OutcomeComparison | None = None
+    developer_message_holdback: OutcomeComparison | None = None
+    stale_holdback: OutcomeComparison | None = None
 
 
 def _ordered_days(days: Iterable[DayCounts]) -> Iterator[DayCounts]:
@@ -214,7 +231,7 @@ def _invert_upper_bound(look: _Look) -> float:
 
 
 def confidence_sequence(days: Iterable[DayCounts]) -> SequentialResult:
-    """Stop at the first benefit read or at the day-28 cap, whichever comes first."""
+    """Apply the exact stopping rule to pooled outcomes by original assignment."""
     old_issues = new_issues = old_failures = new_failures = 0
     looks: list[_Look] = []
     decision: Literal["running", "benefit", "inconclusive"] = "running"
@@ -246,28 +263,21 @@ def in_holdback(bucket: int, *, days_since_ship: int) -> bool:
     return 0 <= days_since_ship < _HOLDBACK_DAYS and bucket < _BUCKETS // 10
 
 
-def _holdback_comparison(
-    days: Iterable[DayCounts], ship_day: int | None
-) -> HoldbackComparison | None:
-    if ship_day is None:
-        if next(iter(days), None) is not None:
-            raise ValueError("holdback outcomes require a shipment day")
-        return None
-    if type(ship_day) is not int or ship_day < 1:
-        raise ValueError("ship_day must be a positive calendar-day number")
-
+def _compare_days(
+    days: Iterable[DayCounts], *, first_day: int, last_day: int
+) -> OutcomeComparison | None:
     old_issues = new_issues = old_failures = new_failures = 0
     for row in _ordered_days(days):
-        if row.day >= ship_day + _HOLDBACK_DAYS:
+        if row.day > last_day:
             break
-        if row.day >= ship_day:
+        if row.day >= first_day:
             old_issues += row.old_issues
             new_issues += row.new_issues
             old_failures += row.old_failures
             new_failures += row.new_failures
     if not (old_issues or new_issues):
         return None
-    return HoldbackComparison(old_issues, old_failures, new_issues, new_failures)
+    return OutcomeComparison(old_issues, old_failures, new_issues, new_failures)
 
 
 def read_live(
@@ -275,6 +285,51 @@ def read_live(
     *,
     ship_day: int | None = None,
     holdback_days: Iterable[DayCounts] = (),
+    system_prompt_primary_days: Iterable[DayCounts] = (),
+    developer_message_primary_days: Iterable[DayCounts] = (),
+    stale_primary_days: Iterable[DayCounts] = (),
+    system_prompt_holdback_days: Iterable[DayCounts] = (),
+    developer_message_holdback_days: Iterable[DayCounts] = (),
+    stale_holdback_days: Iterable[DayCounts] = (),
 ) -> LiveReading:
-    """Read the primary sequence and, if supplied, a separate holdback comparison."""
-    return LiveReading(confidence_sequence(primary_days), _holdback_comparison(holdback_days, ship_day))
+    """Stop using only primary_days, with one outcome per assigned issue."""
+    primary = confidence_sequence(primary_days)
+    primary_end = primary.stop_day or _LAST_LOOK
+    holdback = system_prompt_holdback = developer_message_holdback = stale_holdback = None
+    if ship_day is None:
+        if any(
+            next(iter(days), None) is not None
+            for days in (
+                holdback_days,
+                system_prompt_holdback_days,
+                developer_message_holdback_days,
+                stale_holdback_days,
+            )
+        ):
+            raise ValueError("holdback outcomes require a shipment day")
+    else:
+        if type(ship_day) is not int or ship_day < 1:
+            raise ValueError("ship_day must be a positive calendar-day number")
+        holdback_end = ship_day + _HOLDBACK_DAYS - 1
+        holdback = _compare_days(holdback_days, first_day=ship_day, last_day=holdback_end)
+        system_prompt_holdback = _compare_days(
+            system_prompt_holdback_days, first_day=ship_day, last_day=holdback_end
+        )
+        developer_message_holdback = _compare_days(
+            developer_message_holdback_days, first_day=ship_day, last_day=holdback_end
+        )
+        stale_holdback = _compare_days(stale_holdback_days, first_day=ship_day, last_day=holdback_end)
+    return LiveReading(
+        primary=primary,
+        holdback=holdback,
+        system_prompt_primary=_compare_days(
+            system_prompt_primary_days, first_day=1, last_day=primary_end
+        ),
+        developer_message_primary=_compare_days(
+            developer_message_primary_days, first_day=1, last_day=primary_end
+        ),
+        stale_primary=_compare_days(stale_primary_days, first_day=1, last_day=primary_end),
+        system_prompt_holdback=system_prompt_holdback,
+        developer_message_holdback=developer_message_holdback,
+        stale_holdback=stale_holdback,
+    )

@@ -30,8 +30,9 @@ power. The simulation reports counts and 95% Wilson intervals for all branches.
 Public surface: DayCounts takes non-cumulative issue counts for one calendar
 day. confidence_sequence returns bounds with day and upper_odds_ratio, plus
 decision and stop_day (None while still running).
-read_live reports that primary result and a separate descriptive holdback risk
-difference; the latter uses issues enrolled in [ship_day, ship_day+14).
+read_live reports the pooled assigned-arm stopping decision and descriptive
+comparisons for holdback and for delivery surfaces and stale delivery.
+Holdback comparisons use issues enrolled in [ship_day, ship_day+14).
 in_holdback reads the assignment engine's stable integer bucket in [0, 10000).
 """
 
@@ -192,34 +193,102 @@ class LiveReaderTest(unittest.TestCase):
                 }
                 self.assertEqual(selected, held if 0 <= day < 14 else set())
 
+    def test_issues_without_verified_delivery_can_stop_pooled_primary(self):
+        no_outcomes = read_live((DayCounts(7, 0, 0, 0, 0),))
+        self.assertEqual(no_outcomes.primary.decision, "running")
+        report = read_live((DayCounts(7, 100, 60, 100, 0),))
+        self.assertEqual(report.primary.decision, "benefit")
+        self.assertEqual(report.primary.stop_day, 7)
+        self.assertEqual((report.primary.old_issues, report.primary.new_issues), (100, 100))
+        self.assertIsNone(report.system_prompt_primary)
+        self.assertIsNone(report.developer_message_primary)
+
+    def test_delivery_and_stale_comparisons_cannot_stop_pooled_primary(self):
+        primary_days = (DayCounts(7, 300, 100, 300, 100),)
+        report = read_live(
+            primary_days,
+            system_prompt_primary_days=(DayCounts(7, 100, 20, 100, 10),),
+            developer_message_primary_days=(DayCounts(7, 100, 60, 100, 0),),
+            stale_primary_days=(DayCounts(7, 20, 20, 20, 0),),
+        )
+        self.assertEqual(report.primary.decision, "running")
+        self.assertEqual(report.primary, read_live(primary_days).primary)
+        self.assertEqual(report.system_prompt_primary.risk_difference, -0.10)
+        self.assertEqual(report.developer_message_primary.risk_difference, -0.60)
+        self.assertEqual(report.stale_primary.risk_difference, -1)
+
+    def test_primary_delivery_comparisons_end_at_the_pooled_stop(self):
+        report = read_live(
+            (DayCounts(7, 100, 60, 100, 0),),
+            system_prompt_primary_days=(
+                DayCounts(7, 10, 2, 20, 0),
+                DayCounts(8, 10, 10, 10, 0),
+            ),
+            developer_message_primary_days=(
+                DayCounts(7, 20, 10, 10, 0),
+                DayCounts(8, 10, 10, 10, 0),
+            ),
+        )
+        self.assertEqual(report.primary.stop_day, 7)
+        self.assertEqual(report.system_prompt_primary.risk_difference, -0.20)
+        self.assertEqual(report.developer_message_primary.risk_difference, -0.50)
+
     def test_holdback_benefit_does_not_change_the_primary_result(self):
         primary_days = (DayCounts(28, 100, 10, 100, 10),)
         primary_only = read_live(primary_days)
         report = read_live(
             primary_days,
             ship_day=28,
-            holdback_days=(DayCounts(28, 50, 50, 450, 0),),
+            holdback_days=(DayCounts(28, 70, 55, 600, 60),),
+            system_prompt_holdback_days=(DayCounts(28, 50, 50, 450, 0),),
+            developer_message_holdback_days=(DayCounts(28, 10, 0, 90, 45),),
+            stale_holdback_days=(DayCounts(28, 2, 0, 2, 2),),
         )
         self.assertEqual(primary_only.primary.decision, "inconclusive")
         self.assertIsNone(primary_only.holdback)
+        self.assertIsNone(primary_only.system_prompt_holdback)
+        self.assertIsNone(primary_only.developer_message_holdback)
+        self.assertIsNone(primary_only.stale_holdback)
         self.assertEqual(report.primary, primary_only.primary)
-        self.assertEqual(report.holdback.risk_difference, -1)
+        self.assertIsNone(report.developer_message_primary)
+        self.assertEqual((report.holdback.old_issues, report.holdback.new_issues), (70, 600))
+        self.assertEqual((report.holdback.old_failures, report.holdback.new_failures), (55, 60))
+        self.assertEqual(report.system_prompt_holdback.risk_difference, -1)
+        self.assertEqual(report.developer_message_holdback.risk_difference, 0.50)
+        self.assertEqual(report.stale_holdback.risk_difference, 1)
 
     def test_holdback_comparison_keeps_late_regressions_only_within_its_window(self):
         report = read_live(
             (DayCounts(28, 100, 10, 100, 10),),
             ship_day=28,
-            holdback_days=(
+            system_prompt_holdback_days=(
                 DayCounts(27, 10, 10, 90, 0),
                 DayCounts(28, 10, 0, 90, 45),
                 DayCounts(41, 10, 2, 90, 45),
                 DayCounts(42, 10, 10, 90, 0),
             ),
+            developer_message_holdback_days=(
+                DayCounts(27, 10, 10, 90, 0),
+                DayCounts(28, 10, 5, 90, 0),
+                DayCounts(41, 10, 5, 90, 0),
+                DayCounts(42, 10, 0, 90, 90),
+            ),
         )
-        held = report.holdback
+        held = report.system_prompt_holdback
         self.assertEqual((held.old_issues, held.old_failures), (20, 2))
         self.assertEqual((held.new_issues, held.new_failures), (180, 90))
         self.assertAlmostEqual(held.risk_difference, 0.40)
+        developer_held = report.developer_message_holdback
+        self.assertEqual((developer_held.old_issues, developer_held.old_failures), (20, 10))
+        self.assertEqual((developer_held.new_issues, developer_held.new_failures), (180, 0))
+        self.assertEqual(developer_held.risk_difference, -0.50)
+
+    def test_developer_message_holdback_requires_a_shipment_day(self):
+        with self.assertRaisesRegex(ValueError, "require a shipment day"):
+            read_live(
+                (),
+                developer_message_holdback_days=(DayCounts(1, 10, 5, 90, 0),),
+            )
 
     def test_repeated_reads_control_false_stops_and_detect_the_planned_effect(self):
         null = simulate(new_risk=0.10, seed=9400)
