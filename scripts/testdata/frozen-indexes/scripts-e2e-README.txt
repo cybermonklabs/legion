@@ -161,7 +161,6 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 ## [delivery-rank.sh](docs/delivery-rank.md)
 ## [admission-pass-load.sh](docs/admission-pass-load.md)
 ## [experiment.sh](docs/experiment.md)
-## [roles.sh](docs/roles.md)
 ## [plan-pointer-drive.sh](docs/plan-pointer-drive.md)
 ## [composed-workflows.sh](docs/composed-workflows.md)
 ## [envoy-session-delivery.sh](docs/envoy-session-delivery.md)

@@ -1,7 +1,8 @@
 # Operator configuration
 
 The Go coordinator's.
-Legion holds no provider or route. `legion.yaml` lists models in `models`; a role can select one in its plan block or repository file.
+Legion holds no provider or route.
+`legion.yaml` lists models in `models`; a role can select one in its plan block or repository file.
 Everything a pod's Oh My Pi needs to reach a model is the operator's, and the daemon hands the same pieces to every pod it runs:
 each issue's pod (every role of it alike) and the image probe's.
 
