@@ -912,6 +912,9 @@ func (m famMiscMixed) compareWithOwn(t *testing.T, entry identifierInventoryEntr
 	if err := famMiscBindPresentedSecrets(headers[0], headers[1], priorBinder); err != nil {
 		t.Errorf("%s: bind the secrets the two requests presented: %v", label, err)
 	}
+	if err := famMiscBindStackSecrets(own.stack.Creds, shared.stack.Creds, priorBinder); err != nil {
+		t.Errorf("%s: bind the tokens the two builders' stacks minted: %v", label, err)
+	}
 	prior, selection := famMiscPriorState(famMiscPriorCase{
 		entry: entry.ID, hStart: hStart, sites: sites, census: m.census.BaseCommit,
 		prior: priors, reqs: reqs, headers: headers, credentials: credentials, seeds: seeds, builders: builders, viewers: viewers, personClause: personClause,
@@ -1607,6 +1610,24 @@ func famMiscBindPresentedSecrets(own, shared http.Header, binder *identifierIDBi
 			continue
 		}
 		if err := binder.BindPair("x"+famMiscSecretHash(secret), "x"+famMiscSecretHash(other), "presented "+where+" hash"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// famMiscBindStackSecrets binds the hash of each personal token own's stack minted at its start
+// (signInAndMintTokens) to the hash of the token of the same name shared's stack minted, as the
+// token a row's JSON writes, so the row of each pairs: each stack mints secrets of its own
+// (newAgentToken, api/agent_tokens.go:459), and B's builder sends its seeds with them on each side,
+// which writes each row's last_used_at. A database holds the token of each name of each stack that
+// started there, so the rows of one name do not bind by name (bindFixtureTokenRows).
+func famMiscBindStackSecrets(own, shared identifierCredentials, binder *identifierIDBinder) error {
+	for _, pair := range [][2]string{{own.PersonalPersonToken, shared.PersonalPersonToken}, {own.PersonalReadToken, shared.PersonalReadToken}} {
+		if pair[0] == "" || pair[1] == "" || pair[0] == pair[1] {
+			continue
+		}
+		if err := binder.BindPair("x"+famMiscSecretHash(pair[0]), "x"+famMiscSecretHash(pair[1]), "stack-minted token hash"); err != nil {
 			return err
 		}
 	}
@@ -3808,6 +3829,48 @@ func TestMixedBuildPriorStatePairsBsTwoSeeds(t *testing.T) {
 	edited := shared
 	edited.documentText = "alpha beta!"
 	apart("a document whose text differs", check(own, edited, identities), "doc_updates")
+}
+
+// TestMixedBuildPriorStatePairsTheStacksMintedTokens holds the prior-state check to pairing the
+// person token each builder's stack minted at its start, which B's two seeds wrote the
+// last_used_at of and the two requests did not present, once famMiscBindStackSecrets binds the two
+// stacks' secrets; with no binding, or with the person token bound to the other stack's read
+// token, the two rows pair with none and fail the case as b-seeds.
+func TestMixedBuildPriorStatePairsTheStacksMintedTokens(t *testing.T) {
+	t.Parallel()
+	own := identifierCredentials{PersonalPersonToken: "dsp_ownPERSONsecret", PersonalReadToken: "dsp_ownREADsecret"}
+	shared := identifierCredentials{PersonalPersonToken: "dsp_sharedPERSONsecret", PersonalReadToken: "dsp_sharedREADsecret"}
+	snap := func(id, secret string, xmin int) identifierEffectSnapshot {
+		return famMiscTestSnapshot(t, map[string]famMiscTestTable{"agent_tokens": {pk: []string{"id"}, rows: []famMiscTestRow{{
+			key: "id=" + id, xmin: strconv.Itoa(xmin), cols: map[string]any{
+				"id": id, "name": "idref-person", "owner": idRefPersonEmail, "scopes": []string{"person"},
+				"token_hash": `\x` + famMiscSecretHash(secret), "prefix": secret[4:12], "last_used_at": "2026-12-19T12:00:00.000001+00:00",
+			}}}}})
+	}
+	builders := [2]identifierXactWindow{{Before: "1201:1201:", After: "1210:1210:"}, {Before: "951:951:", After: "960:960:"}}
+	check := func(bound *[2]identifierCredentials) *identifierMixedBuildRecord {
+		c := famMiscTestCase(snap("0195d1a0-3242-7000-8000-0000000000a1", own.PersonalPersonToken, 1203), snap("0195d1a0-3242-7000-8000-0000000000b1", shared.PersonalPersonToken, 953))
+		c.seeds, c.builders = builders, builders
+		binder := newIdentifierIDBinder()
+		if bound != nil {
+			if err := famMiscBindStackSecrets(bound[0], bound[1], binder); err != nil {
+				t.Fatal(err)
+			}
+		}
+		rec, _ := famMiscPriorState(c, binder)
+		return rec
+	}
+	if rec := check(&[2]identifierCredentials{own, shared}); rec != nil {
+		t.Fatalf("the person tokens the two stacks minted must pair once their secrets bind: %+v", *rec)
+	}
+	crossed := identifierCredentials{PersonalPersonToken: shared.PersonalReadToken, PersonalReadToken: shared.PersonalPersonToken}
+	for what, rec := range map[string]*identifierMixedBuildRecord{"no binding": check(nil), "the person token bound to the read token": check(&[2]identifierCredentials{own, crossed})} {
+		if rec == nil || rec.Class != famMiscPriorBSeeds || rec.RowsByClass[famMiscPriorBSeeds] != 2 {
+			t.Errorf("%s: the two stacks' person token rows must pair with none and be b-seeds: %+v", what, rec)
+			continue
+		}
+		t.Logf("must-fail control %s: class %s, rows by class %v", what, rec.Class, rec.RowsByClass)
+	}
 }
 
 // TestMixedBuildPriorStateFindingsFailByName holds the prior-state check's classes to their rules
