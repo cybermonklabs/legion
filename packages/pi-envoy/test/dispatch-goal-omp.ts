@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { legacyAgentSubject } from "@legion/contracts";
+import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
 import { type GoalDelivery, renderInbound } from "@legion/envoy-client/delivery";
 import { ENVOY_PLUGIN_INTERFACE_KEY } from "@legion/pi-shared/interface";
 import {
@@ -15,6 +16,7 @@ import {
   ownMessages,
   type Reply,
   type Request,
+  relayFrameHeaders,
   sendRelayFrame,
   serveStandin,
   spawnInteractive,
@@ -22,7 +24,7 @@ import {
   writeStandinProfile,
 } from "@legion/pi-shared/test/omp-harness";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { settled, until } from "@legion/test-fixtures/wait";
+import { settled, timeLeft, until } from "@legion/test-fixtures/wait";
 import { connect, headers, type NatsConnection } from "nats";
 
 export const issue = "GOAL-32";
@@ -253,6 +255,7 @@ export default function(pi) {
     cleanup.push(() => opened.close());
   }
   return {
+    sessions: root.sessions,
     provider,
     plansRead,
     goalReadsAtRequest,
@@ -327,7 +330,8 @@ export default function(pi) {
       sessionID: string,
       type: GoalDelivery["type"],
       payload: Record<string, unknown>,
-      token: string = randomUUID()
+      token: string = randomUUID(),
+      waitFor: "received" | "written" = "received"
     ) {
       if (connection === undefined) throw new Error("test has no NATS relay");
       const subject = legacyAgentSubject(sessionID);
@@ -354,13 +358,43 @@ export default function(pi) {
         }),
       });
       expect(renderInbound(raw, sessionID, subject).goalDelivery?.type).toBe(type);
-      await sendRelayFrame({
+      const frame = {
         connection,
         newHeaders: headers,
         sessionID,
         subject,
         seq,
         payload: Buffer.from(raw),
+      };
+      if (waitFor === "received") {
+        await sendRelayFrame(frame);
+        return;
+      }
+
+      let delivered = 0;
+      await until(`the session to settle the ${token} wake`, async () => {
+        let refusal: string | undefined;
+        try {
+          const replies = await frame.connection.requestMany(
+            deliverSubject(sessionID),
+            frame.payload,
+            {
+              headers: relayFrameHeaders({ ...frame, delivered: ++delivered }),
+              maxWait: Math.max(1, Math.floor(timeLeft())),
+            }
+          );
+          for await (const reply of replies) {
+            const word = new TextDecoder().decode(reply.data);
+            if (word === "done") return true;
+            if (word.startsWith("refused:")) refusal = word;
+            if (word === "nak" && refusal === "refused:busy") return false;
+            if (word === "nak") throw new Error(`wake ${token} refused: ${refusal ?? word}`);
+          }
+        } catch (error) {
+          if (error instanceof Error && "code" in error && error.code === "503") return false;
+          throw error;
+        }
+        throw new Error(`the terminal did not settle wake ${token}`);
       });
     },
     started(session: string) {

@@ -1,5 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
+import { readdir } from "node:fs/promises";
+import { join } from "node:path";
 import {
   type Cleanup,
   call,
@@ -122,6 +124,70 @@ for (const kind of ["complete", "drop"] as const) {
     }
   );
 }
+
+test.skipIf(guard.skip)(
+  "a recorded local completion clears native mode when the host stopped before its teardown",
+  async () => {
+    const { binary, nats } = guard.setup();
+    const rig = await goalRig(binary, cleanup, nats);
+    const sid = randomUUID();
+    rig.state({ owner: sid, assignedItem: sid });
+    let terminal = rig.tui(["--session-id", sid]);
+    await rig.registered(sid);
+    await rig.deliver(sid, "goal.started", rig.started(sid));
+    expect(requestHasGoalTool(await rig.request(0))).toBe(true);
+    await until("the native goal's first turn finishes", () =>
+      rig.trace().some(({ kind }) => kind === "end")
+    );
+    rig.reply([call("goal", { op: "complete" })]);
+    await rig.deliver(sid, "goal.wake", rig.wake("complete-before-host-exit"));
+    const result = await rig.request(2);
+    expect(toolResultsIn(result).at(-1)?.text).toContain("Status: complete");
+    await until("the recorded local completion", () => rig.localEnds[0]);
+    await until("the original host clears goal mode", () =>
+      rig.trace().some(({ kind, status }) => kind === "mode" && status === "inactive")
+    );
+    await rig.stop(terminal);
+
+    const name = (await readdir(rig.sessions)).find((file) => file.endsWith(`_${sid}.jsonl`));
+    if (name === undefined) throw new Error("No persisted native goal session");
+    const file = join(rig.sessions, name);
+    const lines = (await Bun.file(file).text()).trimEnd().split("\n");
+    const entries = lines.map((line) => JSON.parse(line));
+    const recorded = entries.findIndex((entry) => entry.customType === "dispatch-native-goal-end");
+    expect(recorded).toBeGreaterThan(0);
+    const teardown = entries.findIndex(
+      (entry, index) => index > recorded && entry.type === "mode_change" && entry.mode === "none"
+    );
+    expect(teardown).toBeGreaterThan(recorded);
+    expect(
+      entries.slice(0, teardown).findLast((entry) => entry.type === "mode_change")
+    ).toMatchObject({ mode: "goal", data: { goal: { status: "complete" } } });
+    // Keep the genuine prefix a process loss before the native teardown would have left.
+    await Bun.write(file, `${lines.slice(0, teardown).join("\n")}\n`);
+
+    const registrations = rig.requests.length;
+    terminal = rig.tui(["--resume", sid]);
+    await rig.registered(sid, registrations);
+    await rig.deliver(
+      sid,
+      "goal.wake",
+      rig.wake("after-interrupted-teardown"),
+      "recovery",
+      "written"
+    );
+    const wake = await rig.request(3);
+    expect(requestHasGoalTool(wake)).toBe(false);
+    expect(contextIn(wake)).toContain(itemTitle);
+    await until(
+      "the recovered wake turn finishes",
+      () => rig.trace().filter(({ kind }) => kind === "end").length === 3
+    );
+    await rig.stop(terminal);
+    expect(rig.provider).toHaveLength(4);
+    expect(rig.localEnds.some((end) => end.kind === "drop")).toBe(false);
+  }
+);
 
 test.skipIf(guard.skip)(
   "a wake recovers the same native goal after Dispatch fails the startup read",

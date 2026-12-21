@@ -159,11 +159,12 @@ export class DispatchGoalMode {
   }
 
   async #restoreMode(host: GoalHost, startup: boolean): Promise<Transition> {
-    if (!host.current() || (!startup && host.modes.getState().goal.status === "active")) {
-      return false;
-    }
+    if (!host.current()) return false;
     const held = binding(host, hostGoalId(host));
-    if (held === undefined || suppressed(host, held.id)) return false;
+    if (held === undefined) return false;
+    // A host can exit after journaling completion but before it removes the native mode and tool.
+    if (suppressed(host, held.id)) return this.#drop(host, held.native);
+    if (!startup && host.modes.getState().goal.status === "active") return false;
     if ((await this.#deps.openGoal(host, held.id)) === undefined || !host.current()) return false;
     return this.#resume(host, held.id, held.native);
   }

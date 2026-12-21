@@ -29,6 +29,7 @@ claude-envoy is the same design for Claude Code.
 
 - Dispatch goal wakes use the same durable card path. Their wake IDs mark the model request for a fresh goal read, and replay does not start a second turn.
 - Interactive goal transitions are serialized and fenced to the session that received them. The native goal ID recorded by Oh My Pi binds the mode to the Dispatch goal; matching objective text does not.
+  After a local completion or drop is recorded, restart clears any native mode still bound to that Dispatch goal before a wake starts a turn.
 
 - A `task` subagent registers no session, since it would heartbeat a row for the life of its parent's process.
   Its reply address is its parent's, found among the sessions each top-level instance publishes (`src/envoy-session.ts`), and never an unrelated session's.

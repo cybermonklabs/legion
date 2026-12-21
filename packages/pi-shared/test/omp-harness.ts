@@ -263,7 +263,9 @@ function isRequestTimeout(error: unknown): boolean {
 
 /** The header set one send of `frame` carries: the stored subject, sequence, stream, delivery and
  *  time (`decodeRelayFrame`). */
-function relayFrameHeaders(frame: RelayFrame): RelayFrameHeaders {
+export function relayFrameHeaders<Headers extends RelayFrameHeaders>(
+  frame: Omit<RelayFrame, "newHeaders"> & { readonly newHeaders: () => Headers }
+): Headers {
   const headers = frame.newHeaders();
   headers.set(RelayHeader.subject, frame.subject);
   headers.set(RelayHeader.streamSeq, String(frame.seq));
