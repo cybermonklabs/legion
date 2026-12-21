@@ -1267,7 +1267,7 @@ def signOffJudged (s : State) (task : String) : String × String × Nat :=
         ("SIGNOFF_JOIN_WAITING", signOffJoinWaitingWords (s.tasks.getD ti default).id s.issue, ti)
       else if (acceptanceHoldOf s).2.2 then
         ((acceptanceHoldOf s).1,
-          signOffHoldWords (acceptanceHoldOf s).1 s.issue (acceptanceHoldOf s).2.1 (heldAcceptanceBack (s.tasks.getD ti default)),
+          signOffHoldWords (acceptanceHoldOf s).1 s.issue (acceptanceHoldOf s).2.1,
           ti)
       else ("", "", ti)
 

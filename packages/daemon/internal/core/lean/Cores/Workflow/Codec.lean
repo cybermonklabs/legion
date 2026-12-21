@@ -1005,7 +1005,7 @@ instance : Mark State where
     Mark.mark (p + 30) x.entries, Mark.mark (p + 31) x.agentWaiters,
     Mark.mark (p + 32) x.runningAgentsKnown, Mark.mark (p + 33) x.runningAgents,
     Mark.mark (p + 34) x.openRuns, Mark.mark (p + 35) x.treeWaits, Mark.mark (p + 36) x.mergeCannotLand,
-    Mark.mark (p + 37) x.awaitingPerson, Mark.mark (p + 38) x.ownState⟩
+    Mark.mark (p + 38) x.awaitingPerson, Mark.mark (p + 39) x.ownState⟩
 
 instance : Mark AttestationRead where
   mark p x := ⟨Mark.mark (p + 1) x.task, Mark.mark (p + 2) x.position, Mark.mark (p + 3) x.entry,

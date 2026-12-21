@@ -20,9 +20,8 @@ not attest.
   SIGNOFF_CHILD_IN_WORKFLOW naming LEGION-209 and LEGION-210, changing nothing.
 - `resting_refused` (`TestRestingRootsHoldTheAncestorSignOff`, resting_roots_test.go:169):
   SIGNOFF_RESTING_ROOT_IN_WORKFLOW naming the resting root.
-- `open_child_refused`, `open_child_back_none` (`TestASignOffRefusalNamesTheStepAHeldAcceptanceGoesBackTo`,
-  resting_roots_test.go:575): SIGNOFF_CHILD_OPEN, its words naming the start a held acceptance goes back to: "a held
-  acceptance as reviewing" on implementer, reviewer, acceptance; none on implementer, acceptance.
+- `open_child_refused`, `open_child_back_none`: SIGNOFF_CHILD_OPEN asks the owner to sign off again after
+  the included work finishes, regardless of the preceding phase.
 - `waiting_refused` (`TestABackwardMoveAndASignOffOfAWaitingParentAreRefused`, awaiting_children_test.go:743):
   WAITING_ON_CHILDREN while the issue waits in awaiting_children on an open child.
 - `two_at_acceptance` (`TestASignOffNamesItsTask`, sign_off_tasks_test.go:37): of a, b at their acceptance on
@@ -85,8 +84,10 @@ theorem outside_refused :
         "LEGION-208 is in phase reviewing, not accepting; this sign-off changed nothing")] := by
   decide +kernel
 
-/-- On the default steps a held acceptance goes back to the reviewer (resting_roots_test.go:584). -/
-theorem back_reviewing : heldAcceptanceBack (accepting.tasks.getD 0 default) = ", a held acceptance as reviewing" := by
+/-- A saved wait at the default acceptance returns to review. -/
+theorem back_reviewing :
+    let t := accepting.tasks.getD 0 default
+    (stepAt t (childrenReturnPlace t)).1.phase = Reviewing := by
   decide +kernel
 
 def beneathTwo : State := { accepting with beneath := ["LEGION-209", "LEGION-210"] }
@@ -95,8 +96,7 @@ theorem beneath_refused :
     let out := step beneathTwo (NewSignOff 300 "")
     out.1 = { beneathTwo with lastEffect := beneathTwo.lastEffect + 1 } ∧
     out.2.map (fun f => (f.refuse.code, f.refuse.words)) =
-      [(signOffChildInWorkflow, signOffHoldWords signOffChildInWorkflow "LEGION-208" "LEGION-209, LEGION-210"
-        ", a held acceptance as reviewing")] := by
+      [(signOffChildInWorkflow, signOffHoldWords signOffChildInWorkflow "LEGION-208" "LEGION-209, LEGION-210")] := by
   decide +kernel
 
 def restingOne : State := { accepting with resting := [{ key := "LEGION-20", steps := ["spec"], phase := Implementing }] }
@@ -105,8 +105,7 @@ theorem resting_refused :
     let out := step restingOne (NewSignOff 300 "")
     out.1 = { restingOne with lastEffect := restingOne.lastEffect + 1 } ∧
     out.2.map (fun f => (f.refuse.code, f.refuse.words)) =
-      [(signOffRestingRoot, signOffHoldWords signOffRestingRoot "LEGION-208" (restingNames restingOne.resting)
-        ", a held acceptance as reviewing")] := by
+      [(signOffRestingRoot, signOffHoldWords signOffRestingRoot "LEGION-208" (restingNames restingOne.resting))] := by
   decide +kernel
 
 def openChild : State := { accepting with openChildren := [{ key := "LEGION-209", status := "todo", cycle := "" }] }
@@ -115,8 +114,7 @@ theorem open_child_refused :
     let out := step openChild (NewSignOff 300 "")
     out.1 = { openChild with lastEffect := openChild.lastEffect + 1 } ∧
     out.2.map (fun f => (f.refuse.code, f.refuse.words)) =
-      [(signOffChildOpen, signOffHoldWords signOffChildOpen "LEGION-208" "LEGION-209 (todo)"
-        ", a held acceptance as reviewing")] := by
+      [(signOffChildOpen, signOffHoldWords signOffChildOpen "LEGION-208" "LEGION-209 (todo)")] := by
   decide +kernel
 
 /-- Implementer, the owner's acceptance, retro, merge. -/
@@ -130,9 +128,10 @@ def openChildShort : State := { openChild with
 /-- On implementer and acceptance a held acceptance goes back to the start it held, named by no step
 (resting_roots_test.go:586). -/
 theorem open_child_back_none :
-    heldAcceptanceBack (openChildShort.tasks.getD 0 default) = "" ∧
-    (step openChildShort (NewSignOff 300 "")).2.map (fun f => (f.refuse.code, f.refuse.words)) =
-      [(signOffChildOpen, signOffHoldWords signOffChildOpen "LEGION-208" "LEGION-209 (todo)" "")] := by
+    let out := step openChildShort (NewSignOff 300 "")
+    out.1.tasks = openChildShort.tasks ∧
+    out.2.map (fun f => (f.refuse.code, f.refuse.words)) =
+      [(signOffChildOpen, signOffHoldWords signOffChildOpen "LEGION-208" "LEGION-209 (todo)")] := by
   decide +kernel
 
 /-- `a` waits in awaiting_children at its reviewer's step, holding that start, on an open child. -/
