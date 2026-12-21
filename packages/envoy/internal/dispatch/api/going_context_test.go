@@ -17,7 +17,9 @@ func TestContextGrantsNoRead(t *testing.T) {
 	f := seedProjectAccess(t, true)
 	setVaultVisibility(t, f, "public")
 	const privateTitle = "Unique secret project issue title"
-	hidden := createInteractionIssue(t, f.handler, "VAULT", privateTitle, "Selection source.")
+	hidden := createdIssue(t, "create a second issue in VAULT", createIssueRequest(t, f.handler, map[string]any{
+		"project": "VAULT", "title": privateTitle, "spec": "Selection source.", "force": true,
+	}))
 	start := func(login string, context map[string]any) goingrun.Run {
 		t.Helper()
 		r := dispatchRequest(t, f.handler, http.MethodPost, "/api/v2/going-runs", map[string]any{
