@@ -909,10 +909,10 @@ const settledPullRequestOwed = `select check_states_owe_pull_request(owed.repo, 
 // attributed (its head row's issue) or linked (a link of the issue names it, in any case of its
 // repository's name), once each, in one statement: the backfill migration's
 // (20261206090025_check_states_backfill). Each take-over of the delivery durable runs it before it
-// changes the durable (heldDurable.beforeTakeOver), and the CI intake runs it when it takes its own
-// hold (CIIntake.tryBind). It covers a settlement a holder before acknowledged with no mark, as a
-// build before these marks does. Its cost is one settle of each such issue; a settle that finds a
-// state unchanged publishes nothing.
+// changes the durable (heldDurable.beforeTakeOver), and the CI intake runs it once it has bound its
+// durable under its hold, before it applies a message (CIIntake.tryBind). It covers a settlement a
+// holder before acknowledged with no mark, as a build before these marks does. Its cost is one
+// settle of each such issue; a settle that finds a state unchanged publishes nothing.
 func markOpenHeadsOwed(ctx context.Context, pool *store.Pool) error {
 	if _, err := pool.Exec(ctx, `
 		select check_states_owe(owed.issue_key)
