@@ -393,8 +393,6 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 
 ## [lib/rig.sh](docs/lib/rig.md)
 
-## [lib/host-tools.sh](docs/lib/host-tools.md)
-
 ## [lib/source-scan.ts](docs/lib/source-scan.md)
 
 ## [lib/own-group.ts](docs/lib/own-group.md)
