@@ -5,7 +5,12 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"path"
+	"regexp"
+	"sort"
+	"strconv"
 	"strings"
+	"unicode"
 
 	"mvdan.cc/sh/v3/syntax"
 
@@ -15,9 +20,10 @@ import (
 
 // R5's count: for each event of ci.yaml's on:, the jobs of ci.yaml and of the workflows it calls
 // whose condition can be true on that event, each matrix leg at its largest count, and on a
-// dispatch the largest over the combinations of inputs it can carry. A computed matrix counts at
-// the count that ci.yaml's workflow-level CI_LARGEST_LEGS declares for its job; CI_EXEMPT_RIG_JOB
-// names the one job whose legs do not count.
+// dispatch the largest over the combinations of inputs it can carry and of its ref. A computed
+// matrix counts at the count that ci.yaml's workflow-level CI_LARGEST_LEGS declares for its job;
+// CI_EXEMPT_RIG_JOB names the one job whose legs do not count on a group-route run or the daily
+// run.
 
 // statusFunction says whether a condition runs a job whose needed job was skipped.
 func statusFunction(raw string) bool {
@@ -37,10 +43,17 @@ type jobsLine struct {
 	unresolved []string
 }
 
-// dispatchCombos gives each combination of the dispatch's boolean and choice inputs; a string
-// input stays unknown.
+// A dispatch's ref is main or a force-march/ ref, the train's: ci-route.sh refuses a dispatch of
+// another ref that names neither a job nor two-builds-previous.
+var dispatchRefs = []string{"refs/heads/main", "refs/heads/force-march/train"}
+
+// dispatchCombos gives each combination of the dispatch's boolean and choice inputs, with each
+// string input "" or some other text, on each of dispatchRefs.
 func dispatchCombos(g *ciruns.Graph) []map[string]any {
-	combos := []map[string]any{{}}
+	var combos []map[string]any
+	for _, ref := range dispatchRefs {
+		combos = append(combos, map[string]any{refKey: ref})
+	}
 	declared := ciruns.Map(ciruns.Map(ciruns.Map(g.Doc(ciYAML)["on"])["workflow_dispatch"])["inputs"])
 	for _, name := range sortedMap(declared) {
 		in := ciruns.Map(declared[name])
@@ -52,6 +65,8 @@ func dispatchCombos(g *ciruns.Graph) []map[string]any {
 			for _, o := range ciruns.List(in["options"]) {
 				values = append(values, ciruns.Str(o))
 			}
+		case "", "string":
+			values = []any{"", someString{}}
 		}
 		if len(values) == 0 || len(combos)*len(values) > 4096 {
 			continue
@@ -59,10 +74,8 @@ func dispatchCombos(g *ciruns.Graph) []map[string]any {
 		var next []map[string]any
 		for _, c := range combos {
 			for _, v := range values {
-				n := map[string]any{strings.ToLower(name): v}
-				for k, x := range c {
-					n[k] = x
-				}
+				n := maps.Clone(c)
+				n[strings.ToLower(name)] = v
 				next = append(next, n)
 			}
 		}
@@ -71,12 +84,28 @@ func dispatchCombos(g *ciruns.Graph) []map[string]any {
 	return combos
 }
 
-// countJobs gives each event's line, and each declaration of CI_LARGEST_LEGS or CI_EXEMPT_RIG_JOB
-// that it refuses.
-func countJobs(g *ciruns.Graph) ([]jobsLine, []string) {
+// groupRoute says whether a run tests a group or is the daily run, where the named rig job's legs
+// do not count: a merge group, the merge bot's staging push, the schedule, and a dispatch of a
+// force-march/ ref that names neither a job nor two-builds-previous.
+func groupRoute(event string, combo map[string]any) bool {
+	switch event {
+	case "merge_group", "push", "schedule":
+		return true
+	case "workflow_dispatch":
+		ref, _ := combo[refKey].(string)
+		job, jobKnown := combo["job"].(string)
+		previous, previousKnown := combo["two-builds-previous"].(string)
+		return strings.HasPrefix(ref, "refs/heads/force-march/") && jobKnown && job == "" && previousKnown && previous == ""
+	}
+	return false
+}
+
+// countJobs gives each event's line; each declaration of CI_LARGEST_LEGS or CI_EXEMPT_RIG_JOB that
+// it refuses; and the reads of the named rig job and of continue-on-error.
+func countJobs(g *ciruns.Graph) ([]jobsLine, []string, []traced) {
 	c := &jobCounter{g: g}
 	if !g.Tracked[ciYAML] {
-		return nil, nil
+		return nil, nil, nil
 	}
 	doc := g.Doc(ciYAML)
 	wenv := ciruns.Map(doc["env"])
@@ -106,7 +135,7 @@ func countJobs(g *ciruns.Graph) ([]jobsLine, []string) {
 		lines = append(lines, best)
 	}
 	c.checkExempt()
-	return lines, c.refused
+	return lines, c.refused, append(c.checkRig(), c.checkContinueOnError()...)
 }
 
 // workflow counts a workflow's jobs on an event; outer is the calling job's condition, which must
@@ -175,7 +204,7 @@ func (c *jobCounter) workflow(file string, inputs map[string]string, event strin
 		called := ""
 		if u := ciruns.Str(job["uses"]); strings.HasPrefix(u, "./.github/workflows/") {
 			called = strings.SplitN(u[2:], "@", 2)[0]
-		} else if file == ciYAML && id == c.exempt {
+		} else if file == ciYAML && id == c.exempt && groupRoute(event, combo) {
 			continue
 		}
 		sc := scope{inputs: inputs, envs: []map[string]any{ciruns.Map(job["env"]), wenv}}
@@ -546,11 +575,15 @@ func (c *jobCounter) checkLargest() {
 	}
 }
 
-// checkExempt refuses a CI_EXEMPT_RIG_JOB that names no job of ci.yaml, a job with a name: key, a
-// job whose legs lack a timeout of at most 23 minutes, and a job with no needs on a job that
-// counts.
+// checkExempt refuses a CI_EXEMPT_RIG_JOB that names more than one job or no job of ci.yaml, a job
+// with a name: key, a job whose legs lack a timeout of at most 23 minutes, and a job with no needs
+// on a job that counts.
 func (c *jobCounter) checkExempt() {
 	if c.exempt == "" {
+		return
+	}
+	if names := strings.FieldsFunc(c.exempt, func(r rune) bool { return r == ',' || unicode.IsSpace(r) }); len(names) > 1 {
+		c.refused = append(c.refused, fmt.Sprintf("CI_EXEMPT_RIG_JOB names %d jobs (%s); at most one job is exempt", len(names), strings.Join(names, " ")))
 		return
 	}
 	jobs := ciruns.Map(c.g.Doc(ciYAML)["jobs"])
@@ -574,4 +607,358 @@ func (c *jobCounter) checkExempt() {
 	if !counted {
 		c.refused = append(c.refused, "CI_EXEMPT_RIG_JOB names "+c.exempt+", which needs no job that counts")
 	}
+}
+
+// rigImageJobs are the jobs that the named rig job needs, but the gate and the planning job: the
+// jobs that build what its legs fetch.
+func rigImageJobs(jobs map[string]any, exempt string) map[string]bool {
+	out := map[string]bool{}
+	for _, need := range needsOf(ciruns.Map(jobs[exempt])) {
+		if need != "gate" && need != "targets" && need != exempt && jobs[need] != nil {
+			out[need] = true
+		}
+	}
+	return out
+}
+
+// checkRig reads the job that CI_EXEMPT_RIG_JOB names and its image jobs: the named job holds one
+// literal leg for each rig; each Bazel command of its steps runs its own leg's rig; and the
+// condition of each of them reads no job output but the rig class's reach output, is false on
+// pull_request and on a dispatch that names another job, and can be true on schedule and on a
+// group-route run.
+func (c *jobCounter) checkRig() []traced {
+	doc := c.g.Doc(ciYAML)
+	jobs := ciruns.Map(doc["jobs"])
+	job := ciruns.Map(jobs[c.exempt])
+	if job == nil {
+		return nil
+	}
+	var out []traced
+	where := "ci.yaml:" + c.exempt
+	matrix := ciruns.Map(job["strategy"])["matrix"]
+	if holdsExpr(matrix) {
+		out = append(out, traced{"FAIL", where, compactJSON(matrix), "the named rig job's matrix holds an expression: it holds one literal leg for each rig, and no leg that the planning job computes"})
+	}
+	var axes []string
+	for _, k := range sortedMap(ciruns.Map(matrix)) {
+		if k != "include" && k != "exclude" {
+			axes = append(axes, k)
+		}
+	}
+	for i, s := range ciruns.List(job["steps"]) {
+		step := ciruns.Map(s)
+		if run := ciruns.Str(step["run"]); run != "" {
+			for _, f := range rigRun(run, axes) {
+				out = append(out, traced{"FAIL", where + "/" + stepName(step, i), f.word, f.reason})
+			}
+		}
+	}
+	rig := rigImageJobs(jobs, c.exempt)
+	rig[c.exempt] = true
+	for _, id := range sortedMap(rig) {
+		out = append(out, c.rigCondition(jobs, id, ciruns.Map(doc["env"]))...)
+	}
+	return out
+}
+
+// rigCondition reads the condition of a rig job of ci.yaml.
+func (c *jobCounter) rigCondition(jobs map[string]any, id string, wenv map[string]any) []traced {
+	job := ciruns.Map(jobs[id])
+	raw := "true"
+	if v, has := job["if"]; has {
+		raw = condition(v)
+	}
+	sc := scope{envs: []map[string]any{ciruns.Map(job["env"]), wenv}}
+	n, _, err := sc.trace(raw)
+	if err != nil {
+		// --conditions prints the condition that does not parse as a FAIL.
+		return nil
+	}
+	var out []traced
+	fail := func(reason string) {
+		out = append(out, traced{"FAIL", "ci.yaml:" + id, exprString(n), reason})
+	}
+	reach := "reach-" + strings.ToLower(c.exempt)
+	var reads []string
+	actionlint.VisitExprNode(n, func(node, _ actionlint.ExprNode, entering bool) {
+		root, props, ok := chain(node)
+		if entering && ok && root == "needs" && len(props) == 3 && props[1] == "outputs" && (props[0] != "targets" || props[2] != reach) {
+			reads = append(reads, "needs."+strings.Join(props, "."))
+		}
+	})
+	for _, r := range dedupe(reads) {
+		fail("a rig job's condition reads " + r + ": it reads no job output but needs.targets.outputs." + reach)
+	}
+	if eval(n, "pull_request", nil).truth != 0 {
+		fail("a rig job's condition can be true on pull_request")
+	}
+	if other := c.namedOther(n, jobs); other != "" {
+		fail("a rig job's condition can be true on a dispatch that names " + other)
+	}
+	if eval(n, "schedule", nil).truth == 0 {
+		fail("a rig job's condition is false on schedule")
+	}
+	noJob := map[string]any{refKey: dispatchRefs[1], "job": "", "two-builds-previous": ""}
+	if eval(n, "merge_group", nil).truth == 0 && eval(n, "push", nil).truth == 0 && eval(n, "workflow_dispatch", noJob).truth == 0 {
+		fail("a rig job's condition is false on every group-route run")
+	}
+	return out
+}
+
+// namedOther gives the first job of ci.yaml but the named rig job whose named-job dispatch, on
+// either ref, can make n true.
+func (c *jobCounter) namedOther(n actionlint.ExprNode, jobs map[string]any) string {
+	for _, other := range sortedMap(jobs) {
+		if other == c.exempt {
+			continue
+		}
+		for _, ref := range dispatchRefs {
+			if eval(n, "workflow_dispatch", map[string]any{refKey: ref, "job": other, "two-builds-previous": ""}).truth != 0 {
+				return other
+			}
+		}
+	}
+	return ""
+}
+
+type rigFinding struct{ word, reason string }
+
+var ghMark = regexp.MustCompile(`__GH([0-9]+)__`)
+
+// rigShells are the programs whose first operand is a program of the tree, which the rig read does
+// not follow.
+var rigShells = map[string]bool{"bash": true, "sh": true, "zsh": true, "python": true, "python3": true, "node": true}
+
+// rigRun reads a rig leg's run text: each target of a Bazel build, test, run or coverage names the
+// leg's rig by its matrix value (${{ matrix.<axis> }}); a target that the text does not fix, and a
+// program of the tree that the run starts, cannot be resolved. Any other command is setup.
+func rigRun(run string, axes []string) []rigFinding {
+	var exprs []string
+	src := someExpr.ReplaceAllStringFunc(run, func(e string) string {
+		exprs = append(exprs, someExpr.FindStringSubmatch(e)[1])
+		return fmt.Sprintf("__GH%d__", len(exprs)-1)
+	})
+	restore := func(s string) string {
+		return ghMark.ReplaceAllStringFunc(s, func(m string) string {
+			i, _ := strconv.Atoi(ghMark.FindStringSubmatch(m)[1])
+			return "${{ " + exprs[i] + " }}"
+		})
+	}
+	namesRig := func(word string) bool {
+		for _, m := range ghMark.FindAllStringSubmatch(word, -1) {
+			i, _ := strconv.Atoi(m[1])
+			for _, a := range axes {
+				if strings.EqualFold(exprs[i], "matrix."+a) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	rigValue := "a value of its matrix"
+	if len(axes) > 0 {
+		rigValue = "${{ matrix." + axes[0] + " }}"
+	}
+	file, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(src), "")
+	if err != nil {
+		return []rigFinding{{strings.Join(strings.Fields(run), " "), "a run that the read cannot parse"}}
+	}
+	var out []rigFinding
+	syntax.Walk(file, func(node syntax.Node) bool {
+		call, ok := node.(*syntax.CallExpr)
+		if !ok || len(call.Args) == 0 {
+			return true
+		}
+		words := make([]string, len(call.Args))
+		for i, w := range call.Args {
+			words[i] = src[w.Pos().Offset():w.End().Offset()]
+		}
+		if cmd := words[0]; cmd != "bazel" && cmd != "bazelisk" {
+			if !fixedWord(call.Args[0]) || strings.Contains(cmd, "/") || rigShells[cmd] {
+				out = append(out, rigFinding{restore(cmd), "starts a program that the read does not follow"})
+			}
+			return true
+		}
+		sub := 1
+		for sub < len(words) && strings.HasPrefix(words[sub], "-") {
+			sub++
+		}
+		if sub == len(words) || words[sub] != "build" && words[sub] != "test" && words[sub] != "run" && words[sub] != "coverage" {
+			return true
+		}
+		for i := sub + 1; i < len(words); i++ {
+			w := words[i]
+			switch {
+			case w == "--":
+				continue
+			case strings.HasPrefix(w, "--target_pattern_file"):
+				out = append(out, rigFinding{restore(w), "runs Bazel on targets that the read cannot resolve"})
+				if !strings.Contains(w, "=") {
+					i++
+				}
+				continue
+			case strings.HasPrefix(w, "-"):
+				continue
+			case !fixedWord(call.Args[i]):
+				out = append(out, rigFinding{restore(w), "runs Bazel on targets that the read cannot resolve"})
+			case !namesRig(w):
+				out = append(out, rigFinding{restore(w), "runs Bazel on a target outside this leg's rig: each target names " + rigValue})
+			}
+			if words[sub] == "run" {
+				// The words after bazel run's target are its program's.
+				break
+			}
+		}
+		return true
+	})
+	return out
+}
+
+// fixedWord says whether a shell word's text is fixed: no expansion in it.
+func fixedWord(w *syntax.Word) bool {
+	fixed := true
+	syntax.Walk(w, func(n syntax.Node) bool {
+		switch n.(type) {
+		case *syntax.ParamExp, *syntax.CmdSubst, *syntax.ArithmExp, *syntax.ProcSubst, *syntax.ExtGlob:
+			fixed = false
+		}
+		return fixed
+	})
+	return fixed
+}
+
+// compactJSON writes a YAML value as JSON, its text as written.
+func compactJSON(v any) string {
+	var b strings.Builder
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if enc.Encode(v) != nil {
+		return fmt.Sprint(v)
+	}
+	return strings.TrimSuffix(b.String(), "\n")
+}
+
+// checkContinueOnError reads continue-on-error in the jobs that ci-ok needs and in the workflows
+// they call. A job-level one fails, since ci-ok would read the job's failure as a success. A
+// step's passes where a later step of its job fails the job on its outcome, prints as REVIEW
+// where an advisorySteps entry names it, and fails otherwise. An entry whose job the read reached
+// and that names no such step fails.
+func (c *jobCounter) checkContinueOnError() []traced {
+	ciOK := ciruns.Map(ciruns.Map(c.g.Doc(ciYAML)["jobs"])["ci-ok"])
+	if ciOK == nil {
+		return nil
+	}
+	var out []traced
+	matched := map[int]bool{}
+	reached := map[string]string{}
+	var read func(file, place string, ids []string, seen map[string]bool)
+	read = func(file, place string, ids []string, seen map[string]bool) {
+		jobs := ciruns.Map(c.g.Doc(file)["jobs"])
+		for _, id := range ids {
+			job := ciruns.Map(jobs[id])
+			if job == nil {
+				continue
+			}
+			where := place + path.Base(file) + ":" + id
+			if v := job["continue-on-error"]; setsContinueOnError(v) {
+				out = append(out, traced{"FAIL", where, "continue-on-error: " + ciruns.Str(v), "ci-ok needs this job, and continue-on-error passes its failure"})
+			}
+			if u := ciruns.Str(job["uses"]); strings.HasPrefix(u, "./.github/workflows/") {
+				called := strings.SplitN(u[2:], "@", 2)[0]
+				if c.g.Tracked[called] && !seen[called] {
+					read(called, where+">", sortedMap(ciruns.Map(c.g.Doc(called)["jobs"])), copySet(seen, called))
+				}
+				continue
+			}
+			reached[path.Base(file)+"\x00"+id] = where
+			steps := ciruns.List(job["steps"])
+			for i, s := range steps {
+				step := ciruns.Map(s)
+				v := step["continue-on-error"]
+				if !setsContinueOnError(v) {
+					continue
+				}
+				name := stepName(step, i)
+				t := traced{place: where + "/" + name, text: "continue-on-error: " + ciruns.Str(v)}
+				if reader := failingReader(steps[i+1:], i+1, ciruns.Str(step["id"])); reader != "" {
+					t.tag, t.reason = "PASS", "the later step "+reader+" fails the job on its outcome"
+				} else if k := advisoryEntry(path.Base(file), id, name); k >= 0 {
+					matched[k] = true
+					t.tag, t.reason = "REVIEW", "advisory: "+advisorySteps[k].reason
+				} else {
+					t.tag, t.reason = "FAIL", "no later step fails the job on its outcome, and no advisorySteps entry names it"
+				}
+				out = append(out, t)
+			}
+		}
+	}
+	needed := needsOf(ciOK)
+	sort.Strings(needed)
+	read(ciYAML, "", needed, map[string]bool{ciYAML: true})
+	for k, e := range advisorySteps {
+		if where, ok := reached[e.workflow+"\x00"+e.job]; ok && !matched[k] {
+			out = append(out, traced{"FAIL", where + "/" + e.step, "-", "an advisorySteps entry names this step, and no step of the job by that name sets continue-on-error"})
+		}
+	}
+	return out
+}
+
+// setsContinueOnError says whether a continue-on-error value can be true: true, or an expression.
+func setsContinueOnError(v any) bool {
+	switch x := v.(type) {
+	case bool:
+		return x
+	case string:
+		return x != "" && x != "false"
+	}
+	return false
+}
+
+func advisoryEntry(workflow, job, step string) int {
+	for k, e := range advisorySteps {
+		if e.workflow == workflow && e.job == job && e.step == step {
+			return k
+		}
+	}
+	return -1
+}
+
+// failingReader names the first of later, which start at step index from, that reads the outcome
+// or conclusion of the step whose id is id and fails the job: its run exits with a status other
+// than 0.
+func failingReader(later []any, from int, id string) string {
+	if id == "" {
+		return ""
+	}
+	reads := regexp.MustCompile(`(?i)\bsteps\.` + regexp.QuoteMeta(id) + `\.(outcome|conclusion)\b`)
+	for j, s := range later {
+		step := ciruns.Map(s)
+		run := ciruns.Str(step["run"])
+		text := ciruns.Str(step["if"]) + "\n" + run
+		for _, v := range ciruns.Map(step["env"]) {
+			text += "\n" + ciruns.Str(v)
+		}
+		if reads.MatchString(text) && exitsNonzero(run) {
+			return stepName(step, from+j)
+		}
+	}
+	return ""
+}
+
+// exitsNonzero says whether a run text holds an exit with a literal status other than 0.
+func exitsNonzero(run string) bool {
+	file, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(ghHole(run)), "")
+	if err != nil {
+		return false
+	}
+	found := false
+	syntax.Walk(file, func(n syntax.Node) bool {
+		if call, ok := n.(*syntax.CallExpr); ok && len(call.Args) == 2 && call.Args[0].Lit() == "exit" {
+			if code, err := strconv.Atoi(call.Args[1].Lit()); err == nil && code != 0 {
+				found = true
+			}
+		}
+		return !found
+	})
+	return found
 }

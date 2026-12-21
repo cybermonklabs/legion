@@ -17,13 +17,38 @@ import (
 // condition that reads a matrix value holding an expression the trace does not put in, such as
 // one nested in an object-valued entry, is REVIEW at least: the trace cannot vouch for it.
 
-// reviewedConditions are the forms R1 allows, each matched as a whole: decide whether a job runs
-// at all, never which tests it runs.
+// reviewedConditions are the forms R1 allows, each matched as a whole: they decide whether a job
+// runs at all, never which tests it runs.
 var reviewedConditions = []struct{ form, scope, reason string }{
-	{"needs.gate.outputs.tests != 'none'", "any job", "the gate's decision, set by gate.py from the pull request's approval and the merge-window:held label (gate.py:203-213, 247): it is held while that label is on the pull request, and decides only whether the run's test jobs run"},
-	{"!(github.event.label.name && github.event.label.name != 'merge-window:held')", "any job", "skips the jobs that another label's event would start; merge-window:held is the listed label"},
-	{"needs.targets.outputs.reach-<job>", "its class's test job", "the planning job's output that says whether the run requests any test of the class; a pull-request run requests none, a merge-group or train run every required one"},
+	{"needs.gate.outputs.decision == 'check'", "any job, in either operand order, also inside an event guard such as (github.event_name != 'pull_request' || needs.gate.outputs.decision == 'check')", "the gate's decision: gate.py's decide_run writes draft, held, stale or check from the draft flag, the current head, merge-window:held and the runs at that head, and reads no approval, changed file or selection"},
+	{"needs.targets.outputs.reach-<job>", "its class's jobs; where CI_EXEMPT_RIG_JOB names a job, the rig class's in the rig image job and the named rig job alone", "the planning job's output for one class: true where the class's legs hold a requested test or an assigned build; read in another class's job, it fails"},
 }
+
+// advisorySteps are the steps of the jobs ci-ok needs that set continue-on-error although no
+// later step fails the job on their outcome: their failure decides nothing, so each prints as
+// REVIEW. Each names its workflow, job and step (a step with no name by its id); an entry whose
+// job holds no such step fails, so a stale entry shows.
+var advisorySteps = []struct{ workflow, job, step, reason string }{
+	{"ci.yaml", "pr-title", "Fetch HEAD's and main's history, without their files", "on a pull request a failed history fetch loses the quality report alone, which decides nothing"},
+	{"ci.yaml", "pr-title", "Find the commit the quality report measures the change against", qualityReport},
+	{"ci.yaml", "pr-title", "setup-go", qualityReport},
+	{"ci.yaml", "pr-title", "Restore the quality report's native Go cache", qualityReport},
+	{"ci.yaml", "pr-title", "Setup Bun", qualityReport},
+	{"ci.yaml", "pr-title", "Install the dependencies the quality report's tools read", qualityReport},
+	{"ci.yaml", "pr-title", "Start the quality report on the base and the head", qualityReport},
+	{"ci.yaml", "pr-title", "Wait for the quality report and judge it", qualityReport},
+	{"ci.yaml", "pr-title", "Record the run, attempt and head the quality report is of", qualityReport},
+	{"ci.yaml", "pr-title", "Keep the quality report for its publisher", qualityReport},
+	{"ci.yaml", "targets", "Warn about added changelog fragments", "a warning about added changelog fragments, which decides nothing"},
+	{"ci.yaml", "test-arm64", "Keep this leg's evidence", legEvidence},
+	{"ci.yaml", "test-x86_64", "Keep this leg's evidence", legEvidence},
+	{"ci-job-daily-report.yaml", "daily-report", "Download every leg's evidence", "the daily report names a leg whose evidence is missing, so a failed download fails nothing"},
+}
+
+const (
+	qualityReport = "a step of the quality report, which decides nothing: quality-report-post.yaml posts its check, which no ruleset requires"
+	legEvidence   = "the leg's evidence upload, whose one reader warns and fails nothing"
+)
 
 func parseExpr(src string) (actionlint.ExprNode, error) {
 	n, err := actionlint.NewExprParser().Parse(actionlint.NewExprLexer(src + "}}"))
@@ -263,26 +288,35 @@ func isString(n actionlint.ExprNode, want string) bool {
 	return ok && s.Value == want
 }
 
-// reviewed matches a reviewed form as a whole, in the job whose id is job.
-func reviewed(n actionlint.ExprNode, job string) (string, bool) {
-	switch x := n.(type) {
-	case *actionlint.CompareOpNode:
-		if x.Kind == actionlint.CompareOpNodeKindNotEq && (isRef(x.Left, "needs.gate.outputs.tests") && isString(x.Right, "none") ||
-			isRef(x.Right, "needs.gate.outputs.tests") && isString(x.Left, "none")) {
-			return reviewedConditions[0].form, true
-		}
-	case *actionlint.NotOpNode:
-		if and, ok := x.Operand.(*actionlint.LogicalOpNode); ok && and.Kind == actionlint.LogicalOpNodeKindAnd && isRef(and.Left, "github.event.label.name") {
-			if cmp, ok := and.Right.(*actionlint.CompareOpNode); ok && cmp.Kind == actionlint.CompareOpNodeKindNotEq &&
-				isRef(cmp.Left, "github.event.label.name") && isString(cmp.Right, "merge-window:held") {
-				return reviewedConditions[1].form, true
-			}
-		}
+// reviewed matches a reviewed form as a whole; reach holds the reach outputs that the condition's
+// job may read.
+func reviewed(n actionlint.ExprNode, reach []string) (string, bool) {
+	if x, ok := n.(*actionlint.CompareOpNode); ok && x.Kind == actionlint.CompareOpNodeKindEq &&
+		(isRef(x.Left, "needs.gate.outputs.decision") && isString(x.Right, "check") ||
+			isRef(x.Right, "needs.gate.outputs.decision") && isString(x.Left, "check")) {
+		return reviewedConditions[0].form, true
 	}
-	if job != "" && isRef(n, "needs.targets.outputs.reach-"+strings.ToLower(job)) {
-		return "needs.targets.outputs.reach-" + job, true
+	for _, r := range reach {
+		if isRef(n, "needs.targets.outputs."+r) {
+			return "needs.targets.outputs." + r, true
+		}
 	}
 	return "", false
+}
+
+// reachOutputs gives, for each job of a workflow, the reach outputs its condition may read: its
+// own class's, and in ci.yaml the rig class's in the rig image jobs.
+func reachOutputs(jobs map[string]any, inCI bool, exempt string) map[string][]string {
+	out := map[string][]string{}
+	for id := range jobs {
+		out[id] = []string{"reach-" + strings.ToLower(id)}
+	}
+	if inCI {
+		for id := range rigImageJobs(jobs, exempt) {
+			out[id] = append(out[id], "reach-"+strings.ToLower(exempt))
+		}
+	}
+	return out
 }
 
 var changedFiles = map[string]bool{"files": true, "commits": true, "filter": true, "matched-filters": true, "matched_filters": true}
@@ -290,7 +324,7 @@ var changedFiles = map[string]bool{"files": true, "commits": true, "filter": tru
 var contexts = map[string]bool{"inputs": true, "env": true, "needs": true, "matrix": true, "steps": true, "jobs": true}
 
 // judge classifies a traced condition: its failures, and what it reads that a reviewer reads.
-func judge(n actionlint.ExprNode, job string) (fails, reviews []string) {
+func judge(n actionlint.ExprNode, reach []string) (fails, reviews []string) {
 	add := func(list *[]string, s string) {
 		for _, x := range *list {
 			if x == s {
@@ -301,7 +335,7 @@ func judge(n actionlint.ExprNode, job string) (fails, reviews []string) {
 	}
 	var visit func(n actionlint.ExprNode, inChain bool)
 	visit = func(n actionlint.ExprNode, inChain bool) {
-		if form, ok := reviewed(n, job); ok {
+		if form, ok := reviewed(n, reach); ok {
 			add(&reviews, form)
 			return
 		}
@@ -542,6 +576,7 @@ func conditions(g *ciruns.Graph) []traced {
 		}
 		wenv := ciruns.Map(doc["env"])
 		jobs := ciruns.Map(doc["jobs"])
+		reach := reachOutputs(jobs, file == ciYAML, ciruns.Str(wenv["CI_EXEMPT_RIG_JOB"]))
 		for _, id := range sortedMap(jobs) {
 			job := ciruns.Map(jobs[id])
 			if job == nil {
@@ -552,7 +587,7 @@ func conditions(g *ciruns.Graph) []traced {
 			sc.untracedKeys = untracedKeys(job, sc, ats)
 			where := place + path.Base(file) + ":" + id
 			if v, ok := job["if"]; ok {
-				out = append(out, judgeOne(sc, condition(v), where, id))
+				out = append(out, judgeOne(sc, condition(v), where, reach[id]))
 			}
 			for i, s := range ciruns.List(job["steps"]) {
 				step := ciruns.Map(s)
@@ -560,16 +595,10 @@ func conditions(g *ciruns.Graph) []traced {
 				if !ok {
 					continue
 				}
-				name := ciruns.Str(step["name"])
-				if name == "" {
-					name = ciruns.Str(step["id"])
-				}
-				if name == "" {
-					name = fmt.Sprintf("step %d", i+1)
-				}
+				name := stepName(step, i)
 				ssc := sc
 				ssc.envs = []map[string]any{ciruns.Map(step["env"]), jenv, wenv}
-				out = append(out, judgeOne(ssc, condition(v), where+"/"+name, ""))
+				out = append(out, judgeOne(ssc, condition(v), where+"/"+name, nil))
 			}
 			if u := ciruns.Str(job["uses"]); strings.HasPrefix(u, "./.github/workflows/") {
 				passed := map[string]string{}
@@ -588,8 +617,20 @@ func conditions(g *ciruns.Graph) []traced {
 			}
 		}
 	}
-	walk(".github/workflows/ci.yaml", nil, nil, "", map[string]bool{})
+	walk(ciYAML, nil, nil, "", map[string]bool{})
 	return out
+}
+
+// stepName names a step in a place, and in an advisorySteps entry: by its name, else its id, else
+// its place in the job.
+func stepName(step map[string]any, i int) string {
+	if name := ciruns.Str(step["name"]); name != "" {
+		return name
+	}
+	if id := ciruns.Str(step["id"]); id != "" {
+		return id
+	}
+	return fmt.Sprintf("step %d", i+1)
 }
 
 func copySet(m map[string]bool, add string) map[string]bool {
@@ -600,12 +641,12 @@ func copySet(m map[string]bool, add string) map[string]bool {
 	return out
 }
 
-func judgeOne(sc scope, raw, where, job string) traced {
+func judgeOne(sc scope, raw, where string, reach []string) traced {
 	n, ps, err := sc.trace(raw)
 	if err != nil {
 		return traced{tag: "FAIL", place: where, text: raw, reason: "does not parse: " + err.Error()}
 	}
-	fails, reviews := judge(n, job)
+	fails, reviews := judge(n, reach)
 	for _, read := range dedupe(ps.untraced) {
 		reviews = append(reviews, read+", a matrix value whose expression the trace does not follow")
 	}
@@ -618,7 +659,7 @@ func judgeOne(sc scope, raw, where, job string) traced {
 			plain := sc
 			plain.matrix = nil
 			if m, _, err := plain.trace(raw); err == nil {
-				if f, _ := judge(m, job); len(f) == 0 {
+				if f, _ := judge(m, reach); len(f) == 0 {
 					t.reason = strings.Join(dedupe(ps.matrixHit), ", ") + " of a computed matrix: " + t.reason
 				}
 			}

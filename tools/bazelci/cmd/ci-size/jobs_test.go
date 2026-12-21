@@ -165,7 +165,7 @@ func TestMatrixPositions(t *testing.T) {
 			} else {
 				ci += "    uses: ./.github/workflows/called.yaml\n    with:\n" + indent(with, "      ")
 			}
-			lines, refused := countJobs(ciruns.NewGraph(memTree{ciYAML: ci, ".github/workflows/called.yaml": called}))
+			lines, refused, _ := countJobs(ciruns.NewGraph(memTree{ciYAML: ci, ".github/workflows/called.yaml": called}))
 			if len(refused) > 0 {
 				t.Fatalf("refused: %v\n%s", refused, ci)
 			}

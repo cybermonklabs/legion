@@ -17,16 +17,22 @@ import (
 const ciYAML = ".github/workflows/ci.yaml"
 
 // val is an expression's value where the text fixes it; truth is its truthiness, which an
-// unknown value can still fix (1 true, 0 false, -1 unknown).
+// unknown value can still fix (1 true, 0 false, -1 unknown). nonEmpty marks an unknown string
+// that is not "".
 type val struct {
-	known bool
-	v     any
-	truth int
+	known    bool
+	v        any
+	truth    int
+	nonEmpty bool
 }
 
 func known(v any) val { return val{known: true, v: v, truth: truthy(v)} }
 
 var unknown = val{truth: -1}
+
+// someString is a string input of a dispatch that holds some text other than "", which the files
+// do not fix.
+type someString struct{}
 
 func truthy(v any) int {
 	switch x := v.(type) {
@@ -103,18 +109,33 @@ func str(v any) string {
 	return string(out)
 }
 
-// eval reads an expression for one event and one combination of a dispatch's inputs.
+// refKey holds a dispatch's ref among its inputs; no input's name holds a dot.
+const refKey = "github.ref"
+
+// eval reads an expression for one event and one combination of a dispatch's inputs and ref.
 func eval(n actionlint.ExprNode, event string, inputs map[string]any) val {
 	if root, props, ok := chain(n); ok && root != "" {
 		switch {
 		case root == "github" && len(props) == 1 && props[0] == "event_name":
 			return known(event)
+		case root == "github" && len(props) == 1 && (props[0] == "ref" || props[0] == "ref_name"):
+			ref, has := inputs[refKey].(string)
+			if event != "workflow_dispatch" || !has {
+				return unknown
+			}
+			if props[0] == "ref_name" {
+				return known(strings.TrimPrefix(ref, "refs/heads/"))
+			}
+			return known(ref)
 		case root == "inputs" && len(props) == 1, root == "github" && len(props) == 3 && props[0] == "event" && props[1] == "inputs":
 			name := props[len(props)-1]
 			if event != "workflow_dispatch" {
 				return known(nil)
 			}
 			if v, ok := inputs[name]; ok {
+				if _, some := v.(someString); some {
+					return val{truth: 1, nonEmpty: true}
+				}
 				if root == "github" {
 					return known(str(v))
 				}
@@ -158,6 +179,10 @@ func eval(n actionlint.ExprNode, event string, inputs map[string]any) val {
 		return unknown
 	case *actionlint.CompareOpNode:
 		l, r := eval(x.Left, event, inputs), eval(x.Right, event, inputs)
+		if (x.Kind == actionlint.CompareOpNodeKindEq || x.Kind == actionlint.CompareOpNodeKindNotEq) &&
+			(l.nonEmpty && r.known && r.v == "" || r.nonEmpty && l.known && l.v == "") {
+			return known(x.Kind == actionlint.CompareOpNodeKindNotEq)
+		}
 		if !l.known || !r.known {
 			return unknown
 		}

@@ -1,0 +1,3 @@
+exit 1
+jobs	schedule	2
+FAIL	ci.yaml:daily-report>ci-job-other-report.yaml:daily-report/Download every leg's evidence	continue-on-error: true	no later step fails the job on its outcome, and no advisorySteps entry names it

@@ -3,6 +3,7 @@ package ciruns
 import (
 	"path"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -53,8 +54,8 @@ func (w *Walk) Text(t string, f frame) {
 }
 
 func (w *Walk) text(t string, spans []span, f frame) {
-	s := &shell{w: w, f: f, src: t, spans: spans, funcs: map[string]*syntax.Stmt{}, assigns: map[string][]source{},
-		memo: map[string]*value{}, files: map[string]string{}, vals: map[string]*value{}}
+	s := &shell{w: w, f: f, src: t, spans: spans, funcs: map[string]*syntax.Stmt{}, called: map[string]bool{},
+		assigns: map[string][]source{}, memo: map[string]*value{}, files: map[string]string{}, vals: map[string]*value{}}
 	file, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(t), "")
 	if err != nil {
 		w.unparsed(f, s, err)
@@ -65,6 +66,40 @@ func (w *Walk) text(t string, spans []span, f frame) {
 	}
 	s.prepass(file)
 	s.stmts(file.Stmts)
+	s.uncalled()
+}
+
+// uncalled reads the body of each function that no call of the text reached, such as a trap's
+// handler or one that another file calls, with no arguments. No call binds what such a body runs,
+// and a runner with no argument would select every file, so each run it starts is listed as not
+// followed.
+func (s *shell) uncalled() {
+	names := make([]string, 0, len(s.funcs))
+	for name := range s.funcs {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if s.called[name] {
+			continue
+		}
+		s.called[name] = true
+		from := len(s.w.Invocations)
+		saved, at := s.f, s.at
+		s.f.args = nil
+		s.f.depth++
+		s.abstract++
+		s.stmt(s.funcs[name])
+		s.abstract--
+		s.f, s.at = saved, at
+		for i := from; i < len(s.w.Invocations); i++ {
+			if inv := &s.w.Invocations[i]; !inv.Review && !inv.NotFollowed {
+				inv.NotFollowed = true
+				inv.Env = map[string]string{}
+				inv.Files = "selection not read: the body of " + name + "(), which no call in its text reaches"
+			}
+		}
+	}
 }
 
 // unparsed lists shell text that does not parse, which the walk cannot follow, with the file and
@@ -116,6 +151,7 @@ type shell struct {
 	f       frame
 	src     string
 	funcs   map[string]*syntax.Stmt
+	called  map[string]bool // each function whose body a call of the text has read
 	assigns map[string][]source
 	memo    map[string]*value
 	files   map[string]string
@@ -784,7 +820,7 @@ func (s *shell) stmt(st *syntax.Stmt) result {
 			s.stmts(item.Stmts)
 		}
 	case *syntax.FuncDecl:
-		s.stmt(c.Body)
+		// command reads the body where a call reaches it, with that call's arguments.
 	case *syntax.TimeClause:
 		if c.Stmt != nil {
 			s.stmt(c.Stmt)
@@ -1098,11 +1134,18 @@ func (s *shell) command(argv []string, env map[string]string, st *syntax.Stmt) r
 		return unknown
 	}
 	if body, ok := s.funcs[argv[0]]; ok && s.f.depth < 4 {
-		key := "func\x00" + s.f.self + "\x00" + strings.Join(argv, "\x00")
+		s.called[argv[0]] = true
+		vars := make([]string, 0, len(env))
+		for k, v := range env {
+			vars = append(vars, k+"="+v)
+		}
+		sort.Strings(vars)
+		key := "func\x00" + s.f.self + "\x00" + strings.Join(argv, "\x00") + "\x00\x00" + strings.Join(vars, "\x00")
 		if !s.w.seen[key] {
 			s.w.seen[key] = true
 			saved, at := s.f, s.at
 			s.f.args = argv[1:]
+			s.f.env = env
 			s.f.depth++
 			s.stmt(body)
 			s.f, s.at = saved, at

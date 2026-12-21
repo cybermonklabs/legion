@@ -1,0 +1,3 @@
+exit 0
+jobs	schedule	2
+REVIEW	ci.yaml:daily-report>ci-job-daily-report.yaml:daily-report/Download every leg's evidence	continue-on-error: true	advisory: the daily report names a leg whose evidence is missing, so a failed download fails nothing
