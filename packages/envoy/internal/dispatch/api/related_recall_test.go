@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -746,26 +747,107 @@ func recallListed(ctx context.Context, srv *server, project, query string, resul
 	return listed
 }
 
-// TestRelatedRecallOnDuplicates measures the check's recall of duplicates: for each pair of issues one was
-// closed into ("Duplicate of", "Folded into" and the other wordings related-recall.sh reads),
-// does the related-item check list the earlier-filed issue (the target), searching with the
-// later-filed one's text as it was filed (the query) against every other issue of its project?
-// The query is the closed issue (forward) or, when the issue it was closed into was filed later,
-// that issue (reversed). It runs the old 40-word OR query and the check's keyword query under
-// ranked among each search's results, which kind of item took each of the three places, and
-// whether it was listed, then each query's count per wording and over every pair.
+// recallMainMatchesQuery is main's ranking of the check's matches, as the test's own statement, so
+// that neither a change of the head's ranking nor this issue's merge into main moves it: each row
+// of the project's search_items that holds a chosen lexeme, ranked by the sum of the idf of the
+// chosen lexemes it holds plus 0.001 × ts_rank_cd of its vector against the chosen lexemes'
+// tsquery (normalization 32), kept by the tests the head's match makes of each row
+// (relatedKeywordMatches). It binds relatedMatchArguments' six parameters; rows of equal rank are
+// ordered as the head's are, by updated_at, then id (searchQueryBody).
+var recallMainMatchesQuery = `
+with q as (select $1::tsquery as tsq, $6::jsonb as viewer),
+term_weights as materialized (
+  select quote_literal(w.lexeme)::tsquery as tq, w.idf, w.at from unnest($3::text[], $4::float8[]) with ordinality w(lexeme, idf, at)
+),
+keyword_matches as (
+  select s.kind, s.id, s.written_at, s.c as r
+    from (select s.kind, s.id, s.written_at, s.node_kind, s.node_id,
+                 sum(w.idf order by w.at) + 0.001 * ts_rank_cd(s.search, (select tsq from q), 32) as c
+            from term_weights w
+            join search_items s on s.search @@ w.tq
+           where s.project_key = $2
+           group by s.kind, s.id, s.written_at, s.node_kind, s.node_id, s.search
+          offset 0) s, q
+   where ` + searchBM25OwnerFilter(searchOneProject, searchViewer) + `
+     and ` + refs.VisibleEnd(searchRowKinds, "s.node_kind", "s.node_id", true, searchParam(relatedMatchesSeen)) + `
+)
+select kind, id, written_at, r from keyword_matches`
+
+// recallMainSearch is the check's keyword search for picked with main's ranking of its matches
+// (recallMainMatchesQuery) in place of the head's, the rest of the check as the head runs it.
+func recallMainSearch(ctx context.Context, srv *server, project string, picked relatedTerms) ([]displaymodel.SearchResult, error) {
+	if picked.NoLexemes || len(picked.Terms) == 0 {
+		return nil, nil
+	}
+	tx, err := srv.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	rows, err := tx.Query(ctx, recallMainMatchesQuery,
+		append([]any{pgx.QueryExecModeCacheDescribe}, relatedMatchArguments(project, everyProjectViewer, picked)...)...)
+	if err != nil {
+		return nil, err
+	}
+	var matches relatedMatches
+	for rows.Next() {
+		var (
+			kind, id string
+			written  time.Time
+			rank     float64
+		)
+		if err := rows.Scan(&kind, &id, &written, &rank); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		matches.kinds, matches.ids = append(matches.kinds, kind), append(matches.ids, id)
+		matches.writtenAt, matches.ranks = append(matches.writtenAt, written), append(matches.ranks, rank)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	response, err := srv.relatedSearch(ctx, tx, relatedKeywordStatement, project, everyProjectViewer, picked, matches, nil)
+	return response.Results, err
+}
+
+// recallMainRatio reads DISPATCH_RECALL_MAIN_RATIO, a/b with both whole and above 0, or answers
+// ok false where it is unset.
+func recallMainRatio(t *testing.T) (a, b int, ok bool) {
+	t.Helper()
+	setting := os.Getenv("DISPATCH_RECALL_MAIN_RATIO")
+	if setting == "" {
+		return 0, 0, false
+	}
+	numerator, denominator, found := strings.Cut(setting, "/")
+	a, errA := strconv.Atoi(numerator)
+	b, errB := strconv.Atoi(denominator)
+	if !found || errA != nil || errB != nil || a <= 0 || b <= 0 {
+		t.Fatalf("DISPATCH_RECALL_MAIN_RATIO is %q, want a/b with a and b whole numbers above 0", setting)
+	}
+	return a, b, true
+}
+
+// TestRelatedRecallOnDuplicates measures the check's recall of duplicates: for each pair of issues
+// one was closed into ("Duplicate of", "Folded into" and the other wordings related-recall.sh
+// reads), does the related-item check list the earlier-filed issue (the target), searching with
+// the later-filed one's text as it was filed (the query) against every other issue of its
+// project? The query is the closed issue (forward) or, when the issue it was closed into was filed
+// later, that issue (reversed). Each pair is ranked three ways on the same loaded database: by the
+// old 40-word OR query, by the check's keyword query, and by main's ranking of the check's
+// matches (recallMainMatchesQuery). For each it prints the target's rank among the results, which
+// kind of item took each of the three places and whether the target was listed, then each
+// ranking's count per wording and over every pair.
 //
 // The counts are of the pairs whose target is open, which is the population R1 is about: a
 // target already done is one the check deliberately ranks below every open item, so counting it
 // would measure the rule the check applies against the rule it does not. Every pair is still
 // replayed and printed; the pairs with a done target are counted apart.
-// DISPATCH_RECALL_REQUIRE_NO_LOSS=1 fails it if the check lists fewer targets than the old query.
-// DISPATCH_RECALL_OPEN_FLOOR, a share above 0 and at most 1, fails it where the check's keyword
-// query lists the target for less than that share of the pairs whose target is open, and where
-// the old query lists it for no less, since the floor then tells the two queries apart on this
-// export no more and the run decides nothing.
-// A pair whose old query ends with an error is printed with it and counted apart, and both rules
-// count it as listed by the old query.
+// DISPATCH_RECALL_MAIN_RATIO, a/b, fails it where the check's keyword query lists fewer open
+// targets than ⌈M × a / b⌉, M being main's count in the same run. DISPATCH_RECALL_MAIN_COUNT fails
+// it where M is another number, since the floor was fitted to main's count on one load. The old
+// query is reported and judged by neither; a pair whose old query ends with an error is printed
+// with it and counted apart.
 // DISPATCH_RECALL_TEMPLATE runs it on a copy of a load kept on the test server (recallLoaded).
 func TestRelatedRecallOnDuplicates(t *testing.T) {
 	t.Parallel()
@@ -773,22 +855,25 @@ func TestRelatedRecallOnDuplicates(t *testing.T) {
 	if path == "" {
 		t.Skip("DISPATCH_RECALL_CORPUS must name a file scripts/related-recall.sh wrote")
 	}
-	floor := 0.0
-	if setting := os.Getenv("DISPATCH_RECALL_OPEN_FLOOR"); setting != "" {
-		parsed, err := strconv.ParseFloat(setting, 64)
-		if err != nil || parsed <= 0 || parsed > 1 {
-			t.Fatalf("DISPATCH_RECALL_OPEN_FLOOR is %q, want a share above 0 and at most 1", setting)
+	ratioA, ratioB, judged := recallMainRatio(t)
+	mainCount, countJudged := -1, false
+	if setting := os.Getenv("DISPATCH_RECALL_MAIN_COUNT"); setting != "" {
+		parsed, err := strconv.Atoi(setting)
+		if err != nil || parsed < 0 {
+			t.Fatalf("DISPATCH_RECALL_MAIN_COUNT is %q, want a whole number", setting)
 		}
-		floor = parsed
+		mainCount, countJudged = parsed, true
 	}
 	corpus := readRecallCorpus(t, path)
 	if len(corpus.pairs) == 0 {
 		t.Fatal("the recall corpus holds no pair")
 	}
 	srv, database := recallLoaded(t, corpus)
+	census := recallCensusOf(t, database, corpus.digest)
 	ctx := context.Background()
 
-	rankings := []string{"old 40-word OR query", "the check's keyword query"}
+	const oldQuery, headQuery, mainRanking = 0, 1, 2
+	rankings := []string{"old 40-word OR query", "the check's keyword query", "main's ranking"}
 	// listed[wording][ranking] counts the pairs whose target that ranking's search listed, over
 	// the pairs R1 counts (the target open); pairs counts each wording's such pairs. everyPair
 	// counts the same over every pair whatever its target's status, which is the number a run of
@@ -796,13 +881,12 @@ func TestRelatedRecallOnDuplicates(t *testing.T) {
 	// compared on that line and on no other.
 	listed := map[string][]int{}
 	pairs := map[string]int{}
-	everyPair := make([]int, 2)
+	everyPair := make([]int, len(rankings))
 	// done counts the replayed pairs R1 leaves out: those whose target is already closed.
 	done := 0
 	// unanswered counts the pairs whose old query ended with an error, such as its statement bound,
-	// and unansweredOpen those of them whose target is open: the head's count goes on past them,
-	// and every judgement of the floor counts them as listed by the old query, so a control that
-	// did not answer never makes the check's query look better than it is.
+	// and unansweredOpen those of them whose target is open: the other two rankings go on past
+	// them, and the old query judges nothing.
 	unanswered, unansweredOpen := 0, 0
 	for _, pair := range corpus.pairs {
 		restore := recallStagePair(t, database, corpus, pair)
@@ -813,14 +897,17 @@ func TestRelatedRecallOnDuplicates(t *testing.T) {
 		}
 		searches := make([][]displaymodel.SearchResult, len(rankings))
 		var oldErr error
-		if searches[0], oldErr = recallOldSearch(ctx, srv, corpus.project, text); oldErr != nil {
+		if searches[oldQuery], oldErr = recallOldSearch(ctx, srv, corpus.project, text); oldErr != nil {
 			unanswered++
 			if corpus.issues[pair.Target].Status != "done" {
 				unansweredOpen++
 			}
 		}
-		if searches[1], err = recallNewSearch(ctx, srv, corpus.project, picked); err != nil {
+		if searches[headQuery], err = recallNewSearch(ctx, srv, corpus.project, picked); err != nil {
 			t.Fatalf("the check's keyword query for %s: %v", pair.Query, err)
+		}
+		if searches[mainRanking], err = recallMainSearch(ctx, srv, corpus.project, picked); err != nil {
+			t.Fatalf("main's ranking for %s: %v", pair.Query, err)
 		}
 		counted := corpus.issues[pair.Target].Status != "done"
 		if !counted {
@@ -834,7 +921,7 @@ func TestRelatedRecallOnDuplicates(t *testing.T) {
 		}
 		var report []string
 		for index, results := range searches {
-			if index == 0 && oldErr != nil {
+			if index == oldQuery && oldErr != nil {
 				report = append(report, fmt.Sprintf("%s: did not answer: %v", rankings[index], oldErr))
 				continue
 			}
@@ -887,20 +974,18 @@ func TestRelatedRecallOnDuplicates(t *testing.T) {
 	totals("every pair, as a run at main counts them", everyPair, len(corpus.pairs))
 	t.Logf("pairs replayed: %d; counted (target open): %d; left out (target done): %d; the old query did not answer %d, %d of them with an open target",
 		len(corpus.pairs), counted, done, unanswered, unansweredOpen)
-	oldAtMost := total[0] + unansweredOpen
-	if os.Getenv("DISPATCH_RECALL_REQUIRE_NO_LOSS") == "1" && total[1] < oldAtMost {
-		t.Fatalf("the check's ranking lists %d targets, the old query %d, and %d more where it did not answer", total[1], total[0], unansweredOpen)
+	t.Logf("recall result on the load %+v: of the %d pairs whose target is open, the check's keyword query lists %d, main's ranking %d, the old 40-word OR query %d",
+		census, counted, total[headQuery], total[mainRanking], total[oldQuery])
+	if judged {
+		need := (total[mainRanking]*ratioA + ratioB - 1) / ratioB
+		if total[headQuery] < need {
+			t.Errorf("the check's keyword query lists the target for %d of the %d pairs whose target is open, under the floor of ⌈%d × %d / %d⌉ = %d, main's ranking listing %d",
+				total[headQuery], counted, total[mainRanking], ratioA, ratioB, need, total[mainRanking])
+		}
 	}
-	if floor > 0 {
-		share := func(listed int) float64 { return float64(listed) / float64(max(counted, 1)) }
-		if share(total[1]) < floor {
-			t.Errorf("the check's keyword query lists the target for %d of the %d pairs whose target is open, %.1f%%, under the floor of %.1f%%",
-				total[1], counted, 100*share(total[1]), 100*floor)
-		}
-		if share(oldAtMost) >= floor {
-			t.Errorf("the old 40-word OR query lists the target for %d of the %d pairs whose target is open, and did not answer %d more, %.1f%% together, no less than the floor of %.1f%%, so this export does not tell the two apart and the run decides nothing",
-				total[0], counted, unansweredOpen, 100*share(oldAtMost), 100*floor)
-		}
+	if countJudged && total[mainRanking] != mainCount {
+		t.Errorf("main's ranking lists the target for %d of the %d pairs whose target is open, want DISPATCH_RECALL_MAIN_COUNT's %d, the count the floor's ratio was fitted to",
+			total[mainRanking], counted, mainCount)
 	}
 }
 
