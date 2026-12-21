@@ -300,6 +300,9 @@ func TestDelegatedEnvoyReplyDistinguishesPolicyFromAuthRollout(t *testing.T) {
 			if err == nil || terminal != tc.terminal || sends.Load() != 1 {
 				t.Fatalf("Envoy reply sent %d times, terminal=%t, err=%v; want one send and terminal=%t", sends.Load(), terminal, err, tc.terminal)
 			}
+			if cached := delegations.held(session) != nil; cached != (tc.status != http.StatusUnauthorized) {
+				t.Errorf("delegation cached after HTTP %d = %t; only a rejected credential should be evicted", tc.status, cached)
+			}
 		})
 	}
 }

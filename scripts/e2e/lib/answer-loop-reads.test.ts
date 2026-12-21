@@ -4350,10 +4350,12 @@ host.describe("the controlled tmux broker fixture", () => {
     const source = join(scratch, "answers.go");
     mkdirSync(scratch);
     const gate = '\tif cfg.DispatchTokenBroker && cfg.Runtime.Name == "tmux" {';
-    const start = "package config\n\nfunc resolveAnswers(file fileConfig, configDir string, cfg *Config) error {\n";
+    const start =
+      "package config\n\nfunc resolveAnswers(file fileConfig, configDir string, cfg *Config) error {\n";
     const end =
       "\n\t\tcfg.Warnings = append(cfg.Warnings, answersOffUnderTmuxBroker)\n\t\treturn nil\n\t}\n\treturn nil\n}\n";
-    const overlay = () => run(`
+    const overlay = () =>
+      run(`
       . ${shq(join(lib, "answer-loop-broker.sh"))}
       answer_broker_overlay ${shq(source)} ${shq(scratch)}`);
     writeFileSync(source, `${start}\tif cfg.DispatchTokenBroker {\n${end}`);

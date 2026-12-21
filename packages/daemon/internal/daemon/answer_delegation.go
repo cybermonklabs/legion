@@ -83,6 +83,10 @@ func (t answerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
+	if response.StatusCode == http.StatusUnauthorized {
+		// The next request can trade again. Never send this write a second time here.
+		d.cached.CompareAndDelete(t.session, token)
+	}
 	if response.StatusCode >= 300 && response.StatusCode < 400 {
 		response.Body.Close()
 		return nil, errors.New("answer delegation refused a redirect")
