@@ -117,7 +117,7 @@ func (noSweepCursor) Create(string, []byte) (uint64, error) { return 1, nil }
 
 type noSweepDeliveries struct{}
 
-func (noSweepDeliveries) DeliveryPage(context.Context, string) (githubapp.DeliveryPage, error) {
+func (noSweepDeliveries) DeliveryPage(context.Context, githubapp.DeliveryStatus, string) (githubapp.DeliveryPage, error) {
 	return githubapp.DeliveryPage{}, nil
 }
 func (noSweepDeliveries) Redeliver(context.Context, int64) error {

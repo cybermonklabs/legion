@@ -59,8 +59,8 @@ type arrivingDuring struct {
 	arrive func()
 }
 
-func (g *arrivingDuring) DeliveryPage(ctx context.Context, link string) (githubapp.DeliveryPage, error) {
-	page, err := g.GitHub.DeliveryPage(ctx, link)
+func (g *arrivingDuring) DeliveryPage(ctx context.Context, status githubapp.DeliveryStatus, link string) (githubapp.DeliveryPage, error) {
+	page, err := g.GitHub.DeliveryPage(ctx, status, link)
 	if g.arrive != nil {
 		g.arrive()
 		g.arrive = nil
@@ -322,12 +322,12 @@ type listingNothingOnce struct {
 	empty bool
 }
 
-func (g *listingNothingOnce) DeliveryPage(ctx context.Context, link string) (githubapp.DeliveryPage, error) {
+func (g *listingNothingOnce) DeliveryPage(ctx context.Context, status githubapp.DeliveryStatus, link string) (githubapp.DeliveryPage, error) {
 	if g.empty {
 		g.empty = false
 		return githubapp.DeliveryPage{}, nil
 	}
-	return g.GitHub.DeliveryPage(ctx, link)
+	return g.GitHub.DeliveryPage(ctx, status, link)
 }
 
 // A sweep whose listing returns nothing keeps the newest attempt its cursor named as judged, and

@@ -50,6 +50,12 @@ const (
 	// three times that. The look-back compares GitHub's own times; the floor its time bound never
 	// passes, the cursor less cursorOverlap, is the sweeper's.
 	listingLookback = 30 * time.Second
+	// answersReach is how far back a sweep reads GitHub's OK attempts for the answer to a request
+	// (answerWindow): an answer to an older request, which only a gap in the sweeps leaves unread,
+	// is given up with a WARN, and the delivery is asked for again once its backoff allows, which
+	// may deliver it twice. At 4,500 deliveries a minute, the most Dispatch's logs show, ten minutes
+	// is 450 pages, under one sweep's cap (defaultListingPages).
+	answersReach = 10 * time.Minute
 	// firstBackoff and maxBackoff bound the pause between two redelivery requests for one
 	// delivery GitHub keeps failing, doubling from the first to the longest (requestBackoff).
 	// firstBackoff is one Interval, so a failed redelivery is asked for again at the next sweep.
@@ -64,9 +70,10 @@ const (
 )
 
 type GitHub interface {
-	// DeliveryPage reads one page of the hook's attempts, newest first: the first page when link
-	// is empty, else the page link names (githubapp.Client.DeliveryPage).
-	DeliveryPage(ctx context.Context, link string) (githubapp.DeliveryPage, error)
+	// DeliveryPage reads one page of the hook's attempts of status, newest first: the first page
+	// when link is empty, else the page link names, in its own listing
+	// (githubapp.Client.DeliveryPage).
+	DeliveryPage(ctx context.Context, status githubapp.DeliveryStatus, link string) (githubapp.DeliveryPage, error)
 	Redeliver(ctx context.Context, deliveryID int64) error
 }
 
@@ -128,6 +135,10 @@ type Decision struct {
 	// (record.decidedFrom), read from the record decide reads: at or below the judged attempt, a
 	// late one (lateness).
 	unseen bool
+	// held is a delivery whose last request's answer no sweep has read yet, which the listing of
+	// failed attempts does not hold: decide settles nothing and writes nothing, and the sweep decides
+	// it again once its listing of OK attempts has read for the answer (answerWindow).
+	held bool
 }
 
 // Report is one sweep's listing and decisions: the deliveries the listing named, newest first,
@@ -139,14 +150,18 @@ type Report struct {
 	// Listed counts the failed attempts the listing returned.
 	Listed int
 	// ListingRequests counts the listing requests the sweep sent GitHub, one for each page of up
-	// to 100 attempts, which is what the listing cost the App's rate limit. A request a recorded
+	// to 100 attempts, which is what the listing cost the App's rate limit: its listing of failed
+	// attempts and its listing of OK ones for the answers to its requests. A request a recorded
 	// limit held back was never sent, and is not counted.
 	ListingRequests int
-	// DeliveriesInWindow counts the attempts of every status the listing returned above the end of
-	// the stretch it was reading (segment.ends): the newest attempt the sweep before judged less
-	// listingLookback, the cursor less cursorOverlap when the cursor names no judged attempt or the
-	// look-back is widened, the 72 hours GitHub keeps with no cursor, and the end an earlier sweep
-	// set for a stretch this one took up.
+	// AnswerRequests counts those of ListingRequests that read GitHub's OK attempts for the answers
+	// to the sweep's requests (answerWindow), none when no request awaited its answer.
+	AnswerRequests int
+	// DeliveriesInWindow counts the attempts the listing returned above the end of the stretch it
+	// was reading (segment.ends): the newest attempt the sweep before judged less listingLookback,
+	// the cursor less cursorOverlap when the cursor names no judged attempt or the look-back is
+	// widened, the 72 hours GitHub keeps with no cursor, the end an earlier sweep set for a stretch
+	// this one took up, and the oldest request whose answer the sweep read for.
 	DeliveriesInWindow int
 	// Resumed is a sweep that took up a listing an earlier sweep left unfinished.
 	Resumed bool
@@ -185,6 +200,7 @@ type Report struct {
 func (r Report) costAttrs() []any {
 	attrs := []any{
 		"listing_requests", r.ListingRequests,
+		"answer_requests", r.AnswerRequests,
 		"deliveries_in_window", r.DeliveriesInWindow,
 		"app_calls", r.AppCalls,
 	}
@@ -450,6 +466,17 @@ func (s *Sweeper) Sweep(ctx context.Context) (Report, error) {
 		run.keepProgress()
 		return run.report, err
 	}
+	// The answers to the requests earlier sweeps made: a failed one is in the head, which has
+	// decided its delivery, and an OK one only in GitHub's listing of OK attempts, which the sweep
+	// reads back to the oldest request still awaiting its answer, less listingLookback
+	// (answerWindow). With no request awaiting, the sweep lists no OK attempt.
+	if from, awaiting := run.awaitedFrom(unlisted); awaiting {
+		run.answers.from = from
+		if limited, err := run.read(segment{bound: from.Add(-listingLookback), answers: true}); limited || err != nil {
+			run.keepProgress()
+			return run.report, err
+		}
+	}
 	for _, open := range unlisted {
 		if run.decided[open.guid] {
 			continue
@@ -499,18 +526,25 @@ func (s *Sweeper) stoppedAtLimit(ctx context.Context, report *Report, err error)
 
 // decide settles one delivery from its failed attempts (newest first), whether GitHub recorded an
 // OK attempt for it, and its record, in this order: closed by an earlier sweep, held by another
-// sweeper's claim, delivered, expired 72 hours after its first failed attempt, waiting for its
-// next request, or asked for. requested reports that a redelivery request was made, accepted or
-// not. The record keeps the newest failed attempt a sweep decided the delivery from (record.Seen),
-// and the decision says whether that attempt is newer (Decision.unseen); late, when that attempt
-// lies past the look-back's end on a widened sweep, gives the context a request for it is sent on.
+// sweeper's claim, delivered, expired 72 hours after its first failed attempt, held for the answer
+// to its last request, waiting for its next request, or asked for. requested reports that a
+// redelivery request was made, accepted or not. The record keeps the newest failed attempt a sweep
+// decided the delivery from (record.Seen), and the decision says whether that attempt is newer
+// (Decision.unseen); late, when that attempt lies past the look-back's end on a widened sweep,
+// gives the context a request for it is sent on.
+//
+// A record awaiting the answer to its last request (record.awaitingSince) is not asked for again
+// until a sweep has read that answer: a failed attempt newer than the one the request named, which
+// is the answer itself; or every OK attempt GitHub logged since the request (answers) with none of
+// the delivery's among them, since an OK one closes the record before this (delivered). Until then
+// the decision is held (Decision.held). An answer older than answersReach is given up, with a WARN.
 //
 // A request is made under a claim: one compare-and-set write that marks the record in flight and
 // changes nothing else, then the request, then one write over the claim's revision that records
 // GitHub's answer and ends the claim. A record in flight is another sweeper's while the claim is
 // younger than claimDeadline, and void after it, when the delivery is decided from the record as
 // it was before the claim.
-func (s *Sweeper) decide(ctx context.Context, guid string, attempts []githubapp.Delivery, delivered bool, now time.Time, late func(context.Context) context.Context) (Decision, bool, error) {
+func (s *Sweeper) decide(ctx context.Context, guid string, attempts []githubapp.Delivery, delivered bool, now time.Time, late func(context.Context) context.Context, answers answerWindow) (Decision, bool, error) {
 	newest := attempts[0]
 	decision := Decision{
 		GUID:         guid,
@@ -547,6 +581,7 @@ func (s *Sweeper) decide(ctx context.Context, guid string, attempts []githubapp.
 		// delivery is decided, and asked for, again.
 		current.InFlight, current.ClaimedAt = false, time.Time{}
 	}
+	since := current.awaitingSince()
 	// Whatever this decision writes keeps the attempt it was decided from; a delivery that waits
 	// writes it alone, below, which is the one write a measure of GitHub's lateness costs.
 	decision.unseen = !current.decidedFrom(newest.ID)
@@ -585,6 +620,24 @@ func (s *Sweeper) decide(ctx context.Context, guid string, attempts []githubapp.
 			return decision, false, err
 		}
 		return decision, false, nil
+	}
+	if !since.IsZero() {
+		switch {
+		case decision.unseen && newest.ID > current.Delivery.ID:
+			// GitHub logged a failed attempt after the one the last request named: the answer.
+		case since.Before(now.Add(-answersReach)):
+			s.Logger.Warn("webhook redelivery read no answer to its request; asking GitHub again may deliver it twice",
+				append(s.attrs(decision), "requested_at", since.Format(time.RFC3339))...)
+		case answers.covers(since, now):
+			// The sweep read every OK attempt GitHub logged since the request, and none of them
+			// was the delivery's.
+		default:
+			decision.held = true
+			return decision, false, nil
+		}
+		current.Awaiting = time.Time{}
+		current.Seen = max(current.Seen, current.Delivery.ID)
+		seenStored = false
 	}
 	if revision != 0 && current.Pending == "" {
 		// A record an older build wrote names no index entry, so nothing but a listing would
@@ -639,6 +692,10 @@ func (s *Sweeper) decide(ctx context.Context, guid string, attempts []githubapp.
 	}
 	answered := current
 	answered.LastAttemptAt = claim.ClaimedAt
+	// Every request awaits its answer, a refused one too: a lost 202 reads as a refusal, and GitHub
+	// may have redelivered under it. The record is due at once (attention), so the next sweep reads
+	// for that answer.
+	answered.Awaiting = claim.ClaimedAt
 	// The next request is due nine tenths of the backoff after this request, not the whole of it,
 	// and not after the sweep began: a sweep paces its requests, up to five minutes for its cap, and
 	// a due time taken from its start would already be past for its last requests, which a sweep

@@ -46,6 +46,12 @@ type record struct {
 	// (decidedFrom), which is how it measures GitHub's lateness (lateness). A record an older build
 	// wrote holds none.
 	Seen int64 `json:"seen,omitempty"`
+	// Awaiting is when the last request was made, while no sweep has read GitHub's answer to it.
+	// The answer is a new attempt of the delivery: a failed one is in the sweep's own listing of
+	// failed attempts, but an OK one only in GitHub's listing of OK attempts, which a sweep reads
+	// back to this moment for it (Sweep). Zero once a sweep has read the answer, or read back past
+	// this moment and found none.
+	Awaiting time.Time `json:"awaiting,omitzero"`
 	// InFlight is a claim: a sweeper is asking GitHub for the delivery and has not recorded the
 	// answer. The claim is the only write before the request, so a sweeper that dies before its
 	// outcome write leaves the record as it was but for this, ClaimedAt and Delivery.
@@ -85,6 +91,22 @@ func (r record) decidedFrom(attempt int64) bool { return r.closed() || attempt <
 // delivery a request would be made for. A record that names none is a claim undone before its
 // request was sent, which the listing brings back itself.
 func (r record) open() bool { return !r.closed() && r.Delivery.GUID != "" }
+
+// awaitingSince is when the request lies whose answer no sweep has read: Awaiting, or for a
+// record an older build wrote, which holds neither Awaiting nor Seen since that build read every
+// answer from a listing of every status, the time of its last request, so a sweep reads that
+// answer once too. A closed record and one a claim holds await nothing.
+func (r record) awaitingSince() time.Time {
+	switch {
+	case !r.open() || r.InFlight:
+		return time.Time{}
+	case !r.Awaiting.IsZero():
+		return r.Awaiting
+	case r.Seen == 0 && r.Attempts+r.Refusals > 0:
+		return r.LastAttemptAt
+	}
+	return time.Time{}
+}
 
 type cursorRecord struct {
 	At time.Time `json:"at"`

@@ -120,13 +120,13 @@ type diesListing struct {
 	link  *string
 }
 
-func (d diesListing) DeliveryPage(ctx context.Context, link string) (githubapp.DeliveryPage, error) {
+func (d diesListing) DeliveryPage(ctx context.Context, status githubapp.DeliveryStatus, link string) (githubapp.DeliveryPage, error) {
 	*d.calls++
 	if *d.calls == d.at {
 		*d.link = link
 		runtime.Goexit()
 	}
-	return d.GitHub.DeliveryPage(ctx, link)
+	return d.GitHub.DeliveryPage(ctx, status, link)
 }
 
 // A sweep writes its listing's progress at each page it finishes, so one whose process dies part
@@ -273,7 +273,9 @@ func TestASweepStopsAtItsDecisionCapAtTheEndOfAPage(t *testing.T) {
 }
 
 // generatedListing is GitHub's listing of n OK attempts, newest first at newest and a gap apart,
-// each page made when it is asked for and kept by nothing: what a sweep holds is its own doing.
+// each page made when it is asked for and kept by nothing: what a sweep holds is its own doing. It
+// lists them whatever status filter the sweep asks for, which GitHub's listing of failed attempts
+// would not: its tests measure the heap and the page cap, which hold for any listing that long.
 // Every sampleEvery pages it collects garbage and keeps the most heap that was still in use.
 type generatedListing struct {
 	newest      time.Time
@@ -284,7 +286,7 @@ type generatedListing struct {
 	peak        uint64
 }
 
-func (g *generatedListing) DeliveryPage(_ context.Context, link string) (githubapp.DeliveryPage, error) {
+func (g *generatedListing) DeliveryPage(_ context.Context, _ githubapp.DeliveryStatus, link string) (githubapp.DeliveryPage, error) {
 	start := 0
 	if link != "" {
 		start, _ = strconv.Atoi(link)

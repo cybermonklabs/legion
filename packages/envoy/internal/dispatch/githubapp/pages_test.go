@@ -158,11 +158,11 @@ func TestEveryListingReadsTheNextPageItsLinkNames(t *testing.T) {
 			return len(result.Required), err
 		}},
 		{"webhook deliveries", "/app/hook/deliveries", fmt.Sprintf(`[{"id":1,"delivered_at":%q}]`, now.Format(time.RFC3339)), fmt.Sprintf(`[{"id":2,"delivered_at":%q}]`, now.Format(time.RFC3339)), func(c *Client) (int, error) {
-			first, err := c.DeliveryPage(ctx, "")
+			first, err := c.DeliveryPage(ctx, "", "")
 			if err != nil {
 				return len(first.Attempts), err
 			}
-			second, err := c.DeliveryPage(ctx, first.Next)
+			second, err := c.DeliveryPage(ctx, "", first.Next)
 			return len(first.Attempts) + len(second.Attempts), err
 		}},
 		{"ListIssueCommentsSince", repoPath + "/issues/7/comments", `[{"id":1,"body":"one"}]`, `[{"id":2,"body":"two"}]`, func(c *Client) (int, error) {
@@ -306,7 +306,7 @@ func TestALinkWhosePageGoGitHubCannotReadFailsTheListing(t *testing.T) {
 		{name: "a delivery next link with no cursor", path: deliveries, refusal: "the next page link names no cursor",
 			first: []string{`<{origin}` + deliveries + `?page=2>; rel="next"`}, body: `[{"id":1}]`,
 			list: func(c *Client) error {
-				_, err := c.DeliveryPage(ctx, "")
+				_, err := c.DeliveryPage(ctx, "", "")
 				return err
 			}},
 		{name: "a last page that is no number", path: events, refusal: "the last page link names no page number",

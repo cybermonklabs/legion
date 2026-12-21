@@ -63,13 +63,17 @@ func parsePendingKey(prefix, key string) (at time.Time, guid string, ok bool) {
 func (s *Sweeper) pendingPrefix() string { return s.key(pendingPrefix) }
 
 // attention is the next moment a record needs a sweep: the end of the claim it is held by, so a
-// claim is looked at once it can be void and not before, and otherwise the time its next request is
+// claim is looked at once it can be void and not before; the moment of the request whose answer no
+// sweep has read (Awaiting), so the next sweep reads it; and otherwise the time its next request is
 // due. A record with no next request -- one a build without this index wrote, or one whose request
 // was never made -- carries the zero time, which is before every moment its callers floor it to, so
 // such a record is due at the write that reads this (pendingFor).
 func attention(r record) time.Time {
-	if r.InFlight {
+	switch {
+	case r.InFlight:
 		return r.claimEndsAt()
+	case !r.Awaiting.IsZero():
+		return r.Awaiting
 	}
 	return r.NextAttemptAt
 }

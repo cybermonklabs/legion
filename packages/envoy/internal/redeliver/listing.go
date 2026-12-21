@@ -66,14 +66,65 @@ func (p listingProgress) same(q listingProgress) bool {
 // judged (cursorRecord.Judged), on a head whose cursor names one and on the rest of such a head
 // that a later sweep takes up (stretch.Judged), and zero when there is none. late, on a head alone,
 // measures how late GitHub logged the failed attempts it lists (lateness), nil when it measures
-// nothing.
+// nothing. answers is the stretch of GitHub's OK attempts the sweep reads for the answers to its
+// requests (answerWindow); every other stretch lists the failed attempts alone.
 type segment struct {
-	from   string
-	bound  time.Time
-	head   bool
-	stored bool
-	judged int64
-	late   *lateness
+	from    string
+	bound   time.Time
+	head    bool
+	stored  bool
+	answers bool
+	judged  int64
+	late    *lateness
+}
+
+// status is the listing the segment reads: GitHub's OK attempts for an answers segment, and its
+// failed ones for every other. A stored segment's link names its own (githubapp.Client.DeliveryPage).
+func (s segment) status() githubapp.DeliveryStatus {
+	if s.answers {
+		return githubapp.Successes
+	}
+	return githubapp.Failures
+}
+
+// answerWindow is what a sweep's listing of OK attempts read for the answers to its requests: when
+// read, every OK attempt GitHub logged from from to the sweep's start. A request awaiting its
+// answer (record.awaitingSince) is the cause of that listing, and the only one; with none, the
+// sweep reads no OK attempt.
+//
+// The sweep's two listings assume every attempt GitHub logs is OK or failed by its status code, 200
+// to 399 or 400 to 599. GitHub documents no status code for an attempt that got no HTTP answer,
+// which neither listing returns, so the sweep never redelivers such an attempt and never reads such
+// an answer. In the seven days before 2026-12-21T03:33Z, every one of the 4,619 failed
+// attempts Dispatch's sweep redelivered, from a listing of every status, had a status code of 500,
+// 502, 503 or 504 (its "webhook redelivered" log lines).
+type answerWindow struct {
+	from time.Time
+	read bool
+}
+
+// covers reports whether the window read the answer to a request made at since: one made at or
+// after from, and listingLookback or more before now, the sweep's start, by when GitHub has logged
+// its attempt.
+func (w answerWindow) covers(since, now time.Time) bool {
+	return w.read && !since.Before(w.from) && !since.After(now.Add(-listingLookback))
+}
+
+// awaitedFrom is the oldest request among the due deliveries this sweep has not decided whose
+// answer no sweep has read (record.awaitingSince), and whether there is one. A request older than
+// answersReach is left out: decide gives its answer up.
+func (r *sweepRun) awaitedFrom(due []openRecord) (time.Time, bool) {
+	var from time.Time
+	for _, open := range due {
+		since := open.record.awaitingSince()
+		if r.decided[open.guid] || since.IsZero() || since.Before(r.now.Add(-answersReach)) {
+			continue
+		}
+		if from.IsZero() || since.Before(from) {
+			from = since
+		}
+	}
+	return from, !from.IsZero()
 }
 
 // ends reports whether attempt lies past the end of the segment: older than its bound and, on a
@@ -144,10 +195,13 @@ type sweepRun struct {
 	// page the progress moved past.
 	head         segment
 	headAdvanced bool
-	// judged is the newest attempt GitHub has listed to a running sweep: the first of the head's
-	// first page when the head reads it, else the one the cursor named. A complete sweep writes it
-	// with its cursor, and a sweep that moves its progress past a head page with that progress.
+	// judged is the newest failed attempt GitHub has listed to a running sweep: the first of the
+	// head's first page when the head reads it, else the one the cursor named. A complete sweep
+	// writes it with its cursor, and a sweep that moves its progress past a head page with that
+	// progress.
 	judged *judgedAttempt
+	// answers is what this sweep's listing of OK attempts read for the answers to its requests.
+	answers answerWindow
 }
 
 // newRun starts a sweep. Its context observes every request the sweep's GitHub client sends
@@ -311,8 +365,11 @@ func later(a, b time.Time) time.Time {
 // the head's last page down to the same bound: the head read everything newer than that page this
 // sweep, so the stretch holds all the stored one still owed. A link kept failing would otherwise
 // stop every sweep there, before its due deliveries, until the progress aged out of the bucket.
+// An answers segment keeps no progress: a sweep that does not read it to its end reads it again
+// from the newest attempts, and it is read (answerWindow.read) once every page of it is finished.
 func (r *sweepRun) read(seg segment) (limited bool, err error) {
 	link := seg.from
+	unfinished := false
 	for {
 		if r.halted() || r.atDecisionCap() || r.atPageCap() {
 			r.report.Complete = false
@@ -325,7 +382,10 @@ func (r *sweepRun) read(seg segment) (limited bool, err error) {
 			return false, r.listingFailed(seg, err)
 		}
 		r.report.ListingRequests++
-		page, err := r.s.GitHub.DeliveryPage(r.ctx, link)
+		if seg.answers {
+			r.report.AnswerRequests++
+		}
+		page, err := r.s.GitHub.DeliveryPage(r.ctx, seg.status(), link)
 		if r.s.stoppedAtLimit(r.ctx, &r.report, err) {
 			return true, nil
 		}
@@ -354,7 +414,14 @@ func (r *sweepRun) read(seg segment) (limited bool, err error) {
 			return false, nil
 		}
 		ended := reached || page.Next == ""
-		r.advance(seg, finished, page.Next, ended)
+		if seg.answers {
+			unfinished = unfinished || !finished
+			if ended {
+				r.answers.read = !unfinished
+			}
+		} else {
+			r.advance(seg, finished, page.Next, ended)
+		}
 		if ended {
 			if seg.head {
 				r.headLast = link
@@ -451,7 +518,9 @@ func (r *sweepRun) decidePage(attempts []githubapp.Delivery, seg segment) (reach
 // a rate limit stopped the sweep. Either leaves the sweep incomplete. below, when the delivery's
 // newest failed attempt lies at or below the judged attempt (lateness.below), is counted late when
 // no sweep had decided the delivery from that attempt (countLate), and a request for one the
-// look-back missed is counted under LateCaller.
+// look-back missed is counted under LateCaller. A delivery held for the answer to its last request
+// (Decision.held) is not reported and not marked decided, so the sweep decides it again once it has
+// read for that answer.
 func (r *sweepRun) act(guid string, attempts []githubapp.Delivery, delivered bool, below *lateAttempt) (left, limited bool, err error) {
 	if refused := r.s.keyRefusal(guid, r.now); refused != nil {
 		r.s.Logger.Warn("webhook redelivery left out a delivery whose GUID the bucket cannot key",
@@ -463,7 +532,11 @@ func (r *sweepRun) act(guid string, attempts []githubapp.Delivery, delivered boo
 	if below != nil && below.past {
 		late = r.lateContext
 	}
-	decision, requested, err := r.s.decide(r.ctx, guid, attempts, delivered, r.now, late)
+	decision, requested, err := r.s.decide(r.ctx, guid, attempts, delivered, r.now, late, r.answers)
+	if decision.held {
+		delete(r.decided, guid)
+		return false, false, nil
+	}
 	if below != nil && decision.unseen && decision.Outcome != "" {
 		r.countLate(decision, *below)
 	}
