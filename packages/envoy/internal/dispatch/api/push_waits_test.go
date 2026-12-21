@@ -137,6 +137,24 @@ func TestTheSenderAgreesWithTheInboxCount(t *testing.T) {
 	check("comment.created gives the human the turn", ask, "alice")
 	handAskOn(t, handler, ask, "bob", "alice")
 	check("ask.asked_of", ask, "bob")
+	for _, tc := range []struct {
+		name   string
+		logins []string
+	}{
+		{"only the requested person", []string{"alice"}},
+		{"one person named repeatedly in mixed case", []string{" ALICE ", "Alice", "Alice"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pairs, err := WaitingPairs(ctx, database.Pool, tc.logins, clock.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(pairs) != 1 || pairs[0].AskID != approvalID || pairs[0].Login != "alice" {
+				t.Errorf("WaitingPairs(%q) = %+v, want only Alice's approval %s", tc.logins, pairs, approvalID)
+			}
+		})
+	}
+
 	until := clock.Now().Add(time.Hour)
 	personRequest(http.MethodPut, "/api/v1/me/asks/"+ask+"/snooze",
 		map[string]string{"snoozed_until": until.Format(time.RFC3339)}, "bob", http.StatusOK)
@@ -199,4 +217,50 @@ func TestTheSenderAgreesWithTheInboxCount(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("recipient cannot read the private project", privateAsk, "")
+}
+
+func TestTheSenderChecksAccessToAConversationFile(t *testing.T) {
+	t.Parallel()
+	_, database := newTestHandlerWithStore(t)
+	ctx, now := testwait.Context(t), time.Now()
+	seedExec(t, database, "tie the conversation to alice",
+		`insert into session_owners (session_id, login) values ($1, 'alice')`, conversationSession)
+
+	// The write routes do not open asks on conversation files. Seed a stored ask to
+	// exercise the read rule for this owner shape.
+	var askID string
+	if err := database.Pool.QueryRow(ctx, `
+		with file as (
+			insert into artifacts (session_id, slug, name, kind, created_by)
+			values ($1, 'notes-png', 'notes.png', 'image', jsonb_build_object('kind', 'session', 'id', $1::text))
+			returning id, created_by
+		)
+		insert into asks (artifact_id, author, question, asked_of)
+		select id, created_by, 'Can you review the notes?', 'bob' from file
+		returning id::text`, conversationSession).Scan(&askID); err != nil {
+		t.Fatalf("store the ask on a project-less conversation file: %v", err)
+	}
+
+	check := func(want bool) {
+		t.Helper()
+		pairs, err := WaitingPairs(ctx, database.Pool, []string{"alice", "bob"}, now)
+		if err != nil {
+			t.Errorf("read pairs with bob's access = %t: %v", want, err)
+		} else if want {
+			if len(pairs) != 1 || pairs[0].AskID != askID || pairs[0].Login != "bob" || pairs[0].ProjectKey != "" ||
+				pairs[0].SessionID == nil || *pairs[0].SessionID != conversationSession ||
+				pairs[0].DocumentSlug == nil || *pairs[0].DocumentSlug != "notes-png" {
+				t.Errorf("WaitingPairs = %+v, want ask %s for bob on %s/notes-png with no project", pairs, askID, conversationSession)
+			}
+		} else if len(pairs) != 0 {
+			t.Errorf("WaitingPairs = %+v, want no pair after bob loses access", pairs)
+		}
+		if got, err := AskWaitsOn(ctx, database.Pool, askID, "bob", now); err != nil || got != want {
+			t.Errorf("AskWaitsOn(%s, bob) = %t, %v; want %t, nil", askID, got, err, want)
+		}
+	}
+	check(true)
+	seedExec(t, database, "restrict bob so he cannot read alice's conversation",
+		`update people set member_kind = 'restricted' where email = 'bob'`)
+	check(false)
 }

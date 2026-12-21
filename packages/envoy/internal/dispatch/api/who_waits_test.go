@@ -12,6 +12,8 @@ import (
 
 // The analyzer holds nine read sites to one expression. The database test also checks what
 // those queries answer, since a read can name the expression and still ignore its result.
+// Renaming TestOneExpressionDecidesWhoWaits would leave the run line in
+// dispatch://INFRA-1576/artifact/verification-md#b-c-one-expression-decides selecting no test.
 
 // inboxFor reads one person's Inbox rows through the person filter `dispatch inbox` sends
 // (?assignee=me), or through filter where the test names another.

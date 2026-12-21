@@ -1,8 +1,8 @@
 //go:build !race
 
-// The source guard opens no database and starts no goroutine, so the race detector has
-// nothing to watch. api_source_guards_test reads the whole module so that a change outside
-// the API package still runs the check.
+// The !race tag keeps this words-only check out of the product suite. The check opens no
+// database and starts no goroutine, so the race detector has nothing to watch.
+// api_source_guards_test reads the whole module, so a change outside the API package still runs it.
 
 package api
 

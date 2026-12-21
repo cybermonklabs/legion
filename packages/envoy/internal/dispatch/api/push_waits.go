@@ -13,10 +13,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// WaitingPair carries the current question and one owner for its notification.
+// WaitingPair carries the current question and the person it waits on.
 type WaitingPair struct {
 	AskID, Login, ProjectKey   string
 	IssueKey, IssueTitle       *string
+	SessionID                  *string
 	DocumentSlug, DocumentName *string
 	Question                   string
 	EditedAt                   *time.Time
@@ -25,7 +26,7 @@ type WaitingPair struct {
 var pushWaitsScope = `
 	left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = viewer.login
 	where ` + inboxListedAsks + `
-	  and ` + access.ProjectClause(inboxAskProject, "viewer.visibility")
+	  and ` + access.OwnedRowClause(inboxAskProject, "ar.session_id", "viewer.visibility")
 
 // WaitingPairs reads the asks that count as waiting for the given people, across projects.
 func WaitingPairs(ctx context.Context, q store.Queryer, logins []string, now time.Time) ([]WaitingPair, error) {
@@ -48,7 +49,7 @@ func WaitingPairs(ctx context.Context, q store.Queryer, logins []string, now tim
 		return nil, nil
 	}
 	rows, err := q.Query(ctx, `
-		select a.id::text, viewer.login, p.key, i.key, i.title, ar.slug, ar.name,
+		select a.id::text, viewer.login, coalesce(p.key, ''), i.key, i.title, ar.session_id, ar.slug, ar.name,
 		       a.question, a.edited_at, `+waitingOnExpression+`, sn.snoozed_until
 		`+askReadFrom+`
 		join jsonb_each($2::jsonb) viewer(login, visibility)
@@ -62,7 +63,7 @@ func WaitingPairs(ctx context.Context, q store.Queryer, logins []string, now tim
 		var pair WaitingPair
 		var count inboxCountRow
 		if err := rows.Scan(&pair.AskID, &pair.Login, &pair.ProjectKey, &pair.IssueKey, &pair.IssueTitle,
-			&pair.DocumentSlug, &pair.DocumentName, &pair.Question, &pair.EditedAt,
+			&pair.SessionID, &pair.DocumentSlug, &pair.DocumentName, &pair.Question, &pair.EditedAt,
 			&count.WaitingOn, &count.SnoozedUntil); err != nil {
 			return nil, err
 		}
