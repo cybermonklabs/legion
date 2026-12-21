@@ -1398,30 +1398,30 @@ it reaches the claim before the boot raises the relaunch.
 
 After a boot onto a new plugin contract, `wakesWaiting` lists only relaunches already waiting in the pacing.
 It does not list a relaunch held for a turn's end.
-The stale-plugin lane's remaining relaunches without a task are counted in `.claimsToRefresh` of the same body.
+The ready sessions whose work needs a plugin contract above the one they registered are counted in `.claimsToRefresh` of the same body.
 
 ```sh
 legion state --config legion.yaml --json | jq '.claimsToRefresh'
 ```
 
-The count includes the daemon-managed controller, stale sessions registered and not yet ready, and stale sessions in a turn that began before this daemon process started or carries a confirmed task.
-It excludes idle and ready stale sessions: each moves to the current plugin with its next task.
-That task reaches the new process in the same prompt as the record of the relaunch.
-Until then the daemon serves the session's calls as a current session's, except its registration, which raises its relaunch at once and is refused 409.
-A count of 0 means the lane has no relaunch left without a task, not that every session speaks the current contract.
+The count includes every ready session whose unconfirmed task carries a minimum plugin contract above the session's registered one; a production look's task carries the number of contract entry `20261127185859` (`report-gives-its-look-id`).
+It excludes every session whose work needs no newer contract: a new plugin contract alone restarts no session, the daemon-managed controller included, and such a session runs its work on the plugin it registered, however old.
+A counted session is relaunched onto the current plugin with its task, which reaches the new process in the same prompt as the record of the relaunch; the task never goes to the older plugin.
+Until then the daemon serves the session's calls on its recorded contract.
+A count of 0 means no session holds work its plugin cannot run, not that every session speaks the current contract.
 
 A count that stands still while a claim is in a turn can be a relaunch waiting for that turn's end.
 Read the claims (`legion state --json | jq '.issues'`): a stale claim in `working` can be that wait, and nothing is owed of you.
 A task's relaunch can wait in the pacing under `launch`, not `plugin-refresh`.
 With no rate set, neither kind waits there.
 
-A daemon that can relaunch no session onto a plugin logs one line per stale claim at boot: `this daemon knows no plugin versions to relaunch it onto`.
-Under Kubernetes that means `runtime.kubernetes.plugins` names no plugin pair.
-The count still reports what the lane cannot relaunch without a task, so read that boot log even where the count is 0.
+A daemon that cannot install a plugin at a counted session's minimum logs one Error per such claim at boot: `supervise: the daemon cannot install a plugin that meets the claim's work`, with `registered` and `required`.
+Under Kubernetes that can mean `runtime.kubernetes.plugins` names no plugin pair.
+The count still includes those sessions: their work stays owed and their process keeps running.
 
 A relaunch also waits for any refusal of its launch path to clear: a tree lifecycle cleanup already reserved for the claim's tree, an epoch the claim has moved past, or a store that did not answer.
 The sweep posts an eligible claim again at each tick, with no separate refresh gate or credit.
-An idle stale session's task raises its relaunch instead of reaching the old process, and waits for the new process to register and report ready.
+A task that needs a newer contract than its idle session registered raises the session's relaunch instead of reaching the old process, and waits for the new process to register and report ready.
 Its ordinary calls remain served while that relaunch waits.
 
 The state carries no per-claim record of a refresh that is not finishing, and the `update-stalled` notice the project's controller gets is of a pod update round, never of a refresh.
@@ -1433,7 +1433,7 @@ Read it with the daemon's log:
 
 - **`api: refused a call from a process on another plugin contract`** at Warn, with `claim=` and `route=`, reports a refused stale call.
   A ready, idle or working stale session's ordinary calls are served and write none.
-  A registration on another contract is still refused, with a sentence explaining its immediate relaunch and an idle session's relaunch with its next task.
+  A registration is refused for its contract only where its launch's work needs a contract above it, with `plugin registered contract <n>; the pending work requires contract <m>`.
 
 - **`supervise: an event failed`** at Error, with `claim=`, the `event` and the refusal under `error=`, reports a refused attempt.
   A refused sweep post names `event=supervise.StalePlugin`.
@@ -1443,7 +1443,7 @@ Read it with the daemon's log:
   A wait instead writes the Info line `supervise: the relaunch a task raised for a process on another plugin contract waits`.
 
 Check a count that does not fall against claims still in a turn, the boot's missing-plugin lines and the refusals naming the claim.
-An idle stale session alone is not evidence of a stuck relaunch: it waits for its next task.
+A session on an older plugin alone is not evidence of a stuck relaunch: it is relaunched only for work that needs a newer contract.
 
 A restart re-adopts every process still running, but a claim with no process runs again only when
 something starts it. A worker is started by the workflow when its phase begins, a tree's architect

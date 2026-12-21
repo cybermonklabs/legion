@@ -443,9 +443,3 @@ func InstallsPlugin(ctx context.Context, c Claim, noPluginInstall func(context.C
 	none, err := noPluginInstall(ctx, c)
 	return err == nil && !none, err
 }
-
-// NoPluginSourceMessage is logged whenever a daemon that can relaunch nothing onto a plugin
-// (supervise.Deps.PluginRelaunchable false, LEGION-164's degraded Kubernetes mode) finds a stale
-// process instead of relaunching it: staleRegistration here, refreshStalePlugins
-// (internal/daemon/daemon_reconciliation.go) at boot.
-const NoPluginSourceMessage = "supervise: the process speaks another plugin contract, and this daemon knows no plugin versions to relaunch it onto; set runtime.kubernetes.plugins"

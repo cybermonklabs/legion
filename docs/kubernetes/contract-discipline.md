@@ -6,17 +6,16 @@ An entry's number is 275 plus its place in the order in which `main` merged the 
 A section of this guide about a release that adds a contract entry names the entry by its id, never by a number, and the operator reads that entry's number in the build they run with `legion version --contracts`.
 Each claim records the contract its process registered with as `pluginContract`.
 A role's `pi-legion` declares its contract in the manifest its pack step writes.
-A claim recorded on another contract moves to the current plugin when its process is relaunched, without replacing its issue pod or disk.
-Boot and the orphan sweep relaunch the daemon-managed controller and any stale claim that registered but is not yet ready.
-The controller relaunches at once, without a paced wake.
-A worker turn that began before the daemon started, or that carries a confirmed task, relaunches at its end.
-A message turn that began after startup and carries no confirmed task causes no relaunch.
+A release alone relaunches no process, the daemon-managed controller included: a claim keeps the plugin its process registered with, and the daemon serves its ordinary work and calls on its recorded contract.
+Work can carry a minimum plugin contract (`MinPluginContract`), the number of the contract entry that first carries what the work needs; a production look's task carries the number of entry `20261127185859` (`report-gives-its-look-id`).
+When a claim's recorded contract is below its work's minimum, the daemon relaunches its process onto the current plugin with that work, without replacing its issue pod or disk and without interrupting a turn.
+The replacement's first task prompt gives the relaunch record before the task in one message.
+The work never goes to the older plugin: a daemon that cannot install a plugin at the minimum leaves the process running and the work owed.
+A launch for such work whose registration is below the minimum is refused once with 409, `plugin registered contract <n>; the pending work requires contract <m>`, and the work stays owed with no further launch.
 
-An idle or ready stale claim is served until its next daemon task.
-That task raises a relaunch, and the replacement's first task prompt gives the relaunch record before the task in one message.
-When pacing is configured, a task or stale registration uses a `launch` wake; the stale-plugin pass uses `plugin-refresh`.
-`claimsToRefresh` counts claims the pass still owes a relaunch without a new task; `wakesWaiting` lists queued wakes.
-A registered claim waiting in the pacing can appear in both.
+When pacing is configured, a task's relaunch uses a `launch` wake; the boot's and the sweep's relaunch of a ready claim that holds such work uses `plugin-refresh`.
+`claimsToRefresh` counts the ready claims that hold work above their recorded contract; `wakesWaiting` lists queued wakes.
+A claim waiting in the pacing can appear in both.
 
 The lane opens no plugin update round. Boot ends any plugin round an earlier daemon left, which releases its held task.
 Pod update rounds are separate: they still ask workers to push and finish or stop background work before replacing the pod.
@@ -48,7 +47,7 @@ its plugin is the image's own `/opt/legion/claude-envoy`, which no install from 
 So a stale-plugin relaunch of such a claim carries no plugin install (`stalePluginInstall`, `packages/daemon/internal/daemon/specs.go`) and could not take the claim onto this daemon's contract at all:
 the process would come up on the same image's plugin, register the same contract again, and be relaunched for it until its launch budget failed it.
 Such a claim is therefore relaunched by nothing, and the rule is the runtime and the role's backend together, never the backend alone (`noPluginInstall`, `packages/daemon/internal/daemon/daemon_launch.go`):
-no `StalePlugin` is posted for a Claude Code claim of a pod at any contract, round or no round (`refreshStalePlugins`), and a registration of that claim still on the old contract is accepted, uncharged, rather than relaunched (`staleRegistration`).
+no `StalePlugin` is posted for a Claude Code claim of a pod at any contract, round or no round (`refreshStalePlugins`), and a registration of that claim on the old contract is accepted, uncharged, rather than relaunched.
 Such a claim keeps its pod and its plugin, served on its old contract, until the pod's idle release, which releases a pod with a claim on another contract as it releases any idle pod, and the issue's next pod carries the configured image's plugin ([Idle release](idle-release.md#idle-release)).
 Where the floor rises above the contract its pod was made under first, the update round over that pod carries it, asking it like every other role and ending at its bound whatever it answers, with nothing asked of an operator.
 A plugin-contract change for a Claude Code role in a pod is answered by a new image, never by an install, and `legion config check`, which prints the line under `runtime: kubernetes` alone, says so after its plugin line, naming each role this deployment runs on Claude Code:
@@ -69,23 +68,23 @@ relaunches no process on another plugin contract`.
 The boot logs `daemon: stale-plugin relaunches install` (`piLegion`, `piEnvoy`, `source`) when it knows a pair, or the Warn `daemon: this daemon knows no plugin versions to relaunch a stale process onto; set
 runtime.kubernetes.plugins or run a release build` when it does not.
 A Kubernetes daemon that knows no pair is in a degraded mode:
-it still records every claim's contract and still writes one Error per stale claim, `supervise: the process speaks another plugin contract, and this daemon
-knows no plugin versions to relaunch it onto; set runtime.kubernetes.plugins`, but relaunches nothing and refuses nothing.
+it still records every claim's contract and writes one Error at boot for each ready claim whose work needs a contract above its own, `supervise: the daemon cannot install a plugin that meets the claim's work` (`registered`, `required`),
+but relaunches nothing: that work stays owed and the process keeps running.
 Under `runtime: tmux` a relaunch is always possible regardless:
 the pane resumes on the host's own `pi-legion`, which the boot gate already holds to the daemon's contract, so there is no install to source a pair for.
 A Claude Code pane is exempt from nothing there:
 its plugin is the built `packages/claude-envoy` that `LEGION_CLAUDE_PLUGIN_DIR` names, whose MCP configuration and plugin argument every launch writes afresh, so a relaunch rereads that directory and brings the worker up on whatever it holds now, exactly as an Oh My Pi pane comes back on the plugin installed on the daemon's host.
 The same task and turn rules apply to these panes.
 
-A stale registration that the daemon can move receives 409 with a sentence explaining that the daemon is relaunching that process onto the current plugin.
-The daemon writes the refusal before stopping the old process.
-An already registered stale process continues to be served until its eligible relaunch.
+A launch for work with a minimum plugin contract whose registration is below that minimum receives 409, `plugin registered contract <n>; the pending work requires contract <m>`.
+The daemon writes the refusal before stopping the process.
+Any other launch's registration on an older contract is accepted, and a registered process on an older contract is served until work needs a newer one.
 The operator-managed controller instead receives the instruction to run `legion controller start` from the daemon's release.
 A claim whose launch installs no plugin (a Claude Code role in a pod) is never refused on its contract: nothing relaunches it, so it is served on its old contract until its pod's idle release, or until the update round of a floor raised above its pod, and the next pod brings the configured image.
 Every other undecodable request body is logged `api: refused an undecodable request body` naming the route and the decoder's error.
 A string anywhere in a request body, a member's name or its value, that holds a NUL character (U+0000), which PostgreSQL's text and jsonb cannot hold and the daemon's store would keep as U+FFFD, makes the body undecodable too:
 its route acts on nothing in it, and it is answered 400 `invalid request body: <place> holds a NUL character (U+0000) at character <n>, which the daemon API refuses rather than store it as U+FFFD` (or a stale caller's refusal, as any undecodable body is), naming the string's place in the body (`planReason`, `tasks[0].text`) and the character's place in the string, counted from 1 in code points, and never the string itself.
-A relaunched process that registers still on the old contract is charged as a launch failure (the claim remembers `PluginRelaunchFor`), ending, like any other exhausted budget, in a `worker-died`.
+A relaunched process that registers still below its work's minimum fails its claim once for its stale plugin, spending no further launch budget; the work stays owed and no automatic launch follows.
 The contract shows on every claim view — `GET /legion/v1/state`, `legion state --json`, `read_record`'s `pluginContract` field
 — on `legion claims list`'s line, whose last three columns are the claim's `updateRound`, the `updateHead` its worker reported (`-` for neither) and the tool call its agent is in (`-` for none), and on the state's controller locator.
 A role reads its own two numbers with the `legion` tool's `read_build`, which every claim session has, the controller's among them (`packages/pi-shared/src/legion-phase-ops.ts`).

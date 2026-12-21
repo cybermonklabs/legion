@@ -445,8 +445,8 @@ func HeldNamesCapRefusal(max int) Refusal {
 // staleContract renders the opening sentence a stale-caller refusal shares: got is the contract
 // the plugin declared, 0 when it declared none; want is the daemon's own (api.DaemonAPIVersion,
 // which this package cannot import, so the caller names it). remedy is the clause that tells the
-// caller what happens next — StalePluginRegistration's relaunch now, StalePluginContract's
-// relaunch under way, StaleControllerContract's restart instruction. The sentence is a contract
+// caller what happens next — StalePluginContract's relaunch under way, StaleControllerContract's
+// restart instruction. The sentence is a contract
 // item — quoted in pi-legion's changelog and its docs — and may not be reworded here alone.
 func staleContract(got, want int, remedy string) Refusal {
 	if got == 0 {
@@ -461,17 +461,6 @@ func staleContract(got, want int, remedy string) Refusal {
 func PluginWorkContract(registered, required int) Refusal {
 	return Refusal{Status: http.StatusConflict, Message: fmt.Sprintf(
 		"plugin registered contract %d; the pending work requires contract %d", registered, required)}
-}
-
-// StalePluginRegistration refuses a registration whose plugin speaks a contract this daemon does
-// not: the daemon has recorded it and relaunches the process onto the current plugin now, so the
-// plugin's exit on this 409 costs the claim nothing when the relaunch is its first for this
-// contract, and is the charge itself when it is not (a plugin or an image the relaunch put the
-// process on is itself behind this daemon). The sentence also says what happens to a session that
-// does not register: its calls are served until the daemon's next task to it relaunches it.
-func StalePluginRegistration(got, want int) Refusal {
-	return staleContract(got, want, "the daemon relaunches this process onto the current plugin now; "+
-		"a session on another plugin contract that does not register again is served until the daemon's next task to it, which relaunches it")
 }
 
 // StalePluginContract refuses a call from a claim whose plugin speaks a contract this daemon does
