@@ -231,7 +231,7 @@ func factFaults(pass *analysis.Pass, table Census) {
 					return true
 				}
 				used, ok := pass.TypesInfo.Uses[ident].(*types.Func)
-				if !ok {
+				if !ok || used.Pkg() == nil || !report.InModule(used.Pkg().Path()) {
 					return true
 				}
 				callee := shortName(program.TextName(used.Origin()))

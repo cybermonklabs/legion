@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"golang.org/x/tools/go/analysis/analysistest"
@@ -367,8 +368,10 @@ func TestAReadsNotFoundIsARuleOnlyWhereAWriterAnswersIt(t *testing.T) {
 // function they name the callers of (strayKept's keepGate); a delete of a table of
 // Census.Undeleted is a fault anywhere (dropAsk); and a delete of a table named at run time is a
 // fault but in a function Census.UnreadDeletes lists (sweepAny; sweepKept is listed), whose entry
-// pins the code of the function and of what gives the table's name, as a code pin does. The rest
-// of the tree reports what TestAReadsNotFoundIsARuleOnlyWhereAWriterAnswersIt holds it to.
+// pins the code of the function and of what gives the table's name as a code pin does (sweepKept's
+// own holds, sweptTables' is stale). Only the test pass's lines are held here: the plain pass of
+// package api reads the same files. The rest of the tree reports what
+// TestAReadsNotFoundIsARuleOnlyWhereAWriterAnswersIt holds it to.
 func TestEachFactAStopLeansOnIsHeld(t *testing.T) {
 	t.Parallel()
 	facts, rows := "internal/dispatch/api/facts.go", "internal/dispatch/api/rows.go"
@@ -376,7 +379,7 @@ func TestEachFactAStopLeansOnIsHeld(t *testing.T) {
 	census.Routes = map[string]map[string]RouteStop{
 		"POST /api/v2/forwards/cut": {"api.keep": {Kind: Holds, Reason: "it returns the error it is given, which the route's step never meets",
 			Facts: Facts{
-				Code: map[string]string{"api.addKept": "0000000000000000", "api.titleColumn": "0000000000000000", "api.dropKept": "0000000000000000",
+				Code: map[string]string{"api.addKept": "b4a9e00a62bc5642", "api.titleColumn": "b6cd608dbcda2967", "api.dropKept": "0000000000000000",
 					"api.noSuchCode": "1111111111111111"},
 				Deleters:  map[string][]string{"kept_rows": {"api.dropKept"}},
 				Inserters: map[string][]string{"kept_rows": {"api.addKept"}},
@@ -385,10 +388,10 @@ func TestEachFactAStopLeansOnIsHeld(t *testing.T) {
 	}
 	census.Undeleted = map[string][]string{"asks": {"route POST /api/v2/forwards/cut api.keep"}}
 	census.UnreadDeletes = map[string]UnreadDelete{"api.sweepKept": {Reason: "its table is one of sweptTables, kept_rows",
-		Code: map[string]string{"api.sweepKept": "0000000000000000", "api.sweptTables": "0000000000000000"}}}
+		Code: map[string]string{"api.sweepKept": "de589a8b868145aa", "api.sweptTables": "0000000000000000"}}}
 	var got []string
 	for _, line := range linttest.Reported(t, filepath.Join(analysistest.TestData(), "forwards"), newAnalyzer(held(t, census, "forwards")), linttest.Unmatched, apiTree) {
-		if strings.Contains(line, facts+":") || strings.Contains(line, "pins the code of") {
+		if strings.HasPrefix(line, pass) && (strings.Contains(line, facts+":") || strings.Contains(line, "pins the code of")) {
 			got = append(got, line)
 		}
 	}
@@ -400,15 +403,11 @@ func TestEachFactAStopLeansOnIsHeld(t *testing.T) {
 		reported(facts, 26, checkStop, "api.strayKept", "it calls api.keepGate, and "+cut+"api.addKept and api.dropKept may call it"),
 		reported(facts, 30, checkStop, "api.dropAsk", "it deletes rows of asks, and route POST /api/v2/forwards/cut api.keep lean on no statement "+
 			"of the module deleting a row of it (Census.Undeleted)"),
-		reported(facts, 42, checkStop, "api.sweepKept", "its entry of Census.UnreadDeletes pins the code of api.sweepKept as 0000000000000000, "+
-			"and that code now hashes to "),
 		reported(facts, 42, checkStop, "api.sweepKept", "its entry of Census.UnreadDeletes pins the code of api.sweptTables as 0000000000000000, "+
-			"and that code now hashes to "),
+			"and that code now hashes to 18c5ff95c23bce5a"),
 		reported(facts, 53, checkStop, "api.sweepAny", "it deletes rows of a table it names at run time, which the census cannot read"),
-		reported(rows, 54, checkStop, "api.keep", pins+"api.addKept as 0000000000000000, and that code now hashes to "),
-		reported(rows, 54, checkStop, "api.keep", pins+"api.dropKept as 0000000000000000, and that code now hashes to "),
+		reported(rows, 54, checkStop, "api.keep", pins+"api.dropKept as 0000000000000000, and that code now hashes to ab04d322a6191f87"),
 		reported(rows, 54, checkStop, "api.keep", pins+"api.noSuchCode, which is no one function or package-level declaration of the program"),
-		reported(rows, 54, checkStop, "api.keep", pins+"api.titleColumn as 0000000000000000, and that code now hashes to "),
 	)
 }
 
