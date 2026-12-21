@@ -1003,8 +1003,10 @@ test("the reading pane keeps its approval view and the block draws the body with
   await expect(decision.getByText(ASK_TODAY.blockQuestion, { exact: true })).toHaveCount(1);
   await expect(frame.locator(BODY)).toHaveCount(0);
   await expect(body.getByText(KIND)).toHaveCount(0);
-  await expect(body.locator(BYLINE).getByText(data.plannerName, { exact: true })).toBeVisible();
-  await expect(body.locator(`${BYLINE} time`)).toHaveAttribute("datetime", /.+/);
+  // The enclosing card owns this byline; the embedded editor has its own attribution.
+  const outerByline = body.locator(`:scope > ${BYLINE}`);
+  await expect(outerByline.getByText(data.plannerName, { exact: true })).toBeVisible();
+  await expect(outerByline.locator("time")).toHaveAttribute("datetime", /.+/);
 
   const copyName = `Copy reference dispatch://${data.key}/ask/${data.records.block}`;
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
