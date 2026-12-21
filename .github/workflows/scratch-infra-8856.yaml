@@ -1,8 +1,7 @@
 name: scratch INFRA-8856
-# Scratch only, on scratch/infra-8856-* branches: the seven Dispatch browser targets of INFRA-8856
-# under linux-sandbox, each in the environment of the ci.yaml leg that runs it (test-x86_64's host
-# runner for e2e_embedder and e2e_ask_card, test-browser's container and options for the other
-# five), with setup-bazel's sandbox options and the leg's frozen runtime.bazelrc, executed rather
+# Scratch only, on scratch/infra-8856-* branches: the five container targets of INFRA-8856's seven
+# Dispatch browser targets under linux-sandbox, in test-browser's container and options (the run
+# before this one, 50721764359, ran the two host targets), with setup-bazel's sandbox options and the leg's frozen runtime.bazelrc, executed rather
 # than served from the cache. Each job keeps its whole Bazel output, its build event file, each
 # test's spawn strategy and each test's logs and outputs as an artifact.
 on:
@@ -12,67 +11,10 @@ permissions:
   contents: read
 env:
   GOPROXY: https://proxy.golang.org|direct
+defaults:
+  run:
+    shell: bash
 jobs:
-  host:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/setup-bun
-      - name: Generate en_US.UTF-8 where the runner lacks it
-        run: LC_ALL=en_US.UTF-8 bash -c '[[ "ä" =~ ^[a-z]$ ]]' 2>/dev/null || sudo locale-gen en_US.UTF-8
-      - name: Shadow the runner's copies of the declared tools for cacheable tests
-        run: sudo bash .github/scripts/undeclared-tool-stubs.sh /opt/legion-undeclared-tools
-      - name: Set up Bazel
-        uses: ./.github/actions/setup-bazel
-        with:
-          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
-          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
-          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
-          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
-          export-go-env: 'true'
-          host-go: 'true'
-          test-docker: 'false'
-      - name: Write and freeze runtime.bazelrc as a host leg's service step does
-        run: |
-          mkdir -p "$RUNNER_TEMP/proof"
-          bazel run --config=ci //tools/bazelci/cmd/runtime-inputs -- services \
-            --images-json '{}' --settings-json '{}' --bazelrc "$RUNNER_TEMP/runtime.bazelrc"
-          chmod a-w "$RUNNER_TEMP/runtime.bazelrc"
-          { echo "## ~/.bazelrc"; cat ~/.bazelrc; echo "## runtime.bazelrc"; cat "$RUNNER_TEMP/runtime.bazelrc"; echo "## id"; id; echo "## LEGION_PLATFORM=$LEGION_PLATFORM"; } | tee "$RUNNER_TEMP/proof/setup.txt"
-      - name: Run the two host targets under linux-sandbox
-        run: |
-          set -o pipefail
-          bazel --bazelrc="$RUNNER_TEMP/runtime.bazelrc" test --config=ci --nocache_test_results \
-            --nozip_undeclared_test_outputs --test_output=errors \
-            --build_event_json_file="$RUNNER_TEMP/proof/bep.json" \
-            //packages/dispatch:e2e_embedder //packages/dispatch:e2e_ask_card 2>&1 | tee "$RUNNER_TEMP/proof/bazel-test.log"
-      - name: Each test's status and spawn strategy
-        if: ${{ !cancelled() }}
-        run: |
-          jq -c 'select(.testResult) | {label: .id.testResult.label, attempt: .id.testResult.attempt, status: .testResult.status, strategy: .testResult.executionInfo.strategy, cachedRemotely: .testResult.executionInfo.cachedRemotely}' \
-            "$RUNNER_TEMP/proof/bep.json" | tee "$RUNNER_TEMP/proof/strategies.jsonl"
-          logs=$(bazel --bazelrc="$RUNNER_TEMP/runtime.bazelrc" info --config=ci bazel-testlogs)
-          cp -rL "$logs/packages/dispatch/e2e_embedder" "$logs/packages/dispatch/e2e_ask_card" "$RUNNER_TEMP/proof/" || true
-          grep -h 'name-files.sh:' "$RUNNER_TEMP"/proof/e2e_*/test.log || true
-      - name: The targets' declared install and name-file step
-        if: ${{ !cancelled() }}
-        run: |
-          for t in e2e_embedder e2e_ask_card; do
-            echo "## //packages/dispatch:$t"
-            bazel --bazelrc="$RUNNER_TEMP/runtime.bazelrc" cquery --config=ci --output=label "deps(//packages/dispatch:$t) intersect set(@bun_checkout//:store @bun_checkout//:members.txt //packages/dispatch:e2e/name-files.sh //packages/dispatch:e2e/name-files.hosts //packages/dispatch:e2e/name-files.resolv.conf)"
-          done 2>&1 | tee "$RUNNER_TEMP/proof/declared.txt"
-      - name: Keep the proof
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: scratch-infra-8856-host
-          path: ${{ runner.temp }}/proof
-          include-hidden-files: true
-          retention-days: 14
-
   container:
     runs-on: ubuntu-24.04
     container:
@@ -97,13 +39,18 @@ jobs:
           export-go-env: 'true'
           host-go: 'true'
           test-docker: 'false'
+      - name: Prepare the checkout as a Playwright leg's prepare step does
+        run: |
+          jq -n '{legs: {"test-browser": {"1": {playwright: true, dispatch_host: false, docs_chromium: false}}}}' > "$RUNNER_TEMP/selection.json"
+          bash .github/scripts/dispatch-e2e-prepare.sh "$RUNNER_TEMP/selection.json" test-browser 1
       - name: Write and freeze runtime.bazelrc as a Playwright browser leg's service step does
         run: |
           mkdir -p "$RUNNER_TEMP/proof"
           bazel build --config=ci //tools/bazelci/cmd/runtime-inputs
           root=$(bazel info --config=ci execution_root)
           files=$(bazel cquery --config=ci --output=files //tools/bazelci/cmd/runtime-inputs)
-          "$root/$files" browser full | sed 's/^/test:ci --test_env=/' > "$RUNNER_TEMP/runtime.bazelrc"
+          lines=$("$root/$files" browser full)
+          sed 's/^/test:ci --test_env=/' <<<"$lines" > "$RUNNER_TEMP/runtime.bazelrc"
           chmod a-w "$RUNNER_TEMP/runtime.bazelrc"
           { echo "## ~/.bazelrc"; cat ~/.bazelrc; echo "## runtime.bazelrc"; cat "$RUNNER_TEMP/runtime.bazelrc"; echo "## id"; id; command -v unshare mount; unshare --version; } | tee "$RUNNER_TEMP/proof/setup.txt"
       - name: Run the five container targets under linux-sandbox
