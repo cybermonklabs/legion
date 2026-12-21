@@ -485,9 +485,8 @@ bun_script_test(
 # The guidance group finds citations in every tracked file; the names group
 # (web/scripts/census/groups/names.ts) reads the imports of every tracked file and greps them all
 # for the package's old name, since a file anywhere in the repository can break two of its rules;
-# the scripts group reads workflows, guides and both packages. Keep the whole tree and its index,
-# as the native census does, with the install, whose typescript the names group parses imports
-# with, in this test's private copy.
+# the scripts group reads workflows, guides and both packages. These readers use the index for
+# paths and modes, not staged contents; Git searches the working copy.
 bun_script_test(
     name = "census_structure",
     bun_args = [
@@ -499,7 +498,7 @@ bun_script_test(
         "scripts",
     ],
     data = ["//:tree"],
-    git_index = True,
+    git_index = "paths",
     script = "census:structure",
 )
 

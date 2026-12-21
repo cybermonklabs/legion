@@ -31,6 +31,8 @@
 #                         (bazel/bun/defs.bzl's <name>_tracked), for tests that ask git which files
 #                         the checkout tracks (`git ls-files`), where a copy is no repository. The
 #                         checkout's own index is never read
+#   --git-index-paths PATH like --git-index, but record only names and modes, not file contents.
+#                         Use for working-tree readers (`git ls-files`, `git grep`), not `git grep --cached`.
 #   --runfile-kinds PATH  the runfiles file PATH lists, a line each, `<rlocationpath>\t<kind>` of
 #                         each file a BUN_RUNNER_RUNFILE_ONLY_ variable names, its kind `source` or
 #                         `generated` as Bazel's File.is_source gave it (bazel/bun/defs.bzl's
@@ -61,6 +63,7 @@ check=
 tmpdir_left_empty=false
 checkout=false
 git_index=
+index_flags=()
 runfile_kinds=
 store_in_copy=false
 output_files=()
@@ -84,8 +87,9 @@ while [ "$#" -gt 0 ] && [ "$1" != -- ]; do
       output_files+=("$1")
       ;;
     --checkout) checkout=true ;;
-    --git-index)
-      [ "$#" -gt 1 ] && [ -n "$2" ] || { echo "runner.sh: --git-index needs a runfiles path" >&2; exit 2; }
+    --git-index|--git-index-paths)
+      [ "$#" -gt 1 ] && [ -n "$2" ] || { echo "runner.sh: $1 needs a runfiles path" >&2; exit 2; }
+      if [ "$1" = --git-index-paths ]; then index_flags+=(--intent-to-add); fi
       shift
       git_index=$TEST_SRCDIR/$1
       ;;
@@ -189,7 +193,7 @@ if [ -n "$git_index" ]; then
     (cd "$ws" && while IFS= read -r -d '' path; do
       if [ -e "$path" ] || [ -L "$path" ]; then printf '%s\0' "$path"; fi
     done) |
-    git -C "$ws" add -f --pathspec-from-file=- --pathspec-file-nul
+    git -C "$ws" add -f "${index_flags[@]}" --pathspec-from-file=- --pathspec-file-nul
 fi
 
 # node_modules of the install (bazel/bun/repositories.bzl). Its links are relative: those into

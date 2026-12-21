@@ -189,6 +189,8 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
         if install or "no-sandbox" not in (tags or []):
             fail("%s: a run in the checkout takes install = False and the tag no-sandbox" % name)
         options.append("--checkout")
+    if git_index not in [False, True, "paths"]:
+        fail("%s: git_index must be False, True, or \"paths\"" % name)
     if git_index and checkout:
         fail("%s: a run in the checkout runs in a git repository already, so it takes no git_index" % name)
     if store_in_copy:
@@ -254,7 +256,8 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
             testonly = True,
             visibility = ["//visibility:private"],
         )
-        options += ["--git-index", "$(rlocationpath :%s)" % tracked]
+        index_option = "--git-index-paths" if git_index == "paths" else "--git-index"
+        options += [index_option, "$(rlocationpath :%s)" % tracked]
         data = data + [":" + tracked]
         # The list is read under TEST_SRCDIR; the copy does not hold it.
         env["BUN_RUNNER_RUNFILE_ONLY_GIT_INDEX"] = "$(rlocationpath :%s)" % tracked
@@ -376,6 +379,7 @@ def bun_test(
         tree: their data is //:tree, and they take install = False and the tag no-sandbox.
       git_index: make the copy a git repository whose index holds the declared source files it
         holds (`<name>_tracked`), for tests that ask git which files the checkout tracks.
+        Set it to "paths" when the test reads contents only from the working tree, not the index.
       store_in_copy: put the install's store inside the copy (hard links where the filesystem
         allows them) for tests that hold what a build reads to paths inside the repository.
       env: the environment the tests read beyond the runner's.

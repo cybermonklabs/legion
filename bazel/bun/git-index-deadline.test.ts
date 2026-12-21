@@ -18,4 +18,13 @@ test("the copy tracks every runner it holds, deadline.sh among them", () => {
   const runners = ["bazel/bun/runner.sh", "bazel/sh/deadline.sh"];
   const untracked = others.stdout.toString().split("\0");
   expect(untracked.filter((file) => runners.includes(file))).toEqual([]);
+  const staged = Bun.spawnSync(["git", "cat-file", "-s", ":bazel/sh/deadline.sh"], { cwd: root });
+  expect(staged.exitCode).toBe(0);
+  expect(staged.stdout.toString().trim()).toBe("0");
+  const working = Bun.spawnSync(
+    ["git", "grep", "-l", "-F", "The hard outer deadline", "--", "bazel/sh/deadline.sh"],
+    { cwd: root }
+  );
+  expect(working.exitCode).toBe(0);
+  expect(working.stdout.toString().trim()).toBe("bazel/sh/deadline.sh");
 });

@@ -57,7 +57,7 @@ bun_test(
     name = "git_index_deadline_test",
     srcs = ["git-index-deadline.test.ts"],
     deadline = 120,
-    git_index = True,
+    git_index = "paths",
     install = False,
     script = None,
 )
