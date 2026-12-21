@@ -1564,7 +1564,8 @@ const streamSubjectsRefresh = 60 * time.Second
 // reached would otherwise fail as unconfirmed, since the report names another subject
 // (confirmPublished, publishDenial); a JetStream publish reads only its own subject's refusal and
 // is not affected. A client that connects in the background (WithConnectInBackground) makes this
-// read in a hook of its first connection, and its publishes do not wait for it.
+// read in a hook of its first connection, within its request wait (WithRequestWait) where it set
+// one (readDeployedSubjectsUntilRead), and its publishes do not wait for it.
 // For a client that set no request wait (WithRequestWait), it also supplies the judgement's request
 // timeout after the connection-lock wait and the publish join-age threshold (subjectsRereadWait).
 const firstStreamSubjectsRead = 2 * time.Second
@@ -1745,12 +1746,15 @@ func (c *Client) keepSubjects(started uint64, subjects []string) {
 
 // readDeployedSubjectsUntilRead is the reconnect hook of a client that connects in the background
 // and owns no stream: on its first connection, and on each later one until a read has succeeded, it
-// reads the deployed subjects within firstStreamSubjectsRead and the run's context, as Connect's
-// constructor does at connect for a client that waits. A read that fails fails no hook: the client
-// decides by what it holds, as at connect, and followDeployedSubjects reads again.
+// reads the deployed subjects within the run's context and the client's request wait
+// (WithRequestWait), or firstStreamSubjectsRead for a client that set none, so every deployed
+// client keeps 2 s, as followRead bounds its reads. A read that fails fails no hook, so no
+// recovery reads again: the client decides by what it holds, as at connect, until its next
+// connection or followDeployedSubjects reads again, and a client that needs the answer of a server
+// slower than 2 s sets its request wait.
 func (c *Client) readDeployedSubjectsUntilRead(ctx context.Context, conn *nats.Conn) error {
 	if c.deployedSubjects.Load() == nil && !c.subjectsRefused.Load() {
-		c.readDeployedSubjects(ctx, conn, firstStreamSubjectsRead)
+		c.readDeployedSubjects(ctx, conn, cmp.Or(c.requestWait, firstStreamSubjectsRead))
 	}
 	return nil
 }

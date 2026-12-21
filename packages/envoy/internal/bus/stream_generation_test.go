@@ -226,7 +226,7 @@ func TestATopicOnlyTheDeployedStreamCapturesIsPublishedThroughJetStream(t *testi
 				t.Fatalf("the newer build creates the stream: %v", err)
 			}
 			heldClock := movedAtTheGiveUp(t, clocktest.New(time.Now()))
-			client, err := tc.connect([]string{uri}, WithClock(heldClock), WithPublishAcknowledgementClock(heldClock))
+			client, err := tc.connect([]string{uri}, answered(t, WithClock(heldClock), WithPublishAcknowledgementClock(heldClock))...)
 			if err != nil {
 				t.Fatalf("connect: %v", err)
 			}
@@ -290,7 +290,7 @@ func TestAClientFollowsASubjectANewerBuildAddsWhileItRuns(t *testing.T) {
 				t.Fatalf("create the stream: %v", err)
 			}
 			heldClock := movedAtTheGiveUp(t, clocktest.New(time.Now()))
-			client, err := tc.connect([]string{uri}, WithStreamSubjectsRefresh(50*time.Millisecond), WithClock(heldClock), WithPublishAcknowledgementClock(heldClock))
+			client, err := tc.connect([]string{uri}, answered(t, WithStreamSubjectsRefresh(50*time.Millisecond), WithClock(heldClock), WithPublishAcknowledgementClock(heldClock))...)
 			if err != nil {
 				t.Fatalf("connect: %v", err)
 			}
@@ -353,7 +353,7 @@ func TestABackgroundClientReadsTheDeployedSubjectsAtItsFirstConnection(t *testin
 			}
 			srv.Stop(t)
 
-			client, err := tc.connect([]string{uri}, WithConnectInBackground(), WithStreamSubjectsRefresh(time.Hour))
+			client, err := tc.connect([]string{uri}, answered(t, WithConnectInBackground(), WithStreamSubjectsRefresh(time.Hour))...)
 			if err != nil {
 				t.Fatalf("connect while the server is down: %v", err)
 			}
