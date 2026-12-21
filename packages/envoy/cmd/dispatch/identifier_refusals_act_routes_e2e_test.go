@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -567,8 +568,15 @@ func actRowBuildWrite(t *testing.T, env *identifierCaseEnv, entry identifierInve
 // (askedOfPersonExpression, api/ask_rows.go:101); and actRowSeedPersonComment's comment, the
 // person's own. An ask rewrite's run answers after the request (actRowHoldRewrite), so its answer
 // names the run's start alone, quiet (api/ask_rewrite.go:49), with an unknown audience. An agent
-// message and a broadcast get none, since their attempts name the message id only their own answer
-// gives.
+// message and a broadcast, both a person's (actingPerson; api/messages.go:146, broadcasts.go:167),
+// open one steer attempt each of a message in no issue, so with no owner and no route; the
+// attempt's item is the message the write minted, which their answer names (MintedMessage). The
+// agent message answers once that attempt has settled (sendAgentMessage, api/messages.go:162-191):
+// the listener keeps it, queued, for actRowMessageTarget, a session it does not know
+// (unknownSessionTarget, envoy_resolve.go:240-246), so the write appends message.created and the
+// attempt's message.delivery. The broadcast opens its attempt pending for the session
+// actRowEnsureBroadcastSession registered (broadcasts.go:557-583) and appends message.created alone;
+// its delivery runs detached after the answer (:268-269).
 func actRowRecipientSeeds(entry identifierInventoryEntry) *identifierRecipientSeeds {
 	person := identifierSelectActor{Kind: "user", ID: idRefPersonEmail}
 	onIssue := func(kind string) []identifierSelectEvent {
@@ -581,6 +589,14 @@ func actRowRecipientSeeds(entry identifierInventoryEntry) *identifierRecipientSe
 	// it, and the Inbox lists it no more.
 	ask := func(kind, askPerson string) *identifierRecipientSeeds {
 		return &identifierRecipientSeeds{Events: onIssue(kind), Actor: person, AskFollowers: []string{idRefSharedAgentSess}, AskPerson: askPerson}
+	}
+	minted := func(session, state, member string, kinds ...string) *identifierRecipientSeeds {
+		seeds := &identifierRecipientSeeds{Actor: person, MintedMessage: member,
+			Deliveries: []expectedRecipientAttempt{{Target: "session:" + session, SessionID: &session, State: state, Delivery: "steer", Attempt: 1}}}
+		for _, kind := range kinds {
+			seeds.Events = append(seeds.Events, identifierSelectEvent{Kind: kind, Targeted: kind == "message.created"})
+		}
+		return seeds
 	}
 	switch strings.Replace(entry.Method+" "+entry.Pattern, "/api/v2/", "/api/v1/", 1) {
 	case "PATCH /api/v1/comments/{id}", "PUT /api/v1/comments/{id}/body":
@@ -614,6 +630,10 @@ func actRowRecipientSeeds(entry identifierInventoryEntry) *identifierRecipientSe
 			Unknown: true, Actor: person, AskPerson: idRefPersonEmail}
 	case "POST /api/v1/agents/{session_id}/interrupts":
 		return &identifierRecipientSeeds{Unknown: true, Actor: person}
+	case "POST /api/v1/agents/{session_id}/messages":
+		return minted(actRowMessageTarget, "queued", "id", "message.created", "message.delivery")
+	case "POST /api/v1/broadcasts":
+		return minted(actRowBroadcastTarget, "pending", "recipients.0.message.id", "message.created")
 	}
 	return nil
 }
@@ -763,7 +783,10 @@ func actRowBuildMark(t *testing.T, env *identifierCaseEnv, entry identifierInven
 // the seeds their builder gives (actRowRecipientSeeds): B's answer naming the predicted events and
 // recipients compares equal, and a value a seed is missing from, a seed set to another value, and an
 // event of a kind the seeds do not name each fail naming WB-1. A held rewrite's answer names its
-// run's start alone; one that names the run's end, ask.rewrite_failed, fails naming WB-1.
+// run's start alone; one that names the run's end, ask.rewrite_failed, fails naming WB-1. An agent
+// message's and a broadcast's attempt is of the message the write minted: an answer naming another
+// message than the one row the window added is an error naming it, and a broadcast answer naming
+// its detached delivery's receipt fails naming WB-1.
 func TestIdentifierActRowSeedsHoldWB1ToTheirRoutes(t *testing.T) {
 	t.Parallel()
 	routed := func(session string) string { return `{"kind":"session","id":"` + session + `","state":"routed"}` }
@@ -786,7 +809,7 @@ func TestIdentifierActRowSeedsHoldWB1ToTheirRoutes(t *testing.T) {
 		w.Method, w.RequestEffects = r.method, wtobTestDelta(0, map[string][]r4TableRow{"events": events}, nil)
 		b := wtobTestAnswer(1, http.StatusOK, answer+`,"write_recipients":`+value+`}`+"\n", nil)
 		b.Method, b.RequestEffects, b.Sent = r.method, wtobTestDelta(1, map[string][]r4TableRow{"events": events}, nil), sent
-		fixture, err := identifierRefusalBuildFixture(compareWToB, sent, seeds, identifierWToBFixture{})
+		fixture, err := identifierRefusalBuildFixture(compareWToB, b, seeds, identifierWToBFixture{})
 		if err != nil {
 			t.Fatalf("%s: %v", r.name, err)
 		}
@@ -867,9 +890,72 @@ func TestIdentifierActRowSeedsHoldWB1ToTheirRoutes(t *testing.T) {
 			wtobTestEvent(8, "ask.rewrite_failed", map[string]any{"id": "a-1"})))
 		failsNamingWB1(t, "the asked person missing", judge(t, r, seeds, valueOf(r, nil, "7"), rewriting))
 	})
-	for _, pattern := range []string{"/api/v1/agents/{session_id}/messages", "/api/v2/broadcasts"} {
-		if seeds := actRowRecipientSeeds(identifierInventoryEntry{Method: http.MethodPost, Pattern: pattern}); seeds != nil {
-			t.Errorf("POST %s gives seeds %+v, where only its answer gives the message id its attempt names", pattern, *seeds)
+	t.Run("minted-message", func(t *testing.T) {
+		for _, c := range []struct {
+			name, pattern, path, answer, session, state string
+			kinds                                       []string
+		}{
+			{"agent-message", "/api/v2/agents/{session_id}/messages", "/api/v2/agents/" + actRowMessageTarget + "/messages",
+				`{"id":"%s"`, actRowMessageTarget, "queued", []string{"message.created", "message.delivery"}},
+			{"broadcast", "/api/v2/broadcasts", "/api/v2/broadcasts",
+				`{"id":"bc-1","recipients":[{"session_id":"` + actRowBroadcastTarget + `","message":{"id":"%s"}}]`, actRowBroadcastTarget, "pending", []string{"message.created"}},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				seeds := actRowRecipientSeeds(identifierInventoryEntry{Method: http.MethodPost, Pattern: c.pattern, Branch: "person-token"})
+				if seeds == nil {
+					t.Fatalf("POST %s gives no seeds", c.pattern)
+				}
+				var events []r4TableRow
+				var ids []string
+				for i, kind := range c.kinds {
+					events = append(events, wtobTestEvent(int64(7+i), kind, map[string]any{"id": "m-1", "message_id": "m-1"}))
+					ids = append(ids, fmt.Sprint(7+i))
+				}
+				item := func(state string) string {
+					return fmt.Sprintf(`{"kind":"session","id":%q,"state":"attempted","attempts":[{"item_id":"m-1","target":%q,"session_id":%q,"state":%q,"kept":%t,"attempt":1,"delivery":"steer"}]}`,
+						c.session, "session:"+c.session, c.session, state, state == "queued")
+				}
+				value := func(state string, ids []string) string {
+					return `{"known":true,"items":[` + item(state) + `],"event_ids":[` + strings.Join(ids, ",") + `]}`
+				}
+				// answered is the message B's answer names, created the one messages row its window added.
+				answers := func(answered, created, value string, events ...r4TableRow) (identifierObservedAnswer, identifierObservedAnswer, identifierBuiltRequest) {
+					req := identifierBuiltRequest{Method: http.MethodPost, Path: c.path, Body: `{}`}
+					tables := func(side int) *identifierRequestEffectDelta {
+						row := r4TableRow{Key: "id=" + created, Columns: map[string]any{"operation": "added", "after": map[string]any{"id": created}}}
+						return wtobTestDelta(side, map[string][]r4TableRow{"events": events, "messages": {row}}, nil)
+					}
+					body := fmt.Sprintf(c.answer, answered)
+					w := wtobTestAnswer(0, http.StatusCreated, body+"}\n", nil)
+					w.Method, w.RequestEffects = http.MethodPost, tables(0)
+					b := wtobTestAnswer(1, http.StatusCreated, body+`,"write_recipients":`+value+`}`+"\n", nil)
+					b.Method, b.RequestEffects = http.MethodPost, tables(1)
+					b.Sent = &identifierSentRequest{Method: http.MethodPost, Pattern: c.pattern, Path: c.path, ContentType: "application/json", Body: []byte(req.Body)}
+					return w, b, req
+				}
+				judgeMinted := func(state string, ids []string, events ...r4TableRow) identifierComparisonResult {
+					w, b, req := answers("m-1", "m-1", value(state, ids), events...)
+					fixture, err := identifierRefusalBuildFixture(compareWToB, b, seeds, identifierWToBFixture{})
+					if err != nil {
+						t.Fatal(err)
+					}
+					return identifierWarningComparison(compareWToB, "refusal-build/"+c.name+"/ordinary", w, b, req, req, nil, fixture, newIdentifierIDBinder(), nil, identifierEffectConfig{})
+				}
+				if res := judgeMinted(c.state, ids, events...); !res.Equal {
+					t.Fatalf("B's answer naming the minted message's %s attempt must compare equal: %v", c.state, res.Differences)
+				}
+				failsNamingWB1(t, "the attempt in another state", judgeMinted("sent", ids, events...))
+				extra := wtobTestEvent(int64(7+len(c.kinds)), "message.withdrawn", map[string]any{"id": "m-1"})
+				if c.name == "broadcast" {
+					// The detached delivery's receipt, which comes after the answer.
+					extra = wtobTestEvent(int64(7+len(c.kinds)), "message.delivery", map[string]any{"message_id": "m-1"})
+				}
+				failsNamingWB1(t, "an event of a kind the seeds do not name", judgeMinted(c.state, append(slices.Clone(ids), fmt.Sprint(7+len(c.kinds))), append(slices.Clone(events), extra)...))
+				_, other, _ := answers("m-2", "m-1", value(c.state, ids), events...)
+				if _, err := identifierRefusalBuildFixture(compareWToB, other, seeds, identifierWToBFixture{}); err == nil || !strings.Contains(err.Error(), `B's answer names message "m-2", but the write created [m-1]`) {
+					t.Errorf("an answer naming another message than the one its write minted: got %v, want an error naming m-2", err)
+				}
+			})
 		}
-	}
+	})
 }
