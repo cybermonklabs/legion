@@ -82,6 +82,39 @@ func TestDefaultIntegrationWaitsAtItsNextBoundaryWithoutRestartingCurrentStep(t 
 	}
 }
 
+// In an owner's plan no task waits on an unbound child, the task the plan names default among
+// them: a later version that keeps default beside a new task ends default's saved wait, and both
+// tasks start while the child stays open.
+func TestAnOwnerPlanKeepingDefaultStartsItsTasksWhileAChildIsOpen(t *testing.T) {
+	t.Parallel()
+	r := newChildBoundaryRig(t)
+	worker, step := r.startParentImplementation(false)
+	child := r.openChild()
+	r.implement(worker, step)
+	r.waitPhase(phase.AwaitingChildren)
+	if n := r.stepStarts(claim.RoleTester); n != 0 {
+		t.Fatalf("the default task started testing %d times before the owner's plan", n)
+	}
+	artifact := r.document("plan.md", textPlan(step.task, "", "Integrate the calibration work into the console.")+"\n"+
+		r.planText(tasksPlan{order: []string{"independent"}, steps: map[string]string{"independent": "implementer:extra"}}))
+	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
+		t.Fatalf("register_plan of the owner's plan that keeps default = %d %s, want 200", status, body)
+	}
+	seen := map[string]string{}
+	for len(seen) < 2 {
+		_, next := r.nextStep("the kept default task's testing and the new task's implementation")
+		want := map[string]string{step.task: string(phase.Testing), "independent": string(phase.Implementing)}[next.task]
+		if _, again := seen[next.task]; again || next.phase != want {
+			t.Fatalf("with %s open the owner's plan gave %s/%s after %v, want %s/testing and independent/implementing once each",
+				child, next.task, next.phase, seen, step.task)
+		}
+		seen[next.task] = next.phase
+	}
+	if got := recordOf(t, r.st.Pool(), r.records, r.key); got.ChildrenWait != nil {
+		t.Fatalf("after both tasks started %s still holds the wait %+v on %s", r.key, *got.ChildrenWait, child)
+	}
+}
+
 type childBoundaryRig struct{ *tasksRig }
 
 func TestAnOpenChildHoldsNoAcceptanceOrMergeOfAnExplicitPlan(t *testing.T) {

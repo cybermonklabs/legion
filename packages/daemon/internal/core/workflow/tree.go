@@ -110,7 +110,7 @@ func retroHoldOf(s State, t Task) (retroHold, bool) {
 // is the one reader of the holds: the retro's hold, the settle's sign-off pass and the sign-off
 // event read them through it.
 func acceptanceHoldOf(s State, ownMerged bool) (code, names string, holds bool) {
-	childInputs := childwait.Needed(s.ExplicitPlan, ownMerged)
+	childInputs := childwait.Hold(s.ExplicitPlan, ownMerged)
 	switch {
 	case childInputs && len(s.Beneath) > 0:
 		return signOffChildInWorkflow, strings.Join(s.Beneath, ", "), true
@@ -159,13 +159,7 @@ func (st *stepping) holdRetro(ti int, t Task, hold retroHold, ended Notice) {
 func (st *stepping) childrenHold(t Task, from Phase) bool {
 	s := st.s
 	return len(s.OpenChildren) > 0 && childwait.StartPhase(string(from)) &&
-		ChildCanHoldStart(s.ExplicitPlan, mergedToMain(s.PullRequest), s.ChildrenWait.Start != "", t.Line[t.At-1].Phase)
-}
-
-// ChildCanHoldStart is the rule for a start not yet owed. The shell calls it
-// before reading open children at the remaining start doors.
-func ChildCanHoldStart(explicitPlan, ownPullMerged, waiting bool, to Phase) bool {
-	return childwait.Needed(explicitPlan, ownPullMerged) && !waiting && childwait.StartPhase(string(to))
+		childwait.HoldsStart(s.ExplicitPlan, mergedToMain(s.PullRequest), s.ChildrenWait.Start != "", string(t.Line[t.At-1].Phase))
 }
 
 // awaitChildren saves a start instead of entering its phase.

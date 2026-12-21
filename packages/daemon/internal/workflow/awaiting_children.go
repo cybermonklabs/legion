@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core/childwait"
-	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -238,7 +237,7 @@ func (e *Engine) childrenHolding(ctx context.Context, tx pgx.Tx, issue record.Is
 // childrenHoldingStart reads the children only if the core allows this start to wait.
 func (e *Engine) childrenHoldingStart(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, to phase.Phase,
 	pr *record.PullRequest) ([]record.OpenChild, error) {
-	if !coreworkflow.ChildCanHoldStart(stored.Explicit(), record.IssueMerged(pr), issue.WaitsOnChildren(), coreworkflow.Phase(to)) {
+	if !childwait.HoldsStart(stored.Explicit(), record.IssueMerged(pr), issue.WaitsOnChildren(), string(to)) {
 		return nil, nil
 	}
 	return e.childrenOpen(ctx, tx, issue, nil)
@@ -579,7 +578,7 @@ func (e *Engine) returnFromChildren(ctx context.Context, tx pgx.Tx, issue record
 	if c.starts {
 		return nil
 	}
-	if c.back.plan.Explicit() {
+	if !childwait.Inputs(c.back.plan.Explicit()) {
 		return e.notice(ctx, tx, issue.Key, record.Notice{Kind: AwaitingChildrenNoticeKind, Role: claim.RoleArchitect, Phase: phase.AwaitingChildren,
 			Reason: fmt.Sprintf("%s resumed the held acceptance step of task %s. This task waits for your sign-off, not for unbound children.", issue.Key, c.back.walk.Task)})
 	}
@@ -592,7 +591,12 @@ func (e *Engine) returnFromChildren(ctx context.Context, tx pgx.Tx, issue record
 			issue.Key, why, c.back.workPhase(), c.back.workPhase())})
 }
 
-// ReconcileChildrenWait returns the saved task to work once its start is eligible.
+// ReconcileChildrenWait sends issue's saved start back to work where nothing holds it now: a saved
+// retro or merge start once no hold on the issue's acceptance holds it (acceptanceHeld), and any
+// other once no open child is left or its children are no input of its plan (childwait.Inputs), an
+// owner's plan's stored wait among them. Otherwise it adds open to the wait (KeepWaitChildren). The
+// admission pass calls it where its facts say the start can go back (admit's childrenWaits), and it
+// judges again on its own reads.
 func (e *Engine) ReconcileChildrenWait(ctx context.Context, tx pgx.Tx, issue record.Issue, open []record.OpenChild) (bool, error) {
 	c, err := e.ownerStart(ctx, tx, issue)
 	if err != nil {
@@ -612,7 +616,7 @@ func (e *Engine) ReconcileChildrenWait(ctx context.Context, tx pgx.Tx, issue rec
 		}
 		return true, nil
 	}
-	if len(open) > 0 && !c.back.plan.Explicit() {
+	if len(open) > 0 && childwait.Inputs(c.back.plan.Explicit()) {
 		return e.KeepWaitChildren(ctx, tx, issue, open)
 	}
 	if err := e.returnFromChildren(ctx, tx, issue, c); err != nil {
@@ -685,8 +689,8 @@ func (e *Engine) goBack(ctx context.Context, tx pgx.Tx, c *childrenBack) error {
 	back := s
 	back.issue.SetChildrenWait(nil)
 	returns := w.childrenReturn(held.Start)
-	explicit := s.plan.Explicit()
-	rebuilt := !explicit && !c.prMerged() && returns.Past
+	inputs := childwait.Inputs(s.plan.Explicit())
+	rebuilt := childwait.Hold(s.plan.Explicit(), c.prMerged()) && returns.Past
 	to := held.Start
 	// The run's task goes where the return goes, as a move into that phase moves it: an issue with
 	// plan rows stood at the place of the held start through the wait (awaitChildren), and a return
@@ -726,11 +730,11 @@ func (e *Engine) goBack(ctx context.Context, tx pgx.Tx, c *childrenBack) error {
 		if c.pull, err = e.savedPull(ctx, tx, back, held.TaskPull); err != nil {
 			return err
 		}
-		if explicit && !back.walk.joins() {
+		if !inputs && !back.walk.joins() {
 			c.back, c.role, c.work, c.starts = back, role, held.Task, starts
 			return nil
 		}
-		if explicit {
+		if !inputs {
 			held.Children = nil
 		}
 		at, err := e.standingPart(ctx, tx, back, nil, c.pull)

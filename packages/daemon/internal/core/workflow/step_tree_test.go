@@ -388,6 +388,25 @@ func treeSequences() []sequence {
 			},
 		},
 		{
+			name:    "a parent held before retro by a resting root retains its implementation agent in the running snapshot",
+			control: "holding the retro loses the implementation agent reservation",
+			start: with(restingAndOpen, func(s *State) {
+				s.RunningAgentsKnown = true
+				s.RunningAgents = []AgentOccupant{{Task: "a", ClaimAgent: cReviewer}}
+				s.Tasks[0].Line[1].Agent, s.Tasks[0].Line[1].ClaimAgent = "builder", "impl"
+			}),
+			steps: []step{{NewReport(200, reviewerReport()), with(heldBefore(with(restingAndOpen, func(s *State) {
+				s.RunningAgentsKnown = true
+				s.RunningAgents = []AgentOccupant{{Task: "a", ClaimAgent: cReviewer}}
+				s.Tasks[0].Line[1].Agent, s.Tasks[0].Line[1].ClaimAgent = "builder", "impl"
+			}), signOffRestingRoot, 3), func(s *State) {
+				s.RunningAgents = []AgentOccupant{{Task: "a", Place: 5, Agent: "builder", ClaimAgent: "impl"}}
+			}), []Effect{reviewFinished,
+				retroHeld(heldNoticeWords("these roots that rest on its approval are still in the workflow: LEG-20 (its spec step, in implementing), LEG-21 (its criteria and spec steps, in planning)",
+					"The design-gate step of each rests on an approval of LEG-7, so LEG-7 is accepted after them. Each is a tree of its own: its own architect, or a person, moves it.", false)),
+				reviewerEnd(3, ResultPassed, 0)}}},
+		},
+		{
 			name:    "a resting root that names no step still holds the retro, and its notice names the root and its phase",
 			control: "the steps of a root that names none are sliced to a negative length",
 			start:   restingNoSteps,

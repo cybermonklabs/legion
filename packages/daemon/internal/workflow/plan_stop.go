@@ -327,7 +327,7 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 	}
 	w := target.walk
 	disposes := target.at() == phase.AwaitingChildren
-	if disposes && stored.Explicit() && !othersRun(issue.Key, stored, w.Task) {
+	if disposes && !othersRun(issue.Key, stored, w.Task) {
 		return e.waitingRefusal(ctx, tx, *issue, w, actStopTask, claim.RoleArchitect)
 	}
 	if refusal := intake.FinishedTask(issue.Key, w.Task, w.State, intake.StopOfTask); refusal != nil {
@@ -340,6 +340,9 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 	if lingers {
 		return refusedLingering(*issue, fmt.Sprintf("the owner's stop of task %s", w.Task)), nil
 	}
+	// The owner of the issue's wait on its open children stands in that wait while another task
+	// runs: its stop ends the wait, owner and all, in this transaction, and the task stops at the
+	// place of the start the wait held, from that start's phase, with no worker to stop.
 	if disposes {
 		target.issue.SetChildrenWait(nil)
 	}

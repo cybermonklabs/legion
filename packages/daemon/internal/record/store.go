@@ -1530,7 +1530,10 @@ var (
 		select * from held order by next_at, id`
 )
 
-var treeIssuesSQL builtSQL = "select " + issueColumns + " from issues where tree = $1 order by key"
+var (
+	treeIssuesSQL  builtSQL = "select " + issueColumns + " from issues where tree = $1 order by key"
+	treesIssuesSQL builtSQL = "select " + issueColumns + " from issues where tree = any($1) order by tree, key"
+)
 
 // ErrOutboxLeaseLost is FinishLeasedOutbox finding the row no longer held by the caller's lease:
 // another worker reclaimed it after this lease expired, or it is already gone.

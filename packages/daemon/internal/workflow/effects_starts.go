@@ -390,7 +390,7 @@ func (e *Engine) childArchitectStart(ctx context.Context, tx pgx.Tx, issue recor
 // a person's or the controller's todo, which starts the hour of the worker's failed launches over
 // once; nil for a caller that brings back no re-admission's member.
 //
-// R9 holds this start as it holds other starts of planning through accepting. It returns held
+// It returns held
 // when the issue moved to awaiting_children without launching a worker or raising an entry.
 // carriedSlot is k12's exemption whole (HoldPromotedStart): a root that came to the promotion in
 // implementing, holding a slot and the hand-over mark record.QueuedRoot reads.

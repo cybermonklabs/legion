@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -191,37 +190,38 @@ func composedDefaultChildWait(t *testing.T) {
 		"parent": r.key, "phase": after.Phase, "task": wait.Owner.String(), "held_phase": wait.Start, "child": child, "ended": ended,
 	})
 
-	// Replacing default is a task change. Use the owner's supported stop and plan routes rather
-	// than deleting its wait, forcing a new generation or closing the child to get past the stop.
-	status, body := r.d.request(http.MethodPost, "/legion/v1/tasks/stop", api.TaskStopRequest{
-		GrantID: r.worker(claim.RoleArchitect).grant(), Issue: r.key, Task: step.task,
-	}, false)
-	composedCapture(t, "child-wait-default-stop.json", map[string]any{
-		"parent": r.key, "child": child, "task": step.task, "status": status, "answer": string(body),
-	})
-	if status != http.StatusOK {
-		t.Fatalf("cannot replace the held default task with a later owner plan while %s is open: stop_task returned %d %s", child, status, body)
-	}
-	if launches := r.launchesOfRole(claim.RoleImplementer); len(launches) != 1 {
-		t.Fatalf("discarding the saved start launched another worker: %v", launches)
-	}
-	artifact := r.document("plan.md", r.planText(tasksPlan{
-		order: []string{"independent", "integrate"}, needs: map[string][]string{"integrate": {"independent"}},
-		steps: map[string]string{"independent": "implementer:extra", "integrate": "implementer:join"},
-	}))
+	// A later owner's plan keeps default and adds an independent task. In an owner's plan no task
+	// waits on an unbound child, so the saved testing start goes back to work and the new task
+	// starts, both while the child stays open.
+	artifact := r.document("plan.md", textPlan(step.task, "", "Wire the instrument console with the calibration data.")+"\n"+
+		r.planText(tasksPlan{order: []string{"independent"}, steps: map[string]string{"independent": "implementer:extra"}}))
 	status, answer := r.registerPlan(artifact, 1) // The default plan is version zero.
 	if status != http.StatusOK {
-		t.Fatalf("registering the explicit replacement for default returned %d %s", status, answer)
+		t.Fatalf("registering the owner plan that keeps default beside an independent task returned %d %s", status, answer)
 	}
-	// The keyed agent for the new task may take the old claim after the deliberate replacement.
-	r.ended[worker.token] = true
-	started, next := r.independentStart(child)
-	delete(r.ended, worker.token)
-	if got := r.issueRecord().Generation; got != after.Generation {
-		t.Fatalf("the replacement started another issue run: before %d, after %d", after.Generation, got)
+	r.requireOpenChild(child)
+	if wait := r.issueRecord().ChildrenWait; wait != nil && wait.Owner.String() == "independent" &&
+		wait.Start == phase.Implementing && r.startsOf("independent") == 0 {
+		t.Fatalf("child-wait independent start: %s held the new independent task at implementing with no start", child)
+	}
+	started := map[string]*stepClaimant{}
+	steps := map[string]taskStep{}
+	for len(steps) < 2 {
+		agent, next := r.nextStepOn("the independent task's implementation and the kept default task's testing")
+		want := map[string]string{step.task: string(phase.Testing), "independent": string(phase.Implementing)}[next.task]
+		if _, again := steps[next.task]; again || next.phase != want {
+			t.Fatalf("with %s open the owner's plan gave %s/%s, want %s/testing and independent/implementing once each", child, next.task, next.phase, step.task)
+		}
+		started[next.task], steps[next.task] = agent, next
+	}
+	r.requireOpenChild(child)
+	later := r.issueRecord()
+	if later.Generation != after.Generation || later.ChildrenWait != nil {
+		t.Fatalf("after the owner's plan %s is at generation %d with wait %+v, want generation %d and no wait", r.key, later.Generation, later.ChildrenWait, after.Generation)
 	}
 	composedCapture(t, "child-wait-default-later-plan.json", map[string]any{
-		"parent": r.key, "child": child, "plan_version": 1, "task": next.task, "claim": started.token,
+		"parent": r.key, "child": child, "plan_version": 1, "task": steps["independent"].task, "claim": started["independent"].token,
+		"default_task": steps[step.task].task, "default_phase": steps[step.task].phase, "default_claim": started[step.task].token,
 	})
 }
 

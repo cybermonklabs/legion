@@ -151,12 +151,12 @@ child's first phase starts, the architect above it keeps the child.
 **The default task integrates the children’s work.**
 An open child can hold the default task at its next start or completion.
 Filing a child does not stop a step already running or cancel a start already queued.
-Tasks in a plan the architect registered do not wait on children that the plan does not use.
+Tasks in a plan the architect registered do not wait on children that the plan does not use, a task the plan names `default` included.
 
 After its first step, the default task waits in `awaiting_children`.
 It releases its admission slot, and Dispatch shows the issue as `in_progress`.
-The daemon refuses `sign_off` and `request_backward_move` for the waiting work (`WAITING_ON_CHILDREN`).
-The architect can stop the default task with `stop_task` and register a new plan without waiting for the child to finish.
+The daemon refuses `sign_off`, `request_backward_move` and `stop_task` for the waiting work (`WAITING_ON_CHILDREN`).
+A plan the architect registers ends the wait before the children finish: the default task, if the plan keeps it, goes back to its saved start, and each new task starts by its own needs.
 When the children finish, the daemon gives the task back its saved start.
 A held retro or merge starts where it waited. A held test, review or acceptance returns to the first step after implementation unless the task's pull request merged into the issue's default branch.
 Parent checking uses the pushed parent head merged with the needed base tip in the tester's or reviewer's private checkout.

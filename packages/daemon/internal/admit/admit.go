@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/core/childwait"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -2927,7 +2928,23 @@ func (a *Admission) childrenWaits(ctx context.Context, tx pgx.Tx, issues []recor
 			wrote = wrote || released
 			continue
 		}
-		reconciled, err := a.engine.ReconcileChildrenWait(ctx, tx, parent, facts.StartedParentWaits[parent.Key].Open)
+		// The pass's facts say whether the saved start can go back to work, so a parent that still
+		// waits costs no read of its own: the engine reads the start only where they say it can.
+		wait, open := parent.ChildrenWait, facts.StartedParentWaits[parent.Key].Open
+		if childwait.TerminalPhase(string(wait.Start)) {
+			if holds := facts.RetroHolds[parent.Key]; len(holds.Resting) > 0 ||
+				childwait.Hold(facts.OwnerPlans[parent.Key], facts.OwnPullsMerged[parent.Key]) && (len(holds.Beneath) > 0 || len(holds.Open) > 0) {
+				continue
+			}
+		} else if len(open) > 0 && childwait.Inputs(facts.OwnerPlans[parent.Key]) {
+			kept, err := a.engine.KeepWaitChildren(ctx, tx, parent, open)
+			if err != nil {
+				return wrote, fmt.Errorf("keep the open children of %s's wait: %w", parent.Key, err)
+			}
+			wrote = wrote || kept
+			continue
+		}
+		reconciled, err := a.engine.ReconcileChildrenWait(ctx, tx, parent, open)
 		if err != nil {
 			return wrote, fmt.Errorf("reconcile the held start of %s: %w", parent.Key, err)
 		}

@@ -163,13 +163,31 @@ func (v PlanVersion) Givers() []claim.Token {
 // PlansOfOwners), so the workflow, which hands its own store, judges a give of a plan and the first
 // step of a run by the one tree the routes read too.
 func GivenByOwner(ctx context.Context, store Store, tx pgx.Tx, version PlanVersion, issue Issue) (bool, error) {
+	return givenByOwner(version, issue, func() ([]Issue, error) { return store.TreeIssues(ctx, tx, issue.Tree) })
+}
+
+// givenByOwner is the rule of GivenByOwner, with members the records of issue's tree, read only
+// where a giver is an architect but not the tree root's (architectOfTree).
+func givenByOwner(version PlanVersion, issue Issue, members func() ([]Issue, error)) (bool, error) {
 	for _, giver := range version.Givers() {
-		owner, err := ArchitectOfTree(ctx, store, tx, giver, issue)
+		owner, err := architectOfTree(giver, issue, members)
 		if err != nil || owner {
 			return owner, err
 		}
 	}
 	return false, nil
+}
+
+// givenOverTree says whether judging the givers of versions as owners of issue (givenByOwner) can
+// read issue's tree: a giver of one of them is an architect, but not the tree root's.
+func givenOverTree(issue Issue, versions []PlanVersion) (bool, error) {
+	reads := false
+	for _, version := range versions {
+		if _, err := givenByOwner(version, issue, func() ([]Issue, error) { reads = true; return nil, nil }); err != nil {
+			return false, err
+		}
+	}
+	return reads, nil
 }
 
 // GivenByEarlierOwners says whether version, the plan in force of a generation of issue, is one
@@ -1484,9 +1502,9 @@ func (s *planStepsScan) addTo(ctx context.Context, steps map[string][]PlanStep, 
 	}
 }
 
-// inForce selects, of issue $1, each owner's version that is the plan in force of its generation:
-// the highest version there.
-const inForce = `source = 'owner' and issue = $1
+// inForce selects each owner's version that is the plan in force of its generation: the highest
+// version there. Its reader names the issues.
+const inForce = `source = 'owner'
 	and version = (select max(version) from issue_plans newest where newest.issue = issue_plans.issue and newest.generation = issue_plans.generation)`
 
 // PlansInForce is each owner's version of the plan of issue that is the plan in force of its
@@ -1497,7 +1515,7 @@ const inForce = `source = 'owner' and issue = $1
 // among them. It judges no giver: OwnersNewestPlan, PlansOfEarlierOwners and PlansOfOwners judge
 // each version through the store their caller hands (GivenByOwner).
 func (s *Postgres) PlansInForce(ctx context.Context, tx pgx.Tx, issue string) ([]PlanVersion, error) {
-	rows, err := tx.Query(ctx, "select "+planVersionColumns+` from issue_plans where `+inForce+`
+	rows, err := tx.Query(ctx, "select "+planVersionColumns+` from issue_plans where issue = $1 and `+inForce+`
 		order by given_at, generation`, issue)
 	if err != nil {
 		return nil, fmt.Errorf("read the plans in force of %s: %w", issue, err)
@@ -1507,6 +1525,29 @@ func (s *Postgres) PlansInForce(ctx context.Context, tx pgx.Tx, issue string) ([
 		return nil, fmt.Errorf("read the plans in force of %s: %w", issue, err)
 	}
 	return given, nil
+}
+
+// PlansInForceOf is PlansInForce for each of issues, by issue key, in one statement whatever the
+// number of issues. An issue with no owner's plan in force has no entry, and no issues reads
+// nothing.
+func (s *Postgres) PlansInForceOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]PlanVersion, error) {
+	if len(issues) == 0 {
+		return nil, nil
+	}
+	rows, err := tx.Query(ctx, "select "+planVersionColumns+` from issue_plans where issue = any($1) and `+inForce+`
+		order by issue, given_at, generation`, issues)
+	if err != nil {
+		return nil, fmt.Errorf("read the plans in force of %d issues: %w", len(issues), err)
+	}
+	given, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (PlanVersion, error) { return scanPlanVersion(row) })
+	if err != nil {
+		return nil, fmt.Errorf("read the plans in force of %d issues: %w", len(issues), err)
+	}
+	byIssue := make(map[string][]PlanVersion)
+	for _, version := range given {
+		byIssue[version.Issue] = append(byIssue[version.Issue], version)
+	}
+	return byIssue, nil
 }
 
 // OwnersNewestPlan is the newest plan in force that an owner of issue gave, of any generation

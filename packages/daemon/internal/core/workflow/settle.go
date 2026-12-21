@@ -166,7 +166,7 @@ func SignedOff(s State, t Task) bool {
 // acceptedReport is the report the sign-off of t's acceptance hands on: the report of the step
 // before it, the step the owner accepted, read as lastReport reads a step's report; none where the
 // acceptance is t's first step, as on the line of a task that implements nothing whose one step is
-// the owner's acceptance (the engine's acceptedReport).
+// the owner's acceptance.
 func acceptedReport(s State, t Task) Handoff {
 	step, before := stepAt(t, t.At-1)
 	if !before {
