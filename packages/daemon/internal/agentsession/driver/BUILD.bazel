@@ -41,6 +41,7 @@ go_test(
         "compact_test.go",
         "driver_test.go",
         "facts_test.go",
+        "newwindow_test.go",
         "rig_test.go",
     ],
     # The tools of every test run under the legion-toolwrap binary the executor starts.

@@ -4,6 +4,7 @@ go_library(
     name = "compact",
     srcs = [
         "method.go",
+        "newwindow.go",
         "order.go",
         "render.go",
         "runner.go",
@@ -18,6 +19,7 @@ go_library(
         "//packages/daemon/internal/agentsession/modelcall",
         "//packages/daemon/internal/agentsession/reqctx",
         "//packages/daemon/internal/agentsession/sessionlog",
+        "//packages/daemon/internal/agentsession/tools",
         "//packages/envoy/agentloop",
         "@com_github_google_uuid//:uuid",
         "@org_golang_x_image//font",
@@ -32,6 +34,7 @@ go_library(
 go_test(
     name = "compact_test",
     srcs = [
+        "newwindow_test.go",
         "render_test.go",
         "runner_test.go",
     ],
@@ -40,6 +43,10 @@ go_test(
     deps = [
         "//packages/daemon/internal/agentsession/agentdef",
         "//packages/daemon/internal/agentsession/event",
+        "//packages/daemon/internal/agentsession/modelcall",
         "//packages/daemon/internal/agentsession/reqctx",
+        "//packages/daemon/internal/agentsession/sessionlog",
+        "//packages/envoy/agentloop",
+        "@com_github_google_uuid//:uuid",
     ],
 )

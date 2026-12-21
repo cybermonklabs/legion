@@ -412,7 +412,7 @@ func runHarness(ctx context.Context, hf harnessFlags, df driverFlags, ef executo
 	if err != nil {
 		return err
 	}
-	d, err := driver.New(cfg, driver.WithLiveSink(g))
+	d, err := driver.New(cfg, harnessCompactionMethods(), driver.WithLiveSink(g))
 	if err != nil {
 		return err
 	}
@@ -474,11 +474,15 @@ func runHarnessDriver(ctx context.Context, dsnFile string, df driverFlags, logge
 	if err != nil {
 		return err
 	}
-	d, err := driver.New(cfg)
+	d, err := driver.New(cfg, harnessCompactionMethods())
 	if err != nil {
 		return err
 	}
 	return d.Run(ctx)
+}
+
+func harnessCompactionMethods() driver.Option {
+	return driver.WithCompactionMethods(compact.NewNewWindow())
 }
 
 // newHarnessExecutorCommand is `legion harness executor`: an executor alone, serving the
