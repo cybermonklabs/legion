@@ -512,8 +512,6 @@ bun_script_test(
     name = "typecheck",
     data = _PACK_DATA + _COMPILED + glob(["**/*.test.ts"]) + [
         "//packages/contracts:api_documents",
-        # replay-writes.test.ts imports this schema during the typecheck.
-        "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
     ],
 )
 
