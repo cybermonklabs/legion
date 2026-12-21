@@ -1047,8 +1047,8 @@ and then retires the key; any other value, and no tag, leaves the profile refuse
 a block behind a kind with no `mint` way), `profile-looser` (looser than the
 source in tier, `requesters` or `maxGrant`), `profile-source-not-proxied` (a stored-token,
 `google-login`, `azure-login` or `anthropic-federation` source with no `proxy` tag and no `proxy`
-string, refused with its source, or a profile whose `github.value` is `app` behind no kind, refused
-alone), one of the airlock's refusals ([The airlock](#the-airlock)), or
+string, refused with its source, or a profile whose `github.value` is `app` behind no kind,
+refused alone), one of the airlock's refusals ([The airlock](#the-airlock)), or
 a tag rule its own tags over its source's break,
 such as `admin-tier` for an agent-tier profile of an `admin` source.
 An uppercase `github-app` secret, or a dotted one whose first label is not `github`, needs a
@@ -2211,7 +2211,14 @@ credential of it may go and how it goes in, for every secret of the kind:
 - `allow` (optional): rows of a method and a `pathPrefix`. A prefix holds a path that equals it or
   continues it at a `/`, so `/storage-limit` holds `/storage-limit/7` and not
   `/storage-limitX`. With no `allow`, any method and path on the kind's hosts; an empty list
-  allows nothing. A kind's row names no host.
+  allows nothing. A kind's row names no host. A row of `POST` may name `"operation": "query"`, as
+  `{"method": "POST", "pathPrefix": "/graphql", "operation": "query"}` does: where a request's
+  rows admit it by such rows alone, the proxy reads its body and forwards it only when it is a
+  GraphQL document of one operation, a query, and refuses a mutation, a second operation, a
+  subscription and a body it cannot read `403 REQUEST_NOT_ALLOWED`. So a read-only GitHub profile
+  of `GET` and `HEAD` rows carries `gh`'s GraphQL reads (`gh repo view`, `gh pr list`, `gh pr
+  view`, `gh issue view`) and no write. The load refuses another operation, and one on a method
+  but `POST`.
 - `ways` (at least one): how a credential of the kind goes into a call: `swap` (a stored value
   swapped in), `mint` (a token the broker mints and swaps in), `sign` (an AWS key pair, signed
   with again), `exchange` (an Entra identity, exchanged at Microsoft's token endpoint) or `dpop`.
@@ -2240,8 +2247,9 @@ A profile may narrow its one source further with an `allow` of its own: the prox
 request only when the kind's `allow` and the profile's `allow` both allow it, so a profile narrows
 its kind and never widens it. A profile's row may name a `host`, which must be one of its kind's
 hosts, and then allows the request on that host alone. Each policy load refuses a profile row that
-no row of its kind covers (same method, no host or the same host, and a prefix that the kind's
-prefix holds at a `/`: `profile-allow-outside-kind`) and a row whose host the kind does not bind
+no row of its kind covers (same method, no host or the same host, no operation or the same
+operation, and a prefix that the kind's prefix holds at a `/`: `profile-allow-outside-kind`) and a
+row whose host the kind does not bind
 (`profile-allow-host`). The narrowing must also be in the store: a profile with an `allow` whose
 source does not carry the tag `proxy-narrowed=true` is refused (`profile-allow-not-narrowed`), and
 a secret tagged `proxy-narrowed=true` is served through exactly one profile, which has an `allow`.
@@ -2543,11 +2551,32 @@ A request is handled for one name of one grant: the password's own grant when th
 one of its placeholders, and otherwise the first other live grant of the enrollment, in grant ID
 order, that binds the host and whose placeholder the request carries. A placeholder of another
 grant of the session is therefore swapped on the same connection. A `github-app`, `github-app-kms` or
-`github-installations` name holds one placeholder for each account its App is installed on, and
-the proxy swaps the token of the account the request's path names when the grant holds it:
-`/repos/{owner}/…`, `/orgs/{owner}` and `/users/{owner}` on an API host, and git's
-`/{owner}/{repo}` on `github.com`. GraphQL, search and `/user` get the token of the account whose
-placeholder the request carries. A decrypted
+`github-installations` name holds one placeholder per installation account granted. On GitHub
+hosts, a request carrying one of those placeholders can use another installation of **the same
+bound App**, never a different App or a stored token. The proxy reads the account from the
+repository header (`Cipher-Repository`, removed before forwarding), REST path, GraphQL document
+and its used variables, or search qualifiers. It reads GraphQL bodies once, up to 1 MiB. It
+resolves numeric repository IDs and repository-scoped GraphQL node IDs using only the bound App's
+granted installation tokens. A successful ID lookup is cached for the token that read it, for
+up to one hour. A legacy repository node ID can name its repository; legacy issue and pull
+request IDs do not contain one.
+
+The proxy refuses missing account context or more than eight repository IDs
+(`400 GITHUB_ACCOUNT_UNNAMED`), mixed accounts (`400 GITHUB_ACCOUNTS_MIXED`), repository IDs the
+App's installations cannot read (`400 GITHUB_REPOSITORY_UNKNOWN`), and accounts with no slot in
+the grant (`403 GITHUB_REPOSITORY_NOT_SERVED`). A failed upstream lookup is not proof that a
+repository is unknown. Repository and permission limits still come from the authorized
+installation token and the profile's `allow` rows. The GitHub App operations API has its own
+caller bindings and repository restrictions; Airlock does not use it for repository requests.
+
+An Event Streams create (`POST /event-subscriptions`) records the repository of the pull
+request in `resource_url`, even when the request also supplies a repository hint.
+Later requests by subscription ID use the recorded slot only if it still has the recorded
+installation of the already bound App. A conflicting repository hint or a changed installation
+is refused. If there is no record, an explicit repository hint or the App's only installation
+can bind the request; otherwise the proxy refuses it (`400 GITHUB_SUBSCRIPTION_UNKNOWN`).
+A list without repository context also needs one installation (`400 GITHUB_ACCOUNT_UNNAMED`
+otherwise). A decrypted
 connection speaks HTTP/1.1 to a client that offers it, and HTTP/2 to a client that offers nothing
 else, which is how every gRPC client connects. Each HTTP/2 stream is decided on its own, as one
 request, with its `:authority` as its `Host`, so one connection carries no request for another
