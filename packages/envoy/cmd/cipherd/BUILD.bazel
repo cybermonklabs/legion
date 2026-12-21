@@ -99,7 +99,6 @@ go_binary(
     srcs = ["test_time_unit.go"],
     embed = [":cipherd_lib"],
     gotags = ["cipher_test_time_unit"],
-    visibility = ["//packages/envoy:__pkg__"],
 )
 
 # The broker whose BROKER_UPPERCASE_NAMES default is off, set at link time in config's
@@ -121,10 +120,7 @@ go_binary(
     name = "cipherd_twobuild",
     embed = [":cipherd_lib"],
     gotags = ["twobuild"],
-    visibility = [
-        "//packages/envoy:__pkg__",
-        "//packages/envoy/cmd/dispatch:__pkg__",
-    ],
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 
 # The binaries cipherd_test runs in place of the builds cmdtest would make with the host go: each
