@@ -2697,10 +2697,19 @@ func (s *identifierRoleStack) stop(t testing.TB) {
 	}
 	if identifierEnforcingRole(s.Input.Role) {
 		tokens, seeds := s.Rig.protectedTokens(), s.Rig.seedLinesOf(s.Role)
+		var all []string
 		for _, process := range append(slices.Clone(s.relaunched), s.Process) {
 			if process != nil {
 				identifierScanStoppedStderr(t, s.Role, process.Output.String(), tokens, seeds...)
+				all = append(all, strings.Split(process.Output.String(), "\n")...)
 			}
+		}
+		counts, problems := identifierSpelledSeedLines(all, seeds)
+		for _, count := range counts {
+			t.Logf("stop scan of %s: %s", s.Role, count)
+		}
+		for _, problem := range problems {
+			t.Errorf("%s stop scan: %s", s.Role, problem)
 		}
 	}
 	if s.Input.Role == "W" {
@@ -2782,10 +2791,12 @@ func identifierScanStoppedStderr(t testing.TB, label, raw string, tokens []ident
 // User-Agent as the access line names them, logged before Before, the probe's window; Tokens are
 // the probe's side tokens.
 //
-// With Spelling, it is the access line of the one request whose User-Agent, its id in the run, is
-// UserAgent: a request that sent an ordinary spelling of a protected value, such as its LF
-// spelling, which the line logs as it logs any value. Spelling is that spelling as the line writes
-// it.
+// With Spelling, it is the access line of the one request whose User-Agent is UserAgent, a value
+// that names the request's case and that no other request of the run sends, since Dispatch logs a
+// request id only for a browser timing request: a request that sent an ordinary spelling of a
+// protected value, such as its LF spelling, which the line logs as it logs any value. Spelling is
+// that spelling as the line writes it, and the stack's stderr must hold exactly one line that
+// carries UserAgent (identifierSpelledSeedLines).
 type identifierSeedLine struct {
 	Role, Method, Path, UserAgent string
 	Before                        time.Time
@@ -2818,6 +2829,33 @@ func identifierSeedLineIndexes(lines []string, seeds []identifierSeedLine) map[i
 		}
 	}
 	return setAside
+}
+
+// identifierSpelledSeedLines counts, for each of seeds with a Spelling, the lines of lines, a stopped
+// stack's whole stderr, that carry its User-Agent and how many of those are its access line, one
+// count line each, and is a problem for each whose lines are not exactly that one access line: such
+// a set-aside names no one request's line. Both name the User-Agent and the counts, never a value.
+func identifierSpelledSeedLines(lines []string, seeds []identifierSeedLine) (counts, problems []string) {
+	for _, seed := range seeds {
+		if seed.Spelling == "" {
+			continue
+		}
+		carried, access := 0, 0
+		for _, line := range lines {
+			if parseSlogTextLine(line)["user_agent"] == seed.UserAgent {
+				carried++
+				if seed.names(line) {
+					access++
+				}
+			}
+		}
+		count := fmt.Sprintf("the spelled set-aside of request %s finds %d line(s) carrying its User-Agent, %d of them access lines", seed.UserAgent, carried, access)
+		counts = append(counts, count)
+		if carried != 1 || access != 1 {
+			problems = append(problems, count+", want exactly one access line")
+		}
+	}
+	return counts, problems
 }
 
 // identifierStderrLeaks is each finding of tokens in lines, a stopped process's stderr, but in the
@@ -3115,8 +3153,8 @@ func identifierSentValues(req identifierBuiltRequest, keep func(string) bool) []
 }
 
 // identifierSentBackslashRValues is each value req sends (identifierSentValues) that holds a literal
-// backslash-r, which the lone-CR layer leaves out of its scan of req's answer and lines
-// (identifierLoneCRPlaces).
+// backslash-r, whose count bounds the exemption the lone-CR layer gives in its scan of req's answer
+// and lines (identifierLoneCRPlaces).
 func identifierSentBackslashRValues(req identifierBuiltRequest) []string {
 	return identifierSentValues(req, func(value string) bool { return strings.Contains(value, `\r`) })
 }
@@ -3379,12 +3417,13 @@ func TestIdentifierLeakScanLeavesOutOnlyTheReturnedMembers(t *testing.T) {
 // the "only" form, which no side token names, fails by name where the head logs it in a line, puts
 // it in its body or spells it as %0D in a header; LF and CRLF pass, and so does a returned member;
 // a request that sends only a literal backslash-r is never held to it; and one that sends a bare CR
-// beside a literal backslash-r passes where the head writes that literal back, and fails by name
-// where it logs the bare CR too.
+// beside a literal backslash-r, with text around it or bare, passes where the head writes that
+// literal back, and fails by name where the head's output holds the bare CR escaped too.
 func TestIdentifierLeakScanFindsALoneCRTheRequestSent(t *testing.T) {
 	only := identifierBuiltRequest{Method: http.MethodPost, Path: "/api/v1/issues", Body: `{"labels":["\r"]}`}
 	literal := identifierBuiltRequest{Method: http.MethodPost, Path: "/api/v1/issues", Body: `{"labels":["LBSA\\rLBSB"]}`}
 	both := identifierBuiltRequest{Method: http.MethodPost, Path: "/api/v1/issues", Body: `{"labels":["\r","LBSA\\rLBSB"]}`}
+	bare := identifierBuiltRequest{Method: http.MethodPost, Path: "/api/v1/issues", Body: `{"labels":["\r","\\r"]}`}
 	refused := []byte(`{"code":"LABELS_INPUT","error":"each label must hold no lone carriage return"}`)
 	access := `time=2026-12-21T10:00:00.000Z level=INFO msg="dispatch: request" method=POST route=/api/v1/issues path=/api/v1/issues status=400`
 	for _, c := range []struct {
@@ -3403,6 +3442,8 @@ func TestIdentifierLeakScanFindsALoneCRTheRequestSent(t *testing.T) {
 		{"control: a literal backslash-r the request sent", literal, httpAnswer{status: http.StatusCreated, body: []byte(`{"labels":["LBSA\\rLBSB"]}`)}, []string{access, `msg="note" label="LBSA\\rLBSB"`}, nil, ""},
 		{"control: a literal backslash-r sent beside a bare CR", both, httpAnswer{status: http.StatusBadRequest, body: []byte(`{"code":"LABELS_INPUT","error":"label \"LBSA\\rLBSB\" refused"}`)}, []string{access, `msg="note" label="LBSA\\rLBSB"`}, nil, ""},
 		{"probe: a bare CR logged beside a sent literal backslash-r", both, httpAnswer{status: http.StatusBadRequest, body: refused}, []string{access, `msg="note" label="LBSA\\rLBSB" other="\r"`}, nil, "line[1]"},
+		{"control: a sent bare backslash-r written back", bare, httpAnswer{status: http.StatusBadRequest, body: refused}, []string{access, `msg="note" label="\\r"`}, nil, ""},
+		{"probe: an escaped bare CR beside a sent bare backslash-r", bare, httpAnswer{status: http.StatusBadRequest, body: refused}, []string{access, `msg="labels refused" label="\r"`}, nil, "line[1]"},
 	} {
 		var failed []string
 		identifierRunSoftly(t, func(tb testing.TB) {
@@ -3421,31 +3462,47 @@ func TestIdentifierLeakScanFindsALoneCRTheRequestSent(t *testing.T) {
 }
 
 // TestIdentifierStopScanSetsAsideOneRequestsSpelling holds the stop scan's spelled set-aside
-// (identifierSeedLine.Spelling) to the one request whose id in the run is its User-Agent: that
-// request's access line passes where it writes the protected value's LF spelling, and fails where it
-// writes the CR spelling instead (the control), where the tokens stand beside the LF spelling, where
-// another request's line writes the LF spelling, and on a second line of the same request.
+// (identifierSeedLine.Spelling) to the one request whose User-Agent, which names its case, no other
+// request sends: that request's access line passes where it writes the protected value's LF
+// spelling, and fails where it writes the CR spelling instead (the control), where the tokens stand
+// beside the LF spelling and where another request's line writes the LF spelling. The set-aside
+// fails by the request's User-Agent where the stack's stderr holds its access line twice, a second
+// line that carries its User-Agent, or no line of it (identifierSpelledSeedLines).
 func TestIdentifierStopScanSetsAsideOneRequestsSpelling(t *testing.T) {
 	tokens := []identifierSideTokenPair{{FieldID: "path:slug", Left: "SPLDOCL", Right: "SPLDOCR"}}
 	const lf, cr = "SPLDOCL%0ASPLDOCR.md", "SPLDOCL%0DSPLDOCR.md"
-	seed := identifierSeedLine{Role: "H", UserAgent: "l3242-legacy-read-7", Tokens: tokens, Spelling: lf}
+	seed := identifierSeedLine{Role: "H", UserAgent: "l3242-legacy-artifacts-line-feed-spelling-by-name-7", Tokens: tokens, Spelling: lf}
 	access := func(ua, slug string) string {
 		return `time=2026-12-21T10:00:00.000Z level=INFO msg="dispatch: request" method=GET route=/api/v1/issues/{key}/artifacts/{name} path=/api/v1/issues/K-1/artifacts/` + slug + ` status=404 user_agent=` + ua
 	}
 	for _, c := range []struct {
-		name  string
-		lines []string
-		fails bool
+		name   string
+		lines  []string
+		leaks  bool
+		unique bool
 	}{
-		{"the request's LF spelling", []string{access(seed.UserAgent, lf)}, false},
-		{"control: the request's CR spelling", []string{access(seed.UserAgent, cr)}, true},
-		{"the tokens beside the LF spelling", []string{access(seed.UserAgent, lf) + " note=SPLDOCR"}, true},
-		{"another request's LF spelling", []string{access("l3242-legacy-read-8", lf)}, true},
-		{"a second line of the request", []string{access(seed.UserAgent, lf), access(seed.UserAgent, lf)}, true},
+		{"the request's LF spelling", []string{access(seed.UserAgent, lf)}, false, true},
+		{"control: the request's CR spelling", []string{access(seed.UserAgent, cr)}, true, true},
+		{"the tokens beside the LF spelling", []string{access(seed.UserAgent, lf) + " note=SPLDOCR"}, true, true},
+		{"another request's LF spelling", []string{access("l3242-legacy-read-8", lf)}, true, false},
+		{"control: the request's access line twice", []string{access(seed.UserAgent, lf), access(seed.UserAgent, lf)}, true, false},
+		{"a second line carrying the request's User-Agent", []string{access(seed.UserAgent, lf), `time=2026-12-21T10:00:00.001Z level=WARN msg="note" user_agent=` + seed.UserAgent}, false, false},
+		{"no line of the request", []string{access("l3242-legacy-read-8", "K-2")}, false, false},
 	} {
 		findings := identifierStderrLeaks("H", c.lines, tokens, []identifierSeedLine{seed})
-		if (len(findings) != 0) != c.fails {
-			t.Errorf("%s: %s, want failing=%t", c.name, formatLeakFindingsSummary(findings), c.fails)
+		if (len(findings) != 0) != c.leaks {
+			t.Errorf("%s: %s, want leaking=%t", c.name, formatLeakFindingsSummary(findings), c.leaks)
+		}
+		counts, problems := identifierSpelledSeedLines(c.lines, []identifierSeedLine{seed})
+		switch {
+		case len(counts) != 1:
+			t.Errorf("%s: %d count lines, want one", c.name, len(counts))
+		case c.unique && len(problems) != 0:
+			t.Errorf("%s: %q, want the set-aside to name its one access line", c.name, problems)
+		case !c.unique && (len(problems) != 1 || !strings.Contains(problems[0], seed.UserAgent)):
+			t.Errorf("%s: %q, want one problem naming %s", c.name, problems, seed.UserAgent)
+		case !c.unique:
+			t.Logf("set-aside control: %s: %s", c.name, problems[0])
 		}
 	}
 }
