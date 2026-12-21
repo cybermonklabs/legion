@@ -1990,13 +1990,10 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 // window reads as a state it has not read whole, never as a verdict.
 func (r *WindowReconcile) headRow(ctx context.Context, repo windowRepo, p windowGitHubPull, open, wrote bool, cost *windowPassCost) error {
 	var differs, linkOwed bool
-	needsClaim := open && !p.Draft && slices.Contains(r.every, repo.full)
+	needsClaim := open && slices.Contains(r.every, repo.full)
 	err := r.pool.QueryRow(ctx, `
 		select h.head_sha <> $3 or h.head_ref <> $4 or h.base_ref <> $5
-			or ($6 and not exists (
-				select from pull_request_texts t where `+currentWindowTexts+`
-					and ($7::timestamptz is null or t.updated_at >= $7))
-				and `+windowLinkedFrom(false)+` is null),
+			or ($6 and merge_bot_claimed_issue(h, $7::timestamptz) is null),
 			exists (select from pull_request_link_reads l where l.repo = lower($1) and l.number = $2)
 		from pull_request_heads h
 		where lower(h.repo) = lower($1) and h.number = $2 and h.state = 'open'

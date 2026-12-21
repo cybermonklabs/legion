@@ -228,9 +228,11 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 			evidence: mergebot.SnapshotChecks{Head: headCommit, Successful: []string{mergebot.CIOKCheck}, Running: []string{"go-checks"}},
 			want:     resultsNotPassed, failing: []string{"c1"},
 			arrange: func(t *testing.T, r gateRig) {
-				// #70 is no longer attributed to the issue, so the issue holds no pull request head,
-				// and the gate reads no run of c1 anywhere (no_head).
+				// With no link or declaration, the issue holds no head for the gate to read.
 				writeHead(t, r.served.deps.Store, "acme/widgets", 70, headCommit, "open", "")
+				if _, err := r.served.deps.Store.Pool.Exec(t.Context(), `delete from issue_external_links where issue_key = $1 and url = 'https://github.com/acme/widgets/pull/70'`, r.issue); err != nil {
+					t.Fatal(err)
+				}
 			}},
 		{name: "a check that names no branch, with no result at the issue's own head, after the part on a branch check's branch merged",
 			verification: gateBranchCheck + "\n:::check{#w1 surface=\"cli\" run=\"go test ./...\"}\nThe whole issue passes at its head.\n:::\n",
@@ -347,6 +349,39 @@ func TestTheGateAtAHeadPlacesBranchesOnlyOnClaimedPullRequests(t *testing.T) {
 	r.pass(t, "w1", newHeadCommit)
 	if results, readiness := r.readinessAt(t, newHeadCommit, 71); !readiness.Ready || len(results.Failing) != 0 {
 		t.Fatalf("the gate let #70's mention hold #71's whole-issue check: results=%+v readiness=%+v", results, readiness)
+	}
+}
+
+func TestTheGateKeepsUnreadOpenPartsInBranchPlacement(t *testing.T) {
+	t.Parallel()
+	const partBranch, wholeBranch = "legion/GATE-1-p1", "legion/GATE-1"
+	for _, tc := range []struct{ name, sql string }{
+		{"link read owed", `insert into pull_request_link_reads (repo, number, generation, due_at)
+			values ('acme/widgets', 70, nextval('pull_request_link_read_generations'), clock_timestamp())`},
+		{"head not stamped", `update pull_request_heads set checked_at = null where repo = 'acme/widgets' and number = 70`},
+		{"body not read", `delete from issue_external_links where url = 'https://github.com/acme/widgets/pull/70'`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newGateRig(t, ":::check{#p1 surface=\"cli\" run=\"go test ./...\" branches=\""+partBranch+"\"}\nThe part passes.\n:::\n\n"+
+				":::check{#w1 surface=\"cli\" run=\"go test ./...\"}\nThe whole issue passes.\n:::\n")
+			r.head(t, 70, partBranch, headCommit, nil)
+			r.head(t, 71, wholeBranch, newHeadCommit, nil)
+			r.head(t, 72, partBranch, ciEachHeadH3, nil)
+			r.pass(t, "p1", ciEachHeadH3)
+			merged := time.Now()
+			r.head(t, 72, partBranch, ciEachHeadH3, &merged)
+			r.pass(t, "w1", newHeadCommit)
+			if results, ready := r.readinessAt(t, newHeadCommit, 71); ready.Ready || !slices.Contains(results.Failing, "w1") {
+				t.Fatalf("the read part must keep w1 out: results=%+v readiness=%+v", results, ready)
+			}
+			if _, err := r.served.deps.Store.Pool.Exec(t.Context(), tc.sql); err != nil {
+				t.Fatal(err)
+			}
+			if results, ready := r.readinessAt(t, newHeadCommit, 71); ready.Ready || !slices.Contains(results.Failing, "w1") {
+				t.Fatalf("the unread part must keep w1 out: results=%+v readiness=%+v", results, ready)
+			}
+		})
 	}
 }
 
@@ -631,7 +666,12 @@ func TestTheGateFailsForAStoredSubjectOfAnIssueWithoutARepository(t *testing.T) 
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
 		":::check{#p1 surface=\"cli\" run=\"go test ./...\" branches=\"part\"}\nThe part passes.\n:::\n")
 	r := gateRig{handler: handler, served: served, gate: NewGateReader(served.deps, nil), issue: issue.Key, repo: "acme/widgets"}
-	r.head(t, 70, "part", headCommit, nil)
+	if err := delivery.UpsertPullRequestHead(t.Context(), served.deps.Store.Pool, nil, delivery.PullRequestHead{
+		Repo: r.repo, Number: 70, HeadRef: "part", HeadSHA: headCommit, BaseRef: "main",
+		IssueKey: &r.issue, AttributionSource: "title", AttributionComplete: true, State: "open",
+	}); err != nil {
+		t.Fatal(err)
+	}
 	subjects := checkOf(t, readResults(t, handler, issue.Key), "p1").PassStands.Subjects
 	if len(subjects) != 1 || subjects[0].Basis.Repo != "" || subjects[0].Basis.PullRequest == nil ||
 		*subjects[0].Basis.PullRequest != 70 || subjects[0].Basis.Commit != headCommit {

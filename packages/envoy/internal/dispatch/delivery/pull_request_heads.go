@@ -113,7 +113,8 @@ type PullRequestHead struct {
 	// attributionCheck is an event's attribution inputs, for the database-only recheck under
 	// the head row's publication lock. Other callers supply no check.
 	attributionCheck *headAttributionCheck
-	windowTexts      *windowPullRequestTexts
+	windowClaimKey   string
+	windowClaimRead  bool
 	// windowAttributionPending fences incomplete refreshes without changing checked_at's
 	// delivery reconcile semantics.
 	windowAttributionPending bool
@@ -125,30 +126,20 @@ type headAttributionCheck struct {
 	headRepo   string
 }
 
-type windowPullRequestTexts struct {
-	body, headRepo string
-}
-
-const currentWindowTexts = `t.repo = h.repo and t.number = h.number and t.head_sha = h.head_sha
-	and t.updated_at is not distinct from h.event_at`
-
-const storeWindowTexts = `
+const storeWindowClaim = `
 	with written as (
-		insert into pull_request_texts as t
-			(repo, number, head_sha, head_ref, head_repo, base_ref, title, body, updated_at)
-		select h.repo, h.number, h.head_sha, h.head_ref, $3, h.base_ref, $4, $5, h.event_at
+		insert into merge_bot_pull_request_claims as claim (repo, number, head_sha, updated_at, body_issue_key)
+		select h.repo, h.number, h.head_sha, h.event_at, $3
 		from pull_request_heads h where h.repo = $1 and h.number = $2 and h.state = 'open'
-			and h.head_sha = $6 and h.event_at is not distinct from $7::timestamptz
+			and h.head_sha = $4 and h.event_at is not distinct from $5::timestamptz
 		on conflict (repo, number) do update set
-			(head_sha, head_ref, head_repo, base_ref, title, body, commit_messages, updated_at, read_at) =
-			(excluded.head_sha, excluded.head_ref, excluded.head_repo, excluded.base_ref, excluded.title,
-				excluded.body, null, excluded.updated_at, excluded.read_at)
-		where (t.head_sha, t.head_ref, t.head_repo, t.base_ref, t.title, t.body, t.commit_messages, t.updated_at)
-			is distinct from (excluded.head_sha, excluded.head_ref, excluded.head_repo, excluded.base_ref,
-				excluded.title, excluded.body, excluded.commit_messages, excluded.updated_at)
+			(head_sha, updated_at, body_issue_key) =
+			(excluded.head_sha, excluded.updated_at, excluded.body_issue_key)
+		where (claim.head_sha, claim.updated_at, claim.body_issue_key) is distinct from
+			(excluded.head_sha, excluded.updated_at, excluded.body_issue_key)
 		returning 1
 	)
-	select pg_notify($8, '') from written`
+	select pg_notify($6, '') from written`
 
 // PullRequestHeadState is the state a row stores for a pull request from GitHub's own word for
 // it: state is GitHub's `state` of the pull request, open or closed, and merged whether it
@@ -533,9 +524,9 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 	}
 	written := headWritten{repo: head.Repo}
 	if applied {
-		if text := head.windowTexts; text != nil {
-			if _, err := tx.Exec(ctx, storeWindowTexts, head.Repo, head.Number, text.headRepo, head.Title,
-				strings.ReplaceAll(text.body, "\x00", "\uFFFD"), head.HeadSHA, head.EventAt, mergewindow.MergeWindowChannel); err != nil {
+		if head.windowClaimRead {
+			if _, err := tx.Exec(ctx, storeWindowClaim, head.Repo, head.Number, head.windowClaimKey,
+				head.HeadSHA, head.EventAt, mergewindow.MergeWindowChannel); err != nil {
 				return headWritten{}, markHeadNotStored(err)
 			}
 		}
@@ -2929,7 +2920,7 @@ func (a *Attributor) readPullRequestHead(
 	head := headRow(repoFull, payload, attributed, checkedAt)
 	headRepo := headRepositoryOf(payload, repoFull)
 	if head.State == "open" && a.readsMergeBotClaims(repoFull) {
-		head.windowTexts = &windowPullRequestTexts{payload.Body, headRepo}
+		head.windowClaimKey, head.windowClaimRead = dispatchClaimKey(payload.Body), true
 	}
 	return headRead{
 		head:                 head,
@@ -3240,9 +3231,10 @@ func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]
 		check = &headAttributionCheck{attributor: in.attributor, facts: facts, headRepo: headRepo}
 	}
 	before, reopened := envelopeHeadMove(payload)
-	var texts *windowPullRequestTexts
-	if state == "open" && headRepo != "" && payload["body_truncated"] != "true" && in.attributor.readsMergeBotClaims(repoFull) {
-		texts = &windowPullRequestTexts{facts.Body, headRepo}
+	var claim string
+	claimRead := state == "open" && payload["body_truncated"] != "true" && in.attributor.readsMergeBotClaims(repoFull)
+	if claimRead {
+		claim = dispatchClaimKey(facts.Body)
 	}
 	return attributed.messages, UpsertPullRequestHead(ctx, in.pool, in.events, PullRequestHead{
 		Repo: repoFull, Number: number, HeadSHA: payload["head_sha"], HeadRef: payload["head_ref"],
@@ -3252,7 +3244,7 @@ func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]
 		EventAt: envelopeTime(payload["updated_at"]), CheckedAt: checkedAt,
 		MergeCommitSHA: payload["merge_commit_sha"], MergedAt: envelopeTime(payload["merged_at"]),
 		FromEvent: true, Before: before, Reopened: reopened, attributionCheck: check,
-		windowTexts: texts,
+		windowClaimKey: claim, windowClaimRead: claimRead,
 	})
 }
 

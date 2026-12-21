@@ -141,10 +141,12 @@ func TestMergeBotSnapshotRequiresAnIssueClaim(t *testing.T) {
 		name, title, body, link, want string
 		number                        int
 		branch                        string
+		fork                          bool
 	}{
 		{name: "body mention", body: "This follows LINK-2.", want: ""},
 		{name: "11444 title-only replay", number: 11444, title: "fix(dispatch): issue title help says a title names the work, not who asked for it (INFRA-9400)"},
 		{name: "Dispatch line", body: "Make the change.\n\nDispatch: LINK-1", want: "LINK-1"},
+		{name: "Dispatch line from a fork", fork: true, body: "Make the change.\n\nDispatch: LINK-1", want: "LINK-1"},
 		{name: "exact external link", link: "LINK-2", want: "LINK-2"},
 		{name: "second issue mentioned first", title: "fix: follow LINK-2", body: "Unlike LINK-2.\n\nDispatch: LINK-1", want: "LINK-1"},
 		{name: "prose after Dispatch colon", body: "Dispatch: see LINK-2 for context.", want: ""},
@@ -183,6 +185,9 @@ func TestMergeBotSnapshotRequiresAnIssueClaim(t *testing.T) {
 			pull["body"] = tc.body
 			if tc.branch != "" {
 				pull["head"].(map[string]any)["ref"] = tc.branch
+			}
+			if tc.fork {
+				pull["head"].(map[string]any)["repo"] = map[string]any{"full_name": "fork/widgets"}
 			}
 			fake.mu.Lock()
 			fake.rest[number] = pull
@@ -228,7 +233,7 @@ func TestMergeBotSnapshotRefreshesAnEditedIssueClaimAtTheSameHead(t *testing.T) 
 		fake.rest[number] = pull
 		fake.mu.Unlock()
 	}
-	check := func(want string) {
+	check := func(wantKnown bool, want string) {
 		t.Helper()
 		s, err := a.LoadEveryWindowSnapshot(ctx, r.pool, repo, windowSnapshotNow(t, ctx, r.pool))
 		if err != nil {
@@ -236,8 +241,8 @@ func TestMergeBotSnapshotRefreshesAnEditedIssueClaimAtTheSameHead(t *testing.T) 
 		}
 		for _, p := range s.PullRequests {
 			if p.Number == number {
-				if !p.Rank.Known || p.Rank.IssueKey != want {
-					t.Fatalf("after reading the body, rank = %+v, want a known issue key %q", p.Rank, want)
+				if p.Rank.Known != wantKnown || p.Rank.IssueKey != want {
+					t.Fatalf("rank = %+v, want known=%t and issue key %q", p.Rank, wantKnown, want)
 				}
 				return
 			}
@@ -249,7 +254,7 @@ func TestMergeBotSnapshotRefreshesAnEditedIssueClaimAtTheSameHead(t *testing.T) 
 	if err := a.RefreshPullRequestHead(ctx, r.pool, r.github, nil, nil, repo, number, first); err != nil {
 		t.Fatal(err)
 	}
-	check("LINK-1")
+	check(true, "LINK-1")
 
 	edited := first.Add(time.Second)
 	setBody("This follows LINK-1.", edited)
@@ -257,12 +262,21 @@ func TestMergeBotSnapshotRefreshesAnEditedIssueClaimAtTheSameHead(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := r.headRow(ctx, windowRepo, windowGitHubPull{
-		Number: number, Head: "head-20", HeadRef: "branch-20", BaseRef: "main", UpdatedAt: &edited,
-	}, true, true, new(windowPassCost)); err != nil {
+	next := windowGitHubPull{Number: number, Head: "head-20", HeadRef: "branch-20", BaseRef: "main", UpdatedAt: &edited, Draft: true}
+	if err := r.headRow(ctx, windowRepo, next, true, true, new(windowPassCost)); err != nil {
 		t.Fatal(err)
 	}
-	check("")
+	check(true, "")
+
+	failedEdit := edited.Add(time.Second)
+	next.UpdatedAt = &failedEdit
+	fake.mu.Lock()
+	fake.restRefused = true
+	fake.mu.Unlock()
+	if err := r.headRow(ctx, windowRepo, next, true, true, new(windowPassCost)); err != nil {
+		t.Fatal(err)
+	}
+	check(false, "")
 }
 
 // seedIssueLinkWindow writes the window of TestWindowIssueFromExternalLink: acme/widgets read just
