@@ -342,7 +342,7 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
 	if err != nil {
 		return fail("read the contexts the record holds", err)
 	}
-	if cold {
+	if cold && len(want) == 0 {
 		// No context to stop at: the list is read to its end, or to backfillStatusPages.
 		want = nil
 	}
