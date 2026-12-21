@@ -18415,14 +18415,17 @@ func identifierOwnDeliveryConfig(left, right identifierObservedAnswer, cfg ident
 	return cfg
 }
 
-// identifierOwnAttemptSettled is the state that attempt's message_deliveries row, attempt being one
+// identifierOwnAttemptSettled is the state that attempt's own delivery row, attempt being one
 // attempt of a side's write_recipients, settled to in that side's request effects, or why the
 // attempt's state and kept are not ones that row held: pending or the row's settled state, with
-// kept true for queued alone.
+// kept true for queued alone. A message's attempt is its message_deliveries row, by message and
+// attempt, and a comment's its comment_deliveries row, by comment, target and attempt
+// (api/write_recipients.go:342-347 at B e8e1d26b).
 func identifierOwnAttemptSettled(attempt map[string]any, effects *identifierRequestEffectDelta) (string, error) {
 	state, _ := attempt["state"].(string)
 	kept, isBool := attempt["kept"].(bool)
 	item, _ := attempt["item_id"].(string)
+	target, _ := attempt["target"].(string)
 	number, isNumber := attempt["attempt"].(json.Number)
 	switch {
 	case !isBool || item == "" || !isNumber:
@@ -18440,9 +18443,16 @@ func identifierOwnAttemptSettled(attempt map[string]any, effects *identifierRequ
 			settled = append(settled, rowState)
 		}
 	}
+	for _, row := range effects.Tables["comment_deliveries"] {
+		image := identifierRowImage(row)
+		if image["comment_id"] == item && image["target"] == target && image["attempt"] == number {
+			rowState, _ := image["state"].(string)
+			settled = append(settled, rowState)
+		}
+	}
 	switch {
 	case len(settled) != 1:
-		return "", fmt.Errorf("its request effects hold %d message_deliveries rows of the attempt", len(settled))
+		return "", fmt.Errorf("its request effects hold %d message_deliveries or comment_deliveries rows of the attempt", len(settled))
 	case settled[0] == "pending":
 		return "", fmt.Errorf("its delivery row has not left pending")
 	case state != "pending" && state != settled[0]:
@@ -18757,6 +18767,48 @@ func TestIdentifierRefusalBuildBindingsRejectOtherSources(t *testing.T) {
 		}
 		if res := compare(side("m-l", lWin, "queued", true, "failed"), side("m-r", rWin, "queued", true, "queued")); res.Equal {
 			t.Fatal("equal answers over delivery rows that settled apart must fail at the rows")
+		}
+	})
+
+	t.Run("a-comment-attempt-state-binds-as-one-its-own-comment-delivery-row-held", func(t *testing.T) {
+		// Each side's comment answer, with the comment_deliveries rows its request effects left, each
+		// by comment, target and attempt.
+		type row struct{ comment, target, attempt, state string }
+		side := func(item string, win identifierTimeWindow, state string, rows ...row) identifierObservedAnswer {
+			text := fmt.Sprintf(`{"id":%q,"write_recipients":{"known":true,"items":[{"kind":"session","id":"s","state":"attempted","attempts":[{"item_id":%q,"target":"session:s","state":%q,"delivery":"btw","session_id":"s","kept":false,"attempt":1}]}],"event_ids":[]}}`+"\n", item, item, state)
+			a := answer(text, win, http.Header{"Content-Length": {strconv.Itoa(len(text))}})
+			var deliveries []r4TableRow
+			for _, r := range rows {
+				deliveries = append(deliveries, r4TableRow{Key: "comment_id=" + r.comment + ",target=" + r.target + ",attempt=" + r.attempt, Columns: map[string]any{"operation": "added", "after": map[string]any{
+					"comment_id": r.comment, "target": r.target, "attempt": json.Number(r.attempt), "delivery": "btw", "session_id": "s", "state": r.state,
+				}}})
+			}
+			a.RequestEffects = &identifierRequestEffectDelta{
+				Tables: map[string][]r4TableRow{"comment_deliveries": deliveries}, Probes: map[string]int64{}, Calls: map[string][]map[string]any{}, Window: win,
+			}
+			return a
+		}
+		compare := func(l, r identifierObservedAnswer) identifierComparisonResult {
+			binder := newIdentifierIDBinder()
+			if err := binder.BindPair("c-l", "c-r", "comments.id"); err != nil {
+				t.Fatal(err)
+			}
+			return compareIdentifierAnswersUnrecorded(l, r, identifierComparisonConfig{
+				Mode: compareBToH, IDBinder: binder, IDPaths: map[string]string{"$.id": "comments.id", "$.write_recipients.items[0].attempts[0].item_id": "comments.id"},
+			})
+		}
+		pending := side("c-l", lWin, "pending", row{"c-l", "session:s", "1", "sent"})
+		if res := compare(pending, side("c-r", rWin, "sent", row{"c-r", "session:s", "1", "sent"})); !res.Equal {
+			t.Fatalf("a comment answer that read its attempt pending and one that read it sent must bind where both comment_deliveries rows settled sent: %v", res.Differences)
+		}
+		for name, right := range map[string]identifierObservedAnswer{
+			"no-row":                   side("c-r", rWin, "sent"),
+			"a-row-of-another-attempt": side("c-r", rWin, "sent", row{"c-r", "session:s", "2", "sent"}),
+			"a-row-of-another-target":  side("c-r", rWin, "sent", row{"c-r", "session:t", "1", "sent"}),
+		} {
+			if res := compare(pending, right); res.Equal {
+				t.Errorf("%s: the answers must differ", name)
+			}
 		}
 	})
 
