@@ -933,7 +933,8 @@ func wtobFxStoredInOrder(a, b map[string]any) error {
 }
 
 // wtobWB10aObservation permits the project-keyed destination in an R4 observation's own events rows
-// and lowers its counts of destinations and stored copies by one for each.
+// and lowers its counts of destinations and stored copies by one for each, and takes out the
+// project-keyed envelope B's stream stored of each such event (wtobFxStoredCopies).
 func wtobWB10aObservation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
 	copies := int64(0)
 	for _, row := range c.B.Tables["events"] {
@@ -959,6 +960,101 @@ func wtobWB10aObservation(c *identifierWToBObservationCase, out *identifierWToBR
 			return fmt.Errorf("%s rises by %d, where the observation's events hold %d project-keyed copies", probe, bv-wv, copies)
 		}
 		out.TakeOuts = append(out.TakeOuts, identifierWToBTakeOut{Entry: "WB-10a", Source: "project-keyed copy", Side: 1, Probes: map[string]int64{probe: copies}})
+	}
+	return wtobFxStoredCopies(c, out)
+}
+
+// wtobFxStoredEnvelopes is the table of an R4 observation that holds the Dispatch envelopes of the
+// case's event that its stack's notification stream stored, keyed by their place among them.
+const wtobFxStoredEnvelopes = "stored_envelopes"
+
+// wtobFxStoredCopies takes out of B's stored envelopes the project-keyed copy of each event of B's
+// observation whose published_destinations name one (outbox/publisher.go:1343-1347,1937-1942 and
+// outbox/batch.go:522,528 at B). There is exactly one envelope of the event on that subject, and
+// it is B's own key-only envelope of the event but for its subject, its topic, which is its own
+// subject, and its Nats-Msg-Id, which names the event on its own subject (bus.ForwardMsgID). The
+// rows B keeps must then line up with W's, place by place.
+func wtobFxStoredCopies(c *identifierWToBObservationCase, out *identifierWToBRules) error {
+	bRows, wRows := c.B.Tables[wtobFxStoredEnvelopes], c.W.Tables[wtobFxStoredEnvelopes]
+	if len(bRows) == 0 || wRows == nil {
+		return nil
+	}
+	of := func(subject, event string) []r4TableRow {
+		var found []r4TableRow
+		for _, row := range bRows {
+			data, _ := row.Columns["data"].(map[string]any)
+			if row.Columns["subject"] == subject && wtobFxText(data["source_event_id"]) == event {
+				found = append(found, row)
+			}
+		}
+		return found
+	}
+	var taken []string
+	for _, ev := range c.B.Tables["events"] {
+		id := wtobFxText(ev.Columns["id"])
+		keyOnly := contracts.LegacyDispatchIssueSubject(wtobFxText(ev.Columns["issue_key"]), wtobFxText(ev.Columns["type"]))
+		dests, _ := wtobFxDestinations(ev.Columns["published_destinations"])
+		i := slices.IndexFunc(dests, wtobFxStructuralProject(keyOnly))
+		if i < 0 {
+			continue
+		}
+		project := dests[i]
+		copies, legacy := of(project, id), of(keyOnly, id)
+		switch {
+		case len(copies) == 0:
+			continue
+		case len(copies) > 1:
+			return fmt.Errorf("%s: B stored %d envelopes of event %s on its project-keyed subject, where WB-10a permits one", wtobFxStoredEnvelopes, len(copies), id)
+		case len(legacy) != 1:
+			return fmt.Errorf("%s: B stored %d key-only envelopes of event %s beside its project-keyed copy, where WB-10a pairs the copy with one", wtobFxStoredEnvelopes, len(legacy), id)
+		}
+		if err := wtobFxSameStoredCopy(legacy[0], copies[0], "dispatch-"+id, project); err != nil {
+			return fmt.Errorf("%s: event %s: %w", wtobFxStoredEnvelopes, id, err)
+		}
+		taken = append(taken, copies[0].Key)
+	}
+	if len(taken) == 0 {
+		return nil
+	}
+	keys := func(rows []r4TableRow, drop []string) []string {
+		var out []string
+		for _, row := range rows {
+			if !slices.Contains(drop, row.Key) {
+				out = append(out, row.Key)
+			}
+		}
+		slices.Sort(out)
+		return out
+	}
+	if kept, w := keys(bRows, taken), keys(wRows, nil); !slices.Equal(kept, w) {
+		return fmt.Errorf("%s: B's envelopes once its project-keyed copies are taken out are %v, where W's are %v", wtobFxStoredEnvelopes, kept, w)
+	}
+	out.TakeOuts = append(out.TakeOuts, identifierWToBTakeOut{Entry: "WB-10a", Source: "project-keyed copy", Side: 1, Table: wtobFxStoredEnvelopes, Rows: taken})
+	return nil
+}
+
+// wtobFxSameStoredCopy holds a stored project-keyed copy to the key-only envelope of its event: its
+// topic is its own subject, its Nats-Msg-Id names event on that subject, and every other header and
+// envelope member is the key-only envelope's.
+func wtobFxSameStoredCopy(legacy, copied r4TableRow, event, subject string) error {
+	if id, _ := wtobFxHeader(copied.Columns, "Nats-Msg-Id"); !slices.Equal(id, []string{bus.ForwardMsgID(event, subject)}) {
+		return fmt.Errorf("the project-keyed copy's Nats-Msg-Id is not its event's on its subject")
+	}
+	headers := func(row r4TableRow) map[string]any {
+		h, _ := row.Columns["headers"].(map[string]any)
+		h = maps.Clone(h)
+		delete(h, "Nats-Msg-Id")
+		return h
+	}
+	if !jsonEqualExact(headers(legacy), headers(copied)) {
+		return fmt.Errorf("the project-keyed copy's headers differ from the key-only envelope's beyond its Nats-Msg-Id")
+	}
+	data, _ := copied.Columns["data"].(map[string]any)
+	want, _ := legacy.Columns["data"].(map[string]any)
+	want = maps.Clone(want)
+	want["topic"] = subject
+	if !jsonEqualExact(want, data) {
+		return fmt.Errorf("the project-keyed copy's envelope is not the key-only one's with its own subject as topic")
 	}
 	return nil
 }
