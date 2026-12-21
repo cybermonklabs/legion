@@ -3,6 +3,7 @@
 package topology_test
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 	"testing"
@@ -145,7 +146,40 @@ func TestEveryPersistedFanoutKindHasACapacityTerm(t *testing.T) {
 			t.Errorf("the %s marker kind has count term %q, want %q", kind, got, want)
 		}
 	}
+	if faults := nonceTermFaults(kinds); len(faults) > 0 {
+		t.Errorf("the persisted kinds lack a decided term:\n%s", strings.Join(faults, "\n"))
+	}
+	unmarked := topology.FanoutPersistedKinds()
+	for _, kind := range unmarked {
+		if kind.Store == topology.FanoutStateBucket && strings.HasPrefix(kind.Form, "nonce.") {
+			delete(kind.Counts, "purge marker")
+		}
+	}
+	if got := nonceTermFaults(unmarked); len(got) != 1 || !strings.Contains(got[0], "purge marker") {
+		t.Errorf("control: with no purge-marker term the check names %q, want the nonce row alone", got)
+	}
 	t.Run("mailbox marker stored records", testFanoutMailboxMarkersFitTheirStoredRecordCapacity)
+}
+
+// nonceTermFaults names the nonce row of kinds where it lacks a count of its keys or of their purge
+// markers: each settled nonce key leaves a marker that stays its one-second Nats-TTL, so the row
+// holds both kinds (decision 30).
+func nonceTermFaults(kinds []topology.FanoutPersistedKind) []string {
+	var faults []string
+	nonces := 0
+	for _, kind := range kinds {
+		if kind.Store != topology.FanoutStateBucket || !strings.HasPrefix(kind.Form, "nonce.") {
+			continue
+		}
+		nonces++
+		if kind.Counts["nonce key"] == "" || kind.Counts["purge marker"] == "" {
+			faults = append(faults, fmt.Sprintf("the nonce row %s counts %v, want a nonce key and a purge marker term", kind.Form, kind.Counts))
+		}
+	}
+	if nonces != 1 {
+		faults = append(faults, fmt.Sprintf("the kinds hold %d nonce rows, want 1", nonces))
+	}
+	return faults
 }
 
 func testFanoutMailboxMarkersFitTheirStoredRecordCapacity(t *testing.T) {
