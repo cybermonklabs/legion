@@ -13,13 +13,9 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
-# The image-input check reads the context trees declared by this script, and the harness of
-# check-daemon-api-contract-ci.sh writes its change-base repositories with change-base.sh.
+# The image-input check reads the context trees declared by this script.
 exports_files(
-    [
-        "change-base.sh",
-        "tree-aggregates.sh",
-    ],
+    ["tree-aggregates.sh"],
     visibility = ["//.github/scripts:__pkg__"],
 )
 
@@ -115,6 +111,12 @@ harness_test(
         "change-base.sh",
         "//.github/scripts:test-lib.sh",
     ],
+)
+
+# The shell harnesses that write change-base repositories use the reader directly.
+exports_files(
+    ["change-base.sh"],
+    visibility = ["//.github/scripts:__pkg__"],
 )
 
 # Job test-arm64: staged_graph.py, the check a test that reads the build graph makes first, in
