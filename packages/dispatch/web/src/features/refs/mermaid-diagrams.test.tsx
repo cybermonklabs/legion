@@ -1115,6 +1115,71 @@ describe("Mermaid diagrams", () => {
     }
   });
 
+  /** A body that is one mermaid block of `source`, outside an Inbox scope, whose caller's
+   *  `elementTiming` marks its first text block: the block's source. */
+  const markedBody = (source: string): ReactNode => (
+    <MarkdownBody
+      elementTiming="agent-live-content"
+      markdown={fence(source)}
+      taskComments={WHOLE_TEXT}
+    />
+  );
+  /** The settled DOM of `container`'s body. Parsing Markdown mints a new id for each block, so
+   *  the ids are left out. */
+  const bodyOf = (container: HTMLElement): string | undefined =>
+    container
+      .querySelector(".dispatch-markdown")
+      ?.innerHTML.replaceAll(/ data-block-id="[^"]*"/g, "");
+
+  test("outside an Inbox scope, a drawn diagram's summary carries none of its source's elementtiming", async () => {
+    const view = render(markedBody("sequenceDiagram\n  Alice->>Bob: Hi"));
+    try {
+      await waitFor(() => expect(figuresIn(view.container)).toHaveLength(1));
+      expect(bodyOf(view.container)).toBe(
+        `<figure class="dispatch-mermaid"><div class="dispatch-mermaid-preview"></div>` +
+          `<details class="dispatch-mermaid-source"><summary>Mermaid source</summary>` +
+          `<pre data-language="mermaid" elementtiming="agent-live-content">` +
+          `<code>sequenceDiagram\n  Alice-&gt;&gt;Bob: Hi</code></pre></details></figure>`
+      );
+    } finally {
+      view.unmount();
+    }
+  });
+
+  test("outside an Inbox scope, a refused diagram's reason and summary carry none of its source's elementtiming", async () => {
+    const view = render(markedBody("graph TD\n  A -->"));
+    try {
+      await waitFor(() => expect(figuresIn(view.container)).toHaveLength(1));
+      expect(bodyOf(view.container)).toBe(
+        `<figure class="dispatch-mermaid">` +
+          `<p role="status" class="text-danger">Unable to render Mermaid diagram: Dangling Mermaid edge: "A --&gt;"</p>` +
+          `<details class="dispatch-mermaid-source" open=""><summary>Mermaid source</summary>` +
+          `<pre data-language="mermaid" elementtiming="agent-live-content">` +
+          `<code>graph TD\n  A --&gt;</code></pre></details></figure>`
+      );
+    } finally {
+      view.unmount();
+    }
+  });
+
+  test("outside an Inbox scope, a block with no renderer settles as its code, marked as it was painted", async () => {
+    FakeWorker.startFails = true;
+    const logged = quietConsoleError();
+    const view = render(markedBody("sequenceDiagram\n  Alice->>Bob: Never"));
+    try {
+      await waitFor(() => expect(FakeWorker.created).toHaveLength(1));
+      await settled("the failed renderer to clear the queue", mermaidDrawsSettled());
+      expect(logged).toHaveBeenCalledTimes(1);
+      expect(bodyOf(view.container)).toBe(
+        `<pre data-language="mermaid" elementtiming="agent-live-content">` +
+          `<code>sequenceDiagram\n  Alice-&gt;&gt;Bob: Never</code></pre>`
+      );
+    } finally {
+      logged.mockRestore();
+      view.unmount();
+    }
+  });
+
   // The editor's drawer: the same queue, cache and failure latch as a body's blocks, asked for
   // one source at a time.
   describe("requestMermaidDrawing", () => {

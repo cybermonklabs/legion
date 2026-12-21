@@ -35,6 +35,7 @@ import { parseGitHubRepository } from "@legion/contracts/github-repository-names
 import type { LinkPreviewDrawer } from "@legion/proof-editor";
 
 import { api } from "../../api/client";
+import { isInboxOpenIdentifier } from "../../lib/inbox-open-end";
 import {
   borderDefault,
   linkText,
@@ -495,6 +496,20 @@ export function requestGitHubSnippet(
   };
 }
 
+/** The answer each figure that `drawGitHubSnippets` drew was drawn from, which a paint that keeps
+ *  the figure compares its link's next answer with. */
+const drawnAnswers = new WeakMap<Node, DrawnGitHubSnippet>();
+
+/** Whether `a` and `b` are the same lines of the same file at the same commit. */
+function sameSnippet(a: DrawnGitHubSnippet, b: DrawnGitHubSnippet): boolean {
+  return (
+    a.commit === b.commit &&
+    a.path === b.path &&
+    a.lines.length === b.lines.length &&
+    a.lines.every((line, index) => line === b.lines[index])
+  );
+}
+
 /**
  * Draws, once its answer arrives, the figure of the lines of each GitHub line link of `root`, a
  * painted body, that is all the words of its paragraph (`standaloneGitHubLineLink`), and leaves
@@ -502,13 +517,15 @@ export function requestGitHubSnippet(
  * replaced by the figure, which carries a copy of a task item's box first in its header; in a tight
  * list item, which holds the paragraph's words itself, the link alone is, with the emphasis it is
  * drawn in (`outer`), so the item, its box and the list around it stay as they were. The figure
- * draws the words of the element that held them, so its header's groups and its lines carry that
- * element's `elementtiming`, as a coloured code block keeps its block's. Each figure
- * is a drawing of what it replaced (`drawnSources`), so a repaint that keeps that keeps the figure:
- * it stands, with its scroll and selection, until its link's answer withdraws it, as a figure this
- * pass draws does. Its lines are coloured as a code block of the file's language is. `request` is
- * `requestGitHubSnippet`, which a test names a stand-in for. Answers the cancel of every answer and
- * colouring still owed.
+ * draws the words of the element that held them, so where that element carries an Inbox open's
+ * identifier (`isInboxOpenIdentifier`), its header's groups and its lines carry it too, as a
+ * coloured code block keeps its block's. Each figure is a drawing of what it replaced
+ * (`drawnSources`), so a repaint that keeps that keeps the figure: it stands, with its scroll and
+ * selection, while its link's answer is the one it draws (`drawnAnswers`); an answer of other
+ * lines draws a new figure in its place, and one that withdraws it puts back what it replaced, as
+ * for a figure this pass draws. Its lines are coloured as a code block of the file's language is.
+ * `request` is `requestGitHubSnippet`, which a test names a stand-in for. Answers the cancel of
+ * every answer and colouring still owed.
  */
 export function drawGitHubSnippets(
   root: HTMLElement,
@@ -534,22 +551,28 @@ export function drawGitHubSnippets(
           figure = undefined;
           return;
         }
-        if (!root.contains(replaced)) return;
+        const standing = figure !== undefined && root.contains(figure) ? figure : replaced;
+        if (!root.contains(standing)) return;
+        const drawnFrom = drawnAnswers.get(standing);
+        if (drawnFrom !== undefined && sameSnippet(drawnFrom, snippet)) return;
+        stopHighlighting?.();
         figure = gitHubSnippetFigure(link, href, snippet, root.ownerDocument);
         const paragraph = replaced.nodeName === "P";
         if (paragraph && box !== undefined) {
           figure.querySelector("figcaption")?.prepend(box.cloneNode(true));
         }
-        const timing = (paragraph ? replaced : replaced.parentElement)?.getAttribute(
+        const timing = (paragraph ? replaced : standing.parentElement)?.getAttribute(
           "elementtiming"
         );
-        if (timing !== null && timing !== undefined) {
+        // A caller's own mark outside an Inbox scope times only the text block it tagged.
+        if (timing !== null && timing !== undefined && isInboxOpenIdentifier(timing)) {
           for (const part of figure.querySelectorAll("pre, [data-snippet-part]")) {
             part.setAttribute("elementtiming", timing);
           }
         }
         drawnSources.set(figure, replaced);
-        replaced.replaceWith(figure);
+        drawnAnswers.set(figure, snippet);
+        standing.replaceWith(figure);
         stopHighlighting = drawCodeHighlights(figure);
       })
     );
