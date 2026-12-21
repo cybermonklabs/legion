@@ -436,4 +436,6 @@ var rendererCallerTable = map[string]rendererCallerRow{
 		"the seed tool writes a measurement data set's versions as a write stores them"},
 	"internal/dispatch/docs/docstest/newerversion.StoreNewerVersion": {ruleExempt,
 		"a test fixture's version of a later build"},
+	"internal/dispatch/docs/docstest.HistoryBelowDecodeCap": {ruleExempt,
+		"a test fixture's history just under the decode cap, its versions parsed as uploads parse them"},
 }
