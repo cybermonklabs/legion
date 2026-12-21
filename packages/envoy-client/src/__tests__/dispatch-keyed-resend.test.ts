@@ -254,6 +254,62 @@ describe("a keyed write whose answer was lost after Dispatch stored it", () => {
   }
 });
 
+test("accept resends the explicit invocation key and first handoff proof after a gateway failure", async () => {
+  const key = "50ea8ecd-8c18-4e56-a11a-c8a13aba3364";
+  const token = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+  const actor = { kind: "session" as const, id: "session-1" };
+  const path = "/api/v1/messages/message-1/deliveries/2/accept";
+  const accepted = routeAnswer("POST /api/v1/messages/{id}/deliveries/{attempt}/accept", {
+    message_id: "message-1",
+    session_id: "session-1",
+    attempt: 2,
+    body: "Ship it.",
+    delivery: "steer",
+    state: "sent",
+    accepted_as: "user_turn",
+    accepted_at: new Date().toISOString(),
+  });
+  const sent: { method: string; path: string; key: string | null; body: string }[] = [];
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      const requestKey = request.headers.get("Idempotency-Key");
+      sent.push({
+        method: request.method,
+        path: new URL(request.url).pathname,
+        key: requestKey,
+        body: await request.text(),
+      });
+      if (sent.length === 1) {
+        return new Response("<h1>502 Bad Gateway</h1>", {
+          status: 502,
+          headers: { "Content-Type": "text/html" },
+        });
+      }
+      return Response.json(accepted, {
+        headers: requestKey === null ? {} : { "Idempotency-Key": requestKey },
+      });
+    },
+  });
+  opened.push({ stop: () => server.stop(true) });
+  const url = `http://127.0.0.1:${server.port}`;
+  const client = new DispatchClient(url, bearerCredential("secret"), fetch, {
+    writeRetry: pacing(),
+  });
+
+  await expect(
+    client.acceptMessageDelivery("message-1", 2, { actor, firstHandling: { key, token } })
+  ).resolves.toMatchObject({ attempt: 2, body: "Ship it.", accepted_as: "user_turn" });
+
+  expect(sent).toHaveLength(2);
+  for (const { body, ...request } of sent) {
+    expect(request).toEqual({ method: "POST", path, key });
+    expect(JSON.parse(body)).toEqual({ actor, first_handling: token });
+  }
+  expect(sent[1]?.body).toBe(sent[0]?.body);
+});
+
 /**
  * A release rolling out, as a keyed write meets it: the first request under a key is stored and
  * its answer replaced by a gateway's 502 page; the second request, whatever its key, reaches the

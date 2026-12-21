@@ -744,9 +744,8 @@ func compareOpenAPILiveRefusals(t *testing.T, client *http.Client, head, base *d
 	}
 }
 
-// proveOpenAPIIndexDocs compares the head and base v1 bodies with the same settings and mounts.
-// If the base lacks GET /api/v2/openapi, it also checks the old docs name and absence of the
-// service-desc link. Once the base serves the route, there are no old answers to check.
+// proveOpenAPIIndexDocs checks both indexes and their service-description links. A base without
+// GET /api/v2/openapi also checks the legacy guide name and the unchanged v1 discovery bytes.
 func proveOpenAPIIndexDocs(t *testing.T, head, base string) {
 	dispatchSlots.reserve(t, 2)
 	settings := map[string]string{"DISPATCH_IDENTITY": "cookie", "DISPATCH_SERVER_URL": devSignInOrigin}
@@ -778,5 +777,12 @@ func proveOpenAPIIndexDocs(t *testing.T, head, base string) {
 		answer.require(t, http.StatusOK, "")
 		openAPILiveNoLink(t, answer)
 	}
-	openAPILiveBodies(t, "head and base GET /api/v1", v1.body, before.body)
+	var rendered bytes.Buffer
+	if err := api.WriteRouteIndex(&rendered, 1); err != nil {
+		t.Fatalf("render the head's v1 route index: %v", err)
+	}
+	openAPILiveBodies(t, "live and declared GET /api/v1 at the head", v1.body, rendered.Bytes())
+	if baseDocument.status != http.StatusOK {
+		openAPILiveBodies(t, "head and legacy GET /api/v1", v1.body, before.body)
+	}
 }

@@ -3402,9 +3402,9 @@ export class DispatchClient {
   /** `POST /api/v1/messages/{id}/deliveries/{attempt}/accept`: this session records that it took
    *  that attempt of the message as its user's own turn, and gets back the attempt with the
    *  message's stored body, which is what it injects. Dispatch allows one acceptance per message,
-   *  of a person's own direct Send or Aside to this session (no issue, no broadcast), of its
-   *  latest attempt, which a person asked for within the last minute and which did not fail; any
-   *  refusal throws a `DispatchServiceError` naming the check. Optional timing is only for logs.
+   *  of a person's own direct Send or Aside to this session, on its latest nonfailed attempt.
+   *  An older attempt needs proof from the listener that the session is handling it for the
+   *  first time. Optional timing is only for logs. A refusal throws a `DispatchServiceError`.
    *  If `beforeFirstSend` throws after the credential is ready, no POST is sent. Once the POST
    *  starts, its keyed retries proceed. */
   async acceptMessageDelivery(
