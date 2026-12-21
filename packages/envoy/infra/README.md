@@ -5365,10 +5365,17 @@ Any other setting value is a usage error.
 A value containing an nkey seed is refused without printing the value.
 
 `--admit-wait <duration>` defaults to `0`.
+It is one bound, counted from the command's start, that covers the wait for admission and `apply`'s wait for a refused grant together.
 On an authorization refusal, the command logs the refusal and its time.
-With a positive wait, it retries every 10 seconds until admission or the wait expires.
+With a positive wait, it retries every 10 seconds until admission or the bound.
 At the bound it exits with the last refusal.
-Any other connection error ends the command immediately, and cancellation ends an admission wait.
+Any other connection error ends the command immediately, and cancellation ends either wait.
+
+The auth service answers each connection with the topology identity's grant at that moment, and a connection keeps that grant.
+When the hub refuses a request or a subscription of `apply` that the grant lacks, as it does until the broker grants the identity a new row's calls, `apply` logs `<time> refused: <subject>` and closes the connection.
+With a positive wait, it connects again 10 seconds later, which takes the grant the auth service answers then, and applies again from the first row, until a run is taken or the bound passes.
+At the bound it exits 1 with `grant wait of <bound> ended; last refused subject: <subject>`, and prints each change the attempts made, once.
+With `0`, `apply` exits 1 at the first refused request or subscription, and `check` does so whatever the bound.
 
 `--placement-wait <duration>` bounds `apply`'s wait on those answers, from its first such answer, and defaults to `0`, no bound of its own, unlike `--admit-wait`'s `0`.
 With no bound, a member that stays down, or a hub that stays without a leader, holds `apply` until the command gets SIGINT or SIGTERM, so a caller that sets none needs a deadline of its own, such as a Kubernetes Job's `activeDeadlineSeconds`, which sends the command SIGTERM.
