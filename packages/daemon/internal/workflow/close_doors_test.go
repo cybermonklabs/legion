@@ -162,7 +162,7 @@ func TestAnArchitectsDoneOnAMergedChildIsSetBack(t *testing.T) {
 	}
 	onChild, onRoot := noticesOfKind(t, rig.pool, waitChild, "close-waits"), noticesOfKind(t, rig.pool, waitRoot, "close-waits")
 	if len(onChild) != 0 || len(onRoot) != 1 {
-		t.Fatalf("close-waits notices on %s = %+v and on %s = %+v, want only the set-back on %s, whose architect wrote the done",
+		t.Fatalf("close-waits notices on %s = %+v and on %s = %+v, want only the set-back on the writer's issue",
 			waitChild, onChild, waitRoot, onRoot)
 	}
 }
