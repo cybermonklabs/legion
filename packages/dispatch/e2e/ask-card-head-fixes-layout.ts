@@ -17,6 +17,7 @@ import { drawer, peekTrigger } from "./inbox-drawer";
 import { inboxPane, readingView, selectRow } from "./inbox-pane";
 import { READING_PANE_WIDTH } from "./reading-pane";
 import { stubbed } from "./stub/stub-test";
+import { test as live } from "./test";
 
 const writer = {
   actor: { id: "e2e-card-head-layout", kind: "session" as const },
@@ -316,7 +317,8 @@ async function readKindOnce(
   surface: Surface,
   seed: Seed,
   word: string,
-  width: number
+  width: number,
+  editorConnected = false
 ): Promise<void> {
   const named = `row 13 ${word} on ${surface} at ${width}px`;
   const current = await openSurface(page, seed, surface, width);
@@ -361,19 +363,6 @@ async function readKindOnce(
       ).toHaveCount(0);
     }
   }
-  const first = await box(line, `${named}: byline`);
-  const editorQuestion = word === "Decision" && surface === "inbox";
-  const blockContent = `[data-dispatch-ask-block="${BLOCK}"] > [data-proof-block-content]`;
-  const questionSelector = editorQuestion
-    ? `${blockContent} > p:first-child`
-    : "[data-ask-question]";
-  const questionPart = current.locator(questionSelector).first();
-  const question = await box(questionPart, `${named}: question`);
-  if (editorQuestion) {
-    await expect(questionPart, `${named}: the editor draws the decision's question`).toHaveText(
-      "Which image should the mirror use?"
-    );
-  }
   const mark = await box(kind, `${named}: kind`);
   const hbox = await box(h, `${named}: head`);
   const rightPadding = await h.evaluate(
@@ -387,6 +376,20 @@ async function readKindOnce(
   expect(mark.y + mark.height, `${named}: mark is on the top line`).toBeLessThanOrEqual(
     hbox.y + 44 + 1
   );
+  const editorQuestion = word === "Decision" && surface === "inbox";
+  // HTTP recordings cover the card head, but do not carry the editor's document socket.
+  // The live row below reads the same byline and the decision's real editor content together.
+  if (editorQuestion && !editorConnected) return;
+  const first = await box(line, `${named}: byline`);
+  const blockContent = `[data-dispatch-ask-block="${BLOCK}"] > [data-proof-block-content]`;
+  const questionSelector = editorQuestion ? `${blockContent} > p:first-child` : "[data-ask-question]";
+  const questionPart = current.locator(questionSelector).first();
+  const question = await box(questionPart, `${named}: question`);
+  if (editorQuestion) {
+    await expect(questionPart, `${named}: the editor draws the decision's question`).toHaveText(
+      "Which image should the mirror use?"
+    );
+  }
   expect(first.y + first.height, `${named}: byline above question`).toBeLessThanOrEqual(
     question.y + 1
   );
@@ -399,6 +402,19 @@ async function readKindOnce(
     Math.abs(left - (await contentEdges(current, questionSelector)).question),
     `${named}: question starts at its content edge`
   ).toBeLessThanOrEqual(1);
+}
+
+export function registerCardHeadLiveLayout(): void {
+  // SLOW(>=2s): opens the synchronized decision editor at three widths.
+  live("row 13: the Inbox decision draws the byline above the live editor's question @phone", async ({
+    page,
+  }) => {
+    live.setTimeout(240_000);
+    const scene = await seedLayout();
+    for (const width of WIDTHS) {
+      await readKindOnce(page, "inbox", scene.block, "Decision", width, true);
+    }
+  });
 }
 export function registerCardHeadLayoutStub(): void {
   test.use({ screenshot: "off" });

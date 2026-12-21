@@ -9,6 +9,7 @@ import {
   withOpenedAsk,
 } from "./api";
 import { keptRewrite, rewriteRule, seedProject, seedSurface } from "./ask-card";
+import { registerCardHeadLiveLayout } from "./ask-card-head-fixes-layout";
 import { HEAD_WIDTHS, openCardHead, STUB_HEAD_SURFACES } from "./ask-card-head-surfaces";
 import { setModelRules } from "./fake-model-helpers";
 import { drawer } from "./inbox-drawer";
@@ -21,6 +22,7 @@ const agent = {
   as: "agent" as const,
 };
 test.use({ screenshot: "off" });
+registerCardHeadLiveLayout();
 
 async function inboxCard(page: Page, id: string, rowId = id): Promise<Locator> {
   await page.goto("/?assignee=everyone");
