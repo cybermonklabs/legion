@@ -193,7 +193,7 @@ func readMergeCandidates(ctx context.Context, cfg config.Config, project string,
 		Tokens:    appauth.New(apps, appauth.Options{BaseURL: flags.githubAPI}),
 		GitHubAPI: flags.githubAPI,
 		Pool:      pool,
-		Engine:    workflow.New(daemon.ProjectRecords(project), workflow.Config{Project: project, RepositoryRenames: cfg.RepositoryRenames}, nil),
+		Engine:    workflow.New(daemon.ProjectRecords(project), workflow.Config{Project: project, RepositoryRenames: cfg.RepositoryRenames}, nil, daemon.CensusCore(pool)),
 		Now:       mergeHistoryNow,
 		MaxGets:   flags.maxGets,
 		Save: func(progress daemon.CensusProgress) error {

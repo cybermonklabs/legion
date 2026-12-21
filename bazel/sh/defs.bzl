@@ -418,7 +418,8 @@ def harness_test(name, src, data = [], checkout = False, parts = None, deadline_
 
 def service_runner_test(name, runner, args, data, env, tags, deadline, services, caller, cacheable = False, inner_tags = [], **kwargs):
     """The shell script runner, with args, under a rules_itest service_test that starts services
-    (bazel/go/services.bzl): harness_test's service owners and bazel/bun/defs.bzl's bun_test's.
+    (bazel/go/services.bzl): harness_test's service owners, bazel/bun/defs.bzl's bun_test's and
+    packages/envoy/scripts/defs.bzl's dispatch_build_test's.
 
     The manual `<name>_inner` sh_test, tagged ci-service-inner and inner_tags (a tag a graph check
     reads off every test whose src is runner), holds the runner and data. The
@@ -466,6 +467,10 @@ def service_runner_test(name, runner, args, data, env, tags, deadline, services,
             **run_attrs
         )
 
+def step_args(command, directory = "."):
+    """checkout.sh's args for a step: command run from directory, each word quoted (step_test)."""
+    return ["--in", directory, "--"] + [shell.quote(word) for word in command]
+
 def step_test(name, command, directory = ".", data = [], tags = [], deadline = None, cacheable = False, **kwargs):
     """A job's step, run from the checkout outside the sandbox.
 
@@ -491,7 +496,7 @@ def step_test(name, command, directory = ".", data = [], tags = [], deadline = N
         src = "//bazel/sh:checkout.sh",
         deadline = deadline,
         data = data + ["//:bazel_pins"],
-        args = ["--in", directory, "--"] + [shell.quote(word) for word in command],
+        args = step_args(command, directory),
         env = kwargs.pop("env", {}),
         env_inherit = job_url_inherit(kwargs.pop("env_inherit", None), test_tags(tags, cacheable = cacheable)),
         tags = tags,

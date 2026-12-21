@@ -8,7 +8,7 @@ tags:
   - implementer
   - legion-state
 date: 2026-10-11
-status: active
+status: superseded in part by INFRA-3570's one-call completion — a worker no longer writes its handoff with `dispatch handoff-write` or names a record: `handoff_complete` carries the report and the daemon writes the record (no `handoffId`/`handoffVersion`, no `LastHandoff`, no `HANDOFF_NOT_NEW`); no reply line `WAITING` holds a reminder, a worker calls `declare_wait`; and a review carries no footer, the reviewer submits through `submit_review`
 module: skills/legion-worker
 related_issues:
   - "LEGION-663"

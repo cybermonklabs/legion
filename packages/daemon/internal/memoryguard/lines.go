@@ -40,7 +40,7 @@ import (
 // the reading at the mark read that process's smaps (rereadHeld, startedSince, readOn), and for
 // every other kill the reading it is sent at. The line's reading is always the one the kill is sent
 // at. Its rule and sizes, which come before the executable so that the name stays last, say why
-// that process was first (INFRA-3531 R3 of spec version 31): rule is the tier of the order of ends
+// that process was first (INFRA-3531 R3 of spec version 31): rule is the measure of the order of ends
 // that put it first, or the urgent rule for a process ended beside the first at a reading at or
 // above the urgent share, one that grew over the window or, where the decision holds a process that
 // is not new to the stay, one of the sets the urgent rule ends for the stay, grown since the stay's
@@ -63,7 +63,7 @@ import (
 // not count (INFRA-3531 R1 of spec version 33): for a fork that runs its parent's executable with
 // its parent's arguments, its parent being one the guard has read in this stay, its parent's size
 // at the guard's latest read of the parent, or its own size where that is less, so that size less
-// less_parent is the size it ranked by where a tier ranks by size (candidate.lessParent); 0 for
+// less_parent is the size it ranked by where the order ranks it by size (candidate.lessParent); 0 for
 // every other process and for a process the guest kernel killed. The line's size is always the
 // process's own. An agent's ended line is still one stopped process to a reader that counts each
 // line matching `^launcher: memory guard: ended pid=[0-9]+ role=[^ ]+ `, as agent-infra's
@@ -85,7 +85,7 @@ import (
 // stay that the reads before it did not reach, up to one interval from the reading (readOn, spec
 // version 43): in the replay of `4g-t4latepool-r3` each of its six kills says `new_read=6:6`. So
 // `new_read=3:0` reads that the mark read three processes new to the stay, each a fork whose
-// parent's size covers its own, and the tiers below the new decided, and `new_read=0:0` that it
+// parent's size covers its own, and growth since the stay's first kill or size decided, and `new_read=0:0` that it
 // read none. It is `-` where the kill was decided on no read at the mark: a first kill on the
 // band's held reads alone, one of them having grown by them, below the urgent share, every kill on
 // a reading's own assessment (act), every kill after a kill of the rise among them, and a process
@@ -135,6 +135,17 @@ import (
 // The fields after limit are processesTail, which the guest watch's guestProcessesLine writes after
 // its own prefix and its own trigger, window, at, reading and limit, from the same fields of its
 // processes (processesFieldsOf), so a reader reads either line by one rule.
+//
+// The scanLine follows each processesLine a finished scan wrote, the loop's next line after it
+// (takeScan), with that scan's trigger and at, so a reader joins the two by them: elapsed is how
+// long the scan took by the guard's clock, from its goroutine's start to its end, the listing, the
+// classifier and every process's smaps and descriptors among it, protected processes included, as
+// a Go duration rounded to the millisecond. It follows the processesLine in the guard's own lines;
+// in the container's log another writer's line, the census's or a role's, can come between the
+// two. It is a line of its own rather than a field of the processesLine so that a reader of that
+// line, which reads its fields in their order and its list to the line's end, reads it as before
+// (dispatch://INFRA-9324). The processesLine no scan wrote, an hour's in which no hour scan
+// finished (closeWindow), has none. The controller pod's guard writes it as an issue pod's does.
 const (
 	linePrefix     = "launcher: memory guard: "
 	startedLine    = linePrefix + "started act_percent=%d floor_percent=%d wait=%s interval=%s limit=%d reading=%d"
@@ -150,6 +161,37 @@ const (
 	killFailedLine = linePrefix + "kill failed pid=%d reason=%v"
 	processesLine  = linePrefix + "processes trigger=%s window=%s at=%s reading=%d limit=%d" + processesTail
 	processesTail  = " named=%d rest_count=%d rest_bytes=%d unread=%d left_out=%d no_role=%s roles=%s processes=%s"
+	scanLine       = linePrefix + "scan trigger=%s at=%s elapsed=%s"
+)
+
+// The census's lines (Census), each behind linePrefix with `key=value` fields as the guard's own
+// are, the root's name last and quoted. censusLine is one role at one census: window, the start of
+// the UTC hour of the census; at, the census's start by its clock; role, the classifier's, and `-`
+// for the processes of no role, and no_role, `yes` for those and `no` for every role, so a role
+// named `none` or `-` and no role never share a series, as the processesLine's no_role and roles
+// keep them apart; count, how many processes of the role the census listed, protected ones among
+// them; largest_tree, how many processes the role's largest command tree holds (commandTrees), 0
+// where the role has none; previous_count and previous_largest_tree, the role's highest count and
+// largest tree at its censuses of the hour before this one, `-` at its first census of the hour;
+// elapsed, how long this census took, from its start to the end of its counting, and
+// hour_max_elapsed, the longest a census of the hour has taken so far, this one included, a
+// running maximum and not the hour's final one, each a Go duration rounded to the millisecond;
+// dropped, how many censusLines, the rows of the roles alone, the census dropped since the last one
+// it queued for its writer, because the queue was full; and root_pid and root, the largest tree's
+// root by its pid and its name (processName), 0 and "" where the role has no tree. A census writes
+// it for a role at the role's first census of the hour and at each census where the role's count or
+// its largest tree passes the hour's high, and for every role at a census that took longer than its
+// rest of censusEvery, so a role whose processes hold or fall writes nothing while the censuses
+// keep their time. censusUnreadLine is a census that could not list the processes, queued once
+// until a listing reads again and tried again at the next failed listing where the queue was full,
+// and censusOffLine a census that panicked, after which the census takes no other, queued where
+// the queue has room within censusWriterWait. Both are best-effort: a writer held in a write can
+// keep the queue full, and then they are lost.
+const (
+	censusLine = linePrefix + `census window=%s at=%s role=%s no_role=%s count=%d largest_tree=%d previous_count=%s previous_largest_tree=%s` +
+		` elapsed=%s hour_max_elapsed=%s dropped=%d root_pid=%d root="%s"`
+	censusUnreadLine = linePrefix + "census unread reason=%v"
+	censusOffLine    = linePrefix + "census off reason=%s"
 )
 
 // The processesLine's trigger, what started its scan: triggerHour, a new high of the hour 1% of the
@@ -279,20 +321,23 @@ const (
 	reasonNothingToEnd = "nothing to end"
 )
 
-// The ended line's rule, the tier of the order of ends (rank) that put the ended process first:
+// The ended line's rule, the measure of the order of ends (rank) that put the ended process first:
 // ruleGrew, it grew over growthWindow by growthNoise or more, the most of those that did; ruleNew,
-// none grew so, and it is the largest of the processes new to this stay in the band, read at most
-// once at the readings of the stay before the one decided on (candidate.newToStay), that hold
-// memory of their own: a fork whose parent's size covers its own ranks at nothing and is in the
-// tiers below, and its line names the one that put it first (candidate.inNewTier, INFRA-3531 R1 of
-// spec version 34); ruleGrewSinceKill, none grew or is new, and it grew the most since the first
-// kill of this stay in the band, a stay that a dip below the mark in the band does not end (spec
-// versions 34 and 37; candidate.sinceFirstKill); ruleLargest, none of these applies and it is the
-// largest. ruleUrgent is a process ended beside the first at a reading at or above the urgent
-// share, the mark plus half the distance from the mark to the limit, where the guard ends every
-// process the urgent rule ends (urgentEnds): each that grew over the window and, where the decision
-// holds a process that is not new to the stay, each of the sets of the stay (endsInStay), each with
-// its line, the first naming its own tier, or the warm-up rule for each of a warm-up set's batch
+// none grew so, and it added the most memory during this stay in the band as a process new to the
+// stay, read at most once at the readings of the stay before the one decided on
+// (candidate.newToStay), that holds memory of its own, by its rank size: a fork whose parent's size
+// covers its own ranks at nothing and does not count as new, and its line names the measure that
+// put it first (candidate.inNewTier, INFRA-3531 R1 of spec version 34); ruleGrewSinceKill, none
+// grew so, and it added the most memory during the stay as a process the stay read before, by its
+// growth since the first kill of this stay in the band, a stay that a dip below the mark in the
+// band does not end (spec versions 34 and 37; candidate.sinceFirstKill), the two ranked together by
+// what each added (candidate.addedInStay; dispatch://INFRA-9312, the owner's proxy's decision of
+// 2026-12-19 11:39Z); ruleLargest, none of these applies and it is the largest. ruleUrgent is a
+// process ended beside the first at a reading at or above the urgent share, the mark plus half the
+// distance from the mark to the limit, where the guard ends every process the urgent rule ends
+// (urgentEnds): each that grew over the window and, where the decision holds a process that is not
+// new to the stay, each of the sets of the stay (endsInStay), each with its line, the first naming
+// its own measure, or the warm-up rule for each of a warm-up set's batch
 // that went first (ruleWarmUp), and each other this rule (endUrgent, INFRA-3531 R1 of
 // spec versions 39, 41, 42 and 46, the last by INFRA-3368's architect's decisions of
 // 2026-11-20T13:55Z, 14:00Z, 14:05Z and 14:58Z; `4g-latepool-4tpqx`, and `4g-r15latepool-r206`),
@@ -301,12 +346,12 @@ const (
 // the guard also ends by this rule, as it reads them again before the full read, the processes it
 // read at the reading before that grew since that kill, and after the first of those kills each
 // process it reads that the urgent rule ends (urgentEnds), but the first of its kills, whose line
-// names its own tier (endKnown, spec versions 43 and 46; the tester's run r17 at 41d4f45b). And
+// names its own rule of the order (endKnown, spec versions 43 and 46; the tester's run r17 at 41d4f45b). And
 // where, at such a reading, those sets are the one reason to act, the first kill goes to the first
 // process in the order that the urgent rule ends at that reading, one that grew over the window or
 // one of those sets, and not to a process the rule does not end, as a pool's parent flat since
 // before the stay's first kill; its line names this rule only where the order put such a process
-// before it, and its own tier otherwise (urgentFirst, spec version 46). Where every process is new
+// before it, and its own rule of the order otherwise (urgentFirst, spec version 46). Where every process is new
 // to the stay, it ends the window's growers alone beside the first.
 // ruleAgent is a role's agent, the Oh My Pi process its shim started, that an issue pod's guard
 // ended where it would otherwise give the rise up: where the processes it may end held less than
