@@ -27,6 +27,7 @@ func (b *builder) readCensus(n *node) {
 		n.census = append(n.census, censusSite{at: b.pos(at), kind: kind, name: name})
 	}
 	compared := comparedIdents(n.body, info, b.calledFunction)
+	asTargets := map[*ast.UnaryExpr]bool{}
 	ast.Inspect(n.body, func(visited ast.Node) bool {
 		switch x := visited.(type) {
 		case *ast.FuncLit:
@@ -35,6 +36,16 @@ func (b *builder) readCensus(n *node) {
 			if x.Type != nil {
 				if name := errorTypeName(info.TypeOf(x.Type)); name != "" {
 					add(x.Pos(), ErrorLiteral, name)
+				}
+			}
+		case *ast.UnaryExpr:
+			// The address of a local of a named error type is a value of that type made here, as a
+			// literal of it is (Sink reads it so); errors.As's target is only written.
+			if ident, ok := ast.Unparen(x.X).(*ast.Ident); ok && x.Op == token.AND && !asTargets[x] {
+				if variable, ok := info.Uses[ident].(*types.Var); ok && !packageLevel(variable) {
+					if name := errorTypeName(info.TypeOf(x)); name != "" {
+						add(x.Pos(), ErrorLiteral, name)
+					}
 				}
 			}
 		case *ast.Ident:
@@ -49,6 +60,13 @@ func (b *builder) readCensus(n *node) {
 				add(x.Pos(), ErrorVar, objectName(variable))
 			}
 		case *ast.CallExpr:
+			if called := b.calledFunction(x); called != nil && called.Pkg() != nil && called.Pkg().Path() == "errors" && called.Name() == "As" {
+				for _, argument := range x.Args {
+					if target, ok := ast.Unparen(argument).(*ast.UnaryExpr); ok {
+						asTargets[target] = true
+					}
+				}
+			}
 			b.readCensusCall(x, add)
 		}
 		return true

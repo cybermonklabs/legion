@@ -117,13 +117,17 @@ const (
 
 // Read is how a value is read (ReadKind), as the summary keeps it: Name is Strings[Name], and
 // Call, for a ReadResult of an error or a code and for a ReadCallback, the index + 1 in Calls of
-// its call. Result is the result a ReadParamCall or a ReadCallback reads, and Ended marks a value
-// whose pgx.ErrNoRows the body tests with errors.Is and leaves on every path to it.
+// its call; In, for a ReadResult whose call a function literal the reading function holds makes
+// (a value the literal assigns to a variable of the reading function), the index + 1 in
+// Functions of that literal, whose Calls Call indexes. Result is the result a ReadParamCall or a
+// ReadCallback reads, and Ended marks a value whose pgx.ErrNoRows the body tests with errors.Is
+// and leaves on every path to it.
 type Read struct {
 	Kind     ReadKind
 	Value    int
 	Name     int
 	Call     int
+	In       int
 	Result   int
 	Variadic int
 	Ended    bool
@@ -138,7 +142,8 @@ type Returned struct {
 
 // Origin is a Read as the syntax gives it: Name is the name itself, Call the call a ReadResult
 // reads a result of, At, for a ReadNotFound, the read's call, Expr a ReadFunc's function
-// expression, and Var the variable of a ReadCapture or a ReadStored.
+// expression, and Var the variable of a ReadCapture or a ReadStored, or the field of a ReadUnread
+// that reads an error off a field.
 type Origin struct {
 	Kind     ReadKind
 	Value    int
@@ -369,6 +374,32 @@ func (s *Sink) FuncOrigins(expression ast.Expr) []Origin {
 	return s.values(expression, readsFunc, map[*types.Var]bool{})
 }
 
+// Spread is the call whose results c, a call of the body, passes as its arguments (f(g())), nil
+// for any other call.
+func (s *Sink) Spread(c *ast.CallExpr) *ast.CallExpr {
+	if len(c.Args) != 1 {
+		return nil
+	}
+	inner, ok := ast.Unparen(c.Args[0]).(*ast.CallExpr)
+	if !ok {
+		return nil
+	}
+	if _, tuple := s.info.TypeOf(inner).(*types.Tuple); !tuple {
+		return nil
+	}
+	return inner
+}
+
+// ResultOrigins is where result index of c, a call of the body, comes from, as the error or the
+// code it is.
+func (s *Sink) ResultOrigins(c *ast.CallExpr, index int) []Origin {
+	as := readsError
+	if tuple, ok := s.info.TypeOf(c).(*types.Tuple); ok && index < tuple.Len() && isCode(tuple.At(index).Type()) {
+		as = readsCode
+	}
+	return []Origin{s.result(c, index, as, map[*types.Var]bool{})}
+}
+
 // Returns is where each result of the function that is an error or a code comes from at each of
 // the body's returns, but its function literals'.
 func (s *Sink) Returns() []Returns {
@@ -557,10 +588,15 @@ func (s *Sink) values(expression ast.Expr, as valueKind, seen map[*types.Var]boo
 		}
 	case *ast.SelectorExpr:
 		if selection, selected := s.info.Selections[x]; selected {
-			if field, ok := selection.Obj().(*types.Var); ok && selection.Kind() == types.FieldVal && as == readsStatus {
+			field, isField := selection.Obj().(*types.Var)
+			isField = isField && selection.Kind() == types.FieldVal
+			if isField && as == readsStatus {
 				if recv := namedName(selection.Recv()); recv != "" {
 					return []Origin{{Kind: ReadField, Name: recv + "." + field.Name()}}
 				}
+			}
+			if isField && as == readsError {
+				unread[0].Var = field
 			}
 			return unread
 		}
@@ -568,8 +604,18 @@ func (s *Sink) values(expression ast.Expr, as valueKind, seen map[*types.Var]boo
 			return s.variable(variable, x.Pos(), as, seen)
 		}
 	case *ast.UnaryExpr:
-		if literal, ok := ast.Unparen(x.X).(*ast.CompositeLit); ok && x.Op == token.AND && as == readsError {
-			return s.values(literal, as, seen)
+		if x.Op != token.AND || as != readsError {
+			break
+		}
+		switch operand := ast.Unparen(x.X).(type) {
+		case *ast.CompositeLit:
+			return s.values(operand, as, seen)
+		case *ast.Ident:
+			// The address of a variable of a named error type is a value of that type alone, whatever
+			// the variable holds.
+			if name := errorTypeName(s.info.TypeOf(x)); name != "" {
+				return []Origin{{Kind: ReadBuilt, Name: name}}
+			}
 		}
 	case *ast.CompositeLit:
 		if name := errorTypeName(s.info.TypeOf(x)); name != "" && as == readsError {
@@ -580,6 +626,9 @@ func (s *Sink) values(expression ast.Expr, as valueKind, seen map[*types.Var]boo
 			switch {
 			case as == readsError && errorTypeName(value.Type) != "":
 				return []Origin{{Kind: ReadBuilt, Name: errorTypeName(value.Type)}}
+			case as == readsError && len(x.Args) == 1 && types.IsInterface(value.Type):
+				// A conversion to an interface keeps its operand's dynamic value.
+				return s.values(x.Args[0], as, seen)
 			case as == readsStatus && len(x.Args) == 1:
 				return s.values(x.Args[0], as, seen)
 			}
@@ -2020,10 +2069,11 @@ func (s *Sink) assignmentsOf(variable *types.Var) *assignments {
 }
 
 // readLocals reads each value the body gives each variable in its own statements, an assignment
-// or a declaration, a func value a comma-ok index of a map gives as that element among them; and
-// marks unread each it gives one the census cannot follow: a range's key or value, an increment,
-// an assignment that computes, an address taken, and any assignment in a function literal the
-// body declares.
+// or a declaration, a func value a comma-ok index of a map gives as that element among them, an
+// assignment a function literal of the body makes to a variable the literal does not declare, and
+// the error errors.As reads a variable's value from; and marks unread each it gives one the census
+// cannot follow: a range's key or value, an increment, an assignment that computes, an address
+// taken but errors.As's, and a literal's declaration or range of a variable it does not declare.
 func (s *Sink) readLocals() {
 	s.locals = map[*types.Var]*assignments{}
 	held := func(expression ast.Expr) *assignments {
@@ -2053,19 +2103,30 @@ func (s *Sink) readLocals() {
 		}
 		each.unread = true
 	}
-	var visit func(root ast.Node, literal bool)
-	visit = func(root ast.Node, literal bool) {
+	// outer reports whether target names a variable declared outside lit, the function literal the
+	// statement stands in (nil for the body's own statements).
+	outer := func(target ast.Expr, lit *ast.FuncLit) bool {
+		ident, ok := ast.Unparen(target).(*ast.Ident)
+		if !ok || lit == nil {
+			return lit == nil
+		}
+		variable, _ := s.info.ObjectOf(ident).(*types.Var)
+		return variable != nil && (variable.Pos() < lit.Pos() || variable.Pos() >= lit.End())
+	}
+	asTargets := map[*ast.UnaryExpr]bool{}
+	var visit func(root ast.Node, lit *ast.FuncLit)
+	visit = func(root ast.Node, lit *ast.FuncLit) {
 		ast.Inspect(root, func(visited ast.Node) bool {
 			switch x := visited.(type) {
 			case *ast.FuncLit:
-				visit(x.Body, true)
+				visit(x.Body, x)
 				return false
 			case *ast.AssignStmt:
 				for index, target := range x.Lhs {
 					each := held(target)
 					switch {
 					case each == nil:
-					case literal || (x.Tok != token.ASSIGN && x.Tok != token.DEFINE):
+					case x.Tok != token.ASSIGN && x.Tok != token.DEFINE, x.Tok == token.DEFINE && lit != nil, !outer(target, lit):
 						each.unread = true
 					case len(x.Lhs) == len(x.Rhs):
 						each.values = append(each.values, assigned{value: x.Rhs[index]})
@@ -2078,7 +2139,7 @@ func (s *Sink) readLocals() {
 					each := held(name)
 					switch {
 					case each == nil:
-					case literal:
+					case lit != nil:
 						each.unread = true
 					case len(x.Values) == 0:
 						each.values = append(each.values, assigned{zero: true})
@@ -2097,9 +2158,9 @@ func (s *Sink) readLocals() {
 					variadic := s.variadicParam(x.X)
 					_, isFunc := s.info.TypeOf(x.Value).Underlying().(*types.Signature)
 					switch {
-					case !literal && !ok && variadic < 0 && isFunc && x.Tok == token.DEFINE:
+					case lit == nil && !ok && variadic < 0 && isFunc && x.Tok == token.DEFINE:
 						each.values = append(each.values, assigned{element: x.X})
-					case literal || !ok && variadic < 0:
+					case lit != nil || !ok && variadic < 0:
 						each.unread = true
 					case variadic >= 0:
 						each.values = append(each.values, assigned{variadic: variadic + 1})
@@ -2112,8 +2173,18 @@ func (s *Sink) readLocals() {
 				if each := held(x.X); each != nil {
 					each.unread = true
 				}
+			case *ast.CallExpr:
+				// errors.As gives its target an error of its first argument's chain.
+				if fn := calledFunc(s.info, x); fn != nil && fn.Pkg() != nil && fn.Pkg().Path() == "errors" && fn.Name() == "As" && len(x.Args) == 2 {
+					if target, ok := ast.Unparen(x.Args[1]).(*ast.UnaryExpr); ok && target.Op == token.AND {
+						if each := held(target.X); each != nil && outer(target.X, lit) {
+							asTargets[target] = true
+							each.values = append(each.values, assigned{value: x.Args[0]})
+						}
+					}
+				}
 			case *ast.UnaryExpr:
-				if x.Op == token.AND {
+				if x.Op == token.AND && !asTargets[x] {
 					if each := held(x.X); each != nil {
 						each.unread = true
 					}
@@ -2122,7 +2193,7 @@ func (s *Sink) readLocals() {
 			return true
 		})
 	}
-	visit(s.body, false)
+	visit(s.body, nil)
 }
 
 // pgxPath is the path of pgx, whose reads of one row answer pgx.ErrNoRows where no row is found.
@@ -2538,6 +2609,9 @@ func (b *builder) reads(n *node, origins []Origin) []Read {
 					read = Read{Kind: ReadResult, Value: origin.Value, Name: b.str(origin.Name), Call: c.index + 1, Ended: origin.Ended, Of: b.reads(n, origin.Of)}
 				}
 			}
+			if holder, c := b.heldCall(n, origin.Call); c != nil {
+				read = Read{Kind: ReadResult, Value: origin.Value, Name: b.str(origin.Name), Call: c.index + 1, In: holder.index + 1, Ended: origin.Ended, Of: b.reads(n, origin.Of)}
+			}
 		case origin.Kind == ReadFunc:
 			read = Read{Kind: ReadUnread, Name: b.str("function the summary keeps none of")}
 			for _, t := range b.functionValue(origin.Expr) {
@@ -2571,6 +2645,33 @@ func (b *builder) reads(n *node, origins []Origin) []Read {
 		reads[index] = read
 	}
 	return reads
+}
+
+// heldCall is expression, a call one of the function literals n holds makes, as the summary keeps
+// it, with that literal; nil where n's own body makes it, where no literal n holds makes it, and
+// where the summary keeps neither the literal nor the call.
+func (b *builder) heldCall(n *node, expression *ast.CallExpr) (*node, *call) {
+	if n.body == nil || expression.Pos() < n.body.Pos() || expression.End() > n.body.End() {
+		return nil, nil
+	}
+	for _, each := range b.nodes {
+		if each == n || !each.recorded {
+			continue
+		}
+		holder := each.within
+		for holder != nil && holder != n {
+			holder = holder.within
+		}
+		if holder == nil {
+			continue
+		}
+		for _, c := range each.calls {
+			if c.expr == expression && c.index >= 0 {
+				return each, c
+			}
+		}
+	}
+	return nil, nil
 }
 
 // capture is variable, which the function literal n captures, read in the frame of the function

@@ -274,9 +274,10 @@ func (w *walk) walk(n *node) {
 	w.enter(n)
 }
 
-// enter runs n, stopped or not, and walks what it calls. A call of a method of an interface
-// declared outside the module enters a callee only once the walk admits a type it implements the
-// method for (admits), and holds it until then.
+// enter runs n, stopped or not, and walks what it calls, the literals it holds and the functions
+// that write an error field it reads (node.writers). A call of a method of an interface declared
+// outside the module enters a callee only once the walk admits a type it implements the method for
+// (admits), and holds it until then.
 func (w *walk) enter(n *node) {
 	w.visited[n] = true
 	w.convert(w.run.c.convertedBy(n))
@@ -298,6 +299,9 @@ func (w *walk) enter(n *node) {
 	}
 	for _, literal := range n.literals {
 		w.walk(literal)
+	}
+	for _, writer := range n.writers {
+		w.walk(writer)
 	}
 }
 

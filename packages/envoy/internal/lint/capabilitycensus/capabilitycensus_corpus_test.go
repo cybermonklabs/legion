@@ -557,8 +557,8 @@ var corpusRows = []corpusRow{
 	{task: "r3-sink", kind: "sink", form: "out-param-returned", check: ckRule, tree: "sinkstore"},
 	{task: "r3-sink", kind: "sink", form: "any-field-asserted", check: ckRule, tree: "sinkstore"},
 	{task: "r3-corpus", kind: "sink", form: "code-field-written", check: ckRule, tree: "sinkstore"},
-	{task: "r3-sink", kind: "sink", form: "helper-returns-field", check: ckRule, tree: "sinkstore"},
-	{task: "r3-sink", kind: "sink", form: "captured-var-answered", check: ckRule, tree: "sinkstore"},
+	{task: "r3-sink", kind: "sink", form: "helper-returns-field", check: ckAdmitted, tree: "sinkstore"},
+	{task: "r3-sink", kind: "sink", form: "captured-var-answered", check: ckAdmitted, tree: "sinkstore"},
 	{task: "r3-sink", kind: "sink", form: "channel-receive-answered", check: ckRule, tree: "sinkstore"},
 	{task: "r3-sink", kind: "sink", form: "recovered-answered", check: ckRule, tree: "sinkstore"},
 	{task: "r3-sink", kind: "sink", form: "pointer-error-answered", check: ckRule, tree: "sinkstore"},
@@ -566,7 +566,7 @@ var corpusRows = []corpusRow{
 	{task: "r3-corpus", kind: "sink", form: "admitted-followed-to-its-rule", check: ckAdmitted, tree: "sinkstore"},
 	{task: "r3-corpus", kind: "sink", form: "admitted-wrap-w-mapped-sentinel", check: ckAdmitted, tree: "sinkstore"},
 	{task: "r3-sink", kind: "sink", form: "admitted-wrap-v-of-reached-refusal", check: ckAdmitted, tree: "sinkstore"},
-	{task: "r3-sink", kind: "sink", form: "range-literal-one-unfollowed", check: ckRule, tree: "sinkstore"},
+	{task: "r3-sink", kind: "sink", form: "range-literal-one-unfollowed", check: ckAdmitted, tree: "sinkstore"},
 	{task: "r3-sink", kind: "sink", form: "decode-over-bounded-body", check: ckRule, tree: "sinkstore"},
 	{task: "r3-sink", kind: "sink", form: "admitted-retry-of-a-closed-field-func", check: ckAdmitted, tree: "sinkstore"},
 	{task: "r3-sink", kind: "sink", form: "retry-of-a-field-func-with-an-open-write", check: ckRule, tree: "sinkstore"},
@@ -1046,7 +1046,6 @@ var corpusTables = map[string]corpusTable{
 		},
 		sites: map[string]map[string]corpusCount{
 			"api.server.handleContexts": {"": {count: 2, reason: "the corpus frame: the handler answers each of its rows' errors as the row makes it; the rows test the judge's carry or the census's reading, and this answer is no rule of theirs"}},
-			"api.server.handleDefers":   {"": {count: 1, reason: "the corpus frame: the handler answers each of its rows' errors as the row makes it; the rows test the judge's carry or the census's reading, and this answer is no rule of theirs"}},
 		},
 	},
 	"writes": {
@@ -1286,9 +1285,6 @@ var corpusTables = map[string]corpusTable{
 		resultOnly:      frameResultOnly,
 		mappings: []corpusMapping{
 			frameNoRows,
-		},
-		sites: map[string]map[string]corpusCount{
-			"api.server.handleNamed": {"": {count: 1, reason: "the corpus frame: the handler answers each of its rows' errors as the row makes it; the rows test the judge's carry or the census's reading, and this answer is no rule of theirs"}},
 		},
 	},
 }

@@ -77,6 +77,12 @@ type value struct {
 	// whose arguments its destinations take (program.Origin's Variadic), which each call that
 	// passes the row must give as inert ones; 0 for none.
 	variadic int
+	// callIn is, where call is a call of a function literal the reading function holds (a value
+	// the literal assigns to the function's variable), that literal; nil for a call of the
+	// function's own body.
+	callIn *node
+	// field is the field of package api an error is read off (program.ReadField, fields.go).
+	field *types.Var
 	// target is the function a func value names (program.ReadFunc), and frame the function whose
 	// frame a capture's values are read in (program.ReadCapture).
 	target, frame *node
@@ -156,7 +162,12 @@ func (r *reader) sinkOf(n *node) *program.Sink {
 func (r *reader) origin(n *node, o program.Origin) value {
 	v := value{kind: o.Kind, number: o.Value, result: o.Result, name: o.Name, at: o.At, ended: o.Ended, variadic: o.Variadic}
 	if o.Call != nil {
-		v.call = n.callAt(o.Call)
+		if v.call = n.callAt(o.Call); v.call == nil {
+			v.callIn, v.call = r.heldCall(n, o.Call)
+			if v.callIn != nil && !enters(n, v.callIn) {
+				return value{kind: program.ReadUnread, name: detachedCall}
+			}
+		}
 	}
 	switch o.Kind {
 	case program.ReadFunc:
@@ -171,6 +182,10 @@ func (r *reader) origin(n *node, o program.Origin) value {
 			return value{kind: program.ReadStored, name: key}
 		}
 		return value{kind: program.ReadUnread, name: "stored " + o.Var.Name()}
+	case program.ReadUnread:
+		if o.Var != nil && o.Var.IsField() {
+			return value{kind: program.ReadField, name: o.Name, field: o.Var}
+		}
 	}
 	for _, each := range o.Of {
 		v.of = append(v.of, r.origin(n, each))
@@ -201,9 +216,19 @@ func (r *reader) read(n *node, read program.Read) value {
 		return v
 	}
 	v := value{kind: read.Kind, number: read.Value, result: read.Result, name: n.fn.Package.Strings[read.Name], ended: read.Ended, variadic: read.Variadic}
-	if read.Call > 0 && read.Call <= len(n.fn.Calls) {
-		site := n.fn.Calls[read.Call-1]
-		for _, c := range n.calls {
+	holder := n
+	if read.In > 0 {
+		if holder = r.nodes[r.prog.Function(n.fn.Package, read.In)]; holder == nil || holder.fn == nil {
+			return value{kind: program.ReadUnread, name: "call of no function the census holds"}
+		}
+		if !enters(n, holder) {
+			return value{kind: program.ReadUnread, name: detachedCall}
+		}
+		v.callIn = holder
+	}
+	if read.Call > 0 && read.Call <= len(holder.fn.Calls) {
+		site := holder.fn.Calls[read.Call-1]
+		for _, c := range holder.calls {
 			if c.site == site {
 				v.call = c
 			}
@@ -216,6 +241,50 @@ func (r *reader) read(n *node, read program.Read) value {
 		return value{kind: program.ReadUnread, name: "call of no function the census holds"}
 	}
 	return r.pinned(n, v)
+}
+
+// heldCall is expression, a call one of the function literals n holds makes, with that literal;
+// nil where none makes it.
+func (r *reader) heldCall(n *node, expression *ast.CallExpr) (*node, *call) {
+	if n.body == nil || expression.Pos() < n.body.Pos() || expression.End() > n.body.End() {
+		return nil, nil
+	}
+	var holder *node
+	var found *call
+	ast.Inspect(n.body, func(visited ast.Node) bool {
+		lit, ok := visited.(*ast.FuncLit)
+		switch {
+		case found != nil:
+			return false
+		case !ok:
+			return true
+		case expression.Pos() < lit.Pos() || expression.End() > lit.End():
+			return false
+		}
+		if each := r.byLit[lit]; each != nil {
+			if c := each.callAt(expression); c != nil {
+				holder, found = each, c
+			}
+		}
+		return true
+	})
+	return holder, found
+}
+
+// detachedCall names a call of a function literal the walk does not enter with the function that
+// holds it (a literal of a go statement or of an asynchronous call). The census leaves its result
+// unread, since the walk counts no refusal that literal makes.
+const detachedCall = "call of a function literal run apart"
+
+// enters reports whether the walk enters lit with n: a literal n holds, at any depth, through
+// literals that each run where their holder does (node.literals).
+func enters(n, lit *node) bool {
+	for _, each := range n.literals {
+		if each == lit || enters(each, lit) {
+			return true
+		}
+	}
+	return false
 }
 
 // pinned is v, read in n, with a read of one row a stop of n holds read as the database's own
@@ -336,7 +405,8 @@ func (r *reader) returnsOf(n *node, index int) []value {
 
 // argument is where argument index of c, a call of n's, comes from, as the error or the code it
 // is: read from n's syntax in package api, and from the call's error arguments (Call.Errors) in
-// any other package, where the summary keeps only an error's.
+// any other package, where the summary keeps only an error's. Where c's arguments are the results
+// of one call (f(g())), argument index is that call's result index.
 func (r *reader) argument(n *node, c *call, index int) []value {
 	unread := []value{{kind: program.ReadUnread, name: "argument the census reads nothing of"}}
 	if !n.api {
@@ -353,31 +423,47 @@ func (r *reader) argument(n *node, c *call, index int) []value {
 		}
 		return values
 	}
-	if c.expr == nil || index >= len(c.expr.Args) || c.expr.Ellipsis.IsValid() && index >= len(c.expr.Args)-1 {
+	if c.expr == nil {
 		return unread
 	}
+	sink := r.sinkOf(n)
+	var origins []program.Origin
+	switch inner := sink.Spread(c.expr); {
+	case inner != nil:
+		origins = sink.ResultOrigins(inner, index)
+	case index >= len(c.expr.Args) || c.expr.Ellipsis.IsValid() && index >= len(c.expr.Args)-1:
+		return unread
+	default:
+		origins = sink.Origins(c.expr.Args[index])
+	}
 	var values []value
-	for _, origin := range r.sinkOf(n).Origins(c.expr.Args[index]) {
+	for _, origin := range origins {
 		values = append(values, r.origin(n, origin))
 	}
 	return values
 }
 
 // followKey is a call followed into, or a function a func value names, and the result it is
-// followed for.
+// followed for; or a field followed into its writes.
 type followKey struct {
 	call   *call
 	fn     *node
 	result int
+	field  *types.Var
 }
 
 // follow is each origin v, read in n, comes from, followed into each static call of the module it
 // is a result of: each of the callee's returns, a parameter of the callee read at the call
 // (mapAt). The follow ends at a walk stop, whose list holds what it returns, and runs on through a
 // route stop with the routes it is stopped on cut. A call followed again along the same path adds
-// nothing. A function a pgx collector calls back is followed into its returns (passedReturns).
+// nothing. A function a pgx collector calls back is followed into its returns (passedReturns). An
+// error read off a field is followed into the values the field is written with (fieldLeaves).
 func (r *reader) follow(n *node, v value, seen map[followKey]bool) []value {
 	switch v.kind {
+	case program.ReadField:
+		if v.field != nil {
+			return r.fieldLeaves(n, v, seen)
+		}
 	case program.ReadEither:
 		var leaves []value
 		for _, each := range v.of {
@@ -422,7 +508,7 @@ func (r *reader) follow(n *node, v value, seen map[followKey]bool) []value {
 			for _, leaf := range r.returnLeaves(callee, v.number) {
 				leaf.ended, leaf.cut = leaf.ended || v.ended, unionRoutes(leaf.cut, cut)
 				if leaf.forwarding() {
-					leaves = append(leaves, r.mapAt(n, v.call, leaf, seen)...)
+					leaves = append(leaves, r.mapHeld(n, v, leaf, seen)...)
 					continue
 				}
 				leaves = append(leaves, r.endLeaf(leaf))
@@ -431,6 +517,24 @@ func (r *reader) follow(n *node, v value, seen map[followKey]bool) []value {
 		return leaves
 	}
 	return []value{r.endLeaf(r.leaf(n, v))}
+}
+
+// mapHeld is mapAt at v's call, a call of n's body or of a function literal n holds. Package api's
+// arguments are read off the syntax in n's own sink, where a parameter of the literal reads as
+// unread. Another package's summary reads them in the literal's frame, so a value a parameter of
+// the literal brings is unread there: the census does not see what calls the literal.
+func (r *reader) mapHeld(n *node, v value, leaf value, seen map[followKey]bool) []value {
+	if v.callIn == nil || n.api {
+		return r.mapAt(n, v.call, leaf, seen)
+	}
+	var leaves []value
+	for _, got := range r.mapAt(v.callIn, v.call, leaf, seen) {
+		if got.forwarding() {
+			got = value{kind: program.ReadUnread, name: "parameter of a function literal", in: v.callIn, cut: got.cut}
+		}
+		leaves = append(leaves, got)
+	}
+	return leaves
 }
 
 // leaf is v as a leaf of n.

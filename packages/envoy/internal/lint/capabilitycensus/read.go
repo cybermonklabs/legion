@@ -154,7 +154,10 @@ type node struct {
 	paramTypes []types.Type
 	calls      []*call
 	literals   []*node
-	refusals   []made
+	// writers are the functions that write an error field n's own body reads, which a walk enters
+	// with n, as it enters what a stored func value is written with (fields.go).
+	writers  []*node
+	refusals []made
 	// inherits marks a constructor (a refusal returned on every path) or a fixed writer: the
 	// function that calls one makes its refusal, and it decides nothing itself.
 	inherits bool
@@ -250,6 +253,10 @@ type reader struct {
 	mappedVars   map[string][]code
 	refusalVars  map[string][]code
 	errorWriters []string
+	// fieldWrites are each write package api makes of an error field of its own struct types, and
+	// fieldOpen the fields it writes in a form the census does not read (fields.go).
+	fieldWrites map[*types.Var][]fieldWrite
+	fieldOpen   map[*types.Var]bool
 	// tests are the tests of an error each function's own body makes, as callerTests reads them.
 	tests    map[*node][]callerTest
 	problems []finding
@@ -388,6 +395,7 @@ func newReader(pass *analysis.Pass, prog *program.Program, files []*ast.File, ta
 		}
 	}
 	r.declare(files)
+	r.readFieldWrites(files)
 	r.readCodes()
 	r.readErrorWriters(files)
 	for _, n := range r.all {
@@ -1548,6 +1556,10 @@ func (r *reader) madeIn(n *node, root ast.Node) []made {
 			excluded[e] = true
 		case *ast.SelectorExpr:
 			excluded[e.Sel] = true
+		case *ast.UnaryExpr:
+			if ident, ok := ast.Unparen(e.X).(*ast.Ident); ok {
+				excluded[ident] = true
+			}
 		}
 	}
 	ast.Inspect(root, func(visited ast.Node) bool {
@@ -1598,6 +1610,20 @@ func (r *reader) madeIn(n *node, root ast.Node) []made {
 		case *ast.CompositeLit:
 			if ref, ok := r.literalRefusal(n, x); ok {
 				record(x.Pos(), ref)
+			}
+		case *ast.UnaryExpr:
+			// The address of a local of an error type is a value of that type made here, as program.Sink
+			// reads it: a mapped type's refusal, and an apiError copy's code is one the census cannot read.
+			if ident, ok := ast.Unparen(x.X).(*ast.Ident); ok && x.Op == token.AND && !excluded[ident] {
+				if variable, ok := info.Uses[ident].(*types.Var); ok && !packageLevel(variable) {
+					if named := namedOf(variable.Type()); named != nil && types.Identical(variable.Type(), named) {
+						if codes, mapped := r.mappedTypes[objectKey(named.Obj())]; mapped {
+							record(x.Pos(), codeRef{codes: codes, param: -1})
+						} else if objectKey(named.Obj()) == apiErrorName {
+							record(x.Pos(), codeRef{codes: []code{unreadable}, param: -1})
+						}
+					}
+				}
 			}
 		case *ast.Ident:
 			if variable, ok := info.Uses[x].(*types.Var); ok && !excluded[x] {

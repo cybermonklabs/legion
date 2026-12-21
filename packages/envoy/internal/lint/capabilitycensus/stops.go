@@ -710,17 +710,146 @@ const targetReason = "the resolution of a path target, which judgeStep reads thr
 // unreadOrigins are the kinds of the unread origins the site stops of a code the census cannot
 // read hold (Census.Origins), each with why an origin of the kind carries no mapped error.
 var unreadOrigins = map[string]string{
+	"built github.com/sjawhar/envoy/internal/dispatch/docs.UndecodableAskError": "an ask value that did not decode (ScanAsk, api's scanAskRead), " +
+		"wrapping encoding/json's error of a model type, model.DecodeAnchor's or asks.ReadNodeAnswer's (asks.ErrNodeAnswerUnreadable over json and " +
+		"time errors): model imports only oauthwire, contracts, text and fold, and its UnmarshalJSON methods answer json's errors or fmt.Errorf " +
+		"texts, so writeHandlerError maps none of them",
+	"built github.com/sjawhar/envoy/internal/dispatch/envoy.accountTokenError":   envoyReason,
+	"built github.com/sjawhar/envoy/internal/dispatch/envoy.lookupNotFoundError": envoyReason,
+	"built github.com/sjawhar/envoy/internal/dispatch/envoy.unreachableError":    envoyReason,
+	"built github.com/sjawhar/envoy/internal/dispatch/githubapp.noAnswerError":   githubappReason,
+	"built github.com/sjawhar/envoy/internal/dispatch/githubapp.shownError":      githubappReason,
+	"built github.com/sjawhar/envoy/internal/dispatch/pmdoc.KeptBlocksDoNotFitError": "pmdoc.ErrKeptBlocksDoNotFit beside keptBreak's ErrSchema " +
+		"refusal or Validate's (ErrSchema refusals, unknownElementError and a time.ParseError under ErrSchema): " + pmdocMapped,
+	"built github.com/sjawhar/envoy/internal/dispatch/pmdoc.MoveDoesNotFitError": "a move's rule break, whose Unwrap is pmdoc.ErrSchema alone and " +
+		"whose embedded RuleBreak and OuterBlock are data: " + pmdocMapped,
+	"built github.com/sjawhar/envoy/internal/dispatch/pmdoc.unknownElementError": "pmdoc.ErrUnknownElement over the refusal its callers build, each " +
+		"an ErrSchema-wrapped or plain fmt.Errorf text (manifest.go formats the tree's other refusal with %v): " + pmdocMapped,
+	"built net/url.Error": githubappReason,
+	"call anchor.event": "the event builder anchorRefreshEvent returns: its own, which answers the event it built and nil, or the builder of a " +
+		"pending row's Event, which api's commentAnchorRefreshEvent alone sets and whose builder answers nil",
+	"call apply": "the apply queueAskDetails or queueAskReadDetails returns: backlinkCountStatement's refusal of a node kind with no counting arms " +
+		"and missingAskOpenedEvent's, fmt.Errorf texts that writeHandlerError maps none of",
+	"call context.Context.Err": "context.Canceled or context.DeadlineExceeded: no context of the standard library answers another, nor does the " +
+		"one context type of the module with an Err of its own, clocktest's deadlineContext, a test package no production package imports, and " +
+		"writeHandlerError maps neither",
+	"call crypto/rsa.SignPKCS1v15": "crypto/rsa's own errors of a signature by the private key githubappjwt's keySigner holds, a function of the " +
+		"standard library that runs no code of the module, which writeHandlerError maps none of",
+	"call encoding/json.Decoder.Decode": "a json.Decoder over a bytes.Reader or a strings.Reader (replaceFieldsRefusal, interactionFrames), which " +
+		"answer no error but io.EOF, into api's jsonMember, whose UnmarshalJSON answers nil, or model.GraphFrame, which has none: encoding/json's " +
+		"own errors, which writeHandlerError maps none of",
+	"call encoding/json.Unmarshal": "encoding/json's own errors and what an UnmarshalJSON method of the destination's types returns: the module's " +
+		"return encoding/json's errors or fmt.Errorf texts with no %w, so writeHandlerError maps none of them",
+	"call encoding/json/jsontext.Decoder.ReadToken": jsontextReason,
+	"call encoding/json/jsontext.Decoder.SkipValue": jsontextReason,
 	"call encoding/json.Marshal": "json.Marshal's own errors (an unsupported type or value, a RawMessage that is no JSON) and, wrapped in a " +
 		"MarshalerError, what a MarshalJSON method of the value's types returns: the module's return encoding/json's errors, errors.New and fmt.Errorf " +
 		"texts with no %w and displaymodel's errHistoricalTreeAnchorForm, and the module declares no MarshalText, so writeHandlerError maps none of them",
-	"var context.Canceled": "context.Canceled itself, which writeHandlerError maps to none of its codes: it answers 500 INTERNAL, logged as closed by its " +
-		"client where the client left (accesslog.ClosedByClient)",
+	"call encoding/json/v2.Marshal": "json/v2's own errors of graphstore's, schemanodes' and prioritystore's attribute structs (encodeAttributes), " +
+		"whose fields are strings, numbers, bools, string lists, pmdoc's string types and BlockAttributeSchema's values read from JSON, none of a " +
+		"type with a marshal method, which writeHandlerError maps none of",
+	"call encoding/json/v2.Unmarshal": "json/v2's own errors of a byte slice read into graphstore's, schemanodes' and prioritystore's attribute " +
+		"structs (decodeAttributes), none of whose fields has an unmarshal method, which writeHandlerError maps none of",
+	"call github.com/google/go-github/v93/github.Client.Do":         githubappReason,
+	"call github.com/google/go-github/v93/github.Client.NewRequest": githubappReason,
+	"call github.com/jackc/pgx/v5.Rows.Scan": "the Scan of a row of a Query (refs.loadReasoningNodes), which answers pgx's own scan and decode " +
+		"errors and never pgx.ErrNoRows, into destinations of built-in types and model fields, of which the module declares no Scan method: " +
+		"writeHandlerError maps none of them",
+	"call github.com/jackc/pgx/v5/pgxpool.NewWithConfig": "pgxpool's refusal of its config, puddle's errors.New of a MaxSize below one: it " +
+		"connects nowhere, since its idle connections are made on a goroutine of its own, so it runs no connect hook of the module, and " +
+		"writeHandlerError maps none of it",
+	"call github.com/reearth/ygo/crdt.ApplyUpdateV1":            ygoApplyReason,
+	"call github.com/reearth/ygo/crdt.CutUpdateV1":              ygoMergeReason,
+	"call github.com/reearth/ygo/crdt.Doc.ApplyGuardedUpdateV1": ygoApplyReason,
+	"call github.com/reearth/ygo/crdt.MergeUpdatesV1":           ygoMergeReason,
+	"call github.com/yuin/goldmark/ast.Walk": "the error of browserListSpacing's walker, which ast.Walk returns as it is, an ErrSchema-wrapped " +
+		"fmt.Errorf text: " + pmdocMapped,
+	"call internal/dispatch/graphstore.attributeShape.decode": "the error of the one implementation of the unexported interface, " +
+		"attributeShapeOf.decode, decodeAttributes's: its fmt.Errorf text, refuseNullAttributes's (jsontextReason's errors and a fmt.Errorf text) " +
+		"and json/v2.Unmarshal's of a byte slice, none of which writeHandlerError maps",
+	"call internal/dispatch/refs.Execer.Exec": "the error of an Exec on the transaction the removal route hands refs.ForgetDocument: pgx's and " +
+		"pgconn's, and, of the module's implementations, store.Pool's poolguard refusal and cutTx's asof.Bind error; an Exec reads no row, so " +
+		"it never answers pgx.ErrNoRows, and writeHandlerError maps none of them",
+	"call internal/dispatch/store.OwnerLocker.Query": "the error of a Query on the locker lockOwnersAt is handed: pgx's and pgconn's, and, of the " +
+		"module's implementations, store.Pool's poolguard refusal, cutTx's asof.Bind error and closureBudget's errClosureBudgetSpent; a Query " +
+		"reads no row, so it never answers pgx.ErrNoRows, and writeHandlerError maps none of them",
+	"call io.ReadAll": "the os or io error of reading an upload's spooled file part, which multipart.FileHeader.Open opened (readUpload), " +
+		"which writeHandlerError maps none of",
+	"call mime/multipart.FileHeader.Open": "the os error of opening an upload's spooled file part (readUpload), which writeHandlerError maps none of",
+	"call mime/multipart.Reader.ReadForm": "the error of reading a multipart body, which readUpload hands on only where it holds an *fs.PathError, " +
+		"the os error of its spool file, and otherwise answers as limit.TooLarge, CAP_EXCEEDED or an INVALID_BODY text that formats it with %v",
+	"call model.DeletedPostMark": "encoding/json's error of a model.Actor in a fmt.Errorf text: model imports only oauthwire, contracts, text and " +
+		"fold, and model.Actor has no UnmarshalJSON, so writeHandlerError maps none of it",
+	"call net/http.Request.MultipartReader": "net/http's refusal of a body that is no multipart body (ErrNotMultipart, ErrMissingBoundary), " +
+		"which readUpload formats with %v into its INVALID_BODY refusal and writeHandlerError maps none of",
+	"call source.ids": "the ids function of refs' two itemBlockSources (item_blocks.go's and the ask parts'), which answer nil or " +
+		"itemblocks.ReadCarried's *itemblocks.CarriedError, a type with no Unwrap, Is or As that no writer maps",
+	"call step": "a step restoreWordings collects, planReplaceCounted's literal or its own SettlingForms literal, both of which queue statements " +
+		"and answer nil",
 	"field api.lazyViewer.err": "the error the request's one read of its caller's projects kept (requestViewer): access.Resolve's for the request's " +
 		"caller (viewerOf), access.ErrUnresolvedActor or the database's own error of its read of one row (a built-statement stop), none of which " +
 		"writeHandlerError maps",
-	"call encoding/json/jsontext.Decoder.ReadToken": jsontextReason,
-	"call encoding/json/jsontext.Decoder.SkipValue": jsontextReason,
+	"field api.nearCopyCheckRow.encodeErr": "written only by newNearCopyCheckRow, with encodeJSON's error of model.NearCopyCheckCandidate values " +
+		"(strings and a float64, no marshal method): json.Marshal's own error in a fmt.Errorf text, which writeHandlerError maps none of",
+	"field docs.batchTree.err": "pmdoc.ValidateDocument's refusal of the batch's tree, ErrSchema refusals and unknownElementError: " + pmdocMapped,
+	"field docs.treeTokens.blocksErr": "nodeToken's error, pmdoc.EncodeTokenJSON's: Validate's ErrSchema refusals and the token encoder's " +
+		"json.Marshal errors, of which pmdoc's are no error a writer maps and json.Marshal's have their own reason",
+	"field envoy.googleMint.err":                                   envoyReason,
+	"field githubapp.restAnswer.limited *githubapp.RateLimitError": githubappReason,
+	"field githubapp.restCall.readErr":                             githubappReason,
+	"field githubapp.restReadError.error":                          githubappReason,
+	"field pmdoc.QuoteFinder.err":                                  "the finder's document's Validate refusal, the one value prepare gives it: " + pmdocMapped,
+	"field pmdoc.renderer.err":                                     "the renderer's ErrSchema refusals, its own and renderTypedAttributes's: " + pmdocMapped,
+	"local collectErr":                                             "collectAskBlocksForSettlement's fmt.Errorf text naming a duplicate ask block id, which writeHandlerError maps none of",
+	"local found":                                                  "writtenContentError's typedContentError, an ErrSchema refusal or misplacedBlock's: " + pmdocMapped,
+	"local incomplete *githubapp.ResponseReadError":                githubappReason,
+	"local limited *githubapp.RateLimitError":                      githubappReason,
+	"local nesting pmdoc.nestingError":                             "a nestingError, whose Unwrap is pmdoc.ErrSchema alone and whose fields are data: " + pmdocMapped,
+	"local readErr": "liveTree's pmdoc.ReadOwnedInView error, pmdoc's reading of the fragment (ErrSchema refusals, unknownElementError, " +
+		"ErrPanic), or captureLiveTextAndAuthors's readPoint error, atPoint's errDocUnloaded alone: writeHandlerError maps none of them",
+	"local refusal":  "refuseSetMinutes's ErrSchema refusal over minutesRefusal's plain text: " + pmdocMapped,
+	"local repeated": "RepeatedBlockID's fmt.Errorf text with no %w, which writeHandlerError maps none of",
+	"local tooLarge *githubapp.ResponseTooLargeError": githubappReason,
+	"local updateErr": "the error of pmdoc.Update, UpdateHolding or UpdateDocument, which write a tree into a fragment: Validate's and " +
+		"refuseUncreatable's ErrSchema refusals and ygo's errors: " + pmdocMapped,
+	"row the census cannot follow": "the Scan of a pgx.Rows of a Query, or of the pgx.CollectableRow pgx.CollectRows hands its callback, that each " +
+		"holder passes as the row: it answers pgx's own scan and decode errors and never pgx.ErrNoRows, into destinations of built-in and model " +
+		"types, of which the module declares no Scan method",
+	"value *json.UnmarshalTypeError": githubappReason,
+	"value *time.ParseError":         githubappReason,
+	"var context.Canceled": "context.Canceled itself, which writeHandlerError maps to none of its codes: it answers 500 INTERNAL, logged as closed by its " +
+		"client where the client left (accesslog.ClosedByClient)",
+	"var github.com/reearth/ygo/provider/websocket.ErrInjectRefused": ygoSentinelReason,
+	"var github.com/reearth/ygo/provider/websocket.ErrNoChanges":     ygoSentinelReason,
 }
+
+// envoyReason is why an error of package envoy carries no error a writer maps to a refusal.
+const envoyReason = "an error of package envoy, which wraps only its own errors and those of the packages it imports (fileerr, clock, contracts, " +
+	"googleidentity, nettimeout, redact, listenerwire, roleholder) and of the standard library: of all of them a writer maps only envoy.RefillingError " +
+	"and envoy.ErrUnavailable, which writeEnvoyError answers 503 (ENVOY_REFILLING, ENVOY_UNAVAILABLE), no refusal"
+
+// githubappReason is why an error of githubapp's REST and token calls carries no mapped error.
+const githubappReason = "an error of githubapp's REST and token calls: go-github's, net/http's and encoding/json's errors and githubapp's own types " +
+	"over them (RateLimitError, ResponseTooLargeError, ResponseReadError, restReadError, noAnswerError, shownError, and ShownErr's copies of " +
+	"url.Error, time.ParseError and json.UnmarshalTypeError), while the rate-limit store's errors never leave the package (heldLimit, " +
+	"recordRESTLimit and recordGraphQLLimit log them): writeHandlerError and the forwarding writers map no type or sentinel of any of them"
+
+// pmdocMapped is why an error pmdoc builds of its schema refusals carries no mapped error.
+const pmdocMapped = "pmdoc imports no package whose errors a writer maps, and of its own a writer maps only ErrTargetNotFound, " +
+	"ErrTargetSpansBlocks, ErrTableWidth, ErrTargetAmbiguous, ErrBlockPointer and ErrTooManyElements, none of which this error carries"
+
+// ygoApplyReason is why the error of an apply of an update to a ygo document carries no mapped
+// error.
+const ygoApplyReason = "ygo's own error of decoding and integrating the update, or, on a document docs gives an apply check " +
+	"(installPageUpdateCheck, restoreGuardedScratch), the crdt.RefusedItemsError of insertedMembershipCheck, whose cause names pmdoc's schema " +
+	"refusals alone: that check is the one callback of the module whose error ygo returns from an apply, and writeHandlerError maps none of these"
+
+// ygoMergeReason is why the error of ygo's work on encoded updates alone carries no mapped error.
+const ygoMergeReason = "ygo's own error of decoding the updates it is handed, from a function that runs no code of the module, which " +
+	"writeHandlerError maps none of"
+
+// ygoSentinelReason is why a sentinel of ygo's websocket provider carries no mapped error.
+const ygoSentinelReason = "ygo's errors.New sentinel itself, which no code of the module assigns and no writer tests for"
 
 // jsontextReason is why the error of a read of graphstore's attribute decoder carries no mapped
 // error.
