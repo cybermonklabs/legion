@@ -564,6 +564,7 @@ go_test(
         "verifying_returns_lacking_test.go",
         "verifying_set_test.go",
         "verifying_split_record_test.go",
+        "verifying_stale_attester_probe_test.go",
         "verifying_tree_test.go",
         "verifying_wait_test.go",
         "view_task_test.go",
