@@ -325,6 +325,39 @@ func TestARestartLogsEachHeldCatchUpItRestoresAndItsWakeLineNamesTheRow(t *testi
 	}
 }
 
+func TestUnmarkedWorkReachesTheOlderAdoptedProcess(t *testing.T) {
+	t.Parallel()
+	r := newPauseDaemonRig(t, func(cfg *config.Config) {
+		cfg.Runtime.Kubernetes.Plugins = &config.PluginsConfig{PiLegion: "9.7.0", PiEnvoy: "9.6.1"}
+		cfg.WorkerWakesPerMinute = 0
+	})
+	issue := r.issue(1)
+	old := r.running(issue, claim.RoleImplementer, supervise.StateIdle)
+	old.PluginContract = api.DaemonAPIVersion() - 1
+	r.seed(r.root(issue, phase.Implementing), old)
+	r.boot()
+	assertAdopted := func() {
+		t.Helper()
+		got := r.claim(old.Token)
+		if launched := r.rt.launchesOf(old.Token); len(launched) != 0 || got.Generation != old.Generation ||
+			got.Locator == nil || got.Locator.Incarnation != old.Locator.Incarnation {
+			t.Fatalf("ordinary unmarked work replaced the adopted process: generation %d process %s became generation %d process %+v; launches %+v",
+				old.Generation, old.Locator.Incarnation, got.Generation, got.Locator, launched)
+		}
+	}
+	assertAdopted()
+
+	const task = "review the pull request without a plugin requirement"
+	r.deliver(old.Token, task)
+	r.machine(old.Token).Wait()
+	assertAdopted()
+	sh := r.dialShim(pauseRigBootToken(old.Token))
+	if got := sh.prompt().Message; got != task {
+		t.Fatalf("the adopted process received %q, want its unmarked task %q", got, task)
+	}
+	assertAdopted()
+}
+
 // At a boot on a new plugin contract an idle session on an older plugin is relaunched by nothing
 // until the daemon hands it a task, and that task relaunches it: the relaunch's spawn spec installs
 // the daemon's plugin pair (specs.stalePluginInstall), the new process registers on the daemon's
