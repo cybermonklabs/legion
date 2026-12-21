@@ -80,7 +80,8 @@
 #             failed legs again and not targets, so they read the ci-targets that targets uploaded
 #             on the attempt that ran it. Then, in every leg, it checks that the leg's own
 #             checkout holds that base as an ancestor of the commit the leg tests, and points
-#             origin/main at it for tools that compare against that ref. A shallow checkout, a base
+#             origin/main at it for the tests that read history (tools/moves/registry's
+#             TestRegistryMoves reads origin/main and the merge base): a shallow checkout, a base
 #             the checkout does not hold and a base that is no ancestor of HEAD each fail the leg
 #             by name, since the leg's step "Fetch HEAD's and main's history, without their
 #             files" put that history there before any of this. An entry with no label is a
@@ -380,6 +381,7 @@ validate_selection() {
     unset CI_COMPARISON_KIND
     export LEGION_BASE_SHA=$base
   fi
+  unset REGISTRY_BASE_SHA
   export REGISTRY_MODE=head REGISTRY_HEAD_SHA="$GITHUB_SHA"
   # A merge group checks each commit of its merged range, and so does a dispatch of main and the
   # merge bot's staging push on the group route, which merges members as a group does.
@@ -388,6 +390,9 @@ validate_selection() {
      { [ "$GITHUB_EVENT_NAME" = push ] && [ "$(field route)" = group ] &&
        [[ ${GITHUB_REF:-} == refs/heads/automation/merge-bot/* ]]; }; then
     export REGISTRY_MODE=merged-range
+  fi
+  if [ -n "${LEGION_BASE_SHA:-}" ]; then
+    export REGISTRY_BASE_SHA="$LEGION_BASE_SHA"
   fi
   export LEGION_BROWSER_IDENTITY_FILE="$RUNNER_TEMP/run-identity.env"
   # The external tests that read the job's Postgres inherit this (bazel/go/services.bzl#JOB_URLS).
