@@ -12,3 +12,4 @@ go packages/envoy/internal/dispatch/workflowstore ^TestAcceptanceForPROrdersAPer
 go packages/envoy/internal/dispatch/workflowstore ^TestAcceptanceForPRReadsOnlyThePullRequestItNames$ packages/envoy/internal/dispatch/workflowstore/pull_request_acceptance_test.go
 go packages/envoy/internal/dispatch/workflowstore ^TestAcceptanceForPRReadsTheCurrentGenerationOnALegionPR$ packages/envoy/internal/dispatch/workflowstore/pull_request_acceptance_test.go
 go packages/envoy/internal/dispatch/workflowstore ^TestAcceptedCommitJudgesTheResultAndTheCommit$ packages/envoy/internal/dispatch/workflowstore/pull_request_acceptance_test.go
+go packages/envoy/internal/dispatch/api ^TestAcceptanceForPRKeepsAFormerAssigneesAcceptanceAfterAReassignment$ packages/envoy/internal/dispatch/api/acceptance_reassigned_test.go
