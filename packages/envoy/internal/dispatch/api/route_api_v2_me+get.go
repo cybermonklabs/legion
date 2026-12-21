@@ -11,15 +11,15 @@ var _ = declareRow(func(s *server) routeRow {
 		Method: http.MethodGet, Pattern: "/me", Auth: authAny, Versions: onlyV2,
 		Sight: sightOwn,
 		Read:  declaredRead(asOfCallerRow),
-		Description: "Who the server takes the caller for. " +
+		Description: "Who the server takes the caller for. A projected service-account token gets 401 UNAUTHORIZED. " +
 			"kind is user for a person at a browser and agent for every " +
 			"other credential, a personal token holding the person scope included, since the kind names the " +
 			"credential and not the act. person is the lowercase email of the person the credential acts for: the " +
 			"person at the browser, a personal token's owner, or a broker-issued token's person, null for the shared " +
-			"token, a service-account token and a broker-issued token that names a service. session is the session the credential proved, " +
-			"null for every credential but an access token the secrets broker issued; service is a verified " +
-			"service-account token's Kubernetes subject, or the service a broker-issued token naming no person " +
-			"names: the fleet of a machine nobody has signed in on, a read entry's service, the Kubernetes account " +
+			"token and for a broker-issued token that names a service. session is the session the credential proved, " +
+			"null for every credential but an access token the secrets broker issued; service is the service a " +
+			"broker-issued token naming no person names: the fleet of a machine nobody has signed in on, " +
+			"a read entry's service, the Kubernetes account " +
 			"an exchange entry lists, or a job's identity as its job entry lists it, null for every other; project " +
 			"is the project key the credential's token names, null where it names none, a job's token " +
 			"whose entry names public among them; a token that names a project writes other projects' objects as a " +
@@ -36,7 +36,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"make an issue P0 by the priority it takes from an issue above it, though the parent's architect files " +
 			"such a new issue without it (a person at a browser holds all, a personal token holds p0 only where " +
 			"its maker gave it, a Dispatch sign-in's broker-issued token holds it only where its person ticked it, and " +
-			"no other broker-issued token, shared token or service-account token holds it). Read-only credentials " +
+			"no other broker-issued token or shared token holds it). Read-only credentials " +
 			"list read after those scopes. " +
 			"cut is their past read time in UTC, or null when there is no cut; this route reports the cut rather than " +
 			"reading Dispatch at that time. A Legion daemon's own broker token answers [\"legion-status\"], the " +

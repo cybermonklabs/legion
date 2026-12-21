@@ -33,8 +33,7 @@ PRIV_EXCHANGE_TOKEN_FILE="$WORK_DIR/priv-exchange-token"
 PRIV_POD_TOKEN_FILE="$WORK_DIR/priv-pod-token"
 # The broker's own account for Dispatch's access routes, and Dispatch's audience, as production
 # names them (system:serviceaccount:dispatch:envoy-broker, audience dispatch). Used only with
-# --project-access: the broker presents this token to Dispatch, and Dispatch admits the account
-# in both of its lists (DISPATCH_OIDC_ACCOUNTS and DISPATCH_ACCESS_ACCOUNTS).
+# --project-access: Dispatch needs the broker's subject in DISPATCH_ACCESS_ACCOUNTS.
 DISPATCH_AUDIENCE="dispatch"
 BROKER_ACCESS_ACCOUNT="system:serviceaccount:example-ns:example-broker"
 BROKER_ACCESS_TOKEN_FILE="$WORK_DIR/broker-access-token"
@@ -132,16 +131,13 @@ project_access_proxy_check() {
 # project_access_dispatch_env sets DISPATCH_ACCESS_ENV, an array of NAME=value Dispatch's start
 # line passes on; dev-stack.sh calls it once the issuer is up and before Dispatch starts.
 #
-# With --project-access, Dispatch takes this run's issuer's service-account tokens for its own
-# audience, admits the broker's account (DISPATCH_OIDC_ACCOUNTS, R13's list) and lets it read the
-# access routes (DISPATCH_ACCESS_ACCOUNTS), the two lists avenue A's access answers require the
-# broker in. Without it, Dispatch takes no service-account token, as before.
+# Without --project-access the stack does not configure Dispatch to verify service-account tokens.
 # shellcheck disable=SC2034 # DISPATCH_ACCESS_ENV is the caller's: dev-stack.sh starts Dispatch with it
 project_access_dispatch_env() {
   DISPATCH_ACCESS_ENV=()
   if [ "$PROJECT_ACCESS" = true ]; then
     DISPATCH_ACCESS_ENV=(DISPATCH_OIDC_ISSUER="$ISSUER_URL" DISPATCH_OIDC_AUDIENCE="$DISPATCH_AUDIENCE"
-      DISPATCH_OIDC_ACCOUNTS="$BROKER_ACCESS_ACCOUNT" DISPATCH_ACCESS_ACCOUNTS="$BROKER_ACCESS_ACCOUNT")
+      DISPATCH_ACCESS_ACCOUNTS="$BROKER_ACCESS_ACCOUNT")
   fi
 }
 

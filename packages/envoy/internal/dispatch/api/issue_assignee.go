@@ -63,9 +63,8 @@ func (s *server) signedIn(ctx context.Context, canonical string) (bool, error) {
 // actorPerson is the one rule for which person a credential acts for, read off the actor the
 // request was authenticated as: a person at a browser is that person (a `user` actor names
 // their login in ID), and any other credential acts for the person its Owner names - a personal
-// token's owner, a broker-issued token's person. A credential that acts for nobody - the shared
-// token, a pod's service-account token, a broker-issued token naming a service - names none,
-// which is the false second result.
+// token's owner or a broker-issued token's person. A credential that acts for nobody names none.
+// The second result is false in that case.
 //
 // The login is returned as model.CanonicalLogin leaves it, blank included: an actor that names
 // the person it acts for with a blank login still named one, and the two callers decide what to
@@ -241,9 +240,8 @@ type whoamiAgent struct {
 // whoami tells any authenticated caller who the server takes it for: a human by login, or an
 // agent with the lowercase login of the person it acts for — the personal token's owner, or a
 // broker-issued token's person (null for the shared token and for a broker-issued token that
-// names a service and no person) — the service it is, which is the verified Kubernetes subject
-// of its service-account token or the service a broker-issued token naming no person names (a
-// machine's fleet, a read entry's service, the account an operator's entry lists, which its
+// names a service and no person) — the service it is, which a personless broker-issued token
+// names (a machine's fleet, a read entry's service, the account an operator's entry lists, which its
 // writes are recorded under, or a job's identity; null for every other credential), the session
 // its credential proved (null for a credential that proves none, which every one but a
 // broker-issued token is), the project key that credential's token names (null where it names
@@ -256,9 +254,8 @@ type whoamiAgent struct {
 // Every caller is told the OAuth scopes its credential holds, which is what decides the routes it
 // may call (gateRouteScopes), whether it may make an issue's priority 0 (p0), and whether it may
 // create an issue under enforcement: all of model.Scopes for a person at a browser, the set its
-// own row names for a personal token, and none for the shared
-// token, a pod's service-account token and a broker-issued token that names a service and no
-// person. The kind stays `agent` for a personal token holding the person scope, since the kind
+// own row names for a personal token, and none for the shared token and for broker credentials
+// that hold no scopes. The kind stays `agent` for a personal token holding the person scope, since the kind
 // names the credential and not the act; the
 // person that token acts for is its `owner`, which the dispatch command reads. A read-only
 // credential is told read among its scopes (whoamiScopes) and the cut it reads at, null for

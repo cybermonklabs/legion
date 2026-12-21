@@ -736,14 +736,9 @@ func TestALimitedMembersTokenListsItsProjects(t *testing.T) {
 	}
 }
 
-// The access answers the secrets broker reads answer a verified service-account token whose
-// subject and issuer an entry of DISPATCH_ACCESS_ACCOUNTS names, at both versions, of a private
-// project it does not see too, and refuse every other caller: as for a key no project holds where
-// it does not see PRIV, 403 ACCESS_ACCOUNT_REQUIRED where it does, and, for another workload's
-// service-account token, 401 UNAUTHORIZED, a bearer Dispatch does not know while the setting names
-// an entry (servesServiceToken). On a server whose settings list no entry, a token of the one bare
-// issuer is a caller on every route, and the answers' own check (isAccessAccount) refuses it 403
-// ACCESS_ACCOUNT_REQUIRED, the account's own subject included.
+// A listed access account can read an answer about a private project without seeing the project.
+// Other callers get the usual sight refusal for a project they cannot see, or the access answer's
+// own refusal when they reach its handler.
 func TestTheAccessAnswersAdmitOnlyTheAccessAccounts(t *testing.T) {
 	t.Parallel()
 	issuer := newServiceTokenIssuer(t)
@@ -777,7 +772,7 @@ func TestTheAccessAnswersAdmitOnlyTheAccessAccounts(t *testing.T) {
 		membership, person refusal
 	}{
 		"another workload's token": {issuer.Mint(t, issuer.signing, issuer.Claims("system:serviceaccount:legion:another-workload", serviceTokenAudience)),
-			refusal{http.StatusUnauthorized, apicode.Unauthorized}, refusal{http.StatusUnauthorized, apicode.Unauthorized}},
+			refusal{http.StatusNotFound, apicode.ProjectNotFound}, refusal{http.StatusForbidden, apicode.AccessAccountRequired}},
 		"the owner's personal token": {tokenOf(owners),
 			refusal{http.StatusForbidden, apicode.AccessAccountRequired}, refusal{http.StatusForbidden, apicode.AccessAccountRequired}},
 		"a full member's personal token, which does not see PRIV": {tokenOf(fulls),

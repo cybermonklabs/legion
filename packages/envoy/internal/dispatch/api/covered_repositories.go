@@ -2,9 +2,8 @@ package api
 
 // covered_repositories.go is GET /api/v2/covered-repositories, which its one row serves at
 // /api/v1/covered-repositories too: the repositories whose CI evidence Envoy's intake keeps, which
-// it reads before its reconcile writes any. The set holds the repositories of private projects, so
-// only two credentials, each naming a service, no person and no project, read it
-// (provesServiceAlone).
+// it reads before its reconcile writes any. The set includes private repositories, so only a
+// broker account with no person and no project may read it.
 
 import (
 	"context"
@@ -40,11 +39,7 @@ const coveredRepositoriesStatement = `
 // serviceCallerRefusal is the route's refusal of a caller that provesServiceAlone does not admit.
 var serviceCallerRefusal = apicode.Refusal{Condition: apicode.CallerProvesNoService, Code: apicode.ServiceCallerRequired}
 
-// listCoveredRepositories answers GET /api/v2/covered-repositories and its /api/v1 path. A caller
-// that does not resolve is answered as every route answers it (writeAuthenticationError: 401
-// NO_IDENTITY for a request with no credential), and one that resolves to any credential but the
-// two provesServiceAlone answers, 403 SERVICE_CALLER_REQUIRED; neither refusal reads the set, and
-// neither names a project. Either of the two reads the whole set, one page of it.
+// listCoveredRepositories reads the covered set only after checking the broker credential.
 func (s *server) listCoveredRepositories(w http.ResponseWriter, r *http.Request) {
 	caller, _, err := s.optionalActor(r)
 	if err != nil {
@@ -52,8 +47,7 @@ func (s *server) listCoveredRepositories(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if !provesServiceAlone(caller) {
-		writeError(w, r, apicode.ServiceCallerRequired, "only a verified service-account token, or the broker token of an "+
-			"account entry that names no person and no project, reads the covered repositories")
+		writeError(w, r, apicode.ServiceCallerRequired, "only the broker token of an account entry that names no person and no project reads the covered repositories")
 		return
 	}
 	repos, err := s.coveredRepositories(r.Context())
@@ -64,29 +58,13 @@ func (s *server) listCoveredRepositories(w http.ResponseWriter, r *http.Request)
 	WriteJSON(w, http.StatusOK, pageOf(repos, v2Query[coveredRepositoriesQuery](r).pageQuery))
 }
 
-// provesServiceAlone is the route's caller rule, an allow-list of the two credentials that read
-// the set, each naming a service, no person and no project:
-//   - a verified service-account token, as serviceTokenActor resolves it: a Service, no Owner,
-//     and model.Credential.ServiceAccount set, which names no session and carries no project
-//     scope;
-//   - the broker token of an exchange account entry that names no person and no project, as
-//     brokerTokenActor resolves it: a Service, no Owner, the project scope named
-//     (model.Credential.ProjectScope, ciphertoken.ProjectScopeNamed, the base word a token
-//     narrowed to reading carries too) and no project.
-//
-// Every other caller is refused, whatever project scope its token carries: a person's sign-in, a
-// personal token, a session's broker token acting for its person and the shared agent token; a
-// job's broker token, named with its one project or public, and the read entry's under none, each
-// naming a service and no person; a machine's nobody signed in on, naming its fleet under person;
-// and a token of any project scope the broker adds later.
+// A projectless exchange account carries the broker's "named" scope with no projects; a
+// personless token under any other scope does not grant this deployment-wide read.
 func provesServiceAlone(caller model.Actor) bool {
 	if caller.Service == nil || *caller.Service == "" || caller.Owner != nil || caller.Credential == nil {
 		return false
 	}
-	if caller.Credential.ServiceAccount {
-		return true
-	}
-	return caller.Credential.ProjectScope == ciphertoken.ProjectScopeNamed && len(caller.Credential.Projects) == 0
+	return !caller.Credential.ServiceAccount && caller.Credential.ProjectScope == ciphertoken.ProjectScopeNamed && len(caller.Credential.Projects) == 0
 }
 
 // coveredRepositories is every covered repository once, in lower case, sorted by name. The set is

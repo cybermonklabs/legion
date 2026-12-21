@@ -640,9 +640,10 @@ func TestAScopedStatusChangeWritesADescendantOfAnotherProject(t *testing.T) {
 // statusChangeCaller is one way a request reaches the status-change route: what it presents, and
 // whether optionalActor takes it for a person at a browser.
 type statusChangeCaller struct {
-	name   string
-	person bool
-	send   func(t *testing.T, method, path string, body map[string]any) *httptest.ResponseRecorder
+	name           string
+	person         bool
+	serviceAccount bool
+	send           func(t *testing.T, method, path string, body map[string]any) *httptest.ResponseRecorder
 }
 
 // statusChangeServer is a server whose callers reach the route in one of the ways optionalActor
@@ -735,7 +736,7 @@ func tokenCallersServer(t *testing.T, on bool) statusChangeServer {
 		{name: "the shared token", send: bearer("agent-token")},
 		{name: "a personal token", send: bearer(personalTokenOwnedBy(t, rig.database, brokerTestPerson))},
 		{name: "a person-scoped personal token", send: bearer(personalTokenOwnedBy(t, rig.database, brokerTestPerson, model.ScopePerson))},
-		{name: "a service-account token", send: bearer(issuer.mint(t, serviceTokenAudience))},
+		{name: "a service-account token", serviceAccount: true, send: bearer(issuer.mint(t, serviceTokenAudience))},
 		{name: "a session broker token", send: broker(sessionToken)},
 		{name: "a person-scoped broker token", send: broker(personToken)},
 		server.personCaller("a trusted identity header"),
@@ -805,11 +806,10 @@ func iapServer(t *testing.T, on bool) statusChangeServer {
 
 // TestATokenClosesChildrenWithTheirParent: include_children with done closes the open issues
 // under the issue with it from every caller that may write the issue: a sign-in cookie, a trusted
-// identity header, an identity-aware proxy's signed assertion with no Dispatch cookie, and every
-// bearer branch of optionalActor, the shared token, a personal token, one holding the person
-// scope, a service-account token, a broker token acting as its session, and one scoped to its
-// person. Each close records its caller: the person for a caller that the browser identity names,
-// and a session for a token. Both hold with the setting off too.
+// identity header, an identity-aware proxy's signed assertion with no Dispatch cookie, and
+// the bearer credentials that may write: the shared token, personal tokens, and broker tokens acting
+// as a session or scoped to a person. Each close records its caller; a pod token instead leaves
+// both issues unchanged. Both hold with the setting off too.
 func TestATokenClosesChildrenWithTheirParent(t *testing.T) {
 	t.Parallel()
 	for _, on := range []bool{true, false} {
@@ -821,6 +821,13 @@ func TestATokenClosesChildrenWithTheirParent(t *testing.T) {
 						child := server.seed(t, fmt.Sprintf("Child %d of %s", c+1, server.name), "todo", parent)
 						path := "/api/v1/issues/" + parent + "/status-change"
 						response := caller.send(t, http.MethodPost, path, map[string]any{"status": "done", "include_children": true})
+						if caller.serviceAccount {
+							requireServiceTokenRefused(t, response)
+							rig := ruleRig{database: server.database}
+							rig.requireIssue(t, parent, "in_progress", "")
+							rig.requireIssue(t, child, "todo", parent)
+							return
+						}
 						if response.Code != http.StatusOK {
 							t.Fatalf("POST %s from %s: status=%d body=%s, want 200", path, caller.name, response.Code, response.Body.String())
 						}

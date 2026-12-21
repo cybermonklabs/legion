@@ -14,12 +14,8 @@ import (
 
 // Each subject DISPATCH_PROJECT_REPOSITORY_READERS lists is bound to the issuer its entry names
 // among the issuers DISPATCH_OIDC_ISSUER trusts. Two trusted clusters can each run a service
-// account of the same name, so the listed subject's token from the other cluster is 401
-// UNAUTHORIZED at the read of a project's repositories, the answer of a bearer Dispatch does not
-// know, while the named cluster's token reads it (404 PROJECT_NOT_FOUND for a key no project
-// holds). The control: with one bare issuer URL and an entry that names no issuer, the listed
-// subject's token reads it as before, and the same subject from an issuer Dispatch does not trust
-// is 401 OIDC_TOKEN_INVALID.
+// account of the same name. The trusted issuer not named by the list gets the route's 403;
+// a token from an untrusted issuer gets 401 OIDC_TOKEN_INVALID instead.
 func TestEachListedSubjectIsAdmittedOnlyFromItsOwnIssuer(t *testing.T) {
 	const reader, audience = "system:serviceaccount:cipher:cipherd", "dispatch"
 	cipher, dispatch := oidctest.New(t), oidctest.New(t)
@@ -51,7 +47,7 @@ func TestEachListedSubjectIsAdmittedOnlyFromItsOwnIssuer(t *testing.T) {
 				"DISPATCH_PROJECT_REPOSITORY_READERS": reader + "=cipher",
 			},
 			cipherStatus: http.StatusNotFound, cipherCode: "PROJECT_NOT_FOUND",
-			dispatchStatus: http.StatusUnauthorized, dispatchCode: "UNAUTHORIZED",
+			dispatchStatus: http.StatusForbidden, dispatchCode: "PROJECT_REPOSITORY_READER_REQUIRED",
 		},
 		{
 			name: "two issuers, the entry naming the dispatch cluster's",
@@ -60,7 +56,7 @@ func TestEachListedSubjectIsAdmittedOnlyFromItsOwnIssuer(t *testing.T) {
 				"DISPATCH_OIDC_AUDIENCE":              audience,
 				"DISPATCH_PROJECT_REPOSITORY_READERS": reader + "=dispatch",
 			},
-			cipherStatus: http.StatusUnauthorized, cipherCode: "UNAUTHORIZED",
+			cipherStatus: http.StatusForbidden, cipherCode: "PROJECT_REPOSITORY_READER_REQUIRED",
 			dispatchStatus: http.StatusNotFound, dispatchCode: "PROJECT_NOT_FOUND",
 		},
 		{
@@ -86,7 +82,7 @@ func TestEachListedSubjectIsAdmittedOnlyFromItsOwnIssuer(t *testing.T) {
 
 	// DISPATCH_ACCESS_ACCOUNTS's entries are bound the same way (serviceSubjects): the secrets
 	// broker's account of the named cluster reads a person's access answer, and the same subject's
-	// token from the other cluster is 401 UNAUTHORIZED there, a bearer Dispatch does not know.
+	// token from the other cluster gets 403 ACCESS_ACCOUNT_REQUIRED from the handler.
 	t.Run("two issuers, the access account naming the cipher cluster's", func(t *testing.T) {
 		const broker = "system:serviceaccount:agent-secrets:broker"
 		settings := map[string]string{
@@ -108,16 +104,12 @@ func TestEachListedSubjectIsAdmittedOnlyFromItsOwnIssuer(t *testing.T) {
 		if status, code := person(brokerOf(cipher, "cipher-broker-key")); status != http.StatusOK {
 			t.Errorf("the cipher cluster's access account answered %d %s, want 200", status, code)
 		}
-		if status, code := person(brokerOf(dispatch, "dispatch-broker-key")); status != http.StatusUnauthorized || code != "UNAUTHORIZED" {
-			t.Errorf("the dispatch cluster's token of the access account's subject answered %d %s, want 401 UNAUTHORIZED", status, code)
+		if status, code := person(brokerOf(dispatch, "dispatch-broker-key")); status != http.StatusForbidden || code != "ACCESS_ACCOUNT_REQUIRED" {
+			t.Errorf("the dispatch cluster's token of the access account's subject answered %d %s, want 403 ACCESS_ACCOUNT_REQUIRED", status, code)
 		}
 	})
 
-	// Beside named issuers a token is admitted only as an entry of a subject list, so with none
-	// listed neither cluster's token is a caller anywhere: an unscoped caller of two clusters would
-	// let a service account of one name in either act as the other's, since an actor a write
-	// records names its subject alone. The control: one bare issuer URL and no list keeps today's
-	// unscoped caller.
+	// With neither list set, neither a bare nor a named issuer grants a caller.
 	whoami := func(t *testing.T, settings map[string]string, token string) (int, string) {
 		t.Helper()
 		boot := resolveWith(t, settings)
@@ -135,9 +127,9 @@ func TestEachListedSubjectIsAdmittedOnlyFromItsOwnIssuer(t *testing.T) {
 			}
 		}
 	})
-	t.Run("the control: one bare issuer URL and no list", func(t *testing.T) {
-		if status, code := whoami(t, map[string]string{"DISPATCH_OIDC_ISSUER": cipher.URL(), "DISPATCH_OIDC_AUDIENCE": audience}, fromCipher); status != http.StatusOK {
-			t.Errorf("GET /api/v1/whoami answered %d %s, want 200, the unscoped caller of one issuer", status, code)
+	t.Run("one bare issuer URL and no list", func(t *testing.T) {
+		if status, code := whoami(t, map[string]string{"DISPATCH_OIDC_ISSUER": cipher.URL(), "DISPATCH_OIDC_AUDIENCE": audience}, fromCipher); status != http.StatusUnauthorized || code != "UNAUTHORIZED" {
+			t.Errorf("GET /api/v1/whoami answered %d %s, want 401 UNAUTHORIZED", status, code)
 		}
 	})
 }

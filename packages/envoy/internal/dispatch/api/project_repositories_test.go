@@ -97,14 +97,8 @@ func TestTheProjectRepositoriesAreWhatItsIssuesResolveToForAListedReader(t *test
 }
 
 // The route answers a listed reader's verified service-account token alone. A request with no
-// credential is 401 NO_IDENTITY, as on every route, and a verified service-account token whose
-// subject the setting does not list is 401 UNAUTHORIZED, the answer of a bearer Dispatch does not
-// know, while the setting lists any subject; every other caller is 403
-// PROJECT_REPOSITORY_READER_REQUIRED before anything is read, naming no project: a person signed
-// in at a browser, a personal token, the shared agent token, a session's broker token acting for
-// its person, the broker token of an account entry naming no person and no project (which the
-// covered repositories admit), even with its service listed, and the listed subject's token at a
-// server that lists nobody.
+// credential gets 401 NO_IDENTITY. Any other authenticated caller, including a verified
+// service-account token the list does not name, gets 403 without reading the project.
 func TestTheProjectRepositoriesRefuseEveryCallerButAListedReader(t *testing.T) {
 	t.Parallel()
 	issuer := newServiceTokenIssuer(t)
@@ -177,7 +171,7 @@ func TestTheProjectRepositoriesRefuseEveryCallerButAListedReader(t *testing.T) {
 			call: func() *httptest.ResponseRecorder {
 				return agentRequest(t, rig.handler, http.MethodGet, target, nil, issuer.mint(t, serviceTokenAudience))
 			},
-			status: http.StatusUnauthorized, code: apicode.Unauthorized,
+			status: http.StatusForbidden, code: apicode.ProjectRepositoryReaderRequired,
 		},
 		{
 			name: "the reader's subject at a server whose setting lists nobody",
@@ -231,9 +225,8 @@ func TestTheProjectRepositoriesOfAProjectDispatchDoesNotHoldAreNotFound(t *testi
 // Beside named issuers, an entry binds its subject to its issuer, and the access-log line names a
 // service-account token by its issuer and its subject. The cipher issuer's token of the listed
 // subject reads the route, its line naming cipher/<subject>; the dispatch issuer's token of the
-// same subject is 401 UNAUTHORIZED there, the answer of a bearer Dispatch does not know, its line
-// naming dispatch/<subject>, so the two callers stay apart on the log. The control: a server of
-// one bare issuer URL names the listed subject's token by its subject alone, as before.
+// same subject is 403 PROJECT_REPOSITORY_READER_REQUIRED, its line naming dispatch/<subject>.
+// A server of one bare issuer URL names the listed subject's token by its subject alone.
 func TestAListedSubjectIsHeldToItsIssuerAndItsLineNamesTheIssuer(t *testing.T) {
 	t.Parallel()
 	cipher, dispatch := newServiceTokenIssuer(t), newServiceTokenIssuer(t)
@@ -255,7 +248,7 @@ func TestAListedSubjectIsHeldToItsIssuerAndItsLineNamesTheIssuer(t *testing.T) {
 			readers: []ServiceSubject{{Issuer: "cipher", Subject: projectRepositoryReader}},
 			tokens: []tokenOf{
 				{cipher, http.StatusOK, "cipher/" + projectRepositoryReader},
-				{dispatch, http.StatusUnauthorized, "dispatch/" + projectRepositoryReader},
+				{dispatch, http.StatusForbidden, "dispatch/" + projectRepositoryReader},
 			},
 		},
 		{
@@ -274,6 +267,9 @@ func TestAListedSubjectIsHeldToItsIssuerAndItsLineNamesTheIssuer(t *testing.T) {
 				response := agentRequest(t, handler, http.MethodGet, target, nil, token.issuer.mintAs(t, projectRepositoryReader))
 				if response.Code != token.status {
 					t.Errorf("GET %s with %s's token answered %d %s, want %d", target, token.caller, response.Code, response.Body.String(), token.status)
+				}
+				if token.status == http.StatusForbidden && refusalCode(response.Body.Bytes()) != apicode.ProjectRepositoryReaderRequired.Name() {
+					t.Errorf("GET %s with %s's token answered %s, want PROJECT_REPOSITORY_READER_REQUIRED", target, token.caller, response.Body.String())
 				}
 				fields := strings.Fields(oneAccessLogLine(t, logged, before))
 				if !slices.Contains(fields, "caller_kind=service") || !slices.Contains(fields, "caller="+token.caller) {

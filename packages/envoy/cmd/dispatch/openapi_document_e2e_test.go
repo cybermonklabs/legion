@@ -613,7 +613,7 @@ func openAPILiveCredentials(t *testing.T, rig *e2eRig, server *e2eServer, client
 		{name: "read-only-personal", headers: bearer(mintPersonal("read")), me: openAPILiveMe{Kind: "agent", Person: e2ePerson, Scopes: []string{"read"}}},
 		{name: "writing-personal", headers: bearer(mintPersonal("person")), me: openAPILiveMe{Kind: "agent", Person: e2ePerson, Scopes: []string{"person"}}},
 		{name: "shared-agent", headers: bearer(dispatchTestAgentToken), me: openAPILiveMe{Kind: "agent"}},
-		{name: "service-token", headers: bearer(serviceToken), me: openAPILiveMe{Kind: "agent", Service: liveOpenAPISubject}},
+		{name: "service-token", headers: bearer(serviceToken), refusal: "UNAUTHORIZED"},
 	}
 }
 
@@ -647,6 +647,12 @@ func proveOpenAPIIntrospection(t *testing.T, head, base string) {
 			const me = "/api/v2/me"
 			control := readOpenAPILive(t, client, http.MethodGet, server.process.url(me), e2eCanonicalHost,
 				credential.headers(t, http.MethodGet, me), "")
+			if credential.refusal == "UNAUTHORIZED" {
+				control.require(t, http.StatusUnauthorized, "UNAUTHORIZED")
+				readOpenAPILive(t, client, http.MethodGet, server.process.url(liveOpenAPIPath), e2eCanonicalHost,
+					credential.headers(t, http.MethodGet, liveOpenAPIPath), "").require(t, http.StatusUnauthorized, "UNAUTHORIZED")
+				return
+			}
 			control.requireLink(t)
 			if credential.refusal != "" {
 				control.require(t, http.StatusForbidden, credential.refusal)
