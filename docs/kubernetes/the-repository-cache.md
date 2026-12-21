@@ -123,8 +123,11 @@ each `live[]` repository carries `cache` (`repo`, `sandbox`, `state` — `starti
 
 An issue pod's launch makes its repository's cache when there is none yet.
 The daemon runs a separate cache pass when the background orphan sweep starts, after boot has reconciled claims, and after each periodic orphan reconciliation, once a minute.
-Each pass has one sweep interval to finish. It visits Sandbox names in order, starting where the previous pass left off.
-If a pass reaches its deadline, the daemon logs an error. It names the last attempted Sandbox if there was one. The next pass starts after that Sandbox and wraps around.
+Each pass has one sweep interval to finish.
+It visits Sandbox names in order, starting where the previous pass left off.
+If a pass reaches its deadline, the daemon logs an error.
+It names the last attempted Sandbox if there was one.
+The next pass starts after that Sandbox and wraps around.
 Boot does not wait for a cache pass.
 
 The pass creates a missing cache (its Sandbox `Suspended`, then its Secret owned by that Sandbox, then its pod template and `Running`), and gives a cache a new pod if its pod runs another image than the daemon's, runs as a ServiceAccount other than the one a cache pod runs as now (`runtime.kubernetes.pod.service_account`, or `runtime.kubernetes.repository_cache.service_account` while the bucket is on), has ended, or was left `Suspended`, or if its Sandbox's pod template reserves other than `runtime.kubernetes.repository_cache.resources` now says, binds another bucket or account than the configuration does ("The bucket", below), or places its pod other than the daemon now would (a RuntimeClass other than `gvisor`, or a node selector or tolerations other than `runtime.kubernetes.scheduling`'s, such as the retired Legion pool's `legion.dev/pool` selector and toleration that a cache an earlier release made carries).
@@ -136,7 +139,8 @@ stream` and leaves the pod to a later sweep, because the replacement would end e
 A cache of an earlier release answers no `streams`, and one whose `/healthz` cannot be read is replaced at once, as before.
 Before it sets the cache Sandbox `Running`, the daemon waits for the controller to acknowledge the current `Suspended` generation.
 It then confirms that the Sandbox's pod is gone.
-Both waits share the boot timeout. During a cache pass, the pass deadline can end them earlier.
+Both waits share the boot timeout.
+During a cache pass, the pass deadline can end them earlier.
 A launch whose cache cannot be made fails, naming why.
 The cache of a repository no live record names, and no launch worked since the last read of the live records, is annotated `legion.dev/cache-unused-at` at the sweep that finds it so, kept for `runtime.kubernetes.repository_cache.retain_hours` (168 by default), and then deleted with its volume and Secret;
 named by a live record again before that, it loses the annotation and stays.
