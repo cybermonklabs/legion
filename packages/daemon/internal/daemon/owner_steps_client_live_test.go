@@ -518,3 +518,12 @@ func refused(outcome clientOutcome, status int, code string) error {
 	}
 	return nil
 }
+
+// answeredEmpty says whether outcome is a fact route's 200 `{}` (api's AnswerEmptyObject), the
+// answer a handoff that the daemon took gives.
+func answeredEmpty(outcome clientOutcome) error {
+	if !outcome.OK || strings.TrimSpace(string(outcome.Answer)) != "{}" {
+		return fmt.Errorf("the client %s, want 200 {}", outcome)
+	}
+	return nil
+}
