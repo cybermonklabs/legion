@@ -72,7 +72,7 @@ test("opening Search from the keyboard closes the card head's More", async () =>
   const { more, user, view } = drawMenu();
   try {
     await user.click(more);
-    expect(view.getByRole("link", { name: "Open page" })).toBeVisible();
+    expect(view.getByRole("menuitem", { name: "Open page" })).toBeVisible();
     const mod = MOD_KEY_LABEL === "⌘" ? "Meta" : "Control";
     await user.keyboard(`{${mod}>}k{/${mod}}`);
     expect(view.getByRole("dialog", { name: "Search" })).toBeVisible();

@@ -5,7 +5,13 @@ import { Link } from "react-router-dom";
 import { issueQuery } from "../../api/queries";
 import type { Ask, InboxRow, InboxThreadType, MyReplyRow } from "../../api/types";
 import { CopyButton } from "../../components/CopyButton";
-import { ClockIcon, dsGhostControl, dsHeight, MoreIcon } from "../../components/design-controls";
+import {
+  ClockIcon,
+  dsGhostControl,
+  dsHeight,
+  dsPageGhostControl,
+  MoreIcon,
+} from "../../components/design-controls";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { PriorityControl, type PriorityUrgentMark } from "../../components/list/priority";
 import { StatusGlyph } from "../../components/list/status";
@@ -29,6 +35,7 @@ import {
   type DocumentOwner,
 } from "../refs/routes";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
+import { roveFocus } from "../shell/roving";
 import { AskAssignWritesContext, useAskAssign } from "./AssignToMe";
 import { approvalAnswer } from "./ask-approval-answer";
 import { isDecisionAsk } from "./ask-decision";
@@ -228,13 +235,14 @@ export function IssueUnit({
   status?: string | undefined;
   title: string;
 }): ReactNode {
+  const tooltips = useTooltips();
   const fullName = `${issueKey} ${title}`.trim();
   return (
     <Link
       aria-label={fullName}
       className={`ds-control flex ${dsHeight} min-w-0 items-center rounded-sm text-sm hover:underline ${className}`}
       data-issue-unit={issueKey}
-      title={fullName}
+      title={tooltips ? fullName : undefined}
       to={buildIssuePath({ key: issueKey, kind: "issue" })}
     >
       <span className="flex w-full min-w-0 items-center overflow-hidden">
@@ -272,7 +280,13 @@ export function sessionHandles(
 type AssignFacts = { askId: string; issueKey: string; unassigned: boolean; viewer: string };
 
 /** Uses the Inbox's shared per-ask write, including its pending and refusal states. */
-function HeadAssign({ askId, issueKey, unassigned, viewer }: AssignFacts): ReactNode {
+function HeadAssign({
+  askId,
+  issueKey,
+  inMenu,
+  unassigned,
+  viewer,
+}: AssignFacts & { inMenu?: boolean }): ReactNode {
   const writes = useInboxWrites(AskAssignWritesContext);
   const { draw } = writes;
   useLayoutEffect(() => draw(askId, issueKey), [askId, draw, issueKey]);
@@ -285,6 +299,7 @@ function HeadAssign({ askId, issueKey, unassigned, viewer }: AssignFacts): React
         aria-label={`Assign ${issueKey} to me`}
         className={dsGhostControl}
         {...heldPress(held, () => write.submit(viewer))}
+        role={inMenu ? "menuitem" : undefined}
         type="button"
       >
         {write.pending ? "Assigning…" : "Assign to me"}
@@ -353,8 +368,9 @@ export function AskMoreMenu({
       <button
         aria-controls={panelId}
         aria-expanded={open}
+        aria-haspopup="menu"
         aria-label={name}
-        className={`${dsGhostControl} @max-[14rem]/askhead:pointer-fine:px-1`}
+        className={`${tooltips ? dsGhostControl : dsPageGhostControl} @max-[14rem]/askhead:pointer-fine:px-1`}
         data-ask-more=""
         onClick={() => setOpen((was) => !was)}
         ref={trigger}
@@ -364,15 +380,28 @@ export function AskMoreMenu({
         <MoreIcon />
       </button>
       <span
+        aria-label={name}
         className={`${pageMenu} right-0 gap-1 text-sm ${pageInkText}`}
         data-ask-more-menu=""
         hidden={!open}
         id={panelId}
+        onKeyDown={(event) => {
+          const { currentTarget, key, target } = event;
+          if (key !== "ArrowDown" && key !== "ArrowUp") return;
+          if (!(target instanceof HTMLElement) || !currentTarget.contains(target)) return;
+          event.preventDefault();
+          roveFocus(
+            [...currentTarget.querySelectorAll<HTMLElement>('[role="menuitem"]')],
+            target,
+            key === "ArrowDown" ? 1 : -1
+          );
+        }}
         ref={panel}
+        role="menu"
       >
         {assign === undefined ? null : (
           <span className="flex px-2">
-            <HeadAssign {...assign} />
+            <HeadAssign {...assign} inMenu />
           </span>
         )}
         {onSkipToAnswer === undefined ? null : (
@@ -382,6 +411,7 @@ export function AskMoreMenu({
               setOpen(false);
               onSkipToAnswer();
             }}
+            role="menuitem"
             type="button"
           >
             Skip to the answer
@@ -394,6 +424,7 @@ export function AskMoreMenu({
               setOpen(false);
               onNextChange();
             }}
+            role="menuitem"
             type="button"
           >
             Next change
@@ -403,6 +434,7 @@ export function AskMoreMenu({
           <WorkspaceLink
             className="rounded-md px-2 py-1 hover:underline"
             data-inbox-owner=""
+            role="menuitem"
             to={openPage}
           >
             Open page
@@ -415,6 +447,7 @@ export function AskMoreMenu({
               <CopyRefButton
                 copiedMark={open}
                 failureIn={failureHost}
+                role="menuitem"
                 route={reference}
                 statusIn={open ? undefined : statusHost}
               />
@@ -428,16 +461,16 @@ export function AskMoreMenu({
         )}
         {sessionAuthor === undefined ? null : (
           <span className="flex flex-wrap items-center gap-2 px-2">
-            <CopyButton look="row" value={sessionAuthor.id} what="session ID">
+            <CopyButton look="row" role="menuitem" value={sessionAuthor.id} what="session ID">
               Copy ID
             </CopyButton>
             {sessionAuthor.title === undefined ? null : (
-              <CopyButton look="row" value={sessionAuthor.title} what="session title">
+              <CopyButton look="row" role="menuitem" value={sessionAuthor.title} what="session title">
                 Copy title
               </CopyButton>
             )}
             {sessionAuthor.tmux === undefined ? null : (
-              <CopyButton value={sessionAuthor.tmux} what="tmux target">
+              <CopyButton role="menuitem" value={sessionAuthor.tmux} what="tmux target">
                 {sessionAuthor.tmux}
               </CopyButton>
             )}
@@ -468,6 +501,7 @@ export function AskFrameHead({
   snoozeState: AskSnoozeState;
 }): ReactNode {
   const inReadingView = useContext(ReadingViewSlotsContext) !== null;
+  const tooltips = useTooltips();
   const frame = useRef<HTMLDivElement>(null);
   const controls = useRef<HTMLSpanElement>(null);
   const assignSize = useRef<HTMLSpanElement>(null);
@@ -718,7 +752,9 @@ export function AskFrameHead({
           >
             {assign === undefined || assignInMenu ? null : <HeadAssign {...assign} />}
           </span>
-          <span className="ml-auto flex max-w-full shrink-0 flex-wrap items-center justify-end gap-2 @max-[26rem]/askhead:gap-x-1">
+          <span
+            className={`ml-auto flex max-w-full ${tooltips ? "shrink-0" : "min-w-0"} flex-wrap items-center justify-end gap-2 @max-[26rem]/askhead:gap-x-1`}
+          >
             {actions?.snoozes === true && state === "open" ? (
               <span className="relative inline-flex shrink-0 items-center">
                 {snoozeState.state === "ready" ? (

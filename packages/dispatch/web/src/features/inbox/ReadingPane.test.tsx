@@ -466,7 +466,7 @@ test("a decision block draws the document in pane mode, with Skip to the answer 
     // What `surface="pane"` means where the editor is built: no presence, and no edits.
     expect(runtime.editors[0]?.options).toMatchObject({ access: "read", awareness: null });
     openHeadMore();
-    expect(await screen.findByRole("button", { name: "Skip to the answer" })).toBeDefined();
+    expect(await screen.findByRole("menuitem", { name: "Skip to the answer" })).toBeDefined();
   } finally {
     view.unmount();
   }
@@ -487,11 +487,11 @@ test("a decision document is hosted by one issue-first ask card with its page in
     await drawnAt(runtime, "ship_it");
     const more = within(card).getByRole("button", { name: /More for/ });
     await userEvent.setup().click(more);
-    expect(within(card).getByRole("link", { name: "Open page" })).toHaveAttribute(
+    expect(within(card).getByRole("menuitem", { name: "Open page" })).toHaveAttribute(
       "href",
       "/issues/CORE-1/spec#b-rollout"
     );
-    await userEvent.setup().click(within(card).getByRole("button", { name: "Skip to the answer" }));
+    await userEvent.setup().click(within(card).getByRole("menuitem", { name: "Skip to the answer" }));
     expect(more).toHaveAttribute("aria-expanded", "false");
     expect(card.querySelectorAll("[data-ask-card]")).toHaveLength(0);
   } finally {
@@ -653,7 +653,7 @@ test("an approval marks the version against a baseline answered with no reading"
     expect(drawn[0]).toEqual(marks);
     // The marked blocks are what the head offers to step through.
     openHeadMore();
-    expect(await screen.findByRole("button", { name: "Next change" })).toBeDefined();
+    expect(await screen.findByRole("menuitem", { name: "Next change" })).toBeDefined();
   } finally {
     view.unmount();
   }
@@ -682,7 +682,7 @@ test("an approval of a document nobody has approved marks nothing and offers no 
     await waitFor(() => expect(screen.queryByText("Loading version…")).not.toBeInTheDocument());
     expect(drawn).toEqual([]);
     openHeadMore();
-    expect(screen.queryByRole("button", { name: "Next change" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "Next change" })).not.toBeInTheDocument();
   } finally {
     view.unmount();
   }
@@ -714,7 +714,7 @@ test("an approval whose version drew marks offers Next change", async () => {
 
   try {
     openHeadMore();
-    expect(await screen.findByRole("button", { name: "Next change" })).toBeDefined();
+    expect(await screen.findByRole("menuitem", { name: "Next change" })).toBeDefined();
   } finally {
     view.unmount();
   }
@@ -739,7 +739,7 @@ test("Next change in the shared head moves the reading column to the marked bloc
   });
   try {
     openHeadMore();
-    const next = await screen.findByRole("button", { name: "Next change" });
+    const next = await screen.findByRole("menuitem", { name: "Next change" });
     const column = screen.getByTestId("inbox-pane-scroller");
     const block = column.querySelector(`.${CHANGED_BLOCK_CLASS}`);
     if (block === null) throw new Error("the marked block was not drawn");
@@ -787,7 +787,7 @@ test("an approval whose baseline loaded but whose marks never drew offers no Nex
     await waitFor(() => expect(drawn).toHaveLength(1));
     expect(drawn[0]?.text.length).toBeGreaterThan(0);
     openHeadMore();
-    expect(screen.queryByRole("button", { name: "Next change" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "Next change" })).not.toBeInTheDocument();
   } finally {
     view.unmount();
   }
@@ -2423,7 +2423,7 @@ function openPage(): HTMLElement {
     return within(pane).getByRole("link", { name: "Open page" });
   }
   openHeadMore();
-  return within(head).getByRole("link", { name: "Open page" });
+  return within(head).getByRole("menuitem", { name: "Open page" });
 }
 
 /** `talk.md` as an ask row names the document its quote or its approval is of. */

@@ -1317,7 +1317,7 @@ function censusOf(page: Page, seed: Census): CensusAction[] {
         await done();
         await selectRow(page, thread(0).id);
         await (await openCardHeadMore(page))
-          .getByRole("link", { exact: true, name: "Open page" })
+          .getByRole("menuitem", { exact: true, name: "Open page" })
           .click();
         await expect.poll(() => new URL(page.url()).pathname).toMatch(/^\/issues\/CEN-/u);
       },
@@ -1347,7 +1347,7 @@ function censusOf(page: Page, seed: Census): CensusAction[] {
         const ref = (rows ?? []).find((answer) => answer.ask_id === seed.opened)?.ref;
         if (ref === undefined) throw new Error("the answers read names no page of the opened ask");
         await selectRow(page, seed.opened);
-        const open = (await openCardHeadMore(page)).getByRole("link", {
+        const open = (await openCardHeadMore(page)).getByRole("menuitem", {
           exact: true,
           name: "Open page",
         });

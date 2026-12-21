@@ -828,7 +828,7 @@ test("the record draws each answer's chosen options from their trees, its text, 
       "/issues/CORE-1"
     );
     await user.click(within(head).getByRole("button", { name: "More" }));
-    expect(within(head).getByRole("link", { name: "Open page" })).toHaveAttribute(
+    expect(within(head).getByRole("menuitem", { name: "Open page" })).toHaveAttribute(
       "href",
       "/issues/CORE-1/asks/ask-1"
     );
@@ -979,7 +979,7 @@ test.each<[string, Partial<NonNullable<MyAnswerRow["reply"]>>, (text: string) =>
     const head = pane.querySelector<HTMLElement>("[data-ask-card-head]");
     if (head === null) throw new Error("the answered card has no head");
     await userEvent.setup().click(within(head).getByRole("button", { name: "More" }));
-    expect(within(head).getByRole("link", { name: "Open page" })).toHaveAttribute(
+    expect(within(head).getByRole("menuitem", { name: "Open page" })).toHaveAttribute(
       "href",
       "/projects/CORE/documents/design-notes?ask=ask-2"
     );

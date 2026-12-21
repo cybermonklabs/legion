@@ -1021,7 +1021,7 @@ async function holdsMenuCopy(
   const menu = head.locator("[data-ask-more-menu]");
   const reference = await head.getAttribute("data-ask-copy");
   expect(reference, `${what}: the head's reference`).not.toBeNull();
-  const copy = menu.getByRole("button", { name: `Copy reference ${reference}`, exact: true });
+  const copy = menu.getByRole("menuitem", { name: `Copy reference ${reference}`, exact: true });
   await expect(copy).toBeVisible();
   const fields = {
     ...headFields(settled).fields,

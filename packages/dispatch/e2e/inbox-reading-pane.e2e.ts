@@ -149,7 +149,7 @@ test("the Inbox shows a decision block in the reading pane and answers it in two
     // "Skip to the answer" brings the decision block into the column it heads.
     const card = paneAsk(page, seed.decisionAskId);
     await (await openSelectedCardMore(card))
-      .getByRole("button", { exact: true, name: "Skip to the answer" })
+      .getByRole("menuitem", { exact: true, name: "Skip to the answer" })
       .click();
     await expect
       .poll(async () => {
@@ -533,7 +533,7 @@ test("an options-only answer the server refuses keeps its question in the column
     await expect(block).toContainText(DECISION_QUESTION);
     const card = paneAsk(page, seed.decisionAskId);
     await (await openSelectedCardMore(card))
-      .getByRole("button", { exact: true, name: "Skip to the answer" })
+      .getByRole("menuitem", { exact: true, name: "Skip to the answer" })
       .click();
     await card.getByRole("radio", { exact: true, name: "Ledger first" }).click();
     await card.getByRole("button", { exact: true, name: "Answer" }).click();
@@ -839,7 +839,7 @@ test("Open page opens the document of the question, at its section, for each kin
     const page = await alice.newPage();
     await page.setViewportSize({ height: 900, width: 1440 });
     const pane = inboxPane(page);
-    const openPage = pane.getByRole("link", { name: "Open page" });
+    const openPage = pane.getByRole("menuitem", { name: "Open page" });
     const showsTalk = () => expect(pane).toContainText(OPEN_TALK_HEADING);
     const issue = `/issues/${seed.issueKey}`;
     const talk = `${issue}/artifacts/${seed.talkSlug}`;
@@ -969,7 +969,7 @@ test("on a phone the reading view answers a decision block, steps and approves a
     await expect(block).toContainText(DECISION_QUESTION);
     const card = paneAsk(page, seed.decisionAskId);
     await (await openSelectedCardMore(card))
-      .getByRole("button", { exact: true, name: "Skip to the answer" })
+      .getByRole("menuitem", { exact: true, name: "Skip to the answer" })
       .click();
     await expect(block).toBeInViewport();
     await card.getByRole("radio", { exact: true, name: "Ledger first" }).click();
@@ -985,7 +985,7 @@ test("on a phone the reading view answers a decision block, steps and approves a
     await expect(pane.locator(".dispatch-change-block")).toHaveCount(CHANGED_BLOCKS);
     const approvalCard = paneAsk(page, seed.approvalAskId);
     await (await openSelectedCardMore(approvalCard))
-      .getByRole("button", { exact: true, name: "Next change" })
+      .getByRole("menuitem", { exact: true, name: "Next change" })
       .click();
     await expect(pane.locator(".dispatch-change-block").first()).toBeInViewport();
     await assertPageFits(page);
@@ -1087,7 +1087,7 @@ test("on a phone Skip to the answer slides the strip away @phone @phone-only", a
     const scroller = paneScroller(page);
     const start = await scroller.evaluate((element) => element.scrollTop);
     await (await openSelectedCardMore(paneAsk(page, seed.decisionAskId)))
-      .getByRole("button", { exact: true, name: "Skip to the answer" })
+      .getByRole("menuitem", { exact: true, name: "Skip to the answer" })
       .click();
     await expect
       .poll(() => scroller.evaluate((element) => element.scrollTop))

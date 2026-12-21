@@ -46,7 +46,7 @@ test("a failed ask read keeps the answered record and its page in the card", asy
     if (card === null) throw new Error("the failed read has no card");
     expect(within(card).getByRole("link", { name: "CORE-1 Release train" })).toBeInTheDocument();
     await userEvent.setup().click(within(card).getByRole("button", { name: "More" }));
-    expect(within(card).getByRole("link", { name: "Open page" })).toHaveAttribute(
+    expect(within(card).getByRole("menuitem", { name: "Open page" })).toHaveAttribute(
       "href",
       "/issues/CORE-1/asks/ask-1"
     );

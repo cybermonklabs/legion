@@ -1009,8 +1009,10 @@ test("the reading pane keeps its approval view and the block draws the body with
   const copyName = `Copy reference dispatch://${data.key}/ask/${data.records.block}`;
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
   await head.locator("[data-ask-more]").click();
-  const paneCopy = button(head.locator("[data-ask-more-menu]"), copyName);
-  await expect(button(decision, copyName)).toHaveCount(1);
+  const paneCopy = head.getByRole("menuitem", { name: copyName, exact: true });
+  await expect(
+    decision.getByRole("menuitem", { name: copyName, exact: true }).or(button(decision, copyName))
+  ).toHaveCount(1);
   await paneCopy.click();
   await expect(paneCopy.locator("[data-copy-mark]")).toBeVisible();
 

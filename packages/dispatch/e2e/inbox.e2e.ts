@@ -128,13 +128,13 @@ test("ask cards show urgency accents and copy their session ID, title, and tmux 
     // The card head's More holds the reference and the session's three copy handles.
     const reference = `dispatch://${issue.key}/ask/${blocking.id}`;
     const menu = await openCardHeadMore(page);
-    const copyButtons = menu.getByRole("button", { name: /^Copy / });
+    const copyButtons = menu.getByRole("menuitem", { name: /^Copy / });
     await expect(copyButtons).toHaveCount(4);
-    await menu.getByRole("button", { name: "Copy session ID e2e-session" }).click();
+    await menu.getByRole("menuitem", { name: "Copy session ID e2e-session" }).click();
     await expect(menu.getByText("Copied", { exact: true })).toBeVisible();
-    await menu.getByRole("button", { name: "Copy session title e2e-session-title" }).click();
-    await menu.getByRole("button", { name: "Copy tmux target dev:4.7" }).click();
-    await menu.getByRole("button", { name: `Copy reference ${reference}` }).click();
+    await menu.getByRole("menuitem", { name: "Copy session title e2e-session-title" }).click();
+    await menu.getByRole("menuitem", { name: "Copy tmux target dev:4.7" }).click();
+    await menu.getByRole("menuitem", { name: `Copy reference ${reference}` }).click();
     await expect.poll(copied).toEqual(["e2e-session", "e2e-session-title", "dev:4.7", reference]);
     await page.screenshot({ fullPage: true, path: testInfo.outputPath("askcard-1280.png") });
   } finally {
@@ -1595,7 +1595,11 @@ test("clearing the filter lists every question, and the Unassigned filter lists 
     for (const ask of [hersAsk, carolsAsk, documentAsk]) {
       await askControls(page, ask.id);
       await openCardHeadMore(page);
-      await expect(cardHead(page).getByRole("button", { name: /^Assign / })).toHaveCount(0);
+      await expect(
+        cardHead(page)
+          .getByRole("button", { name: /^Assign / })
+          .or(cardHead(page).getByRole("menuitem", { name: /^Assign / }))
+      ).toHaveCount(0);
     }
   } finally {
     await alice.close();

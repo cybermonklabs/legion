@@ -541,7 +541,7 @@ test("Next change moves the column to the next changed block", async ({ browser 
 
     // The first marked block stands far down the document, so the step is a real move.
     await (await openCardHeadMore(page))
-      .getByRole("button", { exact: true, name: "Next change" })
+      .getByRole("menuitem", { exact: true, name: "Next change" })
       .click();
     await expect.poll(() => offsetInColumn(page, ".dispatch-change-block")).toBeLessThanOrEqual(8);
     expect(await offsetInColumn(page, ".dispatch-change-block")).toBeGreaterThan(-8);
@@ -574,7 +574,7 @@ test("Skip to the answer pressed while the placement runs leaves the column at t
       QUESTION
     );
     await (await openCardHeadMore(page))
-      .getByRole("button", { name: "Skip to the answer" })
+      .getByRole("menuitem", { name: "Skip to the answer" })
       .click();
 
     // A drawing pass inside the placement's bound that moves no block: another session rewords a
@@ -649,7 +649,7 @@ test("an approval whose answers carry no reading still marks what changed", asyn
     await expect(pane.getByRole("region", { name: "Document version 2" })).toBeVisible();
     await expect(pane.locator(".dispatch-change-block")).toHaveCount(seed.changedBlocks);
     await expect(
-      (await openCardHeadMore(page)).getByRole("button", { exact: true, name: "Next change" })
+      (await openCardHeadMore(page)).getByRole("menuitem", { exact: true, name: "Next change" })
     ).toBeEnabled();
     await expect(pane.getByText("Could not load this document version.")).toHaveCount(0);
   } finally {

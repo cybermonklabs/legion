@@ -41,6 +41,7 @@ export function CopyButton({
   failureIn,
   label,
   look = "value",
+  role,
   statusIn,
   value,
   what,
@@ -51,6 +52,7 @@ export function CopyButton({
   failureIn?: Element | null;
   label?: string;
   look?: "design" | "row" | "value";
+  role?: "menuitem";
   statusIn?: Element | null;
   value: string | ((event: MouseEvent<HTMLButtonElement>) => string);
   what: string;
@@ -161,6 +163,7 @@ export function CopyButton({
           copy(text);
           returnFocus(trail.current);
         }}
+        role={role}
         title={tooltips ? name : undefined}
         type="button"
       >

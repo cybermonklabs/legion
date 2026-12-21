@@ -596,7 +596,7 @@ export async function expectPhoneInboxOneRow(
   await expectPhoneSelectionLine(selection, "1 selected", where);
   const more = cardHead(page).locator("[data-ask-more]");
   const itemMenu = await openCardHeadMore(page);
-  await expect(itemMenu.getByRole("link", { exact: true, name: "Open page" })).toBeVisible();
+  await expect(itemMenu.getByRole("menuitem", { exact: true, name: "Open page" })).toBeVisible();
   await more.click();
   await expect(itemMenu).toBeHidden();
 

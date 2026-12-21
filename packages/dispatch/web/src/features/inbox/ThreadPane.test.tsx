@@ -21,6 +21,7 @@ import { RowDismissContext } from "./DismissControl";
 import { cardIssue, installInboxApiMocks } from "./inbox-fixture";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { ThreadPane } from "./ThreadPane";
+import { ThreadRowCard } from "./ThreadRowCard";
 import { ThreadTitle } from "./ThreadTitle";
 
 /**
@@ -283,7 +284,7 @@ test("an issue comment keeps its root and quote under an issue-first card head",
     expect(head.compareDocumentPosition(quote) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
     expect(quote.compareDocumentPosition(root) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
     await userEvent.setup().click(within(head).getByRole("button", { name: "More" }));
-    expect(within(head).getByRole("link", { name: "Open page" })).toHaveAttribute(
+    expect(within(head).getByRole("menuitem", { name: "Open page" })).toHaveAttribute(
       "href",
       "/issues/CORE-1/comments/comment-1"
     );
@@ -307,7 +308,7 @@ test("an issue message uses its own page and message kind in the card head", asy
     if (head === null) throw new Error("the thread has no card head");
     expect(within(head).getByText("Message")).toBeInTheDocument();
     await userEvent.setup().click(within(head).getByRole("button", { name: "More" }));
-    expect(within(head).getByRole("link", { name: "Open page" })).toHaveAttribute(
+    expect(within(head).getByRole("menuitem", { name: "Open page" })).toHaveAttribute(
       "href",
       "/issues/CORE-1/messages/message-1"
     );
@@ -316,6 +317,51 @@ test("an issue message uses its own page and message kind in the card head", asy
     messages.mockRestore();
   }
 });
+
+test.each([
+  ["comment", "comment-1", "/issues/CORE-1/comments/comment-1", "dispatch://CORE-1/comment/comment-1"],
+  [
+    "message",
+    "message-1",
+    "/issues/CORE-1/messages/message-1",
+    "dispatch://CORE-1/message/message-1",
+  ],
+] as const)(
+  "the opened %s copies its root from More in the pane and drawer",
+  async (kind, id, ref, reference) => {
+    const messages = spyOn(api, "listIssueMessages").mockResolvedValue([]);
+    const thread: MyReplyThreadRow = {
+      ...threadNamingNoBlock(false),
+      anchor: undefined,
+      issue_status: "in_progress",
+      kind,
+      ref,
+      thread_id: id,
+    };
+    try {
+      for (const item of [<ThreadPane thread={thread} />, <ThreadRowCard thread={thread} />]) {
+        const user = userEvent.setup();
+        mocks.getIssue.mockClear();
+        const { view } = renderThread(item);
+        const write = spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+        try {
+          // Both bodies already read their issue. Opening More and copying adds no read.
+          await waitFor(() => expect(mocks.getIssue).toHaveBeenCalledTimes(1));
+          const opened = within(view.container);
+          await user.click(opened.getByRole("button", { name: "More", exact: true }));
+          await user.click(opened.getByRole("menuitem", { name: `Copy reference ${reference}` }));
+          await waitFor(() => expect(write.mock.calls).toEqual([[reference]]));
+          expect(mocks.getIssue).toHaveBeenCalledTimes(1);
+        } finally {
+          write.mockRestore();
+          view.unmount();
+        }
+      }
+    } finally {
+      messages.mockRestore();
+    }
+  }
+);
 
 test("the thread head dismisses the exact row and version the reader saw", async () => {
   const thread = threadNamingNoBlock(false);
@@ -349,10 +395,11 @@ test("an agent thread keeps its session name and live page in the card head", as
     expect(within(head).getByText("Agent message")).toBeInTheDocument();
     expect(within(head).queryByRole("button", { name: /Priority of/ })).toBeNull();
     await userEvent.setup().click(within(head).getByRole("button", { name: "More" }));
-    expect(within(head).getByRole("link", { name: "Open page" })).toHaveAttribute(
+    expect(within(head).getByRole("menuitem", { name: "Open page" })).toHaveAttribute(
       "href",
       "/agents/planner/live"
     );
+    expect(within(head).queryByRole("menuitem", { name: /^Copy reference/ })).toBeNull();
   } finally {
     view.unmount();
     messages.mockRestore();
@@ -429,7 +476,7 @@ test("a failed ask-thread read keeps its subject and head actions", async () => 
     expect(card.querySelector("[data-inbox-thread-subject]")).toHaveTextContent("The retry budget");
     expect(within(card).getByRole("button", { name: /Dismiss:/ })).toBeInTheDocument();
     await userEvent.setup().click(within(card).getByRole("button", { name: "More" }));
-    expect(within(card).getByRole("link", { name: "Open page" })).toHaveAttribute(
+    expect(within(card).getByRole("menuitem", { name: "Open page" })).toHaveAttribute(
       "href",
       "/issues/CORE-1/asks/ask-1"
     );

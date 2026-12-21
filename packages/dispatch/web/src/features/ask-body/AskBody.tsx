@@ -328,7 +328,9 @@ function AskByline({
               {named}
             </span>
           )}
-          <span className="inline-flex shrink-0 items-baseline gap-x-2 whitespace-nowrap">
+          <span
+            className={`inline-flex items-baseline gap-x-2 ${tooltips ? "shrink-0 whitespace-nowrap" : "min-w-0 max-w-full flex-wrap"}`}
+          >
             <span
               className="inline-flex min-h-(--byline-box) items-center"
               data-byline-asked=""
@@ -341,7 +343,11 @@ function AskByline({
               )}
               {ASK_LINE_WORDS.asked}
             </span>
-            <span data-byline-time="" {...marks?.authorText}>
+            <span
+              className={tooltips ? undefined : "min-w-0"}
+              data-byline-time=""
+              {...marks?.authorText}
+            >
               <Timestamp at={at} shortUnder={tooltips ? "ask-body" : undefined} />
             </span>
           </span>

@@ -824,7 +824,7 @@ test("the phone Inbox item scroller makes no unnamed Tab stop at 320 by 180 @fir
     await selectRow(page, seed.longId);
     const menu = await openCardHeadMore(page);
     await expect(
-      menu.getByRole("link", { exact: true, name: "Open page" }),
+      menu.getByRole("menuitem", { exact: true, name: "Open page" }),
       "the card head's More does not offer Open page"
     ).toBeVisible();
     await expectRunsPast(paneScroller(page), "the item scroller at 320 by 180", { axis: "y" });
