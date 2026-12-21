@@ -4768,6 +4768,10 @@ const (
 	// (workflow.Engine.SendOwedEntry).
 	sendPhaseEntry entrySend = iota
 	resendOpenStepEntry
+	// judgeOpenReviewEntry is an open step obligation of a reviewer whose own completion already
+	// stands on its run (workflowcore.StepEntryRepair.ReviewRound): the review round judges it
+	// first (workflow.Engine.JudgeOwedReview), and only a round stuck on the reviewer resends it.
+	judgeOpenReviewEntry
 	// resendArchitectStart sends a root's architect the start of the entry its phases row already
 	// names (workflow.Engine.SendArchitectStart).
 	resendArchitectStart
@@ -4775,6 +4779,13 @@ const (
 	// entry is raised and its start written (workflow.Engine.StartArchitect).
 	raiseArchitectEntry
 )
+
+// repairsObligation says whether s sends a phase worker's open step obligation (the core's
+// debt, workflowcore.StepEntryRepairs) rather than the entry its claim is behind: its claim's
+// counters and pending delivery are no test of whether that debt is still owed.
+func (s entrySend) repairsObligation() bool {
+	return s == resendOpenStepEntry || s == judgeOpenReviewEntry
+}
 
 // OwesEntryWork is whether the entry sweep's own pass would do anything for the project, read as
 // every admission pass reads the project (reread) and answered by the two selections that pass
@@ -5145,12 +5156,15 @@ func (a *Admission) owedOf(ctx context.Context, tx pgx.Tx, read slotReading) ([]
 					continue
 				}
 				send = resendOpenStepEntry
+				if repair.ReviewRound {
+					send = judgeOpenReviewEntry
+				}
 			}
 		}
-		if send != resendOpenStepEntry && send != raiseArchitectEntry && !workflow.OwedEntry(run, held.root, held.role, entry.Entry) {
+		if !send.repairsObligation() && send != raiseArchitectEntry && !workflow.OwedEntry(run, held.root, held.role, entry.Entry) {
 			continue
 		}
-		if c := run.Claim; send != resendOpenStepEntry && c != nil && c.Pending != nil &&
+		if c := run.Claim; !send.repairsObligation() && c != nil && c.Pending != nil &&
 			c.Pending.StillWorked(held.issue.GenerationOf("start", held.role), current, c.State) {
 			continue
 		}
@@ -5391,6 +5405,21 @@ func (a *Admission) resumeSlottedWorkers(ctx context.Context, tx pgx.Tx, issues 
 	if err != nil {
 		return err
 	}
+	resend, finished, err := a.judgeOwedReviews(ctx, tx, owed)
+	if err != nil {
+		return err
+	}
+	if finished {
+		// A round the judgement moved can end, report or replace the runs the selection read,
+		// and a finished debt is owed no more: select again on the record as it now stands,
+		// before any start is sent.
+		if issues, slots, facts, err = a.reread(ctx, tx); err != nil {
+			return err
+		}
+		if owed, read, err = a.owedEntryRoles(ctx, tx, issues, slots, facts); err != nil {
+			return err
+		}
+	}
 	var sent map[string]bool
 	startedArchitect := func(root string) {
 		if sent == nil {
@@ -5399,6 +5428,15 @@ func (a *Admission) resumeSlottedWorkers(ctx context.Context, tx pgx.Tx, issues 
 		sent[root] = true
 	}
 	for _, role := range owed {
+		if role.Send == judgeOpenReviewEntry {
+			// Only the round's own answer resends a reviewer's entry, with the reason the round
+			// is stuck for; a debt this pass did not judge waits for the next pass.
+			why, ok := resend[role.Repair.Ref]
+			if !ok || why.run != role.Run.Ref {
+				continue
+			}
+			role.Send, role.Repair.Reason = resendOpenStepEntry, why.reason
+		}
 		current := role.Step.Phase
 		if role.Role == claim.RoleArchitect {
 			current = role.Issue.Phase
@@ -5451,6 +5489,57 @@ func (a *Admission) resumeSlottedWorkers(ctx context.Context, tx pgx.Tx, issues 
 		return err
 	}
 	return a.wakeStalledArchitects(ctx, tx, stalls)
+}
+
+// owedReviewResend is the round's answer that a reviewer's owed entry is sent again: the run the
+// round judged it on, and the reason the work names last (the debt's own reason, then the reason
+// the round is stuck for).
+type owedReviewResend struct {
+	run    record.StepRef
+	reason string
+}
+
+// judgeOwedReviews has the review round judge each reviewer's open step obligation the selection
+// names (judgeOpenReviewEntry, workflow.Engine.JudgeOwedReview), before the pass sends any entry.
+// It answers the obligations whose round is stuck on the reviewer, to be sent again by the one
+// resend every open step obligation takes (resendOpenStepEntry), and whether it finished any: a
+// round that moved, or whose decision awaits no reviewer, owes its reviewer no start, so the start
+// the debt holds is finished unrun (workflow.Engine.OwedStartFinished), as the repair of a start
+// its issue moved past finishes its own. A round that waits on something else leaves the debt as
+// it stands, for a later pass to judge.
+func (a *Admission) judgeOwedReviews(ctx context.Context, tx pgx.Tx, owed []owedEntryRole) (map[record.ObligationRef]owedReviewResend, bool, error) {
+	var resend map[record.ObligationRef]owedReviewResend
+	finished := false
+	for _, role := range owed {
+		if role.Send != judgeOpenReviewEntry {
+			continue
+		}
+		ref := role.Repair.Ref
+		review, reason, err := a.engine.JudgeOwedReview(ctx, tx, role.Run)
+		if err != nil {
+			return nil, false, fmt.Errorf("judge the owed review entry %s of %s: %w", ref.Subject, role.Issue.Key, err)
+		}
+		switch review {
+		case workflow.OwedReviewDone:
+			if err := a.engine.OwedStartFinished(ctx, tx, record.OwedStart{Issue: role.Issue.Key, OwedEffect: ref.Episode}); err != nil {
+				return nil, false, fmt.Errorf("finish the owed review start %s of %s: %w", ref.Subject, role.Issue.Key, err)
+			}
+			finished = true
+			pg.OnCommit(ctx, func() {
+				a.log.Info("admission: the review round needs no new reviewer task, so its owed entry is finished",
+					"issue", role.Issue.Key, "entry", role.Entry, "obligation", ref.Subject, "episode", ref.Episode)
+			})
+		case workflow.OwedReviewResend:
+			if resend == nil {
+				resend = make(map[record.ObligationRef]owedReviewResend)
+			}
+			if role.Repair.Reason != "" {
+				reason = role.Repair.Reason + ": " + reason
+			}
+			resend[ref] = owedReviewResend{run: role.Run.Ref, reason: reason}
+		}
+	}
+	return resend, finished, nil
 }
 
 // convergeEntries is the entry sweep's whole work (intake.EntrySweep, the fact the daemon's own

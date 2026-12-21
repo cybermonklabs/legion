@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -194,11 +195,15 @@ type StepEntryCandidate struct {
 
 // StepEntryRepair names an undelivered obligation of the exact run, or says
 // that the run's report or the core's loss policy leaves nothing to resend.
+// ReviewRound marks the obligation of a reviewer whose own completion stands on
+// the run: the review round judges it before any resend (internal/workflow's
+// Engine.JudgeOwedReview).
 type StepEntryRepair struct {
 	Ref          record.ObligationRef
 	Fresh        bool
 	Reason       string
 	Pending      bool
+	ReviewRound  bool
 	NoLegacySend bool
 }
 
@@ -332,11 +337,12 @@ func StepEntryRepairs(ctx context.Context, tx pgx.Tx, records record.Store, proj
 		}
 	}
 	type match struct {
-		run    record.StepRef
-		role   claim.Role
-		claim  claim.Token
-		noPlan bool
-		repair StepEntryRepair
+		run     record.StepRef
+		role    claim.Role
+		claim   claim.Token
+		noPlan  bool
+		started time.Time
+		repair  StepEntryRepair
 	}
 	var matching map[composed.ID]match
 	for _, d := range details {
@@ -352,9 +358,10 @@ func StepEntryRepairs(ctx context.Context, tx pgx.Tx, records record.Store, proj
 		pending := d.heldPhase != "" && d.heldPhase == c.Phase && d.tree == c.Tree &&
 			(d.heldTask == task || d.heldTask == "" && task == plan.DefaultTask) &&
 			cmp.Or(d.heldBranch, claim.IssueBranch(d.issue)) == c.Run.Branch
-		next := match{run: c.Run.Ref, role: claim.Role(o.Role), claim: claim.Token(o.Claim), noPlan: o.Task == "", repair: StepEntryRepair{
-			Ref: record.ObligationRef{Kind: d.id.Kind, Subject: d.id.Subject, Episode: d.id.Episode}, Fresh: o.Fresh, Pending: pending,
-		}}
+		next := match{run: c.Run.Ref, role: claim.Role(o.Role), claim: claim.Token(o.Claim), noPlan: o.Task == "", started: c.Run.StartedAt,
+			repair: StepEntryRepair{
+				Ref: record.ObligationRef{Kind: d.id.Kind, Subject: d.id.Subject, Episode: d.id.Episode}, Fresh: o.Fresh, Pending: pending,
+			}}
 		if d.effect.Kind == workflow.EffectOweEntry {
 			next.repair.Reason = o.Reason
 		}
@@ -387,10 +394,16 @@ func StepEntryRepairs(ctx context.Context, tx pgx.Tx, records record.Store, proj
 				return nil, fmt.Errorf("multiple open obligations of %s task %s place %d", m.run.Issue(), m.run.Task(), m.run.Position())
 			}
 			row, found := record.StepRowOf(reports[m.run.Issue()], m.role, m.run.Task().String(), m.run.Position())
-			if row.Completed() && (row.Claim == "" || row.Claim == m.claim) && (found == record.RowOfTheStep || m.noPlan) {
-				out[m.run] = StepEntryRepair{NoLegacySend: true}
-			} else {
+			switch {
+			case !row.Completed() || row.Claim != "" && row.Claim != m.claim || found != record.RowOfTheStep && !m.noPlan:
 				out[m.run] = m.repair
+			case m.role == claim.RoleReviewer && row.Claim == m.claim && found == record.RowOfTheStep && !row.CompletedAt.Before(m.started):
+				// The reviewer's own completion of this run ended its turn and decided nothing
+				// by itself: the round judges the debt before admission sends anything.
+				m.repair.ReviewRound = true
+				out[m.run] = m.repair
+			default:
+				out[m.run] = StepEntryRepair{NoLegacySend: true}
 			}
 		}
 	}

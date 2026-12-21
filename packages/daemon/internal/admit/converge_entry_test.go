@@ -1,6 +1,7 @@
 package admit
 
 import (
+	"cmp"
 	"context"
 	"slices"
 	"strings"
@@ -612,11 +613,16 @@ func seedOpenStepObligation(t *testing.T, pool *pgxpool.Pool, run record.Run, su
 				'Entries', jsonb_build_array(jsonb_build_object('ID', ref, 'Created', $4::bigint,
 					'WorkPoint', $4 + 120000, 'AlertPoint', $4 + 2000000, 'OutagePoint', $4 + 2010000, 'Deadline', $4 + 2020000)),
 				'Highest', jsonb_build_array(ref), 'LastEffect', 3))
-			from (select jsonb_build_object('Kind', 'step', 'Subject', $2::text, 'Episode', $3::bigint) as ref) id`,
+			from (select jsonb_build_object('Kind', 'step', 'Subject', $2::text, 'Episode', $3::bigint) as ref) id
+			on conflict (core, project) do update set state = jsonb_set(
+				jsonb_set(core_obligation_tables.state, '{Table,Entries}',
+					(core_obligation_tables.state#>'{Table,Entries}') || (excluded.state#>'{Table,Entries}')),
+				'{Table,Highest}', (core_obligation_tables.state#>'{Table,Highest}') || (excluded.state#>'{Table,Highest}'))`,
 			testProject, subject, episode, at); err != nil {
 			t.Fatalf("seed the project's open obligation table: %v", err)
 		}
-		if _, err := tx.Exec(ctx, `insert into core_subjects(core, subject, now, minted) values ('workflow', $1, $2, $3)`,
+		if _, err := tx.Exec(ctx, `insert into core_subjects(core, subject, now, minted) values ('workflow', $1, $2, $3)
+			on conflict (core, subject) do update set minted = greatest(core_subjects.minted, excluded.minted)`,
 			key, at, episode+1); err != nil {
 			t.Fatalf("seed the workflow runner's subject: %v", err)
 		}
@@ -645,16 +651,21 @@ func execSweepFixture(t *testing.T, pool *pgxpool.Pool, query string, args ...an
 
 func TestEntrySweepResendsOnlyTheOwedJoinedMember(t *testing.T) {
 	t.Parallel()
-	for _, reported := range []bool{false, true} {
-		name := "missing-reviewer"
-		if reported {
-			name = "reported-reviewer"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name                          string
+		reported, technical, approved bool
+	}{
+		{name: "missing-reviewer"},
+		{name: "reported-reviewer", reported: true},
+		{name: "technical-review-undecided", technical: true},
+		{name: "technical-review-approved", technical: true, approved: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			pool := migratedPool(t)
 			const key, task, episode = "LEGION-885", "default", 18
 			const subject = key + "/default/4/reviewer/4"
+			const testerSubject, testerEpisode = key + "/default/3/tester/3", 17
 			records := record.NewStore()
 			seedSlottedInPhase(t, pool, testProject, key, "U", phase.Testing, nil)
 			tester := putWorkerClaim(t, pool, key, key, claim.RoleTester, 1, supervise.StateIdle, "")
@@ -662,12 +673,41 @@ func TestEntrySweepResendsOnlyTheOwedJoinedMember(t *testing.T) {
 			markGivenEntry(t, pool, reviewer, 4)
 			execSweepFixture(t, pool, `update plan_steps set together = true
 				where issue = $1 and generation = 1 and task = 'default' and position = 4`, key)
+			const head = "joined-review-head"
+			if tc.technical {
+				execSweepFixture(t, pool, `update claims set served_entry = given_entry where token = $1`, reviewer)
+				requested := 0
+				pr := record.PullRequest{Issue: key, Repo: "acme/widgets", Number: 42, Branch: claim.IssueBranch(key),
+					HeadSHA: head, CheckedHead: head, State: record.PullRequestOpen, Base: "main", Generation: 1,
+					Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean,
+					ReviewsRequested: &requested, HeadChecks: record.HeadChecksConcluded, StateReadAt: fixedNow, EvidenceReadAt: fixedNow}
+				inTx(t, pool, func(tx pgx.Tx) {
+					if err := records.PutPullRequest(ctx, tx, pr); err != nil {
+						t.Fatal(err)
+					}
+				})
+				row := record.PhaseRow{Issue: key, Role: claim.RoleReviewer, Claim: reviewer, StepTask: task, StepPlace: 4,
+					HandoffCommit: head, HandoffRecord: "joined-technical-review", HandoffVersion: 1,
+					HandoffSession: "ses_reviewer", CompletedAt: fixedNow.Add(time.Second)}
+				if tc.approved {
+					row.Decision = &record.ReviewDecision{State: "approved", Head: head, Person: true}
+					row.ReviewedHead = head
+				}
+				spSeedPhase(t, pool, row)
+			}
 			seedEntryRun(t, pool, key, claim.RoleTester, record.RunEntry{Entry: 3, Task: "Run the existing checks."}, fixedNow)
+			if tc.technical {
+				seedOpenStepObligation(t, pool, entryRun(t, pool, key, claim.RoleTester), testerSubject, testerEpisode)
+			}
 			inTx(t, pool, func(tx pgx.Tx) {
 				startStepRun(t, tx, records, key, 1, task, record.TaskPlace{Kind: record.PlaceStep, Position: 4},
 					reviewer, record.RunEntry{Entry: 4, Task: "Review the current joined work."}, fixedNow)
 				live := record.SuperviseRequest{Op: "start", Tree: key, Role: claim.RoleTester, Generation: 1,
 					Phase: phase.Testing, PlanTask: task, Entry: 3, Task: "Run the existing checks."}
+				if tc.technical {
+					live.OwedEffect, live.ObligationGeneration = testerEpisode, 1
+					live.Obligation = &record.ObligationRef{Kind: "step", Subject: testerSubject, Episode: testerEpisode}
+				}
 				if err := workflow.StartOrOwe(ctx, tx, records, key, live, fixedNow); err != nil {
 					t.Fatal(err)
 				}
@@ -676,8 +716,11 @@ func TestEntrySweepResendsOnlyTheOwedJoinedMember(t *testing.T) {
 			if run.Ref.Position() != 4 || run.Role != claim.RoleReviewer || run.Claim != reviewer || run.Mark != record.RunOpen {
 				t.Fatalf("seeded reviewer run = %+v; want the open later member at step 4", run)
 			}
+			if tc.technical && !run.PullRequest.Names("acme/widgets", 42) {
+				t.Fatalf("the joined review run named %+v; want its own pull request acme/widgets#42", run.PullRequest)
+			}
 			seedOpenStepObligation(t, pool, run, subject, episode)
-			if reported {
+			if tc.reported {
 				inTx(t, pool, func(tx pgx.Tx) {
 					if err := records.ReportJoinedStep(ctx, tx, key, 1, task, 4, 0); err != nil {
 						t.Fatal(err)
@@ -686,7 +729,7 @@ func TestEntrySweepResendsOnlyTheOwedJoinedMember(t *testing.T) {
 			}
 			current := issue(t, pool, key)
 			wantRunning := 2
-			if reported {
+			if tc.reported {
 				wantRunning = 1
 			}
 			before := convergeStarts(t, pool, key)
@@ -694,7 +737,7 @@ func TestEntrySweepResendsOnlyTheOwedJoinedMember(t *testing.T) {
 				len(before) != 1 || before[0].role != claim.RoleTester || before[0].entry != 3 {
 				t.Fatalf("joined fixture phase %s, running %+v, starts %+v; want %d running and only tester queued on entry 3", current.Phase, current.Running, before, wantRunning)
 			}
-			if !reported && !slices.ContainsFunc(current.Running, func(step record.RunningStep) bool {
+			if !tc.reported && !slices.ContainsFunc(current.Running, func(step record.RunningStep) bool {
 				return step.Role == claim.RoleReviewer && step.Place.Position == 3 && step.At.Position == 4
 			}) {
 				t.Fatalf("reviewer did not stand at member step 4 of tester's group: %+v", current.Running)
@@ -703,8 +746,43 @@ func TestEntrySweepResendsOnlyTheOwedJoinedMember(t *testing.T) {
 			engine := twoStepsEngine()
 			admission := New(records, engine, 1, testProject, nil)
 			applyUnsettled(t, pool, "entry-sweep", "joined-entry-owe", intake.EntrySweep{}, engine, admission)
+			if tc.technical {
+				var given, served int64
+				if err := pool.QueryRow(ctx, `select given_entry, served_entry from claims where token = $1`, reviewer).Scan(&given, &served); err != nil {
+					t.Fatal(err)
+				}
+				if given != 4 || served != 4 {
+					t.Fatalf("the technical review counters changed to %d/%d; want 4/4", given, served)
+				}
+			}
 			starts := convergeStarts(t, pool, key)
-			if reported {
+			if tc.approved {
+				if !slices.Equal(starts, before) {
+					t.Fatalf("deciding the reviewer changed the tester's queued start: before %+v, after %+v", before, starts)
+				}
+				var leadUnchanged, onlyReviewTaken, reviewOwed, testerOwed bool
+				if err := pool.QueryRow(ctx, `select position = 3 and running_kind = 'step',
+						cardinality(join_reported) = 1 and 4 = any(join_reported),
+						exists(select 1 from core_live_obligations where core = 'workflow' and project = $2
+							and issue = $1 and subject = $3 and episode = $4),
+						exists(select 1 from core_live_obligations where core = 'workflow' and project = $2
+							and issue = $1 and subject = $5 and episode = $6)
+					from plan_tasks where issue = $1 and generation = 1 and task = 'default'`,
+					key, testProject, subject, int64(episode), testerSubject, int64(testerEpisode)).
+					Scan(&leadUnchanged, &onlyReviewTaken, &reviewOwed, &testerOwed); err != nil {
+					t.Fatal(err)
+				}
+				if !leadUnchanged || !onlyReviewTaken || reviewOwed || !testerOwed {
+					t.Fatalf("approved member: tester still leads %t, only review taken %t, review debt live %t, tester debt live %t; want only the review finished",
+						leadUnchanged, onlyReviewTaken, reviewOwed, testerOwed)
+				}
+				applyUnsettled(t, pool, "entry-sweep", "joined-entry-owe-again", intake.EntrySweep{}, engine, admission)
+				if again := convergeStarts(t, pool, key); !slices.Equal(again, before) {
+					t.Fatalf("another sweep changed the tester's start: before %+v, after %+v", before, again)
+				}
+				return
+			}
+			if tc.reported {
 				if !slices.Equal(starts, before) {
 					t.Fatalf("reported joined member changed the starts: before %+v, after %+v", before, starts)
 				}
@@ -719,9 +797,197 @@ func TestEntrySweepResendsOnlyTheOwedJoinedMember(t *testing.T) {
 			}
 			token, err := start.ClaimOf("legion", key)
 			if err != nil || token != reviewer || token == tester || start.Entry != 4 || start.PlanTask != task ||
-				start.Phase != phase.Testing || start.Role != claim.RoleReviewer || start.OwedEffect != episode || start.Obligation == nil ||
-				start.Obligation.Subject != subject || !start.ResendEntry || !strings.Contains(start.Task, "Review the current joined work.") {
+				start.Phase != phase.Testing || start.Role != claim.RoleReviewer || start.OwedEffect != episode ||
+				start.ObligationGeneration != 1 || start.Obligation == nil || *start.Obligation != (record.ObligationRef{Kind: "step", Subject: subject, Episode: episode}) ||
+				!start.ResendEntry || !strings.Contains(start.Task, "Review the current joined work.") {
 				t.Fatalf("joined sweep queued %+v for %s (%v); want the exact reviewer obligation %s", start, token, err, subject)
+			}
+			if tc.technical {
+				if !strings.Contains(start.Task, "acme/widgets#42 with no review that decides it") {
+					t.Fatalf("the resent member entry does not tell the reviewer why its round is stuck: %q", start.Task)
+				}
+				if told := gateNotices(t, pool, key, "review-stuck"); len(told) != 0 {
+					t.Fatalf("judging the member's owed entry told the architect of the round again: %+v", told)
+				}
+				if got := issue(t, pool, key); got.Phase != phase.Testing || len(got.Running) != 2 {
+					t.Fatalf("resending an unreported reviewer changed the group: phase %s, running %+v", got.Phase, got.Running)
+				}
+				applyUnsettled(t, pool, "entry-sweep", "joined-entry-owe-again", intake.EntrySweep{}, engine, admission)
+				if again := convergeStarts(t, pool, key); !slices.Equal(again, starts) {
+					t.Fatalf("another sweep changed the joined starts: before %+v, after %+v", starts, again)
+				}
+			}
+		})
+	}
+}
+
+// TestEntrySweepJudgesATechnicalReviewBeforeResending starts from the held reviewer an earlier
+// release wrote (its technical handoff taken on entry 7, its claim failed with entry 7 given and
+// served, no start queued) as the obsolete-holds migration leaves it: the task back in reviewing,
+// one bare open step debt on the same entry. The review round, not the sweep, decides what that
+// debt comes to: a round stuck on the reviewer resends that entry once with the reason it is stuck
+// for; a round its decision ends moves and finishes the debt; an approval that waits on GitHub
+// alone finishes it in place. A completion of an earlier round is no answer of this run's.
+func TestEntrySweepJudgesATechnicalReviewBeforeResending(t *testing.T) {
+	t.Parallel()
+	const head, earlier = "review-head", "earlier-head"
+	for _, tc := range []struct {
+		name string
+		// decision is the verdict the reviewer's row holds, "" for none; decided is the head it
+		// decides and completed the head the reviewer completed at, the pull request's head
+		// where "".
+		decision, decided, completed string
+		person                       bool
+		// waitingRead leaves GitHub's answer whether the head merges unread.
+		waitingRead bool
+		// earlierRound has the reviewer's completion stand from before this run was raised.
+		earlierRound bool
+		wantPhase    phase.Phase
+		// wantReason is the part of the round's stuck reason the resent entry names, "" where the
+		// sweep sends the reviewer nothing.
+		wantReason string
+		// wantOpen is whether the reviewer's debt is still live after the sweep.
+		wantOpen bool
+	}{
+		{name: "missing-verdict", wantPhase: phase.Reviewing, wantReason: "acme/widgets#42 with no review that decides it", wantOpen: true},
+		{name: "approved-current-head", decision: "approved", person: true, wantPhase: phase.Accepting},
+		{name: "changes-requested", decision: "changes_requested", wantPhase: phase.Implementing},
+		{name: "approved-stale-head", decision: "approved", decided: earlier, completed: earlier, wantPhase: phase.Reviewing,
+			wantReason: "which does not approve head " + head, wantOpen: true},
+		{name: "person-approved-unread-head", decision: "approved", person: true, completed: earlier, wantPhase: phase.Reviewing,
+			wantReason: "so it has not read the approved code", wantOpen: true},
+		{name: "approved-awaits-mergeability", decision: "approved", person: true, waitingRead: true, wantPhase: phase.Reviewing},
+		{name: "earlier-round-handoff", earlierRound: true, wantPhase: phase.Reviewing, wantOpen: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			pool := migratedPool(t)
+			const key, task = "LEGION-886", "default"
+			const generation, place, entry, episode = 1, 4, 7, 19
+			const subject = key + "/default/4/reviewer/7"
+			const role = claim.RoleReviewer
+			const work = "Review this task's recorded head."
+			records := record.NewStore()
+			seedSlottedInPhase(t, pool, testProject, key, "U", phase.Reviewing, nil)
+			requested := 0
+			pr := record.PullRequest{Issue: key, Repo: "acme/widgets", Number: 42, Branch: claim.IssueBranch(key),
+				HeadSHA: head, CheckedHead: head, State: record.PullRequestOpen, Base: "main", Generation: generation,
+				Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean,
+				ReviewsRequested: &requested, HeadChecks: record.HeadChecksConcluded, StateReadAt: fixedNow, EvidenceReadAt: fixedNow}
+			if tc.waitingRead {
+				pr.Mergeability, pr.MergeState = record.MergeabilityUnknown, ""
+			}
+			inTx(t, pool, func(tx pgx.Tx) {
+				if err := records.PutPullRequest(ctx, tx, pr); err != nil {
+					t.Fatal(err)
+				}
+			})
+			token := putWorkerClaim(t, pool, key, key, role, generation, supervise.StateFailed, "")
+			execSweepFixture(t, pool, `update claims set given_entry = $2, served_entry = $2 where token = $1`, token, int64(entry))
+			raised, completedAt := fixedNow.Add(-time.Minute), fixedNow
+			if tc.earlierRound {
+				completedAt = raised.Add(-time.Minute)
+			}
+			row := record.PhaseRow{Issue: key, Role: role, Claim: token, StepTask: task, StepPlace: place,
+				HandoffCommit: cmp.Or(tc.completed, head), HandoffRecord: "technical-review", HandoffVersion: 1,
+				HandoffSession: "ses_worker", CompletedAt: completedAt}
+			if tc.decision != "" {
+				decided := cmp.Or(tc.decided, head)
+				row.Decision = &record.ReviewDecision{State: tc.decision, Head: decided, Person: tc.person}
+				row.ReviewedHead = decided
+			}
+			seedStandingEntry(t, pool, row, entry, work, raised)
+			run := entryRun(t, pool, key, role)
+			if run.Ref.Position() != place || run.Ref.Task().String() != task || run.Ref.Generation() != generation ||
+				run.Claim != token || run.Entry.Entry != entry || run.Mark != record.RunOpen || !run.PullRequest.Names(pr.Repo, pr.Number) {
+				t.Fatalf("precondition: have %+v, want the current open reviewer entry %d of %s at its exact pull request", run, entry, task)
+			}
+			seedOpenStepObligation(t, pool, run, subject, episode)
+			if got := convergeStarts(t, pool, key); len(got) != 0 {
+				t.Fatalf("precondition: no start is pending, got %+v", got)
+			}
+			liveDebt := func() bool {
+				t.Helper()
+				var open bool
+				if err := pool.QueryRow(ctx, `select exists(select 1 from core_live_obligations
+					where core='workflow' and project=$1 and issue=$2 and subject=$3 and episode=$4)`,
+					testProject, key, subject, int64(episode)).Scan(&open); err != nil {
+					t.Fatal(err)
+				}
+				return open
+			}
+			// The handoff the reviewer gave is its work of this entry; no answer of the round
+			// takes it back or rewrites it.
+			handoff := func() string {
+				t.Helper()
+				var got string
+				if err := pool.QueryRow(ctx, `select concat_ws('|', handoff_commit, handoff_record, handoff_version,
+						handoff_session, completed_at)
+					from phases where (issue, step_task, step_place, role, claim) = ($1, $2, $3, $4, $5)`,
+					key, task, place, role, token).Scan(&got); err != nil {
+					t.Fatalf("read the reviewer's handoff: %v", err)
+				}
+				return got
+			}
+			saved := handoff()
+
+			engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories,
+				Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+			admission := New(records, engine, 1, testProject, nil)
+			gate := entrySweepGateOpens(t, pool, admission)
+			applyUnsettled(t, pool, "entry-sweep", "technical-review-owe", intake.EntrySweep{}, engine, admission)
+			if got := issue(t, pool, key); got.Phase != tc.wantPhase {
+				t.Fatalf("the sweep left the review in %s (gate %t); want %s for verdict %q", got.Phase, gate, tc.wantPhase, tc.decision)
+			}
+			if open := liveDebt(); open != tc.wantOpen {
+				t.Fatalf("after the sweep the reviewer's debt is live %t; want %t", open, tc.wantOpen)
+			}
+			if told := gateNotices(t, pool, key, "review-stuck"); len(told) != 0 {
+				t.Fatalf("judging the owed entry told the architect of the round again: %+v", told)
+			}
+			starts := convergeStarts(t, pool, key)
+			rows := slices.DeleteFunc(slices.Clone(starts), func(start convergeStart) bool { return start.role != role })
+			if tc.wantReason == "" {
+				if len(rows) != 0 {
+					t.Fatalf("the sweep queued a reviewer start though the round needs no reviewer: %+v", rows)
+				}
+			} else {
+				if !gate || len(rows) != 1 {
+					t.Fatalf("the sweep queued %d reviewer starts for a round stuck on its reviewer (gate %t); want one", len(rows), gate)
+				}
+				var start record.SuperviseRequest
+				if err := pool.QueryRow(ctx, `select payload from outbox where id = $1`, rows[0].id).Scan(&start); err != nil {
+					t.Fatal(err)
+				}
+				gotClaim, err := start.ClaimOf("legion", key)
+				want := record.ObligationRef{Kind: "step", Subject: subject, Episode: episode}
+				if err != nil || gotClaim != token || start.Generation != generation || start.PlanTask != task || start.Role != role ||
+					start.Entry != entry || !strings.Contains(start.Task, work) || !start.ResendEntry || start.OwedEffect != episode ||
+					start.ObligationGeneration != generation || start.Obligation == nil || *start.Obligation != want {
+					t.Fatalf("the sweep queued %+v on %s (%v); want the same review entry carrying %+v", start, gotClaim, err, want)
+				}
+				if !strings.Contains(start.Task, tc.wantReason) {
+					t.Fatalf("the resent entry does not tell the reviewer why its round is stuck: task %q, want %q in it", start.Task, tc.wantReason)
+				}
+			}
+			applyUnsettled(t, pool, "entry-sweep", "technical-review-owe-again", intake.EntrySweep{}, engine, admission)
+			if got := convergeStarts(t, pool, key); !slices.Equal(got, starts) {
+				t.Fatalf("another sweep changed the queued starts: before %+v, after %+v", starts, got)
+			}
+			if told := gateNotices(t, pool, key, "review-stuck"); len(told) != 0 {
+				t.Fatalf("another sweep told the architect of the round: %+v", told)
+			}
+			if got, open := issue(t, pool, key), liveDebt(); got.Phase != tc.wantPhase || open != tc.wantOpen {
+				t.Fatalf("another sweep moved the review to %s with its debt live %t; want %s and %t", got.Phase, open, tc.wantPhase, tc.wantOpen)
+			}
+			if got := handoff(); got != saved {
+				t.Fatalf("the judgement changed the reviewer's handoff: before %s, after %s", saved, got)
+			}
+			if tc.wantPhase == phase.Reviewing {
+				if after := entryRun(t, pool, key, role); after.Ref != run.Ref || after.Entry != run.Entry || after.Mark != record.RunOpen {
+					t.Fatalf("the repair changed the original review run: before %+v, after %+v", run, after)
+				}
 			}
 		})
 	}

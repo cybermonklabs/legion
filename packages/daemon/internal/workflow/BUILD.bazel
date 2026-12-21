@@ -74,6 +74,7 @@ go_library(
         "merge_snapshot.go",
         "next_change.go",
         "next_change_write.go",
+        "owed_review.go",
         "owner_acceptance.go",
         "parked_decision.go",
         "plan.go",
