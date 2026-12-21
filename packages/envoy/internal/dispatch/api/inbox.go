@@ -126,7 +126,7 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 	// registers its texts with this reader, and one query answers the page.
 	trees := wantsDisplayTrees(r)
 	reader := s.readDisplayTrees(r.Context(), trees)
-	asks := shapeInboxAsks(reads, s.askReachRoster(r.Context(), inboxAsksRouted(reads)), reader)
+	asks := shapeInboxAsks(reads, s.askRouteReachReader(r.Context()), reader)
 	reader.resolve()
 	if err := s.inboxAtTheCut(r.Context(), asks, trees); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -152,26 +152,17 @@ type inboxAskRead struct {
 	thread askThreadParts
 }
 
-// inboxAsksRouted says whether some ask of reads has a route, whose reach needs the roster.
-func inboxAsksRouted(reads []inboxAskRead) bool {
-	for index := range reads {
-		if reads[index].thread.reach.Route != nil {
-			return true
-		}
-	}
-	return false
-}
-
 // shapeInboxAsks is listInbox's shape half, which GET /api/v2/me/inbox's ask entries share
 // (listMyInboxV2): each ask's card thread from its parts (shapeAskThread), then each row's shape
 // over the request's reader, which the caller resolves. It sends no statement. The row's shape is
 // taken once the ask is final: the read half has written the part ids of its options and of its
 // answer into the row these fields stand in front of.
-func shapeInboxAsks(reads []inboxAskRead, roster *routeRoster, reader *displayTreeReader) []inboxAsk {
+func shapeInboxAsks(reads []inboxAskRead, resolveRoute func(*askReach), reader *displayTreeReader) []inboxAsk {
 	asks := make([]inboxAsk, len(reads))
 	for index := range reads {
 		asks[index] = reads[index].ask
-		asks[index].Thread = shapeAskThread(reads[index].thread, roster, reader)
+		asks[index].Thread = shapeAskThread(reads[index].thread, reader)
+		resolveRoute(&asks[index].Thread.askReach)
 	}
 	for index := range asks {
 		asks[index].shape(reader)
@@ -224,7 +215,12 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credenti
 		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = $5`
 	}
 	listed := inboxsql.InboxListedAsks("$1", inboxViewer)
-	rows, err := s.deps.Store.Pool.Query(ctx, `
+	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // Commit owns the success path.
+	rows, err := tx.Query(ctx, `
 		with recursive ask_visibility as materialized (select `+access.ResolveArgumentSQL("$4")+` as arg), subjects as (
 			select distinct i.key
 			from asks a
@@ -277,15 +273,18 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credenti
 	applyAskDetails := queueAskReadDetails(ctx, batch, caller, askPointers)
 	gates := queueApprovalGates(ctx, batch, issueKeys)
 	if batch.Len() != 0 {
-		if err := s.deps.Store.Pool.SendBatch(ctx, batch).Close(); err != nil {
+		if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 			return nil, err
 		}
 	}
 	if err := applyAskDetails(); err != nil {
 		return nil, err
 	}
-	parts, err := s.readAskThreadParts(ctx, caller, askIDs)
+	parts, err := s.readAskThreadParts(ctx, tx, caller, askIDs)
 	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
 	reads := make([]inboxAskRead, len(asks))

@@ -602,3 +602,63 @@ func TestTheAskReadDoesNotMixOldAccessWithNewAsks(t *testing.T) {
 		})
 	}
 }
+
+func TestAnAskThreadHydratesInItsListSnapshot(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{"/api/v1/inbox", "/api/v2/asks?include=thread"} {
+		t.Run(path, func(t *testing.T) {
+			database := storetest.Open(t)
+			commits := storetest.NewCommitBetweenReads(" as waiting_on_person")
+			reader, _, _ := newTestServer(t, testServerOptions{store: storetest.TracedStore(t, database, commits)})
+			writer, _, deps := newTestServer(t, testServerOptions{store: database})
+			createTestProject(t, writer, countsPrivateProject)
+			issue := requireCreatedIssue(t, dispatchRequest(t, writer, http.MethodPost, "/api/v1/issues",
+				map[string]any{"project": countsPrivateProject, "title": "Release checklist"}, "alice"))
+			ask := openAskAs(t, writer, issue.Key, "session-snapshot-thread", "Which checklist should we use?")
+			first := createThreadComment(t, writer, issue.Key, map[string]any{"ask_id": ask, "body": "Use the public checklist."}, "alice")
+
+			var newReply string
+			commits.Arm(func() {
+				makeInboxFixtureProjectPrivate(t, database, deps)
+				newReply = createThreadComment(t, writer, issue.Key,
+					map[string]any{"ask_id": ask, "body": "Here is the private gate."}, "alice").ID
+			})
+			replyIDs := func(login string) []string {
+				t.Helper()
+				response := dispatchRequest(t, reader, http.MethodGet, path, nil, login)
+				if response.Code != http.StatusOK {
+					t.Fatalf("read %s as %s: status=%d body=%s", path, login, response.Code, response.Body.String())
+				}
+				var thread askThread
+				if path == "/api/v1/inbox" {
+					rows := decodeBody[[]inboxAsk](t, response)
+					if len(rows) != 1 || rows[0].ID != ask {
+						t.Fatalf("read as %s did not return the seeded ask", login)
+					}
+					thread = rows[0].Thread
+				} else {
+					page := decodeBody[askListV2](t, response)
+					if len(page.Items) != 1 || page.Items[0].ID != ask || page.Items[0].Thread == nil {
+						t.Fatalf("read as %s did not return the seeded ask and thread", login)
+					}
+					thread = *page.Items[0].Thread
+				}
+				ids := make([]string, 0, len(thread.Replies))
+				for _, reply := range thread.Replies {
+					ids = append(ids, reply.ID)
+				}
+				return ids
+			}
+			got := replyIDs("bob")
+			if !commits.Fired() || newReply == "" {
+				t.Fatal("no private reply landed between the root read and thread hydration")
+			}
+			if !slices.Equal(got, []string{first.ID}) {
+				t.Errorf("Bob's thread contains %v, want only the public reply %s", got, first.ID)
+			}
+			if got := replyIDs("alice"); !slices.Equal(got, []string{first.ID, newReply}) {
+				t.Errorf("the owner's thread contains %v, want both replies %s and %s", got, first.ID, newReply)
+			}
+		})
+	}
+}
