@@ -11,9 +11,11 @@ import (
 	"bufio"
 	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -22,6 +24,206 @@ import (
 
 	"golang.org/x/sys/unix"
 )
+
+const (
+	ompProofSupervisorEnv = "LEGION_TEST_OMP_PROOF_SUPERVISOR"
+	ompProofHomeEnv       = "LEGION_TEST_OWNED_OMP_HOME"
+	ompProofControlLock   = "LEGION_TEST_OMP_PROOF_CONTROL_LOCK"
+)
+
+// Capture these before TestMain installs its environment guard.
+var ompProofHome = os.Getenv(ompProofHomeEnv)
+var ompProofLock = os.Getenv(ompProofControlLock)
+
+func init() {
+	if os.Getenv(ompProofSupervisorEnv) != "1" {
+		return
+	}
+	// Do not start any Go test fixtures in the supervisor. The worker
+	// owns those Cmd.Wait calls until the worker itself has exited.
+	if err := superviseOmpProof(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	os.Exit(0)
+}
+
+// Run the proof in a process group of its own, with a supervisor that adopts
+// detached browsers even after their parent exits.
+func runOwnedOmpProof(t *testing.T, proof func(string)) {
+	t.Helper()
+	if ompProofHome != "" {
+		proof(ompProofHome)
+		return
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"-test.run=^" + regexp.QuoteMeta(t.Name()) + "$", "-test.v"}
+	if deadline, ok := t.Deadline(); ok {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			t.Fatal("the proof deadline expired before the supervisor started")
+		}
+		args = append(args, "-test.timeout="+remaining.String())
+	}
+	cmd := exec.Command(self, args...)
+	// The parent already entered the runfiles package directory. Only the
+	// outer test binary runs the whole chain and checks its final receipt.
+	cmd.Env = append(os.Environ(), ompProofSupervisorEnv+"=1", "GO_TEST_RUN_FROM_BAZEL=", "LEGION_E2E_STEP_MODELS_EVIDENCE=")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("run the proof in its own process group: %v", err)
+	}
+}
+
+func superviseOmpProof() error {
+	if err := unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0); err != nil {
+		return fmt.Errorf("own the proof's detached processes: %w", err)
+	}
+	// No Go test owns this directory. A failed drain must leave it alone.
+	home, err := os.MkdirTemp("", "legion-omp-")
+	if err != nil {
+		return err
+	}
+	worker := exec.Command(os.Args[0], os.Args[1:]...)
+	worker.Env = append(os.Environ(), ompProofSupervisorEnv+"=", ompProofHomeEnv+"="+home)
+	worker.Stdout, worker.Stderr = os.Stdout, os.Stderr
+	proofErr := worker.Run()
+	if err := drainOmpProofChildren(time.Now().Add(10 * time.Second)); err != nil {
+		return errors.Join(proofErr, fmt.Errorf("leave Oh My Pi home %s in place: %w", home, err))
+	}
+	if err := os.RemoveAll(home); err != nil {
+		return errors.Join(proofErr, fmt.Errorf("remove the stopped proof's Oh My Pi home %s: %w", home, err))
+	}
+	return proofErr
+}
+
+// After the proof has stopped its own services and panes, kill any direct
+// children it still owns. When a child dies its descendants are adopted here
+// too, even if they changed session or forked during shutdown. Only the
+// kernel's ECHILD permits removal; an empty /proc read does not.
+func drainOmpProofChildren(deadline time.Time) error {
+	for {
+		pid, err := unix.Wait4(-1, nil, unix.WNOHANG|unix.WALL, nil)
+		switch {
+		case errors.Is(err, unix.ECHILD):
+			return nil
+		case errors.Is(err, unix.EINTR):
+			continue
+		case err != nil:
+			return err
+		}
+		if !time.Now().Before(deadline) {
+			return errors.New("the proof still owns children after shutdown")
+		}
+		if pid != 0 {
+			continue
+		}
+		if err := killOmpProofChildren(); err != nil {
+			return err
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func killOmpProofChildren() error {
+	const tasks = "/proc/self/task"
+	threads, err := os.ReadDir(tasks)
+	if err != nil {
+		return err
+	}
+	// Linux lists the direct children of each thread separately. Confirm
+	// each is still our child through the pidfd before sending a signal.
+	for _, thread := range threads {
+		children, err := os.ReadFile(filepath.Join(tasks, thread.Name(), "children"))
+		if errors.Is(err, os.ErrNotExist) {
+			continue // A thread can exit while we read its entries.
+		}
+		if err != nil {
+			return err
+		}
+		for child := range strings.FieldsSeq(string(children)) {
+			pid, err := strconv.Atoi(child)
+			if err != nil || pid <= 0 {
+				return fmt.Errorf("invalid child PID %q", child)
+			}
+			fd, err := unix.PidfdOpen(pid, 0)
+			if err != nil {
+				return fmt.Errorf("hold proof child %d: %w", pid, err)
+			}
+			var info unix.Siginfo
+			err = unix.Waitid(unix.P_PIDFD, fd, &info, unix.WEXITED|unix.WNOHANG|unix.WNOWAIT|unix.WALL, nil)
+			if err != nil {
+				_ = unix.Close(fd)
+				if errors.Is(err, unix.ECHILD) {
+					continue
+				}
+				return fmt.Errorf("confirm ownership of proof child %d: %w", pid, err)
+			}
+			err = unix.PidfdSendSignal(fd, unix.SIGKILL, nil, 0)
+			_ = unix.Close(fd)
+			if err != nil && !errors.Is(err, unix.ESRCH) {
+				return fmt.Errorf("stop proof child %d: %w", pid, err)
+			}
+		}
+	}
+	return nil
+}
+
+func TestTheProofsOmpHomeWaitsForABrowserChildWithoutHome(t *testing.T) {
+	lock := ompProofLock
+	if ompProofHome == "" {
+		lock = filepath.Join(t.TempDir(), "writer.lock")
+		t.Setenv(ompProofControlLock, lock)
+	}
+	runOwnedOmpProof(t, func(root string) {
+		// Only the reentered proof runs this part of the test.
+		ready, childOut, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ready.Close()
+		// The broker starts a new session and exits while its writer runs.
+		// The writer is already an orphan and cannot be found through it.
+		broker := exec.Command("sh", "-c", `env -u HOME sh -c 'set -e; : >"$1/Preferences"; exec 9>"$2"; flock -x 9; echo ready; exec sleep 3600' writer "$1" "$2" &`, "broker", root, lock)
+		broker.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		broker.Stdout, broker.Stderr = childOut, os.Stderr
+		err = broker.Run()
+		_ = childOut.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := ready.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		line, err := bufio.NewReader(ready).ReadString('\n')
+		if err != nil {
+			t.Fatalf("wait for the detached profile writer: %v", err)
+		}
+		if line != "ready\n" {
+			t.Fatalf("expected the writer to lock its file, got %q", line)
+		}
+		checkOmpProofWriterLock(t, lock, unix.EWOULDBLOCK)
+	})
+	if ompProofHome == "" {
+		checkOmpProofWriterLock(t, lock, nil)
+	}
+}
+
+func checkOmpProofWriterLock(t *testing.T, lock string, want error) {
+	t.Helper()
+	file, err := os.OpenFile(lock, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	if err := unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB); !errors.Is(err, want) {
+		t.Fatalf("lock the detached profile writer's file: got %v, want %v", err, want)
+	}
+}
 
 // takeDownOmpHome ends every process still running under the Oh My Pi home a proof's panes ran
 // in, and removes that home, before the work directory it sits in is removed. installProofPlugins
@@ -36,29 +238,31 @@ import (
 // find a directory refilled behind it and fail with `directory not empty` after every check of
 // the run has passed.
 //
-// HOME in /proc/<pid>/environ identifies the proof's detached broker. A Chromium
-// child can write under the browser profile without exposing that environment:
-// it may drop HOME or make its environment unreadable. Hold those descendants
-// by their process IDs before signalling the broker, while the links still exist.
+// What it ends is every process whose HOME is this home, read from the process itself
+// (/proc/<pid>/environ) rather than from a list of what was started: a pane's environment names
+// it (localRuntime.paneEnvironment), and so does anything a pane starts, however it detaches, so
+// the set is closed under detachment and needs no name of what Oh My Pi runs.
 func takeDownOmpHome(t *testing.T, home string) {
 	t.Helper()
 	left, err := endProcessesUnderHome(home, 10*time.Second)
 	if err != nil {
 		t.Errorf("end the processes still running under %s: %v", home, err)
-		return
 	}
 	if len(left) != 0 {
 		t.Errorf("%d process(es) still run under %s after SIGKILL: %v", len(left), home, left)
-		return
 	}
 	if err := os.RemoveAll(home); err != nil {
 		t.Errorf("remove the run's Oh My Pi home %s: %v", home, err)
 	}
 }
 
-// endProcessesUnderHome kills the proof's processes and waits for each pidfd
-// to report exit. A PID reused after a scan cannot receive the signal.
-// It scans again to catch processes started during shutdown.
+// endProcessesUnderHome SIGKILLs every live process whose HOME is home, this one aside, and waits
+// up to within for each to exit, then looks again, since a process killed while it started
+// another leaves that one behind. Each is signalled and waited on through the pidfd it was held
+// by when its HOME was read (holdProcessesUnderHome), so the signal reaches that process or none:
+// a pid the kernel gave another process since the read is never signalled. It answers the pids
+// still alive at the end, none for a home nothing runs under, and an error only where /proc
+// cannot be read at all.
 func endProcessesUnderHome(home string, within time.Duration) ([]int, error) {
 	deadline := time.Now().Add(within)
 	for {
@@ -92,68 +296,33 @@ type heldProcess struct {
 	fd  int
 }
 
-// holdProcessesUnderHome holds the processes whose HOME matches and their
-// descendants. The caller closes the returned pidfds. Open every pidfd before
-// reading parent links, and check both ends of a link after reading it, so a
-// recycled PID cannot attach an unrelated child to the proof.
+// holdProcessesUnderHome holds by a pidfd every live process whose environment holds exactly
+// HOME=home, this process aside, and the caller closes each fd. The pidfd is opened before the
+// environment is read, and the process is asked whether it has exited after the read: one that
+// has not held its pid from the open to that answer, so the environment read was its own. One
+// that exited, one of another user and one whose environment cannot be read are not held.
 func holdProcessesUnderHome(home string) ([]heldProcess, error) {
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
 		return nil, err
 	}
 	want := []byte("HOME=" + home)
-	type process struct {
-		fd, parent int
-		owned      bool
-	}
-	live := make(map[int]process)
-	self := os.Getpid()
+	var held []heldProcess
 	for _, entry := range entries {
 		pid, err := strconv.Atoi(entry.Name())
-		if err != nil || pid == self {
+		if err != nil || pid == os.Getpid() {
 			continue
 		}
 		fd, err := unix.PidfdOpen(pid, 0)
 		if err != nil {
 			continue
 		}
-		live[pid] = process{fd: fd}
-	}
-	for pid, p := range live {
-		dir := "/proc/" + strconv.Itoa(pid) + "/"
-		environ, _ := os.ReadFile(dir + "environ")
-		p.owned = hasEnvPair(environ, want)
-		if !p.owned {
-			status, _ := os.ReadFile(dir + "status")
-			ppid := parentOf(string(status))
-			if parent, ok := live[ppid]; ok && !pidfdExitedBy(parent.fd, time.Time{}) {
-				p.parent = ppid
-			}
-		}
-		if pidfdExitedBy(p.fd, time.Time{}) {
-			_ = unix.Close(p.fd)
-			delete(live, pid)
+		environ, err := os.ReadFile(filepath.Join("/proc", entry.Name(), "environ"))
+		if err != nil || !hasEnvPair(environ, want) || pidfdExitedBy(fd, time.Time{}) {
+			_ = unix.Close(fd)
 			continue
 		}
-		live[pid] = p
-	}
-	for changed := true; changed; {
-		changed = false
-		for pid, p := range live {
-			if !p.owned && live[p.parent].owned {
-				p.owned = true
-				live[pid] = p
-				changed = true
-			}
-		}
-	}
-	var held []heldProcess
-	for pid, p := range live {
-		if p.owned {
-			held = append(held, heldProcess{pid: pid, fd: p.fd})
-		} else {
-			_ = unix.Close(p.fd)
-		}
+		held = append(held, heldProcess{pid: pid, fd: fd})
 	}
 	return held, nil
 }
@@ -201,63 +370,6 @@ func pidsUnderHome(home string) ([]int, error) {
 		_ = unix.Close(p.fd)
 	}
 	return pids, nil
-}
-
-func TestTheProofsOmpHomeWaitsForABrowserChildWithoutHome(t *testing.T) {
-	t.Parallel()
-	home := filepath.Join(t.TempDir(), "omp-home")
-	profile := filepath.Join(home, ".omp", "profiles", "proof", "run", "daemons", "omp.browser.headless.profile", "Default")
-	if err := os.MkdirAll(profile, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	ready, pipeWriter, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ready.Close()
-	broker := exec.Command("bash", "-c", `env -u HOME bash -c 'set -e; : >"$1/Preferences"; echo "$$"; sleep 3600; :' writer "$1" & wait`, "broker", profile)
-	broker.Env = []string{"HOME=" + home, "PATH=" + os.Getenv("PATH")}
-	broker.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	broker.Stdout, broker.Stderr = pipeWriter, os.Stderr
-	err = broker.Start()
-	pipeWriter.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		// The unreaped broker PID still identifies our own process group.
-		_ = syscall.Kill(-broker.Process.Pid, syscall.SIGKILL)
-		_ = broker.Wait()
-	})
-	if err := ready.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	line, err := bufio.NewReader(ready).ReadString('\n')
-	if err != nil {
-		t.Fatalf("wait for the profile writer: %v", err)
-	}
-	pid, err := strconv.Atoi(strings.TrimSpace(line))
-	if err != nil || pid <= 0 {
-		t.Fatalf("get the profile writer PID from %q: %v", line, err)
-	}
-	fd, err := unix.PidfdOpen(pid, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer unix.Close(fd)
-	environ, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "environ"))
-	if err != nil || hasEnvPair(environ, []byte("HOME="+home)) || pidfdExitedBy(fd, time.Time{}) {
-		t.Fatalf("control: expected a live profile writer without the test HOME, environment read error: %v", err)
-	}
-
-	takeDownOmpHome(t, home)
-
-	if !pidfdExitedBy(fd, time.Time{}) {
-		t.Fatalf("profile writer %d was still running after home cleanup", pid)
-	}
-	if _, err := os.Stat(home); !os.IsNotExist(err) {
-		t.Fatalf("stat Oh My Pi home after cleanup: %v; want it gone", err)
-	}
 }
 
 // A process a proof's pane left behind in a session of its own, as Oh My Pi's daemon broker is,
