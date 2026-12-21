@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# One spec group of the Dispatch browser suite, a target `e2e_full_shard_<n>` of
+# One spec group of the Dispatch browser suite's full lane, a target `e2e_full_shard_<n>` of
 # packages/dispatch/BUILD.bazel: a real-stack group's own file store and private runtime, its
-# readiness and no-growth checks, the group's specs in the full lane's projects with four Playwright
+# readiness and no-growth checks, the group's specs in the lane's projects with four Playwright
 # workers, and the reports, sampler readings and diagnostics cached in Bazel's test outputs.
 #
-#   .github/scripts/dispatch-browser-shard-suite.sh --target <n> full <stub|real> \
+#   .github/scripts/dispatch-browser-shard-suite.sh --target <n> <stub|real> \
 #     [--web-dist <rlocationpath>] [--split <k>/<m>] -- <spec>...
 #
 # <n> is the group's number, its `e2e-shard` tag. The blob report the group writes, its row count
-# and row lists, and the title of the sampler's readings are named `<lane>-shard-<n>`, the
+# and row lists, and the title of the sampler's readings are named `full-shard-<n>`, the
 # identity ci-ok's browser row accounting (packages/dispatch/e2e/tools/dispatch-browser-target-rows.ts)
-# owes each target. <lane> is `full`, the one lane the groups run; any other lane ends the script.
+# owes each target. The group fails when it selects no row, or when one of its specs selects none.
 # A stub group serves the web build at --web-dist and starts no file store, database or Go server.
 # `--split <k>/<m>` runs the k-th of m parts of the group's rows (Playwright's `--shard`), for a
 # group whose rows several targets split; a whole group runs as `--shard=1/1`. The specs are the
@@ -77,18 +77,16 @@ fi
 unset DISPATCH_BROWSER_SHARD_BODY
 
 usage() {
-  echo "::error::usage: --target <n> full <stub|real>" \
+  echo "::error::usage: --target <n> <stub|real>" \
     "[--web-dist <runfile>] [--split <k>/<m>] -- <spec>...; given: $*" >&2
   exit 1
 }
 
-[ "${1:-}" = --target ] && [ "$#" -ge 6 ] || usage "$@"
+[ "${1:-}" = --target ] && [ "$#" -ge 5 ] || usage "$@"
 shard=$2
-lane=$3
-stack=$4
-shift 4
+stack=$3
+shift 3
 [[ $shard =~ ^[1-9][0-9]*$ ]] || usage "$@"
-[ "$lane" = full ] || usage "$@"
 case $stack in stub | real) ;; *) usage "$@" ;; esac
 if [ "$stack" = stub ]; then
   [ "${1:-}" = --web-dist ] && [ "$#" -ge 3 ] || usage "$@"
@@ -139,7 +137,7 @@ fi
 export RUNNER_TEMP
 work=$RUNNER_TEMP
 report=$RUNNER_TEMP/leg-report
-leg="$lane-shard-$shard"
+leg="full-shard-$shard"
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
 export GITHUB_WORKSPACE="${GITHUB_WORKSPACE:-$root}"
 export TMPDIR="$RUNNER_TEMP"
@@ -250,11 +248,11 @@ finish() {
       echo "::error::the target's file store stopped during the browser run"
       cleanup_status=1
     fi
-    timeout --kill-after=5s 120s "$collection" "$check_step" dispatch-e2e-objects "$RUNNER_TEMP/weed.log" ||
+    timeout --kill-after=5s 120s "$collection" "$check_step" "$store_collections" "$RUNNER_TEMP/weed.log" ||
       check_status=$?
-    echo "file-store no-growth check: dispatch-e2e-objects exit $check_status"
+    echo "file-store no-growth check: $store_collections exit $check_status"
     [ "$check_status" -eq 0 ] || cleanup_status=$check_status
-    printf 'collection=dispatch-e2e-objects\nstep=%s\nstatus=%s\n' "$check_step" "$check_status" \
+    printf 'collections=%s\nstep=%s\nstatus=%s\n' "$store_collections" "$check_step" "$check_status" \
       > "$RUNNER_TEMP/dispatch-e2e-record/file-store-check.txt" || cleanup_status=$?
   fi
   if [ -n "$store" ]; then
@@ -332,20 +330,17 @@ export PLAYWRIGHT_BLOB_OUTPUT_NAME="report-$leg.zip"
 # the legs ran.
 export DISPATCH_E2E_LEG_ROWS_DIR="$report/rows"
 export DISPATCH_E2E_LEG_NAME="$leg"
-# The full lane's projects, named rather than left to the config. This assignment names all of
-# them, the stub ones among them, and is the one list of them: e2e/__tests__/full-lane.test.ts
-# reads it (web/src/__tests__/shard-lanes.ts) and holds it to the groups' specs. A group runs the
-# part of the lane that is its stack's: the `stub*` projects for a stub group, the others for a
-# real-stack group (taken below). `stub-layout` holds the layout rows and caps them at one worker
+# The full lane's projects, named rather than left to the config. This one assignment names all
+# of them, the stub ones among them, and is the one list of them: e2e/__tests__/full-lane.test.ts
+# reads it and holds the groups to the files its projects select. A group runs the part of the
+# lane that is its stack's: the `stub*` projects for a stub group, the others for a real-stack
+# group (taken below). `stub-layout` holds the layout rows and caps them at one worker
 # (`workers: 1` in the config): four layout rows at once on four workers read past the time a
-# layout reading is given (`layoutRowTimeoutMs`, packages/dispatch/e2e/layout-check.ts). The run
-# names no `--grep`, so each project runs every row of the group's specs that its own `grep`,
-# `grepInvert`, `testMatch` and `testIgnore` select; the full lane runs for every merge group
-# (`ci.yaml`) and daily (`.github/workflows/dispatch-browser-nightly.yaml`).
+# layout reading is given (`layoutRowTimeoutMs`, packages/dispatch/e2e/layout-check.ts).
 projects="--project=chromium --project=iphone --project=webkit --project=webkit-iphone
---project=firefox --project=firefox-download-navigation --project=chromium-plain-http
---project=chromium-plain-http-sign-out --project=stub --project=stub-phone
---project=stub-layout"
+  --project=firefox --project=firefox-download-navigation --project=chromium-plain-http
+  --project=chromium-plain-http-sign-out --project=stub --project=stub-phone
+  --project=stub-layout"
 stack_projects=()
 for project in ${projects//$'\n'/ }; do
   case "$project" in
@@ -354,7 +349,7 @@ for project in ${projects//$'\n'/ }; do
   esac
   stack_projects+=("$project")
 done
-[ "${#stack_projects[@]}" -gt 0 ] || { echo "::error::the $lane lane names no $stack project" >&2; exit 1; }
+[ "${#stack_projects[@]}" -gt 0 ] || { echo "::error::the full lane names no $stack project" >&2; exit 1; }
 projects=${stack_projects[*]}
 # Read from a file, not a command substitution: this body expands none while its signal traps are
 # set (start_of says why).
@@ -373,17 +368,34 @@ store_ports=(-master.port="$master" -master.port.grpc="$master_grpc"
   -volume.port="$volume" -volume.port.grpc="$volume_grpc"
   -s3.port="$s3" -s3.port.grpc="$s3_grpc")
 
+# The group's Playwright workers (`--workers` below), and so the stacks a real-stack group's
+# globalSetup starts, one a worker (e2e/global-setup.ts).
+workers=4
 
 if [ "$stack" = real ]; then
 
-# The file store belongs to this target, never to an earlier workflow step or another lane.
+# The file store belongs to this target, never to an earlier workflow step or another target.
 # Keep the image's volume flags and the single-node Raft flags used by the browser job.
 export DISPATCH_E2E_FILE_STORE_ENDPOINT="http://127.0.0.1:$s3"
 export DISPATCH_E2E_FILE_STORE_BUCKET=dispatch-e2e-files
+# The collection the filer writes its own files into, which is no bucket's.
+filer_collection=dispatch-e2e-objects
+# A bucket for each stack, which readiness makes with the lane bucket, and which each stack takes
+# from this list by its index and does not make (e2e/harness-pool.ts's stackBucket).
+stack_buckets=
+for ((index = 0; index < workers; index++)); do
+  stack_buckets+=${stack_buckets:+,}$DISPATCH_E2E_FILE_STORE_BUCKET-worker-$index
+done
+export DISPATCH_E2E_FILE_STORE_STACK_BUCKETS=$stack_buckets
+# Every collection the store's writes go into, one-collection.sh's list, which readiness prepares
+# before the first write and finish checks after the last: the filer's own first, then the lane
+# bucket, which readiness writes its object into, and the stacks' buckets.
+store_collections=$filer_collection,$DISPATCH_E2E_FILE_STORE_BUCKET,$stack_buckets
 mkdir -p "$RUNNER_TEMP/weed"
 weed server -s3 -dir="$RUNNER_TEMP/weed" -ip=127.0.0.1 "${store_ports[@]}" \
   -volume.max=0 -master.volumePreallocate -master.volumeSizeLimitMB=1024 \
-  -master.raftHashicorp -master.raftBootstrap > "$RUNNER_TEMP/weed.log" 2>&1 &
+  -master.raftHashicorp -master.raftBootstrap -filer.collection="$filer_collection" \
+  > "$RUNNER_TEMP/weed.log" 2>&1 &
 store=$!
 # A live proof reads this one owned process, never a scan for a matching command.
 # The archived copy is diagnostic only: cached output must never be used to signal a PID.
@@ -403,7 +415,7 @@ ready_status=0
 # it: as it reads each next line of a script it forgets a background job that a signal has ended
 # (jobs.c, notify_of_job_status), and `wait -n` would then wait for the bound alone.
 {
-  (cd "$GITHUB_WORKSPACE" && exec setsid "$scripts/dispatch-browser-wait-for-store.sh" "$store") &
+  (cd "$GITHUB_WORKSPACE" && exec setsid "$scripts/dispatch-browser-wait-for-store.sh" "$store" "$store_collections") &
   readiness=$!
   sleep 180 &
   ready_bound=$!
@@ -438,8 +450,7 @@ fi
 #
 # `list` beside `blob`: the blob reporter prints nothing, and this leg's row count is
 # read from the list reporter's `Running N tests using M workers` line, which the merge
-# job reports against the merged report's own count. $projects is left unquoted on purpose, to
-# split into words.
+# job reports against the merged report's own count.
 #
 # `./e2e/failure-reporter.ts` beside them, and it has to be named HERE: a `--reporter`
 # on the command line REPLACES the config's reporter list rather than adding to it
@@ -465,7 +476,7 @@ reporter=$!
 # Project arguments have no whitespace; a file argument may have it.
 read -r -a project_args <<< "${projects//$'\n'/ }"
 NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$PWD/e2e/tools/module-timing-preload.cjs\"" \
-  env --default-signal=INT,QUIT setsid bun x playwright test --config e2e/playwright.config.ts "${project_args[@]}" "${specs[@]}" "${shard_args[@]}" --workers 4 \
+  env --default-signal=INT,QUIT setsid bun x playwright test --config e2e/playwright.config.ts "${project_args[@]}" "${specs[@]}" "${shard_args[@]}" --workers "$workers" \
   --output "$RUNNER_TEMP/test-results" \
   --reporter=list,blob,./e2e/failure-reporter.ts,./e2e/shard-reporter.ts > "$RUNNER_TEMP/playwright.pipe" 2>&1 &
 browser=$!
@@ -481,8 +492,9 @@ wait "$reporter" || report_status=$?
 reporter=
 [ "$status" -ne 0 ] || status=$report_status
 # A group must select rows: Playwright passes an empty selection under --shard.
-if [ "$status" -eq 0 ] && [ ! -s "$report/rows/$leg.selection.jsonl" ]; then
-  echo "::error::$leg selected no rows in the $lane lane" >&2
+if [ "$status" -eq 0 ] &&
+   [ ! -s "$report/rows/$leg.selection.jsonl" ]; then
+  echo "::error::$leg selected no rows in the full lane" >&2
   status=1
 fi
 if [ "$status" -eq 0 ]; then

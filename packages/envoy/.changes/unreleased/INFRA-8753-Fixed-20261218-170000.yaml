@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The document service's four race test targets (`docs_test`, `docs_group1_test`,
+  `docs_group2_test` and `docs_block_path_test`) again fail when the largest
+  process of a run passes 8 GiB, also when every test passed, and their log names that peak and
+  the tests running then. The cap had gone with the native race job; Go test targets now take it as
+  `race_memory_limit_kb`, which runs the test binary under `bazel/tools/race_memory.py`.
+time: 2026-12-18T17:00:00Z
+custom:
+    Issue: INFRA-8753

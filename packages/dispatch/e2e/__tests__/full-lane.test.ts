@@ -1,17 +1,25 @@
-/** The full lane's selection, read from the config the lane runs.
+/** The full browser lane's spec groups, held to the files its projects select.
  *
- *  `.github/scripts/dispatch-browser-shard-suite.sh` runs each spec group in the full lane's
- *  projects with no `--grep`. This lists the config exactly that way and holds the spec groups
- *  (packages/dispatch/BUILD.bazel) and the step targets (e2e/browser-step-specs.bzl) to it, so a
- *  spec no group runs, or a group spec the lane does not select, fails here rather than on the
- *  day a merge group runs without it. The full lane runs for every merge group (`ci.yaml`) and
- *  daily (`.github/workflows/dispatch-browser-nightly.yaml`).
+ *  Each spec group of packages/dispatch/BUILD.bazel is a target `e2e_full_shard_<n>` that runs
+ *  `.github/scripts/dispatch-browser-shard-suite.sh`, which runs the group's files in the projects
+ *  its one `projects="..."` assignment names. A file those projects select that no group holds
+ *  loses its rows, and a file a group holds that the projects do not select fails that group's
+ *  target ("selected no full-lane rows"), so the groups' union must be exactly the files the
+ *  projects select. This lists the config with the script's own projects, so a project added to
+ *  the script or the config is read here too.
+ *
+ *  The ask-card command (`bun run e2e:ask-card:run`) has no CI target of its own: CI runs its rows
+ *  in the full lane, so the full lane must select every row the command does.
+ *
+ *  The complete nesting-layout specs run in no spec group: the layout target
+ *  (`//packages/dispatch:e2e_layout`) runs their one project, `chromium-layout`, whole, so the full
+ *  lane's projects must select none of their rows and the target's list must be the files that
+ *  project owns.
  */
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-import { fullLaneProjects } from "../../web/src/__tests__/shard-lanes";
 import {
   clockSpecNames,
   type ListedRow,
@@ -22,68 +30,39 @@ import {
 import { rowLimit } from "./bounded-subprocess";
 import { listing, projectArguments, retained } from "./playwright-listing";
 
-/** Three listings read one config: the default selection, the full lane's actual projects, and
- *  Chromium and the iPhone project over the four ask-card specs, whose rows the full lane alone
- *  runs. Start them here so collection runs concurrently. */
-const defaultSelection = retained(listing(import.meta.url, "e2e/playwright.config.ts", {}));
+/** The `--project=` names of the runner's `projects="..."` assignment. The runner must make
+ *  exactly one: with a second, this would read a selection the runner may not run. */
+function suiteProjects(script: string): string[] {
+  const assignments = [...script.matchAll(/^\s*projects="([^"]*)"/gmu)];
+  if (assignments.length !== 1) {
+    throw new Error(
+      `dispatch-browser-shard-suite.sh makes ${assignments.length} projects="..." assignments, not one`
+    );
+  }
+  return [...assignments[0][1].matchAll(/--project=(\S+)/gu)].map((match) => match[1]);
+}
 
-// Hold the lane to the projects the script names, not a second list that can miss a script change.
-const fullProjects = fullLaneProjects();
+const fullProjects = suiteProjects(
+  readFileSync(
+    new URL("../../../../.github/scripts/dispatch-browser-shard-suite.sh", import.meta.url),
+    "utf8"
+  )
+);
+/** Started here, so the listing runs while the tests that need none do. */
 const fullSelection = retained(
   listing(import.meta.url, "e2e/playwright.config.ts", {}, projectArguments(fullProjects))
 );
 const manifest = JSON.parse(
   readFileSync(new URL("../../package.json", import.meta.url), "utf8")
 ) as { scripts: Record<string, string> };
-const askCardFiles = [
-  "ask-card-rewrite.e2e.ts",
-  "ask-card-define.e2e.ts",
-  "ask-card-menu.e2e.ts",
-  "ask-card-quote.e2e.ts",
-];
-const askCardProjects = ["chromium", "iphone"];
+const askCardCommand = manifest.scripts["e2e:ask-card:run"].split(/\s+/u);
 const askCardSelection = retained(
-  listing(import.meta.url, "e2e/playwright.config.ts", {}, [
-    ...projectArguments(askCardProjects),
-    ...askCardFiles.map((file) => `e2e/${file}`),
-  ])
+  listing(import.meta.url, "e2e/playwright.config.ts", {}, askCardCommand.slice(4))
 );
+/** The default selection, which names no project, so it holds the layout project's rows too. */
+const defaultSelection = retained(listing(import.meta.url, "e2e/playwright.config.ts", {}));
 const rowKey = (row: Pick<ListedRow, "project" | "file" | "title">) =>
   JSON.stringify([row.project, row.file, row.title]);
-
-test("the script names the full lane's projects", () => {
-  expect(new Set(fullProjects).size).toBe(fullProjects.length);
-});
-
-// The ask-card specs' Chromium and iPhone rows ran a second time in an x86_64 target of their own
-// (`e2e_ask_card`, `bun run e2e:ask-card:run`), which is deleted: the full lane runs each of them.
-test(
-  "the full lane runs every Chromium and iPhone row of the four ask-card specs, and no other target does",
-  async () => {
-    const projects = askCardProjects;
-    const files = askCardFiles;
-    const askCard = rowsOfListing(await askCardSelection);
-    expect([...new Set(askCard.map((row) => row.project))].sort()).toEqual([...projects].sort());
-    expect([...new Set(askCard.map((row) => row.file))].sort()).toEqual([...files].sort());
-    for (const project of projects) expect(fullProjects).toContain(project);
-    const full = rowsOfListing(await fullSelection);
-    for (const project of projects) {
-      for (const file of files) {
-        const expected = askCard.filter((row) => row.project === project && row.file === file);
-        expect(
-          full
-            .filter((row) => row.project === project && row.file === file)
-            .map(rowKey)
-            .sort()
-        ).toEqual(expected.map(rowKey).sort());
-      }
-    }
-    const scripts = Object.keys(manifest.scripts);
-    expect(scripts.filter((name) => name.startsWith("e2e:ask-card"))).toEqual([]);
-    expect(buildText).not.toContain('name = "e2e_ask_card"');
-  },
-  rowLimit("listing")
-);
 
 /** A list of strings that a Starlark file assigns to `name`, read as JSON once its comment lines
  *  and trailing commas are dropped. */
@@ -97,17 +76,13 @@ function starlarkList(text: string, name: string): string[] {
     .filter((line) => !line.trim().startsWith("#"))
     .join("\n")
     .replace(/,(\s*\])/gu, "$1");
-  const parsed: unknown = JSON.parse(literal);
-  if (!Array.isArray(parsed) || !parsed.every((item): item is string => typeof item === "string")) {
-    throw new Error(`the file's ${name} is not a list of strings`);
-  }
-  return parsed;
+  return JSON.parse(literal) as string[];
 }
 
 /** Each difference between the files the lane's projects select and the spec groups' union, a
  *  sentence apiece: a selected file no group runs loses its rows, and a grouped file the lane does
- *  not select fails its group's target ("selected no full-lane rows"). */
-function groupLaneFaults(selected: ReadonlySet<string>, groups: readonly string[]): string[] {
+ *  not select fails its group's target. */
+function groupFaults(selected: ReadonlySet<string>, groups: readonly string[]): string[] {
   const grouped = new Set(groups);
   return [
     ...[...selected]
@@ -138,8 +113,21 @@ const groupedSpecs = specFiles
       !otherStepSpecs.includes(path)
   )
   .sort();
+/** The files `rows` are in, each as the BUILD file names it: a listing may give a row's file
+ *  without the `e2e/` its config's directory adds. */
 const filesOf = (rows: readonly ListedRow[]) =>
   new Set(rows.map((row) => (row.file.startsWith("e2e/") ? row.file : `e2e/${row.file}`)));
+
+test("the runner's projects are its one assignment's, and a script with none or two is refused", () => {
+  expect(suiteProjects('lane=x\n  projects="--project=a\n  --project=b-c"\n')).toEqual([
+    "a",
+    "b-c",
+  ]);
+  expect(() => suiteProjects('projects="--project=a"\nprojects="--project=b"\n')).toThrow(
+    "makes 2 projects="
+  );
+  expect(() => suiteProjects("projects=$stack\n")).toThrow("makes 0 projects=");
+});
 
 test("the clock specs the spec groups leave to the alone targets are configurations.ts's", () => {
   expect([...clockSpecs].sort()).toEqual(clockSpecNames.map((name) => `e2e/${name}.e2e.ts`).sort());
@@ -148,19 +136,45 @@ test("the clock specs the spec groups leave to the alone targets are configurati
 test(
   "the spec groups hold exactly the files the full lane's projects select",
   async () => {
+    expect(fullProjects.length).toBeGreaterThan(0);
     expect(groupedSpecs.length).toBeGreaterThan(300);
-    expect(groupLaneFaults(filesOf(rowsOfListing(await fullSelection)), groupedSpecs)).toEqual([]);
+    expect(groupFaults(filesOf(rowsOfListing(await fullSelection)), groupedSpecs)).toEqual([]);
+  },
+  rowLimit("listing")
+);
+
+test(
+  "the full lane runs every row of the ask-card command, all four of its specs in Chromium and iPhone",
+  async () => {
+    expect(askCardCommand.slice(0, 4)).toEqual([
+      "playwright",
+      "test",
+      "--config",
+      "e2e/playwright.config.ts",
+    ]);
+    const files = [
+      "ask-card-define.e2e.ts",
+      "ask-card-menu.e2e.ts",
+      "ask-card-quote.e2e.ts",
+      "ask-card-rewrite.e2e.ts",
+    ];
+    const projects = ["chromium", "iphone"];
+    const askCard = rowsOfListing(await askCardSelection);
+    expect([...new Set(askCard.map((row) => row.project))].sort()).toEqual(projects);
+    expect([...new Set(askCard.map((row) => row.file))].sort()).toEqual(files);
+    const full = new Set(rowsOfListing(await fullSelection).map(rowKey));
+    expect(askCard.filter((row) => !full.has(rowKey(row))).map(rowKey)).toEqual([]);
   },
   rowLimit("listing")
 );
 
 test("a file one side holds and the other lacks is named, and equal sides have no fault", () => {
   const selected = new Set(["e2e/a.e2e.ts", "e2e/b.e2e.ts"]);
-  expect(groupLaneFaults(selected, ["e2e/a.e2e.ts", "e2e/c.e2e.ts"])).toEqual([
+  expect(groupFaults(selected, ["e2e/a.e2e.ts", "e2e/c.e2e.ts"])).toEqual([
     "the lane selects e2e/b.e2e.ts, which no spec group runs",
     "a spec group holds e2e/c.e2e.ts, which the lane's projects do not select",
   ]);
-  expect(groupLaneFaults(selected, ["e2e/a.e2e.ts", "e2e/b.e2e.ts"])).toEqual([]);
+  expect(groupFaults(selected, ["e2e/a.e2e.ts", "e2e/b.e2e.ts"])).toEqual([]);
 });
 
 const layoutSpecs = starlarkList(stepSpecs, "E2E_LAYOUT_SPECS");

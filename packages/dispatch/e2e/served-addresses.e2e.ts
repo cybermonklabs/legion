@@ -43,8 +43,6 @@ import { dropDatabase, sqlAt } from "./psql";
  * each row makes a database of its own on the stack's Postgres and drops it at its end. That is why
  * this file keeps Playwright's own `test` rather than the suite's (e2e/test.ts), whose reset empties
  * the stack's database, which these rows never read.
- *
- * The row runs on the full lane: the merge queue's run and the nightly.
  */
 
 /** The canonical address of the rows' servers (`DISPATCH_SERVER_URL`). */

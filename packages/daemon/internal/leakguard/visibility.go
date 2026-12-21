@@ -236,7 +236,7 @@ func (g *Guard) readWithoutREST(ctx context.Context, slug string, limited *rateL
 		}
 		also = "; GraphQL's rate limit is spent too"
 	}
-	visibility, err := g.lsRemote(ctx, githubOrigin, slug)
+	visibility, err := g.lsRemote(ctx, g.lsRemoteOrigin(), slug)
 	if err != nil {
 		return "", "", fmt.Errorf("%w%s, and git ls-remote could not answer: %w", limited, also, err)
 	}
@@ -256,7 +256,7 @@ func (g *Guard) readWithoutREST(ctx context.Context, slug string, limited *rateL
 // an anonymous read of a private repository and of a name no repository has with included,
 // refuses the call, naming the refusal of `legion gh` and what git said.
 func (g *Guard) readUnservedOwner(ctx context.Context, slug string, unserved *unservedOwnerError) (Visibility, VisibilitySource, error) {
-	visibility, err := g.lsRemote(ctx, githubOrigin, slug)
+	visibility, err := g.lsRemote(ctx, g.lsRemoteOrigin(), slug)
 	if err != nil {
 		return "", "", fmt.Errorf("%w, and git ls-remote with no credential could not answer: %w", unserved, err)
 	}
@@ -740,9 +740,8 @@ func (g *Guard) tellTLSTimeout(host string, event tlstimeout.Event) {
 }
 
 // OwnerNotServedError is the refusal `legion gh` makes of a call naming a repository of Owner, an
-// owner the project's gh bundle under OwnersDir holds no directory for (ghroute's ownerDir): no
-// repository of the role's claim is of Owner, or the role's GitHub App is not installed on Owner,
-// so no directory of the bundle is Owner's own.
+// owner the project's gh bundle under OwnersDir holds no directory for (ghroute's ownerDir): the
+// role's GitHub App is not installed on Owner, so no directory of the bundle is Owner's own.
 // `legion gh` prints it after `legion gh: `, alone, and exits 2, and the GhRead of `legion gh` and
 // `legion leak-check` answers it alone (Options.GhRead). It is exported because the guard reads
 // exactly that answer to its REST read as such an owner (Guard.unservedOwner,
@@ -955,18 +954,28 @@ func gitHubResponse(status int, headers map[string]string) *http.Response {
 	return response
 }
 
-// githubOrigin is the scheme and host of the read without a credential: the repository's URL
+// githubOrigin is the scheme and host of the reads without a credential: the repository's URL
 // begins with it.
 const githubOrigin = "https://github.com"
+
+// lsRemoteOrigin is the origin the guard's reads with no credential ask, the visibility read
+// (lsRemote) and the fork parent's (publicParentURL): Options.LsRemoteOrigin where a test set one,
+// else githubOrigin.
+func (g *Guard) lsRemoteOrigin() string {
+	if g.opts.LsRemoteOrigin != "" {
+		return g.opts.LsRemoteOrigin
+	}
+	return githubOrigin
+}
 
 // lsRemote is what `git ls-remote <origin>/<slug>.git HEAD`, read with no credential, says of the
 // repository's visibility: public where git exits 0, listing the repository's HEAD (an empty
 // repository lists nothing and exits 0 all the same), and an error for anything else. origin is a
 // parameter so that a test can point the read at a server of its own; the guard's three callers
-// (readWithoutREST, readWithoutGh, readUnservedOwner) pass githubOrigin. That read goes through
-// git's smart HTTP protocol, which GitHub does not count against the REST rate limit: pushes
-// refused for that limit have met `git ls-remote origin` answering at the same moments. It uses no
-// Go TLS either: git's HTTPS is libcurl's.
+// (readWithoutREST, readWithoutGh, readUnservedOwner) pass lsRemoteOrigin, which is githubOrigin
+// outside a test. That read goes through git's smart HTTP protocol, which GitHub does not count
+// against the REST rate limit: pushes refused for that limit have met `git ls-remote origin`
+// answering at the same moments. It uses no Go TLS either: git's HTTPS is libcurl's.
 //
 // Public is the one answer because a refusal says nothing of the repository. GitHub answers an
 // anonymous read of a private repository, and of a name no repository has, with a 401; it also

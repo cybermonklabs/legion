@@ -11,7 +11,7 @@
  *  It checks that the guard stops and records both. The server does not answer the planted
  *  frame or revoke the session.
  *
- *  These rows run on the full lane: in the merge queue and on the daily run.
+ *  These rows run on the full lane.
  *
  *  @stack real the writes the guard must stop go to the real API and the live document room, and a
  *  second page reads the server back */

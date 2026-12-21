@@ -166,9 +166,9 @@ async function denyBoxApprove(browser: Browser, alice: Page): Promise<void> {
 // admit (NOT_APPROVER), so an approval that goes through is one Dispatch named alice on. The
 // reload at the end drops everything the page knew: the decision it shows afterwards can only
 // have come from the broker's own record.
-// @pr: Sign-in and tokens: machine approval, box approval and refusal, and the resulting scope in Settings.
+// The box-approve checks share this row.
 // SLOW(>=2s): Two people use the machine-code page, with a reload and Settings reads to check broker state.
-test("the machine-login page finds a pending login by its typed code and Approve decides it on the broker @pr", async ({
+test("the machine-login page finds a pending login by its typed code and Approve decides it on the broker", async ({
   browser,
 }) => {
   await withAlice(browser, async (page) => {
@@ -229,8 +229,7 @@ test("the machine-login page finds a pending login by its typed code and Approve
 // packages/envoy/internal/dispatch/cipher/client.go): a change at the broker reaches a
 // reloaded page within it, which is what `expect.poll` waits for here rather than a fixed sleep.
 // The row serves the grant again at the end, so it leaves the broker as it found it.
-// @pr: Sign-in and tokens: the machine-code page is served only while the broker serves the device grant.
-test("the machine-code page is served only while the broker serves the device grant @pr", async ({
+test("the machine-code page is served only while the broker serves the device grant", async ({
   browser,
 }) => {
   test.setTimeout(60_000);

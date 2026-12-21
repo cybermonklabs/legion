@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# ShellCheck at error severity over every shell-class file a change adds or edits, as a script its
-# Bazel target runs (//.github/scripts:shellcheck_changed, in a test leg of ci.yaml, through
-# .github/scripts/with-legion-base.sh, which sets BASE).
+# ShellCheck at error severity over every shell-class file a change adds or edits, as ci.yaml's
+# pr-title job runs it on a pull request that is not a draft and its Bazel target runs it in a test
+# leg (//.github/scripts:shellcheck_changed), each through .github/scripts/with-legion-base.sh,
+# which sets BASE.
 #
 # The files are the tracked files whose .gitattributes quality-class is shell that the diff from
 # BASE to HEAD adds or edits; every such file when that diff changes .gitattributes, which decides
