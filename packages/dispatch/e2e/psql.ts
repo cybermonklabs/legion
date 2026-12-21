@@ -348,6 +348,28 @@ export async function sqlAt(
   return stdout.trim();
 }
 
+/** `script` read by a psql of its own from its stdin (`-f -`) against the database `url` names,
+ *  so it may hold psql's own commands, `\gset` and `\if` among them, which `-c` refuses beside a
+ *  statement. It answers psql's output, trimmed, and rejects with psql's stderr where psql exits
+ *  other than 0; it stops at the first error (`ON_ERROR_STOP`). */
+export async function sqlScriptAt(url: string, script: string): Promise<string> {
+  const command = psqlCommand(url, ["-X", "-q", "-tA", "-v", "ON_ERROR_STOP=1", "-f", "-"]);
+  const child = spawn("psql", command.args, { env: command.env });
+  const out: Buffer[] = [];
+  const err: Buffer[] = [];
+  child.stdout.on("data", (chunk: Buffer) => out.push(chunk));
+  child.stderr.on("data", (chunk: Buffer) => err.push(chunk));
+  const exited = Promise.withResolvers<number | null>();
+  child.on("error", exited.reject);
+  child.on("close", exited.resolve);
+  child.stdin.end(script);
+  const code = await exited.promise;
+  if (code !== 0) {
+    throw new Error(`psql exited ${code}: ${Buffer.concat(err).toString().trim()}`);
+  }
+  return Buffer.concat(out).toString().trim();
+}
+
 /** Drops the database `name`, one a test made on `server` with `create database`, where the login
  *  `server` names may not be a superuser, as CI's is not. It has no FORCE: `drop database ... with
  *  (force)` first checks that the caller may signal every process on the database, and an
