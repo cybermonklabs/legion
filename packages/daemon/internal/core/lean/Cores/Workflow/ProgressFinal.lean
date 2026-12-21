@@ -45,12 +45,6 @@ theorem site_C : ProgressRoundEvent.SiteC := by
   intros
   sorry
 
-/-- **Open site E** (`ProgressRoundEvent.SiteE`): a reset's rerun off the merge whose reruns hold the task's own place.
-Discharged by `S3OnMain.MirrorReset`'s guard (S3's Go 095e77b9) and `S3OnMain.InvClauses`' `RerunsAtMerge`. -/
-theorem site_E : ProgressRoundEvent.SiteE := by
-  intros
-  sorry
-
 /-- **Open site B, the return** (`ProgressRoundEvent.SiteBReturn`): a request for changes at the merge returns a passed
 task. Discharged by lane B's mirror of B2's Go 3b377c07 (item 8: `returnWork` sets a passed task running). -/
 theorem site_BReturn : ProgressRoundEvent.SiteBReturn := by
@@ -78,7 +72,7 @@ theorem site_Pass : ProgressRoundEvent.PassKeeps := by
 /-- Guarantee 1 under the proof's invariant over every fact of #10082's core. -/
 theorem fact_keeps_inv_step : FactKeepsInv step :=
   fact_keeps_progress_step_of (ProgressReport.reportKeeps site_Pass) ProgressEvents.eventKeeps_delivered
-    (ProgressEventsWhole.eventKeeps_pullRequest site_A site_C site_E site_BReturn site_BSettle site_Pass)
+    (ProgressEventsWhole.eventKeeps_pullRequest site_A site_C site_BReturn site_BSettle site_Pass)
     ProgressEventsWhole.eventKeeps_agentAvailable (ProgressEventsWhole.eventKeeps_awaitAgent site_D)
     ProgressEventsWhole.eventKeeps_settle ProgressSettle.eventKeeps_settleStart ProgressEventsWhole.eventKeeps_workPoint
 

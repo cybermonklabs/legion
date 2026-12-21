@@ -98,15 +98,16 @@ theorem moot_refused : ¬ MootOK s0 e0 [moot, join] moot := by
     decide
   rintro (⟨o, -, -, hc⟩ | ⟨hk, -⟩ | ⟨hk, -⟩)
   · rcases hc with ⟨-, ⟨g, hg, ⟨hk, -⟩ | ⟨-, -, ⟨⟨hk, -⟩ | hk, -⟩⟩⟩ | ⟨⟨⟨g, hg, hk, -⟩, -⟩, -⟩ |
-      ⟨⟨t, ht, -, hb, -⟩, -⟩ | ⟨hen, -⟩ | ⟨-, t, ht, -, hre, -⟩⟩ | ⟨h1, -⟩ | ⟨h1, -⟩
+      ⟨⟨t, ht, -, hb, -⟩, -⟩ | ⟨hen, -⟩ | hrs⟩ | ⟨h1, -⟩ | ⟨h1, -⟩
     · exact hno g hg (Or.inl hk)
     · exact absurd hk (by decide)
     · exact absurd hk (by decide)
     · exact hno g hg (Or.inr hk)
     · exact (by decide +kernel : ∀ t ∈ s0.tasks, t.pullState ≠ PullRequestMerged) t ht hb
     · exact not_entered _ _ (hen (by unfold C5Frames.DistinctTasks; decide +kernel))
-    · rw [(by decide +kernel : ∀ t ∈ s0.tasks, t.reruns = []) t ht] at hre
-      exact absurd hre List.not_mem_nil
+    · obtain ⟨-, t, ht, -, hp, -⟩ := hrs
+      rw [(by decide +kernel : ∀ u ∈ s0.tasks, u.reruns = []) t ht] at hp
+      exact absurd hp (by simp)
     · exact absurd h1 (by decide)
     · exact absurd h1 (by decide)
   · exact absurd hk (by decide)
