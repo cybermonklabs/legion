@@ -36,7 +36,7 @@ export interface Deadline {
  * the declared guard, that worker value, not the preload's `setDefaultTimeout`, would set these
  * waits' deadline.
  */
-export function runnerFrom(args: readonly string[], declaredGuardMs?: number): Runner {
+export function runnerFrom(args: readonly string[], declaredGuardMs: number | undefined): Runner {
   const inBunTest = args.slice(1).find((arg) => !arg.startsWith("-")) === "test";
   if (declaredGuardMs !== undefined) return { inBunTest, guardMs: declaredGuardMs };
   let timeout: string | undefined;
@@ -54,15 +54,13 @@ export function runnerFrom(args: readonly string[], declaredGuardMs?: number): R
 
 /**
  * A process's command line as `ps` prints it, for a host with no `/proc` (macOS). `-ww` asks for
- * the whole line, which a `ps` that sizes its output to a terminal would otherwise cut. `ps` is
- * the program asked: its test hands it a stand-in, since procps-ng's `ps -p` reads every process
- * on the machine (docs/testing.md, "A test that looks for a process it started").
+ * the whole line, which a `ps` that sizes its output to a terminal would otherwise cut.
  */
-export function psCommandLine(pid: number, ps = "ps"): string[] {
-  const run = Bun.spawnSync([ps, "-ww", "-o", "args=", "-p", String(pid)]);
+function psCommandLine(pid: number): string[] {
+  const run = Bun.spawnSync(["ps", "-ww", "-o", "args=", "-p", String(pid)]);
   if (run.exitCode !== 0) {
     throw new Error(
-      `could not read the command line of process ${pid}: \`${ps} -ww -o args= -p ${pid}\` ` +
+      `could not read the command line of process ${pid}: \`ps -ww -o args= -p ${pid}\` ` +
         `exited ${run.exitCode}: ${run.stderr.toString().trim()}`
     );
   }
@@ -88,8 +86,8 @@ function ownCommandLine(): string[] {
  * reloads the preload, so the declaration reaches them all. A `--parallel` run of a single file
  * takes no worker and so keeps the non-parallel behaviour.
  */
-export function isParallelWorker(args: readonly string[] = ownCommandLine()): boolean {
-  return args.includes("--test-worker");
+export function isParallelWorker(): boolean {
+  return ownCommandLine().includes("--test-worker");
 }
 
 let runner: Runner | undefined;

@@ -446,9 +446,18 @@ An `anthropic` group's `_ENDPOINT` is https, or http to a host inside the cluste
 The group is unset by default.
 A group set in part, a setting its kind does not read, and an http endpoint outside the cluster stop Dispatch from starting, naming the setting.
 
-The [shared pacer](/legion/dispatch/server/rewrite-and-define/#one-pacer-per-deployment) owns the quota, per-call charge and boot-refusal rules for Rewrite, Define and the answerer.
+The [shared pacer](/legion/dispatch/server/rewrite-and-define/#one-pacer-per-deployment) owns the quota, per-call charge and boot-refusal rules for Rewrite, Define and the command bar's card.
 
 The full list of settings is in [Configuration](/legion/dispatch/reference/configuration/), and [Rewrite and Define](/legion/dispatch/server/rewrite-and-define/) says what each part does.
+
+## The command bar's card
+
+The command bar's card answers a question from what Dispatch holds ([Answering a question](/legion/dispatch/server/answering-a-question/)).
+It is off until you set its model group, `DISPATCH_COMMAND_BAR_MODEL_*`, and on whenever it is set.
+Its `_KIND` is `anthropic` alone, and it takes `_ENDPOINT`, `_DEPLOYMENT`, `_KEY_FILE` and `_TOKENS_PER_MINUTE`.
+Its `_ENDPOINT` is https, or http to a host inside the cluster (localhost, a loopback address, or a Service name ending `.svc` or `.cluster.local`), since each call carries the group's key.
+The group is unset by default.
+A group set in part, a kind other than `anthropic`, an http endpoint outside the cluster, and a `_TOKENS_PER_MINUTE` at or below the least charge of one call stop Dispatch from starting, naming the setting.
 
 ## Health check
 
@@ -1190,9 +1199,12 @@ files and configuration that its servers will use:
    the server does at startup, it reads a removed setting set to an empty value as unset. It
    ignores every other environment variable.
 2. Run `envoy-dispatch migrate` before rolling out the new servers. It checks the configuration
-   again, applies pending migrations, then runs the release passes in this order: the
-   `document_search` fill, the `session_titles` fill, the `artifact_version_counts` fill, the
-   `issue_sessions` fill, the decisions step's first phase, the parent status fix (with
+   again and applies pending migrations. It refuses a `text_trees` that a rollback left a plain
+   table under its recorded partitioning migrations, printing the recovery, and makes this build's
+   display-tree partition of `text_trees`, logging a failure without failing. It then runs the
+   release passes in this order: the `document_search` fill, the `session_titles` fill, the
+   `artifact_version_counts` fill, the `issue_sessions` fill, the decisions step's first phase, the
+   parent status fix (with
    `DISPATCH_PARENT_STATUS_RULE=on`), the project owners pass, and the dashboard assets'
    publication and pruning. It logs how many asks are
    outside the anchor artifact index, zero included. After the release passes, it builds the
@@ -1202,8 +1214,10 @@ files and configuration that its servers will use:
    publication or prune exits nonzero, so do not roll out the image if it fails. It registers no
    serving process and announces no build.
 3. Start the new servers with `DISPATCH_MIGRATE_STEP=on` and use `/readyz` for traffic admission
-   ([Health check](#health-check)). A step-on server runs no migration and no release pass: it
-   waits for every prerequisite, the finished `issue_sessions` fill included even when its web
+   ([Health check](#health-check)). A step-on server runs no migration and no release pass, and
+   makes no `text_trees` partition before it is ready: its first store at its version makes a
+   missing one, and the display tree fill, which it starts once it is ready, repairs a pending one.
+   It waits for every prerequisite, the finished `issue_sessions` fill included even when its web
    dist has no `index.html`, before it builds the application or starts the Legion facts
    consumer. To check the database prerequisites without starting a server, run
    `envoy-dispatch migrate wait` with the same image and configuration. It reads the
@@ -1356,8 +1370,11 @@ moment may land twice. Rolling back to a build whose keyed layer passes a caller
 resolve on to the handler, rather than answering that caller itself, brings the double write back
 too, for as long as that build serves: a `dispatch` command that sends a failed write again
 without reading `/healthz` can have that build run it once with no key and again under its key.
-Once your sessions run such a command, do not roll Dispatch back past `b1c42d1d7d` (the first
-build whose keyed layer answers that caller itself, cybermonklabs/legion#4350); fix forward instead.
+Do not roll Dispatch back past `91be99d7ce57`, the rollback floor and the first build with
+`/api/v2`; it carries `b1c42d1d7d`, the first build whose keyed layer answers that caller itself
+(cybermonklabs/legion#4350). The database refuses the dashboard publish and the registration of a
+build before `dca0357eb`, which has no owner lock protocol. A build from `dca0357eb` up to the floor
+is admitted, and only the floor keeps it out; fix forward instead.
 Once a later release has dropped the broadcast send's old key table (migration `0141`),
 rolling back past this version also stops broadcasts: the earlier version's broadcast send reads and
 writes that table, so every broadcast send fails while the rest of that version keeps working. A tab opened

@@ -36,10 +36,6 @@ var exceptions = map[string]string{
 //
 // It reads the source as the parser does rather than as text, so a comment that spells
 // os.TempDir() in English is prose rather than an offence.
-//
-// packages/daemon/internal/testtmp keeps the same test, with its own module's exceptions, one of
-// which is the long directory internal/shim/socketpath_test.go builds on purpose. Change one and
-// change the other.
 func TestNoTestFilePlacesATemporaryDirectoryOfItsOwn(t *testing.T) {
 	offences := placements(t, "../..")
 	if len(offences) == 0 {

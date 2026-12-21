@@ -267,6 +267,10 @@ func TestAStepOnServerRunsNoReleaseWorkAfterItIsReady(t *testing.T) {
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
 	env["DISPATCH_PARENT_STATUS_RULE"] = "on"
+	// The display tree fill starts once the process is ready, and its retention drops the partitions
+	// of versions it no longer keeps (here the empty legacy partition): DDL after readiness, which is
+	// no release work. TestAStepOnProcessStartsTheDisplayTreeFillOnceReady holds it to after the gate.
+	env["DISPATCH_TEXT_TREE_FILL"] = "off"
 	releaseResult(t, env, 0, "", "migrate")
 	assertNoDDL := installDDLWitness(t, db)
 	before := readReleaseWrites(t, db, false)

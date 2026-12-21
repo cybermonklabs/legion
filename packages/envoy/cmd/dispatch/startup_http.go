@@ -353,6 +353,11 @@ func (state *startupState) serve() {
 		// A step-on boot builds no search index before it is ready (openDatabase): where one is
 		// missing, the background build starts now.
 		state.startSearchIndexBuildOnceReady()
+		// The fill's partition ensure and its retention are DDL, which a step-on process runs none
+		// of before it is ready (startTextTreeFill).
+		if !boot.TextTreeFillOff {
+			state.startTextTreeFill()
+		}
 		// kept for one release: decisions-step
 		if !boot.HoldDecisionsStep {
 			// Timer that stays.

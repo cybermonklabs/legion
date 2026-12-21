@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -281,8 +282,9 @@ func TestMigrateExitsNonZeroWhenThePublishFails(t *testing.T) {
 
 func seedOldReleaseAssets(t *testing.T, db *store.Store) {
 	t.Helper()
-	migrateSQL(t, db, `insert into dashboard_builds (build, entry, last_started_at)
-		select 'old-' || i, 'assets/old-' || i || '.js', now() - i * interval '1 day' from generate_series(1, $1::int) i`, dashboard.KeepNewest+2)
+	migrateSQL(t, db, `insert into dashboard_builds (build, entry, last_started_at, owner_lock_protocol)
+		select 'old-' || i, 'assets/old-' || i || '.js', now() - i * interval '1 day', $2 from generate_series(1, $1::int) i`,
+		dashboard.KeepNewest+2, store.OwnerLockProtocol)
 	migrateSQL(t, db, `insert into dashboard_assets (path, content, size, sha256)
 		select entry, ''::bytea, 0, sha256(''::bytea) from dashboard_builds;
 		insert into dashboard_build_assets (build, path) select build, entry from dashboard_builds;`)
@@ -346,6 +348,37 @@ func TestMigrateExitsNonZeroWhenThePruneFails(t *testing.T) {
 	releaseResult(t, env, 0, "", "migrate")
 	if n := migrateRead[int](t, db, `select count(*) from dashboard_builds`); n != dashboard.KeepNewest {
 		t.Errorf("second migrate left %d builds, want %d", n, dashboard.KeepNewest)
+	}
+}
+
+// Over the state a rollback leaves, text_trees a plain table while schema_migrations records the
+// migrations that partition it, the migrations run nothing and no partition can be attached. The
+// step fails naming the recovery as written, so no pod of this build starts, and it leaves the
+// table as it is.
+func TestMigrateRefusesATextTreesARollbackLeftPlain(t *testing.T) {
+	// Not parallel: this process test uses the shared database connection budget.
+	db := storetest.Open(t)
+	migrateSQL(t, db, `drop table public.text_trees`)
+	migrateSQL(t, db, `create table public.text_trees (
+		sum bytea not null, mode smallint not null, version integer not null, tree bytea not null,
+		created_at timestamptz not null default now(), primary key (sum, mode, version))`)
+	out := releaseResult(t, migrateEnv(t, db.Pool.Config().ConnString()), 1, store.TextTreesRecoveryCommand, "migrate")
+	if !strings.Contains(out, "migrate: text_trees is not partitioned") {
+		t.Errorf("migrate did not name the refusal:\n%s", out)
+	}
+	if kind := migrateRead[string](t, db, `select relkind::text from pg_class where oid = 'public.text_trees'::regclass`); kind != "r" {
+		t.Errorf("text_trees is of kind %q after the refused step, want the plain table r", kind)
+	}
+}
+
+// The step makes the partition of text_trees for this build's display-tree version, so its pods
+// find it attached when they first serve.
+func TestMigrateAttachesThisBuildsTextTreePartition(t *testing.T) {
+	// Not parallel: this process test uses the shared database connection budget.
+	dsn := storetest.Empty(t)
+	releaseResult(t, migrateEnv(t, dsn), 0, "", "migrate")
+	if version := pmdoc.DisplayTreeVersionNow(); !textTreePartitionOf(t, openReleaseDB(t, dsn), version) {
+		t.Errorf("text_trees has no attached partition of version %d after migrate", version)
 	}
 }
 
