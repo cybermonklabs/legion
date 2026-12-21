@@ -340,9 +340,11 @@ def issueStanding (s : State) : Phase :=
 `acceptanceHeld`, `workflow/engine.go:3704-3731`): the one reader of the holds the sign-off reads, the settle's pass
 (`signOffHeld`) and the sign-off event alike. -/
 def acceptanceHoldOf (s : State) : String × String × Bool :=
-  if !s.beneath.isEmpty then (signOffChildInWorkflow, ", ".intercalate s.beneath, true)
+  if childrenAreTaskInputs s && !s.beneath.isEmpty then
+    (signOffChildInWorkflow, ", ".intercalate s.beneath, true)
   else if !s.resting.isEmpty then (signOffRestingRoot, restingNames s.resting, true)
-  else if !s.openChildren.isEmpty then (signOffChildOpen, openChildNames s.openChildren, true)
+  else if childrenAreTaskInputs s && !s.openChildren.isEmpty then
+    (signOffChildOpen, openChildNames s.openChildren, true)
   else ("", "", false)
 
 def ownTreeChildMover : String := "A child that runs as a tree of its own is moved by its own architect or a person."
