@@ -21,9 +21,11 @@ import type {
   MessageRead,
   MyReplyThreadRow,
 } from "../api/types";
+import { EarlierApproval } from "../features/ask-body/EarlierApproval";
+import { ApprovalChip } from "../features/doc/ApprovalChip";
 import type { CreateEditor } from "../features/doc/editor";
 import { DocumentRuntime } from "../features/doc/runtime";
-import { ApprovalRequestReview } from "../features/inbox/ApprovalRequestReview";
+import { ApprovalRequestReview, RequestAwaits } from "../features/inbox/ApprovalRequestReview";
 import { AskCard } from "../features/inbox/AskCard";
 import { answeredAsk, installAskCardApiMocks, thread } from "../features/inbox/ask-card-fixture";
 import { issueAsk } from "../features/inbox/inbox-fixture";
@@ -499,7 +501,8 @@ const approvalRow = {
   urgency: "normal",
 } as unknown as InboxRow;
 
-test("an approval's head, with its request documents and Approve, and its question: the list names what the application tags", async () => {
+test("an approval's head, with its request documents and their states, Approve, the lead document's chip and the approval it follows, its question, and a phone's line of its state: the list names what the application tags", async () => {
+  const verification = { ...SPEC, artifact_id: "artifact-v", name: "verification.md" };
   await listsWhatTheApplicationTags(
     client(),
     <>
@@ -507,8 +510,27 @@ test("an approval's head, with its request documents and Approve, and its questi
         <ApprovalRequestReview
           artifact={leadDocument}
           ask={approvalRow}
-          documents={[{ document: SPEC, state: "awaiting" }]}
+          documents={[
+            { document: SPEC, state: "awaiting" },
+            { document: verification, state: "approved" },
+          ]}
           onAnswered={() => {}}
+        />
+        <ApprovalChip approve={false} artifact={leadDocument} variant="header" />
+        <EarlierApproval
+          approval={{
+            approved: {
+              at: "2026-10-01T00:00:00Z",
+              by: { id: "alice", kind: "user" },
+              carries_version: null,
+              version: 3,
+            },
+            artifact_id: "artifact-1",
+            documents: [SPEC],
+            name: "spec.md",
+            requested_version: 4,
+            version: 4,
+          }}
         />
       </header>
       <section data-inbox-pane-scroller="">
@@ -519,13 +541,27 @@ test("an approval's head, with its request documents and Approve, and its questi
             taskComments={WHOLE_TEXT}
           />
         </div>
+        <div data-inbox-request-state="ask-a">
+          <RequestAwaits documents={[{ document: SPEC, state: "awaiting" }]} />
+        </div>
       </section>
     </>,
     (result) => {
       expect(
         result.querySelector(`[data-approval-request-approve] [${INBOX_OPEN_TEXT_BOX_ATTRIBUTE}]`)
       ).not.toBeNull();
-      expect(result.querySelector("[data-request-document]")).not.toBeNull();
+      expect(
+        [...result.querySelectorAll("[data-request-document]")].map(
+          ({ textContent }) => textContent
+        )
+      ).toEqual(["spec.md v4 · Awaiting approval", "verification.md v4 · Approved"]);
+      expect(result.querySelector("[data-approval-chip-label]")?.textContent).toBe(
+        "Awaiting approval"
+      );
+      expect(result.querySelector("[data-earlier-approval]")?.textContent).toStartWith(
+        "Approved at version 3 on"
+      );
+      expect(result.querySelector("[data-request-awaits]")?.textContent).toStartWith("Spec v4");
       expect(result.querySelector("[data-inbox-approval-question] p")?.textContent).toContain(
         "spec.md"
       );

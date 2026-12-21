@@ -40,6 +40,27 @@ test("another request's result holds nothing of the approval the column shows", 
   expect(approve.closest(other)).toBeNull();
 });
 
+test("on a phone an approval's result holds the request's state under the replies, and not the document", () => {
+  document.body.innerHTML = `
+    <section id="inbox-pane">
+      <section data-inbox-pane-scroller="">
+        <div data-inbox-pane-content="">
+          <div data-inbox-approval-question="ask-1"><p id="question">May this ship?</p></div>
+          <div data-approval-held=""><div>
+            <div data-inbox-request-state="ask-1"><span data-request-awaits="" id="state">Spec v4</span></div>
+            <p id="document">The document under review</p>
+          </div></div>
+        </div>
+      </section>
+    </section>`;
+  const state = document.getElementById("state");
+  expect(state?.closest(inboxOpenResultSelector("ask-1", "ask"))).not.toBeNull();
+  expect(state?.closest(inboxOpenResultSelector("ask-2", "ask"))).toBeNull();
+  expect(
+    document.getElementById("document")?.closest(inboxOpenResultSelector("ask-1", "ask"))
+  ).toBeNull();
+});
+
 test("a card's, a record's and a decision's result is the element that names the ask, without the head", () => {
   for (const attribute of ["data-ask-card", "data-ask-record", "data-inbox-decision"]) {
     document.body.innerHTML = `

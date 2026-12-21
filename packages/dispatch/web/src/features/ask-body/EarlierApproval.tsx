@@ -5,12 +5,15 @@ import { comparedTexts } from "../../api/artifact-version";
 import { api } from "../../api/client";
 import type { AskApproval } from "../../api/types";
 import { ChevronIcon, DisclosureToggle } from "../../components/DisclosureToggle";
+import { InboxOpenTextBox } from "../../components/InboxOpenTextBox";
 import { useTooltips } from "../../components/tooltips";
+import { useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
 import { pageFailedText } from "../../theme/classes";
 import { dangerText, pageQuietText, textMutedOnSurface } from "../../theme/shell-classes";
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { ChangeView } from "../doc/ChangeView";
 import { cutDecisionBlocks } from "../doc/decision-blocks";
+import { WRAPPING_NAME_CLASS } from "../refs/byline-classes";
 import { AskAgent } from "./ask-agent";
 import { ASK_APPROVAL_WORDS } from "./ask-body-words";
 import { type AskPalette, authored, ownPart, type TextMarks } from "./ask-text";
@@ -124,25 +127,45 @@ export function EarlierApproval({
   const [diffOpen, setDiffOpen] = useState(false);
   const tooltips = useTooltips();
   const tones = TONES[palette];
+  const wordsBox = useInboxOpenElementTiming();
   const { approved } = approval;
   if (approved === undefined) {
     return null;
   }
   const label = diffOpen ? ASK_APPROVAL_WORDS.hide_diff : ASK_APPROVAL_WORDS.show_diff;
+  const words = (
+    <>
+      {`${ASK_APPROVAL_WORDS.approved.at_version} `}
+      {authored(marks, approved.version)}
+      {` ${ASK_APPROVAL_WORDS.approved.on}`}{" "}
+      <time
+        dateTime={approved.at}
+        title={tooltips ? approved.at : undefined}
+        {...marks?.authorText}
+      >
+        {approved.at.slice(0, 10)}
+      </time>{" "}
+      {`${ASK_APPROVAL_WORDS.approved.by} `}
+    </>
+  );
   return (
     <div className={`mt-1 text-xs ${tones.quiet}`}>
       <p {...marks?.pageChrome}>
-        {`${ASK_APPROVAL_WORDS.approved.at_version} `}
-        {authored(marks, approved.version)}
-        {` ${ASK_APPROVAL_WORDS.approved.on}`}{" "}
-        <time
-          dateTime={approved.at}
-          title={tooltips ? approved.at : undefined}
-          {...marks?.authorText}
-        >
-          {approved.at.slice(0, 10)}
-        </time>{" "}
-        {`${ASK_APPROVAL_WORDS.approved.by} `}
+        {wordsBox === undefined ? (
+          words
+        ) : (
+          // Inside an Inbox result the line's words up to the approver, who keeps the element of
+          // the link it may be, are a box of their own that wraps with the line, built again for
+          // each generation and each approval.
+          <InboxOpenTextBox
+            attributes={{ "data-earlier-approval": "" }}
+            className={WRAPPING_NAME_CLASS}
+            identifier={wordsBox}
+            shows={[String(approved.version), approved.at]}
+          >
+            {words}
+          </InboxOpenTextBox>
+        )}
         <AskAgent actor={approved.by} agentNames={agentNames} inline marks={marks} />
       </p>
       {palette === "page" ? (

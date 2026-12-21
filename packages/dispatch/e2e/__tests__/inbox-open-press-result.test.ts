@@ -3,14 +3,18 @@ import { Window } from "happy-dom";
 import { inboxOpenResultSelector } from "../../web/src/features/inbox/inbox-open-timing";
 import {
   pressBlockClause,
+  pressEndedLineClause,
+  pressRequestStateClause,
   pressResultSelector,
   RESULT_SHOWN_SCRIPT,
 } from "../inbox-open-press-record";
 
 // The selector the lab reads a press's result by (the seed's rows, the probes' scope, the
 // snapshots at the mark and at the bound) is the application's own, so the probe reaches every
-// part the application times, an approval's Approve in the pane's head among them; for an ask it
-// adds the decision block whose footer holds the card, where `main` draws the question.
+// part the application times, an approval's Approve in the pane's head among them, with the parts
+// of the same words `main` draws outside it: an Agent thread's ended line after the thread, the
+// decision block whose footer holds the card, where `main` draws the question, and a phone's
+// request state.
 
 afterEach(() => {
   Reflect.deleteProperty(globalThis, "CSS");
@@ -35,20 +39,44 @@ async function onPage(html: string, check: (page: Window) => void): Promise<void
 const ids = (page: Window, selector: string) =>
   [...page.document.querySelectorAll(selector)].map((element) => element.id);
 
-test("a press's result is the application's, with the decision block around an ask's card or by its own id", async () => {
+test("a press's result is the application's, with main's ended line after an Agent thread, the decision block around an ask's card or by its own id, and main's phone line of a request's state", async () => {
   await onPage("", (page) => {
     // The application escapes the ID; an ID that starts with a letter escapes to itself.
     for (const id of ["thread-1", "ask-1", "a1b2c3d4-0000-4000-8000-000000000001"]) {
       expect(page.CSS.escape(id)).toBe(id);
-      expect(pressResultSelector(id, "thread")).toBe(inboxOpenResultSelector(id, "thread"));
+      expect(pressResultSelector(id, "thread")).toBe(
+        `${inboxOpenResultSelector(id, "thread")}, ${pressEndedLineClause(id)}`
+      );
       expect(pressResultSelector(id, "ask")).toBe(
-        `${inboxOpenResultSelector(id, "ask")}, ${pressBlockClause(id)}`
+        `${inboxOpenResultSelector(id, "ask")}, ${pressBlockClause(id)}, ${pressRequestStateClause(id)}`
       );
       expect(pressResultSelector(id, "ask", "press-first")).toBe(
-        `${inboxOpenResultSelector(id, "ask")}, ${pressBlockClause(id, "press-first")}`
+        `${inboxOpenResultSelector(id, "ask")}, ${pressBlockClause(id, "press-first")}, ${pressRequestStateClause(id)}`
       );
     }
   });
+});
+
+test("on main's markup an Agent thread's result holds the line after it that its session ended, and on the candidate's that line inside the thread is the application's alone", async () => {
+  // `ThreadBody.tsx`'s Agent thread at `main`: `QuotableText`'s box around the thread, then the
+  // line; the candidate draws the line in the thread's composer place.
+  const line = `<p class="mt-2 text-xs" data-testid="agent-session-ended" id="ended">Not in the live session list — it may have ended.</p>`;
+  await onPage(
+    `<section id="inbox-pane"><section data-inbox-pane-scroller=""><div class="contents"><div data-inbox-thread="thread-1" id="thread"><p>The message</p></div></div>${line}</section></section>`,
+    (page) => {
+      expect(ids(page, pressResultSelector("thread-1", "thread"))).toEqual(["thread", "ended"]);
+      expect(ids(page, pressResultSelector("thread-2", "thread"))).toEqual([]);
+    }
+  );
+  await onPage(
+    `<section id="inbox-pane"><section data-inbox-pane-scroller=""><div class="contents"><div data-inbox-thread="thread-1" id="thread"><p>The message</p>${line.replace('id="ended"', 'data-inbox-open-text="" id="ended"')}</div></div></section></section>`,
+    (page) => {
+      const application = ids(page, inboxOpenResultSelector("thread-1", "thread"));
+      expect(application).toEqual(["thread"]);
+      expect(ids(page, pressResultSelector("thread-1", "thread"))).toEqual(application);
+      expect(ids(page, pressEndedLineClause("thread-1"))).toEqual([]);
+    }
+  );
 });
 
 test("a result shows only where a piece of it other than the pane's head is visible", async () => {
@@ -83,6 +111,42 @@ test("on main's markup an approval's result holds its question and the pane's he
       expect(page.document.querySelector("#approve")?.closest(result)?.id).toBe("head");
       expect(page.document.querySelector("#words")?.closest(result)?.id).toBe("question");
       expect(ids(page, pressResultSelector("ask-2", "ask"))).toEqual([]);
+    }
+  );
+});
+
+/** A phone's approval pane: no head, the request's question, and under the replies the box that
+ *  holds the request's state line (`line`) above the document. */
+const phoneApproval = (line: string) =>
+  `<section id="inbox-pane"><section data-inbox-pane-scroller=""><div data-inbox-pane-content=""><div data-inbox-approval-question="ask-1" id="question"><p>Approve spec.md?</p></div><div class="min-w-0" data-approval-held=""><div>${line}<div id="document"><p>The spec.</p></div></div></div></div></section></section>`;
+
+test("on main's markup a phone's approval result holds the request's state line, by the chip or the pill it holds, and not the document", async () => {
+  // `ReadingPane.tsx`'s phone line at `main`: the first block under the replies, holding the
+  // compact chip (`ApprovalChip`'s inline box around its button) or `RequestAwaits`' pill.
+  for (const state of [
+    `<div class="inline-flex flex-wrap items-center gap-2"><button aria-haspopup="dialog" class="inline-flex rounded-full" type="button">Approved v4</button></div>`,
+    `<span class="inline-flex rounded-full" data-request-awaits="" title="Spec v4 awaits you">Spec v4</span>`,
+  ]) {
+    await onPage(
+      phoneApproval(`<div class="mb-3 flex flex-wrap empty:hidden" id="line">${state}</div>`),
+      (page) => {
+        expect(ids(page, pressResultSelector("ask-1", "ask"))).toEqual(["question", "line"]);
+        expect(ids(page, pressResultSelector("ask-2", "ask"))).toEqual([]);
+      }
+    );
+  }
+});
+
+test("on the candidate's markup a phone's request state line is the application's, and main's clause adds nothing", async () => {
+  await onPage(
+    phoneApproval(
+      `<div class="mb-3 flex flex-wrap empty:hidden" data-inbox-request-state="ask-1" id="line"><span class="inline-flex rounded-full" data-inbox-open-text="" data-request-awaits="">Spec v4</span></div>`
+    ),
+    (page) => {
+      const application = ids(page, inboxOpenResultSelector("ask-1", "ask"));
+      expect(application).toEqual(["question", "line"]);
+      expect(ids(page, pressResultSelector("ask-1", "ask"))).toEqual(application);
+      expect(ids(page, pressRequestStateClause("ask-1"))).toEqual([]);
     }
   );
 });

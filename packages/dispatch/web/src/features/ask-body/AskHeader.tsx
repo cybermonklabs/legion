@@ -6,6 +6,7 @@ import { Dot } from "../../components/RowMarks";
 import { useTooltips } from "../../components/tooltips";
 import { useTurnFirstScreen } from "../../components/turn-first-screen";
 import { useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
+import { INBOX_OPEN_BODY_ATTRIBUTE } from "../../lib/timing-contract";
 import {
   askBlockPill,
   badgeHigh,
@@ -414,9 +415,11 @@ function DrawnAskHeader(props: AskHeaderProps & { asker: AskHeaderAsker | undefi
  *  stand up to 2 px apart. */
 function BlockAskHeader({ ask, asker, facts, leading, tooltips, trailing }: PlaceProps): ReactNode {
   const author = ask?.author;
+  const labelBox = useInboxOpenElementTiming();
+  const labelClass = `inline-block rounded-full px-2.5 py-1 text-xs font-medium ${tooltips ? `${badgeLow.bg} ${badgeLow.text}` : ON_PAGE.state}`;
   // Inside an Inbox result a session's name is a box the line's ellipsis cannot cut, so the line
   // is a row whose name cuts itself (`CutByline`).
-  const cutsName = useInboxOpenElementTiming() !== undefined && author?.kind === "session";
+  const cutsName = labelBox !== undefined && author?.kind === "session";
   // A failed copy's words take the header's last row, under "Answered by" too.
   const { copy, failureLine } = useCopyControl(
     facts,
@@ -433,13 +436,22 @@ function BlockAskHeader({ ask, asker, facts, leading, tooltips, trailing }: Plac
           <span className="flex shrink-0 items-baseline gap-x-2 @max-ask-block-line:flex-1 @max-ask-block-line:flex-wrap @max-ask-block-line:gap-y-1 @max-ask-block-line:self-center">
             {facts.urgencyPill}
             {leading}
-            {facts.stateLabel === null ? null : (
-              <span
-                className={`inline-block rounded-full px-2.5 py-1 text-xs font-medium ${tooltips ? `${badgeLow.bg} ${badgeLow.text}` : ON_PAGE.state}`}
-                {...facts.stateLabel.attributes}
-              >
+            {facts.stateLabel === null ? null : labelBox === undefined ? (
+              <span className={labelClass} {...facts.stateLabel.attributes}>
                 {facts.stateLabel.words}
               </span>
+            ) : (
+              // Inside an Inbox result the label is a timed body of its own, built again for each
+              // generation and each wording: the block's question is the editor's content, and its
+              // footer may draw no option.
+              <InboxOpenTextBox
+                attributes={{ ...facts.stateLabel.attributes, [INBOX_OPEN_BODY_ATTRIBUTE]: "" }}
+                className={labelClass}
+                identifier={labelBox}
+                shows={[facts.stateLabel.words]}
+              >
+                {facts.stateLabel.words}
+              </InboxOpenTextBox>
             )}
           </span>
           {!facts.provenance || author === undefined ? null : (
@@ -777,6 +789,8 @@ function CardAskHeader({
   // line is out of the layout while it is empty, so the row's other lines are the ones it draws
   // without them.
   const { copy, failureLine } = useCopyControl(facts, "shrink-0", "mt-1 basis-full");
+  const labelBox = useInboxOpenElementTiming();
+  const labelClass = `inline-block shrink-0 rounded-full px-1 text-xs leading-5 font-medium ${tooltips ? `${badgeLow.bg} ${badgeLow.text}` : ON_PAGE.state}`;
   return (
     <div className="flex flex-wrap" data-ask-card-row="" {...facts.attributes}>
       {/* Narrow grid rows keep kind/state/copy above provenance in every badge state. The left
@@ -900,12 +914,23 @@ function CardAskHeader({
                     {dot}
                   </span>
                 )}
-                <span
-                  className={`inline-block shrink-0 rounded-full px-1 text-xs leading-5 font-medium ${tooltips ? `${badgeLow.bg} ${badgeLow.text}` : ON_PAGE.state}`}
-                  {...label.attributes}
-                >
-                  {label.words}
-                </span>
+                {labelBox === undefined ? (
+                  <span className={labelClass} {...label.attributes}>
+                    {label.words}
+                  </span>
+                ) : (
+                  // Inside an Inbox result the label is a timed body of its own, built again for
+                  // each generation and each wording: in its decision's block the card draws no
+                  // question, and it may draw no option and no reply.
+                  <InboxOpenTextBox
+                    attributes={{ ...label.attributes, [INBOX_OPEN_BODY_ATTRIBUTE]: "" }}
+                    className={labelClass}
+                    identifier={labelBox}
+                    shows={[label.words]}
+                  >
+                    {label.words}
+                  </InboxOpenTextBox>
+                )}
               </>
             )}
             {copy}

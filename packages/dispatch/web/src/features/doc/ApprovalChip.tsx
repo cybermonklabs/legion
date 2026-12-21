@@ -12,6 +12,7 @@ import {
 import type { Artifact, ArtifactApproval } from "../../api/types";
 import { movePageFocus } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
+import { InboxOpenTextBox } from "../../components/InboxOpenTextBox";
 import { approvalPillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
@@ -19,6 +20,7 @@ import { usePageWords, useTooltips } from "../../components/tooltips";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
+import { useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
 import {
   backdrop40,
   focusBorder,
@@ -533,6 +535,7 @@ export function ApprovalChip({
   const submitGuard = useSubmitGuard();
   const tooltips = useTooltips();
   const page = usePageWords();
+  const labelBox = useInboxOpenElementTiming();
 
   const review = useKeyedWrite({
     drawnFor: drawsActions ? reviewSubject(artifact.id) : undefined,
@@ -673,6 +676,7 @@ export function ApprovalChip({
 
   const approveLabel =
     approval.state === "stale" ? `Approve v${approval.latest_version}` : "Approve";
+  const label = approvalLabel(approval, page?.CONTROL_LABELS.approval_latest);
   const requestChangesLabel = "Request changes";
   // Each name begins with the words its action draws (`actionsDocument` says why it is given).
   const actionNames =
@@ -776,7 +780,21 @@ export function ApprovalChip({
         }
         type="button"
       >
-        {approvalLabel(approval, page?.CONTROL_LABELS.approval_latest)}
+        {labelBox === undefined ? (
+          label
+        ) : (
+          // Inside an Inbox result the label's words are a box of their own in the chip, built
+          // again for each generation and each label, so the request's state times its own paint
+          // while the chip keeps its element and its focus.
+          <InboxOpenTextBox
+            attributes={{ "data-approval-chip-label": "" }}
+            className="block"
+            identifier={labelBox}
+            shows={[label]}
+          >
+            {label}
+          </InboxOpenTextBox>
+        )}
       </button>
       {variant === "header" && showActions ? (
         <ActionsGroup together={keepActionsTogether}>

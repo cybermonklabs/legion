@@ -44,6 +44,8 @@ import { INBOX_OPEN_NAMING_ATTRIBUTE } from "../../lib/timing-contract";
 import { AskCompletionCard } from "../ask-body/AskCompletionCard";
 import { AskChoiceRow } from "../ask-body/AskOptionRow";
 import { type AskTextRenderer, markdownText } from "../ask-body/ask-text";
+import { EarlierApproval } from "../ask-body/EarlierApproval";
+import { ApprovalChip } from "../doc/ApprovalChip";
 import { AgentName } from "../refs/AgentName";
 import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { PostBody } from "../refs/PostBody";
@@ -883,15 +885,16 @@ const APPROVE = "Approve";
 const approveButton = (root: HTMLElement) =>
   root.querySelector<HTMLElement>("[data-approval-request-approve]");
 
-test("an approval request's Approve, drawn once its document's read says it waits, builds its label tagged inside the button it keeps, timed or not", async () => {
+test("an approval request's Approve and its document's state, drawn once its document's read says it waits, build their words tagged beside and inside the button it keeps, timed or not", async () => {
   const ask = approvalRow();
   const documents = (
     settled: boolean
   ): ComponentProps<typeof ApprovalRequestReview>["documents"] => [
     { document: SPEC, state: settled ? "awaiting" : "pending" },
   ];
+  const state = " · Awaiting approval";
   await drawsTheSameTimedOrNot({
-    allowed: (words) => words === APPROVE,
+    allowed: (words) => words === APPROVE || words === state,
     arrange: () => ({ client: heldClient(), settle: async () => {} }),
     draw: (settled) => (
       <ApprovalRequestReview
@@ -903,8 +906,48 @@ test("an approval request's Approve, drawn once its document's read says it wait
     ),
     focus: approveButton,
     kept: (root) => [approveButton(root)],
-    settled: (words) => words.join("|") === APPROVE,
+    settled: (words) => words.join("|") === [state, APPROVE].join("|"),
     waiting: (root) => approveButton(root) === null,
+  });
+});
+
+const EARLIER_WORDS = "Approved at version 3 on 2026-10-01 by ";
+
+test("an approval chip's label and an earlier approval's words are built tagged beside the chip button and Show diff they keep, again as the chip's state changes, timed or not", async () => {
+  const awaiting = leadDocument();
+  const approved: Artifact = {
+    ...awaiting,
+    approval: { carries_version: null, latest_version: 4, state: "approved", version: 4 },
+  };
+  await drawsTheSameTimedOrNot({
+    allowed: (words) => ["Awaiting approval", "Approved v4", EARLIER_WORDS].includes(words),
+    arrange: () => ({ client: heldClient(), settle: async () => {} }),
+    draw: (settled) => (
+      <>
+        <ApprovalChip approve={false} artifact={settled ? approved : awaiting} variant="header" />
+        <EarlierApproval
+          approval={{
+            approved: {
+              at: "2026-10-01T00:00:00Z",
+              by: { id: "alice", kind: "user" },
+              carries_version: null,
+              version: 3,
+            },
+            artifact_id: "artifact-1",
+            documents: [SPEC],
+            name: "spec.md",
+            requested_version: 4,
+            version: 4,
+          }}
+        />
+      </>
+    ),
+    focus: (root) => root.querySelector<HTMLElement>('button[aria-haspopup="dialog"]'),
+    kept: (root) => [
+      root.querySelector('button[aria-haspopup="dialog"]'),
+      root.querySelector("button[aria-expanded]"),
+    ],
+    settled: (words) => words.join("|") === ["Approved v4", EARLIER_WORDS].join("|"),
   });
 });
 

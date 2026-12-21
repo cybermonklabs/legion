@@ -524,13 +524,17 @@ function ApprovalBody({
         </InboxOpenPaintScope>
         <FloorHeld per={ask.id}>
           {onPhone && artifact !== undefined ? (
-            <div className="mb-3 flex flex-wrap empty:hidden">
-              {documents.length === 1 || requestDocumentsApproved(documents) ? (
-                <ApprovalChip artifact={artifact} size="compact" />
-              ) : (
-                <RequestAwaits documents={documents} />
-              )}
-            </div>
+            // The request's state is part of its result (`inboxOpenResultSelector`), timed where
+            // it stands under the replies.
+            <InboxOpenPaintScope threadId={ask.id}>
+              <div className="mb-3 flex flex-wrap empty:hidden" data-inbox-request-state={ask.id}>
+                {documents.length === 1 || requestDocumentsApproved(documents) ? (
+                  <ApprovalChip artifact={artifact} size="compact" />
+                ) : (
+                  <RequestAwaits documents={documents} />
+                )}
+              </div>
+            </InboxOpenPaintScope>
           ) : null}
           {opening ? (
             <LoadingSkeleton label={`Opening ${approval.name}`} />
@@ -678,11 +682,11 @@ export function ReadingPane({ onAnswered, openTiming, row, viewer }: ReadingPane
     "ask"
   );
   // One tree for every row, so the document's owner stays where it is as the reader moves from
-  // a thread to a question of the same document. Only a thread's flow reads the open from this
-  // context: a card's open is timed above, and an approval's and a decision's by their flows,
-  // from the `open` each is passed.
+  // a thread to a question of the same document. A thread's flow and an answered ask's read the
+  // open from this context: a card's open is timed above, and an approval's and a decision's by
+  // their flows, from the `open` each is passed.
   return (
-    <InboxOpenContext value={row.kind === "thread" ? openTiming : undefined}>
+    <InboxOpenContext value={row.kind === "ask" ? undefined : openTiming}>
       <DocumentOwner>
         <ReadingFlow onAnswered={onAnswered} openTiming={openTiming} row={row} viewer={viewer} />
       </DocumentOwner>
