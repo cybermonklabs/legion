@@ -61,11 +61,14 @@ import (
 )
 
 const (
-	testNamespace      = "legion"
-	testProject        = "legion"
-	testImage          = "ghcr.io/cybermonklabs/legion-worker@sha256:1d10089a0000000000000000000000000000000000000000000000000000beef"
-	testTree           = "LEGION-208"
-	testRigBootTimeout = 2 * time.Second
+	testNamespace = "legion"
+	testProject   = "legion"
+	// testDispatchProject is the project the test project's issues are recorded under
+	// (Options.DispatchProject).
+	testDispatchProject = "LEGION"
+	testImage           = "ghcr.io/cybermonklabs/legion-worker@sha256:1d10089a0000000000000000000000000000000000000000000000000000beef"
+	testTree            = "LEGION-208"
+	testRigBootTimeout  = 2 * time.Second
 	// testSessionDSNKey is the providers Secret's key holding the session database's URL under the
 	// postgres store (Options.SessionStore), which every runtime a test configures carries as a
 	// postgres deployment's does.
@@ -98,18 +101,19 @@ const testSlowCommandTimeout = 7 * time.Minute
 // the test deadline unless a timeout-verdict row asks for withTestBootTimeout.
 func testOptions() Options {
 	return Options{
-		Namespace:    testNamespace,
-		Project:      testProject,
-		Store:        newFakeStore(),
-		Image:        testImage,
-		StorageClass: "gp2",
-		IssueVolume:  resource.MustParse("20Gi"),
-		Resources:    reservations(),
-		SessionStore: ompsessions.Store{Kind: ompsessions.StorePostgres, DSNSecret: testSessionDSNKey},
-		StreamURL:    "tcp://192.0.2.250:13371",
-		DaemonURL:    "http://192.0.2.250:13370",
-		EnvoyURL:     "http://192.0.2.250:9020",
-		NATSURLs:     []string{"nats://192.0.2.250:4222"},
+		Namespace:       testNamespace,
+		Project:         testProject,
+		DispatchProject: testDispatchProject,
+		Store:           newFakeStore(),
+		Image:           testImage,
+		StorageClass:    "gp2",
+		IssueVolume:     resource.MustParse("20Gi"),
+		Resources:       reservations(),
+		SessionStore:    ompsessions.Store{Kind: ompsessions.StorePostgres, DSNSecret: testSessionDSNKey},
+		StreamURL:       "tcp://192.0.2.250:13371",
+		DaemonURL:       "http://192.0.2.250:13370",
+		EnvoyURL:        "http://192.0.2.250:9020",
+		NATSURLs:        []string{"nats://192.0.2.250:4222"},
 		Tools: Tools{
 			GH: "/usr/local/bin/gh", Git: "/usr/bin/git", JJ: "/usr/local/bin/jj", Legion: "/opt/legion/bin/legion",
 			AgentSecrets: "/opt/legion/bin/agent-secrets",
@@ -320,12 +324,6 @@ func servesOneOf(repos func() []ghrepo.Repository) func(ghrepo.Repository) bool 
 	}
 }
 
-// claimsOfListed records repos for every claim, as the daemon's reader of a claim's repositories
-// does for a claim whose tree works every repository the rig serves (appauth.ClaimRepositories).
-func claimsOfListed(repos func() []ghrepo.Repository) appauth.ClaimRepositories {
-	return func(context.Context, string, claim.Role) ([]ghrepo.Repository, error) { return repos(), nil }
-}
-
 // servingRenamed is a daemon serving repos with the smoke pair configured, whose live records
 // name repos, built as the daemon builds its own answers (daemon's sandboxRuntime): the
 // directories it serves, the gh bundles it renders and the provisioning tokens it mints read one
@@ -343,10 +341,10 @@ func servingRenamed(repos ...ghrepo.Repository) func(*Options) {
 		apps := sourceOf(&namedLeases{}, installedOnServed{repos: listed})
 		o.CacheRepositories = listed
 		o.Tokens = servingTokens{served: served, renames: renames}
-		o.GitHubBundles = appauth.GitHubBundles(apps, served, renames, installed, left, appauth.RoleApps{}, claimsOfListed(listed), nil)
-		o.ControllerCredential = appauth.ControllerCredential(apps, served, renames, installed, left, listed, nil)
+		o.GitHubBundles = appauth.GitHubBundles(apps, served, renames, installed, left, appauth.RoleApps{}, nil)
+		o.ControllerCredential = appauth.ControllerCredential(apps, served, renames, installed, left, nil)
 		o.GitHubDirs = func(repo ghrepo.Repository, roles []appauth.AppRole) []string {
-			return appauth.GitHubDirs(served, renames, installed, left, listed, roles, repo)
+			return appauth.GitHubDirs(served, renames, installed, left, roles, repo)
 		}
 	}
 }
@@ -397,9 +395,12 @@ type fakeStore struct {
 	homes     map[string]string
 	unretired map[claim.Token]bool
 	claims    []supervise.Claim
-	agents    map[string]map[claim.Agent]claim.Role
-	planErr   error
-	planReads int
+	// shownTrees are the trees whose retired claims LongClaimIssues reads, as the store reads those
+	// of a tree that is open or lingers; a retired claim of any other tree gives no key.
+	shownTrees map[string]bool
+	agents     map[string]map[claim.Agent]claim.Role
+	planErr    error
+	planReads  int
 	// gatewayClasses holds each issue's recorded gateway class and fencing counter; an unset key
 	// reads as unrecorded (Recorded false, High false, Seq 0).
 	gatewayClasses  map[string]runtime.GatewayClass
@@ -587,13 +588,20 @@ func (s *fakeStore) ReadClaim(_ context.Context, token claim.Token) (supervise.C
 	return c, found, nil
 }
 
-func (s *fakeStore) LongClaimIssues(_ context.Context, project string, atLeast int) ([]string, error) {
+// LongClaimIssues answers as the store's read of the shown claims does: the key of each claim that
+// is not retired, and of each retired claim whose tree is shown (open or lingering), here the trees
+// the test names in shownTrees. A retired claim of any other tree gives no key.
+func (s *fakeStore) LongClaimIssues(_ context.Context, project, dispatchProject string, now time.Time, atLeast int) ([]string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.read = append(s.read, fmt.Sprintf("LongClaimIssues(%s, %d)", project, atLeast))
+	s.read = append(s.read, fmt.Sprintf("LongClaimIssues(%s, %s, %s, %d)", project, dispatchProject, now.UTC().Format(time.RFC3339Nano), atLeast))
+	if dispatchProject == "" {
+		return nil, errors.New("LongClaimIssues was asked with no Dispatch project")
+	}
 	var keys []string
 	for _, c := range s.claims {
-		if c.Project == project && len(c.Issue) >= atLeast && !slices.Contains(keys, c.Issue) {
+		shown := c.State != supervise.StateRetired || s.shownTrees[c.Tree]
+		if c.Project == project && shown && len(c.Issue) >= atLeast && !slices.Contains(keys, c.Issue) {
 			keys = append(keys, c.Issue)
 		}
 	}
@@ -949,6 +957,9 @@ func withResumesBySession() rigOption { return func(g *rig, _ *Options) { g.resu
 // each workspace-work request with answer, as a launcher of this release answers the daemon's read
 // of a pod no role process reads through (R6 of #5285).
 func withWorkspaceRead(answer shimwire.WorkspaceWorkResult) rigOption {
+	if answer.OK {
+		answer.SideHeads = true
+	}
 	return func(g *rig, _ *Options) { g.readsWorkspace, g.workspaceAnswer = true, answer }
 }
 
@@ -1421,7 +1432,7 @@ func nextRigVersion() string { return fmt.Sprintf("rig-rv-%d", rigVersions.Add(1
 // (k8stesting.ObjectReaction), but answers a JSON patch whose test operation fails as the API
 // server does: 422 Invalid (fenceRefused), not json-patch's ErrTestFailed, which the fake returns
 // as it is and which no apierrors predicate reads. Either way the patch writes nothing. Every other
-// answer, error or not, is the fake's own. docs/testing.md says which reactions apply through it.
+// answer, error or not, is the fake's own. docs/testing/the-sandbox-rigs-fake-refuses-a-failed-patch-test-as-the-api-server-does.md says which reactions apply through it.
 func applySandboxPatches(tracker k8stesting.ObjectTracker) k8stesting.ReactionFunc {
 	apply := k8stesting.ObjectReaction(tracker)
 	return func(a k8stesting.Action) (bool, k8sruntime.Object, error) {

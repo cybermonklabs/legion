@@ -231,7 +231,7 @@ theorem report_invAt (parts : Parts) {s : State} {t : Core.Time} {r : Report} (h
       x.generation = s.generation) ∨ RefusedStart s o) (hp : IdsPositive (report s t r).2) :
     InvAt P (report s t r).1 := by
   have h0 : ProgressEntry.Keeps P ({ s, effects := [], «at» := t } : Stepping) := ProgressEntry.Keeps.start h
-  rcases report_cases s r with hc | hc | hc | hc | hc | hc | hc | hc | ⟨hJ, hRL⟩ | hc
+  rcases report_cases s r with hc | hc | hc | hc | hc | hc | hc | hc | hc | ⟨hJ, hRL⟩ | hc
   · rw [report_invalidReturnTo hc] at hp ⊢; exact invAt_refuse h0 hp
   · rw [report_noRun hc] at hp ⊢
     obtain ⟨code, w, he⟩ :=
@@ -250,6 +250,9 @@ theorem report_invAt (parts : Parts) {s : State} {t : Core.Time} {r : Report} (h
     rw [hw] at hp ⊢; exact invAt_refuse h0 hp
   · obtain ⟨w, hw⟩ := report_behind (t := t) hc
     rw [hw] at hp ⊢; exact invAt_behind h hc hp
+  · -- another place's report (rule 9a): refused, its key unspent
+    obtain ⟨w, hw⟩ := report_stalePlace (t := t) hc
+    rw [hw] at hp ⊢; exact invAt_refuse h0 hp
   · exact invAt_refShape h (report_later hJ hRL) hp
   · have hpre := fun st (hq : Pre s t r st) => pre_keeps h hown hq
     obtain ⟨st, hK, hout⟩ := taken_keeps_of (ProgressEntry.Keeps P) (t := t) hpre (fun _ f hk => keeps_emit hk f)
