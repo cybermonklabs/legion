@@ -15,6 +15,7 @@ import { Y } from "@legion/proof-editor/sync-wire";
 import type { Artifact } from "../web/src/api/types";
 import type { DispatchProcess } from "./harness-processes";
 import { sql } from "./psql";
+import { sqlLiteral } from "./seed";
 import { containsUpdate, FRAGMENT, readStored } from "./witness/shadow";
 import { processHook } from "./witness/surfaces";
 
@@ -144,16 +145,20 @@ export async function seedUnknownIssueEvent(
   type: string,
   payload: Record<string, unknown>
 ): Promise<string> {
+  // The final SELECT returns the ID without psql's INSERT command tag.
   const id = await sql(
-    `with next as (update issues set last_seq = last_seq + 1 where key = ${sqlLiteral(key)} returning last_seq)
-     insert into events (issue_key, seq, type, actor, payload, notify, created_at)
-     select ${sqlLiteral(key)}, last_seq, ${sqlLiteral(type)}, '{"kind":"user","id":"alice"}'::jsonb, ${sqlLiteral(JSON.stringify(payload))}::jsonb, false, now()
-     from next
-     returning id`
+    `with next as (update issues set last_seq = last_seq + 1 where key = ${sqlLiteral(key)} returning last_seq),
+          inserted as (
+            insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+            select ${sqlLiteral(key)}, last_seq, ${sqlLiteral(type)}, '{"kind":"user","id":"alice"}'::jsonb, ${sqlLiteral(JSON.stringify(payload))}::jsonb, false, now()
+            from next
+            returning id
+          )
+     select id from inserted`
   );
   const eventId = id.trim();
-  if (!/^[0-9a-f-]{36}$/u.test(eventId))
-    throw new Error(`seedUnknownIssueEvent: ${eventId} is not an event id`);
+  if (!/^[1-9][0-9]*$/u.test(eventId))
+    throw new Error(`seedUnknownIssueEvent: ${eventId} is not a positive event id`);
   return eventId;
 }
 
