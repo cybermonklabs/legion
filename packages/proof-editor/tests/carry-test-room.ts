@@ -50,7 +50,7 @@ export interface Page {
   socket: object;
 }
 
-export interface PageOptions {
+interface PageOptions {
   readonly reporter?: DeliberateDeleteReporter;
   readonly betweenBatches?: (batchesDone: number) => Promise<void>;
 }
@@ -67,11 +67,16 @@ export type BeforeTheAnswer =
   | "the last batch's updates"
   | "the last batch's updates, then an awareness frame";
 
+/** A reporter for each page, by its writer. */
+type Reporters = Partial<Readonly<Record<"alice" | "bob" | "carol", DeliberateDeleteReporter>>>;
+
 export interface RoomOptions {
   readonly relay: Relay;
   readonly undo?: "shared" | "local";
   readonly carol?: boolean;
   readonly bob?: PageOptions;
+  /** A reporter for each page whose own options give none. */
+  readonly reporters?: Reporters;
   /**
    * The Yjs client id of each page, and 1 for the server: concurrent inserts at one place stand in
    * the order their client ids give, so a generated row reads the same on every run.
@@ -266,7 +271,7 @@ export async function withRoom(
         const construction = await constructProofEditor(root as unknown as HTMLElement, {
           access: "edit",
           betweenBatches: own.betweenBatches,
-          deliberateDeleteReporter: own.reporter,
+          deliberateDeleteReporter: own.reporter ?? options.reporters?.[name as keyof Reporters],
           heatMapMode: "hidden",
           onMarkClick: () => {},
           onMarkHover: () => {},
@@ -418,6 +423,18 @@ export async function withRoom(
   } finally {
     for (const doc of docs) doc.destroy();
   }
+}
+
+/**
+ * Hands what `from` wrote that Alice lacks to Alice and the server alone, by hand at the Yjs level,
+ * and leaves its frame held for Bob, whom the room's next relay hands it: the order a send path
+ * that does not keep commit order can give, such as one process's fan-out that stalls between
+ * Alice and Bob, or a browser's relay against a batch the room applied but has not sent.
+ */
+export function relayPastBob(room: Room, from: Page): void {
+  const update = Y.encodeStateAsUpdate(from.doc, Y.encodeStateVector(room.alice.doc));
+  Y.applyUpdate(room.server, update, RELAY);
+  Y.applyUpdate(room.alice.doc, update, RELAY);
 }
 
 export function caretAt(view: EditorView, pos: number): void {

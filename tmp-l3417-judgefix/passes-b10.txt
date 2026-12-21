@@ -1,0 +1,17 @@
+asis	finalB10.ts		
+off-runsmain	finalB10.ts	[head, bare, ...(without === "runs in main" ? [] : [main])]	[head, bare]
+off-thirdorder	finalB10.ts	without !== "the third-writer order")	false)
+off-carriedrun	finalB10.ts	(without !== "a carried run in a run" && between(k))	(false && between(k))
+off-losses	finalB10.ts	without !== "stated losses in a run" &&	false &&
+off-thirteenth	finalB10.ts	if (without === "the thirteenth case's places") return [];	return [];
+off-edits	finalB10.ts	if (without === "rewritten letters as edits" || !writtenAgain(head, name)) return kinds;	return kinds;
+off-stretches	finalB10.ts	if (without === "rewritten stretches") return undefined;	return undefined;
+off-restcopy	finalB10.ts	if (without === "the fourth case's rest after its copy") return undefined;	return undefined;
+off-looksmain	finalB10.ts	if (without === "looks in main") return false;	return false;
+off-twice	finalB10.ts	without === "a restored character read twice"	true
+off-adjacent	finalB10.ts	return run.adjacent && holds(run.head, run.bare, run.lost);	return holds(run.head, run.bare, run.lost);
+off-carriedplace	finalB10.ts	if (without === "the third writer's carried place") return false;	return false;
+off-carriedbeside	finalB10.ts	without === "carried places beside any letter" ||	true ||
+off-typist	finalB10.ts	without === "a typist's break letter"	true
+off-named	finalB10.ts	without === "named findings"	true
+off-typedbefore	finalB10.ts	without !== "the typed letter before a deleted one" &&	false &&

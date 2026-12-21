@@ -1,0 +1,45 @@
+control-lost	finalB10.ts	const uncovered = Math.max(0, needed - has(name));	const uncovered = 0;	seed 8, two writers|seed 100 loses|seeds 70 and 265|seed 37, with a third
+control-extra	finalB10.ts	if (over > 0) {	if (false) {	seed 1466 records|seed 2 reads a letter
+control-order-carried	finalB10.ts	if (same(base)) {	if (true) {	a hard break Bob typed may stand|the copy.s letters main keeps stand
+control-order-copy	finalB10.ts	if (text(ourCopy) !== text(mainCopy)) {	if (false) {	the copy.s letters main keeps stand
+control-split-order	finalB10.ts	mainNames.has(name) &&	false &&	the copy.s letters main keeps stand
+control-mixed	finalB10.ts	if (without === "mixed pairs") return { findings, leftOut, stated };	return { findings, leftOut, stated };	the copy.s letters main keeps stand|a hard break Bob typed may stand
+control-typed	finalB10.ts	without !== "typed copy items" &&	false &&	a copy letter the typist
+control-either	finalB10.ts	const later = (name: string) => head.later.has(name);	const later = (_: string) => false;	seeds 1334 and 1312
+control-thirteenth	finalB10.ts	if (without === "the thirteenth case's copies") return 0;	return 0;	seed 1288 reads
+control-equal-letters	finalB10.ts	if (without === "equal letters by item") return false;	return false;	seed 1166 reads
+control-looks-run	finalB10.ts	(inRun(read, k) || inRun(against, j) || inMain(k, key))	false	a look other than the run
+control-stated-places	finalB10.ts	if (without === "stated places" || name === undefined) continue;	continue;	a hard break Bob typed may stand
+control-pairs	finalB10.ts	const pairs = head.pairStates.get(surface);	const pairs = head.pairStates.get("");	an eighth-case pair neither
+control-checked	finalB10.ts	if (checked !== head.aliceChecked && bare.checked.get(surface) === head.aliceChecked) {	if (false) {	an eighth-case pair neither|seed 1 finds
+control-the-carry	finalB10.ts	const carryOff = without === "the carry";	const carryOff = false;	seed 8, two writers
+control-nodes-by-place	finalB10.ts	without === "nodes by place"	true	seed 1466 records
+control-rewrite	finalB10.ts	(rewrite.look === "" ? token.letter === undefined : bareLook(rewrite.look) === letter) &&	true ||	seed 70, with nothing
+control-third-writer	finalB10.ts	without !== "the third-writer family"	false	seed 37, with a third
+control-comeback	finalB10.ts	if (without !== "the second case's comeback") {	if (false) {	seed 2 reads a letter
+control-gap	finalB10.ts	["a run at a gap's start", "a run at a gap's start", gap, false],	["a run at a gap's start", "a run at a gap's start", () => false, false],	seeds 614 and 527
+control-adjacent	finalB10.ts	return run.adjacent && holds(run.head, run.bare, run.lost);	return true;	seed 37, with a third|seed 8, two writers|seed 100 loses
+control-split-looks	finalB10.ts	const [against, j] = copy ? [base, at] : [bareRead, bareAt.get(key)];	const [against, j] = [bareRead, bareAt.get(key)];	a copy letter no recorded edit
+control-look-rule	finalB10.ts	if (j === undefined) continue;	continue;	seed 1 finds|a look other than the run|a copy item that a recorded|a copy letter no recorded edit|seed 1288 reads
+control-edited	finalB10.ts	...(without === "edited copy items" ? [] : (head.edited.get(name) ?? [])),	...[],	a copy item that a recorded edit
+control-comeback-judging	finalB10.ts	without !== "the comeback's order and look" &&	false &&	a letter the record deletes and holds
+control-no-marker	finalB10.ts	without !== "the no-marker reading" &&	false &&	seeds 1257 and 1346
+control-record-looks	finalB10.ts	if (without !== "looks by the record" && recordLooks.get(name)?.has(token.look)) continue;	if (false) continue;	seed 1288 reads
+control-stretch-looks	finalB10.ts	inEqualStretch(tokens, k, 1, without === "stretch runs" ? 1 : tokens.length);	inEqualStretch(tokens, k, 1, 1);	on a letter of a stretch
+control-stretch-order	finalB10.ts	(without !== "stretch runs" &&	(false &&	a carried letter beside a stretch of letters
+control-rewritten-edits	finalB10.ts	if (without === "rewritten letters as edits" || !writtenAgain(head, name)) return kinds;	return kinds;	seed 1006 reads o2|seed 1439, with|seed 1366, with
+control-rewritten-stretches	finalB10.ts	if (without === "rewritten stretches") return undefined;	return undefined;	seeds 977, 1249 and 784
+control-carried-run	finalB10.ts	(without !== "a carried run in a run" && between(k))	(false && between(k))	seed 118 reads Carol
+control-thirteenth-places	finalB10.ts	if (without === "the thirteenth case's places") return [];	return [];	seed 34 reads a d
+control-stated-losses	finalB10.ts	without !== "stated losses in a run" &&	false &&	seed 587 loses
+control-runs-main	finalB10.ts	[head, bare, ...(without === "runs in main" ? [] : [main])]	[head, bare]	seed 1238 loses
+control-third-order	finalB10.ts	without !== "the third-writer order")	false)	seed 1023, beside
+control-rest-copy	finalB10.ts	if (without === "the fourth case's rest after its copy") return undefined;	return undefined;	seeds 931 and 574|seed 809 reads Carol
+control-looks-main	finalB10.ts	if (without === "looks in main") return false;	return false;	seed 295 reads Carol
+control-twice	finalB10.ts	without === "a restored character read twice"	true	seed 260 reads o0
+control-carried-place	finalB10.ts	if (without === "the third writer's carried place") return false;	return false;	seed 235 reads Carol
+control-carried-beside	finalB10.ts	without === "carried places beside any letter" ||	true ||	seed 235 reads Carol
+control-typist	finalB10.ts	without === "a typist's break letter"	true	seed 1307 reads o2 once
+control-named	finalB10.ts	without === "named findings"	true	reads the order pair
+control-typed-before	finalB10.ts	without !== "the typed letter before a deleted one" &&	false &&	seed 28 loses Alice
+control-named-match	finalB10.ts	each.seed === run && each.delivery === delivery && each.items === items?.join(" ")	each.seed === run	reads the order pair
