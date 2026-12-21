@@ -2,7 +2,6 @@ package delivery
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -11,8 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -104,11 +103,10 @@ func rowLockedByAnother(t *testing.T, ctx context.Context, pool *store.Pool, que
 	}
 	defer func() { _ = probe.Rollback(context.Background()) }()
 	_, err = probe.Exec(ctx, query+` for no key update nowait`, args...)
-	var pgErr *pgconn.PgError
 	switch {
 	case err == nil:
 		return false
-	case errors.As(err, &pgErr) && pgErr.Code == "55P03":
+	case store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable):
 		return true
 	default:
 		t.Fatalf("probe the row's lock: %v", err)
@@ -119,10 +117,9 @@ func rowLockedByAnother(t *testing.T, ctx context.Context, pool *store.Pool, que
 // requireNotDeadlocked fails the test where err is not nil, saying where it is Postgres's deadlock.
 func requireNotDeadlocked(t *testing.T, what string, err error) {
 	t.Helper()
-	var pgErr *pgconn.PgError
 	switch {
-	case errors.As(err, &pgErr) && pgErr.Code == "40P01":
-		t.Errorf("%s deadlocked (SQLSTATE 40P01): %v", what, err)
+	case store.ReadSQLState(err).Is(pgerrcode.DeadlockDetected):
+		t.Errorf("%s deadlocked (SQLSTATE %s): %v", what, pgerrcode.DeadlockDetected, err)
 	case err != nil:
 		t.Errorf("%s: %v", what, err)
 	}
@@ -530,12 +527,13 @@ func TestARunsJobsWriteTakesTheChangeLogLockLast(t *testing.T) {
 	for i := range unfinished {
 		unfinished[i] = DeliveryRunJob{Repo: "acme/widgets", RunID: 811, Name: fmt.Sprintf("job-%d", i), StartedAt: &started}
 	}
-	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 811, nil, unfinished, false); err != nil {
+	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 811, nil, unfinished, ListedWhileRunning()); err != nil {
 		t.Fatalf("write the run's jobs unfinished: %v", err)
 	}
 	// MarkRunJobsUnfetchable refuses a run that holds job rows, so the mark is set by hand: what
 	// matters here is that the write's clearing of it moves the run's row, which the run's change
-	// trigger logs (0100's delivery_runs_changed ignores jobs_complete alone).
+	// trigger logs (delivery_runs_changed ignores the job-listing markers jobs_complete,
+	// jobs_final_attempt and jobs_final_digest).
 	if _, err := pool.Exec(ctx, `
 		update delivery_runs set jobs_unfetchable_at = now(), jobs_unfetchable_reason = 'a listing that failed'
 		where repo = 'acme/widgets' and run_id = 811
@@ -549,7 +547,7 @@ func TestARunsJobsWriteTakesTheChangeLogLockLast(t *testing.T) {
 	}
 
 	gate := takeChangeLock(t, ctx, pool)
-	done := goTimed(func() error { return UpsertRunJobs(ctx, pool, "acme/widgets", 811, nil, jobs, true) })
+	done := goTimed(func() error { return UpsertRunJobs(ctx, pool, "acme/widgets", 811, nil, jobs, ListedAfterEnd(nil)) })
 	// The jobs write waits for the change log's lock.
 	storetest.WaitForLockWaiters(t, gate, 1)
 	if !rowLockedByAnother(t, ctx, pool, `select 1 from delivery_runs where repo = 'acme/widgets' and run_id = 811`) {

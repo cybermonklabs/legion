@@ -92,7 +92,9 @@ func (g *Guard) readParent(ctx context.Context, req PushRequest, slug string) (p
 }
 
 // publicParentURL asks GitHub afresh about the destination, using the guard's ordinary REST
-// credential. A non-fork or a parent GitHub explicitly calls non-public has no URL to read.
+// credential. A non-fork or a parent GitHub explicitly calls non-public has no URL to read. The
+// URL is at the origin of the guard's reads with no credential (lsRemoteOrigin), github.com
+// outside a test.
 func (g *Guard) publicParentURL(ctx context.Context, slug string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, ownBound(g.heldReadBound, &heldReadBound))
 	defer cancel()
@@ -122,7 +124,7 @@ func (g *Guard) publicParentURL(ctx context.Context, slug string) (string, error
 	if answer.Parent.Visibility != Public {
 		return "", fmt.Errorf(`the fork lookup returned "parent" visibility %q, not public, private or internal`, answer.Parent.Visibility)
 	}
-	return githubOrigin + "/" + parent.String() + ".git", nil
+	return g.lsRemoteOrigin() + "/" + parent.String() + ".git", nil
 }
 
 // parentAdvertisement lists the direct parent's public branches and tags with no credential.
@@ -228,20 +230,20 @@ func (g *Guard) parentObjects(scratch string) []string {
 
 // parentWarning names the effect of a failed parent read without turning it into a refusal.
 func (g *Guard) parentWarning(ctx context.Context, req PushRequest, consequence string, err error) {
-	g.parentLine(ctx, req, "the fork parent of "+RepoFromURL(req.URL)+" was not read, so "+consequence, err)
+	g.noteLine(ctx, req, "the fork parent of "+RepoFromURL(req.URL)+" was not read, so "+consequence, err)
 }
 
 // removeParentScratch removes only the directory made for this push, even after cancellation.
 // A failed removal changes no push result.
 func (g *Guard) removeParentScratch(ctx context.Context, req PushRequest, scratch string) {
 	if err := rolefile.RemoveTree(scratch); err != nil {
-		g.parentLine(ctx, req, "the scratch repository "+shownText(scratch)+" could not be removed", err)
+		g.noteLine(ctx, req, "the scratch repository "+shownText(scratch)+" could not be removed", err)
 	}
 }
 
-// parentLine writes a bounded, credential-free diagnostic rather than a guard answer. Once the
-// push's caller cancels the context, the guard writes neither read nor removal diagnostics.
-func (g *Guard) parentLine(ctx context.Context, req PushRequest, message string, why error) {
+// noteLine writes a bounded, credential-free diagnostic rather than a guard answer. Once the
+// push's caller cancels the context, the guard writes none.
+func (g *Guard) noteLine(ctx context.Context, req PushRequest, message string, why error) {
 	if ctx.Err() != nil {
 		return
 	}

@@ -18,6 +18,10 @@ const usage = `usage: loadgen <command> [flags]
 
 commands:
   proxy            TCP latency proxy (toward Postgres, or toward the listener for --envoy-rtt)
+  ci-requested     two real Dispatch processes and a real listener on disposable Postgres/NATS;
+                   signed CI webhooks, real request observation, hour-one lease-holder kill
+  ci-requested-judge
+                   recompute a ci-requested result from its saved per-request evidence
   seed             seed 4 projects, 1,000 issues and 8,000 comments through Dispatch; writes seed.json
   seed-refs        add production-shaped dispatch:// references to that seed: 1,000 cited documents
   seed-polls       add the polls run's fixtures to that seed (question blocks, copies, reply chains,
@@ -104,6 +108,10 @@ func main() {
 	switch os.Args[1] {
 	case "proxy":
 		err = runProxy(os.Args[2:])
+	case "ci-requested":
+		err = runCIRequested(os.Args[2:])
+	case "ci-requested-judge":
+		err = runCIRequestedJudge(os.Args[2:])
 	case "seed":
 		err = runSeed(os.Args[2:])
 	case "seed-refs":

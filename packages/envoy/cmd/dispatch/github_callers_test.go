@@ -37,7 +37,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -282,10 +281,8 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	// c2's branch, so c1, a check of the whole issue, is not yet due there, and that read lists no
 	// check run. c2's pass at botResultCommit, a commit no stored head names, has that read ask
 	// GitHub for the commit's pull requests in acme/results, the issue's own repository
-	// (serverRateGitHub.serve answers none). This build reads a check's branches but creates them
-	// only from the next version of its manifest (pmdoc's creatable_since), so the document is
-	// written while the package creates that version's elements, as DISPATCH_TEST_CREATE_STAGED
-	// makes a process create them.
+	// (serverRateGitHub.serve answers none). This build, at block schema 19, creates a check's
+	// branches, so the document is written as any other.
 	botHead, botResultCommit := fmt.Sprintf("%040d", 4), fmt.Sprintf("%040d", 14)
 	var botIssue struct{ Key string }
 	if err := json.Unmarshal(call(t, http.MethodPost, "/api/v1/issues",
@@ -297,9 +294,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	restoreCreate := pmdoc.CreateStagedForTest()
 	created := call(t, http.MethodPost, "/api/v1/issues/"+botIssue.Key+"/artifacts", string(botVerification), http.StatusCreated)
-	restoreCreate()
 	var botDocument struct {
 		Artifact struct {
 			ID string `json:"id"`
@@ -384,7 +379,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		t.Helper()
 		requests := newCIVerifyWatch()
 		t.Cleanup(func() { endCIVerifyWatch(requests.End, time.Time{}) })
-		reconciler, err := ciReconciler(natsClient, database, app, server.URL, "", time.Minute, &registeredInstance{}, counter, requests)
+		reconciler, err := ciReconciler(natsClient, database, app, server.URL, "", time.Minute, &registeredInstance{}, counter, nil, requests)
 		if err != nil || reconciler == nil {
 			t.Fatalf("build the CI reconcile: %v, %v", reconciler, err)
 		}
@@ -435,7 +430,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			t.Fatalf("record the window pass of %s: %v", repo, err)
 		}
 		pr := mergewindow.PullRequest{Number: 4, Head: botHead, FactsHead: botHead, ChecksHead: botHead, HeadRef: "legion/bot-work", BaseRef: "main",
-			Approvals:        []mergewindow.Approval{{Reviewer: "alice", Commit: botHead, Proof: mergewindow.Readiness{Ready: true}}},
+			Approvals:        []mergewindow.Approval{{Reviewer: "alice", Commit: botHead}},
 			SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "private-names"}, Mergeable: mergewindow.MergeableYes,
 			Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: botIssue.Key}}
 		stepped.OnEvaluation(t.Context(), repo, mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: strings.Repeat("c", 40),
@@ -589,7 +584,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 				fmt.Sprintf(`{"kind":"read","owner":"acme","repo":"requested","number":"12","sha":%q}`, sha))
 		}},
 		{"webhook_redelivery", "the webhook redelivery sweep", "webhook_redelivery", func(t *testing.T) {
-			sweeper, err := webhookSweeper(natsClient, database, app, server.URL, boot.NATSReplicas, "", 0, counter)
+			sweeper, err := webhookSweeper(natsClient, database, app, server.URL, boot.NATSReplicas, "", 0, counter, nil)
 			if err != nil || sweeper == nil {
 				t.Fatalf("build the webhook redelivery sweep: %v, %v", sweeper, err)
 			}
@@ -603,7 +598,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			cancelBoot := boot
 			cancelBoot.MergeGroupCancels = []mergecancel.Entry{{Repo: "acme/cancelled", Workflow: "ci.yaml"}}
 			cancelBoot.CancelApp = &auth.AppConfig{ID: 4343, ClientID: "Iv1.cancel", PEM: pemText}
-			client, err := cancelBoot.mergeGroupCancelClient(ratelimit.New(database.Pool), counter)
+			client, err := cancelBoot.mergeGroupCancelClient(ratelimit.New(database.Pool), counter, nil)
 			if err != nil || client == nil {
 				t.Fatalf("build the merge-group cancel client: %v, %v", client, err)
 			}

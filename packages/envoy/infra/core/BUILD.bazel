@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 
+# gazelle:build_tags natslive
+
 go_library(
     name = "core",
     srcs = [
@@ -34,6 +36,7 @@ go_test(
         "dotted_machine_id_test.go",
         "grant_fixture_test.go",
         "hub_host_live_test.go",
+        "intake_permissions_test.go",
         "lanes_test.go",
         "listener_env_test.go",
         "machine_id_test.go",
@@ -82,6 +85,7 @@ go_test(
         "//packages/envoy/internal/routing",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testpg",
+        "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/legiontasks",
         "//packages/envoy/natsgrant",
