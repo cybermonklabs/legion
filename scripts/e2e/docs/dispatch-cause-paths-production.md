@@ -52,10 +52,8 @@ A request that waits there has already opened its transaction, after the locks i
 The two edits that end near 5 s are real edits too, on the R1 version-insert path.
 Both processes reach PostgreSQL through a TCP relay.
 Once such an edit waits on the held table, the relay is armed on that backend's connection, identified by `pg_stat_activity.client_port`, to delay only its next `ReadyForQuery` with status `I` until 6.5 s after its `xact_start`.
-The table lock is released at 4.6 s, so the edit commits on PostgreSQL between the observer's first read at 4.5 s and its look before 5 s at 4.95 s, with as much room as that leaves for the edit's statements after its wait.
+The table lock is released at 4.75 s, so the edit commits on PostgreSQL between the observer's first read at 4.5 s and its look before 5 s at 4.95 s.
 The process cannot yet read the commit's `ReadyForQuery`.
-While the relay still holds the edit's `ReadyForQuery` back, the test reads its backend's `state_change` once the backend is idle: when the transaction ended on the server.
-A loaded runner can hold the edit's last statements past 5 s; such an edit was not short, and each case below takes what a correct watch writes of it: its window's one long transaction, with no gap and no coverage failure, or what a late look leaves (`longtxtest.LateLookFaults`), never a pass the edit's evidence does not allow.
 For the first edit the observer's own connection is not delayed: its look before 5 s finds the transaction gone while the client's bound on its length is still within 5 s, which proves it short.
 The case requires the window to pass with no long transaction, no coverage failure and no gap.
 For the second edit the relay also holds back what PostgreSQL sends the observer's connection, identified the same way, from 4.65 s after the edit's `xact_start`, after the first read has answered, until 5.4 s, so the look before 5 s answers past 5 s and finds the transaction gone.
@@ -112,13 +110,12 @@ Each item below names a subtest, then what it requires.
 
 - `an end before the look before 5 s, its answer held back past 5 s, is proven short`
 
-  the real edit that commits at about 4.6 s, whose `ReadyForQuery` the relay holds back to 6.5 s, reads as a pass with no long transaction, no coverage failure and no gap.
+  the real edit that commits at 4.75 s, whose `ReadyForQuery` the relay holds back to 6.5 s, reads as a pass with no long transaction, no coverage failure and no gap.
   The look before 5 s is a deadline, never evidence, and a loaded runner can make it answer past 5 s: the edit then reads as a pass with the short record that look leaves, or, where no read found its backend idle first, with one unresolved record of it whose bounds straddle 5 s, never a long transaction (`longtxtest.LateLookFaults`)
 
 - `an end interval straddling 5 s, the observer held across its look before 5 s, is settled short by its backend's state_change`
 
-  the same edit with the observer's answers held back from 4.65 s to 5.4 s: by the client's clock its end interval straddles 5 s, but the late look finds its backend idle, whose `state_change`, no earlier than the commit, is within 5 s of the transaction's `xact_start`; it reads as a pass with no long transaction, no coverage failure and no gap, and the reader holds one `dispatch: transaction ended within 5s` record of its transaction naming that bound; the same check of a short record over the first edit's window, which needed none, fails, that window read without the first edit's short record where its own look came late.
-  Where the edit ended past 5 s on the server, its case holds it to what the paragraph above the list says instead.
+  the same edit with the observer's answers held back from 4.65 s to 5.4 s: by the client's clock its end interval straddles 5 s, but the late look finds its backend idle, whose `state_change`, no earlier than the commit, is within 5 s of the transaction's `xact_start`; it reads as a pass with no long transaction, no coverage failure and no gap, and the reader holds one `dispatch: transaction ended within 5s` record of its transaction naming that bound; the same check of a short record over the first edit's window, which needed none, fails, that window read without the first edit's short record where its own look came late
 
 - `an export missing one serving process is nonpassing`
 

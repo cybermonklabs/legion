@@ -71,17 +71,14 @@ const cppSettle = time.Second
 const cppSettleWhy = "the observer reads by wall-clock window, and the next case starts only once this case's window has closed, which no state of the run reports"
 
 // The timing of the edits that end near 5 s, from their xact_start: the table each waits on is let
-// go at cppStraddleEnd, after the observer's first read (4.5 s), so the transaction ends on the
-// server before its look before 5 s (4.95 s), with as much room as that leaves for the edit's own
-// statements after the wait, which a loaded runner can hold 400 ms and more; its client reads the
-// ReadyForQuery that says so at cppStraddleTold, past 5 s, which the relay holds it back to. For
-// the second edit the relay also holds back what the server sends the observer's connection from
+// go at cppStraddleEnd, between the observer's first read (4.5 s) and its look before 5 s (4.95 s),
+// so the transaction ends on the server inside that interval; its client reads the ReadyForQuery
+// that says so at cppStraddleTold, past 5 s, which the relay holds it back to. For the second edit
+// the relay also holds back what the server sends the observer's connection from
 // cppObserverHeldFrom, after the first read has answered, until cppObserverHeldUntil, past 5 s, so
-// the look before 5 s comes late. Where the edit still ended past 5 s on the server, by its
-// backend's state_change (cppHeld.ended), it was not short, and its case takes what a correct
-// watch writes of it (cppEndedNear5s).
+// the look before 5 s comes late.
 const (
-	cppStraddleEnd       = 4600 * time.Millisecond
+	cppStraddleEnd       = 4750 * time.Millisecond
 	cppStraddleTold      = 6500 * time.Millisecond
 	cppObserverHeldFrom  = 4650 * time.Millisecond
 	cppObserverHeldUntil = 5400 * time.Millisecond
@@ -210,11 +207,9 @@ type cppHeld struct {
 	sent, seen, answered time.Time
 	// tx is the held transaction's identity as the reader names it (longtx.TxID), read from the
 	// database while it waited; xactStart its xact_start, and clientPort the port its connection
-	// came from, the relay's side of it. ended is its backend's state_change once its transaction
-	// ended on the server, where the case reads it (holdOn's readEnd), on the database's clock.
+	// came from, the relay's side of it.
 	tx         string
 	xactStart  time.Time
-	ended      time.Time
 	clientPort int
 	answer     httpAnswer
 	err        error
@@ -227,9 +222,8 @@ func heldFor(held cppHeld) time.Time { return held.seen.Add(cppHold) }
 // waits until exactly one backend of the processes' login waits on that lock inside a transaction,
 // reads its identity, calls during, and lets the lock go at the time release names. A write that
 // waits there has opened its transaction already: its earlier statements ran, and its holds were
-// taken before it began. Where readEnd is set, it then reads when the transaction ended on the
-// server, its backend idle while the relay still holds the answer back (cppHeld.ended).
-func (rig *cppRig) holdOn(t *testing.T, table string, send func() (httpAnswer, error), during func(held cppHeld), release func(held cppHeld) time.Time, readEnd bool) cppHeld {
+// taken before it began.
+func (rig *cppRig) holdOn(t *testing.T, table string, send func() (httpAnswer, error), during func(held cppHeld), release func(held cppHeld) time.Time) cppHeld {
 	t.Helper()
 	ctx := context.Background()
 	holder, err := pgx.Connect(ctx, rig.database)
@@ -292,28 +286,6 @@ func (rig *cppRig) holdOn(t *testing.T, table string, send func() (httpAnswer, e
 	testwait.Span(t, time.Until(release(held)), "the table is held until the case's release time, the stimulus the observer's window reads; nothing of the server shows the hold has lasted it")
 	if err := tx.Rollback(ctx); err != nil {
 		t.Fatalf("let %s go: %v", table, err)
-	}
-	if readEnd {
-		// Inside its transaction the backend reads 'idle in transaction' between statements, so
-		// 'idle' is its end. The answer must still be held back: once the client has it, the
-		// connection can run more and move state_change.
-		held.ended = testwait.Until(t, "the held transaction's end on the server, its answer still held back", func() (time.Time, bool) {
-			var state string
-			var change *time.Time
-			if err := rig.db.QueryRow(ctx, `select coalesce(state, ''), state_change from pg_stat_activity
-				where pid = $1 and (extract(epoch from backend_start) * 1000000)::bigint = $2`, waiters[0].pid, waiters[0].start).Scan(&state, &change); err != nil {
-				t.Fatalf("read the held backend's state: %v", err)
-			}
-			if state != "idle" || change == nil {
-				return time.Time{}, false
-			}
-			return *change, true
-		})
-		select {
-		case <-answered:
-			t.Fatalf("the held request was answered before its transaction's end on the server was read")
-		default:
-		}
 	}
 	<-answered
 	held.answer, held.err, held.answered = answer, sendErr, answeredAt
@@ -701,32 +673,6 @@ func cppSettledShort(report causepaths.Report, tx string) []string {
 	return nil
 }
 
-// cppEndedNear5s holds report, of a window whose one transaction is held's, an edit let end on the
-// server near 5 s, to what its end there, its backend's state_change, allows. Within 5 s of its
-// xact_start it was short (cppLateLookShort). A loaded runner can hold its last statements past
-// 5 s, and then a correct watch logs it as the window's one long transaction, with no gap and no
-// coverage failure, or, where its reads proved neither side of 5 s, as a late look leaves it.
-func cppEndedNear5s(report causepaths.Report, held cppHeld) []string {
-	if held.ended.IsZero() {
-		return []string{"the test read no end of the transaction on the server"}
-	}
-	if held.ended.Sub(held.xactStart) < longtx.After {
-		return cppLateLookShort(report, held.tx)
-	}
-	if _, long := cppLong(report, held.tx); !long {
-		return cppLateLookShort(report, held.tx)
-	}
-	transactions := 0
-	for _, path := range report.ByPath {
-		transactions += len(path.Transactions)
-	}
-	if transactions != 1 || len(report.Gaps) != 0 || len(report.CoverageFailures) != 0 {
-		return []string{fmt.Sprintf("%d long transactions, %d gaps, coverage failures %+v, want %s alone: %s",
-			transactions, len(report.Gaps), report.CoverageFailures, held.tx, cppReasons(report))}
-	}
-	return nil
-}
-
 // observerPort is the port process A's observer connection comes to PostgreSQL from, through
 // the relay.
 func (rig *cppRig) observerPort(t *testing.T) int {
@@ -782,12 +728,12 @@ func TestCausePathsProductionControls(t *testing.T) {
 	// A title change held open: a moved lock wait's site, which R1 does not find.
 	moved := rig.holdOn(t, "issues", func() (httpAnswer, error) {
 		return retitle(rig.a, issues["held-retitle"], "Retitled behind a held table")
-	}, nil, heldFor, false)
+	}, nil, heldFor)
 	movedTo := moved.answered.Add(cppSettle)
 	testwait.Span(t, time.Until(movedTo.Add(cppSettle)), cppSettleWhy)
 
 	// An edit held open: the version insert, an R1 path.
-	r1 := rig.holdOn(t, "artifact_versions", func() (httpAnswer, error) { return edit(rig.a, issues["held-edit"], "before", "after") }, nil, heldFor, false)
+	r1 := rig.holdOn(t, "artifact_versions", func() (httpAnswer, error) { return edit(rig.a, issues["held-edit"], "before", "after") }, nil, heldFor)
 	testwait.Span(t, time.Until(r1.answered.Add(2*cppSettle)), cppSettleWhy)
 	for what, held := range map[string]cppHeld{"title change": moved, "edit": r1} {
 		if held.err != nil || held.answer.status != http.StatusOK {
@@ -805,7 +751,7 @@ func TestCausePathsProductionControls(t *testing.T) {
 	straddle := rig.holdOn(t, "artifact_versions",
 		func() (httpAnswer, error) { return edit(rig.a, issues["straddle-edit"], "before", "after") },
 		func(held cppHeld) { rig.relay.holdEnd(t, held.clientPort, held.xactStart.Add(cppStraddleTold)) },
-		func(held cppHeld) time.Time { return held.xactStart.Add(cppStraddleEnd) }, true)
+		func(held cppHeld) time.Time { return held.xactStart.Add(cppStraddleEnd) })
 	if straddle.err != nil || straddle.answer.status != http.StatusOK {
 		t.Fatalf("the edit ending at %s answered %s (%v), want 200", cppStraddleEnd, straddle.answer, straddle.err)
 	}
@@ -821,7 +767,7 @@ func TestCausePathsProductionControls(t *testing.T) {
 			rig.relay.holdEnd(t, held.clientPort, held.xactStart.Add(cppStraddleTold))
 			rig.relay.pause(t, observerPort, held.xactStart.Add(cppObserverHeldFrom), held.xactStart.Add(cppObserverHeldUntil))
 		},
-		func(held cppHeld) time.Time { return held.xactStart.Add(cppStraddleEnd) }, true)
+		func(held cppHeld) time.Time { return held.xactStart.Add(cppStraddleEnd) })
 	if heldObserver.err != nil || heldObserver.answer.status != http.StatusOK {
 		t.Fatalf("the edit ending at %s beside the held observer answered %s (%v), want 200", cppStraddleEnd, heldObserver.answer, heldObserver.err)
 	}
@@ -857,7 +803,7 @@ func TestCausePathsProductionControls(t *testing.T) {
 		killed = time.Now()
 		rig.b.stopped = killed
 		rig.b.WaitExit(t, "SIGKILL")
-	}, heldFor, false)
+	}, heldFor)
 	stoppedFrom, stoppedTo := stopped.sent.Add(-time.Second), killed.Add(time.Second)
 	rig.a.awaitCovered(t, stoppedTo)
 
@@ -948,22 +894,18 @@ func TestCausePathsProductionControls(t *testing.T) {
 	})
 
 	t.Run("an end before the look before 5 s, its answer held back past 5 s, is proven short", func(t *testing.T) {
-		report := rig.judge(t, "end before the look before 5 s", straddleFrom, straddleTo)
-		t.Logf("the edit %s ended on the server %s after it began", straddle.tx, straddle.ended.Sub(straddle.xactStart))
-		for _, fault := range cppEndedNear5s(report, straddle) {
-			t.Errorf("the edit %s, which ended on the server %s after it began: %s", straddle.tx, straddle.ended.Sub(straddle.xactStart), fault)
+		for _, fault := range cppLateLookShort(rig.judge(t, "end before the look before 5 s", straddleFrom, straddleTo), straddle.tx) {
+			t.Errorf("the edit %s, which ended %s after it began: %s", straddle.tx, cppStraddleEnd, fault)
 		}
 	})
 
 	t.Run("an end interval straddling 5 s, the observer held across its look before 5 s, is settled short by its backend's state_change", func(t *testing.T) {
 		report := rig.judge(t, "straddling end", heldFrom, heldTo)
-		t.Logf("the edit %s ended on the server %s after it began", heldObserver.tx, heldObserver.ended.Sub(heldObserver.xactStart))
-		faults := cppEndedNear5s(report, heldObserver)
-		if heldObserver.ended.Sub(heldObserver.xactStart) < longtx.After {
-			faults = append(cppKnownShort(report), cppSettledShort(report, heldObserver.tx)...)
+		for _, fault := range cppKnownShort(report) {
+			t.Errorf("the edit %s, whose look before 5 s came late: %s", heldObserver.tx, fault)
 		}
-		for _, fault := range faults {
-			t.Errorf("the edit %s, which ended on the server %s after it began and whose look before 5 s came late: %s", heldObserver.tx, heldObserver.ended.Sub(heldObserver.xactStart), fault)
+		for _, fault := range cppSettledShort(report, heldObserver.tx) {
+			t.Errorf("the edit %s, whose look before 5 s came late: %s", heldObserver.tx, fault)
 		}
 		// Where the edit read on time had its own look come late, it has the short record that look
 		// leaves (cppLateLookShort); the control reads it without that record.
