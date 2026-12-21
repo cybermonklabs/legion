@@ -200,6 +200,9 @@
       "Cores.Workflow.Faults.RoundOnlyGate",
       "Cores.Workflow.Faults.ReturnKeepsState",
       "Cores.Workflow.Faults.HoldReasonDropped",
+      "Cores.Workflow.Faults.CommentAppDecides",
+      "Cores.Workflow.Faults.WaitingRerunUnlisted",
+      "Cores.Workflow.Faults.ReadEntryOfClaim",
       "Cores.Workflow.RoundMembers",
       "Cores.Workflow.Witnesses.RoundMembers",
       "Cores.Workflow.Faults.SharesOutsideRound",
@@ -8468,6 +8471,66 @@
       "test": "TestLean_Faults_HoldReasonDropped_control_here"
     },
     {
+      "name": "Workflow.Faults.CommentAppDecides.fires",
+      "module": "Cores.Workflow.Faults.CommentAppDecides",
+      "test": "TestLean_Faults_CommentAppDecides_fires"
+    },
+    {
+      "name": "Workflow.Faults.CommentAppDecides.refutes",
+      "module": "Cores.Workflow.Faults.CommentAppDecides",
+      "test": "TestLean_Faults_CommentAppDecides_refutes"
+    },
+    {
+      "name": "Workflow.Faults.CommentAppDecides.control",
+      "module": "Cores.Workflow.Faults.CommentAppDecides",
+      "test": "TestLean_Faults_CommentAppDecides_control"
+    },
+    {
+      "name": "Workflow.Faults.CommentAppDecides.control_here",
+      "module": "Cores.Workflow.Faults.CommentAppDecides",
+      "test": "TestLean_Faults_CommentAppDecides_control_here"
+    },
+    {
+      "name": "Workflow.Faults.WaitingRerunUnlisted.fires",
+      "module": "Cores.Workflow.Faults.WaitingRerunUnlisted",
+      "test": "TestLean_Faults_WaitingRerunUnlisted_fires"
+    },
+    {
+      "name": "Workflow.Faults.WaitingRerunUnlisted.refutes",
+      "module": "Cores.Workflow.Faults.WaitingRerunUnlisted",
+      "test": "TestLean_Faults_WaitingRerunUnlisted_refutes"
+    },
+    {
+      "name": "Workflow.Faults.WaitingRerunUnlisted.control",
+      "module": "Cores.Workflow.Faults.WaitingRerunUnlisted",
+      "test": "TestLean_Faults_WaitingRerunUnlisted_control"
+    },
+    {
+      "name": "Workflow.Faults.WaitingRerunUnlisted.control_here",
+      "module": "Cores.Workflow.Faults.WaitingRerunUnlisted",
+      "test": "TestLean_Faults_WaitingRerunUnlisted_control_here"
+    },
+    {
+      "name": "Workflow.Faults.ReadEntryOfClaim.fires",
+      "module": "Cores.Workflow.Faults.ReadEntryOfClaim",
+      "test": "TestLean_Faults_ReadEntryOfClaim_fires"
+    },
+    {
+      "name": "Workflow.Faults.ReadEntryOfClaim.refutes",
+      "module": "Cores.Workflow.Faults.ReadEntryOfClaim",
+      "test": "TestLean_Faults_ReadEntryOfClaim_refutes"
+    },
+    {
+      "name": "Workflow.Faults.ReadEntryOfClaim.control",
+      "module": "Cores.Workflow.Faults.ReadEntryOfClaim",
+      "test": "TestLean_Faults_ReadEntryOfClaim_control"
+    },
+    {
+      "name": "Workflow.Faults.ReadEntryOfClaim.control_here",
+      "module": "Cores.Workflow.Faults.ReadEntryOfClaim",
+      "test": "TestLean_Faults_ReadEntryOfClaim_control_here"
+    },
+    {
       "name": "Workflow.UnmergedHeads.unmergedHeads_lists_held",
       "module": "Cores.Workflow.UnmergedHeads",
       "test": "TestLean_UnmergedHeads_unmergedHeads_lists_held"
@@ -12607,6 +12670,36 @@
       "test": "TestLean_Faults_HoldReasonDropped_refutes",
       "valid": "Workflow.Faults.HoldReasonDropped.control",
       "valid_test": "TestLean_Faults_HoldReasonDropped_control"
+    },
+    {
+      "id": "comment-reviews-app-decides",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.CommentAppDecides",
+      "refutes": "Workflow.Faults.CommentAppDecides.CommentReviewsDecide",
+      "witness": "Workflow.Faults.CommentAppDecides.refutes",
+      "test": "TestLean_Faults_CommentAppDecides_refutes",
+      "valid": "Workflow.Faults.CommentAppDecides.control",
+      "valid_test": "TestLean_Faults_CommentAppDecides_control"
+    },
+    {
+      "id": "waiting-rerun-unlisted",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.WaitingRerunUnlisted",
+      "refutes": "Workflow.Faults.WaitingRerunUnlisted.ListsWaitingRerun",
+      "witness": "Workflow.Faults.WaitingRerunUnlisted.refutes",
+      "test": "TestLean_Faults_WaitingRerunUnlisted_refutes",
+      "valid": "Workflow.Faults.WaitingRerunUnlisted.control",
+      "valid_test": "TestLean_Faults_WaitingRerunUnlisted_control"
+    },
+    {
+      "id": "read-held-to-claim-entry",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ReadEntryOfClaim",
+      "refutes": "Workflow.Faults.ReadEntryOfClaim.CodeIsRule",
+      "witness": "Workflow.Faults.ReadEntryOfClaim.refutes",
+      "test": "TestLean_Faults_ReadEntryOfClaim_refutes",
+      "valid": "Workflow.Faults.ReadEntryOfClaim.control",
+      "valid_test": "TestLean_Faults_ReadEntryOfClaim_control"
     },
     {
       "id": "last-rerun-idles",

@@ -189,6 +189,12 @@ structure PullRequest where
   resetWhy : String := ""
   /-- The merger's mark, `<status>@<head>` (A8): the merger is told once for each head and status. -/
   mergerTold : String := ""
+  /-- The project's `review_on_github: comment` (Go `PullRequest.CommentReviews`, `core/workflow/types.go` at
+  CoreDeletions-2's 3b21d9cd; the engine's `Config.CommentReviews`), which the loader gives every pull request: no review
+  of the review App decides its round, the reviewer's own included, so the reviewer's verdict at its completion decides
+  it (#9843's rule, moved from the engine's `DecidesRound` and `RefusesRound` into the core). The codec reads it after
+  `mergerTold`, mark `+31`, in the order of S3's Go `leancopy/codec.go` at 44f01db7 (this branch's Go has no such field). -/
+  commentReviews : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.ChildrenWait` (`tree.go`). -/
@@ -501,7 +507,8 @@ structure StartPlace where
   role : String := ""
   deriving DecidableEq, Repr, Inhabited
 
-/-- `workflow.AttestationRead` (`attest.go`). -/
+/-- `workflow.AttestationRead` (`attest.go`). `entry` is the entry of the run the completion is of, as the route read
+it, not the entry the claim serves (`Report.entry`; Go cf729ac2, INFRA-9239). -/
 structure AttestationRead where
   task : String
   position : Int64
