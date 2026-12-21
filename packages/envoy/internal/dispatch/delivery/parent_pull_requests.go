@@ -419,8 +419,9 @@ func (r *Reconcile) refuseParentRow(ctx context.Context, row parentRowCandidate,
 // the fork's row drops onto it (rekeyAndDropHead, which keeps its former heads and lifetime and
 // appends the attribution move where the two rows credit different issues), the surviving row takes
 // read_via where it names none, and the issues holding it are marked. The move's events are published
-// once it commits. The transaction settles the row's owe; a row changed since the owe was read is
-// left as it stands, and moves at a later pass where the change owed it again.
+// once it commits, and it settles the row's owe. A row changed since the owe was read is left as it
+// stands, owed: the next pass settles the owe where the rule takes the row no more, and checks the
+// row again where the change owed it again.
 func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate) (bool, error) {
 	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
@@ -437,22 +438,17 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate) (
 	}
 	// The row the guard read passed may have changed since, by a write of the fork's own pull request
 	// of that number: it moves only while the rule still takes it to the repository the guard read.
-	// A change that leaves it to the rule owed it again with a revision of its own, which the settle
-	// below leaves.
 	var urlRepo *string
 	err = tx.QueryRow(ctx, `select pull_request_heads_moves_to(repo, number, url, read_via) from pull_request_heads where repo = $1 and number = $2`,
 		row.repo, row.number).Scan(&urlRepo)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return false, failed(err)
 	}
+	if urlRepo == nil || !strings.EqualFold(*urlRepo, row.urlRepo) {
+		return false, nil
+	}
 	if _, err := tx.Exec(ctx, settleMoveQuery, row.repo, row.number, row.revision); err != nil {
 		return false, failed(err)
-	}
-	if urlRepo == nil || !strings.EqualFold(*urlRepo, row.urlRepo) {
-		if err := tx.Commit(ctx); err != nil {
-			return false, failed(err)
-		}
-		return false, nil
 	}
 	var survivor string
 	err = tx.QueryRow(ctx, `select repo from pull_request_heads where lower(repo) = lower($1) and number = $2 order by repo limit 1`,

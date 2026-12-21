@@ -67,16 +67,19 @@ func rowVersions(t *testing.T, ctx context.Context, pool *store.Pool) map[string
 	return versions
 }
 
-// owedMoves is each row pull_request_moves_owed holds, as "owner/repo#number", in key order.
+// owedMoves is each row pull_request_moves_owed holds, as "owner/repo#number", in key order. A read
+// that fails fails the test and answers nil, so the test's later checks still run.
 func owedMoves(t *testing.T, ctx context.Context, pool *store.Pool) []string {
 	t.Helper()
 	rows, err := pool.Query(ctx, `select repo || '#' || number from pull_request_moves_owed order by repo, number`)
 	if err != nil {
-		t.Fatalf("read the owed moves: %v", err)
+		t.Errorf("read the owed moves: %v", err)
+		return nil
 	}
 	owed, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		t.Fatalf("read the owed moves: %v", err)
+		t.Errorf("read the owed moves: %v", err)
+		return nil
 	}
 	return owed
 }
@@ -99,13 +102,15 @@ func transferredPull(number int, repo string) map[string]any {
 // A pass over rows that no write changed since the last pass asks GitHub nothing and writes no
 // row, whatever process runs it: the move checks a row once, when a write owes it, not at every
 // pass. The first process's pass moves #41, finds the App installed on #42's repository (a rename)
-// and refuses #43 (a transfer); #44 names the fork's own pull request. Between the passes the head
-// pass stamps #42 read, a write that changes neither its key nor its url. A second process, which
-// holds nothing the first learned, then runs the step.
+// and refuses #43 (a transfer); #44 names the fork's own pull request. Between the passes a write
+// stamps #42 read and sets its url to the url it holds, as an upsert of the row writes every
+// column: it changes neither its key nor its url. A second process, which holds nothing the first
+// learned, then runs the step.
 //
 // Mutants: an installed repository's row stays owed (#42's installation looked up again); a refused
 // row stays owed (#43 read again); a write that changes no key and no url owes the move (#42's
-// installation looked up again).
+// installation looked up again); the move's transaction settles no owe (#41 owed after the first
+// pass).
 func TestAPassOverRowsNoWriteChangedAsksGitHubNothingAndWritesNothing(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -141,8 +146,12 @@ func TestAPassOverRowsNoWriteChangedAsksGitHubNothingAndWritesNothing(t *testing
 			t.Fatalf("premise: after the first pass (%s, %d) is gone", forkRepo, number)
 		}
 	}
-	if err := MarkPullRequestHeadChecked(ctx, pool, forkRepo, 42, now); err != nil {
-		t.Fatalf("stamp (%s, 42) read: %v", forkRepo, err)
+	if owed := owedMoves(t, ctx, pool); len(owed) != 0 {
+		t.Errorf("after the first pass the moves of %v are owed, want none: each check settles its owe", owed)
+	}
+	if _, err := pool.Exec(ctx, `update pull_request_heads set url = url, checked_at = $3 where repo = $1 and number = $2`,
+		forkRepo, 42, now); err != nil {
+		t.Fatalf("rewrite (%s, 42) with its own url: %v", forkRepo, err)
 	}
 	before := rowVersions(t, ctx, pool)
 
@@ -156,9 +165,6 @@ func TestAPassOverRowsNoWriteChangedAsksGitHubNothingAndWritesNothing(t *testing
 	}
 	if after := rowVersions(t, ctx, pool); !maps.Equal(after, before) {
 		t.Errorf("the second process's pass wrote rows: their versions went from %v to %v", before, after)
-	}
-	if owed := owedMoves(t, ctx, pool); len(owed) != 0 {
-		t.Errorf("after both passes the moves of %v are owed, want none", owed)
 	}
 }
 
@@ -224,6 +230,9 @@ func TestARowTheReleaseBeforeWritesUnderTheForkIsCheckedOnceAfterItsWrite(t *tes
 			t.Errorf("(%s, %d) = %+v (held %v), want it as stored", forkRepo, number, row, held)
 		}
 	}
+	if owed := owedMoves(t, ctx, pool); len(owed) != 0 {
+		t.Errorf("after the pass the moves of %v are owed, want none", owed)
+	}
 
 	client, sent := recordedClient(t, fake)
 	second := NewReconcile(pool, client, events.NewBroker(), NewAttributor())
@@ -232,9 +241,6 @@ func TestARowTheReleaseBeforeWritesUnderTheForkIsCheckedOnceAfterItsWrite(t *tes
 	}
 	if got := sent(); len(got) != 0 {
 		t.Errorf("the second process's pass asked GitHub %q, want nothing", got)
-	}
-	if owed := owedMoves(t, ctx, pool); len(owed) != 0 {
-		t.Errorf("after both passes the moves of %v are owed, want none", owed)
 	}
 }
 
