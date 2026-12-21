@@ -1,6 +1,7 @@
 {
   "advances": [],
   "advances_revision": 0,
+  "ancestor_in_backlog": false,
   "approval_gate": [
     {
       "approval": {
