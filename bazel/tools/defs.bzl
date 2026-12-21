@@ -354,11 +354,15 @@ def tool_step_test(name, command, tools, directory = ".", data = [], tags = [], 
 
 def _go_sdk_tool_impl(ctx):
     sdk = ctx.toolchains["@rules_go//go:toolchain"].sdk
-    files = depset([sdk.go, sdk.root_file, sdk.package_list], transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers])
+    if getattr(sdk, "test_srcs", None) == None:
+        fail("go_sdk_tool: the Go SDK names no test_srcs, the files of its src/ that srcs leaves out (patches/rules_go-sdk-test-srcs.patch)")
+    files = depset([sdk.go, sdk.root_file, sdk.package_list], transitive = [sdk.tools, sdk.srcs, sdk.test_srcs, sdk.libs, sdk.headers])
     return [DefaultInfo(files = depset([sdk.go]), runfiles = ctx.runfiles(transitive_files = files))]
 
 go_sdk_tool = rule(
     implementation = _go_sdk_tool_impl,
     toolchains = ["@rules_go//go:toolchain"],
-    doc = "The go command and complete SDK selected by go.work, as test runfiles.",
+    doc = "The go command and complete SDK selected by go.work, as test runfiles: every file of " +
+          "the SDK's src/ outside testdata, the _test.go files that go opens in each package it " +
+          "loads among them.",
 )

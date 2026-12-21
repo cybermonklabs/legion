@@ -164,6 +164,53 @@ func TestTheAccessLogReaderReadsEveryShapeOfLine(t *testing.T) {
 	}
 }
 
+// TestTheAccessLogAndServerLatencyReadAbortedOneWay holds both readers of Dispatch's request
+// lines, loadgen accesslog's (readAccessLog) and loadgen server-latency's (readLatencyLog), to one
+// reading of aborted: a line with aborted=true is a 5xx in both, one with aborted=false is not, and
+// one whose aborted is no boolean (aborted=yes) is malformed in both, accesslog refusing the log
+// at it and server-latency counting it, each naming its line and the field.
+func TestTheAccessLogAndServerLatencyReadAbortedOneWay(t *testing.T) {
+	at := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
+	route := routeKey{method: "GET", route: "/api/v1/whoami"}
+	for _, c := range []struct {
+		value     string
+		fault     bool
+		malformed bool
+	}{
+		{"true", true, false},
+		{"false", false, false},
+		{"yes", false, true},
+	} {
+		t.Run("aborted="+c.value, func(t *testing.T) {
+			line := accessText(at, route.method, route.route, 200, 3) + " aborted=" + c.value
+			lines, err := readAccessLog(strings.NewReader(line), time.Time{}, time.Time{})
+			latency, latencyErr := readLatencyLog(strings.NewReader(line), time.Time{}, time.Time{})
+			if latencyErr != nil {
+				t.Fatal(latencyErr)
+			}
+			if c.malformed {
+				if want := `line 1: a request line whose aborted "yes" does not read`; err == nil || err.Error() != want {
+					t.Errorf("accesslog read the line as %+v, %v; want the refusal %q", lines, err, want)
+				}
+				if want := []malformedLine{{line: 1, reason: `aborted="yes" does not parse`}}; !slices.Equal(latency.malformed, want) {
+					t.Errorf("server-latency counted %+v malformed, want %+v", latency.malformed, want)
+				}
+				return
+			}
+			if err != nil || len(lines) != 1 || lines[0].fault() != c.fault {
+				t.Errorf("accesslog read the line as %+v, %v; want one line whose fault is %t", lines, err, c.fault)
+			}
+			fiveXX := 0
+			if c.fault {
+				fiveXX = 1
+			}
+			if rl := latency.routes[route]; len(latency.malformed) != 0 || rl == nil || rl.fiveXX != fiveXX {
+				t.Errorf("server-latency read the line as %+v, malformed %+v; want %d 5xx of %s", rl, latency.malformed, fiveXX, route)
+			}
+		})
+	}
+}
+
 // readFixture reads the request lines of testdata/accesslog/name.
 func readFixture(t *testing.T, name string) []accessLine {
 	t.Helper()

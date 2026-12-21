@@ -4323,7 +4323,8 @@ packages/envoy/loadtest/stack.sh loadgen accesslog -log <dispatch.log> [-from <R
   mistake, and not the read. It exits 1 naming how many routes failed, and prints `PASS: every
   one of N routes meets the read limits` otherwise.
 - A request line it cannot read (a field every line carries missing, a number that does not
-  read) refuses the log, naming the line; other lines of the log are passed over.
+  read, an `aborted` that is not a boolean, as `server-latency` reads it) refuses the log, naming
+  the line; other lines of the log are passed over.
 - With a `-mix` that names a form of the issue list (a line with an encoding,
   `routes-INFRA-7548.txt`), or with `-issue-list`, as over production's log, which no form names,
   it gives the issue list's report of [INFRA-7548](dispatch://INFRA-7548)
@@ -4408,19 +4409,20 @@ packages/envoy/loadtest/stack.sh loadgen accesslog -log <dispatch.log> [-from <R
   last span, and its faults are counted and not judged, the 5xx limit judging those. With
   `-visibility`, the readings of the all-visible share of `issues` that the Job takes right after
   the start state's updates, at the window's start and at its end (one JSON line each: `reading`,
-  `at`, `relpages`, `relallvisible` and `autovacuum_count`), the report also gives each reading's
-  share of the heap pages of `issues` that are all-visible and the autovacuum runs on `issues`
-  between them, and under `-judge` it judges the visibility recovery of `issues` as a verdict of
-  its own: at least 50% of its heap pages not all-visible at the reading after the updates, at
-  least one autovacuum of `issues` from that reading to the window's start, and at least 90% of
-  its heap pages all-visible at the window's start. Where the first reading is `start state
-  skipped` (the Job's `ISSUE_LIST_V2_START_STATE=skip`, which the base side alone may take), the
-  report says the start state was skipped and judges no recovery. It refuses readings without one
-  of the moments, with another, or with both a reading after the updates and a skipped start
-  state; readings with no `-from`; a window-start reading taken more than 2 s after `-from`, the
-  reader's wait before it asks again for an analyze of `issues` that an autovacuum holds, since a
-  later reading waited for an autovacuum that may have ended in the window and would count as
-  before it; and under `-expect-head` a skipped start state, since the head's run judges the
+  `at`, `relpages`, `relallvisible`, `autovacuum_count` and `tries`, the tries its analyze of
+  `issues` took), the report also gives each reading's share of the heap pages of `issues` that
+  are all-visible and the autovacuum runs on `issues` between them, and under `-judge` it judges
+  the visibility recovery of `issues` as a verdict of its own: at least 50% of its heap pages not
+  all-visible at the reading after the updates, at least one autovacuum of `issues` from that
+  reading to the window's start, and at least 90% of its heap pages all-visible at the window's
+  start. Where the first reading is `start state skipped` (the Job's
+  `ISSUE_LIST_V2_START_STATE=skip`, which the base side alone may take), the report says the start
+  state was skipped and judges no recovery. It refuses readings without one of the moments, with
+  another, or with both a reading after the updates and a skipped start state. Under `-judge` it
+  refuses too a window-start reading whose analyze took more than one try, since an autovacuum
+  held `issues` at each try but the last and the reading waited for it, and that autovacuum may
+  have ended in the window and would count as before it; a window-start reading that gives no
+  `tries`; and under `-expect-head` a skipped start state, since the head's run judges the
   recovery from its updates. It exits 1 naming each verdict that fails, joined by `; `: `N of M
   rows of the /api/v2 issue list fail the read limits over` the whole window, the window's last 5
   minutes, or each; `N forms of the /api/v2 issue list reached no last page of their answer in the
@@ -4741,6 +4743,7 @@ mode, which the script's header describes in full:
   the share of the heap pages of `issues` that are all-visible, `relallvisible` over `relpages` of `pg_class`,
   each read just after an `analyze (skip_locked)` of `issues`, asked again every 2 s while an autovacuum holds the table
   (so that a reading never cancels an autovacuum), with its `autovacuum_count` of `pg_stat_user_tables`
+  and the tries its analyze took (`tries`)
   (`visibility/readings.jsonl`, after the start state's reading).
   Then `loadgen accesslog -judge -v2-forms -visibility <those readings>` over the window with the step's `summary.json` and `samples.json`,
   and `-expect-head` on the head side (The access-log report, above):
@@ -4757,8 +4760,8 @@ mode, which the script's header describes in full:
   at least 50% of the heap pages of `issues` not all-visible at the reading after the updates,
   at least one autovacuum of `issues` from that reading to the window's start,
   and at least 90% of its heap pages all-visible at the window's start.
-  The judge refuses the readings, giving no verdict, where the window-start reading was taken more than 2 s after the window's start,
-  the reader's wait before it asks again for an analyze that an autovacuum holds.
+  The judge refuses the readings, giving no verdict, where the window-start reading's analyze took more than one try,
+  so that it waited for an autovacuum, or where that reading gives no tries.
   No manual vacuum follows the reading after the updates, and a skipped start state's recovery is not judged.
   Then the totals after the window:
   `stack.sh start-dispatch` starts Dispatch again, which the step stopped, on the step's database as the window's writes left it,

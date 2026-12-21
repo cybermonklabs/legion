@@ -198,9 +198,10 @@
 #                 its end, the share of the heap pages of issues that are all-visible (relallvisible
 #                 over relpages of pg_class, each read just after an analyze (skip_locked) of
 #                 issues, asked again while an autovacuum holds the table) with its
-#                 autovacuum_count of pg_stat_user_tables. Then loadgen accesslog -judge -v2-forms
-#                 over the window with the step's summary.json and samples.json and the three
-#                 readings (-visibility; -expect-head on the head side): for each /api/v2 route,
+#                 autovacuum_count of pg_stat_user_tables and the tries its analyze took. Then
+#                 loadgen accesslog -judge -v2-forms over the window with the step's summary.json
+#                 and samples.json and the three readings (-visibility; -expect-head on the head
+#                 side): for each /api/v2 route,
 #                 filter and form, its offered and completed counts, the p50, p95 and p99 of its
 #                 server time and of its db_ms, and its 5xx count, over the whole window and,
 #                 beside them, over its last 5 minutes alone, each form judged on the read limits
@@ -215,10 +216,10 @@
 #                 autovacuum of issues completed from that reading to the window's start, and at
 #                 least 90% of its heap pages all-visible at the window's start (a skipped start
 #                 state's recovery is not judged). The judge refuses the readings, giving no
-#                 verdict, where the window-start reading was taken more than 2 s after the
-#                 window's start (v2_visibility_every_s, the reader's wait before it asks again for
-#                 an analyze that an autovacuum holds), and at the head where the start state was
-#                 skipped. No manual vacuum follows the reading after the updates. Then the totals after
+#                 verdict, where the window-start reading's analyze took more than one try (an
+#                 autovacuum held issues at each but the last, so the reading waited for it) or
+#                 that reading gives no tries, and at the head where the start state was skipped.
+#                 No manual vacuum follows the reading after the updates. Then the totals after
 #                 the window (v2_totals): stack.sh start-dispatch starts Dispatch again, which the
 #                 step stopped, on the step's database as the window's writes left it, with no
 #                 write, so the totals read the rows the window's writes left and no total moves
@@ -2324,9 +2325,6 @@ sleep_until_time() {
 # of the all-visible share asks again for its analyze of issues while an autovacuum holds the table
 # (analyze (skip_locked) passes over it then, with a warning), so that a reading never cancels an
 # autovacuum, as an analyze that waited for the table's lock would once deadlock_timeout had passed.
-# A window-start reading taken more than v2_visibility_every_s after the window's start waited for
-# an autovacuum, which loadgen accesslog -visibility refuses (visibilityStartLate in
-# accesslog_issuelist.go).
 v2_visibility_every_s=2
 v2_visibility_tries=30
 
@@ -2335,8 +2333,9 @@ v2_visibility_tries=30
 # reads: the reading's name READING, the time (at), and pg_class's relpages and relallvisible of
 # issues, which an analyze writes, with its autovacuum_count of pg_stat_user_tables, read just
 # after an analyze (skip_locked) of issues, asked again every v2_visibility_every_s while an
-# autovacuum holds the table. It returns non-zero, saying why, where an autovacuum held it at
-# every try or a psql failed.
+# autovacuum holds the table, and the tries that analyze took (tries): a window-start reading of
+# more than one try waited for an autovacuum, which loadgen accesslog -judge refuses. It returns
+# non-zero, saying why, where an autovacuum held it at every try or a psql failed.
 v2_visibility_reading() {
   local file=$1 reading=$2 said try
   for ((try = 1; ; try++)); do
@@ -2352,7 +2351,7 @@ v2_visibility_reading() {
     sleep "$v2_visibility_every_s"
   done
   stack_psql dispatch -c "select json_build_object('reading', '$reading', 'at', clock_timestamp(), 'relpages', c.relpages,
-      'relallvisible', c.relallvisible, 'autovacuum_count', s.autovacuum_count)
+      'relallvisible', c.relallvisible, 'autovacuum_count', s.autovacuum_count, 'tries', $try)
     from pg_class c join pg_stat_user_tables s on s.relid = c.oid where c.oid = 'public.issues'::regclass" >>"$file"
 }
 

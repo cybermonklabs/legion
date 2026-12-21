@@ -1141,9 +1141,9 @@ func TestTheV2FormsReportGivesTheAllVisibleShareAfterTheUpdatesAndAtTheWindowsSt
 		t.Fatal(err)
 	}
 	const (
-		updated = `{"reading": "after the updates", "at": "2026-12-14T09:58:10.250000+00:00", "relpages": 10000, "relallvisible": 4000, "autovacuum_count": 0}`
-		start   = `{"reading": "window start", "at": "2026-12-14T10:05:00.120000+00:00", "relpages": 10000, "relallvisible": 9000, "autovacuum_count": 2}`
-		end     = `{"reading": "window end", "at": "2026-12-14T10:35:00.480000+00:00", "relpages": 10040, "relallvisible": 5020, "autovacuum_count": 5}`
+		updated = `{"reading": "after the updates", "at": "2026-12-14T09:58:10.250000+00:00", "relpages": 10000, "relallvisible": 4000, "autovacuum_count": 0, "tries": 1}`
+		start   = `{"reading": "window start", "at": "2026-12-14T10:05:00.120000+00:00", "relpages": 10000, "relallvisible": 9000, "autovacuum_count": 2, "tries": 1}`
+		end     = `{"reading": "window end", "at": "2026-12-14T10:35:00.480000+00:00", "relpages": 10040, "relallvisible": 5020, "autovacuum_count": 5, "tries": 1}`
 	)
 	readingsOf := func(t *testing.T, lines ...string) string {
 		t.Helper()
@@ -1239,16 +1239,21 @@ func v2FormLines(t *testing.T, mix routeMix, n int) []accessLine {
 }
 
 // visibilityReadings writes the three readings of the all-visible share of issues that
-// job/issue-list-run.sh takes for c-v2-tenfold, of 1,000 heap pages each: first, after the start
-// state's updates (or where it skipped them), firstAllVisible of them all-visible with
-// autovacuum_count 3; at the window's start, 2026-12-14T10:05:00Z, allVisible of them with
+// job/issue-list-run.sh takes for c-v2-tenfold, of 1,000 heap pages each, each after one try of its
+// analyze but the window's start: first, after the start state's updates (or where it skipped
+// them), firstAllVisible of them all-visible with autovacuum_count 3; at the window's start,
+// 2026-12-14T10:05:00Z, after startTries tries (none given where it is 0), allVisible of them with
 // autovacuum_count 3 plus runs; at its end, 500 with 2 runs more. It answers the file's path.
-func visibilityReadings(t *testing.T, first string, firstAllVisible, runs, allVisible int64) string {
+func visibilityReadings(t *testing.T, first string, firstAllVisible, runs, allVisible int64, startTries int) string {
 	t.Helper()
+	tries := ""
+	if startTries > 0 {
+		tries = fmt.Sprintf(`, "tries": %d`, startTries)
+	}
 	lines := []string{
-		fmt.Sprintf(`{"reading": %q, "at": "2026-12-14T09:58:10Z", "relpages": 1000, "relallvisible": %d, "autovacuum_count": 3}`, first, firstAllVisible),
-		fmt.Sprintf(`{"reading": "window start", "at": "2026-12-14T10:05:00Z", "relpages": 1000, "relallvisible": %d, "autovacuum_count": %d}`, allVisible, 3+runs),
-		fmt.Sprintf(`{"reading": "window end", "at": "2026-12-14T10:35:00Z", "relpages": 1000, "relallvisible": 500, "autovacuum_count": %d}`, 5+runs),
+		fmt.Sprintf(`{"reading": %q, "at": "2026-12-14T09:58:10Z", "relpages": 1000, "relallvisible": %d, "autovacuum_count": 3, "tries": 1}`, first, firstAllVisible),
+		fmt.Sprintf(`{"reading": "window start", "at": "2026-12-14T10:05:00Z", "relpages": 1000, "relallvisible": %d, "autovacuum_count": %d%s}`, allVisible, 3+runs, tries),
+		fmt.Sprintf(`{"reading": "window end", "at": "2026-12-14T10:35:00Z", "relpages": 1000, "relallvisible": 500, "autovacuum_count": %d, "tries": 1}`, 5+runs),
 	}
 	path := filepath.Join(t.TempDir(), "readings.jsonl")
 	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
@@ -1300,7 +1305,7 @@ func TestTheV2FormsJudgeFailsAStartStateWhoseVisibilityDidNotRecover(t *testing.
 			if err := rep.keepV2Forms(&mix); err != nil {
 				t.Fatal(err)
 			}
-			if err := rep.withVisibility(visibilityReadings(t, visibilityMoments[0], c.firstAllVisible, c.runs, c.allVisible)); err != nil {
+			if err := rep.withVisibility(visibilityReadings(t, visibilityMoments[0], c.firstAllVisible, c.runs, c.allVisible, 1)); err != nil {
 				t.Fatal(err)
 			}
 			var out strings.Builder
@@ -1339,7 +1344,7 @@ func TestTheV2FormsReportJudgesNoRecoveryOfASkippedStartState(t *testing.T) {
 	if err := rep.keepV2Forms(&mix); err != nil {
 		t.Fatal(err)
 	}
-	if err := rep.withVisibility(visibilityReadings(t, visibilitySkipped, 400, 0, 388)); err != nil {
+	if err := rep.withVisibility(visibilityReadings(t, visibilitySkipped, 400, 0, 388, 1)); err != nil {
 		t.Fatal(err)
 	}
 	var out strings.Builder
@@ -1363,38 +1368,38 @@ func TestTheV2FormsReportJudgesNoRecoveryOfASkippedStartState(t *testing.T) {
 	}
 }
 
-// TestTheV2FormsJudgeRefusesReadingsItCannotJudge holds `loadgen accesslog -v2-forms -visibility`
-// to a refusal, before any report, of readings that cannot show the recovery of the start state
-// before the window: a reading at the window's start taken more than 2 s after -from, which is
-// v2_visibility_every_s, the reader's wait before it asks again for an analyze that an autovacuum
-// of issues holds, so that a later reading waited for an autovacuum that may have ended in the
-// window; readings with no -from to hold that reading to; and under -expect-head a start state
-// whose updates were skipped, since the head's run judges its recovery. A reading at the window's
-// start 2 s after -from, a skipped start state of the base side and the start state's updates at
-// the head are judged.
+// TestTheV2FormsJudgeRefusesReadingsItCannotJudge holds `loadgen accesslog -v2-forms -visibility
+// -judge` to a refusal, before any report, of readings that cannot show the recovery of the start
+// state before the window: a reading at the window's start whose analyze of issues took more than
+// one try, since an autovacuum held issues at each try but the last, and that autovacuum may have
+// ended in the window and would count as one before it; a reading at the window's start that gives
+// no tries; and under -expect-head a start state whose updates were skipped, since the head's run
+// judges its recovery. A reading at the window's start of one try taken 5 s after -from, a skipped
+// start state of the base side and the start state's updates at the head are judged. Without
+// -judge the command gives the readings it would refuse, and refuses none.
 func TestTheV2FormsJudgeRefusesReadingsItCannotJudge(t *testing.T) {
-	at := time.Date(2026, 12, 14, 10, 5, 0, 0, time.UTC)
 	for _, c := range []struct {
-		name    string
-		first   string
-		from    time.Time
-		head    bool
-		refusal string
+		name       string
+		first      string
+		startTries int
+		head       bool
+		refusal    string
 	}{
-		{"a reading at the window's start 2 s after -from", visibilityMoments[0], at.Add(-2 * time.Second), true, ""},
-		{"a reading at the window's start 2.001 s after -from", visibilityMoments[0], at.Add(-2001 * time.Millisecond), true,
-			`the reading "window start" was taken at 2026-12-14T10:05:00Z, 2.001s after the window's start 2026-12-14T10:04:57.999Z (-from), past 2s, the reader's wait before it asks again for an analyze of issues that an autovacuum holds: it reads no state of the window's start`},
-		{"no -from", visibilityMoments[0], time.Time{}, true, `no window's start (-from) to hold the reading "window start" to`},
-		{"a skipped start state at the head", visibilitySkipped, at, true,
+		{"a reading at the window's start of one try", visibilityMoments[0], 1, true, ""},
+		{"a reading at the window's start of 2 tries", visibilityMoments[0], 2, true,
+			`the reading "window start" took 2 tries of its analyze of issues, an autovacuum holding issues at each but the last: it waited for an autovacuum, which may have ended in the window and would count as one before it`},
+		{"a reading at the window's start that gives no tries", visibilityMoments[0], 0, true,
+			`the reading "window start" gives no tries of its analyze of issues, so whether it waited for an autovacuum is not known`},
+		{"a skipped start state at the head", visibilitySkipped, 1, true,
 			`the start state's updates were skipped (the reading "start state skipped"), and the head's run judges the recovery from them: run the head without ISSUE_LIST_V2_START_STATE=skip`},
-		{"a skipped start state at the base", visibilitySkipped, at, false, ""},
+		{"a skipped start state at the base", visibilitySkipped, 1, false, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var rep issueListReport
-			if err := rep.withVisibility(visibilityReadings(t, c.first, 400, 6, 983)); err != nil {
+			if err := rep.withVisibility(visibilityReadings(t, c.first, 400, 6, 983, c.startTries)); err != nil {
 				t.Fatal(err)
 			}
-			err := rep.refuseVisibility(c.from, c.head)
+			err := rep.refuseVisibility(c.head)
 			if c.refusal == "" {
 				if err != nil {
 					t.Fatalf("the readings are refused, want them judged: %v", err)
@@ -1406,17 +1411,63 @@ func TestTheV2FormsJudgeRefusesReadingsItCannotJudge(t *testing.T) {
 			}
 		})
 	}
-	t.Run("the command refuses a reading at the window's start past its bound", func(t *testing.T) {
-		log := filepath.Join(t.TempDir(), "dispatch.log")
-		if err := os.WriteFile(log, nil, 0o644); err != nil {
-			t.Fatal(err)
+	log := filepath.Join(t.TempDir(), "dispatch.log")
+	if err := os.WriteFile(log, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	retried := visibilityReadings(t, visibilityMoments[0], 400, 6, 983, 2)
+	t.Run("the command judges a reading at the window's start of one try taken 5 s after -from", func(t *testing.T) {
+		out, err := accessLogOutput(t, []string{"-log", log, "-from", "2026-12-14T10:04:55Z", "-to", "2026-12-14T10:35:00Z",
+			"-mix", issueListV2TenfoldMixName, "-v2-forms", "-visibility", visibilityReadings(t, visibilityMoments[0], 400, 6, 983, 1), "-judge", "-expect-head"})
+		if err == nil || strings.Contains(err.Error(), `the reading "window start"`) {
+			t.Fatalf("loadgen accesslog answered %v, want the verdict of an empty log's rows and no refusal of the readings", err)
 		}
-		err := runAccessLog([]string{"-log", log, "-from", "2026-12-14T10:04:57Z", "-to", "2026-12-14T10:35:00Z",
-			"-mix", issueListV2TenfoldMixName, "-v2-forms", "-visibility", visibilityReadings(t, visibilityMoments[0], 400, 6, 983), "-judge", "-expect-head"})
-		if err == nil || !strings.Contains(err.Error(), `the reading "window start" was taken at 2026-12-14T10:05:00Z, 3s after the window's start`) {
+		if want := "\nPASS: the visibility of issues recovered before the window: "; !strings.Contains(out, want) {
+			t.Errorf("the report lacks %q:\n%s", want, out)
+		}
+	})
+	t.Run("the command refuses a reading at the window's start after a retry", func(t *testing.T) {
+		_, err := accessLogOutput(t, []string{"-log", log, "-from", "2026-12-14T10:05:00Z", "-to", "2026-12-14T10:35:00Z",
+			"-mix", issueListV2TenfoldMixName, "-v2-forms", "-visibility", retried, "-judge", "-expect-head"})
+		if err == nil || !strings.Contains(err.Error(), `the reading "window start" took 2 tries of its analyze of issues`) {
 			t.Fatalf("loadgen accesslog answered %v, want the refusal of the reading at the window's start", err)
 		}
 	})
+	t.Run("without -judge the command gives the readings and refuses none", func(t *testing.T) {
+		out, err := accessLogOutput(t, []string{"-log", log, "-mix", issueListV2TenfoldMixName, "-v2-forms", "-visibility", retried, "-expect-head"})
+		if err != nil {
+			t.Fatalf("loadgen accesslog without -judge answered %v, want its report:\n%s", err, out)
+		}
+		for _, want := range []string{"\n## The all-visible share of issues\n", "| window start | 2026-12-14T10:05:00Z | 983 | 1000 | 98.30% |"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("the report lacks %q:\n%s", want, out)
+			}
+		}
+	})
+}
+
+// accessLogOutput is what runAccessLog prints for args, through a file in os.Stdout's place, and
+// the error it answers.
+func accessLogOutput(t *testing.T, args []string) (string, error) {
+	t.Helper()
+	f, err := os.Create(filepath.Join(t.TempDir(), "stdout"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	runErr := func() error {
+		stdout := os.Stdout
+		os.Stdout = f
+		defer func() { os.Stdout = stdout }()
+		return runAccessLog(args)
+	}()
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	out, err := os.ReadFile(f.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(out), runErr
 }
 
 // TestTheV2TenfoldRenderRefusesASkippedStartStateAtTheHead holds job/issue-list-run.sh render
