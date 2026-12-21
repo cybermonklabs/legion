@@ -291,9 +291,9 @@ func runTaskProgressLoop(t *testing.T, service *Service) *taskProgressLoop {
 // awaitRounds waits until the worker has ended n rounds.
 func (l *taskProgressLoop) awaitRounds(t *testing.T, n int, what string) {
 	t.Helper()
-	testwait.Until(t, what, func() (int, bool) {
-		rounds := readWorker(t, l.service).Rounds
-		return rounds, rounds >= n
+	testwait.Until(t, what, func() (readOrError[int], bool) {
+		state, err := l.service.ReadTaskProgressWorker()
+		return readOrError[int]{Read: state.Rounds, Err: err}, err == nil && state.Rounds >= n
 	})
 }
 
