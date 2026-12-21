@@ -1002,8 +1002,9 @@
 // under "testing-wait-bound" for the report (its key, below), a wait for the fence told as
 // fence-unmet and any other told with its own WaitsFor in the bound's words. Any other cause tells
 // nothing.
-// The key of a report is the issue, Generation, T, the Entry of the tester's run and the row's
-// Completed.
+// The key of a report is the issue, Generation, T and the row's Completed: it names no run's entry,
+// so a later run of the step, such as the agent's next hand-off, leaves the report and its bound
+// as they are.
 //
 // A pass and a return each first decide the evidence the report kept pending: every input passes
 // on a pass; on a return the inputs the row's FailedTasks names fail, or every input where it names
@@ -1022,7 +1023,7 @@
 //
 // A Testing event e at time t decides, in task order, each report that waits, for e's cause; a
 // head-unread or a wait-bound decides only the report its Wait names, while that report stands:
-// the same task, Entry of the tester's run, Completed, Record and Serial. Where a decision moved a
+// the same task, Completed, Record and Serial. Where a decision moved a
 // task, the attestations settle. A wait-bound also drops every entry of WaitBounds equal to its
 // Wait, whatever it decided and whether or not that report still stands: its timer fired, so that
 // bound is pending no more, and the bound of any other report stays; no decision at a wait-bound

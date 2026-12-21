@@ -58,7 +58,7 @@ func TestTestingFailOfInputsOnMainMovesNothing(t *testing.T) {
 			if want := joinedAt(c.start.Tasks, "c1", c.joined); !reflect.DeepEqual(got.Tasks, want) {
 				t.Errorf("the tasks are\n%s\nwant\n%s\nas the report left them: nothing moves", encoded(got.Tasks), encoded(want))
 			}
-			if want := putTold(c.start.Told, Told{Kind: ToldTestingOnMain, Key: "LEG-7:3:c:1:200"}); !reflect.DeepEqual(got.Told, want) {
+			if want := putTold(c.start.Told, Told{Kind: ToldTestingOnMain, Key: "LEG-7:3:c:200"}); !reflect.DeepEqual(got.Told, want) {
 				t.Errorf("Told is %s, want %s, so the owner is told once", encoded(got.Told), encoded(want))
 			}
 			if !slices.ContainsFunc(got.Rows, func(r Row) bool { return r.Task == "c" && r.SerialKnown && r.Verdict == "" && r.Completed == 200 }) {

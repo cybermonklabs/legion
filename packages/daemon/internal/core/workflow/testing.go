@@ -236,11 +236,11 @@ func (st *stepping) testingWaits(t Task, row Row, entry Run, cause string, move 
 	st.tellTestingWait(t, row, move)
 }
 
-// tellTestingBoundOnce tells the owner of move once for the report of row and its run's entry
-// (ToldTestingBound, keyed by that report): the tell of the wait's bound, or the tell at a report
-// that has no tested head, which stands in for it.
+// tellTestingBoundOnce tells the owner of move once for the report of row (ToldTestingBound, keyed
+// by that report): the tell of the wait's bound, or the tell at a report that has no tested head,
+// which stands in for it.
 func (st *stepping) tellTestingBoundOnce(t Task, row Row, entry Run, move testingMove) {
-	told := Told{Kind: ToldTestingBound, Key: testingReportKey(st.s, t, row, entry)}
+	told := Told{Kind: ToldTestingBound, Key: testingReportKey(st.s, t, row)}
 	if slices.Contains(st.s.Told, told) {
 		return
 	}
@@ -249,9 +249,11 @@ func (st *stepping) tellTestingBoundOnce(t Task, row Row, entry Run, move testin
 }
 
 // testingReportKey names one tester's report of t's step for a once-only notice: the issue, its
-// generation, the task, the run's entry and the time the report was taken.
-func testingReportKey(s State, t Task, row Row, entry Run) string {
-	return fmt.Sprintf("%s:%d:%s:%d:%d", s.Issue, s.Generation, t.ID, entry.Entry, row.Completed)
+// generation, the task and the time the report was taken. It names no run's entry: a new run of
+// the step, such as the agent's next hand-off, leaves the report that waits as it is, so its bound
+// stays its own.
+func testingReportKey(s State, t Task, row Row) string {
+	return fmt.Sprintf("%s:%d:%s:%d", s.Issue, s.Generation, t.ID, row.Completed)
 }
 
 // tellTestingWait tells the owner of move in the tester's phase-finished notice: the tester's
@@ -280,11 +282,10 @@ func (st *stepping) failedOnMain(t Task, row Row) ([]string, bool) {
 	return failed, onMainFailure(st.s, failed)
 }
 
-// tellTestingOnMain tells the owner once, for the report of row and its run's entry, that the
-// check states fail work that is already on main (the task's own, or its failed inputs), which
-// therefore moves nothing.
+// tellTestingOnMain tells the owner once, for the report of row, that the check states fail work
+// that is already on main (the task's own, or its failed inputs), which therefore moves nothing.
 func (st *stepping) tellTestingOnMain(t Task, row Row, entry Run, move testingMove, failed []string) {
-	told := Told{Kind: ToldTestingOnMain, Key: testingReportKey(st.s, t, row, entry)}
+	told := Told{Kind: ToldTestingOnMain, Key: testingReportKey(st.s, t, row)}
 	if slices.Contains(st.s.Told, told) {
 		return
 	}
@@ -323,22 +324,23 @@ func (st *stepping) settleTesterEvidence(ti int, row Row, entry Run, fails bool)
 
 // testingEvent decides again the testing move of each task whose tester's report waits on the
 // check states, in task order, for e's cause. The end of a read and a wait's bound act only on the
-// task their wait names, and only while that wait's report still stands: the same run's entry,
-// taken at the same time, on the same record and serial. It settles attestations only where a
-// decision moved a task. A wait's bound also drops that wait from the pending bounds, whatever it
-// decided, since its timer fired; no decision at a bound asks a bound, so the drop comes last.
+// task their wait names, and only while that wait's report still stands: taken at the same time, on
+// the same record and serial; a later run of the step leaves the report as it is. It settles
+// attestations only where a decision moved a task. A wait's bound also drops that wait from the
+// pending bounds, whatever it decided, since its timer fired; no decision at a bound asks a bound,
+// so the drop comes last.
 func testingEvent(s State, at core.Time, e TestingEvent) (State, []Effect) {
 	st := &stepping{s: s, at: at}
 	moved := false
 	for ti := range st.s.Tasks {
 		t := st.s.Tasks[ti]
-		row, entry, ok := waitingTester(st.s, t)
+		row, _, ok := waitingTester(st.s, t)
 		if !ok {
 			continue
 		}
 		if e.Cause == CauseHeadUnread || e.Cause == CauseWaitBound {
 			w := e.Wait
-			if w.Task != t.ID || w.Entry != entry.Entry || w.Completed != row.Completed || w.Record != row.Record || w.Serial != row.Serial {
+			if w.Task != t.ID || w.Completed != row.Completed || w.Record != row.Record || w.Serial != row.Serial {
 				continue
 			}
 		}
