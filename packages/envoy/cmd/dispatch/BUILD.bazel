@@ -879,7 +879,6 @@ dispatch_next_release_build(
     stamp = _CURRENT_COMMIT,
 )
 
-
 # keep
 go_source_tree(
     name = "dispatch_go_sources",
