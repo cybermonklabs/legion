@@ -1248,8 +1248,8 @@ type TaskView struct {
 }
 
 // AgentStepView names the agent a task waits for and its delivered step, if it has one. For a task
-// that waits for a verifying (Wait "verifying") it names no agent, and Task is the task whose
-// verifying holds it, the task that merges.
+// that waits for a verifying (Wait "verifying") it names no agent, and Task is the task the issue's
+// verifying stands over (record.StoredPlan.VerifyingTask).
 type AgentStepView struct {
 	Agent    string `json:"agent,omitempty"`
 	Task     string `json:"task,omitempty"`
