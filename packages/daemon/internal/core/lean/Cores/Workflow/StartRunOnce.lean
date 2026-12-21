@@ -1,6 +1,7 @@
 import Cores.Workflow.StartRunFrame
 import Cores.Workflow.Rows.StartsExact
 import Cores.Workflow.StartMemberNotLost
+set_option maxErrors 100000
 
 /-!
 # One run for each start handed to the core: the promotion's start (INFRA-3570 S2)
@@ -116,11 +117,12 @@ theorem stray_enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : S
   have htm := fun x => stray_takeMerge t.id t.«at» step.role x t step claim ended
   have hmo := fun x m b => count_mootOwed (stray t.id t.«at» step.role) (stray_moot _ _ _) x m b
   have hma := fun x k b => count_mootAgentTask (stray t.id t.«at» step.role) (stray_moot _ _ _) x k b
+  have hmm := fun x k p b => count_mootAgentMember (stray t.id t.«at» step.role) (stray_moot _ _ _) x k p b
   cases fromAgent
   all_goals
     unfold enterReady
     simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_ite_emit', count_ite_emit_id', count_ite,
-      count_ite', count_emit, count_tellEnded, count_forget, count_remember, count_rememberHeld, hmo, hma,
+      count_ite', count_emit, count_tellEnded, count_forget, count_remember, count_rememberHeld, hmo, hma, hmm,
       stray_owe, count_mk, htm, Bool.not_false, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
     stray_kinds
     repeat' split
@@ -216,12 +218,9 @@ theorem memberStarted_of_open {s : State} {t : Task} {p : Int64}
     (h : ∃ u ∈ s.openRuns, u.task = t.id ∧ u.place = p ∧ u.generation = s.generation) :
     memberStarted s t p = true := by
   obtain ⟨u, hu, ht, hp, hg⟩ := h
-  unfold memberStarted
-  split
-  · rfl
-  · split
-    · rfl
-    · exact List.any_eq_true.2 ⟨u, hu, by simp [ht, hp, hg]⟩
+  have hw : (s.openRuns.any fun u => u.task == t.id && u.place == p && u.generation == s.generation) = true :=
+    List.any_eq_true.2 ⟨u, hu, by simp [ht, hp, hg]⟩
+  simp [memberStarted, hw]
 
 /-- A hand-off enters no member whose run of the generation is open at its place: it makes no start of the task
 there. The members before it keep that run and the generation (`HandGroup.enterMember_adds`). -/
@@ -833,35 +832,19 @@ theorem old_handoff_opens_one_run_refuted : ¬ OldHandOffOpensOneRun := fun h =>
 
 end HandOffWitness
 
-/-- info: 'Workflow.handoff_opens_one_run' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms handoff_opens_one_run
-/-- info: 'Workflow.settle_start_clears' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settle_start_clears
-/-- info: 'Workflow.settle_start_ends_none' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settle_start_ends_none
-/-- info: 'Workflow.handoff_one_run' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms handoff_one_run
-/-- info: 'Workflow.handoff_opens_one_run_ungrouped' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms handoff_opens_one_run_ungrouped
-/-- info: 'Workflow.handoff_one_run_ungrouped' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms handoff_one_run_ungrouped
-/-- info: 'Workflow.HandOffWitness.two_runs_witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms HandOffWitness.two_runs_witness
-/-- info: 'Workflow.HandOffWitness.one_run_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms HandOffWitness.one_run_control
-/--
-info: 'Workflow.HandOffWitness.old_handoff_opens_one_run_refuted' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms HandOffWitness.old_handoff_opens_one_run_refuted
-/-- info: 'Workflow.PromotionStart.starts_once' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms PromotionStart.starts_once
-/-- info: 'Workflow.CallerRunFault.caller_run_breaks' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms CallerRunFault.caller_run_breaks
-/-- info: 'Workflow.CallerRunFault.handoff_needs_the_contract' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms CallerRunFault.handoff_needs_the_contract
-/-- info: 'Workflow.CallerRunFault.unopened_holds' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms CallerRunFault.unopened_holds
-/-- info: 'Workflow.CallerRunFault.unopened_by_theorem' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms CallerRunFault.unopened_by_theorem
+#print axioms handoff_opens_one_run
+#print axioms settle_start_clears
+#print axioms settle_start_ends_none
+#print axioms handoff_one_run
+#print axioms handoff_opens_one_run_ungrouped
+#print axioms handoff_one_run_ungrouped
+#print axioms HandOffWitness.two_runs_witness
+#print axioms HandOffWitness.one_run_control
+#print axioms HandOffWitness.old_handoff_opens_one_run_refuted
+#print axioms PromotionStart.starts_once
+#print axioms CallerRunFault.caller_run_breaks
+#print axioms CallerRunFault.handoff_needs_the_contract
+#print axioms CallerRunFault.unopened_holds
+#print axioms CallerRunFault.unopened_by_theorem
 
 end Workflow

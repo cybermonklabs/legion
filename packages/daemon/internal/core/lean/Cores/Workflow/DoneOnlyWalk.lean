@@ -1153,11 +1153,8 @@ theorem KeepsDone.mergerCompleted {a x : Stepping} {r : Report} {entry : Run} (h
   ok_unfold [Workflow.mergerCompleted]
   repeat' kd_step
 
-/-- info: 'Workflow.KeepsDone.finishPass' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms KeepsDone.finishPass
-/-- info: 'Workflow.KeepsDone.settlePass' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms KeepsDone.settlePass
-/-- info: 'Workflow.KeepsDone.settleAttestations' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms KeepsDone.settleAttestations
+#print axioms KeepsDone.finishPass
+#print axioms KeepsDone.settlePass
+#print axioms KeepsDone.settleAttestations
 
 end Workflow

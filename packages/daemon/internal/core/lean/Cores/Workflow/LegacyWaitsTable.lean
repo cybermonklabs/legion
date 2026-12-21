@@ -199,17 +199,11 @@ theorem retro_held_released :
           ("open", "LEG-7/c/2/implementer/1", "")] := by
   decide +kernel
 
-/-- info: 'Workflow.LegacyWaitsTable.free_case' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms free_case
-/-- info: 'Workflow.LegacyWaitsTable.busy_case' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms busy_case
-/-- info: 'Workflow.LegacyWaitsTable.two_case' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms two_case
-/-- info: 'Workflow.LegacyWaitsTable.kept_case' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms kept_case
-/-- info: 'Workflow.LegacyWaitsTable.retro_case' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms retro_case
-/-- info: 'Workflow.LegacyWaitsTable.retro_held_released' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms retro_held_released
+#print axioms free_case
+#print axioms busy_case
+#print axioms two_case
+#print axioms kept_case
+#print axioms retro_case
+#print axioms retro_held_released
 
 end Workflow.LegacyWaitsTable

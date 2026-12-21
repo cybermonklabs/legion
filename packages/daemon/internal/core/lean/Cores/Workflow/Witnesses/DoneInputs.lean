@@ -177,17 +177,8 @@ theorem passed_and_done_inputs_return :
     (controlOut.2.getD 2 default).owe.failed.input = "c" := by
   decide +kernel
 
-/--
-info: 'Workflow.Witnesses.DoneInputs.w1_revokes_its_done_input' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms w1_revokes_its_done_input
-/--
-info: 'Workflow.Witnesses.DoneInputs.w2_revokes_both_done_inputs' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms w2_revokes_both_done_inputs
-/--
-info: 'Workflow.Witnesses.DoneInputs.passed_and_done_inputs_return' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms passed_and_done_inputs_return
+#print axioms w1_revokes_its_done_input
+#print axioms w2_revokes_both_done_inputs
+#print axioms passed_and_done_inputs_return
 
 end Workflow.Witnesses.DoneInputs

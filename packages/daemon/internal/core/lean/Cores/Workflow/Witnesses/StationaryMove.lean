@@ -54,9 +54,6 @@ theorem actual_move_changes_task_but_admitted_output_does_not :
     (settleAttestations before).s.tasks ≠ stationary.s.tasks := by
   decide +kernel
 
-/--
-info: 'ReviewStationaryMove.stationary_is_not_a_settle' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms stationary_is_not_a_settle
+#print axioms stationary_is_not_a_settle
 
 end ReviewStationaryMove

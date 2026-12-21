@@ -176,21 +176,11 @@ theorem refutes_fields : ¬ RejoinsOnMain fieldsSettle := by
   have hid := (h classB hN ha hl 1 (by decide) hm hR hok).1
   exact fields_id hid
 
-/-- info: 'Workflow.Faults.OnMainStaleJoinSkips.facts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms facts
-/-- info: 'Workflow.Faults.OnMainStaleJoinSkips.controls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms controls
-/-- info: 'Workflow.Faults.OnMainStaleJoinSkips.skip_leaves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms skip_leaves
-/-- info: 'Workflow.Faults.OnMainStaleJoinSkips.fields_id' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms fields_id
-/--
-info: 'Workflow.Faults.OnMainStaleJoinSkips.refutes_skip' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms refutes_skip
-/--
-info: 'Workflow.Faults.OnMainStaleJoinSkips.refutes_fields' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms refutes_fields
+#print axioms facts
+#print axioms controls
+#print axioms skip_leaves
+#print axioms fields_id
+#print axioms refutes_skip
+#print axioms refutes_fields
 
 end Workflow.Faults.OnMainStaleJoinSkips

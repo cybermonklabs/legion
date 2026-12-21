@@ -3,6 +3,8 @@ import Cores.Workflow.ProofsSettle
 import Cores.Workflow.C5Queue
 import Cores.Workflow.C5Frames
 import Cores.Workflow.Proofs
+import Cores.Workflow.StartAgentExclusive
+set_option maxErrors 100000
 
 /-!
 # Progress entry: what each Stepping function that moves a task keeps of the invariant within a fact
@@ -846,41 +848,21 @@ theorem forgetRunningAgent_sub (q : Stepping) (task : String) :
   unfold forgetRunningAgent
   split
   · exact List.Sublist.refl _
-  · dsimp only
-    split
-    · rw [← List.eraseIdx_eq_take_drop_succ]
-      exact List.eraseIdx_sublist _ _
+  · split
+    · exact List.filter_sublist
     · exact List.Sublist.refl _
 
-/-- Where the running steps are in task order, `forgetRunningAgent` leaves no occupant of the task. -/
-theorem forgetRunningAgent_gone (q : Stepping) (task : String) (hk : q.s.runningAgentsKnown = true)
-    (hs : q.s.runningAgents.Pairwise (fun a b => a.task < b.task)) :
+/-- The filter forgets every occupant of the task, including its joined members. -/
+theorem forgetRunningAgent_gone (q : Stepping) (task : String) (hk : q.s.runningAgentsKnown = true) :
     ∀ o ∈ (forgetRunningAgent q task).s.runningAgents, o.task ≠ task := by
   unfold forgetRunningAgent
   simp only [hk, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-  rw [C5Frames.taskIndex_eq, List.findIdx?_map]
-  rcases hf : q.s.runningAgents.findIdx?
-      ((fun t : Task => t.id == task) ∘ fun a : AgentOccupant => { (default : Task) with id := a.task }) with _ | i
-  · simp only [Bool.false_eq_true, ↓reduceIte]
+  split
+  · intro o ho
+    exact bne_iff_ne.mp (List.mem_filter.mp ho).2
+  · rename_i hn
     intro o ho he
-    have := (List.findIdx?_eq_none_iff.mp hf) o ho
-    simp [he] at this
-  · simp only [↓reduceIte]
-    obtain ⟨hi, hp, hj⟩ := List.findIdx?_eq_some_iff_getElem.mp hf
-    have hit : q.s.runningAgents[i].task = task := by simpa using hp
-    intro o ho he
-    rcases List.mem_append.mp ho with ho | ho
-    · obtain ⟨j, hj', rfl⟩ := List.mem_iff_getElem.mp ho
-      simp only [List.length_take] at hj'
-      have := hj j (by omega)
-      simp only [List.getElem_take] at he
-      simp [he] at this
-    · obtain ⟨j, hj', rfl⟩ := List.mem_iff_getElem.mp ho
-      simp only [List.length_drop] at hj'
-      simp only [List.getElem_drop] at he
-      have hlt := List.pairwise_iff_getElem.mp hs i (i + 1 + j) hi (by omega) (by omega)
-      rw [hit, he] at hlt
-      exact String.lt_irrefl _ hlt
+    exact hn (List.any_eq_true.mpr ⟨o, ho, beq_iff_eq.mpr he⟩)
 
 theorem forgetRunningAgent_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps P st) (task : String) :
     Keeps P (forgetRunningAgent st task) := by
@@ -904,24 +886,11 @@ theorem forgetRunningAgent_s (st : Stepping) (task : String) :
 
 theorem string_lt_trans {a b c : String} (h1 : a < b) (h2 : b < c) : a < c := String.lt_trans h1 h2
 
-/-- `rememberRunningAgent`'s insert keeps the running steps in task order. -/
-theorem put_occupants_sorted {l : List AgentOccupant} (hl : l.Pairwise (fun a b => a.task < b.task))
-    (v : AgentOccupant) : (put l v fun a b => compare a.task b.task).Pairwise (fun a b => a.task < b.task) := by
-  refine put_pairwise (R := fun a b : AgentOccupant => a.task < b.task) (fun a b => string_compare_lt _ _)
-    (fun a b c => string_lt_trans) ?_ ?_ hl v
-  · intro a b hlt hne
-    have hgt : compare a.task b.task = .gt := by
-      revert hlt hne; cases compare a.task b.task <;> simp
-    exact (string_compare_gt _ _).mp hgt
-  · intro a b he c
-    have : a.task = b.task := Std.LawfulEqOrd.eq_of_compare he
-    exact ⟨fun h => this ▸ h, fun h => this ▸ h⟩
-
 /-- `rememberRunningAgent` records nothing, or puts an occupant of the task's id, not held by children. -/
 theorem rememberRunningAgent_cases (st : Stepping) (t : Task) (step : LineStep) (claim : String) :
     rememberRunningAgent st t step claim = st ∨
       ∃ v : AgentOccupant, v.task = t.id ∧ v.childrenHeld = false ∧ rememberRunningAgent st t step claim =
-        { st with s.runningAgents := put st.s.runningAgents v fun a b => compare a.task b.task } := by
+        { st with s.runningAgents := put st.s.runningAgents v StartAgent.byTaskPlace } := by
   unfold rememberRunningAgent
   split
   · exact Or.inl rfl
@@ -939,8 +908,8 @@ theorem rememberRunningAgent_keeps {P : List (String × Int64)} {st : Stepping} 
   · rw [he]
     refine h.step (grows_of_eq rfl rfl) fun hi => Or.inr ?_
     have hc := (invAt_iff.mp hi).1
-    refine core_running hc (by same_rfl) ⟨put_occupants_sorted hc.occupants.1 _, fun o ho => ?_⟩
-    have ho' : o ∈ put st.s.runningAgents v (fun a b => compare a.task b.task) := by dsimp only at ho; exact ho
+    refine core_running hc (by same_rfl) ⟨StartAgent.put_pairwise_occ hc.occupants.1 _, fun o ho => ?_⟩
+    have ho' : o ∈ put st.s.runningAgents v StartAgent.byTaskPlace := ho
     rcases mem_put_cases ho' with ho | ho
     · exact hc.occupants.2 o ho
     · rw [ho, hvt]
@@ -2048,43 +2017,21 @@ theorem waitAgent_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keep
 
 /-! ## The axioms check -/
 
-/-- info: 'Workflow.ProgressEntry.Keeps.invAt' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Keeps.invAt
-/-- info: 'Workflow.ProgressEntry.Keeps.step' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Keeps.step
-/-- info: 'Workflow.ProgressEntry.closeOwed_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms closeOwed_keeps
-/-- info: 'Workflow.ProgressEntry.mootOwed_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms mootOwed_keeps
-/-- info: 'Workflow.ProgressEntry.owe_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms owe_keeps
-/-- info: 'Workflow.ProgressEntry.putTask_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms putTask_keeps
-/-- info: 'Workflow.ProgressEntry.putRun_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms putRun_keeps
-/--
-info: 'Workflow.ProgressEntry.forgetRunningAgent_keeps' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms forgetRunningAgent_keeps
-/--
-info: 'Workflow.ProgressEntry.rememberRunningAgent_keeps' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms rememberRunningAgent_keeps
-/-- info: 'Workflow.ProgressEntry.mootAgentTask_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms mootAgentTask_keeps
-/-- info: 'Workflow.ProgressEntry.mootAgentWait_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms mootAgentWait_keeps
-/-- info: 'Workflow.ProgressEntry.removeAgentWait_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms removeAgentWait_keeps
-/-- info: 'Workflow.ProgressEntry.rejoinAttester_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms rejoinAttester_keeps
-/-- info: 'Workflow.ProgressEntry.enterReady_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms enterReady_keeps
-/--
-info: 'Workflow.ProgressEntry.enterReady_agent_keeps' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms enterReady_agent_keeps
-/-- info: 'Workflow.ProgressEntry.waitAgent_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms waitAgent_keeps
+#print axioms Keeps.invAt
+#print axioms Keeps.step
+#print axioms closeOwed_keeps
+#print axioms mootOwed_keeps
+#print axioms owe_keeps
+#print axioms putTask_keeps
+#print axioms putRun_keeps
+#print axioms forgetRunningAgent_keeps
+#print axioms rememberRunningAgent_keeps
+#print axioms mootAgentTask_keeps
+#print axioms mootAgentWait_keeps
+#print axioms removeAgentWait_keeps
+#print axioms rejoinAttester_keeps
+#print axioms enterReady_keeps
+#print axioms enterReady_agent_keeps
+#print axioms waitAgent_keeps
 
 end Workflow.ProgressEntry

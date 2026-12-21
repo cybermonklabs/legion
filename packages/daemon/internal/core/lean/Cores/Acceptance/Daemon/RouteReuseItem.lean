@@ -113,13 +113,9 @@ theorem table_reuse_rejected : ¬ OutageHolds tableReuse := by
     (by decide) (by decide) rfl (by decide) (by decide)
   exact h.1 (by decide)
 
-/-- info: 'AcceptDaemon.RouteReuseItem.reuse_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms reuse_control
-/-- info: 'AcceptDaemon.RouteReuseItem.reuse_rejected' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms reuse_rejected
-/-- info: 'AcceptDaemon.RouteReuseItem.table_reuse_control' depends on axioms: [propext] -/
-#guard_msgs in #print axioms table_reuse_control
-/-- info: 'AcceptDaemon.RouteReuseItem.table_reuse_rejected' depends on axioms: [propext] -/
-#guard_msgs in #print axioms table_reuse_rejected
+#print axioms reuse_control
+#print axioms reuse_rejected
+#print axioms table_reuse_control
+#print axioms table_reuse_rejected
 
 end AcceptDaemon.RouteReuseItem

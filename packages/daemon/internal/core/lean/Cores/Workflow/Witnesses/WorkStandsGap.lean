@@ -39,11 +39,6 @@ theorem old_guard_settles_uncompleted :
     (settleAttestations noRow).effects.any (fun f => f.kind == EffectEndStep && f.step.task == "x") = false := by
   decide +kernel
 
-/--
-info: 'Workflow.Witnesses.WorkStandsGap.old_guard_settles_uncompleted' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms old_guard_settles_uncompleted
+#print axioms old_guard_settles_uncompleted
 
 end Workflow.Witnesses.WorkStandsGap

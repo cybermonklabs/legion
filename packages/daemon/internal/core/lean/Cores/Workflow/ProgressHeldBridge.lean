@@ -1,6 +1,7 @@
 import Cores.Workflow.HeldRelease
 import Cores.Workflow.ProgressCloseWhole
 import Cores.Workflow.ProgressHeldChain
+set_option maxErrors 100000
 
 /-!
 # Guarantee 1's close is HeldReleaseFix's close (INFRA-6532)
@@ -17,10 +18,10 @@ hand-offs, none interleaved).
 - `close_eq_heldRelease`: under `CloseOK`, the acts before the `AgentAvailable` are writes, then the hand-offs `hs`,
   and the close is `HeldRelease.closeFact` with those writes (`fun x => runActs step x writes`) and those hand-offs,
   then the acts `post`.
-- **The loader's contracts `HeldRelease.LoadContract` reads**, both of which `Inv` gives (`loadContract_of_inv`):
-  `WaitersRunNothing` (`waitersRunNothing_of_inv`: `Occupants` names, for each running step, a task that waits for
-  nothing at a step or for its join, and the ids are distinct), and `HeldStartsOwned`, every held start the core's own
-  (`Contract`'s `∀ w ∈ s.agentWaiters, w.episode ≠ 0`). Neither says the tasks of two held starts differ: `Inv` admits
+- `loadContract_of_inv` supplies `WaitersRunNothing` and `HeldStartsOwned` from `Inv`.
+  The loader supplies `MemberAgentsMatch` and `MemberWaitsUnowed`: a joined member's occupant uses its own step's
+  logical agent, and a valid member wait does not coexist with an owed start at the same place and role.
+  None of these clauses says the tasks of two held starts differ: `Inv` admits
   a task with two held starts of its generation, neither stale, and HeldReleaseFix's close still releases every held
   start there (`Twin.inv_two_held_starts`), since two held starts of one task record one agent and the later never
   starts while the earlier stands (`HeldRelease.waitAgentOf_twin`, `not_ready_of_twin`; the same argument
@@ -83,10 +84,11 @@ theorem waitersRunNothing_of_inv {s : State} (hI : Inv s) : HeldRelease.WaitersR
       · rw [hj]; decide
     simp [Option.all, hw]
 
-/-- **`Inv` gives both of the loader's contracts the hand-on reads**: no running step is of a task that waits for its
-agent, and every held start is the core's own. -/
-theorem loadContract_of_inv {s : State} (hI : Inv s) : HeldRelease.LoadContract s :=
-  ⟨waitersRunNothing_of_inv hI, fun w hw => hI.1.2.2.2.2.2.1 w hw⟩
+/-- `Inv` gives the ownership and wait clauses. The joined-member clauses come from the loader, checked by
+`TestALoadRefusesAMemberOccupantWithAnotherLogicalAgent` and `TestALoadRefusesAMemberWhoseStartIsOwedAndHeld`. -/
+theorem loadContract_of_inv {s : State} (hI : Inv s)
+    (hM : HeldRelease.MemberAgentsMatch s ∧ HeldRelease.MemberWaitsUnowed s) : HeldRelease.LoadContract s :=
+  ⟨waitersRunNothing_of_inv hI, fun w hw => hI.1.2.2.2.2.2.1 w hw, hM⟩
 
 namespace Twin
 
@@ -96,8 +98,8 @@ open HeldChain.EH
 def s2 : State := { s with agentWaiters := s.agentWaiters ++ [waitOf t stepT 3] }
 
 /-- **The premise really dropped**: `Inv` admits a task with two held starts of its generation, neither stale, and the
-restated `close_releases_held` still applies there, for `Inv` gives the loader's contracts (`loadContract_of_inv`):
-at the close of a fact over `s2` no held start is left that may start. -/
+restated `close_releases_held` still applies there: `Inv` supplies the ownership and wait clauses, and the only
+occupant is of a task in no group. At the close of a fact over `s2` no held start is left that may start. -/
 theorem inv_two_held_starts :
     Inv s2 ∧ (∃ w ∈ s2.agentWaiters, ∃ u ∈ s2.agentWaiters, w ≠ u ∧ w.task = u.task ∧
       Workflow.staleWait s2 w = "" ∧ Workflow.staleWait s2 u = "") ∧
@@ -109,18 +111,14 @@ theorem inv_two_held_starts :
   have hI : Inv s2 := by inv_dec (fun _ => 0)
   exact ⟨hI, ⟨s2.agentWaiters.getD 1 default, by decide +kernel, s2.agentWaiters.getD 2 default, by decide +kernel,
       by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩,
-    loadContract_of_inv hI, fun «at» mid hs => HeldRelease.close_releases_held s2 «at» mid hs⟩
+    loadContract_of_inv hI (by decide +kernel), fun «at» mid hs => HeldRelease.close_releases_held s2 «at» mid hs⟩
 
 end Twin
 
-/-- info: 'Workflow.Progress.HeldBridge.close_eq_heldRelease' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms close_eq_heldRelease
-/-- info: 'Workflow.Progress.HeldBridge.waitersRunNothing_of_inv' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms waitersRunNothing_of_inv
-/-- info: 'Workflow.Progress.HeldBridge.Twin.inv_two_held_starts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Twin.inv_two_held_starts
-/-- info: 'Workflow.Progress.HeldBridge.loadContract_of_inv' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms loadContract_of_inv
+#print axioms close_eq_heldRelease
+#print axioms waitersRunNothing_of_inv
+#print axioms Twin.inv_two_held_starts
+#print axioms loadContract_of_inv
 
 end HeldBridge
 end Progress

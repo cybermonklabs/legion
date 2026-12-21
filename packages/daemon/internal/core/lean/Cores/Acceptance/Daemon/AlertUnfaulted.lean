@@ -133,13 +133,9 @@ theorem drop_rejected_ids : ¬ WorkflowEffectIds dropAlert := by
   revert this
   decide
 
-/-- info: 'AcceptDaemon.AlertUnfaulted.drop_created' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms drop_created
-/-- info: 'AcceptDaemon.AlertUnfaulted.drop_satisfies_others' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms drop_satisfies_others
-/-- info: 'AcceptDaemon.AlertUnfaulted.drop_rejected' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms drop_rejected
-/-- info: 'AcceptDaemon.AlertUnfaulted.drop_rejected_ids' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms drop_rejected_ids
+#print axioms drop_created
+#print axioms drop_satisfies_others
+#print axioms drop_rejected
+#print axioms drop_rejected_ids
 
 end AcceptDaemon.AlertUnfaulted

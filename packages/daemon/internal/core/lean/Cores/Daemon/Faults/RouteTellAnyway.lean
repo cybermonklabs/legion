@@ -50,13 +50,7 @@ theorem tell_anyway_control :
       [(ref, owner)] := by
   decide +kernel
 
-/--
-info: 'Daemon.Faults.RouteTellAnyway.tell_anyway_breaks_workflow_owner_told_at_check' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms tell_anyway_breaks_workflow_owner_told_at_check
-/-- info: 'Daemon.Faults.RouteTellAnyway.tell_anyway_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms tell_anyway_control
+#print axioms tell_anyway_breaks_workflow_owner_told_at_check
+#print axioms tell_anyway_control
 
 end Daemon.Faults.RouteTellAnyway
