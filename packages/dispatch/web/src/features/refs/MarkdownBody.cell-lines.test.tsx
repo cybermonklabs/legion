@@ -1,5 +1,4 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
-import { CELL_LINE } from "@legion/proof-editor/display";
 import { act, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
@@ -15,6 +14,10 @@ beforeAll(warmMarkdownRenderer);
 
 /** The class of the copy of a cell's block the drawer reads a one-line width from. */
 const COPY_CLASS = "proof-cell-line-copy";
+
+/** The custom property the drawer writes a cell's one-line width in, which the page's table rules
+ *  read (`styles.css`). */
+const CELL_LINE = "--proof-cell-line";
 
 /** The browser's frames, held for a row to run where a browser would: each runs its animation
  *  callbacks before it paints. */

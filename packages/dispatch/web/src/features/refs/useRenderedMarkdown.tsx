@@ -1,5 +1,5 @@
 import {
-  CELL_LINE,
+  carryCellLineWidths,
   type DOMSerializer,
   drawCellLineWidths,
   type ProseMirrorNode,
@@ -514,29 +514,6 @@ function holdSidewaysOffsets(block: Node): () => void {
   };
 }
 
-/** The table cells of `block`, itself included, in the order they are drawn. */
-function tableCells(block: Element): HTMLElement[] {
-  return [...(block.matches("td, th") ? [block] : []), ...block.querySelectorAll("td, th")].filter(
-    (cell): cell is HTMLElement => cell instanceof HTMLElement
-  );
-}
-
-/** Gives each table cell of `next` the one-line width of its counterpart in `prior` that draws
- *  the same words, matched by their order. A cell with none lays out a character wide until the
- *  drawer reads it in the next frame, so a table of such cells may not scroll at all in the task
- *  that puts it in, and the offset it takes there would be clamped away before its first paint. */
-function keepCellLines(prior: Node, next: Node): void {
-  if (!(prior instanceof Element) || !(next instanceof Element)) return;
-  const before = tableCells(prior);
-  for (const [at, cell] of tableCells(next).entries()) {
-    const counterpart = before[at];
-    const width = counterpart?.style.getPropertyValue(CELL_LINE) ?? "";
-    if (width !== "" && counterpart?.textContent === cell.textContent) {
-      cell.style.setProperty(CELL_LINE, width);
-    }
-  }
-}
-
 /** Gives `shell`, a block on the page, the attributes of `built`, the block of a new paint that
  *  fills it, and answers what gives it back its own. */
 function takeAttributes(shell: Element, built: Element): () => void {
@@ -637,7 +614,7 @@ function* swapInBlocks(
             beforePage();
             yield "page";
           }
-          if (prior !== undefined) keepCellLines(prior, next);
+          if (prior !== undefined) carryCellLineWidths(prior, next);
           parent.insertBefore(next, before);
           undo.push(() => next.remove());
           batch.left -= size;

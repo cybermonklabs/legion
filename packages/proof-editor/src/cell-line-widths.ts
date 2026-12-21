@@ -31,7 +31,7 @@
  */
 
 /** The custom property a body's cell holds its one-line width in, in pixels. */
-export const CELL_LINE = "--proof-cell-line";
+const CELL_LINE = "--proof-cell-line";
 
 /** The class of the hidden box a cell's copies are read in, which the editor draws at the end of
  *  each of its cells. */
@@ -393,4 +393,30 @@ export function drawCellLineWidths(root: HTMLElement, host: CellLineHost = "body
     waiting = new Map();
     wholes = new Set();
   };
+}
+
+/** The table cells of `block`, itself included, in the order they are drawn. */
+function tableCells(block: Element): HTMLElement[] {
+  return [...(block.matches("td, th") ? [block] : []), ...block.querySelectorAll("td, th")].filter(
+    (cell): cell is HTMLElement => cell instanceof HTMLElement
+  );
+}
+
+/**
+ * Gives each table cell of `next`, a body's block that replaces `prior`, the one-line width of its
+ * counterpart in `prior` that draws the same words, matched by their order; a cell whose words
+ * changed gets none until the drawer reads it in the next frame. A cell with no width lays out a
+ * character wide until then, so a table of such cells may not scroll at all in the task that puts
+ * it in, and a sideways offset it takes there would be clamped away before its first paint.
+ */
+export function carryCellLineWidths(prior: Node, next: Node): void {
+  if (!(prior instanceof Element) || !(next instanceof Element)) return;
+  const before = tableCells(prior);
+  for (const [at, cell] of tableCells(next).entries()) {
+    const counterpart = before[at];
+    const width = counterpart?.style.getPropertyValue(CELL_LINE) ?? "";
+    if (width !== "" && counterpart?.textContent === cell.textContent) {
+      cell.style.setProperty(CELL_LINE, width);
+    }
+  }
 }
