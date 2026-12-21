@@ -62,6 +62,53 @@ func CheckSchemaVersion(schemaVersion int) error {
 	return nil
 }
 
+// CheckTransactionInserts refuses tx unless its only writes of the version tables are inserts calls
+// of Insert: each call inserts one row in artifact_versions and one in artifact_version_forms, so in
+// the transaction's counts (pg_stat_xact_user_tables) each table holds exactly inserts inserted
+// rows and no updated or deleted one. The view counts nothing while track_counts is off, so it
+// refuses tx then too. Its precondition is that tx ran no TRUNCATE of either table, which resets
+// those counts, and no ALTER that rewrites one, which they do not count. The view also holds what an
+// earlier transaction on tx's connection left unsent to the statistics, which can only refuse a
+// transaction, never pass one. It guards a caller's own statements, not SQL written to evade it,
+// such as a set_config of track_counts inside an insert.
+func CheckTransactionInserts(ctx context.Context, tx pgx.Tx, inserts int) error {
+	var counting string
+	if err := tx.QueryRow(ctx, `select current_setting('track_counts')`).Scan(&counting); err != nil {
+		return fmt.Errorf("read whether the server counts the transaction's writes (track_counts): %w", err)
+	}
+	if counting != "on" {
+		return fmt.Errorf("the version tables' writes cannot be checked: track_counts is %s, so the server counts no writes", counting)
+	}
+	rows, err := tx.Query(ctx, `
+		select c.relname::text, coalesce(s.n_tup_ins, 0), coalesce(s.n_tup_upd, 0), coalesce(s.n_tup_del, 0)
+		  from pg_class c
+		  left join pg_stat_xact_user_tables s on s.relid = c.oid
+		 where c.oid in ('public.artifact_versions'::regclass, 'public.artifact_version_forms'::regclass)
+		 order by c.relname`)
+	if err != nil {
+		return fmt.Errorf("read the transaction's writes of the version tables: %w", err)
+	}
+	type writes struct {
+		table                      string
+		inserted, updated, deleted int64
+	}
+	tables, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (writes, error) {
+		var w writes
+		err := row.Scan(&w.table, &w.inserted, &w.updated, &w.deleted)
+		return w, err
+	})
+	if err != nil {
+		return fmt.Errorf("read the transaction's writes of the version tables: %w", err)
+	}
+	for _, w := range tables {
+		if w.inserted != int64(inserts) || w.updated != 0 || w.deleted != 0 {
+			return fmt.Errorf("%s was written outside Insert: the transaction's counts there are %d inserted, %d updated and %d deleted, where %d versions written through Insert make %d inserts and nothing else",
+				w.table, w.inserted, w.updated, w.deleted, inserts, inserts)
+		}
+	}
+	return nil
+}
+
 // Form describes whether a database carries the version-form migrations: the table
 // artifact_version_forms and the SQL functions artifact_version_text and artifact_version_search.
 //
@@ -613,35 +660,6 @@ const MatchStatement = `
 		         limit 1),
 		       (select max(number) from artifact_versions where artifact_id = $1)
 	`
-
-// TableWrites is how many rows a transaction inserted, updated and deleted in one table.
-type TableWrites struct {
-	Table                      string
-	Inserted, Updated, Deleted int64
-}
-
-// TransactionWrites reads the rows q's transaction inserted, updated and deleted in each table that
-// holds versions, artifact_versions and the form rows' table, in order of the table's name, from
-// pg_stat_xact_user_tables. Each Insert adds one insert to each table, so a caller can hold a
-// transaction to the versions it wrote through Insert. The view counts the backend's writes not
-// yet sent to the statistics: the transaction's own, and any an earlier transaction on the same
-// connection left there, which can only raise a count.
-func TransactionWrites(ctx context.Context, q Querier) ([]TableWrites, error) {
-	rows, err := q.Query(ctx, `
-		select c.relname::text, coalesce(s.n_tup_ins, 0), coalesce(s.n_tup_upd, 0), coalesce(s.n_tup_del, 0)
-		  from pg_class c
-		  left join pg_stat_xact_user_tables s on s.relid = c.oid
-		 where c.oid in ('public.artifact_versions'::regclass, 'public.artifact_version_forms'::regclass)
-		 order by c.relname`)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (TableWrites, error) {
-		var writes TableWrites
-		err := row.Scan(&writes.Table, &writes.Inserted, &writes.Updated, &writes.Deleted)
-		return writes, err
-	})
-}
 
 // InsertParams describes the insert of one document version stored whole. The caller names the
 // columns it writes and the SQL of each one's value, which reads the caller's own arguments as $1
