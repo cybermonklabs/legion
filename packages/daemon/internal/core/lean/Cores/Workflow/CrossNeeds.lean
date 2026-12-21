@@ -8,34 +8,63 @@ structure ReportRef where
   report : String
   deriving DecidableEq, BEq, Repr
 
+structure Report where
+  id : String
+  attests : List TaskRef := []
+  deriving DecidableEq, BEq, Repr
+
+/-- Selected executable work in the one supported parent-child composition. Alias, version,
+execution scope, and each report's attested work are resolved by the plan loader. -/
 structure PlanTask where
-  task : Task
+  selected : SelectedRef
+  repository : String
+  needs : List SelectedRef := []
   availability : Availability := .active
-  parent : Option TaskRef := none
-  groups : List (List String) := []
+  groups : List (List Report) := []
   /-- `some` selects the sub-owner path, whose work passes when its selected parts are done. -/
   parts : Option (List TaskRef) := none
   explicitMerge : Bool := false
-  /-- Exact own/input attester report positions that this task waits for, resolved before graph
-  construction, including reports from a different task of the same repository. -/
-  attesterReports : List ReportRef := []
   deriving DecidableEq, BEq, Repr
 
 abbrev Composition := List PlanTask
 
+def PlanTask.toTask (row : PlanTask) : Task :=
+  ⟨row.selected, row.repository, row.needs,
+    (row.groups.flatten.flatMap (·.attests)).eraseDups⟩
+
+private def parentsOf (tasks : Composition) (child : TaskRef) : List TaskRef :=
+  tasks.filterMap fun row =>
+    if (row.parts.getD []).contains child then some row.selected.task else none
+
 def mergesByItself (tasks : Composition) (row : PlanTask) : Bool :=
-  row.explicitMerge || (row.parent.isNone && !tasks.any fun consumer =>
-    decide (consumer.task.selected.task ≠ row.task.selected.task) &&
-    consumer.task.needs.any fun need => decide (need.task = row.task.selected.task))
+  row.explicitMerge || ((parentsOf tasks row.selected.task).isEmpty && !tasks.any fun consumer =>
+    decide (consumer.selected.task ≠ row.selected.task) &&
+    consumer.needs.any fun need => decide (need.task = row.selected.task))
 
 theorem default_merge_exact (tasks : Composition) (row : PlanTask) :
-    mergesByItself tasks row = true ↔ row.explicitMerge = true ∨ row.parent = none ∧
-      ¬ ∃ consumer ∈ tasks, consumer.task.selected.task ≠ row.task.selected.task ∧
-        ∃ need ∈ consumer.task.needs, need.task = row.task.selected.task := by
+    mergesByItself tasks row = true ↔ row.explicitMerge = true ∨
+      (parentsOf tasks row.selected.task) = [] ∧
+      ¬ ∃ consumer ∈ tasks, consumer.selected.task ≠ row.selected.task ∧
+        ∃ need ∈ consumer.needs, need.task = row.selected.task := by
   simp [mergesByItself, List.any_eq_true]
 
 private def planTaskOf (tasks : Composition) (ref : TaskRef) : Option PlanTask :=
-  tasks.find? fun row => decide (row.task.selected.task = ref)
+  tasks.find? fun row => decide (row.selected.task = ref)
+
+/-- Visit each qualified task at most once. The selected composition bounds both closures:
+from a part to its containing tasks, and from needs to their own needs and parts. -/
+private def closure (next : TaskRef → List TaskRef) : Nat → List TaskRef → List TaskRef → List TaskRef
+  | 0, visited, _ => visited
+  | fuel + 1, visited, frontier =>
+    let fresh := frontier.eraseDups.filter fun ref => !visited.contains ref
+    if fresh.isEmpty then visited
+    else closure next fuel (fresh ++ visited) (fresh.flatMap next)
+
+def buildsOn (tasks : Composition) (task : TaskRef) : List TaskRef :=
+  let needsOf := fun ref => (planTaskOf tasks ref).toList.flatMap fun row => row.needs.map (·.task)
+  let ancestors := closure (parentsOf tasks) tasks.length [] [task]
+  closure (fun ref => needsOf ref ++ ((planTaskOf tasks ref).bind (·.parts)).getD [])
+    tasks.length [] (ancestors.flatMap needsOf)
 
 inductive Event where
   | start (task : TaskRef)
@@ -46,14 +75,14 @@ inductive Event where
   | done (task : TaskRef)
   deriving DecidableEq, BEq, Repr
 
-private def reportWaits (ref : TaskRef) : List Event → List (List String) → List (Event × Event)
+private def reportWaits (ref : TaskRef) : List Event → List (List Report) → List (Event × Event)
   | _, [] => []
   | prior, reports :: rest =>
-    let events := reports.map fun report => Event.report ⟨ref, report⟩
+    let events := reports.map fun report => Event.report ⟨ref, report.id⟩
     (events.flatMap fun event => prior.map (event, ·)) ++ reportWaits ref events rest
 
-private def lastGroup (ref : TaskRef) (groups : List (List String)) : List Event :=
-  (groups.getLast?).getD [] |>.map fun report => .report ⟨ref, report⟩
+private def lastGroup (ref : TaskRef) (groups : List (List Report)) : List Event :=
+  (groups.getLast?).getD [] |>.map fun report => .report ⟨ref, report.id⟩
 
 private def needEvent (tasks : Composition) (consumer : Task) (need : SelectedRef) : Event :=
   let own := (planTaskOf tasks need.task).any (mergesByItself tasks)
@@ -61,32 +90,48 @@ private def needEvent (tasks : Composition) (consumer : Task) (need : SelectedRe
   | .lastPass => .lastPass need.task
   | .ownMain => .ownMerge need.task
 
-private def taskWaits (tasks : Composition) (row : PlanTask) : List (Event × Event) :=
-  let ref := row.task.selected.task
+private def taskWaits (tasks : Composition) (reports : List (ReportRef × List TaskRef))
+    (row : PlanTask) : List (Event × Event) :=
+  let ref := row.selected.task
+  let task := row.toTask
   let to (waiting : Event) (deps : List Event) := deps.map (waiting, ·)
-  let needed := row.task.needs.map (needEvent tasks row.task)
+  let needed := task.needs.map (needEvent tasks task)
   let merges := mergesByItself tasks row
-  to (.start ref) ((row.parent.toList.map Event.start) ++ needed) ++
+  let work := ref :: buildsOn tasks ref
+  let attesterReports := reports.filterMap fun (report, targets) =>
+    if targets.any work.contains then some (Event.report report) else none
+  to (.start ref) (((parentsOf tasks ref).map Event.start) ++ needed) ++
   reportWaits ref [.start ref] row.groups ++
   to (.lastPass ref) (match row.parts with
     | some parts => .start ref :: parts.map Event.done
     | none => lastGroup ref row.groups) ++
-  to (.finish ref) (.lastPass ref :: (row.attesterReports.map Event.report) ++
-    (row.task.attests.filter fun target => decide (target ≠ ref)).map Event.done) ++
-  (if merges then to (.ownMerge ref) (.finish ref :: row.task.needs.map (fun n => .done n.task)) else []) ++
+  to (.finish ref) (.lastPass ref :: attesterReports ++
+    (task.attests.filter fun target => decide (target ≠ ref)).map Event.done) ++
+  (if merges then to (.ownMerge ref) (.finish ref :: task.needs.map (fun n => .done n.task)) else []) ++
   [(.done ref, if merges then .ownMerge ref else .finish ref)]
 
-/-- Edges point from the event that waits to the event it requires. Task order is by permanent
-qualified key; group and report order come from the selected plans. -/
+private def orderedTasks (tasks : Composition) : Composition :=
+  tasks.mergeSort fun a b => compare a.selected.task b.selected.task != .gt
+
+/-- Edges point from the event that waits to the event it requires. Containment edges and report
+waits come from the same selected parts and report declarations, not separate, lossy lists. -/
 def waitGraph (tasks : Composition) : WaitGraph.Graph Event :=
-  (tasks.mergeSort fun a b => compare a.task.selected.task b.task.selected.task != .gt).flatMap
-    (taskWaits tasks)
+  let ordered := orderedTasks tasks
+  let reports := ordered.flatMap fun row => row.groups.flatten.map fun report =>
+    (⟨row.selected.task, report.id⟩, report.attests)
+  ordered.flatMap (taskWaits ordered reports)
+
+inductive Invalid where
+  | reference (consumer source : TaskRef)
+  | need (consumer : TaskRef) (source : SelectedRef)
+  | attestedWork (report : ReportRef) (target : TaskRef)
+  | duplicateTask (task : TaskRef)
+  | invalidTask (task : TaskRef)
+  deriving DecidableEq, BEq, Repr
 
 inductive Validation where
   | accepted
-  | invalidReference (consumer source : TaskRef)
-  | duplicateTask (task : TaskRef)
-  | invalidTask (task : TaskRef)
+  | invalid (reason : Invalid)
   | cycle (root : Event) (tail : List Event)
   deriving DecidableEq, BEq, Repr
 
@@ -97,68 +142,45 @@ def Validation.isCycle : Validation → Bool
 private def readable (tasks : Composition) (ref : TaskRef) : Option PlanTask :=
   (planTaskOf tasks ref).filter fun row => decide (row.availability = .active)
 
-private def validReport (tasks : Composition) (consumer : PlanTask) (report : ReportRef) : Bool :=
-  (readable tasks report.task).any fun row =>
-    decide (row.task.repository = consumer.task.repository) &&
-    row.groups.any fun reports => decide (report.report ∈ reports)
-
-private def checkTask (tasks : Composition) (row : PlanTask) : Option Validation :=
-  let ref := row.task.selected.task
+private def checkTask (tasks : Composition) (row : PlanTask) : Option Invalid :=
+  let ref := row.selected.task
   let reports := row.groups.flatten
-  if row.groups.any List.isEmpty || (row.parts.isNone && row.groups.isEmpty) ||
-      reports.any (fun report => decide (reports.count report > 1)) then
+  let ids := reports.map (·.id)
+  if row.groups.any List.isEmpty || decide (row.parts.isNone ≠ !row.groups.isEmpty) ||
+      ids.any (fun id => decide (ids.count id > 1)) || decide ((parentsOf tasks ref).length > 1) then
     some (.invalidTask ref)
   else
-    let refs := row.parent.toList ++ row.parts.getD [] ++ row.task.attests
-    match row.task.needs.find? (fun need => !(readable tasks need.task).any (fun t =>
-      decide (t.task.selected = need))) with
-    | some need => some (.invalidReference ref need.task)
+    match row.needs.find? (fun need => !(readable tasks need.task).any (fun t =>
+      decide (t.selected = need))) with
+    | some need => some (.need ref need)
     | none =>
-      match refs.find? (fun r => (readable tasks r).isNone) with
-      | some missing => some (.invalidReference ref missing)
-      | none =>
-        (row.attesterReports.find? fun report => !validReport tasks row report).map
-          (fun report => .invalidReference ref report.task)
+      match (row.parts.getD []).find? (fun r => (readable tasks r).isNone) with
+      | some missing => some (.reference ref missing)
+      | none => reports.findSome? fun report =>
+        (report.attests.find? fun target => !(readable tasks target).any (fun src =>
+          decide (src.repository = row.repository) &&
+          (decide (target = ref) || row.needs.any (fun n => decide (n.task = target))))).map
+          (Invalid.attestedWork ⟨ref, report.id⟩)
 
-private def checkComposition (tasks : Composition) : Option Validation :=
-  let ordered := tasks.mergeSort fun a b => compare a.task.selected.task b.task.selected.task != .gt
-  let refs := ordered.map (·.task.selected.task)
+private def checkComposition (tasks : Composition) : Option Invalid :=
+  let ordered := orderedTasks tasks
+  let refs := ordered.map (·.selected.task)
   match refs.find? (fun ref => decide (refs.count ref > 1)) with
   | some dup => some (.duplicateTask dup)
   | none => ordered.findSome? (checkTask tasks)
 
 def validate (tasks : Composition) : Validation :=
   match checkComposition tasks with
-  | some refusal => refusal
+  | some reason => .invalid reason
   | none =>
     match WaitGraph.validate (waitGraph tasks) with
     | .acyclic _ => .accepted
     | .cycle c => .cycle c.root c.tail
 
-private theorem checkTask_refusal (tasks : Composition) (row : PlanTask) {x : Validation}
-    (h : checkTask tasks row = some x) : x ≠ .accepted ∧ ∀ root tail, x ≠ .cycle root tail := by
-  unfold checkTask at h
-  split at h
-  · cases h; simp
-  · split at h
-    · cases h; simp
-    · split at h
-      · cases h; simp
-      · obtain ⟨_, _, rfl⟩ := Option.map_eq_some_iff.mp h
-        simp
-
-private theorem checks_refusal (tasks : Composition) {x : Validation}
-    (h : checkComposition tasks = some x) : x ≠ .accepted ∧ ∀ root tail, x ≠ .cycle root tail := by
-  unfold checkComposition at h
-  split at h
-  · cases h; simp
-  · obtain ⟨row, _, hr⟩ := List.exists_of_findSome?_eq_some h
-    exact checkTask_refusal tasks row hr
-
 theorem accepted_acyclic (tasks : Composition) (h : validate tasks = .accepted) :
     WaitGraph.Acyclic (waitGraph tasks) := by
   cases hc : checkComposition tasks with
-  | some x => exact ((checks_refusal tasks hc).1 (by simpa [validate, hc] using h)).elim
+  | some reason => simp [validate, hc] at h
   | none =>
     cases hg : WaitGraph.validate (waitGraph tasks) with
     | acyclic proof => exact proof
@@ -168,7 +190,7 @@ theorem refused_cycle_real (tasks : Composition) (root : Event) (tail : List Eve
     (h : validate tasks = .cycle root tail) :
     tail ≠ [] ∧ WaitGraph.Walk (waitGraph tasks) root tail root := by
   cases hc : checkComposition tasks with
-  | some x => exact ((checks_refusal tasks hc).2 root tail (by simpa [validate, hc] using h)).elim
+  | some reason => simp [validate, hc] at h
   | none =>
     cases hg : WaitGraph.validate (waitGraph tasks) with
     | acyclic proof => simp [validate, hc, hg] at h

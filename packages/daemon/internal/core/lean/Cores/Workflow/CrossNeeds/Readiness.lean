@@ -7,6 +7,9 @@ names resolve in the subject's plan, never by scanning the composition for a mat
 
 structure TaskRef where
   originIssue : String
+  /-- The stored `AttestIdentity`, not a Dispatch node address. The producer pairs `ref_key#slug`
+  with the artifact version where this contiguous block occurrence began. An edit keeps it;
+  deleting and re-adding the same slug changes it. The core uses the supplied string as-is. -/
   originalBlock : String
   deriving DecidableEq, BEq, Repr, Ord, Inhabited
 
@@ -214,7 +217,15 @@ theorem enqueue_exact (s : State) (task : Task) (gates : LocalGates) (ticket : T
       task.selected = ticket.subject ∧ task.repository = ticket.repository ∧
       VectorOf s task.attests task.needs ticket.inputs := by
   cases ticket
-  by_cases h : gates.enqueueOpen <;> simp [enqueue, h, needsDone_exact, and_comm, and_left_comm]
+  by_cases h : gates.enqueueOpen
+  · simp only [enqueue, if_pos h, h, eq_self, true_and, Option.map_eq_some_iff, Ticket.mk.injEq,
+      needsDone_exact]
+    constructor
+    · rintro ⟨_, hv, hs, hr, rfl⟩
+      exact ⟨hs, hr, hv⟩
+    · rintro ⟨hs, hr, hv⟩
+      exact ⟨_, hv, hs, hr, rfl⟩
+  · simp [enqueue, h]
 
 theorem first_start_requires_every_need {s : State} {task : Task} {g : LocalGates} {ticket : Ticket}
     (h : firstStart s task g ticket = true) : ∀ n ∈ task.needs, ∃ p, Proves s task.attests n p :=
