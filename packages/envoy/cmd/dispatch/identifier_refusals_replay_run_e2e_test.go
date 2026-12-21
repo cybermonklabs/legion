@@ -431,12 +431,7 @@ func famReplaySend(t *testing.T, stack *identifierRoleStack, c famReplayCase, us
 	if err != nil {
 		t.Fatalf("keyed/legacy-refusal-replay/%s: %v", c.Name, err)
 	}
-	// A form whose slot holds no lone CR (SlotLoneCR) has its stored refusal, which names the value
-	// it was sent, replayed as stored, so its sides are no protected identifier.
-	var tokens []identifierSideTokenPair
-	if c.SlotLoneCR {
-		tokens = c.Tokens
-	}
+	tokens := famReplayRepeatTokens(c)
 	req := identifierBuiltRequest{
 		Method: c.Method, Path: c.Path, Body: c.Body, Headers: famKeyedCloneHeaders(c.Headers), Credential: credential,
 		UserAgent: userAgent, SideTokens: tokens, inventoryEffects: &identifierRequestEffectDelta{},
@@ -453,6 +448,44 @@ func famReplaySend(t *testing.T, stack *identifierRoleStack, c famReplayCase, us
 		BuildCommit: stack.Health.Commit, BuiltCommit: stack.Input.DispatchCommit, Clocks: clocks, RequestEffects: req.inventoryEffects,
 		Sent: stack.sentRequest(req, famReplayPattern(c.Method, c.Path, entries)),
 	}, logLines
+}
+
+// famReplayRepeatTokens is the side tokens c's repeat carries and an enforcement build's answer to
+// it is scanned for: c's, where its slot holds a lone CR (SlotLoneCR), and none for a CRLF or
+// backslash-r form, whose stored refusal names the value it was sent and is replayed as stored.
+func famReplayRepeatTokens(c famReplayCase) []identifierSideTokenPair {
+	if !c.SlotLoneCR {
+		return nil
+	}
+	return c.Tokens
+}
+
+// TestFamReplayProtectsOnlyALoneCRRepeat holds the replay's repeats to famReplayRepeatTokens over
+// a stored refusal replayed whole that names the value its form sent: the lone-CR and
+// backslash-lone-CR forms' repeats fail the layered leak scan by their case, and the CRLF and
+// backslash-r forms' pass.
+func TestFamReplayProtectsOnlyALoneCRRepeat(t *testing.T) {
+	t.Parallel()
+	tokens := famReplayTok("name", "FRPROBEA", "FRPROBEB")
+	for _, form := range famReplayQForms() {
+		value := "FRPROBEA" + form.insert + "FRPROBEB"
+		c := famReplayCase{
+			Name: "T99/r1-name-" + form.name, Method: http.MethodPost, Path: "/api/v1/projects/FRP/artifacts",
+			Body: `{"name":` + strconv.Quote(value) + `}`, SlotLoneCR: form.loneCR(), Tokens: tokens,
+		}
+		stored, err := json.Marshal(map[string]string{"code": "INVALID_NAME", "error": "name " + value + " is refused"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ans := httpAnswer{status: http.StatusBadRequest, header: http.Header{"Content-Type": {"application/json"}}, body: stored}
+		req := identifierBuiltRequest{Method: c.Method, Path: c.Path, Body: c.Body, Headers: http.Header{"Content-Type": {"application/json"}}}
+		failures := identifierRunSoftly(t, func(tb testing.TB) {
+			identifierLeakScan(tb, "probe/"+c.Name, req, ans, nil, famReplayRepeatTokens(c))
+		})
+		if (failures != 0) != form.loneCR() {
+			t.Errorf("%s: %d failures, want failing=%t", c.Name, failures, form.loneCR())
+		}
+	}
 }
 
 // famReplayPattern is the route pattern of method and path among entries, the identifier
