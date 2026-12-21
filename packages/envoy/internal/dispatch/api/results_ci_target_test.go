@@ -353,7 +353,7 @@ func TestTheMergeBotGateReadsATargetCheckFromStoredReports(t *testing.T) {
 						t.Fatalf("an agent-recorded result must not require staging proof: %+v", results.GroupChecks)
 					}
 				} else if !slices.Equal(results.GroupChecks, []mergebot.GroupTargetCheck{{Block: "target", Target: targetLabel}}) {
-					t.Fatalf("the staging must prove target even when it was not due at the pull request head: %+v", results.GroupChecks)
+					t.Fatalf("an ordinary CI outcome at the head must not remove the staging check: %+v", results.GroupChecks)
 				}
 				if !row.failing {
 					if ready := botReadiness(r.issue, headCommit, 70, results); !ready.Ready {

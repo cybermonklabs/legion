@@ -304,7 +304,7 @@ func gateResultsOf(atHead, live []displaymodel.CheckBlock, at gateHead) mergebot
 			}
 		}
 		attributes := docs.CheckAttributesOfBlock(check)
-		if attributes.CITarget != "" && validCICheck(check, len(check.Results) > 0) {
+		if attributes.CITarget != "" && validCICheck(check, slices.ContainsFunc(check.Results, isRecordedCheckResult)) {
 			results.GroupChecks = append(results.GroupChecks, mergebot.GroupTargetCheck{
 				Block: check.BlockID, Target: attributes.CITarget, Test: attributes.CITest, Config: attributes.CIConfig,
 			})
@@ -322,6 +322,11 @@ func gateResultsOf(atHead, live []displaymodel.CheckBlock, at gateHead) mergebot
 		}
 	}
 	return results
+}
+
+// An at-head read can attach derived CI rows. Those are evidence, not recorded results.
+func isRecordedCheckResult(result displaymodel.CheckResult) bool {
+	return !strings.HasPrefix(result.ID, ciResultIDPrefix)
 }
 
 // namesBranches is whether check names branches (INFRA-6538's R3, `branches`).

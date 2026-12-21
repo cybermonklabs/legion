@@ -39,11 +39,17 @@ func readStagingCooldown(ctx context.Context, q stagingQuerier, repo string, mem
 		return cooldown, err
 	}
 	// A landing without selection defers only the whole group, not a unit in another group.
-	if count == 0 || unitOnly && verdict == mergebot.StagingNotReady {
+	if !hasStagingCooldown(verdict, count) || unitOnly && verdict == mergebot.StagingNotReady {
 		return mergebot.StagingCooldown{}, nil
 	}
 	return cooldown, nil
 }
+
+func hasStagingCooldown(verdict mergebot.StagingVerdict, count int) bool {
+	return verdict == mergebot.StagingStalled || verdict == mergebot.StagingCancelledThrice ||
+		verdict == mergebot.StagingNotReady && count > 0
+}
+
 func (r holdReader) StagingCooldown(ctx context.Context, repo string, members []mergebot.Member) (mergebot.StagingCooldown, error) {
 	return readStagingCooldown(ctx, r.q, repo, members, false)
 }
@@ -62,7 +68,7 @@ func nextStagingCooldownCount(ctx context.Context, tx pgx.Tx, repo string, id uu
 	if err != nil {
 		return 0, err
 	}
-	rows, err := tx.Query(ctx, `select s.cooldown_count`+stagingCooldownMatch+stagingCooldownOrder, repo, numbers, heads)
+	rows, err := tx.Query(ctx, `select s.verdict,s.cooldown_count`+stagingCooldownMatch+stagingCooldownOrder, repo, numbers, heads)
 	if err != nil {
 		return 0, err
 	}
@@ -70,9 +76,13 @@ func nextStagingCooldownCount(ctx context.Context, tx pgx.Tx, repo string, id uu
 	if !rows.Next() {
 		return 1, rows.Err()
 	}
+	var verdict mergebot.StagingVerdict
 	var count int
-	if err := rows.Scan(&count); err != nil {
+	if err := rows.Scan(&verdict, &count); err != nil {
 		return 0, err
+	}
+	if !hasStagingCooldown(verdict, count) {
+		return 1, nil
 	}
 	return min(4, count+1), nil
 }
