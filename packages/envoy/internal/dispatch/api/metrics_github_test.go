@@ -485,6 +485,7 @@ func TestGitHubQuotaDispatchGraphQL(t *testing.T) {
 				body = secondary
 			case 4:
 				body = plain
+				header = quotaFixtureHeaders("graphql", 25, 100, now.Add(time.Hour))
 				header.Set("Retry-After", "30")
 			default:
 				return nil, fmt.Errorf("unexpected upstream query %d", calls)
@@ -521,14 +522,18 @@ func TestGitHubQuotaDispatchGraphQL(t *testing.T) {
 		fmt.Sprintf(`github_api_rate_limit_last_refusal_timestamp_seconds{installation="101",resource="graphql",source="response",class="primary"} %d`, refusedAt.Unix()))
 	*limits = quotaTestHold{}
 	send(secondary, false)
+	secondaryAt := now
 	requireQuotaLine(t, scrapeGitHubQuota(t, registry),
 		fmt.Sprintf(`github_api_rate_limit_last_refusal_timestamp_seconds{installation="101",resource="graphql",source="response",class="secondary"} %d`, now.Unix()))
 	*limits = quotaTestHold{}
 	now = now.Add(time.Second)
 	send(plain, false)
+	if limits.wait != 30*time.Second {
+		t.Errorf("successful Retry-After recorded a wait of %v, want 30s", limits.wait)
+	}
 	text := scrapeGitHubQuota(t, registry)
 	requireQuotaLine(t, text,
-		fmt.Sprintf(`github_api_rate_limit_last_refusal_timestamp_seconds{installation="101",resource="graphql",source="response",class="secondary"} %d`, now.Unix()))
+		fmt.Sprintf(`github_api_rate_limit_last_refusal_timestamp_seconds{installation="101",resource="graphql",source="response",class="secondary"} %d`, secondaryAt.Unix()))
 	requireQuotaLine(t, text,
 		fmt.Sprintf(`github_api_rate_limit_last_refusal_timestamp_seconds{installation="101",resource="graphql",source="response",class="primary"} %d`, refusedAt.Unix()))
 }
@@ -542,7 +547,8 @@ func TestGitHubQuotaDispatchGraphQLWithoutPacing(t *testing.T) {
 		interrupted       bool
 	}{
 		{"envelope", `{"errors":[{"type":"RATE_LIMITED"}]}`, "primary", http.StatusOK, false, false},
-		{"retry-after", `{"data":{"viewer":{"login":"fixture"}}}`, "secondary", http.StatusOK, true, false},
+		{"successful-retry-after", `{"data":{"viewer":{"login":"fixture"}}}`, "", http.StatusOK, true, false},
+		{"refused-with-retry-after", `{"data":null,"errors":[{"type":"RATE_LIMITED"}]}`, "primary", http.StatusOK, true, false},
 		{"interrupted-refusal", `{"data":null}`, "secondary", http.StatusTooManyRequests, false, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -574,7 +580,14 @@ func TestGitHubQuotaDispatchGraphQLWithoutPacing(t *testing.T) {
 				t.Fatalf("body = %q, status = %d, error = %v; want body %q, status %d, interrupted %v",
 					body, status, err, row.body, row.status, row.interrupted)
 			}
-			requireQuotaLine(t, scrapeGitHubQuota(t, registry),
+			text := scrapeGitHubQuota(t, registry)
+			if row.class == "" {
+				if strings.Contains(text, "\ngithub_api_rate_limit_last_refusal_timestamp_seconds{") {
+					t.Errorf("successful Retry-After produced a refusal:\n%s", text)
+				}
+				return
+			}
+			requireQuotaLine(t, text,
 				fmt.Sprintf(`github_api_rate_limit_last_refusal_timestamp_seconds{installation="101",resource="graphql",source="response",class="%s"} %d`, row.class, now.Unix()))
 		})
 	}

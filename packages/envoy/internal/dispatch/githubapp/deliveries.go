@@ -159,7 +159,7 @@ func (c *Client) Redeliver(ctx context.Context, deliveryID int64) error {
 // it only at a status other than 2xx, as StatusText does: a 2xx body is the data the request asked
 // for, which can be a private repository's, and the text reaches GET /healthz as a cause however a
 // loop wraps it. At a 2xx the text carries wording in Body's place, whoever builds the error:
-// GitHub's wording of the limit, which answeredLimit alone sets, leaving Body empty there.
+// GitHub's limit wording or headers, leaving Body empty there.
 //
 // A held error is a limit already recorded for Scope in the limits every process shares
 // (Limits): the request was never sent, Status and Body are empty, Wait is what the recorded
@@ -229,9 +229,9 @@ func rateLimitAt(status int, header http.Header, body []byte, now time.Time) *Ra
 	return &RateLimitError{Status: status, Wait: wait, Body: string(body)}
 }
 
-// GraphQLRateLimit reads a rate-limited answer to a GraphQL query, which GitHub spells several
-// ways and none of them the way it spells a rate-limited REST call, and says which of GitHub's
-// two limits it is. A query past its installation's primary GraphQL budget is answered HTTP 200
+// GraphQLRateLimit reads whether the response asks Dispatch to wait before the next query and
+// whether that wait is secondary. A delivered answer can ask for a wait without being refused.
+// A query past its installation's primary GraphQL budget is answered HTTP 200
 // with an `errors` entry of type RATE_LIMITED and a null `data`, so a caller reading the status
 // alone sees a good answer and a caller reading `data` alone sees an empty one. The request that
 // spends the last point is answered with its data and `x-ratelimit-remaining: 0`. A secondary
@@ -310,18 +310,6 @@ func (e graphQLLimitEvidence) pacingLimit(status int, header http.Header, body [
 type graphQLLimitEvidence struct {
 	kind    githubrate.LimitKind
 	wording string
-}
-
-// A delivered last point can pause later queries but is not a refusal. At 200, Retry-After
-// is evidence of a refusal even if GitHub did not put rate-limit wording in the body.
-func (e graphQLLimitEvidence) quotaRefusal(status int, header http.Header) githubrate.LimitKind {
-	if e.kind != githubrate.NoLimit {
-		return e.kind
-	}
-	if status == http.StatusOK && header.Get("Retry-After") != "" {
-		return githubrate.SecondaryLimit
-	}
-	return githubrate.NoLimit // The transport still retains a refusal recognized from an HTTP status.
 }
 
 // Decode only when there is a possible rate-limit marker, and classify only the provider's
