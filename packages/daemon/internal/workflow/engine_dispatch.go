@@ -375,20 +375,23 @@ func (e *Engine) retireSupersededSetBacks(ctx context.Context, tx pgx.Tx, fact i
 // outside its linger, from a session with no status authority. A lifecycle, not a slot,
 // determines whether the tree runs: every member can be waiting without the tree ending.
 // TreeLive also counts roots still waiting for their first slot; those have no running
-// tree to protect. Dispatch authorizes managed child writes and the controller's own writes.
+// tree to protect. Dispatch authorizes managed child writes and the controller's own writes, and
+// a person's write through a bearer is a person's (intake.DispatchIssue.StatusSession), not a
+// session's.
 // A session that holds a claim in the tree is one of the tree's own agents: a phase ends only by
 // its completion and a tree only by the architect's sign-off, so its write is set back with no
 // notice. Any other session has no part in the tree it would end or park, so the tree's
 // architect is told who wrote what.
 func (e *Engine) foreignRootStatusWrite(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
-	if fact.ActorSession == "" || fact.StatusRights || fact.Requester == claim.RoleController || fact.Parent != "" || !claim.IsTreeRoot(issue.Key, issue.Tree) {
+	session := fact.StatusSession()
+	if session == "" || fact.StatusRights || fact.Requester == claim.RoleController || fact.Parent != "" || !claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return false, nil
 	}
 	running, err := record.TreeRunning(ctx, e.store, tx, issue, e.cfg.Steps)
 	if err != nil || (!running && !(issue.AwaitingPerson() && !issue.Lingers())) {
 		return false, err
 	}
-	agent, err := e.store.SessionClaimsTree(ctx, tx, issue.Tree, fact.ActorSession)
+	agent, err := e.store.SessionClaimsTree(ctx, tx, issue.Tree, session)
 	if err != nil {
 		return false, err
 	}
@@ -396,7 +399,7 @@ func (e *Engine) foreignRootStatusWrite(ctx context.Context, tx pgx.Tx, issue re
 		return false, err
 	}
 	e.logOnCommit(ctx, "workflow: a session wrote a lifecycle status on a running root; the daemon re-asserts its own", "issue", issue.Key,
-		"session", fact.ActorSession, "claims_tree", agent, "wrote", fact.Status, "status", issue.Status)
+		"session", session, "claims_tree", agent, "wrote", fact.Status, "status", issue.Status)
 	if err := e.enqueue(ctx, tx, issue.Key, record.ReassertStatusWrite(issue.Status, fact.Status, fact.Seq)); err != nil {
 		return false, err
 	}
@@ -404,7 +407,7 @@ func (e *Engine) foreignRootStatusWrite(ctx context.Context, tx pgx.Tx, issue re
 		return true, nil
 	}
 	return true, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "status-reasserted", Role: claim.RoleArchitect,
-		Reason: fmt.Sprintf("session %s set %s to %s, and the daemon set it back to %s", fact.ActorSession, issue.Key, fact.Status, issue.Status)})
+		Reason: fmt.Sprintf("session %s set %s to %s, and the daemon set it back to %s", session, issue.Key, fact.Status, issue.Status)})
 }
 
 // observedIssue is issue with everything an observation of fact records on it: its title, rank,

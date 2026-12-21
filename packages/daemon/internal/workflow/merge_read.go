@@ -63,13 +63,14 @@ type Request struct {
 // RequestOf is the request fact makes, a move of its issue to todo: who asked is the controller
 // where Dispatch names the change's session the controller's (intake.DispatchIssue.Requester), an
 // architect where Dispatch authorized the change of another session
-// (intake.DispatchIssue.ArchitectStatus), and a person for every other event, a boot listing's
-// among them. A request of a person names as its Person the Dispatch user whose own event wrote it
+// (intake.DispatchIssue.ArchitectStatus), and a person for every other event, a person's through
+// a bearer (intake.DispatchIssue.PersonScoped) and a boot listing's among them. A request of a
+// person names as its Person the Dispatch user whose own event wrote it
 // (intake.DispatchIssue.DispatchUser), and only then: the boot listing names the person whose
 // status change it shows, read from the issue's event log (the daemon's listedWrite). A session's
-// event, an event of no user and a listing whose log shows no person's change name none. Its text
-// names the event that made it, and who wrote it. The daemon never reads the comment a controller
-// writes beside its request: the owner reads it.
+// event, a person's through a bearer, an event of no user and a listing whose log shows no
+// person's change name none. Its text names the event that made it, and who wrote it. The daemon
+// never reads the comment a controller writes beside its request: the owner reads it.
 func RequestOf(fact intake.DispatchIssue) Request {
 	requester := fact.Requester
 	switch {
@@ -451,8 +452,9 @@ func requestedChangeReasons(open []record.Defect, generation uint64) []record.De
 // pendingRequestEvent is a newer Dispatch event of an issue whose request waits for its merge
 // read (record.Store.PendingMergeRead). Any such event asks one read of the issue's links, since a
 // person ends the wait by linking the merged pull request. A later request by a person, a move to
-// todo that its event shows or a listing proves theirs (statusMoved), reaches the pending request
-// by who asked for it. A pending request of the controller or of an architect becomes the
+// todo that its event shows or a listing proves theirs (statusMoved), a person's through a bearer
+// among them (intake.DispatchIssue.PersonsOwnStatus), reaches the pending request by who asked for
+// it. A pending request of the controller or of an architect becomes the
 // person's: the later request's asker, text and person replace the row's
 // (record.Store.TakeOverMergeRead), and so does a later request of the same Dispatch user over a
 // pending request of that person, which keeps its asker and person and takes the later text. A
@@ -471,7 +473,7 @@ func (e *Engine) pendingRequestEvent(ctx context.Context, tx pgx.Tx, issue recor
 		return err
 	}
 	moved := statusMoved(&issue, fact) || fact.Status != issue.DispatchStatus
-	if fact.Status != "todo" || !moved || fact.PersonActor == "" {
+	if fact.Status != "todo" || !moved || fact.PersonActor == "" && !fact.PersonsOwnStatus() {
 		return nil
 	}
 	// The refresh above answered that the row stands, and its update holds the row's lock, so the
@@ -499,8 +501,8 @@ func (e *Engine) pendingRequestEvent(ctx context.Context, tx pgx.Tx, issue recor
 // request (doneOnClosed, which a done of the asker reaches in this same transaction). A request of
 // the controller or of an architect ends with the read. Where the issue closed
 // (record.ClosedHistory) and its record holds no proof of its merge, only a person's backlog in
-// Dispatch moves it as today: a
-// Dispatch user's own event (intake.DispatchIssue.DispatchUser). A merge the record knows without
+// Dispatch moves it as today: a person's own event (intake.DispatchIssue.PersonsOwnStatus), a
+// Dispatch user's or a person's through a bearer. A merge the record knows without
 // its base or its final head is no such proof once the read of its pull request ended without
 // confirming it (unconfirmedMerge), as merge-unread tells the controller (tellMergeUnread). The
 // backlog records that person's confirmation that the work never merged
@@ -535,9 +537,9 @@ func (e *Engine) closedHistoryMove(ctx context.Context, tx pgx.Tx, issue record.
 	if err != nil || history.Class == record.MergeHistoryAnswered && !unconfirmedMerge(history, pending) {
 		return false, err
 	}
-	if person := fact.DispatchUser(); person != "" && fact.Status == "backlog" {
+	if fact.PersonsOwnStatus() && fact.Status == "backlog" {
 		e.logOnCommit(ctx, "workflow: a person confirms that the work of a closed issue never merged", "issue", issue.Key,
-			"person", person, "class", history.Class)
+			"person", fact.DispatchUser(), "class", history.Class)
 		return false, e.store.ConfirmNeverMerged(ctx, tx, issue.Key)
 	}
 	kept, err := e.observedIssue(ctx, tx, issue, fact)

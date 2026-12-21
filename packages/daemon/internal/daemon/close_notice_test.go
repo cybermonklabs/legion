@@ -29,13 +29,16 @@ import (
 // A claim kept in a phase turn hears that its phase work stops; a retro or look turn hears nothing.
 
 // The words of the notice, as a worker reads them: the sentence every notice says, the sentence a
-// notice to a retro's agent adds (with the issue's key), the sentence that ends every notice, and
-// the person every case's close names.
+// notice to a retro's agent adds (with the issue's key), the sentence that ends every notice, the
+// person a case's close names, and the person a close through a person-scoped token names, whose
+// token's session (bearerSession) Dispatch records as the move's actor.
 const (
-	turnStops          = "The phase work of this turn stops: do no more work for its phase, complete no phase, and end this turn."
-	retroFollows       = " The retro of %s follows as a task of its own: Legion keeps this role's claim for it."
-	sparesRetroAndLook = " This notice does not stop a task of this issue's retro or of a look of its production check: if you hold one, in this turn or a later one, do it and report it."
-	closedBy           = "the person alice"
+	turnStops           = "The phase work of this turn stops: do no more work for its phase, complete no phase, and end this turn."
+	retroFollows        = " The retro of %s follows as a task of its own: Legion keeps this role's claim for it."
+	sparesRetroAndLook  = " This notice does not stop a task of this issue's retro or of a look of its production check: if you hold one, in this turn or a later one, do it and report it."
+	closedBy            = "the person alice"
+	bearerSession       = "ses-alice-agent"
+	closedThroughBearer = "a person (through session " + bearerSession + ")"
 )
 
 // newCloseNoticeRig is newNewsPathRig's tree, its spec approved at version 1, with the engine and
@@ -182,8 +185,11 @@ func (p *recordedClosePublisher) Publish(ctx context.Context, topic, message str
 }
 
 // movedAt is the span a fact was applied in: every moment the engine read while applying it lies
-// between from and to.
-type movedAt struct{ from, to time.Time }
+// between from and to. by is who the notice of the move names.
+type movedAt struct {
+	from, to time.Time
+	by       string
+}
 
 // personMoves is the person alice moving key to status in Dispatch, as the event reaches the daemon
 // under id: the issue as it stands, with Legion's label, at the next sequence its record has not
@@ -191,9 +197,26 @@ type movedAt struct{ from, to time.Time }
 // applied in.
 func (r *newsPathRig) personMoves(key, status, id string) (intake.DispatchIssue, movedAt) {
 	r.t.Helper()
+	return r.movesAs(key, status, id, closedBy, func(fact *intake.DispatchIssue) { fact.PersonActor = "alice" })
+}
+
+// personMovesThroughBearer is personMoves by a person who writes with a person-scoped token: the
+// event names the token's session (bearerSession) and carries by_person.
+func (r *newsPathRig) personMovesThroughBearer(key, status, id string) (intake.DispatchIssue, movedAt) {
+	r.t.Helper()
+	return r.movesAs(key, status, id, closedThroughBearer, func(fact *intake.DispatchIssue) {
+		fact.ActorSession, fact.PersonScoped = bearerSession, true
+	})
+}
+
+// movesAs is the move of personMoves, by the author author writes on the fact, whom the notice of
+// the move names as by.
+func (r *newsPathRig) movesAs(key, status, id, by string, author func(*intake.DispatchIssue)) (intake.DispatchIssue, movedAt) {
+	r.t.Helper()
 	issue := readIssue(r.t, r.pool, key)
 	fact := intake.DispatchIssue{Key: key, ResolvedRepo: issue.Repo, Seq: issue.LastDispatchSeq + 1, Type: "issue.updated",
-		Status: status, Title: issue.Title, Rank: issue.Rank, HandedOver: true, PersonActor: "alice"}
+		Status: status, Title: issue.Title, Rank: issue.Rank, HandedOver: true}
+	author(&fact)
 	if status == record.DoneStatus {
 		fact.Type = "issue.closed"
 	}
@@ -202,7 +225,7 @@ func (r *newsPathRig) personMoves(key, status, id string) (intake.DispatchIssue,
 	}
 	from := time.Now()
 	applyFact(r.t, r.pool, "dispatch", id, fact, r.engine, r.admission)
-	return fact, movedAt{from: from, to: time.Now()}
+	return fact, movedAt{from: from, to: time.Now(), by: by}
 }
 
 // closeMark is what a case reads before a close, to count what the close wrote and published after
@@ -217,14 +240,14 @@ func (r *newsPathRig) markFor(token claim.Token) closeMark {
 	return closeMark{row: r.lastRowID(), published: len(r.publishesTo(token))}
 }
 
-// wantTurnStops fails the test unless body is the notice of key's move to status by the person
-// alice: that key left the workflow, who moved it where, and the moment, in RFC 3339 in UTC within
+// wantTurnStops fails the test unless body is the notice of key's move to status by moved.by:
+// that key left the workflow, who moved it where, and the moment, in RFC 3339 in UTC within
 // moved, then the sentence that the turn's phase work stops, the retro's sentence exactly where
 // retro says the claim is kept for the retro, and last the sentence that the notice stops no task
 // of a retro or a look.
 func wantTurnStops(t *testing.T, body, key, status string, moved movedAt, retro bool) {
 	t.Helper()
-	opening := fmt.Sprintf("%s left the workflow: %s moved it to %s at ", key, closedBy, status)
+	opening := fmt.Sprintf("%s left the workflow: %s moved it to %s at ", key, moved.by, status)
 	stamp, _, _ := strings.Cut(strings.TrimPrefix(body, opening), ". ")
 	want := opening + stamp + ". " + turnStops
 	if retro {
@@ -378,6 +401,16 @@ func TestACloseTellsTheTurnsOfPhaseWorkItKeepsThatTheWorkStops(t *testing.T) {
 	t.Run("1 a person's done of a child while its implementer's phase turn runs tells that turn once", func(t *testing.T) {
 		t.Parallel()
 		r, turn, mark, moved := closedBehindItsTurn(t)
+		r.toldTurnStops(mark, turn.token, pathChild, record.DoneStatus, moved, true)
+	})
+
+	t.Run("1 a person's done of a child through a person-scoped token names a person, not a session", func(t *testing.T) {
+		t.Parallel()
+		r := childCloseRig(t, workflow.Config{}, phase.Planning)
+		r.markRunStarted(pathChild)
+		turn := r.implementingTurn(pathChild)
+		mark := r.markFor(turn.token)
+		_, moved := r.personMovesThroughBearer(pathChild, record.DoneStatus, "close-"+pathChild)
 		r.toldTurnStops(mark, turn.token, pathChild, record.DoneStatus, moved, true)
 	})
 

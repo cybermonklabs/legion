@@ -387,6 +387,9 @@ func TestTheRepairWritesWhatAReopenWrites(t *testing.T) {
 			t.Errorf("the %s of %s was written by %s:%s, want Dispatch's system actor %s:%s",
 				event.kind, event.issue, event.actorKind, event.actorID, parentStatusRuleActor.Kind, parentStatusRuleActor.ID)
 		}
+		if _, marked := event.payload["by_person"]; marked {
+			t.Errorf("the %s of %s records by_person, want none: Dispatch's system actor is no person", event.kind, event.issue)
+		}
 		fields := []string{"key", "status", "parent", "changed"}
 		switch event.kind {
 		case "child.removed":

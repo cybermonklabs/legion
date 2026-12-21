@@ -448,8 +448,10 @@ func moverOf(fact *intake.DispatchIssue) string {
 			"Decide whether to resume paused work before setting any issue to todo."
 	case fact.ParentChanged && fact.DispatchUser() != "":
 		return fmt.Sprintf(" %s moved it. Set paused issues to todo separately to resume them.", fact.DispatchUser())
-	case fact.ParentChanged && fact.ActorSession != "":
-		return fmt.Sprintf(" Session %s requested the move. Decide whether to resume paused work before setting any issue to todo.", fact.ActorSession)
+	case fact.ParentChanged && fact.PersonsOwnStatus() && fact.ActorSession != "":
+		return fmt.Sprintf(" A person moved it through session %s. Set paused issues to todo separately to resume them.", fact.ActorSession)
+	case fact.ParentChanged && fact.StatusSession() != "":
+		return fmt.Sprintf(" Session %s requested the move. Decide whether to resume paused work before setting any issue to todo.", fact.StatusSession())
 	default:
 		return " Dispatch did not identify the mover in this observation. Decide whether to resume paused work before setting any issue to todo."
 	}

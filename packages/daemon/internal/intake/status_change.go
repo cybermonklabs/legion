@@ -23,11 +23,13 @@ type StatusChange struct {
 	// moved no field (its IssueEventPayload carries the list with omitzero), so a write of the
 	// status the issue already shows is false too.
 	Changed bool
-	// StatusRights and StatusRole belong to the same event as Actor, never to a later read of the
-	// issue: Dispatch's mark that it authorized the change, and `controller` where the change's
-	// session is the project's proven status controller.
+	// StatusRights, StatusRole and PersonScoped belong to the same event as Actor, never to a later
+	// read of the issue: Dispatch's mark that it authorized the change, `controller` where the
+	// change's session is the project's proven status controller, and its word that a person made
+	// the event (DispatchIssue.PersonScoped).
 	StatusRights bool
 	StatusRole   string
+	PersonScoped bool
 	// Actor is who Dispatch names as the author of the event.
 	Actor dispatch.Actor
 	// DaemonActor is true when the daemon made the event, by the rule the decoder applies to the
@@ -45,6 +47,12 @@ type StatusChange struct {
 // author by (DispatchIssue.PersonActor), "" where no person did.
 func (c StatusChange) Person() string {
 	return personOf(c.Actor)
+}
+
+// ByPerson says a person made the change: a user actor, or a person through a bearer
+// (PersonScoped), whose event names a session.
+func (c StatusChange) ByPerson() bool {
+	return c.Actor.Person() || c.PersonScoped
 }
 
 // personOf is the person actor names as an event's author: only a user actor with an id is one.
@@ -82,6 +90,7 @@ func StatusChangeOf(raw json.RawMessage) (StatusChange, error) {
 		WriteID      string   `json:"write_id"`
 		StatusRights bool     `json:"status_rights"`
 		StatusRole   string   `json:"status_role"`
+		PersonScoped bool     `json:"by_person"`
 	}
 	if len(event.Payload) > 0 {
 		if err := json.Unmarshal(event.Payload, &issue); err != nil {
@@ -89,8 +98,7 @@ func StatusChangeOf(raw json.RawMessage) (StatusChange, error) {
 		}
 	}
 	change.WriteID = issue.WriteID
-	change.StatusRights = issue.StatusRights
-	change.StatusRole = issue.StatusRole
+	change.StatusRights, change.StatusRole, change.PersonScoped = issue.StatusRights, issue.StatusRole, issue.PersonScoped
 	change.Changed = statusChanged(event.Type, issue.Changed)
 	return change, nil
 }
@@ -174,9 +182,9 @@ func NewestStatusChange(events []json.RawMessage, upTo int64) (*StatusChange, er
 // it; the daemon's own write proves none, since its live event proves none either.
 func (f *DispatchIssue) TakeStatusSource(source StatusChange) {
 	f.StatusRights, f.DaemonActor, f.StatusSourced, f.StatusSourceSeq = source.StatusRights, source.DaemonActor, true, source.Seq
-	f.ActorSession, f.PersonActor = sessionOf(source.Actor, source.DaemonActor), source.Person()
+	f.ActorSession, f.PersonActor, f.PersonScoped = sessionOf(source.Actor, source.DaemonActor), source.Person(), source.PersonScoped
 	f.Requester = statusRequester(f.ActorSession, source.StatusRole)
-	if !source.DaemonActor && (source.Actor.Person() || source.StatusRights || f.Requester != "") {
+	if !source.DaemonActor && (source.ByPerson() || source.StatusRights || f.Requester != "") {
 		f.StatusMoveSeq = source.Seq
 	}
 	if source.WriteID != "" {
@@ -196,17 +204,27 @@ func (f DispatchIssue) ChildTodo() bool {
 	return f.Status == "todo" && f.Parent != ""
 }
 
+// StatusSession is the session that wrote the status this fact shows as an agent: ActorSession,
+// and "" where Dispatch says a person made the event (PersonScoped), whose bearer it records as a
+// session. Every reader that asks whether a session or a person moved the issue asks it here.
+func (f DispatchIssue) StatusSession() string {
+	if f.PersonScoped {
+		return ""
+	}
+	return f.ActorSession
+}
+
 // UnprovenChildTodo says a session set this child to todo and Dispatch did not authorize it. Only
 // the author of the status counts (StatusChanged, StatusSourced): an edit's event names its editor,
 // and Dispatch marks no edit.
 func (f DispatchIssue) UnprovenChildTodo() bool {
-	return f.ChildTodo() && (f.StatusChanged || f.StatusSourced) && f.ActorSession != "" && !f.StatusRights
+	return f.ChildTodo() && (f.StatusChanged || f.StatusSourced) && f.StatusSession() != "" && !f.StatusRights
 }
 
 // ArchitectStatus says Dispatch authorized the status change of a session that is not the
 // project's controller: on a child Legion runs, its managing architect's.
 func (f DispatchIssue) ArchitectStatus() bool {
-	return f.StatusRights && f.ActorSession != "" && f.Requester != claim.RoleController
+	return f.StatusRights && f.StatusSession() != "" && f.Requester != claim.RoleController
 }
 
 // StatusChangeTo is a status change of an issue's Dispatch event log (StatusChange) with the status

@@ -674,6 +674,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			Claim        json.RawMessage `json:"claim"`
 			StatusRights bool            `json:"status_rights"`
 			StatusRole   string          `json:"status_role"`
+			PersonScoped bool            `json:"by_person"`
 			// ExternalLinks is the issue's links (issueEventLinks).
 			ExternalLinks json.RawMessage `json:"external_links"`
 			// WriteID is on the issue of the event of a marked status write alone
@@ -721,7 +722,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			Priority:      issueEventPriority("priority", issue.Priority, unread), Resolved: issueEventResolved(issue.ResolvedPriority, issue.PriorityFrom, unread),
 			ResolvedOnly: resolvedOnly(issue.Changed), HandedOver: dispatch.CarriesLegionLabel(issue.Labels), Labels: issue.Labels,
 			ActorSession: actorSession, DaemonActor: daemonActor, PersonActor: personActor, ResolvedRepo: deref(resolved),
-			StatusRights: issue.StatusRights, Requester: statusRequester(actorSession, issue.StatusRole),
+			StatusRights: issue.StatusRights, PersonScoped: issue.PersonScoped, Requester: statusRequester(actorSession, issue.StatusRole),
 			ResolvedRepoMissing: missing, Blockers: issue.BlockedBy, ClaimedBy: claimedBy, ClaimKnown: claimKnown, Links: links, LinksKnown: linksKnown,
 			WriteID: issue.WriteID, WriteSeq: writeSeq, StatusChanged: statusChanged(event.Type, issue.Changed)}, nil
 	}

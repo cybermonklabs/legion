@@ -79,16 +79,21 @@ func childEvent(seq int64, by, status, writeID, changed string) json.RawMessage 
 		actor = map[string]string{"kind": "session", "id": "ses_controller"}
 	case "b-person":
 		actor = map[string]string{"kind": "user", "id": "b-person"}
+	case "person-token":
+		actor = map[string]string{"kind": "session", "id": "ses_persons_token"}
 	}
 	payload := map[string]any{"key": writeChild, "status": status, "title": writeChild, "external_links": []any{}}
 	// Dispatch marks each status change it authorized on a managed child (status_rights): the
-	// controller's, and the daemon's own.
+	// controller's, and the daemon's own. A person's write through a person-scoped token names the
+	// token's session, and Dispatch marks it by_person.
 	switch {
 	case by == "controller":
 		payload["status_rights"] = true
 		payload["status_role"] = "controller"
 	case by == "daemon" && changed == "status":
 		payload["status_rights"] = true
+	case by == "person-token":
+		payload["by_person"] = true
 	}
 	if changed != "" {
 		payload["changed"] = []string{changed}
@@ -624,7 +629,8 @@ func TestABootListingsRequestNamesThePersonWhoseTodoTheLogShows(t *testing.T) {
 // A person's backlog that the boot listing shows on a closed child whose merge the record cannot
 // prove confirms that the work never merged (workflow's closedHistoryMove), as the backlog's own
 // event would: the listing names the person whose status change the issue's event log shows
-// (listedWrite). A session's backlog names nobody and confirms nothing.
+// (listedWrite), and takes a person's backlog through a person-scoped token, which names the
+// token's session, as a person's. A session's backlog names nobody and confirms nothing.
 func TestABootListingsPersonsBacklogConfirmsNeverMergedWork(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -632,6 +638,7 @@ func TestABootListingsPersonsBacklogConfirmsNeverMergedWork(t *testing.T) {
 		confirmed bool
 	}{
 		{name: "a person's backlog", by: "person", confirmed: true},
+		{name: "a person's backlog through a person-scoped token", by: "person-token", confirmed: true},
 		{name: "a session's backlog", by: "session"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

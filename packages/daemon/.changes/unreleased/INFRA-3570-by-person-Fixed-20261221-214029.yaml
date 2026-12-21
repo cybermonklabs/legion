@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  A person's write with a person-scoped token (a broker token or a personal token), whose Dispatch
+  event names a session, is now a person's write. A todo on a started child starts the child's next
+  run, where the daemon kept the run as the managing architect's start signal. Its request for new
+  work names a person, and takes over a controller's or an architect's request that waits for its
+  merge read. A backlog on a closed child confirms that its work never merged. A lifecycle status
+  on a running root is not set back. An ancestor's retro ends a wait on its request at once, and a
+  set-back finished under it queues the wait's seed. The notice of a close, and the controller's
+  notice of a parked member's move, name a person. The daemon reads the event's `by_person`; an
+  event of an older Dispatch, which does not send it, is read as before.
+time: 2026-12-21T21:40:29Z
+custom:
+  Issue: INFRA-3570

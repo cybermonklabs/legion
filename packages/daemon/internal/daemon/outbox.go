@@ -2243,8 +2243,9 @@ func (r *outbox) finishUnwrittenReading(ctx context.Context, row record.OutboxRo
 
 // finishUnwritten finishes row, a set-back that writes nothing, where events, the issue's Dispatch
 // events after the write it undoes, end on a person's move to an accepted status: the newest event
-// of them that changed the status (intake.NewestStatusChangeTo) is a user's, neither a session's
-// nor the daemon's, to a status record.AcceptedStatus takes. In that one transaction it deletes the
+// of them that changed the status (intake.NewestStatusChangeTo) is a person's
+// (intake.StatusChange.ByPerson), neither a session's nor the daemon's, to a status
+// record.AcceptedStatus takes. In that one transaction it deletes the
 // row under the lease this run holds (record.Store.FinishLeasedOutbox) and queues the pending-basis
 // seed of each step waiting on the issue (queueWaitingSeeds), so the seed reads Dispatch again;
 // settle's finish that follows finds the row finished and deletes nothing. Such a move's event may
@@ -2274,7 +2275,7 @@ func (r *outbox) finishUnwritten(ctx context.Context, row record.OutboxRow, even
 			"row", row.ID, "issue", row.Issue, "error", err)
 		return nil
 	}
-	if change == nil || !change.Actor.Person() || !record.AcceptedStatus(change.Status) {
+	if change == nil || !change.ByPerson() || !record.AcceptedStatus(change.Status) {
 		return nil
 	}
 	var deleted bool

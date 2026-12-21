@@ -144,14 +144,21 @@ func TestAParkedTreesMemberAPersonMovesUnderALiveTreeJoinsItWithTheRecordsBeneat
 	}
 }
 
+// TestParkedMemberPlacementRecognizesASessionAndCatchesUpAfterRestart: the controller's notice of a
+// parked member's move names who moved it. A session's request asks the controller to decide on
+// the paused work. A person's move through a person-scoped token, whose event names the token's
+// session and carries by_person, is a person's, as the operator's is above. A move whose event the
+// stream lost names no mover.
 func TestParkedMemberPlacementRecognizesASessionAndCatchesUpAfterRestart(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, want string
-		missed     bool
+		name, want, then string
+		byPerson, missed bool
 	}{
-		{name: "session request", want: "Session architect-session requested the move"},
-		{name: "lost stream delivery", want: "Dispatch did not identify the mover", missed: true},
+		{name: "session request", want: "Session architect-session requested the move", then: "Decide whether to resume"},
+		{name: "person through a person-scoped token", want: "A person moved it through session architect-session",
+			then: "Set paused issues to todo separately", byPerson: true},
+		{name: "lost stream delivery", want: "Dispatch did not identify the mover", then: "Decide whether to resume", missed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newBusRig(t)
@@ -176,6 +183,9 @@ func TestParkedMemberPlacementRecognizesASessionAndCatchesUpAfterRestart(t *test
 				})
 			} else {
 				move := parentLinkEvent(r, member, live, "backlog", "session", "architect-session")
+				if tc.byPerson {
+					move = move.with(map[string]any{"by_person": true})
+				}
 				r.store(move)
 				r.handled(r.publish(move))
 				r.waitProcessed(move.ID)
@@ -183,7 +193,7 @@ func TestParkedMemberPlacementRecognizesASessionAndCatchesUpAfterRestart(t *test
 			if got := r.recorded(member); got.Tree != live || got.Generation != 1 || got.Status != "backlog" {
 				t.Fatalf("the parent link left %s at %+v, want it parked in %s at its original generation", member, got, live)
 			}
-			if notice := placementNotice(t, r, member); !strings.Contains(notice, tc.want) || !strings.Contains(notice, "Decide whether to resume") {
+			if notice := placementNotice(t, r, member); !strings.Contains(notice, tc.want) || !strings.Contains(notice, tc.then) {
 				t.Fatalf("the controller did not receive the %s notice: %s", tc.name, notice)
 			}
 		})

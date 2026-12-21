@@ -36,23 +36,26 @@ const (
 )
 
 // Who wrote a lifecycle status on a running root decides whether it takes the tree out of the
-// workflow. A person's move does: a user actor, and the daemon's own write, which decode passes with
-// no session (TestDecodeDispatchIssueNamesASessionActor). A session holding a claim in the tree is an
-// agent, never a human move, since a phase ends only by its completion and an issue only by its
-// merge; here the implementer closes its own issue while it awaits its merge instead of leaving
-// that to the merge. The workflow does not react (no linger, the tree still running, the phase
-// unchanged) and the daemon re-asserts its own status through the outbox. Any other session —
-// another tree's agent, or one outside Legion that took the issue for its own — cannot end or park
-// the tree either: the daemon re-asserts its status, and the tree's architect is told who wrote what.
+// workflow. A person's move does: a user actor, a person writing with a person-scoped token, whose
+// event names the token's session and carries by_person, and the daemon's own write, which
+// decode passes with no session (TestDecodeDispatchIssueNamesASessionActor). A session holding a
+// claim in the tree is an agent, never a human move, since a phase ends only by its completion and
+// an issue only by its merge; here the implementer closes its own issue while it awaits its merge
+// instead of leaving that to the merge. The workflow does not react (no linger, the tree still
+// running, the phase unchanged) and the daemon re-asserts its own status through the outbox. Any
+// other session — another tree's agent, or one outside Legion that took the issue for its own —
+// cannot end or park the tree either: the daemon re-asserts its status, and the tree's architect
+// is told who wrote what.
 // The tree's own architect is a session of the tree too. A root leaves the workflow only by the
 // architect's sign-off or close_root, so its done or backlog on its own root is set back as well.
 func TestWhoseStatusWriteTakesARunningRootOutOfTheWorkflow(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name    string
-		actor   string
-		status  string
-		outcome statusWriteOutcome
+		name     string
+		actor    string
+		byPerson bool
+		status   string
+		outcome  statusWriteOutcome
 	}{
 		{name: "the tree's implementer closes it", actor: "ses-impl", status: "done", outcome: setBack},
 		{name: "the tree's architect closes it", actor: "ses-arch", status: "done", outcome: setBack},
@@ -64,6 +67,8 @@ func TestWhoseStatusWriteTakesARunningRootOutOfTheWorkflow(t *testing.T) {
 		{name: "a person closes it", actor: "", status: "done", outcome: takesTheTreeOut},
 		{name: "a person parks it", actor: "", status: "backlog", outcome: takesTheTreeOut},
 		{name: "a person ices it", actor: "", status: "icebox", outcome: takesTheTreeOut},
+		{name: "a person closes it with a person-scoped token", actor: "ses-outsider", byPerson: true, status: "done", outcome: takesTheTreeOut},
+		{name: "a person parks it with a person-scoped token", actor: "ses-impl", byPerson: true, status: "backlog", outcome: takesTheTreeOut},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -94,7 +99,7 @@ func TestWhoseStatusWriteTakesARunningRootOutOfTheWorkflow(t *testing.T) {
 				}
 			})
 
-			apply(t, pool, admission, "written-by-"+tc.name, intake.DispatchIssue{Key: "LEGION-1", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: tc.status, Title: "LEGION-1", Rank: "A", ActorSession: tc.actor}, engine)
+			apply(t, pool, admission, "written-by-"+tc.name, intake.DispatchIssue{Key: "LEGION-1", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: tc.status, Title: "LEGION-1", Rank: "A", ActorSession: tc.actor, PersonScoped: tc.byPerson}, engine)
 			got := issue(t, pool, "LEGION-1")
 			var reasserted int
 			var told []record.Notice

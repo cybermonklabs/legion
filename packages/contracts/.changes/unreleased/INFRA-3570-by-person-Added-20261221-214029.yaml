@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  WrittenIssueEventPayloadSchema accepts the optional by_person on an issue event whose create or
+  write a credential holding the person scope made. Older events and other writes omit it. The bus
+  reader ignores it.
+time: 2026-12-21T21:40:29Z
+custom:
+  Issue: INFRA-3570

@@ -2797,7 +2797,7 @@ func (w *workflowRuntime) prepareIssueOn(ctx context.Context, issue intake.Dispa
 
 func (w *workflowRuntime) takeChildTodoSource(ctx context.Context, fact, event *intake.DispatchIssue, at int64) error {
 	if event.Status == "todo" && event.StatusChanged && event.Seq == at {
-		fact.ActorSession, fact.PersonActor = event.ActorSession, event.PersonActor
+		fact.ActorSession, fact.PersonActor, fact.PersonScoped = event.ActorSession, event.PersonActor, event.PersonScoped
 		fact.StatusRights, fact.DaemonActor, fact.StatusSourced, fact.StatusSourceSeq = event.StatusRights, event.DaemonActor, true, event.Seq
 		fact.Requester = event.Requester
 		return nil

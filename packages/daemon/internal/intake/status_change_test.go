@@ -353,3 +353,59 @@ func TestStatusChangedAfterRefusesAnEventItCannotDecode(t *testing.T) {
 		t.Fatalf("statusChangedAfter error = %v, want one containing %q", err, want)
 	}
 }
+
+// A person who writes with a person-scoped bearer gets an event whose actor is a session, and
+// Dispatch marks a person's child status authorized as it marks the managing architect's, so only
+// the event's by_person tells the two apart. Read live (DecodeDispatchEvent) or from the
+// issue's log for a listing (StatusChangeOf, TakeStatusSource), the person's todo is no session's
+// (StatusSession): no architect's start signal, no unproven todo, and its sequence proves a move.
+// It keeps the session it came through and names no person, since Dispatch names none. The same
+// event without the field is the managing architect's where Dispatch authorized it, and an
+// unproven session's todo where it did not.
+func TestAPersonsStatusThroughABearerIsNoSessionsStatus(t *testing.T) {
+	t.Parallel()
+	const session = "ses-person-agent"
+	for _, tc := range []struct {
+		name                string
+		rights, byPerson    bool
+		architect, unproven bool
+		statusSession       string
+	}{
+		{name: "a person's authorized todo through a bearer", rights: true, byPerson: true},
+		{name: "a person's todo through a bearer outside the parent-status rule", byPerson: true},
+		{name: "the managing architect's authorized todo", rights: true, architect: true, statusSession: session},
+		{name: "a session's unauthorized todo", unproven: true, statusSession: session},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			payload := map[string]any{"key": "ACME-2", "status": "todo", "parent": "ACME-1", "changed": []string{"status"}, "resolved_repo": "acme/widgets"}
+			if tc.rights {
+				payload["status_rights"] = true
+			}
+			if tc.byPerson {
+				payload["by_person"] = true
+			}
+			raw, err := json.Marshal(map[string]any{"id": 9, "issue_key": "ACME-2", "seq": 9, "type": "issue.updated",
+				"actor": map[string]string{"kind": "session", "id": session}, "notify": true, "created_at": "2026-12-21T12:00:00Z", "payload": payload})
+			if err != nil {
+				t.Fatal(err)
+			}
+			change, err := StatusChangeOf(raw)
+			if err != nil || change.PersonScoped != tc.byPerson || change.ByPerson() != tc.byPerson {
+				t.Fatalf("the log's event reads %+v (%v), want PersonScoped and ByPerson %t", change, err, tc.byPerson)
+			}
+			listed := DispatchIssue{Key: "ACME-2", Seq: 12, Status: "todo", Parent: "ACME-1"}
+			listed.TakeStatusSource(change)
+			if moved := listed.StatusMoveSeq == 9; moved != (tc.byPerson || tc.rights) {
+				t.Errorf("the listing takes the change with StatusMoveSeq %d, want a move proven: %t", listed.StatusMoveSeq, tc.byPerson || tc.rights)
+			}
+			for read, fact := range map[string]DispatchIssue{"the live event": decodeIssueEvent(t, raw), "the listing": listed} {
+				if fact.PersonScoped != tc.byPerson || fact.StatusSession() != tc.statusSession || fact.ArchitectStatus() != tc.architect ||
+					fact.UnprovenChildTodo() != tc.unproven || fact.ActorSession != session || fact.PersonActor != "" {
+					t.Errorf("%s reads PersonScoped %t, StatusSession %q, ArchitectStatus %t, UnprovenChildTodo %t, ActorSession %q, PersonActor %q; want %t, %q, %t, %t, %q, none",
+						read, fact.PersonScoped, fact.StatusSession(), fact.ArchitectStatus(), fact.UnprovenChildTodo(), fact.ActorSession, fact.PersonActor,
+						tc.byPerson, tc.statusSession, tc.architect, tc.unproven, session)
+				}
+			}
+		})
+	}
+}

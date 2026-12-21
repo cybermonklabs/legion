@@ -77,6 +77,12 @@ type DispatchIssue struct {
 	// StatusRights is Dispatch's proof that it authorized the status change of this fact's actor.
 	// Dispatch marks only a status change, and only in a project its parent-status rule lists.
 	StatusRights bool
+	// PersonScoped is Dispatch's word that a person made the event of this fact: the writer's
+	// credential held the person scope (`by_person`). A bearer records its actor as a session even
+	// when a person writes with it, and Dispatch marks a person's child status (StatusRights) as it
+	// marks the managing architect's, so ActorSession and StatusRights alone cannot tell the two
+	// apart (StatusSession).
+	PersonScoped bool
 	// StatusSourced says the actor fields were taken from the status change the issue's log shows
 	// at the fact (TakeStatusSource), as a listing's or a view's preparation takes them. With
 	// StatusChanged, it tells a fact whose actor set the status it shows from an edit's.
@@ -96,13 +102,14 @@ type DispatchIssue struct {
 	DaemonActor bool
 	// PersonActor is the person who asked for the state the event shows: a Dispatch user actor's
 	// nonempty id as decoded, or the name a route's own write through the operator's grant gives
-	// (api's recordOwnStatusWrite). A later request of either takes over a request that waits for
-	// its merge read (workflow's pendingRequestEvent). It is empty for a session, for Dispatch's own
-	// system actor, for an event naming no actor, for a view, and for a listing whose issue's event
-	// log shows no person's status change; a listing whose log shows a person's newest status change
-	// carries that person (the daemon's reconcileListing). A Dispatch user's own event is
-	// DispatchUser: a confirmation that work never merged and the asker of a request need that,
-	// never PersonActor alone.
+	// (api's recordOwnStatusWrite). A later request of either, or of a person through a bearer
+	// (PersonsOwnStatus), takes over a request that waits for its merge read (workflow's
+	// pendingRequestEvent). It is empty for a session, for a person writing through a bearer, for
+	// Dispatch's own system actor, for an event naming no actor, for a view, and for a listing whose
+	// issue's event log shows no person's status change; a listing whose log shows a person's newest
+	// status change carries that person (the daemon's reconcileListing). A Dispatch user's own event
+	// is DispatchUser, which the asker of a request needs, and a confirmation that work never merged
+	// needs a person's own event (PersonsOwnStatus), never PersonActor alone.
 	PersonActor string
 	// WriteID is the UUID of the marked status write that made the event: the `write_id` that
 	// Dispatch's POST /api/v2/issues/{key}/status-writes stores on the issue of its own event and
@@ -345,13 +352,21 @@ func (i DispatchIssue) LabelSetByPerson() bool {
 
 // DispatchUser is the Dispatch user whose own event wrote the state (PersonActor), and empty for
 // the daemon's own write (DaemonActor), whose PersonActor the operator's grant gives and no
-// Dispatch user wrote. Only a Dispatch user's own event confirms that work never merged, names the
-// asker of a request, and is the person of a done that ends a request.
+// Dispatch user wrote. Only a Dispatch user's own event names the asker of a request and the person
+// of a done that ends a request.
 func (i DispatchIssue) DispatchUser() string {
 	if i.DaemonActor {
 		return ""
 	}
 	return i.PersonActor
+}
+
+// PersonsOwnStatus says a person's own event wrote the status the fact shows: a Dispatch user's
+// (DispatchUser), or a person's through a bearer (PersonScoped), whose event names no person.
+// Either confirms that work never merged and is a person's later request; the daemon's own write
+// is neither.
+func (i DispatchIssue) PersonsOwnStatus() bool {
+	return i.DispatchUser() != "" || i.PersonScoped && !i.DaemonActor
 }
 
 // ObservedIssue is issue as Dispatch's row of it shows it now (dispatch.Client.IssueRow), as an

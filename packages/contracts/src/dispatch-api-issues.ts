@@ -252,6 +252,11 @@ export const issueEventChangesFields = {
   /** Present only on a close whose writer's credential held the person scope: a person's close
    *  that the proven daemon's undo keeps, though a bearer records its actor as a session. */
   closed_by_person: z.literal(true).optional(),
+  /** Present only on the event of a create or a write whose writer's credential held the person
+   *  scope: a person's write, which the proven daemon takes as a person's though a bearer records
+   *  its actor as a session and Dispatch marks a person's child status as it marks the managing
+   *  architect's. */
+  by_person: z.literal(true).optional(),
   /** Revision of this issue's delivery-rank inputs at the event. */
   rank_revision: z.number().int().nonnegative().optional(),
   /** The board move that rewrote this issue's rank without changing its place. */

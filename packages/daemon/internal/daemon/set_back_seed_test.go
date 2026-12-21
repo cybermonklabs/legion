@@ -176,6 +176,36 @@ func (w *setBackWorld) showThrough(cut walkEvent) {
 		Labels: []string{dispatch.LegionLabel}, HandedOver: true}
 }
 
+// showThroughBearer is showThrough with cut made by a person through a person-scoped token: the
+// event of cut names the token's session and carries by_person, as Dispatch writes it.
+func (w *setBackWorld) showThroughBearer(cut walkEvent) {
+	w.t.Helper()
+	w.showThrough(cut)
+	rewritten := 0
+	for i, raw := range w.rig.client.eventLog {
+		var event map[string]any
+		if err := json.Unmarshal(raw, &event); err != nil {
+			w.t.Fatalf("decode an event of the captured walk: %v", err)
+		}
+		payload, _ := event["payload"].(map[string]any)
+		seq, _ := event["seq"].(float64)
+		typ, _ := event["type"].(string)
+		if int64(seq) != cut.seq || payload == nil || !strings.HasPrefix(typ, "issue.") {
+			continue
+		}
+		event["actor"], payload["by_person"] = map[string]string{"kind": "session", "id": "ses-persons-token"}, true
+		encoded, err := json.Marshal(event)
+		if err != nil {
+			w.t.Fatal(err)
+		}
+		w.rig.client.eventLog[i] = encoded
+		rewritten++
+	}
+	if rewritten != 1 {
+		w.t.Fatalf("the captured walk holds %d issue events at seq %d, want one to write as the person's through a token", rewritten, cut.seq)
+	}
+}
+
 // setBackRow is the id of the ancestor's set-back still in the outbox, 0 for none.
 func (w *setBackWorld) setBackRow() int64 {
 	w.t.Helper()
@@ -307,8 +337,10 @@ func (d *movedOnWrite) SetStatusAt(_ context.Context, _ dispatch.Issue, status s
 //
 // The person's done that lands between the row's read and its write, which Dispatch refuses
 // ISSUE_CHANGED, finishes the row on the read that follows, at a third status, and queues the seed
-// the same way, whose read of the request's close names the person who closed it. A row dropped
-// while the run holds it finishes nothing and queues nothing.
+// the same way, whose read of the request's close names the person who closed it. A person's retro
+// through a person-scoped token, whose event names the token's session, is a person's move and
+// queues the seed the same way. A row dropped while the run holds it finishes nothing and queues
+// nothing.
 func TestASetBackFinishedWithoutWritingQueuesTheWaitingSeeds(t *testing.T) {
 	t.Parallel()
 	t.Run("the person's retro", func(t *testing.T) {
@@ -348,6 +380,22 @@ func TestASetBackFinishedWithoutWritingQueuesTheWaitingSeeds(t *testing.T) {
 		}
 		if !strings.Contains(line, "seeding=[]") {
 			t.Fatalf("the repair's run line = %q, want an empty seeding list", line)
+		}
+	})
+
+	t.Run("the person's retro through a person-scoped token", func(t *testing.T) {
+		t.Parallel()
+		w := newSetBackWorld(t)
+		w.showThroughBearer(w.moves.personsRetro)
+
+		w.drain(basisSeedAncestor, record.OutboxKindDispatchStatus)
+		w.wroteNothing()
+		if got := w.queuedSeeds(); got != 1 {
+			t.Fatalf("pending-basis seeds of %s after the set-back = %d, want 1: the newest change is a person's retro", basisSeedRoot, got)
+		}
+		w.drain(basisSeedRoot, record.OutboxKindPendingBasisSeed)
+		if gate := w.rig.gate(); gate.PendingOnBasis() {
+			t.Fatalf("the spec step after the seed = %#v, want its wait ended", gate)
 		}
 	})
 

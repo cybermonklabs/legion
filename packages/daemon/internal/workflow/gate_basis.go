@@ -1370,7 +1370,7 @@ func (e *Engine) readBasisOnCue(ctx context.Context, tx pgx.Tx, fact intake.Fact
 // write ahead of a fact since refused, whose write back and the set-back it retired can both come
 // before this edit's event reaches the daemon; the seed reads Dispatch instead.
 func (e *Engine) endPendingOnLeave(ctx context.Context, tx pgx.Tx, fact intake.DispatchIssue, gates []record.DesignGate) (bool, error) {
-	if fact.ActorSession != "" {
+	if fact.StatusSession() != "" {
 		return false, nil
 	}
 	shown, _, err := record.CopyAcceptance(ctx, e.store, tx, fact.Key)

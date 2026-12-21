@@ -364,6 +364,106 @@ func TestChildTodoRequiresTheCurrentManagingArchitectAndAnUnstartedUnpausedChild
 	})
 }
 
+// TestAnIssueWriteRecordsAPersonScopedWriter: the issue event of a write records by_person where
+// the writer's credential holds the person scope: a browser sign-in, a personal token holding
+// person and a broker token scoped to a person, the two bearers of which record their actor as a
+// session. A status move, a parent move and a create record it alike. A credential without that
+// scope records none, nor does the reopen that Dispatch's parent-status rule writes above a child
+// a person reopens. So a person's todo on a Legion child, which Dispatch authorizes as it
+// authorizes the managing architect's, is told apart from the architect's by this field alone.
+func TestAnIssueWriteRecordsAPersonScopedWriter(t *testing.T) {
+	t.Parallel()
+	rig := childStatusRig(t)
+	type writeEvent struct {
+		kind, actorKind, actorID string
+		byPerson, rights         bool
+	}
+	newest := func(t *testing.T, key string) writeEvent {
+		t.Helper()
+		var event writeEvent
+		if err := rig.database.Pool.QueryRow(t.Context(), `select type, actor->>'kind', actor->>'id',
+			coalesce(payload->'by_person' = 'true'::jsonb, false), coalesce(payload->'status_rights' = 'true'::jsonb, false)
+			from events where issue_key = $1 and type in ('issue.created', 'issue.updated', 'issue.closed')
+			order by seq desc limit 1`, key).Scan(&event.kind, &event.actorKind, &event.actorID, &event.byPerson, &event.rights); err != nil {
+			t.Fatalf("read %s's newest issue event: %v", key, err)
+		}
+		return event
+	}
+	holdsPerson := map[string]bool{legionBrowserSignIn: true, "a personal token holding person": true, legionPersonScopedToken: true}
+	for _, credential := range rig.credentials {
+		if credential.verdict == legionRefusedFirst {
+			continue
+		}
+		t.Run(credential.name, func(t *testing.T) {
+			key, parent := rig.issue(t, nil, "", ""), rig.issue(t, nil, "", "")
+			for _, write := range []struct {
+				name string
+				body map[string]any
+			}{
+				{"moves an issue to todo", map[string]any{"status": "todo"}},
+				{"moves an issue under a parent", map[string]any{"parent": parent}},
+			} {
+				requireTaken(t, credential.name+" "+write.name, credential.send(t, http.MethodPatch, "/api/v1/issues/"+key, write.body), http.StatusOK)
+				if got := newest(t, key); got.kind != "issue.updated" || got.byPerson != holdsPerson[credential.name] {
+					t.Errorf("%s %s: %s is an %s by %s:%s recording by_person %t, want issue.updated recording %t",
+						credential.name, write.name, key, got.kind, got.actorKind, got.actorID, got.byPerson, holdsPerson[credential.name])
+				}
+			}
+		})
+	}
+
+	t.Run("a create", func(t *testing.T) {
+		for _, name := range []string{legionPersonScopedToken, legionSharedToken} {
+			created := rig.credential(t, name).send(t, http.MethodPost, "/api/v1/issues",
+				map[string]any{"project": brokerTestProject, "title": rig.title(), "force": true})
+			if created.Code != http.StatusCreated {
+				t.Fatalf("%s creates an issue: status=%d body=%s", name, created.Code, created.Body.String())
+			}
+			key := decodeBody[model.Issue](t, created).Key
+			if got := newest(t, key); got.kind != "issue.created" || got.byPerson != holdsPerson[name] {
+				t.Errorf("the create of %s by %s is %+v, want issue.created recording by_person %t", key, name, got, holdsPerson[name])
+			}
+		}
+	})
+
+	t.Run("a person's todo on a Legion child against the managing architect's", func(t *testing.T) {
+		root := rig.issue(t, []string{"legion"}, "", "in_progress")
+		rig.publishRoles(t, root, architectOf(childStatusArchitect))
+		for _, writer := range []struct {
+			as       legionCredential
+			byPerson bool
+		}{
+			{rig.provenSession(t, childStatusArchitect), false},
+			{rig.credential(t, legionPersonScopedToken), true},
+			{rig.credential(t, "a personal token holding person"), true},
+		} {
+			child := rig.issue(t, nil, root, "triage")
+			requireTaken(t, writer.as.name+" sets the child todo", writer.as.send(t, http.MethodPatch, "/api/v1/issues/"+child,
+				map[string]any{"status": "todo"}), http.StatusOK)
+			if got := newest(t, child); got.actorKind != "session" || !got.rights || got.byPerson != writer.byPerson {
+				t.Errorf("the todo of %s on %s is %+v; want a session's authorized todo recording by_person %t", writer.as.name, child, got, writer.byPerson)
+			}
+		}
+	})
+
+	t.Run("the reopen above a child a person reopens", func(t *testing.T) {
+		parent := rig.issue(t, nil, "", "in_progress")
+		child := rig.issue(t, nil, parent, "in_progress")
+		setChildStatusAsPerson(t, rig, child, "done")
+		setChildStatusAsPerson(t, rig, parent, "done")
+		requireTaken(t, "a person's token reopens the child", rig.credential(t, legionPersonScopedToken).send(t, http.MethodPatch, "/api/v1/issues/"+child,
+			map[string]any{"status": "todo"}), http.StatusOK)
+		if got := newest(t, child); !got.byPerson {
+			t.Errorf("the person's reopen of %s records no by_person: %+v", child, got)
+		}
+		(ruleRig{database: rig.database}).requireIssue(t, parent, "in_progress", "")
+		if got := newest(t, parent); got.actorKind != parentStatusRuleActor.Kind || got.actorID != parentStatusRuleActor.ID || got.byPerson {
+			t.Errorf("the reopen of %s above %s is %+v; want Dispatch's system actor %s:%s and no by_person",
+				parent, child, got, parentStatusRuleActor.Kind, parentStatusRuleActor.ID)
+		}
+	})
+}
+
 func TestOnlyAPersonOrTheControllerRemovesTheLegionLabel(t *testing.T) {
 	t.Parallel()
 	rig := childStatusRig(t)

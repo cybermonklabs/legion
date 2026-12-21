@@ -43,8 +43,10 @@ func closedChild(t *testing.T, rig *waitRig, merged bool) {
 
 // todoBy is the child's move to todo at seq, as Dispatch's event names who wrote it: "controller"
 // the session Dispatch names the project's controller, and "architect" another session, each of
-// whose status changes Dispatch authorized; "person" a Dispatch user; and "session" a session whose
-// change Dispatch did not mark.
+// whose status changes Dispatch authorized; "person" a Dispatch user; "person through a bearer" a
+// person writing with a person-scoped token, whose event names the token's session, carries
+// by_person and is authorized as the architect's is; and "session" a session whose change
+// Dispatch did not mark.
 func todoBy(who string, seq int64) intake.DispatchIssue {
 	fact := intake.DispatchIssue{Key: waitChild, Seq: seq, Type: "issue.updated", Status: "todo", Title: waitChild, Parent: waitRoot,
 		Rank: "V", ResolvedRepo: waitRepo, ClaimKnown: true}
@@ -55,6 +57,8 @@ func todoBy(who string, seq int64) intake.DispatchIssue {
 		fact.ActorSession, fact.StatusRights, fact.StatusChanged = "session-architect", true, true
 	case "person":
 		fact.PersonActor = "a-person"
+	case "person through a bearer":
+		fact.ActorSession, fact.StatusRights, fact.PersonScoped, fact.StatusChanged = "ses-persons-token", true, true, true
 	case "session":
 		fact.ActorSession = "ses-elsewhere"
 	}
@@ -198,14 +202,14 @@ func TestAPendingRequestSurvivesItsUnreadMergeRead(t *testing.T) {
 		rig.changeFor(waitChild, claim.RoleController, read.Request)
 	})
 
-	for _, who := range []string{"person", "architect"} {
+	for _, who := range []string{"person", "architect", "person through a bearer"} {
 		t.Run("a request of "+who+" keeps its asker and its text through the read", func(t *testing.T) {
 			t.Parallel()
 			rig := newWaitRig(t, "")
 			closedChild(t, rig, false)
 			rig.fact(todoBy(who, 2))
-			asker := map[string]claim.Role{"person": record.RequesterPerson, "architect": claim.RoleArchitect}[who]
-			person := map[string]string{"person": "a-person", "architect": ""}[who]
+			asker := map[string]claim.Role{"person": record.RequesterPerson, "architect": claim.RoleArchitect, "person through a bearer": record.RequesterPerson}[who]
+			person := map[string]string{"person": "a-person"}[who]
 			read := rig.waitsOn(waitChild, asker)
 			if read.Person != person {
 				t.Fatalf("the merge read of %s's request names the person %q, want %q", who, read.Person, person)
@@ -262,6 +266,20 @@ func TestAPendingRequestSurvivesItsUnreadMergeRead(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("a person's later request through a person-scoped token replaces the controller's", func(t *testing.T) {
+		t.Parallel()
+		rig := newWaitRig(t, "")
+		closedChild(t, rig, false)
+		rig.fact(todoBy("controller", 2))
+		controller := rig.waitsOn(waitChild, claim.RoleController)
+		rig.fact(listedAt(todoBy("person through a bearer", 3)))
+		person := rig.waitsOn(waitChild, record.RequesterPerson)
+		if person.Request == controller.Request || person.Person != "" {
+			t.Fatalf("the pending request after the person's through a token = %q of %q, want a new text of no named person over the controller's %q",
+				person.Request, person.Person, controller.Request)
+		}
+	})
 
 	t.Run("a later request of the controller or an architect, and a session's event, change neither person nor text", func(t *testing.T) {
 		t.Parallel()
