@@ -64,6 +64,27 @@ func TestLean_wrapped_ask_outside_bound(t *testing.T) {
 	witnesses.Check(t, "Daemon.Witness.wrapped_ask_outside_bound")
 }
 
+var technicalReads = leanlink.NewTheorems("../../lean", "Cores.Daemon.TableTechnicalRead",
+	"Daemon.technical_read_opens",
+	"Daemon.technical_read_retries",
+	"Daemon.technical_read_never_escalates",
+	"Daemon.technical_read_work_point",
+	"Daemon.technical_read_routes_before_retry",
+	"Daemon.technical_read_retry_keeps_normal",
+	"Daemon.normal_retry_points_step",
+	"Daemon.normal_retry_points_reachable",
+	"Daemon.TechnicalReadWitness.fabricated_retry_point_is_excluded",
+	"Daemon.TechnicalReadWitness.standalone_unknown_kind_is_normal",
+	"Daemon.TechnicalReadWitness.held_review_retries_same_episode",
+	"Daemon.TechnicalReadWitness.resumed_review_expires_same_episode",
+	"Daemon.TechnicalReadWitness.retry_request_dropped_plant")
+
+func TestLean_TechnicalReadTable(t *testing.T) {
+	for _, name := range technicalReads.Names {
+		t.Run(name, func(t *testing.T) { technicalReads.Check(t, name) })
+	}
+}
+
 // faultChecks are the planted faults: each module holds a faulted step and the theorem that refutes
 // one of the copy's theorems for it by a concrete sequence.
 var faultChecks = map[string]*leanlink.Theorems{}

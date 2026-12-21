@@ -349,6 +349,23 @@ func TestLean_Witnesses_MergeStateAnswer_change_asks_no_read(t *testing.T) {
 	mergeStateAnswer.Check(t, "Workflow.Witnesses.MergeStateAnswer.change_asks_no_read")
 }
 
+var technicalRead = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.TechnicalRead",
+	"Workflow.Witnesses.TechnicalRead.reopens_from_before_row",
+	"Workflow.Witnesses.TechnicalRead.synchronizes_from_before_row",
+	"Workflow.Witnesses.TechnicalRead.settled_head_not_yet_recorded",
+	"Workflow.Witnesses.TechnicalRead.joined_review_lead_does_not_stand",
+	"Workflow.Witnesses.TechnicalRead.merge_wait_marks_follow_the_deciding_head",
+	"Workflow.Witnesses.TechnicalRead.after_write_snapshot_plant",
+	"Workflow.Witnesses.TechnicalRead.missing_join_flag_plant",
+	"Workflow.Witnesses.TechnicalRead.cause_empty_reconciliation_plant",
+	"Workflow.Witnesses.TechnicalRead.read_before_open_plant")
+
+func TestLean_TechnicalReadWorkflow(t *testing.T) {
+	for _, name := range technicalRead.Names {
+		t.Run(name, func(t *testing.T) { technicalRead.Check(t, name) })
+	}
+}
+
 var readOnAnswer = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ReadOnAnswer",
 	"Workflow.Faults.ReadOnAnswer.copy_asks_none",
 	"Workflow.Faults.ReadOnAnswer.fires",

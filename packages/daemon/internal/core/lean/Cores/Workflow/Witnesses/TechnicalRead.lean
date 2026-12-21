@@ -55,5 +55,78 @@ theorem merge_wait_marks_follow_the_deciding_head :
     same.toldHead = "h2" ∧ same.toldState = "blocked" ∧ same.told = kept.told ∧
     newer.toldHead = "" ∧ newer.toldState = "" ∧ newer.told = [] ∧ newer.stuck = kept.stuck := by
   decide +kernel
+private def usingPostWriteRow (s : State) (p : PullRequestEvent) : Bool :=
+  readPullRequestMergeState { s with pullRequestBefore := ⟨p.pullRequest.head, p.pullRequest.state⟩ } 200 p
+
+/-- The after-write plant suppresses both reads; a same-head synchronization remains quiet. -/
+theorem after_write_snapshot_plant :
+    let reopening := observed CauseOpened "h2"
+    let changing := observed CauseSynchronized "h2"
+    let closed := { before with pullRequestBefore := ⟨"h2", "closed"⟩ }
+    let oldHead := { before with pullRequestBefore := ⟨"h1", "open"⟩ }
+    let sameHead := { before with pullRequestBefore := ⟨"h2", "open"⟩ }
+    readPullRequestMergeState closed 200 reopening ≠ usingPostWriteRow closed reopening ∧
+    readPullRequestMergeState oldHead 200 changing ≠ usingPostWriteRow oldHead changing ∧
+    readPullRequestMergeState sameHead 200 changing = usingPostWriteRow sameHead changing := by
+  decide +kernel
+
+private def withoutJoinFlag (t : Task) : Bool :=
+  roundStands { t with line := t.line.map fun s => { s with together := false } }
+
+/-- Omitting the join flag admits the joined lead and leaves the serial control unchanged. -/
+theorem missing_join_flag_plant :
+    let joined := { serial with line := serial.line.set 1 { serial.line.getD 1 default with together := true } }
+    roundStands joined ≠ withoutJoinFlag joined ∧ roundStands serial = withoutJoinFlag serial := by
+  decide +kernel
+
+
+private def plainFact : Event :=
+  NewPullRequest 200 { (observed "" "h2") with task := "gone" }
+
+private def orphan : WorkPoint := ⟨ObligationTechnicalRead, "LEG-7/gone/1/technical-read", 7⟩
+
+private def orphaned : State := { before with issue := "LEG-7", technicalReads := [orphan] }
+
+/-- The implementing gate has nothing to do for a gone task, but the composed table still has its
+work-only episode. Skipping reconciliation strands it. The no-wait control is unchanged. -/
+theorem cause_empty_reconciliation_plant :
+    let good := step orphaned plainFact
+    let mutant := stepEvent orphaned plainFact
+    good.1.technicalReads = [] ∧ good.2.map (·.moot.episode) = [7] ∧
+    mutant.1.technicalReads = [orphan] ∧ mutant.2 = [] ∧
+    step before plainFact = stepEvent before plainFact := by
+  decide +kernel
+
+private def reporting : State :=
+  { before with issue := "LEG-7", tree := "LEG-7", owner := "LEG-7/architect", generation := 3,
+    pullRequest := { pr with mergeState := MergeStateClean, conflictingHead := "h2" },
+    tasks := [{ serial with id := "a", «at» := 2, line :=
+      [{ (default : LineStep) with phase := Implementing, role := Implementer, implements := true },
+       { (default : LineStep) with phase := Reviewing, role := Reviewer, claim := "LEG-7/reviewer" },
+       { (default : LineStep) with phase := Merging, role := Merger }] }],
+    runs := [{ (default : Run) with task := "a", place := 2, role := Reviewer,
+      claim := "LEG-7/reviewer", entry := 1, given := true }] }
+
+private def reportAtConflict : Event :=
+  NewReport 200 { (default : Report) with key := "reviewer-1", claim := "LEG-7/reviewer",
+    task := "a", role := Reviewer, generation := 3, serving := 3, entry := 1, commit := "h2",
+    body := "{}", record := "rec", version := 1, session := "s" }
+
+private def readBeforeOpen (effects : List Effect) : List Effect :=
+  match effects with
+  | first :: second :: rest =>
+    if first.kind == EffectOpen && second.kind == EffectReadMergeState then second :: first :: rest else effects
+  | _ => effects
+
+/-- The emitted open establishes the exact episode before its read can be performed. Reversing
+them changes the output; a report without a conflict is unchanged by the plant. -/
+theorem read_before_open_plant :
+    let out := step reporting reportAtConflict
+    let quiet := (step { reporting with pullRequest := pr } reportAtConflict).2
+    out.2.map (·.kind) = [EffectOpen, EffectReadMergeState] ∧
+    out.2.map (·.kind) ≠ (readBeforeOpen out.2).map (·.kind) ∧
+    (out.1.rows.headD default).decision.deferred.episode = (out.2.headD default).id ∧
+    quiet = readBeforeOpen quiet := by
+  decide +kernel
 
 end Workflow.Witnesses.TechnicalRead
