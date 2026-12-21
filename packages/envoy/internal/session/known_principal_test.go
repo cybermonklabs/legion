@@ -304,12 +304,14 @@ func (writesRefused) Update(string, []byte, uint64) (uint64, error) {
 }
 
 // behindCopy writes sessionID's record naming bucketPrincipal, recorded, to known's bucket past
-// the store, as another listener's registration writes it, and holds known's copy of the record
-// at copyPrincipal behind a fence above that write, as a copy whose watcher has not applied it
-// holds it. It answers the revision the bucket stored the record at.
+// the store, as another listener's registration of this build writes it (its projects, none,
+// recorded under that principal), and holds known's copy of the record at copyPrincipal behind a
+// fence above that write, as a copy whose watcher has not applied it holds it. It answers the
+// revision the bucket stored the record at.
 func behindCopy(t *testing.T, known *KnownSessions, sessionID string, topics []string, lastSeen int64, bucketPrincipal, copyPrincipal string) uint64 {
 	t.Helper()
-	value, err := json.Marshal(KnownSession{SessionID: sessionID, Topics: topics, LastSeen: lastSeen, Principal: bucketPrincipal, PrincipalRecorded: true})
+	value, err := json.Marshal(KnownSession{SessionID: sessionID, Topics: topics, LastSeen: lastSeen, Principal: bucketPrincipal, PrincipalRecorded: true,
+		Scope: NewKnownScope(bucketPrincipal, nil)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -320,7 +322,8 @@ func behindCopy(t *testing.T, known *KnownSessions, sessionID string, topics []s
 	}
 	_, epoch := watcher.Handle()
 	known.mu.Lock()
-	known.records.Put(watcher, epoch, sessionID, newKnownRow(KnownSession{SessionID: sessionID, Topics: topics, LastSeen: lastSeen, Principal: copyPrincipal, PrincipalRecorded: true}, kvchunk.Layout{}), revision+1000)
+	known.records.Put(watcher, epoch, sessionID, newKnownRow(KnownSession{SessionID: sessionID, Topics: topics, LastSeen: lastSeen, Principal: copyPrincipal, PrincipalRecorded: true,
+		Scope: NewKnownScope(copyPrincipal, nil)}, kvchunk.Layout{}), revision+1000)
 	known.mu.Unlock()
 	if held, _ := known.Get(sessionID); held.Principal != copyPrincipal {
 		t.Fatalf("the copy holds %q; the test needs it at %q", held.Principal, copyPrincipal)
