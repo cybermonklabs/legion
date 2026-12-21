@@ -1161,15 +1161,18 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 
 // boundLeftBetween says why the statement at position at of seen, a search of the present's capped
 // count or page statement, was not bounded by what the bound had left after the statement before
-// it at from, which from names, on the same backend, and is empty when it was: one `set local
-// statement_timeout` between the two, below SearchStatementBound. The count is held to what the
-// bm25 read left (readBM25), and the page statement to what the count left (countBM25), so the
-// read, the count and the page statement together run within the one bound. from is -1 where no
-// such statement ran before this one: every search of the present runs its read, then its count,
-// before its page statement, which takes both answers as its arguments, so a statement with none
-// before it is refused. Each setting is the bound less the time spent, in whole milliseconds
+// it at from, which from names, on the same backend, and is empty when it was: a `set local
+// statement_timeout` between the two, below SearchStatementBound, and any later one between them
+// no longer than the one before it. The count is held to what the bm25 read left (readBM25), and
+// the page statement to what the count left (countBM25) and, where the search then waited for its
+// query embedding, to what the wait left (runMeaningSearch), so the read, the count, the wait and
+// the page statement together run within the one bound. from is -1 where no such statement ran
+// before this one: every search of the present runs its read, then its count, before its page
+// statement, which takes both answers as its arguments, so a statement with none before it is
+// refused. Each setting is the bound less the time spent, in whole milliseconds
 // (store.StatementTimeoutSetting), and the statement before took time, so it is at most the bound
-// less 1 ms: a setting of the whole bound is a fresh bound, which leaves that time unpaid.
+// less 1 ms: a setting of the whole bound is a fresh bound, which leaves that time unpaid, and a
+// later setting longer than the one before it gives back time already spent.
 func boundLeftBetween(seen []backendStatement, fromAt, at int, from string) string {
 	const prefix = "set local statement_timeout = "
 	if fromAt < 0 {
@@ -1191,21 +1194,26 @@ func boundLeftBetween(seen []backendStatement, fromAt, at int, from string) stri
 			}
 		}
 	}
-	if len(settings) != 1 {
-		return fmt.Sprintf("the transaction ran %q between %s and the statement, want one statement_timeout of what %s left of the bound", settings, from, from)
+	if len(settings) == 0 {
+		return fmt.Sprintf("the transaction ran no statement_timeout between %s and the statement, want one of what %s left of the bound", from, from)
 	}
-	left, err := strconv.ParseInt(strings.TrimPrefix(settings[0], prefix), 10, 64)
-	if bound := SearchStatementBound.Milliseconds(); err != nil || left < 1 || left >= bound {
-		return fmt.Sprintf("the transaction ran %q between %s and the statement, want a statement_timeout of 1 to %d ms, the bound less the time spent", settings[0], from, bound-1)
+	before := SearchStatementBound.Milliseconds()
+	for _, setting := range settings {
+		left, err := strconv.ParseInt(strings.TrimPrefix(setting, prefix), 10, 64)
+		if err != nil || left < 1 || left >= before {
+			return fmt.Sprintf("the transaction ran %q between %s and the statement, want each statement_timeout 1 to %d ms, the bound less the time spent, and none longer than the one before it", settings, from, SearchStatementBound.Milliseconds()-1)
+		}
+		before = left + 1
 	}
 	return ""
 }
 
 // boundLeftBetween refuses a statement that ran before the statement whose answer it takes, a
 // bound written as the whole SearchStatementBound, which leaves the earlier statement's time
-// unpaid, a bound set on another backend, and a statement after the count with no bound of its own
-// set after the count, and passes the bound readBM25 writes after a read of 1 ms and the bound
-// countBM25 writes after the count. Each row is the statements as
+// unpaid, a bound set on another backend, a statement after the count with no bound of its own
+// set after the count, and a bound after the wait for the embedding longer than the count's,
+// and passes the bound readBM25 writes after a read of 1 ms, the bound countBM25 writes after the
+// count, and the shorter one runMeaningSearch writes after a wait. Each row is the statements as
 // TestEverySearchStatementRunsInsideItsBoundedTransaction records them, with the positions it
 // passes: the earlier statement's, -1 where none came before the statement, and the statement's.
 func TestBoundLeftBetweenRefusesAPageBeforeTheReadAndAFreshBound(t *testing.T) {
@@ -1214,6 +1222,7 @@ func TestBoundLeftBetweenRefusesAPageBeforeTheReadAndAFreshBound(t *testing.T) {
 	reset := searchBM25ReadPlanReset + "; "
 	left := store.StatementTimeoutSetting(SearchStatementBound - time.Millisecond)
 	countLeft := store.StatementTimeoutSetting(SearchStatementBound - 2*time.Millisecond)
+	waitLeft := store.StatementTimeoutSetting(SearchStatementBound - 200*time.Millisecond)
 	cases := []struct {
 		name       string
 		seen       []backendStatement
@@ -1227,6 +1236,8 @@ func TestBoundLeftBetweenRefusesAPageBeforeTheReadAndAFreshBound(t *testing.T) {
 		{"the bound on another backend", []backendStatement{{1, read}, {2, reset + left}, {1, page}}, 0, 2, searchReadName, true},
 		{"the bound the count left", []backendStatement{{1, read}, {1, reset + left}, {1, count}, {1, countLeft}, {1, page}}, 2, 4, searchCountName, false},
 		{"no bound after the count", []backendStatement{{1, read}, {1, reset + left}, {1, count}, {1, page}}, 2, 3, searchCountName, true},
+		{"the bound the wait left", []backendStatement{{1, read}, {1, reset + left}, {1, count}, {1, countLeft}, {1, waitLeft}, {1, page}}, 2, 5, searchCountName, false},
+		{"a longer bound after the wait", []backendStatement{{1, read}, {1, reset + left}, {1, count}, {1, waitLeft}, {1, countLeft}, {1, page}}, 2, 5, searchCountName, true},
 	}
 	for _, c := range cases {
 		if why := boundLeftBetween(c.seen, c.fromAt, c.at, c.from); (why != "") != c.refuse {
