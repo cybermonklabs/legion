@@ -2469,10 +2469,10 @@ class SelectionSnapshot(unittest.TestCase):
         graph = Graph()
         args = ["select", "--route", "group", "--base", graph.base, "--out", str(graph.out)]
         ref = "refs/heads/automation/merge-bot/019b0420-1234-7123-8123-123456789abc/1"
-        result = graph.run(args, event="push", ref=ref, extra={**self.PRODUCER, "DISPATCH_GROUP_MEMBERS": ""})
+        result = graph.run(args, event="push", ref=ref, extra={**self.PRODUCER, "DISPATCH_STAGING_MEMBERS": ""})
         self.assertEqual(result.returncode, 0, graph.stderr)
         self.assertIsNone(self.snapshot(graph))
-        result = graph.run(args, event="push", ref=ref, extra={**self.PRODUCER, "DISPATCH_GROUP_MEMBERS": "true"})
+        result = graph.run(args, event="push", ref=ref, extra={**self.PRODUCER, "DISPATCH_STAGING_MEMBERS": "true"})
         self.assertEqual(result.returncode, 0, graph.stderr)
         snapshots = self.snapshot(graph)
         self.assertEqual(len(snapshots or []), 1, "a staging push must write one selection snapshot")

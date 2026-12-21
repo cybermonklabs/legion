@@ -183,8 +183,8 @@ func (r *repository) stage(ctx context.Context, req StageRequest) (StageAnswer, 
 	g := &gitRunner{repo: r, dir: dir, via: req.remote(), shared: true}
 	answer := StageAnswer{Method: MethodVersion, Commits: make([]string, 0, len(req.Members))}
 	tip := req.Base
-	var message []byte
-	for i, member := range req.Members {
+	var message, members []byte
+	for _, member := range req.Members {
 		var options []string
 		if member.Below != "" {
 			ancestor, err := g.isAncestor(ctx, member.Below, member.Head)
@@ -205,14 +205,11 @@ func (r *repository) stage(ctx context.Context, req StageRequest) (StageAnswer, 
 			answer.Conflict = &StageConflict{Number: member.Number, Files: files, FileCount: count}
 			return answer, nil
 		}
-		message = fmt.Appendf(message[:0], "merge bot staging: %s (#%d)\n", member.Head[:12], member.Number)
-		if i == len(req.Members)-1 {
-			// The reporting jobs read the tested tip, not the intermediate commits.
-			message = append(message, '\n')
-			for _, staged := range req.Members {
-				message = fmt.Appendf(message, "Merge-bot-member: #%d %s\n", staged.Number, staged.Head)
-			}
-		}
+		// Each prefix can itself be the tip of a staging. Its commit must not change
+		// when a later staging adds another member.
+		members = fmt.Appendf(members, "Merge-bot-member: #%d %s\n", member.Number, member.Head)
+		message = fmt.Appendf(message[:0], "merge bot staging: %s (#%d)\n\n", member.Head[:12], member.Number)
+		message = append(message, members...)
 		tip, err = g.squashMessage(ctx, tip, merged.tree, message)
 		if err != nil {
 			return StageAnswer{}, err

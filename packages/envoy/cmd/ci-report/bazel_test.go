@@ -574,7 +574,7 @@ func TestStagingBazelReportsNameEachMember(t *testing.T) {
 				stub := newDispatchStub(t, storedAnswer)
 				report := row.report
 				report.commit, report.project = commit, "ACME"
-				report.getenv = bazelEnv(stub.url, "GITHUB_EVENT_NAME", "push", "GITHUB_REF", ref, "DISPATCH_GROUP_MEMBERS", emit)
+				report.getenv = bazelEnv(stub.url, "GITHUB_EVENT_NAME", "push", "GITHUB_REF", ref, "DISPATCH_STAGING_MEMBERS", emit)
 				got := runBazel(t, report)
 				requests := stub.requests()
 				if got.code != 0 || len(requests) != 1 {

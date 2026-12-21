@@ -102,7 +102,7 @@ func validCITargetReport(input ciTargetReportBody, body []byte) error {
 	if invalid := citarget.ValidateReport(input.Records, input.Summaries); invalid != nil {
 		return errorf(apicode.ResultInput, "%v", invalid)
 	}
-	if invalid := citarget.ValidateGroupMembers(input.Members); invalid != nil {
+	if invalid := citarget.ValidateGroupMembers(input.Members, resultCommitSHA.MatchString); invalid != nil {
 		return errorf(apicode.ResultInput, "%v", invalid)
 	}
 	return nil
@@ -195,7 +195,7 @@ func validCISelectionReport(input ciSelectionReportBody, body []byte) error {
 	if invalid := citarget.ValidateSelection(input.Universe, input.Reached, input.NotSelected); invalid != nil {
 		return errorf(apicode.ResultInput, "%v", invalid)
 	}
-	if invalid := citarget.ValidateGroupMembers(input.Members); invalid != nil {
+	if invalid := citarget.ValidateGroupMembers(input.Members, resultCommitSHA.MatchString); invalid != nil {
 		return errorf(apicode.ResultInput, "%v", invalid)
 	}
 	return nil

@@ -73,8 +73,8 @@ It writes nothing, and succeeds, in these cases:
   A leg whose part held no test runs no Bazel, so its step names no invocation, and the action prints a notice and stops.
 
 - **The selection job wrote no snapshot.**
-  An event other than a pull request or a staging push writes no selection.
-  A run that selected nothing writes no selection.
+  A run other than a pull request or an opted-in staging push writes no selection.
+  A run that selected nothing writes no selection either.
   In either case, `selection-report` stops with a notice.
 
 A snapshot that is missing because its download failed is not such a case.
@@ -142,11 +142,11 @@ The snapshot holds the test targets and their tags.
 `reached` lists the targets the run selected, and `not_selected` lists the remaining targets.
 The snapshot names the commit the run tested, its base, the configuration, and the check run of the `targets` job that wrote it.
 The `selection-report` job downloads the file in the same run and attempt.
-On a merge bot staging push, the repository variable `DISPATCH_GROUP_MEMBERS` must be `true` for `targets` to write the snapshot and for `selection-report` to relay it.
+On a merge bot staging push, the repository variable `DISPATCH_STAGING_MEMBERS` must be `true` for `targets` to write the snapshot and for `selection-report` to relay it.
 When the variable is `true`, `ci-report` reads the `Merge-bot-member` lines of the tested commit and adds the pull request numbers and heads to both kinds of report.
 When the variable is unset or not `true`, staging target reports keep their ordinary shape.
 Enable the variable only after the stage witnesses are recorded and every serving Dispatch can store the members. Disable it before you roll Dispatch back to a reader that cannot store them.
-`ci-ok` does not wait for `selection-report`.
+The relay cannot fail the workflow or the staging test verdict. Before the bot posts `merge-bot`, it still needs results for the issue checks the staging run reached.
 The selection and target reports let the merge bot read the results for each member separately.
 `targets` references the remote cache's secrets, so it sends nothing itself: a job that also referenced `DISPATCH_RESULTS` would have GitHub mask its lines and skip its outputs.
 Dispatch takes a snapshot only from the `selection-report` job, and only where the check run it names is the `targets` job of that same run and attempt, as GitHub records it.

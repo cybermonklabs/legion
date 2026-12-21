@@ -220,13 +220,13 @@ class Case:
                                      "pull_request": {"draft": self.draft if pull else None,
                                                       "number": 42 if pull else None,
                                                       "head": {"sha": HEAD_SHA if pull else None}}}},
-                "vars": {"DISPATCH_GROUP_MEMBERS": self.group_members},
+                "vars": {"DISPATCH_STAGING_MEMBERS": self.group_members},
                 "inputs": dispatch_inputs(document, self.event, self.inputs)}
 
     def environment(self):
         return {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "GITHUB_EVENT_NAME": self.event,
                 "GITHUB_REF": self.ref, "GITHUB_TRIGGERING_ACTOR": self.actor, "GITHUB_RUN_ATTEMPT": self.attempt,
-                "DISPATCH_GROUP_MEMBERS": self.group_members}
+                "DISPATCH_STAGING_MEMBERS": self.group_members}
 
     def run_route(self, document):
         """The real ci-route.sh, with the env ci.yaml's route step gives it over this fixture, so a
@@ -826,8 +826,8 @@ class Routes(unittest.TestCase):
             ("test-x86_64 on the gate's earlier decision",
              [(job_head("test-x86_64"), job_head("test-x86_64").replace("'check'", "'test'"))], "pull request opened"),
             ("selection-report on a merge group",
-             [("vars.DISPATCH_GROUP_MEMBERS == 'true')) }}",
-               "vars.DISPATCH_GROUP_MEMBERS == 'true') || github.event_name == 'merge_group') }}")],
+             [("vars.DISPATCH_STAGING_MEMBERS == 'true')) }}",
+               "vars.DISPATCH_STAGING_MEMBERS == 'true') || github.event_name == 'merge_group') }}")],
              "merge group"),
             ("selection-report on a held head",
              [(job_head("selection-report"), job_head("selection-report").replace(DECIDED, ""))],
@@ -1350,7 +1350,7 @@ class Shape(unittest.TestCase):
         # The controls: selection-report that reads targets' legs, selection-report without its
         # gate's decision first, and pr-title that reads the gate's decision, are each named.
         selection_event = ("(github.event_name == 'pull_request' || "
-                           "(github.event_name == 'push' && vars.DISPATCH_GROUP_MEMBERS == 'true'))")
+                           "(github.event_name == 'push' && vars.DISPATCH_STAGING_MEMBERS == 'true'))")
         selection = job_head("selection-report") + selection_event[1:] + " }}"
         for replacement, fault in (
                 (selection.replace(selection_event,
@@ -1686,8 +1686,7 @@ class Shape(unittest.TestCase):
     # here why it does not, so a job added to ci.yaml cannot fall outside the verdict unseen.
     VERDICT_EXEMPT = {
         "ci-ok": "the verdict itself",
-        "selection-report": "INFRA-6586 R4: a report never blocks a merge, and a failure of the job's "
-                            "own checkout, setup-go or time limit, outside the write, would fail ci-ok",
+        "selection-report": "The relay publishes evidence and does not decide the test verdict.",
     }
 
     def verdict_faults(self, document):

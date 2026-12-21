@@ -1302,7 +1302,7 @@ def write_selection_snapshot(out, args, universe, tests, steps, chosen, stepped)
     Other runs and runs that selected nothing write no snapshot. A run that cannot name its own
     check run writes none and warns: a missing selection is not proof that a target passed."""
     staging = (args.route == "group" and os.environ.get("GITHUB_EVENT_NAME") == "push"
-               and os.environ.get("DISPATCH_GROUP_MEMBERS") == "true"
+               and os.environ.get("DISPATCH_STAGING_MEMBERS") == "true"
                and os.environ.get("GITHUB_REF", "").startswith("refs/heads/automation/merge-bot/"))
     if args.route != "pull_request" and not staging:
         return
@@ -1349,7 +1349,7 @@ def main(argv):
     chooser.add_argument("--route", required=True)
     chooser.add_argument("--job", default="")
     chooser.add_argument("--impacted")
-    chooser.add_argument("--base", help="the change's base, on the pull_request route")
+    chooser.add_argument("--base", help="the pull request's base, or the staging push's merge base with main")
     chooser.add_argument("--execution", required=True, help="the shared ci-executed command's JSON output")
     chooser.add_argument("--out", required=True)
     chooser.set_defaults(run=select)

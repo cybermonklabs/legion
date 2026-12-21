@@ -222,6 +222,9 @@ func RunFailuresOf(jobs []delivery.FetchedJob, staging bool, uploaded func() (ma
 	cancelled := 0
 	verdictName := mergebot.CIOKCheck
 	for _, job := range jobs {
+		if staging && job.Name == mergebot.SelectionReportJob {
+			continue
+		}
 		if job.Conclusion != nil {
 			switch cievidence.Conclusion(*job.Conclusion).Class() {
 			case cievidence.ClassPass, cievidence.ClassNoResult:
@@ -244,6 +247,9 @@ func RunFailuresOf(jobs []delivery.FetchedJob, staging bool, uploaded func() (ma
 	if len(failed) == 0 {
 		failures.Jobs = make([]mergebot.FailedJob, 0, cancelled)
 		for _, job := range jobs {
+			if staging && job.Name == mergebot.SelectionReportJob {
+				continue
+			}
 			if job.Conclusion != nil && cievidence.Conclusion(*job.Conclusion).Class() == cievidence.ClassCancelled {
 				failures.Jobs = append(failures.Jobs, mergebot.FailedJob{CheckRunID: job.CheckRunID, Name: job.Name})
 			}

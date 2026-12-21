@@ -434,7 +434,7 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 	}
 	var failedJobs []FailedJob
 	if slices.ContainsFunc(jobs, func(job RunJob) bool {
-		return job.FailedInSetupStep
+		return job.Name != SelectionReportJob && job.FailedInSetupStep
 	}) {
 		failures, err := readRunFailures(ctx, b.StagingGitHub, s.Repo, GroupRun{ID: push.Run, Attempt: 1}, cache)
 		if err != nil {
@@ -476,6 +476,9 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 	// A timed-out job, or a test that failed where the run's groups run, is red even when a
 	// cancellation left the gates without a result: neither a restart nor a pass can erase it.
 	if slices.ContainsFunc(jobs, func(job RunJob) bool {
+		if job.Name == SelectionReportJob {
+			return false
+		}
 		conclusion := cievidence.Conclusion(job.Conclusion)
 		return conclusion.IsExactTimeout() || conclusion.IsExactFailure() && job.FailedInGroupsStep
 	}) {
@@ -509,7 +512,7 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		// Attribution repeats the annotation read. A later refusal must not
 		// erase a timeout already observed by this transition's jobs read.
 		for _, job := range jobs {
-			if cievidence.Conclusion(job.Conclusion).IsExactTimeout() {
+			if job.Name != SelectionReportJob && cievidence.Conclusion(job.Conclusion).IsExactTimeout() {
 				cause.Unknown = fmt.Sprintf("job %q exceeded its execution time limit", job.Name)
 				break
 			}
@@ -566,12 +569,12 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 	case CauseRunsAgain:
 		var works []string
 		for _, job := range jobs {
-			if cievidence.Conclusion(job.Conclusion).Class() == cievidence.ClassCancelled {
+			if job.Name != SelectionReportJob && cievidence.Conclusion(job.Conclusion).Class() == cievidence.ClassCancelled {
 				works = append(works, job.Name)
 			}
 		}
 		for _, failure := range failedJobs {
-			if failure.SetupOnly {
+			if failure.Name != SelectionReportJob && failure.SetupOnly {
 				works = append(works, failure.Name)
 			}
 		}
