@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -200,17 +201,36 @@ func TestTheReportOfARetroBesideTheMergeIsTaken(t *testing.T) {
 	t.Run("a retro beside the merge stopped by the merger's return", func(t *testing.T) {
 		h, _, facts := newEntryHarness(t)
 		implementer, run := newRetroBesideMergeClaim(t, h)
+		// The retro's own step run, of task a at the retro place, which the merger's return ended,
+		// is the run whose task the refusal's log line names (record.RetroTaskOf).
 		if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			_, _, err := record.NewStore().EndRetroAfterClose(ctx, tx, key, run, retroStepStartedAt.Add(time.Hour),
+			records := record.NewStore()
+			retroRun, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, key, run, "a"), record.TaskPlace{Kind: record.PlaceRetro},
+				record.RunStart{Claim: implementer.token, StartedAt: retroStepStartedAt, Record: func(record.StepRef) record.StepRecord {
+					return record.StepRecord{Task: "a", Kind: record.PlaceRetro, Role: string(claim.RoleImplementer), Agent: string(implementer.token),
+						Generation: run, StartedAt: &retroStepStartedAt}
+				}})
+			if err != nil {
+				return err
+			}
+			if _, _, err := records.EndRun(ctx, tx, retroRun.Ref, ""); err != nil {
+				return err
+			}
+			_, _, err = records.EndRetroAfterClose(ctx, tx, key, run, retroStepStartedAt.Add(time.Hour),
 				record.RetroOutcomeStopped, record.RetroEndReturn)
 			return err
 		}); err != nil {
-			t.Fatalf("end the retro beside the merge by the merger's return: %v", err)
+			t.Fatalf("end the retro beside the merge and its run by the merger's return: %v", err)
 		}
 
 		message := refused(t, h.complete(retroReportBy(implementer.grant(t))), http.StatusConflict, "RETRO_NOT_OPEN")
 		if !strings.Contains(message, "stopped when the merger sent the work back") {
 			t.Fatalf("the RETRO_NOT_OPEN refusal is %q, want it to name the merger's return stop", message)
+		}
+		if lines := h.serverLog.lines("api: a report of a retro that is not open is refused", "issue="+key, "task=a",
+			fmt.Sprintf("run=%d", run), "ended_by=return"); len(lines) != 1 {
+			t.Fatalf("the log lines of the refused late report = %q, want one naming %s, task a, run %d and its end by the return:\n%s",
+				lines, key, run, h.serverLog.String())
 		}
 		if got := facts.recorded(); len(got) != 0 {
 			t.Fatalf("facts = %#v, want none: the refusal is written before any fact is applied", got)
@@ -219,4 +239,59 @@ func TestTheReportOfARetroBesideTheMergeIsTaken(t *testing.T) {
 			t.Fatalf("the record of %s run %d after the refusal = %+v, want it unchanged", key, run, retro)
 		}
 	})
+}
+
+func TestTheRefusalOfAnOlderRetroNamesItsTaskAfterTheNextGenerationRuns(t *testing.T) {
+	const key = "LEGION-208"
+	h, _, facts := newEntryHarness(t)
+	implementer, run := newRetroBesideMergeClaim(t, h)
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		start := func(generation uint64) (record.Run, error) {
+			return records.StartRun(ctx, tx, storedTaskID(t, tx, records, key, generation, "a"), record.TaskPlace{Kind: record.PlaceRetro},
+				record.RunStart{Claim: implementer.token, StartedAt: retroStepStartedAt, Record: func(ref record.StepRef) record.StepRecord {
+					return record.StepRecord{Task: "a", Kind: record.PlaceRetro, Role: string(claim.RoleImplementer), Agent: string(implementer.token),
+						Generation: ref.Generation(), StartedAt: &retroStepStartedAt}
+				}})
+		}
+		old, err := start(run)
+		if err != nil {
+			return err
+		}
+		if _, _, err := records.EndRun(ctx, tx, old.Ref, ""); err != nil {
+			return err
+		}
+		if _, _, err := records.EndRetroAfterClose(ctx, tx, key, run, retroStepStartedAt.Add(time.Hour),
+			record.RetroOutcomeStopped, record.RetroEndReturn); err != nil {
+			return err
+		}
+		if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, run, "a"), record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
+			return err
+		}
+		issue, err := records.Issue(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		if err := records.PutStanding(ctx, tx, *issue, record.PhaseCopy{Phase: phase.Implementing}); err != nil {
+			return err
+		}
+		if err := records.CarryPlan(ctx, tx, key, run, run+1, true); err != nil {
+			return err
+		}
+		if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, run+1, "a"), record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning); err != nil {
+			return err
+		}
+		_, err = start(run + 1)
+		return err
+	}); err != nil {
+		t.Fatalf("end the old retro and start the next generation at the same place: %v", err)
+	}
+	refused(t, h.complete(retroReportBy(implementer.grant(t))), http.StatusConflict, "RETRO_NOT_OPEN")
+	if lines := h.serverLog.lines("api: a report of a retro that is not open is refused", "issue="+key, "task=a",
+		fmt.Sprintf("run=%d", run), "ended_by=return"); len(lines) != 1 {
+		t.Fatalf("the log lines of the refused old report = %q, want one naming %s, task a and run %d:\n%s", lines, key, run, h.serverLog.String())
+	}
+	if got := facts.recorded(); len(got) != 0 {
+		t.Fatalf("facts = %#v, want none after the refusal", got)
+	}
 }
