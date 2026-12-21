@@ -736,7 +736,9 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   let (entry, ran) := if place == 0 then ownRunOn s r t.id else (entry, ran)
   if place == 0 && ran then
     row := rowAt s.rows entry.task entry.place r.role
-  let mut worker := entry.claim
+  -- Rule 7 (#11248): where the role works no step of `t`, the worker is the claim of its newest run, of any task
+  -- (`runWorker`); the run and row the report is read on stay its own (`ownRunOn`).
+  let mut worker := runWorker s.runs r.role place entry
   let (_, ok) := stepAt t place
   if ok && !ran then
     worker := claimOf s t place

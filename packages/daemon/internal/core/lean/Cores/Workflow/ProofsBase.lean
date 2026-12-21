@@ -48,9 +48,11 @@ abbrev row (s : State) (r : Report) : Row :=
     rowAt s.rows (entry s r).task (entry s r).place r.role
   else rowAt s.rows (task s r).id (place s r) r.role
 
+/-- The step's worker (rule 7): the claim of the step at `place` where no run is, else `runWorker`'s: at place 0 the
+claim of the role's newest run of the issue (`roleEntryRun`), else `entry`'s. -/
 def worker (s : State) (r : Report) : String :=
   if (stepAt (task s r) (place s r)).2 && !(entryOf s r).2 then claimOf s (task s r) (place s r)
-  else (entry s r).claim
+  else runWorker s.runs r.role (place s r) (entry s r)
 
 abbrev reported (s : State) (r : Report) : Phase := reportedPhase s r (stands s r)
 
@@ -584,8 +586,8 @@ theorem worker_disj_bools {s : State} {r : Report}
       ((Case.task s r).id != "" && claimOf s (Case.task s r) (Case.place s r) != "" && r.claim != "" &&
         r.claim != claimOf s (Case.task s r) (Case.place s r)) = false) ∧
     (¬ ((stepAt (Case.task s r) (Case.place s r)).snd && !(Case.entryOf s r).snd) = true →
-      ((Case.task s r).id != "" && (Case.entry s r).claim != "" && r.claim != "" &&
-        r.claim != (Case.entry s r).claim) = false) := by
+      ((Case.task s r).id != "" && runWorker s.runs r.role (Case.place s r) (Case.entry s r) != "" && r.claim != "" &&
+        r.claim != runWorker s.runs r.role (Case.place s r) (Case.entry s r)) = false) := by
   constructor
   · intro hc
     simp only [Case.worker, hc, ↓reduceIte] at hw
@@ -599,8 +601,8 @@ theorem OfTheWorker.bools {s : State} {r : Report} (h : OfTheWorker s r) :
       ((Case.task s r).id != "" && claimOf s (Case.task s r) (Case.place s r) != "" && r.claim != "" &&
         r.claim != claimOf s (Case.task s r) (Case.place s r)) = false) ∧
     (¬ ((stepAt (Case.task s r) (Case.place s r)).snd && !(Case.entryOf s r).snd) = true →
-      ((Case.task s r).id != "" && (Case.entry s r).claim != "" && r.claim != "" &&
-        r.claim != (Case.entry s r).claim) = false) :=
+      ((Case.task s r).id != "" && runWorker s.runs r.role (Case.place s r) (Case.entry s r) != "" && r.claim != "" &&
+        r.claim != runWorker s.runs r.role (Case.place s r) (Case.entry s r)) = false) :=
   worker_disj_bools h.2.1
 
 /-- Rules 7 and 7a pass, in the forms the copy tests: the worker's refusal and the superseded run's refusal are not

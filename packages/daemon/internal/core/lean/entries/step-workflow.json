@@ -2268,6 +2268,11 @@
       "test": "TestLean_CaseRules_ownRunOn_rule"
     },
     {
+      "name": "Workflow.CaseRules.roleEntryRun_rule",
+      "module": "Cores.Workflow.CaseRules",
+      "test": "TestLean_CaseRules_roleEntryRun_rule"
+    },
+    {
       "name": "Workflow.CaseRules.rowAt_rule",
       "module": "Cores.Workflow.CaseRules",
       "test": "TestLean_CaseRules_rowAt_rule"
@@ -6061,6 +6066,11 @@
       "name": "Workflow.Faults.PlaceZeroOwnRun.control_own",
       "module": "Cores.Workflow.Faults.PlaceZeroOwnRun",
       "test": "TestLean_Faults_PlaceZeroOwnRun_control_own"
+    },
+    {
+      "name": "Workflow.Faults.PlaceZeroOwnRun.control_worker",
+      "module": "Cores.Workflow.Faults.PlaceZeroOwnRun",
+      "test": "TestLean_Faults_PlaceZeroOwnRun_control_worker"
     },
     {
       "name": "Workflow.Faults.PlaceZeroOwnRun.control_same_phase",

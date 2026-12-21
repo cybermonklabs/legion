@@ -3842,6 +3842,24 @@ func stepCases() []stepCase {
 			},
 		},
 		{
+			// #11248's worker check, as main: at place 0 the step's worker is the claim of the role's newest run, of
+			// any task. t's report under its own claim c is read on t's own run, but the merger's newest run is m's
+			// under the merger's claim, so it is refused HANDOFF_NOT_THE_STEPS_WORKER, unspent, nothing written. A Go
+			// whose worker check reads only the report's own run takes t's row.
+			name:   "place_zero_report_newest_run_of_another_claim_refused",
+			start:  placeZeroOwnRun("c", "merger", true),
+			events: []workflow.Event{workflow.NewReport(200, placeZeroLateMerger("c"))},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				placeZeroMergeUntouched(t, states[0], effects[0])
+				if len(effects[0]) != 1 || effects[0][0].Kind != workflow.EffectRefuse || effects[0][0].Refuse.Code != "HANDOFF_NOT_THE_STEPS_WORKER" {
+					t.Errorf("the report's effects = %+v, want one refusal HANDOFF_NOT_THE_STEPS_WORKER", effects[0])
+				}
+				if s := states[0]; len(s.Rows) != 0 || len(s.Applied) != 0 {
+					t.Errorf("the refusal left rows %+v and applied %v, want no row and the key unspent", s.Rows, s.Applied)
+				}
+			},
+		},
+		{
 			// LEGION's decision of 2026-12-18 20:16Z (#10082), the copy's Faults/OnMainStaleJoinSkips.lean controls:
 			// ClassifyB's state (TestAnAttesterWhoseOwnPullRequestMergedIsJoinedAgainWhenItsInputPassesAgain,
 			// infra-6532/classify-reach-tests 4fe0f349) at the settle after a's pass at head-a1. b tests a, passed at

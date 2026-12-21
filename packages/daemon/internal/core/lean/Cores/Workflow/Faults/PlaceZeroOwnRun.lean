@@ -3,10 +3,11 @@ import Cores.Workflow.SettleAttest
 /-!
 # PlaceZeroOwnRun: a report whose role works no step of its task read on the role's newest run
 
-`report` here is the copy's (`Step.lean`), rule 9a and every other rule as there, with one line changed: where the
-reporting role works no step of the report's task (`rolePlace` 0) it reads the role's run of its highest entry on the
-issue (`roleEntryRun`), of any task, and that run's row, where the copy reads the report's own run, of that task and
-role (`ownRunOn`, doc.go:444-448). A version of the plan that takes task `t`'s
+`report` here is the copy's (`Step.lean`), rule 9a, the worker of rule 7 and every other rule as there, with one line
+changed: where the reporting role works no step of the report's task (`rolePlace` 0) it reads the role's run of its
+highest entry on the issue (`roleEntryRun`), of any task, and that run's row, where the copy reads the report's own run,
+of that task and role (`ownRunOn`, doc.go:444-448). Both read the worker there from the role's newest run (`runWorker`,
+#11248's check, as main). A version of the plan that takes task `t`'s
 merge off its line leaves `t`'s merger run at place 0 (the loader's `runOf`, `corerun/workflowcore/load.go`); `t`'s
 late merger completion, which names no entry, is then read on `m`'s newer merger run: it completes `m`'s merge row and
 reports `m`'s step, so `m` stands at its merge with its merger's report taken, whether `m` holds a pull request or not.
@@ -20,9 +21,11 @@ reports `m`'s step, so `m` stands at its merge with its merger's report taken, w
   claim names `m`'s run, and writes no row.
 - `refutes`: `PlaceZeroOwnRow` refuses the plant, on `own`.
 - `control`: the copy meets `PlaceZeroOwnRow` (from `valid_report_advances`); `control_own`: where `t`'s run is the
-  merger's newest, the plant is the copy, and both complete `t`'s own row. `control_same_phase`: a late report of the
-  phase its task stands in, of a step the plan took off its line (the linter's, while `t` stands at its checker step),
-  is refused by rule 9a, `HANDOFF_NOT_CURRENT_STEP`, by the plant as by the copy.
+  merger's newest, the plant is the copy, and both complete `t`'s own row. `control_worker`: where `m`'s newer merger
+  run is under another claim than `t`'s report, both refuse it `HANDOFF_NOT_THE_STEPS_WORKER`, unspent, no row written.
+  `control_same_phase`: a late report of the phase its task stands in, of a step the plan took off its line (the
+  linter's, while `t` stands at its checker step), is refused by rule 9a, `HANDOFF_NOT_CURRENT_STEP`, by the plant as
+  by the copy.
 -/
 
 namespace Workflow.Faults.PlaceZeroOwnRun
@@ -59,7 +62,9 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   let (entry, ran) := if place == 0 then roleEntryRun s.runs r.role else (entry, ran)
   if place == 0 && ran then
     row := rowAt s.rows entry.task entry.place r.role
-  let mut worker := entry.claim
+  -- Rule 7 (#11248): where the role works no step of `t`, the worker is the claim of its newest run, of any task
+  -- (`runWorker`); the run and row the report is read on stay its own (`ownRunOn`).
+  let mut worker := runWorker s.runs r.role place entry
   let (_, ok) := stepAt t place
   if ok && !ran then
     worker := claimOf s t place
@@ -445,6 +450,21 @@ theorem control_own :
       (rowAt (Workflow.step ownNewest (NewReport 200 (lateMerger "merger"))).1.rows "t" 0 Merger).completed = 200 := by
   decide +kernel
 
+/-- `t`'s merger run under its own claim `c`, `m`'s newer one under the merger's claim. -/
+def otherClaim : State := state "merger" "" [tRun "c", implRun, mRun "merger"]
+
+/-- The control of the worker check (#11248's, as main): it reads the role's newest run of the issue. `t`'s report
+under `c` is read on its own run, but `m`'s newer merger run is under another claim, so the copy refuses it
+`HANDOFF_NOT_THE_STEPS_WORKER`, unspent, and writes no row; the plant, whose place-0 read finds `m`'s run, gives the
+same answer. -/
+theorem control_worker :
+    step otherClaim (NewReport 200 (lateMerger "c")) = Workflow.step otherClaim (NewReport 200 (lateMerger "c")) ∧
+      (Workflow.step otherClaim (NewReport 200 (lateMerger "c"))).2.map (fun f => (f.kind, f.refuse.code)) =
+        [(EffectRefuse, "HANDOFF_NOT_THE_STEPS_WORKER")] ∧
+      (Workflow.step otherClaim (NewReport 200 (lateMerger "c"))).1.rows = [] ∧
+      (Workflow.step otherClaim (NewReport 200 (lateMerger "c"))).1.applied = [] := by
+  decide +kernel
+
 /-- `t` stands at its checker step, of a role of the deployment run as phase step; the linter's run of `t` at place 0
 (the plan took the linter's step off `t`'s line), recorded at step, is the linter's newest. -/
 def checkStep : LineStep := { (default : LineStep) with phase := StepPhase, role := "checker", claim := "checker" }
@@ -488,6 +508,8 @@ theorem control_other_events {s : State} {e : Event} (h : ¬ e.kind = EventRepor
 #guard_msgs in #print axioms refutes
 /-- info: 'Workflow.Faults.PlaceZeroOwnRun.control_own' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms control_own
+/-- info: 'Workflow.Faults.PlaceZeroOwnRun.control_worker' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms control_worker
 /-- info: 'Workflow.Faults.PlaceZeroOwnRun.control_same_phase' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms control_same_phase
 

@@ -138,6 +138,7 @@ var r3WorkflowCaseRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.Cas
 	"Workflow.CaseRules.reportedPhase_rule",
 	"Workflow.CaseRules.reportedRun_rule",
 	"Workflow.CaseRules.ownRunOn_rule",
+	"Workflow.CaseRules.roleEntryRun_rule",
 	"Workflow.CaseRules.rolePlace_rule",
 	"Workflow.CaseRules.rowAt_rule",
 	"Workflow.CaseRules.row_rule",
@@ -221,6 +222,10 @@ func TestLean_CaseRules_ownRunOn_rule(t *testing.T) {
 	r3WorkflowCaseRules.Check(t, "Workflow.CaseRules.ownRunOn_rule")
 }
 
+func TestLean_CaseRules_roleEntryRun_rule(t *testing.T) {
+	r3WorkflowCaseRules.Check(t, "Workflow.CaseRules.roleEntryRun_rule")
+}
+
 func TestLean_CaseRules_rolePlace_rule(t *testing.T) {
 	r3WorkflowCaseRules.Check(t, "Workflow.CaseRules.rolePlace_rule")
 }
@@ -299,6 +304,7 @@ var r3WorkflowFaultsPlaceZeroOwnRun = leanlink.NewTheorems("../../lean", "Cores.
 	"Workflow.Faults.PlaceZeroOwnRun.fires_shared",
 	"Workflow.Faults.PlaceZeroOwnRun.refutes",
 	"Workflow.Faults.PlaceZeroOwnRun.control_own",
+	"Workflow.Faults.PlaceZeroOwnRun.control_worker",
 	"Workflow.Faults.PlaceZeroOwnRun.control_same_phase")
 
 func TestLean_Faults_PlaceZeroOwnRun_control(t *testing.T) {
@@ -319,6 +325,10 @@ func TestLean_Faults_PlaceZeroOwnRun_refutes(t *testing.T) {
 
 func TestLean_Faults_PlaceZeroOwnRun_control_own(t *testing.T) {
 	r3WorkflowFaultsPlaceZeroOwnRun.Check(t, "Workflow.Faults.PlaceZeroOwnRun.control_own")
+}
+
+func TestLean_Faults_PlaceZeroOwnRun_control_worker(t *testing.T) {
+	r3WorkflowFaultsPlaceZeroOwnRun.Check(t, "Workflow.Faults.PlaceZeroOwnRun.control_worker")
 }
 
 func TestLean_Faults_PlaceZeroOwnRun_control_same_phase(t *testing.T) {

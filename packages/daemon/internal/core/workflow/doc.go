@@ -473,11 +473,9 @@
 //  6. T is passed: refuse 409 HANDOFF_NOT_CURRENT_PHASE (waits for attestation); spent.
 //  7. On a task of a plan (ID not ""), the step's worker is entry's claim, or where no run is, the
 //     claim of the step at rolePlace(T, role) (OwnArchitect at the retro of a task whose owner does
-//     it); where rolePlace(T, role) is 0, the claim of role's run of its highest entry on the issue,
-//     of any task (of the later task and then the later place where entries are equal), and none
-//     where role has no run. A worker that is not r.Claim, both named: refuse 409
-//     HANDOFF_NOT_THE_STEPS_WORKER; unspent. An issue with no plan rows keeps one row of no step for
-//     each role, so the engine holds none of its claims to a worker.
+//     it); at place 0, role's newest run's claim, of any task. A worker that is not r.Claim, both
+//     named: refuse 409 HANDOFF_NOT_THE_STEPS_WORKER; unspent. An issue with no plan rows keeps one
+//     row of no step for each role, so the engine holds none of its claims to a worker.
 //     7a. Owed holds a start of T at rolePlace(T, role) and r.Role whose Entry is above entry's:
 //     entry's run is superseded by a start whose run the record does not hold (its role or model
 //     gone, the start refused): refuse 409 HANDOFF_RUN_SUPERSEDED, naming both entries; unspent.
