@@ -12,6 +12,9 @@
 #   failing test    a test that fails keeps its own status, under the cap or over it, and a
 #                   signalled one reports as a shell does;
 #   no cap          without LEGION_RACE_MEMORY the test runs alone, unsampled;
+#   the sampler's own directory
+#                   a module that shadows one the sampler imports, beside race_memory.py or on
+#                   PYTHONPATH, does not run, and the sampler still runs the test and names its peak;
 #   bad cap         a cap that is unset or not a number of kB above 0 fails with status 2, and the
 #                   test never runs;
 #   TERM            a deadline's TERM to the whole group leaves the sampler reading: what the test
@@ -156,6 +159,22 @@ GROW_MIB=1 HOLD=0 capped grower '' -test.v
 check "the test passes" "$(is "$status" 0)"
 check "the test ran" "$(contains "$out" '^arg: -test.v$')"
 check "no sampler ran" "$(is "$(contains "$out" 'race memory:')" false)"
+
+echo "case: the sampler's own directory"
+# The shadow module is subprocess, since the sampler starts no test without it. A one-second hold
+# keeps the grower alive past the sampler's first walk, which a test that ends at once can miss.
+shadow='print("shadow module ran"); raise SystemExit(97)'
+printf '%s\n' "$shadow" > "$runfiles/_main/bazel/tools/subprocess.py"
+GROW_MIB=1 HOLD=1 capped grower 8388608
+rm "$runfiles/_main/bazel/tools/subprocess.py"
+check "a module beside the sampler does not run" "$(is "$(contains "$out" 'shadow module ran')" false)"
+check "the sampler still runs the test" "$(is "$status" 0)"
+check "the sampler still reports its peak" "$(contains "$out" 'race memory: the peak was')"
+mkdir "$work/pythonpath"
+printf '%s\n' "$shadow" > "$work/pythonpath/subprocess.py"
+PYTHONPATH="$work/pythonpath" GROW_MIB=1 HOLD=1 capped grower 8388608
+check "a module on PYTHONPATH does not run" "$(is "$(contains "$out" 'shadow module ran')" false)"
+check "the sampler on PYTHONPATH still runs the test" "$(is "$status" 0)"
 
 echo "case: bad cap"
 for cap in 0 -1 '8 GiB'; do
