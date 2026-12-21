@@ -85,7 +85,7 @@ const (
 	peerShim
 	peerAgent
 	peerRenewer
-	peerAdoption
+	peerWorkspaceRead
 	peerBroker
 	peerCommand
 	peerAgentCopy
@@ -96,7 +96,7 @@ const (
 // peerRig is one Oh My Pi role's generation 4 in a fake /proc, which every peer check the test
 // builds reads: the launcher, which is the test process; the role-init; the shim; the agent, with
 // Oh My Pi's daemon broker, a command it runs and a copy of its own executable it runs; the
-// shim's other children, the secrets renewer and the working copy's jj; and an orphan the
+// shim's other children, the secrets renewer and the jj of a workspace read; and an orphan the
 // role-init adopted that runs `legion worker-shim`, younger than the shim, with a child that runs
 // the agent's executable. The start names the agent's executable through a link, and every
 // process that runs it reads the file the link resolves to, as an exe link does.
@@ -134,7 +134,7 @@ func newPeerRig(t *testing.T) *peerRig {
 		guardProcess{pid: peerShim, ppid: peerInit, exe: exe, args: []string{"legion", "worker-shim", "--connect", "tcp://daemon"}, ns: testerNamespace},
 		guardProcess{pid: peerAgent, ppid: peerShim, exe: agent, args: []string{agent, "--mode", "rpc"}, ns: testerNamespace},
 		guardProcess{pid: peerRenewer, ppid: peerShim, exe: "/usr/local/bin/agent-secrets", args: []string{"agent-secrets", "renew"}, ns: testerNamespace},
-		guardProcess{pid: peerAdoption, ppid: peerShim, exe: "/usr/local/bin/jj", args: []string{"jj", "workspace", "update-stale"}, ns: testerNamespace},
+		guardProcess{pid: peerWorkspaceRead, ppid: peerShim, exe: "/usr/local/bin/jj", args: []string{"jj", "log", "-R", "/workspace", "-r", "@", "--no-graph", "-T", "commit_id"}, ns: testerNamespace},
 		guardProcess{pid: peerBroker, ppid: peerAgent, exe: agent, args: []string{agent, "__omp_worker_daemon_broker"}, ns: testerNamespace},
 		guardProcess{pid: peerCommand, ppid: peerAgent, exe: "/usr/bin/bash", args: []string{"bash", "-c", "psql"}, ns: testerNamespace},
 		guardProcess{pid: peerAgentCopy, ppid: peerAgent, exe: agent, args: []string{agent, "-p", "write a row"}, ns: testerNamespace},
@@ -179,7 +179,7 @@ func TestTheSessionPeerCheckAdmitsTheLauncherAndTheAgentAlone(t *testing.T) {
 		{peerBroker, "Oh My Pi's daemon broker, a child of the agent"},
 		{peerCommand, "a command the agent runs"},
 		{peerRenewer, "agent-secrets renew, a direct child of the shim"},
-		{peerAdoption, "the working copy's jj, a direct child of the shim"},
+		{peerWorkspaceRead, "the jj of a workspace read, a direct child of the shim"},
 		{peerOrphanShim, "an orphan that runs legion worker-shim, younger than the shim"},
 		{peerOrphanAgent, "that orphan's child, which runs the agent's executable"},
 		{peerShim, "the shim"},
