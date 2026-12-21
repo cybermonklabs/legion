@@ -3,10 +3,15 @@ import type { Page, Request } from "@playwright/test";
 
 import {
   awaitEventFeedFlush,
+  awaitPreparationQuiet,
   type CompletedFlushBatch,
   describeFlushTimeout,
   type FlushWatcherSnapshot,
   installEventFeedFlushWatcher,
+  preparationQuietFromClick,
+  READ_MARK_DWELL_MS,
+  type ReadMarkSnapshot,
+  readMarkSettled,
   resolveLastAnswerAtMs,
   selectFlushedBatch,
   type WindowApiRequest,
@@ -62,8 +67,8 @@ function flushedPage(eventId: bigint): Page {
 async function createBrowserWatcherHarness() {
   let capturedInitScript: (() => void) | null = null;
   const initPage = {
-    addInitScript: async (fn: () => void) => {
-      capturedInitScript = fn;
+    addInitScript: async <A>(fn: (arg: A) => void, arg: A) => {
+      capturedInitScript = () => fn(arg);
     },
   } as unknown as Page;
   await installEventFeedFlushWatcher(initPage);
@@ -299,6 +304,22 @@ async function createBrowserWatcherHarness() {
     },
     now: () => now,
     pendingFetches,
+    /** The watcher's read-mark state as `awaitPreparationQuiet` reads it, at the harness's now. */
+    readMark: (): ReadMarkSnapshot => {
+      const state = fakeWindow.__dispatchEventFeedFlush as {
+        dwellFiredAt: number | null;
+        dwellTimers: Set<number>;
+        readMark: ReadMarkSnapshot["mark"];
+        turnsChangedAt: number | null;
+      };
+      return {
+        dwellFiredAt: state.dwellFiredAt,
+        dwellsPending: state.dwellTimers.size,
+        mark: state.readMark === null ? null : { ...state.readMark },
+        now,
+        turnsChangedAt: state.turnsChangedAt,
+      };
+    },
     setTimeout: (fn: TimerHandler, delay?: number, ...args: unknown[]) =>
       withGlobals(() => wrappedSetTimeout(fn, delay, ...args)),
     settleFetch: async (index: number, ok = true) => {
@@ -982,5 +1003,239 @@ describe("awaitEventFeedFlush", () => {
     expect(windowEndedMs).toBeGreaterThanOrEqual(100);
     expect(windowEndedMs).toBeLessThan(250);
     expect(returnedMs).toBeGreaterThanOrEqual(250);
+  });
+});
+
+/** A read-mark write sent at `sentAt`, with whichever of its answer, event and user-state read
+ *  have arrived. */
+function markWrite(
+  sentAt: number,
+  arrived: { answeredAt?: number; eventAt?: number; userStateAnsweredAt?: number } = {}
+): NonNullable<ReadMarkSnapshot["mark"]> {
+  return {
+    answeredAt: arrived.answeredAt ?? null,
+    eventAt: arrived.eventAt ?? null,
+    sentAt,
+    userStateAnsweredAt: arrived.userStateAnsweredAt ?? null,
+  };
+}
+
+function markSnapshot(fields: Partial<ReadMarkSnapshot> & { now: number }): ReadMarkSnapshot {
+  return { dwellFiredAt: null, dwellsPending: 0, mark: null, turnsChangedAt: null, ...fields };
+}
+
+describe("readMarkSettled", () => {
+  test("follows a dwell timer through its write, the write's event and the user-state read", () => {
+    expect(readMarkSettled(markSnapshot({ dwellsPending: 1, now: 5_000, turnsChangedAt: 0 }))).toBe(
+      null
+    );
+    const fired = { dwellFiredAt: 1_004, now: 1_010, turnsChangedAt: 0 };
+    expect(readMarkSettled(markSnapshot(fired))).toBe(null);
+    const written = { ...fired, now: 1_300 };
+    expect(readMarkSettled(markSnapshot({ ...written, mark: markWrite(1_008) }))).toBe(null);
+    expect(
+      readMarkSettled(
+        markSnapshot({ ...written, mark: markWrite(1_008, { answeredAt: 1_012, eventAt: 1_020 }) })
+      )
+    ).toBe(null);
+    expect(
+      readMarkSettled(
+        markSnapshot({
+          ...written,
+          mark: markWrite(1_008, { answeredAt: 1_012, eventAt: 1_020, userStateAnsweredAt: 1_130 }),
+        })
+      )
+    ).toBe("read-mark");
+  });
+
+  test("ends on the bound after the newest turn's draw when no dwell timer starts", () => {
+    expect(readMarkSettled(markSnapshot({ now: 1_049, turnsChangedAt: 0 }))).toBe(null);
+    expect(readMarkSettled(markSnapshot({ now: 1_050, turnsChangedAt: 0 }))).toBe("bound");
+    expect(readMarkSettled(markSnapshot({ now: 0 }))).toBe("bound");
+  });
+
+  test("holds a dwell that fired without a write for the send allowance, then ends on the bound", () => {
+    const fired = { dwellFiredAt: 1_004, turnsChangedAt: 0 };
+    expect(readMarkSettled(markSnapshot({ ...fired, now: 1_053 }))).toBe(null);
+    expect(readMarkSettled(markSnapshot({ ...fired, now: 1_054 }))).toBe("bound");
+  });
+
+  test("does not settle on a mark written before the turns last changed", () => {
+    const old = markWrite(100, { answeredAt: 104, eventAt: 110, userStateAnsweredAt: 200 });
+    expect(readMarkSettled(markSnapshot({ mark: old, now: 2_000, turnsChangedAt: 1_500 }))).toBe(
+      null
+    );
+    expect(readMarkSettled(markSnapshot({ mark: old, now: 2_550, turnsChangedAt: 1_500 }))).toBe(
+      "bound"
+    );
+  });
+});
+
+/** One look of `awaitPreparationQuiet` at the page: the read mark, the page's last `/api/` fetch
+ *  and the reads in flight. */
+type PreparationRead = ReadMarkSnapshot & { inFlight: number; last: number | null };
+
+function preparationRead(
+  fields: Partial<ReadMarkSnapshot> & { inFlight: number; last: number | null; now: number }
+): PreparationRead {
+  return { ...markSnapshot(fields), inFlight: fields.inFlight, last: fields.last };
+}
+
+/** A page whose watcher answers each of `awaitPreparationQuiet`'s looks with the next of `reads`,
+ *  repeating the last; `looks()` counts the looks taken. */
+function readMarkPage(reads: readonly PreparationRead[]): Page & { looks: () => number } {
+  let index = 0;
+  return {
+    evaluate: async () => {
+      const read = reads[Math.min(index, reads.length - 1)];
+      index += 1;
+      return read;
+    },
+    looks: () => index,
+  } as unknown as Page & { looks: () => number };
+}
+
+describe("awaitPreparationQuiet", () => {
+  test("a read or frame inside the dwell does not end the wait before the mark settles", async () => {
+    // The count's notice frame refetches the issue 100 ms into the dwell; a second later the page
+    // is quiet while the dwell is still pending, and only then does the mark write go out.
+    const write = markWrite(1_104);
+    const page = readMarkPage([
+      preparationRead({ dwellsPending: 1, inFlight: 0, last: 100, now: 1_101, turnsChangedAt: 0 }),
+      preparationRead({ dwellFiredAt: 1_104, inFlight: 1, last: 1_104, mark: write, now: 1_106 }),
+      preparationRead({
+        dwellFiredAt: 1_104,
+        inFlight: 0,
+        last: 1_104,
+        mark: { ...write, answeredAt: 1_110, eventAt: 1_115 },
+        now: 1_120,
+      }),
+      preparationRead({
+        dwellFiredAt: 1_104,
+        inFlight: 0,
+        last: 1_200,
+        mark: { ...write, answeredAt: 1_110, eventAt: 1_115, userStateAnsweredAt: 1_230 },
+        now: 2_230,
+        turnsChangedAt: 0,
+      }),
+    ]);
+    const quiet = await awaitPreparationQuiet(page);
+    expect(page.looks()).toBe(4);
+    expect(quiet.reached).toBe(true);
+    expect(quiet.last_fetch_to_click_ms).toBe(1_030);
+    expect(quiet.read_mark).toEqual({
+      answered_at: 1_110,
+      dwell_fired_at: 1_104,
+      ended_by: "read-mark",
+      event_at: 1_115,
+      sent_at: 1_104,
+      turns_changed_at: 0,
+      user_state_answered_at: 1_230,
+    });
+  });
+
+  test("with no dwell timer, the bound after the newest turn's draw ends the wait", async () => {
+    const page = readMarkPage([
+      preparationRead({ inFlight: 0, last: -2_000, now: 500, turnsChangedAt: 0 }),
+      preparationRead({ inFlight: 0, last: -2_000, now: 1_049, turnsChangedAt: 0 }),
+      preparationRead({ inFlight: 0, last: -2_000, now: 1_050, turnsChangedAt: 0 }),
+    ]);
+    const quiet = await awaitPreparationQuiet(page);
+    expect(page.looks()).toBe(3);
+    expect(quiet.reached).toBe(true);
+    expect(quiet.read_mark.ended_by).toBe("bound");
+  });
+
+  test("past the timeout it returns with the read mark as it stood", async () => {
+    const page = readMarkPage([
+      preparationRead({
+        dwellsPending: 1,
+        inFlight: 0,
+        last: 0,
+        now: 5_000,
+        turnsChangedAt: 4_000,
+      }),
+    ]);
+    const quiet = await awaitPreparationQuiet(page, 1_000, 40);
+    expect(quiet.reached).toBe(false);
+    expect(quiet.read_mark.ended_by).toBe("timeout");
+    expect(quiet.read_mark.turns_changed_at).toBe(4_000);
+  });
+
+  test("records the read mark's times from the click", () => {
+    const record = preparationQuietFromClick(
+      {
+        last_fetch_to_click_ms: 1_030,
+        reached: true,
+        read_mark: {
+          answered_at: 1_110,
+          dwell_fired_at: 1_104,
+          ended_by: "read-mark",
+          event_at: 1_115,
+          sent_at: 1_104,
+          turns_changed_at: null,
+          user_state_answered_at: 1_230.456,
+        },
+      },
+      2_300
+    );
+    expect(record.read_mark).toEqual({
+      answered_ms: -1_190,
+      dwell_fired_ms: -1_196,
+      ended_by: "read-mark",
+      event_ms: -1_185,
+      sent_ms: -1_196,
+      turns_changed_ms: null,
+      user_state_answered_ms: -1_069.54,
+    });
+  });
+});
+
+describe("browser watcher read mark", () => {
+  test("tracks the dwell timer, its write, the write's event and the user-state read after it", async () => {
+    const h = await createBrowserWatcherHarness();
+    const socket = h.withGlobals(() => new h.FakeWebSocket("ws://dispatch.test/ws/live"));
+    h.withGlobals(() => socket.addEventListener("message", () => {}));
+
+    const cleared = h.setTimeout(() => {}, READ_MARK_DWELL_MS);
+    expect(h.readMark().dwellsPending).toBe(1);
+    h.clearTimeout(cleared);
+    expect(h.readMark().dwellsPending).toBe(0);
+
+    // A user-state read before the write is not the one its event sends.
+    void h.fetch("/api/v1/me/state");
+    const dwell = h.setTimeout(() => {
+      void h.fetch("/api/v1/me/issues/SHAPEA-1/state", {
+        body: JSON.stringify({ last_read_seq: 5 }),
+        method: "PUT",
+      });
+    }, READ_MARK_DWELL_MS);
+    expect(h.readMark().dwellsPending).toBe(1);
+    h.advanceNow(READ_MARK_DWELL_MS);
+    await h.fireTimer(dwell);
+    expect(h.readMark()).toMatchObject({
+      dwellFiredAt: 2_000,
+      dwellsPending: 0,
+      mark: { answeredAt: null, eventAt: null, sentAt: 2_000, userStateAnsweredAt: null },
+    });
+    await h.settleFetch(0);
+    expect(h.readMark().mark?.userStateAnsweredAt).toBe(null);
+
+    h.advanceNow(6);
+    await h.settleFetch(1);
+    h.advanceNow(4);
+    h.withGlobals(() => socket.emitMessage(JSON.stringify({ id: "1489", type: "event" })));
+    expect(readMarkSettled(h.readMark())).toBe(null);
+    h.advanceNow(100);
+    void h.fetch("/api/v1/me/state");
+    h.advanceNow(3);
+    await h.settleFetch(2);
+    expect(h.readMark().mark).toEqual({
+      answeredAt: 2_006,
+      eventAt: 2_010,
+      sentAt: 2_000,
+      userStateAnsweredAt: 2_113,
+    });
+    expect(readMarkSettled(h.readMark())).toBe("read-mark");
   });
 });
