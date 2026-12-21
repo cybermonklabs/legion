@@ -382,7 +382,9 @@ async function readKindOnce(
   if (editorQuestion && !editorConnected) return;
   const first = await box(line, `${named}: byline`);
   const blockContent = `[data-dispatch-ask-block="${BLOCK}"] > [data-proof-block-content]`;
-  const questionSelector = editorQuestion ? `${blockContent} > p:first-child` : "[data-ask-question]";
+  const questionSelector = editorQuestion
+    ? `${blockContent} > p:first-child`
+    : "[data-ask-question]";
   const questionPart = current.locator(questionSelector).first();
   const question = await box(questionPart, `${named}: question`);
   if (editorQuestion) {
@@ -406,15 +408,16 @@ async function readKindOnce(
 
 export function registerCardHeadLiveLayout(): void {
   // SLOW(>=2s): opens the synchronized decision editor at three widths.
-  live("row 13: the Inbox decision draws the byline above the live editor's question @phone", async ({
-    page,
-  }) => {
-    live.setTimeout(240_000);
-    const scene = await seedLayout();
-    for (const width of WIDTHS) {
-      await readKindOnce(page, "inbox", scene.block, "Decision", width, true);
+  live(
+    "row 13: the Inbox decision draws the byline above the live editor's question @phone",
+    async ({ page }) => {
+      live.setTimeout(240_000);
+      const scene = await seedLayout();
+      for (const width of WIDTHS) {
+        await readKindOnce(page, "inbox", scene.block, "Decision", width, true);
+      }
     }
-  });
+  );
 }
 export function registerCardHeadLayoutStub(): void {
   test.use({ screenshot: "off" });
