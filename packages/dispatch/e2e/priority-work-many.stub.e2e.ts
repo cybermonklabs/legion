@@ -77,7 +77,7 @@ declare global {
 // first row is on the page, so each lands after it, and the row's top, read in every frame from
 // the first that draws it, must not change until the status bar, the links and the editor are all
 // drawn. A phone draws the bar's legend and the 44 px floor of its controls.
-test("the first row of a priority's work stays where it first stood while the rest of the work loads @pr @phone", async ({
+test("the first row of a priority's work stays where it first stood while the rest of the work loads @phone", async ({
   page,
   scene,
 }) => {

@@ -95,7 +95,7 @@ declare global {
 // change until the editor holds the description with every reference drawn as its title. The
 // titles come with the priorities read, so the page reads none of the description's references
 // itself.
-test("the priority page's first row stays where it first stood while the description's editor is built and draws its references @pr", async ({
+test("the priority page's first row stays where it first stood while the description's editor is built and draws its references", async ({
   page,
   scene,
 }) => {

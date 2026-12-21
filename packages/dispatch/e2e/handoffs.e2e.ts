@@ -61,11 +61,6 @@ function handoffCard(page: Page, title: string) {
 
 // The Conversation half. Against the build of the commit before the Conversation change, this
 // test fails (no handoff card) while the Activity test below passes: that is the negative control.
-// No `@pr` tag: the pull-request lane is at its budget (dispatch://INFRA-1407's R1), and of the
-// lane's real-stack rows that run on Chromium alone this is the one whose file changed least.
-// Since 2026-10-01 its file changed for its own claim once, in the change it was written for
-// (#2354), and otherwise only with changes to the whole suite (#3159, #3435, 08971c64). It runs on
-// the full lane at the merge queue and the nightly.
 test("the Conversation lists each handoff version, and expanding one shows its fields and every proof entry", async ({
   browser,
 }, testInfo) => {
