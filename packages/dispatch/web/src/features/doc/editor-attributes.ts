@@ -6,6 +6,7 @@
 export const editorAttributes = {
   "aria-label": "Document editor",
   "aria-multiline": "true",
+  "aria-placeholder": "In a list, Tab indents an item",
   role: "textbox",
 } as const;
 
