@@ -1182,7 +1182,9 @@ The held rows pair where they agree once every timestamp is masked and every gen
 
 - an `issue_facts_computed.computed_build` is written as the Legion facts passes of the one process whose own log records passes inside the family's recorded window holding the row's `computed_at`, that process's `/healthz` commit being the build (`famMiscBindFactsBuild`, `identifierFactsPassBuild`); with no such window or process it stays as it is, named in the log.
 
-A case with a held row on one side that pairs with none, or a side whose capture read no prior rows, records it: its first 50 differing rows, findings first, each by its table, the SHA-256 of its key, its side, its class with the writer it names, its `xmin` and why it was held (`seed`, `request` or `read <file:line>`).
+Once nothing more pairs, each unpaired held row whose key maps through the binder (each id in it its counterpart, every other token itself) to a row the other side holds no hold of holds that row, as `mapped from <side>'s unpaired row`, and the rows pair again until no new row is held (`famMiscPriorStateDiffs`): a row a background pass wrote inside a builder window on one side and outside it on the other is compared with its counterpart; a key holding an unbound id maps to none.
+
+A case with a held row on one side that pairs with none, or a side whose capture read no prior rows, records it: its first 50 differing rows, findings first, each by its table, the SHA-256 of its key, its side, its class with the writer it names, its `xmin` and why it was held (`seed`, `request`, `read <file:line>`, `named by <table>.<column>` or `mapped from <side>'s unpaired row`).
 Each row takes its class by who wrote it, from its `xmin` and the transaction windows the family records on each database (`famMiscWriterLog`): each stack's start-up (its sign-in, token mints, seed project and listener sessions) and each project the family creates there, as the set-up of the build that ran it, and each case's `B` and `H` builder calls and requests (`famMiscPriorStateClass`, `famMiscPriorRecord`):
 
 - `b-seeds`: its `xmin` committed in a window of `B`'s, a set-up step or the builder or the request of any case, named, so it is a difference of `B`'s own two builds;
@@ -1198,6 +1200,8 @@ Two rows a background pass derives from rows `H` wrote are `h-writes`, named by 
 - a `search_coverage_counts` class both sides hold, of a kind that counts every row of its table (`notIndexedKinds`' kept kinds, `embedqueue/coverage.go:780-789` at `B` `e510ed74`), whose `items` on `B-shared` exceed `B-own`'s by exactly `B-shared`'s rows of that table in `H` windows less `B-own`'s;
 
 - a `B-shared` `backlink_counts` row of an ask that is a `B-shared` `asks` row in an `H` window, with `count` 0 and no `keys` or `deltas`.
+
+A `B-own` `b-seeds` row of an entry's `B` builder whose `B-shared` row of the same table and key is in an `H` window of that entry, `H` having written that row first so that `B`'s builder there left it as it stood, is `h-writes` as the copy of a row `H` wrote first, where the two differ only in columns holding, on `B-shared`, the id of a row whose `xmin` is in an `H` window, a value `H`'s write generated (such as a `source_event` naming `H`'s event); any other differing column keeps it a finding (`famMiscPriorStateDiffs`).
 
 A side no capture read is `unread`.
 The record's class is the first of `unread`, `unclassed`, `b-seeds`, `w-seeds` and `h-writes` its rows hold.
