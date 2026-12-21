@@ -163,6 +163,45 @@ func testAssigneeAcceptanceAtAHead(t *testing.T) {
 	})
 }
 
+func testOtherProjectsDaemonAcceptanceAtAHead(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRig(t)
+	createAdviceProject(t, rig.handler, "INFRA")
+	createAdviceProject(t, rig.handler, "LEG")
+	issue := createAdviceIssue(t, rig.handler, "LEG", "Acceptance recorded by the INFRA daemon", nil).Key
+	caller := newBrokerCaller(t)
+	const token, repo, number = "infra-daemon-token", "acme/widgets", 70
+	rig.broker.Says(token, liveDaemonTokenOf(caller.jkt, "INFRA"))
+	write := func(path string, body map[string]any) {
+		t.Helper()
+		body["actor"] = daemonSessionOf("INFRA")
+		resp := rig.serve(caller.presenting(t, http.MethodPut, "/api/v1/issues/"+issue+path, token, body))
+		if resp.Code != http.StatusOK {
+			t.Fatalf("INFRA daemon writes %s on %s: HTTP %d, %s", path, issue, resp.Code, resp.Body.String())
+		}
+	}
+	write("/plans/"+uuid.NewString(), map[string]any{
+		"generation": 1, "source": "default",
+		"tasks": []map[string]any{{"id": "a", "steps": []string{"implementer", "acceptance:owner"}, "needs": []string{}}},
+	})
+	id := uuid.NewString()
+	write("/steps/"+id, map[string]any{
+		"task": "a", "step": 2, "kind": "step", "role": "acceptance", "generation": 1,
+		"started_at": at(10), "result": "passed", "ended_at": at(15), "repo": repo, "pull_request": number,
+	})
+	write("/steps/"+id+"/commit-set", map[string]any{"end_commit": headCommit})
+
+	step, found, err := workflowstore.AcceptanceForPR(t.Context(), rig.database.Pool, issue, repo, number)
+	commit, accepted := workflowstore.AcceptedCommit(step)
+	if err != nil || !found || step.ID != id || !accepted || commit != headCommit {
+		t.Fatalf("per-pull-request acceptance: step=%+v, found=%t, err=%v; want run %s to accept %s", step, found, err, id, headCommit)
+	}
+	required, passed, err := NewGateReader(rig.deps, nil).acceptanceAt(t.Context(), issue, headCommit, repo, "", number)
+	if err != nil || !required || !passed {
+		t.Fatalf("gate acceptance: required=%t, passed=%t, err=%v; want both readers to accept the planned run by the INFRA daemon", required, passed, err)
+	}
+}
+
 func TestTheMergeBotLeavesOutAnIssueWhoseAcceptanceHasNotPassed(t *testing.T) {
 	t.Parallel()
 	r, h := newAcceptanceGateRig(t, true)
