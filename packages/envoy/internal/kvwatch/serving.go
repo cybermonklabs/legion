@@ -60,7 +60,8 @@ var ErrReadIncomplete = errors.New("kvwatch: no read of the bucket completed")
 // ReadErr reports reads of the bucket that have not completed for the stale bound (2 minutes
 // unless WithStaleBound set another, or half the stream's MaxAge when that is shorter), or nil. A
 // watcher whose reads fail so keeps running, so Err stays nil, and a read of its bucket's stream
-// (Check) answers: this is what says its copy has stopped following for good.
+// (Check) answers: this is what says its copy has stopped following for want of the newest record
+// of its keys. It says nothing of a copy whose scans keep timing out (below).
 //
 // It reports an unbroken run of reads that completeRead read again without completing
 // (readIncomplete), measured from the first one's wait for its newest record, or from its failure

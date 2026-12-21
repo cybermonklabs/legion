@@ -192,8 +192,8 @@ type kvCache interface {
 	Ping() error
 	// ReadErr reports that no read of the cache's bucket has completed for the copy's stale bound
 	// since one whose read of the newest record of its keys from the stream's leader failed, or
-	// whose wait for that record timed out (kvwatch.Watcher.ReadErr): /healthz answers it 200
-	// "degraded".
+	// whose wait for that record timed out, or that one read has waited that long for that record
+	// (kvwatch.Watcher.ReadErr): /healthz answers it 200 "degraded".
 	ReadErr() error
 	StopWatch()
 	EndWatch(context.Context)
@@ -830,7 +830,8 @@ type healthAnswer struct {
 // delivers elsewhere; and 200 "degraded" for a transient KV failure the self-health monitor and
 // the NATS reconnect retry, for a KV watch rebuild stalled past bus.RepairGrace, and for a cache
 // or the known-session store none of whose reads has completed for the copy's stale bound since
-// one whose read of the newest record of its keys failed or timed out (below). A
+// one whose read of the newest record of its keys failed or timed out, or one of whose reads has
+// waited that long for that record (below). A
 // role lane client that is not connected or holds no valid subscription is 503 "role lane
 // subscription inactive", since no role message is forwarded then. A listener that mounts no GitHub webhook route keeps no CI cache, and its answer carries
 // "ci_cache": "not_applicable".
@@ -874,7 +875,8 @@ type healthAnswer struct {
 //
 // A cache none of whose reads of its bucket has completed for the copy's stale bound since one
 // whose read of the newest record of its keys from the stream's leader failed, or whose wait for
-// that record timed out, is 200 "degraded" with the error "<cache> KV read unavailable: …"
+// that record timed out, or one of whose reads has waited that long for that record, is 200
+// "degraded" with the error "<cache> KV read unavailable: …"
 // (kvCache.ReadErr, kvwatch.Watcher.ReadErr;
 // TestHealthzIsDegradedOnceACachesReadsCannotCompleteForTheBound). Only those reads count: a read
 // whose scan timed out, for one, does not. A known-session store none of whose reads has completed

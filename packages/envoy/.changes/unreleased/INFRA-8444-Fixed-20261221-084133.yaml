@@ -4,9 +4,10 @@ body: |-
   for the interest, session and CI caches, when no read of a cache's bucket has completed for the
   copy's stale bound (2 minutes, or half the bucket's maximum age when that is shorter) since a read
   that could not read the newest record of its keys from the stream's leader, or whose wait for its
-  consumer to deliver that record timed out. Only those reads count: a read whose scan timed out,
-  for one, does not. Before, /healthz answered "healthy" for such a copy, though the routes no
-  longer served it, because the cache's watcher kept running and its bucket kept answering. The
+  consumer to deliver that record timed out, or when a read has waited that long for that record.
+  Only those reads count: a read whose scan timed out, for one, does not. Before, /healthz answered
+  "healthy" for such a copy, though the routes no longer served it, because the cache's watcher
+  kept running and its bucket kept answering. The
   known-session store gets the same answer for the same reads, "known session KV read unavailable:
   ...": past that bound it answers no record, so a send to a stopped session answers 404 and a
   publish carries no recipient counts. Both answers keep the healthy answer's fields and come after
