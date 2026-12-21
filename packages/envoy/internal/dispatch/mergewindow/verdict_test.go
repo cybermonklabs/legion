@@ -92,7 +92,7 @@ func newVerdictRig(t *testing.T) *verdictRig {
 	attributor := delivery.NewAttributor()
 	h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
 		s, err := attributor.LoadEveryWindowSnapshot(ctx, h.Store.Pool, repo, now)
-		s.BotHeadChecks = bot.Modes.HeadChecksEnabled(repo)
+		s.Producer = mergewindow.AdmissionProducer{App: mergebot.MergeBotApp, Bot: true}
 		return s, err
 	}
 	h.Evaluator.OnEvaluation = func(_ context.Context, _ string, s mergewindow.Snapshot, e mergewindow.Evaluation) {
@@ -220,7 +220,7 @@ func testLegionWindowIgnoresStaleVerification(t *testing.T) {
 			r.issue("ACME-1", "ACME", 1, "A")
 			r.issue("ACME-2", "ACME", 2, "M")
 			head := r.h.Commit(r.base, "#1 edits s.txt", map[string]string{"s.txt": "holder\n"})
-			r.h.Open(1, "ACME-1", head, "legion/ACME-1", "main")
+			r.h.OpenLinked(1, "ACME-1", head, "legion/ACME-1", "main")
 			r.h.Settle(1, head)
 			r.h.Approve(1, head)
 			lower := r.open(2, "ACME-2", true, "s.txt")

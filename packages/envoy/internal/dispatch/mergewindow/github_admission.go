@@ -56,6 +56,12 @@ func GitHubAdmission(pr PullRequest, base string, producer AdmissionProducer) Re
 	if o.Conflict == MergeableConflicting {
 		return Readiness{Reason: fmt.Sprintf("GitHub answers that #%d conflicts with %s", pr.Number, pr.BaseRef)}
 	}
+	switch o.Review {
+	case "REVIEW_REQUIRED":
+		return Readiness{Reason: "GitHub requires a review"}
+	case "CHANGES_REQUESTED":
+		return Readiness{Reason: "GitHub reports changes requested"}
+	}
 	if o.Conflict != MergeableYes {
 		return pr.unreadAs("mergeable", fmt.Sprintf("GitHub's conflict result for #%d", pr.Number))
 	}
@@ -76,10 +82,6 @@ func GitHubAdmission(pr PullRequest, base string, producer AdmissionProducer) Re
 			return pr.unreadAs(UnreadReviews, fmt.Sprintf("GitHub's review decision for #%d", pr.Number))
 		}
 		basis = "no general review required"
-	case "REVIEW_REQUIRED":
-		return Readiness{Reason: "GitHub requires a review"}
-	case "CHANGES_REQUESTED":
-		return Readiness{Reason: "GitHub reports changes requested"}
 	default:
 		return pr.unreadAs(UnreadReviews, fmt.Sprintf("GitHub's review decision for #%d", pr.Number))
 	}
