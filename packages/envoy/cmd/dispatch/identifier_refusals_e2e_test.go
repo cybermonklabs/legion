@@ -2397,6 +2397,12 @@ type identifierRoleStack struct {
 	listenerReadyMu    sync.Mutex
 	listenerReadyCount int
 	listenerReadyAt    time.Time
+	// readyExposure is how long the stack's last R4 window lay open to its listener's
+	// listener_ready reports, from its settle's last reading of the next one's due time to the
+	// window's count of them, and readyExposureWindow that window's label (r4ListenerReadyLead);
+	// listenerReadyMu guards both.
+	readyExposure       time.Duration
+	readyExposureWindow string
 	// passes are the witnessed reconcile passes launched on the stack, settled at stop while its
 	// pool is open (identifierPassRecord.settle).
 	passes []*identifierPassRecord
