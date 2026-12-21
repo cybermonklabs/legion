@@ -22,6 +22,12 @@ import (
 // them. It answers the root and the engine.
 func joinReportedAt(t *testing.T, merged bool, tester, reviewer func(*record.PhaseRow)) (*pgxpool.Pool, *Engine, record.Issue) {
 	t.Helper()
+	return joinAt(t, merged, []int{3, 4}, tester, reviewer)
+}
+
+// joinAt is joinReportedAt with the join holding the reports of the steps at reported alone.
+func joinAt(t *testing.T, merged bool, reported []int, tester, reviewer func(*record.PhaseRow)) (*pgxpool.Pool, *Engine, record.Issue) {
+	t.Helper()
 	pool := migratedPool(t)
 	engine := returnEngine()
 	root, _ := defaultAtJoin(t, pool, engine)
@@ -49,14 +55,17 @@ func joinReportedAt(t *testing.T, merged bool, tester, reviewer func(*record.Pha
 			if err := records.PutPhase(ctx, tx, row); err != nil {
 				return err
 			}
+			if !slices.Contains(reported, step.place) {
+				continue
+			}
 			if err := records.ReportJoinedStep(ctx, tx, root.Key, root.Generation, defaultTask, step.place, 0); err != nil {
 				return err
 			}
 		}
 		return nil
 	})
-	if reported := tasksOf(t, pool, engine, root.Key)[defaultTask].JoinReported; !slices.Equal(reported, []int{3, 4}) {
-		t.Fatalf("setup: the join of %s took the reports of steps %v, want both, 3 and 4", root.Key, reported)
+	if got := tasksOf(t, pool, engine, root.Key)[defaultTask].JoinReported; !slices.Equal(got, reported) {
+		t.Fatalf("setup: the join of %s took the reports of steps %v, want %v", root.Key, got, reported)
 	}
 	return pool, engine, root
 }

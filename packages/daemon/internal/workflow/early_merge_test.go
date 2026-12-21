@@ -99,10 +99,11 @@ func TestAPullRequestFinishingOutsideMergingTellsTheArchitectOnce(t *testing.T) 
 // one: a merge the release before recorded, or a merge that names no head, leaves that push on its
 // way.
 //
-// A merge at a head the record does not hold ends no round: GitHub merged a head whose
+// A merge at a head the record does not hold puts the work on main: GitHub merged a head whose
 // synchronize and push the record has not applied, and the reviewer approved the head before it.
-// The record moves to the head the merge names, and the completed round is stuck on other code:
-// the architect is told once, by the merge.
+// The record moves to the head the merge names. The reviewer has completed, so its report alone
+// decides the step, whatever GitHub's round, stuck on other code, came to (githubDecides; LEGION's
+// rulings of 2026-12-20): the merge moves the issue to accepting, and no one is told of a stuck round.
 //
 // An approval that stands on the head of a pull request closed without merging ends no round,
 // even on a merge state GitHub would merge from and on a fact that settles the round (the
@@ -166,7 +167,7 @@ func TestAnApprovalStandingOnAMergedPullRequestsHeadEndsTheReviewRound(t *testin
 			want: phase.Reviewing, notices: []record.NoticeKind{"pr-merged"}, completes: true},
 		{name: "a merge at a head the record does not hold", state: record.PullRequestOpen, mergeState: record.MergeStateBlocked,
 			reviewer: approvedAndCompleted, facts: []intake.Fact{mergeOfAnotherHead},
-			want: phase.Reviewing, notices: []record.NoticeKind{"pr-merged", "review-stuck"}, head: headTwo, stuckBy: byMerge},
+			want: phase.Accepting, notices: []record.NoticeKind{"pr-merged", record.OwnerStepNotice, "phase-finished"}, head: headTwo},
 		{name: "a merged record holding the deletion push stored before the guard", state: record.PullRequestMerged, mergeState: record.MergeStateBlocked,
 			pushes: storedDeletion(headOne), reviewer: reviewer, facts: []intake.Fact{approval},
 			want: phase.Reviewing, notices: []record.NoticeKind{}, held: storedDeletion(headOne), head: headOne, completes: true},

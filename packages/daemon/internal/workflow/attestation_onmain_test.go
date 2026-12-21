@@ -174,9 +174,11 @@ func TestALinkedRejectionReturnsNoImplementingTaskWhoseOwnWorkIsOnMain(t *testin
 // On a plan that does not attest, a request for changes on the review of a task whose own pull
 // request merged returns nothing too: the spec's work on main holds for any fail given after the
 // task's own pull request merged, and the core refuses it on any plan (core/workflow's settleRound
-// and rejectedAttestation). So the issue stays in reviewing, no move back is counted, and the
-// reviewer is told once that the work is on main and the request decides nothing. With the own pull
-// request open, the control, the request sends the work back to implementing and tells nothing.
+// and rejectedAttestation). The reviewer has completed, so its report alone decides the step,
+// whatever GitHub's round came to (githubDecides; LEGION's rulings of 2026-12-20): its report, with no
+// verdict of fail, passes the step, so the issue moves on to accepting, no move back is counted, and
+// the reviewer is told once that the work is on main and the request decides nothing. With the own
+// pull request open, the control, the request sends the work back to implementing and tells nothing.
 //
 // The fault it catches is the own-merge refusal read only on a plan that attests.
 func TestARejectionOfATaskWhoseOwnWorkIsOnMainReturnsNothingOnAPlanThatDoesNotAttest(t *testing.T) {
@@ -210,10 +212,10 @@ func TestARejectionOfATaskWhoseOwnWorkIsOnMainReturnsNothingOnAPlanThatDoesNotAt
 				}
 				return
 			}
-			if got != phase.Reviewing || len(moves) != 0 || len(told) != 1 ||
+			if got != phase.Accepting || len(moves) != 0 || len(told) != 1 ||
 				!strings.Contains(told[0], "pull request at head "+headOne) || !strings.Contains(told[0], "Nothing was sent back") {
 				t.Fatalf("its own pull request merged, after the request for changes the issue is in %s, moves back %v, told %q; "+
-					"want it in reviewing, no move back, the reviewer told once that the request at head %s decides nothing", got, moves, told, headOne)
+					"want it in accepting on the reviewer's report, no move back, the reviewer told once that the request at head %s decides nothing", got, moves, told, headOne)
 			}
 		})
 	}
