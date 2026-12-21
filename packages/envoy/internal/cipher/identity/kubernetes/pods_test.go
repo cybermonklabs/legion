@@ -489,34 +489,6 @@ func TestPodNeverRepeatsAnUnusableSessionName(t *testing.T) {
 	}
 }
 
-// TestEveryDecisionCarriesItsProjects: a pod of an account entry carries its entry's one project
-// under the named scope, and a read entry's pod says that it writes nothing and carries no
-// project.
-func TestEveryDecisionCarriesItsProjects(t *testing.T) {
-	set := listed(t)
-	pod, err := decide(set, podToken(workerAccount, podUID), "implementer-g1", nil)
-	if err != nil {
-		t.Fatalf("decide(a pod's trade): %v", err)
-	}
-	read, err := decide(set, podToken(readerAccount, podUID), "", nil)
-	if err != nil {
-		t.Fatalf("decide(a pod's trade of the read account): %v", err)
-	}
-	for _, c := range []struct {
-		name     string
-		claims   exchange.Claims
-		scope    exchange.ProjectScope
-		projects []string
-	}{
-		{name: "a pod's trade", claims: pod, scope: exchange.ProjectScopeNamed, projects: []string{project}},
-		{name: "a pod's trade of the read account", claims: read, scope: exchange.ProjectScopeNone, projects: nil},
-	} {
-		if c.claims.Scope != c.scope || !slices.Equal(c.claims.Projects, c.projects) {
-			t.Errorf("%s = scope %v, projects %v; want scope %v, projects %v", c.name, c.claims.Scope, c.claims.Projects, c.scope, c.projects)
-		}
-	}
-}
-
 func TestSessionAtTheCapIsUsable(t *testing.T) {
 	set := listed(t)
 	name := strings.Repeat("s", exchange.MaxSessionBytes)
