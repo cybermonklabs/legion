@@ -52,6 +52,44 @@ func TestVerdictTimeFromFile(t *testing.T) {
 	}
 }
 
+func TestVerdictTimeRequiresTheWholeSourcePopulation(t *testing.T) {
+	// The control's manifest is independent of the data under test. In each case the data
+	// omits the only event for one pull request, but the manifest still names that event.
+	for _, tc := range []struct {
+		name   string
+		number int
+	}{
+		{"non_newest_layer", 9101},
+		{"unlinked", 9102},
+		{"since_closed", 9103},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := os.ReadFile("testdata/verdict-time/pass.json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var fixture map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &fixture); err != nil {
+				t.Fatal(err)
+			}
+			fixture["source_manifest"] = json.RawMessage(fmt.Sprintf(
+				`[{"source":"github","kind":"approved","number":%d,"head":"missing-head","at":"2026-12-07T13:00:00Z"}]`, tc.number))
+			data, err := json.Marshal(fixture)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var r verdictTimeRecord
+			if err := json.Unmarshal(data, &r); err != nil {
+				t.Fatal(err)
+			}
+			got := checkVerdictTime(&r, options{})
+			if len(got.failures) == 0 && len(got.unknown) == 0 {
+				t.Fatalf("lost #%d and its source event but the timing checker passed: %+v", tc.number, got)
+			}
+		})
+	}
+}
+
 func TestVerdictTimeRefusesADayThatIsNoDate(t *testing.T) {
 	t.Parallel()
 	for _, args := range [][]string{{"verdict-time"}, {"verdict-time", "--day", "2026-13-07"}} {
