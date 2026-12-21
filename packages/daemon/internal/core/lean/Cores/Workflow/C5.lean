@@ -5,6 +5,7 @@ import Cores.Workflow.PullRequestMergeWitness
 import Cores.Workflow.Rows.InputsOf
 import Cores.Workflow.EntryZeroRuns
 import Cores.Workflow.SettleWaits
+set_option maxErrors 100000
 
 /-!
 # Contract C5 over the workflow core: an obligation opened once, closed at its outcome, mooted at its withdrawal
@@ -4021,7 +4022,7 @@ theorem getLastD_map_place (f : Int64 → MemberReport) (hf : ∀ p, (f p).place
 theorem readMember_place (st : Stepping) (t : Task) (p : Int64) : (readMember st t p).place = p := by
   unfold readMember
   dsimp only
-  split <;> rfl
+  repeat' split <;> rfl
 
 /-- The group's pass ends at the last member of its active group. -/
 theorem passGroup_last (st : Stepping) (t : Task) :

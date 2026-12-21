@@ -1,6 +1,7 @@
 import Cores.Workflow.StartRunFrame
 import Cores.Workflow.Rows.StartsExact
 import Cores.Workflow.StartMemberNotLost
+set_option maxErrors 100000
 
 /-!
 # One run for each start handed to the core: the promotion's start (INFRA-3570 S2)
@@ -116,11 +117,12 @@ theorem stray_enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : S
   have htm := fun x => stray_takeMerge t.id t.«at» step.role x t step claim ended
   have hmo := fun x m b => count_mootOwed (stray t.id t.«at» step.role) (stray_moot _ _ _) x m b
   have hma := fun x k b => count_mootAgentTask (stray t.id t.«at» step.role) (stray_moot _ _ _) x k b
+  have hmm := fun x k p b => count_mootAgentMember (stray t.id t.«at» step.role) (stray_moot _ _ _) x k p b
   cases fromAgent
   all_goals
     unfold enterReady
     simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_ite_emit', count_ite_emit_id', count_ite,
-      count_ite', count_emit, count_tellEnded, count_forget, count_remember, count_rememberHeld, hmo, hma,
+      count_ite', count_emit, count_tellEnded, count_forget, count_remember, count_rememberHeld, hmo, hma, hmm,
       stray_owe, count_mk, htm, Bool.not_false, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
     stray_kinds
     repeat' split
@@ -216,12 +218,9 @@ theorem memberStarted_of_open {s : State} {t : Task} {p : Int64}
     (h : ∃ u ∈ s.openRuns, u.task = t.id ∧ u.place = p ∧ u.generation = s.generation) :
     memberStarted s t p = true := by
   obtain ⟨u, hu, ht, hp, hg⟩ := h
-  unfold memberStarted
-  split
-  · rfl
-  · split
-    · rfl
-    · exact List.any_eq_true.2 ⟨u, hu, by simp [ht, hp, hg]⟩
+  have hw : (s.openRuns.any fun u => u.task == t.id && u.place == p && u.generation == s.generation) = true :=
+    List.any_eq_true.2 ⟨u, hu, by simp [ht, hp, hg]⟩
+  simp [memberStarted, hw]
 
 /-- A hand-off enters no member whose run of the generation is open at its place: it makes no start of the task
 there. The members before it keep that run and the generation (`HandGroup.enterMember_adds`). -/

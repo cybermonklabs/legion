@@ -1,5 +1,6 @@
 import Cores.Workflow.ProgressWrites
 import Cores.Workflow.ProgressStated
+set_option maxErrors 100000
 
 /-!
 # ProgressHolds: each hold of the copy, against progress (INFRA-6532)
@@ -87,7 +88,8 @@ instance (s s' : State) : Decidable (Readmitted s s') := by unfold Readmitted; i
 /-- `Contract` of a concrete state whose tasks need nothing: the needs are acyclic under the rank 0, and every other part
 is decided. -/
 macro "contract_dec" : tactic =>
-  `(tactic| (unfold Contract; refine ⟨?_, ?_, ?_, ⟨fun _ => 0, ?_⟩, ?_⟩ <;> decide +kernel))
+  `(tactic| (unfold Contract; refine ⟨?_, ?_, ?_, ⟨fun _ => 0, ?_⟩, ?_⟩ <;>
+    try unfold MemberContract <;> decide +kernel))
 
 /-- `Inv` of a concrete state whose tasks need nothing. -/
 macro "inv_dec" : tactic =>

@@ -1,6 +1,7 @@
 import Cores.Workflow.HeldRelease
 import Cores.Workflow.ProgressCloseWhole
 import Cores.Workflow.ProgressHeldChain
+set_option maxErrors 100000
 
 /-!
 # Guarantee 1's close is HeldReleaseFix's close (INFRA-6532)
@@ -17,10 +18,10 @@ hand-offs, none interleaved).
 - `close_eq_heldRelease`: under `CloseOK`, the acts before the `AgentAvailable` are writes, then the hand-offs `hs`,
   and the close is `HeldRelease.closeFact` with those writes (`fun x => runActs step x writes`) and those hand-offs,
   then the acts `post`.
-- **The loader's contracts `HeldRelease.LoadContract` reads**, both of which `Inv` gives (`loadContract_of_inv`):
-  `WaitersRunNothing` (`waitersRunNothing_of_inv`: `Occupants` names, for each running step, a task that waits for
-  nothing at a step or for its join, and the ids are distinct), and `HeldStartsOwned`, every held start the core's own
-  (`Contract`'s `∀ w ∈ s.agentWaiters, w.episode ≠ 0`). Neither says the tasks of two held starts differ: `Inv` admits
+- `loadContract_of_inv` supplies `WaitersRunNothing`, `HeldStartsOwned` and `OrderedOccupants` from `Inv`.
+  The loader supplies `MemberAgentsMatch` and `MemberWaitsUnowed`: a joined member's occupant uses its own step's
+  logical agent, and a valid member wait does not coexist with an owed start at the same place and role.
+  None of these clauses says the tasks of two held starts differ: `Inv` admits
   a task with two held starts of its generation, neither stale, and HeldReleaseFix's close still releases every held
   start there (`Twin.inv_two_held_starts`), since two held starts of one task record one agent and the later never
   starts while the earlier stands (`HeldRelease.waitAgentOf_twin`, `not_ready_of_twin`; the same argument
@@ -67,26 +68,13 @@ theorem close_eq_heldRelease (s : State) («at» : Core.Time) (mid post : List A
 
 /-- **`WaitersRunNothing` holds in every state `Inv` admits**: each running step names a task that waits for nothing at
 a step or for its join (`Occupants`), and the first task of that id is it (the ids are distinct). -/
-theorem waitersRunNothing_of_inv {s : State} (hI : Inv s) : HeldRelease.WaitersRunNothing s := by
-  intro o ho
-  obtain ⟨t, ht, hid, hst⟩ := hI.2.2.2.2 o ho
-  cases hf : taskWithId s o.task with
-  | none => rfl
-  | some u =>
-    have hu : u ∈ s.tasks := List.mem_of_find?_eq_some hf
-    have huid : u.id = o.task := HeldRelease.taskWithId_id hf
-    have : u = t := C5Frames.eq_of_ids_nodup (nodup_of_inv hI) hu ht (huid.trans hid.symm)
-    subst this
-    have hw : u.wait ≠ WaitAgent := by
-      rcases hst with ⟨hi, -⟩ | ⟨-, hj⟩
-      · rw [hi.2]; decide
-      · rw [hj]; decide
-    simp [Option.all, hw]
+theorem waitersRunNothing_of_inv {s : State} (hI : Inv s) : HeldRelease.WaitersRunNothing s :=
+  Progress.waitersRunNothing_of_inv hI
 
-/-- **`Inv` gives both of the loader's contracts the hand-on reads**: no running step is of a task that waits for its
-agent, and every held start is the core's own. -/
+/-- The progress invariant gives the held release contract. The loader's member-clause tests are
+`TestALoadRefusesAMemberOccupantWithAnotherLogicalAgent` and `TestALoadRefusesAMemberWhoseStartIsOwedAndHeld`. -/
 theorem loadContract_of_inv {s : State} (hI : Inv s) : HeldRelease.LoadContract s :=
-  ⟨waitersRunNothing_of_inv hI, fun w hw => hI.1.2.2.2.2.2.1 w hw⟩
+  Progress.loadContract_of_inv hI
 
 namespace Twin
 
@@ -96,8 +84,8 @@ open HeldChain.EH
 def s2 : State := { s with agentWaiters := s.agentWaiters ++ [waitOf t stepT 3] }
 
 /-- **The premise really dropped**: `Inv` admits a task with two held starts of its generation, neither stale, and the
-restated `close_releases_held` still applies there, for `Inv` gives the loader's contracts (`loadContract_of_inv`):
-at the close of a fact over `s2` no held start is left that may start. -/
+restated `close_releases_held` still applies there: `Inv` supplies the ownership and wait clauses, and the only
+occupant is of a task in no group. At the close of a fact over `s2` no held start is left that may start. -/
 theorem inv_two_held_starts :
     Inv s2 ∧ (∃ w ∈ s2.agentWaiters, ∃ u ∈ s2.agentWaiters, w ≠ u ∧ w.task = u.task ∧
       Workflow.staleWait s2 w = "" ∧ Workflow.staleWait s2 u = "") ∧
@@ -113,6 +101,94 @@ theorem inv_two_held_starts :
 
 end Twin
 
+namespace ReplacedMemberBlocker
+
+open HeldRelease.GroupOccupantReplaced
+
+def base (agent : String) : State :=
+  { before with
+    runningAgents := [{ task := "b", place := 3, agent, claimAgent := "c", childrenHeld := false }],
+    runs := [{ (default : Run) with task := "b", place := 2, role := Tester, claim := "t", entry := 1, given := true }],
+    openRuns := [{ generation := 3, task := "b", place := 2, role := Tester, claim := "t", entry := 1,
+      retroOpen := false }] }
+
+def available : Event := NewAgentAvailable 200 3
+
+/-- Replacing a member's incorrect logical agent removes the only blocker after the hand-on passes that wait. -/
+theorem witness :
+    InvAt [] (base "x") ∧ ¬ HeldRelease.MemberAgentsMatch (base "x") ∧
+    ¬ StartReady (base "x") 0 ∧ StartReady (base "x") 1 ∧
+    ((step (base "x") available).1.agentWaiters.map (·.episode)) = [1] ∧
+    StartReady (step (base "x") available).1 0 := by
+  have hc : ContractBase (base "x") := by
+    unfold ContractBase
+    refine ⟨?_, ?_, ?_, ⟨fun _ => 0, ?_⟩, ?_⟩ <;> decide +kernel
+  exact ⟨⟨hc, by decide +kernel, by decide +kernel, by decide +kernel⟩, by decide +kernel,
+    by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
+
+/-- Correcting only the occupant's logical agent lets the first wait start at its turn. -/
+theorem control :
+    Inv (base "y") ∧ HeldRelease.LoadContract (base "y") ∧ StartReady (base "y") 0 ∧
+    (step (base "y") available).1.agentWaiters = [] := by
+  exact ⟨by inv_dec (fun _ => 0), by decide +kernel, by decide +kernel, by decide +kernel⟩
+
+theorem refutes : ¬ (∀ s, InvAt [] s → ∀ j, ¬ StartReady (step s available).1 j) := by
+  intro keep
+  exact keep (base "x") witness.1 0 witness.2.2.2.2.2
+
+end ReplacedMemberBlocker
+
+namespace HeldMemberOccupant
+
+def targetStep : LineStep :=
+  { (default : LineStep) with phase := Implementing, role := Implementer, claim := "legacy", implements := true }
+
+def target : Task :=
+  { (default : Task) with id := "a", state := TaskRunning, «at» := 1, wait := WaitAgent, line := [targetStep] }
+
+def targetWait : AgentWaiter :=
+  { (default : AgentWaiter) with task := "a", generation := 3, place := 1, role := Implementer, claim := "legacy",
+    claimAgent := "legacy", episode := 6, start := HeldRelease.startOf "a" "legacy" }
+
+/-- The joined member's occupant has the right planned agent but its old claim is marked held by children. -/
+def before (held : Bool) : State :=
+  let s := ReplacedMemberBlocker.base "y"
+  { s with
+    lastEffect := 6,
+    tasks := [target, s.tasks.getD 1 default],
+    runningAgents := if held then [{ task := "b", place := 3, agent := "y", claimAgent := "legacy",
+      childrenHeld := true }] else [],
+    agentWaiters := [HeldRelease.GroupOccupantReplaced.later, targetWait] }
+
+def result (held : Bool) : State := (step (before held) ReplacedMemberBlocker.available).1
+
+/-- Starting the earlier member exposes its saved claim, despite the later wait having no initial blocker. -/
+theorem witness :
+    Contract (before true) ∧ NoHolds { before true with runningAgents := [] } ∧
+    Ledger [] (before true) ∧ Occupants (before true) ∧ ¬ NoHolds (before true) ∧
+    HeldRelease.LoadContract (before true) ∧ HeldStart (before true) target 1 ∧
+    (∀ a, ¬ OccupantHolds (before true) 1 a) ∧ (∀ j, ¬ EarlierHolds (before true) 1 j) ∧
+    ((result true).tasks.getD 0 default).wait = WaitAgent := by
+  refine ⟨by contract_dec (fun _ => 0), by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
+    by decide +kernel, by decide +kernel, ?_, ?_, by decide +kernel⟩
+  · intro a ha
+    have he : a = { task := "b", place := 3, agent := "y", claimAgent := "legacy", childrenHeld := true } := by
+      simpa [before] using ha.1
+    subst a
+    exact (by decide : true ≠ false) ha.2.2.1
+  · intro j hj
+    have he : j = 0 := by have h := hj.1; omega
+    subst j
+    exact absurd hj (by decide +kernel)
+
+/-- Removing the held occupant restores the match between the earlier wait's saved names and its release. -/
+theorem control :
+    Inv (before false) ∧ HeldRelease.LoadContract (before false) ∧
+    ((result false).tasks.getD 0 default).wait = "" := by
+  exact ⟨by inv_dec (fun _ => 0), by decide +kernel, by decide +kernel⟩
+
+end HeldMemberOccupant
+
 /-- info: 'Workflow.Progress.HeldBridge.close_eq_heldRelease' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms close_eq_heldRelease
 /-- info: 'Workflow.Progress.HeldBridge.waitersRunNothing_of_inv' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -121,6 +197,26 @@ end Twin
 #guard_msgs in #print axioms Twin.inv_two_held_starts
 /-- info: 'Workflow.Progress.HeldBridge.loadContract_of_inv' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms loadContract_of_inv
+/--
+info: 'Workflow.Progress.HeldBridge.ReplacedMemberBlocker.witness' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms ReplacedMemberBlocker.witness
+/--
+info: 'Workflow.Progress.HeldBridge.ReplacedMemberBlocker.control' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms ReplacedMemberBlocker.control
+/--
+info: 'Workflow.Progress.HeldBridge.ReplacedMemberBlocker.refutes' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms ReplacedMemberBlocker.refutes
+/--
+info: 'Workflow.Progress.HeldBridge.HeldMemberOccupant.witness' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms HeldMemberOccupant.witness
+/--
+info: 'Workflow.Progress.HeldBridge.HeldMemberOccupant.control' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms HeldMemberOccupant.control
 
 end HeldBridge
 end Progress

@@ -2,6 +2,7 @@ import Cores.Workflow.ProgressEntryMoves
 import Cores.Workflow.SettleKeeps
 import Cores.Workflow.ProofsReturn
 import Cores.Workflow.Rows.LastImpl
+set_option maxErrors 100000
 
 /-!
 # A `SettleStart` and a `Settle` keep the invariant within a fact
@@ -66,8 +67,8 @@ theorem core_shrink {P Q : List (String × Int64)} {a b : State} (h : InvAt P a)
     Core Q b := by
   obtain ⟨⟨c1, c2, -, c4, c5, c6, c7, c8, ⟨c9, c11⟩, c10⟩, hN, hL, hO⟩ := h
   have htv : b.tasks.map view = a.tasks.map view := by rw [ht]
-  refine ⟨?_, noHolds_tasks htv hw hl hb hres hc hN, ?_, occupants_tasks htv hra hO⟩
-  · unfold Contract0 Contract
+  refine ⟨?_, noHolds_tasks htv hw hl hb hres hc (hra ▸ hN.occupants) hN, ?_, occupants_tasks htv hra hO⟩
+  · unfold Contract0 ContractBase
     dsimp only
     refine ⟨by rw [ht]; exact c1, by rw [hk]; exact c2, Int64.le_refl 0, by rw [ht]; exact c4, by rw [ht]; exact c5,
       by rw [hw]; exact c6, ?_, ?_, ⟨?_, noMergeWaits_sub c11 fun w hm => by rw [← hw]; exact hm⟩,

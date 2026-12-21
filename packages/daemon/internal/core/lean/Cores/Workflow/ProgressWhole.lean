@@ -1,4 +1,5 @@
 import Cores.Workflow.Progress
+set_option maxErrors 100000
 
 /-!
 # The invariant over a fact's acts and its close, for any step function
@@ -20,6 +21,11 @@ def AllEventsKeep (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (e : Event) (s : State) (P : List (String × Int64)), InvAt P s → EventOK s e →
     IdsPositive (stepFn s e).2 → InvAt (pendAfter P e) (stepFn s e).1
 
+/-- An event keeps the loader's conditions for joined starts, using the event-local invariant at its input. -/
+def MemberEventsKeep (stepFn : State → Event → State × List Effect) : Prop :=
+  ∀ (e : Event) (s : State) (P : List (String × Int64)), InvAt P s → MemberContract s →
+    IdsPositive (stepFn s e).2 → MemberContract (stepFn s e).1
+
 /-- The close leaves a next move for each open task of an issue that wants agents, from a state that keeps the
 invariant to one that keeps it, where the state its `AgentAvailable` reads keeps it too (`close_inv_mid`). -/
 def CloseProgress (stepFn : State → Event → State × List Effect) : Prop :=
@@ -28,8 +34,6 @@ def CloseProgress (stepFn : State → Event → State × List Effect) : Prop :=
     Inv (closeFact stepFn s «at» mid post) → CloseOK stepFn «at» mid post s →
     (∀ t n, NoticeOwed (closeFact stepFn s «at» mid post) t n → reaches n) →
     Progressing reaches (closeFact stepFn s «at» mid post)
-
-theorem inv_iff_invAt (s : State) : Inv s ↔ InvAt [] s := Iff.rfl
 
 theorem eventOK_settle (s : State) («at» : Core.Time) : EventOK s (NewSettle «at») := by
   unfold EventOK
@@ -47,44 +51,50 @@ theorem pendAfter_agentAvailable (P : List (String × Int64)) («at» : Core.Tim
   simp [pendAfter, NewAgentAvailable, EventAgentAvailable, EventAwaitAgent, EventSettleStart]
 
 /-- Acts that meet the contract on acts keep the invariant, and end with no start owed and `final` of their result. -/
-theorem acts_keep {stepFn : State → Event → State × List Effect} (hE : AllEventsKeep stepFn) (hW : WriteKeeps)
-    {guard : State → Act → Prop} {final : State → Prop} :
-    ∀ (acts : List Act) (s : State) (P : List (String × Int64)), InvAt P s → ActsOK stepFn guard final s P acts →
-      Inv (runActs stepFn s acts) ∧ final (runActs stepFn s acts)
-  | [], s, P, h, hF => by
+theorem acts_keep {stepFn : State → Event → State × List Effect} (hE : AllEventsKeep stepFn)
+    (hME : MemberEventsKeep stepFn) (hW : WriteKeeps) {guard : State → Act → Prop} {final : State → Prop} :
+    ∀ (acts : List Act) (s : State) (P : List (String × Int64)), InvAt P s → MemberContract s →
+      ActsOK stepFn guard final s P acts → Inv (runActs stepFn s acts) ∧ final (runActs stepFn s acts)
+  | [], s, P, h, hm, hF => by
     obtain ⟨hP, hf⟩ := hF
     subst hP
-    exact ⟨h, hf⟩
-  | .event e :: acts, s, P, h, hF => by
+    exact ⟨h.withMembers hm, hf⟩
+  | .event e :: acts, s, P, h, hm, hF => by
     obtain ⟨-, hok, hid, hF⟩ := hF
-    exact acts_keep hE hW acts (stepFn s e).1 (pendAfter P e) (hE e s P h hok hid) hF
-  | .write s' :: acts, s, P, h, hF => by
+    exact acts_keep hE hME hW acts (stepFn s e).1 (pendAfter P e) (hE e s P h hok hid) (hME e s P h hm hid) hF
+  | .write s' :: acts, s, P, h, _, hF => by
     obtain ⟨-, Q, R, hw, hc, hn, ho, hF⟩ := hF
-    exact acts_keep hE hW acts s' ((P ++ Q).filter fun p => p ∉ R) (hW s s' P Q R h hw hc hn ho) hF
+    exact acts_keep hE hME hW acts s' ((P ++ Q).filter fun p => p ∉ R) (hW s s' P Q R h hw hc.base hn ho)
+      hc.members hF
 
 /-- The state the close's `AgentAvailable` reads keeps the invariant: the `Settle`, then the engine's acts before it,
 which give every start they owe. -/
-theorem close_inv_mid {stepFn : State → Event → State × List Effect} (hE : AllEventsKeep stepFn) (hW : WriteKeeps)
+theorem close_inv_mid {stepFn : State → Event → State × List Effect} (hE : AllEventsKeep stepFn)
+    (hME : MemberEventsKeep stepFn) (hW : WriteKeeps)
     (s : State) («at» : Core.Time) (mid post : List Act) (h : Inv s) (hC : CloseOK stepFn «at» mid post s) :
     Inv (runActs stepFn (stepFn s (NewSettle «at»)).1 mid) := by
   obtain ⟨h1, hM⟩ := hC
-  have a1 := hE (NewSettle «at») s [] h (eventOK_settle s «at») h1
+  have a1 := hE (NewSettle «at») s [] h.base (eventOK_settle s «at») h1
+  have am := hME (NewSettle «at») s [] h.base h.1.members h1
   rw [pendAfter_settle] at a1
-  exact (acts_keep hE hW mid _ [] a1 hM).1
+  exact (acts_keep hE hME hW mid _ [] a1 am hM).1
 
 /-- The close keeps the invariant: its `Settle`, the engine's acts before its `AgentAvailable`, which give every start they
 owe (`InvAt` between them, `Inv` at their end), the `AgentAvailable`, and the engine's acts after it. -/
-theorem close_inv {stepFn : State → Event → State × List Effect} (hE : AllEventsKeep stepFn) (hW : WriteKeeps)
+theorem close_inv {stepFn : State → Event → State × List Effect} (hE : AllEventsKeep stepFn)
+    (hME : MemberEventsKeep stepFn) (hW : WriteKeeps)
     (s : State) («at» : Core.Time) (mid post : List Act) (h : Inv s) (hC : CloseOK stepFn «at» mid post s) :
     Inv (closeFact stepFn s «at» mid post) := by
   obtain ⟨h1, hM⟩ := hC
-  have a1 := hE (NewSettle «at») s [] h (eventOK_settle s «at») h1
+  have a1 := hE (NewSettle «at») s [] h.base (eventOK_settle s «at») h1
+  have am := hME (NewSettle «at») s [] h.base h.1.members h1
   rw [pendAfter_settle] at a1
-  obtain ⟨a2, h2, hpost⟩ := acts_keep hE hW mid _ [] a1 hM
-  have a3 := hE (NewAgentAvailable «at» (stepFn s (NewSettle «at»)).1.generation) _ [] a2
-    (eventOK_agentAvailable _ _ _) h2
-  rw [pendAfter_agentAvailable] at a3
-  exact (acts_keep hE hW post _ [] a3 hpost).1
+  obtain ⟨a2, h2, hpost⟩ := acts_keep hE hME hW mid _ [] a1 am hM
+  let avail := NewAgentAvailable «at» (stepFn s (NewSettle «at»)).1.generation
+  have a3 := hE avail _ [] a2.base (eventOK_agentAvailable _ _ _) h2
+  have am' := hME avail _ [] a2.base a2.1.members h2
+  rw [show pendAfter [] avail = [] from pendAfter_agentAvailable _ _ _] at a3
+  exact (acts_keep hE hME hW post _ [] a3 am' hpost).1
 
 /-- The copy's `step` keeps the invariant at every event where it keeps it at each kind the step reads; any other event
 changes nothing (`Step.lean:1024-1035`). -/

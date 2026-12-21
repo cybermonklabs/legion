@@ -3,6 +3,7 @@ import Cores.Workflow.Progress
 import Cores.Workflow.Proofs
 import Cores.Workflow.AgentWaitRules
 import Cores.Workflow.C5Frames
+set_option maxErrors 100000
 
 /-!
 # The release of a held start (M2): what `AgentAvailable` does with a start nothing blocks
@@ -149,6 +150,7 @@ def startStep (g : Int64) (b : Stepping × Nat) : Stepping × Nat :=
       (none : Option WorkPoint).any (fun p => p.episode != (b.1.s.agentWaiters.getD b.2 default).episode ||
         p.subject != agentWaitSubject b.1.s.issue (b.1.s.agentWaiters.getD b.2 default)) ||
       !agentWaitReady b.1.s b.2) = true then (b.1, b.2 + 1)
+  else if memberStanding (heldT b.1 b.2) (heldW b.1 b.2).place then (startMemberWait b.1 (heldIdx b.1 b.2) b.2, b.2)
   else if (heldHold b.1 b.2).1 = true then (releaseHeld b.1 b.2, b.2)
   else (releaseFree b.1 b.2, b.2)
 
@@ -157,11 +159,11 @@ theorem ite_yield_moot {β : Type} {c d : Prop} [Decidable c] [Decidable d] (x y
       ForInStep.yield (if c then (if d then x else y) else z) := by
   split <;> (try split) <;> rfl
 
-theorem ite_yield2 {β : Type} {c d : Prop} [Decidable c] [Decidable d] (x y z : β) :
-    (if c then ForInStep.yield x else if d then ForInStep.yield y else ForInStep.yield z : Id (ForInStep β)) =
-      ForInStep.yield (if c then x else if d then y else z) := by
-  split <;> (try split) <;> rfl
-
+theorem ite_yield2 {β : Type} {c d e : Prop} [Decidable c] [Decidable d] [Decidable e] (w x y z : β) :
+    (if c then ForInStep.yield w else if d then ForInStep.yield x else if e then ForInStep.yield y
+      else ForInStep.yield z : Id (ForInStep β)) =
+      ForInStep.yield (if c then w else if d then x else if e then y else z) := by
+  split <;> (try split) <;> (try split) <;> rfl
 /-- `AgentAvailable` at the issue's generation, where the tree does not linger, is the first pass's iteration and then
 the second's over the held starts the first kept. -/
 theorem agentAvailable_iter (s : State) (at_ : Core.Time) (hl : s.lingers = false) :
@@ -178,7 +180,7 @@ theorem agentAvailable_iter (s : State) (at_ : Core.Time) (hl : s.lingers = fals
   rw [forIn_iter s.agentWaiters _ mootStep _ (fun a b => ite_yield_moot _ _ _)]
   simp only [hl', Bool.false_eq_true, ↓reduceIte]
   exact congrArg (fun p : Stepping × Nat => p.1.s)
-    (forIn_iter _ _ (startStep s.generation) _ (fun a b => ite_yield2 _ _ _))
+    (forIn_iter _ _ (startStep s.generation) _ (fun a b => ite_yield2 _ _ _ _))
 
 /-! ## What one release writes -/
 
@@ -244,7 +246,8 @@ theorem ite_emit_s (c : Prop) [Decidable c] (X : Stepping) (e : Effect) :
 
 theorem startedAgents_cases (s : State) (t : Task) (step : LineStep) (claim : String) :
     startedAgents s t step claim = s.runningAgents ∨
-      startedAgents s t step claim = put s.runningAgents (occOf s t step claim) fun a b => compare a.task b.task := by
+      startedAgents s t step claim = put s.runningAgents (occOf s t step claim)
+        (fun a b => (compare a.task b.task).then (compare a.place b.place)) := by
   unfold startedAgents
   split
   · exact Or.inr rfl
@@ -265,7 +268,8 @@ theorem enterReady_agent_spec (H : Stepping) (Y : Task) (step : LineStep) (claim
       (∀ o ∈ H.s.owed, o.task ≠ Y.id → o ∈ (enterReady H Y step claim mb c reason default true failed).s.owed) ∧
       ((enterReady H Y step claim mb c reason default true failed).s.runningAgents = H.s.runningAgents ∨
         (enterReady H Y step claim mb c reason default true failed).s.runningAgents =
-          put H.s.runningAgents (occOf H.s Y step claim) fun a b => compare a.task b.task) ∧
+          put H.s.runningAgents (occOf H.s Y step claim)
+            (fun a b => (compare a.task b.task).then (compare a.place b.place))) ∧
       (((enterReady H Y step claim mb c reason default true failed).s.tasks =
           H.s.tasks.set k { Y with state := TaskVerifying } ∧ step.phase = Merging) ∨
        ((enterReady H Y step claim mb c reason default true failed).s.tasks = H.s.tasks ∧ step.phase = Merging ∧
@@ -307,7 +311,7 @@ theorem releaseFree_spec {st : Stepping} {i : Nat} (hb : st.s.beneath = []) (hr 
       ((releaseFree st i).s.runningAgents = st.s.runningAgents ∨
         (releaseFree st i).s.runningAgents = put st.s.runningAgents
           (occOf st.s (heldT st i) (stepAt (heldT st i) (heldT st i).«at»).1 (heldW st i).claim)
-          fun a b => compare a.task b.task) ∧
+          (fun a b => (compare a.task b.task).then (compare a.place b.place))) ∧
       (((releaseFree st i).s.tasks =
           st.s.tasks.set (heldIdx st i) { heldT st i with wait := "", retroHeldTold := r, state := TaskVerifying } ∧
           (stepAt (heldT st i) (heldT st i).«at»).1.phase = Merging) ∨
@@ -320,9 +324,10 @@ theorem releaseFree_spec {st : Stepping} {i : Nat} (hb : st.s.beneath = []) (hr 
   obtain ⟨-, r, hH⟩ := heldHold_eq (i := i) hb hr hc hf
   refine ⟨r, ?_⟩
   generalize hY : ({ heldT st i with wait := "", retroHeldTold := r } : Task) = Y at hH
-  have hR : releaseFree st i = enterReady { released st i with s.tasks := st.s.tasks.set (heldIdx st i) Y } Y
+  have hR : (releaseFree st i).s = (enterReady
+      { released st i with s.tasks := st.s.tasks.set (heldIdx st i) Y, carry := (heldW st i).start.groupReports } Y
       (stepAt (heldT st i) (heldT st i).«at»).1 (heldW st i).claim (heldW st i).start.movedBack
-      (heldW st i).start.report (heldW st i).start.reason default true (heldW st i).start.failed := by
+      (heldW st i).start.report (heldW st i).start.reason default true (heldW st i).start.failed).s := by
     simp only [releaseFree, hH]
     rw [show (st.s.tasks.set (heldIdx st i) Y).getD (heldIdx st i) default = Y from C5Frames.getD_set_self hlt]
   rw [hR]
@@ -331,7 +336,8 @@ theorem releaseFree_spec {st : Stepping} {i : Nat} (hb : st.s.beneath = []) (hr 
   have hti : taskIndex (st.s.tasks.set (heldIdx st i) Y) Y.id = (heldIdx st i, true) := by
     rw [C5Frames.taskIndex_ids (C5Frames.map_id_set (by rw [hYid])), hYid, hid]
     exact Prod.ext rfl hf
-  generalize hH0 : ({ released st i with s.tasks := st.s.tasks.set (heldIdx st i) Y } : Stepping) = H
+  generalize hH0 : ({ released st i with s.tasks := st.s.tasks.set (heldIdx st i) Y,
+    carry := (heldW st i).start.groupReports } : Stepping) = H
   have hHs : H.s = { st.s with
       lastEffect := st.s.lastEffect + 1,
       agentWaiters := st.s.agentWaiters.take i ++ st.s.agentWaiters.drop (i + 1),
@@ -357,13 +363,54 @@ theorem releaseFree_spec {st : Stepping} {i : Nat} (hb : st.s.beneath = []) (hr 
     · exact Or.inr (Or.inl ⟨h1, h2, h3, h4⟩)
     · exact Or.inr (Or.inr ⟨h1, h2⟩)
 
+private def memberRelease (st : Stepping) (i : Nat) : Stepping := startMemberWait st (heldIdx st i) i
+
+private theorem memberRelease_spec {st : Stepping} {i : Nat} (hf : (taskIndex st.s.tasks (heldW st i).task).2 = true)
+    (hm : memberStanding (heldT st i) (heldW st i).place = true) :
+    Kept st.s (memberRelease st i).s ∧ (memberRelease st i).s.tasks = st.s.tasks ∧
+      (memberRelease st i).s.agentWaiters = st.s.agentWaiters.take i ++ st.s.agentWaiters.drop (i + 1) ∧
+      (∀ o ∈ st.s.owed, o.task ≠ (heldT st i).id → o ∈ (memberRelease st i).s.owed) ∧
+      (∀ o ∈ (memberRelease st i).s.runningAgents, o ∈ st.s.runningAgents ∨
+        o = occOf st.s (memberView (heldT st i) (heldW st i).place)
+          (stepAt (heldT st i) (heldW st i).place).1 (heldW st i).claim) := by
+  let t := heldT st i
+  let w := heldW st i
+  let v := memberView t w.place
+  let f : Effect := { (default : Effect) with kind := EffectClose, close := {
+    kind := "start", subject := agentWaitSubject st.s.issue w, episode := w.episode, outcome := Core.Started } }
+  let b : Stepping := { removeAgentWait (emit st f).2 i with carry := w.start.groupReports }
+  let step := (stepAt t w.place).1
+  let out := enterReady b v step w.claim w.start.movedBack w.start.report w.start.reason default true w.start.failed
+  have hidx : taskIndex b.s.tasks v.id = (heldIdx st i, true) := by
+    obtain ⟨-, -, hid⟩ := C5Frames.taskIndex_found hf
+    change taskIndex st.s.tasks t.id = _
+    rw [hid]
+    exact Prod.ext rfl hf
+  have hn : step.phase ≠ Merging :=
+    (isStepPlace_eq_true (mem_groupOf_isStepPlace (C5Frames.isStepPlace_of_grouped
+      (C5Frames.memberStanding_parts hm).2.2.1) (C5Frames.memberStanding_parts hm).2.2.2)).2.2
+  have hs : (memberRelease st i).s = out.s := rfl
+  rw [hs]
+  obtain ⟨hK, hW, hO, hR, hT⟩ := enterReady_agent_spec b v step w.claim w.start.reason w.start.movedBack
+    w.start.report w.start.failed hidx
+  refine ⟨(show Kept st.s b.s from ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩).trans hK, ?_, hW, hO, ?_⟩
+  · rcases hT with ⟨-, h⟩ | ⟨-, h, -⟩ | ⟨h, -⟩
+    · exact (hn h).elim
+    · exact (hn h).elim
+    · exact h
+  · intro o ho
+    rcases hR with h | h
+    · rw [h] at ho; exact Or.inl ho
+    · rw [h] at ho; exact mem_put_cases ho
+
 /-! ## Reading a held start -/
 
 /-- A valid held start (`invalidAgentWait`'s rule, `AgentWaitRules.staleWait`): of the generation, its task found by
-its id, waiting for its agent at the wait's place, its step there the wait's (`WantsWait`). -/
+its id, waiting for its agent at the wait's place or a standing member, its step there the wait's (`WantsWait`). -/
 theorem valid_wait {s : State} {w : AgentWaiter} (h : invalidAgentWait s w = "") :
     w.generation = s.generation ∧ (taskIndex s.tasks w.task).2 = true ∧
-      KeepsWaitAt (s.tasks.getD (taskIndex s.tasks w.task).1 default) w.place ∧
+      (KeepsWaitAt (s.tasks.getD (taskIndex s.tasks w.task).1 default) w.place ∨
+        memberStanding (s.tasks.getD (taskIndex s.tasks w.task).1 default) w.place = true) ∧
       WantsWait s (s.tasks.getD (taskIndex s.tasks w.task).1 default) w := by
   rw [← Workflow.staleWait_eq] at h
   unfold staleWait at h
@@ -381,12 +428,24 @@ theorem valid_wait {s : State} {w : AgentWaiter} (h : invalidAgentWait s w = "")
         · simp [Core.NoLongerWanted] at h
         · rename_i hw
           refine ⟨by simpa using hg, rfl, ?_, ?_⟩
-          · by_cases hc : KeepsWaitAt (s.tasks.getD (taskIndex s.tasks w.task).1 default) w.place
+          · by_cases hc : KeepsWaitAt (s.tasks.getD (taskIndex s.tasks w.task).1 default) w.place ∨
+                memberStanding (s.tasks.getD (taskIndex s.tasks w.task).1 default) w.place = true
             · exact hc
             · exact absurd hc hk
           · by_cases hc : WantsWait s (s.tasks.getD (taskIndex s.tasks w.task).1 default) w
             · exact hc
             · exact absurd hc hw
+
+theorem valid_wait_of_not_member {s : State} {w : AgentWaiter} (h : invalidAgentWait s w = "")
+    (hn : memberStanding (s.tasks.getD (taskIndex s.tasks w.task).1 default) w.place = false) :
+    w.generation = s.generation ∧ (taskIndex s.tasks w.task).2 = true ∧
+      KeepsWaitAt (s.tasks.getD (taskIndex s.tasks w.task).1 default) w.place ∧
+      WantsWait s (s.tasks.getD (taskIndex s.tasks w.task).1 default) w := by
+  obtain ⟨hg, hf, hm, hw⟩ := valid_wait h
+  rcases hm with hs | hs
+  · exact ⟨hg, hf, hs, hw⟩
+  · rw [hn] at hs
+    cases hs
 
 /-- A held start's validity reads, of the state, its generation, the owner's architect, the tasks' ids and the task of
 its id. -/
@@ -463,8 +522,11 @@ structure Setup (s : State) (t : Task) (i : Nat) : Prop where
   children : s.openChildren = []
   unheld : ∀ u ∈ s.tasks, u.agentHeldByChildren = false
   waitersFree : ∀ w ∈ s.agentWaiters, w.childrenHeld = false
+  occupantsFree : ∀ a ∈ s.runningAgents, a.childrenHeld = false
+  noGroupedWait : HeldRelease.NoGroupedTaskAgentWait s
   mem : t ∈ s.tasks
   running : t.state = TaskRunning
+  waiting : t.wait = WaitAgent
   held : HeldStart s t i
   noOcc : ∀ a, ¬ OccupantHolds s i a
   noEarlier : ∀ j, ¬ EarlierHolds s i j
@@ -500,9 +562,11 @@ structure SInv (s : State) (t : Task) (i k : Nat) (b : Stepping × Nat) : Prop w
   waiters : ∃ A, b.1.s.agentWaiters = A ++ (L1 s).drop k ∧ b.2 = A.length ∧ ∀ a ∈ A, a ∈ (L1 s).take k
   kept : Kept s b.1.s
   ids : b.1.s.tasks.map (·.id) = s.tasks.map (·.id)
-  tasks : ∀ j, b.1.s.tasks.getD j default = s.tasks.getD j default ∨ (b.1.s.tasks.getD j default).wait = ""
+  tasks : ∀ j, b.1.s.tasks.getD j default = s.tasks.getD j default ∨
+    (b.1.s.tasks.getD j default).wait = "" ∧ grouped (b.1.s.tasks.getD j default) = false
   occ : ∀ a ∈ b.1.s.runningAgents,
     ∀ j < b.1.s.tasks.length, (b.1.s.tasks.getD j default).id = a.task → (b.1.s.tasks.getD j default).wait ≠ WaitAgent
+  free : ∀ a ∈ b.1.s.runningAgents, a.childrenHeld = false
   status : (k ≤ i1 s i ∧ b.1.s.tasks.getD (kt s t) default = t ∧ Unblocked s t i b.1.s) ∨ Final s t b.1.s
 
 theorem Setup.found {s : State} {t : Task} {i : Nat} (hS : Setup s t i) :
@@ -515,10 +579,27 @@ theorem Setup.wait {s : State} {t : Task} {i : Nat} (hS : Setup s t i) :
     (s.agentWaiters.getD i default).task = t.id ∧ t.wait = WaitAgent ∧ t.«at» = (s.agentWaiters.getD i default).place ∧
       WantsWait s t (s.agentWaiters.getD i default) := by
   obtain ⟨-, htask, -, -, -, hv, -⟩ := hS.held
-  obtain ⟨-, -, ⟨hw, hat, -⟩, hwant⟩ := valid_wait hv
   obtain ⟨-, -, ht⟩ := hS.found
-  rw [htask, ht] at hw hat hwant
-  exact ⟨htask, hw, hat, hwant⟩
+  have hn : memberStanding (s.tasks.getD (taskIndex s.tasks (s.agentWaiters.getD i default).task).1 default)
+      (s.agentWaiters.getD i default).place = false := by
+    rw [htask, ht]
+    simp [memberStanding, hS.waiting, WaitAgent]
+  obtain ⟨-, -, ⟨-, hat, -⟩, hwant⟩ := valid_wait_of_not_member hv hn
+  rw [htask, ht] at hat hwant
+  exact ⟨htask, hS.waiting, hat, hwant⟩
+
+private theorem Setup.grouped_false {s : State} {t : Task} {i : Nat} (hS : Setup s t i) : grouped t = false :=
+  hS.noGroupedWait t hS.mem hS.waiting
+
+private theorem SInv.valid_task_eq {s : State} {t : Task} {i k : Nat} {b : Stepping × Nat} (h : SInv s t i k b)
+    {w : AgentWaiter} (hv : invalidAgentWait b.1.s w = "") :
+    b.1.s.tasks.getD (taskIndex b.1.s.tasks w.task).1 default =
+      s.tasks.getD (taskIndex b.1.s.tasks w.task).1 default := by
+  rcases h.tasks (taskIndex b.1.s.tasks w.task).1 with he | ⟨hw, hg⟩
+  · exact he
+  · rcases (valid_wait hv).2.2.1 with hwait | hm
+    · exact ((by decide : WaitAgent ≠ "") (hwait.1.symm.trans hw)).elim
+    · simp [memberStanding, hg] at hm
 
 theorem Setup.keep {s : State} {t : Task} {i : Nat} (hS : Setup s t i) : keepW s (s.agentWaiters.getD i default) = true := by
   obtain ⟨-, -, -, -, -, hv, -⟩ := hS.held
@@ -566,7 +647,8 @@ theorem sinv_zero {s : State} {t : Task} {i : Nat} (hS : Setup s t i) (b : Stepp
   have hT : b.1.s.tasks = s.tasks := by rw [he]
   have hR : b.1.s.runningAgents = s.runningAgents := by rw [he]
   refine ⟨⟨[], by rw [he]; simp, by rw [h2]; rfl, by simp⟩, by rw [he]; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩,
-    by rw [hT], fun j => Or.inl (by rw [hT]), ?_, Or.inl ⟨Nat.zero_le _, by rw [hT, ht], ?_⟩⟩
+    by rw [hT], fun j => Or.inl (by rw [hT]), ?_, fun a ha => hS.occupantsFree a (hR ▸ ha),
+    Or.inl ⟨Nat.zero_le _, by rw [hT, ht], ?_⟩⟩
   · intro a ha
     rw [hR] at ha
     intro j hj hid
@@ -606,7 +688,10 @@ theorem waitAgentOf_eq {s : State} {t : Task} {i : Nat} (hS : Setup s t i) {b : 
     rw [C5Frames.taskIndex_ids hids, htask, hti]
   unfold WaitAgentOf heldIdentity
   rw [taskWithId_eq, htib]
-  simp only [htask, hti, ht, hst, ↓reduceIte, startIdentity_none hb, startIdentity_none hS.no_occupant]
+  have hm : memberStanding t (s.agentWaiters.getD i default).place = false := by
+    simp [memberStanding, hS.grouped_false]
+  simp only [htask, hti, ht, hst, ↓reduceIte, waitView, hm, Bool.false_eq_true,
+    startIdentity_none hb, startIdentity_none hS.no_occupant]
 
 theorem SInv.getD {s : State} {t : Task} {i k : Nat} {b : Stepping × Nat} (h : SInv s t i k b)
     (hk : k < (L1 s).length) : b.1.s.agentWaiters.getD b.2 default = (L1 s)[k] := by
@@ -621,7 +706,7 @@ theorem sinv_skip {s : State} {t : Task} {i k : Nat} {b : Stepping × Nat} (h : 
     (hne : (k ≤ i1 s i ∧ b.1.s.tasks.getD (kt s t) default = t ∧ Unblocked s t i b.1.s) → k < i1 s i) :
     SInv s t i (k + 1) (b.1, b.2 + 1) := by
   obtain ⟨A, hA, hidx, hAm⟩ := h.waiters
-  refine ⟨⟨A ++ [(L1 s)[k]], ?_, ?_, ?_⟩, h.kept, h.ids, h.tasks, h.occ, ?_⟩
+  refine ⟨⟨A ++ [(L1 s)[k]], ?_, ?_, ?_⟩, h.kept, h.ids, h.tasks, h.occ, h.free, ?_⟩
   · show b.1.s.agentWaiters = _
     rw [hA, List.drop_eq_getElem_cons hk]
     simp
@@ -641,24 +726,27 @@ or by another held start of its task; no other release puts an occupant of the a
 theorem sinv_release {s : State} {t : Task} {i k : Nat} {b : Stepping × Nat} (hS : Setup s t i)
     (h : SInv s t i k b) (hk : k < (L1 s).length)
     (hg : (heldW b.1 b.2).generation = s.generation) (hep : (heldW b.1 b.2).episode ≠ 0)
-    (hv : invalidAgentWait b.1.s (heldW b.1 b.2) = "") (hre : agentWaitReady b.1.s b.2 = true) :
+    (hv : invalidAgentWait b.1.s (heldW b.1 b.2) = "") (hre : agentWaitReady b.1.s b.2 = true)
+    (hm : memberStanding (heldT b.1 b.2) (heldW b.1 b.2).place = false) :
     SInv s t i (k + 1) (releaseFree b.1 b.2, b.2) := by
   obtain ⟨A, hA, hidx, hAm⟩ := h.waiters
   have hx : heldW b.1 b.2 = (L1 s)[k] := h.getD hk
-  obtain ⟨-, hf, ⟨hTw, hTat, -⟩, hwant⟩ := valid_wait hv
+  obtain ⟨-, hf, ⟨hTw, hTat, -⟩, hwant⟩ := valid_wait_of_not_member hv hm
   obtain ⟨-, hTrun⟩ := ready_running hre
   obtain ⟨hlt', -, -⟩ := C5Frames.taskIndex_found hf
   have hNb : (b.1.s.tasks.map (·.id)).Nodup := by rw [h.ids]; exact hS.nodup
-  have hTs : heldT b.1 b.2 = s.tasks.getD (heldIdx b.1 b.2) default := by
-    rcases h.tasks (heldIdx b.1 b.2) with e | e
-    · exact e
-    · exact absurd (hTw.symm.trans e) (by decide)
+  have hTs : heldT b.1 b.2 = s.tasks.getD (heldIdx b.1 b.2) default := h.valid_task_eq hv
+  have hlt0 : heldIdx b.1 b.2 < s.tasks.length := by rw [← SettleFrame.length_of_ids h.ids]; exact hlt'
+  have hgT : grouped (heldT b.1 b.2) = false := by
+    rw [hTs]
+    exact hS.noGroupedWait _ (Rows.getD_mem hlt0) (hTs ▸ hTw)
   obtain ⟨r', hK, hW, hO, hRA, hT⟩ := releaseFree_spec (st := b.1) (i := b.2)
     (h.kept.beneath.trans hS.beneath) (h.kept.resting.trans hS.resting) (h.kept.children.trans hS.children) hf
   have hZ : ∃ Z, (releaseFree b.1 b.2).s.tasks = b.1.s.tasks.set (heldIdx b.1 b.2) Z ∧ Z.wait = "" ∧
-      Z.id = (heldT b.1 b.2).id := by
-    rcases hT with ⟨e, -⟩ | ⟨e, -⟩ | ⟨e, -⟩ <;> exact ⟨_, e, rfl, rfl⟩
-  obtain ⟨Z, hZt, hZw, hZid⟩ := hZ
+      Z.id = (heldT b.1 b.2).id ∧ grouped Z = false := by
+    rcases hT with ⟨e, -⟩ | ⟨e, -⟩ | ⟨e, -⟩ <;>
+      exact ⟨_, e, rfl, rfl, (grouped_congr rfl rfl).trans hgT⟩
+  obtain ⟨Z, hZt, hZw, hZid, hZg⟩ := hZ
   have hlenZ : (releaseFree b.1 b.2).s.tasks.length = b.1.s.tasks.length := by rw [hZt, List.length_set]
   have hgetZ : ∀ j, (releaseFree b.1 b.2).s.tasks.getD j default =
       if j = heldIdx b.1 b.2 then Z else b.1.s.tasks.getD j default := by
@@ -685,7 +773,7 @@ theorem sinv_release {s : State} {t : Task} {i k : Nat} {b : Stepping × Nat} (h
     · rw [e, hocc] at ha; exact mem_put_cases ha
   obtain ⟨hti, -, -⟩ := hS.found
   have htib : taskIndex b.1.s.tasks t.id = (kt s t, true) := by rw [C5Frames.taskIndex_ids h.ids, hti]
-  refine ⟨⟨A, ?_, hidx, fun a ha => mem_take_succ (hAm a ha)⟩, h.kept.trans hK, ?_, ?_, ?_, ?_⟩
+  refine ⟨⟨A, ?_, hidx, fun a ha => mem_take_succ (hAm a ha)⟩, h.kept.trans hK, ?_, ?_, ?_, ?_, ?_⟩
   · show (releaseFree b.1 b.2).s.agentWaiters = _
     rw [hW, hA, hidx, List.drop_eq_getElem_cons hk, remove_append_length]
   · show (releaseFree b.1 b.2).s.tasks.map (·.id) = _
@@ -694,7 +782,7 @@ theorem sinv_release {s : State} {t : Task} {i k : Nat} {b : Stepping × Nat} (h
     show (releaseFree b.1 b.2).s.tasks.getD j default = _ ∨ _
     rw [hgetZ]
     split
-    · exact Or.inr hZw
+    · exact Or.inr ⟨hZw, hZg⟩
     · exact h.tasks j
   · intro a ha
     show ∀ j < (releaseFree b.1 b.2).s.tasks.length, _
@@ -711,6 +799,10 @@ theorem sinv_release {s : State} {t : Task} {i k : Nat} {b : Stepping × Nat} (h
         rw [hZw]; decide
       · simp only [hgetZ, hj', ↓reduceIte] at hid ⊢
         exact absurd (index_eq_of_id hNb (by rw [← hlenZ]; exact hj) hlt' hid) hj'
+  · intro a ha
+    rcases hRA' a ha with ha | rfl
+    · exact h.free a ha
+    · rfl
   · show (k + 1 ≤ i1 s i ∧ (releaseFree b.1 b.2).s.tasks.getD (kt s t) default = t ∧
         Unblocked s t i (releaseFree b.1 b.2).s) ∨ Final s t (releaseFree b.1 b.2).s
     rcases h.status with ⟨hkle, hkt, hU⟩ | ⟨r, ⟨hF, hph⟩ | ⟨hF, hown⟩⟩
@@ -789,6 +881,138 @@ theorem sinv_release {s : State} {t : Task} {i k : Nat} {b : Stepping × Nat} (h
         rw [← he, hot, hF]
       · exact Or.inr hmb
 
+private theorem member_occupant_unblocked {s : State} {t : Task} {i k : Nat} {b : Stepping × Nat}
+    (h : SInv s t i k b) (hU : Unblocked s t i b.1.s) (hk : b.1.s.runningAgentsKnown = true)
+    (hv : invalidAgentWait b.1.s (heldW b.1 b.2) = "") (hep : (heldW b.1 b.2).episode ≠ 0)
+    (hw : agentsMatch (heldIdentity s i) ⟨(heldW b.1 b.2).agent, (heldW b.1 b.2).claimAgent⟩ = false)
+    (hd : (heldT b.1 b.2).id ≠ t.id) :
+    let w := heldW b.1 b.2
+    let u := heldT b.1 b.2
+    let o := occOf b.1.s (memberView u w.place) (stepAt u w.place).1 w.claim
+    agentsMatch (heldIdentity s i) ⟨o.agent, o.claimAgent⟩ = false := by
+  obtain ⟨-, -, -, hwant⟩ := valid_wait hv
+  obtain ⟨ha, hc, -⟩ := hwant hep
+  let w := heldW b.1 b.2
+  let u := heldT b.1 b.2
+  let a := heldIdentity s i
+  let step := (stepAt u w.place).1
+  let v := memberView u w.place
+  let I := startIdentity b.1.s v step w.claim
+  change agentsMatch a ⟨I.planned, I.claim⟩ = false
+  have hplan : I.planned = w.agent := (StartAgent.startIdentity_planned _ _ _ _).trans ha.symm
+  rw [hplan]
+  simp only [agentsMatch, Bool.or_eq_false] at hw ⊢
+  refine ⟨hw.1, ?_⟩
+  have hknown : (!b.1.s.runningAgentsKnown) = false := by rw [hk]; rfl
+  unfold I startIdentity
+  rw [hknown]
+  simp only [Bool.false_eq_true, ↓reduceIte]
+  cases hfind : b.1.s.runningAgents.find? (fun o => o.task == v.id && o.place == v.«at» && o.claimAgent != "") with
+  | none =>
+    have hclaim : (agentOfStep step w.claim).claim = w.claimAgent := hc.symm
+    simp only [hclaim]
+    exact hw.2
+  | some old =>
+    have hom := List.mem_of_find?_eq_some hfind
+    have hid : old.task = u.id := by
+      have hp := _root_.List.find?_some hfind
+      simp only [Bool.and_eq_true, beq_iff_eq] at hp
+      exact hp.1.1
+    have ho := hU old hom (hid ▸ hd) (h.free old hom)
+    simp only [agentsMatch, Bool.or_eq_false] at ho
+    exact ho.2
+
+/-- A member release keeps the ordinary waiting task unchanged and cannot give away its agent. -/
+private theorem sinv_member {s : State} {t : Task} {i k : Nat} {b : Stepping × Nat} (hS : Setup s t i)
+    (h : SInv s t i k b) (hk : k < (L1 s).length)
+    (hg : (heldW b.1 b.2).generation = s.generation) (hep : (heldW b.1 b.2).episode ≠ 0)
+    (hv : invalidAgentWait b.1.s (heldW b.1 b.2) = "") (hre : agentWaitReady b.1.s b.2 = true)
+    (hm : memberStanding (heldT b.1 b.2) (heldW b.1 b.2).place = true) :
+    SInv s t i (k + 1) (memberRelease b.1 b.2, b.2) := by
+  obtain ⟨A, hA, hidx, hAm⟩ := h.waiters
+  have hf := (valid_wait hv).2.1
+  obtain ⟨hlt, hmem, hid⟩ := C5Frames.taskIndex_found hf
+  obtain ⟨-, hrun⟩ := ready_running hre
+  obtain ⟨-, hwait, hgroup, -⟩ := C5Frames.memberStanding_parts hm
+  obtain ⟨hK, ht, hW, hO, hR⟩ := memberRelease_spec hf hm
+  have hx : heldW b.1 b.2 = (L1 s)[k] := h.getD hk
+  have hN : (b.1.s.tasks.map (·.id)).Nodup := by rw [h.ids]; exact hS.nodup
+  have hkl : kt s t < b.1.s.tasks.length := by rw [SettleFrame.length_of_ids h.ids]; exact hS.found.2.1
+  have hT := h.valid_task_eq hv
+  have hne : heldIdx b.1 b.2 ≠ kt s t := by
+    intro he
+    have he' : heldT b.1 b.2 = t := by rw [hT]; exact he ▸ hS.found.2.2
+    rw [he', hS.grouped_false] at hgroup
+    cases hgroup
+  have hnever : ∀ j < b.1.s.tasks.length,
+      (b.1.s.tasks.getD j default).id = (heldT b.1 b.2).id → (b.1.s.tasks.getD j default).wait ≠ WaitAgent := by
+    intro j hj he
+    have hj' := index_eq_of_id hN hj hlt he
+    subst j
+    rw [show (b.1.s.tasks.getD (heldIdx b.1 b.2) default).wait = "" from hwait]
+    decide
+  refine ⟨⟨A, ?_, hidx, fun a ha => mem_take_succ (hAm a ha)⟩, h.kept.trans hK, by rw [ht, h.ids],
+    fun j => by rw [ht]; exact h.tasks j, ?_, ?_, ?_⟩
+  · show (memberRelease b.1 b.2).s.agentWaiters = _
+    rw [hW, hA, hidx, List.drop_eq_getElem_cons hk, remove_append_length]
+  · intro o ho
+    change ∀ j < (memberRelease b.1 b.2).s.tasks.length, _
+    rw [ht]
+    rcases hR o ho with ho | rfl
+    · exact h.occ o ho
+    · exact hnever
+  · intro o ho
+    rcases hR o ho with ho | rfl
+    · exact h.free o ho
+    · rfl
+  · rcases h.status with ⟨hle, hkt, hU⟩ | ⟨r, ⟨hF, hph⟩ | ⟨hF, hOwe⟩⟩
+    · have hklt : k < i1 s i := by
+        rcases Nat.lt_or_eq_of_le hle with hlt | hEq
+        · exact hlt
+        · subst k
+          have hi := (C5Frames.taskIndex_ids h.ids t.id).trans hS.found.1
+          have hw : (heldW b.1 b.2).task = t.id := by rw [hx, hS.L1_at, hS.wait.1]
+          exact (hne (by unfold heldIdx; rw [hw, hi])).elim
+      have hd : (heldT b.1 b.2).id ≠ t.id := by
+        intro he
+        exact hne (index_eq_of_id hN hlt hkl (by rw [hkt]; exact he))
+      have hno : agentsMatch (heldIdentity s i) ⟨(heldW b.1 b.2).agent, (heldW b.1 b.2).claimAgent⟩ = false := by
+        apply Bool.eq_false_iff.mpr
+        intro hyes
+        have hwMem : (heldW b.1 b.2) ∈ (L1 s).take (i1 s i) :=
+          List.mem_iff_getElem.mpr ⟨k, by simp; omega, by simp [hx]⟩
+        obtain ⟨j, hj, hjx⟩ := hS.earlier (Nat.le_refl _) hwMem
+        have hsIdx := C5Frames.taskIndex_ids h.ids (heldW b.1 b.2).task
+        have hjl : j < s.agentWaiters.length := Nat.lt_trans hj hS.held.1
+        have hjmem : heldW b.1 b.2 ∈ s.agentWaiters := by rw [← hjx]; exact Rows.getD_mem hjl
+        have htOld : s.tasks.getD (taskIndex s.tasks (heldW b.1 b.2).task).1 default ∈ s.tasks := by
+          obtain ⟨-, ht', -⟩ := C5Frames.taskIndex_found (show (taskIndex s.tasks (heldW b.1 b.2).task).2 = true by
+            rw [← hsIdx]; exact hf)
+          exact ht'
+        apply hS.noEarlier j
+        unfold EarlierHolds
+        rw [hjx, ← hsIdx]
+        refine ⟨hj, hg, hS.waitersFree _ hjmem, ?_, hf, ?_, ?_, hyes⟩
+        · exact (invalidAgentWait_task h.kept.generation h.kept.architect h.ids _ (by rw [← hsIdx]; exact hT)).symm.trans hv
+        · rw [hsIdx, ← hT]
+          exact hrun
+        · rw [hsIdx]
+          exact hS.unheld _ htOld
+      left
+      refine ⟨hklt, by rw [ht]; exact hkt, ?_⟩
+      intro o ho hneO hheld
+      rcases hR o ho with ho | rfl
+      · exact hU o ho hneO hheld
+      · exact member_occupant_unblocked h hU (h.kept.known.trans hS.known) hv hep hno hd
+    · exact Or.inr ⟨r, Or.inl ⟨by rw [ht]; exact hF, hph⟩⟩
+    · right
+      refine ⟨r, Or.inr ⟨by rw [ht]; exact hF, ?_⟩⟩
+      rcases hOwe with ⟨o, ho, hot, hop⟩ | hmb
+      · refine Or.inl ⟨o, hO o ho ?_, hot, hop⟩
+        intro he
+        exact hne (index_eq_of_id hN hlt hkl (by rw [← he, hot, hF]))
+      · exact Or.inr hmb
+
 /-- At its turn, unreleased, the held start `i` is valid and may start. -/
 theorem sinv_ready {s : State} {t : Task} {i : Nat} {b : Stepping × Nat} (hS : Setup s t i)
     (h : SInv s t i (i1 s i) b) (hkt : b.1.s.tasks.getD (kt s t) default = t) (hU : Unblocked s t i b.1.s) :
@@ -808,7 +1032,7 @@ theorem sinv_ready {s : State} {t : Task} {i : Nat} {b : Stepping × Nat} (hS : 
   have hgw : b.1.s.agentWaiters.getD b.2 default = s.agentWaiters.getD i default := hx
   unfold WaitReady
   rw [hgw]
-  refine ⟨?_, hch0, ?_, ?_⟩
+  refine ⟨?_, hch0, ?_, ?_, ?_⟩
   · rw [taskWithId_any, htask, htib]
     dsimp only
     rw [hkt]
@@ -820,17 +1044,18 @@ theorem sinv_ready {s : State} {t : Task} {i : Nat} {b : Stepping × Nat} (hS : 
     rw [htask] at hne
     rw [hU o ho hne hch] at hsame
     exact absurd hsame (by decide)
+  · unfold MemberHolds
+    rw [taskWithId_eq, htask, htib]
+    simp [hkt, memberStanding, hS.grouped_false]
   · intro e he hge hche hste hany hsame
     rw [hA, hidx, List.take_left' rfl] at he
     obtain ⟨j, hj, hje⟩ := hS.earlier (Nat.le_refl _) (hAm e he)
     rw [staleWait_eq] at hste
-    obtain ⟨-, hfe, ⟨hwe, -, -⟩, -⟩ := valid_wait hste
+    obtain ⟨-, hfe, -⟩ := valid_wait hste
     rw [taskWithId_any] at hany
     have hUe : b.1.s.tasks.getD (taskIndex b.1.s.tasks e.task).1 default =
         s.tasks.getD (taskIndex b.1.s.tasks e.task).1 default := by
-      rcases h.tasks (taskIndex b.1.s.tasks e.task).1 with h1 | h1
-      · exact h1
-      · exact absurd (hwe.symm.trans h1) (by decide)
+      exact h.valid_task_eq hste
     rw [waitAgentOf_eq hS h.ids hkt h.occ, sameAgent_iff] at hsame
     have htie : taskIndex s.tasks e.task = taskIndex b.1.s.tasks e.task := (C5Frames.taskIndex_ids h.ids e.task).symm
     simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] at hany
@@ -872,10 +1097,14 @@ theorem sinv_step {s : State} {t : Task} {i k : Nat} {b : Stepping × Nat} (hS :
       Bool.not_eq_false] at hc
     obtain ⟨⟨⟨⟨hep, hg⟩, hv⟩, -⟩, hre⟩ := hc
     have hf : (taskIndex b.1.s.tasks (heldW b.1 b.2).task).2 = true := (valid_wait hv).2.1
-    have hh := (heldHold_eq (h.kept.beneath.trans hS.beneath) (h.kept.resting.trans hS.resting)
-      (h.kept.children.trans hS.children) hf).1
-    simp only [hh, Bool.false_eq_true, ↓reduceIte]
-    exact sinv_release hS h hk hg hep hv hre
+    by_cases hm : memberStanding (heldT b.1 b.2) (heldW b.1 b.2).place = true
+    · rw [if_pos hm]
+      exact sinv_member hS h hk hg hep hv hre hm
+    · have hmf := Bool.eq_false_iff.mpr hm
+      have hh := (heldHold_eq (h.kept.beneath.trans hS.beneath) (h.kept.resting.trans hS.resting)
+        (h.kept.children.trans hS.children) hf).1
+      simp only [hmf, hh, Bool.false_eq_true, ↓reduceIte]
+      exact sinv_release hS h hk hg hep hv hre hmf
 
 theorem sinv_iter {s : State} {t : Task} {i : Nat} (hS : Setup s t i) {b0 : Stepping × Nat}
     (h0 : SInv s t i 0 b0) : ∀ k, k ≤ (L1 s).length → SInv s t i k (iter (startStep s.generation) k b0)
@@ -914,7 +1143,7 @@ releases `t`: the task at its index, of its id, place and line, waits for nothin
 held start of the same task. `Occupants` gives that no occupant names a task that waits for its agent, which the proof
 needs (`HeldOccupantCx`). -/
 theorem held_releases (s : State) (at_ : Core.Time) (t : Task) (i : Nat) (hI : Inv s) (ht : t ∈ s.tasks)
-    (hrun : t.state = TaskRunning) (hH : HeldStart s t i) (hO : ∀ a, ¬ OccupantHolds s i a)
+    (hrun : t.state = TaskRunning) (hwait : t.wait = WaitAgent) (hH : HeldStart s t i) (hO : ∀ a, ¬ OccupantHolds s i a)
     (hE : ∀ j, ¬ EarlierHolds s i j) :
     let s' := (step s (NewAgentAvailable at_ s.generation)).1
     let t' := s'.tasks.getD (taskIndex s.tasks t.id).1 default
@@ -925,11 +1154,12 @@ theorem held_releases (s : State) (at_ : Core.Time) (t : Task) (i : Nat) (hI : I
             t'.pullMergedIntoIssueBase = true)) ∧
       ∀ j, ¬ HeldStart s' t' j := by
   intro s' t'
-  obtain ⟨⟨⟨hN, -, -⟩, hk, -⟩, ⟨hl, hb, hr, hc, hu, hw⟩, -, ⟨-, hocc⟩⟩ := hI
+  have hng := hI.1.members.2.2.2
+  obtain ⟨⟨⟨hN, -, -⟩, hk, -⟩, ⟨hl, hb, hr, hc, hu, hw, ho⟩, -, ⟨-, hocc⟩⟩ := hI
   have hS : Setup s t i :=
     { nodup := hN, known := hk, lingers := hl, beneath := hb, resting := hr, children := hc,
-      unheld := fun v hv => (hu v hv).2.2.2, waitersFree := hw, mem := ht, running := hrun, held := hH,
-      noOcc := hO, noEarlier := hE,
+      unheld := fun v hv => (hu v hv).2.2.2, waitersFree := hw, occupantsFree := ho, noGroupedWait := hng,
+      mem := ht, running := hrun, waiting := hwait, held := hH, noOcc := hO, noEarlier := hE,
       occTasks := fun a ha => by
         obtain ⟨v, hv, h1, h2⟩ := hocc a ha
         exact ⟨v, hv, h1, h2.imp (fun h => h.1) id⟩ }
@@ -946,19 +1176,24 @@ theorem held_releases (s : State) (at_ : Core.Time) (t : Task) (i : Nat) (hI : I
   have hti' : taskIndex s'.tasks t.id = (kt s t, true) := by rw [C5Frames.taskIndex_ids hids, hti]
   have hph : ∀ r, phaseAt { t with wait := "", retroHeldTold := r } = phaseAt t := fun _ => rfl
   -- no held start of a task of `t`'s id that waits for nothing
-  have hnone : t'.id = t.id → t'.wait = "" → ∀ j, ¬ HeldStart s' t' j := by
-    intro hid hw0 j hj
+  have hnone : t'.id = t.id → t'.wait = "" → grouped t' = false → ∀ j, ¬ HeldStart s' t' j := by
+    intro hid hw0 hg0 j hj
     obtain ⟨-, htask, -, -, -, hv, -⟩ := hj
-    obtain ⟨-, -, ⟨hwa, -, -⟩, -⟩ := valid_wait hv
+    have hm : memberStanding (s'.tasks.getD (taskIndex s'.tasks (s'.agentWaiters.getD j default).task).1 default)
+        (s'.agentWaiters.getD j default).place = false := by
+      rw [htask, hid, hti']
+      change memberStanding t' _ = false
+      simp [memberStanding, hg0]
+    obtain ⟨-, -, ⟨hwa, -, -⟩, -⟩ := valid_wait_of_not_member hv hm
     rw [htask, hid, hti'] at hwa
     exact absurd (hwa.symm.trans hw0) (by decide)
   obtain ⟨r, ⟨hT, -⟩ | ⟨hT, hown⟩⟩ := hF
   · have e : t' = { t with wait := "", retroHeldTold := r, state := TaskVerifying } := hT
     refine ⟨hmem, by rw [e], by rw [e], by rw [e], by rw [e], Or.inl ⟨by rw [e], by rw [e]; rfl⟩,
-      hnone (by rw [e]) (by rw [e])⟩
+      hnone (by rw [e]) (by rw [e]) (by rw [e]; exact (grouped_congr rfl rfl).trans hS.grouped_false)⟩
   · have e : t' = { t with wait := "", retroHeldTold := r } := hT
     refine ⟨hmem, by rw [e], by rw [e], by rw [e], by rw [e], Or.inr ⟨by rw [e]; exact hrun, ?_⟩,
-      hnone (by rw [e]) (by rw [e])⟩
+      hnone (by rw [e]) (by rw [e]) (by rw [e]; exact (grouped_congr rfl rfl).trans hS.grouped_false)⟩
     rcases hown with ⟨o, ho, hot, hop⟩ | ⟨hm, hpr, hmib⟩
     · exact Or.inl ⟨o, ho, by rw [e]; exact hot, by rw [e]; exact hop⟩
     · exact Or.inr ⟨by rw [e, hph]; exact hm, by rw [e]; exact hpr, by rw [e]; exact hmib⟩
@@ -966,14 +1201,15 @@ theorem held_releases (s : State) (at_ : Core.Time) (t : Task) (i : Nat) (hI : I
 /-- **M2 is a move**: under `held_releases`' hypotheses, after the close's `AgentAvailable` the task of `t`'s id is
 finished or has a next move (M1, or M7 where the notice owed reaches its recipient). -/
 theorem held_moves (reaches : Notice → Prop) (s : State) (at_ : Core.Time) (t : Task) (i : Nat) (hI : Inv s)
-    (ht : t ∈ s.tasks) (hrun : t.state = TaskRunning) (hH : HeldStart s t i) (hO : ∀ a, ¬ OccupantHolds s i a)
+    (ht : t ∈ s.tasks) (hrun : t.state = TaskRunning) (hwait : t.wait = WaitAgent) (hH : HeldStart s t i)
+    (hO : ∀ a, ¬ OccupantHolds s i a)
     (hE : ∀ j, ¬ EarlierHolds s i j)
     (hreach : ∀ u n, NoticeOwed (step s (NewAgentAvailable at_ s.generation)).1 u n → reaches n) :
     let s' := (step s (NewAgentAvailable at_ s.generation)).1
     let t' := s'.tasks.getD (taskIndex s.tasks t.id).1 default
     Finished t' = true ∨ NextMove reaches s' t' := by
   intro s' t'
-  obtain ⟨-, -, -, -, hw, hcase, -⟩ := held_releases s at_ t i hI ht hrun hH hO hE
+  obtain ⟨-, -, -, -, hw, hcase, -⟩ := held_releases s at_ t i hI ht hrun hwait hH hO hE
   rcases hcase with ⟨-, hf⟩ | ⟨hr, hown | ⟨hm, hpr, hmib⟩⟩
   · exact Or.inl hf
   · exact Or.inr (NextMove.owed ⟨hr, hw⟩ hown)
@@ -1019,12 +1255,12 @@ def cx : State :=
 /-- `cx` with no occupant. -/
 def control : State := { cx with runningAgents := [] }
 
-/-- `cx` keeps every part of `Inv` but `Occupants`: the contract, no hold, and every task's history read no occupant. -/
-theorem cx_kept : Contract cx ∧ NoHolds cx ∧ Ledger [] cx := by
-  refine ⟨⟨by unfold Rows.Contract Rows.ImplementsAtSteps; decide +kernel, rfl, by decide,
-    ⟨fun _ => 0, by decide +kernel⟩, by unfold OneMerge; decide +kernel, by decide +kernel,
-    by unfold OwesApart; decide +kernel, by unfold EntriesBelow; decide +kernel, by unfold RunsApart; decide +kernel,
-    by decide +kernel⟩, by unfold NoHolds; decide +kernel, ?_⟩
+/-- The state meets the loader contract, its ledger, and the non-occupant clauses of `NoHolds`. -/
+theorem cx_kept : Contract cx ∧ NoHolds { cx with runningAgents := [] } ∧ Ledger [] cx := by
+  refine ⟨by
+    unfold Contract
+    refine ⟨?_, ?_, ?_, ⟨fun _ => 0, ?_⟩, ?_⟩ <;> (try unfold MemberContract) <;> decide +kernel,
+    by unfold NoHolds; decide +kernel, ?_⟩
   intro x hx
   have hx' : x = u ∨ x = t := by simpa [cx] using hx
   rcases hx' with rfl | rfl
@@ -1037,7 +1273,10 @@ theorem cx_kept : Contract cx ∧ NoHolds cx ∧ Ledger [] cx := by
 
 /-- The control keeps the invariant: it is `cx` without its occupant. -/
 theorem control_inv : Inv control :=
-  ⟨cx_kept.1, cx_kept.2.1, cx_kept.2.2, by unfold Occupants; decide +kernel⟩
+  ⟨by
+    unfold Contract
+    refine ⟨?_, ?_, ?_, ⟨fun _ => 0, ?_⟩, ?_⟩ <;> (try unfold MemberContract) <;> decide +kernel,
+    cx_kept.2.1, cx_kept.2.2, by unfold Occupants; decide +kernel⟩
 
 /-- **`cx` is outside the invariant in `Occupants` alone**: it keeps the contract, no hold and every task's history
 (`cx_kept`), but its occupant names `u`, which waits for its agent, and `Occupants` now reads every occupant (before
@@ -1045,12 +1284,13 @@ LEGION's decision 11 it skipped this one, held for its children, and `cx` kept `
 and after `AgentAvailable` at the generation `t` (index 1) still waits for its agent: the state `held_releases` would
 fail on, which `Inv` now excludes. -/
 theorem cx_unreleased :
-    Contract cx ∧ NoHolds cx ∧ Ledger [] cx ∧ ¬ Occupants cx ∧ ¬ Inv cx ∧ HeldStart cx t 1 ∧
+    Contract cx ∧ NoHolds { cx with runningAgents := [] } ∧ Ledger [] cx ∧ ¬ NoHolds cx ∧ ¬ Occupants cx ∧
+      ¬ Inv cx ∧ HeldStart cx t 1 ∧
       (∀ a, ¬ OccupantHolds cx 1 a) ∧ (∀ j, ¬ EarlierHolds cx 1 j) ∧
       ((step cx (NewAgentAvailable 300 cx.generation)).1.tasks.getD 1 default).wait = WaitAgent := by
   have hocc : ¬ Occupants cx := by unfold Occupants; decide +kernel
-  refine ⟨cx_kept.1, cx_kept.2.1, cx_kept.2.2, hocc, fun h => hocc h.2.2.2, by decide +kernel, fun a h => ?_,
-    fun j h => ?_, by decide +kernel⟩
+  refine ⟨cx_kept.1, cx_kept.2.1, cx_kept.2.2, by decide +kernel, hocc, fun h => hocc h.2.2.2,
+    by decide +kernel, fun a h => ?_, fun j h => ?_, by decide +kernel⟩
   · have hm : a = heldOcc := by simpa [cx] using h.1
     subst hm
     exact absurd h.2.2.1 (by decide)

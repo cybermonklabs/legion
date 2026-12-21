@@ -1,4 +1,5 @@
 import Cores.Workflow.Step
+set_option maxErrors 100000
 
 /-!
 # The rules of a held start: busy, ready and stale
@@ -594,3 +595,53 @@ theorem retro_place_waits_for_its_own_busy_agent :
 #guard_msgs in #print axioms retro_place_waits_for_its_own_busy_agent
 
 end Workflow
+
+namespace Workflow.HeldRelease
+
+/-- At a joined member's place, the loader reads the logical agent of the same plan step for both the occupant and
+the task's line. The running steps read the member's own row (`pods/pods.go:460-475`, `record_running.go:168-176`);
+the line reads that generation's plan (`record/plan.go:1157-1171`, `workflowcore/line.go:193-200`). The loader maps
+the occupant by its own place (`workflowcore/load.go`, `occupantPlace`), not by the group's head. -/
+def MemberAgentsMatch (s : State) : Prop :=
+  ∀ o ∈ s.runningAgents, ∀ t ∈ (taskWithId s o.task).toList,
+    memberStanding t o.place = true → o.agent = (stepAt t o.place).1.agent
+
+instance (s : State) : Decidable (MemberAgentsMatch s) := by unfold MemberAgentsMatch; infer_instance
+
+/-- Opening a member wait withdraws its exact owed start; starting a member ends its wait before owing the step.
+`group.go:208-215,228-242,261-270` makes these changes, while `group.go:288-294,353-361` skips held or owed members
+on a hand-off. Direct entry withdraws the wait (`step.go:464-470,483,501`); re-owing a late report cannot coexist
+with a valid held start (`step.go:165-173,1084-1095`). The engine carries these transitions (`carry.go:135-139,446-462`),
+and the loader reads only open obligations (`owed.go:44-56`, `settle_inputs.go:158-173,228-240`); `record.CarryPlan`
+does not carry the member wait into the next generation. `TestALoadRefusesAMemberWhoseStartIsOwedAndHeld` checks this
+at the load. -/
+def MemberWaitsUnowed (s : State) : Prop :=
+  ∀ w ∈ s.agentWaiters, invalidAgentWait s w = "" →
+    ∀ t ∈ (taskWithId s w.task).toList, memberStanding t w.place = true →
+      ∀ o ∈ s.owed, o.task = w.task → o.place = w.place → o.role ≠ w.role
+
+instance (s : State) : Decidable (MemberWaitsUnowed s) := by unfold MemberWaitsUnowed; infer_instance
+
+/-- A start point removes one episode, so another valid wait at that member's key cannot remain to start again.
+`group.go:228-242` withdraws the previous waits at the place before opening one; `agent_wait.go:131-148,208-234`
+does the same for a task's ordinary wait. `group.go:288-294,353-361` skips members that already have a start.
+The carrier keeps the episode it was given (`carry.go:135-149,515-525`); `composed.go:185-207` projects each
+opened and ended episode. `TestALoadRefusesTwoWaitsAtOneJoinedMember` checks the loader's refusal. -/
+def MemberWaitsUnique (s : State) : Prop :=
+  (s.agentWaiters.filter fun w =>
+    invalidAgentWait s w == "" && (taskWithId s w.task).any (fun t => memberStanding t w.place)).Pairwise
+      (fun a b => ¬ (a.task = b.task ∧ a.place = b.place ∧ a.role = b.role))
+
+instance (s : State) : Decidable (MemberWaitsUnique s) := by unfold MemberWaitsUnique; infer_instance
+
+/-- Releasing a task's ordinary wait clears its task-level wait without entering a group. A joined task keeps
+member waits instead: `step.go:428-454` and `agent_wait.go:359-400` select the group before calling `waitAgent`;
+`carry.go:135-149` then leaves the task-level wait alone. Running-plan changes keep the joins
+(`plan/blocks.go:452-455,482-490`); a stop or generation carry clears ordinary agent waits
+(`record/plan.go:1622-1626,1766-1787`). `TestALoadRefusesAnOrdinaryAgentWaitAtAJoinedPlace` checks the loader's refusal. -/
+def NoGroupedTaskAgentWait (s : State) : Prop :=
+  ∀ t ∈ s.tasks, t.wait = WaitAgent → grouped t = false
+
+instance (s : State) : Decidable (NoGroupedTaskAgentWait s) := by unfold NoGroupedTaskAgentWait; infer_instance
+
+end Workflow.HeldRelease
