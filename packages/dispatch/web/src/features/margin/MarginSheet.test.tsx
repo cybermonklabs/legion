@@ -8,7 +8,7 @@ import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { renderWithQueries } from "../../__tests__/query-provider";
 import { api } from "../../api/client";
 import type { Artifact, Comment } from "../../api/types";
-import { issueAsk, mockAskReads, selectWords, stateCardBox } from "../inbox/inbox-fixture";
+import { cardIssue, issueAsk, mockAskReads, selectWords, stateCardBox } from "../inbox/inbox-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymapScope } from "../shell/keymap";
@@ -604,6 +604,7 @@ test("in the review panel below xl, q and d act on the words selected in it, as 
     login: "alice",
   });
   const getAsk = mockAskReads([ask]);
+  const getIssue = spyOn(api, "getIssue").mockResolvedValue(cardIssue("CORE-1"));
   const defineWords = spyOn(api, "defineWords").mockImplementation(() => new Promise(() => {}));
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
@@ -744,6 +745,7 @@ test("in the review panel below xl, q and d act on the words selected in it, as 
     window.matchMedia = originalMatchMedia;
     defineWords.mockRestore();
     getAsk.mockRestore();
+    getIssue.mockRestore();
     whoAmI.mockRestore();
   }
 });

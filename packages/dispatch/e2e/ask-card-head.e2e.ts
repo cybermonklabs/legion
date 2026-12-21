@@ -197,7 +197,10 @@ for (const surface of STUB_HEAD_SURFACES) {
         const before = await panel.evaluate((element) => element.scrollTop);
         await answer.click({ trial: true });
         const scrolled = (await panel.evaluate((element) => element.scrollTop)) - before;
-        beforeAnswer = { control: resting.control - scrolled, question: resting.question - scrolled };
+        beforeAnswer = {
+          control: resting.control - scrolled,
+          question: resting.question - scrolled,
+        };
         await kept("Answer scrolled into view", beforeAnswer);
       }
       await answer.click();

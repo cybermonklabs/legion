@@ -198,7 +198,13 @@ export async function auditCardHead(
 ): Promise<void> {
   const head = frame.locator("[data-ask-card-head]").filter({ visible: true });
   await expect(head, `${surface} at ${width}: the head to audit`).toHaveCount(1);
-  await expectDesignAudits(page, "[data-ask-card-head]", surface);
+  // The issue page behind an open drawer is inert; audit the drawer's controls, not the
+  // occluded card on that page.
+  const roots =
+    surface === "drawer"
+      ? '[data-testid="inbox-drawer"] [data-ask-card-head]'
+      : "[data-ask-card-head]";
+  await expectDesignAudits(page, roots, surface);
   if (surface === "inbox" && width === 390) {
     await expectDesignAudits(page, "[data-inbox-reading-bar]", "the phone reading strip");
   }

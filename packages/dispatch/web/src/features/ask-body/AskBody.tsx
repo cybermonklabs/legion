@@ -262,8 +262,23 @@ function AskByline({
     <AskAsker
       ask={asker}
       label={
-        <span data-ask-asker-name="" title={tooltips ? title : undefined}>
-          {name}
+        <span
+          className="min-w-0 @max-[18rem]/ask-body:[overflow-wrap:anywhere]"
+          data-ask-asker-name=""
+          title={tooltips ? title : undefined}
+        >
+          {typeof name === "string" && name.includes("-")
+            ? Array.from(name.matchAll(/\s+|\S+/gu), ({ 0: word, index }) =>
+                word.includes("-") ? (
+                  // The text is unchanged, but a key such as HAC-1196 cannot split at its hyphen.
+                  <span className="whitespace-nowrap" key={index}>
+                    {word}
+                  </span>
+                ) : (
+                  word
+                )
+              )
+            : name}
         </span>
       }
       onOpenChange={onOpenChange}
@@ -276,7 +291,7 @@ function AskByline({
       // The name starts at the avatar's text inset; the state mark takes room after its text.
       <AgentName
         actor={author}
-        className="inline-flex max-w-full items-center [overflow-wrap:normal] [&>[role=img]]:order-1 [&>a]:order-2"
+        className="flex min-w-0 max-w-full items-baseline [overflow-wrap:normal] [&>[role=img]]:order-1 [&>[role=img]]:self-center [&>a]:order-2 [&>a]:shrink-0 [&>a]:justify-center"
         control={labelled}
         inline
         kind="control"
@@ -303,27 +318,36 @@ function AskByline({
           </span>
         </span>
       )}
-      <span className="flex min-w-0 items-center gap-x-2" data-byline-line="">
-        <span className="inline-flex min-h-(--byline-box) min-w-0 max-w-full items-center gap-x-2">
+      <span
+        className="flex min-w-0 items-baseline gap-x-2 @max-[18rem]/ask-body:flex-wrap"
+        data-byline-line=""
+      >
+        {/* Keep room for the badge below the provenance when both cannot share the line. */}
+        <span className="flex min-h-(--byline-box) min-w-0 max-w-full items-baseline gap-x-2 @max-[18rem]/ask-body:basis-full @max-[14rem]/ask-body:flex-wrap">
           {author.id === "" ? null : (
-            <span className="min-w-0 font-medium [overflow-wrap:normal]" data-byline-name="">
+            <span
+              className="min-w-0 font-medium [overflow-wrap:normal] @max-[14rem]/ask-body:basis-full"
+              data-byline-name=""
+            >
               {named}
             </span>
           )}
-          <span
-            className="inline-flex min-h-(--byline-box) shrink-0 items-center whitespace-nowrap"
-            data-byline-asked=""
-            {...marks?.pageChrome}
-          >
-            {author.id === "" ? null : (
-              <span aria-hidden="true" className="mr-2">
-                ·
-              </span>
-            )}
-            {ASK_LINE_WORDS.asked}
-          </span>
-          <span className="shrink-0 whitespace-nowrap" data-byline-time="" {...marks?.authorText}>
-            <Timestamp at={at} shortUnder={tooltips ? "ask-body" : undefined} />
+          <span className="inline-flex shrink-0 items-baseline gap-x-2 whitespace-nowrap">
+            <span
+              className="inline-flex min-h-(--byline-box) items-center"
+              data-byline-asked=""
+              {...marks?.pageChrome}
+            >
+              {author.id === "" ? null : (
+                <span aria-hidden="true" className="mr-2 @max-[14rem]/ask-body:hidden">
+                  ·
+                </span>
+              )}
+              {ASK_LINE_WORDS.asked}
+            </span>
+            <span data-byline-time="" {...marks?.authorText}>
+              <Timestamp at={at} shortUnder={tooltips ? "ask-body" : undefined} />
+            </span>
           </span>
         </span>
         <span className="relative grid w-max shrink-0" data-byline-badge-room="">

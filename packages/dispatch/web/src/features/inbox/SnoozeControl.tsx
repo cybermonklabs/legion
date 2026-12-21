@@ -104,10 +104,10 @@ export function SnoozePick({
         {look === "design" ? (
           <span className="inline-flex items-center gap-1">
             <ClockIcon />
-            <span aria-hidden="true" className="max-md:sr-only">
+            <span aria-hidden="true" className="max-md:sr-only @max-[26rem]/askhead:sr-only">
               {badge}
             </span>
-            <ChevronDownIcon className="max-md:hidden" />
+            <ChevronDownIcon className="max-md:hidden @max-[26rem]/askhead:hidden" />
           </span>
         ) : (
           <span
@@ -271,7 +271,9 @@ export function SnoozeControl({
           {look === "design" ? (
             <ClockIcon paused={snoozedUntil !== null && isIndefinite(snoozedUntil)} />
           ) : null}
-          <span className={look === "design" ? "max-md:sr-only" : undefined}>
+          <span
+            className={look === "design" ? "max-md:sr-only @max-[26rem]/askhead:sr-only" : undefined}
+          >
             {pendingLabel ?? "Un-snooze"}
           </span>
         </button>

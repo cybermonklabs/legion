@@ -282,7 +282,7 @@ function WordCutName({ text }: { text: string }): ReactNode {
     >
       <span
         aria-hidden="true"
-        className={`absolute top-0 before:content-['…']${cut === undefined ? " invisible" : ""}`}
+        className={`absolute top-0 before:content-['…'] ${cut === undefined ? "invisible" : ""}`}
         ref={ellipsisRef}
         style={{ left: cut?.width ?? 0 }}
       />

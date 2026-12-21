@@ -184,7 +184,7 @@ export function PhoneReadingView({
       </button>
       <button
         aria-label="Next item"
-        className={`${readingControl} ${selectionShown ? "" : "-mr-5"}`}
+        className={readingControl}
         data-inbox-next=""
         disabled={next === undefined}
         onClick={next}
@@ -208,13 +208,13 @@ export function PhoneReadingView({
           The 44 px touch boxes meet at their edges; they do not need another gap. */}
       {selectionShown ? null : (
         <div
-          className={`pointer-events-none absolute inset-x-5 top-0 z-10 flex h-11 min-w-0 items-center overflow-clip [overflow-clip-margin:20px] transition-transform duration-200 [&>*]:pointer-events-auto ${canvasText} ${stripHidden ? "-translate-y-full focus-within:translate-y-0" : ""}`}
+          className={`pointer-events-none absolute inset-x-0 top-0 z-10 flex h-11 min-w-0 items-center transition-transform duration-200 [&>*]:pointer-events-auto ${canvasText} ${stripHidden ? "-translate-y-full focus-within:translate-y-0" : ""}`}
           data-inbox-reading-bar=""
           data-inbox-strip-hidden={stripHidden ? "" : undefined}
         >
           <button
             aria-label="Back to the Inbox list"
-            className={`${readingControl} -ml-5`}
+            className={readingControl}
             data-inbox-back=""
             onClick={onBack}
             type="button"

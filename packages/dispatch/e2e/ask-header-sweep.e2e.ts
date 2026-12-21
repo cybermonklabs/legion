@@ -163,6 +163,7 @@ function headFields(settled = false): Drawn {
   return {
     fields: {
       kind: "[data-ask-kind]",
+      "kind mark": "[data-ask-glyph]",
       more: HEAD_MORE,
       priority: "[data-ask-head-priority] button",
       status: "[data-ask-head-status]",
@@ -853,8 +854,9 @@ test("a decision block's headers hold their layout from 216 px to their widest, 
 }) => {
   await createProject({ key: "CORE", name: "Core" });
   const open = await createIssue({ project: "CORE", spec: BLOCKS, title: "Open blocks" }, asker);
+  const yours = await indexedBlockAsk(open.key, "yours");
   const theirs = await indexedBlockAsk(open.key, "theirs");
-  await createComment(open.key, { ask_id: theirs.id, body: "Which mirror do you mean?" });
+  const reply = await createComment(open.key, { ask_id: theirs.id, body: "Which mirror do you mean?" });
   const answered = await indexedBlockAsk(open.key, "answered");
   await answerAsk(answered.id, { expected_edited_at: null, selected: ["Ship"], text: "Ship it." });
   const declined = await indexedBlockAsk(open.key, "declined");
@@ -879,19 +881,27 @@ test("a decision block's headers hold their layout from 216 px to their widest, 
     // The four blocks stand on the page at once, each with its own header and the card or record
     // under it, so all eight headers are swept together.
     const openSweeps: Sweep[] = [];
-    for (const [id, state, label] of [
-      ["yours", "waiting on you", "Open"],
-      ["theirs", "an agent's turn", "Open"],
-      ["answered", "answered", "Answered"],
-      ["declined", "declined", "Declined"],
+    for (const [id, ask, state, label] of [
+      ["yours", yours, "waiting on you", "Open"],
+      ["theirs", theirs, "an agent's turn", "Open"],
+      ["answered", answered, "answered", "Answered"],
+      ["declined", declined, "declined", "Declined"],
     ] as const) {
       const block = documentEditor(page).locator(`[data-dispatch-ask-block="${id}"]`);
       await expectHosted(block);
       const header = block.locator("header[data-ask-header]");
       await expect(header.locator("[data-ask-state-label]")).toHaveText(label);
-      await expect(
-        block.getByRole("button", { name: /^Copy reference dispatch:\/\// })
-      ).toHaveCount(1);
+      const name = `Copy reference dispatch://${open.key}/ask/${ask.id}`;
+      await expect(block.getByRole("button", { name, exact: true })).toHaveCount(1);
+      await expect(header.getByRole("button", { name, exact: true })).toBeVisible();
+      if (id === "theirs") {
+        await expect(
+          block.getByRole("button", {
+            exact: true,
+            name: `Copy reference dispatch://${open.key}/comment/${reply.id}`,
+          })
+        ).toHaveCount(1);
+      }
       openSweeps.push(
         {
           drawn: BLOCK_COPY,

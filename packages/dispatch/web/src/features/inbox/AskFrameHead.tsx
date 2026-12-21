@@ -5,7 +5,7 @@ import { Link } from "react-router-dom";
 import { issueQuery } from "../../api/queries";
 import type { Ask, InboxRow, InboxThreadType, MyReplyRow } from "../../api/types";
 import { CopyButton } from "../../components/CopyButton";
-import { dsGhostControl, dsHeight, MoreIcon } from "../../components/design-controls";
+import { ClockIcon, dsGhostControl, dsHeight, MoreIcon } from "../../components/design-controls";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { PriorityControl, type PriorityUrgentMark } from "../../components/list/priority";
 import { StatusGlyph } from "../../components/list/status";
@@ -629,7 +629,7 @@ export function AskFrameHead({
   return (
     <div className="@container/askhead">
       <div
-        className={`relative grid items-start gap-x-2 rounded-t-lg px-4 py-2 max-md:px-3 ${showIssue ? "grid-cols-[minmax(0,1fr)_auto_auto] @max-[44rem]/askhead:grid-cols-[minmax(0,1fr)_auto] @max-[44rem]/askhead:gap-y-1 @max-[44rem]/askhead:pointer-coarse:py-0" : "grid-cols-[minmax(0,1fr)_auto]"} ${inReadingView ? "min-h-9 max-md:py-0" : ""} ${dsCardHead}`}
+        className={`relative grid items-start gap-x-2 rounded-t-lg px-4 py-2 max-md:px-3 ${showIssue ? "grid-cols-[minmax(0,1fr)_auto_auto] @max-[44rem]/askhead:grid-cols-[minmax(0,1fr)_auto] @max-[44rem]/askhead:gap-y-1 @max-[44rem]/askhead:pointer-coarse:pt-1 @max-[44rem]/askhead:pointer-coarse:pb-0" : "grid-cols-[minmax(0,1fr)_auto]"} ${inReadingView ? "min-h-9 max-md:py-0" : ""} ${dsCardHead}`}
         data-ask-card-actions=""
         data-ask-card-head=""
         data-ask-copy={reference === undefined ? undefined : buildDispatchReference(reference)}
@@ -669,7 +669,7 @@ export function AskFrameHead({
           </span>
         ) : null}
         <span
-          className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 pointer-coarse:gap-y-2 ${showIssue ? "@max-[44rem]/askhead:col-span-2 @max-[44rem]/askhead:row-start-2" : ""}`}
+          className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 @max-[26rem]/askhead:gap-x-1 pointer-coarse:gap-y-2 ${showIssue ? "@max-[44rem]/askhead:col-span-2 @max-[44rem]/askhead:row-start-2" : ""}`}
           data-ask-head-controls=""
           ref={controls}
         >
@@ -718,7 +718,7 @@ export function AskFrameHead({
           >
             {assign === undefined || assignInMenu ? null : <HeadAssign {...assign} />}
           </span>
-          <span className="ml-auto flex max-w-full shrink-0 flex-wrap items-center justify-end gap-2">
+          <span className="ml-auto flex max-w-full shrink-0 flex-wrap items-center justify-end gap-2 @max-[26rem]/askhead:gap-x-1">
             {actions?.snoozes === true && state === "open" ? (
               <span className="relative inline-flex shrink-0 items-center">
                 {snoozeState.state === "ready" ? (
@@ -731,7 +731,8 @@ export function AskFrameHead({
                 ) : (
                   <>
                     <button aria-disabled="true" className={dsGhostControl} type="button">
-                      Snooze
+                      <ClockIcon className="hidden max-md:block @max-[26rem]/askhead:block" />
+                      <span className="max-md:sr-only @max-[26rem]/askhead:sr-only">Snooze</span>
                     </button>
                     {snoozeState.state === "error" ? (
                       <div
