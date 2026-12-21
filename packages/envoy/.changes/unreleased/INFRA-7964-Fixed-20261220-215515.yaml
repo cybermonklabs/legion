@@ -1,0 +1,18 @@
+kind: Fixed
+body: |-
+  The merge window no longer makes a lower-ranked pull request Not judged on a holder that a fact
+  it read already keeps from ready. Where a holder's state, reviews, approval check, review rules,
+  code owners or a rule readiness does not enforce were not read, its queue place was read and it
+  is not queued, and its checks were read at its head, where a required check failed, still runs or
+  has no passing run (with the merge bot's strict head checks, has no successful run), the holder
+  holds nothing, whatever the unread fact says: the window asks nothing about its change, and a
+  conflicting lower-ranked pull request gets the verdict it would get without it. The holder's own
+  verdict still names its unread fact. On cybermonklabs/legion, in a sample of 100 flips into Not
+  judged that named another pull request's fact over 24 hours to 2026-12-20T18:36Z, 77 named a
+  holder that could not have turned ready whatever that fact said, and in 47 of them a required
+  check at the holder's head had not passed; the window's own pass line shows that it read that
+  check in some of them, and the check's start time suggests it did in the rest. This rule needs
+  that read.
+time: 2026-12-20T21:55:15Z
+custom:
+  Issue: INFRA-7964

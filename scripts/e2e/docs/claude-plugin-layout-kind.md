@@ -23,19 +23,11 @@ The script saves that manifest and hooks file verbatim.
 The head image must name the checkout's commit.
 Neither image's plugins or other image files are replaced.
 
-## Configuration without a cluster
+## Configuration
 
-`TestTheClaudePluginLayoutProofsFilesLoad` in `packages/daemon/internal/daemon/claude_plugin_layout_config_test.go` writes the older boot's configuration, then replaces it at the same path with the head boot's, through the same untagged writer the live driver uses.
-It loads each file through the real configuration loader with an isolated environment lookup.
-It checks both Claude backends, the configured testing role and readable prompt, the implementer/checker default steps, the worker image, the complete setup argv and wrapper bytes, the model environment, and the release clocks.
+`writeLayoutCaptureConfig` in `packages/daemon/internal/daemon/claude_plugin_layout_config_test.go` writes the older boot's configuration, then replaces it at the same path with the head boot's; the live driver writes both through this writer.
 The YAML encoder uses two-space indentation and writes the opaque setup script as an explicitly double-quoted string to preserve every byte, including its initial newline.
 Two-space indentation alone does not preserve that newline in yaml.v3's literal form.
-
-```sh
-go -C packages/daemon test -count=1 -timeout=150s -run '^TestTheClaudePluginLayoutProofsFilesLoad$' ./internal/daemon
-```
-
-This check starts no daemon or cluster and gives no plugin, hook or argv verdict for a live launch.
 
 ## Runtime and launches
 
@@ -163,10 +155,10 @@ A failed read of a roles container remains a capture failure.
 The script's failure dump saves metadata/status and events only, not PodSpec, Sandbox spec or `describe` output.
 It calls shared kind teardown without that helper's credential-bearing failure dump.
 
-## Shared reader and real fixtures
+## Shared reader
 
-`readLayoutEvidence` and `TestClaudePluginLayoutEvidence` live in the untagged `packages/daemon/internal/daemon/claude_plugin_layout_evidence_test.go`.
-The live driver reads its artifact directory through the same function that the unit test calls on embedded real excerpts.
+`readLayoutEvidence` lives in `packages/daemon/internal/daemon/claude_plugin_layout_evidence_test.go`.
+The live driver reads its artifact directory through it.
 It starts no cluster or daemon and imports no Kubernetes or supervision implementation.
 Every input is read through its 32 MiB bound to EOF, including any late read or close error, before a good prefix can count.
 
@@ -200,33 +192,13 @@ The reader requires a marker-turn activity 204 associated through the registrati
 An unread snapshot is not an absent report.
 An absent report is recorded but fails the proof.
 
-Fixtures under `packages/daemon/internal/daemon/testdata/claude-plugin-layout/` come from five-launch head capture `49130516497` at `8640a45fc1c85410c72eade6d2a5d51f678b0bd1` and control capture `49130516772` at `a95cc8f6d657f567a72a6c8cae9b34f525bd7d09`.
-Each arm's `provenance.json` records its job, artifact, head, image digests, source paths and lines, extraction rule, byte counts and SHA-256 values.
-The actual `.command.json` records stay beside their pod files.
-`extract.py` reproduces the projections from those downloaded captures.
-No retained source byte, timestamp, identity or argv word is rewritten.
-Resumed pod fixtures keep the original prefix verbatim and project only the suffix.
-The fixtures contain only the driver's own tasks and answers, with no credentials.
-These capture-only runs supply parser inputs, not final live-proof results.
-
-The test accepts all five head observations and both current-image control observations.
-It refuses all three actual older control launches and isolates the missing-hook guard with a deliberate argv-only correction to the control input.
-Other explicit mutations cover a community plugin added to the configured checker, duplicate or wrong-path hook loads, extra or reordered plugins, malformed argv, a log cut before the hook, another generation's log, a UserPromptSubmit-only log with Envoy Stop success, invalid metadata/readiness/activity associations, stale turns, corrupt prefix boundaries, and immediate or late failed reads.
-Mutations are test inputs, never presented as captured runs.
-
-```sh
-go -C packages/daemon test -count=1 -timeout=60s -run '^TestClaudePluginLayoutEvidence$' internal/daemon/claude_plugin_layout_evidence_test.go
-go -C packages/daemon test -count=1 -timeout=150s -run '^TestClaudePluginLayoutEvidence$' ./internal/daemon
-```
-
-The file-targeted command is the small reader gate; package CI and the hosted proof remain required.
-The reader recognizes the debug and roles-container formats in these actual captures, not every past or future Claude Code format.
+The reader recognizes the debug and roles-container formats of the captures it was written against, not every past or future Claude Code format.
 It validates the driver's captured associations, not a signature over an externally supplied artifact or the authenticity of fabricated capture JSON.
 
 ## Head proof and launch-only control
 
 Make a control branch from the final proof head and revert only `launch.claudeArgv` to call `claudelaunch.Argv` as main did.
-Keep this driver, wrapper, reader, fixtures, image pin, timers, deadline and assertions identical.
+Keep this driver, wrapper, reader, image pin, timers, deadline and assertions identical.
 The helper functions remain available so the control's e2e binary still builds.
 Record the full diff between that control and the head, then dispatch the same script on each branch.
 
