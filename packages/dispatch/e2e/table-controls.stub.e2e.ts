@@ -424,7 +424,7 @@ async function expectOneRowAndBarOnEachPage(
 }
 
 // SLOW(>=2s): eight pages, each opened, narrowed and - where it allows one - selected.
-test("each page draws every shared control its design gives it, and no other @pr", async ({
+test("each page draws every shared control its design gives it, and no other", async ({
   page,
   scene,
 }) => {
@@ -509,7 +509,7 @@ test("each page draws every shared control its design gives it, and no other @pr
 
 // R8 draws Filter in the bar's own look. Compare the whole trigger between the Inbox and the
 // Board, and compare the Board and List on the properties their two sizes share.
-test("one search box and chip across the Inbox and the Board, one bar trigger across the Board and the List, and the List's compact row behaving alike @pr", async ({
+test("one search box and chip across the Inbox and the Board, one bar trigger across the Board and the List, and the List's compact row behaving alike", async ({
   page,
   scene,
 }) => {
@@ -584,7 +584,7 @@ test("one search box and chip across the Inbox and the Board, one bar trigger ac
   await expect(control(row, CONTROL.chip)).toHaveCount(chips - 1);
 });
 
-test("each page's pager, selection bar and column filters take the size the page passes: compact on the List, comfortable on the Inbox @pr", async ({
+test("each page's pager, selection bar and column filters take the size the page passes: compact on the List, comfortable on the Inbox", async ({
   page,
   scene,
 }) => {
@@ -663,7 +663,7 @@ test("each page's pager, selection bar and column filters take the size the page
   ).toBe(BAR_PADDING.comfortable);
 });
 
-test("the Inbox is rows with their marks and no table, and opening one opens the reading pane at its own width @pr", async ({
+test("the Inbox is rows with their marks and no table, and opening one opens the reading pane at its own width", async ({
   page,
   scene,
 }) => {
@@ -710,7 +710,7 @@ test("the Inbox is rows with their marks and no table, and opening one opens the
 
 // SLOW(>=2s): eight pages at each width with and without narrowings, including the Inbox header
 // checks and six Filter panel picks in the drawer at each width.
-test("k-one-row: each page on the bar's slots draws one bar of one line above its list or table, its search box first or in the Inbox's header line, its placeholder whole @phone @pr", async ({
+test("k-one-row: each page on the bar's slots draws one bar of one line above its list or table, its search box first or in the Inbox's header line, its placeholder whole @phone", async ({
   page,
   scene,
 }, testInfo) => {
@@ -726,7 +726,7 @@ test("k-one-row: each page on the bar's slots draws one bar of one line above it
 
 // SLOW(>=2s): eight pages, each read at rest and under one, two, three or six narrowings, and the
 // priorities page's three issue-list bars read at rest and with their chips.
-test("k-bar: each page on the bar's slots draws its design's controls and no other, quiet at rest, with its trigger's count, its chips and its panel's list @phone @pr", async ({
+test("k-bar: each page on the bar's slots draws its design's controls and no other, quiet at rest, with its trigger's count, its chips and its panel's list @phone", async ({
   page,
   scene,
 }, testInfo) => {
@@ -747,7 +747,7 @@ test("k-bar: each page on the bar's slots draws its design's controls and no oth
 });
 
 // SLOW(>=2s): eight pages at each of this project's widths, each driven through four acts.
-test("k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone @pr", async ({
+test("k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone", async ({
   page,
   scene,
 }, testInfo) => {
@@ -776,14 +776,14 @@ const phoneOptionsTest = stubbed(() => seedPhoneBar(4));
 
 // SLOW(>=2s): the list is read through search, an open question, selection, focus and scroll.
 phoneListTest(
-  "k-one-row: the phone Inbox keeps its list bar, reading strip and selection to one line @phone @phone-only @pr",
+  "k-one-row: the phone Inbox keeps its list bar, reading strip and selection to one line @phone @phone-only",
   async ({ page, scene }) => {
     await expectPhoneInboxOneRow(page, scene);
   }
 );
 
 phoneOptionsTest(
-  "k-bar: the phone Inbox lists its controls in Options and badges three narrowings @phone @phone-only @pr",
+  "k-bar: the phone Inbox lists its controls in Options and badges three narrowings @phone @phone-only",
   async ({ page, scene }) => {
     await expectPhoneInboxBar(page, scene);
   }

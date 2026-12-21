@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  A session whose environment sets `ENVOY_MACHINE_LABEL` registers with that machine label, and
+  Dispatch's Agents page lists it under the label. `envoy_sessions` with `machine` set to a label
+  lists the sessions registered with it, as it lists a host or a listener's machine id.
+time: 2026-12-16T17:14:09Z
+custom:
+  Issue: INFRA-9191

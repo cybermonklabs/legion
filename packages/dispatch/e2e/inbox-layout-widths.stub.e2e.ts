@@ -1100,14 +1100,13 @@ const HEAD_AND_LAYOUTS = [
   "[data-inbox-phone-bar]",
 ].join(", ");
 
-// Row 7 at one of the column's widths, with a mouse: the head, its controls and the divider take
-// the design language's control height, spacing and type sizes. Over the layout seed the head
-// draws an icon, and the icons audit reads it (a row over one question drew none). A step of the
-// merged row below.
+// Row 7: with an unread reply, the head's Mark all read action lives under More. Wait for its
+// icon before measuring the head and divider: the head itself renders before the reply list.
 async function auditsAt(page: Page, scene: LayoutItems, width: number): Promise<void> {
   await page.setViewportSize({ height: HEIGHT, width });
   await page.goto(`/?item=${scene.asks[0]}`);
-  await expect(page.locator("[data-inbox-head]")).toBeVisible();
+  const head = page.locator("[data-inbox-head]");
+  await expect(head.getByRole("button", { exact: true, name: "More" }).locator("svg")).toBeVisible();
   await expect(page.getByTestId("inbox-pane-divider")).toBeVisible();
   await nextFrames(page);
   await expectDesignAudits(page, HEAD_AND_LAYOUTS, "the Inbox's head and layouts");
@@ -1123,10 +1122,8 @@ async function auditsOnPhone(page: Page): Promise<void> {
   await expectDesignAudits(page, HEAD_AND_LAYOUTS, "the Inbox's phone bar");
 }
 
-// The three rows below run every layout row as a step over the one seed, one row per pointer, so
-// the pull-request lane keeps its 350 rows (dispatch://INFRA-1407's R1) while every check runs
-// there: with a mouse, with touch, and on a phone. A step that fails ends its row, and the step's
-// name says which plan row it was.
+// The three rows run each layout check over a shared seed, one row per pointer. A step that fails
+// ends its row, and the step's name identifies the plan row it checks.
 
 // SLOW(>=2s): the layout read at 337 widths, three items opened at four sizes, an item opened and
 // widened, two audited loads, two windows of row 8, six pages of row 9, the card read at seven
@@ -1136,16 +1133,18 @@ test("with a mouse: c-two-layouts, c-no-empty-band, the divider's limits, row 7 
   scene,
 }, testInfo) => {
   test.setTimeout(720_000);
+  // The no-empty-band step opens the seeded reply. Once its read mark lands, More has no item
+  // left and correctly disappears. Audit both widths before opening that reply.
+  for (const width of [1440, SPLIT_WIDTH] as const) {
+    await test.step(`row 7: the Inbox head and layouts pass the design audits at ${width} px`, () =>
+      auditsAt(page, scene, width));
+  }
   await test.step("c-two-layouts: side by side from one split width of at most 1100 px, the phone layout below it, the sidebar a drawer below 1280 px, the divider keeping the list 320 px and the pane 480 px", () =>
     twoLayouts(page, testInfo));
   await test.step("c-no-empty-band: no empty band wider than 64 px from the split width to 2560 px, whichever item is open", () =>
     noEmptyBand(page, scene, testInfo));
   await test.step("an item opened below the split width keeps the divider's limits once the window widens past it", () =>
     dividerLimitsAfterWidening(page, scene));
-  for (const width of [1440, SPLIT_WIDTH] as const) {
-    await test.step(`row 7: the Inbox head and layouts pass the design audits at ${width} px`, () =>
-      auditsAt(page, scene, width));
-  }
   await test.step("row 8: the middle width layout is fixed: side by side at 1024x768 and 1180x820", () =>
     row8WithMouse(page, testInfo));
   await test.step("row 9: a group's heading is one line at most 36 px tall in the Inbox and a grouped table", () =>
