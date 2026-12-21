@@ -10,9 +10,11 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/webhook"
@@ -53,6 +55,14 @@ func TestReadinessFenceCoversAppliedDismissal(t *testing.T) {
 	ctx := t.Context()
 	r, fake := newReadinessTestReconcile(t)
 	p := readinessTestPull("MERGEABLE", "base")
+	p["latestOpinionatedReviews"].(map[string]any)["nodes"] = []any{
+		map[string]any{"databaseId": 701, "state": "APPROVED", "submittedAt": "2026-09-03T12:00:00Z",
+			"author": map[string]any{"login": "alice"}, "commit": map[string]any{"oid": "head-7"}},
+		map[string]any{"databaseId": 702, "state": "APPROVED", "submittedAt": "2026-09-03T12:01:00Z",
+			"author": map[string]any{"login": "bob"}, "commit": map[string]any{"oid": "head-7"}},
+	}
+	fake.readinessBranchRules = []any{map[string]any{"ruleset_id": 71, "type": "pull_request",
+		"parameters": map[string]any{"required_approving_review_count": 1}}}
 	fake.pulls = []map[string]any{p}
 	fake.readinessReviewNode = map[string]any{"id": "review-701", "databaseId": 701, "state": "APPROVED",
 		"commit": map[string]any{"oid": "head-7"}, "pullRequest": map[string]any{"number": 7, "headRefOid": "head-7", "reviewDecision": "APPROVED",
@@ -214,7 +224,13 @@ func TestReadinessFenceUsesCheckRunIngressBeforeSettlement(t *testing.T) {
 				close(release)
 				testwait.Receive(t, "the census to finish", done)
 			}()
-			fake.beforeList = func() { close(entered); <-release }
+			var held atomic.Bool
+			fake.beforeList = func() {
+				if held.CompareAndSwap(false, true) {
+					close(entered)
+					<-release
+				}
+			}
 			go func() { defer close(done); _ = r.Pass(ctx) }()
 			testwait.Receive(t, "the held census", entered)
 			const secret = "fixture-only"
@@ -234,7 +250,7 @@ func TestReadinessFenceUsesCheckRunIngressBeforeSettlement(t *testing.T) {
 			req.Header.Set("X-GitHub-Hook-Installation-Target-ID", "99")
 			sink := readinessWebhookSink{in}
 			response := httptest.NewRecorder()
-			webhook.GitHubHandler(secret, "", "", sink, sink, nil, webhook.WithCICopies(true), webhook.WithStatusApp("99"))(response, req)
+			webhook.GitHubHandler(secret, "", "", sink, sink, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), webhook.WithCICopies(true), webhook.WithStatusApp("99"))(response, req)
 			if response.Code != http.StatusOK {
 				t.Fatalf("signed check-run delivery failed: %d %s", response.Code, response.Body.String())
 			}
@@ -245,6 +261,26 @@ func TestReadinessFenceUsesCheckRunIngressBeforeSettlement(t *testing.T) {
 			if err := r.pool.QueryRow(ctx, `select github_readiness_invalidated_at from pull_request_window_facts
 				where repo='acme/widgets' and number=7`).Scan(&invalidated); err != nil || (invalidated != nil) != tc.mask {
 				t.Fatalf("invalidation = %v, %v; want one=%t", invalidated, err, tc.mask)
+			}
+			if !tc.mask {
+				return
+			}
+			if _, err := r.refreshGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) || readGitHubReadinessTest(t, r)[tc.field] != nil {
+				t.Fatalf("GitHub's old successful run restored readiness after the new run started: %v", err)
+			}
+			newRun := readinessCheckRollup(tc.sha, "pr-title", "QUEUED", "", 123)
+			if tc.field == "head_checks" {
+				p["readinessHead"] = newRun
+			} else {
+				p["potentialMergeCommit"].(map[string]any)["readinessMerge"] = newRun
+			}
+			if err := r.sweepGitHubReadiness(ctx); err != nil {
+				t.Fatalf("GitHub answered the pending new run but the sweep did not cover it: %v", err)
+			}
+			got, _ := readGitHubReadinessTest(t, r)[tc.field].(map[string]any)
+			runs, _ := got["contexts"].([]any)
+			if len(runs) != 1 || runs[0].(map[string]any)["run"] != float64(123) || runs[0].(map[string]any)["state"] != "QUEUED" {
+				t.Fatalf("the new pending run was not recorded: %v", got)
 			}
 		})
 	}

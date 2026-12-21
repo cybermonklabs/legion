@@ -320,6 +320,7 @@ go_test(
     deps = [
         "//packages/envoy/cievidence",
         "//packages/envoy/githubrate",
+        "//packages/envoy/internal/bodybudget",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cistore",
