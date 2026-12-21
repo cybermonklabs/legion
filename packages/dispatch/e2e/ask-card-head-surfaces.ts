@@ -1,5 +1,6 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
+import { INBOX_SPLIT_WIDTH } from "../web/src/features/shell/useDialog";
 import { patchIssue } from "./api";
 import { type Seeded, seedProject, seedSurface } from "./ask-card";
 import { expectDesignAudits } from "./design-audits";
@@ -56,7 +57,7 @@ export async function openCardHead(
       await expect(page.locator(`[data-inbox-row="${seed.askId}"]`)).toBeVisible();
       await selectRow(page, seed.askId);
       await expect(card).toBeVisible();
-      return width < 768 ? readingView(page) : inboxPane(page);
+      return width < INBOX_SPLIT_WIDTH ? readingView(page) : inboxPane(page);
     case "drawer": {
       await page.goto(`/issues/${seed.issueKey}`);
       await peekTrigger(page).click();

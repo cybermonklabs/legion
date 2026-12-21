@@ -268,7 +268,7 @@ function head(card_: Locator): Locator {
 }
 
 function issuePlace(page: Page, card_: Locator, width: number, surface: Surface): Locator {
-  return surface === "inbox" && width < 768
+  return surface === "inbox" && width < INBOX_SPLIT_WIDTH
     ? readingView(page).locator("[data-inbox-reading-title]").first()
     : head(card_).locator("[data-ask-head-issue]").first();
 }
@@ -521,7 +521,7 @@ export function cardHeadLayoutChecks() {
         // The phone issue is in the strip, outside the card; a shared wide line costs no extra line.
         const sameLine =
           issue.y < controls.y + controls.height && controls.y < issue.y + issue.height;
-        const issueLine = width < 768 || sameLine ? 0 : controls.y - issue.y;
+        const issueLine = width < INBOX_SPLIT_WIDTH || sameLine ? 0 : controls.y - issue.y;
         info.annotations.push({
           type: `row 1 Inbox measurements at ${width}px`,
           description: JSON.stringify({
@@ -971,7 +971,7 @@ export function cardHeadLayoutChecks() {
               expect(seed.title.startsWith(prefix), `${named}: title is a prefix`).toBe(true);
               expect(seed.title[prefix.length], `${named}: cut at a word boundary`).toBe(" ");
             }
-            if (!(surface === "inbox" && width < 768)) {
+            if (!(surface === "inbox" && width < INBOX_SPLIT_WIDTH)) {
               const h = await box(head(current), `${named}: head`);
               if (h.width < 28 * 16) {
                 const issue = await box(unit, `${named}: issue`);
