@@ -142,11 +142,25 @@ func (e Events) StuckReason(ctx context.Context, tx pgx.Tx, issue, task string) 
 // GitHub's merge state for pr, the task's own pull request or one it links, on the state the record
 // holds now (workflow.RoundWaitsOnMergeState). It applies no event and writes nothing.
 func (e Events) RoundWaitsOnMergeState(ctx context.Context, tx pgx.Tx, issue, task string, pr record.PullRequest) (bool, error) {
+	return e.roundOn(ctx, tx, issue, task, pr, "waits on the merge state of", workflow.RoundWaitsOnMergeState)
+}
+
+// RoundReadOwed says whether the review round of task of issue stands on an approval of pr, the
+// task's own pull request or one it links, that GitHub's next answer about its head can end, on the
+// state the record holds now (workflow.RoundReadOwed). It applies no event and writes nothing.
+func (e Events) RoundReadOwed(ctx context.Context, tx pgx.Tx, issue, task string, pr record.PullRequest) (bool, error) {
+	return e.roundOn(ctx, tx, issue, task, pr, "owes a read of the merge state of", workflow.RoundReadOwed)
+}
+
+// roundOn is judge's answer for the review round of task of issue and pr on the state the record
+// holds now (roundState); asks names the question in an error.
+func (e Events) roundOn(ctx context.Context, tx pgx.Tx, issue, task string, pr record.PullRequest, asks string,
+	judge func(workflow.State, string, workflow.PullRequestKey) bool) (bool, error) {
 	s, err := e.roundState(ctx, tx, issue, task)
 	if err != nil {
-		return false, fmt.Errorf("read whether the round of task %s of %s waits on the merge state of %s#%d: %w", task, issue, pr.Repo, pr.Number, err)
+		return false, fmt.Errorf("read whether the round of task %s of %s %s %s#%d: %w", task, issue, asks, pr.Repo, pr.Number, err)
 	}
-	return workflow.RoundWaitsOnMergeState(s, task, workflow.PullRequestKey{Repo: pr.Repo, Number: int64(pr.Number)}), nil
+	return judge(s, task, workflow.PullRequestKey{Repo: pr.Repo, Number: int64(pr.Number)}), nil
 }
 
 // roundState is the state the core reads the review round of task of issue on, as the record holds

@@ -564,3 +564,39 @@ func TestAnApprovalOfABlockedHeadWhoseChecksConcludedMovesToAccepting(t *testing
 		})
 	}
 }
+
+// A CI settlement can turn GitHub's last answer into one the round ends on, and only GitHub's next
+// answer moves the round then. The approval of headOne asked for a read, and GitHub answered
+// `blocked` and MERGEABLE, nothing of the head running and no review asked for, before any CI
+// settlement brought a run of the head itself: the round waits quietly for the head's own runs.
+// The settlement brings them, and the state the record holds is now one the round ends on, but a
+// settlement moves no round of the core's. So the settlement asks for the read (the workflow core's
+// RoundReadOwed, whatever merge state the record holds), and GitHub's answer, `blocked` again,
+// moves the issue to accepting. A read asked only while the round still waits on GitHub
+// (RoundWaitsOnMergeState) asks nothing here, and the approved round stays in reviewing for good
+// (deep review of c9979fe5).
+func TestASettlementThatLetsTheRoundEndAsksTheReadThatEndsIt(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	seedMergeStateRound(t, pool, record.MergeStateUnread)
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
+		Number: 42, Branch: "legion/LEGION-208", HeadSHA: headOne, Failing: []string{}})
+	if _, err := pool.Exec(t.Context(), "update pull_requests set mergeability = '', merge_state = '' where issue = 'LEGION-208'"); err != nil {
+		t.Fatalf("clear GitHub's answer on the seeded pull request: %v", err)
+	}
+	github := newGitHubFake(t, pool, testEngine(config.DesignGateRootIssues, nil), record.MergeStateBlocked)
+	github.apply("approve", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne,
+		HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)})
+	if len(github.answered) != 1 {
+		t.Fatalf("GitHub answered %v, want the one read the approval asked for: the premise of the case", github.answered)
+	}
+	standsUntold(t, pool, phase.Reviewing, "GitHub answered blocked before any run of the head itself was settled, so the round waits for one")
+	github.apply("ci", intake.PullRequestChecks{Repo: "sjawhar/legion", Number: 42, HeadSHA: headOne, Generation: 1,
+		Snapshot: "settled", CheckRuns: []record.AttemptRun{{Name: "unit tests", ID: 1, Head: headOne, Conclusion: record.RunSucceeded}},
+		Failing: []string{}, Cancelled: []string{}})
+	if len(github.answered) != 2 {
+		t.Fatalf("GitHub answered %v, want a second read, the one the settlement asked for: the state the record holds now ends the round, and only GitHub's next answer moves it",
+			github.answered)
+	}
+	standsUntold(t, pool, phase.Accepting, "GitHub's answer after the settlement ends the round on the approval of a blocked, mergeable head whose own run concluded")
+}

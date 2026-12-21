@@ -1200,9 +1200,9 @@ const (
 // if any. A read is owed only when the issue exists and is in the workflow. It is owed when
 // the head or base moves, a CI settlement names a head the record does not hold, a new fact can
 // change whether a reviewed conflict needs a merge, a settlement of the recorded head owes one
-// (settlementRedecidesConflict), or the workflow core's review round waits on GitHub's merge state
-// for the pull request (CoreEvents.RoundWaitsOnMergeState). cause is what the fact did to the pull
-// request (mergeStateCause).
+// (settlementRedecidesConflict), or the workflow core's review round stands on an approval of the
+// pull request that GitHub's next answer can end (CoreEvents.RoundReadOwed). cause is what the fact
+// did to the pull request (mergeStateCause).
 func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, cause mergeStateCause) (bool, *record.Issue, error) {
 	if pr.State != record.PullRequestOpen {
 		return false, nil, nil
@@ -1233,18 +1233,19 @@ func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullR
 	if cause == causeHeadSettled && settlementRedecidesConflict(s, &reviewer, *pr) {
 		return true, issue, nil
 	}
-	// The read can settle an approval the round waits on, of the task's own pull request or of a
-	// linked one of the round, an approval a forward merge carried among them. The workflow core
-	// alone judges whether the round waits on GitHub's merge state for pr, as it does when it moves
-	// the round on GitHub's answer.
-	waits, err := e.coreEvents.RoundWaitsOnMergeState(ctx, tx, issue.Key, s.taskID.String(), *pr)
-	return waits, issue, err
+	// The read can end the round on an approval of the task's own pull request or of a linked one
+	// of the round, an approval a forward merge carried among them, whatever merge state the record
+	// holds: a settlement that concludes the head's last check under a recorded `blocked` leaves in
+	// reviewing an approval the round now ends on, and GitHub's answer is the fact that ends it. The
+	// workflow core alone judges that (RoundReadOwed), over the same approval it moves the round on.
+	owed, err := e.coreEvents.RoundReadOwed(ctx, tx, issue.Key, s.taskID.String(), *pr)
+	return owed, issue, err
 }
 
 // MergeStateReadOwed says whether a fact of pr, an open pull request the record holds, that moves
 // neither its head nor its base would owe a read of GitHub's merge state as the record stands
 // (mergeStateOwed, as a CI settlement of the recorded head weighs it): the workflow core's review
-// round waits on GitHub's answer, a technical review stands at a confirmed conflict, or a
+// round stands on an approval GitHub's answer can end, a technical review stands at a confirmed conflict, or a
 // settlement decides a conflict again. A read such a fact asked for is held in memory
 // (Config.ReadMergeState), so a restart ends it, and the daemon's start read reads the pull
 // request in its place.
@@ -1255,9 +1256,9 @@ func (e *Engine) MergeStateReadOwed(ctx context.Context, tx pgx.Tx, pr record.Pu
 
 // RoundWaitsOnMergeState says whether the workflow core's review round of task of issue stands and
 // waits on GitHub's merge state for pr, the task's own pull request or one it links, as the record
-// holds it in tx (CoreEvents.RoundWaitsOnMergeState): the judge the state's mergeWait reads, as the
-// engine's ask for a read does (mergeStateOwed). task is the plan's id of the task, "" for an issue
-// with no plan rows.
+// holds it in tx (CoreEvents.RoundWaitsOnMergeState): the judge the state's mergeWait reads. Every
+// round it holds for is one the engine asks a read for (RoundReadOwed, mergeStateOwed). task is the
+// plan's id of the task, "" for an issue with no plan rows.
 func (e *Engine) RoundWaitsOnMergeState(ctx context.Context, tx pgx.Tx, issue, task string, pr record.PullRequest) (bool, error) {
 	return e.coreEvents.RoundWaitsOnMergeState(ctx, tx, issue, task, pr)
 }

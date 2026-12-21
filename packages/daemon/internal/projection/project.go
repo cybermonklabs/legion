@@ -104,9 +104,9 @@ type Inputs struct {
 // RoundJudge is the workflow core's judge of a review round as the state reads it
 // (workflow.Engine.RoundWaitsOnMergeState): whether the round of task of issue, task "" for an
 // issue with no plan rows, stands and waits on GitHub's merge state for pr, the task's own pull
-// request or one it links, as the record holds it in tx. The engine asks the same judge whether a
-// fact owes a read of that state, so the state serves a wait for exactly the rounds the daemon
-// reads GitHub for.
+// request or one it links, as the record holds it in tx. The engine asks the core for a read of that
+// state wherever this holds (the core's RoundReadOwed, over the same approval), so the state serves
+// a wait only for rounds the daemon reads GitHub for.
 type RoundJudge interface {
 	RoundWaitsOnMergeState(ctx context.Context, tx pgx.Tx, issue, task string, pr record.PullRequest) (bool, error)
 }
@@ -1407,9 +1407,9 @@ func checkView(check record.ProductionCheck) api.CheckView {
 }
 
 // mergeWaitView is what a review round that waits on GitHub's merge state for pr waits on
-// (api.MergeWaitView): a round the workflow core judges waiting (rounds.mergeWait), the same judge
-// the engine asks whether a fact owes a read of that state (its mergeStateOwed), so the view carries
-// the object for exactly the rounds the daemon is reading for. pr is a task's own pull request
+// (api.MergeWaitView): a round the workflow core judges waiting (rounds.mergeWait), every one of
+// which the engine asks a read for (the core's RoundReadOwed, mergeStateOwed), so the view carries
+// the object only for rounds the daemon is reading for. pr is a task's own pull request
 // (taskView), and for an issue with no plan rows the newest open member of its review round else its
 // merge (roundPullRequest); reviewer is the reviewer's row as it bears on pr (reviewerOfTask,
 // reviewerOn). The daemon also reads on a head move or a base push for an active pull request, to

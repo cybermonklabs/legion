@@ -2405,7 +2405,7 @@ func TestASettlementOfAnUnrecordedHeadAsksAMergeStateRead(t *testing.T) {
 // (record.Approval) names the head the reviewer approved, and the pull request now stands at a
 // later head. The core's round then waits on GitHub's merge state for the new head, so a CI
 // settlement of that head asks for the read the round waits on, as it does for an approval of the
-// head itself. The engine asks the core whether the round waits (CoreEvents.RoundWaitsOnMergeState);
+// head itself. The engine asks the core whether the round owes that read (CoreEvents.RoundReadOwed);
 // a judge of its own that reads only an approval of the head asks no read, and the round waits on
 // an answer nobody asks for.
 func TestACarriedApprovalAsksTheReadItsRoundWaitsOn(t *testing.T) {

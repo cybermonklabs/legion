@@ -2351,8 +2351,8 @@ type CheckWakeView struct {
 // it (its RoundWaitsOnMergeState, over the round's task and its pull request): a reviewer's
 // approval stands on the head the pull request is at, or a forward merge carried it there, and the
 // merge state the record holds for that head is not one the issue may advance on. The engine asks
-// the same judge whether to read GitHub for the round, so the object is on the view exactly for
-// the rounds the daemon is reading for.
+// for a read of GitHub for every such round, over the same approval (the core's RoundReadOwed), so
+// the object is on the view only for rounds the daemon is reading for.
 //
 // It stands for the round waiting for a first answer and for the stuck round alike — both wait on
 // GitHub's next answer about the same head — and ToldHead with ToldState say what the architect and
