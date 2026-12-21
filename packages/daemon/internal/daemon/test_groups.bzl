@@ -2999,7 +2999,7 @@ GROUPS = [
 
 # The plugin-pack tests (daemon_plugin_pack_test), which no group holds and the race legs skip
 # (daemon_test's -test.skip). They run the real Oh My Pi, and two of them
-# (TestTheRealPluginsOnTheRealOhMyPi, TestThePromptReferenceProbeOnTheRealOhMyPi) pack the plugins
+# (TestTheAgentModelCheckOnTheRealOhMyPi, TestTheRealPluginsOnTheRealOhMyPi) pack the plugins
 # with Bun in the target's copy of its declared files (source_tree), which needs the declared Bun
 # install no other part holds.
 PLUGIN_PACK = [
