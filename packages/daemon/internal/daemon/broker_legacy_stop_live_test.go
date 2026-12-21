@@ -204,7 +204,8 @@ func (g *legacyStopRig) seed(task *legacyTask) {
 	task.token = token
 	task.given = record.RunEntry{Entry: task.entry, Task: "Keep the work of entry " + strconv.FormatInt(task.entry, 10) + ".", Given: "Keep this exact entry."}
 	entry := task.given
-	if err := store.Transact(g.ctx, g.pool, func(ctx context.Context, tx pgx.Tx) error {
+	// The tree lifecycle's writes take the fact lock, which a connection counted in facts holds.
+	if err := store.Transact(pg.InClass(g.ctx, pg.ClassFacts), g.pool, func(ctx context.Context, tx pgx.Tx) error {
 		records := record.NewStore()
 		if _, err := records.OpenTreeLifecycle(ctx, tx, g.project, task.key, treelifecycle.AuthorityWorkflow); err != nil {
 			return err
@@ -664,7 +665,7 @@ func TestBrokerBootKeepsAPersonsTodoThatCameAfterAChildsStop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Transact(g.ctx, g.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(g.ctx, pg.ClassFacts), g.pool, func(ctx context.Context, tx pgx.Tx) error {
 		records := record.NewStore()
 		at := time.Now().UTC()
 		place := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
