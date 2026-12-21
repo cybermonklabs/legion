@@ -82,8 +82,9 @@ _RELEASE_BINARIES = [
 def release_targets():
     """Declares the targets."""
     # Job test-arm64: the release scripts, with the declared changie the fold-notes cases render
-    # with and the declared PyYAML workflow_conditions.py reads, in the sandbox: no case reaches
-    # the network, so the result is reused until an input changes.
+    # with and the declared PyYAML that release-push.test.sh's read of a workflow job's `if:`
+    # imports, in the sandbox: no case reaches the network, so the result is reused until an input
+    # changes.
     tool_harness_test(
         name = "release_push_test",
         timeout = "long",
@@ -290,7 +291,8 @@ def release_targets():
     # links". The host go lists legion's packages for each release target, fetching the modules the
     # job's module cache lacks, and git lists the files release.yaml's version paths cover:
     # no-sandbox, requires-network. Its data are the files the step reads, legion's Go among them.
-    harness_test(
+    # It reads release.yaml with the declared PyYAML.
+    tool_harness_test(
         name = "check_legion_release_paths",
         timeout = "long",
         src = "check-legion-release-paths.sh",
@@ -306,4 +308,5 @@ def release_targets():
             "no-sandbox",
             "requires-network",
         ],
+        tools = ["pyyaml"],
     )

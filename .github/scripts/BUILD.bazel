@@ -105,6 +105,8 @@ exports_files(
         "check-intake-receiver-image.sh",
         "check-operating-limits-linked.sh",
         "check-private-names.sh",
+        "ci-file-command.sh",
+        "ci-graph.sh",
         "ci-log-command",
         "ci-log-command.sh",
         "ci-log-guard.sh",

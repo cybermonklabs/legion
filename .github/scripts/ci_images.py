@@ -6,7 +6,8 @@ builds, the hash of the whole recipe its image is built from.
 check-ci-images.sh, mirror-ci-images.sh, check-bun-version.sh and check-playwright-version.sh,
 and the `row` and `record` steps of .github/workflows/ci-image-build.yaml, run or import it from
 the repository they work on, from that repository's root (the importers with
-`PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts python3`). The `row` step runs it with the
+`PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts${PYTHONPATH:+:$PYTHONPATH} python3`, the
+workflow's steps with `PYTHONPATH=.github/scripts`). The `row` step runs it with the
 Dockerfile the call builds: it reads which row is built from that Dockerfile and hashes the whole
 build recipe with recipe_sha256, the hash the gate's rule 10 reads back out of the published
 image's label; the `record` step takes that image's tag from row_tag. One

@@ -428,9 +428,9 @@ app_token_route_id() {
 # and owner, up to 2N+1 every twelve hours for N owners (docs/deployment.md). The `${…}`
 # expansions are the command's own, expanded by the sh the daemon runs it with:
 # LEGION_GITHUB_READ_ONLY, when set, picks the read profile, and LEGION_GITHUB_OWNER, when set,
-# narrows the profile to that owner's installation (--target). This command reads no
-# LEGION_GITHUB_REPOSITORY, the repositories the daemon asks the token to name, so a release
-# reaches every repository the installation holds. It depends on nothing but NAME.
+# narrows the profile to that owner's
+# installation (--target). A release reaches every repository the installation holds: the daemon
+# asks for no narrowing by repository. It depends on nothing but NAME.
 app_token_command() {
   # shellcheck disable=SC2016 # the expansions are the token command's own, run by its sh
   printf 'P=%s${LEGION_GITHUB_READ_ONLY:+_READ}; agent-secrets "$P" --ttl 12h --reason=legion-live-proof-github-app-token ${LEGION_GITHUB_OWNER:+--target "$LEGION_GITHUB_OWNER"} -- printenv "$P"\n' "$1"

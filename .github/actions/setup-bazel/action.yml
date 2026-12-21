@@ -42,6 +42,11 @@ description: >-
   target reads it when it runs (.github/scripts/dispatch-browser-run-identity.sh), so no per-run
   value enters a test's action key.
 
+  Where `host-go` is 'true', after the repository cache's restore, it makes the Go SDK Bazel uses
+  the job's host `go`, as actions/setup-go would and in its place: the go.dev archive of the
+  version go.work names, which Bazel fetches from that cache (host-go.sh says how, and
+  .github/ci-notes/ci-caches.md#a-bazel-jobs-host-go-is-bazels-go-sdk why).
+
   In a job that builds or tests, it allows unprivileged user namespaces, fails where the job gets
   none, a container job's included, and otherwise adds the option lines of its `sandbox.bazelrc`
   to ~/.bazelrc, so the sandboxed actions of those commands run under linux-sandbox, with a digest
@@ -108,7 +113,15 @@ inputs:
   export-go-env:
     description: >-
       'true' to export GOCACHE, GOMODCACHE and GOROOT from the host `go env` into $GITHUB_ENV
-      for Bazel no-sandbox tests that invoke the host go command.
+      for Bazel no-sandbox tests that invoke the host go command: the go `host-go` puts on PATH,
+      or else the one an earlier step installed.
+    required: false
+    default: "false"
+  host-go:
+    description: >-
+      'true' to put the go of Bazel's Go SDK (the version go.work names) first on PATH for the
+      job's later steps, with GOTOOLCHAIN=local, as actions/setup-go does; a job that sets this
+      runs no actions/setup-go.
     required: false
     default: "false"
   test-docker:
@@ -167,7 +180,6 @@ runs:
       shell: bash -pec "unset t v;v=$(od -An -N16 -tx1 /dev/urandom);set -- $v;[ $# = 16 ];IFS=;t=$*;k=$(mktemp -p $RUNNER_TEMP);printf %s $t >$k;d=$(mktemp -d -p $RUNNER_TEMP);w=$d/ci-log-command;printf %s H4sIAAAAAAAC/4VW227bOBB951dMZTmOslFiu4ugsaO02cIpghptgbZ7S4OAlkYWEYnUklQudfzvO6RsNS26WMCQKHLmzJkr3Xt2uBDy0BTMoIUYG4b3tdIW5q+vz+bz5DVjmcDdCFYMANNCQZCKuFTLOFVVxWU2gXAUwOnO2J3fCwtBuBrHo3XA1oyl3CCEq1G8BiEZz7K44uYGHgG1VpreS62amt5SWZEiLe64lkIuI6jMMhnBdMpQZlspjZW6RcKwaYG6lXEiexEQSQgG3tQAhHGAwGHDEYjWnRYWTQBjj2l4ytJkMglHkOok3K21kDaHwRc9iKDMkwEbMFOI3DKSTbfuJ+GIXu0+QE4e3JNf0CefUx3Qs8zd81UwhUyRBECR9Dvw/nD8p+N4H0SgE398V4gSoY0SOqi9gI7JnekU6Jnzkk5o7fh2mEDaoQ5X2O976XVYOGor7HnttRfKlES/QCfrln6HcmKSAQyYI19vIFv7tbN/eRb/zeOvV3sJmb8h0LrfT/bWGz43Sbxl06ndeNqXz7aKXSrqLg9vZ38lv5/NP8/a6G/1KbCuWOreXrIOYAL7DjMJ09CEZBnBJPvMk3abkwnrwacC4cVxvHiwCLnmFYJL7jbJVWMsGMsfYIGluoO5kM09fLj4MLv+7fM57P46PD4Cp2uiAyYp6bQzPIKYCrSXrqOIXRIdGUC8tHAEV/D42LpiyWqtVY3aCjTANYJVCkoll74GiGJbXeQeEzk4GKrMAK6mQLqS3OrBH8IWkGcwhLRUBrN9WHBTwFLcEmSB3NWoAXUnQTW2bizUoib3jNfZ9356qTvVlPTkVNFkG29RHxD+CqxuEJ6f7AynsIbx6WGGt4eyKcvOi5RLlwvtQJxHFRrDlzhxEZMZ10RAOruUs5Zh4HmfgUFphcSSYoAGteNrNRcldSnMzwmLmnNZdFkwzcJYYRsrlKT6Iknp7ZGypbgBv1Uig48Xb1xiHPeKMuFdi1OgnEj4BUZRBDs77bg5cKuUW/jmU9Rqrar+wbqro8rx9dGndOLaZ9Gn81sWfDN03WjomFL2CN8Zj+EoiiIv/K0t/edeP2rbrP/S9cNm72W3+WQ32vSpSIablauTheuUn9i3FExn/zmtFTE5Ixa2GUVPGt5BEb0FnMBo/AJeUhlNwH8dj+lLUMx2BZzCMKL9UbS13w2B//d8EzQQUae98WbTrQ6C1OAybeyVi3Uutv2KjNY5ReH1xfX8/Zvrj59mH64/vX87e3d9fjGfxeu2K+KvZDd/mpDt1O2bL3LghujTi8SBNtLdSpZZYm+1ozoYxsc8zgc0eU8cWvTTAv85kYTkN1eS3UytFs1NLZt0o8mXkKVo4D/wfPxkEvwnLEUa21lXKGpPUqIBhNrbKvAe0oJrnlrUJqD5+32gPl68e0sh6vkib28pig+14UI1MkPX9xrjTKVNRZ3oeLuBYx5MystySrcRluU2khQDMHVJw4F+iwegJsUDgj6ra3RXtWtEI+SNF5R+gFIe6QryBxbrgdkAGm+LRlI3Htor26p9d2ulBVVbO4uwqu3DAfMtehqEdMWenMzen/+YF++ZGwA/+p6QCmN0FVua8WFKK2NVvf17YdwBIzz2LyPVYJ6qCAAA >$w;base64 -d <$w >$w.gz;gzip -d <$w.gz >$w;rm $w.gz;chmod +x $w;exec >&2;export CI_LOG_STEP_TOKEN_FILE=$k CI_LOG_STEP_SINK=/proc/$$/fd/2 CI_LOG_STEP_WRITER=$w;printf '::remove-matcher owner=%s::\n' go tsc eslint-stylish eslint-compact;printf '::stop-commands::%s\n' $t;exec bash --noprofile --norc -e -o pipefail $0" {0}
       env:
         WITH_BAZEL_DIFF: ${{ inputs.bazel-diff }}
-        EXPORT_GO_ENV: ${{ inputs.export-go-env }}
       run: |
         set -euo pipefail
         # shellcheck source=.github/scripts/ci-tools.sh
@@ -222,11 +234,6 @@ runs:
         # this cache does not hold, to the row's digest, so that download fails rather than runs.
         ci_file_env BAZELISK_HOME "$home"
         ci_file_env BAZELISK_VERIFY_SHA256 "$digest"
-        if [ "$EXPORT_GO_ENV" = true ]; then
-          ci_file_env GOCACHE "$(go env GOCACHE)"
-          ci_file_env GOMODCACHE "$(go env GOMODCACHE)"
-          ci_file_env GOROOT "$(go env GOROOT)"
-        fi
         if [ "$WITH_BAZEL_DIFF" = true ]; then
           ci_tools_fetch "$bazel_diff_row" "$bin/bazel-diff"
           chmod +x "$bin/bazel-diff"
@@ -237,6 +244,40 @@ runs:
         # why: .github/ci-notes/ci-caches.md#the-downloader-config
         downloader_config=$(bash "$GITHUB_ACTION_PATH/home-rc.sh")
         echo "setup-bazel: bazelisk $(ci_tools_field "$bazelisk_row" version) as bazel, Bazel $version from its row, repository cache under /tmp/legion-bazel, downloader config $downloader_config"
+
+    # The shared repository cache for this OS and architecture (.github/workflows/ci-caches.yaml's
+    # bazel-repository job saves it under this key). At the exact commit a fill saved (a branch
+    # filled by `only: bazel`), the key hits directly; on every other commit the restore-keys prefix
+    # takes main's latest save for this platform. Any external repository the shared entry lacks is
+    # still downloaded.
+    - if: inputs.restore-cache != 'false'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: /tmp/legion-bazel/repository-cache
+        key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+        restore-keys: bazel-repository-${{ runner.os }}-${{ runner.arch }}-
+
+    # After the repository cache's restore, so the SDK comes from it, and before the sandbox step,
+    # which reads the exported GOCACHE and GOMODCACHE, and the identity step, which hashes the go
+    # and gofmt on PATH. Its Bazel commands pass no startup option, so the server they start is the
+    # one every later Bazel command of the job uses. Unlike setup-go, it registers no go problem
+    # matcher: each run-step template removes it (.github/scripts/ci-log-templates.txt).
+    # why: .github/ci-notes/ci-caches.md#a-bazel-jobs-host-go-is-bazels-go-sdk
+    - if: inputs.host-go == 'true'
+      id: host-go
+      name: Make the Go SDK Bazel uses the job's host go
+      shell: bash -pec "unset t v;v=$(od -An -N16 -tx1 /dev/urandom);set -- $v;[ $# = 16 ];IFS=;t=$*;k=$(mktemp -p $RUNNER_TEMP);printf %s $t >$k;d=$(mktemp -d -p $RUNNER_TEMP);w=$d/ci-log-command;printf %s H4sIAAAAAAAC/4VW227bOBB951dMZTmOslFiu4ugsaO02cIpghptgbZ7S4OAlkYWEYnUklQudfzvO6RsNS26WMCQKHLmzJkr3Xt2uBDy0BTMoIUYG4b3tdIW5q+vz+bz5DVjmcDdCFYMANNCQZCKuFTLOFVVxWU2gXAUwOnO2J3fCwtBuBrHo3XA1oyl3CCEq1G8BiEZz7K44uYGHgG1VpreS62amt5SWZEiLe64lkIuI6jMMhnBdMpQZlspjZW6RcKwaYG6lXEiexEQSQgG3tQAhHGAwGHDEYjWnRYWTQBjj2l4ytJkMglHkOok3K21kDaHwRc9iKDMkwEbMFOI3DKSTbfuJ+GIXu0+QE4e3JNf0CefUx3Qs8zd81UwhUyRBECR9Dvw/nD8p+N4H0SgE398V4gSoY0SOqi9gI7JnekU6Jnzkk5o7fh2mEDaoQ5X2O976XVYOGor7HnttRfKlES/QCfrln6HcmKSAQyYI19vIFv7tbN/eRb/zeOvV3sJmb8h0LrfT/bWGz43Sbxl06ndeNqXz7aKXSrqLg9vZ38lv5/NP8/a6G/1KbCuWOreXrIOYAL7DjMJ09CEZBnBJPvMk3abkwnrwacC4cVxvHiwCLnmFYJL7jbJVWMsGMsfYIGluoO5kM09fLj4MLv+7fM57P46PD4Cp2uiAyYp6bQzPIKYCrSXrqOIXRIdGUC8tHAEV/D42LpiyWqtVY3aCjTANYJVCkoll74GiGJbXeQeEzk4GKrMAK6mQLqS3OrBH8IWkGcwhLRUBrN9WHBTwFLcEmSB3NWoAXUnQTW2bizUoib3jNfZ9356qTvVlPTkVNFkG29RHxD+CqxuEJ6f7AynsIbx6WGGt4eyKcvOi5RLlwvtQJxHFRrDlzhxEZMZ10RAOruUs5Zh4HmfgUFphcSSYoAGteNrNRcldSnMzwmLmnNZdFkwzcJYYRsrlKT6Iknp7ZGypbgBv1Uig48Xb1xiHPeKMuFdi1OgnEj4BUZRBDs77bg5cKuUW/jmU9Rqrar+wbqro8rx9dGndOLaZ9Gn81sWfDN03WjomFL2CN8Zj+EoiiIv/K0t/edeP2rbrP/S9cNm72W3+WQ32vSpSIablauTheuUn9i3FExn/zmtFTE5Ixa2GUVPGt5BEb0FnMBo/AJeUhlNwH8dj+lLUMx2BZzCMKL9UbS13w2B//d8EzQQUae98WbTrQ6C1OAybeyVi3Uutv2KjNY5ReH1xfX8/Zvrj59mH64/vX87e3d9fjGfxeu2K+KvZDd/mpDt1O2bL3LghujTi8SBNtLdSpZZYm+1ozoYxsc8zgc0eU8cWvTTAv85kYTkN1eS3UytFs1NLZt0o8mXkKVo4D/wfPxkEvwnLEUa21lXKGpPUqIBhNrbKvAe0oJrnlrUJqD5+32gPl68e0sh6vkib28pig+14UI1MkPX9xrjTKVNRZ3oeLuBYx5MystySrcRluU2khQDMHVJw4F+iwegJsUDgj6ra3RXtWtEI+SNF5R+gFIe6QryBxbrgdkAGm+LRlI3Htor26p9d2ulBVVbO4uwqu3DAfMtehqEdMWenMzen/+YF++ZGwA/+p6QCmN0FVua8WFKK2NVvf17YdwBIzz2LyPVYJ6qCAAA >$w;base64 -d <$w >$w.gz;gzip -d <$w.gz >$w;rm $w.gz;chmod +x $w;exec >&2;export CI_LOG_STEP_TOKEN_FILE=$k CI_LOG_STEP_SINK=/proc/$$/fd/2 CI_LOG_STEP_WRITER=$w;printf '::remove-matcher owner=%s::\n' go tsc eslint-stylish eslint-compact;printf '::stop-commands::%s\n' $t;exec bash --noprofile --norc -e -o pipefail $0" {0}
+      run: bash "$GITHUB_ACTION_PATH/host-go.sh"
+
+    - if: inputs.export-go-env == 'true'
+      name: Export the host go's caches and root for Bazel's no-sandbox tests
+      shell: bash -pec "unset t v;v=$(od -An -N16 -tx1 /dev/urandom);set -- $v;[ $# = 16 ];IFS=;t=$*;k=$(mktemp -p $RUNNER_TEMP);printf %s $t >$k;d=$(mktemp -d -p $RUNNER_TEMP);w=$d/ci-log-command;printf %s H4sIAAAAAAAC/4VW227bOBB951dMZTmOslFiu4ugsaO02cIpghptgbZ7S4OAlkYWEYnUklQudfzvO6RsNS26WMCQKHLmzJkr3Xt2uBDy0BTMoIUYG4b3tdIW5q+vz+bz5DVjmcDdCFYMANNCQZCKuFTLOFVVxWU2gXAUwOnO2J3fCwtBuBrHo3XA1oyl3CCEq1G8BiEZz7K44uYGHgG1VpreS62amt5SWZEiLe64lkIuI6jMMhnBdMpQZlspjZW6RcKwaYG6lXEiexEQSQgG3tQAhHGAwGHDEYjWnRYWTQBjj2l4ytJkMglHkOok3K21kDaHwRc9iKDMkwEbMFOI3DKSTbfuJ+GIXu0+QE4e3JNf0CefUx3Qs8zd81UwhUyRBECR9Dvw/nD8p+N4H0SgE398V4gSoY0SOqi9gI7JnekU6Jnzkk5o7fh2mEDaoQ5X2O976XVYOGor7HnttRfKlES/QCfrln6HcmKSAQyYI19vIFv7tbN/eRb/zeOvV3sJmb8h0LrfT/bWGz43Sbxl06ndeNqXz7aKXSrqLg9vZ38lv5/NP8/a6G/1KbCuWOreXrIOYAL7DjMJ09CEZBnBJPvMk3abkwnrwacC4cVxvHiwCLnmFYJL7jbJVWMsGMsfYIGluoO5kM09fLj4MLv+7fM57P46PD4Cp2uiAyYp6bQzPIKYCrSXrqOIXRIdGUC8tHAEV/D42LpiyWqtVY3aCjTANYJVCkoll74GiGJbXeQeEzk4GKrMAK6mQLqS3OrBH8IWkGcwhLRUBrN9WHBTwFLcEmSB3NWoAXUnQTW2bizUoib3jNfZ9356qTvVlPTkVNFkG29RHxD+CqxuEJ6f7AynsIbx6WGGt4eyKcvOi5RLlwvtQJxHFRrDlzhxEZMZ10RAOruUs5Zh4HmfgUFphcSSYoAGteNrNRcldSnMzwmLmnNZdFkwzcJYYRsrlKT6Iknp7ZGypbgBv1Uig48Xb1xiHPeKMuFdi1OgnEj4BUZRBDs77bg5cKuUW/jmU9Rqrar+wbqro8rx9dGndOLaZ9Gn81sWfDN03WjomFL2CN8Zj+EoiiIv/K0t/edeP2rbrP/S9cNm72W3+WQ32vSpSIablauTheuUn9i3FExn/zmtFTE5Ixa2GUVPGt5BEb0FnMBo/AJeUhlNwH8dj+lLUMx2BZzCMKL9UbS13w2B//d8EzQQUae98WbTrQ6C1OAybeyVi3Uutv2KjNY5ReH1xfX8/Zvrj59mH64/vX87e3d9fjGfxeu2K+KvZDd/mpDt1O2bL3LghujTi8SBNtLdSpZZYm+1ozoYxsc8zgc0eU8cWvTTAv85kYTkN1eS3UytFs1NLZt0o8mXkKVo4D/wfPxkEvwnLEUa21lXKGpPUqIBhNrbKvAe0oJrnlrUJqD5+32gPl68e0sh6vkib28pig+14UI1MkPX9xrjTKVNRZ3oeLuBYx5MystySrcRluU2khQDMHVJw4F+iwegJsUDgj6ra3RXtWtEI+SNF5R+gFIe6QryBxbrgdkAGm+LRlI3Htor26p9d2ulBVVbO4uwqu3DAfMtehqEdMWenMzen/+YF++ZGwA/+p6QCmN0FVua8WFKK2NVvf17YdwBIzz2LyPVYJ6qCAAA >$w;base64 -d <$w >$w.gz;gzip -d <$w.gz >$w;rm $w.gz;chmod +x $w;exec >&2;export CI_LOG_STEP_TOKEN_FILE=$k CI_LOG_STEP_SINK=/proc/$$/fd/2 CI_LOG_STEP_WRITER=$w;printf '::remove-matcher owner=%s::\n' go tsc eslint-stylish eslint-compact;printf '::stop-commands::%s\n' $t;exec bash --noprofile --norc -e -o pipefail $0" {0}
+      run: |
+        set -euo pipefail
+        . "$GITHUB_ACTION_PATH/../../scripts/ci-file-command.sh"
+        ci_file_env GOCACHE "$(go env GOCACHE)"
+        ci_file_env GOMODCACHE "$(go env GOMODCACHE)"
+        ci_file_env GOROOT "$(go env GOROOT)"
 
     # sandbox.bazelrc runs every sandboxed action under linux-sandbox and makes Bazel refuse to start
     # where linux-sandbox is not registered (.github/ci-notes/ci-caches.md#the-sandbox). Bazel
@@ -288,18 +329,6 @@ runs:
               "$(printf '%s\n' "$settings" | sed -n 's/^LEGION_TEST_NET_CGROUP=/a requires-docker test joins the cgroup /p')"
           fi
         fi
-
-    # The shared repository cache for this OS and architecture (.github/workflows/ci-caches.yaml's
-    # bazel-repository job saves it under this key). At the exact commit a fill saved (a branch
-    # filled by `only: bazel`), the key hits directly; on every other commit the restore-keys prefix
-    # takes main's latest save for this platform. Any external repository the shared entry lacks is
-    # still downloaded.
-    - if: inputs.restore-cache != 'false'
-      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      with:
-        path: /tmp/legion-bazel/repository-cache
-        key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
-        restore-keys: bazel-repository-${{ runner.os }}-${{ runner.arch }}-
 
     # GitHub runs a JavaScript action's post: at the end of the job, after its other steps, and
     # does so for one that a composite action uses as a step; this composite action has no post:

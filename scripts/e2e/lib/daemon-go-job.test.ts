@@ -49,6 +49,21 @@ if (postgresCommand.exitCode !== 0 || !connectionSetting) {
 }
 const maxConnections = Number(connectionSetting[1]);
 
+/** The `inputs` hash that the fixture checkout's install-strace prints, and the digest of the
+ *  prepush strace recorder that the fixture bucket keeps under it. */
+const straceInputs = "a".repeat(64);
+const straceDigest = "b".repeat(64);
+
+/** The first lines of a fixture gcloud: they answer the client's read and copy of the recorder the
+ *  bucket keeps under straceInputs, and leave every other call to the lines after them. */
+const straceAnswers = `for arg; do last=$arg; done
+case "$*" in
+  *"/prepush-strace/${straceInputs}/install-identity.json "*) printf '%s' '${JSON.stringify({ inputs_sha256: straceInputs, binary_sha256: straceDigest })}' > "$last"; exit 0;;
+  *"/prepush-strace/${straceInputs}/strace gs://"*) exit 0;;
+  *"objects describe"*"/prepush-strace"*) echo 7; exit 0;;
+esac
+`;
+
 // A small checkout with its own origin/main makes the client's history checks independent of CI checkout depth.
 function checkout(dir: string): string {
   const repo = join(dir, "repo");
@@ -78,6 +93,12 @@ function checkout(dir: string): string {
   ]) {
     copyFileSync(join(root, file), join(repo, file));
   }
+  // install-strace's identity, whose inputs hash names the recorder the client reads.
+  mkdirSync(join(repo, ".github/actions/install-strace"), { recursive: true });
+  writeFileSync(
+    join(repo, ".github/actions/install-strace/install.sh"),
+    `#!/bin/bash\n[ "$*" = --identity ] || exit 2\nprintf 'platform=%s\\ninputs=%s\\n' ${"c".repeat(32)} ${straceInputs}\n`
+  );
   const env = Object.fromEntries(
     Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_"))
   );
@@ -247,19 +268,21 @@ test("the client refuses an unrelated environment variable", () => {
 });
 
 test("the client refuses a runner-owned environment name", () => {
-  const result = run(
-    "--ref",
-    "HEAD",
-    "--step",
-    "packages/daemon:./internal/intake:TestExample",
-    "--env",
-    "LEGION_TEST_PG_DSN=wrong",
-    "--out",
-    "/nonexistent"
-  );
-  expect(result.exitCode).toBe(2);
-  expect(result.stderr.toString()).toContain("LEGION_TEST_PG_DSN");
-  expect(result.stderr.toString()).toContain("runner-owned");
+  for (const name of ["LEGION_TEST_PG_DSN", "LEGION_PREPUSH_STRACE"]) {
+    const result = run(
+      "--ref",
+      "HEAD",
+      "--step",
+      "packages/daemon:./internal/intake:TestExample",
+      "--env",
+      `${name}=wrong`,
+      "--out",
+      "/nonexistent"
+    );
+    expect(result.exitCode).toBe(2);
+    expect(result.stderr.toString()).toContain(name);
+    expect(result.stderr.toString()).toContain("runner-owned");
+  }
 });
 
 test("verdicts require top-level events and retain each package's worst result", () => {
@@ -449,7 +472,7 @@ test("an unpushed ref is bundled and sent as an input", () => {
   expect(head.exitCode).toBe(0);
   writeFileSync(
     join(bin, "gcloud"),
-    '#!/bin/bash\ncase "$*" in *legion.bundle*) git bundle list-heads "$4" > "$BUNDLE_MARKER"; exit 1;; esac\n',
+    `#!/bin/bash\n${straceAnswers}case "$*" in *legion.bundle*) git bundle list-heads "$4" > "$BUNDLE_MARKER"; exit 1;; esac\n`,
     { mode: 0o755 }
   );
   const settings = validSettings(dir);
@@ -590,7 +613,7 @@ test("an unpushed ref that restores an older file reaches the Job's checkout who
   mkdirSync(bin);
   writeFileSync(
     join(bin, "gcloud"),
-    '#!/bin/bash\ncase "$*" in *legion.bundle*) cp "$4" "$BUNDLE_COPY"; exit 1;; esac\n',
+    `#!/bin/bash\n${straceAnswers}case "$*" in *legion.bundle*) cp "$4" "$BUNDLE_COPY"; exit 1;; esac\n`,
     { mode: 0o755 }
   );
   const bundle = join(dir, "legion.bundle");
@@ -630,9 +653,11 @@ test("an upload failure has no verdict and exits 3", () => {
   const repo = checkout(dir);
   const bin = join(dir, "bin");
   mkdirSync(bin);
-  writeFileSync(join(bin, "gcloud"), '#!/bin/sh\necho reached > "$UPLOAD_MARKER"\nexit 1\n', {
-    mode: 0o755,
-  });
+  writeFileSync(
+    join(bin, "gcloud"),
+    `#!/bin/sh\n${straceAnswers}echo reached > "$UPLOAD_MARKER"\nexit 1\n`,
+    { mode: 0o755 }
+  );
   const settings = validSettings(dir);
   const result = client(
     repo,
@@ -660,6 +685,168 @@ test("an upload failure has no verdict and exits 3", () => {
   expect(result.stdout.toString()).not.toContain("VERDICT");
 });
 
+test("the client refuses before any upload, with the command that builds and uploads one, where the bucket keeps no prepush strace recorder of install-strace's inputs", () => {
+  const dir = scratch();
+  const repo = checkout(dir);
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  const store = `gs://example/out/builds/infra/prepush-strace/${straceInputs}`;
+  const rows: [string, string, string][] = [
+    [
+      "none",
+      "exit 1",
+      `the bucket holds no prepush strace recorder of install-strace inputs ${straceInputs}.`,
+    ],
+    [
+      "other",
+      `printf '%s' '${JSON.stringify({ inputs_sha256: "d".repeat(64), binary_sha256: straceDigest })}' > "$last"`,
+      `${store}/install-identity.json does not record a build of install-strace inputs ${straceInputs}.`,
+    ],
+  ];
+  for (const [name, answer, message] of rows) {
+    const calls = join(dir, `calls-${name}`);
+    writeFileSync(
+      join(bin, "gcloud"),
+      `#!/bin/bash\necho "$*" >> "$CALLS"\nfor arg; do last=$arg; done\ncase "$*" in *install-identity.json*) ${answer};; esac\n`,
+      { mode: 0o755 }
+    );
+    const result = client(
+      repo,
+      [
+        "--ref",
+        "HEAD",
+        "--step",
+        "packages/daemon:./internal/intake:TestExample",
+        "--session",
+        "abc",
+        "--session-title",
+        "fixture",
+        "--out",
+        join(dir, `out-${name}`),
+      ],
+      {
+        LEGION_BUILD_JOB_SETTINGS: validSettings(dir),
+        CALLS: calls,
+        PATH: `${bin}:${process.env.PATH}`,
+      }
+    );
+    expect(result.exitCode).toBe(2);
+    const stderr = result.stderr.toString();
+    expect(stderr).toContain(message);
+    expect(stderr).toContain(
+      `bash .github/actions/install-strace/install.sh "$dir" && gcloud storage cp --if-generation-match=0 "$dir/bin/strace" "$dir/install-identity.json" ${store}/`
+    );
+    const made = readFileSync(calls, "utf8").trim().split("\n");
+    expect(made).toHaveLength(1);
+    expect(made[0]).toStartWith(`storage cp ${store}/install-identity.json `);
+  }
+});
+
+test("the client refuses before any upload where the tree the Job tests holds another install-strace than its checkout", () => {
+  const dir = scratch();
+  const repo = checkout(dir);
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  const script = join(repo, ".github/actions/install-strace/install.sh");
+  const recipe = readFileSync(script, "utf8");
+  writeFileSync(script, `${recipe}# another recipe\n`);
+  const gitEnv = {
+    ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_"))),
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_CONFIG_NOSYSTEM: "1",
+  };
+  const patch = join(dir, "recipe.patch");
+  writeFileSync(
+    patch,
+    Bun.spawnSync(["git", "diff"], { cwd: repo, env: gitEnv, stdout: "pipe" }).stdout
+  );
+  // First the checkout holds the edit and the Job tests HEAD; then the checkout is HEAD and the patch holds the edit.
+  const cases: [string, string[]][] = [
+    ["checkout", []],
+    ["patch", ["--patch", patch]],
+  ];
+  for (const [name, extra] of cases) {
+    if (name === "patch") writeFileSync(script, recipe);
+    const calls = join(dir, `calls-${name}`);
+    writeFileSync(join(bin, "gcloud"), `#!/bin/bash\necho "$*" >> "$CALLS"\n${straceAnswers}`, {
+      mode: 0o755,
+    });
+    const result = client(
+      repo,
+      [
+        "--ref",
+        "HEAD",
+        "--step",
+        "packages/daemon:./internal/intake:TestExample",
+        ...extra,
+        "--session",
+        "abc",
+        "--session-title",
+        "fixture",
+        "--out",
+        join(dir, `out-${name}`),
+      ],
+      {
+        LEGION_BUILD_JOB_SETTINGS: validSettings(dir),
+        CALLS: calls,
+        PATH: `${bin}:${process.env.PATH}`,
+      }
+    );
+    expect(result.exitCode).toBe(2);
+    expect(result.stderr.toString()).toContain(
+      "holds another .github/actions/install-strace than this checkout"
+    );
+    expect(existsSync(calls)).toBe(false);
+  }
+});
+
+test("the client copies the recorder of install-strace's inputs into the run's input and names it, with the digest kept beside it, in the Job's configuration", () => {
+  const dir = scratch();
+  const repo = checkout(dir);
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "kubectl"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  const calls = join(dir, "calls");
+  writeFileSync(
+    join(bin, "gcloud"),
+    `#!/bin/bash\necho "$*" >> "$CALLS"\n${straceAnswers}case "$*" in *"objects describe"*) echo 1;; esac\n`,
+    { mode: 0o755 }
+  );
+  const out = join(dir, "out");
+  const result = client(
+    repo,
+    [
+      "--ref",
+      "HEAD",
+      "--step",
+      "packages/daemon:./internal/intake:TestExample",
+      "--session",
+      "abc",
+      "--session-title",
+      "fixture",
+      "--out",
+      out,
+    ],
+    {
+      LEGION_BUILD_JOB_SETTINGS: validSettings(dir),
+      CALLS: calls,
+      PATH: `${bin}:${process.env.PATH}`,
+    }
+  );
+  expect(result.exitCode).toBe(3);
+  const config = JSON.parse(readFileSync(join(out, "config.json"), "utf8"));
+  const object = `gs://example/in/builds/infra/${config.run}/prepush-strace`;
+  expect(config.prepush_strace).toEqual({
+    object,
+    generation: "7",
+    sha256: straceDigest,
+    inputs: straceInputs,
+  });
+  expect(readFileSync(calls, "utf8")).toContain(
+    `storage cp --if-generation-match=0 gs://example/out/builds/infra/prepush-strace/${straceInputs}/strace ${object}\n`
+  );
+});
+
 test("a verdict that omits a requested test is not evidence", () => {
   const dir = scratch();
   const repo = checkout(dir);
@@ -673,7 +860,7 @@ test("a verdict that omits a requested test is not evidence", () => {
   writeFileSync(
     join(bin, "gcloud"),
     `#!/bin/bash
-case "$*" in
+${straceAnswers}case "$*" in
   *"objects describe"*) echo 1;;
   *verdict.tsv*) printf '1\\tTestFirst\\tPASS\\t./internal/admit\\n' > "\${@: -1}";;
 esac
@@ -717,7 +904,7 @@ test("the client retries a Job read and reports missing evidence", () => {
   );
   writeFileSync(
     join(bin, "gcloud"),
-    '#!/bin/bash\nfor arg; do last=$arg; done\ncase "$*" in *"objects describe"*) echo 1;; *verdict.tsv*) echo attempted >> "$JOB_COPIES"; exit 1;; *bootstrap.log*) printf "no cc for --race\\n" > "$last";; *step-1.log*) printf "partial log\\n" > "$last";; esac\n',
+    `#!/bin/bash\n${straceAnswers}case "$*" in *"objects describe"*) echo 1;; *verdict.tsv*) echo attempted >> "$JOB_COPIES"; exit 1;; *bootstrap.log*) printf "no cc for --race\\n" > "$last";; *step-1.log*) printf "partial log\\n" > "$last";; esac\n`,
     { mode: 0o755 }
   );
   const settings = validSettings(dir);
@@ -808,7 +995,7 @@ esac
   );
   writeFileSync(
     join(bin, "gcloud"),
-    '#!/bin/bash\ncase "$*" in *"objects describe"*) echo 1;; *verdict.tsv*) exit 1;; esac\n',
+    `#!/bin/bash\n${straceAnswers}case "$*" in *"objects describe"*) echo 1;; *verdict.tsv*) exit 1;; esac\n`,
     { mode: 0o755 }
   );
   const settings = validSettings(dir);
@@ -866,7 +1053,7 @@ esac
   );
   writeFileSync(
     join(bin, "gcloud"),
-    '#!/bin/bash\ncase "$*" in *"objects describe"*) echo 1;; esac\n',
+    `#!/bin/bash\n${straceAnswers}case "$*" in *"objects describe"*) echo 1;; esac\n`,
     { mode: 0o755 }
   );
   const settings = validSettings(dir);
@@ -940,8 +1127,7 @@ esac
   writeFileSync(
     join(bin, "gcloud"),
     `#!/bin/bash
-for arg; do last=$arg; done
-case "$*" in
+${straceAnswers}case "$*" in
   *"objects describe"*) echo 1;;
   *verdict.tsv*) printf '1\\tTestExample\\tPASS\\t./internal/intake\\n' > "$last";;
   *run.json*) echo '{"step_exit_codes":[0]}' > "$last";;
@@ -1031,8 +1217,7 @@ esac
   writeFileSync(
     join(bin, "gcloud"),
     `#!/bin/bash
-for arg; do last=$arg; done
-if [[ "$last" == gs://* ]]; then exit 0; fi
+${straceAnswers}if [[ "$last" == gs://* ]]; then exit 0; fi
 case "$*" in
   *"objects describe"*"artifacts.tar"*) echo "\${ARTIFACT_SIZE:-1}";;
   *"objects describe"*) echo 1;;
@@ -1367,6 +1552,8 @@ test("dry-run carries steps, environment and race into its Job", () => {
   const config = JSON.parse(configText);
   expect(config.env).toEqual(callerEnv);
   expect(config.race).toBe(true);
+  // A dry run uploads nothing, so it copies no recorder into the run's input.
+  expect(config.prepush_strace).toBeNull();
   expect(config.steps).toEqual([
     { dir: "packages/daemon", packages: ["./internal/admit"], tests: ["TestFirst", "TestSecond"] },
   ]);
@@ -1775,6 +1962,79 @@ echo '{"Action":"pass","Package":"example.test/daemon/internal/intake","Test":"T
   expect(readFileSync(join(remote, "artifacts/database-env.txt"), "utf8")).toBe(
     `${expected}\n${expected}\n${expected}\n`
   );
+});
+
+test("the runner sets LEGION_PREPUSH_STRACE to the recorder it fetched only when it has the digest the client read", () => {
+  const dir = scratch();
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  fakePostgres(bin);
+  writeFileSync(join(bin, "legion-testpg"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  writeFileSync(
+    join(bin, "go"),
+    `#!/bin/bash
+if [[ "$*" == *"mod edit -json"* ]]; then echo '{"Module":{"Path":"example.test/daemon"}}'; exit 0; fi
+{ printf '%s\\n' "\${LEGION_PREPUSH_STRACE-unset}"; if [ -x "\${LEGION_PREPUSH_STRACE-}" ]; then echo executable; fi; } > "$LEGION_GO_JOB_ARTIFACTS/strace-env.txt"
+echo '{"Action":"pass","Package":"example.test/daemon/internal/leakguard","Test":"TestFake"}'
+`,
+    { mode: 0o755 }
+  );
+  writeFileSync(
+    join(bin, "gcloud"),
+    `#!/bin/bash\nshift 2; if [ "$1" = --recursive ]; then shift; cp -R "$1" "$2"; else cp "\${1%%#*}" "$2"; fi`,
+    { mode: 0o755 }
+  );
+  const recorder = join(dir, "recorder");
+  writeFileSync(recorder, "a recorder\n");
+  const digest = new Bun.CryptoHasher("sha256").update("a recorder\n").digest("hex");
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => key !== "LEGION_PREPUSH_STRACE")
+  );
+  for (const [name, sha256] of [
+    ["kept", digest],
+    ["other", "e".repeat(64)],
+  ]) {
+    const out = join(dir, `out-${name}`);
+    const remote = join(dir, `remote-${name}`);
+    const work = join(dir, `work-${name}`);
+    mkdirSync(remote);
+    const config = join(dir, `run-${name}.json`);
+    writeFileSync(
+      config,
+      JSON.stringify({
+        env: {},
+        nats: false,
+        race: false,
+        timeout: "60m",
+        steps: [
+          { dir: "packages/daemon", packages: ["./internal/leakguard"], tests: ["TestFake"] },
+        ],
+        prepush_strace: { object: recorder, generation: "7", sha256, inputs: straceInputs },
+      })
+    );
+    const result = Bun.spawnSync(["bash", runner, config, out, remote, work], {
+      cwd: root,
+      env: { ...env, PATH: `${bin}:${process.env.PATH}` },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    if (name === "kept") {
+      expect({ code: result.exitCode, stderr: result.stderr.toString() }).toEqual({
+        code: 0,
+        stderr: "",
+      });
+      expect(readFileSync(join(remote, "artifacts/strace-env.txt"), "utf8")).toBe(
+        `${join(work, "bin/prepush-strace")}\nexecutable\n`
+      );
+    } else {
+      expect(result.exitCode).toBe(3);
+      expect(result.stderr.toString()).toContain(
+        `the prepush strace recorder is not the build of sha256 ${sha256} that the client read`
+      );
+      expect(existsSync(join(out, "artifacts/strace-env.txt"))).toBe(false);
+      expect(existsSync(join(remote, "verdict.tsv"))).toBe(false);
+    }
+  }
 });
 
 test("an invalid PostgreSQL role or limit cannot produce a verdict", () => {

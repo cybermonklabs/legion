@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Readiness for the S3-compatible server owned by one browser shard target.
-# dispatch-browser-shard-suite.sh starts it and passes its PID as the only argument.
-# $RUNNER_TEMP is that target's private runtime directory, including its weed.log.
+# dispatch-browser-shard-suite.sh starts it and passes its PID and the store's collections,
+# one-collection.sh's list: the server's -filer.collection and every bucket the run writes into,
+# among them the lane bucket this writes its readiness object into, which one-collection.sh's
+# prepare makes. $RUNNER_TEMP is that target's private runtime directory, including its weed.log.
 # The caller bounds this whole preparation at 180 s as well as the request bounds below.
 #
 # It holds every request and every wait to a bound. Every request goes through s3 below,
@@ -12,17 +14,25 @@
 # once its deadline passes.
 #
 # Run from the repository root:
-#   .github/scripts/dispatch-browser-wait-for-store.sh <server pid>
+#   .github/scripts/dispatch-browser-wait-for-store.sh <server pid> <collections>
 . "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -eu
 # shellcheck source=scripts/e2e/lib/process-tree.sh
 source "$GITHUB_WORKSPACE/scripts/e2e/lib/process-tree.sh"
 
-[ "$#" -eq 1 ] || { { printf '%s' "file-store readiness takes the target's server PID" | ci_log_command error || exit "$?"; }; exit 1; }
+[ "$#" -eq 2 ] || { { printf '%s' "file-store readiness takes the target's server PID and the store's collections" | ci_log_command error || exit "$?"; }; exit 1; }
 server=$1
+collections=$2
 case "$server" in '' | *[!0-9]*) { printf '%s' "invalid file-store PID: $server" | ci_log_command error || exit "$?"; }; exit 1 ;; esac
 endpoint=${DISPATCH_E2E_FILE_STORE_ENDPOINT:?the target must name its file-store endpoint}
 bucket=${DISPATCH_E2E_FILE_STORE_BUCKET:?the target must name its lane bucket}
+# The list's first entry is the filer's own collection and no bucket; prepare makes the rest.
+buckets=
+case "$collections" in *,*) buckets=${collections#*,} ;; esac
+case ",$buckets," in
+  *",$bucket,"*) ;;
+  *) { printf '%s' "the store's collections $collections name no bucket $bucket, the lane bucket readiness writes its object into" | ci_log_command error || exit "$?"; }; exit 1 ;;
+esac
 owned() {
   [ -n "$(proc_start "$server")" ] && return 0
   { printf '%s' "the target's file store (PID $server) stopped before readiness" | ci_log_command error || exit "$?"; }
@@ -68,11 +78,10 @@ until s3 10 "the S3 port's first request" -o /dev/null "$endpoint/"; do
   [ "$(date +%s)" -lt "$deadline" ] || { { printf '%s' "the file store's S3 port did not answer within two minutes" | ci_log_command error || exit "$?"; }; cat "$RUNNER_TEMP/weed.log"; exit 1; }
   sleep 1
 done
-packages/envoy/internal/tests3/one-collection.sh prepare dispatch-e2e-objects "$RUNNER_TEMP/weed.log"
+packages/envoy/internal/tests3/one-collection.sh prepare "$collections" "$RUNNER_TEMP/weed.log"
 owned
-printf 'collection=dispatch-e2e-objects\nbucket=%s\n' "$bucket" > "$RUNNER_TEMP/file-store-prepared"
+printf 'collections=%s\n' "$collections" > "$RUNNER_TEMP/file-store-prepared"
 store="$endpoint/$bucket"
-s3 10 "the bucket" -X PUT -o /dev/null -- "$store" || { { printf '%s' 'the file store made no bucket' | ci_log_command error || exit "$?"; }; cat "$RUNNER_TEMP/weed.log"; exit 1; }
 deadline=$(( $(date +%s) + 60 ))
 until s3 15 "the readiness object" -X PUT --data-binary ready -o /dev/null -- "$store/readiness"; do
   [ "$(date +%s)" -lt "$deadline" ] || { { printf '%s' 'the file store took no object' | ci_log_command error || exit "$?"; }; cat "$RUNNER_TEMP/weed.log"; exit 1; }
@@ -84,5 +93,5 @@ s3 10 "the readiness object's read" -o "$RUNNER_TEMP/readiness" -- "$store/readi
   { { printf '%s' 'the file store did not serve back what it stored' | ci_log_command error || exit "$?"; }; cat "$RUNNER_TEMP/weed.log"; exit 1; }
 s3 10 "the readiness object's delete" -X DELETE -o /dev/null -- "$store/readiness" ||
   { { printf '%s' 'the file store did not delete the readiness object' | ci_log_command error || exit "$?"; }; cat "$RUNNER_TEMP/weed.log"; exit 1; }
-packages/envoy/internal/tests3/one-collection.sh check dispatch-e2e-objects "$RUNNER_TEMP/weed.log"
+packages/envoy/internal/tests3/one-collection.sh check "$collections" "$RUNNER_TEMP/weed.log"
 owned

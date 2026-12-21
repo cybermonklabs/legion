@@ -235,14 +235,16 @@ ROWS = [
     ('actions/install-uv/action.yml', "Install the worker image's uv", ('ci_file_env', 'LEGION_TEST_UV'), 'temp', 'env'),
     ('actions/setup-bazel/action.yml', 'Install bazelisk and the Bazel .bazelversion names',
      ('ci_file_env', 'BAZELISK_HOME', 'BAZELISK_VERIFY_SHA256'), 'temp', 'env'),
-    ('actions/setup-bazel/action.yml', 'Install bazelisk and the Bazel .bazelversion names',
-     ('ci_file_env', 'GOCACHE', 'GOMODCACHE', 'GOROOT'), 'go', 'env'),
     ('actions/setup-bazel/action.yml', 'Install bazelisk and the Bazel .bazelversion names', ('ci_file_path',),
      'temp', 'path'),
+    ('actions/setup-bazel/action.yml', "Export the host go's caches and root for Bazel's no-sandbox tests",
+     ('ci_file_env', 'GOCACHE', 'GOMODCACHE', 'GOROOT'), 'go', 'env'),
     ('actions/setup-bazel/action.yml', "Allow linux-sandbox's user namespaces",
      ('ci_file_env_lines', 'LEGION_TEST_DOCKER_HOST'), 'docker', 'env'),
     ('actions/setup-bazel/action.yml', 'Record runner and service input identities',
      ('ci_file_env_lines', 'LEGION_RUNNER_TOOLS'), 'runtime', 'env'),
+    ('workflows/ci.yaml', "Write the build graph for this leg's tests that read it",
+     ('ci_file_env_lines', 'CI_SIZE_GRAPH'), 'graph', 'env'),
     ('workflows/ci.yaml', 'Point the darwin vet at its build cache', ('ci_file_env', 'LEGION_DARWIN_VET_GOCACHE'),
      'temp', 'env'),
     ('workflows/ci.yaml', 'Resolve the earlier Dispatch builds', ('ci_file_env', 'DISPATCH_BUILD_CACHE'), 'temp', 'env'),
@@ -364,6 +366,7 @@ ci_tools_digest() { printf '%064d\\n' 0; }
 ci_tools_fetch() { case "$1" in jj|uv|bazel*) printf '#!/bin/sh\\nexit 0\\n' > "$2";; *) cp "$STANDIN_ARCHIVE" "$2";; esac; }
 ''')
     put(scripts / 'repo-paths.sh', '#!/bin/sh\necho https://example.invalid/repository\n[ "$STANDIN_SOURCE" != repo ] || printf "BASH_ENV=%s\\n" "$STANDIN_PLANT"\n', True)
+    put(scripts / 'ci-graph.sh', '#!/bin/sh\n[ "$1" = --env ] || exit 0\nprintf "CI_SIZE_GRAPH=%s\\nCI_SIZE_TREE_DIGEST=tree\\nCI_SIZE_INPUT_DIGEST=input\\n" "$2"\n[ "$STANDIN_SOURCE" != graph ] || printf "BASH_ENV=%s\\n" "$STANDIN_PLANT"\n', True)
     put(repo / 'packages/envoy/scripts/dispatch-build-prepare.sh', '#!/bin/sh\necho resolved\n', True)
     for name in ('sudo', 'unshare', 'psql', 'bun', 'bunx', 'docker'):
         put(bins / name, tool, True)
@@ -494,7 +497,12 @@ def coverage():
         rel = path.relative_to(ROOT / '.github').as_posix()
         text = path.read_text()
         raw_lines = text.splitlines()
+        seen = set()
         for _, step, body, _, _ in steps(text):
+            # A YAML alias repeats its anchor's step, and the anchor's writes are counted once.
+            if (step, body) in seen:
+                continue
+            seen.add((step, body))
             for line in body.splitlines():
                 if line.lstrip().startswith('#'):
                     continue
