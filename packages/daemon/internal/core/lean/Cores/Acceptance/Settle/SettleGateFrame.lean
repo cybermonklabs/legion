@@ -102,7 +102,8 @@ theorem gate_later {A B C D : Stepping} (hA : AttestationsRepeated gateBase A) (
     RoundsFrame gateBase A ∧ A.s.tasks = gateBase.s.tasks ∧
       D.s.agentWaiters = A.s.agentWaiters ∧ D.s.rows = A.s.rows ∧ D.s.owner = A.s.owner ∧
       D.s.attests = A.s.attests ∧ D.s.told = A.s.told ∧ D.s.tasks = A.s.tasks.map SettleKeeps.joinedTask ∧
-      D.s.lastEffect = A.s.lastEffect ∧ D.effects = A.effects := by
+      D.s.lastEffect = A.s.lastEffect ∧ D.effects = A.effects ∧
+      D = { gateBase with s.tasks := gateBase.s.tasks.map SettleKeeps.joinedTask } := by
   have hAb : A = gateBase := hA.still fun y hy => by
     have hc : SettleChain gateBase y := by
       obtain ⟨-, -, -, -, -, m, -, -, hr⟩ := hy
@@ -128,6 +129,7 @@ theorem gate_later {A B C D : Stepping} (hA : AttestationsRepeated gateBase A) (
   rw [hD.2 hlin']
   simp only [hrun, hcj]
   refine ⟨hRW, hT, ?_⟩
+  rw [hAb]
   simp [SettleKeeps.numbered, SettleKeeps.lastOf]
 
 /-- `gateBase`'s owner, rows, held start, attestation and allocator, which no held move writes. -/
@@ -244,8 +246,8 @@ theorem planted_passes_rejected :
         (later out).effects = A.effects := fun out h => by
     obtain ⟨A, B, C, D, hA, hB, hC, hD, hS⟩ := h gateBase.s gateBase.«at» (by decide +kernel)
     rw [settleWith_patchedSettle_at gateBase out rfl] at hS
-    obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10⟩ := gate_later hA hB hC hD
-    have hD0 : returnLacking D = D := returnLacking_none (by rw [h8, h2]; decide +kernel)
+    obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, hDknown⟩ := gate_later hA hB hC hD
+    have hD0 : returnLacking D = D := by rw [hDknown]; decide +kernel
     rw [hD0] at hS
     have hs : (later out).s = D.s := congrArg Prod.fst hS
     have he : (later out).effects = D.effects := congrArg Prod.snd hS

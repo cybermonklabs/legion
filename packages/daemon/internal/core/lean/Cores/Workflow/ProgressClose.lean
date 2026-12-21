@@ -510,7 +510,9 @@ private theorem visitReads_rank (tasks : List Task) (rank : String → Nat) (tar
                 · rwa [he] at hn
                 · exact Nat.lt_trans hl' hn
               · intro _; exact ha rfl
-          exact hfold u.needs (fun _ hm => hm) _ (fun hf => Bool.false_ne_true hf) h
+          refine hfold u.needs (fun _ hm => hm) _ ?_ h
+          intro hf
+          simp at hf
 
 theorem reads_rank {tasks : List Task} {rank : String → Nat}
     (hrank : ∀ t ∈ tasks, ∀ n ∈ t.needs, rank n < rank t.id) {source target : String}
