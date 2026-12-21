@@ -13,6 +13,7 @@ single_version_override(
     patch_strip = 1,
     patches = [
         "//patches:rules_go-action-memory.patch",
+        "//patches:rules_go-sdk-test-srcs.patch",
     ],
     version = "0.65.0",
 )
