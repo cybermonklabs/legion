@@ -1110,10 +1110,6 @@
       "uncached_seconds": 3.5,
       "uncached_runs": ["49384048764"]
     },
-    "//packages/dispatch:e2e_ask_card": {
-      "uncached_seconds": 183.3,
-      "uncached_runs": ["49384059347"]
-    },
     "//packages/dispatch:e2e_chromium_alone": {
       "uncached_seconds": 340.6,
       "uncached_runs": ["49384068897"]
