@@ -223,10 +223,10 @@ go_test(
     data = glob(["testdata/**"]),  # keep
     deadline = 3600,  # keep
     embed = [":requests"],
-    # requests_one_writer_test runs this test's inner with args of its own, compiled and linked once.
-    shared_inner = True,  # keep
     # Its tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL).
     services = ["postgres"],
+    # requests_one_writer_test runs this test's inner with args of its own, compiled and linked once.
+    shared_inner = True,  # keep
     deps = [
         "//packages/envoy/internal/cipher/ciphertest",
         "//packages/envoy/internal/cipher/dispatchread",
