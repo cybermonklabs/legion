@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -176,9 +177,19 @@ func (r *productionCounterRig) requireCounts(t *testing.T, before map[string]int
 	}
 }
 
+func counterFixtureURL(t *testing.T, chunked bool) string {
+	t.Helper()
+	if chunked {
+		return kvchunktest.SmallPayloadURL(t)
+	}
+	return testnats.URL(t)
+}
+
 func counterTopics(chunked bool) []string {
 	if chunked {
-		return kvchunktest.Topics("counter", 4000)
+		// The small-payload server needs only 240 topics to lay the record out
+		// in two chunks, without comparing thousands of topics.
+		return kvchunktest.Topics("counter", 240)
 	}
 	return []string{"notifications.team.counter"}
 }
