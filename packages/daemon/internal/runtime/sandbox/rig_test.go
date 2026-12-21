@@ -320,12 +320,6 @@ func servesOneOf(repos func() []ghrepo.Repository) func(ghrepo.Repository) bool 
 	}
 }
 
-// claimsOfListed records repos for every claim, as the daemon's reader of a claim's repositories
-// does for a claim whose tree works every repository the rig serves (appauth.ClaimRepositories).
-func claimsOfListed(repos func() []ghrepo.Repository) appauth.ClaimRepositories {
-	return func(context.Context, string, claim.Role) ([]ghrepo.Repository, error) { return repos(), nil }
-}
-
 // servingRenamed is a daemon serving repos with the smoke pair configured, whose live records
 // name repos, built as the daemon builds its own answers (daemon's sandboxRuntime): the
 // directories it serves, the gh bundles it renders and the provisioning tokens it mints read one
@@ -343,10 +337,10 @@ func servingRenamed(repos ...ghrepo.Repository) func(*Options) {
 		apps := sourceOf(&namedLeases{}, installedOnServed{repos: listed})
 		o.CacheRepositories = listed
 		o.Tokens = servingTokens{served: served, renames: renames}
-		o.GitHubBundles = appauth.GitHubBundles(apps, served, renames, installed, left, appauth.RoleApps{}, claimsOfListed(listed), nil)
-		o.ControllerCredential = appauth.ControllerCredential(apps, served, renames, installed, left, listed, nil)
+		o.GitHubBundles = appauth.GitHubBundles(apps, served, renames, installed, left, appauth.RoleApps{}, nil)
+		o.ControllerCredential = appauth.ControllerCredential(apps, served, renames, installed, left, nil)
 		o.GitHubDirs = func(repo ghrepo.Repository, roles []appauth.AppRole) []string {
-			return appauth.GitHubDirs(served, renames, installed, left, listed, roles, repo)
+			return appauth.GitHubDirs(served, renames, installed, left, roles, repo)
 		}
 	}
 }

@@ -55,6 +55,9 @@ const (
 		"branch, never a group run."
 	pullRequestOnlyReason = "Not needed: its if: admits only a pull request, and it has " +
 		"continue-on-error, so no group run owes it."
+	pullRequestLintReason = "Not needed: its if: admits only a pull request that is not a draft, " +
+		"so no group run runs it; the pull request's own run decides it (INFRA-6469 R4), and the " +
+		"group runs the same check as its Bazel target among the selection's tests."
 	otherRouteGraphReason = "Not needed: its if: admits only the release and named routes; on " +
 		"the group route test-arm64 leg 1 runs the graph checks (the graph-checks entry)."
 	dailyReason = "Not needed: it runs only on the schedule and a daily-comparison dispatch, never " +
@@ -137,7 +140,7 @@ var RequiredChecks = func() []Check {
 		notNeeded("held", "targets", "Stop when the queue no longer holds this run's group", heldReason, true),
 		owed("base", "targets", "Find the commit this run's change is measured against", true, recorded("base")),
 		notNeeded("changelog", "targets", "Warn about added changelog fragments", pullRequestOnlyReason, false),
-		setup("targets", "Set up Bazel and bazel-diff"),
+		setup("targets", "Set up Bazel"),
 		owed("selection", "targets", "Select each leg's tests from the graph", true, recorded("selection")),
 		setup("targets", "Keep the selection for the legs and ci-ok"),
 		notNeeded("graph-checks", "targets", "Check the graph, its inputs, the image triggers and the Go test name lists", otherRouteGraphReason, false),
@@ -146,6 +149,8 @@ var RequiredChecks = func() []Check {
 		notNeeded("held", "pr-title", "Stop when the queue no longer holds this run's group", prTitleReason, true),
 		notNeeded("setup", "pr-title", "Fetch HEAD's and main's history, without their files", prTitleReason, true),
 		notNeeded("pr-title", "pr-title", "Check the pull request's title, body, branch name, commits, comments and reviews", prTitleReason, true),
+		notNeeded("lint", "pr-title", "Check the whole tree with Biome", pullRequestLintReason, false),
+		notNeeded("lint", "pr-title", "Check the changed shell files with ShellCheck", pullRequestLintReason, false),
 
 		notNeeded("private-names", "private-names", "uses actions/checkout", privateNamesReason, true),
 		notNeeded("private-names", "private-names", "Stop when the queue no longer holds this run's group", privateNamesReason, true),

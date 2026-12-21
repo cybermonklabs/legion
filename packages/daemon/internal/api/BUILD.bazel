@@ -112,6 +112,7 @@ go_library(
         "contract_20261219051005_run-superseded.go",
         "contract_20261219151642_plan-before-adoption.go",
         "contract_20261220050634_held-root-close.go",
+        "contract_20261220174136_installation-wide-github-credentials.go",
         "contracts.go",
         "controller.go",
         "controller_notice.go",
