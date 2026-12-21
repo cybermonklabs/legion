@@ -1381,6 +1381,10 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/push$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/push/pushstore$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/push/webpush$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/push/webpush/webpushtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/redeliver$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/accessrule$
@@ -1600,6 +1604,10 @@ linters:
             - github.com/sjawhar/envoy/internal/dispatch/hnswfreeze$
             - github.com/sjawhar/envoy/internal/dispatch/outbox$
             - github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach$
+            - github.com/sjawhar/envoy/internal/dispatch/push$
+            - github.com/sjawhar/envoy/internal/dispatch/push/pushstore$
+            - github.com/sjawhar/envoy/internal/dispatch/push/webpush$
+            - github.com/sjawhar/envoy/internal/dispatch/push/webpush/webpushtest$
             - github.com/sjawhar/envoy/internal/dispatch/redeliver$
             - github.com/sjawhar/envoy/internal/dispatch/store$
             - github.com/sjawhar/envoy/internal/dispatch/store/accessrule$
@@ -1782,6 +1790,10 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/push$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/push/pushstore$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/push/webpush$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/push/webpush/webpushtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/redeliver$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/accessrule$
@@ -2028,6 +2040,10 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/push$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/push/pushstore$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/push/webpush$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/push/webpush/webpushtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/redeliver$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/accessrule$
@@ -2085,6 +2101,10 @@ linters:
             - '**/packages/envoy/internal/dispatch/envoy/**.go'
             - '**/packages/envoy/internal/dispatch/hnswfreeze/**.go'
             - '**/packages/envoy/internal/dispatch/outbox/**.go'
+            - '**/packages/envoy/internal/dispatch/push/**.go'
+            - '**/packages/envoy/internal/dispatch/push/pushstore/**.go'
+            - '**/packages/envoy/internal/dispatch/push/webpush/**.go'
+            - '**/packages/envoy/internal/dispatch/push/webpush/webpushtest/**.go'
             - '**/packages/envoy/internal/dispatch/redeliver/**.go'
             - '**/packages/envoy/internal/dispatch/store/**.go'
             - '**/packages/envoy/internal/dispatch/store/accessrule/**.go'
@@ -2668,6 +2688,10 @@ linters:
             - '**/packages/envoy/internal/dispatch/envoy/**.go'
             - '**/packages/envoy/internal/dispatch/hnswfreeze/**.go'
             - '**/packages/envoy/internal/dispatch/outbox/**.go'
+            - '**/packages/envoy/internal/dispatch/push/**.go'
+            - '**/packages/envoy/internal/dispatch/push/pushstore/**.go'
+            - '**/packages/envoy/internal/dispatch/push/webpush/**.go'
+            - '**/packages/envoy/internal/dispatch/push/webpush/webpushtest/**.go'
             - '**/packages/envoy/internal/dispatch/redeliver/**.go'
             - '**/packages/envoy/internal/dispatch/store/**.go'
             - '**/packages/envoy/internal/dispatch/store/accessrule/**.go'
@@ -2854,6 +2878,10 @@ linters:
             - '**/packages/envoy/internal/dispatch/envoy/**.go'
             - '**/packages/envoy/internal/dispatch/hnswfreeze/**.go'
             - '**/packages/envoy/internal/dispatch/outbox/**.go'
+            - '**/packages/envoy/internal/dispatch/push/**.go'
+            - '**/packages/envoy/internal/dispatch/push/pushstore/**.go'
+            - '**/packages/envoy/internal/dispatch/push/webpush/**.go'
+            - '**/packages/envoy/internal/dispatch/push/webpush/webpushtest/**.go'
             - '**/packages/envoy/internal/dispatch/redeliver/**.go'
             - '**/packages/envoy/internal/dispatch/store/**.go'
             - '**/packages/envoy/internal/dispatch/store/accessrule/**.go'
@@ -2914,6 +2942,7 @@ linters:
             - '!**/packages/envoy/internal/dispatch/benchtime/**.go'
             - '!**/packages/envoy/internal/dispatch/specgraph/specgraphtest/**.go'
             - '!**/packages/envoy/internal/tests3/**.go'
+            - '!**/packages/envoy/internal/dispatch/push/webpush/webpushtest/**.go'
             - '!**/packages/envoy/internal/dispatch/store/commitfaulttest/**.go'
             - '!**/packages/envoy/internal/dispatch/store/searchtest/**.go'
             - '!**/packages/envoy/internal/dispatch/store/storetest/**.go'
@@ -2956,6 +2985,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specgraph/specgraphtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/architecture/notes/notestest$
             - pkg: github.com/sjawhar/envoy/internal/tests3$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/push/webpush/webpushtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/commitfaulttest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep$
