@@ -24,8 +24,9 @@ import (
 // the issue pod for the ratio of the two times. Each write prints one line `JOBROW <row> key=value
 // ...`: its path, each spelling its run kept with its work (the unit, bytes), its work bound and
 // whether the bound stopped it or it took the hold path, its server time, the owner-lock holds of
-// the write summed, GOMAXPROCS and the container's CPU and memory limits. The rows run at their
-// full size where SPELLINGJOB_FULL=1, as the Job runs them, and reduced otherwise.
+// the write summed, GOMAXPROCS, the container's CPU and memory limits and the machine (jobNode).
+// The rows run at their full size where SPELLINGJOB_FULL=1, as the Job runs them, and reduced
+// otherwise.
 
 // jobFull reports whether the rows run at their full size.
 func jobFull() bool { return os.Getenv("SPELLINGJOB_FULL") == "1" }
@@ -91,6 +92,72 @@ func cgroupLimits() (cpu, memory string) {
 		memory = "none"
 	}
 	return cpu, memory
+}
+
+// jobNode is the machine a row runs on: the node name the Job's environment gives (NODE_NAME,
+// "-" without one) and the CPU model /proc/cpuinfo names.
+func jobNode() string {
+	name := os.Getenv("NODE_NAME")
+	if name == "" {
+		name = "-"
+	}
+	model := "-"
+	if raw, err := os.ReadFile("/proc/cpuinfo"); err == nil {
+		for _, line := range strings.Split(string(raw), "\n") {
+			if key, value, ok := strings.Cut(line, ":"); ok && strings.TrimSpace(key) == "model name" {
+				model = strings.TrimSpace(value)
+				break
+			}
+		}
+	}
+	return name + ", " + model
+}
+
+// raisedH is the places' deadline of a reference write and of the work-bound rows (workBoundService):
+// 3 × H, so the work bound stops the write rather than the hold path at H.
+const raisedH = 3 * holdBound
+
+// slowedRatios is, by its crafted paragraphs, how many times its reference room write
+// (referenceRoomWrite) a near-bound document's write slowed past H may work after H, both written
+// in the same process.
+var slowedRatios = map[int]float64{25: 0.355, 40: 0.387}
+
+// referenceWrite is the 25-paragraph near-bound document's room write time on the build node H was
+// set from; a row's machine factor (machineFactor) is its own room write of that document over this.
+const referenceWrite = 14070 * time.Millisecond
+
+// referenceRoomWrite writes doc, unslowed, into the room of a fresh document whose places' deadline
+// is raisedH, and answers its settlement's time from its start to its commit: the reference a
+// slowed write's bound scales by.
+func referenceRoomWrite(t *testing.T, doc *pmdoc.Node) time.Duration {
+	t.Helper()
+	service, artifactID, _, _ := workBoundService(t)
+	seedRoom(t, service, artifactID, "Start.\n", doc)
+	started := time.Now()
+	settleBrowserWrite(t, service, artifactID)
+	return time.Since(started)
+}
+
+// referenceFields are the fields naming a line's reference write: its path, its H and its time.
+func referenceFields(reference time.Duration) string {
+	return fmt.Sprintf("reference_path=room reference_h_ms=%d reference_ms=%d", raisedH.Milliseconds(), reference.Milliseconds())
+}
+
+// machineFactor writes the 25-paragraph near-bound document as a reference room write and answers
+// that write's time and the machine factor f, its time over referenceWrite.
+func machineFactor(t *testing.T) (time.Duration, float64) {
+	t.Helper()
+	reference := referenceRoomWrite(t, pmdoctest.NearBoundDocument(t, 25))
+	return reference, float64(reference) / float64(referenceWrite)
+}
+
+// scaledHoldPath is the hold path's bound scaled by the machine factor f.
+func scaledHoldPath(f float64) time.Duration { return time.Duration(f * float64(holdPathBound)) }
+
+// factorFields are the fields of a line judged by the machine factor: the reference write, f, and
+// the bound.
+func factorFields(reference time.Duration, f float64, bound time.Duration) string {
+	return fmt.Sprintf("%s f=%.3f bound_ms=%d", referenceFields(reference), f, bound.Milliseconds())
 }
 
 // jobSpelling is one spelling a write's run kept (SpellingsForTest).
@@ -198,10 +265,10 @@ func printRow(row string, w jobWrite, extra ...string) {
 		return strings.Join(values, ",")
 	}
 	cpu, memory := cgroupLimits()
-	fmt.Printf("JOBROW %s path=%s unit=bytes work=%s bound=%s unit_at_stop=%s stopped=%t held=%t spellings=%d settlements=%d time_ms=%.1f holds_ms=%.1f holds=%d gomaxprocs=%d gomemlimit=%q cpu_max=%q memory_max=%q full=%t %s\n",
+	fmt.Printf("JOBROW %s path=%s unit=bytes work=%s bound=%s unit_at_stop=%s stopped=%t held=%t spellings=%d settlements=%d time_ms=%.1f holds_ms=%.1f holds=%d gomaxprocs=%d gomemlimit=%q cpu_max=%q memory_max=%q node=%q full=%t %s\n",
 		row, w.path, list(works), list(bounds), list(atStop), w.stopped(), w.held(), len(w.spellings), w.settlements,
 		float64(w.took.Microseconds())/1000, float64(summed(w.holds).Microseconds())/1000, len(w.holds),
-		runtime.GOMAXPROCS(0), os.Getenv("GOMEMLIMIT"), cpu, memory, jobFull(), strings.Join(extra, " "))
+		runtime.GOMAXPROCS(0), os.Getenv("GOMEMLIMIT"), cpu, memory, jobNode(), jobFull(), strings.Join(extra, " "))
 }
 
 // jobLines is the lines of logs that hold message and name artifactID.

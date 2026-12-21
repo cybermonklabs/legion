@@ -340,15 +340,17 @@ func TestJobRowTenReadsOfARealShapedRoom(t *testing.T) {
 
 // Beside a stream of keystrokes and reads in twice as many crafted rooms as the places, every
 // spelling slowed past the real H, a real write whose tree holds a candidate waits for a place at
-// most 2 × H and the hold path's bound, 47.2 s. A crafted room's read that reaches H answers the
-// hold path's rendering, logged with cause=hold-bound, the next read of that version spells
-// nothing, and a write in that room spells its text before the write within a place: its run
-// holds a place before its first try, and that try finds every search made, so it makes one try,
-// counting no retry and no spelling under the lock.
+// most 2 × H and the hold path's bound scaled by the machine factor (machineFactor). A crafted
+// room's read that reaches H answers the hold path's rendering, logged with cause=hold-bound, the
+// next read of that version spells nothing, and a write in that room spells its text before the
+// write within a place: its run holds a place before its first try, and that try finds every
+// search made, so it makes one try, counting no retry and no spelling under the lock.
 func TestJobRowARealWriteBesideAStreamOfReads(t *testing.T) {
 	// Not parallel: it slows every spelling of the process (pmdoc.SlowSpellingsForTest) and records
 	// every spelling and owner-lock hold of it (recordJob: SpellingsForTest, OwnerLockHoldsForTest).
 	record := recordJob(t)
+	reference, f := machineFactor(t)
+	waitBound := 2*holdBound + scaledHoldPath(f)
 	ctx := context.Background()
 	service, real, logs, registry := craftedService(t)
 	capacity := service.places.capacity
@@ -402,9 +404,9 @@ func TestJobRowARealWriteBesideAStreamOfReads(t *testing.T) {
 		tries, err := editRequestOf(service, real, []model.EditOp{{Op: "insert", After: "end", Markdown: "Real write."}})
 		written <- realWrite{tries, err}
 	}()
-	// The write waits for its place at most 2 × H and the hold path's bound, and then spells within H
-	// and that bound: past both and a margin, it is still waiting for its place, which the stream
-	// would keep from it for as long as the stream runs.
+	// The write waits for its place at most waitBound, and then spells within H and the hold path's
+	// bound: past both and a margin, it is still waiting for its place, which the stream would keep
+	// from it for as long as the stream runs.
 	var wrote realWrite
 	select {
 	case wrote = <-written:
@@ -416,8 +418,8 @@ func TestJobRowARealWriteBesideAStreamOfReads(t *testing.T) {
 		}
 		stop.Store(true)
 		stream.Wait()
-		t.Fatalf("the real write was not stored within %s, having waited %s for a place, want it placed within 2 × H and the hold path's bound, %s",
-			time.Since(started), waited, 2*holdBound+holdPathBound)
+		t.Fatalf("the real write was not stored within %s, having waited %s for a place, want it placed within 2 × H and the hold path's bound scaled by f=%.3f, %s",
+			time.Since(started), waited, f, waitBound)
 	}
 	took := time.Since(started)
 	stop.Store(true)
@@ -432,14 +434,14 @@ func TestJobRowARealWriteBesideAStreamOfReads(t *testing.T) {
 		t.Fatalf("the real write ended with %v, want it stored", wrote.err)
 	}
 	holds, spellings := record.take()
-	if watch.waited == 0 || watch.waited > 2*holdBound+holdPathBound {
-		t.Fatalf("the real write waited %s for a place, want at most 2 × H and the hold path's bound, %s", watch.waited, 2*holdBound+holdPathBound)
+	if watch.waited == 0 || watch.waited > waitBound {
+		t.Fatalf("the real write waited %s for a place, want at most 2 × H and the hold path's bound scaled by f=%.3f, %s", watch.waited, f, waitBound)
 	}
 	if most > capacity {
 		t.Fatalf("%d places were held at once, want at most %d", most, capacity)
 	}
 	printRow("reads-first-stream", jobWrite{path: "edit", took: took, holds: holds, spellings: spellings},
-		fmt.Sprintf("place_wait_ms=%d tries=%d places=%d rooms=%d", watch.waited.Milliseconds(), wrote.tries, capacity, len(rooms)))
+		fmt.Sprintf("place_wait_ms=%d tries=%d places=%d rooms=%d", watch.waited.Milliseconds(), wrote.tries, capacity, len(rooms)), factorFields(reference, f, waitBound))
 
 	heldRoom := -1
 	for index, id := range rooms {

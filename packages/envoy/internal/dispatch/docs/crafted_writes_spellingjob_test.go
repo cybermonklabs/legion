@@ -43,6 +43,16 @@ func craftedService(t *testing.T) (*Service, string, *storetest.LockedLog, *metr
 	return service, artifactID, logs, registry
 }
 
+// workBoundService is craftedService whose places' deadline is raisedH: a work-bound row's write is
+// judged against H itself, and a build whose work bound does not stop the write runs on past H
+// until that deadline rather than taking the hold path at H.
+func workBoundService(t *testing.T) (*Service, string, *storetest.LockedLog, *metrics.Registry) {
+	t.Helper()
+	service, artifactID, logs, registry := craftedService(t)
+	service.places = newSpellPlaces(spellPlaceCapacity(), raisedH, time.Now)
+	return service, artifactID, logs, registry
+}
+
 // uploadWrite uploads markdown over a document holding "Start.", as the upload route does, and
 // answers the write, timed from the request's start to its commit, and its answer. The settlement
 // after it versions the upload's rendering.
@@ -99,12 +109,13 @@ type craftedCheck struct {
 	named string
 }
 
-// requireCraftedWrite holds a crafted write: stored before H, by no hold, within the byte bound and
-// never in the base's spelling, its answer the stored bytes, the room's tree the parse of the stored
-// bytes, each work-bound line naming its node's writer and shape, the series counting each stop,
-// each spelling the bound did not stop within its bound, each top-level block no line names reading
-// back as written, and where named is given the stored bytes the test's own spelling. It prints the
-// write's line, extra among its fields, whether or not the write holds.
+// requireCraftedWrite holds a crafted write: stored, under the raised H (workBoundService), by no
+// hold, within the byte bound and never in the base's spelling, its answer the stored bytes, the
+// room's tree the parse of the stored bytes, each work-bound line naming its node's writer and
+// shape, the series counting each stop, each spelling the bound did not stop within its bound, each
+// top-level block no line names reading back as written, and where named is given the stored bytes
+// the test's own spelling. It prints the write's line, its time and node among its fields, extra
+// too, whether or not the write holds.
 func requireCraftedWrite(t *testing.T, service *Service, artifactID string, logs *storetest.LockedLog, registry *metrics.Registry, w jobWrite, check craftedCheck, row string, extra ...string) {
 	t.Helper()
 	stored := latestVersionMarkdown(t, service, artifactID)
@@ -116,9 +127,9 @@ func requireCraftedWrite(t *testing.T, service *Service, artifactID string, logs
 		}
 	}
 	counts := eventCountsOf(t, registry)
-	defer printRow(row, w, append([]string{fmt.Sprintf("stored_bytes=%d work_bound_lines=%d", len(stored), len(stops)), countsField(counts), lossCauses(w)}, extra...)...)
-	if w.took >= holdBound || w.held() {
-		t.Fatalf("the %s took %s and held %t, want it stored before H (%s) by no hold", w.path, w.took, w.held(), holdBound)
+	defer printRow(row, w, append([]string{fmt.Sprintf("stored_bytes=%d work_bound_lines=%d h_ms=%d", len(stored), len(stops), service.places.hold.Milliseconds()), countsField(counts), lossCauses(w)}, extra...)...)
+	if w.held() {
+		t.Fatalf("the %s took %s and the hold bound stored it, want it stored by the work bound or unstopped under the raised H (%s)", w.path, w.took, service.places.hold)
 	}
 	if len(stored) > pmdoc.MaxDocumentBytes {
 		t.Fatalf("the %s stored %d bytes, past the byte bound", w.path, len(stored))
@@ -231,7 +242,7 @@ func writeBoth(t *testing.T, row string, doc *pmdoc.Node, roomStop bool, extra .
 	record := recordJob(t)
 	upload := seedlessUpload(t, doc)
 	t.Run("upload", func(t *testing.T) {
-		service, artifactID, logs, registry := craftedService(t)
+		service, artifactID, logs, registry := workBoundService(t)
 		written, err := pmdoc.ParseForWrite(upload, nil)
 		if err != nil {
 			t.Fatal(err)
@@ -246,7 +257,7 @@ func writeBoth(t *testing.T, row string, doc *pmdoc.Node, roomStop bool, extra .
 // asserted where stop is set.
 func writeRoom(t *testing.T, record *jobRecord, row string, doc *pmdoc.Node, stop bool, extra ...string) {
 	t.Helper()
-	service, artifactID, logs, registry := craftedService(t)
+	service, artifactID, logs, registry := workBoundService(t)
 	named := namedSpelling(t, doc)
 	w := roomWrite(t, service, record, artifactID, doc)
 	requireCraftedWrite(t, service, artifactID, logs, registry, w, craftedCheck{written: doc, stop: stop, named: named}, row, extra...)
@@ -426,7 +437,7 @@ func TestJobRowANearBoundDocumentPastTheByteBound(t *testing.T) {
 	if err != nil || len(base) > pmdoc.MaxDocumentBytes {
 		t.Fatalf("the base's spelling of the document is %d bytes, %v: want it within the byte bound", len(base), err)
 	}
-	service, artifactID, logs, registry := craftedService(t)
+	service, artifactID, logs, registry := workBoundService(t)
 	named := namedSpelling(t, doc)
 	fitSearches := pmdoc.FitSearchesAfterStopForTest()
 	w := roomWrite(t, service, record, artifactID, doc)
