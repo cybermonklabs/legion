@@ -1227,6 +1227,29 @@ func ConsumerAge() Permissions {
 	return Permissions{Publish: publish, Subscribe: []string{ConsumerAgeInbox + ".>"}}
 }
 
+// ConsumerDrillInbox is the drill service's inbox prefix (nats.CustomInboxPrefix) under ReplyRoot.
+const ConsumerDrillInbox = ReplyRoot + "._consumer_drill"
+
+// ConsumerDrill is the grant for the consumer-drill service. It can create, update, inspect or
+// delete clickhouse-drill on the notification stream and read that stream's info and stored
+// messages. It has no direct notification publish, pull or ack subjects, and cannot manage other
+// consumers. NATS checks request subjects, not bodies: a stored-message get can read message
+// bodies, and a consumer create can set a delivery subject. As with other JetStream API grants,
+// the client can also choose where the server sends its API reply (see operatorReleased).
+func ConsumerDrill() Permissions {
+	const durable = bus.Stream + ".clickhouse-drill"
+	return Permissions{
+		Publish: []string{
+			jsAPI + "CONSUMER.CREATE." + durable,
+			jsAPI + "CONSUMER.INFO." + durable,
+			jsAPI + "CONSUMER.DELETE." + durable,
+			jsAPI + "STREAM.INFO." + bus.Stream,
+			jsAPI + "STREAM.MSG.GET." + bus.Stream,
+		},
+		Subscribe: []string{ConsumerDrillInbox + ".>"},
+	}
+}
+
 // TopologyInbox is the topology service's inbox prefix (nats.CustomInboxPrefix), the one
 // subscribe of its grant (Topology), which envoy-infra topology apply and check connect with. It
 // sits under ReplyRoot.

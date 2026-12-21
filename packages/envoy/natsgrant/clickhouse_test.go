@@ -65,3 +65,17 @@ func TestConsumerAgeGrantReadsAlone(t *testing.T) {
 		Subscribe: []string{"_INBOX_envoy._consumer_age.>"},
 	}, natsgrant.ConsumerAge())
 }
+
+func TestConsumerDrillGrantNamesOnlyTheDrillDurableAndNotificationStream(t *testing.T) {
+	t.Parallel()
+	require.Equal(t, natsgrant.Permissions{
+		Publish: []string{
+			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.clickhouse-drill",
+			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.clickhouse-drill",
+			"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.clickhouse-drill",
+			"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS",
+			"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS",
+		},
+		Subscribe: []string{"_INBOX_envoy._consumer_drill.>"},
+	}, natsgrant.ConsumerDrill())
+}
