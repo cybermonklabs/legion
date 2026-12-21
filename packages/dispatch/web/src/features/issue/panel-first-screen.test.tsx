@@ -456,6 +456,11 @@ test.each(firstConversationCases)(
   "Conversation records its first screen when its first card is %s",
   async (_label, reads, id, content) => {
     firstLoad.resetFirstLoads();
+    // A synthetic page starts here, not at the test worker's navigation zero.
+    const trigger = spyOn(firstLoad, "firstLoadTrigger").mockReturnValue({
+      kind: "push",
+      timeStamp: performance.now(),
+    });
     const paints = elementTimingObserver();
     paints.install();
     const marks = spyOn(performance, "mark");
@@ -484,6 +489,7 @@ test.each(firstConversationCases)(
         ?.detail as FirstLoadRecord | undefined;
       expect(sample).toMatchObject({
         tab: "conversation",
+        trigger: "push",
         first_screen_missing: false,
         first_screen_readable: true,
         first_screen_ms: expect.any(Number),
@@ -496,6 +502,7 @@ test.each(firstConversationCases)(
       }
     } finally {
       view.unmount();
+      trigger.mockRestore();
       marks.mockRestore();
       paints.restore();
       firstLoad.resetFirstLoads();
