@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The refill live proof's `interrupt` scenario, `scripts/e2e-refill.sh --interrupt-by stop`, starts a test build of the listener, `listener-short-scan-idle`, whose session registry ends a read that delivers nothing for 2 s as timed out, in place of the production 10 s, so the phase no longer waits 8 s more than it needs for the read it stops and fits its 20 s before the next self-health tick on a slow machine. The listener takes the value from the build variable `main.sessionScanIdleBuild`, which no release build sets. `--binaries` must hold that build beside the listener; a listener given with `--listener-bin` runs the phase at its own idle timeout.
+time: 2026-12-21T00:35:41Z
+custom:
+  Issue: INFRA-6469

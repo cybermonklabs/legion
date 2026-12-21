@@ -1362,6 +1362,17 @@ var selfHealthIntervalBuild string
 
 var listenerSelfHealthInterval = listenerBuildDuration("selfHealthIntervalBuild", selfHealthIntervalBuild, 30*time.Second)
 
+// sessionScanIdleBuild is a test build's scan idle timeout of the session registry's reads, as
+// time.ParseDuration reads it, set with -ldflags "-X main.sessionScanIdleBuild=2s" by the
+// listener that e2e-refill.sh's interrupt(stop) phase starts (listener_test_short_scan_idle), so
+// the read that phase stops ends as timed out after 2 s rather than 10 s. It is empty in every
+// other build, which keeps kvwatch.ScanIdleTimeout.
+var sessionScanIdleBuild string
+
+// listenerSessionScanIdle is sessionScanIdleBuild when a build set it, and zero otherwise, which
+// keeps the session registry's default (session.WithSessionScanIdleTimeout).
+var listenerSessionScanIdle = listenerBuildDuration("sessionScanIdleBuild", sessionScanIdleBuild, 0)
+
 // ciSummaryTick is the CI summary loop's tick (Phase 6b2): the loop runs a pass only on such a
 // tick by which a cached record changed or fell due.
 const ciSummaryTick = time.Second
@@ -2050,6 +2061,7 @@ func main() {
 			session.WithSessionLiveWindow(sessionLiveWindow),
 			session.WithSessionGoneHorizon(sessionGoneHorizon),
 			session.WithSessionRequestWait(storeRequestWait()),
+			session.WithSessionScanIdleTimeout(listenerSessionScanIdle),
 		)
 	})
 	if err != nil {
