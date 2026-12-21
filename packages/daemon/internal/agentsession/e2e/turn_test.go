@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"os"
@@ -155,27 +156,34 @@ func TestUnsupportedPromptContentLeavesSessionUsable(t *testing.T) {
 		uri := "https://example.invalid/image.png"
 		// A 1×1 PNG.
 		const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
+		// Leave a full PNG-looking header before the truncated final base64 group.
+		long := base64.StdEncoding.EncodeToString(append([]byte("\x89PNG\r\n\x1a\n"), make([]byte, 1024)...))
+		attach := func(block acp.ContentBlock) []acp.ContentBlock {
+			return []acp.ContentBlock{acp.TextBlock("Consider this attachment."), block}
+		}
 		for _, tc := range []struct {
-			name  string
-			block acp.ContentBlock
+			name   string
+			prompt []acp.ContentBlock
 		}{
-			{"embedded blob", acp.ResourceBlock(acp.EmbeddedResourceResource{
+			{"embedded blob", attach(acp.ResourceBlock(acp.EmbeddedResourceResource{
 				BlobResourceContents: &acp.BlobResourceContents{Uri: "file:///sample.bin", Blob: "AAE="},
-			})},
-			{"URI image", acp.ContentBlock{Image: &acp.ContentBlockImage{
+			}))},
+			{"URI image", attach(acp.ContentBlock{Image: &acp.ContentBlockImage{
 				Type: "image", Uri: &uri, MimeType: "image/png",
-			}}},
-			{"file media type", acp.ImageBlock(png, "application/zip")},
-			{"unsupported image media type", acp.ImageBlock(png, "image/heic")},
-			{"incorrect image media type", acp.ImageBlock(png, "image/jpeg")},
-			{"invalid base64", acp.ImageBlock("not base64!", "image/png")},
-			{"incomplete base64 after image prefix", acp.ImageBlock(png+"A", "image/png")},
+			}})},
+			{"file media type", attach(acp.ImageBlock(png, "application/zip"))},
+			{"unsupported image media type", attach(acp.ImageBlock(png, "image/heic"))},
+			{"incorrect image media type", attach(acp.ImageBlock(png, "image/jpeg"))},
+			{"invalid base64", attach(acp.ImageBlock("not base64!", "image/png"))},
+			{"incomplete base64 after image prefix", attach(acp.ImageBlock(png+"A", "image/png"))},
+			{"incomplete base64 beyond sniffed header", attach(acp.ImageBlock(long+"A", "image/png"))},
+			{"blank prompt", []acp.ContentBlock{acp.TextBlock(""), acp.TextBlock(" \n\t")}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				sid := r.session(c)
 				_, err := c.conn.Prompt(r.ctx, acp.PromptRequest{
 					SessionId: acp.SessionId(sid.String()),
-					Prompt:    []acp.ContentBlock{acp.TextBlock("Consider this attachment."), tc.block},
+					Prompt:    tc.prompt,
 				})
 				var refusal *acp.RequestError
 				if !errors.As(err, &refusal) || refusal.Code != -32602 {
@@ -192,20 +200,32 @@ func TestUnsupportedPromptContentLeavesSessionUsable(t *testing.T) {
 			})
 		}
 
-		t.Run("supported image", func(t *testing.T) {
-			const prompt = "Look at this image."
+		t.Run("supported content", func(t *testing.T) {
+			const prompt = "Look at this image and this note."
 			sid := r.session(c)
+			note := acp.ResourceBlock(acp.EmbeddedResourceResource{
+				TextResourceContents: &acp.TextResourceContents{Uri: "file:///notes.txt", Text: "The note says plum."},
+			})
 			req := acp.PromptRequest{
 				SessionId: acp.SessionId(sid.String()),
-				Prompt:    []acp.ContentBlock{acp.TextBlock(prompt), acp.ImageBlock(png, "image/png")},
+				Prompt:    []acp.ContentBlock{acp.TextBlock(prompt), acp.TextBlock(" "), note, acp.ImageBlock(png, "image/png")},
 			}
 			resp, err := c.conn.Prompt(r.ctx, req)
 			if err != nil {
-				t.Fatalf("prompt with a PNG answered %v", err)
+				t.Fatalf("prompt with supported content answered %v", err)
 			}
 			var end legionacp.TurnEnded
 			if err := resp.Meta.Get(legionacp.KeyTurnEnded, &end); err != nil || end.Code != string(event.CodeDone) {
-				t.Fatalf("PNG prompt ended %+v (%v), want done", end, err)
+				t.Fatalf("prompt with supported content ended %+v (%v), want done", end, err)
+			}
+			inputs := ofKind(r.events(sid), event.KindInput)
+			if len(inputs) != 1 {
+				t.Fatalf("the log has %d inputs, want one", len(inputs))
+			}
+			in := decode[event.Input](t, inputs[0])
+			if len(in.Items) != 1 || len(in.Items[0].Content) != len(req.Prompt) ||
+				in.Items[0].Content[1].Type != "input_text" || in.Items[0].Content[1].Text != " " {
+				t.Errorf("the log did not preserve the original blank text block")
 			}
 
 			record := testwait.Until(t, "the mock model to record the image prompt", func() (modelRequest, bool) {
@@ -221,6 +241,7 @@ func TestUnsupportedPromptContentLeavesSessionUsable(t *testing.T) {
 					Role    string `json:"role"`
 					Content []struct {
 						Type   string `json:"type"`
+						Text   string `json:"text"`
 						Source struct {
 							MediaType string `json:"media_type"`
 							Data      string `json:"data"`
@@ -231,14 +252,25 @@ func TestUnsupportedPromptContentLeavesSessionUsable(t *testing.T) {
 			if err := json.Unmarshal(record.Request, &wire); err != nil {
 				t.Fatal(err)
 			}
+			image, noted := false, false
 			for _, msg := range wire.Messages {
 				for _, part := range msg.Content {
-					if msg.Role == "user" && part.Type == "image" && part.Source.MediaType == "image/png" && part.Source.Data == png {
-						return
+					switch {
+					case part.Type == "text" && strings.TrimSpace(part.Text) == "":
+						t.Errorf("the model request held a blank %s text block", msg.Role)
+					case msg.Role == "user" && part.Type == "text" && part.Text == "file:///notes.txt:\nThe note says plum.":
+						noted = true
+					case msg.Role == "user" && part.Type == "image" && part.Source.MediaType == "image/png" && part.Source.Data == png:
+						image = true
 					}
 				}
 			}
-			t.Error("the model request did not carry the prompt's PNG as a user image")
+			if !image {
+				t.Error("the model request did not carry the prompt's PNG as a user image")
+			}
+			if !noted {
+				t.Error("the model request did not carry the note with its URI")
+			}
 		})
 	})
 }

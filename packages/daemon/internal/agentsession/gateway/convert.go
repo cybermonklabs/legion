@@ -30,12 +30,17 @@ func promptInput(blocks []acp.ContentBlock, deliveryID string, wake *bool, sourc
 		return event.Input{}, invalidParams("the prompt holds no content block")
 	}
 	parts := make(event.Parts, 0, len(blocks))
+	hasContent := false
 	for i, b := range blocks {
 		part, err := promptPart(b)
 		if err != nil {
 			return event.Input{}, invalidParams("prompt block %d: %v", i, err)
 		}
 		parts = append(parts, part)
+		hasContent = hasContent || part.Type != "input_text" || strings.TrimSpace(part.Text) != ""
+	}
+	if !hasContent {
+		return event.Input{}, invalidParams("the prompt holds only blank text")
 	}
 	in.Items = []event.Item{{Type: event.ItemMessage, Role: event.RoleUser, Content: parts}}
 	return in, nil
@@ -60,7 +65,12 @@ func promptPart(b acp.ContentBlock) (event.Part, error) {
 		}
 		return event.Part{Type: "input_text", Text: text}, nil
 	case b.Resource != nil && b.Resource.Resource.TextResourceContents != nil:
-		return event.Part{Type: "input_text", Text: b.Resource.Resource.TextResourceContents.Text}, nil
+		res := b.Resource.Resource.TextResourceContents
+		text := res.Text
+		if strings.TrimSpace(res.Uri) != "" {
+			text = res.Uri + ":\n" + text
+		}
+		return event.Part{Type: "input_text", Text: text}, nil
 	case b.Resource != nil && b.Resource.Resource.BlobResourceContents != nil:
 		return event.Part{}, fmt.Errorf("embedded binary resources are not supported")
 	case b.Audio != nil:
