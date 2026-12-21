@@ -597,6 +597,10 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 
 	// W: withheld from the read login from slice 11; the request role reads them as it does on main.
 	"agent_tokens":                    {RowSecurityWithheld, "the projects a token is held to (projects text[]), private ones among them, so a row names project keys", "", "", nil},
+	"backlink_count_epochs":           {RowSecurityWithheld, "request reads use the epoch to validate cached backlink counts; it advances when a change invalidates counts across projects", "", "", nil},
+	"backlink_counts":                 {RowSecurityWithheld, "stored ask backlink counts and per-reader deltas; request reads use them to answer the ask's inbound count", "", "", nil},
+	"backlink_marks":                  {RowSecurityWithheld, "request writes mark changed counts by ask id, and count reads check those marks", "", "", nil},
+	"backlink_pending":                {RowSecurityWithheld, "count reads check pending marks, whose keys can name an item or document of any project", "", "", nil},
 	"block_grammar_owed":              {RowSecurityWithheld, "the id of the item a worker owes a grammar read of", "", "", nil},
 	"check_states_owed":               {RowSecurityWithheld, "the issue key a check-state read is owed for", "", "", nil},
 	"ci_reconcile_passes":             {RowSecurityWithheld, "a reconcile pass per repository, so a row names a repository", "", "", nil},
