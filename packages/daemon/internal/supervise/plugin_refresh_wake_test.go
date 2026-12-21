@@ -38,6 +38,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -92,6 +93,7 @@ func refreshParkedAt(t *testing.T, rate int, state ClaimState) (*harness, WakeWa
 	h := pacedHarness(t, rate)
 	h.reach(state)
 	h.m.deps.PluginContract = refreshContract
+	h.queueRefreshWork()
 
 	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 
@@ -101,6 +103,39 @@ func refreshParkedAt(t *testing.T, rate int, state ClaimState) (*harness, WakeWa
 			got.State, got.Locator, state)
 	}
 	return h, waiting
+}
+
+func (h *harness) queueRefreshWork() {
+	h.t.Helper()
+	// The task was queued while the shim was disconnected; the following
+	// refresh reaches it before the old process has received it.
+	h.conns.Remove(h.token)
+	h.must(RequestDeliver{Claim: h.token, Task: "work left before refresh"})
+	h.conns.Register(h.token, h.conn)
+}
+
+func TestARefreshWhoseWorkIsNoLongerOwedKeepsTheProcess(t *testing.T) {
+	t.Parallel()
+	h := pacedHarness(t, wakeRate)
+	h.reach(StateReady)
+	kept := h.locator()
+	stands := true
+	h.m.deps.StepStands = func(context.Context, Claim, Delivery) (bool, error) { return stands, nil }
+	h.m.deps.PluginContract = refreshContract
+	h.conns.Remove(h.token)
+	h.must(RequestDeliver{Claim: h.token, ID: "outbox:42", Task: "work the step", Phase: phase.Implementing, Generation: 7})
+	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
+	waiting := h.wantWaitingWake(WakePluginRefresh)
+
+	stands = false
+	h.advance(waiting.At.Sub(h.clock.Now()))
+
+	h.wantState(StateReady)
+	h.wantCalls("Resume", 0)
+	h.wantCalls("Suspend", 0)
+	if got := h.locator(); got != kept {
+		t.Fatalf("the wake replaced %v with %v after its work ended", kept, got)
+	}
 }
 
 // The lane's relaunch waits under the lane's own kind, from the moment it is parked to the line

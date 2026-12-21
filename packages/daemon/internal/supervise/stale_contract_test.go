@@ -64,7 +64,7 @@ func TestAStalePluginBelowTheUpdateContractIsRelaunchedWhenItsTurnEnds(t *testin
 		}
 	})
 
-	t.Run("in a turn, so it is relaunched once that turn ends", func(t *testing.T) {
+	t.Run("the turn is not interrupted or followed by a launch without work", func(t *testing.T) {
 		h := updateHarness(t, PodUpdateContract-1)
 		h.reach(StateReady)
 		h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
@@ -84,19 +84,14 @@ func TestAStalePluginBelowTheUpdateContractIsRelaunchedWhenItsTurnEnds(t *testin
 
 		h.must(StreamTurnEnd{Claim: h.token})
 
-		h.wantState(StateLaunching)
-		h.wantCalls("Resume", 1)
-		if c := h.claim(); c.PluginRelaunchFor != PodUpdateContract {
-			t.Errorf("PluginRelaunchFor after the turn ended = %d, want this daemon's %d", c.PluginRelaunchFor, PodUpdateContract)
-		}
+		h.wantState(StateIdle)
+		h.wantCalls("Resume", 0)
 	})
 }
 
-// The turn the relaunch waited for ends as any turn does, and its own finished task retires
-// before the relaunch rather than being taken back and sent again: the worker did that task, and
-// a relaunch that re-delivered it would have the resumed agent do it twice. The relaunch itself
-// prompts the stale process nothing — it is being replaced in the same decision.
-func TestAStalePluginBelowTheUpdateContractRetiresTheFinishedTaskBeforeItRelaunches(t *testing.T) {
+// The finished turn's task retires; it does not justify a new process after
+// the worker has completed it.
+func TestAStalePluginBelowTheUpdateContractKeepsItsProcessAfterItsTask(t *testing.T) {
 	t.Parallel()
 	h := updateHarness(t, PodUpdateContract-2)
 	h.reach(StateReady)
@@ -108,8 +103,8 @@ func TestAStalePluginBelowTheUpdateContractRetiresTheFinishedTaskBeforeItRelaunc
 
 	h.must(StreamTurnEnd{Claim: h.token})
 
-	h.wantState(StateLaunching)
-	h.wantCalls("Resume", 1)
+	h.wantState(StateIdle)
+	h.wantCalls("Resume", 0)
 	h.wantPrompts(len(sent))
 	if p := h.claim().Pending; p != nil {
 		t.Errorf("pending after the relaunch = %+v, want the finished turn's task retired, not taken back for the new process", p)
@@ -150,20 +145,17 @@ func TestAStalePluginRelaunchThatDecidesNothingStillSendsTheWaitingTask(t *testi
 	t.Parallel()
 	h := updateHarness(t, PodUpdateContract-2)
 	h.reach(StateIdle)
-	// A turn of the agent's own — an Envoy notice, a person's steer — that began before this daemon
-	// started, with the next task queued behind it: what holds that task back here is the turn,
-	// not a round.
+	// A turn of the agent's own holds the next task until the turn ends.
 	h.advance(time.Minute)
 	h.must(StreamTurnStart{Claim: h.token})
 	h.wantState(StateWorking)
 	h.advance(time.Minute)
-	h.m.deps.Started = h.clock.Now()
 	h.m.deps.PluginContract = PodUpdateContract
+	h.must(RequestDeliver{Claim: h.token, Task: "review the pull request"})
 	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 	if h.m.staleRelaunch == nil {
 		t.Fatal("no relaunch is held for the turn")
 	}
-	h.must(RequestDeliver{Claim: h.token, Task: "review the pull request"})
 	sent := len(h.prompts())
 	// The claim's process registers again, at this daemon's own contract, while its turn runs, so
 	// the relaunch the turn's end re-decides has nothing left to do.

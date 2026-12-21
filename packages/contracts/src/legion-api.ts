@@ -935,11 +935,9 @@ const legionHeldOutboxRow = z.object({
  * its own queue that leaves moves it earlier, and a wake that joins and is let out ahead of it
  * moves it later. The kinds are the daemon's three paced lanes: `launch`, a role process it is
  * about to start, the relaunch a task or a registration raises for a claim on another plugin
- * contract among them, and `plugin-refresh`, the stale-plugin lane's relaunch of a process whose
- * plugin speaks another contract than the daemon's, raised for the daemon-managed controller and
- * a claim registered and not yet ready at once and for a claim in a turn at that turn's end
- * (contract 73, entry 20261212205340), both
- * held in the claim's machine and lost with a restart, which raises the wave again through its own
+ * contract among them, and `plugin-refresh`, the stale-plugin lane's relaunch of a claim that
+ * reached ready and still holds work (contract 73, entry 20261212205340). Both
+ * wait in the claim's machine. A restart reads what work the claim still holds through its own
  * paths; and `catch-up`, the notice a start writes to an architect already running in place of a
  * launch, whose outbox row stands held while its place waits in the queue. A launch the daemon
  * holds out of the pacing because its claim's launches failed `launch_failure_limit` times within
@@ -2179,15 +2177,9 @@ const legionPaused = z.object({
  * `withoutWakesWaiting`). A reader that finds it absent has been served that stripped body and
  * learns nothing about which wakes wait; it is never a daemon older than this plugin, whom the
  * boot gate and `legion probe-image` refuse. `claimsToRefresh` is how many claims the stale-plugin
- * lane still has to relaunch onto the daemon's plugin, a number and never null, 0 when the lane has
- * nothing left (contract 73): the daemon-managed controller and a claim on another contract that
- * is registered and not yet ready, each relaunched at once, and the claims on another contract in
- * a turn that began before the daemon started or that carries a confirmed task, each relaunched at
- * that turn's end. An idle or ready claim on another contract is not counted, since the daemon's
- * next task to it relaunches it, and its calls are served until then (entry 20261212205340). It is
- * what `wakesWaiting` cannot say: a relaunch held for a turn's end holds no wake there. A claim
- * registered and not yet ready whose relaunch waits in the pacing is in both, since it stays
- * registered until that launch runs. It is optional for the
+ * lane can act on because they reached ready and hold work (contract 73, entry 20261212205340).
+ * The count can include work not yet in `wakesWaiting`. No count is added for a session just
+ * because its contract differs. It is optional for the
  * same reason `wakesWaiting` is and no other: the route strips it
  * for a caller below 73, read the same way, since a reader before 73 refuses the key when it is 0
  * as surely as when it names a number (`api.stateFor`, `withoutClaimsToRefresh`). A caller that

@@ -287,17 +287,9 @@ type Timer struct {
 	DeliveryID string
 }
 
-// StalePlugin is a re-adopted claim found still speaking a plugin contract this daemon does not,
-// posted by the daemon's pass at boot and again at every orphan sweep (refreshStalePlugins in
-// internal/daemon) for each such claim the lane relaunches without a task: the controller, a
-// claim registered and not yet ready, and a claim in a turn that began before this daemon process
-// started or carries a confirmed task (RelaunchesWithoutATask). The sweep is the one periodic pass
-// that already reads every claim, so a relaunch of a claim it posts that the tree lifecycle or the
-// store refuses — which leaves the claim live, its contract unchanged, and nothing else re-tried —
-// rides that same pass rather than a timer of its own.
-// Trigger says which pass posted it — "boot" or "sweep" — for the log line the relaunch writes; a
-// claim still launching is left to its own registration, which decides the comparison the moment
-// it arrives.
+// StalePlugin tells a claim with work left that its adopted process is on an
+// older plugin contract. Trigger names the boot or sweep that found it.
+// The machine confirms the work is still owed before it replaces the process.
 type StalePlugin struct {
 	Claim   claim.Token
 	Trigger string
@@ -1696,9 +1688,7 @@ func fillTable(t *builder) {
 		unready...)
 	t.ignore(onRestoredResultTimer, "the claim's process was let go, which disarmed the bound with every timer (letGo)", gone...)
 
-	// A re-adopted claim found still speaking another plugin contract, at boot or at a later
-	// sweep, which the lane relaunches without a task (RelaunchesWithoutATask); or one whose turn
-	// ended after the pass posted it, which takes the relaunch that turn's end would have run.
+	// Recheck the work and the plugin contract before replacing the process.
 	t.row(onStalePlugin, "the process speaks another plugin contract: relaunch it onto the current one", refreshStalePlugin,
 		[]ClaimState{StateLaunching, StateFailed}, StateRegistered, StateReady, StateWorking, StateIdle)
 	t.ignore(onStalePlugin, "a claim still launching is left to its registration, which decides it the moment it arrives",
@@ -3973,8 +3963,7 @@ func register(m *Machine, ctx context.Context, ev Event) error {
 // it: one the claim recorded before the daemon held sessions is the claim's, unless another claim
 // recorded it too, when it is held for neither (the claim_sessions migration). It writes the file
 // alone, since the session is the one register recorded with a file at this launch's first
-// registration. A registration whose plugin still differs from the daemon's is relaunched at once
-// and refused the same way register's is (staleRegistration).
+// registration. A retry of an adopted registration is not a replacement request.
 func reregister(m *Machine, ctx context.Context, ev Event) error {
 	r := ev.(RequestRegister)
 	if err := checkSessionNames(r.Session, r.SessionFile, m.paneDataDirs()); err != nil {

@@ -1541,7 +1541,7 @@ func TestTheHeaderRefusesNoCallerAndMovesNoStaleRefusal(t *testing.T) {
 	session := "ses_implementer"
 	current := h.registerContract(boot, session, DaemonAPIVersion(), true)
 	recorded := DaemonAPIVersion() - 1
-	h.makeStale(t, token, session, current.Secret, recorded)
+	h.makeStaleReplacement(t, token, session, current.Secret, recorded)
 	stated := http.Header{pluginContractHeader: []string{strconv.Itoa(ServingFloor)}}
 
 	wantRefusal(t,
@@ -1620,7 +1620,7 @@ func TestTheExemptionsFromTheStaleRefusalStandWithAHeader(t *testing.T) {
 			token, boot := h.launch("LEGION-208", claim.RoleImplementer)
 			session := "ses_implementer"
 			current := h.registerContract(boot, session, DaemonAPIVersion(), relaunchable)
-			h.makeStale(t, token, session, current.Secret, recorded)
+			h.makeStaleReplacement(t, token, session, current.Secret, recorded)
 			if tc.seed != nil {
 				tc.seed(t, h, token)
 			}

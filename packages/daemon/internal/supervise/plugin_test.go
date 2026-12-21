@@ -23,16 +23,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// A post that reaches a claim registered or later and out of a turn, on a plugin contract the
-// daemon does not speak — the controller's, or a claim whose turn ended after the pass posted it —
-// relaunches it at once, charged nothing: the process did nothing wrong, it simply predates this
-// daemon's plugin. The relaunch resumes the recorded session, since every one of these states has
-// already registered one, at the next generation. A claim in a turn is the one state this is not
-// true of — its relaunch waits for that turn
-// (TestAStalePluginBelowTheUpdateContractIsRelaunchedWhenItsTurnEnds) — so it is not in this list.
-// The fake refuses a Resume over a process nothing stopped, as the tmux runtime does once its stop
-// grace is spent (fake.Runtime.RefuseRunningPrevious), so the relaunch's one resume comes up only
-// because the relaunch stopped the stale process first.
+// A stale process with work can resume the recorded session without charging
+// a launch failure. The old process must stop before the new one starts.
 func TestAStalePluginRelaunchesTheClaimChargingNothing(t *testing.T) {
 	t.Parallel()
 	for _, state := range []ClaimState{StateRegistered, StateReady, StateIdle} {
@@ -42,9 +34,15 @@ func TestAStalePluginRelaunchesTheClaimChargingNothing(t *testing.T) {
 			stale := h.locator()
 			h.m.deps.PluginContract = 25
 			h.rt.RefuseRunningPrevious = true
+			h.queueRefreshWork()
 
 			if err := h.handle(StalePlugin{Claim: h.token}); err != nil {
 				t.Fatalf("StalePlugin while %s = %v, want nil", state, err)
+			}
+			if state == StateRegistered {
+				h.wantState(state)
+				h.wantCalls("Resume", 0)
+				return
 			}
 
 			h.wantState(StateLaunching)
@@ -73,6 +71,7 @@ func TestAStalePluginAlreadyCurrentDoesNothing(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
+	h.queueRefreshWork()
 	// m.deps.PluginContract stays at the harness default, which register() above already recorded
 	// for the claim: it is current from the start.
 
@@ -86,14 +85,9 @@ func TestAStalePluginAlreadyCurrentDoesNothing(t *testing.T) {
 	h.wantCalls("Spawn", 1)
 }
 
-// The project controller's process found stale mid-turn is replaced mid-turn: that turn used
-// whatever plugin it was running, and the relaunch ends it. The task goes back to waiting first
-// (interrupted), charged nothing, and the agent resumes from its last saved turn once the
-// relaunch registers. A workflow role's turn is waited out instead, because what it would lose is
-// work it has not pushed; the controller works no checkout and has nothing to push, and a round
-// it could answer does not exist for it, so waiting would only leave it on a plugin whose
-// `legion` tool this daemon does not speak.
-func TestAStaleControllerPluginMidTurnInterruptsTheTaskChargingNothing(t *testing.T) {
+// A release does not interrupt a controller's turn or replace the process
+// after the turn completes its only task.
+func TestAReleaseDoesNotInterruptTheControllersTaskTurn(t *testing.T) {
 	t.Parallel()
 	h := newBareHarness(t)
 	c := controllerClaim()
@@ -112,11 +106,15 @@ func TestAStaleControllerPluginMidTurnInterruptsTheTaskChargingNothing(t *testin
 		t.Fatalf("StalePlugin mid-turn = %v, want nil", err)
 	}
 
-	h.wantState(StateLaunching)
-	h.wantBudgets(Budgets{})
-	if p := h.pending(); !p.Interrupted || p.ID != sent || !p.ConfirmedAt.IsZero() {
-		t.Fatalf("pending after the stale-plugin relaunch = %+v, want the task %s taken back, unconfirmed and interrupted", p, sent)
+	h.wantState(StateWorking)
+	h.wantCalls("Resume", 0)
+	if p := h.pending(); p.Interrupted || p.ID != sent || p.ConfirmedAt.IsZero() {
+		t.Fatalf("pending after release = %+v, want task %s still in its original turn", p, sent)
 	}
+	h.must(StreamTurnEnd{Claim: h.token})
+	h.wantState(StateIdle)
+	h.wantCalls("Resume", 0)
+	h.wantBudgets(Budgets{})
 }
 
 // A held suspension — the workflow asked to suspend a working claim, and the machine is waiting
@@ -177,22 +175,14 @@ func (s *refusableCheckLaunchStore) CheckLaunch(ctx context.Context, c Claim) er
 	return s.memStore.CheckLaunch(ctx, c)
 }
 
-// A relaunch the launch path refuses (a reserved tree cleanup, the same refusal
-// relaunchAfterFailure already pays for before its charge) leaves a stale claim exactly as it
-// found it: refreshPlugin's own checkLaunch runs before the Warn, the PluginRelaunchFor mark, and
-// the turn's interruption, so the refused attempt changes nothing. The claim here is in a task's
-// turn, so the refusal is met where the relaunch now runs — at the turn's end, the refused attempt
-// leaving the claim idle on the stale contract — and the post that found it mid-turn refuses
-// nothing, because it only records that the relaunch waits. Once the refusal clears, the claim's
-// next task relaunches it for real (sendPending, StaleTask). The claim is restored with its turn's
-// result recorded (Delivery.Ran), so that end retires the task and runs the held relaunch: a
-// restored confirmation with no recorded result would hold both for that result first.
+// If tree cleanup refuses a refresh at the end of a turn, the claim keeps
+// the work waiting behind the turn. A later sweep can use that same work.
 func TestAStalePluginRefusedByTheLaunchPathChangesNothing(t *testing.T) {
 	t.Parallel()
 	h := newBareHarness(t)
 	c := fixture(StateWorking)
 	c.PluginContract = 1
-	c.Pending.Ran = true
+	c.Pending = &Delivery{ID: "outbox:42", Task: "continue the plan", QueuedAt: epoch}
 	c.LastTurnStart = epoch
 	if err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
@@ -210,8 +200,8 @@ func TestAStalePluginRefusedByTheLaunchPathChangesNothing(t *testing.T) {
 		t.Fatalf("StalePlugin while the turn runs = %v, want nil: the relaunch waits for the turn", err)
 	}
 	h.wantState(StateWorking)
-	if p := h.pending(); p.Interrupted || p.ConfirmedAt.IsZero() {
-		t.Fatalf("pending while the turn runs = %+v, want the confirmed delivery untouched", p)
+	if p := h.pending(); p.Interrupted || p.ID != "outbox:42" {
+		t.Fatalf("pending while the turn runs = %+v, want the queued delivery untouched", p)
 	}
 	h.wantCalls("Resume", 0)
 
@@ -228,17 +218,14 @@ func TestAStalePluginRefusedByTheLaunchPathChangesNothing(t *testing.T) {
 	}
 
 	store.refuse = false
-	h.conns.Register(h.token, h.conn)
-	if err := h.handle(RequestDeliver{Claim: h.token, Task: "review the pull request", ID: "outbox:42", Row: 42, Generation: 7}); err != nil {
-		t.Fatalf("a task once the refusal clears = %v, want nil", err)
-	}
+	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 	h.wantState(StateLaunching)
 	if claim := h.claim(); claim.PluginRelaunchFor != 24 || claim.Generation != 4 {
 		t.Fatalf("claim after the task's relaunch = %+v, want PluginRelaunchFor 24 at generation 4", claim)
 	}
 	h.wantCalls("Resume", 1)
-	if lines := h.logs.lines("relaunching it onto the current plugin", "trigger=task"); len(lines) != 1 {
-		t.Fatalf("logged %v, want exactly one relaunching line, the task's, once the refusal clears", lines)
+	if lines := h.logs.lines("relaunching it onto the current plugin", "trigger=sweep"); len(lines) != 1 {
+		t.Fatalf("logged %v, want exactly one refresh after the refusal clears", lines)
 	}
 }
 

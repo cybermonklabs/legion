@@ -183,15 +183,14 @@ var contractComparisonRows = []contractComparisonRow{
 	{row: "The kept pod's plugin install", declares: []declarationSite{
 		{"internal/runtime/sandbox/plugins.go", "pluginCheckScript"},
 	}},
-	// The 409 STALE_PLUGIN_CONTRACT is written where RelaunchReplacesStalePlugin says a relaunch
-	// replaces the claim's process (internal/api's staleClaim and staleController), and compares
-	// nothing of its own.
+	// An adopted process keeps its contract unless a replacement has been committed.
 	{row: "Stale claims", compares: []comparisonSite{
 		comparedIn("internal/supervise/plugin.go", "RelaunchReplacesStalePlugin", "c.PluginContract == daemonContract"),
 		comparedIn("internal/supervise/plugin.go", "Machine.refreshPlugin", "m.claim.PluginContract == m.deps.PluginContract"),
 		comparedIn("internal/supervise/plugin.go", "Machine.refreshOverturned", "m.claim.PluginContract == m.deps.PluginContract"),
 		comparedIn("internal/supervise/plugin.go", "Machine.staleRegistration", "got == m.deps.PluginContract"),
 		comparedIn("internal/supervise/plugin.go", "Machine.staleRegistration", "m.claim.PluginRelaunchFor == m.deps.PluginContract"),
+		comparedIn("internal/api/claims.go", "server.staleClaim", "c.PluginRelaunchFor != DaemonAPIVersion()"),
 		comparedIn("internal/daemon/daemon_reconciliation.go", "staleForTheLane", "c.PluginContract == api.DaemonAPIVersion()"),
 		// A launch installs the current pair for a registered claim on another plugin, and for the
 		// fresh agent that replaces a resume the runtime refused for an unknown --resume-in-cwd.
@@ -200,12 +199,14 @@ var contractComparisonRows = []contractComparisonRow{
 		// the ordinary issue workspace when its own shim answers clean.
 		comparedIn("internal/runtime/sandbox/sandbox.go", "Runtime.claimWorkspaceWork", "held.PluginContract == r.contracts.Daemon"),
 	}, declares: []declarationSite{
-		{"internal/supervise/machine.go", "RelaunchesWithoutATask"},
+		{"internal/supervise/plugin.go", "Claim.PluginRefreshWanted"},
 		{"internal/daemon/daemon_reconciliation.go", "supervision.refreshStalePlugins"},
 	}},
 	{row: "A current registration", compares: []comparisonSite{
 		comparedIn("internal/supervise/table.go", "register", "r.PluginContract == m.deps.PluginContract"),
 		comparedIn("internal/supervise/table.go", "reregister", "r.PluginContract == m.deps.PluginContract"),
+		comparedIn("internal/supervise/table.go", "reregister", "r.PluginContract != m.deps.PluginContract"),
+		comparedIn("internal/supervise/table.go", "reregister", "m.claim.PluginRelaunchFor != m.deps.PluginContract"),
 	}},
 	// The secret's refusal says whether the request named a contract at all, which is its second
 	// comparison.

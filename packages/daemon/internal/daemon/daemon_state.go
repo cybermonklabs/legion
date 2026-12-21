@@ -404,7 +404,7 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 	if s.noPluginInstall != nil {
 		noInstall = func(ctx context.Context, c supervise.Claim) (bool, error) { return s.noPluginInstall(ctx, tx, c) }
 	}
-	if state.ClaimsToRefresh, err = claimsToRefresh(ctx, claims, noInstall, s.started); err != nil {
+	if state.ClaimsToRefresh, err = claimsToRefresh(ctx, claims, noInstall); err != nil {
 		return api.State{}, nil, fmt.Errorf("count the claims the stale-plugin lane has left to refresh: %w", err)
 	}
 	// The project's pause, read through tx as every other durable fact here (api.PauseStateTx):

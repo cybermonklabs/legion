@@ -640,6 +640,14 @@ func (h *harness) registerContract(bootToken, session string, contract int, rela
 // claim is written to the store directly and the machine rebuilt from it (testSupervisor.restart),
 // as a daemon restart re-adopting a claim recorded this way would.
 func (h *harness) makeStale(t *testing.T, token claim.Token, session, secret string, contract int) {
+	h.seedStaleClaim(t, token, session, secret, contract, 0)
+}
+
+func (h *harness) makeStaleReplacement(t *testing.T, token claim.Token, session, secret string, contract int) {
+	h.seedStaleClaim(t, token, session, secret, contract, DaemonAPIVersion())
+}
+
+func (h *harness) seedStaleClaim(t *testing.T, token claim.Token, session, secret string, contract, refreshFor int) {
 	t.Helper()
 	machine, ok := h.supervisor.Machine(token)
 	if !ok {
@@ -649,6 +657,7 @@ func (h *harness) makeStale(t *testing.T, token claim.Token, session, secret str
 	c.Session = session
 	c.CapabilityHash = secretHash(secret)
 	c.PluginContract = contract
+	c.PluginRelaunchFor = refreshFor
 	if err := h.store.PutClaim(context.Background(), c); err != nil {
 		t.Fatalf("seed a stale claim for %s: %v", token, err)
 	}

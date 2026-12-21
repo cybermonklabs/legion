@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -32,6 +33,9 @@ func TestAReleaseDoesNotRelaunchAControllerOrWorkerWithoutWork(t *testing.T) {
 	controllerClaim := liveClaim(1, controller, old)
 	controllerClaim.Token, controllerClaim.Project, controllerClaim.Role = controller, project, claim.RoleController
 	controllerClaim.State = supervise.StateIdle
+	// An independent role-profile migration must not replace the process in a
+	// proof about changes to the plugin contract alone.
+	controllerClaim.LaunchProfile = runtime.RebuiltRoleProfile
 	if err := openOutboxStore(t, pool).PutClaim(t.Context(), controllerClaim); err != nil {
 		t.Fatalf("seed the adopted controller: %v", err)
 	}

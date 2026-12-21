@@ -82,9 +82,7 @@ func (s *supervision) endPluginRounds(claims []supervise.Claim) {
 	}
 }
 
-// refreshStalePlugins posts only relaunches owed without a task: the managed controller,
-// registered claims that cannot yet take a task, and turns that predate the daemon or carry a
-// confirmed task. A ready or idle stale role moves with its next task instead.
+// refreshStalePlugins posts only for an adopted stale claim that holds work.
 //
 // Use the machine's published claim because its state may have changed during the sweep.
 // Without replacement plugins, the boot still reports stale claims it cannot move.
@@ -184,17 +182,14 @@ func staleForTheLane(ctx context.Context, c supervise.Claim, noPluginInstall fun
 	return supervise.InstallsPlugin(ctx, c, noPluginInstall)
 }
 
-// claimsToRefresh counts the stale claims that would move without a task: the managed controller,
-// registered claims not yet ready, and turns that predate started or carry a confirmed task.
-// It uses the same cutoff as the pass. A turn the pass waits out may have no parked wake, and
-// a registered claim can count here and in wakesWaiting. Count the same work in degraded mode
-// even if no replacement can run.
+// claimsToRefresh counts ready stale claims that hold work, including work not
+// yet in the wake queue and work a degraded daemon cannot start.
 //
 // A claim whose read of the plan fails is the error, and no count: State runs inside its
 // snapshot's transaction, which a failure of the server has already ended, so the read ends there
 // with the error that ended it rather than at the next read of the snapshot, which would fail on
 // the aborted transaction and hide the cause.
-func claimsToRefresh(ctx context.Context, claims []supervise.Claim, noPluginInstall func(context.Context, supervise.Claim) (bool, error), started time.Time) (int, error) {
+func claimsToRefresh(ctx context.Context, claims []supervise.Claim, noPluginInstall func(context.Context, supervise.Claim) (bool, error)) (int, error) {
 	left := 0
 	for _, c := range claims {
 		if !c.PluginRefreshWanted() {

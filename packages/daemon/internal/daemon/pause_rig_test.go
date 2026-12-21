@@ -332,18 +332,15 @@ func TestARestartLogsEachHeldCatchUpItRestoresAndItsWakeLineNamesTheRow(t *testi
 // process says no hello to the booted daemon: the relaunch replaces that process, so the task
 // raises it with no connection to it. Until the task, the daemon serves that process's calls: its
 // activity report, which names a subagent running, so the relaunch's record tells the subagent's
-// end (supervise's recordEnd), its question of what it owes and its turn's outcome. A second idle
-// session on an older plugin whose process registers again is relaunched at once instead, and its
-// registration is refused with the sentence internal/api's golden pins. Driven on the pause rig,
-// whose daemon runs under `runtime: kubernetes`, where a launch of a claim on another contract
-// installs the pair its configuration names; the rig's controller launch takes no turn of the
-// pacing, and a burst of two lets the registration's relaunch and the task's out where each is
-// raised.
+// end (supervise's recordEnd), its question of what it owes and its turn's outcome.
+// A second session can retry its adopted registration without a replacement.
+// An explicit stop and retry then starts a new launch of that session whose
+// first stale registration is refused with the existing 409 sentence.
 func TestATaskRelaunchesAnIdleStaleSessionWithTheRecordAndTheTaskInOnePrompt(t *testing.T) {
 	t.Parallel()
 	r := newPauseDaemonRig(t, func(cfg *config.Config) {
 		cfg.Runtime.Kubernetes.Plugins = &config.PluginsConfig{PiLegion: "9.7.0", PiEnvoy: "9.6.1"}
-		cfg.WorkerWakeBurst = 2
+		cfg.WorkerWakeBurst = 3
 	})
 	issue := r.issue(1)
 	idle := r.running(issue, claim.RoleImplementer, supervise.StateIdle)
@@ -390,12 +387,41 @@ func TestATaskRelaunchesAnIdleStaleSessionWithTheRecordAndTheTaskInOnePrompt(t *
 		BootToken: pauseRigBootToken(registering.Token), SessionID: registering.Session, OmpSessionFile: registering.SessionFile,
 		AgentID: "agent", PluginContract: registering.PluginContract,
 	}, false)
-	wantStaleRegistration(t, status, body, registering.PluginContract)
-	testwait.Eventually(t, "the registration's relaunch of the second idle session", func() bool {
+	if status != http.StatusOK {
+		t.Fatalf("retry of the adopted session's registration = %d; body %s", status, body)
+	}
+	if kept := r.claim(registering.Token); kept.Generation != registering.Generation || kept.Locator == nil ||
+		kept.Locator.Incarnation != registering.Locator.Incarnation || len(r.rt.launchesOf(registering.Token)) != 0 {
+		t.Fatalf("registration retry replaced an adopted process: %+v", kept)
+	}
+
+	route := "/legion/v1/operator/claims/" + string(registering.Token)
+	for _, op := range []string{"stop", "retry"} {
+		if status, body := r.d.request(http.MethodPost, route+"/"+op, nil, true); status != http.StatusOK && status != http.StatusAccepted {
+			t.Fatalf("%s the second session = %d; body %s", op, status, body)
+		}
+		if op == "stop" {
+			testwait.Eventually(t, "the adopted process to stop before the explicit retry", func() bool {
+				return r.claim(registering.Token).Locator == nil
+			})
+		}
+	}
+	testwait.Eventually(t, "the explicit retry's new launch", func() bool {
 		return len(r.rt.launchesOf(registering.Token)) == 1
 	})
+	retry := lastLaunch(t, r.rt.Runtime, registering.Token)
+	r.dialShim(retry.BootToken)
+	r.awaitState(registering.Token, supervise.StateShimConnected, "the explicitly retried process's shim said hello")
+	status, body = r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
+		BootToken: retry.BootToken, SessionID: registering.Session, OmpSessionFile: registering.SessionFile,
+		AgentID: "agent", PluginContract: registering.PluginContract,
+	}, false)
+	wantStaleRegistration(t, status, body, registering.PluginContract)
+	testwait.Eventually(t, "the registration's replacement of the explicitly retried launch", func() bool {
+		return len(r.rt.launchesOf(registering.Token)) == 2
+	})
 	if lines := r.linesOf(relaunched, registering.Token); len(lines) != 1 || lines[0]["trigger"] != "registration" {
-		t.Fatalf("the relaunch lines of the second session are %v, want the one its registration raised", lines)
+		t.Fatalf("the second session's refreshes = %v, want only the one its new launch's registration raised", lines)
 	}
 	if launched := r.rt.launchesOf(idle.Token); len(launched) != 0 {
 		t.Fatalf("the idle session was launched %+v before its task, want nothing", launched)

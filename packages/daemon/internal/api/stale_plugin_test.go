@@ -106,7 +106,7 @@ func TestAClaimWhoseLaunchInstallsNoPluginIsServedOnItsOldContract(t *testing.T)
 			token, boot := h.launch(tc.issue, tc.role)
 			session := "ses_" + string(tc.role)
 			current := h.registerContract(boot, session, DaemonAPIVersion(), true)
-			h.makeStale(t, token, session, current.Secret, stale)
+			h.makeStaleReplacement(t, token, session, current.Secret, stale)
 			if c := h.stored(token); c.UpdateRound != "" {
 				t.Fatalf("%s is in round %q: this case proves nothing, since an open round serves a stale claim already", tc.role, c.UpdateRound)
 			}
@@ -138,18 +138,15 @@ func TestAClaimWhoseLaunchInstallsNoPluginIsServedOnItsOldContract(t *testing.T)
 	}
 }
 
-// A claim registered and not yet ready whose recorded contract is not this daemon's is refused on
-// ready and on the grants route's claim form, naming both contracts, once the route has decoded
-// its caller; each refusal logs a Warn naming the route, the claim, and both contracts. A stale
-// claim that is ready, idle or working is served instead
-// (TestAnIdleStaleSessionsCallsAreServedAndItsRegistrationIsRelaunched).
+// A replacement launch that still registers an old plugin is refused on
+// ready and grants, naming the stale and current contracts.
 func TestStaleClaimIsRefusedOnReadyAndGrantsAndLogsAWarn(t *testing.T) {
 	h, logs := newStaleHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
 	session := "ses_implementer"
 	current := h.registerContract(boot, session, DaemonAPIVersion(), true)
 	stale := DaemonAPIVersion() - 1
-	h.makeStale(t, token, session, current.Secret, stale)
+	h.makeStaleReplacement(t, token, session, current.Secret, stale)
 	sentence := claim.StalePluginContract(stale, DaemonAPIVersion()).Message
 
 	wantRefusal(t,
@@ -188,7 +185,7 @@ func TestStaleClaimIsRefusedOnHandoffComplete(t *testing.T) {
 	implementer := newRegisteredClaim(t, h, "LEGION-208", claim.RoleImplementer)
 	grantID := implementer.grant(t)
 	stale := DaemonAPIVersion() - 1
-	h.makeStale(t, implementer.token, implementer.session, implementer.secret, stale)
+	h.makeStaleReplacement(t, implementer.token, implementer.session, implementer.secret, stale)
 
 	recorder := h.complete(HandoffCompleteRequest{GrantID: grantID, Summary: "implemented", Commit: "aabbcc"})
 	refusedSaying(t, recorder, http.StatusConflict, "STALE_PLUGIN_CONTRACT", claim.StalePluginContract(stale, DaemonAPIVersion()).Message)
@@ -252,7 +249,7 @@ func TestStaleClaimInATurnIsServedWhileItsRelaunchIsHeld(t *testing.T) {
 			// the grants route refuses it once it has gone stale.
 			grantID := tester.grant(t)
 			written := tester.report("test", 1)
-			h.makeStale(t, tester.token, tester.session, tester.secret, stale)
+			h.makeStaleReplacement(t, tester.token, tester.session, tester.secret, stale)
 			c := h.stored(tester.token)
 			if c.UpdateRound != "" {
 				t.Fatalf("the claim is in round %q: this case proves nothing, since an open round serves a stale claim already", c.UpdateRound)
@@ -314,7 +311,23 @@ func wantStaleRegistration(t *testing.T, answer *httptest.ResponseRecorder, plug
 	}
 	sentence := strings.NewReplacer(strconv.Itoa(DaemonAPIVersion()), "{daemon}", strconv.Itoa(plugin), "{plugin}").Replace(body["error"])
 	testgolden.CheckText(t, staleRegistrationGolden, []byte(sentence+"\n"), *updateGolden,
-		"go test ./internal/api/ -run '^TestAnIdleStaleSessionsCallsAreServedAndItsRegistrationIsRelaunched$' -update")
+		"go test ./internal/api/ -run '^TestANewLaunchRefusesItsFirstStaleRegistrationAndRelaunches$' -update")
+}
+
+func TestANewLaunchRefusesItsFirstStaleRegistrationAndRelaunches(t *testing.T) {
+	h := newHarness(t)
+	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
+	generation := h.stored(token).Generation
+	old := DaemonAPIVersion() - 1
+	answer := h.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
+		BootToken: boot, SessionID: "ses_stale_launch", OmpSessionFile: "/sessions/stale-launch.jsonl",
+		AgentID: "agent-stale-launch", PluginContract: old,
+	}, nil)
+	wantStaleRegistration(t, answer, old)
+	testwait.Eventually(t, "replacement for the launch whose registration was refused", func() bool {
+		next := h.stored(token)
+		return next.State == supervise.StateLaunching && next.Generation == generation+1
+	})
 }
 
 // idleStale is a worker as a boot on a new contract finds it between two tasks: registered on
@@ -351,9 +364,9 @@ func newIdleStale(t *testing.T, h *harness, issue string, role claim.Role) idleS
 // current claim's is, by the round it names (supervise.ErrForeignUpdateRound), and an undecodable
 // body gets the 400 naming its field that a current claim's gets.
 //
-// The registration alone is not served: a process that registers on an older contract is
-// relaunched onto the current plugin at once, and refused 409 with the sentence the golden pins.
-func TestAnIdleStaleSessionsCallsAreServedAndItsRegistrationIsRelaunched(t *testing.T) {
+// The same process can retry its registration without making the daemon
+// replace it. A new launch's stale registration has separate refusal coverage.
+func TestAnIdleStaleSessionsCallsAndRegistrationRetryAreServed(t *testing.T) {
 	handoffHarness := func(t *testing.T) *harness {
 		h, _ := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 		return h
@@ -448,11 +461,13 @@ func TestAnIdleStaleSessionsCallsAreServedAndItsRegistrationIsRelaunched(t *test
 			},
 			want: func(t *testing.T, h *harness, c idleStale, answer *httptest.ResponseRecorder) {
 				t.Helper()
-				wantStaleRegistration(t, answer, c.contract)
-				testwait.Eventually(t, "the stale registration's relaunch after the refusal", func() bool {
-					relaunched := h.stored(c.token)
-					return relaunched.State == supervise.StateLaunching && relaunched.Generation == c.generation+1
-				})
+				if answer.Code != http.StatusOK {
+					t.Fatalf("registration retry = %d %s, want 200 from the adopted process", answer.Code, answer.Body)
+				}
+				adopted := h.stored(c.token)
+				if adopted.State != supervise.StateIdle || adopted.Generation != c.generation || adopted.PluginContract != c.contract {
+					t.Fatalf("registration retry moved the adopted process: %+v", adopted)
+				}
 			}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -496,7 +511,7 @@ func TestUndecodableGrantsBodyRefusesAStaleClaimButNamesTheFieldForACurrentOne(t
 	staleSession := "ses_stale"
 	staleCurrent := h.registerContract(staleBoot, staleSession, DaemonAPIVersion(), true)
 	stale := DaemonAPIVersion() - 1
-	h.makeStale(t, staleToken, staleSession, staleCurrent.Secret, stale)
+	h.makeStaleReplacement(t, staleToken, staleSession, staleCurrent.Secret, stale)
 	staleRecorder := h.request(http.MethodPost, "/legion/v1/grants", body(staleSession, staleCurrent.Secret), nil)
 	refused(t, staleRecorder, http.StatusConflict, "STALE_PLUGIN_CONTRACT")
 
@@ -534,7 +549,7 @@ func TestUndecodableReadyBodyRefusesAStaleClaimButNamesTheFieldForACurrentOne(t 
 	staleSession := "ses_stale_ready"
 	staleCurrent := h.registerContract(staleBoot, staleSession, DaemonAPIVersion(), true)
 	stale := DaemonAPIVersion() - 1
-	h.makeStale(t, staleToken, staleSession, staleCurrent.Secret, stale)
+	h.makeStaleReplacement(t, staleToken, staleSession, staleCurrent.Secret, stale)
 	staleRecorder := h.request(http.MethodPost, "/legion/v1/claims/ready", withClaim(staleToken, staleSession, staleCurrent.Secret), nil)
 	wantRefusal(t, staleRecorder, http.StatusConflict, claim.StalePluginContract(stale, DaemonAPIVersion()).Message)
 
@@ -563,7 +578,7 @@ func TestUndecodableHandoffCompleteBodyRefusesAStaleClaimButNamesTheFieldForACur
 	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
 	stale := newRegisteredClaim(t, h, "LEGION-208", claim.RoleImplementer)
 	staleGrant := stale.grant(t)
-	h.makeStale(t, stale.token, stale.session, stale.secret, DaemonAPIVersion()-1)
+	h.makeStaleReplacement(t, stale.token, stale.session, stale.secret, DaemonAPIVersion()-1)
 	staleBody := fmt.Sprintf(`{"grantId":%q,"summary":"implemented","commit":"aabbcc","push":true}`, staleGrant)
 
 	staleRecorder := h.request(http.MethodPost, "/legion/v1/handoff/complete", staleBody, nil)
@@ -591,7 +606,7 @@ func TestNulHandoffCompleteBodyRefusesAStaleClaimButNamesTheStringForACurrentOne
 	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
 	stale := newRegisteredClaim(t, h, "LEGION-208", claim.RoleImplementer)
 	staleGrant := stale.grant(t)
-	h.makeStale(t, stale.token, stale.session, stale.secret, DaemonAPIVersion()-1)
+	h.makeStaleReplacement(t, stale.token, stale.session, stale.secret, DaemonAPIVersion()-1)
 	refused(t, h.complete(HandoffCompleteRequest{GrantID: staleGrant, Summary: "implemented" + nulText, Commit: "aabbcc"}),
 		http.StatusConflict, "STALE_PLUGIN_CONTRACT")
 
@@ -655,7 +670,7 @@ func TestStateRouteUntouchedForAStaleClaim(t *testing.T) {
 	h, _ := newStaleHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
 	current := h.registerContract(boot, "ses_implementer", DaemonAPIVersion(), true)
-	h.makeStale(t, token, "ses_implementer", current.Secret, DaemonAPIVersion()-1)
+	h.makeStaleReplacement(t, token, "ses_implementer", current.Secret, DaemonAPIVersion()-1)
 	if c := h.stored(token); c.PluginContract == DaemonAPIVersion() || !supervise.HoldsCapability(c.State) {
 		t.Fatalf("%s is at contract %d in %s: this case proves nothing unless the claim is stale and holds its capability", token, c.PluginContract, c.State)
 	}
@@ -680,7 +695,7 @@ func TestUnrelaunchableDaemonRefusesNoCallForAStaleClaim(t *testing.T) {
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
 	session := "ses_implementer"
 	current := h.registerContract(boot, session, DaemonAPIVersion(), false)
-	h.makeStale(t, token, session, current.Secret, DaemonAPIVersion()-1)
+	h.makeStaleReplacement(t, token, session, current.Secret, DaemonAPIVersion()-1)
 
 	recorder := h.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
 		ClaimToken: token, SessionID: session, Secret: current.Secret, Generation: current.Generation,

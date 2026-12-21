@@ -66,33 +66,8 @@ func refreshCountState(t *testing.T, cfg config.Config, st *store.Store, view *s
 	return state
 }
 
-// `GET /legion/v1/state` says how many claims the stale-plugin lane still has to relaunch onto
-// this daemon's plugin, and the set it counts is the one the lane's own pass posts
-// (refreshStalePlugins, claimsToRefresh): a stale claim — a recorded session, a process that holds
-// a capability, a recorded contract that is not this daemon's, no pod update round and a launch
-// that installs a plugin — that the lane relaunches without a task. That is the project
-// controller, a claim registered and not yet ready, whose plugin is refused its ready and has no
-// task to wait for, and a claim in a turn that began before this daemon process started or that
-// carries a confirmed task (supervise.RelaunchesWithoutATask).
-//
-// Each claim the count leaves out is here for a reason of its own, because the lane leaves it
-// out for a reason of its own: an idle or ready claim moves to the current plugin when its next
-// task relaunches it, so the lane has no relaunch of it to do; a turn begun after the start with
-// no confirmed task runs on the old plugin and leaves the claim idle on it. The rest are each in a
-// turn begun before the start, so the one reason named is the one that leaves it out: a claim
-// already at this contract has nothing to refresh; a suspended one has no process to replace, and
-// the one its next launch starts speaks this contract by itself; a claim in a pod round is passed
-// over by the pass, which leaves it to the replacement that round is carrying; a claim whose
-// launch installs no plugin can never be refreshed by a relaunch at all; and a claim with no
-// recorded session has no process the lane could read a contract from.
-//
-// A claim in a plugin round is counted, because the pass posts it: the boot's own de-round pass
-// has taken such a claim out of that round a moment before, and one machine's inbox is FIFO, so
-// the relaunch is the lane's work and a count that left it out would hide that work at the one
-// boot it exists to be read over (endPluginRounds, staleForTheLane).
-//
-// The count is read a second time with every claim brought onto this contract, because 0 is the
-// answer an operator reads a drained wave by and a count that can only rise says nothing.
+// The state counts the same stale claims the sweep can post, including work
+// not yet in the wake queue. A stale contract without work does not count.
 func TestTheStateCountsTheClaimsTheStalePluginLaneHasLeftToRefresh(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -124,25 +99,29 @@ func TestTheStateCountsTheClaimsTheStalePluginLaneHasLeftToRefresh(t *testing.T)
 	seeds := []seeded{
 		{issue: cfg.Project + "-1", role: claim.RoleImplementer, state: supervise.StateIdle},
 		{issue: cfg.Project + "-2", role: claim.RoleImplementer, state: supervise.StateReady},
-		{issue: cfg.Project + "-3", role: claim.RoleImplementer, state: supervise.StateWorking, counted: true, shape: inTurn(before)},
-		{issue: cfg.Project + "-4", role: claim.RoleImplementer, state: supervise.StateRegistered, counted: true},
+		{issue: cfg.Project + "-3", role: claim.RoleImplementer, state: supervise.StateWorking, shape: inTurn(before)},
+		{issue: cfg.Project + "-4", role: claim.RoleImplementer, state: supervise.StateRegistered, shape: confirmed},
 		{issue: cfg.Project + "-5", role: claim.RoleImplementer, state: supervise.StateWorking,
-			shape: and(inTurn(before), func(c *supervise.Claim) { c.PluginContract = api.DaemonAPIVersion() })},
-		{issue: cfg.Project + "-6", role: claim.RoleImplementer, state: supervise.StateSuspended, shape: inTurn(before)},
+			shape: and(inTurn(before), confirmed, func(c *supervise.Claim) { c.PluginContract = api.DaemonAPIVersion() })},
+		{issue: cfg.Project + "-6", role: claim.RoleImplementer, state: supervise.StateSuspended, shape: and(inTurn(before), confirmed)},
 		{issue: cfg.Project + "-7", role: claim.RoleImplementer, state: supervise.StateWorking, counted: true,
-			shape: and(inTurn(before), func(c *supervise.Claim) {
+			shape: and(inTurn(before), confirmed, func(c *supervise.Claim) {
 				c.UpdateRound = supervise.PluginRoundPrefix + strconv.Itoa(api.DaemonAPIVersion())
 			})},
 		{issue: cfg.Project + "-8", role: claim.RoleImplementer, state: supervise.StateWorking,
-			shape: and(inTurn(before), func(c *supervise.Claim) {
+			shape: and(inTurn(before), confirmed, func(c *supervise.Claim) {
 				c.UpdateRound = supervise.PodRound("6f1c0c2a-1d1e-4a44-9d2c-0b7c1f3a9e55")
 			})},
-		{issue: cfg.Project + "-9", role: claim.RoleReviewer, state: supervise.StateWorking, shape: inTurn(before)},
+		{issue: cfg.Project + "-9", role: claim.RoleReviewer, state: supervise.StateWorking, shape: and(inTurn(before), confirmed)},
 		{issue: cfg.Project + "-10", role: claim.RoleImplementer, state: supervise.StateWorking,
-			shape: and(inTurn(before), func(c *supervise.Claim) { c.Session = "" })},
+			shape: and(inTurn(before), confirmed, func(c *supervise.Claim) { c.Session = "" })},
 		{issue: cfg.Project + "-11", role: claim.RoleImplementer, state: supervise.StateWorking, shape: inTurn(after)},
 		{issue: cfg.Project + "-12", role: claim.RoleImplementer, state: supervise.StateWorking, counted: true,
 			shape: and(inTurn(after), confirmed)},
+		{issue: cfg.Project + "-13", role: claim.RoleImplementer, state: supervise.StateIdle, counted: true,
+			shape: func(c *supervise.Claim) {
+				c.Pending = &supervise.Delivery{ID: "outbox:13", Task: "review the result", Generation: c.Generation, QueuedAt: before}
+			}},
 	}
 
 	run := previousRun{}
@@ -159,8 +138,7 @@ func TestTheStateCountsTheClaimsTheStalePluginLaneHasLeftToRefresh(t *testing.T)
 			want++
 		}
 	}
-	// The project controller, idle: the lane relaunches it at once in every state that holds a
-	// process, so it is counted with no turn at all.
+	// A controller with no pending work is not counted either.
 	project, err := claim.ProjectToken(cfg.Project)
 	if err != nil {
 		t.Fatal(err)
@@ -169,7 +147,6 @@ func TestTheStateCountsTheClaimsTheStalePluginLaneHasLeftToRefresh(t *testing.T)
 		Token: claim.ControllerToken(project), Project: project, Role: claim.RoleController, Generation: 1,
 		State: supervise.StateIdle, Session: "ses_controller", SessionFile: "/sessions/controller.jsonl", PluginContract: stale,
 	})
-	want++
 	if want == 0 || want == len(run.claims) {
 		t.Fatalf("the seeds count %d of %d claims; this test proves nothing", want, len(run.claims))
 	}
@@ -222,6 +199,7 @@ func TestTheStateCountReadsAClaimsPlanThroughItsOwnSnapshot(t *testing.T) {
 	for _, issue := range []string{deployed, planned} {
 		c := previousClaim(t, cfg, issue, issue, "prober", supervise.StateWorking)
 		c.PluginContract, c.LastTurnStart = api.DaemonAPIVersion()-1, started.Add(-time.Hour)
+		c.Pending = &supervise.Delivery{ID: "outbox:1", Task: "probe the change", QueuedAt: c.LastTurnStart}
 		claims = append(claims, c)
 	}
 	putPreviousRun(t, cfg, previousRun{
@@ -291,6 +269,7 @@ func TestAFailedPlanReadEndsTheStatesReadWithItsOwnError(t *testing.T) {
 	started := time.Now()
 	c := previousClaim(t, cfg, issue, issue, "prober", supervise.StateWorking)
 	c.PluginContract, c.LastTurnStart = api.DaemonAPIVersion()-1, started.Add(-time.Hour)
+	c.Pending = &supervise.Delivery{ID: "outbox:1", Task: "probe the change", QueuedAt: c.LastTurnStart}
 	putPreviousRun(t, cfg, previousRun{issues: []record.Issue{runningRoot(issue, phase.Implementing)}, claims: []supervise.Claim{c}})
 
 	ctx := pg.Track(context.Background(), pg.ClassSupervise)
@@ -317,16 +296,8 @@ func TestAFailedPlanReadEndsTheStatesReadWithItsOwnError(t *testing.T) {
 	}
 }
 
-// A daemon that knows no plugin source to relaunch a stale process onto (PluginRelaunchable
-// false, LEGION-164's degraded Kubernetes mode) counts the claims the lane would post all the
-// same: the lane posts nothing and writes one Error line for each stale claim at boot, idle ones
-// included, and the count is what that gap costs, standing at the claims the lane cannot act on
-// beside those lines. A count zeroed there would read as a lane with nothing left, which is the
-// one thing such a daemon is not. The claim in a turn begun before the boot is counted, and the
-// idle one is not, as on any daemon: its next task is what relaunches it (claimsToRefresh).
-// Driven through the supervision option, as
-// TestAKubernetesDaemonWithNoPluginSourceRelaunchesNothing is: a real Kubernetes runtime needs a
-// cluster this pod has none of.
+// A daemon without a plugin source still counts pending work that it cannot
+// refresh. Its boot also reports stale processes separately.
 func TestTheStateCountsWhatADegradedDaemonCannotRefresh(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -357,6 +328,16 @@ func TestTheStateCountsWhatADegradedDaemonCannotRefresh(t *testing.T) {
 		Generation: 1, State: supervise.StateIdle, Session: "ses_idle", SessionFile: "/sessions/idle.jsonl",
 		PluginContract: 1, Locator: pluginTestLocator(idle),
 	})
+	st, err := store.Open(t.Context(), cfg.PostgresDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	if err := st.PutDelivery(t.Context(), working, supervise.Delivery{
+		ID: "outbox:1", Task: "work left before refresh", QueuedAt: time.Now(),
+	}); err != nil {
+		t.Fatalf("seed work the daemon cannot refresh: %v", err)
+	}
 
 	d := startDaemonLogging(t, cfg, o, jsonLogger(logs))
 
@@ -378,14 +359,9 @@ func TestTheStateCountsWhatADegradedDaemonCannotRefresh(t *testing.T) {
 	}
 }
 
-// The stale-plugin pass posts StalePlugin only to a stale claim the lane relaunches without a
-// task (supervise.RelaunchesWithoutATask): the controller the daemon manages, idle or working, a
-// claim registered and not yet ready, and a claim in a turn that began before this daemon process
-// started or that carries a confirmed task. No idle claim is posted, whatever its turn times show,
-// and neither is a turn begun after the start with no confirmed task, a compaction, which the
-// store holds working with its turn closed, or a claim no longer stale. Each row restores one
-// claim on a bare supervisor, runs the pass over it, and reads what reached the claim's machine.
-func TestThePassPostsTheControllerAndAStaleClaimInATurnThatBeganBeforeTheStartOrCarriesAConfirmedTask(t *testing.T) {
+// The sweep posts stale claims that reached ready and hold work. A turn or the
+// managed controller's role alone is not work.
+func TestThePassPostsOnlyStaleClaimsWithWork(t *testing.T) {
 	t.Parallel()
 	started := time.Now()
 	before, after := started.Add(-time.Hour), started.Add(time.Minute)
@@ -412,8 +388,8 @@ func TestThePassPostsTheControllerAndAStaleClaimInATurnThatBeganBeforeTheStartOr
 		posted bool
 	}{
 		{name: "an idle stale claim", claim: stale(worker, claim.RoleImplementer, "LEGION-1", supervise.StateIdle)},
-		{name: "a registered claim, not yet ready", posted: true, claim: stale(worker, claim.RoleImplementer, "LEGION-1", supervise.StateRegistered)},
-		{name: "a working claim in a turn begun before the start", posted: true,
+		{name: "a registered claim, not yet ready", claim: confirmed(stale(worker, claim.RoleImplementer, "LEGION-1", supervise.StateRegistered))},
+		{name: "a working claim in a turn begun before the start",
 			claim: inTurn(stale(worker, claim.RoleImplementer, "LEGION-1", supervise.StateWorking), before)},
 		{name: "a working claim in a turn begun after the start, with no confirmed task",
 			claim: inTurn(stale(worker, claim.RoleImplementer, "LEGION-1", supervise.StateWorking), after)},
@@ -426,9 +402,11 @@ func TestThePassPostsTheControllerAndAStaleClaimInATurnThatBeganBeforeTheStartOr
 			c.LastTurnEnd = before.Add(time.Minute)
 			return c
 		}()},
-		{name: "the controller, idle", posted: true, claim: stale(controller, claim.RoleController, "", supervise.StateIdle)},
-		{name: "the controller, working", posted: true,
+		{name: "the controller, idle", claim: stale(controller, claim.RoleController, "", supervise.StateIdle)},
+		{name: "the controller, working",
 			claim: inTurn(stale(controller, claim.RoleController, "", supervise.StateWorking), after)},
+		{name: "the controller holding a task", posted: true,
+			claim: confirmed(inTurn(stale(controller, claim.RoleController, "", supervise.StateWorking), after))},
 		{name: "a claim no longer stale", claim: func() supervise.Claim {
 			c := confirmed(inTurn(stale(worker, claim.RoleImplementer, "LEGION-1", supervise.StateWorking), before))
 			c.PluginContract = api.DaemonAPIVersion()

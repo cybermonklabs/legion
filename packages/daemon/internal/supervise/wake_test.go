@@ -1092,6 +1092,12 @@ func stalePluginClaim(c Claim, contract int) Claim {
 	return c
 }
 
+func stalePluginClaimWithWork(c Claim, contract int) Claim {
+	c = stalePluginClaim(c, contract)
+	c.Pending = &Delivery{ID: "outbox:refresh-work", Task: "work left before refresh", Generation: c.Generation, QueuedAt: epoch}
+	return c
+}
+
 // A wave of tasks to forty idle stale claims, as a release's first tasks to a fleet can be. Each
 // task costs one paced wake and no ask at all: it relaunches its claim's process onto this
 // daemon's plugin under the launch kind (StaleTask), so the wave goes out at the spacing every
@@ -1138,7 +1144,7 @@ func TestAMinuteOfStalePluginRePostsOverAWaitingWakeTakesNoSecondToken(t *testin
 	t.Parallel()
 	h := pacedHarness(t, wakeRate)
 	h.deps.PluginContract = PodUpdateContract + 1
-	stale := h.machineFor(stalePluginClaim(wakeClaim(secondToken, StateReady), PodUpdateContract))
+	stale := h.machineFor(stalePluginClaimWithWork(wakeClaim(secondToken, StateReady), PodUpdateContract))
 	behind := h.machineFor(wakeClaim(thirdToken, StateQueued))
 
 	h.must(RequestSpawn{Claim: h.token})
@@ -1173,7 +1179,7 @@ func TestAStalePluginRelaunchTakesItsOneTokenAtTheLaunchGate(t *testing.T) {
 	t.Parallel()
 	h := pacedHarness(t, wakeRate)
 	h.deps.PluginContract = PodUpdateContract + 1
-	stale := h.machineFor(stalePluginClaim(wakeClaim(secondToken, StateReady), PodUpdateContract-1))
+	stale := h.machineFor(stalePluginClaimWithWork(wakeClaim(secondToken, StateReady), PodUpdateContract-1))
 	behind := h.machineFor(wakeClaim(thirdToken, StateQueued))
 
 	h.must(RequestSpawn{Claim: h.token})
@@ -1197,17 +1203,15 @@ func TestAStalePluginRelaunchTakesItsOneTokenAtTheLaunchGate(t *testing.T) {
 	h.wantWakeLine(thirdToken, "kind=launch", "waitedFor="+(2*(wakeInterval+wakePart)).String())
 }
 
-// The project controller's own claim is held for no turn and paced by nothing, whatever the
-// queue holds. It is relaunched where the lane finds it, mid-turn as well as idle: its pod holds
-// no issue workspace, so it has nothing to push and no turn to wait out — and the relaunch takes
-// no token, since the operator's own read of a running wave is this one session's.
-func TestTheControllersStalePluginIsRelaunchedWhereItIsFound(t *testing.T) {
+// A controller's refresh for work is exempt from pacing, but a controller
+// already in a turn still keeps that turn.
+func TestTheControllersStalePluginRefreshForWorkIsNotPaced(t *testing.T) {
 	t.Parallel()
 	for _, state := range []ClaimState{StateReady, StateWorking} {
 		t.Run(string(state), func(t *testing.T) {
 			h := pacedHarness(t, wakeRate)
 			h.deps.PluginContract = PodUpdateContract + 1
-			c := stalePluginClaim(controllerClaim(), PodUpdateContract)
+			c := stalePluginClaimWithWork(controllerClaim(), PodUpdateContract)
 			c.State = state
 			if state == StateWorking {
 				c.Pending = &Delivery{ID: "delivery-1", Task: "Legion controller start", QueuedAt: epoch, DeliveredAt: epoch, ConfirmedAt: epoch}
@@ -1216,6 +1220,13 @@ func TestTheControllersStalePluginIsRelaunchedWhereItIsFound(t *testing.T) {
 
 			h.must(RequestSpawn{Claim: h.token})
 			h.mustPostTo(controller, StalePlugin{Claim: c.Token, Trigger: "sweep"})
+			if state == StateWorking {
+				h.wantStarts(c.Token, 0)
+				if controller.Claim().State != StateWorking || controller.staleRelaunch == nil {
+					t.Fatalf("the controller did not keep its turn while the refresh waits: %+v", controller.Claim())
+				}
+				return
+			}
 
 			h.wantStarts(c.Token, 1)
 			if got := controller.Claim().UpdateRound; got != "" {
@@ -1240,7 +1251,7 @@ func TestTheViewNamesTheWakeTheMachineHoldsUntilItHasRun(t *testing.T) {
 	h := pacedHarness(t, wakeRate)
 	h.deps.PluginContract = PodUpdateContract + 1
 	launching := h.machineFor(wakeClaim(secondToken, StateQueued))
-	stale := h.machineFor(stalePluginClaim(wakeClaim(thirdToken, StateReady), PodUpdateContract))
+	stale := h.machineFor(stalePluginClaimWithWork(wakeClaim(thirdToken, StateReady), PodUpdateContract))
 	reserved := h.clock.Now()
 
 	h.must(RequestSpawn{Claim: h.token})

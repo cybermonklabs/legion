@@ -434,7 +434,6 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		NoPluginInstall: func(ctx context.Context, c supervise.Claim) (bool, error) {
 			return noPluginInstall(ctx, cfg, backends, c)
 		},
-		Started:      p.started,
 		PaneDataDirs: paneDataDirs(rt, cfg),
 	}
 	if pauses != nil {

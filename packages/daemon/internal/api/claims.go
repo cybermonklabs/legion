@@ -913,18 +913,9 @@ func (s *server) readRegisterBody(w http.ResponseWriter, r *http.Request, into *
 	return true
 }
 
-// staleClaim answers the plugin contract c records and whether a `legion` call of c is refused
-// as one from a stale plugin (refuseIfStaleClaim, refuseIfStaleClaimFailure). A ready, idle or
-// working claim is served. A claim out of those states that calls at all is registered and not
-// yet ready, which the stale-plugin lane relaunches at once (supervise.RelaunchesWithoutATask),
-// and it is refused only where a relaunch moves its plugin (supervise.RelaunchReplacesStalePlugin),
-// so the refusal's sentence, that the daemon is relaunching the process, holds.
-//
-// A ready or idle worker waits for its next task to relaunch, so refusing its calls would hold
-// its phase reminder and idle release on a relaunch that has not begun. A working claim needs
-// its grants to push before the relaunch held for its turn's end. The controller has its own
-// rule because its relaunch does not wait for a task (staleController).
-//
+// staleClaim reports the process's contract. The daemon serves the adopted
+// process on that contract, including Ready. A replacement that has not
+// reached ready and still has the old plugin can be refused.
 // A failed plan read establishes no relaunch to wait for, so it refuses nothing. A caller that
 // hung up says nothing of the store; only a failed read under a live context is logged.
 func (s *server) staleClaim(ctx context.Context, c supervise.Claim) (int, bool) {

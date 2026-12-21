@@ -1999,31 +1999,17 @@ Closing the terminal leaves the project without one, and the daemon logs
    another reason replaced it, runs the new image, and each agent comes back on it in its own
    session. A release whose daemon can no longer serve an older pod raises the floor, and the round
    that the floor opens replaces each pod below it (`docs/kubernetes.md` in the repository,
-   "Pinning a release that drops what a running pod still uses"). At a release that moves the
-   daemon API contract, the daemon moves its own controller (`controller: daemon`) for you where it
-   knows a plugin pair to install: it relaunches the controller at once onto the release's plugins,
-   and that relaunch replaces the controller's pod when the pod runs another image. `legion config
-   check` prints the gap that leaves it relaunching none. To install the release's plugins in a
-   long-running agent, suspend and resume its claim:
+   "Pinning a release that drops what a running pod still uses").
+   A new plugin contract does not restart an adopted agent, including the daemon-managed controller.
+   A claim can move to the current plugin when its next task needs delivery.
+   `legion config check` prints when there is no plugin source for a replacement.
+   To request a replacement yourself, stop and retry the claim. Let the agent push its work before stopping it.
 
    ```sh
-   legion claims list    --config legion.yaml --operator-token-file operator-token
-   legion claims suspend --config legion.yaml --operator-token-file operator-token --claim <token>
-   legion claims resume  --config legion.yaml --operator-token-file operator-token --claim <token>
+   legion claims list  --config legion.yaml --operator-token-file operator-token
+   legion claims stop  --config legion.yaml --operator-token-file operator-token --claim <token>
+   legion claims retry --config legion.yaml --operator-token-file operator-token --claim <token>
    ```
-
-   An operator's suspension of an agent in a turn waits for that turn to land, at most
-   `worker_stop_timeout_seconds`, and the cut-off task is re-sent on the resume. One that reaches
-   a claim whose start is still running stops that start — which is charged nothing — and suspends
-   the claim at once, rather than waiting out a launch that can take minutes. Every `legion
-   claims` subcommand takes a `--wait`, one minute by default, that bounds the whole call: a call
-   that reaches it is refused with a line naming the bound, and the daemon goes on with what it
-   began under its own deadlines. Until the stop lands the hold lives only in the daemon's memory,
-   so before restarting
-   the daemon wait until `legion claims list` shows the claim `suspended`, not merely
-   `suspensionHeld`. The resumed agent continues the same conversation. It comes back in the
-   issue's pod where that pod is still there, with the workspace as the issue's roles left it. Let
-   the agent push before you suspend it.
 
    **An operator's suspension holds until the operator resumes the agent.** The daemon keeps every
    role of an open issue live and idle between phases and while the root waits on a person, until
@@ -2381,9 +2367,8 @@ Closing the terminal leaves the project without one, and the daemon logs
 
   The `wakes waiting` line appears only while the daemon's pacing is holding a wake (`worker_wakes_per_minute`, above).
   With no rate set, no wake waits in the pacing and the line is absent.
-  It lists how many wait and each by claim token with its kind: `launch`, a role process about to start, including an idle stale session's relaunch with its next task; `plugin-refresh`, the stale-plugin lane's relaunch of a session registered and not yet ready, or of a session at its turn's end; `catch-up`, the notice a start writes to an architect that is already running.
-  At a new plugin contract the daemon relaunches its managed controller and a session registered but not yet ready without waiting for a task.
-  A turn that began before startup or carries a confirmed task relaunches at its end; an idle session moves with its next task.
+  The line identifies each claim and its wake: `launch` starts a process; `plugin-refresh` replaces a stale process for work still waiting on it; `catch-up` tells an architect that already runs about new work.
+  A release alone does not restart existing processes. The daemon waits out a running turn and checks the remaining work before replacing a stale process.
   The controller is exempt from the pacing.
   The line gives the pacing's estimate, at the read, of the moment it lets that wake out, by its place in the queues (`wakes waiting: 2 — legion-widgets-widgets-12-implementer launch due 2026-10-03T09:13:08Z; …`).
   A waiting wake holds a place and no moment of its own.
@@ -2398,12 +2383,9 @@ Closing the terminal leaves the project without one, and the daemon logs
   retry by a person or the controller (`legion claims retry`), or a person's re-admission of the
   issue, launches the claim sooner.
 
-  `legion state --json | jq .claimsToRefresh` is how many sessions the stale-plugin lane still has to relaunch without a task.
-  It counts the daemon-managed controller, stale sessions registered and not yet ready, and stale sessions in a turn that began before this daemon process started or carries a confirmed task.
-  It does not count an idle or ready stale session: its next task relaunches it and reaches the new process with the record of that relaunch in one prompt.
-  The daemon serves that session's calls until then, except its registration, which raises its relaunch and is refused.
-  A relaunch held for a turn's end holds no wake in `wakesWaiting`, so the count can be nonzero while the plain line is absent.
-  A count of 0 means the lane has no relaunch left without a task, not that every session is on the current plugin.
+  `legion state --json | jq .claimsToRefresh` counts stale claims that reached ready and hold work.
+  The count can include a claim that has no wake in `wakesWaiting`, for example while its current turn runs.
+  Zero does not mean every session is on the current plugin.
 
   The `consumer` lines are the lag of the daemon's durable consumers on the
   `ENVOY_NOTIFICATIONS` stream: `legion-go-<project>-dispatch` (Dispatch's issue events),

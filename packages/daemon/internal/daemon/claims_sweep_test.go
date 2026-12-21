@@ -15,16 +15,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// The minute sweep's list (sweepClaims) holds, beside the project's live claims, an entry for each
-// machine the supervisor holds whose claim the live read does not, so a claim retired at the read
-// and retried while the sweep's reconciliation runs is refreshed by that same sweep, as main's
-// read of every claim made it: the retired claim's entry is in the list, and the plugin refresh
-// judges the token by its machine as it stands when it runs (refreshStalePlugins), now registered
-// on a stale contract, and posts its StalePlugin, which relaunches it. The claim is the project
-// controller's, which the lane relaunches where it finds it (supervise.RelaunchesWithoutATask): an
-// idle worker would wait for its next task. A refresh handed the live claims alone posts nothing
-// for it. The list's read is one read of the project's live claims, which returns no row of the
-// fixture's retired history, poisoned.
+// A claim missing from the sweep's live read can owe work by the time the
+// refresh runs. The sweep must inspect the restored machine's current state.
 func TestAClaimRetriedDuringTheSweepIsRefreshedInThatSweep(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -73,6 +65,13 @@ func TestAClaimRetriedDuringTheSweepIsRefreshedInThatSweep(t *testing.T) {
 	if err := machine.Handle(ctx, supervise.RequestRegister{Claim: token, Generation: machine.Claim().Generation,
 		Session: retired.Session, SessionFile: retired.SessionFile, CapabilityHash: []byte("208"), PluginContract: 24}); err != nil {
 		t.Fatalf("register: %v", err)
+	}
+	generation := machine.Claim().Generation
+	if err := machine.Handle(ctx, supervise.RequestReady{Claim: token, Generation: generation, Session: retired.Session}); err != nil {
+		t.Fatalf("ready: %v", err)
+	}
+	if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: token, ID: "outbox:controller-task", Task: "read the work queue"}); err != nil {
+		t.Fatalf("queue the work the refresh would serve: %v", err)
 	}
 	machine.Wait()
 	resumed := len(resumesOf(rt, token))

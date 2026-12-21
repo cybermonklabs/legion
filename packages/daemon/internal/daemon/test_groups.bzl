@@ -2584,7 +2584,7 @@ GROUPS = [
         "TestRunReadoptsEveryClaimWithALiveLocatorOnRestart",
         "TestRunRefusesAnUnreachablePostgresByHostAndNotByPassword",
         "TestRunRefusesToBootWithoutTheNotificationStream",
-        "TestRunRelaunchesAClaimInATurnOnAnotherPluginContractAtItsEndChargingNothing",
+        "TestRunRelaunchesAClaimThatStillOwesWorkAfterItsTurnChargingNothing",
         "TestRunRelaunchesAStaleAddressChargingNothing",
         "TestRunResolvesProviderKeysAtBootAndKeepsThemThroughThePrune",
         "TestRunReturnsWhileLanesWaitForAPermit",

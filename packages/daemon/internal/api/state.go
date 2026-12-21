@@ -68,24 +68,9 @@ type State struct {
 	// every moment outside a wave. With `daemon.startedAt` and ClaimsToRefresh it is what says
 	// whether a wave is still running.
 	WakesWaiting []WakeWaiting `json:"wakesWaiting"`
-	// ClaimsToRefresh is how many claims the stale-plugin lane still has to relaunch onto this
-	// daemon's plugin: the stale claims its pass posts, which it relaunches without a task — the
-	// daemon-managed controller, a claim registered and not yet ready, and a claim in a turn that
-	// began before the daemon started or that carries a confirmed task (daemon's
-	// claimsToRefresh, supervise.RelaunchesWithoutATask).
-	// A stale claim is one with a recorded session, whose process holds a capability, whose
-	// recorded plugin contract is not DaemonAPIVersion, that is in no pod update round, and whose
-	// launch installs a plugin. An idle or ready stale claim is not counted: it moves to the
-	// current plugin when the daemon next hands it a task. Always a number, never null, and 0 when
-	// the lane has nothing left (contract 73).
-	//
-	// It is what `wakesWaiting` alone cannot say: a stale claim whose relaunch waits for its
-	// turn's end, or for a later sweep, holds no wake there. A claim registered and not yet ready
-	// whose relaunch waits in the pacing is in both: it stays registered until that launch runs.
-	//
-	// A daemon that can relaunch onto no plugin at all is in the count like any other: the
-	// number stands at what that lane cannot act on, beside the Error line such a daemon writes
-	// for each stale claim (supervise.NoPluginSourceMessage).
+	// ClaimsToRefresh counts stale claims that reached ready and hold work,
+	// including work not yet in WakesWaiting. The same count is available
+	// when the daemon has no compatible plugin source.
 	ClaimsToRefresh int `json:"claimsToRefresh"`
 	// Paused is the project's open pause while the project is paused (dispatch://INFRA-3759,
 	// decision 25): who paused, since when and why, the claims whose stop it still waits on, and

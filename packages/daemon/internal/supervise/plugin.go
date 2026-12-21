@@ -34,41 +34,9 @@ import (
 // strict schema refuses and reads no state at all.
 const PodUpdateContract = 46
 
-// refreshPlugin is the claim's process found to speak a plugin contract this daemon does not, by
-// the daemon's pass (StalePlugin, refreshStalePlugins in internal/daemon) or by the end of a turn
-// whose relaunch was held for it (afterTurn). It re-checks the comparison before doing anything,
-// because a registration may have recorded the daemon's contract since the post was made; such a
-// claim is left alone.
-//
-// The lane has one act, and it asks the claim's worker nothing: the process is replaced onto this
-// daemon's plugin (relaunchStale), which keeps the pod and the disk under every runtime, so a
-// worker loses only what its turn in flight has not pushed. That turn is not cut: a worker in one
-// is left running, and its relaunch is held for the turn's end (holdStaleRelaunch), which runs it
-// back through here with the claim idle (afterTurn). It is held only where the lane relaunches the
-// claim without a task (RelaunchesWithoutATask): a turn in flight at this daemon's start, or a
-// task's turn. A post that reaches the claim in a turn a message or a catch-up started after the
-// start holds nothing, and that claim moves to the current plugin at its next task
-// (sendPending, StaleTask). A suspension held for that same turn runs at its end instead of the
-// relaunch (turnEnded), and stops the process this lane would have replaced.
-//
-// A claim whose process holds no capability is decided nothing (HoldsCapability): a suspended, a
-// failed, a launching or a queued claim has no process to replace, and the one its next launch
-// starts speaks this daemon's contract by itself. A claim that already holds a wake of any kind is
-// decided nothing either: that wake is a launch of this same claim, which brings its process up on
-// this daemon's plugin, and a relaunch raised over it would take a second place in the pacing.
-//
-// The project controller's own claim keeps the immediate relaunch, mid-turn as well as idle: its
-// pod holds no issue workspace, so it has nothing to push. Its wake is exempt from the pacing
-// (reserveWake). Every other relaunch this raises waits under the lane's own wake kind
-// (WakePluginRefresh), paced where a rate is set.
-//
-// Nothing here is charged: the process did nothing wrong, it predates this daemon's plugin. A
-// registration that still speaks the old contract after the relaunch is staleRegistration's, which
-// charges it. relaunchStale can refuse the relaunch it starts (a tree lifecycle cleanup already
-// reserved, a moved epoch, a transient store error), and a refused attempt changes nothing. The
-// pass posts the controller and a registered claim again at the next sweep. A worker whose
-// turn-end relaunch was refused is posted by no pass, since its turn has ended: it stays on its
-// plugin, served as any idle stale claim is, until its next task raises the relaunch (StaleTask).
+// refreshPlugin rechecks whether the claim still needs a process on the
+// current plugin. If a turn is running, that turn must end before the machine
+// can decide the remaining work. A wake already waiting owns the next launch.
 func (m *Machine) refreshPlugin(ctx context.Context, trigger string) error {
 	if m.claim.PluginContract == m.deps.PluginContract {
 		return nil
@@ -96,13 +64,8 @@ func (c Claim) PluginRefreshWanted() bool {
 	return SaidReady(c.State) && HoldsWork(c.Pending)
 }
 
-// holdStaleRelaunch leaves the relaunch waiting for the agent's turn to end (turnEnded), which
-// re-decides it through refreshPlugin as it stands then: the claim is idle, so the relaunch runs,
-// and a registration that recorded this daemon's contract meanwhile leaves it alone, as does a
-// suspension held for that same turn, which the turn's end runs first. trigger is the pass that
-// found the claim, carried so the line the relaunch logs names it. A sweep finds the same claim
-// every tick while its turn runs, so only the first of them logs; the rest replace the trigger
-// and say nothing.
+// holdStaleRelaunch asks the turn-end decision to check remaining work before
+// it replaces the process. The cause is the pass that found it.
 func (m *Machine) holdStaleRelaunch(trigger string) {
 	if m.staleRelaunch == nil {
 		m.log.Info("supervise: the process speaks another plugin contract; its relaunch waits for the agent's turn to end",
@@ -378,8 +341,7 @@ func relaunchForStaleTask(m *Machine, ctx context.Context, ev Event) error {
 // plugin contract is this daemon's: a registration landed inside the wait, so there is nothing
 // left to replace. Or the claim has started a turn: a relaunch now would cut it. That claim keeps
 // its turn and moves to the current plugin at its next task, or, with a task pending, when that
-// turn ends (sendPending, StaleTask); the daemon's pass does not post it, since that turn began
-// after this daemon started and carries no confirmed task (RelaunchesWithoutATask).
+// turn ends (sendPending, StaleTask).
 //
 // Its one caller is runWake, ahead of the launch's own lifecycle recheck and the turn take-back
 // (StartsProcess), which is the only order in which the claim still holds what those two would
@@ -428,8 +390,7 @@ func (m *Machine) refreshOverturned() bool {
 // registration stands, accepted and charged nothing, and one Warn line names the read's error,
 // never a cause it did not establish. A read that fails because ctx ended, the daemon stopping,
 // says nothing of the store, and no line is written for it. The next registration or task reads
-// the claim again, as does a sweep that finds it eligible to relaunch without a task
-// (RelaunchesWithoutATask).
+// the claim again, as does a sweep when the claim holds work.
 //
 // A registration that arrives while a launch the pacing holds waits over the process it comes
 // from relaunches nothing and is charged nothing. PluginRelaunchFor is written where the
@@ -521,11 +482,8 @@ func (m *Machine) staleRegistration(ctx context.Context, got int) error {
 // moves that plugin; and on a daemon that can relaunch onto no plugin no claim does, since no
 // relaunch is coming for any of them.
 //
-// The machine relaunches a ready or idle claim where this holds when a task waits for it, in place
-// of the send (relaunchReplacesStalePlugin, sendPending, StaleTask). internal/api refuses the
-// claim's own `legion` calls where this holds only while that relaunch is under way, and the
-// daemon-launched controller's where it holds and the controller is in no turn, since the daemon
-// relaunches the controller at once (api's staleClaim and staleController).
+// Task delivery uses this rule to decide whether to replace a stale process.
+// The API also uses it for the not-yet-ready process of a committed replacement.
 //
 // The cheap terms are asked first, and noPluginInstall only of a claim they find stale, with ctx:
 // under Kubernetes a role of the issue's plan can change whether its launch installs a plugin,

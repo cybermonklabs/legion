@@ -81,7 +81,7 @@ Its named steps check:
    A separate daemon loads an explicit `worker_wakes_per_minute: 0` and pauses and resumes over the same API.
 
 3. Genuine older loaded idle and working sessions at the measured restart, with a daemon-managed controller and separately with an operator-managed controller.
-   An idle process/session/generation remains unchanged; the working process stays until its real held model request ends; the managed controller relaunches without waiting for that worker turn.
+   The idle worker and managed controller keep their processes, sessions and generations; the working worker also keeps its process when its actual turn ends without new work.
 
 4. Successful old-plugin activity, owed and turn-outcome calls before the idle session's next task, every call the old plugin's message turn makes included.
    In the registration case the old plugin first starts an owned job that outlives its message turn.

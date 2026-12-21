@@ -282,14 +282,13 @@ func TestAStaleClaimInEveryStateAndEvent(t *testing.T) {
 				h := newHarness(t)
 				h.reach(StateIdle)
 				stale(h)
-				h.m.deps.Started = h.clock.Now()
 				h.advance(time.Minute)
 
 				h.mustQuiet(StreamTurnStart{Claim: h.token})
 				h.wantState(StateWorking)
 				h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 				if h.m.staleRelaunch != nil {
-					t.Fatalf("a relaunch waits for the message turn (%q), want none: that turn began after the daemon started", *h.m.staleRelaunch)
+					t.Fatalf("a relaunch waits for the message turn (%q), want none: the claim holds no task", *h.m.staleRelaunch)
 				}
 				h.mustQuiet(StreamTurnEnd{Claim: h.token})
 
@@ -322,8 +321,7 @@ func TestAStaleClaimInEveryStateAndEvent(t *testing.T) {
 			},
 		},
 		{
-			// Working, posted | the turn ends with no task pending: relaunched at that end, its
-			// wake paced where a rate is set.
+			// Finishing the only task leaves no work to refresh the claim for.
 			name: "working, posted, the turn ends with no task pending",
 			drive: func(t *testing.T) {
 				h := pacedHarness(t, wakeRate)
@@ -338,24 +336,18 @@ func TestAStaleClaimInEveryStateAndEvent(t *testing.T) {
 				if p := h.claim().Pending; p != nil {
 					t.Fatalf("the claim holds %+v, want the turn's task retired", p)
 				}
-				waiting := h.wantWaitingWake(WakePluginRefresh)
-				h.wantCalls("Resume", 0)
-				h.advance(waiting.At.Sub(h.clock.Now()))
-				h.wantState(StateLaunching)
-				h.wantCalls("Resume", 1)
-				h.wantWakeLine(h.token, "kind=plugin-refresh", "waited=true")
-				if lines := h.logs.lines(staleRelaunchLine, "trigger=sweep"); len(lines) != 1 {
-					t.Fatalf("relaunch lines = %q, want one, of the sweep that found the claim", lines)
+				h.wantNoStaleRelaunch(0)
+				if waiting := h.m.View().WakeWaiting; waiting != nil {
+					t.Fatalf("the finished task left a refresh wake %+v", waiting)
 				}
-				h.relaunched()
+				h.wantState(StateIdle)
 				h.wantPrompts(sent)
 				h.wantNoEnded()
 			},
 		},
 		{
-			// Working, posted | the turn ends with a task pending: relaunched at that end, and the
-			// task goes to the new process after its ready. The turn is one a message started
-			// before this daemon started, which the pass posts too.
+			// A task queued behind a running message turn gives the sweep work
+			// to refresh for, once the message turn ends.
 			name: "working, posted, the turn ends with a task pending",
 			drive: func(t *testing.T) {
 				h := newHarness(t)
@@ -364,13 +356,12 @@ func TestAStaleClaimInEveryStateAndEvent(t *testing.T) {
 				h.advance(time.Minute)
 				h.mustQuiet(StreamTurnStart{Claim: h.token})
 				h.advance(time.Minute)
-				h.m.deps.Started = h.clock.Now()
 				stale(h)
+				h.must(RequestDeliver{Claim: h.token, Task: next, ID: "outbox:42", Row: 42, Generation: 7})
 				h.must(StalePlugin{Claim: h.token, Trigger: "boot"})
 				if h.m.staleRelaunch == nil {
-					t.Fatal("no relaunch waits for the turn that began before the daemon started")
+					t.Fatal("no relaunch waits for the task queued behind the turn")
 				}
-				h.must(RequestDeliver{Claim: h.token, Task: next, ID: "outbox:42", Row: 42, Generation: 7})
 				h.wantPrompts(sent)
 
 				h.mustQuiet(StreamTurnEnd{Claim: h.token})
@@ -388,17 +379,12 @@ func TestAStaleClaimInEveryStateAndEvent(t *testing.T) {
 			},
 		},
 		{
-			// A turn-end relaunch waits in the pacing | a message starts a turn before the
-			// let-out: the let-out lets no process go, the turn runs on, the line says the claim
-			// moves at its next task, and the turn's end, with no task pending, relaunches nothing.
+			// A message turn that starts before a queued refresh runs keeps the
+			// process. The pending task still gives its eventual relaunch a cause.
 			name: "a turn-end relaunch waits in the pacing, a turn starts",
 			drive: func(t *testing.T) {
-				h := pacedHarness(t, wakeRate)
-				h.reach(StateWorking)
-				stale(h)
-				h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
-				h.must(StreamTurnEnd{Claim: h.token})
-				waiting := h.wantWaitingWake(WakePluginRefresh)
+				h, waiting := refreshParked(t)
+				h.m.deps.PluginRelaunchable = true
 				kept := h.locator()
 
 				h.mustQuiet(StreamTurnStart{Claim: h.token})
@@ -415,10 +401,10 @@ func TestAStaleClaimInEveryStateAndEvent(t *testing.T) {
 				}
 				h.mustQuiet(StreamTurnEnd{Claim: h.token})
 				h.wantState(StateIdle)
-				if held := h.m.View().WakeWaiting; held != nil {
-					t.Fatalf("the claim holds wake %+v, want none: no task is pending", held)
-				}
 				h.wantCalls("Resume", 0)
+				nextWake := h.wantWaitingWake(WakeLaunch)
+				h.advance(nextWake.At.Sub(h.clock.Now()))
+				h.wantCalls("Resume", 1)
 			},
 		},
 		{
@@ -474,7 +460,6 @@ func TestAStaleClaimInEveryStateAndEvent(t *testing.T) {
 				h := newHarness(t)
 				h.reach(StateWorking)
 				h.advance(time.Minute)
-				h.m.deps.Started = h.clock.Now()
 				stale(h)
 				h.must(StreamTurnEnd{Claim: h.token})
 				h.advance(time.Minute)

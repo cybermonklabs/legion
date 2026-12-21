@@ -555,10 +555,9 @@ func TestAnOldPluginRetroStillCompletesWhereItIsServed(t *testing.T) {
 	}
 }
 
-// The control of TestAnOldPluginRetroStillCompletesWhereItIsServed: the same old plugin's claim
-// registered and not yet ready is not served at all, and its completion is refused
-// STALE_PLUGIN_CONTRACT before any rule of the rating is read.
-func TestAnOldPluginRegisteredAndNotYetReadyIsRefusedStale(t *testing.T) {
+// The same older plugin may complete under the old rating contract after the
+// daemon adopts an already registered claim. A release did not replace it.
+func TestAnOldPluginAdoptedBeforeReadyCanCompleteItsRetro(t *testing.T) {
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Retro)
 	implementer := newRegisteredClaim(t, h, "LEGION-208", claim.RoleImplementer)
@@ -569,10 +568,9 @@ func TestAnOldPluginRegisteredAndNotYetReadyIsRefusedStale(t *testing.T) {
 			c.State, c.UpdateRound, c.PluginContract, PlanRatingContract-1)
 	}
 
-	refused(t, h.complete(HandoffCompleteRequest{GrantID: grantID, Summary: "retro done", Commit: "c0ffee"}),
-		http.StatusConflict, "STALE_PLUGIN_CONTRACT")
-	if got := facts.recorded(); len(got) != 0 {
-		t.Fatalf("facts after the refusal = %#v, want none applied", got)
+	completion(t, h.complete(HandoffCompleteRequest{GrantID: grantID, Summary: "retro done", Commit: "c0ffee"}))
+	if fact := lastCompletion(t, facts); fact.PlanRating != nil || fact.MustRate || fact.Summary != "retro done" {
+		t.Fatalf("the adopted plugin's retro fact = %+v, want it without a rating", fact)
 	}
 }
 

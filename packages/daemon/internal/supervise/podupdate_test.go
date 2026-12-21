@@ -1244,11 +1244,8 @@ func TestPodUpdateANewRoundReplacesTheEarlierRoundsUnreadAsk(t *testing.T) {
 	h.wantPrompts(sent)
 }
 
-// The project controller's own claim keeps the immediate relaunch whatever contract it records,
-// and it keeps it mid-turn. Every other worker's turn is waited out because what that turn
-// would lose is work it has not pushed; the controller's pod holds no issue workspace, so it
-// has nothing to push and nothing to wait for.
-func TestPodUpdateRelaunchesTheControllersStalePluginAtOnce(t *testing.T) {
+// A contract change alone does not take a controller's ready process.
+func TestPodUpdateLeavesTheControllersStaleProcessWithoutWork(t *testing.T) {
 	t.Parallel()
 	h := newBareHarness(t)
 	h.deps.PluginContract = PodUpdateContract
@@ -1264,13 +1261,11 @@ func TestPodUpdateRelaunchesTheControllersStalePluginAtOnce(t *testing.T) {
 
 	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 
-	h.wantState(StateLaunching)
-	h.wantCalls("Resume", 1)
+	h.wantState(StateReady)
+	h.wantCalls("Resume", 0)
 	h.wantPrompts(0)
-	got := h.wantRound("")
-	if got.PluginRelaunchFor != PodUpdateContract+1 {
-		t.Errorf("PluginRelaunchFor = %d, want the contract the relaunch was made for %d",
-			got.PluginRelaunchFor, PodUpdateContract+1)
+	if got := h.wantRound(""); got.PluginRelaunchFor != 0 {
+		t.Errorf("PluginRelaunchFor = %d, want no replacement marked", got.PluginRelaunchFor)
 	}
 }
 

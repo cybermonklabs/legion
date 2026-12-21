@@ -1859,13 +1859,6 @@ type Deps struct {
 	// charges nothing and reports no fact of the claim's launch — and asks again at its next call
 	// (staleRegistration, relaunchReplacesStalePlugin, internal/api's staleClaim).
 	NoPluginInstall func(ctx context.Context, c Claim) (bool, error)
-	// Started is the moment this daemon process began (internal/daemon's run, taken before the
-	// store opens). The stale-plugin lane holds a working claim's relaunch for its turn's end
-	// only where that turn began before it, or carries a confirmed task (RelaunchesWithoutATask):
-	// a turn a message or a catch-up starts on an idle stale claim after it runs on the old
-	// plugin, and the claim moves at its next task. The zero time holds no turn's start before
-	// it.
-	Started time.Time
 	// PaneDataDirs are the directories under which c's own agent keeps the data of the harness
 	// it runs, where the deployment runs its agents as a Unix user of their own: that user's
 	// HOME, the XDG_DATA_HOME its processes are given, and, for a Claude Code claim, that
@@ -2587,14 +2580,8 @@ type Machine struct {
 	// rather than a field of the request, because the request is the event the daemon posts and
 	// carries nothing a caller may not set.
 	heldLaunch bool
-	// staleRelaunch is the stale-plugin relaunch held for the agent's turn to end, naming the pass
-	// that found the claim ("boot", "sweep"); nil for none. Relaunching a stale claim where it
-	// stands would end a turn whose worker the stale-plugin lane asked nothing of, so the relaunch
-	// waits for the turn (refreshPlugin, turnEnded). It is memory only, as the held suspension's
-	// deadline timer is: a restart's boot pass posts StalePlugin again for a claim whose turn is
-	// still running, since that turn began before the new daemon started (refreshStalePlugins in
-	// internal/daemon, RelaunchesWithoutATask), and letGo drops it with the process it was made
-	// for.
+	// staleRelaunch records a refresh found while the claim was in a turn.
+	// The turn-end decision checks whether the claim still holds work.
 	staleRelaunch *string
 	// turnRepoint is a stale address held for the agent's turn to end: the runtime's
 	// StaleAddress over a process whose moved address leaves it working, its role profile alone
@@ -8565,39 +8552,6 @@ func HoldsCapability(state ClaimState) bool {
 	default:
 		return false
 	}
-}
-
-// RelaunchesWithoutATask is whether the stale-plugin lane relaunches the stale claim c without
-// waiting for a task, for a daemon process that began at started (Deps.Started). It holds for
-// three claims. The project controller's, at once in every state: its pod holds no issue
-// workspace, so it has no turn to wait out, and a live controller claim is the daemon's own,
-// since a daemon under `controller: operator` retires one at boot (internal/daemon's
-// stopLaunchedController). A claim registered and not yet ready, at once: internal/api refuses
-// its ready, its plugin does not send it again and stops, and no task reaches a claim before it
-// is ready (sendPending), so without this relaunch it would only be charged its death or its
-// registration deadline. And a claim in a turn, at that turn's end, where the turn began before
-// started or carries a confirmed pending task: a turn in flight at a boot on a new contract, or
-// a task's turn. A turn a message or a catch-up started after started is no such turn, so that
-// claim stays on its plugin until the daemon next hands it a task. Every other stale claim, idle
-// or ready, is relaunched by its next task (StaleTask).
-//
-// The turn is read from the working state as well as the claim's turn times: an idle or ready
-// claim's times can still show a turn open, since a stall backstop, a death charged nothing and
-// a suspension mid-turn end a turn without dating its end. A compaction is working with no turn
-// (Compacting, and in the store a turn its start closed), so it is no turn here either.
-//
-// Its readers are the daemon's pass, which posts StalePlugin only where this holds
-// (internal/daemon's refreshStalePlugins), and refreshPlugin's own re-check of a working claim,
-// since a post can reach the machine after the turn it was made for has ended.
-func RelaunchesWithoutATask(c Claim, started time.Time) bool {
-	if claim.IsController(c.Role, c.Issue, c.Tree) || c.State == StateRegistered {
-		return true
-	}
-	start, open := c.OpenTurn()
-	if c.State != StateWorking || c.Compacting || !open {
-		return false
-	}
-	return start.Before(started) || c.Pending != nil && !c.Pending.ConfirmedAt.IsZero()
 }
 
 // HoldsRole is whether a claim the store records in state, suspended by by, holds its role: this
