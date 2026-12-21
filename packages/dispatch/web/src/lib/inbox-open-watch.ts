@@ -1,5 +1,4 @@
 import {
-  type AmbiguousScroll,
   type BrowserDraws,
   DRAW_ATTRIBUTES,
   type Draw,
@@ -9,11 +8,8 @@ import {
   failuresCollected,
   firstVisibleTarget,
   type InboxPaintHold,
-  noteInsertions,
-  type ReaderActs,
   twoFrameBound,
   untilBound,
-  watchReaderActs,
 } from "./browser-timing-draws";
 import {
   INBOX_OPEN_LATER_ATTRIBUTE,
@@ -24,6 +20,12 @@ import {
   inboxOpenLatestInsertion,
   isInboxOpenIdentifier,
 } from "./inbox-open-end";
+import {
+  type AmbiguousScroll,
+  noteInsertions,
+  type ReaderActs,
+  watchReaderActs,
+} from "./inbox-open-reader-watch";
 import {
   type ElementTimingSupport,
   INBOX_ENTRY_CHECK,
@@ -755,27 +757,27 @@ export function waitForInboxOpen(
     waitNative(FIRST_SCREEN_ELEMENT_WAIT_MS);
     inboxOpen.estimated();
   };
-  const watch = draws.watchFrames(
-    root,
-    (entry) => {
+  const watch = draws.watchFrames({
+    attributeFilter: INBOX_OPEN_ATTRIBUTES,
+    drawn: (entry) => {
       journal.received.push(entry);
       drawn(entry);
     },
-    sample,
-    watchScroll,
-    INBOX_OPEN_ATTRIBUTES,
-    (records) => {
+    frames,
+    onMutation: (records) => {
       noteLayoutChange();
       noteChanges(records);
       noteInsertions(records, insertions);
     },
-    () => {
+    root,
+    sample,
+    settled: () => {
       if (!painted) return;
       painted = false;
       completeContent();
     },
-    frames
-  );
+    watchScroll,
+  });
   // At the open's bound a watch with no answer yet ends the open over its bound: an earlier
   // watch's estimate can have cancelled the press's own bound, so this watch sends that mark.
   let timeout = setTimeout(() => {
