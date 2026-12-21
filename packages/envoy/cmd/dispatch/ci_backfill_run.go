@@ -389,7 +389,7 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
 	if listErr != nil {
 		return fail("read the status list", listErr)
 	}
-	if cold && end {
+	if cold {
 		if err := r.publishCover(ctx, subject, h, seq, epoch, activation, components); err != nil {
 			return fail("publish the lane_start_cover answer", err)
 		}
