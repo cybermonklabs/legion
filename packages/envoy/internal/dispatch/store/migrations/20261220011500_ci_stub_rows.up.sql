@@ -186,7 +186,7 @@ with askable as not materialized (
     join pull_request_heads h on h.repo = f.repo and h.number = f.number and h.state = 'open'
 ),
 quiet_heads as not materialized (
-    select q.repo, q.head_sha from (
+    (
         select lower(h.repo) as repo, h.head_sha
         from pull_request_heads h
         where h.state = 'open'
@@ -198,11 +198,11 @@ quiet_heads as not materialized (
             and (w.event = 'merge_group' or w.event = 'push')
             and w.first_stored_at > now() - interval '30 days'
             and not w.stub
-    ) q
-    where not exists (
-        select 1 from pull_request_former_heads f
-        join pull_request_heads h on h.repo = f.repo and h.number = f.number and h.state = 'open'
-        where lower(f.repo) = q.repo and f.head_sha = q.head_sha)
+    )
+    except
+    select lower(f.repo), f.head_sha
+    from pull_request_former_heads f
+    join pull_request_heads h on h.repo = f.repo and h.number = f.number and h.state = 'open'
 ),
 held_runs as not materialized (
     select r.*
