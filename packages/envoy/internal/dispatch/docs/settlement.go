@@ -272,6 +272,11 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 		return settle.stoppedShort(fmt.Errorf("begin document transaction: %w", err))
 	}
 	defer tx.Rollback(ctx)
+	defer func() {
+		if hook := zzAfterSettleTransaction.Load(); hook != nil {
+			(*hook)(room)
+		}
+	}()
 	// Where the test hooks are on, the transaction names itself in pg_stat_activity for as long as
 	// it runs (set_config's is_local: the pooled connection's own name, none, comes back when it
 	// ends), so a test reading the database's sessions can tell a settlement from the other
