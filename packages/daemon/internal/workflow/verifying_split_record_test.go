@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"context"
-	"fmt"
 	"testing"
 	"time"
 
@@ -129,14 +128,9 @@ func TestASettleOnlyHoldWhileATaskVerifiesStandsTheIssueInVerifying(t *testing.T
 	}
 }
 
-// The close of a member of a lingering tree on its checks (closeOnChecks where record.TreeLingers
-// holds) is closeLingeringMember. From the hold (heldWhileVerifying: m verifies, a passed and r
-// running, both held for the verifying, the issue in verifying), that close must write the issue
-// done, status done, as the close of a tree that does not linger does. The fault it catches is
-// review 11141's deep F4 on a6fbccf5: the close moved m alone, so the own state the move reads from
-// every task (ownStateAfter) found r running and fell to none, and the issue was written at r's
-// phase, testing, over the done it had just written. The control is the same close with r passed.
-// The probe calls the close in the walk's own transaction and reads the issue it writes there.
+// A passing read closes a lingering tree's member in verifying. If the close moves only m,
+// the held running r still stands in testing and overwrites the member's done standing.
+// The control is the same close with r passed.
 func TestALingeringCloseOfAHeldIssueStandsDone(t *testing.T) {
 	t.Parallel()
 	for _, held := range []bool{true, false} {
@@ -155,34 +149,40 @@ func TestALingeringCloseOfAHeldIssueStandsDone(t *testing.T) {
 				})
 				standAsRows(t, rig.pool, waitRoot)
 			}
-			if issue := rig.issue(waitRoot); issue.Phase != phase.Verifying || issue.OwnState != record.IssueVerifying {
-				t.Fatalf("before the close the issue stands in %s with own state %q, want verifying", issue.Phase, issue.OwnState)
+			member := rig.issue(waitRoot)
+			if member.Phase != phase.Verifying || member.OwnState != record.IssueVerifying {
+				t.Fatalf("before the close the issue stands in %s with own state %q, want verifying", member.Phase, member.OwnState)
 			}
-			var closed record.Issue
-			applyInTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
-				issue, err := rig.engine.store.Issue(ctx, tx, waitRoot)
-				if err != nil || issue == nil {
-					return fmt.Errorf("read %s: %v", waitRoot, err)
-				}
-				s, err := rig.engine.mergingScope(ctx, tx, *issue)
-				if err != nil {
-					return err
-				}
-				at := s.at()
-				row, ok := s.walk.row(at, TriggerChecksPassed, record.TaskPlace{}, Snapshot{Phase: at})
-				if !ok {
-					return fmt.Errorf("close %s: its table holds no row out of %s", waitRoot, at)
-				}
-				if err := rig.engine.closeLingeringMember(ctx, tx, s, row); err != nil {
-					return err
-				}
-				after, err := rig.engine.store.Issue(ctx, tx, waitRoot)
-				if err != nil || after == nil {
-					return fmt.Errorf("read %s after the close: %v", waitRoot, err)
-				}
-				closed = *after
-				return nil
-			})
+
+			treeRoot := "LEGION-207"
+			until := rig.now.Add(time.Hour)
+			seedAt(t, rig.pool, record.Issue{Key: treeRoot, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: treeRoot,
+				Project: member.Project, Title: "root", Generation: gen, Status: record.DoneStatus, DispatchStatus: record.DoneStatus,
+				Rank: "U", LingerUntil: &until, LastDispatchSeq: 1}, phase.Done)
+			member.Tree, member.Parent = treeRoot, &treeRoot
+			seedIssue(t, rig.pool, member)
+			// This project closes on the Dispatch check alone.
+			rig.engine.cfg.ProductionCheckRole = ""
+			suspensions := rig.rows(waitRoot, string(record.OutboxKindIssueSuspend))
+			apply := applyFactsRaw(t, rig.pool, rig.engine)
+			// The checks reader fills the base of an incomplete merge before reading its checks.
+			merge := member.Merge
+			merge.Base = member.DefaultBranch
+			mustTake(t, "the member's merge snapshot read", apply("member-merge-snapshot", intake.MergeSnapshotRead{
+				Issue: waitRoot, Generation: gen, Merged: true, Branch: claim.IssueBranch(waitRoot), Merge: merge,
+			}))
+			answer := answerOf(waitRoot, nil, passing("c-after", waitRootMerge))
+			mustTake(t, "the passing read of the member's checks", apply("member-checks-passed", intake.CloseChecksRead{
+				Issue: waitRoot, Generation: gen, ReadAt: rig.now.Add(time.Second), Answer: &answer,
+			}))
+
+			closed := rig.issue(waitRoot)
+			if closed.ClosedOnChecksAt == nil {
+				t.Errorf("the member was not marked closed on its checks; stored wait: %+v", rig.stored(waitRoot))
+			}
+			if got := rig.rows(waitRoot, string(record.OutboxKindIssueSuspend)); got != suspensions {
+				t.Errorf("the member's close queued %d pod suspensions, want none in a lingering tree", got-suspensions)
+			}
 			if closed.Phase != phase.Done || closed.Status != "done" {
 				t.Errorf("the lingering close wrote the issue at %s with status %q and own state %q; want done, status done",
 					closed.Phase, closed.Status, closed.OwnState)

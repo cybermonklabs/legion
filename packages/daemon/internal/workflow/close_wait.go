@@ -1431,11 +1431,10 @@ func checkFailedReason(issue record.Issue, check string, wait record.CloseWait) 
 // suspends a merged child's pod where its production check closed while it stood in verifying. In
 // a lingering tree no transition runs, so the close writes the member's done directly, as a merge
 // in a lingering tree did before the wait. withdrawn is what judgeCloseNoting names once: the
-// withdrawal that left the close waiting for nothing. The move is that of the task that merges
-// (mergingScope), whose merge the issue waited on and which stands in verifying over its done
-// (TaskScope.at): the issue's every other task is done already. That task is done already too, and
-// stays where it stands (Walk.Place), as a leave's task does (endTasks): at its merge, or where the
-// end of a next change with no pull request left it (endChange).
+// withdrawal that left the close waiting for nothing. The closing row comes from the task that
+// merges (mergingScope), which stands in verifying over its done (TaskScope.at). It keeps its
+// place: at its merge, or where the end of a next change with no pull request left it (endChange).
+// In the lingering close, the other tasks end where they stand too (closeLingeringMember).
 func (e *Engine) closeOnChecks(ctx context.Context, tx pgx.Tx, issue record.Issue, view closeView, withdrawn []record.WaitWithdrawal) error {
 	now := e.now()
 	s, err := e.mergingScope(ctx, tx, issue)
@@ -1483,12 +1482,9 @@ func (e *Engine) closeOnChecks(ctx context.Context, tx pgx.Tx, issue record.Issu
 // step and no reader reads that end (standingStep), each task of the run ended where it stands
 // (endTasks), as a leave ends them, so a task held for the verifying ends with the rest and the own
 // state the last move leaves is done's, the issue written where its tasks put it (putScope), and
-// child-closed to the architect above a child. It retires nobody and suspends nothing. The linger's
-// own rows suspended every claim of the member but the ones it spared, and queued the pod's
-// suspension for a member it spared none of (beginLinger). The close of the last check it spared a
-// worker for queues it when that close retires the worker (checkClosed), and so does the end of a
-// retro whose agent it spared (finishRetroAfterClose): a member closes on its checks only once each
-// check has closed. The tree's close retires every member's claims.
+// child-closed to the architect above a child. The lingering tree owns worker retirement and pod
+// suspension. The production-check and retro handlers suspend the pod only when neither has open
+// work.
 func (e *Engine) closeLingeringMember(ctx context.Context, tx pgx.Tx, s TaskScope, row Row) error {
 	status := PhaseStatus(row.To)
 	if err := e.status(ctx, tx, s.issue, status, ""); err != nil {
@@ -1497,7 +1493,7 @@ func (e *Engine) closeLingeringMember(ctx context.Context, tx pgx.Tx, s TaskScop
 	if err := e.nameMoveEnd(ctx, s, TriggerChecksPassed, placeNamed(s.walk.Place, row.To), record.PhaseRow{}); err != nil {
 		return err
 	}
-	if err := e.endTasks(ctx, tx, &s.issue, row.To, "done"); err != nil {
+	if err := e.endTasks(ctx, tx, &s.issue, row.To, record.DoneStatus); err != nil {
 		return err
 	}
 	if status != "" {
