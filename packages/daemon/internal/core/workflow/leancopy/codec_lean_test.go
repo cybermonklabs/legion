@@ -97,7 +97,7 @@ func (g *codecGen) mergerReceipt() workflow.MergerReceipt {
 
 func (g *codecGen) attestation() workflow.Attestation {
 	return workflow.Attestation{Task: g.text(), Attester: g.text(), Position: g.num(), Entry: g.num(),
-		Attempt: g.num(), SourceHead: g.text(), ReadHead: g.text(), Verdict: g.text(), Report: g.text()}
+		StepID: g.text(), Attempt: g.num(), SourceHead: g.text(), ReadHead: g.text(), Verdict: g.text(), Report: g.text()}
 }
 
 func (g *codecGen) told() workflow.Told {
@@ -178,7 +178,7 @@ func (g *codecGen) lineStep() workflow.LineStep {
 
 func (g *codecGen) run() workflow.Run {
 	return workflow.Run{Task: g.text(), Place: g.num(), Role: g.text(), Claim: g.text(), Entry: g.num(),
-		MovedBack: g.flag(), Given: g.flag(), Reviewed: g.text(), Phase: workflow.Phase(g.text()), ReviewType: g.flag(),
+		StepID: g.text(), MovedBack: g.flag(), Given: g.flag(), Reviewed: g.text(), Phase: workflow.Phase(g.text()), ReviewType: g.flag(),
 		BeforeWait: g.flag()}
 }
 
@@ -467,6 +467,35 @@ func TestCodecAgreesWithLean_PlantedFault(t *testing.T) {
 		!strings.Contains(err.Error(), "Issue:LEG-7#3") {
 		t.Fatalf("the round trip failed as %q, want it to name %q and the swapped field", err, want)
 	}
+}
+
+func TestCodecRejectsDroppedStepID(t *testing.T) {
+	t.Parallel()
+	requireLean(t)
+
+	t.Run("Run", func(t *testing.T) {
+		put := func(w *leancodec.Writer, run workflow.Run) {
+			run.StepID = ""
+			leancopy.PutRun(w, run)
+		}
+		runs := []workflow.Run{{Task: "c", Entry: 1, StepID: "run-c"}}
+		err := leancodec.RoundTrip(leancopy.Copy, leancopy.KindRun, runs, put, leancopy.GetRun, leancopy.MarkRun)
+		if err == nil || !strings.Contains(err.Error(), "StepID:#7") || !strings.Contains(err.Error(), "StepID:run-c#7") {
+			t.Fatalf("dropped Run.StepID: want a decoded empty ID instead of run-c, got %v", err)
+		}
+	})
+	t.Run("Attestation", func(t *testing.T) {
+		put := func(w *leancodec.Writer, a workflow.Attestation) {
+			a.StepID = ""
+			leancopy.PutAttestation(w, a)
+		}
+		evidence := []workflow.Attestation{{Task: "a", Attester: "c", Entry: 1, StepID: "run-c", Attempt: 1}}
+		err := leancodec.RoundTrip(leancopy.Copy, leancopy.KindAttestation, evidence, put,
+			leancopy.GetAttestation, leancopy.MarkAttestation)
+		if err == nil || !strings.Contains(err.Error(), "StepID:#6") || !strings.Contains(err.Error(), "StepID:run-c#6") {
+			t.Fatalf("dropped Attestation.StepID: want a decoded empty ID instead of run-c, got %v", err)
+		}
+	})
 }
 
 func TestAgentWaitIdentityCodecRejectsSwappedAgents(t *testing.T) {

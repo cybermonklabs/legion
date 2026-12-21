@@ -435,8 +435,9 @@ def attestationsKept (s : State) (t : Task) (row : Row) (entry : Run) (r : Repor
       verdict := VerdictRead
     if failed.contains id then
       verdict := VerdictFail
-    kept := kept ++ [{ task := id, attester := t.id, position := t.«at», entry := entry.entry, attempt := t.joinAttempt,
-                       sourceHead := headOf expected id, readHead := r.commit, verdict, report := r.record }]
+    kept := kept ++ [{ task := id, attester := t.id, position := t.«at», entry := entry.entry, stepID := entry.stepID,
+                       attempt := t.joinAttempt, sourceHead := headOf expected id, readHead := r.commit,
+                       verdict, report := r.record }]
   return kept
 
 /-- Go's `onMainFailure`: the failure names at least one task (`failed`, the tasks `attestationReport` settles on: the
