@@ -24,9 +24,9 @@ const (
 // its attributes as its opening line writes them, and its text. Dispatch gives a version's typed
 // blocks alone, since only a typed block keeps its id from one read of the version to the next.
 type Block struct {
-	ID, Type   string
-	Attributes map[string]string
-	Text       string
+	ID, BlockID, Type string
+	Attributes        map[string]string
+	Text              string
 }
 
 // FromBlocks reads one version of the plan document from its blocks: each `plan_task` block is a
@@ -125,7 +125,7 @@ func FromBlocks(artifactID, document string, version int, blocks []Block) (Plan,
 func taskOf(block Block) (Task, error) {
 	attributes := block.Attributes
 	issueRef, named := attributes["issue"]
-	task := Task{ID: block.ID, Owner: attributes["owner"], ParentRef: strings.TrimSpace(attributes["parent"]), IssueRef: issueRef, Text: block.Text}
+	task := Task{ID: block.ID, BlockID: block.BlockID, Owner: attributes["owner"], ParentRef: strings.TrimSpace(attributes["parent"]), IssueRef: issueRef, Text: block.Text}
 	if named {
 		issue := issueOf(task.IssueRef)
 		if issue == "" || task.IssueRef != "dispatch://"+issue {
@@ -337,6 +337,12 @@ func neededID(word string) string {
 // version that was given, not from the steps a task runs (a task with no steps runs the project's
 // defaults, and its block still names none).
 func ChangedTasks(held, next Plan) []string {
+	changed, _ := ChangedAndReplacedTasks(held, next)
+	return changed
+}
+
+// ChangedAndReplacedTasks also identifies the slugs that still exist but name new blocks.
+func ChangedAndReplacedTasks(held, next Plan) ([]string, map[string]bool) {
 	before := make(map[string]Task, len(held.Tasks))
 	for _, task := range held.Tasks {
 		before[task.ID] = task
@@ -344,9 +350,17 @@ func ChangedTasks(held, next Plan) []string {
 	heldRoles, nextRoles := rolesByName(held), rolesByName(next)
 	after := make(map[string]bool, len(next.Tasks))
 	changed := []string{}
+	var replaced map[string]bool
 	for _, task := range next.Tasks {
 		after[task.ID] = true
-		if was, ok := before[task.ID]; !ok || !sameBlock(was, task) || !sameRoles(task, heldRoles, nextRoles) {
+		was, ok := before[task.ID]
+		if task.Replaces(was) {
+			if replaced == nil {
+				replaced = make(map[string]bool)
+			}
+			replaced[task.ID] = true
+			changed = append(changed, task.ID)
+		} else if !ok || !sameBlock(was, task) || !sameRoles(task, heldRoles, nextRoles) {
 			changed = append(changed, task.ID)
 		}
 	}
@@ -356,7 +370,7 @@ func ChangedTasks(held, next Plan) []string {
 		}
 	}
 	slices.Sort(changed)
-	return changed
+	return changed, replaced
 }
 
 // OwnershipRefusals is why giver may not give next over held: one reason for each task of changed,
@@ -439,6 +453,12 @@ func sameBlock(a, b Task) bool {
 	return a.Text == b.Text && sameBesideText(a, b)
 }
 
+// Replaces reports a new occurrence of the same slug. A plan recorded before Dispatch supplied
+// block identities does not prove that an occurrence changed.
+func (t Task) Replaces(held Task) bool {
+	return t.ID == held.ID && t.BlockID != "" && held.BlockID != "" && t.BlockID != held.BlockID
+}
+
 // sameBesideText says whether two tasks of one id say the same thing but for their text: the same
 // steps, `needs`, `owner`, `issue` and `merges`, the same task they are a part of, and the same
 // parent (sameParent). It is the one rule of a change that is only text: the change a running task takes
@@ -482,7 +502,7 @@ func unpinned(reference string) string {
 func RunningChange(held, next Plan, task string) *Refusal {
 	at := slices.IndexFunc(held.Tasks, func(t Task) bool { return t.ID == task })
 	to := slices.IndexFunc(next.Tasks, func(t Task) bool { return t.ID == task })
-	if at >= 0 && to >= 0 && sameBesideText(held.Tasks[at], next.Tasks[to]) &&
+	if at >= 0 && to >= 0 && !next.Tasks[to].Replaces(held.Tasks[at]) && sameBesideText(held.Tasks[at], next.Tasks[to]) &&
 		sameRoles(next.Tasks[to], rolesByName(held), rolesByName(next)) {
 		return nil
 	}

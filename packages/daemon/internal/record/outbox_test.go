@@ -523,16 +523,17 @@ func TestPersonHandoverPendingCountsOnlyMarkedStatusRows(t *testing.T) {
 // the outbox's own lanes (OutboxLanes): a lane added there with its kinds and not named here fails
 // both the count of lanes and the count of kinds.
 func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
-	every := []OutboxKind{OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindSupervise,
+	records := []OutboxKind{OutboxKindStepRecord, OutboxKindPlanRecord, OutboxKindAttestationRecord}
+	every := append(records, OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindSupervise,
 		OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindLingerClose, OutboxKindIssueSuspend, OutboxKindWorkspaceRemove, OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindTaskPullRequestsClose, OutboxKindTaskCopyRemove,
 		OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRoleMessage, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk,
 		OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindClaimRelease, OutboxKindDesignGatesPublish,
 		OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindDesignChanges, OutboxKindRoleHoldersPublish,
-		OutboxKindStepRecord, OutboxKindConflictConfirm, OutboxKindMergeForward, OutboxKindPlanRecord,
+		OutboxKindConflictConfirm, OutboxKindMergeForward,
 		OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead,
 		OutboxKindAgentMessage, OutboxKindCloseRead, OutboxKindCloseWaitPublish, OutboxKindMergeRead, OutboxKindForwardMergeRead,
 		OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot, OutboxKindRetroBound, OutboxKindWaitDue, OutboxKindCoreOutage,
-		OutboxKindCorePoint, OutboxKindGatewayClass}
+		OutboxKindCorePoint, OutboxKindGatewayClass)
 	oracle := []OutboxLane{LaneBoard, LaneClaim, LaneCorePoint, LaneDocuments, LaneGatewayClass, LaneLifecycle, LaneRecord, LaneRoleMessage, LaneState}
 	if got := OutboxLanes(); !reflect.DeepEqual(got, oracle) {
 		t.Errorf("OutboxLanes() = %v, want the lanes %v in name order", got, oracle)
@@ -554,6 +555,9 @@ func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 	}
 	if len(lanes) != len(every) {
 		t.Errorf("the lanes list %d kinds, want the %d the outbox stores", len(lanes), len(every))
+	}
+	if got := LaneKinds(LaneRecord); !slices.Equal(got, records) {
+		t.Errorf("LaneKinds(%s) = %v, want %v", LaneRecord, got, records)
 	}
 	// A retro's bound ends a retro in order with the starts and stops of its issue, as a production
 	// check's rows do, so it runs on the lifecycle lane.
@@ -661,6 +665,9 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		// A plan record writes Dispatch the plan one run of an issue carries out (main's plan
 		// ratings, contract 168) and starts no turn, so the pause lets it run as a step record.
 		OutboxKindPlanRecord: "",
+		// An attestation record writes Dispatch the verdict a step gave on a task's work and starts
+		// no turn, so the pause lets it run as a step record.
+		OutboxKindAttestationRecord: "",
 		// The reconcile of a tree's news of its approved design reads Dispatch and writes the news
 		// record, and starts no turn: the news reaches a role only through a news-only start, a
 		// supervise start the pause holds (op start above), so the pause lets the reconcile run,
@@ -2345,8 +2352,7 @@ func TestMergeForwardHoldsTheRoleOfTheRunningStepAtStep(t *testing.T) {
 //     and pushing nothing more, because the role it was asked of may be merging in the workspace
 //     they share, and putting what it found on the Dispatch issue.
 //
-// The same words are asserted by internal/admit's and internal/daemon's
-// TestParentWaitsHoldsEveryPhaseStart.
+// The same words are asserted by internal/admit's TestParentWaitsHoldsEveryPhaseStart.
 func TestAPhaseEndedMessageIntoAwaitingChildrenGivesTheWaitsOwnWords(t *testing.T) {
 	const reason = "the admission pass stopped the %s's %s phase, while these Dispatch children of LEGION-208 were open: LEGION-209 (todo), LEGION-210 (backlog)"
 	tested, implemented := fmt.Sprintf(reason, "tester", "testing"), fmt.Sprintf(reason, "implementer", "implementing")
@@ -2613,4 +2619,68 @@ func TestOwedStartCarriesItsOriginalObligation(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAttestationOutboxAcceptsLegacyAndCompletePullRequestKeys(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, pull string
+		want       bool
+	}{
+		{"legacy", "", true},
+		{"named", `,"repo":"acme/tool","pull_request":12`, true},
+		{"only repo", `,"repo":"acme/tool"`, false},
+		{"only number", `,"pull_request":12`, false},
+		{"negative number", `,"repo":"acme/tool","pull_request":-1`, false},
+		{"not an owner/name", `,"repo":"acme/tool/other","pull_request":12`, false},
+		{"invalid owner", `,"repo":"_acme/tool","pull_request":12`, false},
+		{"invalid name", `,"repo":"acme/name:extra","pull_request":12`, false},
+		{"git suffix", `,"repo":"acme/tool.git","pull_request":12`, false},
+		{"not canonical", `,"repo":"Acme/Tool","pull_request":12`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := DecodeOutboxPayload(OutboxRow{
+				Issue: "LEGION-208", Kind: OutboxKindAttestationRecord,
+				Payload: json.RawMessage(`{"generation":1,"task":"work","attester":"work","place":2,"entry":1,
+					"attempt":0,"source_head":"1111111111111111111111111111111111111111",
+					"read_head":"2222222222222222222222222222222222222222","verdict":"pass"` + tc.pull + `}`),
+			})
+			if (err == nil) != tc.want {
+				t.Fatalf("decode = %v, want accepted=%t", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestAttestationOutboxOrdersVerdictsWithinAPullRequest(t *testing.T) {
+	t.Parallel()
+	st, records := migratedStore(t), NewStore()
+	ctx := t.Context()
+	now := time.Date(2026, 12, 21, 10, 28, 19, 0, time.UTC)
+	base := `{"generation":1,"task":"work","attester":"work","place":2,"entry":1,
+		"attempt":0,"source_head":"1111111111111111111111111111111111111111",
+		"read_head":"2222222222222222222222222222222222222222","verdict":"pass"`
+	inTx(t, st, func(tx pgx.Tx) {
+		put := func(pull string, due time.Time) int64 {
+			t.Helper()
+			var id int64
+			must(t, tx.QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+				values ('attestation_record', 'LEGION-208', $1::jsonb, 0, $2, '') returning id`, base+pull+`}`, due).Scan(&id))
+			return id
+		}
+		const a = `,"repo":"acme/first","pull_request":12`
+		head := put(a, now.Add(time.Hour))
+		later := put(a, now)
+		independent := put(`,"repo":"acme/second","pull_request":12`, now)
+		if got, err := records.DueRows(ctx, tx, "LEGION", "LEGION-208", LaneKinds(LaneRecord), now); err != nil ||
+			len(got) != 1 || got[0].ID != independent {
+			t.Fatalf("due while an earlier verdict backs off = %+v, %v; want only the other pull request's row %d", got, err, independent)
+		}
+		_, err := tx.Exec(ctx, `delete from outbox where id in ($1, $2)`, head, independent)
+		must(t, err)
+		if got, err := records.DueRows(ctx, tx, "LEGION", "LEGION-208", LaneKinds(LaneRecord), now); err != nil ||
+			len(got) != 1 || got[0].ID != later {
+			t.Fatalf("due after the earlier verdict was delivered = %+v, %v; want row %d", got, err, later)
+		}
+	})
 }

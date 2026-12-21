@@ -181,6 +181,7 @@ go_test(
         "review_kind_test.go",
         "status_change_test.go",
         "status_changed_test.go",
+        "stream_decode_test.go",
         "unexpected_message_test.go",
         "version_refusal_test.go",
         "wake_project_test.go",

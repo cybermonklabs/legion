@@ -16,8 +16,8 @@
 // Legion takes. So a write never refuses for its order, and makes the node when none exists. A
 // run's write sets each field the node does not hold yet, but returned_to, which only the write
 // that sets the result sets, and leaves each field it holds (PutStep); it sets the experiment and
-// the variant together or neither. A plan's source, document, version and tasks are one fact,
-// which a write of a higher version replaces whole and any other write leaves (PutPlan). The reads
+// the variant together or neither. A higher plan version replaces the plan fact whole; an
+// equal version can fill missing task metadata without replacing recorded fields (PutPlan). The reads
 // of an issue answer each run with its attempt, which no write stores (IssueSteps), and the plan of
 // its newest run (NewestPlan); the read of a project (ProjectPlans) answers each of its finished
 // issues with its plan, its ratings, its time, its count of failed steps, its count of fixes, and
@@ -29,10 +29,9 @@
 // A run of role acceptance has a second writer beside the daemon: the issue's assignee, or a
 // session acting with the assignee's person-scoped token, records an acceptance under an id of its
 // own, and may write only a run it made itself (PutOwnAcceptance). Each run answers the actor that
-// made it (Step.MadeBy), which tells the two apart. The daemon also records each attestation, the
-// verdict one testing or review step gave on the work of one task, as one node of kind
-// KindAttestation, whose newer attempt replaces the older one's fact whole (PutAttestation,
-// IssueAttestations).
+// made it (Step.MadeBy), which tells the two apart. A testing or review step's attestation can
+// replace a verdict only for the same task identities and pull request, if named (PutAttestation).
+// Reads use the registered plan of each generation to select the current evidence (IssueAttestations).
 //
 // This package and prioritystore use graphstore's vocabulary. Their table columns match
 // the corresponding columns in graph_nodes and graph_tuples.
@@ -46,15 +45,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// The kinds and the supertags of the three nodes this store writes, a step's run, a plan and an
+// The kinds and the supertags of the nodes this store writes, a step's run, a plan and an
 // attestation, and the kinds of the nodes their relations reach: the issue each is part of and the
-// handoff a run reported.
+// handoff a run reported. An attestation that names a pull request is a node of
+// KindPullRequestAttestation, and one that names none a node of KindAttestation: every earlier
+// Dispatch reads only KindAttestation, so a build rolled back below the pull request's fields lists
+// none of the named ones, rather than each as a verdict without a pull request.
 const (
-	KindStep        = "step"
-	KindPlan        = "plan"
-	KindAttestation = "attestation"
-	KindIssue       = "issue"
-	KindHandoff     = "handoff"
+	KindStep                   = "step"
+	KindPlan                   = "plan"
+	KindAttestation            = "attestation"
+	KindPullRequestAttestation = "pull_request_attestation"
+	KindIssue                  = "issue"
+	KindHandoff                = "handoff"
 )
 
 // RoleAcceptance is the role of a run that accepts a task's work: the daemon's run of the
@@ -293,8 +296,9 @@ type StepRead struct {
 // the fields of model.PlanTask and of the plan write's body, which the route converts between, so
 // a field added to one alone fails the build.
 type PlanTask struct {
-	ID    string   `json:"id"`
-	Steps []string `json:"steps"`
+	ID      string   `json:"id"`
+	BlockID string   `json:"block_id,omitempty"`
+	Steps   []string `json:"steps"`
 	// Needs are the tasks of the plan this task needs, each by its id, as the daemon resolved
 	// them when it took the plan; [] for a task that needs none, and nil where the write carried
 	// no needs (a daemon of the release before), which stores no member and reads as not recorded.
@@ -302,9 +306,8 @@ type PlanTask struct {
 	Needs *[]string `json:"needs,omitempty"`
 	// Attesters are the steps of the plan whose attested inputs hold this task, each its task and
 	// its place in that task, as the daemon's engine computes them when it takes the plan; [] for a
-	// task the plan requires no attestation of (its task attestations off), and nil where the write
-	// carried none (a daemon of the release before), which stores no member and reads as not
-	// recorded, so a reader that needs them refuses rather than read none required.
+	// task the plan requires no attestation of, and nil where the daemon does not record
+	// attesters. A reader that needs attesters must not treat an omitted list as none required.
 	Attesters *[]PlanAttester `json:"attesters,omitempty"`
 }
 

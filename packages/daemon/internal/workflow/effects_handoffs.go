@@ -291,7 +291,8 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 		return 0, "", err
 	}
 	works := s.workPhase()
-	sent, err := e.withBaseMergeRun(ctx, tx, issue, works, work)
+	// Keep launch heads out of Given: a new entry that reuses the work needs its own snapshot.
+	sent, err := e.withBaseMergeRun(ctx, tx, issue, works, work+attestationPullLine(pull.attestationPulls))
 	if err != nil {
 		return 0, "", err
 	}

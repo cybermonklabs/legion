@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -46,6 +47,7 @@ type Standing struct {
 	// after it (pullRequestNotes) and links the linked pull requests alone (linkedPart): a start
 	// names the three in that order (taskReported). Each is "" where the task has none.
 	pull, own, pullNotes, links string
+	linkedPullRows              []record.PullRequest
 	// where is the directory the working copy line names, "" where it names none (workingCopyOf):
 	// the working copy the repair of a join that standingText tells is made in (joinToRepair), and
 	// the one a remedy names (WorkingCopyArg). String writes nothing of it.
@@ -486,7 +488,7 @@ func (e *Engine) standingPart(ctx context.Context, tx pgx.Tx, s TaskScope, rows 
 	if err != nil {
 		return Standing{}, err
 	}
-	if at.pull, at.links, err = e.pullRequestText(ctx, tx, s, pr); err != nil {
+	if err := e.renderPullRequests(ctx, tx, s, &at, pr); err != nil {
 		return Standing{}, err
 	}
 	return at, nil
@@ -504,6 +506,8 @@ type taskPull struct {
 	// none whatever its task has. Until its actual start resolves it (resolvedFirst), it decides
 	// nothing and its snapshot is unknown; once resolved, it is decided like any other read.
 	first bool
+
+	attestationPulls []record.AttestationPull
 }
 
 func readPull(row *record.PullRequest) taskPull { return taskPull{row: row, read: true} }
@@ -650,20 +654,76 @@ func planToldOf(issue record.Issue, stored *record.StoredPlan, task string) (pla
 	return told, nil
 }
 
-// pullRequestText is what a step of s's task is told of its pull requests (pullRequestPart): own,
-// the task's own pull request (nil for none), and, for the task that works the issue's links
-// (worksLinks), the linked pull requests beside it (issuePullRequests); and links, those linked
-// pull requests alone (linkedPart).
-func (e *Engine) pullRequestText(ctx context.Context, tx pgx.Tx, s TaskScope, own *record.PullRequest) (pull, links string, err error) {
+func (e *Engine) renderPullRequests(ctx context.Context, tx pgx.Tx, s TaskScope, at *Standing, own *record.PullRequest) error {
+	var pulls scopedPulls
+	if worksLinks(s) {
+		var err error
+		pulls, err = e.issuePullRequests(ctx, tx, s.issue, own)
+		if err != nil {
+			return err
+		}
+	}
 	works := s.workPhase()
-	if !worksLinks(s) {
-		return pullRequestPart(works, own, scopedPulls{}), "", nil
+	at.pull, at.links = pullRequestPart(works, own, pulls), linkedPart(works, pulls)
+	at.linkedPullRows = pulls.scoped
+	return nil
+}
+
+func attestationPullsAt(s TaskScope, own *record.PullRequest, linked []record.PullRequest) []record.AttestationPull {
+	task, _ := s.plan.TaskOf(s.walk.Task)
+	// The plan knows what the step reads before the pull request's synchronize fact arrives.
+	ownHead := task.JoinedHead
+	if ownHead == "" {
+		ownHead = task.PassedHead
 	}
-	pulls, err := e.issuePullRequests(ctx, tx, s.issue, own)
-	if err != nil {
-		return "", "", err
+	pulls := []record.AttestationPull{}
+	add := func(pr *record.PullRequest, head string) {
+		repo := strings.ToLower(pr.Repo)
+		pull := record.AttestationPull{Repo: repo, Number: pr.Number, Head: head}
+		if !pull.Named() {
+			return
+		}
+		if slices.ContainsFunc(pulls, func(held record.AttestationPull) bool {
+			return held.Repo == repo && held.Number == pr.Number
+		}) {
+			return
+		}
+		if len(pulls) == 0 {
+			pulls = make([]record.AttestationPull, 0, len(linked)+1)
+		}
+		pulls = append(pulls, pull)
 	}
-	return pullRequestPart(works, own, pulls), linkedPart(works, pulls), nil
+	if own != nil {
+		if ownHead == "" {
+			ownHead = own.HeadSHA
+		}
+		add(own, ownHead)
+	}
+	for i := range linked {
+		if mergesInRound(linked[i], false) {
+			add(&linked[i], linked[i].HeadSHA)
+		}
+	}
+	return pulls
+}
+
+func attestationPullLine(pulls []record.AttestationPull) string {
+	if pulls == nil {
+		return ""
+	}
+	if len(pulls) == 0 {
+		return " This attestation names no pull request at launch."
+	}
+	var line strings.Builder
+	line.WriteString(" Pull request heads at launch: ")
+	for i, pr := range pulls {
+		if i > 0 {
+			line.WriteString("; ")
+		}
+		fmt.Fprintf(&line, "%s#%d at %s", pr.Repo, pr.Number, pr.Head)
+	}
+	line.WriteByte('.')
+	return line.String()
 }
 
 // AcceptancePart is acceptancePart as the workflow core's notice carrier reads it: the core's move

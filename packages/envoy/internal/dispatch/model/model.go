@@ -2403,6 +2403,7 @@ type ArtifactHumanEditedEventPayload struct {
 // sets and nothing that only indexes blocks does.
 type ArtifactBlock struct {
 	ID            string                `json:"id"`
+	BlockID       string                `json:"block_id,omitempty"`
 	Type          string                `json:"type"`
 	From          int                   `json:"from"`
 	To            int                   `json:"to"`
@@ -4718,35 +4719,31 @@ type StepAnswer struct {
 	Calls int64  `json:"calls"`
 }
 
-// AttestationRecord is one attestation of an issue as the routes give it: the verdict one testing
-// or review step of the Legion daemon gave on the work of one task (PUT
-// /issues/{key}/attestations/{generation}/{task}/{attester}/{place}, which /api/v1 and /api/v2
-// both serve, writes it). Generation, Task, Attester and Place are its key: the plan's generation,
-// the attested task, the attesting task and the place of the attesting step in that task. Step is
-// the attesting run's step record id, Entry and Attempt that run's entry and join attempt, SourceHead
-// the attested task's head the step read, ReadHead the head it read it at, Verdict its verdict
-// (read is a reviewer's completed read, no approval), and Report the handoff its completion named,
-// null for none. Writer and WrittenAt are the actor and the moment of the write that last set it.
+// AttestationRecord holds a verdict from a testing or review step. The key includes task block
+// IDs when known and the pull request when named. Repo and PullRequest are nil when absent.
 type AttestationRecord struct {
-	Issue      string    `json:"issue"`
-	Generation int64     `json:"generation"`
-	Task       string    `json:"task"`
-	Attester   string    `json:"attester"`
-	Place      int       `json:"place"`
-	Step       string    `json:"step"`
-	Entry      int64     `json:"entry"`
-	Attempt    int64     `json:"attempt"`
-	SourceHead string    `json:"source_head"`
-	ReadHead   string    `json:"read_head"`
-	Verdict    string    `json:"verdict" enum:"pass,fail,read"`
-	Report     *string   `json:"report"`
-	Writer     Actor     `json:"writer"`
-	WrittenAt  time.Time `json:"written_at"`
+	Issue           string    `json:"issue"`
+	Generation      int64     `json:"generation"`
+	Task            string    `json:"task"`
+	Attester        string    `json:"attester"`
+	TaskBlockID     string    `json:"task_block_id,omitempty"`
+	AttesterBlockID string    `json:"attester_block_id,omitempty"`
+	Place           int       `json:"place"`
+	Repo            *string   `json:"repo"`
+	PullRequest     *int      `json:"pull_request"`
+	Step            string    `json:"step"`
+	Entry           int64     `json:"entry"`
+	Attempt         int64     `json:"attempt"`
+	SourceHead      string    `json:"source_head"`
+	ReadHead        string    `json:"read_head"`
+	Verdict         string    `json:"verdict" enum:"pass,fail,read"`
+	Report          *string   `json:"report"`
+	Writer          Actor     `json:"writer"`
+	WrittenAt       time.Time `json:"written_at"`
 }
 
-// IssueAttestations is every attestation of one issue (GET /issues/{key}/attestations, which
-// /api/v1 and /api/v2 both serve), in the order of their generation, attested task, attesting task
-// and place; [] for an issue no daemon attested.
+// IssueAttestations holds the evidence visible under each generation's registered plan, ordered
+// by generation, attested task, attesting task, place, repository and pull request number.
 type IssueAttestations struct {
 	Issue        string              `json:"issue"`
 	Attestations []AttestationRecord `json:"attestations"`
@@ -4805,6 +4802,7 @@ type IssueSteps struct {
 // workflowstore.PlanTask, which the route converts it from.
 type PlanTask struct {
 	ID        string          `json:"id"`
+	BlockID   string          `json:"block_id,omitempty"`
 	Steps     []string        `json:"steps"`
 	Needs     *[]string       `json:"needs"`
 	Attesters *[]PlanAttester `json:"attesters"`

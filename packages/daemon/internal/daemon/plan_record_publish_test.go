@@ -43,13 +43,6 @@ func ratingRecordOf() record.StepRecord {
 		PlanRating: &record.PlanRating{Rating: 3, Reason: "The plan put the tests after the review."}}
 }
 
-// A plan record is written once, under the row's issue and the plan's own id, with the run, the
-// source, the owner's document and its version where the plan has them, and every task with its
-// steps in order and its needs, and the row is done. The owner's plan carries every field a default
-// plan leaves empty, a version that is not its run, and two tasks out of the order of their ids, one
-// of which needs the other, so a field the copy to Dispatch drops, or a sort of the tasks, changes
-// what Dispatch receives. A row the release before wrote carries no needs, and its write carries
-// none either, which Dispatch reads as needs not recorded.
 func TestAPlanRecordIsWrittenUnderItsIssueAndItsID(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -67,9 +60,11 @@ func TestAPlanRecordIsWrittenUnderItsIssueAndItsID(t *testing.T) {
 		{
 			name: "an owner's plan of two tasks",
 			plan: record.PlanRecord{ID: planRecordID, Generation: 3, Source: "owner", PlanDocument: &record.PlanDocument{ArtifactID: "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b", Version: 4},
-				Tasks: []record.PlanRecordTask{{ID: "ui", Steps: []string{"tester", "implementer:ui"}, Needs: &[]string{"api"}}, {ID: "api", Steps: []string{"reviewer", "implementer"}, Needs: &[]string{}}}},
+				Tasks: []record.PlanRecordTask{{ID: "ui", BlockID: "LEGION-208/plan-md#ui@4", Steps: []string{"tester", "implementer:ui"}, Needs: &[]string{"api"}, Attesters: &[]record.PlanAttester{}},
+					{ID: "api", BlockID: "LEGION-208/plan-md#api@1", Steps: []string{"reviewer", "implementer"}, Needs: &[]string{}, Attesters: &[]record.PlanAttester{{Task: "ui", Place: 1}}}}},
 			want: dispatch.PlanWrite{Generation: 3, Source: "owner", PlanDocument: &dispatch.PlanDocument{ArtifactID: "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b", Version: 4},
-				Tasks: []dispatch.PlanTask{{ID: "ui", Steps: []string{"tester", "implementer:ui"}, Needs: &[]string{"api"}}, {ID: "api", Steps: []string{"reviewer", "implementer"}, Needs: &[]string{}}}},
+				Tasks: []dispatch.PlanTask{{ID: "ui", BlockID: "LEGION-208/plan-md#ui@4", Steps: []string{"tester", "implementer:ui"}, Needs: &[]string{"api"}, Attesters: &[]dispatch.PlanAttester{}},
+					{ID: "api", BlockID: "LEGION-208/plan-md#api@1", Steps: []string{"reviewer", "implementer"}, Needs: &[]string{}, Attesters: &[]dispatch.PlanAttester{{Task: "ui", Place: 1}}}}},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

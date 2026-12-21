@@ -135,7 +135,7 @@ func (s *server) claimOwed(w http.ResponseWriter, r *http.Request) {
 	if look := c.ServingCheck(); look.Look > 0 {
 		openedAt = &look.OpenedAt
 	}
-	position, err := s.handoffPosition(r.Context(), c.Issue, c.Role, c.Token, openedAt, nil)
+	position, err := s.handoffPosition(r.Context(), c.Issue, c.Role, c.Token, openedAt, nil, true)
 	if err != nil {
 		s.logRequestFailure(r, err, "api: the record of a claim's issue could not be read for what it owes", "claim", req.ClaimToken)
 		s.refuse(w, r, http.StatusInternalServerError, "read the issue record: "+err.Error())
@@ -200,10 +200,16 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 // completion would have that completion taken by the completion route (answerCompletion), the
 // work done, at the head the pull request stands at: it is never refused as of no run
 // (HANDOFF_NO_RUN), of a run the issue has left (HANDOFF_STALE_GENERATION), of an entry the phase
-// has moved past (HANDOFF_STALE_ENTRY) or of a phase the role does not work
-// (HANDOFF_NOT_CURRENT_PHASE). The other way does not hold, and it is not wanted: the route also
-// records a completion that arrives after the daemon moved the issue out of the role's phase
-// (the workflow core's left-phase rule), and a phase the daemon ended is not reminded (R8).
+// has moved past (HANDOFF_STALE_ENTRY), of a phase the role does not work
+// (HANDOFF_NOT_CURRENT_PHASE), of a run a refused start the core owes supersedes
+// (HANDOFF_RUN_SUPERSEDED: the workflow core's rule 7a, whose refused starts belong to a plan's
+// task) or of a run that is not its task's own current run at the step the task stands at
+// (HANDOFF_NOT_CURRENT_STEP: rule 9a, which can refuse only a plan's task at a step). The route
+// reads rules 7a and 9a through the core's own test, coreworkflow.StepStands, where each can refuse
+// (completionPosition.stands says why nowhere else). The other way does not hold, and it is not
+// wanted: the route also records a completion that arrives after the daemon moved the issue out of
+// the role's phase (the workflow core's left-phase rule), and a phase the daemon ended is not
+// reminded (R8).
 //
 // A step is owed only by its stored run's claim. A keyed agent can work a run of another
 // role, and an owner can work an implementer's retro; stepRole reads that immutable run role.
@@ -322,6 +328,9 @@ func owedBy(c supervise.Claim, position completionPosition, owner claim.Token) O
 		return nothing
 	}
 	entered := position.roleEntry(role).Entry.Entry
+	if !position.stands(role, entered) {
+		return nothing
+	}
 	serving, entry, _ := position.claimServes(c, role, entered)
 	if position.rerun && (entered != position.run.Entry.Entry || entry != entered) {
 		return nothing

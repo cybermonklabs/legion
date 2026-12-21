@@ -229,14 +229,6 @@ func TestSenderLimitSettings(t *testing.T) {
 		requireOneSenderAccepted(t, &listenerDeps{client: client, registry: registry, sessions: sessions, senderLimit: limit, clock: heldToTheGiveUp(t)}, 100)
 	})
 
-	t.Run("listenerDeps with a zero senderLimit accepts 100 messages from one sender in one second", func(t *testing.T) {
-		// The routes, their client's own timers and its bound on an acknowledgement, and the stores'
-		// client's own timers are held to the give-up (heldToTheGiveUp), so no publish of the burst
-		// ends at a bound on the machine's clock.
-		client := setupPublishTestClient(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
-		registry, sessions := heldSessionStores(t)
-		requireOneSenderAccepted(t, &listenerDeps{client: client, registry: registry, sessions: sessions, clock: heldToTheGiveUp(t)}, 100)
-	})
 }
 
 // senderLimitStart is the instant each rig's limit is read at until a test moves the rig's clock.

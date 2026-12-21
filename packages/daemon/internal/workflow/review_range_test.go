@@ -659,10 +659,8 @@ func TestAGenerationThatClearsItsRowsNamesNoCommit(t *testing.T) {
 	})
 }
 
-// The negative control of the commit a later round is told: the commit round 2 names comes from
-// the record of the first review and from nothing else. With the stored commit and the reviewer's
-// history of it (record.PhaseRow.Reviews) taken off the reviewer's row after round 1's review,
-// round 2's task names none; with them left, the same lines name it, so the control can fail.
+// With the stored commit and the reviewer's history of it removed after round 1,
+// round 2's task names no reviewed commit.
 func TestALaterReviewRoundWithItsRecordRemovedIsToldNoCommit(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
