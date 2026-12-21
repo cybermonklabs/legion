@@ -30,7 +30,7 @@ import { isDecisionAsk } from "./ask-decision";
 import { useInboxAskRead, useInboxOpenResult } from "./inbox-open-timing";
 import { rowApprovalGate, threadOwner } from "./list-row";
 import { type DocumentAtBlock, DocumentPane, PaneFrame } from "./PaneDocument";
-import { ApprovalLines, type QuestionDocument } from "./ReadingPaneHead";
+import { ApprovalLines } from "./ReadingPaneHead";
 import { replyAskIssueHead, ThreadBody } from "./ThreadBody";
 import { ThreadPaneHead, threadPagePath } from "./ThreadPaneHead";
 import { threadSubjectSource } from "./ThreadTitle";
@@ -169,11 +169,10 @@ function ThreadDocumentBody({
   hostedBlockId,
   issueKey,
   loadingName,
-  questionDocument,
   thread,
 }: {
   anchoredThread: ProofDocumentProps["anchoredThread"];
-  around?: (document: ReactNode, at: DocumentAtBlock) => ReactNode;
+  around: (document: ReactNode, at: DocumentAtBlock) => ReactNode;
   askHead?: AskCardHead;
   artifactId: string;
   blockId: string;
@@ -183,9 +182,6 @@ function ThreadDocumentBody({
   issueKey: string | null;
   /** The document the skeleton says it is opening. */
   loadingName: string;
-  /** The issue document of a decision block's ask, which the head's **Open page** opens once
-   *  the column shows it; undefined for every other thread. */
-  questionDocument: QuestionDocument | undefined;
   thread: MyReplyThreadRow;
 }): ReactNode {
   return (
@@ -203,27 +199,7 @@ function ThreadDocumentBody({
           </ThreadPaneCard>
         )
       }
-      around={(document, at) =>
-        around === undefined ? (
-          <article className={ASK_CARD_FRAME}>
-            <ThreadPaneHead
-              questionDocument={at.showsDocument ? questionDocument : undefined}
-              sectionBlockId={
-                thread.kind === "comment" && thread.document === undefined
-                  ? undefined
-                  : at.sectionBlockId
-              }
-              thread={thread}
-            />
-            <div className="px-4 pt-3 pb-4 max-md:px-3">
-              <ApprovalLines gate={rowApprovalGate({ kind: "thread", thread })} />
-              {document}
-            </div>
-          </article>
-        ) : (
-          around(document, at)
-        )
-      }
+      around={(document, at) => around(document, at)}
       head={() => null}
       hostedBlockId={hostedBlockId}
       issueKey={issueKey}
@@ -309,11 +285,6 @@ export function AskThreadPane({
         hostedBlockId={ask.block_id}
         issueKey={ask.issue_key}
         loadingName={thread.document?.name ?? "the document"}
-        questionDocument={
-          ask.issue_key === null
-            ? undefined
-            : { blockId: ask.block_id, document: ask.block_artifact, issueKey: ask.issue_key }
-        }
         thread={thread}
       />
     );
@@ -358,6 +329,18 @@ export function ThreadPane({ thread }: { thread: MyReplyRow }): ReactNode {
           children: <ThreadBody thread={thread} />,
           markId: anchor.mark_id,
         }}
+        around={(document, at) => (
+          <article className={ASK_CARD_FRAME}>
+            <ThreadPaneHead
+              sectionBlockId={row.document === undefined ? undefined : at.sectionBlockId}
+              thread={row}
+            />
+            <div className="px-4 pt-3 pb-4 max-md:px-3">
+              <ApprovalLines gate={rowApprovalGate({ kind: "thread", thread: row })} />
+              {document}
+            </div>
+          </article>
+        )}
         artifactId={anchor.artifact_id}
         blockId={blockId}
         body="document"
@@ -370,7 +353,6 @@ export function ThreadPane({ thread }: { thread: MyReplyRow }): ReactNode {
           row.document?.name ??
           (row.issue === undefined ? "the document" : `${row.issue.key}'s document`)
         }
-        questionDocument={undefined}
         thread={row}
       />
     );

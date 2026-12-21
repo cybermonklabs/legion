@@ -157,9 +157,15 @@ export const coverage: readonly CoverageEntry[] = [
     { reason: REASONS[10] }
   ),
   ...answers(
-    "DocumentPane | ThreadBody | early return | if (failed || (anchoredThread !== undefined && blockFound === false)) return …",
+    "DocumentPane | ThreadBody | early return | if (failed || (blockFound === false && (anchoredThread !== undefined || hostedBlockId !== undefined))) return …",
     { reason: REASONS[10] }
   ),
+  ...answers("DocumentPane | ThreadBody | conditional | (around === undefined) ? …", {
+    reason: REASONS[10],
+  }),
+  ...answers("DocumentPane | ThreadBody | conditional | !(around === undefined) ? …", {
+    reason: REASONS[10],
+  }),
   ...answers(
     'ThreadPane | ThreadBody | early return | if (row.kind === "agent") return …',
     cells(`${HOST} · the column moves to another row, then back`)
@@ -184,10 +190,22 @@ export const coverage: readonly CoverageEntry[] = [
     cells(`${HOST} · the column moves to another row, then back`)
   ),
   ...answers(
-    "DocumentPane | ThreadBodyContent | conditional | if (failed || (anchoredThread !== undefined && blockFound === false))",
+    "DocumentPane | ThreadBodyContent | conditional | if (failed || (blockFound === false && (anchoredThread !== undefined || hostedBlockId !== undefined)))",
     { reason: REASONS[10] }
   ),
   ...answers("ThreadDocumentBody | ThreadBodyContent | address prop | thread={thread}", {
+    reason: REASONS[10],
+  }),
+  ...answers("ThreadBodyPane | ThreadBodyContent | conditional | (pane.carded === true) ? …", {
+    reason: REASONS[10],
+  }),
+  ...answers("ThreadBodyPane | ThreadBodyContent | conditional | !(pane.carded === true) ? …", {
+    reason: REASONS[10],
+  }),
+  ...answers('ThreadDocumentBody | ThreadBodyContent | conditional | (body === "ask") ? …', {
+    reason: REASONS[10],
+  }),
+  ...answers('ThreadDocumentBody | ThreadBodyContent | conditional | !(body === "ask") ? …', {
     reason: REASONS[10],
   }),
   ...answers(
@@ -223,6 +241,9 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers("AskThreadPane | ThreadDocumentBody | address prop | thread={thread}", {
     reason: REASONS[10],
   }),
+  ...answers('AskThreadPane | ThreadDocumentBody | address prop | body="ask"', {
+    reason: REASONS[10],
+  }),
   ...answers(
     'ThreadPane | ThreadDocumentBody | early return | if (row.kind === "agent") return …',
     cells(`${HOST} · the column moves to another row, then back`)
@@ -236,6 +257,9 @@ export const coverage: readonly CoverageEntry[] = [
     { reason: REASONS[10] }
   ),
   ...answers("ThreadPane | ThreadDocumentBody | address prop | thread={row}", {
+    reason: REASONS[10],
+  }),
+  ...answers('ThreadPane | ThreadDocumentBody | address prop | body="document"', {
     reason: REASONS[10],
   }),
   ...answers("InboxBody | ReadingPane | conditional | !(subject === undefined) ? …", {
