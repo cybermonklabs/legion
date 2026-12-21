@@ -43,6 +43,7 @@ Each concern goes through one module (paths under `web/src/`):
 
 - Focus: a control that cannot act is held (`components/held-press.ts`), not disabled, which would drop the reader's focus; a press that removes a control hands focus on through `components/focus-place.ts`.
   A control held while its write is out keeps the press's hand-off live, and one held with nothing to do keeps none.
+  An editor or composer that the reader closes gives the focus back to the control that opened it through `hooks/useFocusHandOff.ts`; a close they did not make moves nothing.
 
 ## What not to do
 

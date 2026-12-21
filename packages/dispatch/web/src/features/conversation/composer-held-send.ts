@@ -29,7 +29,7 @@ interface HeldSendInput {
   readonly finishingRetry: RefObject<WritePress | null>;
   readonly formRef: RefObject<HTMLFormElement | null>;
   readonly inline: boolean;
-  readonly onClose: () => void;
+  readonly onClose: (byReader: boolean) => void;
   readonly onSent: (answer: unknown) => void;
   readonly outgoing: ComposerSend;
   readonly outlined: boolean;
@@ -72,7 +72,7 @@ export function createHeldSend({
     finishingRetry.current = null;
     clearDraft();
     onSent(answer);
-    if (!inline && sentEdit === undefined && !outlined) onClose();
+    if (!inline && sentEdit === undefined && !outlined) onClose(false);
   };
   /** Capture blocks any click, input, change, paste or drop from Send's own task on, before React
    *  draws the held fieldset, and through an Inbox reply's read. The key handler lets focus and

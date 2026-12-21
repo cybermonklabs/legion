@@ -1,4 +1,4 @@
-import { type ReactNode, useCallback, useMemo, useRef } from "react";
+import { type ReactNode, useCallback, useMemo } from "react";
 
 import type { Ask } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
@@ -141,9 +141,6 @@ export function MarginComposerSlot({
       take: (at) => store.carryInto(keptKey, sendKey, { owner, replyTo: null }, at),
     };
   }, [keptAside, keptKey, owner, sendKey, store]);
-  // `MentionComposer` calls `onSent` and then `onClose` as a send lands, whose landing hands the
-  // focus on itself (its held Send).
-  const sentJustNow = useRef(false);
   return (
     // The margin scrolls this into its scrollport when it opens: a composer the reader started
     // from the document renders at the top of the margin's scroll content, which can be thousands
@@ -163,13 +160,8 @@ export function MarginComposerSlot({
         frame="pt-3"
         kind={composer.kind}
         mutationKey={sendKey}
-        onClose={() => {
-          onClose(composer, !sentJustNow.current);
-          sentJustNow.current = false;
-        }}
-        onSent={() => {
-          sentJustNow.current = true;
-        }}
+        onClose={(byReader) => onClose(composer, byReader)}
+        onSent={() => {}}
         owner={composer.owner}
         replyTo={null}
         stoppedAside={stoppedAside}

@@ -115,7 +115,7 @@ export function CommentEditBox({
       edit={edit}
       kind="comment"
       mutationKey={mutationKey}
-      onClose={() => onLeave(true)}
+      onClose={onLeave}
       onSent={() => onLeave(false)}
       owner={owner}
       palette="page"

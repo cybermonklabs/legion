@@ -5,6 +5,7 @@ import { readAfterOwnEdit } from "../../api/corrected-post";
 import { anyPendingMutation } from "../../api/pending-writes";
 import type { Actor } from "../../api/types";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
+import { useFocusOrigin } from "../../hooks/useFocusOrigin";
 import { pageComposer } from "../../theme/classes";
 import {
   type ListedReplies,
@@ -260,7 +261,7 @@ export function IssueComposer({
   };
   // The element that held the focus when the reader came to the box - a row, or a control of
   // Details - while it is still in the document; the view's tab-stop row once it is not.
-  const cameFrom = useRef<HTMLElement | null>(null);
+  const cameFrom = useFocusOrigin("latest");
   // Each give-back waits until the line's closing commit, then reads the send's watch where
   // given; the module doc of `components/focus-place.ts` states the rule.
   const [givenBack, setGivenBack] = useState<{ mayFocus?: () => boolean }>();
@@ -290,8 +291,8 @@ export function IssueComposer({
   }, [shown]);
   useEffect(() => {
     if (givenBack === undefined) return;
-    const from = cameFrom.current;
-    cameFrom.current = null;
+    const from = cameFrom.from.current;
+    cameFrom.from.current = null;
     if (givenBack.mayFocus?.() === false) return;
     // The element the reader came from while it is still drawn; else the tab-stop row of the
     // stage's tree, the outline's and each view's alike, outside Details' drawer: the row the
@@ -303,7 +304,7 @@ export function IssueComposer({
             (row) => row.closest(`aside[${DETAILS_ATTRIBUTE}]`) === null
           );
     back?.focus({ preventScroll: true });
-  }, [givenBack]);
+  }, [cameFrom, givenBack]);
   if (writer === undefined) return null;
   const place: LinePlace = {
     atRest: !viewOn && !documentOpen,
@@ -321,14 +322,7 @@ export function IssueComposer({
       {...{ [FOOT_BOX_ATTRIBUTE]: "" }}
       hidden={!shown}
       onClickCapture={watchFromAct}
-      onFocus={(event) => {
-        // Where the reader came to the box from. A move inside the box is no arrival, and nor is
-        // one from nowhere - the window taking the focus back - which keeps the element the
-        // reader came from before.
-        const from = event.relatedTarget;
-        if (!(from instanceof HTMLElement) || event.currentTarget.contains(from)) return;
-        cameFrom.current = from;
-      }}
+      onFocus={cameFrom.onFocus}
       onKeyDownCapture={watchFromAct}
       ref={section}
       {...authorText}
@@ -529,7 +523,7 @@ function WriteLine({
       kind={writesKinds ? writer.kind : "comment"}
       listed={targets?.entries}
       mutationKey={writer.sendKey}
-      onClose={place.giveBack}
+      onClose={() => place.giveBack()}
       onKindChange={(next) => {
         if (next === "ask" || next === "comment") writer.setKind(next);
         return undefined;

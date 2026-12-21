@@ -3,6 +3,7 @@ import { type ReactNode, type RefObject, useCallback, useLayoutEffect, useRef } 
 import type { Artifact, Ask, DispatchEvent } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
+import { useFocusOrigin } from "../../hooks/useFocusOrigin";
 import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInset";
 import {
   activeTabIndicatorBorder,
@@ -262,25 +263,25 @@ export function MarginSheet({
   // it while that control is on the page, else to the Comments tab. A send that lands hands the
   // focus on itself (its held Send), and its issue closing ends a compose too, which no press of the
   // reader's did, so only the reader's own close is noted. The opener is where the focus first came
-  // into the compose from.
+  // into the compose from: on a desktop, the document editor, which keeps the focus as the
+  // selection bar's Comment or the editor's chord opens the compose.
   const composeClosed = useRef(false);
-  const composeOpener = useRef<HTMLElement | null>(null);
+  const composeOpener = useFocusOrigin("first");
   const commentsTab = useRef<HTMLButtonElement>(null);
-  const composeLeft = useFocusHandOff(
-    () =>
-      composeOpener.current?.isConnected === true ? composeOpener.current : commentsTab.current,
-    composeClosed
-  );
+  const composeLeft = useFocusHandOff(() => {
+    const opener = composeOpener.from.current;
+    return opener?.isConnected === true ? opener : commentsTab.current;
+  }, composeClosed);
   // Each compose starts with no opener and no close noted.
   const composeRef = useCallback(
     (element: HTMLElement | null) => {
       if (element !== null) {
-        composeOpener.current = null;
+        composeOpener.from.current = null;
         composeClosed.current = false;
       }
       return composeLeft(element);
     },
-    [composeLeft]
+    [composeLeft, composeOpener]
   );
 
   const reviewToggleLabel = `${sheet.expanded ? "Close" : "Open"} review panel (${openAskCount} open ${
@@ -510,16 +511,7 @@ export function MarginSheet({
             <div
               className="contents"
               key={`${composer.anchor.artifact}:${composer.seq ?? ""}`}
-              onFocus={(event) => {
-                const from = event.relatedTarget;
-                if (
-                  from instanceof HTMLElement &&
-                  from !== document.body &&
-                  !event.currentTarget.contains(from)
-                ) {
-                  composeOpener.current ??= from;
-                }
-              }}
+              onFocus={composeOpener.onFocus}
               ref={composeRef}
             >
               <MarginComposerSlot

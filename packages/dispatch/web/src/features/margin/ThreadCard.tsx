@@ -2,6 +2,7 @@ import { hashKey, type MutationKey } from "@tanstack/react-query";
 import { type ReactNode, useRef } from "react";
 import { Link } from "react-router-dom";
 import type { Actor, Suggestion } from "../../api/types";
+import { focusOwnStop } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { Pill } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
@@ -497,17 +498,21 @@ export function ThreadCard({
     postDeletion(comment) === null &&
     (editingId === comment.id || heldEdits.some((held) => held.request.edit?.id === comment.id));
   // The editor's own close - Escape, Discard - draws the comment again with its Edit, which takes
-  // the focus. A save that lands hands the focus on itself, and the comment's deletion in another
-  // session takes the editor away too, which no press of the reader's did, so only the reader's own
-  // close is noted.
+  // the focus. A closed issue, or another comment's edit saving, draws no Edit, and the card itself
+  // takes the focus then, at its own stop. A save that lands hands the focus on itself, and the
+  // comment's deletion in another session takes the editor away too, which no press of the
+  // reader's did, so only the reader's own close is noted.
   const editorClosed = useRef(false);
-  const editorLeft = useFocusHandOff(
-    (left) =>
-      articleRef.current?.querySelector<HTMLElement>(
-        `[data-comment-edit="${left.dataset.commentEditor}"]`
-      ),
-    editorClosed
-  );
+  const editorLeft = useFocusHandOff((left) => {
+    const card = articleRef.current;
+    if (card === null) return undefined;
+    const edit = card.querySelector<HTMLElement>(
+      `[data-comment-edit="${left.dataset.commentEditor}"]`
+    );
+    if (edit !== null) return edit;
+    focusOwnStop(card);
+    return undefined;
+  }, editorClosed);
   const renderEditor = (comment: ThreadComment) => (
     <div className="contents" data-comment-editor={comment.id} ref={editorLeft}>
       <MentionComposer
@@ -515,8 +520,8 @@ export function ThreadCard({
         edit={{ body: comment.body, id: comment.id }}
         kind="comment"
         mutationKey={[...COMMENT_EDIT_SEND_KEY, comment.id]}
-        onClose={() => {
-          editorClosed.current = true;
+        onClose={(byReader) => {
+          editorClosed.current = byReader;
           setEditingId(undefined);
         }}
         onSent={() => setEditingId(undefined)}
@@ -557,8 +562,8 @@ export function ThreadCard({
   const replyClosed = useRef(false);
   const expandButton = useRef<HTMLButtonElement>(null);
   const replyLeft = useFocusHandOff(() => expandButton.current, replyClosed);
-  const closeReply = () => {
-    replyClosed.current = true;
+  const closeReply = (byReader: boolean) => {
+    replyClosed.current = byReader;
     onToggle();
   };
   /* Mounted while the card is expanded, under the thread's reply send name, so a reply still
@@ -589,7 +594,7 @@ export function ThreadCard({
           inline
           kind="comment"
           mutationKey={replyMutationKey}
-          onCancelReply={closeReply}
+          onCancelReply={() => closeReply(true)}
           onClose={closeReply}
           onSent={() => {}}
           owner={composerOwner(owner)}

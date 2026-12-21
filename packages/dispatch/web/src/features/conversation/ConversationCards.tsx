@@ -934,6 +934,7 @@ export function CommentTurn({
         <CopyRefButton route={{ id: item.root.id, key: issueKey, kind: "comment" }} />
         {postDeletion(item.root) === null ? (
           <ReplyButton
+            comment={item.root.id}
             disabled={replyDisabled}
             onClick={() => {
               if (onReply(commentReplyTarget(item.root, agentText, issueKey)) && !isPhone) {

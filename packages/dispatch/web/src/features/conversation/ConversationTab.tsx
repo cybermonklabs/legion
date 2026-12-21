@@ -21,6 +21,7 @@ import { anyPendingMutation } from "../../api/pending-writes";
 import { whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { UserState } from "../../api/types";
+import { firstFocusableIn } from "../../components/focus-place";
 import { useFloatEdges } from "../../hooks/useColumnEdges";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInset";
@@ -356,18 +357,21 @@ export const ConversationTab = memo(function ConversationTab({
   });
   // The thread composer's own close - Cancel reply, Escape, Discard - takes it off the thread
   // view, which stays on the comment: the focus goes to that comment's Reply there, the control
-  // that opened the composer. A send that lands hands the focus on itself (its held Send), and
-  // `MentionComposer` calls `onSent` and then `onClose` as one lands, so only the reader's own
-  // close is noted.
+  // that opened the composer. A send of the tab's holds that Reply, so the focus goes to Back
+  // then, and to the thread's list while the card's own reply holds Back as well. A send that
+  // lands hands the focus on itself (its held Send), so only the reader's own close is noted.
   const threadComposerClosed = useRef(false);
-  const threadComposerSent = useRef(false);
-  const threadComposerLeft = useFocusHandOff(
-    () =>
-      phoneThreadDialog.containerRef.current?.querySelector<HTMLElement>(
-        '[data-turn] button[aria-label="Reply"]'
-      ),
-    threadComposerClosed
-  );
+  const phoneThreadBack = useRef<HTMLButtonElement>(null);
+  const phoneThreadList = useRef<HTMLOListElement>(null);
+  const threadComposerLeft = useFocusHandOff(() => {
+    const view = phoneThreadDialog.containerRef.current;
+    if (view === null) return undefined;
+    return (
+      firstFocusableIn(view, (control) => control.hasAttribute("data-comment-reply")) ??
+      firstFocusableIn(view, (control) => control === phoneThreadBack.current) ??
+      phoneThreadList.current
+    );
+  }, threadComposerClosed);
   const commentActions = useCommentActionQueue({
     issue: issueKey,
     // Resolving a comment, or accepting or rejecting its suggestion, is the reader done with its
@@ -862,6 +866,7 @@ export const ConversationTab = memo(function ConversationTab({
                   className={`min-h-11 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50 ${textPrimaryOnSurface}`}
                   disabled={phone.cardReplySending}
                   onClick={phone.leave}
+                  ref={phoneThreadBack}
                   type="button"
                 >
                   Back
@@ -872,7 +877,11 @@ export const ConversationTab = memo(function ConversationTab({
                 // Chromium and WebKit do not: -1 takes that stop away. The thread's card holds its
                 // controls from its head to its foot, the Tab stops that bring each part into view,
                 // and the arrow keys scroll the list from any of them.
-                <ol className="min-h-0 flex-1 overflow-y-auto px-4 pb-32" tabIndex={-1}>
+                <ol
+                  className="min-h-0 flex-1 overflow-y-auto px-4 pb-32"
+                  ref={phoneThreadList}
+                  tabIndex={-1}
+                >
                   <CommentTurn
                     actionFailure={
                       commentActions.actionFailure?.id === phoneThread.root.id
@@ -922,13 +931,11 @@ export const ConversationTab = memo(function ConversationTab({
                       threadComposerClosed.current = true;
                       phone.cancelReply(draft);
                     }}
-                    onClose={() => {
-                      threadComposerClosed.current = !threadComposerSent.current;
-                      threadComposerSent.current = false;
+                    onClose={(byReader) => {
+                      threadComposerClosed.current = byReader;
                       phone.endReply();
                     }}
                     onSent={() => {
-                      threadComposerSent.current = true;
                       phone.endReply();
                       setOwnSendCount((count) => count + 1);
                     }}

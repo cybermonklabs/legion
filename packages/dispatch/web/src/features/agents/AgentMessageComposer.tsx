@@ -131,11 +131,6 @@ export function AgentMessageComposer({
     return held?.replyTo === null && held.owner.kind === "issue" ? held.owner.issueKey : "";
   });
   const issueKey = hostIssue?.key ?? ownIssueKey;
-  // `MentionComposer` calls `onSent` and then `onClose` on a successful send, and a reader who has
-  // just sent a message is still writing to this agent: moving focus to the row would turn their
-  // next letters into `x` / `i` / `Shift+P` shortcuts. The flag is set on the way past `onSent`
-  // and consumed by the `onClose` that follows it.
-  const sentJustNow = useRef(false);
   const box = useRef<HTMLDivElement>(null);
   /** This composer's own form, the `MentionComposer`'s: its held fieldset, with the field and
    *  Send, and its own send's late status. */
@@ -258,15 +253,13 @@ export function AgentMessageComposer({
           listed={listed}
           mutationKey={sendKey}
           onCancelReply={onCancelReply}
-          onClose={() => {
-            if (sentJustNow.current) {
-              sentJustNow.current = false;
-              return;
-            }
-            onClose();
+          // A send that lands closes nothing here: a reader who has just sent a message is still
+          // writing to this agent, and moving the focus to the row would turn their next letters
+          // into `x` / `i` / `Shift+P` shortcuts.
+          onClose={(byReader) => {
+            if (byReader) onClose();
           }}
           onSent={(answer) => {
-            sentJustNow.current = true;
             onCancelReply();
             // Direct sends are already refreshed by the held-send store.
             if (!useDirectChannel) {

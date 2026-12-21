@@ -4,6 +4,7 @@ import { Link } from "react-router-dom";
 
 import { whoAmIQuery } from "../../../api/queries";
 import type { CommentWithTrees, IssueDetails, MessageWithTrees } from "../../../api/types";
+import { focusOwnStop } from "../../../components/focus-place";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import { useFocusHandOff } from "../../../hooks/useFocusHandOff";
 import { useSending } from "../../../hooks/useSending";
@@ -30,16 +31,14 @@ import { KindWords } from "./ThreadRow";
 import { nodeLink, type ThreadRecord } from "./thread-records";
 import { nameOf, threadRow } from "./thread-row";
 
-/** The control of entry `id` in `record` that reads `label`, as the record draws it now: the
- *  entry's Reply or its Edit. */
+/** Entry `id`'s control in `record` that `mark` marks, as the record draws it now: the entry's
+ *  Reply (`data-entry-reply`) or its Edit (`data-entry-edit`). */
 function entryControl(
   record: HTMLElement | null,
-  id: string | undefined,
-  label: string
-): HTMLElement | undefined {
-  const controls =
-    record?.querySelectorAll<HTMLElement>(`[data-thread-entry="${id}"] > p > button`) ?? [];
-  return [...controls].find((control) => control.textContent === label);
+  mark: "data-entry-edit" | "data-entry-reply",
+  id: string | undefined
+): HTMLElement | null {
+  return record?.querySelector<HTMLElement>(`[${mark}="${id}"]`) ?? null;
 }
 
 /** A comment or a message of a record. */
@@ -181,7 +180,7 @@ export function OpenedRecord({
   // focus on itself (its held Send), so only the reader's own close is noted.
   const replyClosed = useRef(false);
   const replyBoxLeft = useFocusHandOff(
-    (left) => entryControl(article.current, left.dataset.threadBox, CONTROL_LABELS.reply),
+    (left) => entryControl(article.current, "data-entry-reply", left.dataset.threadBox),
     replyClosed
   );
   const leaveReply = (byReader: boolean) => {
@@ -189,14 +188,20 @@ export function OpenedRecord({
     leave();
   };
   // The edit box's own close - Escape, Discard - draws the entry again with its Edit, which takes
-  // the focus. A save that lands hands the focus on itself, and the post deleted in another session
-  // takes the box away too, which no press of the reader's did, so only the reader's own close is
-  // noted.
+  // the focus. A closed issue draws no Edit, and the entry's Reply takes the focus then, else the
+  // record itself, at its own stop. A save that lands hands the focus on itself, and the post
+  // deleted in another session takes the box away too, which no press of the reader's did, so
+  // only the reader's own close is noted.
   const editClosed = useRef(false);
-  const editBoxLeft = useFocusHandOff(
-    (left) => entryControl(article.current, left.dataset.threadEdit, CONTROL_LABELS.edit),
-    editClosed
-  );
+  const editBoxLeft = useFocusHandOff((left) => {
+    const id = left.dataset.threadEdit;
+    const control =
+      entryControl(article.current, "data-entry-edit", id) ??
+      entryControl(article.current, "data-entry-reply", id);
+    if (control !== null) return control;
+    if (article.current !== null) focusOwnStop(article.current);
+    return undefined;
+  }, editClosed);
   const leaveEdit = (byReader: boolean) => {
     editClosed.current = byReader;
     leave();
@@ -388,6 +393,7 @@ export function OpenedRecord({
               <p className="flex gap-2 text-xs">
                 <button
                   className={ENTRY_CONTROL}
+                  data-entry-reply={record.root.id}
                   onClick={() => setOpen({ id: record.root.id, kind: "reply" })}
                   type="button"
                   {...pageChrome}

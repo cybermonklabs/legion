@@ -787,7 +787,9 @@ interface MentionComposerProps {
    *  box's does, and refused or stopped, in its held send - so the reply composer that mounts
    *  when the thread opens again shows it, and the host decides where the reader goes. */
   readonly onCancelReply?: (draft: SentDraft) => void;
-  readonly onClose: () => void;
+  /** The composer closes: by the reader's own Close, Escape or Discard (`byReader`), or as its
+   *  send lands, which hands the focus on itself (its held Send). */
+  readonly onClose: (byReader: boolean) => void;
   /** Called with Dispatch's answer when the send succeeds, or `null` if there was no answer. */
   readonly onSent: (answer: unknown) => void;
   /** Draws the composer as the issue page's box at the foot of its outline (`OutlineLook`), in

@@ -6,6 +6,7 @@ import { type ReactNode, useEffect, useState } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import {
   marginClient,
   marginPage,
@@ -18,6 +19,8 @@ import {
 import { realClock } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks, nextFrame } from "../../__tests__/frames";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { answerRequests } from "../../__tests__/network";
+import { documentSurfaceHandlers } from "../../__tests__/proof-document";
 import { answerAskAnswers, answerCommentBodies } from "../../__tests__/send-answers";
 import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
 import { sentRequest, stopSend, stopTheLateWrite } from "../../__tests__/stop-late-write";
@@ -26,12 +29,15 @@ import type { Ask, AskRead, Comment, IssueAskRow, IssueDetails } from "../../api
 import { heldSends } from "../conversation/held-sends";
 import { SendMovedError } from "../conversation/send-request";
 import type { RetypeOutcome } from "../doc/editor";
+import { ProofDocument } from "../doc/ProofDocument";
+import { DocumentRuntime } from "../doc/runtime";
 import { issueAsk } from "../inbox/inbox-fixture";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { DetailsDrawerShell, detailsDrawerClient } from "../issue-page/details-drawer-fixture";
 import { type MarginFill, useFillMarginSlot } from "../issue-page/margin-slot";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
+import { KeymapProvider } from "../shell/KeymapProvider";
 import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
 import { Margin } from "./Margin";
 import {
@@ -1182,37 +1188,54 @@ const SELECTION_ANCHOR = {
   quote: "jumps over the lazy dog",
 };
 
-/** The selection bar's Comment on `SELECTION_ANCHOR`, on a press. */
-function CommentOnSelection(): ReactNode {
-  const { composeForMark } = useMargin();
-  return (
-    <button
-      onClick={() => {
-        void composeForMark({ anchor: SELECTION_ANCHOR, kind: "comment" }).catch(() => {});
-      }}
-      type="button"
-    >
-      Comment on the selection
-    </button>
-  );
+/** CORE-1's spec on a fake document runtime whose editor comments on its selection - the
+ *  selection bar's Comment, and the editor's chord - by opening a compose on `SELECTION_ANCHOR`,
+ *  as the real editor does once it has written the selection's mark (`commentOnSelection`). */
+function specCommentingOnSelection(): FakeDocumentRuntime {
+  const fake = fakeDocumentRuntime({ text: "The quick brown fox jumps over the lazy dog." });
+  const createEditor = fake.runtime.createEditor;
+  fake.runtime.createEditor = async (root, options) => {
+    const handle = await createEditor(root, options);
+    handle.commentOnSelection = () => {
+      const { mark_id: markId, placement, quote } = SELECTION_ANCHOR;
+      const action = { from: 21, kind: "comment", markId, placement, quote, to: 44 } as const;
+      void Promise.resolve(options.onMarkAction?.(action)).catch(() => {});
+      return true;
+    };
+    return handle;
+  };
+  return fake;
 }
 
 // The compose's own close - Close or Escape over an empty field, Close and then Discard of the
 // question it asks over a draft, or Discard draft over a send the reader stopped - takes it out of
-// the margin: the focus goes back to the control that opened it while that control is on the
-// page, and else to the Comments tab, as for a compose the margin showed on arrival.
+// the margin. On a desktop the reader opens a compose from a selection in the document, with the
+// selection bar's Comment, whose press leaves the focus where it is, or with the editor's chord,
+// which acts only while the editor has the focus: the document editor is the compose's opener, and
+// the focus goes back to it. A compose the margin showed on arrival has no opener, and the focus
+// goes to the Comments tab.
 test.each([
   "Close",
   "Escape in the field",
   "Close, then the prompt's Discard",
   "Discard draft after a stopped Send",
 ] as const)(
-  "the margin's compose closed by %s from the keyboard hands the focus to its opener, else to the Comments tab",
+  "the margin's compose closed by %s from the keyboard hands the focus to the document editor it was opened from, else to the Comments tab",
   async (close) => {
     const user = userEvent.setup();
     const queryClient = marginClient([]);
-    const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
-    const listComments = spyOn(api, "listComments").mockResolvedValue([]);
+    answerRequests(...documentSurfaceHandlers());
+    const reads = [
+      spyOn(api, "getIssue").mockResolvedValue(issue),
+      spyOn(api, "listComments").mockResolvedValue([]),
+      spyOn(api, "getArtifactText").mockResolvedValue({
+        delete_count: 0,
+        markdown: "The quick brown fox jumps over the lazy dog.",
+        token: "sha256:spec-text",
+        unsettled: true,
+        version: null,
+      }),
+    ];
     const createComment = spyOn(api, "createComment");
     const stopped = close === "Discard draft after a stopped Send";
     if (stopped) {
@@ -1224,20 +1247,42 @@ test.each([
       );
     }
     createComment.mockRejectedValue(REFUSAL);
+    const fake = specCommentingOnSelection();
     const restoreViewport = stubViewport(DESKTOP_WIDTH);
     const view = render(
       marginPage(
         queryClient,
-        <>
-          <RegisterDocument />
-          <CommentOnSelection />
-        </>
+        <DocumentRuntime.Provider value={fake.runtime}>
+          <KeymapProvider>
+            <ProofDocument
+              artifact={specArtifact}
+              highlight={undefined}
+              isClosed={false}
+              onVersionChange={() => {}}
+              owner={{ key: issue.key, kind: "issue" }}
+              showDiff={false}
+              user={{ event_head: "0", kind: "user", login: "alice" }}
+            />
+          </KeymapProvider>
+        </DocumentRuntime.Provider>
       )
     );
     try {
       await screen.findByRole("tab", { name: "Comments" });
-      const opener = screen.getByRole("button", { name: "Comment on the selection" });
-      if (!stopped) await user.click(opener);
+      await waitFor(() => expect(fake.connections).toHaveLength(1));
+      await act(async () => fake.sync());
+      const documentEditor = await waitFor(() => {
+        const editor = fake.editors[0];
+        if (editor === undefined) throw new Error("the document drew no editor");
+        return editor;
+      });
+      if (!stopped) {
+        // The real editor's root is editable text, which takes the focus.
+        documentEditor.root.contentEditable = "true";
+        act(() => documentEditor.root.focus());
+        documentEditor.selectionEmpty = false;
+        await user.keyboard("{Control>}{Alt>}m{/Alt}{/Control}");
+      }
       const field = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
       const form = field.closest("form") as HTMLElement;
       if (close === "Close, then the prompt's Discard") {
@@ -1259,7 +1304,7 @@ test.each([
       }
       await waitFor(() => expect(field.isConnected).toBe(false));
       await afterFrameAndTasks();
-      const target = stopped ? screen.getByRole("tab", { name: "Comments" }) : opener;
+      const target = stopped ? screen.getByRole("tab", { name: "Comments" }) : documentEditor.root;
       expect({
         composer: field.isConnected,
         onBody: document.activeElement === document.body,
@@ -1269,8 +1314,7 @@ test.each([
       view.unmount();
       restoreViewport();
       createComment.mockRestore();
-      getIssue.mockRestore();
-      listComments.mockRestore();
+      for (const read of reads) read.mockRestore();
     }
   }
 );

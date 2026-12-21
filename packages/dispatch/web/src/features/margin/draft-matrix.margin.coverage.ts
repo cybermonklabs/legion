@@ -113,7 +113,7 @@ export const coverage: readonly CoverageEntry[] = [
   ),
   ...answers(
     // biome-ignore lint/suspicious/noTemplateCurlyInString: the key holds the expression's own source text, whose template literal this is.
-    'MarginSheet | MarginComposerSlot | key | <MarginComposerSlot key={`${composer.anchor.artifact}:${composer.seq ?? ""}`}>',
+    'MarginSheet | MarginComposerSlot | key | <div key={`${composer.anchor.artifact}:${composer.seq ?? ""}`}>',
     cells(`${HOST} · a compose opened on another document, then back (the margin's compose)`),
     cells(
       `${HOST} · phone · a compose opened on another document, then back (the margin's compose)`

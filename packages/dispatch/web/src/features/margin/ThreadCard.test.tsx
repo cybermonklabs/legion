@@ -537,6 +537,74 @@ test.each(["Escape, then the prompt's Discard", "Discard draft after a stopped s
   }
 );
 
+// A closed issue takes no edit, so the card draws no Edit, while an editor opened before the close
+// stays open. The editor's own close, Escape and then the prompt's Discard, hands the focus to the
+// card itself, at a stop of its own and without a scroll, rather than to the page's body.
+test("a comment editor closed by Escape and Discard from the keyboard once its issue closed in another session hands the focus to the card itself", async () => {
+  const user = userEvent.setup();
+  const queryClient = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const getCommentBody = spyOn(api, "getCommentBody").mockResolvedValue({
+    answer: { blocks: [], body: root.body, id: root.id, indexed: false },
+    etag: '"0"',
+  });
+  const tree = (isClosed: boolean) => (
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <EditableCard
+          actionFailure={undefined}
+          artifactSlug="spec"
+          expanded
+          hovered={false}
+          isClosed={isClosed}
+          onAction={() => {}}
+          onEdit={async () => undefined}
+          onRetryAction={() => {}}
+          onToggle={() => {}}
+          owner={{ key: "CORE-1", kind: "issue" }}
+          pendingAction={false}
+          thread={thread()}
+          viewerLogin="alice"
+        />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const view = render(tree(false));
+  const card = () => screen.getByTestId(`margin-comment-${root.id}`);
+  const scrolls: WatchedScroll[] = [];
+  let stopWatching = () => {};
+  try {
+    const [rootEdit] = within(card()).getAllByRole("button", { name: "Edit" });
+    if (rootEdit === undefined) throw new Error("The root comment has no Edit button.");
+    await user.click(rootEdit);
+    const field = within(card()).getByRole("textbox", { name: "Edit comment" });
+    await user.click(field);
+    await user.paste(" and more");
+    view.rerender(tree(true));
+    act(() => field.focus());
+
+    stopWatching = watchScrolls((scroll) => scrolls.push(scroll));
+    await user.keyboard("{Escape}");
+    const question = within(card()).getByText("Discard draft?").parentElement as HTMLElement;
+    const discard = within(question).getByRole("button", { name: "Discard" });
+    act(() => discard.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(field.isConnected).toBe(false));
+    await afterFrameAndTasks();
+    expect({
+      edit: within(card()).queryByRole("button", { name: "Edit" }) !== null,
+      onBody: document.activeElement === document.body,
+      onCard: document.activeElement === card(),
+      scrolls,
+    }).toEqual({ edit: false, onBody: false, onCard: true, scrolls: [] });
+  } finally {
+    stopWatching();
+    view.unmount();
+    getCommentBody.mockRestore();
+  }
+});
+
 // The reply's own close - Cancel reply, Escape in its field, or Discard draft over a send the
 // reader stopped - closes the card it was written in: the focus goes to the card's expand button,
 // the control that opens the thread again, rather than to the page's body.
@@ -1176,8 +1244,9 @@ function statusLines(card: HTMLElement): string[] {
 }
 
 // A comment its author deletes in another session closes the reader's editor over it with the
-// focus in its field: no press of the reader's took the editor away, so the focus stays on the
-// page's body and nothing scrolls, as for every loss the reader did not cause.
+// focus in its field. A deleted comment draws no Edit, so a close of the reader's would hand the
+// focus to the card itself; no press of the reader's took this editor away, so the focus stays on
+// the page's body and nothing scrolls, as for every loss the reader did not cause.
 test("a comment editor its comment's deletion in another session closes, with the focus in its field, leaves the focus on the body and scrolls nothing", async () => {
   const user = userEvent.setup();
   const queryClient = new QueryClient({

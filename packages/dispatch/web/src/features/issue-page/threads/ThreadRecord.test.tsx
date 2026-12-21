@@ -507,6 +507,46 @@ describe("the boxes and the send (R9, R11)", () => {
     }
   );
 
+  // A closed issue takes no edit, so the entry draws no Edit, while an edit box opened before the
+  // close stays open. The box's own close, Escape and then the prompt's Discard, hands the focus
+  // to the entry's Reply, which a closed issue still draws, rather than to the page's body.
+  test("the edit box closed by Escape and Discard from the keyboard once its issue closed in another session hands the focus to the entry's Reply", async () => {
+    const window = stubWindow(1440);
+    answerThreads();
+    const user = userEvent.setup();
+    const id = REMARK.comment.id;
+    const drawn = drawThreads(threadsAt(id), { client: signedInAsReader(newQueryClient()) });
+    const control = (name: string) =>
+      within(entry(id) as HTMLElement).queryByRole("button", { name });
+    try {
+      await waitFor(() => expect(entry(id)).toBeDefined());
+      await user.click(control(CONTROL_LABELS.edit) as HTMLElement);
+      const field = await within(entry(id) as HTMLElement).findByRole("textbox", {
+        name: "Edit comment",
+      });
+      await user.click(field);
+      await user.paste(BODY);
+      drawn.closeIssue();
+      act(() => field.focus());
+
+      await user.keyboard("{Escape}");
+      const question = screen.getByText("Discard draft?").parentElement as HTMLElement;
+      const discard = within(question).getByRole("button", { name: "Discard" });
+      act(() => discard.focus());
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(field.isConnected).toBe(false));
+      await afterFrameAndTasks();
+      expect({
+        edit: control(CONTROL_LABELS.edit) !== null,
+        onBody: document.activeElement === document.body,
+        onReply: document.activeElement === control(CONTROL_LABELS.reply),
+      }).toEqual({ edit: false, onBody: false, onReply: true });
+    } finally {
+      drawn.done();
+      window.restore();
+    }
+  });
+
   // The Escape that ends an input method's composition is the input method's: in a message's
   // reply box it leaves nothing, so the box stays with its words and the caret. Safari sends it
   // unmarked, at keyCode 229.
