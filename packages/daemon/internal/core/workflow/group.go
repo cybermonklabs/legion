@@ -594,10 +594,11 @@ func approvalWaits(s State, view Task, row Row) (waiting, onItsWay bool) {
 //   - a member's report is of another head than the group's (groupHead), or a reviewer's round no
 //     longer ends: the run of each such member ends, and it starts again on that head, and the
 //     group waits for it (rerunMembers);
-//   - a member before the active ones holds no pass of that head: the task enters the group again
-//     from the earliest such member (unreadyEarlier);
-//   - a member failed: the task returns once, to the earliest step the failed reports name
-//     (returnGroup), carrying every member's report;
+//   - a member before the active ones holds no pass of that head: the task re-enters from the
+//     earliest such member (unreadyEarlier) unless its work is on main, where it can neither go
+//     back nor count the stale pass;
+//   - a member failed: if the work is on main, tell the failed members and return nothing;
+//     otherwise the task returns once to the earliest step the failures name (returnGroup).
 //   - each passed, and a reviewer's approval waits only on GitHub's merge state: the group waits
 //     for GitHub's answer;
 //   - each passed on one head: the task moves on past the group's last member once (passGroup),
@@ -632,7 +633,8 @@ func (st *stepping) settleGroup(ti int) {
 		st.rerunMembers(ti, reports, stale, head)
 		return
 	}
-	if earliest := unreadyEarlier(st.s, t, head); earliest != 0 {
+	earliest := unreadyEarlier(st.s, t, head)
+	if earliest != 0 && !onMain(t) {
 		st.enterGroupAgain(ti, earliest)
 		return
 	}
@@ -641,7 +643,7 @@ func (st *stepping) settleGroup(ti int) {
 		st.returnGroup(ti, reports)
 		return
 	}
-	if slices.ContainsFunc(reports, func(m memberReport) bool { return m.waiting }) {
+	if earliest != 0 || slices.ContainsFunc(reports, func(m memberReport) bool { return m.waiting }) {
 		return
 	}
 	st.passGroup(ti, reports)
@@ -843,6 +845,20 @@ func rejectionOf(reports []memberReport) string {
 	return ""
 }
 
+func (st *stepping) tellGroupFailureOnMain(t Task, m memberReport) {
+	told := Told{Kind: ToldFailureOnMain, Key: fmt.Sprintf("%s:%d:%s:group:%d:%d:%d:%s",
+		st.s.Issue, st.s.Generation, t.ID, m.place, m.entry.Entry, t.JoinAttempt, m.head)}
+	if slices.Contains(st.s.Told, told) {
+		return
+	}
+	st.s.Told = putTold(st.s.Told, told)
+	if claim := cmp.Or(m.entry.Claim, m.step.Claim); claim != "" && isIssueKey(st.s.Issue) {
+		body := fmt.Sprintf("The %s step at place %d of task %s failed, but the work is already on main: the failure is main's. Nothing was sent back. Pass this step and tell the architect what fails on main.",
+			m.step.Role, m.place, t.ID)
+		st.emit(Effect{Kind: EffectRoleMessage, Message: Message{To: claim, Role: m.step.Role, Body: body}})
+	}
+}
+
 // returnGroup returns the task at ti once, every member having reported on one head and at least
 // one failed: to the earliest step a failed member's report returns the task to, the step the group
 // keeps for the failures of its members that are no reviewers (GroupReturnTo), and for a failed
@@ -853,10 +869,18 @@ func rejectionOf(reports []memberReport) string {
 // member that failed inputs it attests returns those inputs instead, read at its own place
 // (returnAttestedAt), and the group's task is held for attestation (returnGroupAttested).
 func (st *stepping) returnGroup(ti int, reports []memberReport) {
+	t := st.s.Tasks[ti]
+	if onMain(t) {
+		for _, m := range reports {
+			if !m.passed {
+				st.tellGroupFailureOnMain(t, m)
+			}
+		}
+		return
+	}
 	if st.returnGroupAttested(ti, reports) {
 		return
 	}
-	t := st.s.Tasks[ti]
 	fallback := returnPlace(memberView(t, t.At), 0)
 	var earliest int64
 	for _, m := range reports {

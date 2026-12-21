@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -99,6 +100,104 @@ func TestAStaleReportOfAWaitingGroupHeadOwesNothing(t *testing.T) {
 			})
 			if reowes != c.reowes || !refused {
 				t.Fatalf("the stale report emitted %s, want the entry owed again %v and HANDOFF_STALE_ENTRY\nthis case catches: %s", encoded(effects), c.reowes, c.control)
+			}
+		})
+	}
+}
+
+func testAndReviewAtMerge(together bool) State {
+	pull := PullRequest{State: PullRequestMerged, Head: "h2", Task: "a"}
+	impl, tester, reviewer := implementedRow(), testedRow(200), reviewedRow(DecisionApproved, pull.Head)
+	impl.Place, tester.Place, reviewer.Place = 1, 2, 3
+	reviewer.Verdict = VerdictPass
+	task := Task{
+		ID: "a", At: 2, State: TaskRunning, PullState: pull.State, PullHead: pull.Head,
+		Line: []LineStep{
+			{Phase: Implementing, Role: Implementer, Claim: cImplementer, Implements: true},
+			{Phase: Testing, Role: Tester, Claim: cTester},
+			{Phase: Reviewing, Role: Reviewer, Claim: cReviewer, Together: together},
+			{Phase: Merging, Role: Merger, Claim: cMerger},
+		},
+	}
+	if together {
+		task.GroupTaken = []int64{2, 3}
+	}
+	return State{
+		Issue: issueKey, Tree: treeKey, Generation: 3, Owner: owner, PullRequest: pull,
+		Tasks: []Task{task}, Rows: []Row{impl, tester, reviewer},
+		Runs: []Run{run(1, Implementer, cImplementer, 1), run(2, Tester, cTester, 1), run(3, Reviewer, cReviewer, 1)},
+	}
+}
+
+func TestAStaleEarlierMemberDoesNotSendMergedWorkBack(t *testing.T) {
+	t.Parallel()
+	for _, intoIssueBase := range []bool{false, true} {
+		name, wantPlace := "main", int64(3)
+		if intoIssueBase {
+			name, wantPlace = "issue_base", 2
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			start := testAndReviewAtMerge(true)
+			start.Tasks[0].At, start.Tasks[0].GroupTaken = 3, []int64{3}
+			start.Rows[1].Commit = "h1"
+			start.Tasks[0].PullMergedIntoIssueBase = intoIssueBase
+			start.PullRequest.MergedIntoIssueBase = intoIssueBase
+			got, effects := Step(start, NewPullRequest(300, PullRequestEvent{Task: "a", PullRequest: start.PullRequest, Own: true}))
+			if a := got.Tasks[0]; a.At != wantPlace || a.Pass != 0 || a.State != TaskRunning {
+				t.Errorf("after the merge task a stands at %d (%s), pass %d; want it running at %d with pass 0 (effects %s)",
+					a.At, a.State, a.Pass, wantPlace, encoded(effects))
+			}
+		})
+	}
+}
+
+func TestAMergeDoesNotReturnAJoinedTestFailure(t *testing.T) {
+	t.Parallel()
+	for _, together := range []bool{false, true} {
+		name := "serial"
+		if together {
+			name = "joined"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			start := testAndReviewAtMerge(together)
+			tester := &start.Rows[1]
+			tester.Verdict, tester.Summary, tester.Report = VerdictFail, "tests fail", failBody
+			if together {
+				start.Tasks[0].GroupReturnTo = 1
+			}
+			fact := NewPullRequest(300, PullRequestEvent{Task: "a", PullRequest: start.PullRequest, Own: true})
+			got, effects := Step(start, fact)
+			if a := got.Tasks[0]; a.At != 2 || a.Pass != 0 || a.State != TaskRunning {
+				t.Errorf("after the merge task a stands at %d (%s), pass %d; want it left at testing with pass 0", a.At, a.State, a.Pass)
+			}
+			if slices.ContainsFunc(effects, func(e Effect) bool {
+				return e.Kind == EffectOweTask && e.Owe.MovedBack || e.Kind == EffectEndStep && e.Step.ReturnedTo != 0
+			}) {
+				t.Errorf("the merge sent task a back: %s", encoded(effects))
+			}
+			if !together {
+				if len(effects) != 0 {
+					t.Errorf("the serial merge at testing emitted %s, want no effects", encoded(effects))
+				}
+				failure := testerReport(func(r *Report) { r.Verdict, r.Summary, r.Body = VerdictFail, tester.Summary, tester.Report })
+				_, effects := Step(start, NewReport(300, failure))
+				if !slices.ContainsFunc(effects, func(e Effect) bool {
+					return e.Kind == EffectRefuse && e.Refuse.Code == "FAILED_INPUTS_ON_MAIN" && strings.Contains(e.Refuse.Words, "the failure is main's")
+				}) {
+					t.Errorf("the serial tester's failure of merged work was not refused: %s", encoded(effects))
+				}
+				return
+			}
+			if !slices.ContainsFunc(effects, func(e Effect) bool {
+				return e.Kind == EffectRoleMessage && e.Message.To == cTester && strings.Contains(e.Message.Body, "the failure is main's")
+			}) {
+				t.Errorf("the merge did not tell the tester that the failure is main's: %s", encoded(effects))
+			}
+			_, repeated := Step(got, fact)
+			if len(repeated) != 0 {
+				t.Errorf("the already told merge emitted effects again: %s", encoded(repeated))
 			}
 		})
 	}
