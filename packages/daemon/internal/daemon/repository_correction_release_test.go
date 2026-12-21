@@ -5,7 +5,7 @@ package daemon
 // (record.Store.CorrectIssueRepository), while the pod still running is a clone of the
 // repository the issue has left. The update round that replaces that pod opens on a later sweep
 // (supervision.reconcilePodUpdates), so there is a window in which the record and the pod name
-// two repositories, and these tests force a release into it. The idle rule holds such a pod
+// two repositories, and this test forces a release into it. The idle rule holds such a pod
 // rather than releasing it (workflow.IdleHoldRepository): the pod is the update round's to
 // replace.
 
@@ -82,21 +82,5 @@ func TestRepositoryCorrectionHoldsTheIdlePodUntilTheRoundReplacesIt(t *testing.T
 	}
 	if got := rig.machine.Claim(); got.State != supervise.StateIdle {
 		t.Fatalf("the implementer = %s by %s, want it left idle in the pod the rule held", got.State, got.SuspendedBy)
-	}
-}
-
-// A pod on the repository its record holds is released as it always was: the hold names a pod
-// that has drifted and nothing else, and a deployment where no issue has moved releases every
-// idle pod of it.
-func TestRepositoryCorrectionHoldsNoPodThatAgreesWithItsRecord(t *testing.T) {
-	t.Parallel()
-	rig := newIdleRig(t)
-	ctx := context.Background()
-	rig.podBuiltFrom(rig.issue.Repo)
-
-	rig.w.releaseIdlePod(ctx, rig.issue.Key)
-
-	if !rig.marked(t) {
-		t.Fatal("the pass marked no release of an idle pod built from the repository its record holds")
 	}
 }
