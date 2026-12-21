@@ -239,7 +239,7 @@ func validateNode(n *Node, depth int) error {
 		}
 	case "bullet_list", "ordered_list":
 		if len(n.Children) == 0 || !childrenAre(n.Children, "list_item") {
-			return fmt.Errorf("%w: %s requires list items", ErrSchema, n.Type)
+			return fmt.Errorf("%s requires list items", n.Type)
 		}
 	case "list_item":
 		if contentBreak(listItemContentRule, n.Children) != "" {
