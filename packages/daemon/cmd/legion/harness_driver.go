@@ -51,7 +51,7 @@ type driverFlags struct {
 }
 
 func (f *driverFlags) register(cmd *cobra.Command) {
-	cmd.Flags().StringVar(&f.modelsFile, "models-file", "", "the YAML model table: providers (api, base_url, token_file, account, api_version, models with price, vision, image_limit, remote_compaction, context_window) and roles")
+	cmd.Flags().StringVar(&f.modelsFile, "models-file", "", "the YAML model table: providers (api, base_url, token_file, account, api_version, models with price, vision, image_limit, remote_compaction, context_window, tool_changes) and roles")
 	cmd.Flags().StringVar(&f.agentsDir, "agents-dir", "", "the directory of agent definitions, one <name>.md each")
 	cmd.Flags().StringArrayVar(&f.skillDirs, "skills-dir", nil, "a directory of skills, one <name>/SKILL.md each; repeatable, and the first that holds a skill wins")
 	cmd.Flags().StringVar(&f.owner, "owner", "", "the name this driver takes leases under; <host>-<pid> when empty")
