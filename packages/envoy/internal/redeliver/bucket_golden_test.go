@@ -63,7 +63,7 @@ type goldenState struct {
 }
 
 var goldenStates = []goldenState{
-	{name: "open and due", guid: goldenOpenGUID, holds: []string{"delivery", "pending", "seen"}, lacks: []string{"next_attempt_at", "in_flight", "delivered", "expired"}},
+	{name: "open and due", guid: goldenOpenGUID, holds: []string{"delivery", "awaiting", "pending", "seen"}, lacks: []string{"next_attempt_at", "in_flight", "delivered", "expired"}},
 	{name: "in backoff", guid: goldenBackoffGUID, holds: []string{"delivery", "next_attempt_at", "pending", "seen"}, lacks: []string{"in_flight", "delivered", "expired"}},
 	{name: "claimed", guid: goldenClaimedGUID, holds: []string{"delivery", "in_flight", "claimed_at", "pending", "seen"}, lacks: []string{"delivered", "expired"}},
 	{name: "delivered", guid: goldenDeliveredGUID, holds: []string{"delivery", "delivered", "seen"}, lacks: []string{"pending", "in_flight", "expired"}},
@@ -93,8 +93,9 @@ var goldenStates = []goldenState{
 //
 // The sweep reaches every state itself, on the harness's GitHub and a clock set to goldenStart:
 // the open record is a claim a sweeper died under, claimed again once void and put back as it was
-// when GitHub rate-limited the request (undoClaim), which is the one way the sweep leaves an open
-// record with no next request; the undone first claim is the record undoClaim puts back when
+// when GitHub rate-limited the request (undoClaim), still awaiting the answer to the request the
+// dead sweeper may have sent, which is the one way the sweep leaves an open record with no next
+// request; the undone first claim is the record undoClaim puts back when
 // GitHub rate-limits the first request for a delivery the bucket held no record of: the zero
 // record but for the attempt it was decided from, whose zero delivery names no delivery, with the
 // claim's index entry.
@@ -164,7 +165,8 @@ func TestTheRedeliveryBucketKeepsItsFormat(t *testing.T) {
 	// sweep's read of the OK attempts, begun 60 seconds after that delivery's request, finds no
 	// answer to it, so it marks that record unanswered and moves its entry to its next request's
 	// time. The sweep claims the open delivery again, GitHub rate-limits the request, and the sweep
-	// puts the record back as it was before this claim. It had finished its listing of the newest
+	// puts the record back as it was before this claim, awaiting the answer to the request its dead
+	// sweeper may have sent at 10:00:30. It had finished its listing of the newest
 	// attempts, so it keeps that listing's progress, from its own start and with the newest attempt
 	// it judged, the claimed delivery's, and writes no cursor.
 	h.clock.Set(goldenStart.Add(claimDeadline + 10*time.Second))
