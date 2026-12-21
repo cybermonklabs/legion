@@ -215,6 +215,10 @@ branch from the issue's stored pull request heads, with no read of GitHub: a che
 branches applies to the pull requests on them, and one that names none to the pull requests on
 branches no check names. A pull request Dispatch holds no head of is left out as its results not
 read, and a head that is not the pull request's stored open head fails every check that applies to it, and the interim waives none of them.
+A check whose `ci_repo` Dispatch cannot read as `owner/repo` applies to every pull request,
+whatever branches it names, and none of its results stands, so it keeps every pull request of its
+issue out with `issue_results_not_passed` until its `ci_repo` is fixed; the interim waives none of
+it.
 Where the answer names such a head, or a check whose `ci_repo` Dispatch cannot read, the bot logs
 `dispatch: merge bot: the issue's results fail checks no result can pass` with `stored_head` and
 `asked_head`, or `unreadable_ci_repo` as the check's id and its value, since the group's record

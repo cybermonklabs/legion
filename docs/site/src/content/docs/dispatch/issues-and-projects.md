@@ -394,12 +394,33 @@ agents using it stop working at once.
 - **Verification** is the issue's Verification document and, under it, each check the document
   marks, with every result recorded against that check, newest first. Each check says whether a
   pass stands and from which roles, and names what Dispatch compared the results with: each head
-  of the issue's pull requests for a before-merge check, the branches for the other two kinds,
+  of the pull requests a before-merge check applies to, the branches for the other two kinds,
   or the reason there is nothing to compare with, which is that the issue has no pull request
   and no branch, or that Dispatch could not read the repository. Each result carries the whole
   commit, the reading its role recorded, whether that commit is one of the compared commits, and
   whether the check's words moved after the result was recorded. A retracted result shows as
   retracted with its reason, and counts as no evidence.
+
+  The results route, the check-state settler and the merge bot's gate decide which `before_merge`
+  checks apply to a pull request by one rule (`checkapply.ChecksForPR`):
+
+  - A check that names branches applies to a pull request on one of them; a check that names no
+    branch applies to each pull request on a branch no check of the issue names.
+  - A check names its branches whatever its `when`, so a branch an `after_merge` check names is
+    named for the checks that name no branch too.
+  - A branch is named in a repository: a check whose `ci_repo` names a valid repository names its
+    unqualified entries in that repository alone, and an `owner/repo:branch` entry of it only where
+    `owner/repo` is that repository, naming nothing otherwise; a check with a blank or unreadable
+    `ci_repo` names an `owner/repo:branch` entry in that repository alone and an unqualified entry
+    in every repository.
+  - An entry Dispatch cannot read as a branch names nothing, so a check whose every entry is
+    unreadable applies to no pull request, unless its `ci_repo` is unreadable too.
+  - A check whose `ci_repo` names a valid repository applies only to that repository's pull
+    requests.
+  - A check whose `ci_repo` Dispatch cannot read as `owner/repo` applies to every pull request,
+    whatever branches it names, and none of its results stands in the results route, the stored
+    check states or the merge bot's gate, so it holds every pull request until its `ci_repo` is
+    fixed.
 - **Plan** is the issue's plan document, the plan review's approval, and each plan task the
   document marks, with the requirements that task serves and the tasks it needs.
 - **Steps** lists each task of the issue: first the tasks of the issue's newest plan, in the plan's
