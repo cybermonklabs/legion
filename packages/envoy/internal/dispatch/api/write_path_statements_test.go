@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -430,10 +431,19 @@ func writePathTraceOf(ctx context.Context) *writePathTrace {
 	return trace
 }
 
+// graphProtocolStatement classifies a driver observation; it never sends a statement.
+func graphProtocolStatement(sql string) bool {
+	if store.IsGraphBookkeepingStatementForTest(sql) {
+		return true
+	}
+	name, ok := strings.CutPrefix(sql, "select public.graph_tx_")
+	return ok && name == "seal()"
+}
+
 func (writePathTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	if trace := writePathTraceOf(ctx); trace != nil {
 		graph := 0
-		if store.IsGraphProtocolStatementForTest(data.SQL) {
+		if graphProtocolStatement(data.SQL) {
 			graph = 1
 		}
 		trace.sent(1, graph)
@@ -447,7 +457,7 @@ func (writePathTracer) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pg
 	if trace := writePathTraceOf(ctx); trace != nil {
 		graph := 0
 		for _, query := range data.Batch.QueuedQueries {
-			if store.IsGraphProtocolStatementForTest(query.SQL) {
+			if graphProtocolStatement(query.SQL) {
 				graph++
 			}
 		}

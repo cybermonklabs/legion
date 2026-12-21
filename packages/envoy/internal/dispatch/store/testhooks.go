@@ -20,10 +20,11 @@ func CountedArgumentBytesForTest(arg any) int {
 	return counted
 }
 
-// IsGraphProtocolStatementForTest identifies the graph protocol's own statements in a driver trace.
-func IsGraphProtocolStatementForTest(sql string) bool {
+// IsGraphBookkeepingStatementForTest identifies the graph protocol statements other than the
+// seal, which only the commit path is allowed to name.
+func IsGraphBookkeepingStatementForTest(sql string) bool {
 	switch sql {
-	case graphOpenStatement, graphLockStatement, graphHeadsStatement, graphFlushStatement, graphSealStatement:
+	case graphOpenStatement, graphLockStatement, graphHeadsStatement, graphFlushStatement:
 		return true
 	default:
 		return false
