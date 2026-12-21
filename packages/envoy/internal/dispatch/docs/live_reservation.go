@@ -110,7 +110,9 @@ func (r *LiveWriteReservations) Steps(ctx context.Context) ([]store.HoldStep, er
 		carries = append(carries, carry...)
 	}
 	steps := []store.HoldStep{store.HoldKeys().Then(r.flushAndReserve)}
-	steps = append(steps, store.HoldRooms(rooms...))
+	for _, room := range rooms {
+		steps = append(steps, store.HoldKeys(store.RoomKey(room)))
+	}
 	return append(steps, carries...), nil
 }
 
