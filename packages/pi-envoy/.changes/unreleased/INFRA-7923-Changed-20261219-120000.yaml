@@ -22,16 +22,16 @@ body: |-
     step decides from the entries alone, so a record built on the previous record is always the
     one built from every entry.
     Card reads keep the newest 64 card ids (8 KiB at most) and every card id shown in the same kind
-    of time slices, forgotten once 72 hours old, because the stream keeps a message 72 hours and so
-    shows a card again only within them. The 72 hours count back from the record's time, or from
-    the newest message before its cut when that is earlier, so a record built after an idle gap
-    still knows the cards the resumed session can show again. Held notices keep the 16 notice ids
+    of time slices. A slice 72 hours old goes into one slice that is never forgotten, so a check
+    that asks about a card no longer among the 64, however old, loads the session's history rather
+    than counting the card unread. The 72 hours count back from the record's time, or from the
+    newest message before its cut when that is earlier. Held notices keep the 16 notice ids
     handed last, a notice handed again moving to the end, and a 1 KiB filter of every id that
     window displaced; a notice held again after its id was displaced is read from the whole
     history, never taken as handed. A notice held or handed again changes a record built on the
     previous record as it changes one built from every entry, so it never makes the host build a
     record from every entry.
-    Reducer versions: replay ledger 3, card times 7, card reads 3, held notices 4.
+    Reducer versions: replay ledger 3, card times 7, card reads 4, held notices 4.
 time: 2026-12-19T12:00:00Z
 custom:
     Issue: INFRA-7923

@@ -442,9 +442,9 @@ const KEPT_CARD_BYTES = 8_192;
  *  counted from `sliceHorizon`), not only of those its bound dropped: each step adds its card to
  *  `seen` and the next bound adds that to the filter once. So a card the bound dropped that comes
  *  again leaves the filter and the newest ids as a fold of every entry leaves them, and a state
- *  built on a bounded one is always the one built from every entry. An id is forgotten once its
- *  card is 72 hours old: a check asks only about the cards whose `message_end` this process saw
- *  since the check before it. */
+ *  built on a bounded one is always the one built from every entry. No id is forgotten: a slice
+ *  72 hours old goes into the slice of no time, since a read can ask about a card the branch
+ *  showed that long ago, which a full read answers from its place. */
 export function cardReadsReducer(
   fence: HistoryFence
 ): SessionReducer<
@@ -454,9 +454,9 @@ export function cardReadsReducer(
 > {
   return {
     id: "pi-envoy.card-reads",
-    version: 3,
+    version: 4,
     scope: "path",
-    retains: `the branch's reading status, its newest message time, the newest ${KEPT_CARDS} card ids with their places within ${KEPT_CARD_BYTES} JSON bytes, and every card id shown by its card's time in ${DROPPED_SLICES_FORMAT}, ages counted from the earlier of the record's time and the newest message time before its cut`,
+    retains: `the branch's reading status, its newest message time, the newest ${KEPT_CARDS} card ids with their places within ${KEPT_CARD_BYTES} JSON bytes, and every card id shown by its card's time in ${DROPPED_SLICES_FORMAT}, a slice past that going into the slice of no time, ages counted from the earlier of the record's time and the newest message time before its cut`,
     init: () => ({
       order: 0,
       assistant: -1,
@@ -512,7 +512,8 @@ export function cardReadsReducer(
         slices: withDroppedSlices(
           state.slices,
           state.seen.map(([id, at]) => ({ at, keys: [id] })),
-          sliceHorizon(builtAt, state.newest)
+          sliceHorizon(builtAt, state.newest),
+          "keep"
         ),
       };
     },

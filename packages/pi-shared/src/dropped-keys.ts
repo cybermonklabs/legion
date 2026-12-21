@@ -96,6 +96,19 @@ export function withDropped(
   return bytes === undefined ? filter : Buffer.from(bytes).toString("base64");
 }
 
+/** `filter` with every key `other` holds: the filter that adding the keys of both gives. Both
+ *  are filters of one size, or "". */
+export function withDroppedFilter(filter: string, other: string): string {
+  if (other === "" || other === filter) return filter;
+  if (filter === "") return other;
+  const bytes = new Uint8Array(bytesOf(filter));
+  const added = bytesOf(other);
+  for (let index = 0; index < bytes.length; index++) {
+    bytes[index] = (bytes[index] ?? 0) | (added[index] ?? 0);
+  }
+  return Buffer.from(bytes).toString("base64");
+}
+
 /** Whether `value` reads as a filter of `bits` bits: base64 text of that size, or "". */
 export function isDroppedKeys(value: unknown, bits: number = DEFAULT_BITS): value is string {
   return (

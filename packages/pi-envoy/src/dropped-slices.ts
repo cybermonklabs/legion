@@ -4,6 +4,7 @@ import {
   isDroppedKeys,
   mayHaveDropped,
   withDropped,
+  withDroppedFilter,
 } from "@legion/pi-shared/dropped-keys";
 
 /**
@@ -13,16 +14,20 @@ import {
  * hours of its first showing, and a key older than that names nothing a later entry or read asks
  * about. The keys a state holds are those of 72 hours of traffic, never those of the whole
  * session, so the chance that a key it never held reads as held stays where that traffic puts it.
+ * Card reads alone forget no key, as their bullet below says.
  * Each reducer that keeps slices chooses the time and the horizon:
  * - the replay ledger's bound adds each record and written card it drops, by its own time, and
  *   forgets at the record's time; its read also passes over a slice no longer live at the read's
  *   time;
  * - card reads' bound adds every card id shown since the record before, by its card's time, and
- *   forgets at `sliceHorizon`;
+ *   at `sliceHorizon` moves a slice no longer live into the slice of no time rather than forget
+ *   it: a read can ask about any card the branch showed, however old (a branch the session left
+ *   may have shown it again since), and only a filter that may hold its id makes that read fence
+ *   rather than count the card unread;
  * - card times' step adds each event that leaves its rows, by its clock then, the newest time of
  *   any entry, and forgets each slice once that clock is 72 hours past it.
  *
- * Each slice is the end of the span it covers (exclusive; null for what has no time, which is
+ * Each slice is the end of the span it covers (exclusive; null for the slice of no time, which is
  * never forgotten), how many keys were added to it, and those keys in a filter of `SLICE_BITS`
  * bits (`@legion/pi-shared/dropped-keys`). Which slice a key goes to depends on its time alone,
  * and a filter holds the same bits whatever order its keys came in, so a state built on a bounded
@@ -49,8 +54,8 @@ export function sliceLive(through: number | null, horizon: number): boolean {
 /**
  * The horizon of card reads' bound (`cardReadsReducer`): the record's time `builtAt`, or the
  * newest message time before its cut (`newest`) when that is earlier, so a record built after an
- * idle gap forgets nothing the entries from its cut can show again. With no message yet it
- * forgets nothing. Both only grow, so neither does the horizon.
+ * idle gap keeps in their own slices the cards the entries from its cut can show again. With no
+ * message yet no slice leaves. Both only grow, so neither does the horizon.
  */
 export function sliceHorizon(builtAt: number, newest: number | null): number {
   return newest === null ? Number.NEGATIVE_INFINITY : Math.min(builtAt, newest);
@@ -58,23 +63,34 @@ export function sliceHorizon(builtAt: number, newest: number | null): number {
 
 /** The slices of `slices` live at `horizon`, with each of `added` (the time of what it names,
  *  null for none, and its keys) counted and added to the slice its time falls in, where that slice
- *  is live; by end, null last. */
+ *  is live; by end, null last. With `expired` "keep", a slice or key no longer live at `horizon`
+ *  goes into the slice of no time rather than being forgotten. */
 export function withDroppedSlices(
   slices: readonly DroppedSlice[],
   added: Iterable<{ readonly at: number | null; readonly keys: readonly string[] }>,
-  horizon: number
+  horizon: number,
+  expired: "forget" | "keep" = "forget"
 ): DroppedSlice[] {
   const kept = new Map<number | null, { count: number; filter: string; keys: string[] }>();
+  const sliceAt = (through: number | null) => {
+    const live = sliceLive(through, horizon);
+    if (!live && expired === "forget") return undefined;
+    const end = live ? through : null;
+    const slice = kept.get(end) ?? { count: 0, filter: "", keys: [] };
+    kept.set(end, slice);
+    return slice;
+  };
   for (const [through, count, filter] of slices) {
-    if (sliceLive(through, horizon)) kept.set(through, { count, filter, keys: [] });
+    const slice = sliceAt(through);
+    if (slice === undefined) continue;
+    slice.count += count;
+    slice.filter = withDroppedFilter(slice.filter, filter);
   }
   for (const { at, keys } of added) {
-    const through = at === null ? null : (Math.floor(at / SLICE_MS) + 1) * SLICE_MS;
-    if (!sliceLive(through, horizon)) continue;
-    const slice = kept.get(through) ?? { count: 0, filter: "", keys: [] };
+    const slice = sliceAt(at === null ? null : (Math.floor(at / SLICE_MS) + 1) * SLICE_MS);
+    if (slice === undefined) continue;
     slice.count += 1;
     slice.keys.push(...keys);
-    kept.set(through, slice);
   }
   const end = (through: number | null) => through ?? Number.POSITIVE_INFINITY;
   return [...kept]
