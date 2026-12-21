@@ -958,14 +958,11 @@ func TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine(t *testing.T) {
 					if err != nil {
 						return err
 					}
-					// The hold keeps the task the tester was given for its entry, before decorations
-					// (entryWork, record.Run.GivenFor), not the task sent to the tester with its
-					// base-merge sentence.
-					start, ok := run.GivenFor(issue.Generation)
-					if !ok {
-						return fmt.Errorf("%s has no composed testing task for entry %d", issue.Key, run.Entry.Entry)
+					// The held start retains the composed work before its base-merge sentence.
+					if run.Ref.Generation() != issue.Generation || run.Entry.Given == "" {
+						return fmt.Errorf("%s has no composed testing task for entry %d in generation %d", issue.Key, run.Entry.Entry, issue.Generation)
 					}
-					held := record.ChildrenWait{Start: phase.Testing, Task: start, Children: []string{cwChild}}
+					held := record.ChildrenWait{Start: phase.Testing, Task: run.Entry.Given, Children: []string{cwChild}}
 					returned, _, _, err := engine.returnTask(ctx, tx, held, s.issue, s.walk, Standing{}, childrenReturn{}, false)
 					if err != nil {
 						return err

@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/core/childwait"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -171,20 +172,26 @@ func heldAcceptanceBack(w Walk) string {
 // child of it is named by the second, as it holds there first. It is the one statement of the
 // rule for the sign-off (signOff), the close of a root (closeRoot), and the retro of a parent that
 // no sign-off accepts, which it holds (retroHeld) and releases (StartHeldRetro).
-func (e *Engine) acceptanceHeld(ctx context.Context, tx pgx.Tx, issue record.Issue) (acceptanceHold, error) {
-	members, err := e.treeMembers(ctx, tx, issue)
-	if err != nil {
-		return acceptanceHold{}, err
+func (e *Engine) acceptanceHeld(ctx context.Context, tx pgx.Tx, issue record.Issue, explicit bool, pr *record.PullRequest) (acceptanceHold, error) {
+	children := childwait.Needed(explicit, record.IssueMerged(pr))
+	var members []record.Issue
+	if children {
+		var err error
+		if members, err = e.treeMembers(ctx, tx, issue); err != nil {
+			return acceptanceHold{}, err
+		}
 	}
-	return e.acceptanceHeldOver(ctx, tx, issue, members)
+	return e.acceptanceHeldOver(ctx, tx, issue, members, children)
 }
 
 // acceptanceHeldOver is acceptanceHeld over the members of issue's tree its caller already read
 // (treeMembers), so a caller that reads them for a rule of its own, as closeRootRefusal does for
 // the issues beneath a root (record.OpenBeneath), reads the tree once.
-func (e *Engine) acceptanceHeldOver(ctx context.Context, tx pgx.Tx, issue record.Issue, members []record.Issue) (acceptanceHold, error) {
-	if open := record.WorkBeneath(issue, members); len(open) > 0 {
-		return acceptanceHold{code: signOffChildInWorkflow, names: strings.Join(open, ", ")}, nil
+func (e *Engine) acceptanceHeldOver(ctx context.Context, tx pgx.Tx, issue record.Issue, members []record.Issue, includeChildren bool) (acceptanceHold, error) {
+	if includeChildren {
+		if open := record.WorkBeneath(issue, members); len(open) > 0 {
+			return acceptanceHold{code: signOffChildInWorkflow, names: strings.Join(open, ", ")}, nil
+		}
 	}
 	resting, err := record.RestingRoots(ctx, tx, e.store, issue.Key)
 	if err != nil {
@@ -192,6 +199,9 @@ func (e *Engine) acceptanceHeldOver(ctx context.Context, tx pgx.Tx, issue record
 	}
 	if len(resting) > 0 {
 		return acceptanceHold{code: signOffRestingRoot, names: restingNames(resting)}, nil
+	}
+	if !includeChildren {
+		return acceptanceHold{}, nil
 	}
 	children, err := e.childrenOpen(ctx, tx, issue, members)
 	if err != nil || len(children) == 0 {
@@ -397,7 +407,11 @@ func (e *Engine) signOffRefusal(ctx context.Context, tx pgx.Tx, issue record.Iss
 	if !ok {
 		return TaskScope{}, refused("SIGNOFF_OUTSIDE_ACCEPTING", fmt.Sprintf("%s is in phase %s, not accepting; this sign-off changed nothing", issue.Key, issue.Phase)).Refusal, nil
 	}
-	held, err := e.acceptanceHeld(ctx, tx, s.issue)
+	pr, err := e.scopePullRequestRow(ctx, tx, s)
+	if err != nil {
+		return TaskScope{}, nil, err
+	}
+	held, err := e.acceptanceHeld(ctx, tx, s.issue, ownerPlan(s.plan), pr)
 	if err != nil {
 		return TaskScope{}, nil, err
 	}

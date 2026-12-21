@@ -1862,6 +1862,32 @@ func (s *Postgres) HasPlan(ctx context.Context, tx pgx.Tx, issue string, generat
 	return has, nil
 }
 
+// ExplicitPlansOf reports which requested issues selected an owner plan in their current run.
+func (s *Postgres) ExplicitPlansOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string]bool, error) {
+	if len(issues) == 0 {
+		return nil, nil
+	}
+	rows, err := tx.Query(ctx, `select i.key from issues i
+		cross join lateral (select source from issue_plans p where p.issue = i.key
+			and p.generation = i.generation order by p.version desc limit 1) p
+		where i.key = any($1) and p.source = $2`, issues, PlanSourceOwner)
+	if err != nil {
+		return nil, fmt.Errorf("read selected owner plans: %w", err)
+	}
+	var result map[string]bool
+	var key string
+	if _, err := pgx.ForEachRow(rows, []any{&key}, func() error {
+		if result == nil {
+			result = make(map[string]bool)
+		}
+		result[key] = true
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read selected owner plans: %w", err)
+	}
+	return result, nil
+}
+
 // ReturnCounts is the counts of returns of task: on the task, for an issue with plan rows at
 // generation, where a task the plan does not hold is refused; for an issue with none, on its
 // implementer's phases row (ImplementerCounts).

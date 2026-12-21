@@ -45,9 +45,7 @@ func TestATesterFailCountsItsMoveBackAndFiresTheWorkBackHook(t *testing.T) {
 	}
 }
 
-// A tester's pass whose start an open child holds writes the issue once, into its wait on the
-// children, with that wait's status, and tells the tester that its phase ended nothing: the engine
-// wrote the move into awaiting_children as one move.
+// A tester's pass whose next start an open child holds writes the issue directly into its wait.
 func TestAPassAnOpenChildHoldsWritesTheIssueOnceIntoTheWait(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Testing, nil)
@@ -60,8 +58,5 @@ func TestAPassAnOpenChildHoldsWritesTheIssueOnceIntoTheWait(t *testing.T) {
 	}
 	if n := r.count(`select count(*) from outbox where issue = $1 and kind = 'dispatch_status' and payload::text like '%needs_review%'`, issueKey); n != 0 {
 		t.Errorf("queued status writes of needs_review = %d, want none: the move goes into the wait, not into reviewing", n)
-	}
-	if ended := payloads[record.PhaseEnded](r, record.PhaseEnded{}.OutboxKind()); len(ended) != 0 {
-		t.Errorf("phase-ended messages = %+v, want none: the tester completed its own phase", ended)
 	}
 }

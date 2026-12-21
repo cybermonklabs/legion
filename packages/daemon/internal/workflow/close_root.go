@@ -143,7 +143,7 @@ func (e *Engine) closeRootRefusal(ctx context.Context, tx pgx.Tx, root record.Is
 		refusal, _ := hold.refusal(actCloseRoot, root.Key, "")
 		return refusal.Refusal, nil
 	}
-	held, err := e.acceptanceHeldOver(ctx, tx, root, members)
+	held, err := e.acceptanceHeldOver(ctx, tx, root, members, true)
 	if err != nil {
 		return nil, err
 	}

@@ -33,12 +33,13 @@ import (
 // (record.SlotRule.KeepsSlotAt, which reads such a parent at its retro on either line), leaving
 // that slot free for a child. An issue with no plan rows walks today's line
 // (todaysWalk), whose last step is the owner's sign-off, so it is never held so.
-func (e *Engine) retroHeld(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, to phase.Phase) (acceptanceHold, error) {
+func (e *Engine) retroHeld(ctx context.Context, tx pgx.Tx, s TaskScope, to phase.Phase, pr *record.PullRequest) (acceptanceHold, error) {
+	w := s.walk
 	steps := w.steps()
 	if to != w.afterSteps() || len(steps) == 0 || steps[len(steps)-1] == phase.Accepting {
 		return acceptanceHold{}, nil
 	}
-	return e.acceptanceHeld(ctx, tx, issue)
+	return e.acceptanceHeld(ctx, tx, s.issue, ownerPlan(s.plan), pr)
 }
 
 // retroHeldNotice tells the owner of parent that Legion holds it before its retro while held, the
@@ -147,7 +148,15 @@ type heldParentWait struct {
 // heldParentWaitOf decides why parent, whose task is held before its retro from the phase from,
 // still waits.
 func (e *Engine) heldParentWaitOf(ctx context.Context, tx pgx.Tx, parent record.Issue, from phase.Phase) (heldParentWait, error) {
-	held, err := e.acceptanceHeld(ctx, tx, parent)
+	stored, err := e.store.Plan(ctx, tx, parent.Key, parent.Generation)
+	if err != nil {
+		return heldParentWait{}, err
+	}
+	pr, err := e.store.MergePullRequestRow(ctx, tx, parent.Key)
+	if err != nil {
+		return heldParentWait{}, err
+	}
+	held, err := e.acceptanceHeld(ctx, tx, parent, ownerPlan(stored), pr)
 	if err != nil || held.code != "" {
 		return heldParentWait{parent: parent, from: from, held: held}, err
 	}
@@ -239,7 +248,11 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Is
 		return false, fmt.Errorf("start the held retro of %s: no task of its plan is held for the issues beneath it", parent.Key)
 	}
 	s := scopes[at]
-	held, err := e.acceptanceHeld(ctx, tx, parent)
+	pr, err := e.scopePullRequestRow(ctx, tx, s)
+	if err != nil {
+		return false, err
+	}
+	held, err := e.acceptanceHeld(ctx, tx, parent, ownerPlan(s.plan), pr)
 	if err != nil {
 		return false, err
 	}
