@@ -6642,13 +6642,25 @@ func persistedProofTree(t *testing.T, database *store.Store, artifactID string) 
 	return tree
 }
 
+// storedHistoryRefused reports whether err refuses a document's stored history itself, which no
+// read can retry past: a history ygo will not merge (ErrDocumentUnloadable) or decode
+// (crdt.ErrInvalidUpdate), or one past the item cap (ErrDocumentTooLarge), where no fault of the
+// service (ErrServiceUnavailable) is named beside it.
+func storedHistoryRefused(err error) bool {
+	refused := errors.Is(err, ErrDocumentUnloadable) || errors.Is(err, crdt.ErrInvalidUpdate) || errors.Is(err, ErrDocumentTooLarge)
+	return refused && !errors.Is(err, ErrServiceUnavailable)
+}
+
 // readPersistedProofTree is persistedProofTree for a reading inside a wait: it reads under ctx and
-// returns a load that failed, which the wait prints at its give-up. A stored document that does
-// not decode or does not read as a tree is no read that failed but the state the wait judges, and
-// fails t at once.
+// returns a load that failed, which the wait prints at its give-up. A stored history the load
+// refuses (storedHistoryRefused), a stored document that does not decode and one that does not
+// read as a tree are no read that failed but the state the wait judges, and fail t at once.
 func readPersistedProofTree(t *testing.T, ctx context.Context, database *store.Store, artifactID string) (*pmdoc.Node, error) {
 	t.Helper()
 	loaded, err := NewPgVersioned(database).Load(ctx, artifactID)
+	if storedHistoryRefused(err) {
+		t.Fatalf("load persisted document: %v", err)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("load persisted document: %w", err)
 	}
@@ -6731,8 +6743,10 @@ func liveTree(t *testing.T, service *Service, artifactID string) *pmdoc.Node {
 }
 
 // readLiveTree is liveTree for a reading inside a wait: it reads under ctx and returns a read of
-// the room that failed, which the wait prints at its give-up. A live document that does not read
-// as a tree is no read that failed but the state the wait judges, and fails t at once.
+// the room that failed, which the wait prints at its give-up. A stored history the room's load
+// refuses (storedHistoryRefused; the load keeps the refusal in Apply's error) and a live document
+// that does not read as a tree are no read that failed but the state the wait judges, and fail t
+// at once.
 func readLiveTree(t *testing.T, ctx context.Context, service *Service, artifactID string) (*pmdoc.Node, error) {
 	t.Helper()
 	var tree *pmdoc.Node
@@ -6740,6 +6754,9 @@ func readLiveTree(t *testing.T, ctx context.Context, service *Service, artifactI
 	err := service.srv.Apply(ctx, artifactID, func(doc *crdt.Doc, _ func(func(*crdt.Transaction))) {
 		tree, readErr = service.liveTree(doc)
 	})
+	if storedHistoryRefused(err) {
+		t.Fatalf("read live document: %v", err)
+	}
 	if err != nil && !errors.Is(err, ygws.ErrNoChanges) {
 		return nil, fmt.Errorf("read live document: %w", err)
 	}

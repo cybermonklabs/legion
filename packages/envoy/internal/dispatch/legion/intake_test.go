@@ -63,8 +63,7 @@ type intakeRig struct {
 	logs   *logtest.Buffer
 	logger *slog.Logger
 	// changes is the broadcast of each change of the rig's own state that its waits read
-	// (rigChanges): waitFor and runUntil ask again at each one rather than at their poll alone,
-	// and awaitLogRecords at each one alone.
+	// (rigChanges): waitFor and runUntil ask again at each one rather than at their poll alone.
 	changes *rigChanges
 	// stateOptions are the options each intake the rig starts calls its daemons with
 	// (Intake.stateOptions): none, or the window a test gives its daemons' answers (windowed).
@@ -979,13 +978,13 @@ func (r *intakeRig) waitFor(within time.Duration, done func() bool, failure func
 // (intakeClock.AfterFunc), the hand-backs it parks, hands back, lets go or drops (park, handBack,
 // release, stopping), the wakes it sends and those handled (wakeUp, handledWake), and the stream
 // sequence it records for a publish (publishEnvelope). next answers the channel the next change
-// closes, and the shared wait takes it before each question (testwait.HoldsOnChange,
-// testwait.UntilChanged), so a change that lands while a condition reads the rig, or after, wakes
-// the wait at once rather than at its pace. Each change is signalled once it is in place, after the
-// rig's lock is let go where the change takes it, so the question it wakes reads it; a signal that
-// finds nothing changed costs the wait one more question. What the rig does not own signals
-// nothing here, the durable's counts in NATS, the rows in Postgres, the intake's own state and the
-// fake daemons' reads among them, and a wait reads those at its pace.
+// closes, and the shared wait takes it before each question (testwait.HoldsOnChange), so a change
+// that lands while a condition reads the rig, or after, wakes the wait at once rather than at its
+// pace. Each change is signalled once it is in place, after the rig's lock is let go where the
+// change takes it, so the question it wakes reads it; a signal that finds nothing changed costs
+// the wait one more question. What the rig does not own signals nothing here, the durable's counts
+// in NATS, the rows in Postgres, the intake's own state and the fake daemons' reads among them,
+// and a wait reads those at its pace.
 type rigChanges struct {
 	mu sync.Mutex
 	// changed is the channel the next change closes: nil until a wait asks for it (next), so a
@@ -1493,11 +1492,10 @@ func (r *intakeRig) logRecords(msg string) []map[string]any {
 }
 
 // awaitLogRecords waits for at least want records the rig's intakes logged with msg, and answers
-// every one logged by then, reading the log again at each change of the rig's (rigChanges), which
-// each line signals. The intake logs a whole read after the read's transaction has committed and
-// its announcement has gone out (finishWhole), and a dropped message after its acknowledgement
-// (deliver): what a test waits on before it reads a log line - the read's legion_reads row, the
-// durable's ack floor - can be in place a moment before the line is.
+// every one logged by then. The intake logs a whole read after the read's transaction has
+// committed and its announcement has gone out (finishWhole), and a dropped message after its
+// acknowledgement (deliver): what a test waits on before it reads a log line - the read's
+// legion_reads row, the durable's ack floor - can be in place a moment before the line is.
 func (r *intakeRig) awaitLogRecords(msg string, want int) []map[string]any {
 	r.t.Helper()
 	return testwait.Until(r.t, fmt.Sprintf("the rig's intakes to log at least %d %q lines (the last read is the ones logged)", want, msg),
