@@ -568,7 +568,7 @@ theorem held_request_sibling_gate (admit : AuxAdmit) (c : AuxCarrier) (r : AuxRe
   have hs := requestAux_held admit c r h
   have hp := requestAux_pending_other admit c r (c.st.s.tasks.getD ui default).id hne
   unfold mergeOpen
-  rw [hs] at hp ⊢
+  rw [hs]
   rw [hp]
 
 /-! ## The exact report -/
@@ -623,7 +623,9 @@ theorem completeAux_answers (c : AuxCarrier) (r : Report) (h : (completeAux c r)
   | none =>
     have hi : (completeAux c r).1 = .ignored := by simp only [completeAux, hf]
     exact absurd hi h
-  | some e => exact ⟨e, List.mem_of_find?_eq_some hf, List.find?_some hf⟩
+  | some e =>
+    have hit : (fun x => answers x r) e = true := List.find?_some hf
+    exact ⟨e, List.mem_of_find?_eq_some hf, hit⟩
 
 /-- **Only a real failed verdict returns.** A completion writes no task unless its verdict is fail. -/
 theorem completeAux_tasks (c : AuxCarrier) (r : Report) :
@@ -676,8 +678,9 @@ def stale : State :=
   { (default : State) with
     issue := "I", owner := "arch", attests := true, tasks := [mergerA, inputB, testerU],
     runs := [{ (default : Run) with task := "u", place := 1, role := Tester, claim := "tester", entry := 1, given := true }],
-    evidence := [{ (default : Attestation) with task := "b", attester := "u", position := 1, entry := 1,
-                   sourceHead := "old-hb", readHead := "hu", verdict := VerdictPass }] }
+    evidence := [{ (default : Attestation) with
+      task := "b", attester := "u", position := 1, entry := 1,
+      sourceHead := "old-hb", readHead := "hu", verdict := VerdictPass }] }
 
 def bAt (head : String) : List Input := [{ key := "b", head }]
 
@@ -689,7 +692,8 @@ def scheduled : AuxCarrier :=
 
 /-- U's report of entry `entry` at `commit`, its read of B at `inputs`. -/
 def reportU (entry : Int64) (commit : String) (inputs : List Input) (verdict : String) : Report :=
-  { (default : Report) with task := "u", role := Tester, claim := "tester", entry, commit, verdict,
+  { (default : Report) with
+    task := "u", role := Tester, claim := "tester", entry, commit, verdict,
     read := { task := "u", position := 1, entry, attempt := 0, head := commit, inputs } }
 
 /-- Scheduling U moves no task and returns none: U is unchanged, and the stepping gains only `owe_task` and `open`, of
@@ -758,10 +762,34 @@ theorem exact_fail_returns_the_input :
       (completeAux scheduled (reportU 2 "hu" (bAt "hb") VerdictFail)).2.st.s.tasks.getD 2 default = testerU := by
   decide +kernel
 
+/-- A previously given entry still identifies its old read after B moves. The completion
+carrier must distinguish entry identity from eligibility to return B at its new head. -/
+def bMovedAfterGive : AuxCarrier :=
+  { scheduled with st.s.tasks := scheduled.st.s.tasks.set 1 { inputB with passedHead := "hb2" } }
+
+theorem earlier_entry_does_not_describe_current_b :
+    (bMovedAfterGive.st.s.tasks.getD 1 default).passedHead = "hb2" ∧
+    (bMovedAfterGive.entries.getD 0 default).read.inputs = bAt "hb" ∧
+    answers (bMovedAfterGive.entries.getD 0 default) (reportU 2 "hu" (bAt "hb") VerdictFail) = true := by
+  decide +kernel
+
+/-- A failure at B's old head leaves B alone, and the next settle owes a new entry at its
+current head. The old result contributes no coverage. -/
+theorem stale_failure_owes_current_head :
+    let before := bMovedAfterGive
+    let after := (completeAux before (reportU 2 "hu" (bAt "hb") VerdictFail)).2
+    let again := settleAux (fun _ _ _ => .give) { after with st.effects := [] }
+    after.st.s.tasks = before.st.s.tasks ∧ after.st.s.evidence = before.st.s.evidence ∧
+      after.entries.all (fun e => !e.stage.active) = true ∧
+      again.entries.any (fun e => e.run.entry == 3 && e.read.inputs == bAt "hb2" && e.stage.active) = true ∧
+      again.st.effects.map (·.kind) = [EffectOweTask, EffectOpen] := by
+  decide +kernel
+
 /-- M merges at its gate with its work on main, so its core gate is open. N does the same. -/
 def onMainMerger (id head : String) : Task :=
-  { (default : Task) with id, line := [testStep, mergeStep], «at» := 1, state := TaskRunning, wait := WaitAttestation,
-                          needs := ["b"], passedHead := head, passedHeadOnMain := true }
+  { (default : Task) with
+    id, line := [testStep, mergeStep], «at» := 1, state := TaskRunning, wait := WaitAttestation,
+    needs := ["b"], passedHead := head, passedHeadOnMain := true }
 
 def twoMerges : State :=
   { (default : State) with attests := true, tasks := [onMainMerger "m" "hm", inputB, onMainMerger "n" "hn"] }
@@ -778,7 +806,8 @@ def givenOwn : AuxCarrier := releaseAux waitingOwn "m" 1
 def runningOwn : AuxCarrier := startAux givenOwn "m" 1
 
 def reportM (verdict : String) : Report :=
-  { (default : Report) with task := "m", role := Tester, claim := "tester", entry := 1, commit := "hm", verdict,
+  { (default : Report) with
+    task := "m", role := Tester, claim := "tester", entry := 1, commit := "hm", verdict,
     read := { task := "m", position := 1, entry := 1, attempt := 0, head := "hm", inputs := bAt "hb" } }
 
 def doneOwn : AuxCarrier := (completeAux runningOwn (reportM VerdictPass)).2

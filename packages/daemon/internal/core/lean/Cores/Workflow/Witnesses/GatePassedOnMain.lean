@@ -41,7 +41,7 @@ not an assignment of the task's state or of its passed head. -/
 def mergeA (s : State) : List Task := s.tasks.set 0 { s.tasks.getD 0 default with
   pullState := PullRequestMerged, pullHead := "h1", pullRepo := "o/r", pullNumber := 13 }
 
-def aOnMain : State := withTask s5 0 ((mergeA s5).getD 0 default)
+def aOnMain : State := { s5 with tasks := mergeA s5 }
 
 theorem person_merge_write : EngineWrite s5 aOnMain (mergeTakes s5 (mergeA s5)) [] := by
   have h : GitHubWrite s5 s5.pullRequest s5.rows (mergeA s5) := by unfold GitHubWrite; decide +kernel
@@ -71,7 +71,9 @@ def mJoined : State := withTask mWaiting 3 { mWaiting.tasks.getD 3 default with
 theorem start_asks_join : EngineWrite cSettled mWaiting [] [] := by
   apply EngineWrite.readyJoin <;> decide +kernel
 
-theorem join_answer_is_current : EngineWrite mWaiting mJoined [("m", 1)] [] := by
+theorem join_answer_is_current :
+    let m := mWaiting.tasks.getD 3 default
+    EngineWrite mWaiting mJoined [(m.id, m.«at»)] [] := by
   exact EngineWrite.joinAnswer mWaiting 3 "hm" mInputs (by decide +kernel)
 
 def mStart : Owe := { (default : Owe) with task := "m", place := 1, role := Planner, phase := Planning, claim := "pm" }

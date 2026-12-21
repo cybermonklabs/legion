@@ -416,4 +416,11 @@ info: 'Workflow.Witnesses.MergedGate.gate_waits_for_relevant_evidence' depends o
 -/
 #guard_msgs in #print axioms gate_waits_for_relevant_evidence
 
+#print axioms broad_gate_refuted
+#print axioms finished_attester_rejoins
+#print axioms skipping_finished_rejoin_stalls
+#print axioms stale_gate_does_not_advance
+#print axioms two_gates_owe_one_rejoin
+#print axioms on_main_requests_only_the_union_of_ready_reads
+
 end Workflow.Witnesses.MergedGate
