@@ -6585,7 +6585,7 @@ After those entries, and in `ListenerPermissions`, `ListenerHostPermissions` and
 calls of the session consumers, one durable pull consumer per session named `s-<session id>` in the
 default fixed naming mode and `session~<random>` in the fresh one (`bus.SessionConsumers`), on any
 consumer of the stream: `$JS.API.CONSUMER.CREATE` (with and
-without a filter subject in its subject), `INFO`, `DELETE` and `MSG.NEXT` on
+without a filter subject in its subject), `INFO`, `DELETE`, `MSG.NEXT`, `PAUSE` and `RESET` on
 `ENVOY_NOTIFICATIONS.*`, the acknowledgements `$JS.ACK.ENVOY_NOTIFICATIONS.*.>`, and the stream's
 consumer list `$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS`, which a listener that starts relaying
 every session at once reads instead of one info per session (a grant without it costs that
@@ -6598,13 +6598,18 @@ own durable alone; the server refuses its consumer calls, so it refuses every re
 asks for consumer delivery `503 no_grant` (one probe and one refusal per ten-minute
 episode), writing nothing, and a session registering through it is not registered at all and
 receives nothing until that user's grant carries the session consumers.
+`PAUSE` and `RESET` are a relay's hand-over calls: a pause holds the consumer's deliveries while
+the old relay's pull request can still reach the server, and a reset gives back what the old
+relay took. nats-server answers `RESET` from v2.14.0 on. No listener of this release sends either;
+the grant holds them first because a listener keeps the grant it connected with until it
+reconnects, so every hub renders them before a listener that sends them connects.
 
 The listener, listener-host, webhook-listener, host, Dispatch, session and edge grants hold no
 subject of the Legion task bucket `legion_tasks`.
 The topology service keeps the stream's info, create and update calls because its table declares
 the store ([Topology](#envoy-infra-topology)).
 
-Last in `ListenerPermissions`, `ListenerHostPermissions` and `WebhookListenerHostPermissions`
+Then in `ListenerPermissions`, `ListenerHostPermissions` and `WebhookListenerHostPermissions`
 come the session consumers' selection bucket's calls, `envoy_session_consumers`,
 which a listener in the fresh consumer naming mode
 (`ENVOY_CONSUMER_NAMES=fresh`) keeps each session's current consumer name in, and which a listener
@@ -6621,6 +6626,17 @@ production connection holds it, and the cutover's window requires that no host l
 or after it, so a host listener never meets a converted bucket and its durable is never
 converted. A read it may not make would only have the server log a permissions violation at each
 start and connect. The listener refuses `ENVOY_CONSUMER_NAMES=fresh` beside that role.
+
+After the selection-bucket calls come those on `envoy_consumer_repairs`, the bucket of the claims under
+which a listener repairs a session consumer past the stream's end in the fixed naming mode
+(`natsgrant.ConsumerRepairs`): the bucket's create, `$JS.API.STREAM.INFO` and
+`$JS.API.STREAM.CREATE` on `KV_envoy_consumer_repairs`, with no update, so no listener changes a
+bucket another made; the leader read of a key's last message and the walk over a session's keys,
+`$JS.API.STREAM.MSG.GET.KV_envoy_consumer_repairs`, which only the stream's leader answers; and
+the claims' writes to `$KV.envoy_consumer_repairs.>`, each a publish that expects the key's last
+sequence. They hold none of nats.go's other key-value calls (a direct get, a watcher's consumer).
+No listener of this release makes these calls. The edge grant holds them all but the bucket's
+create, so an edge listener writes claims only in a bucket a full listener made.
 
 `SessionPermissions()` is what any agent session needs, with `*` for the session id. It publishes
 to `_INBOX.>`, for the replies to a session consumer's
@@ -6824,7 +6840,7 @@ What the lists do not hold back:
 - The session consumers' calls name the consumer by `*`, since each session's consumer is named
   for its session. A NATS wildcard matches a whole token and a consumer name is one token, so no
   permission can hold these calls to the edge's own consumers. The edge can create, update,
-  delete, read and pull any consumer of the stream, every other listener's durable, Dispatch's
+  delete, read, pull, pause and reset any consumer of the stream, every other listener's durable, Dispatch's
   and every session's consumer among them. By updating another listener's durable it can take
   that listener's push deliveries, and a consumer it creates on any filter reads any stored
   message, another project's Dispatch event among them.
