@@ -361,6 +361,7 @@ type graphQLReceiptKey struct{}
 type graphQLReceipt struct {
 	mu      sync.Mutex
 	pending *nativeAttempt
+	quota   graphQLQuotaRefusal
 }
 
 func (p *graphQLReceipt) accept(a *nativeAttempt) {
@@ -375,21 +376,24 @@ func (p *graphQLReceipt) accept(a *nativeAttempt) {
 
 func ignoreGraphQLBody([]byte) {}
 
-// GraphQLReceipt pairs the already-read body with its HTTP attempt. Call the returned function
-// immediately after send, before checking its error, any pacing or cancellation.
-// An unanswered attempt is already terminal; a held request creates no attempt.
+// GraphQLReceipt pairs the already-read body with its HTTP attempt and, when enabled, observes
+// any refusal in the error envelope. Call the returned function immediately after send, before
+// checking its error, any pacing or cancellation. A held request creates no observation.
 func (c *Counter) GraphQLReceipt(ctx context.Context) (context.Context, func([]byte)) {
-	if c.ReceiptStream() == nil {
+	if c == nil || c.quota.Load() == nil && c.ReceiptStream() == nil {
 		return ctx, ignoreGraphQLBody
 	}
 	p := &graphQLReceipt{}
 	return context.WithValue(ctx, graphQLReceiptKey{}, p), func(body []byte) {
 		p.mu.Lock()
-		defer p.mu.Unlock()
+		quota := p.quota
+		p.quota = graphQLQuotaRefusal{}
 		if p.pending != nil {
 			p.pending.price(body)
 			p.pending = nil
 		}
+		p.mu.Unlock()
+		quota.finish(body)
 	}
 }
 

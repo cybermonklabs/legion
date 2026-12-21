@@ -179,6 +179,7 @@ type Counter struct {
 	appJWT map[string]int
 	// recorder is told of each call (SetRecorder); nil records nothing.
 	recorder atomic.Pointer[func(Call)]
+	quota    atomic.Pointer[QuotaObserver]
 	receipts *ReceiptStream
 }
 
@@ -320,7 +321,7 @@ type countingTransport struct {
 }
 
 func (t countingTransport) RoundTrip(request *http.Request) (*http.Response, error) {
-	span := &callSpan{}
+	span := &callSpan{quota: t.counter.quota.Load()}
 	request = request.WithContext(context.WithValue(request.Context(), callSpanKey{}, span))
 	sent := time.Now()
 	response, err := t.base.RoundTrip(request)
@@ -332,15 +333,17 @@ func (t countingTransport) RoundTrip(request *http.Request) (*http.Response, err
 	if err != nil {
 		// A closed receipt stream sent nothing, so there is no call to count.
 		if !free && !errors.Is(err, errReceiptStreamClosed) {
-			t.counter.count(request, 0, nil, took)
+			t.counter.count(request, nil, took, span, true, NoLimit)
 		}
 		return response, err
 	}
-	if response.StatusCode == http.StatusForbidden || response.StatusCode == http.StatusTooManyRequests {
-		t.counter.noteSecondary(request, response)
+	paid := response.StatusCode != http.StatusNotModified && !free
+	var kind LimitKind
+	if isRefusalStatus(response.StatusCode) {
+		kind = t.counter.noteSecondary(request, response, span.quota != nil && Counted(request.Context()))
 	}
-	if response.StatusCode != http.StatusNotModified && !free {
-		t.counter.count(request, response.StatusCode, response.Header, took)
+	if paid || (span.quota != nil && kind != NoLimit) {
+		t.counter.count(request, response, took, span, paid, kind)
 	}
 	return response, nil
 }
@@ -348,7 +351,11 @@ func (t countingTransport) RoundTrip(request *http.Request) (*http.Response, err
 // callSpan is where a ReceiptTransport marks, for the CountingTransport outside it, when it sent a
 // call and when the call's answer headers arrived, so neither a body that a layer between the two
 // reads nor the receipts' own writes count toward the call's duration.
-type callSpan struct{ sent, answered time.Time }
+type callSpan struct {
+	sent, answered time.Time
+	quota          *QuotaObserver
+	quotaAt        time.Time
+}
 
 type callSpanKey struct{}
 
@@ -369,6 +376,9 @@ func (t receiptTransport) RoundTrip(request *http.Request) (*http.Response, erro
 	response, err := t.base.RoundTrip(request)
 	if span != nil {
 		span.answered = time.Now()
+		if span.quota != nil {
+			span.quotaAt = span.quota.now()
+		}
 	}
 	attempt.answered(request, response, err)
 	return response, err
@@ -379,31 +389,32 @@ func (t receiptTransport) RoundTrip(request *http.Request) (*http.Response, erro
 // read.
 const limitPeek = 64 << 10
 
-// noteSecondary records the latest secondary limit answered to a registered token, leaving
-// the body available for the caller.
-func (c *Counter) noteSecondary(request *http.Request, response *http.Response) {
+// noteSecondary preserves the legacy hold while returning its upstream classification for quota
+// telemetry. Telemetry can record a refusal with no known installation without creating a hold.
+func (c *Counter) noteSecondary(request *http.Request, response *http.Response, observe bool) LimitKind {
 	token, ok := bearer(request.Header.Get("Authorization"))
 	if !ok {
-		return
+		return NoLimit
 	}
 	hash := sha256.Sum256([]byte(token))
 	c.mu.Lock()
 	held, registered := c.tokens[hash]
 	at := c.now()
 	c.mu.Unlock()
-	if !registered || held.credential != "" || at.Sub(held.at) > tokenLife {
-		return
+	live := registered && held.credential == "" && at.Sub(held.at) <= tokenLife
+	if !live && !observe {
+		return NoLimit
 	}
-	kind, wait := ClassifyLimit(response.StatusCode, response.Header, peekBody(response), at)
-	if kind != SecondaryLimit {
-		return
+	kind, wait := classifyRefusal(response, at)
+	if live && kind == SecondaryLimit {
+		until := at.Add(wait)
+		c.mu.Lock()
+		if until.After(c.secondary[held.installation]) {
+			c.secondary[held.installation] = until
+		}
+		c.mu.Unlock()
 	}
-	until := at.Add(wait)
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if until.After(c.secondary[held.installation]) {
-		c.secondary[held.installation] = until
-	}
+	return kind
 }
 
 // peekBody uses the answer already buffered by a transport when available. Otherwise it
@@ -447,35 +458,25 @@ func (c *Counter) SecondaryUntil(installation string) time.Time {
 	return c.secondary[installation]
 }
 
-// count counts one call to request that took took (Transport): an answer of status with headers,
-// or no answer where headers is nil. The call is the installation's of the registered
-// installation token it carries (an App JWT that RegisterApp registered, or a user token that
-// RegisterUser registered, is none), else the App's where the App's JWT signed it (WithApp), else
-// None's. An answer to a registered installation token on core or graphql moves that
-// installation's window (countWindow), and an answer to the App counts among the App's calls
-// (AppJWT); no window is held for the App or for None, so neither counts GraphQL points. The
-// recorder is told of the call after the lock is let go, so a slow recorder holds up no other
-// call's count.
-func (c *Counter) count(request *http.Request, status int, headers http.Header, took time.Duration) {
+// count records a charged-path call as before, and observes all eligible replies before the
+// legacy window can reject a different reset. Free paths can still have an upstream refusal.
+func (c *Counter) count(request *http.Request, response *http.Response, took time.Duration, span *callSpan, paid bool, kind LimitKind) {
 	ctx := request.Context()
 	if !Counted(ctx) {
 		return
 	}
 	call := Call{Installation: None, Resource: None, Caller: CallerOf(ctx), StatusClass: StatusError, Duration: took}
+	var headers http.Header
+	if response != nil {
+		headers = response.Header
+	}
 	var answer Bucket
 	if headers != nil {
-		call.StatusClass = statusClass(status)
+		call.StatusClass = statusClass(response.StatusCode)
 		if resource := headers.Get("X-RateLimit-Resource"); resource != "" {
 			call.Resource = resource
 		}
-		// Zero when the answer names no reset, which starts no window and keeps the one held.
-		answer.Reset, _ = epoch(headers.Get("X-RateLimit-Reset"))
-		used, err := strconv.Atoi(headers.Get("X-RateLimit-Used"))
-		if err != nil {
-			used = -1 // An absent used header does not identify GitHub's explicit idle answer.
-		}
-		answer.Used = used
-		answer.Limit, _ = strconv.Atoi(headers.Get("X-RateLimit-Limit"))
+		answer = answerBucket(headers)
 	}
 	app, _ := ctx.Value(appKey{}).(string)
 	// Hashed before the lock, so a count holds it for the map reads alone.
@@ -487,21 +488,41 @@ func (c *Counter) count(request *http.Request, status int, headers http.Header, 
 	c.mu.Lock()
 	now := c.now()
 	held, registered := c.tokens[hash]
+	quotaAt := span.quotaAt
+	if quotaAt.IsZero() {
+		quotaAt = now
+	}
+	var source QuotaSource
+	observe := span.quota != nil && bearing && response != nil
 	switch {
 	case bearing && registered && held.credential == "" && now.Sub(held.at) <= tokenLife:
 		call.Installation = held.installation
-		if headers != nil && (call.Resource == Core || call.Resource == GraphQL) {
+		if observe {
+			source = quotaSource(held.installation, call.Resource)
+			if paid {
+				span.quota.observeWindow(source, answer, headers, quotaAt)
+			}
+		}
+		if paid && headers != nil && (call.Resource == Core || call.Resource == GraphQL) {
 			call.Points = c.countWindow(held.installation, call.Resource, call.Caller, answer, now)
 		}
 	case app != "":
 		call.Installation = app
-		if headers != nil {
+		if paid && headers != nil {
 			c.appJWT[call.Caller]++
 		}
 	}
 	c.mu.Unlock()
-	if record := c.recorder.Load(); record != nil {
-		(*record)(call)
+	if paid {
+		if record := c.recorder.Load(); record != nil {
+			(*record)(call)
+		}
+	}
+	if observe {
+		if source.Resource == "" {
+			source = quotaSource("", call.Resource)
+		}
+		span.quota.observeCounterRefusal(request, response, source, kind, quotaAt)
 	}
 }
 
