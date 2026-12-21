@@ -106,6 +106,12 @@ const tables = [
   "doc_checkpoints",
   "doc_snapshots",
   "doc_updates",
+  // Each rebuilt document's history floor (migration 20261220170000), keyed by the document's id
+  // with no foreign key, so the closure below does not find it: the document's delete takes its
+  // row and this reset's delete of artifacts does not, so a floor a scenario left would name a
+  // document this reset removed, which every walk of the history deleter over the floors reads
+  // again (internal/dispatch/docs/history_floor.go).
+  "doc_history_floors",
   "artifact_versions",
   "artifacts",
   "issue_external_links",
@@ -189,6 +195,11 @@ const tables = [
   // Each search a person made, with its opened hits (`on delete cascade`).
   "search_records",
   "embeddings",
+  // The embedding queue's claims (migration 20261217104500), keyed by a row of embeddings with no
+  // foreign key, so the closure below does not find them: a claim a scenario left, or the retry a
+  // failed attempt scheduled in it, would hold the next scenario's row of the same kind, id and
+  // text off the queue until it lapsed.
+  "embeddings_claims",
   "embedding_issue_sources",
   "embedding_window_states",
   // Each issue owed its embedding text since its spec changed (migration 20261209213003), keyed by
@@ -271,6 +282,7 @@ const tables = [
   "merge_window_decisions",
   "merge_window_dispatch_changes",
   "merge_window_events",
+  "merge_window_file_failures",
   "merge_window_mergeable_attempts",
   "merge_window_passes",
   "merge_window_post_attempts",
@@ -492,6 +504,12 @@ const kept: Readonly<Record<string, string>> = {
   embedder_active: "a live process's embedder, keyed by no row a scenario writes",
   embeddings_rate_limit:
     "the embedder's token bucket, which the migration seeds and the server only updates (internal/dispatch/embedqueue/claim.go)",
+  embeddings_pending_head:
+    "the embedding queue's one row (migration 20261217104502), which its migration inserts: every read of the queue's due rows starts at the moment it holds, so deleted, the queue would read no due row again; each row a later scenario queues is stamped with its writer's now() or later, above that moment (internal/dispatch/embedqueue/queue.go)",
+  cache_replay:
+    "the postmaster start the cache replay last loaded the hot relations for (migration 20261216173439), the database's and not a scenario's: a reset restarts no postmaster, and emptied, the replay's next holder would load every hot relation again (internal/dispatch/store/cache_replay.go)",
+  search_index_rebuilds:
+    "when each search index last finished a rebuild (migration 20261216012128), keyed by the index's name and by no row a scenario writes: the reset leaves the indexes, and the bm25 compaction's windows between rebuilds are theirs (internal/dispatch/store/search_compaction.go)",
   embeddings_project_key_backfill: keptFillRecord,
   search_items_fill: keptFillRecord,
   priority_members_fill: keptFillRecord,
