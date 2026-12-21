@@ -1,3 +1,5 @@
+//go:build e2e
+
 package main
 
 import (
@@ -71,7 +73,7 @@ func TestMergeBotRuntimeBToHComparison(t *testing.T) {
 	t.Parallel()
 	root := os.Getenv(runtimeCompareDirEnv)
 	if root == "" {
-		t.Skip(runtimeCompareDirEnv + " must name the directory holding B/1, B/2, H/1 and H/2 runtime outputs")
+		t.Fatal(runtimeCompareDirEnv + " must name the directory holding B/1, B/2, H/1 and H/2 runtime outputs")
 	}
 	for _, name := range []string{"refused-squash", "failed-stack"} {
 		t.Run(name, func(t *testing.T) {
