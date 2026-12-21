@@ -143,12 +143,8 @@ const SetupBazel = "./.github/actions/setup-bazel"
 // the job's later steps (its rewrites, and any allow or block rule), so a fetch it refuses fails
 // the group run in whichever step fetched; no ci.yaml step of its own names it. The runner owes it
 // as the `downloader` check: before its first Bazel command it runs the tree's own home-rc.sh into
-// the ~/.bazelrc each of its Bazel commands reads, the same source and never a copy (run.go,
-// downloader). Its other work, installing Bazel, is the runner's image's. INFRA-7803's r13-gate
-// adds a gate mode that closes the gate only where each restored repository-cache entry's digest
-// file matches the run's digest; once its input exists, the runner also writes that digest file
-// for its volume's repository cache after each completed run and passes it, so a new digest opens
-// the gate as a missed restore does. Until then home-rc.sh has one call, which the runner makes.
+// the ~/.bazelrc each of its Bazel commands reads, the same source and never a copy
+// (runnerserver's downloader step). Its other work, installing Bazel, is the runner's image's.
 func downloaderConfig(job, step string) Check {
 	return owed("downloader", job, step, true, recorded("downloader"))
 }
