@@ -161,7 +161,7 @@ var identifierShardRules = []identifierShardRule{
 	// The group refusal holds the R4 cases whose processes peak at up to 14 GiB, so it shares its
 	// shard with no group that needs memory of its own.
 	{shard: "r4-native-2", r4Groups: []string{"refusal", "target-read"}},
-	{shard: "main-control", families: []string{identifierMainControlFamily}, r4Groups: []string{"historical"}},
+	{shard: "main-control", families: []string{identifierMainControlFamily, "after-w-outages"}, r4Groups: []string{"historical"}},
 	{shard: "main-control-r01-post-v1", families: []string{"main-control-r01-post-v1"}},
 	{shard: "main-control-r01-delete-put", families: []string{"main-control-r01-delete-put"}},
 	{shard: "main-control-r02-delete", families: []string{"main-control-r02-delete"}},
