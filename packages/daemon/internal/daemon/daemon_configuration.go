@@ -252,6 +252,13 @@ type overrides struct {
 	// still holding an earlier task, and a test holds the hand-over here to put every run in that
 	// order.
 	beforeStartTask func(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest)
+	// beforeStartProvision runs on a start row's lane once the start has passed the outbox's own
+	// checks of its issue (the backlog and workflow fences of the issue it read first among them)
+	// and before it provisions the workspace of a claim that does not exist yet and creates that
+	// claim (the outbox's supervise, its start), naming the row and its payload, on a context that
+	// ends with the lane; nil, in production, is nothing. A test holds a first start here, after
+	// its early read of the issue and before any claim, launch or task of it exists.
+	beforeStartProvision func(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest)
 	// gateRegistrationRead is api.Options.GateRegistrationRead: told of each register_gate call
 	// once its Dispatch reads are made and before its fact is applied, on the route's goroutine,
 	// so a test can act on Dispatch between the two and release the call by returning. nil, in
@@ -632,12 +639,13 @@ type plan struct {
 	// rows only that project's daemon runs, and each caller says so rather than report a row it
 	// did not write.
 	enqueue func(ctx context.Context, issue string, payloads ...record.OutboxPayload) (bool, error)
-	// holdOutbox, beforeStartTask, gateRegistrationRead, statusWriteRead, afterSignOffStatusWrite,
-	// beforeOutboxStatusWrite, dropConsumedEvent and failOutboxFinish are the overrides of those
-	// names; nil holds, runs, tells, drops and fails nothing.
+	// holdOutbox, beforeStartTask, beforeStartProvision, gateRegistrationRead, statusWriteRead,
+	// afterSignOffStatusWrite, beforeOutboxStatusWrite, dropConsumedEvent and failOutboxFinish are
+	// the overrides of those names; nil holds, runs, tells, drops and fails nothing.
 	holdOutbox              func(record.OutboxRow) bool
 	outboxLaneCount         func(int)
 	beforeStartTask         func(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest)
+	beforeStartProvision    func(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest)
 	gateRegistrationRead    func(ctx context.Context, issue string)
 	statusWriteRead         func(ctx context.Context, route, issue string)
 	afterSignOffStatusWrite func(ctx context.Context, issue string)
@@ -761,7 +769,8 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		secretsEnroller: secretsEnroller, secretsRegistrar: secretsRegistrar, secretsLogin: secretsLogin,
 		beforeServingLatched: o.beforeServingLatched,
 		pluginRelaunchable:   pluginRelaunchable, plugins: plugins, pluginsSource: pluginsSource, checkLaunch: o.checkLaunch,
-		holdOutbox: o.holdOutbox, beforeStartTask: o.beforeStartTask, gateRegistrationRead: o.gateRegistrationRead, statusWriteRead: o.statusWriteRead, dropConsumedEvent: o.dropConsumedEvent,
+		holdOutbox: o.holdOutbox, beforeStartTask: o.beforeStartTask, beforeStartProvision: o.beforeStartProvision,
+		gateRegistrationRead: o.gateRegistrationRead, statusWriteRead: o.statusWriteRead, dropConsumedEvent: o.dropConsumedEvent,
 		outboxLaneCount:         o.outboxLaneCount,
 		afterSignOffStatusWrite: o.afterSignOffStatusWrite, beforeOutboxStatusWrite: o.beforeOutboxStatusWrite, failOutboxFinish: o.failOutboxFinish,
 		streamWaitBegan: o.streamWaitBegan, beforeDecision: o.beforeDecision, streamListen: o.streamListen,

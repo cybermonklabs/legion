@@ -264,6 +264,11 @@ type outbox struct {
 	// start op): a test's seam alone (overrides.beforeStartTask), nil in production and in every
 	// outbox a test builds by hand, which runs nothing.
 	beforeStartTask func(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest)
+	// beforeStartProvision runs before a start provisions the workspace of a claim it is about to
+	// create, once the start has passed the checks of the issue it read first (supervise's start
+	// op): a test's seam alone (overrides.beforeStartProvision), nil in production and in every
+	// outbox a test builds by hand, which runs nothing.
+	beforeStartProvision func(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest)
 	// beforeStatusWrite is told of each Dispatch status row this outbox executes, before it reads
 	// or writes anything of Dispatch for it: the fact that queued the row has committed, so the
 	// daemon records the move while Dispatch may not show it yet. A test's seam alone
@@ -4461,6 +4466,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			}
 		}
 		if !found {
+			if r.beforeStartProvision != nil {
+				r.beforeStartProvision(ctx, row, payload)
+			}
 			if err := r.provisionWorkspace(ctx, issue); err != nil {
 				return err
 			}
