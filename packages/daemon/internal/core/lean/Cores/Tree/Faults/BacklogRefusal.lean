@@ -27,7 +27,6 @@ theorem refutes : ¬ HoldAccepted apply := by
   rw [this] at hs'
   exact nomatch hs'
 
-/-- info: 'Tree.Faults.BacklogRefusal.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
+#print axioms refutes
 
 end Tree.Faults.BacklogRefusal

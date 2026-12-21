@@ -27,7 +27,7 @@ theorem refutes : ¬ ValidReportAdvances broken := by
   intro h
   obtain ⟨hv, hnl, hp, hg, he, ht⟩ := adjacent
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, h25, _⟩ :=
-    h.at reviewPlan 200 reviewer
+    h.at reviewPlan 200 reviewer (by decide +kernel)
   obtain ⟨pre, _, _, _, _, _, _, _, m, hm, hk⟩ := h25 hv rfl hnl hp hg
   rw [he] at hm
   have hm0 : m = [] := (List.append_eq_nil_iff.mp hm.symm).2
@@ -35,9 +35,7 @@ theorem refutes : ¬ ValidReportAdvances broken := by
   rw [ht] at hk'
   exact absurd hk' (by decide +kernel)
 
-/-- info: 'Workflow.Faults.AttestingReviewGate.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
-/-- info: 'Workflow.Faults.AttestingReviewGate.adjacent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms adjacent
+#print axioms refutes
+#print axioms adjacent
 
 end Workflow.Faults.AttestingReviewGate

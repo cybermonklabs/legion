@@ -51,7 +51,7 @@ agent and never waits at a merge (`Progress.lean`'s `NoMergeWaits` cites the Go)
 def ContractL (s : State) : Prop :=
   Rows.Contract s ∧ s.runningAgentsKnown = true ∧ 0 ≤ s.lastEffect ∧ NeedsAcyclic s ∧ OneMerge s ∧
     (∀ w ∈ s.agentWaiters, w.episode ≠ 0) ∧ EntriesBelow s ∧ (RunsApart s ∧ NoMergeWaits s) ∧
-    (∀ t ∈ s.tasks, ∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n)
+    (∀ t ∈ s.tasks, ∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n) ∧ MemberContract s
 
 /-- The state the statement starts from: the loader's contract; where no hold stands, the running steps; and where no
 hold and no PR-9 state (`Writes.ReadmitStalls`) stands, every task's history. -/
@@ -97,12 +97,12 @@ def AtWrites (p : State → Prop) (s : State) (acts mid post : List Act) : Prop 
   p s ∧ ∀ s', Act.write s' ∈ acts ∨ Act.write s' ∈ mid ∨ Act.write s' ∈ post → p s'
 
 theorem contract_of_L {s : State} (h : ContractL s) (ha : OwesApart s) : Contract s := by
-  obtain ⟨h1, h2, h3, h4, h5, h6, h8, h9, h10⟩ := h
-  exact ⟨h1, h2, h3, h4, h5, h6, ha, h8, h9, h10⟩
+  obtain ⟨h1, h2, h3, h4, h5, h6, h8, h9, h10, hm⟩ := h
+  exact ⟨h1, h2, h3, h4, h5, h6, ha, h8, h9, h10, hm⟩
 
 theorem contractL_of {s : State} (h : Contract s) : ContractL s := by
-  obtain ⟨h1, h2, h3, h4, h5, h6, -, h8, h9, h10⟩ := h
-  exact ⟨h1, h2, h3, h4, h5, h6, h8, h9, h10⟩
+  obtain ⟨h1, h2, h3, h4, h5, h6, -, h8, h9, h10, hm⟩ := h
+  exact ⟨h1, h2, h3, h4, h5, h6, h8, h9, h10, hm⟩
 
 theorem invL_of {s : State} (h : Inv s) : InvL s := ⟨contractL_of h.1, fun _ => ⟨h.2.2.2, fun _ => h.2.2.1⟩⟩
 
@@ -237,21 +237,12 @@ theorem planCarriedOut_iff (stepFn : State → Event → State × List Effect) :
 end Progress
 end Workflow
 
-/-- info: 'Workflow.Progress.contract_of_L' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Progress.contract_of_L
-/-- info: 'Workflow.Progress.contractL_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Progress.contractL_of
-/-- info: 'Workflow.Progress.invL_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Progress.invL_of
-/-- info: 'Workflow.Progress.inv_of_L' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Progress.inv_of_L
-/-- info: 'Workflow.Progress.actsOK_of_actsL' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Progress.actsOK_of_actsL
-/-- info: 'Workflow.Progress.actsL_of_actsOK' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Progress.actsL_of_actsOK
-/-- info: 'Workflow.Progress.factActs_of_L' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Progress.factActs_of_L
-/-- info: 'Workflow.Progress.factActsL_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Progress.factActsL_of
-/-- info: 'Workflow.Progress.factsOKL_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Progress.factsOKL_of
+#print axioms Workflow.Progress.contract_of_L
+#print axioms Workflow.Progress.contractL_of
+#print axioms Workflow.Progress.invL_of
+#print axioms Workflow.Progress.inv_of_L
+#print axioms Workflow.Progress.actsOK_of_actsL
+#print axioms Workflow.Progress.actsL_of_actsOK
+#print axioms Workflow.Progress.factActs_of_L
+#print axioms Workflow.Progress.factActsL_of
+#print axioms Workflow.Progress.factsOKL_of

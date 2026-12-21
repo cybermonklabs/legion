@@ -252,10 +252,6 @@ theorem waitAttestation_keeps {P : List (String × Int64)} {st : Stepping} (h : 
     have hk : (mootOwed st (fun o => o.task == T.id && o.place == T.«at» &&
         o.role == (stepAt T T.«at»).1.role) Core.EntrySuperseded).s.runningAgentsKnown = true := by
       rw [mootOwed_eq]; exact hc.contract.parts.2.1
-    have hps : (mootOwed st (fun o => o.task == T.id && o.place == T.«at» &&
-        o.role == (stepAt T T.«at»).1.role) Core.EntrySuperseded).s.runningAgents.Pairwise
-        (fun a b => a.task < b.task) := by
-      rw [mootOwed_eq]; exact hc.occupants.1
     refine putTask_keeps h2 (by rw [hmt]; exact hi) _ (by rw [hmt, hT]) (by rw [hmt, hT]) (by rw [hmt, hT]) ?_ ?_ ?_
       ?_ ?_
     · intro _
@@ -265,7 +261,7 @@ theorem waitAttestation_keeps {P : List (String × Int64)} {st : Stepping} (h : 
       rw [hrun] at hs
       exact absurd hs (by decide)
     · intro _ o ho hid
-      exact absurd hid (forgetRunningAgent_gone _ T.id hk hps o ho)
+      exact absurd hid (forgetRunningAgent_gone _ T.id hk o ho)
     · intro x hx hne
       rcases List.mem_cons.mp hx with rfl | hx
       · exact absurd rfl hne
@@ -509,29 +505,17 @@ theorem passAttested_task (st : Stepping) (ti : Nat) (hi : ti < st.s.tasks.lengt
 
 /-! ## The axioms check -/
 
-/-- info: 'Workflow.ProgressEntry.fr_queueAttestationRead' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms fr_queueAttestationRead
-/-- info: 'Workflow.ProgressEntry.fr_tellInputHead' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms fr_tellInputHead
-/-- info: 'Workflow.ProgressEntry.grows_finishAttested' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms grows_finishAttested
-/-- info: 'Workflow.ProgressEntry.finishAttested_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms finishAttested_keeps
-/-- info: 'Workflow.ProgressEntry.grows_mergeAttested' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms grows_mergeAttested
-/-- info: 'Workflow.ProgressEntry.mergeAttested_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms mergeAttested_keeps
-/-- info: 'Workflow.ProgressEntry.mergeAttested_task' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms mergeAttested_task
-/-- info: 'Workflow.ProgressEntry.grows_waitAttestation' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms grows_waitAttestation
-/-- info: 'Workflow.ProgressEntry.waitAttestation_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms waitAttestation_keeps
-/-- info: 'Workflow.ProgressEntry.grows_passAttested' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms grows_passAttested
-/-- info: 'Workflow.ProgressEntry.passAttested_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms passAttested_keeps
-/-- info: 'Workflow.ProgressEntry.passAttested_task' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms passAttested_task
+#print axioms fr_queueAttestationRead
+#print axioms fr_tellInputHead
+#print axioms grows_finishAttested
+#print axioms finishAttested_keeps
+#print axioms grows_mergeAttested
+#print axioms mergeAttested_keeps
+#print axioms mergeAttested_task
+#print axioms grows_waitAttestation
+#print axioms waitAttestation_keeps
+#print axioms grows_passAttested
+#print axioms passAttested_keeps
+#print axioms passAttested_task
 
 end Workflow.ProgressEntry

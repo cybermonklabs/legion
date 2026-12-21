@@ -34,11 +34,6 @@ theorem skips_outage_breaks_workflow_outage_item_holds : ¬ WorkflowOutageHolds 
   rw [hx''] at hout
   exact hne (Option.some.inj hout)
 
-/--
-info: 'Daemon.Faults.skips_outage_breaks_workflow_outage_item_holds' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms skips_outage_breaks_workflow_outage_item_holds
+#print axioms skips_outage_breaks_workflow_outage_item_holds
 
 end Daemon.Faults

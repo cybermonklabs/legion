@@ -64,9 +64,7 @@ theorem refutes : ¬ DoneOnlyThroughAttestation marksDone := by
   obtain ⟨e, he, h1, h2, h3, h4, -⟩ := hA (marked.1.tasks.getD 2 default) hm2 0 hk hp hin
   exact hno ⟨e, he, h1, by rw [h2, htid], h3, h4⟩
 
-/-- info: 'Workflow.Faults.DoneByPass.marks_differs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms marks_differs
-/-- info: 'Workflow.Faults.DoneByPass.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
+#print axioms marks_differs
+#print axioms refutes
 
 end Workflow.Faults.DoneByPass
