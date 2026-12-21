@@ -243,6 +243,8 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 
 - `TYPED_BLOCK_PARITY_EVIDENCE_DIR`
 
-It also keeps the run's own output as `output.log` in the same directory, which is what `stage1-skeleton.sh`, `dispatch-claimant-delivery.sh`, `dispatch-broker.sh`, `dispatch-openapi-document.sh`, `verification-results.sh` and `check-states-publish.sh` leave a reader:
+It also keeps the run's own output as `output.log` in the same directory, which is what `stage1-skeleton.sh`, `dispatch-claimant-delivery.sh`, `dispatch-broker.sh`, `verification-results.sh` and `check-states-publish.sh` leave a reader:
 they take no evidence variable, and that output names the path of what each keeps: a work directory of its own, or each test's tables and go test's output under `TMPDIR` for `dispatch-broker.sh`.
-`consumer-lag-judge-fixtures.sh` and `trees-in-flight-judge-fixtures.sh` take no evidence variable either and keep nothing else: that output is their whole result.
+`dispatch-openapi-document.sh` takes no evidence variable either.
+If it fails after it creates a work directory, `output.log` names that directory on the runner; the workflow does not upload it.
+`consumer-lag-judge-fixtures.sh` and `trees-in-flight-judge-fixtures.sh` take no evidence variable and keep nothing else: `output.log` is their whole result.
