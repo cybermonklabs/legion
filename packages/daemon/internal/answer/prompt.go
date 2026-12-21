@@ -204,7 +204,7 @@ func systemPrompt(req Request, bounds config.AnswerBounds) string {
 	b.WriteString("The daemon posts your reply where the message reached you:\n" +
 		"- In the same comment thread.\n" +
 		"- On the same ask.\n" +
-		"- As the reply to the Dispatch message.\n" +
+		"- As the reply to the Dispatch direct post.\n" +
 		"- To the Envoy session that asked.\n\n" +
 		"Never post your answer or a copy of it with any tool, including `gh`.\n\n")
 	fmt.Fprintf(&b, "Your tools now: %s. ", strings.Join(names, ", "))
