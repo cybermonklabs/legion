@@ -1,4 +1,5 @@
-// A deployment can drop a future step's role without stopping an active task at boot.
+// A deployment can drop a future step's role without stopping an active task at boot: a step that
+// already runs goes on in its own session, and only the start of a step that comes due fails.
 package daemon
 
 import (
@@ -7,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -54,6 +56,24 @@ func TestARestartWithoutARoleFailsOnlyTheDueStart(t *testing.T) {
 	for key, want := range map[string]phase.Phase{running: phase.Step, waiting: phase.Implementing} {
 		if got := r.d.state().Issues[key]; got.Phase != want || got.HoldReason != "" {
 			t.Fatalf("%s after restart = %s with hold %q, want %s with no task hold", key, got.Phase, got.HoldReason, want)
+		}
+	}
+	// The checker took its task before the restart, so its step is no due start: the boot leaves it
+	// at work in its own session, neither failed nor stopped, for as long as its turn runs.
+	r.on(running)
+	checker := r.worker(deploymentChecker)
+	var held api.OperatorClaim
+	working := func() bool {
+		held = r.d.claim(checker.token)
+		return claimHeldIn(held, supervise.StateWorking, nil) && held.Session == checker.session
+	}
+	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, working) {
+		t.Fatalf("%s's checker after the restart = %s on %q, want working in its own session %s", running, held.State, held.Session, checker.session)
+	}
+	for deadline := time.Now().Add(liveSettle); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+		if !working() {
+			t.Fatalf("%s's checker after the restart became %s on %q, want it still working in %s: the boot fails only a due start",
+				running, held.State, held.Session, checker.session)
 		}
 	}
 	r.on(waiting)
