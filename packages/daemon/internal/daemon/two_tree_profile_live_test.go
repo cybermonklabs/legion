@@ -334,7 +334,7 @@ func (h *twoTreeHarness) activateProfile(p twoTreeProfile) {
 func (h *twoTreeHarness) restartPane(token claim.Token) twoTreePane {
 	h.t.Helper()
 	before := h.pane(token)
-	cmd := exec.Command("tmux", "-L", "legion-"+strings.ToLower(h.cfg.Project), "kill-pane", "-t", before.Claim.Locator.Tmux.Pane)
+	cmd := exec.Command(h.tmuxPath, "-L", "legion-"+strings.ToLower(h.cfg.Project), "kill-pane", "-t", before.Claim.Locator.Tmux.Pane)
 	cmd.Env = append(fixtureenv.Isolated(h.home), "TMUX_TMPDIR="+h.cfg.StateDir)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		h.t.Fatalf("restart-pane control: %v: %s", err, out)
@@ -487,7 +487,7 @@ func (h *twoTreeHarness) observeRegistration(token claim.Token, contract int) {
 func (h *twoTreeHarness) killPane(token claim.Token) twoTreePane {
 	h.t.Helper()
 	before := h.pane(token)
-	cmd := exec.Command("tmux", "-L", "legion-"+strings.ToLower(h.cfg.Project), "kill-pane", "-t", before.Claim.Locator.Tmux.Pane)
+	cmd := exec.Command(h.tmuxPath, "-L", "legion-"+strings.ToLower(h.cfg.Project), "kill-pane", "-t", before.Claim.Locator.Tmux.Pane)
 	cmd.Env = append(fixtureenv.Isolated(h.home), "TMUX_TMPDIR="+h.cfg.StateDir)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		h.t.Fatalf("restart-pane control: %v: %s", err, out)
