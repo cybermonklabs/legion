@@ -62,14 +62,17 @@ func (f *fixture) write(path, value string) {
 	}
 }
 
-// run writes a named-job dispatch for the candidate commit.
-func (f *fixture) run(id int, streams map[string][]result) {
+// run writes a named-job dispatch's run.json, a leg artifact for each stream, and
+// ci-targets/selection.json in the shape the targets job writes it: run_id and run_attempt
+// strings, every test job with at least one leg (a job no stream is of gets one empty leg its
+// route did not start), and each stream's job started, its leg's labels the targets the stream
+// ran. manifest, where given, replaces the manifest's keys it names.
+func (f *fixture) run(id int, head string, streams map[string][]result, manifest ...map[string]any) {
 	f.t.Helper()
-	f.runEvent(id, "workflow_dispatch", candidate, streams)
+	f.runEvent(id, "workflow_dispatch", head, streams, manifest...)
 }
 
-// runEvent writes the run metadata, one artifact per stream, and a complete selection.
-// An optional manifest replaces the selection keys it names.
+// runEvent is run for a run of the given event.
 func (f *fixture) runEvent(id int, event, head string, streams map[string][]result, manifest ...map[string]any) {
 	f.t.Helper()
 	meta, _ := json.Marshal(map[string]any{"id": id, "event": event, "head_sha": head, "path": workflowPath})
@@ -137,11 +140,11 @@ func (f *fixture) command(name string, args ...string) (*table, int, string, str
 
 func TestTableWritesBiomeJSON(t *testing.T) {
 	f := newFixture(t)
-	f.run(100, map[string][]result{"bazel-bep-test-arm64-1": {
+	f.run(100, candidate, map[string][]result{"bazel-bep-test-arm64-1": {
 		{label: "//:z", seconds: 2},
 		{label: "//:a", seconds: 0.3},
 	}})
-	f.run(101, map[string][]result{"bazel-bep-test-arm64-1": {{label: "//:a", seconds: 0.2}}})
+	f.run(101, candidate, map[string][]result{"bazel-bep-test-arm64-1": {{label: "//:a", seconds: 0.2}}})
 	_, status, _, stderr := f.table("--pack-runs", "100,101")
 	if status != 0 {
 		t.Fatalf("status %d: %s", status, stderr)
@@ -193,7 +196,7 @@ func TestTableWritesBiomeJSON(t *testing.T) {
 
 func TestPackRunMayAlsoBoundPairAndOrdinaryLimits(t *testing.T) {
 	f := newFixture(t)
-	f.run(100, map[string][]result{"bazel-bep-test-arm64-1": {{label: "//:x", seconds: 1}}})
+	f.run(100, candidate, map[string][]result{"bazel-bep-test-arm64-1": {{label: "//:x", seconds: 1}}})
 	f.write("100/jobs.json", `{"jobs":[{"name":"test-arm64 (1)","conclusion":"success","started_at":"2026-12-10T10:00:00Z","completed_at":"2026-12-10T10:30:00Z","steps":[{"name":"Run this leg's ordinary bazel test","started_at":"2026-12-10T10:05:00Z","completed_at":"2026-12-10T10:25:00Z"}]}]}`)
 	got, status, _, stderr := f.table("--pack-runs", "100", "--pair-runs", "100", "--ordinary-runs", "101")
 	if status != 1 || !strings.Contains(stderr, "101") {
@@ -209,6 +212,85 @@ func TestPackRunMayAlsoBoundPairAndOrdinaryLimits(t *testing.T) {
 	}
 }
 
+// A pull request's run whose newest gate record decided that it tests nothing started no test job,
+// whatever its selection's `started` says: a held run whose selection names all three jobs and
+// that kept no leg artifact reads clean and empty, with the line that says why, as does each other
+// decision but `check` and the earlier gate's `test`, which owe every leg, as a run with no gate
+// record does; the newest attempt's record governs (attempt 10 over attempt 9); and a record of
+// another run, of another attempt than its artifact, of a decision no gate writes, not JSON, or
+// missing from its artifact is refused, so no such record suppresses an owed leg.
+func TestRunWhoseGateTestsNothingStartedNoLeg(t *testing.T) {
+	write := func(t *testing.T, files map[string]string) string {
+		dir := t.TempDir()
+		files["ci-targets/selection.json"] = `{"run_id": "100", "complete": true, "started": ["test-arm64", "test-browser", "test-x86_64"], "legs": {` +
+			`"test-arm64": {"1": {"labels": ["//:x"]}}, "test-x86_64": {"1": {"labels": []}}, "test-browser": {"1": {"labels": []}}}}`
+		for name, text := range files {
+			if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if text == "" {
+				continue
+			}
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return dir
+	}
+	attempt := func(n, decision string) string {
+		return `{"run_id": "100", "run_attempt": "` + n + `", "decision": "` + decision + `"}`
+	}
+	held := write(t, map[string]string{"ci-gate-1/gate.json": attempt("1", "held")})
+	if artifacts, err := filepath.Glob(filepath.Join(held, "bazel-bep-*")); err != nil || len(artifacts) != 0 {
+		t.Fatalf("the held run's control: it keeps no leg artifact, got %v, err %v", artifacts, err)
+	}
+	legs, why, err := startedLegs(held, "100")
+	if err != nil || len(legs) != 0 || why != "run 100's pull-request gate decided held, so it started no test job" {
+		t.Fatalf("held: legs %v, why %q, err %v", legs, why, err)
+	}
+	// The gate's own decisions, then those an earlier gate wrote for a run that tested nothing.
+	for _, decision := range []string{"draft", "stale", "held", "unapproved", "testing-now", "tested-before"} {
+		legs, why, err := startedLegs(write(t, map[string]string{"ci-gate-1/gate.json": attempt("1", decision)}), "100")
+		if err != nil || len(legs) != 0 || !strings.Contains(why, "gate decided "+decision+", so it started no test job") {
+			t.Fatalf("%s: legs %v, why %q, err %v", decision, legs, why, err)
+		}
+	}
+	for name, c := range map[string]struct {
+		files map[string]string
+		legs  int
+	}{
+		"check":          {map[string]string{"ci-gate-1/gate.json": attempt("1", "check")}, 3},
+		"earlier test":   {map[string]string{"ci-gate-1/gate.json": attempt("1", "test")}, 3},
+		"no record":      {map[string]string{}, 3},
+		"re-run checked": {map[string]string{"ci-gate-1/gate.json": attempt("1", "held"), "ci-gate-2/gate.json": attempt("2", "check")}, 3},
+		"newest stale":   {map[string]string{"ci-gate-9/gate.json": attempt("9", "check"), "ci-gate-10/gate.json": attempt("10", "stale")}, 0},
+	} {
+		legs, why, err := startedLegs(write(t, c.files), "100")
+		if err != nil || len(legs) != c.legs || (c.legs != 0 && why != "") {
+			t.Fatalf("%s: legs %v, why %q, err %v", name, legs, why, err)
+		}
+	}
+	for gate, want := range map[string]string{
+		`{"run_id": "101", "run_attempt": "1", "decision": "held"}`: "is no gate record of run 100",
+		// A record of another attempt, or of a decision no gate writes, suppresses no leg.
+		`{"run_id": "100", "run_attempt": "2", "decision": "held"}`: "names attempt 2, not the 1 its artifact does",
+		`{"run_id": "100", "run_attempt": "1", "decision": "chek"}`: `holds the decision "chek", which no gate writes`,
+		`{"run_id": "100", "run_attempt": "1", "decision": ""}`:     `holds the decision "", which no gate writes`,
+		`{"run_id": "100", "run_attempt": "1"}`:                     "is no gate record of run 100",
+		// Not JSON, and no gate.json in its artifact.
+		`{`: "ci-gate-1/gate.json",
+		"":  "ci-gate-1/gate.json",
+	} {
+		files := map[string]string{"ci-gate-1/gate.json": gate}
+		if gate == "" {
+			files = map[string]string{"ci-gate-1/.keep": ""}
+		}
+		if _, _, err := startedLegs(write(t, files), "100"); err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("gate %q: err %v, want %q", gate, err, want)
+		}
+	}
+}
+
 func TestRunWithNoCompleteSelectionOfItsOwnIsRefused(t *testing.T) {
 	for name, c := range map[string]struct{ manifest, want string }{
 		// The three cases leg_selection.py refuses and this reader once read differently.
@@ -220,13 +302,8 @@ func TestRunWithNoCompleteSelectionOfItsOwnIsRefused(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
-			f.run(100, map[string][]result{"bazel-bep-test-arm64-1": {{label: "//:x", seconds: 1}}})
-			if err := os.Remove(filepath.Join(f.dir, "100", "ci-targets", "selection.json")); err != nil {
-				t.Fatal(err)
-			}
-			if c.manifest != "" {
-				f.write("100/ci-targets/selection.json", c.manifest)
-			}
+			f.run(100, candidate, map[string][]result{"bazel-bep-test-arm64-1": {{label: "//:x", seconds: 1}}})
+			f.write("100/ci-targets/selection.json", c.manifest)
 			_, status, _, stderr := f.table("--pack-runs", "100")
 			if status != 1 || !strings.Contains(stderr, "run 100: UNKNOWN: ") || !strings.Contains(stderr, c.want) {
 				t.Fatalf("status %d: %s", status, stderr)
@@ -476,7 +553,7 @@ func TestATargetRunInPartGivesNoSample(t *testing.T) {
 		t.Errorf("//:x = %+v", row)
 	}
 	f = newFixture(t)
-	f.run(100, streams)
+	f.run(100, candidate, streams)
 	_, status, _, stderr = f.table("--pack-runs", "100")
 	if status != 1 || !strings.Contains(stderr, "UNKNOWN: bazel-bep-test-arm64-1's ordinary/bep.json holds an attempt Bazel announced and did not run for 2 label(s)") {
 		t.Fatalf("table: status %d: %s", status, stderr)
@@ -509,7 +586,7 @@ func TestAShardedTargetPartlyServedByTheCacheGivesNoSample(t *testing.T) {
 		t.Errorf("//:x = %+v", row)
 	}
 	f = newFixture(t)
-	f.run(100, streams)
+	f.run(100, candidate, streams)
 	if _, status, _, stderr := f.table("--pack-runs", "100"); status != 1 || !strings.Contains(stderr, "UNKNOWN: bazel-bep-test-arm64-1's ordinary/bep.json holds a cache hit beside executed shards") {
 		t.Fatalf("table: status %d: %s", status, stderr)
 	}
@@ -542,7 +619,7 @@ func TestATargetWhoseLastAttemptFailedGivesNoSample(t *testing.T) {
 		t.Errorf("//:retried = %+v, want its two attempts, 15 s", row)
 	}
 	f = newFixture(t)
-	f.run(100, streams)
+	f.run(100, candidate, streams)
 	got, status, _, stderr = f.table("--pack-runs", "100")
 	if status != 0 || got.Targets["//:measured"] != nil || got.Targets["//:x"] == nil {
 		t.Fatalf("table: status %d, rows %v: %s", status, got.Targets, stderr)
@@ -597,7 +674,7 @@ func TestTableKeepsSupplementalHeadsOnlyWhenPresent(t *testing.T) {
 		t.Fatalf("round trip (%v):\n%s\nwant:\n%s", err, data, previousTable)
 	}
 	f := newFixture(t)
-	f.run(100, map[string][]result{"bazel-bep-test-arm64-1": {{label: "//:x", seconds: 1}}})
+	f.run(100, candidate, map[string][]result{"bazel-bep-test-arm64-1": {{label: "//:x", seconds: 1}}})
 	if _, status, _, stderr := f.table("--pack-runs", "100"); status != 0 {
 		t.Fatalf("status %d: %s", status, stderr)
 	}
