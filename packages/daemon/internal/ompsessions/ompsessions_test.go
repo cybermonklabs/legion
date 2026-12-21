@@ -22,6 +22,7 @@ const session = `{"type":"session","version":3,"id":"0001","cwd":"/legion/worksp
 
 func connect(t *testing.T) *Conn {
 	t.Helper()
+	testdb.RequireUnderBazel(t)
 	_, file := testdb.DSNFile(t, "legion_ompsessions_test")
 	conn, err := Connect(context.Background(), file)
 	if err != nil {
