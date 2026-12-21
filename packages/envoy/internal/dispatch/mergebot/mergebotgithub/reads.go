@@ -155,7 +155,7 @@ func (r Reads) PullRequest(ctx context.Context, repo string, number int) (mergeb
 	if err != nil {
 		return mergebot.PullRequestState{}, err
 	}
-	state := mergebot.PullRequestState{Head: end.Head, Base: end.Base, Merged: end.Merged, Closed: end.Closed, MergeCommit: end.MergeCommit}
+	state := mergebot.PullRequestState{Head: end.Head, Base: end.Base, BaseSHA: end.BaseSHA, Merged: end.Merged, Closed: end.Closed, MergeCommit: end.MergeCommit}
 	if end.MergedAt != nil {
 		state.MergedAt = end.MergedAt.UTC()
 	}

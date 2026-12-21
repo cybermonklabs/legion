@@ -34,8 +34,11 @@ func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated,
 		}
 	}
 	base := mergewindow.BaseHeads(seen.snapshot)[pr.BaseRef]
-	if !Ready(pr, admission, IssueResults{Read: true}, seen.snapshot.DefaultBranch, base).Ready {
-		return fmt.Errorf("member #%d is not ready", member.Number)
+	if r := Ready(pr, admission, IssueResults{Read: true}, seen.snapshot.DefaultBranch, base); !r.Ready {
+		if r.Reason == LeftOutFactNotRead {
+			return fmt.Errorf("member #%d: %s: %w", member.Number, readinessFact(r), errLandingWaits)
+		}
+		return fmt.Errorf("member #%d is not ready: %s", member.Number, readinessFact(r))
 	}
 	results, err := b.readIssue(ctx, s.Repo, pr, member.Head, base, seen.snapshot.RequiredChecks)
 	if err != nil {

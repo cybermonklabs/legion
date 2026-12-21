@@ -213,6 +213,17 @@ func (r *WindowReconcile) WithGitHubReadiness(repos []string) *WindowReconcile {
 	return r
 }
 
+func (r *WindowReconcile) observesReadiness(repo string) bool {
+	return slices.Contains(r.readiness, repo)
+}
+
+func (r *WindowReconcile) pullSelection(repo string) string {
+	if r.observesReadiness(repo) {
+		return windowCorePullSelection
+	}
+	return r.selection
+}
+
 // windowRepo is a repository of the setting: full as the setting names it, which keys the
 // window's rows, and owner and name as the read at hand spells them: the setting's spelling for a
 // read, which GitHub matches without case, and GitHub's own (spelledAs) for what is recorded of the
@@ -509,23 +520,31 @@ func (r *WindowReconcile) Refresh(ctx context.Context) error {
 		}
 		var queueDue bool
 		var approvals []int
-		if err := r.pool.QueryRow(ctx, `
-			select exists (select from pull_request_window_facts where repo = $1 and queue_request is not null)
-				and not exists (select from pull_request_window_facts where repo = $1 and queue_retry_at > clock_timestamp()),
-				array(select distinct r.number from pull_request_reviews r
-					where r.repo = $1 and `+unconfirmedReview+`
+		approvalsSQL := `array[]::int[]`
+		args := []any{full}
+		if !r.observesReadiness(full) {
+			approvalsSQL = `array(select distinct r.number from pull_request_reviews r
+					where r.repo = $1 and ` + unconfirmedReview + `
 						and not exists (select from pull_request_window_facts f
 							where f.repo = r.repo and f.number = r.number and $2 = any(f.unread))
 						and not exists (select from pull_request_heads h
 							where lower(h.repo) = lower(r.repo) and h.number = r.number and h.state <> 'open')
-					order by r.number)`, full, mergewindow.UnreadReviews).Scan(&queueDue, &approvals); err != nil {
+					order by r.number)`
+			args = append(args, mergewindow.UnreadReviews)
+		}
+		if err := r.pool.QueryRow(ctx, `
+			select exists (select from pull_request_window_facts where repo = $1 and queue_request is not null)
+				and not exists (select from pull_request_window_facts where repo = $1 and queue_retry_at > clock_timestamp()),
+				`+approvalsSQL, args...).Scan(&queueDue, &approvals); err != nil {
 			errs = append(errs, fmt.Errorf("merge window refresh %s: %w", full, err))
 			if ctx.Err() != nil {
 				stopped = r.repos[i:]
 				break
 			}
-			if err := r.markApprovalsUnread(ctx, &cost, fmt.Sprintf("the refresh could not select what to read: %v", err), full); err != nil {
-				errs = append(errs, fmt.Errorf("merge window approvals %s: %w", full, err))
+			if !r.observesReadiness(full) {
+				if err := r.markApprovalsUnread(ctx, &cost, fmt.Sprintf("the refresh could not select what to read: %v", err), full); err != nil {
+					errs = append(errs, fmt.Errorf("merge window approvals %s: %w", full, err))
+				}
 			}
 			continue
 		}
@@ -544,7 +563,8 @@ func (r *WindowReconcile) Refresh(ctx context.Context) error {
 		}
 	}
 	if len(stopped) > 0 {
-		if err := r.markApprovalsUnread(ctx, &cost, fmt.Sprintf("the refresh stopped before it read them: %v", context.Cause(ctx)), stopped...); err != nil {
+		legacy := slices.DeleteFunc(slices.Clone(stopped), r.observesReadiness)
+		if err := r.markApprovalsUnread(ctx, &cost, fmt.Sprintf("the refresh stopped before it read them: %v", context.Cause(ctx)), legacy...); err != nil {
 			errs = append(errs, fmt.Errorf("merge window approvals left unread: %w", err))
 		}
 	}
@@ -836,19 +856,19 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 		}
 	}
 	complete := whole
-	stage = "code owners"
-	readFile := complete || codeOwnersOwed
-	codeOwnersRead, err := r.readCodeOwners(ctx, repo, queue.base, rules, readFile, cost)
-	if err != nil {
-		return whole, err
-	}
-	stage = "prune files"
-	if err := r.pruneWindowFiles(ctx, repo); err != nil {
-		return whole, err
-	}
-	if !complete {
-		// A repair owed the CODEOWNERS file a read: one that left it unread leaves read_at.
-		owedRead = owedRead && (codeOwnersRead || !codeOwnersOwed)
+	if !r.observesReadiness(repo.full) {
+		stage = "code owners"
+		codeOwnersRead, err := r.readCodeOwners(ctx, repo, queue.base, rules, complete || codeOwnersOwed, cost)
+		if err != nil {
+			return whole, err
+		}
+		stage = "prune files"
+		if err := r.pruneWindowFiles(ctx, repo); err != nil {
+			return whole, err
+		}
+		if !complete {
+			owedRead = owedRead && (codeOwnersRead || !codeOwnersOwed)
+		}
 	}
 	// The checks of a head that is no open pull request's head are kept only as long as a late
 	// push could still make it one, and a debt of a pull request no longer open owes nothing.
@@ -1119,7 +1139,8 @@ const windowReviewNodes = `pageInfo{hasNextPage endCursor} nodes{databaseId stat
 // membership, so no per-pull-request REST read is needed, the mergeable answer, whether the
 // pull request's merge conflicts with its base, and GitHub's review decision, whether its base's
 // required reviews hold at its head (writePull).
-const windowPullSelection = `number state updatedAt headRefOid headRefName baseRefName isCrossRepository isDraft mergeable reviewDecision stack{number baseRefName} latestOpinionatedReviews(` + windowReviewArgs + `){` + windowReviewNodes + `}`
+const windowCorePullSelection = `number state updatedAt headRefOid headRefName baseRefName isCrossRepository isDraft mergeable reviewDecision stack{number baseRefName}`
+const windowPullSelection = windowCorePullSelection + ` latestOpinionatedReviews(` + windowReviewArgs + `){` + windowReviewNodes + `}`
 
 // windowApprovalCheckPage is the most check suites of the App, and the most runs of the check's
 // name in each suite, a read of the approval check takes: an answer with more pages of either is
@@ -1401,7 +1422,8 @@ func (d *windowDirectRepository) UnmarshalJSON(raw []byte) error {
 // page of the list that fails stops it there, answering no numbers; either answers the failures
 // before it first, then its own.
 func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, cost *windowPassCost) (seen map[int]bool, err error) {
-	query := `query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){nameWithOwner pullRequests(states:OPEN,first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{` + r.selection + `}}}rateLimit{cost}}`
+	query := `query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){nameWithOwner pullRequests(states:OPEN,first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{` + r.pullSelection(repo.full) + `}}}rateLimit{cost}}`
+	observed := r.observesReadiness(repo.full)
 	seen = map[int]bool{}
 	every := slices.Contains(r.every, repo.full)
 	// failed holds the error of each pull request whose read failed and that the list went on past.
@@ -1447,8 +1469,15 @@ func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, cost *w
 			if pull.Number <= 0 {
 				return nil, errors.New("the open pull request list returned a node that is no pull request")
 			}
-			if !every && !pull.approved() && !pull.Reviews.PageInfo.HasNextPage {
-				continue
+			if !every {
+				if observed {
+					review := windowReadinessReview(pull.ReviewDecision)
+					if review == "CHANGES_REQUESTED" || review == "REVIEW_REQUIRED" {
+						continue
+					}
+				} else if !pull.approved() && !pull.Reviews.PageInfo.HasNextPage {
+					continue
+				}
 			}
 			_, err := r.readPull(ctx, answered, pull, started, cost)
 			seen[pull.Number] = true
@@ -1498,6 +1527,11 @@ func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, cost *w
 // check, it reads nothing more.
 func (r *WindowReconcile) readRetained(ctx context.Context, repo windowRepo, seen map[int]bool, checkMode bool, cost *windowPassCost) error {
 	statement, args := windowRetainedHead, []any{repo.full, mergewindow.UnreadReviews}
+	if r.observesReadiness(repo.full) {
+		statement = `select number from pull_request_window_facts where repo=$1 and
+			(queued or $2 = any(unread) or github_readiness->>'review' in ('APPROVED','NONE'))`
+		args[1] = mergewindow.UnreadQueue
+	}
 	if checkMode {
 		statement += "\n\t\tunion " + windowCheckModeSelect("$3", "$4")
 		args = append(args, mergewindow.UnreadApprovalCheck, r.approvalCheck.Name)
@@ -1582,7 +1616,7 @@ func (r *WindowReconcile) readDirect(ctx context.Context, repo windowRepo, numbe
 		var declared, fields strings.Builder
 		for i, number := range batch {
 			fmt.Fprintf(&declared, ",$n%d:Int!", i)
-			fmt.Fprintf(&fields, " p%d:pullRequest(number:$n%d){%s}", i, i, r.selection)
+			fmt.Fprintf(&fields, " p%d:pullRequest(number:$n%d){%s}", i, i, r.pullSelection(repo.full))
 			vars["n"+strconv.Itoa(i)] = number
 		}
 		var data windowDirectRead
@@ -1703,7 +1737,8 @@ func (r *WindowReconcile) markReviewsUnread(ctx context.Context, repo windowRepo
 func (r *WindowReconcile) readPull(ctx context.Context, repo windowRepo, p windowGitHubPull, started time.Time, cost *windowPassCost) (bool, error) {
 	var cursor *string
 	var failed error
-	for page := 1; p.Reviews.PageInfo.HasNextPage; page++ {
+	observed := r.observesReadiness(repo.full)
+	for page := 1; !observed && p.Reviews.PageInfo.HasNextPage; page++ {
 		if page >= windowReviewPages {
 			p.ReviewsUnread = true
 			p.leave(mergewindow.UnreadReviews, fmt.Sprintf("GitHub answered more than %d pages of its reviews, the most one read takes", windowReviewPages))
@@ -1774,7 +1809,8 @@ func (r *WindowReconcile) readPull(ctx context.Context, repo windowRepo, p windo
 	if err := r.headRow(ctx, repo, p, open, wrote, cost); err != nil || !open {
 		return wrote, err
 	}
-	if wrote && (checkRun != nil || p.approved()) {
+	review := windowReadinessReview(p.ReviewDecision)
+	if wrote && (checkRun != nil || p.approved() || observed && (review == "APPROVED" || review == "NONE")) {
 		return true, r.readChecks(ctx, repo, p.Number, p.Head, cost)
 	}
 	return wrote, nil
@@ -1879,8 +1915,10 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 		return false, err
 	}
 	if !older && inserted.RowsAffected() == 0 {
-		if err := notifyFencedReviewRead(ctx, tx, repo, p.Number); err != nil {
-			return false, err
+		if !r.observesReadiness(repo.full) {
+			if err := notifyFencedReviewRead(ctx, tx, repo, p.Number); err != nil {
+				return false, err
+			}
 		}
 		if r.approvalCheck.Name != "" {
 			if err := askFencedApprovalCheckRead(ctx, tx, repo, p.Number); err != nil {
@@ -1889,7 +1927,8 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 		}
 		return false, tx.Commit(ctx)
 	}
-	reviewsRead := !open || !p.ReviewsUnread
+	observed := r.observesReadiness(repo.full)
+	reviewsRead := !observed && (!open || !p.ReviewsUnread)
 	if reviewsRead {
 		if _, err := tx.Exec(ctx, `
 			delete from pull_request_reviews where repo = $1 and number = $2 and state <> 'DISMISSED'`, repo.full, p.Number); err != nil {
@@ -1922,7 +1961,7 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 	}
 	if reviewsRead {
 		clear = append(clear, mergewindow.UnreadReviews)
-	} else {
+	} else if !observed {
 		add = append(add, mergewindow.UnreadReviews)
 	}
 	if open && p.StackUnread {

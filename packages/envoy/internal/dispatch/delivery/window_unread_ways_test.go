@@ -535,7 +535,7 @@ func (w windowUnreadWay) leave(t *testing.T, r *WindowReconcile) {
 // and then is none.
 func windowOpenPullOf(t *testing.T, r *WindowReconcile, n int) WindowPullRequest {
 	t.Helper()
-	all, err := readWindowPullRequests(t.Context(), r.pool, windowPullRequests, "acme/widgets")
+	all, err := readWindowPullRequests(t.Context(), r.pool, windowPullRequests, "acme/widgets", true)
 	if err != nil {
 		t.Fatalf("read the open pull requests: %v", err)
 	}

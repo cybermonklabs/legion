@@ -191,6 +191,7 @@ type WindowRead struct {
 	QueueReadAt   *time.Time
 	ApprovalCheck mergewindow.ApprovalCheck
 	CodeOwners    *WindowCodeOwners
+	observed      bool
 }
 
 // unreadSet is the assignments of one edit of a facts row's unread array and of its
@@ -739,7 +740,7 @@ func windowReviewer(login string) string {
 // every repository as one in review mode: Attributor.LoadWindowSnapshot reads the same rows with
 // both (readWindow).
 func ReadWindow(ctx context.Context, q store.Queryer, repo string) (WindowRead, error) {
-	return readWindow(ctx, q, windowPullRequests, repo, mergewindow.ApprovalCheck{}, false)
+	return readWindow(ctx, q, windowPullRequests, repo, mergewindow.ApprovalCheck{}, false, false)
 }
 
 // readWindow is ReadWindow with pulls, a windowPullRequestsQuery, as its statement of the head rows,
@@ -747,8 +748,8 @@ func ReadWindow(ctx context.Context, q store.Queryer, repo string) (WindowRead, 
 // mode, each pull request with that mode's approval evidence (windowSubject). With every, it
 // answers each open pull request that is not a draft for itself too, as a repository whose merge
 // bot is on judges every one (Attributor.LoadEveryWindowSnapshot).
-func readWindow(ctx context.Context, q store.Queryer, pulls, repo string, check mergewindow.ApprovalCheck, every bool) (WindowRead, error) {
-	read := WindowRead{ApprovalCheck: check}
+func readWindow(ctx context.Context, q store.Queryer, pulls, repo string, check mergewindow.ApprovalCheck, every, observed bool) (WindowRead, error) {
+	read := WindowRead{ApprovalCheck: check, observed: observed}
 	var repository WindowRepository
 	var mergeQueue *bool
 	err := q.QueryRow(ctx, `
@@ -769,14 +770,19 @@ func readWindow(ctx context.Context, q store.Queryer, pulls, repo string, check 
 	case !errors.Is(err, pgx.ErrNoRows):
 		return read, err
 	}
-	all, err := readWindowPullRequests(ctx, q, pulls, repo)
+	all, err := readWindowPullRequests(ctx, q, pulls, repo, !observed)
 	if err != nil {
 		return read, err
 	}
 	byHeadRef := windowLayers(all)
 	selected := make([]bool, len(all))
 	for i, p := range all {
-		if !windowSubject(p, read.Repository, check) && !(every && windowEverySubject(p, read.Repository)) {
+		subject := windowEverySubject(p, read.Repository)
+		if observed {
+			if !observedWindowSubject(p, subject, every) {
+				continue
+			}
+		} else if !windowSubject(p, read.Repository, check) && !(every && subject) {
 			continue
 		}
 		for layer := i; !selected[layer]; {
@@ -799,8 +805,10 @@ func readWindow(ctx context.Context, q store.Queryer, pulls, repo string, check 
 			read.PullRequests = append(read.PullRequests, p)
 		}
 	}
-	if err := readWindowCodeOwners(ctx, q, &read, repo); err != nil {
-		return read, err
+	if !observed {
+		if err := readWindowCodeOwners(ctx, q, &read, repo); err != nil {
+			return read, err
+		}
 	}
 	rows, err := q.Query(ctx, `
 		select head_sha from merge_window_merge_groups
@@ -845,6 +853,29 @@ func windowLayers(all []WindowPullRequest) map[string]int {
 		byHeadRef[p.Head.HeadRef] = i
 	}
 	return byHeadRef
+}
+
+// observedWindowSubject selects potential holders by GitHub's answer, never by the
+// local review records. A queued entry remains a subject even when it is not ready.
+func observedWindowSubject(p WindowPullRequest, lands bool, every bool) bool {
+	if f := p.Facts; f != nil && (f.Queued || slices.Contains(f.Unread, mergewindow.UnreadQueue)) {
+		return true
+	}
+	if every {
+		return p.Facts == nil || p.Facts.Draft == nil || !*p.Facts.Draft
+	}
+	if !lands {
+		return false
+	}
+	if p.Facts == nil || p.Facts.GitHubReadiness == nil {
+		return true
+	}
+	switch p.Facts.GitHubReadiness.Review {
+	case "REVIEW_REQUIRED", "CHANGES_REQUESTED":
+		return false
+	default:
+		return true
+	}
 }
 
 // windowSubject is whether an open pull request is one ReadWindow answers for itself: approved
@@ -1007,7 +1038,7 @@ const unconfirmedApproval = `exists (select from pull_request_reviews r
 // counts a confirmed approval or marks UnreadReviews, also supplying UnreadState when facts
 // were missing. A missing facts row is not evidence that no approval exists. Reviews for a head
 // absent from the first statement wait until the next read.
-func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo string) ([]WindowPullRequest, error) {
+func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo string, readReviews bool) ([]WindowPullRequest, error) {
 	rows, err := q.Query(ctx, pulls, repo, mergewindow.UnreadQueue,
 		mergewindow.MergeableConflicting, mergewindow.MergeableYes, mergewindow.MergeableUnknown)
 	if err != nil {
@@ -1080,8 +1111,8 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 		p.Facts = &f
 		return p, nil
 	})
-	if err != nil {
-		return nil, err
+	if err != nil || !readReviews {
+		return all, err
 	}
 	byNumber := make(map[int]int, len(all))
 	for i, p := range all {

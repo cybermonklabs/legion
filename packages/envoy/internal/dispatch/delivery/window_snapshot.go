@@ -55,9 +55,8 @@ var windowSnapshotTx = pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.Rep
 // (windowIssueKey), read by deliveryrank's loader (deliveryrank.LoadEach) over every project: each
 // issue's own board place and the effective rank it inherits through every unfinished blocked_by
 // link that waits on it. It reads each pull request's linking issue (windowLinkedFrom) in the one
-// statement of the head rows, and with a's approval check (WithApprovalCheck), so that in a
-// repository in check mode it holds each pull request with that mode's approval evidence and that
-// evidence (windowCheckEvidence, windowPullRequest). Each issue whose rank it reads carries the
+// statement of the head rows. GitHub's observed readiness is the only eligibility input.
+// Each issue whose rank it reads carries the
 // priority it resolves to (windowPrioritiesQuery), which ranks nothing. An issue whose rank the
 // loader cannot read (its closure bound, a cycle) carries why; an issue Dispatch does not hold is
 // left out, and BuildSnapshot names it. It reads in one read-only REPEATABLE READ transaction, so
@@ -82,7 +81,7 @@ func (a *Attributor) loadWindowSnapshot(ctx context.Context, db windowStore, rep
 		return mergewindow.Snapshot{}, err
 	}
 	defer tx.Rollback(ctx)
-	read, err := readWindow(ctx, tx, a.windowQuery, repo, a.approvalCheck, every)
+	read, err := readWindow(ctx, tx, a.windowQuery, repo, mergewindow.ApprovalCheck{}, every, true)
 	if err != nil {
 		return mergewindow.Snapshot{}, err
 	}
@@ -150,6 +149,10 @@ func (a *Attributor) loadWindowSnapshot(ctx context.Context, db windowStore, rep
 func WindowSnapshotInput(read WindowRead, repo string) mergewindow.SnapshotInput {
 	in := mergewindow.SnapshotInput{Repo: repo, MergeGroups: read.MergeGroups, Queue: read.Queue, QueueReadAt: read.QueueReadAt, ApprovalCheck: read.ApprovalCheck, Issues: map[string]mergewindow.IssueFacts{}}
 	var check mergewindow.ApprovalCheck
+	var reviews func(mergewindow.PullRequest, WindowPullRequest) mergewindow.PullRequest
+	if !read.observed {
+		reviews = windowReviewsOf(read)
+	}
 	if r := read.Repository; r != nil {
 		in.ReadAt, in.DefaultBranch, in.BaseSHA, in.RequiredChecks, in.Rules = &r.ReadAt, r.DefaultBranch, r.BaseSHA, r.RequiredChecks, r.Rules
 		in.GitHubReadinessCompleteAt = r.GitHubReadinessCompleteAt
@@ -157,9 +160,12 @@ func WindowSnapshotInput(read WindowRead, repo string) mergewindow.SnapshotInput
 			check = read.ApprovalCheck
 		}
 	}
-	reviews := windowReviewsOf(read)
+	in.PullRequests = make([]mergewindow.SnapshotPullRequest, 0, len(read.PullRequests))
 	for _, p := range read.PullRequests {
-		pull := reviews(windowPullRequest(p), p)
+		pull := windowPullRequest(p)
+		if reviews != nil {
+			pull = reviews(pull, p)
+		}
 		if check.Name != "" {
 			pull = withWindowApprovalCheck(pull, p, check)
 		}

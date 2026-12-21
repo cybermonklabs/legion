@@ -48,7 +48,7 @@ func windowHeadAndDraft(t *testing.T, ctx context.Context, pool *store.Pool, num
 // a repository whose merge bot is on reads it (readWindow's every, Attributor.LoadEveryWindowSnapshot).
 func everyWindowSelection(t *testing.T, ctx context.Context, pool *store.Pool) []int {
 	t.Helper()
-	read, err := readWindow(ctx, pool, windowPullRequests, "acme/widgets", mergewindow.ApprovalCheck{}, true)
+	read, err := readWindow(ctx, pool, windowPullRequests, "acme/widgets", mergewindow.ApprovalCheck{}, true, true)
 	if err != nil {
 		t.Fatalf("readWindow: %v", err)
 	}

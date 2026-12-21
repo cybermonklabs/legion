@@ -242,7 +242,7 @@ func (r *WindowReconcile) sweep(ctx context.Context, complete bool) error {
 		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("merge window %s: %w", full, err))
-		} else {
+		} else if !r.observesReadiness(full) {
 			files = append(files, full)
 		}
 	}

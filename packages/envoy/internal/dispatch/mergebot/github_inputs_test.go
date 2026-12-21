@@ -80,6 +80,58 @@ func TestMergeBotReadyFromGitHubInputs(t *testing.T) {
 			}
 		})
 	}
+	t.Run("stack_prefix", func(t *testing.T) {
+		prs := githubStack(1, 3)
+		for i := range prs {
+			base := botBaseSHA
+			if i > 0 {
+				base = prs[i-1].Head
+			}
+			mergewindowtest.SetGitHubInputs(&prs[i], base)
+			prs[i].GitHubReadiness.Rules.Ref = botBranch
+		}
+		prs[1].GitHubReadiness.HeadChecks.Contexts[0].Conclusion = "FAILURE"
+		in := botInput(prs, 4)
+		got := mergebot.Build(in)
+		if !slices.Equal(botMembers(got), []int{1}) || len(got.LeftOut) != 2 ||
+			got.LeftOut[0].Reason != mergebot.LeftOutCIOKNotPassed ||
+			got.LeftOut[1].Reason != mergebot.LeftOutWaitsForLayer {
+			t.Fatalf("the group did not stop at the first unready layer: %+v", got)
+		}
+	})
+	for _, tc := range []struct {
+		name string
+		fail mergebot.IssueResults
+		want mergebot.LeftOutReason
+	}{
+		{"required_verification_stale_design_gate", mergebot.IssueResults{DesignGateNotOpen: true}, mergebot.LeftOutDesignGateNotOpen},
+		{"required_verification_stale_acceptance", mergebot.IssueResults{Read: true, AcceptanceRequired: true}, mergebot.LeftOutIssueAcceptanceNotPassed},
+		{"required_verification_stale_result", mergebot.IssueResults{Read: true, Failing: []string{"before-merge"}}, mergebot.LeftOutIssueResultsNotPassed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := readyPull(1, 1)
+			mergewindowtest.SetGitHubInputs(&p, botBaseSHA)
+			o := p.GitHubReadiness
+			o.Rules.Required = append(o.Rules.Required, "Dispatch verification")
+			o.Rules.Checks.CheckApps["Dispatch verification"] = []int64{5341305}
+			o.HeadChecks.Contexts = append(o.HeadChecks.Contexts, mergewindow.GitHubCheckEvidence{
+				Name: "Dispatch verification", Run: 3, App: 5341305, State: "COMPLETED", Conclusion: "SUCCESS",
+			})
+			in := botInput([]mergewindow.PullRequest{p}, 1)
+			if got := botMembers(mergebot.Build(in)); !slices.Equal(got, []int{1}) {
+				t.Fatalf("positive direct issue facts did not admit #1: %v", got)
+			}
+			in.Results[1] = tc.fail
+			got := mergebot.Build(in)
+			if len(got.Members) != 0 || len(got.LeftOut) != 1 || got.LeftOut[0].Reason != tc.want {
+				t.Fatalf("stale Dispatch verification overrode direct issue facts: %+v", got)
+			}
+			in.Results[1] = mergebot.IssueResults{Read: true}
+			if got := botMembers(mergebot.Build(in)); !slices.Equal(got, []int{1}) {
+				t.Fatalf("restored direct issue facts did not admit #1: %v", got)
+			}
+		})
+	}
 	for _, tc := range []struct {
 		name, state, conclusion string
 	}{
@@ -89,12 +141,11 @@ func TestMergeBotReadyFromGitHubInputs(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r, g := newLandingRig(t)
 			p := &r.readiness.Snapshot.PullRequests[0]
-			o := p.GitHubReadiness
-			o.Rules.Required = append(o.Rules.Required, "pr-title")
-			o.Rules.Checks.CheckApps["pr-title"] = []int64{15368}
-			o.HeadChecks.Contexts = append(o.HeadChecks.Contexts, mergewindow.GitHubCheckEvidence{
-				Name: "pr-title", Run: 2, App: 15368, State: tc.state, Conclusion: tc.conclusion,
-			})
+			run := &p.GitHubReadiness.HeadChecks.Contexts[1]
+			if run.Name != "pr-title" || run.Conclusion != "SUCCESS" {
+				t.Fatalf("passed staging did not start with a passing title check: %+v", run)
+			}
+			run.State, run.Conclusion = tc.state, tc.conclusion
 			r.step(t)
 			if len(g.merges()) != 0 || g.check(p.Head) == "success" || !strings.Contains(landingFailure(t, r), "pr-title") {
 				t.Fatalf("landing on same-head title regression: merges=%v, check=%q, failure=%q",
@@ -116,7 +167,7 @@ func TestLandingWaitsForGitHubInputsOnTheBaseItsFirstMergeMade(t *testing.T) {
 	s := &r.readiness.Snapshot
 	s.BaseSHA = g.main
 	for i := range s.PullRequests {
-		mergewindowtest.SetGitHubInputs(&s.PullRequests[i], s.BaseSHA)
+		setStagingGitHubInputs(&s.PullRequests[i], s.BaseSHA)
 	}
 	r.step(t)
 	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge #2 head-2"}) {
