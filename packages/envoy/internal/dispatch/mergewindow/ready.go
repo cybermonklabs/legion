@@ -318,3 +318,35 @@ func appsText(apps []int64) string {
 	}
 	return "Apps " + strings.Join(ids, ", ")
 }
+
+// settledNotReady is whether pr stays not ready whatever the fact its readiness r names unread
+// turns out to say: r names a fact the checks at Head do not depend on (the state, the reviews,
+// the approval check, the review rules, a rule Ready does not enforce, or the code owners), pr is
+// not queued and its queue place was read, since a queued pull request is ready whatever its
+// checks say, and its checks were read at Head, where a required check has not passed
+// (requiredChecksRefusal) or, under strict, the merge bot's head rule, has no successful run
+// (FirstUnsuccessfulCheck), which reads the approval check by name too, since RequiredHeadChecks
+// keeps it: under strict a holder whose approval check alone has no successful run is settled,
+// which is what the window's own strict readiness answers. The window lets such a pull request
+// hold nothing (window.unread); its own readiness, and so its own verdict, still names the fact r
+// names.
+func settledNotReady(pr PullRequest, r Readiness, checks []string, apps map[string][]int64, approvalCheck string, strict bool) bool {
+	switch r.Fact {
+	case UnreadState, UnreadReviews, UnreadApprovalCheck, UnreadReviewRules, UnreadCodeOwners,
+		RuleApprovals, RuleCodeOwners, RuleLastPushApproval, RuleThreadResolution, RuleRequiredReviewers:
+	default:
+		return false
+	}
+	if r.Unread == "" || pr.Queued || QueuePlaceUnread(pr) ||
+		pr.ChecksHead == "" || pr.ChecksHead != pr.Head || slices.Contains(pr.Unread, UnreadChecks) {
+		return false
+	}
+	if name, _ := requiredChecksRefusal(pr, checks, apps, approvalCheck); name != "" {
+		return true
+	}
+	if !strict {
+		return false
+	}
+	_, failed := FirstUnsuccessfulCheck(pr, checks, apps)
+	return failed
+}
