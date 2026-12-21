@@ -582,14 +582,19 @@ MODULES = {
         "Cores.Workflow.Faults.StartPointClosesOther",
         "Cores.Workflow.Faults.StartWhileBusy",
         "Cores.Workflow.Faults.TestingBelowFence",
+        "Cores.Workflow.Faults.TestingBoundKept",
+        "Cores.Workflow.Faults.TestingBoundNotHeld",
         "Cores.Workflow.Faults.TestingBoundTwice",
         "Cores.Workflow.Faults.TestingEarlyFail",
         "Cores.Workflow.Faults.TestingFailsNoRead",
         "Cores.Workflow.Faults.TestingKeepsPass",
         "Cores.Workflow.Faults.TestingLeavesCIOn",
         "Cores.Workflow.Faults.TestingNoBound",
+        "Cores.Workflow.Faults.TestingNoHeadUnmarked",
         "Cores.Workflow.Faults.TestingPullHead",
         "Cores.Workflow.Faults.TestingSkipsMissing",
+        "Cores.Workflow.Faults.TestingTaskWaitIgnored",
+        "Cores.Workflow.Faults.TestingTaskWaitUntold",
         "Cores.Workflow.Faults.UnreadJoinUnready",
         "Cores.Workflow.Faults.UnreadWaits",
         "Cores.Workflow.Faults.WorkPointCloses",
@@ -1111,6 +1116,12 @@ MODULES = {
     "Cores.Workflow.Faults.TestingBelowFence": [
         "Cores.Workflow.Witnesses.Testing",
     ],
+    "Cores.Workflow.Faults.TestingBoundKept": [
+        "Cores.Workflow.Witnesses.Testing",
+    ],
+    "Cores.Workflow.Faults.TestingBoundNotHeld": [
+        "Cores.Workflow.Witnesses.Testing",
+    ],
     "Cores.Workflow.Faults.TestingBoundTwice": [
         "Cores.Workflow.Witnesses.Testing",
     ],
@@ -1129,10 +1140,19 @@ MODULES = {
     "Cores.Workflow.Faults.TestingNoBound": [
         "Cores.Workflow.Witnesses.Testing",
     ],
+    "Cores.Workflow.Faults.TestingNoHeadUnmarked": [
+        "Cores.Workflow.Witnesses.Testing",
+    ],
     "Cores.Workflow.Faults.TestingPullHead": [
         "Cores.Workflow.Witnesses.Testing",
     ],
     "Cores.Workflow.Faults.TestingSkipsMissing": [
+        "Cores.Workflow.Witnesses.Testing",
+    ],
+    "Cores.Workflow.Faults.TestingTaskWaitIgnored": [
+        "Cores.Workflow.Witnesses.Testing",
+    ],
+    "Cores.Workflow.Faults.TestingTaskWaitUntold": [
         "Cores.Workflow.Witnesses.Testing",
     ],
     "Cores.Workflow.Faults.UnreadJoinUnready": [
@@ -1564,6 +1584,7 @@ MODULES = {
     "Cores.Workflow.StartAgentReport": [
         "Cores.Workflow.StartAgentMove",
         "Cores.Workflow.StartAgentSettle",
+        "Cores.Workflow.TestingFrame",
     ],
     "Cores.Workflow.StartAgentSettle": [
         "Cores.Workflow.StartAgentMove",
@@ -1585,6 +1606,7 @@ MODULES = {
         "Cores.Workflow.C5Settle",
         "Cores.Workflow.SettleRules",
         "Cores.Workflow.StartOneDecider",
+        "Cores.Workflow.TestingFrame",
     ],
     "Cores.Workflow.StartRunOnce": [
         "Cores.Workflow.Rows.StartsExact",

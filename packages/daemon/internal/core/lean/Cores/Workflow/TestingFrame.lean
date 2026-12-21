@@ -135,6 +135,20 @@ theorem namedReturn_pos (issue : String) (t : Task) (row : Row) (h : 0 < namedRe
       fun h' => hc (by rw [h', Bool.or_true])
     simpa using h2
 
+/-- A branch of a decision, read case by case: `split` stalls on the whole term of `decideTesting`. -/
+theorem keeps_ite_snd {K : Stepping → Prop} {c : Prop} [Decidable c] {a b : Id (Bool × Stepping)}
+    (ha : c → K (Id.run a).2) (hb : ¬ c → K (Id.run b).2) : K (Id.run (if c then a else b)).2 := by
+  by_cases hc : c
+  · rw [if_pos hc]; exact ha hc
+  · rw [if_neg hc]; exact hb hc
+
+theorem keeps_run_snd {K : Stepping → Prop} {x : Id (Bool × Stepping)} (h : K x.2) : K (Id.run x).2 := h
+
+theorem keeps_pure_snd {K : Stepping → Prop} {p : Bool × Stepping} (h : K p.2) :
+    K (pure p : Id (Bool × Stepping)).2 := h
+
+theorem keeps_pair_snd {K : Stepping → Prop} {b : Bool} {x : Stepping} (h : K x) : K (b, x).2 := h
+
 section
 variable {K : Stepping → Prop} {st : Stepping} {ti : Nat} (hk : Keeps K st ti)
 include hk
@@ -208,7 +222,11 @@ elab "testing_step" : tactic => do
     | none => x.getAppFn.constName?
   let hk := mkIdent `hk
   let lemma (n : Name) : TacticM (TSyntax `tactic) := `(tactic| apply $(mkIdent n) $hk)
+  let plain (n : Name) : TacticM (TSyntax `tactic) := `(tactic| apply $(mkIdent n))
   let tac ← (match inner.isSome, head with
+    | true, some ``Id.run => plain `Workflow.TestingFrame.keeps_run_snd
+    | true, some ``Pure.pure => plain `Workflow.TestingFrame.keeps_pure_snd
+    | true, some ``Prod.mk => plain `Workflow.TestingFrame.keeps_pair_snd
     | true, some ``Workflow.decideTesting => lemma `Workflow.TestingFrame.decideTesting_keeps
     | true, some ``Workflow.emit => lemma `Workflow.TestingFrame.Keeps.emit
     | false, some ``Workflow.tellTestingBoundOnce => lemma `Workflow.TestingFrame.tellTestingBoundOnce_keeps
@@ -238,7 +256,7 @@ macro "testing_close" : tactic => `(tactic| repeat' (first
 theorem decideTesting_keeps (h : K st) (cause : String) : K (decideTesting st ti cause).2 := by
   unfold decideTesting
   simp only [Id.run_bind, Id.run_pure, ↓pairMatchT]
-  repeat' split
+  repeat' (apply keeps_ite_snd <;> intro)
   all_goals try simp only [Id.run_pure]
   all_goals testing_close
 
@@ -263,18 +281,18 @@ theorem keeps_forIn {α β : Type} {K : Stepping → Prop} {l : List α} {init :
     (hf : ∀ a (y : Stepping × β), K y.1 → K (Rows.ForInStep.val (f a y)).1) : K (forIn l init f).1 :=
   Rows.forIn_inv l init f (fun y => K y.1) h0 hf
 
-/-- The decisions of the `testing` event keep every property each task's step and the settle of the attestations
-keep. -/
-theorem testingDecisions_keeps (K : Stepping → Prop) (s : State) («at» : Core.Time) (e : TestingEvent)
+/-- The decisions of the `testing` event, where the settle of the attestations reaches a property `R` the loop's own
+steppings reach: each task's step keeps `K`, and `R` holds of a stepping that keeps `K` and of its settle. -/
+theorem testingDecisions_settles (K R : Stepping → Prop) (s : State) («at» : Core.Time) (e : TestingEvent)
     (h0 : K { s, effects := [], «at» }) (hdec : ∀ st ti, K st → Keeps K st ti)
-    (hsettle : ∀ st, K st → K (settleAttestations st)) : K (testingDecisions s «at» e) := by
+    (hsettle : ∀ st, K st → R (settleAttestations st)) (hR : ∀ st, K st → R st) : R (testingDecisions s «at» e) := by
   unfold testingDecisions
   simp only [Id.run_bind, Id.run_pure, Std.Legacy.Range.forIn_eq_forIn_range', ↓pairMatchT]
   repeat' split
   all_goals try simp only [Id.run_pure]
   all_goals first
     | (apply hsettle; apply keeps_forIn)
-    | apply keeps_forIn
+    | (apply hR; apply keeps_forIn)
   all_goals first
     | exact h0
     | (intro i y hy
@@ -285,19 +303,35 @@ theorem testingDecisions_keeps (K : Stepping → Prop) (s : State) («at» : Cor
          | exact hy
          | exact testingEventStep_keeps (hdec _ i hy) hy _)
 
+/-- The decisions of the `testing` event keep every property each task's step and the settle of the attestations
+keep. -/
+theorem testingDecisions_keeps (K : Stepping → Prop) (s : State) («at» : Core.Time) (e : TestingEvent)
+    (h0 : K { s, effects := [], «at» }) (hdec : ∀ st ti, K st → Keeps K st ti)
+    (hsettle : ∀ st, K st → K (settleAttestations st)) : K (testingDecisions s «at» e) :=
+  testingDecisions_settles K K s «at» e h0 hdec hsettle fun _ h => h
+
+/-- The `testing` event, where the settle of the attestations reaches a property `R` the drop of a pending bound
+keeps: its output is some stepping's that meets `R`. -/
+theorem testingEvent_settles (K R : Stepping → Prop) (Q : State × List Effect → Prop) (s : State)
+    («at» : Core.Time) (e : TestingEvent) (h0 : K { s, effects := [], «at» }) (hdec : ∀ st ti, K st → Keeps K st ti)
+    (hsettle : ∀ st, K st → R (settleAttestations st)) (hR : ∀ st, K st → R st)
+    (hbounds : ∀ (st : Stepping) (ws : List TestingWait), R st → R { st with s.waitBounds := ws })
+    (hQ : ∀ st, R st → Q (st.s, st.effects)) : Q (testingEvent s «at» e) := by
+  have hD := testingDecisions_settles K R s «at» e h0 hdec hsettle hR
+  unfold testingEvent
+  dsimp only
+  split
+  · exact hQ _ (hbounds _ _ hD)
+  · exact hQ _ hD
+
 /-- The `testing` event keeps every property its decisions, the settle of the attestations and the drop of a pending
 bound keep: its output is some stepping's that keeps it. -/
 theorem testingEvent_keeps (K : Stepping → Prop) (Q : State × List Effect → Prop) (s : State) («at» : Core.Time)
     (e : TestingEvent) (h0 : K { s, effects := [], «at» }) (hdec : ∀ st ti, K st → Keeps K st ti)
     (hsettle : ∀ st, K st → K (settleAttestations st))
     (hbounds : ∀ (st : Stepping) (ws : List TestingWait), K st → K { st with s.waitBounds := ws })
-    (hQ : ∀ st, K st → Q (st.s, st.effects)) : Q (testingEvent s «at» e) := by
-  have hD := testingDecisions_keeps K s «at» e h0 hdec hsettle
-  unfold testingEvent
-  dsimp only
-  split
-  · exact hQ _ (hbounds _ _ hD)
-  · exact hQ _ hD
+    (hQ : ∀ st, K st → Q (st.s, st.effects)) : Q (testingEvent s «at» e) :=
+  testingEvent_settles K K Q s «at» e h0 hdec hsettle (fun _ h => h) hbounds hQ
 
 end Workflow.TestingFrame
 

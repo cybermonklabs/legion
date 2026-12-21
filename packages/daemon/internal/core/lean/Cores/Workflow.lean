@@ -193,6 +193,11 @@ import Cores.Workflow.Faults.TestingSkipsMissing
 import Cores.Workflow.Faults.TestingLeavesCIOn
 import Cores.Workflow.Faults.TestingFailsNoRead
 import Cores.Workflow.Faults.TestingKeepsPass
+import Cores.Workflow.Faults.TestingBoundNotHeld
+import Cores.Workflow.Faults.TestingNoHeadUnmarked
+import Cores.Workflow.Faults.TestingBoundKept
+import Cores.Workflow.Faults.TestingTaskWaitIgnored
+import Cores.Workflow.Faults.TestingTaskWaitUntold
 
 /-!
 # The workflow core's copy, its proofs and its planted faults
