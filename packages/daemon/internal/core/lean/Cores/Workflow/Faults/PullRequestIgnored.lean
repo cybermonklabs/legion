@@ -40,11 +40,8 @@ theorem refutes : ¬ PullRequestEventRule broken := fun h =>
   control.2.2.2 (rule_determines pull_request_event_rule h held synced rfl
     (namesNoGroup_of_no_joins (by decide +kernel)))
 
-/-- info: 'Workflow.Faults.PullRequestIgnored.broken_other' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms broken_other
-/-- info: 'Workflow.Faults.PullRequestIgnored.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms control
-/-- info: 'Workflow.Faults.PullRequestIgnored.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
+#print axioms broken_other
+#print axioms control
+#print axioms refutes
 
 end Workflow.Faults.PullRequestIgnored

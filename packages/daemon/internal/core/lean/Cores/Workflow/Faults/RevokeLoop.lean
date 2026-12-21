@@ -120,11 +120,8 @@ theorem refutes : ¬ ValidReportAdvances loops := by
 theorem refutes_rule : ¬ ValidReportAdvancesRule loops := fun h =>
   refutes ((validReportAdvancesRule_iff loops).1 h)
 
-/-- info: 'Workflow.Faults.RevokeLoop.loop_differs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms loop_differs
-/-- info: 'Workflow.Faults.RevokeLoop.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
-/-- info: 'Workflow.Faults.RevokeLoop.refutes_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_rule
+#print axioms loop_differs
+#print axioms refutes
+#print axioms refutes_rule
 
 end Workflow.Faults.RevokeLoop

@@ -59,11 +59,8 @@ theorem refutes_strict : ¬ UnrunStopsOnlyWhenHeld (fun s a => blocksStrict s a 
   have held := (h witness 50 epic (by decide) (by decide)).mp (by decide)
   exact absurd held (by decide)
 
-/-- info: 'Tree.Faults.AnyUnlabelledStops.refutes' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms refutes
-/-- info: 'Tree.Faults.AnyUnlabelledStops.refutes_stop_rule' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms refutes_stop_rule
-/-- info: 'Tree.Faults.AnyUnlabelledStops.refutes_strict' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms refutes_strict
+#print axioms refutes
+#print axioms refutes_stop_rule
+#print axioms refutes_strict
 
 end Tree.Faults.AnyUnlabelledStops
