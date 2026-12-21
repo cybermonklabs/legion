@@ -411,6 +411,10 @@ type bootConfig struct {
 	// every listener call presents in EnvoyToken's place (envoy.WithGoogleIdentity); the listener's
 	// ENVOY_OIDC_GOOGLE_AUDIENCE. At most one of it and EnvoyAccountTokenFile is set.
 	EnvoyGoogleAudience string
+	// EnvoyCallDeadline ends every listener call at a test's give-up moment in place of
+	// envoy.CallWindow after the call began (envoy.WithCallDeadline). Its zero value keeps the
+	// window. Only DISPATCH_TEST_ENVOY_CALL_DEADLINE, under the test hooks, sets it.
+	EnvoyCallDeadline clock.Deadline
 	// RoleHolderWindows are the session windows a role route's holder is judged by
 	// (ENVOY_SESSION_LIVE_WINDOW and ENVOY_SESSION_GONE_HORIZON, roleHolderWindows): what the
 	// outbox's reader of the role and session buckets carries (roles.NewBuckets).

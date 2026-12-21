@@ -160,11 +160,13 @@ func withoutStandInDefinitions(tree json.RawMessage, count int) (json.RawMessage
 // (blockTrees), of the reference graph's read (readGraphFootnotes), of the decisions read
 // (entryFootnotes) or of the proposed-node read (proposedFootnotes) reads and parses for the
 // footnote definitions its texts call and the containers of its ambiguous and its unplaced blocks
-// (calledFootnotes, blockPlacement). The limit keeps one reference batch from parsing a document
-// for each of its targets (contracts.ReferenceTargetsMax). Where a pinned version or an ambiguous
-// or unplaced block needs ranges, the parser also renders the nested blocks (footnoteParseOf,
-// nestedBlocks). A request reads at most one version a pin names, the one its node's pin names
-// (readGraphFootnotes).
+// (calledFootnotes, blockPlacement). The limit budgets four documents per issue for the current
+// issue and three issues it refers to. Parses of documents from 25 to 43 KB took 8.5 to 13.4 ms,
+// so 16 uncached parses take up to about 215 ms at that size, against about 3.4 s for all 256
+// targets in one reference batch (contracts.ReferenceTargetsMax). Where a pinned version or an
+// ambiguous or unplaced block needs ranges, the parser also renders the nested blocks
+// (footnoteParseOf, nestedBlocks). A request reads at most one pinned version: the one its node's
+// pin names (readGraphFootnotes).
 const footnoteDocumentsMax = 16
 
 // footnoteDocuments is what one request reads of its documents for the trees of their blocks'
