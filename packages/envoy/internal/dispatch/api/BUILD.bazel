@@ -1247,6 +1247,7 @@ go_test(
         "//packages/envoy/internal/dispatch/specgraph",
         "//packages/envoy/internal/dispatch/specresults",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/accessrule",
         "//packages/envoy/internal/dispatch/store/dpopreplay",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/searchtest",
@@ -1312,6 +1313,9 @@ go_test(
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
         "@com_github_swaggest_jsonschema_go//:jsonschema-go",
         "@org_golang_x_sync//semaphore",
+        "@org_golang_x_tools//go/packages",
+        "@org_golang_x_tools//go/ssa",
+        "@org_golang_x_tools//go/ssa/ssautil",
     ],
 )
 
@@ -1563,6 +1567,29 @@ go_srcs(
     name = "counted_go_srcs",
     testonly = True,
     deps = [":api_norace_test"],
+)
+
+# The route pass loads the checked-out API and server command with the declared Go tool to
+# follow mounted GET handlers through their source. It shares the plain binary to avoid the
+# race build's type-checking cost and needs no Postgres.
+# keep
+go_test_part(
+    name = "api_route_pass_test",
+    of = "api_norace_test",
+    args = [
+        "-test.run",
+        anchored(["TestTheRoutePassPairIsTheLedgers"]),
+    ],
+    data = ["//packages/envoy:tree"],
+    deadline = 900,
+    env = {},
+    services = [],
+    shared = True,
+    tags = ["resources:memory:7500"],
+    tools = [
+        "go",
+        "source_tree",
+    ],
 )
 
 # The mention sender's claim model and its SQL rules, in //go:build !race files, alone on a runner,

@@ -1,0 +1,271 @@
+pattern	reads	checked	leak
+/api/v1	D	yes	
+/api/v1/agents	P	no	
+/api/v1/agents/known	S	no	
+/api/v1/agents/{session_id}/answers	P	no	
+/api/v1/agents/{session_id}/artifacts	S	no	
+/api/v1/agents/{session_id}/artifacts/{slug}	S	no	
+/api/v1/agents/{session_id}/artifacts/{slug}/versions/{number}	S	no	
+/api/v1/agents/{session_id}/messages	P	no	
+/api/v1/artifacts/{id}	P	yes	
+/api/v1/artifacts/{id}/asks	P	yes	each ask's referenced_by_count counts citing items of every project: refs.QueueBacklinkCounts takes the author alone (refs/backlink_counts.go:71)
+/api/v1/artifacts/{id}/blocks	P	yes	
+/api/v1/artifacts/{id}/blocks/{block_id}	P	yes	
+/api/v1/artifacts/{id}/changes	P	yes	
+/api/v1/artifacts/{id}/comments	P	yes	
+/api/v1/artifacts/{id}/events	P	yes	an ask event's referenced_by_count counts citing items of every project: refs.QueueBacklinkCounts takes the author alone (refs/backlink_counts.go:71)
+/api/v1/artifacts/{id}/references	P	yes	refs.ReferencedBy and refs.Outgoing take the author alone (refs/refs.go:920,969): citing items and cited documents of every project, with titles, keys and excerpts
+/api/v1/artifacts/{id}/reviews	P	yes	
+/api/v1/artifacts/{id}/spec-form	P	yes	terms, unread and findings come from the approved spec and Verification of every issue under the spec root, read across projects (refs.IssueAncestors, refs.IssueDescendants as everyReader; api/spec_terms.go)
+/api/v1/artifacts/{id}/subscribers	P	yes	
+/api/v1/artifacts/{id}/text	P	yes	
+/api/v1/artifacts/{id}/versions/{number}	P	yes	
+/api/v1/asks/open	P	no	
+/api/v1/asks/{id}	P	yes	
+/api/v1/asks/{id}/followers	P	yes	
+/api/v1/block-links	P	yes	
+/api/v1/broadcasts	S	no	
+/api/v1/broadcasts/{id}	S	no	
+/api/v1/ci-reconcile/passes	D	no	
+/api/v1/comments/{id}	P	yes	
+/api/v1/comments/{id}/blocks	P	yes	
+/api/v1/comments/{id}/history	P	yes	
+/api/v1/credential-grants	D	yes	
+/api/v1/credential-requests	D	yes	
+/api/v1/credentials/capabilities	D	yes	
+/api/v1/dashboard/builds	D	yes	
+/api/v1/delivery/runs/{id}	G	no	
+/api/v1/deploys	G	no	
+/api/v1/events/log	P	no	
+/api/v1/github/app-installation/{owner}/{repo}	D	yes	
+/api/v1/going/capability	D	yes	
+/api/v1/going/catalogue	D	yes	
+/api/v1/going/requests/{id}/stream	P	no	
+/api/v1/handoffs/{id}	P	no	
+/api/v1/inbox	P	no	
+/api/v1/issues	P	no	
+/api/v1/issues/resolve	P	no	
+/api/v1/issues/{key}	P	yes	blocked_by[], children[].key, children[].title, needs[] still name a hidden project's rows (api/sight_walk_test.go sightKnownLeaks (E1's mounted walk))
+/api/v1/issues/{key}/artifacts	P	yes	
+/api/v1/issues/{key}/artifacts/{slug}	P	yes	
+/api/v1/issues/{key}/artifacts/{slug}/blocks	P	yes	
+/api/v1/issues/{key}/artifacts/{slug}/text	P	yes	
+/api/v1/issues/{key}/artifacts/{slug}/versions/{number}	P	yes	
+/api/v1/issues/{key}/asks	P	yes	
+/api/v1/issues/{key}/collaborators	P	yes	
+/api/v1/issues/{key}/comments	P	yes	
+/api/v1/issues/{key}/constraints	P	yes	
+/api/v1/issues/{key}/coverage	P	yes	
+/api/v1/issues/{key}/decisions	P	yes	
+/api/v1/issues/{key}/events	P	yes	[].payload.blocked_by[], [].payload.needs[], [].payload.references_changed[].id still name a hidden project's rows (api/sight_walk_test.go sightKnownLeaks (E1's mounted walk))
+/api/v1/issues/{key}/handoffs	P	yes	
+/api/v1/issues/{key}/handoffs/bodies	P	yes	
+/api/v1/issues/{key}/handoffs/{phase}/latest	P	yes	
+/api/v1/issues/{key}/legion	P	yes	
+/api/v1/issues/{key}/messages	P	yes	
+/api/v1/issues/{key}/messages/{id}	P	yes	
+/api/v1/issues/{key}/proposed	P	yes	
+/api/v1/issues/{key}/references	P	yes	
+/api/v1/issues/{key}/results	P	yes	
+/api/v1/issues/{key}/role-holders	P	yes	
+/api/v1/issues/{key}/steps	P	yes	
+/api/v1/issues/{key}/subscribers	P	yes	
+/api/v1/issues/{key}/summary	P	yes	
+/api/v1/lenses	P	no	
+/api/v1/limits	D	yes	
+/api/v1/machine-logins	D	yes	
+/api/v1/me/agent-tokens	D	no	
+/api/v1/me/agents/state	S	no	
+/api/v1/me/agreements	P	no	
+/api/v1/me/answers	P	no	
+/api/v1/me/documents/{id}/read	P	yes	
+/api/v1/me/replies	P	no	
+/api/v1/me/reviews	P	no	
+/api/v1/me/state	S	no	
+/api/v1/merge-window/repos/{owner}/{name}/tail	G	no	
+/api/v1/messages/{id}	P	yes	
+/api/v1/messages/{id}/blocks	P	yes	
+/api/v1/messages/{id}/history	P	yes	
+/api/v1/near-copy-checks	P	no	
+/api/v1/near-copy-checks/{id}	P	no	
+/api/v1/people	D	yes	
+/api/v1/people/{login}/nodes	P	no	
+/api/v1/priorities	P	no	
+/api/v1/priorities/{id}/history	P	no	
+/api/v1/projects	P	no	
+/api/v1/projects/{key}/architecture	P	yes	
+/api/v1/projects/{key}/architecture-source	P	yes	
+/api/v1/projects/{key}/architecture-sources	P	yes	
+/api/v1/projects/{key}/artifacts	P	yes	
+/api/v1/projects/{key}/artifacts/{slug}	P	yes	
+/api/v1/projects/{key}/artifacts/{slug}/blocks	P	yes	
+/api/v1/projects/{key}/artifacts/{slug}/summary	P	yes	
+/api/v1/projects/{key}/artifacts/{slug}/text	P	yes	
+/api/v1/projects/{key}/artifacts/{slug}/versions/{number}	P	yes	
+/api/v1/projects/{key}/plans	P	yes	
+/api/v1/projects/{key}/related	P	yes	exclude_issue answers 400 'exclude_issue issue X not found' and 'exclude_issue X is not an issue of project P' apart, which tells an unread project's issue exists (api/related_routes.go:163,169)
+/api/v1/projects/{key}/results	P	yes	
+/api/v1/projects/{key}/spec-sources	P	yes	
+/api/v1/reference-targets	P	yes	only a document or a block of one of an unread project is answered gone (hiddenDocumentRefs); refs.Node takes the author alone (refs/graph.go:752), so an issue, comment, ask, message, item block, result or lens of an unread project answers its name, status and author
+/api/v1/references	P	yes	refs.Node, refs.Edges and refs.StoredExcerpts take the author alone (refs/graph.go:455,752; refs/excerpts.go:446): an issue, comment, ask or message node of an unread project and every edge with its excerpt
+/api/v1/references/questions	P	yes	a copy block in a readable document answers the copied ask's ref, the issue key of its own possibly unread project, held to its author alone (refs/question_map.go)
+/api/v1/related-checks	P	no	
+/api/v1/schema/blocks	D	no	
+/api/v1/search	P	yes	
+/api/v1/search/coverage	P	yes	
+/api/v1/search/results	P	yes	
+/api/v1/settings/architecture-sources	P	no	
+/api/v1/settings/new-issue	D	yes	
+/api/v1/settings/project-default-assignees	P	no	
+/api/v1/signins	D	yes	
+/api/v1/users	D	yes	
+/api/v1/whoami	D	yes	
+/api/v2	D	yes	
+/api/v2/access/projects/{key}/repositories	P	no	
+/api/v2/agents	P	no	
+/api/v1/agents/states	S	no	
+/api/v2/agents/states	S	no	
+/api/v2/agents/{session_id}/answers	P	no	
+/api/v2/agents/{session_id}/artifacts	S	no	
+/api/v2/agents/{session_id}/messages	P	no	
+/api/v1/agents/{session_id}/stream/history	S	yes	the named session's earlier conversation frames are relayed from the live session over NATS (source.History, api/agent_stream_history.go:48) and written to the caller unread, with no check of the caller against the session's project; the route is sightUntilPrivate, whose declaration (api/sight.go) says no statement holds its rows to the caller's viewer yet
+/api/v2/agents/{session_id}/stream/history	S	yes	the named session's earlier conversation frames are relayed from the live session over NATS (source.History, api/agent_stream_history.go:48) and written to the caller unread, with no check of the caller against the session's project; the route is sightUntilPrivate, whose declaration (api/sight.go) says no statement holds its rows to the caller's viewer yet
+/api/v2/artifacts/{id}	P	yes	
+/api/v2/artifacts/{id}/asks	P	yes	each ask's referenced_by_count counts citing items of every project: refs.QueueBacklinkCounts takes the author alone (refs/backlink_counts.go:71)
+/api/v2/artifacts/{id}/blocks/{block_id}	P	yes	
+/api/v2/artifacts/{id}/changes	P	yes	
+/api/v2/artifacts/{id}/comments	P	yes	
+/api/v2/artifacts/{id}/events	P	yes	an ask event's referenced_by_count counts citing items of every project: refs.QueueBacklinkCounts takes the author alone (refs/backlink_counts.go:71)
+/api/v2/artifacts/{id}/references	P	yes	refs.ReferencedBy and refs.Outgoing take the author alone (refs/refs.go:920,969): citing items and cited documents of every project, with titles, keys and excerpts
+/api/v2/artifacts/{id}/reviews	P	yes	
+/api/v2/artifacts/{id}/subscribers	P	yes	
+/api/v2/artifacts/{id}/versions	P	yes	
+/api/v2/artifacts/{id}/versions/{number}	P	yes	
+/api/v2/asks	P	yes	with no source= the list holds every project's asks, its count and each row's issue and document, under no viewer predicate (listAsksV2, api/v2_asks.go)
+/api/v2/asks/{id}	P	yes	
+/api/v2/block-links	P	yes	
+/api/v2/block-schema	D	yes	
+/api/v2/broadcasts	S	no	
+/api/v2/broadcasts/{id}	S	no	
+/api/v2/ci-reconcile-passes	D	no	
+/api/v1/ci-verification	P	yes	
+/api/v2/ci-verification	P	yes	
+/api/v2/comments/{id}	P	yes	
+/api/v2/comments/{id}/body	P	yes	
+/api/v2/comments/{id}/corrections	P	yes	
+/api/v1/comments/{id}/followers	P	yes	
+/api/v2/comments/{id}/followers	P	yes	
+/api/v1/covered-repositories	P	no	
+/api/v2/covered-repositories	P	no	
+/api/v2/credential-grants	D	yes	
+/api/v2/credential-requests	D	yes	
+/api/v2/dashboard-builds	D	yes	
+/api/v1/definitions/{id}	S	no	
+/api/v2/definitions/{id}	S	no	
+/api/v1/delivery/measures	P	no	
+/api/v2/delivery/measures	P	no	
+/api/v1/delivery/pipeline	P	no	
+/api/v2/delivery/pipeline	P	no	
+/api/v1/delivery/timeline	P	no	
+/api/v2/delivery/timeline	P	no	
+/api/v2/deploy-runs/{id}	G	no	
+/api/v2/deploys	G	no	
+/api/v2/events	P	no	
+/api/v2/events/pages	P	no	
+/api/v2/going-actions	D	yes	
+/api/v2/going-requests/{id}/stream	P	no	
+/api/v2/handoffs/{id}	P	no	
+/api/v2/issues	P	no	
+/api/v2/issues/{key}	P	yes	blocked_by[], needs[] still name a hidden project's rows (api/sight_walk_test.go sightKnownLeaks (E1's mounted walk))
+/api/v2/issues/{key}/artifacts	P	yes	
+/api/v2/issues/{key}/asks	P	yes	
+/api/v2/issues/{key}/checks	P	yes	
+/api/v2/issues/{key}/collaborators	P	yes	
+/api/v2/issues/{key}/comments	P	yes	
+/api/v2/issues/{key}/coverage	P	yes	
+/api/v2/issues/{key}/decisions	P	yes	
+/api/v2/issues/{key}/events	P	yes	items[].payload.blocked_by[], items[].payload.needs[], items[].payload.references_changed[].id still name a hidden project's rows (api/sight_walk_test.go sightKnownLeaks (E1's mounted walk))
+/api/v2/issues/{key}/handoffs	P	yes	
+/api/v1/issues/{key}/map	P	yes	lanes[].cards[].key, lanes[].cards[].title still name a hidden project's rows (api/sight_walk_test.go sightKnownLeaks (E1's mounted walk))
+/api/v2/issues/{key}/map	P	yes	lanes[].cards[].key, lanes[].cards[].title still name a hidden project's rows (api/sight_walk_test.go sightKnownLeaks (E1's mounted walk))
+/api/v2/issues/{key}/messages	P	yes	
+/api/v2/issues/{key}/references	P	yes	
+/api/v2/issues/{key}/role-holder-session-set	P	yes	
+/api/v2/issues/{key}/role-holder-set	P	yes	
+/api/v2/issues/{key}/step-tasks	P	yes	
+/api/v2/issues/{key}/steps	P	yes	
+/api/v2/issues/{key}/subscribers	P	yes	
+/api/v2/known-sessions	S	no	
+/api/v2/legion/admission-blocks	P	no	
+/api/v2/lens-kinds	D	no	
+/api/v2/lenses	P	no	
+/api/v2/limit-set	D	yes	
+/api/v2/machine-logins	D	yes	
+/api/v2/me	D	yes	
+/api/v2/me/agent-tokens	D	no	
+/api/v2/me/answers	P	no	
+/api/v1/me/asks/by-session	P	no	
+/api/v2/me/asks/by-session	P	no	
+/api/v1/me/asks/waiting-count	P	no	
+/api/v2/me/asks/waiting-count	P	no	
+/api/v1/me/definitions	S	no	
+/api/v2/me/definitions	S	no	
+/api/v1/me/github-account	D	no	
+/api/v2/me/github-account	D	no	
+/api/v2/me/marks	S	no	
+/api/v2/me/marks/{kind}/{id}	P	yes	for a kind other than document, requireMarkTarget reads bare existence over every project: 200 for an unread project's target, 404 for none (api/v2_me.go)
+/api/v2/me/signins	D	yes	
+/api/v2/me/threads	P	no	
+/api/v2/merge-bot/groups	D	yes	rank.has_issue and known, and the left_out reasons issue_results_not_passed and issue_acceptance_not_passed, answer an unread project's issue unredacted (mergeBotGroupV2Of, api/merge_bot.go)
+/api/v2/merge-bot/journal	G	no	
+/api/v2/merge-bot/shadow	D	yes	rank.has_issue and known, and the left_out reasons issue_results_not_passed and issue_acceptance_not_passed, answer an unread project's issue unredacted (mergeBotGroupV2Of, api/merge_bot.go)
+/api/v2/merge-bot/staging	D	yes	rank.has_issue and known, and the left_out reasons issue_results_not_passed and issue_acceptance_not_passed, answer an unread project's issue unredacted (mergeBotGroupV2Of, api/merge_bot.go); left.told and the retried targets too (api/merge_bot_staging.go)
+/api/v2/merge-bot/tree-checks	D	yes	
+/api/v2/messages/{id}	P	yes	
+/api/v2/messages/{id}/corrections	P	yes	
+/api/v2/near-copy-checks/{id}	P	no	
+/api/v2/nodes	P	no	
+/api/v2/openapi	D	yes	
+/api/v2/priorities	P	no	
+/api/v2/priorities/{id}/acts	P	no	
+/api/v2/projects	P	no	
+/api/v2/projects/{key}/architecture	P	yes	
+/api/v2/projects/{key}/architecture-sources	P	yes	
+/api/v2/projects/{key}/artifacts	P	yes	
+/api/v1/projects/{key}/asks/waiting-count	P	yes	
+/api/v2/projects/{key}/asks/waiting-count	P	yes	
+/api/v1/projects/{key}/controller	P	yes	
+/api/v2/projects/{key}/controller	P	yes	
+/api/v2/projects/{key}/issues	P	yes	items[].blocked_by[], items[].needs[] still name a hidden project's rows (api/sight_walk_test.go sightKnownLeaks (E1's mounted walk))
+/api/v1/projects/{key}/legion/board	P	yes	
+/api/v2/projects/{key}/legion/board	P	yes	
+/api/v1/projects/{key}/legion/daemon	P	yes	
+/api/v2/projects/{key}/legion/daemon	P	yes	
+/api/v1/projects/{key}/legion/observations	P	yes	
+/api/v2/projects/{key}/legion/observations	P	yes	
+/api/v2/projects/{key}/near-copy-checks	P	yes	
+/api/v2/projects/{key}/plans	P	yes	
+/api/v1/reference-reads	M	no	
+/api/v2/reference-reads	M	no	
+/api/v2/reference-targets	P	yes	only a document or a block of one of an unread project is answered gone (hiddenDocumentRefs); refs.Node takes the author alone (refs/graph.go:752), so an issue, comment, ask, message, item block, result or lens of an unread project answers its name, status and author
+/api/v2/references	P	yes	refs.Node, refs.Edges and refs.StoredExcerpts take the author alone (refs/graph.go:455,752; refs/excerpts.go:446): an issue, comment, ask or message node of an unread project and every edge with its excerpt
+/api/v2/related-check-stats	P	no	
+/api/v2/repositories/{owner}/{repo}/app-installation	D	yes	
+/api/v2/repositories/{owner}/{repo}/forward-merge	D	yes	
+/api/v1/repositories/{owner}/{repo}/snippet	P	yes	
+/api/v2/repositories/{owner}/{repo}/snippet	P	yes	
+/api/v2/search-coverage	P	yes	
+/api/v1/search-records	P	yes	a record's total and its results' count and ranks, and each opened hit's rank and opened_at, are the searcher's answer and count hits of projects the reader does not read (api/search_records_read.go, api/search_record.go)
+/api/v2/search-records	P	yes	a record's total and its results' count and ranks, and each opened hit's rank and opened_at, are the searcher's answer and count hits of projects the reader does not read (api/search_records_read.go, api/search_record.go)
+/api/v2/search-results	P	yes	
+/api/v1/server-processes	D	yes	
+/api/v2/server-processes	D	yes	
+/api/v2/settings/credential-broker	D	yes	
+/api/v1/settings/delivery	D	no	
+/api/v2/settings/delivery	D	no	
+/api/v2/settings/new-issue	D	yes	
+/api/v2/settings/text-model	D	yes	
+/api/v2/source-maps/{file}	D	yes	
+/api/v2/users	D	yes	
+/api/v1/words	P	no	
+/api/v2/words	P	no	
