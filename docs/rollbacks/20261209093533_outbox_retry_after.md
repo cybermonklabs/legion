@@ -15,7 +15,7 @@ The hold alone does not prove that an earlier HTTP request's effect ended.
 Several projects' daemons can share one database, and the way back's guard reads every project's rows, so every daemon that writes the database is such a writer, whatever its project.
 
 **Stop every writer, then run the way back until no floor stands.**
-Run the way back in the header of `20261209093533_outbox_retry_after.up.sql` in its place among [the ways back of the rollback](../kubernetes.md#the-ways-back-a-rollback-runs), with every daemon that writes the database stopped, those of this release first, so that no floor is written after its guard reads them, and before the earlier image is pinned.
+Run the way back in the header of `20261209093533_outbox_retry_after.up.sql` in its place among [the ways back of the rollback](../kubernetes/the-ways-back-a-rollback-runs.md#the-ways-back-a-rollback-runs), with every daemon that writes the database stopped, those of this release first, so that no floor is written after its guard reads them, and before the earlier image is pinned.
 It touches only `outbox.retry_after_at` and this migration's version row, which no other way back reads or writes.
 It is one transaction, and its guard aborts the whole of it while any row's floor lies in the future, leaving the column, the migration's version row and every pending message as they were.
 `select max(retry_after_at) from outbox` names the moment the last floor passes: keep every writer stopped, and run the way back again after that moment.
