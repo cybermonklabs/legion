@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  Search finds a document by its own file name. A document's name and slug were in the search
+  table's text and name field but not in the vector every list tests its candidates against, so
+  `world-class-search.md` found nothing when the document's markdown never wrote its name. A
+  document's vector now holds its name's and its slug's words after its markdown's, read from the
+  document itself, and the markdown's vector stays whole. The search items refresh writes the rows
+  stored before this release again, in the same pass as the other search table changes of the
+  release.
+time: 2026-12-17T15:21:37Z
+custom:
+  Issue: search-document-names

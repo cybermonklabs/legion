@@ -95,6 +95,10 @@ func TestEachStandaloneReadOfTheStoreOpensReadOnlyAndReadsNoID(t *testing.T) {
 			_, err := s.TreeLiveClaims(ctx, "legion", "LEGION-208")
 			return err
 		}},
+		{name: "ClaimByPriorBootTokenHash", run: func(ctx context.Context, s *Store) error {
+			_, _, _, err := s.ClaimByPriorBootTokenHash(ctx, []byte("unknown token"))
+			return err
+		}},
 		{name: "ClaimOfProject", run: func(ctx context.Context, s *Store) error {
 			_, _, err := s.ClaimOfProject(ctx, "legion", "legion-legion-legion-208-implementer")
 			return err

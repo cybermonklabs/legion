@@ -93,7 +93,7 @@ const ANSWERS_ROUTES = [
   "/api/v1/search/results",
   "/api/v1/agents/{session_id}/answers",
   "/api/v1/asks/open",
-  "/api/v1/inbox",
+  "/api/v2/me/inbox",
 ];
 
 /** The routes this world answers that hold no history. */
@@ -103,7 +103,6 @@ const NO_HISTORY_ROUTES = [
   "/api/v1/issues/{key}/coverage",
   "/api/v1/agents",
   "/api/v1/credential-requests",
-  "/api/v1/me/replies",
 ];
 
 const WHOAMI_ROUTE = "/api/v1/whoami";
@@ -378,8 +377,8 @@ function issueListing(when: When): Answered {
 /** `GET /api/v1/search` and `GET /api/v1/search/results`: one ask hit. At a cut its link is left
  *  out, as for an ask whose block's document changed after the cut, and its snippet is left out, as
  *  for an ask whose wording a restore changed with no event. The query's reading is the one every
- *  answer carries, at a cut too: no operator for this query, and `broadened` false, as Dispatch's
- *  `model.SearchQueryReading` always sends it. */
+ *  answer carries, at a cut too: no operator for this query, and `broadened`, which Dispatch's
+ *  `model.SearchQueryReading` always sends, false for a query that writes none. */
 export function searchResults(when: When): Answered {
   const hit = {
     kind: "ask",
@@ -602,10 +601,12 @@ function inboxRow(id: string, key: string, waitingOn: string, snoozedUntil: numb
   };
 }
 
-/** `GET /api/v1/inbox`: two asks that wait on the person, one the person deferred to a day after
- *  the read and one whose deferral ended a day before it, and one an agent owes. At a cut no
- *  snooze is known, so each is listed under whose turn it is, and the ask the agent owes has its
- *  wording left out, as where a restore changed it with no event. */
+/** `GET /api/v2/me/inbox`: two asks that wait on the person, one the person deferred to a day
+ *  after the read and one whose deferral ended a day before it, and one an agent owes; and, at the
+ *  present, one thread whose newest reply is 5 minutes and a half old. At a cut no snooze is
+ *  known, so each ask is listed under whose turn it is, the ask the agent owes has its wording left
+ *  out, as where a restore changed it with no event, and no thread is answered: the thread marks
+ *  keep no history. */
 function inbox(when: When): Answered {
   const rows = [
     inboxRow("11111111-1111-4111-8111-111111111111", "DSP-11", "human", null),
@@ -618,15 +619,52 @@ function inbox(when: When): Answered {
       "urgency",
     ]),
   ];
+  const asks = rows.map((row) => ({
+    kind: "ask",
+    type: "question",
+    at: iso(when.ms),
+    ask: presentOnly(row, when, ["snoozed_until"]),
+  }));
+  const threads =
+    when.cut === undefined
+      ? myReplies(when.ms).map((thread) => ({
+          kind: "thread",
+          type: "thread",
+          at: thread.reply.created_at,
+          thread,
+        }))
+      : [];
+  const items = [...asks, ...threads];
   return {
-    body: rows.map((row) => presentOnly(row, when, ["snoozed_until"])),
-    absent: ["/*/snoozed_until", "/*/question", "/*/options", "/*/multiple", "/*/urgency"],
+    body: {
+      items,
+      counts: {
+        asks_waiting: 3,
+        threads_unread: threads.length,
+        needs_you: 3 + threads.length,
+        by_type: {},
+      },
+      total: items.length,
+    },
+    absent: [
+      "/items/*/ask/snoozed_until",
+      "/items/*/ask/question",
+      "/items/*/ask/options",
+      "/items/*/ask/multiple",
+      "/items/*/ask/urgency",
+      "/items/*/thread",
+      "/total",
+      "/counts/asks_waiting",
+      "/counts/threads_unread",
+      "/counts/needs_you",
+      "/counts/by_type",
+    ],
   };
 }
 
-/** `GET /api/v1/me/replies`: one thread whose newest reply is 5 minutes and a half old. */
-function myReplies(now: number): unknown {
-  const rows = [
+/** The one thread of the person's Inbox: its newest reply is 5 minutes and a half old. */
+function myReplies(now: number) {
+  return [
     {
       kind: "comment",
       thread_id: "66666666-6666-4666-8666-666666666666",
@@ -647,7 +685,6 @@ function myReplies(now: number): unknown {
       },
     },
   ];
-  return { rows, total: rows.length, limit: 0, offset: 0, as_of: iso(now) };
 }
 
 /** The world's answer on `route`, at `when`. */
@@ -683,7 +720,7 @@ function answerFor(
       return answers(when);
     case "GET /api/v1/asks/open":
       return openAsks(when);
-    case "GET /api/v1/inbox":
+    case "GET /api/v2/me/inbox":
       return inbox(when);
     case "GET /api/v1/references":
       return {
@@ -700,8 +737,6 @@ function answerFor(
       return { body: [HOLDER_AGENT] };
     case "GET /api/v1/credential-requests":
       return { body: { pending: [] } };
-    case "GET /api/v1/me/replies":
-      return { body: myReplies(when.ms) };
   }
   return undefined;
 }

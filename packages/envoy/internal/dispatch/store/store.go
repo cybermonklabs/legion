@@ -66,11 +66,12 @@ type Store struct {
 
 // clk is the clock of lockMigrations' pause between two tries of the migration key, of the search
 // index build's lock watch's wait for a connection of the shared pool (searchIndexWatchConn), of
-// the held time a search items fill batch answers (fillSearchItemsBatch) and of the issue_sessions
-// fill's retry pause after a batch's nowait lock failed (fillIssueSessionsBatch), and of no other
-// timer of the store: the Clock of locking, the clock a test set, or clock.Real where none is set,
-// as in every Store Open returns. pgmigrate reads the same field itself for the runner's own
-// timers, a nil Clock as clock.Real() too (locking's doc lists them).
+// the held time a search items walk batch answers (walkSearchItemsBatch) and the rest a paced walk
+// takes after each batch (walkSearchItems), and of the issue_sessions fill's retry pause after a
+// batch's nowait lock failed (fillIssueSessionsBatch), and of no other timer of the store: the
+// Clock of locking, the clock a test set, or clock.Real where none is set, as in every Store Open
+// returns. pgmigrate reads the same field itself for the runner's own timers, a nil Clock as
+// clock.Real() too (locking's doc lists them).
 func (s *Store) clk() clock.Clock {
 	if s.locking.Clock == nil {
 		return clock.Real()

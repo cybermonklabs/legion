@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -97,6 +98,7 @@ var checkKinds = map[string]checkClass{
 	"kept_delivery_expiries.kept_delivery_expiries_post_kind_check":            words("bus.ValidDispatchPost's kinds, listenerwire.DispatchPostComment and DispatchPostMessage", func() []string { return []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} }, false),
 	"legion_reads.legion_reads_kind_check":                                     words("legion.ReadKinds", goWords(&legion.ReadKinds), false),
 	"merge_bot_merges.merge_bot_merges_action_check":                           words("mergebot.MergeActions", goWords(&mergebot.MergeActions), false),
+	"merge_bot_merges.merge_bot_merges_refused_kind_check":                     words("mergebot.RefusalKinds, and \"\" for a row no refusal stopped", mergeBotRefusalKinds, false),
 	"merge_bot_outcomes.merge_bot_outcomes_kind_check":                         words("mergebot.Outcome kinds", mergeBotOutcomeKinds, false),
 	"merge_bot_run_causes.merge_bot_run_causes_verdict_check":                  words("mergebot.Bot.recordCause stores CauseVerdict values or unknown", mergeBotRunCauseVerdicts, false),
 	"merge_group_cancel_calls.merge_group_cancel_calls_state_check":            words("cancel.CallStates", goWords(&cancel.CallStates), false),
@@ -141,14 +143,14 @@ var checkKinds = map[string]checkClass{
 
 	// Predicate probes use the same Go decision as the writer. Private decisions stay in-package.
 	"check_results.check_results_check":                    testedIn("api.checkResultInput.refusal", "api.TestTheCheckRowsAgreeWithCheckResultInput"),
-	"check_results.check_results_commit_sha_check":         testedIn("api.resultCommitSHA", "api.TestTheCheckRowsAgreeWithResultCommitSHA"),
+	"check_results.check_results_commit_sha_check":         testedBy("commitid.Valid", commitIDRows("commit_sha")),
 	"check_results.check_results_excluded_check":           testedIn("api.checkResultInput.refusal", "api.TestTheCheckRowsAgreeWithCheckResultInput"),
 	"check_results.check_results_failed_check":             testedIn("api.checkResultInput.refusal", "api.TestTheCheckRowsAgreeWithCheckResultInput"),
 	"check_results.check_results_skipped_check":            testedIn("api.checkResultInput.refusal", "api.TestTheCheckRowsAgreeWithCheckResultInput"),
 	"check_results.check_results_verdict_check":            testedIn("api.checkResultInput.refusal", "api.TestTheCheckRowsAgreeWithCheckResultInput"),
 	"comment_deliveries.comment_deliveries_delivery_check": testedIn("api.validDelivery", "api.TestTheCheckRowsAgreeWithValidDelivery"),
 	"comment_mentions.comment_mentions_delivery_check":     testedIn("api.validDelivery", "api.TestTheCheckRowsAgreeWithValidDelivery"),
-	"deploys.deploys_commit_sha_check":                     testedIn("api.resultCommitSHA", "api.TestTheCheckRowsAgreeWithResultCommitSHA"),
+	"deploys.deploys_commit_sha_check":                     testedBy("commitid.Valid", commitIDRows("commit_sha")),
 	"deploys.deploys_program_check":                        testedIn("api.deployProgram", "api.TestTheCheckRowsAgreeWithDeployProgram"),
 	"deploys.deploys_config_fingerprint_check":             testedIn("api.validDeployFingerprint", "api.TestTheCheckRowsAgreeWithDeployInput"),
 	"deploys.deploys_generation_check":                     testedIn("api.validDeployGeneration", "api.TestTheCheckRowsAgreeWithDeployInput"),
@@ -165,7 +167,7 @@ var checkKinds = map[string]checkClass{
 	"message_deliveries.message_deliveries_delivery_check":     testedIn("api.validDelivery", "api.TestTheCheckRowsAgreeWithValidDelivery"),
 	"message_deliveries.message_deliveries_urgency_check":      testedIn("api.validMessageUrgency", "api.TestTheCheckRowsAgreeWithValidMessageUrgency"),
 	"projects.projects_key_check":                              testedBy("contracts.ProjectKeyPattern", projectKeyRows),
-	"spec_check_results.spec_check_results_commit_sha_check":   testedIn("api.resultCommitSHA", "api.TestTheCheckRowsAgreeWithResultCommitSHA"),
+	"spec_check_results.spec_check_results_commit_sha_check":   testedBy("commitid.Valid", commitIDRows("commit_sha")),
 	"spec_check_results.spec_check_results_attempt_check":      testedBy("oauthwire.ParseCIRun", ciRunNumberRows("attempt")),
 	"spec_check_results.spec_check_results_check_run_id_check": testedBy("oauthwire.ParseCIRun", ciRunNumberRows("check_run_id")),
 	"spec_check_results.spec_check_results_run_id_check":       testedBy("oauthwire.ParseCIRun", ciRunNumberRows("run_id")),
@@ -217,6 +219,7 @@ var checkKinds = map[string]checkClass{
 	"asks.asks_resolution_state_check":                                                rowInvariant,
 	"ask_rewrites.ask_rewrites_finished":                                              rowInvariant,
 	"ask_blocks.ask_blocks_check":                                                     rowInvariant,
+	"backlink_count_epochs.backlink_count_epochs_id_check":                            singleton,
 	"block_grammar_owed.block_grammar_owed_kind_check":                                onlySQL("migrations seed this queue; Go drains it but does not choose its stored kinds"),
 	"broker_revocations.broker_revocations_check":                                     rowInvariant,
 	"broker_revocations.broker_revocations_email_check":                               canonicalText,
@@ -356,6 +359,7 @@ var checkKinds = map[string]checkClass{
 	"route_roster_session_projects.route_roster_session_projects_id_check":            singleton,
 	"search_coverage_filled.search_coverage_filled_id_check":                          singleton,
 	"search_items_fill.search_items_fill_singleton_check":                             singleton,
+	"search_items_refresh.search_items_refresh_singleton_check":                       singleton,
 	"search_items_queue.search_items_queue_kind_check":                                onlySQL("search item triggers write the queue; Go reads and drains it"),
 	"search_opened_hits.search_opened_hits_rank_check":                                numericInvariant,
 	"search_records.search_records_check":                                             rowInvariant,
@@ -433,6 +437,10 @@ func visibilityWords() []string {
 
 func mergeBotOutcomeKinds() []string {
 	return []string{mergebot.OutcomeLanded, mergebot.OutcomeLeftOwnFailure, mergebot.OutcomeLeftOther}
+}
+
+func mergeBotRefusalKinds() []string {
+	return append([]string{""}, mergebot.RefusalKinds...)
 }
 
 func mergeBotRunCauseVerdicts() []string {
@@ -531,6 +539,18 @@ func groupNameRows() []storetest.CheckRow {
 func projectKeyRows() []storetest.CheckRow {
 	return storetest.StringCheckRows("key", regexp.MustCompile(contracts.ProjectKeyPattern).MatchString,
 		"A", "A0", "AB", "A012345678", "A0123456789", "0A", "a0", "AA-", "A0\n")
+}
+
+// commitIDRows are values of column, a stored commit, for the checks commitid.Valid mirrors: both
+// lengths it takes and the lengths, cases and characters beside them it refuses.
+func commitIDRows(column string) func() []storetest.CheckRow {
+	return func() []storetest.CheckRow {
+		return storetest.StringCheckRows(column, commitid.Valid,
+			strings.Repeat("a", 39), strings.Repeat("a", 40), strings.Repeat("a", 41),
+			strings.Repeat("a", 63), strings.Repeat("a", 64), strings.Repeat("a", 65),
+			"0123456789abcdef0123456789abcdef01234567", strings.Repeat("A", 40), strings.Repeat("A", 64),
+			strings.Repeat("g", 40), strings.Repeat("0", 39)+"-", strings.Repeat("a", 40)+"\n", strings.Repeat("a", 64)+"\n")
+	}
 }
 
 func handoffPhaseRows() []storetest.CheckRow {

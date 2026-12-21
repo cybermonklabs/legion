@@ -973,7 +973,8 @@ func (s *supervisor) wait() {
 // reachable from any pod, Hello2 requires only a non-empty string, and holding an unresolved
 // connection with no deadline would let any client pin a goroutine and a file descriptor for the
 // whole boot wait by sending a garbage token, with no cap on how many could. Only a token
-// ClaimByBootTokenHash proves real — a durable Postgres fact independent of supervision — goes on
+// BootTokens.Resolve knows — its claim's current hash or a replaced launch's archived hash, each a
+// durable Postgres fact independent of supervision, or one this process minted — goes on
 // to wait for restoration: a live pane reconnecting while the boot's readiness gate still waits
 // out an unreachable NATS or Dispatch (daemon.go's run, LEGION-580) is held, not rejected, on
 // s.ctx alone with no deadline of its own, since the shim it answers waits for hello_ack the same
@@ -1014,6 +1015,11 @@ func (s *supervisor) helloResolver(tokens *api.BootTokens, timeout time.Duration
 		if _, supervised := s.Machine(launch.Claim); !supervised {
 			return "", 0, false, false, nil
 		}
+		// Stale hellos never bind a connection, so refusing them must not wait for pane-user
+		// confirmation.
+		if launch.Stale {
+			return launch.Claim, launch.Generation, true, true, nil
+		}
 		// Under a pane user, a shim of a pane an earlier daemon left waits until the runtime has
 		// read that its agent runs as that user, or replaced it (runtime.PaneUserHelloChecker):
 		// the error closes the connection unacked, and the shim redials.
@@ -1050,13 +1056,26 @@ func superviseEvent(ev stream.Event) (supervise.Event, error) {
 			TurnSequence: ev.TurnSequence, Generation: ev.Generation}, nil
 	case stream.LateRefusal:
 		return supervise.StreamLateRefusal{Claim: ev.Claim, DeliveryID: ev.DeliveryID, Error: ev.Error, Outcome: ev.Outcome,
-			Replayed: ev.Replayed, ConnSequence: ev.ConnSequence, Request: ev.Request}, nil
+			Replayed: ev.Replayed, Unanswered: ev.Unanswered, ConnSequence: ev.ConnSequence, Request: ev.Request}, nil
 	case stream.Answered:
 		return supervise.StreamAnswered{Claim: ev.Claim, Model: shimwire.ModelName(ev.Provider, ev.Model), Generation: ev.Generation}, nil
 	case stream.Closed:
-		return supervise.StreamClosed{Claim: ev.Claim}, nil
+		return supervise.StreamClosed{Claim: ev.Claim, Generation: ev.Generation}, nil
 	}
 	return nil, fmt.Errorf("worker stream: no supervise event for a %T", ev)
+}
+
+// lockOutHold is what supervise.Deps.LockedOut answers from the stream's read of a claim's
+// lock-out: held now, or how long before now the last lock-out ended where it was the given
+// generation's, and nothing for another generation's lock-out or for none.
+func lockOutHold(out stream.LockOut, locked bool, generation uint64, now time.Time) (bool, time.Duration, bool) {
+	if locked {
+		return true, 0, false
+	}
+	if out.Ended.IsZero() || out.Newer != generation {
+		return false, 0, false
+	}
+	return false, now.Sub(out.Ended), true
 }
 
 // claimOf is the claim a stream event's supervise event is for.

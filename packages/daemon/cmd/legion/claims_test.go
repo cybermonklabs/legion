@@ -264,6 +264,10 @@ func (s *memoryClaims) ClaimByBootTokenHash(_ context.Context, hash []byte) (sup
 	return supervise.Claim{}, false, nil
 }
 
+func (*memoryClaims) ClaimByPriorBootTokenHash(context.Context, []byte) (supervise.Claim, uint64, bool, error) {
+	return supervise.Claim{}, 0, false, nil
+}
+
 // ReadClaim is the row of token, as the store's own read answers it; these rows keep no delivery.
 func (s *memoryClaims) ReadClaim(_ context.Context, token legionclaim.Token) (supervise.Claim, bool, error) {
 	s.rowsMu.Lock()

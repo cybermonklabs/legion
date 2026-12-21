@@ -13,15 +13,17 @@ import (
 // issue pod's sessions register with, not against one the same change could have moved too.
 //
 // Each is read again the same way when production moves.
-// PinnedImage is `envoyImage` in the deployment repository's envoy-cluster/Pulumi.prod.yaml.
+// PinnedImage is `envoyImage` in the deployment repository's envoy-cluster/Pulumi.prod.yaml at the
+// commit envoy-cluster's last successful apply deployed: the image production's listener runs. A
+// newer `envoyImage` that no apply has carried yet does not run, so it is not the pin.
 // GHCR tags that digest with the commit the image was built from, which
 // `gh api --paginate "/orgs/cybermonklabs/packages/container/legion%2Fenvoy/versions?per_page=100"`
 // lists beside it: PinnedRevision. PinnedRelease is the release tag at that commit, which
 // `gh api repos/cybermonklabs/legion/git/ref/tags/<release>` answers with PinnedRevision.
 const (
-	PinnedImage    = "ghcr.io/cybermonklabs/legion/envoy@sha256:ac00a0034882625f315cd1339aa8a5cda6fec901fd9fc1b11a3009dbd60402e4"
-	PinnedRevision = "6cece6d2631cdcae657df24b08c873a9acc6e08d"
-	PinnedRelease  = "legion-envoy-v36.7.0"
+	PinnedImage    = "ghcr.io/cybermonklabs/legion/envoy@sha256:fec22319acbdeef28812059eed1944477051ca3eff942136f413dd1c5c00a3cf"
+	PinnedRevision = "781f505eb33a2c1944b8bcfc0d840880b0e5bd73"
+	PinnedRelease  = "legion-envoy-v36.9.0"
 )
 
 // The envoy-infra release whose NATS grants production renders, which the rig's nats-server gives
@@ -32,12 +34,12 @@ const (
 //
 // Each is read again the same way when production moves.
 // PinnedGrantsRelease is the `envoy-infra:` line of the deployment repository's
-// envoy-cluster/Pulumi.yaml (`envoy-infra@<version>`), whose tag is `envoy-infra-v<version>`, and
-// `gh api repos/cybermonklabs/legion/git/ref/tags/<release>` answers that tag with
-// PinnedGrantsRevision.
+// envoy-cluster/Pulumi.yaml at the same applied commit (`envoy-infra@<version>`), whose tag is
+// `envoy-infra-v<version>`, and `gh api repos/cybermonklabs/legion/git/ref/tags/<release>` answers
+// that tag with PinnedGrantsRevision.
 const (
-	PinnedGrantsRevision = "0fb5a4e54f900ac50764bae4c96562f185fb394c"
-	PinnedGrantsRelease  = "envoy-infra-v10.130.0"
+	PinnedGrantsRevision = "8ab38252238f5c627bc406cd5e0a08d33d7ad2be"
+	PinnedGrantsRelease  = "envoy-infra-v10.181.0"
 )
 
 // PinnedBuild is the command scripts/e2e/lib/live-rig.sh builds the listener with, in
