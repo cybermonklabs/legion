@@ -19,7 +19,11 @@ func checkFixture(t *testing.T, sub string, tc fixtureCase) {
 	args := []string{sub, "--from-file", filepath.Join("testdata", sub, tc.name+".json")}
 	var stdout, stderr bytes.Buffer
 	code := run(t.Context(), args, &stdout, &stderr)
-	text := stdout.String() + stderr.String()
+	checkResult(t, tc, code, stdout.String()+stderr.String())
+}
+
+func checkResult(t *testing.T, tc fixtureCase, code int, text string) {
+	t.Helper()
 	if code != tc.code {
 		t.Fatalf("exit = %d, want %d: %s", code, tc.code, text)
 	}
@@ -95,7 +99,7 @@ func TestSubcommandHelpDescribesChecksAndEvidenceBeforeFlags(t *testing.T) {
 	}{
 		{"staging", []string{"staging", "SHA", ".github/workflows/ci.yaml", "actor", "jobs", "cache", "native", "invocation"}},
 		{"required-set", []string{"ruleset", "pr-title", "merge-bot", "Legion verification", "App", "ci-ok", "ci.yaml", "merge_group", "bypass", "RepositoryRole 5", "pull_request", "merge_queue", "workflows", "classic branch protection", "git blob"}},
-		{"writer", []string{"queue", "journal", "bypass", "RepositoryRole 5", "timelines"}},
+		{"writer", []string{"first-parent history", "journal", "legion-implementer[bot]", "merge-bot", "App 5341240", "found done", "day's end", "bypass", "RepositoryRole 5", "check runs"}},
 		{"goal", []string{"readiness", "cancellations", "landed trees", "main record"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

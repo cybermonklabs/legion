@@ -32,16 +32,15 @@
 -- What it costs at boot. The build reads every heap page of embeddings in each of its two passes
 -- and builds the graph of the kind's vectors, which it reads out of TOAST, in
 -- maintenance_work_mem, which the runner sets for the build (pgmigrate.IndexBuildMaintenanceWorkMem
--- says why). The serving pods keep serving while it runs: production rolls two replicas one at a
--- time (packages/envoy/infra/gcp/dispatch_kube.go).
+-- says why). During a rolling update, earlier pods can keep serving while it runs; under
+-- `strategy: Recreate`, the old pods stop first and the build's time is downtime. Strategy
+-- selection is in packages/envoy/infra/gcp/dispatch.go and dispatch_kube.go.
 --
--- Why it is exempt from the census's size limit. A migration whose first line is
--- `-- pgmigrate:non-transactional` holding exactly one non-unique
--- CREATE INDEX CONCURRENTLY IF NOT EXISTS - this one - runs outside the runner's transaction and
--- is exempt from the size limit (pgmigrate/nontransactional.go, concurrentIndex, and
--- pgmigrate/census.go, Census). What the build takes on embeddings is SHARE UPDATE EXCLUSIVE,
+-- This marked single non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS runs outside the
+-- runner's transaction. The build takes SHARE UPDATE EXCLUSIVE on embeddings,
 -- which no ordinary read or write of the table waits on; what it costs instead is two passes over
 -- the table and a wait for every older snapshot between them.
+-- replaces: 20261206023337_embeddings_cosine_message_block.up.sql sha256:1ca37508fb912af50df1294377c29cdb2f24ab0d7de78bfe926f46cc50d3c985
 --
 -- What a failed build leaves. CREATE INDEX CONCURRENTLY commits its catalog rows before it scans,
 -- so a build that fails, is cancelled or is killed leaves an index of this name marked invalid,

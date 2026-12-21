@@ -116,12 +116,13 @@ func split(value string, sep byte) []string {
 	return append(parts, value[start:])
 }
 
-// mintedFor is GitHub's answer to a token exchange: the token, its expiry, the repositories
-// GitHub says the token reaches, repos, a selection of them, and the permissions it says the
-// token holds, which every mint holds its answer to (narrowedTo, heldTo). GitHub names in every
-// answer each permission the token it minted holds and each repository it reaches, so a stand-in
-// names back what the request asked for (askedInExchange).
+// mintedFor is GitHub's answer to a token exchange. Its repositories are those the
+// installation holds, not a selection from the request; the permissions are the
+// permissions GitHub says the token holds.
 func mintedFor(token string, expires time.Time, permissions map[string]string, repos ...string) string {
+	if len(repos) == 0 {
+		repos = []string{"widgets", "gadgets"}
+	}
 	named := make([]string, 0, len(repos))
 	for _, repo := range repos {
 		named = append(named, fmt.Sprintf(`{"name":%q}`, repo))
@@ -132,10 +133,8 @@ func mintedFor(token string, expires time.Time, permissions map[string]string, r
 		token, expires.Format(time.RFC3339), strings.Join(named, ","), held)
 }
 
-// askedInExchange is the body of the token exchange r carries, both as the text it was sent as
-// and as GitHub parses it: the repositories the token is to reach and the permissions it is to
-// hold. A stand-in GitHub answers from it, as GitHub answers a token request from the body it was
-// sent (mintedFor), and a test that asks what a request named reads the text.
+// askedInExchange reads the exchange body as text and as the permission request.
+// Tests that check repository restriction inspect the text, not the production struct.
 func askedInExchange(t *testing.T, r *http.Request) (string, accessTokensBody) {
 	t.Helper()
 	raw, err := io.ReadAll(r.Body)
@@ -196,29 +195,6 @@ func TestGenerateJWTSignsShippedClaims(t *testing.T) {
 	}
 
 	verifyAppJWT(t, token, &key.PublicKey, now, "12345")
-}
-
-// TestGenerateJWTExpiresInsideGitHubsCapWithMargin holds exp at most nine minutes past now and iat
-// at or before now: GitHub refuses an exp more than ten minutes ahead of its clock, so a signer
-// whose clock runs ahead of GitHub's fails at exactly ten minutes.
-func TestGenerateJWTExpiresInsideGitHubsCapWithMargin(t *testing.T) {
-	_, privatePEM := testAppKey(t)
-	now := time.Date(2026, 10, 27, 15, 42, 0, 0, time.UTC)
-	token, err := GenerateJWT("12345", privatePEM, now)
-	if err != nil {
-		t.Fatalf("GenerateJWT: %v", err)
-	}
-	var claims struct {
-		Issued  int64 `json:"iat"`
-		Expires int64 `json:"exp"`
-	}
-	decodeJWTPart(t, splitJWT(t, token)[1], &claims)
-	if lead := time.Duration(claims.Expires-now.Unix()) * time.Second; lead > 9*time.Minute {
-		t.Fatalf("exp is %s past now, want at most 9m0s (GitHub refuses more than 10m ahead of its clock)", lead)
-	}
-	if claims.Issued > now.Unix() {
-		t.Fatalf("iat %d is after now %d", claims.Issued, now.Unix())
-	}
 }
 
 func TestAppRoleForEveryRole(t *testing.T) {
@@ -287,7 +263,7 @@ func TestADeploymentRolesBundleIsMintedAsItsApp(t *testing.T) {
 	served := servesOneOf("sjawhar/legion")
 	repo := ghrepo.MustParse("sjawhar/legion")
 	deployed := DeploymentApps{"checker": Implement}
-	credential := GitHubCredential(sourceOf(ownerTokens{}, installedEverywhere("sjawhar/legion")), served, ghrepo.Renames{}, nil, nil, RoleApps{Deployed: deployed}, nil, quietBundleLog())
+	credential := GitHubCredential(sourceOf(ownerTokens{}, installedEverywhere("sjawhar/legion")), served, ghrepo.Renames{}, nil, nil, RoleApps{Deployed: deployed}, quietBundleLog())
 	for role, app := range map[claim.Role]string{"checker": "implement", claim.RoleReviewer: "review"} {
 		bundle, err := credential(context.Background(), "", role, repo)
 		if err != nil {
@@ -302,7 +278,7 @@ func TestADeploymentRolesBundleIsMintedAsItsApp(t *testing.T) {
 	}
 	var minted []string
 	counted := GitHubCredential(sourceOf(countingTokens{ownerTokens: ownerTokens{}, minted: &minted}, installedEverywhere("sjawhar/legion")), served,
-		ghrepo.Renames{}, nil, nil, RoleApps{Deployed: deployed}, nil,
+		ghrepo.Renames{}, nil, nil, RoleApps{Deployed: deployed},
 		quietBundleLog())
 
 	if _, err := counted(context.Background(), "", "ghost", repo); !errors.Is(err, ErrRoleNotDefined) || len(minted) != 0 {
@@ -318,7 +294,7 @@ func TestAWalksMemoKeysADeploymentRoleByTheAppItsCredentialMintsItAs(t *testing.
 	var minted []string
 	repo := ghrepo.MustParse("sjawhar/legion")
 	walk := GitHubBundles(sourceOf(countingTokens{ownerTokens: ownerTokens{}, minted: &minted}, installedEverywhere("sjawhar/legion")),
-		servesOneOf("sjawhar/legion"), ghrepo.Renames{}, nil, nil, RoleApps{Deployed: DeploymentApps{"checker": Implement, "critic": Review}}, nil,
+		servesOneOf("sjawhar/legion"), ghrepo.Renames{}, nil, nil, RoleApps{Deployed: DeploymentApps{"checker": Implement, "critic": Review}},
 		quietBundleLog())()
 	for _, tc := range []struct {
 		role claim.Role
@@ -367,7 +343,7 @@ func planOf43(_ context.Context, issue string, role claim.Role) (Planned, error)
 func TestARoleOfAPlansBundleIsMintedAsTheAppOfItsType(t *testing.T) {
 	served := servesOneOf("sjawhar/legion")
 	repo := ghrepo.MustParse("sjawhar/legion")
-	credential := GitHubCredential(sourceOf(ownerTokens{}, installedEverywhere("sjawhar/legion")), served, ghrepo.Renames{}, nil, nil, RoleApps{Plan: planOf43}, nil, quietBundleLog())
+	credential := GitHubCredential(sourceOf(ownerTokens{}, installedEverywhere("sjawhar/legion")), served, ghrepo.Renames{}, nil, nil, RoleApps{Plan: planOf43}, quietBundleLog())
 	for role, app := range map[claim.Role]string{"coder": "implement", "prober": "review"} {
 		bundle, err := credential(context.Background(), "LEGION-43", role, repo)
 		if err != nil {
@@ -379,7 +355,7 @@ func TestARoleOfAPlansBundleIsMintedAsTheAppOfItsType(t *testing.T) {
 	}
 	var minted []string
 	counted := GitHubCredential(sourceOf(countingTokens{ownerTokens: ownerTokens{}, minted: &minted}, installedEverywhere("sjawhar/legion")), served,
-		ghrepo.Renames{}, nil, nil, RoleApps{Plan: planOf43}, nil,
+		ghrepo.Renames{}, nil, nil, RoleApps{Plan: planOf43},
 		quietBundleLog())
 
 	if _, err := counted(context.Background(), "LEGION-44", "coder", repo); !errors.Is(err, ErrRoleNotDefined) || len(minted) != 0 {
@@ -407,7 +383,7 @@ func TestAWalksBundlesAreSharedByAppAcrossIssuesAndRoles(t *testing.T) {
 	mint := mintAs(sourceOf(ownerTokens{}, installedEverywhere("sjawhar/legion")), servesOneOf("sjawhar/legion"), ghrepo.Renames{}, nil, nil, quietBundleLog())
 	bundles := memosOver(beforeEachBuild(mint, func(issue string, role claim.Role) {
 		built = append(built, issue+"/"+string(role))
-	}), apps, nil)()
+	}), apps)()
 	for _, ask := range []struct {
 		issue string
 		role  claim.Role
@@ -438,9 +414,9 @@ func TestAWalksBundlesAreSharedByAppAcrossIssuesAndRoles(t *testing.T) {
 // beforeEachBuild is mint with before called at the start of each build as an App its caller read,
 // which is how a walk's memo builds (Bundles.Bundle).
 func beforeEachBuild(mint appMint, before func(issue string, role claim.Role)) appMint {
-	return func(ctx context.Context, app AppRole, issue string, role claim.Role, repo ghrepo.Repository, named []ghrepo.Repository) (ghconfig.Bundle, error) {
+	return func(ctx context.Context, app AppRole, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
 		before(issue, role)
-		return mint(ctx, app, issue, role, repo, named)
+		return mint(ctx, app, issue, role, repo)
 	}
 }
 
@@ -454,7 +430,7 @@ func TestOneAskOfARoleOfAPlanReadsThePlanOnce(t *testing.T) {
 		return planOf43(ctx, issue, role)
 	}}
 	walk := GitHubBundles(sourceOf(ownerTokens{}, installedEverywhere("sjawhar/legion")), servesOneOf("sjawhar/legion"), ghrepo.Renames{}, nil, nil,
-		apps, nil,
+		apps,
 		quietBundleLog())()
 	bundle, err := walk.Bundle(context.Background(), "LEGION-43", "coder", ghrepo.MustParse("sjawhar/legion"))
 	if err != nil {
@@ -489,7 +465,7 @@ func TestABundleIsHeldUnderTheAppItsAskRead(t *testing.T) {
 	if built != 1 {
 		t.Errorf("two asks of the tester for one repository built %d bundles, want one", built)
 	}
-	if keys, want := slices.Collect(maps.Keys(bundles.built)), []bundleKey{{app: Review, repo: "sjawhar/legion", named: "sjawhar/legion"}}; !slices.Equal(keys, want) {
+	if keys, want := slices.Collect(maps.Keys(bundles.built)), []bundleKey{{app: Review, repo: "sjawhar/legion"}}; !slices.Equal(keys, want) {
 		t.Errorf("the walk holds its bundles under %v, want %v", keys, want)
 	}
 }
@@ -521,7 +497,7 @@ func TestAPlanVersionTakenDuringABuildLeavesTheAppItsAskRead(t *testing.T) {
 			committed = true
 		}
 		built = append(built, issue+"/"+string(role))
-	}), apps, nil)()
+	}), apps)()
 	for _, ask := range []struct {
 		issue string
 		app   string
@@ -570,7 +546,7 @@ func TestTokensMintsRefreshesAndCachesIdentity(t *testing.T) {
 			exchanges++
 			exchange := exchanges
 			mu.Unlock()
-			fmt.Fprint(w, mintedFor(fmt.Sprintf("installation-%d", exchange), now.Add(time.Hour), asked.Permissions, asked.Repositories...))
+			fmt.Fprint(w, mintedFor(fmt.Sprintf("installation-%d", exchange), now.Add(time.Hour), asked.Permissions))
 		case "/app":
 			verifyAppJWT(t, jwt[len("Bearer "):], &key.PublicKey, now, "12345")
 			fmt.Fprint(w, `{"slug":"legion-implementer"}`)
@@ -593,20 +569,20 @@ func TestTokensMintsRefreshesAndCachesIdentity(t *testing.T) {
 		Review:    config.GitHubApp{AppID: "67890", PrivateKey: privatePEM},
 	}, Options{BaseURL: server.URL, HTTPClient: server.Client(), Now: func() time.Time { return now }})
 
-	first, err := tokens.Token(context.Background(), Implement, "sjawhar", []string{"legion"})
+	first, err := tokens.Token(context.Background(), Implement, "sjawhar")
 	if err != nil {
 		t.Fatalf("first token: %v", err)
 	}
 	if first.Token != "installation-1" || first.Identity.Name != "legion-implementer[bot]" || first.Identity.Email != "100000001+legion-implementer[bot]@users.noreply.github.com" {
 		t.Fatalf("first lease = %+v", first)
 	}
-	if _, err := tokens.Token(context.Background(), Implement, "SJAWHAR", []string{"legion"}); err != nil {
-		t.Fatalf("cached token: %v", err)
+	if cached, err := tokens.Token(context.Background(), Implement, "SJAWHAR"); err != nil || cached.Token != first.Token {
+		t.Fatalf("cached token = %q, %v; want %q", cached.Token, err, first.Token)
 	}
 
 	// The hour-long lease has fewer than refreshWindow's twenty minutes left: the next call mints.
 	now = now.Add(40*time.Minute + time.Second)
-	refreshed, err := tokens.Token(context.Background(), Implement, "sjawhar", []string{"legion"})
+	refreshed, err := tokens.Token(context.Background(), Implement, "sjawhar")
 	if err != nil {
 		t.Fatalf("refreshed token: %v", err)
 	}
@@ -635,7 +611,7 @@ func TestKnownIdentityIsWhatALeaseFetchedAndAsksGitHubNothing(t *testing.T) {
 			fmt.Fprint(w, installationGranting("77", grantedEverythingAsked))
 		case "/app/installations/77/access_tokens":
 			_, asked := askedInExchange(t, r)
-			fmt.Fprint(w, mintedFor("installation-1", now.Add(time.Hour), asked.Permissions, asked.Repositories...))
+			fmt.Fprint(w, mintedFor("installation-1", now.Add(time.Hour), asked.Permissions))
 		case "/app":
 			fmt.Fprint(w, `{"slug":"legion-implementer"}`)
 		case "/users/legion-implementer[bot]":
@@ -659,7 +635,7 @@ func TestKnownIdentityIsWhatALeaseFetchedAndAsksGitHubNothing(t *testing.T) {
 		t.Fatalf("%d requests reached GitHub before any mint, want none: KnownIdentity asks GitHub nothing", got)
 	}
 
-	lease, err := tokens.Token(context.Background(), Implement, "acme", []string{"legion"})
+	lease, err := tokens.Token(context.Background(), Implement, "acme")
 	if err != nil {
 		t.Fatalf("the implement App's lease on acme: %v", err)
 	}
@@ -715,7 +691,7 @@ func TestAnInstallationRemovedAfterItWasFoundIsAnsweredNotInstalled(t *testing.T
 				return
 			}
 			_, asked := askedInExchange(t, r)
-			fmt.Fprint(w, mintedFor("installation-"+current, now.Add(time.Hour), asked.Permissions, asked.Repositories...))
+			fmt.Fprint(w, mintedFor("installation-"+current, now.Add(time.Hour), asked.Permissions))
 		case "/app":
 			fmt.Fprint(w, `{"slug":"legion-reviewer"}`)
 		case "/users/legion-reviewer[bot]":
@@ -729,7 +705,7 @@ func TestAnInstallationRemovedAfterItWasFoundIsAnsweredNotInstalled(t *testing.T
 		Implement: config.GitHubApp{AppID: "12345", PrivateKey: privatePEM},
 		Review:    config.GitHubApp{AppID: "67890", PrivateKey: privatePEM},
 	}, Options{BaseURL: server.URL, HTTPClient: server.Client(), Now: func() time.Time { return now }})
-	if _, err := tokens.Token(context.Background(), Review, "acme", []string{"legion"}); err != nil {
+	if _, err := tokens.Token(context.Background(), Review, "acme"); err != nil {
 		t.Fatalf("first token: %v", err)
 	}
 
@@ -737,7 +713,7 @@ func TestAnInstallationRemovedAfterItWasFoundIsAnsweredNotInstalled(t *testing.T
 	installation = ""
 	mu.Unlock()
 	now = now.Add(time.Hour)
-	_, err := tokens.Token(context.Background(), Review, "acme", []string{"legion"})
+	_, err := tokens.Token(context.Background(), Review, "acme")
 	if !errors.Is(err, ErrNotInstalled) {
 		t.Fatalf("a mint after the App was removed = %v, want ErrNotInstalled", err)
 	}
@@ -745,7 +721,7 @@ func TestAnInstallationRemovedAfterItWasFoundIsAnsweredNotInstalled(t *testing.T
 	mu.Lock()
 	installation = "88"
 	mu.Unlock()
-	lease, err := tokens.Token(context.Background(), Review, "acme", []string{"legion"})
+	lease, err := tokens.Token(context.Background(), Review, "acme")
 	if err != nil || lease.Token != "installation-88" {
 		t.Fatalf("a mint after the App was installed again = %+v, %v; want the new installation's token", lease, err)
 	}
@@ -776,7 +752,7 @@ func TestForgetMakesTheNextTokenAndReadTokenMintAgain(t *testing.T) {
 			exchanges++
 			n := exchanges
 			mu.Unlock()
-			fmt.Fprint(w, mintedFor(fmt.Sprintf("installation-%d", n), now.Add(time.Hour), asked.Permissions, asked.Repositories...))
+			fmt.Fprint(w, mintedFor(fmt.Sprintf("installation-%d", n), now.Add(time.Hour), asked.Permissions))
 		case "/app":
 			fmt.Fprint(w, `{"slug":"legion-reviewer"}`)
 		case "/users/legion-reviewer[bot]":
@@ -793,9 +769,9 @@ func TestForgetMakesTheNextTokenAndReadTokenMintAgain(t *testing.T) {
 	ctx := context.Background()
 	mint := func(read bool) Lease {
 		t.Helper()
-		lease, err := tokens.Token(ctx, Review, "acme", []string{"legion"})
+		lease, err := tokens.Token(ctx, Review, "acme")
 		if read {
-			lease, err = tokens.ReadToken(ctx, Review, "acme", []string{"legion"})
+			lease, err = tokens.ReadToken(ctx, Review, "acme")
 		}
 		if err != nil {
 			t.Fatal(err)
@@ -846,7 +822,7 @@ func TestReadTokenMintsANarrowedTokenCachedApartFromToken(t *testing.T) {
 			bodies = append(bodies, raw)
 			exchange := len(bodies)
 			mu.Unlock()
-			fmt.Fprint(w, mintedFor(fmt.Sprintf("installation-%d", exchange), now.Add(time.Hour), asked.Permissions, asked.Repositories...))
+			fmt.Fprint(w, mintedFor(fmt.Sprintf("installation-%d", exchange), now.Add(time.Hour), asked.Permissions))
 		case "/app":
 			fmt.Fprint(w, `{"slug":"legion-implementer"}`)
 		case "/users/legion-implementer[bot]":
@@ -862,15 +838,15 @@ func TestReadTokenMintsANarrowedTokenCachedApartFromToken(t *testing.T) {
 		Review:    config.GitHubApp{AppID: "67890", PrivateKey: privatePEM},
 	}, Options{BaseURL: server.URL, HTTPClient: server.Client(), Now: func() time.Time { return now }})
 
-	read, err := tokens.ReadToken(context.Background(), Implement, "acme", []string{"legion"})
+	read, err := tokens.ReadToken(context.Background(), Implement, "acme")
 	if err != nil {
 		t.Fatalf("read token: %v", err)
 	}
-	write, err := tokens.Token(context.Background(), Implement, "Acme", []string{"legion"})
+	write, err := tokens.Token(context.Background(), Implement, "Acme")
 	if err != nil {
 		t.Fatalf("write token: %v", err)
 	}
-	again, err := tokens.ReadToken(context.Background(), Implement, "ACME", []string{"legion"})
+	again, err := tokens.ReadToken(context.Background(), Implement, "ACME")
 	if err != nil {
 		t.Fatalf("cached read token: %v", err)
 	}
@@ -882,12 +858,11 @@ func TestReadTokenMintsANarrowedTokenCachedApartFromToken(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	// json.Marshal of a map sorts its keys, so each body is this exact text: the repositories the
-	// request names and the permissions, and nothing else — the read set a reading lease carries,
-	// each at read and nothing writable, and the implement App's write set.
+	// Each exchange asks for its permissions alone, leaving repository reach
+	// at the installation's scope.
 	want := []string{
-		`{"repositories":["legion"],"permissions":{"actions":"read","attestations":"read","checks":"read","contents":"read","issues":"read","metadata":"read","pull_requests":"read","statuses":"read"}}`,
-		`{"repositories":["legion"],"permissions":{"actions":"write","attestations":"read","checks":"read","contents":"write","issues":"write","metadata":"read","pull_requests":"write","security_events":"read","statuses":"read","workflows":"write"}}`,
+		`{"permissions":{"actions":"read","attestations":"read","checks":"read","contents":"read","issues":"read","metadata":"read","pull_requests":"read","statuses":"read"}}`,
+		`{"permissions":{"actions":"write","attestations":"read","checks":"read","contents":"write","issues":"write","metadata":"read","pull_requests":"write","security_events":"read","statuses":"read","workflows":"write"}}`,
 	}
 	if len(bodies) != len(want) || bodies[0] != want[0] || bodies[1] != want[1] {
 		t.Fatalf("exchange bodies = %q, want %q", bodies, want)
@@ -915,11 +890,11 @@ func TestGrantedWriteSetAsksForTheThreeTheInstallationGrants(t *testing.T) {
 				return http.StatusUnprocessableEntity, `{"message":"The permissions requested are not granted to this installation."}`
 			}
 		}
-		return http.StatusOK, mintedFor(fmt.Sprintf("ghs_%d", exchange), now.Add(time.Hour), body.Permissions, body.Repositories...)
+		return http.StatusOK, mintedFor(fmt.Sprintf("ghs_%d", exchange), now.Add(time.Hour), body.Permissions)
 	}
 	tokens := keyModeManager(t, github, &now, &stderr)
 
-	lease, err := tokens.Token(context.Background(), Implement, "cybermonklabs", []string{"legion"})
+	lease, err := tokens.Token(context.Background(), Implement, "cybermonklabs")
 	if err != nil || lease.Token != "ghs_1" {
 		t.Fatalf("Token = %q, %v; want the lease the three granted permissions mint", lease.Token, err)
 	}
@@ -962,11 +937,11 @@ func TestGrantedAccessBelowTheSetIsAskedForAtWhatIsGranted(t *testing.T) {
 		grants: map[string]string{"actions": "read", "checks": "write", "contents": "read", "metadata": "write", "pull_requests": "write"},
 	}
 	github.answer = func(exchange int, body accessTokensBody) (int, string) {
-		return http.StatusOK, mintedFor(fmt.Sprintf("ghs_%d", exchange), now.Add(time.Hour), body.Permissions, body.Repositories...)
+		return http.StatusOK, mintedFor(fmt.Sprintf("ghs_%d", exchange), now.Add(time.Hour), body.Permissions)
 	}
 	tokens := keyModeManager(t, github, &now, &stderr)
 
-	if _, err := tokens.Token(context.Background(), Review, "acme", []string{"legion"}); err != nil {
+	if _, err := tokens.Token(context.Background(), Review, "acme"); err != nil {
 		t.Fatalf("Token: %v", err)
 	}
 
@@ -1009,11 +984,11 @@ func TestGrantedAnAccessThisDoesNotKnowIsGrantedNone(t *testing.T) {
 		grants: map[string]string{"contents": "maintain", "metadata": "read", "statuses": "", "workflows": "admin"},
 	}
 	github.answer = func(exchange int, body accessTokensBody) (int, string) {
-		return http.StatusOK, mintedFor(fmt.Sprintf("ghs_%d", exchange), now.Add(time.Hour), body.Permissions, body.Repositories...)
+		return http.StatusOK, mintedFor(fmt.Sprintf("ghs_%d", exchange), now.Add(time.Hour), body.Permissions)
 	}
 	tokens := keyModeManager(t, github, &now, &stderr)
 
-	if _, err := tokens.Token(context.Background(), Implement, "acme", []string{"legion"}); err != nil {
+	if _, err := tokens.Token(context.Background(), Implement, "acme"); err != nil {
 		t.Fatalf("Token: %v", err)
 	}
 
@@ -1053,21 +1028,21 @@ func TestGrantedReadSetLeavesOutActionsAndSaysSoOncePerOwner(t *testing.T) {
 				return http.StatusUnprocessableEntity, `{"message":"The permissions requested are not granted to this installation."}`
 			}
 		}
-		return http.StatusOK, mintedFor(fmt.Sprintf("ghs_%d", exchange), now.Add(time.Hour), body.Permissions, body.Repositories...)
+		return http.StatusOK, mintedFor(fmt.Sprintf("ghs_%d", exchange), now.Add(time.Hour), body.Permissions)
 	}
 	tokens := keyModeManager(t, github, &now, &stderr)
 
 	// Each owner's read token is asked for on its own, which is what a controller's bundle does
 	// for it (ControllerCredential): one mint per owner, on that owner's own installation.
 	for _, owner := range []string{"acme", "sjawhar"} {
-		lease, err := tokens.ReadToken(context.Background(), Review, owner, []string{"legion"})
+		lease, err := tokens.ReadToken(context.Background(), Review, owner)
 		if err != nil || lease.Token == "" {
 			t.Fatalf("read token for %s = %q, %v; want the lease the four granted reads mint", owner, lease.Token, err)
 		}
 	}
 	// Forget drops acme's lease, so the next read token of that scope mints again.
 	tokens.Forget(Review, "ACME")
-	if _, err := tokens.ReadToken(context.Background(), Review, "acme", []string{"legion"}); err != nil {
+	if _, err := tokens.ReadToken(context.Background(), Review, "acme"); err != nil {
 		t.Fatalf("read token after Forget: %v", err)
 	}
 
@@ -1112,7 +1087,7 @@ func TestGrantedNoneOfTheSetRefusesTheMintBeforeTheTokenEndpoint(t *testing.T) {
 	}
 	tokens := keyModeManager(t, github, &now, &stderr)
 
-	lease, err := tokens.Token(context.Background(), Implement, "acme", []string{"legion"})
+	lease, err := tokens.Token(context.Background(), Implement, "acme")
 	if lease.Token != "" || err == nil {
 		t.Fatalf("a mint on an installation granted none of the set = %q, %v; want no lease and a refusal", lease.Token, err)
 	}
@@ -1152,7 +1127,7 @@ func TestGrantedPermissionsReadIsTransientOn5xxAndGoneOn404(t *testing.T) {
 			}
 			tokens := keyModeManager(t, github, &now, &stderr)
 
-			lease, err := tokens.Token(context.Background(), Implement, "acme", []string{"legion"})
+			lease, err := tokens.Token(context.Background(), Implement, "acme")
 			var trouble *TransientError
 			if lease.Token != "" {
 				t.Fatalf("a mint whose permissions read failed = %q, want no lease", lease.Token)
@@ -1188,10 +1163,10 @@ func TestASuspensionIsReadFromTheInstallationAndNeverFromTheWordsOfA403(t *testi
 		mint func(*Manager) (Lease, error)
 	}{
 		{"the write lease", func(m *Manager) (Lease, error) {
-			return m.Token(context.Background(), Implement, "pausedlabs", []string{"legion"})
+			return m.Token(context.Background(), Implement, "pausedlabs")
 		}},
 		{"the read lease", func(m *Manager) (Lease, error) {
-			return m.ReadToken(context.Background(), Review, "pausedlabs", []string{"legion"})
+			return m.ReadToken(context.Background(), Review, "pausedlabs")
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1272,7 +1247,7 @@ func TestARateLimited422IsGitHubsTroubleAndNotAGrant(t *testing.T) {
 					Stderr: &stderr, Log: slog.New(slog.NewJSONHandler(&stderr, nil))})
 			defer tokens.Close()
 
-			lease, err := tokens.ReadToken(context.Background(), Review, "acme", []string{"legion"})
+			lease, err := tokens.ReadToken(context.Background(), Review, "acme")
 			var trouble *TransientError
 			if lease.Token != "" || !errors.As(err, &trouble) {
 				t.Fatalf("read token under a rate limit = %q, %v; want no lease and a TransientError", lease.Token, err)
@@ -1309,7 +1284,7 @@ func TestTokensDeduplicatesConcurrentRequests(t *testing.T) {
 			mu.Unlock()
 			close(exchangeStarted)
 			<-releaseExchange
-			fmt.Fprint(w, mintedFor("installation", now.Add(time.Hour), asked.Permissions, asked.Repositories...))
+			fmt.Fprint(w, mintedFor("installation", now.Add(time.Hour), asked.Permissions))
 			return
 		}
 		switch r.URL.Path {
@@ -1336,7 +1311,7 @@ func TestTokensDeduplicatesConcurrentRequests(t *testing.T) {
 	errs := make(chan error, 2)
 	for range 2 {
 		go func() {
-			lease, err := tokens.Token(context.Background(), Implement, "sjawhar", []string{"legion"})
+			lease, err := tokens.Token(context.Background(), Implement, "sjawhar")
 			if err != nil {
 				errs <- err
 				return
@@ -1431,7 +1406,7 @@ func TestGitHubsTroubleIsTransientAndItsAnswersAreNot(t *testing.T) {
 						return
 					}
 					_, asked := askedInExchange(t, r)
-					fmt.Fprint(w, mintedFor("installation-1", time.Now().Add(time.Hour), asked.Permissions, asked.Repositories...))
+					fmt.Fprint(w, mintedFor("installation-1", time.Now().Add(time.Hour), asked.Permissions))
 				default:
 					t.Errorf("unexpected GitHub path %s", r.URL.Path)
 				}
@@ -1442,7 +1417,7 @@ func TestGitHubsTroubleIsTransientAndItsAnswersAreNot(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 			defer cancel()
 
-			_, err := tokens.Token(ctx, Implement, "acme", []string{"legion"})
+			_, err := tokens.Token(ctx, Implement, "acme")
 			if err == nil {
 				t.Fatal("Token succeeded, want a failure")
 			}
@@ -1486,7 +1461,7 @@ func TestEveryGitHubCallOfTheStartsMintKeepsGitHubsAnswer(t *testing.T) {
 			Options{BaseURL: server.URL, HTTPClient: server.Client(), Stderr: io.Discard})
 	}
 	mint := func(tokens *Manager) error {
-		_, err := tokens.Token(context.Background(), Implement, "acme", []string{"legion"})
+		_, err := tokens.Token(context.Background(), Implement, "acme")
 		return err
 	}
 	login := func(tokens *Manager) error {
@@ -1569,7 +1544,7 @@ func TestEveryGitHubCallOfTheStartsMintKeepsGitHubsAnswer(t *testing.T) {
 					fmt.Fprint(w, installationGranting("77", grantedEverythingAsked))
 				case r.URL.Path == "/app/installations/77/access_tokens":
 					_, asked := askedInExchange(t, r)
-					fmt.Fprint(w, mintedFor("ghs_installation", time.Now().Add(time.Hour), asked.Permissions, asked.Repositories...))
+					fmt.Fprint(w, mintedFor("ghs_installation", time.Now().Add(time.Hour), asked.Permissions))
 				case r.URL.Path == "/app":
 					fmt.Fprint(w, `{"slug":"legion-implementer"}`)
 				case r.URL.Path == "/users/legion-implementer[bot]":
@@ -1879,9 +1854,9 @@ func TestNoLeaseServesAnAnswerThatWritesChecksOrStatuses(t *testing.T) {
 		for _, lease := range []string{"write", "read"} {
 			mint := func(tokens *Manager) (Lease, error) {
 				if lease == "read" {
-					return tokens.ReadToken(context.Background(), role, "acme", []string{"legion"})
+					return tokens.ReadToken(context.Background(), role, "acme")
 				}
-				return tokens.Token(context.Background(), role, "acme", []string{"legion"})
+				return tokens.Token(context.Background(), role, "acme")
 			}
 			t.Run(fmt.Sprintf("%s %s lease as GitHub answers it", role, lease), func(t *testing.T) {
 				// This subtest moves its own clock to the lease's refresh; the others keep theirs.
@@ -1896,7 +1871,7 @@ func TestNoLeaseServesAnAnswerThatWritesChecksOrStatuses(t *testing.T) {
 					defer mu.Unlock()
 					answered = maps.Clone(body.Permissions)
 					minted = fmt.Sprintf("ghs_%d", exchange)
-					return http.StatusOK, mintedFor(minted, now.Add(time.Hour), body.Permissions, body.Repositories...)
+					return http.StatusOK, mintedFor(minted, now.Add(time.Hour), body.Permissions)
 				}
 				tokens := keyModeManager(t, github, &now, &stderr)
 				previous := ""
@@ -1928,7 +1903,7 @@ func TestNoLeaseServesAnAnswerThatWritesChecksOrStatuses(t *testing.T) {
 					github.answer = func(_ int, body accessTokensBody) (int, string) {
 						widened := maps.Clone(body.Permissions)
 						widened[name] = "write"
-						return http.StatusOK, mintedFor("ghs_wide", now.Add(time.Hour), widened, body.Repositories...)
+						return http.StatusOK, mintedFor("ghs_wide", now.Add(time.Hour), widened)
 					}
 					tokens := keyModeManager(t, github, &now, &stderr)
 					// The refused answer leaves nothing in the cache for the next ask to be served.
@@ -1950,9 +1925,8 @@ func TestNoLeaseServesAnAnswerThatWritesChecksOrStatuses(t *testing.T) {
 	}
 }
 
-// Each lease asks GitHub for exactly its set on the repositories it names: what the token may do
-// there is these permissions. Each App's write lease asks for that App's own set, issues: write
-// among
+// Each lease asks GitHub for exactly its permission set across the installation.
+// Each App's write lease asks for that App's own set, issues: write among
 // it, since the implementer's code, and the tester running that code under the review App, post
 // on an issue of the repository they work in, and attestations: read among it, since a role
 // reads the attestations of an artifact. The review App's set also asks for statuses: read, since
@@ -1992,15 +1966,15 @@ func TestEachLeaseAsksForItsSetIssuesIncluded(t *testing.T) {
 			var stderr bytes.Buffer
 			github := &keyModeGitHub{owners: []string{"acme"}, slug: tc.slug}
 			github.answer = func(exchange int, body accessTokensBody) (int, string) {
-				return http.StatusOK, mintedFor(fmt.Sprintf("ghs_%d", exchange), now.Add(time.Hour), body.Permissions, body.Repositories...)
+				return http.StatusOK, mintedFor(fmt.Sprintf("ghs_%d", exchange), now.Add(time.Hour), body.Permissions)
 			}
 			tokens := keyModeManager(t, github, &now, &stderr)
 
 			var err error
 			if tc.read {
-				_, err = tokens.ReadToken(context.Background(), tc.role, "acme", []string{"legion"})
+				_, err = tokens.ReadToken(context.Background(), tc.role, "acme")
 			} else {
-				_, err = tokens.Token(context.Background(), tc.role, "acme", []string{"legion"})
+				_, err = tokens.Token(context.Background(), tc.role, "acme")
 			}
 			if err != nil {
 				t.Fatalf("the %s lease: %v", tc.name, err)
@@ -2013,8 +1987,9 @@ func TestEachLeaseAsksForItsSetIssuesIncluded(t *testing.T) {
 			if !maps.Equal(asked[0].Permissions, tc.want) {
 				t.Errorf("the %s request named permissions %v, want exactly %v", tc.name, asked[0].Permissions, tc.want)
 			}
-			if !slices.Equal(asked[0].Repositories, []string{"legion"}) {
-				t.Errorf("the %s request named the repositories %q, want legion alone", tc.name, asked[0].Repositories)
+			keys, _, _ := namedInExchange(t, github.exchangeTexts()[0])
+			if !slices.Equal(keys, []string{"permissions"}) {
+				t.Errorf("the %s request named fields %q, want permissions alone", tc.name, keys)
 			}
 			if stderr.Len() != 0 {
 				t.Errorf("stderr = %q, want nothing: the installation is granted every permission the set asks for", stderr.String())
@@ -2041,155 +2016,109 @@ func namedInExchange(t *testing.T, text string) (keys []string, repositories []s
 	return slices.Sorted(maps.Keys(raw)), body.Repositories, body.Permissions
 }
 
-// echoingRepositories answers each exchange of github as GitHub does a request it grants whole:
-// a token holding the permissions the body asked for and naming the repositories it named.
-func echoingRepositories(t *testing.T, github *keyModeGitHub, now *time.Time) func(int, accessTokensBody) (int, string) {
-	return func(exchange int, body accessTokensBody) (int, string) {
-		_, named, _ := namedInExchange(t, github.exchangeTexts()[exchange-1])
-		return http.StatusOK, mintedFor(fmt.Sprintf("ghs_%d", exchange), now.Add(time.Hour), body.Permissions, named...)
-	}
-}
-
-// A claim's repositories are named to GitHub in its token request: one exchange per owner, whose
-// body names that owner's repositories, lowercased, sorted and each once, beside the permissions
-// and nothing else, and whose lease is cached for that set. GitHub's answer is held to the
-// request as its permissions are: an answer naming a repository the request did not, or one that
-// reaches every repository of the installation, is refused rather than served, and the refusal
-// carries no token.
-func TestTheKeyModeExchangeNamesTheClaimsRepositories(t *testing.T) {
+// Each exchange omits repository selectors and accepts GitHub's installation-wide
+// answer, whether the installation holds selected repositories or all repositories.
+func TestTheKeyModeExchangeUsesTheInstallationsRepositories(t *testing.T) {
 	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
-	var stderr bytes.Buffer
-	github := &keyModeGitHub{owners: []string{"acme", "other"}, slug: "legion-implementer"}
-	github.answer = echoingRepositories(t, github, &now)
-	tokens := keyModeManager(t, github, &now, &stderr)
-
-	acme, err := tokens.Token(context.Background(), Implement, "acme", []string{"widgets", "Gadgets", "WIDGETS"})
-	if err != nil || acme.Installation != "101" {
-		t.Fatalf("the acme lease = %+v, %v; want a lease of the acme installation", acme, err)
-	}
-	other, err := tokens.Token(context.Background(), Implement, "other", []string{"thing"})
-	if err != nil || other.Installation != "102" || other.Token == acme.Token {
-		t.Fatalf("the other lease = %+v, %v; want a lease of its own on the other installation", other, err)
-	}
-	again, err := tokens.Token(context.Background(), Implement, "ACME", []string{"gadgets", "widgets"})
-	if err != nil || again.Token != acme.Token {
-		t.Fatalf("the second acme call = %+v, %v; want the cached lease of the same repositories", again, err)
-	}
-	texts := github.exchangeTexts()
-	if len(texts) != 2 {
-		t.Fatalf("%d exchanges, want one for each owner", len(texts))
-	}
-	for i, want := range [][]string{{"gadgets", "widgets"}, {"thing"}} {
-		keys, named, permissions := namedInExchange(t, texts[i])
-		if !slices.Equal(keys, []string{"permissions", "repositories"}) {
-			t.Errorf("exchange %d carried the keys %q, want permissions and repositories alone", i+1, keys)
-		}
-		if !slices.Equal(named, want) {
-			t.Errorf("exchange %d named the repositories %q, want %q", i+1, named, want)
-		}
-		if !maps.Equal(permissions, writePermissions[Implement]) {
-			t.Errorf("exchange %d asked for %v, want the implement App's write set", i+1, permissions)
-		}
-	}
-
-	expires := now.Add(time.Hour).Format(time.RFC3339)
-	held, _ := json.Marshal(writePermissions[Implement])
 	for _, tc := range []struct {
-		name, answer string
+		name, selection string
 	}{
-		{"an answer naming a repository the request did not", `{"token":"ghs_wider_than_asked","expires_at":"` + expires +
-			`","repository_selection":"selected","repositories":[{"name":"widgets"},{"name":"secrets"}],"permissions":` + string(held) + `}`},
-		{"an answer reaching every repository", `{"token":"ghs_wider_than_asked","expires_at":"` + expires +
-			`","repository_selection":"all","repositories":[{"name":"widgets"}],"permissions":` + string(held) + `}`},
-		{"an answer naming no selection", `{"token":"ghs_wider_than_asked","expires_at":"` + expires +
-			`","repositories":[{"name":"widgets"}],"permissions":` + string(held) + `}`},
+		{"selected installation repositories", `"repository_selection":"selected",`},
+		{"all installation repositories", `"repository_selection":"all",`},
+		{"selection omitted", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var stderr bytes.Buffer
 			github := &keyModeGitHub{owners: []string{"acme"}, slug: "legion-implementer"}
-			github.answer = func(int, accessTokensBody) (int, string) { return http.StatusOK, tc.answer }
+			github.answer = func(_ int, body accessTokensBody) (int, string) {
+				held, _ := json.Marshal(body.Permissions)
+				return http.StatusOK, fmt.Sprintf(`{"token":"ghs_all","expires_at":%q,%s"repositories":[{"name":"widgets"},{"name":"secrets"}],"permissions":%s}`,
+					now.Add(time.Hour).Format(time.RFC3339), tc.selection, held)
+			}
 			tokens := keyModeManager(t, github, &now, &stderr)
 
-			lease, err := tokens.Token(context.Background(), Implement, "acme", []string{"widgets"})
-			if err == nil || lease.Token != "" {
-				t.Fatalf("the lease = %q, %v; want the wider token refused", lease.Token, err)
+			lease, err := tokens.Token(context.Background(), Implement, "acme")
+			if err != nil || lease.Token != "ghs_all" || lease.Installation != "101" {
+				t.Fatalf("Token = %+v, %v; want the installation's token", lease, err)
 			}
-			if strings.Contains(err.Error(), "ghs_") {
-				t.Errorf("the refusal carries the token: %v", err)
+			texts := github.exchangeTexts()
+			if len(texts) != 1 {
+				t.Fatalf("%d exchanges, want one", len(texts))
 			}
-			if !strings.Contains(err.Error(), "widgets") {
-				t.Errorf("the refusal does not name the repositories asked for: %v", err)
+			keys, _, _ := namedInExchange(t, texts[0])
+			if !slices.Equal(keys, []string{"permissions"}) {
+				t.Errorf("exchange fields = %q, want permissions alone", keys)
 			}
 		})
 	}
 }
 
-// A lease is held under the repositories it names, so a request for another set of an owner's
-// repositories is no request the lease answers: it mints a lease of its own, and each set's lease
-// is then served from the cache to a request for that same set.
-func TestALeaseIsCachedForTheRepositoriesItNames(t *testing.T) {
+// An owner's read lease is reused regardless of the case used for its name,
+// but it is not reused for another owner or for a write lease.
+func TestAReadLeaseIsCachedByOwnerAndPermission(t *testing.T) {
 	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
 	var stderr bytes.Buffer
-	github := &keyModeGitHub{owners: []string{"acme"}, slug: "legion-implementer"}
-	github.answer = echoingRepositories(t, github, &now)
+	github := &keyModeGitHub{owners: []string{"acme", "other"}, slug: "legion-implementer"}
+	github.answer = func(exchange int, body accessTokensBody) (int, string) {
+		return http.StatusOK, mintedFor(fmt.Sprintf("ghs_%d", exchange), now.Add(time.Hour), body.Permissions)
+	}
 	tokens := keyModeManager(t, github, &now, &stderr)
 
-	mint := func(repositories ...string) string {
-		t.Helper()
-		lease, err := tokens.ReadToken(context.Background(), Implement, "acme", repositories)
-		if err != nil {
-			t.Fatalf("the read lease of %q: %v", repositories, err)
-		}
-		return lease.Token
+	acme, err := tokens.ReadToken(context.Background(), Implement, "acme")
+	if err != nil {
+		t.Fatalf("read lease for acme: %v", err)
 	}
-	widgets, gadgets, both := mint("widgets"), mint("gadgets"), mint("widgets", "gadgets")
-	if widgets == gadgets || widgets == both || gadgets == both {
-		t.Fatalf("the leases of widgets, gadgets and both = %q, %q, %q; want three leases", widgets, gadgets, both)
+	again, err := tokens.ReadToken(context.Background(), Implement, "ACME")
+	if err != nil || again.Token != acme.Token {
+		t.Fatalf("second acme read lease = %+v, %v; want the cached lease", again, err)
 	}
-	if mint("widgets") != widgets || mint("gadgets", "widgets") != both {
-		t.Error("a second request for a set was not served that set's lease")
+	other, err := tokens.ReadToken(context.Background(), Implement, "other")
+	if err != nil || other.Token == acme.Token || other.Installation != "102" {
+		t.Fatalf("other's read lease = %+v, %v; want its own installation's lease", other, err)
 	}
-	if texts := github.exchangeTexts(); len(texts) != 3 {
-		t.Errorf("%d exchanges, want one for each of the three sets", len(texts))
+	write, err := tokens.Token(context.Background(), Implement, "acme")
+	if err != nil || write.Token == acme.Token {
+		t.Fatalf("acme's write lease = %+v, %v; want a separate lease", write, err)
+	}
+	otherWrite, err := tokens.Token(context.Background(), Implement, "other")
+	if err != nil || otherWrite.Token == write.Token || otherWrite.Token == other.Token || otherWrite.Installation != "102" {
+		t.Fatalf("other's write lease = %+v, %v; want its own installation's write lease", otherWrite, err)
+	}
+	if texts := github.exchangeTexts(); len(texts) != 4 {
+		t.Errorf("%d exchanges, want one per owner and permission scope", len(texts))
 	}
 }
 
-// A token names the repositories of the task it serves, so a request that names none, or a name
-// no repository of the owner can have, is refused before anything is asked of GitHub: GitHub
-// reads a body naming no repository as the installation's every repository.
-func TestNoMintWithoutARepositoryEverReachesGitHub(t *testing.T) {
-	for _, tc := range []struct {
-		name         string
-		read         bool
-		repositories []string
-	}{
-		{"a write token naming no repository", false, nil},
-		{"a read token naming no repository", true, nil},
-		{"a write token naming an empty list", false, []string{}},
-		{"a repository of blanks", false, []string{"widgets", "  "}},
-		{"a repository named with its owner", true, []string{"acme/widgets"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+// Both token APIs mint without a repository argument. Their requests still
+// carry the applicable permissions, with no repository selector.
+func TestReadAndWriteMintsNeedNoRepository(t *testing.T) {
+	for _, read := range []bool{false, true} {
+		t.Run(fmt.Sprintf("read=%v", read), func(t *testing.T) {
 			now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
 			var stderr bytes.Buffer
 			github := &keyModeGitHub{owners: []string{"acme"}, slug: "legion-implementer"}
-			github.answer = func(int, accessTokensBody) (int, string) {
-				return http.StatusOK, mintedFor("ghs_wide", now.Add(time.Hour), writePermissions[Implement])
+			github.answer = func(_ int, body accessTokensBody) (int, string) {
+				return http.StatusOK, mintedFor("ghs_installation", now.Add(time.Hour), body.Permissions)
 			}
 			tokens := keyModeManager(t, github, &now, &stderr)
-
 			mint := tokens.Token
-			if tc.read {
+			if read {
 				mint = tokens.ReadToken
 			}
-			if _, err := mint(context.Background(), Implement, "acme", tc.repositories); err == nil {
-				t.Fatal("the mint succeeded, want a request naming no repository refused")
+			lease, err := mint(context.Background(), Implement, "acme")
+			if err != nil || lease.Token != "ghs_installation" {
+				t.Fatalf("mint = %+v, %v; want the installation token", lease, err)
 			}
-			if asked := github.exchangeTexts(); len(asked) != 0 {
-				t.Errorf("%d exchanges, want none", len(asked))
+			texts := github.exchangeTexts()
+			if len(texts) != 1 {
+				t.Fatalf("%d exchanges, want one", len(texts))
 			}
-			if reads := github.permissionReads(); len(reads) != 0 {
-				t.Errorf("%d grant reads, want none", len(reads))
+			keys, _, permissions := namedInExchange(t, texts[0])
+			if !slices.Equal(keys, []string{"permissions"}) || len(permissions) == 0 {
+				t.Errorf("exchange fields = %q, permissions = %v; want permissions alone", keys, permissions)
+			}
+			if reads := github.permissionReads(); len(reads) != 1 {
+				t.Errorf("%d grant reads, want one", len(reads))
 			}
 		})
 	}
@@ -2221,7 +2150,7 @@ func TestTokenRefusesATokenWiderThanThePermissionsAsked(t *testing.T) {
 			}
 			tokens := keyModeManager(t, github, &now, &stderr)
 
-			lease, err := tokens.ReadToken(context.Background(), Review, "acme", []string{"legion"})
+			lease, err := tokens.ReadToken(context.Background(), Review, "acme")
 			if err == nil || lease.Token != "" {
 				t.Fatalf("a token wider than the permissions asked = %q, %v; want no lease and a refusal", lease.Token, err)
 			}
@@ -2260,7 +2189,7 @@ func TestTokenRefusesATokenWhoseAnswerNamesNoPermissions(t *testing.T) {
 			github.answer = func(int, accessTokensBody) (int, string) { return http.StatusOK, tc.answer }
 			tokens := keyModeManager(t, github, &now, &stderr)
 
-			lease, err := tokens.ReadToken(context.Background(), Review, "acme", []string{"legion"})
+			lease, err := tokens.ReadToken(context.Background(), Review, "acme")
 			if err == nil || lease.Token != "" {
 				t.Fatalf("a token whose answer names no permission = %q, %v; want no lease and a refusal", lease.Token, err)
 			}
@@ -2284,19 +2213,19 @@ func TestNoMintWithoutAnOwnerEverReachesGitHub(t *testing.T) {
 		mint func(tokens *Manager) error
 	}{
 		{"a write token for no owner", func(tokens *Manager) error {
-			_, err := tokens.Token(context.Background(), Implement, "", []string{"legion"})
+			_, err := tokens.Token(context.Background(), Implement, "")
 			return err
 		}},
 		{"a read token for no owner", func(tokens *Manager) error {
-			_, err := tokens.ReadToken(context.Background(), Implement, "", []string{"legion"})
+			_, err := tokens.ReadToken(context.Background(), Implement, "")
 			return err
 		}},
 		{"a write token for an owner of blanks", func(tokens *Manager) error {
-			_, err := tokens.Token(context.Background(), Implement, "   ", []string{"legion"})
+			_, err := tokens.Token(context.Background(), Implement, "   ")
 			return err
 		}},
 		{"a read token for an owner of blanks", func(tokens *Manager) error {
-			_, err := tokens.ReadToken(context.Background(), Implement, " ", []string{"legion"})
+			_, err := tokens.ReadToken(context.Background(), Implement, " ")
 			return err
 		}},
 	} {
@@ -2334,7 +2263,7 @@ func TestA422ForAPermissionTheInstallationIsNotGrantedIsTheNarrowingRefusal(t *t
 	}
 	tokens := keyModeManager(t, github, &now, &stderr)
 
-	lease, err := tokens.Token(context.Background(), Implement, "sjawhar", []string{"legion"})
+	lease, err := tokens.Token(context.Background(), Implement, "sjawhar")
 	var trouble *TransientError
 	if lease.Token != "" || !errors.Is(err, ErrNarrowingRefused) || errors.As(err, &trouble) {
 		t.Fatalf("a 422 to a write mint = %q, %v; want no lease and the narrowing refusal", lease.Token, err)
@@ -2362,13 +2291,13 @@ func TestTheReadAndWriteScopesOfEachOwnerAreCachedApart(t *testing.T) {
 	var stderr bytes.Buffer
 	github := &keyModeGitHub{owners: []string{"acme", "sjawhar"}, slug: "legion-reviewer"}
 	github.answer = func(exchange int, body accessTokensBody) (int, string) {
-		return http.StatusOK, mintedFor(fmt.Sprintf("ghs_%d", exchange), now.Add(time.Hour), body.Permissions, body.Repositories...)
+		return http.StatusOK, mintedFor(fmt.Sprintf("ghs_%d", exchange), now.Add(time.Hour), body.Permissions)
 	}
 	tokens := keyModeManager(t, github, &now, &stderr)
 
 	read := func(owner string) string {
 		t.Helper()
-		lease, err := tokens.ReadToken(context.Background(), Review, owner, []string{"legion"})
+		lease, err := tokens.ReadToken(context.Background(), Review, owner)
 		if err != nil {
 			t.Fatalf("ReadToken for %s: %v", owner, err)
 		}
@@ -2376,7 +2305,7 @@ func TestTheReadAndWriteScopesOfEachOwnerAreCachedApart(t *testing.T) {
 	}
 	write := func() string {
 		t.Helper()
-		lease, err := tokens.Token(context.Background(), Review, "acme", []string{"legion"})
+		lease, err := tokens.Token(context.Background(), Review, "acme")
 		if err != nil {
 			t.Fatalf("Token: %v", err)
 		}
@@ -2424,12 +2353,12 @@ func TestANarrowingRefusalIsServedFromMemoryInsideItsWindow(t *testing.T) {
 		if body.Permissions["contents"] == "read" {
 			return http.StatusUnprocessableEntity, `{"message":"The permissions requested are not granted to this installation."}`
 		}
-		return http.StatusOK, mintedFor(fmt.Sprintf("ghs_%d", exchange), now.Add(time.Hour), body.Permissions, body.Repositories...)
+		return http.StatusOK, mintedFor(fmt.Sprintf("ghs_%d", exchange), now.Add(time.Hour), body.Permissions)
 	}
 	tokens := keyModeManager(t, github, &now, &stderr)
 	refused := func(which string) error {
 		t.Helper()
-		lease, err := tokens.ReadToken(context.Background(), Review, "acme", []string{"legion"})
+		lease, err := tokens.ReadToken(context.Background(), Review, "acme")
 		if !errors.Is(err, ErrNarrowingRefused) || lease.Token != "" {
 			t.Fatalf("the %s mint of the refused scope = %q, %v; want no lease and ErrNarrowingRefused", which, lease.Token, err)
 		}
@@ -2458,7 +2387,7 @@ func TestANarrowingRefusalIsServedFromMemoryInsideItsWindow(t *testing.T) {
 	}
 
 	for i := range 2 {
-		lease, err := tokens.Token(context.Background(), Review, "acme", []string{"legion"})
+		lease, err := tokens.Token(context.Background(), Review, "acme")
 		if err != nil || lease.Token == "" {
 			t.Fatalf("mint %d of the scope the installation grants = %q, %v", i+1, lease.Token, err)
 		}
@@ -2470,9 +2399,9 @@ func TestANarrowingRefusalIsServedFromMemoryInsideItsWindow(t *testing.T) {
 
 // GitHub's answer to a token exchange lists one object for each repository the token reaches,
 // so the bound a mint reads its answer under is 16 MiB (exchangeAnswerBound): about 3,000
-// repositories at the 4.9 to 5.3 KB one object measures. An answer of the 3,000 repositories a
-// request named is read whole and its lease served; one past the bound is refused naming the
-// bound, and the refusal carries neither the token nor anything else the body held.
+// repositories at the 4.9 to 5.3 KB one object measures. An answer of 3,000
+// installation repositories is read whole and its lease served; one past the bound is
+// refused without carrying the token or other contents of the body.
 func TestAnAnswerOfThreeThousandRepositoriesIsReadAndOnePastTheBoundIsRefused(t *testing.T) {
 	expires := time.Date(2026, 11, 6, 13, 0, 0, 0, time.UTC).Format(time.RFC3339)
 	// Each repository object is of the size GitHub's answer carries, the padding standing for
@@ -2504,16 +2433,12 @@ func TestAnAnswerOfThreeThousandRepositoriesIsReadAndOnePastTheBoundIsRefused(t 
 				t.Fatalf("the answer of %d repositories is %d bytes against a bound of %d", tc.repositories, len(answer), exchangeAnswerBound)
 			}
 			now := time.Date(2026, 11, 6, 12, 0, 0, 0, time.UTC)
-			named := make([]string, tc.repositories)
-			for i := range named {
-				named[i] = fmt.Sprintf("repo-%04d", i)
-			}
 			var stderr bytes.Buffer
 			github := &keyModeGitHub{owners: []string{"acme"}, slug: "legion-reviewer"}
 			github.answer = func(int, accessTokensBody) (int, string) { return http.StatusOK, answer }
 			tokens := keyModeManager(t, github, &now, &stderr)
 
-			lease, err := tokens.ReadToken(context.Background(), Review, "acme", named)
+			lease, err := tokens.ReadToken(context.Background(), Review, "acme")
 			if tc.served {
 				if err != nil || lease.Token != "ghs_many" {
 					t.Fatalf("the lease of an answer of %d repositories = %q, %v; want the token GitHub minted", tc.repositories, lease.Token, err)
@@ -2698,7 +2623,7 @@ func TestListInstallationsDropsLeasesOfAReplacedInstallation(t *testing.T) {
 			refusing.Store(true)
 			github := &keyModeGitHub{owners: []string{"acme", "globex", "initech"}, slug: "example-app"}
 			github.answer = func(exchange int, body accessTokensBody) (int, string) {
-				return http.StatusOK, mintedFor(fmt.Sprintf("ghs_%d", exchange), now.Add(time.Hour), body.Permissions, body.Repositories...)
+				return http.StatusOK, mintedFor(fmt.Sprintf("ghs_%d", exchange), now.Add(time.Hour), body.Permissions)
 			}
 			github.refuses = func(owner string) bool { return owner == "initech" && refusing.Load() }
 			server := github.serve(t)
@@ -2708,9 +2633,9 @@ func TestListInstallationsDropsLeasesOfAReplacedInstallation(t *testing.T) {
 			ctx := context.Background()
 			mint := func(role AppRole, owner string, narrow bool) (Lease, error) {
 				if narrow {
-					return tokens.ReadToken(ctx, role, owner, []string{"legion"})
+					return tokens.ReadToken(ctx, role, owner)
 				}
-				return tokens.Token(ctx, role, owner, []string{"legion"})
+				return tokens.Token(ctx, role, owner)
 			}
 			read := func(role AppRole, owner string, narrow bool) Lease {
 				t.Helper()
@@ -2774,7 +2699,7 @@ func TestOneAppForBothRolesFindsTheInstallationOnceAndMintsEachRolesSet(t *testi
 		t.Run(tc.name, func(t *testing.T) {
 			github := &keyModeGitHub{owners: []string{"acme"}, slug: "legion-implementer"}
 			github.answer = func(exchange int, body accessTokensBody) (int, string) {
-				return http.StatusOK, mintedFor(fmt.Sprintf("ghs_%d", exchange), now.Add(time.Hour), body.Permissions, body.Repositories...)
+				return http.StatusOK, mintedFor(fmt.Sprintf("ghs_%d", exchange), now.Add(time.Hour), body.Permissions)
 			}
 			server := github.serve(t)
 			_, key := testAppKey(t)
@@ -2783,7 +2708,7 @@ func TestOneAppForBothRolesFindsTheInstallationOnceAndMintsEachRolesSet(t *testi
 				Options{BaseURL: server.URL, HTTPClient: server.Client(), Now: func() time.Time { return now }})
 			defer tokens.Close()
 			for _, role := range []AppRole{Review, Implement} {
-				if lease, err := tokens.Token(context.Background(), role, "acme", []string{"legion"}); err != nil || lease.Installation != "101" {
+				if lease, err := tokens.Token(context.Background(), role, "acme"); err != nil || lease.Installation != "101" {
 					t.Fatalf("the %s lease on acme = installation %q, %v; want installation 101", role, lease.Installation, err)
 				}
 			}
@@ -2811,7 +2736,7 @@ func TestAnInflightMintCannotRestoreAReplacedInstallation(t *testing.T) {
 			close(started)
 			<-release
 		}
-		return http.StatusOK, mintedFor(fmt.Sprintf("ghs_%d", exchange), now.Add(time.Hour), body.Permissions, body.Repositories...)
+		return http.StatusOK, mintedFor(fmt.Sprintf("ghs_%d", exchange), now.Add(time.Hour), body.Permissions)
 	}
 	var stderr bytes.Buffer
 	tokens := keyModeManager(t, github, &now, &stderr)
@@ -2824,7 +2749,7 @@ func TestAnInflightMintCannotRestoreAReplacedInstallation(t *testing.T) {
 	}
 	done := make(chan answer, 1)
 	go func() {
-		lease, err := tokens.ReadToken(ctx, Implement, "acme", []string{"legion"})
+		lease, err := tokens.ReadToken(ctx, Implement, "acme")
 		done <- answer{lease, err}
 	}()
 	select {

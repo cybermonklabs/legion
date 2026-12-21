@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -45,7 +46,7 @@ var meaningVectorPartitionPolicies = []struct{ name, clauses string }{
 // The default partition keeps a project's rows until the attach transaction moves them.
 func (s *Store) EnsureMeaningVectorPartitions(ctx context.Context) error {
 	if err := s.attachMissingMeaningVectorPartitions(ctx, func(key string, err error) error {
-		if isLockNotAvailable(err) {
+		if ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 			slog.Info("dispatch: meaning vector partition attach timed out", "project", key, "error", err)
 		} else {
 			slog.Error("dispatch: meaning vector partition attach failed", "project", key, "error", err)
@@ -171,7 +172,7 @@ func (s *Store) secureMeaningVectorPartitions(ctx context.Context) error {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if isLockNotAvailable(err) {
+			if ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 				slog.Info("dispatch: meaning vector partition row security timed out", "partition", table, "error", err)
 			} else {
 				slog.Error("dispatch: meaning vector partition row security failed", "partition", table, "error", err)

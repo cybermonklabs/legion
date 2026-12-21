@@ -119,11 +119,17 @@ type openAPIEmitter struct {
 	// and the /api/v1 document states none of these.
 	version   apiVersion
 	reflector *openapi31.Reflector
-	// schemas is the schema of each Go type already reflected. Reflect builds a fresh context
-	// and walks the whole reachable type graph every call, and the routes reflect one type
-	// over and over: errorBody once per route. A returned map is read, wrapped or marshalled
-	// by its callers and never written, so one value serves every caller of its type.
+	// schemas is the schema of each Go type already reflected. The routes reflect one type over
+	// and over: errorBody once per route. A returned map is read, wrapped or marshalled by its
+	// callers and never written, so one value serves every caller of its type.
 	schemas map[reflect.Type]map[string]any
+	// declared is each schema name define has declared, and declaredAs the name of each Go type
+	// it declared one for, the type behind its pointers. Reflect builds a fresh context for every
+	// root and walks all the root reaches, though an earlier root has declared most of it: errorBody,
+	// model.Actor and every shared answer. So a later reflection refers to what is declared rather
+	// than walking it again (referDeclared), and nothing is declared twice.
+	declared   map[string]bool
+	declaredAs map[reflect.Type]string
 	// schemaOwners is the Go type each schema name was taken by, which is how a second type
 	// wanting one name is caught: jsonschema-go would otherwise resolve the clash by suffixing
 	// the second name, and a TypeScript consumer would import a type called `IssueSummaryType2`.
@@ -157,11 +163,14 @@ func newOpenAPIEmitter(version apiVersion, routes []apiRoute) (*openAPIEmitter, 
 		rawFieldsSeen: map[rawFieldKeyOf]bool{},
 		requestBodies: bodies,
 		schemas:       map[reflect.Type]map[string]any{},
+		declared:      map[string]bool{},
+		declaredAs:    map[reflect.Type]string{},
 		writeAnswers:  map[string]bool{},
 	}
 	emitter.reflector.DefaultOptions = append(emitter.reflector.DefaultOptions,
 		jsonschema.InterceptDefName(emitter.defName),
 		jsonschema.InterceptProp(emitter.interceptProp),
+		jsonschema.InterceptSchema(emitter.referDeclared),
 	)
 	if version == apiV2 {
 		emitter.reflector.DefaultOptions = append(emitter.reflector.DefaultOptions,
@@ -794,26 +803,53 @@ func (e *openAPIEmitter) schema(value any) (map[string]any, error) {
 	return simple, nil
 }
 
-// define declares one schema the reflection named.
+// define declares one schema the reflection named, once: referDeclared keeps a later reflection
+// from walking a declared type again, and the declaration a type that writes its own schema
+// (jsonschema.RawExposer) makes at each reflection that reaches it is the same one. So the
+// first declaration stands, with the write_recipients member recipientAnswer adds to it in place.
 func (e *openAPIEmitter) define(name string, schema jsonschema.Schema) {
+	if e.declared[name] {
+		return
+	}
 	simple, err := schema.ToSchemaOrBool().ToSimpleMap()
 	if err != nil {
 		e.fail("render schema %s: %v", name, err)
 		return
 	}
-	components := e.reflector.SpecEns().ComponentsEns()
-	// Reflecting another root can redeclare a shared write-answer component.
-	if properties, ok := simple["properties"].(map[string]any); ok {
-		if previous, ok := components.Schemas[name]["properties"].(map[string]any); ok {
-			if recipients, present := previous["write_recipients"]; present {
-				properties["write_recipients"] = recipients
-			}
-		}
+	e.declared[name] = true
+	if schema.ReflectType != nil {
+		e.declaredAs[openAPIIndirect(schema.ReflectType)] = name
 	}
 	if name == openAPISchemaName(reflect.TypeFor[model.WriteRecipients]()) {
 		simple["description"] = writeRecipientAnswerDescription
 	}
-	components.WithSchemasItem(name, simple)
+	e.reflector.SpecEns().ComponentsEns().WithSchemasItem(name, simple)
+}
+
+// referDeclared answers, in place of the walk of a value whose Go type define has declared, the
+// reference to that declaration: the bare reference (jsonschema.Ref.Schema) the reflector answers
+// for a type it reaches a second time within one reflection, with nothing walked or declared
+// again. Only a reflection that collects its definitions (schema) refers to them; one that inlines
+// every schema (queryParameters) walks each value as it did.
+func (e *openAPIEmitter) referDeclared(params jsonschema.InterceptSchemaParams) (bool, error) {
+	rc := params.Context
+	if params.Processed || !params.Value.IsValid() || rc.InlineRefs || rc.CollectDefinitions == nil {
+		return false, nil
+	}
+	name, declared := e.declaredAs[openAPIIndirect(params.Value.Type())]
+	if !declared {
+		return false, nil
+	}
+	*params.Schema = jsonschema.Ref{Path: rc.DefinitionsPrefix, Name: name}.Schema()
+	return true, nil
+}
+
+// openAPIIndirect is the Go type behind t's pointers, the type the reflector names (refl.DeepIndirect).
+func openAPIIndirect(t reflect.Type) reflect.Type {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	return t
 }
 
 // operation builds one row's operation: what it is called, what it says of itself, what it takes
@@ -1000,6 +1036,9 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 		}
 		if route.Read.Writes == readWritesNothing && route.Read.AsOf == asOfNoHistory {
 			codes = append(codes, apicode.AsOfTokenNotServed)
+		}
+		if !delegationAdmits(route) || route.Delegation != "" {
+			codes = append(codes, apicode.DelegationOnlyToken)
 		}
 	}
 	if route.CreatesCredential || len(route.CreatesCredentialStates) > 0 {
@@ -1699,8 +1738,8 @@ func (e *openAPIEmitter) responses(route apiRoute, shape routeShape) (*openapi31
 	// writes plain refusals at the same status as its rich one (an issue PATCH's 409
 	// ISSUE_CHANGED beside its 409 FOREIGN_CHILD_OPEN, a create's 409 PARENT_INPUT beside its 409
 	// POSSIBLE_DUPLICATE). So each such status holds errorBody beside its rich bodies. The zero
-	// value names the type alone: only writeVersionedError builds an errorBody
-	// (TestNoSourceMakesACodeOrAnErrorBodyOutsideItsWriters).
+	// value names the type alone: only writeVersionedError builds an errorBody (the code-rule
+	// analyzer errorbody).
 	var plainBody errorBody
 	plain, err := e.schema(plainBody)
 	if err != nil {

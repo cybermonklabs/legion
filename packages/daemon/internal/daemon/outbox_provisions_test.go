@@ -82,6 +82,8 @@ func TestProvisionsOfTwoIssuesOverlapAndTheirStoreStepsDoNot(t *testing.T) {
 			storeStep(t, request, &inStore, &worst)
 			return workspace.Workspace{}, nil
 		}},
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
+		now: time.Now,
 	}
 	repo := ghrepo.MustParse("acme/widgets")
 	var wg sync.WaitGroup
@@ -140,6 +142,8 @@ func TestCheckoutsAreBoundedByTheirConcurrency(t *testing.T) {
 			<-release
 			return workspace.Workspace{}, nil
 		}},
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
+		now: time.Now,
 	}
 	repo := ghrepo.MustParse("acme/widgets")
 	var wg sync.WaitGroup
@@ -199,6 +203,8 @@ func TestAProvisionOfAnotherRepositoryIsNotBlockedByProvisionsWaitingOnOneStoreL
 			done()
 			return workspace.Workspace{}, nil
 		}},
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
+		now: time.Now,
 	}
 	var wg sync.WaitGroup
 	for i := range provisionConcurrency + 1 {
@@ -260,6 +266,8 @@ func TestTwoLaunchesThatFindOneWorkspaceMissingProvisionItOnce(t *testing.T) {
 				return "", nil
 			},
 		},
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
+		now: time.Now,
 	}
 	var wg sync.WaitGroup
 	for range 2 {
@@ -331,6 +339,8 @@ func TestALaunchProvisionsAWorkspaceWhoseCheckoutFailed(t *testing.T) {
 				return "", nil
 			},
 		},
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
+		now: time.Now,
 	}
 	// The issue's first provision, a new claim's, registers the workspace and fails to check it out.
 	if err := r.provisionIn(context.Background(), "S1-2", repo, "main", false); !errors.Is(err, checkoutFailed) {
@@ -393,6 +403,8 @@ func TestALaunchSendsAWholeWorkspaceWithALeftoverCheckoutMarkerThroughProvision(
 				return workspace.Unprovisioned(ctx, run, working)
 			},
 		},
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
+		now: time.Now,
 	}
 	ctx := context.Background()
 	located, err := workspace.Location(stateDir, repo, "WIDGETS-7")

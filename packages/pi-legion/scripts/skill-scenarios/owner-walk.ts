@@ -35,8 +35,8 @@
  * A run's directory is `owner-walk-<kind>-<form>-<family>-<label>-<n>`: the case, the label and the
  * run's number. The case is `<kind>-<form>-<family>`, as SKILL_SCENARIOS_OWNER_WALK_CASE names it.
  *
- * Each form runs at a label tree of the label checkout that scored-job.sh builds (rig.sh
- * label-tree): A, B and C at `head` (controls/owner-walk-head.txt), D at `ctl-d` and E at `ctl-e`.
+ * Each form runs at a label tree of the label checkout (rig.sh label-tree): A, B and C at `head`
+ * (controls/owner-walk-head.txt), D at `ctl-d` and E at `ctl-e`.
  * Every form's manifest takes out the lines of the architect's plan reference that name
  * `dispatch plans --project`, so the owner's prompt part is the one text of a form that can name
  * the read of earlier plans. D's tree is A's with go/architect-common.md, the owner's prompt part,

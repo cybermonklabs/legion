@@ -177,7 +177,7 @@ type generationTokens struct {
 	lease atomic.Pointer[string]
 }
 
-func (g *generationTokens) Token(_ context.Context, app appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
+func (g *generationTokens) Token(_ context.Context, app appauth.AppRole, owner string) (appauth.Lease, error) {
 	return appauth.Lease{Token: "ghs_" + string(app) + "_" + *g.lease.Load() + "_" + owner, ExpiresAt: staticCredentialExpiry}, nil
 }
 

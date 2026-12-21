@@ -352,6 +352,8 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"component_depends":          {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by project_key (main), held by FK to components (project_key, id) (main)", "", "project_key", nil},
 	"component_facts":            {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by project_key (main), held by its FK to projects, where main has one", "", "project_key", nil},
 	"components":                 {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by project_key (main), held by its FK to projects, where main has one", "", "project_key", nil},
+	"core_outage_effects":         {RowSecurityProject, "the outage route records which effects it applied for a project; flip slice 2 keys it by project, which is part of its FK to core_outage_items", "", "project", nil},
+	"core_outage_items":           {RowSecurityProject, "the outage route maps a project's outage item to its issue; flip slice 2 keys it by project", "", "project", nil},
 	"going_requests":             {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 10 keys it by project (main), plus new owner, parties for '', held by check (project = '') = (owner is not null)", "going_requests", "project, author", nil},
 	"issue_component_members":    {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by project_key (main), held by new FK (issue_key, project_key) to issues (key, project_key)", "", "project_key", nil},
 	"issue_facts":                {RowSecurityProject, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by project_key (main), held by its FK to projects, where main has one", "", "project_key", nil},
@@ -386,6 +388,7 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"check_state_serials":        {RowSecurityIssue, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by new project_key, not null, held by FK (issue_key, project_key) to issues (key, project_key)", "", "issue_key", nil},
 	"check_state_sets":           {RowSecurityIssue, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by new project_key, not null, held by FK (issue_key, project_key) to issues (key, project_key)", "", "issue_key", nil},
 	"check_states":               {RowSecurityIssue, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by new project_key, not null, held by FK (issue_key, project_key) to issues (key, project_key)", "", "issue_key", nil},
+	"design_gate_changes":         {RowSecurityIssue, "the design-gate journal records changes to an issue; flip slice 2 keys it by the project of issue, which has an FK to issues", "", "issue", nil},
 	"design_gate_publications":   {RowSecurityIssue, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by new project_key, not null, held by FK (issue, project_key) to issues (key, project_key)", "", "issue", nil},
 	"design_gates":               {RowSecurityIssue, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by new project_key, not null, held by FK (issue, project_key) to issues (key, project_key)", "", "issue", nil},
 	"embedding_issue_sources":    {RowSecurityIssue, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by new project_key, not null, held by trigger alone: main has no FK, so the row may outlive its issue", "", "key", nil},
@@ -403,7 +406,8 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"write_suggestions":          {RowSecurityIssue, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by new project_key, not null; target_project_key, held by trigger (three kinds of source, any kind of target); the reader sees both", "write_suggestions", "source_ask_id, source_issue_key, source_artifact_id", nil},
 
 	// L: two issues.
-	"issue_links": {RowSecurityTwoIssues, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by new project_key, target_project_key, not null, held by two FKs to issues (key, project_key); the reader sees both", "", "issue_key, target_key", nil},
+	"issue_links":                {RowSecurityTwoIssues, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 2 keys it by new project_key, target_project_key, not null, held by two FKs to issues (key, project_key); the reader sees both", "", "issue_key, target_key", nil},
+	"merge_window_stack_lending": {RowSecurityTwoIssues, "a rank loan is readable only where the caller sees both the lower issue and the lender issue; flip slice 2 keys both issues through their respective projects", "", "lower_issue, lender_issue", nil},
 
 	// O: an issue or a document.
 	"asks":                     {RowSecurityIssueOrDocument, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 5 keys it by project_key, owner, parties, held by trigger (two kinds of parent); check num_nonnulls(project_key, owner) = 1", "", "issue_key, artifact_id", nil},
@@ -563,6 +567,8 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"merge_bot_stagings":             {RowSecurityRepositories, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 8 keys it by new project_key or owner, held by trigger; re-keyed when the repository's owner changes (slice 8's route)", "", "repo", nil},
 	"merge_bot_tells":                {RowSecurityRepositories, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 8 keys it by new project_key or owner; target_project_key, held by trigger, re-derived with its pull request", "", "repo", nil},
 	"merge_bot_tree_checks":          {RowSecurityRepositories, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 8 keys it by new project_key or owner; target_project_key, held by trigger", "", "repo", nil},
+	"merge_window_code_owners":       {RowSecurityRepositories, "the repository's CODEOWNERS text used to evaluate required reviews; flip slice 8 keys it by the repository's owner", "", "repo", nil},
+	"merge_window_events":            {RowSecurityRepositories, "the decisions route reads the repository's journal, which names pull requests and repository-wide pushes; flip slice 8 keys it by repository and by the linked issue where it names a pull request", "", "repo", nil},
 	"merge_window_merge_groups":      {RowSecurityRepositories, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 8 keys it by new project_key or owner, held by trigger; re-keyed when the repository's owner changes (slice 8's route)", "", "repo", nil},
 	"merge_window_queues":            {RowSecurityRepositories, "slice 1a's policies admit every row (the class wrapper is select true); slice rm3 drops the table", "", "repo", nil},
 	"merge_window_repositories":      {RowSecurityRepositories, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 8 keys it by new project_key or owner, held by trigger; re-keyed when the repository's owner changes (slice 8's route)", "", "repo", nil},
@@ -574,6 +580,7 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"pull_request_reviews":           {RowSecurityRepositories, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 8 keys it by new project_key or owner; target_project_key, held by trigger, re-derived with its pull request", "", "repo", nil},
 	"pull_request_window_checks":     {RowSecurityRepositories, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 8 keys it by new project_key or owner; target_project_key, held by trigger, re-derived with its pull request", "", "repo", nil},
 	"pull_request_window_facts":      {RowSecurityRepositories, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 8 keys it by new project_key or owner; target_project_key, held by trigger, re-derived with its pull request", "", "repo", nil},
+	"pull_request_window_files":      {RowSecurityRepositories, "the changed paths of a pull request used to evaluate its required reviews; flip slice 8 keys it by repository and the pull request's linked issue", "", "repo", nil},
 
 	// SR: search records.
 	"search_records": {RowSecuritySearchRecords, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 10 keys it by new target_project_keys text[], projects_truncated boolean, owner, parties, caller_project, held by trigger on insert; a record never changes; the policy is main's rule over these columns, judged when read, and the maker arm", "", "filters, caller_kind, caller_id", nil},
@@ -587,6 +594,10 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 
 	// W: withheld from the read login from slice 11; the request role reads them as it does on main.
 	"agent_tokens":                    {RowSecurityWithheld, "the projects a token is held to (projects text[]), private ones among them, so a row names project keys", "", "", nil},
+	"backlink_count_epochs":           {RowSecurityWithheld, "request reads use the epoch to validate cached backlink counts; it advances when a change invalidates counts across projects", "", "", nil},
+	"backlink_counts":                 {RowSecurityWithheld, "stored ask backlink counts and per-reader deltas; request reads use them to answer the ask's inbound count", "", "", nil},
+	"backlink_marks":                  {RowSecurityWithheld, "request writes mark changed counts by ask id, and count reads check those marks", "", "", nil},
+	"backlink_pending":                {RowSecurityWithheld, "count reads check pending marks, whose keys can name an item or document of any project", "", "", nil},
 	"block_grammar_owed":              {RowSecurityWithheld, "the id of the item a worker owes a grammar read of", "", "", nil},
 	"check_states_owed":               {RowSecurityWithheld, "the issue key a check-state read is owed for", "", "", nil},
 	"ci_reconcile_passes":             {RowSecurityWithheld, "a reconcile pass per repository, so a row names a repository", "", "", nil},
@@ -613,6 +624,7 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"issue_sessions_fill":             {RowSecurityWithheld, "the fill's cursor: the issue key it reached", "", "", nil},
 	"meaning_vectors_fill":            {RowSecurityWithheld, "the fill's cursor: an item's kind and id", "", "", nil},
 	"meaning_vectors_owner_repairs":   {RowSecurityWithheld, "the kind and owner id of the item whose meaning vectors a worker owes a repair of", "", "", nil},
+	"merge_window_dispatch_changes":   {RowSecurityWithheld, "request writes can enqueue a change through their event, design-gate or workflow trigger; the evaluator reads the issue keys and pull request identities from the queue", "", "", nil},
 	"priority_members_fill":           {RowSecurityWithheld, "the fill's cursor: the issue key it reached", "", "", nil},
 	"reference_excerpt_backoff":       {RowSecurityWithheld, "the id of the document whose excerpt read is backed off", "", "", nil},
 	"refs_decisions_forms_owed":       {RowSecurityWithheld, "the id of the item a worker owes a decision form of", "", "", nil},
@@ -640,6 +652,13 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"merge_window_passes":          {RowSecurityNoPrivilege, "holds the merge window evaluator's pass over each repository of every project (repo, the fingerprints of the inputs it completed and has pending, its retry), read and written only on the system pool by the evaluator (mergewindow.Run) and read by no request; dispatch_app holds no privilege on it once slice 10's revokes land, so no request can read a private project's repository through it", "", "", nil},
 	"merge_window_post_attempts":   {RowSecurityNoPrivilege, "holds the merge window evaluator's tries to post a check run, by installation, with the repository and head of every project's pull request each posted to, read and written only on the system pool by the evaluator (mergewindow.Run) and read by no request; dispatch_app holds no privilege on it or on its identity sequence once slice 10's revokes land, so no request can read a private project's repository or head through it", "", "", nil},
 	"merge_window_verdicts":        {RowSecurityNoPrivilege, "holds the merge-window check run Dispatch last posted to each head of every project's repositories (repo, head_sha, its conclusion and title), read and written only on the system pool by the merge window's evaluator (mergewindow.Run) and read by no request; dispatch_app holds no privilege on it once slice 10's revokes land, so no request can read a private project's repository or verdict through it", "", "", nil},
+
+	"merge_window_decision_inputs":    {RowSecurityNoPrivilege, "only the merge-window evaluator reads and writes each repository's last decided input fingerprint", "", "", nil},
+	"merge_window_decisions":          {RowSecurityNoPrivilege, "only the evaluator reads and writes this comparison state; the decisions route reads the journal instead", "", "", nil},
+	"merge_window_file_failures":      {RowSecurityNoPrivilege, "only the background reconcile reads and writes the scheduling record of a failed pull request file read", "", "", nil},
+	"merge_window_mergeable_attempts": {RowSecurityNoPrivilege, "only the background reconcile reads and writes retry scheduling for a pull request's mergeability", "", "", nil},
+	"merge_window_reconcile_attempts": {RowSecurityNoPrivilege, "only the background reconcile reads and writes its per-repository rotation state", "", "", nil},
+
 	"priority_members_fields_fill": {RowSecurityNoPrivilege, "the progress of the stored-fields boot fill, read and written only on the system pool by CursorFill and api's priorityMembersFieldsFilled; dispatch_app holds no privilege on it once slice 10's revokes land", "", "", nil},
 	"priority_members_order_fill":  {RowSecurityNoPrivilege, "the progress of the stored-order boot fill, read and written only on the system pool by CursorFill and api's priorityMembersOrderFilled; dispatch_app holds no privilege on it once slice 10's revokes land", "", "", nil},
 	"pull_request_closes":          {RowSecurityNoPrivilege, "holds the stale pull request close pass's attempts on the pull requests of every project's issues (repo, number, issue_key), read and written only on the system pool by the closer (prclose); dispatch_app holds no privilege on it once slice 10's revokes land, so no request can read a private project's issue or repository through it", "", "", nil},

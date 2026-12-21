@@ -33,11 +33,7 @@ func sessionSigningKey(boot bootConfig, dataDir string) (auth.SigningKeys, error
 		if boot.DevSignInSharedKey != "" {
 			return auth.SingleSigningKey(devSignInSharedSigningKey(boot.DevSignInSharedKey)), nil
 		}
-		key, err := auth.NewSigningKey()
-		if err != nil {
-			return auth.SigningKeys{}, err
-		}
-		return auth.SingleSigningKey(key), nil
+		return auth.SingleSigningKey(auth.NewSigningKey()), nil
 	}
 	if !boot.SigningKey.Empty() {
 		return boot.SigningKey, nil
@@ -80,13 +76,14 @@ func logServiceTokens(boot bootConfig) {
 // serviceTokenVerifier is the verifier of the projected service-account tokens each issuer of
 // boot's DISPATCH_OIDC_ISSUER issues to DISPATCH_OIDC_AUDIENCE, nil when boot configures none. It
 // reads nothing: each issuer is discovered in the background (oidc.VerifierSet.Run, which main
-// starts at boot) or by its first token, and until then such a token is answered 503.
-func serviceTokenVerifier(boot bootConfig) *oidc.VerifierSet {
+// starts at boot) or by its first token, and until then such a token is answered 503. A test of
+// its own issuer's answers passes its wait arm (oidc.WithWaitArm) in options; main passes none.
+func serviceTokenVerifier(boot bootConfig, options ...oidc.LazyOption) *oidc.VerifierSet {
 	if len(boot.OIDCIssuers) == 0 {
 		return nil
 	}
 	// A zero OIDCDiscoveryRetry, every deployment's, leaves discovery's waits as they are.
-	return oidc.NewVerifierSet(boot.OIDCIssuers, boot.OIDCAudience, oidcDiscoveryRetry(boot)...)
+	return oidc.NewVerifierSet(boot.OIDCIssuers, boot.OIDCAudience, append(oidcDiscoveryRetry(boot), options...)...)
 }
 
 // oidcDiscoveryRetry is the discovery options both of boot's issuers take: the one wait
@@ -125,6 +122,8 @@ func oidcDiscoveryRetry(boot bootConfig) []oidc.LazyOption {
 // person's approve grant and spends through its proxy, never released. It reaches the routes
 // whose declaration states ApproveOnly, their /api/v2 successors and the caller-introspection
 // routes; every other route answers it 403 APPROVE_ONLY_TOKEN before anything of the route runs.
+// It serves registered-session delegation too (Options.ServesDelegation), because the route,
+// body and target gates keep that credential to its subject's reads and project answer writes.
 //
 // A deployment with no broker gets nil: Dispatch then has no such credential kind, and a DPoP
 // presentation is refused as any non-bearer Authorization header has always been
@@ -143,13 +142,12 @@ func brokerTokenVerifier(boot bootConfig, database *store.Store, serverURL strin
 		// trusted here: the address the router resolved under DISPATCH_TRUSTED_PROXY_RANGES
 		// (auth.ForwardedAddress).
 		Address: auth.ForwardedAddress,
-		// The read class, the results list, the approve list and their gate are Dispatch's own
-		// (internal/dispatch/api). The gate admits all three token classes on caller-introspection
-		// routes. Elsewhere a read-only token reaches the reads of its class, a results token
-		// the routes its list names and an approve-only token the routes the approve list names.
+		// These opt-ins depend on Dispatch's route and body gates; a verifier without those
+		// gates must refuse the limited shapes whole.
 		ServesReadOnly:    true,
 		ServesResults:     true,
 		ServesApproveOnly: true,
+		ServesDelegation:  true,
 	})
 }
 
