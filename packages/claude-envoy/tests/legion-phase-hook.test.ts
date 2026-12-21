@@ -728,6 +728,32 @@ test("the Stop hook reports what this session is doing to the daemon", async () 
   }
 })
 
+test("an agent-named worker's Stop reports activity under its registered claim", async () => {
+  const claim = { ...implementer, claimToken: "legion-legion-legion-208-implementer-2" }
+  const requests: unknown[] = []
+  const { endpoint, close } = await harness({
+    record: recorded("active", 0),
+    claim,
+    env: { LEGION_PROJECT: undefined },
+    activity: (init) => {
+      requests.push(JSON.parse(String(init?.body)))
+      return new Response(null, { status: 204 })
+    },
+  })
+  try {
+    await endpoint.handle({ event: "Stop", lastAssistantMessage: "Pushed." })
+    expect(requests).toEqual([
+      expect.objectContaining({
+        claimToken: "legion-legion-legion-208-implementer-2",
+        sessionId: SESSION,
+        secret: implementer.secret,
+      }),
+    ])
+  } finally {
+    await close()
+  }
+})
+
 test("a Stop report for a retired claim writes no warning", async () => {
   const { endpoint, reports, lines, close } = await harness({
     record: recorded("active", 0),

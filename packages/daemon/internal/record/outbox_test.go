@@ -2266,8 +2266,7 @@ func TestMergeForwardHoldsTheRoleOfTheRunningStepAtStep(t *testing.T) {
 //     and pushing nothing more, because the role it was asked of may be merging in the workspace
 //     they share, and putting what it found on the Dispatch issue.
 //
-// The same words are asserted by internal/admit's and internal/daemon's
-// TestParentWaitsHoldsEveryPhaseStart.
+// The same words are asserted by internal/admit's TestParentWaitsHoldsEveryPhaseStart.
 func TestAPhaseEndedMessageIntoAwaitingChildrenGivesTheWaitsOwnWords(t *testing.T) {
 	const reason = "the admission pass stopped the %s's %s phase, while these Dispatch children of LEGION-208 were open: LEGION-209 (todo), LEGION-210 (backlog)"
 	tested, implemented := fmt.Sprintf(reason, "tester", "testing"), fmt.Sprintf(reason, "implementer", "implementing")

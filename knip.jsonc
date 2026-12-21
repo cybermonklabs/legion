@@ -247,12 +247,14 @@
     "packages/design": {
       "entry": [
         // checks/design-rules.ts imports each .ts file it finds in checks/rules.
-        "checks/rules/*.ts"
-      ],
-      // checks/design-rules.ts compiles a stylesheet with @tailwindcss/node, which resolves that
-      // sheet's `@import "tailwindcss"` from the sheet's package: checks/fixtures/app.css imports
-      // it, so this package's own install must hold it. No file names it in an import.
-      "ignoreDependencies": ["tailwindcss"]
+        "checks/rules/*.ts",
+        // The consumer page: consumer/index.html loads main.tsx, which loads each page of
+        // consumer/pages by import.meta.glob.
+        "consumer/main.tsx",
+        "consumer/pages/*.tsx",
+        // scripts/consumer-browser.sh names it as a Playwright reporter.
+        "scripts/row-lists.ts"
+      ]
     },
     "packages/proof-editor": {
       "entry": [

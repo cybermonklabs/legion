@@ -6868,7 +6868,7 @@ func (r *outbox) ensureReviewObjects(ctx context.Context, key string, repo ghrep
 		if r.tokens == nil {
 			return "", errors.New("supervise executor has no GitHub App token manager")
 		}
-		lease, err := r.tokens.ReadToken(ctx, appauth.Implement, served.Owner(), []string{served.Name()})
+		lease, err := r.tokens.ReadToken(ctx, appauth.Implement, served.Owner())
 		if err != nil {
 			return "", fmt.Errorf("mint the read token for %s: %w", served, err)
 		}
@@ -6961,7 +6961,7 @@ func (r *outbox) provisionIn(ctx context.Context, key string, repo ghrepo.Reposi
 	// repository cache are keyed by, which a rename must not move.
 	served := r.repositories.serving(repo)
 	mint := func(ctx context.Context) (string, error) {
-		lease, err := r.tokens.Token(ctx, appauth.Implement, served.Owner(), []string{served.Name()})
+		lease, err := r.tokens.Token(ctx, appauth.Implement, served.Owner())
 		if err != nil {
 			return "", fmt.Errorf("mint the implement App token for %s to provision %s: %w", served, key, err)
 		}

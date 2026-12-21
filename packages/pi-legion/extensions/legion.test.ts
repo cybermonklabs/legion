@@ -955,6 +955,7 @@ async function claimPane(options: {
   readonly role: LegionStepRole;
   readonly tree?: IssueKey;
   readonly issue?: IssueKey;
+  readonly claimToken?: string;
   readonly sessionId?: string;
   readonly sessionFile?: string;
   readonly workspace?: string;
@@ -999,7 +1000,7 @@ async function claimPane(options: {
   const issue = options.issue ?? "REPO-43";
   const sessionId = options.sessionId ?? `ses_${options.role}`;
   const workspace = options.workspace ?? paneWorkspaceDirectory();
-  const claimToken = roleToken("omp", issue, options.role);
+  const claimToken = options.claimToken ?? roleToken("omp", issue, options.role);
   const registration = {
     claimToken,
     tree,
@@ -2062,6 +2063,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     const bootStalling = async (options: {
       readonly role?: LegionRole;
       readonly issue?: IssueKey;
+      readonly claimToken?: string;
       /** The phase the daemon's record of REPO-43 stands in: retro, unless given. */
       readonly phase?: string;
       readonly branch?: readonly unknown[];
@@ -2130,6 +2132,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       const booted = await bootPane({
         role: options.role ?? "implementer",
         issue: options.issue,
+        claimToken: options.claimToken,
         sessionId: "ses_stall",
         workspace,
         branch: options.branch,
@@ -2313,6 +2316,22 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(wake.activity.phase.nextReminderAt).toBe(
         new Date(settledAt + DEFAULT_STALL_LIMITS.reminderMs).toISOString()
       );
+    });
+
+    test("an agent-named worker reports activity under its registered claim", async () => {
+      const worker = await bootStalling({ claimToken: "legion-omp-repo-43-implementer-2" });
+      await worker.arrives(assignment);
+      delete process.env.LEGION_PROJECT;
+
+      await worker.settles("Pushed.");
+
+      expect(activityReports(worker)).toEqual([
+        expect.objectContaining({
+          claimToken: "legion-omp-repo-43-implementer-2",
+          sessionId: "ses_stall",
+          secret: worker.registration.secret,
+        }),
+      ]);
     });
 
     // A session that holds no claim is no claim's pod: it has nothing to report and no secret to

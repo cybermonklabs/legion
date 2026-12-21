@@ -614,7 +614,7 @@ func TestEveryEntryRaisesTheRowItsRoleIsReadAt(t *testing.T) {
 
 // The clear of a role's handoff leaves its stored row with no report (clearHandoff): the
 // implementer's row of its step, read while the reviewer's step runs, has no report afterward;
-// another clear leaves it unchanged; and the architect, whose row it reads not, has none.
+// another clear leaves it unchanged.
 func TestTheClearOfAHandoffLeavesItsStoredRowUnreported(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -637,7 +637,6 @@ func TestTheClearOfAHandoffLeavesItsStoredRowUnreported(t *testing.T) {
 		{"the implementer's step again, with nothing left to clear", claim.RoleImplementer, func() record.PhaseRow {
 			return rolesRows(t, pool, root.Key, claim.RoleImplementer)[rowStep{"a", 1}]
 		}},
-		{"the architect", claim.RoleArchitect, func() record.PhaseRow { return record.PhaseRow{} }},
 	} {
 		var left record.PhaseRow
 		onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
@@ -648,9 +647,7 @@ func TestTheClearOfAHandoffLeavesItsStoredRowUnreported(t *testing.T) {
 			if err := engine.clearHandoff(ctx, tx, s.issue, s.walk, tc.role); err != nil {
 				return err
 			}
-			if tc.role != claim.RoleArchitect {
-				left, err = engine.phaseRowOn(ctx, tx, s.issue, s.walk, tc.role)
-			}
+			left, err = engine.phaseRowOn(ctx, tx, s.issue, s.walk, tc.role)
 			return err
 		})
 		if want := tc.want(); !reflect.DeepEqual(left, want) || left.Completed() {

@@ -226,7 +226,6 @@ filegroup(
         "fixtures/capability-redaction.json",
         "fixtures/capability-redaction-plugin-report.json",
         "fixtures/daemon-notice/controller-wake.json",
-        "fixtures/whole-plan-refusals.json",
     ],
     visibility = ["//packages/pi-legion:__pkg__"],
 )
@@ -503,7 +502,6 @@ exports_files(
         "fixtures/dispatch-frame-property.json",
         "fixtures/dispatch-targeted-delivery.json",
         "fixtures/envoy-session-no-interests.json",
-        "fixtures/legion-wake-envelopes.json",
     ],
     visibility = [
         "//packages/envoy/cmd/listener:__pkg__",

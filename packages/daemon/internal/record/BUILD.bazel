@@ -328,6 +328,7 @@ go_test(
         "step_runs_claim_test.go",
         "step_stands_test.go",
         "step_starts_test.go",
+        "store_stacked_merges_test.go",
         "store_test.go",
         "task_holds_test.go",
         "task_lookups_test.go",

@@ -2,9 +2,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { fromMarkdown } from "mdast-util-from-markdown";
-import { gfmFromMarkdown } from "mdast-util-gfm";
-import { gfm } from "micromark-extension-gfm";
+import { anchorOf, type MarkdownNode, markdownTree, nodesOf } from "./markdown-tree.ts";
 
 const REPO_ROOT = resolve(import.meta.dir, "..");
 /** The rollback directory holds supplemental instructions and section-only procedure pages. */
@@ -12,31 +10,6 @@ const ROLLBACKS = "docs/rollbacks";
 
 /** The guide that retains historical anchors linking to rollback procedures. */
 const KUBERNETES_DOC = "docs/kubernetes.md";
-
-/** A node of the mdast tree fromMarkdown reads, by the fields the checks below read. */
-interface MarkdownNode {
-  type: string;
-  children?: MarkdownNode[];
-  depth?: number;
-  url?: string;
-  position?: {
-    start: { line: number; offset?: number };
-    end: { line: number; offset?: number };
-  };
-}
-
-/** The tree of `text` as GitHub reads it: CommonMark with the GFM extensions. */
-function markdownTree(text: string): MarkdownNode {
-  return fromMarkdown(text, {
-    extensions: [gfm()],
-    mdastExtensions: [gfmFromMarkdown()],
-  }) as MarkdownNode;
-}
-
-/** `node` and every node under it, each before its children. */
-function nodesOf(node: MarkdownNode): MarkdownNode[] {
-  return [node, ...(node.children ?? []).flatMap(nodesOf)];
-}
 
 interface MarkdownDoc {
   text: string;
@@ -68,17 +41,6 @@ function linkTarget(url: string): { file: string; anchor: string } {
     file: path === "" ? KUBERNETES_DOC : join(dirname(KUBERNETES_DOC), path),
     anchor: url.slice(hash + 1),
   };
-}
-
-/**
- * The anchor GitHub gives a heading: lower case, each space a hyphen, and every character but a
- * letter, a digit, a hyphen and an underscore dropped.
- */
-function anchorOf(heading: string): string {
-  return heading
-    .toLowerCase()
-    .replaceAll(" ", "-")
-    .replaceAll(/[^\p{L}\p{N}_-]/gu, "");
 }
 
 /** A guide heading and the rollback procedure links in its section. */
