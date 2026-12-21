@@ -5,16 +5,18 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
 // keeper checks the keeper consumer the rig's stream holds: `keeper -consumer <file>` reads the
-// consumer's info as `nats consumer info --json` writes it. It passes where the keeper has a filter
+// consumer's info as `nats consumer info --json` writes it, and writes its verdict to out once it
+// has judged the input, so a captured run holds the count it judged and not an empty file. It passes where the keeper has a filter
 // and none of its filters reaches a CI copy (keeperLeavesOutCI), fails where one does, and answers
 // errKeeperUnknown where it cannot judge: the info cannot be read, or names no filter.
-func keeper(args []string) error {
+func keeper(args []string, out io.Writer) error {
 	flags := flag.NewFlagSet("keeper", flag.ContinueOnError)
 	file := flags.String("consumer", "", "the keeper consumer's info, as nats consumer info --json writes it")
 	if err := flags.Parse(args); err != nil {
@@ -37,6 +39,7 @@ func keeper(args []string) error {
 	if reaching, ok := keeperLeavesOutCI(filters); !ok {
 		return fmt.Errorf("keeper: the filters %q reach the CI copies (%s): %q", filters, ciCopyFilter, reaching)
 	}
+	fmt.Fprintf(out, "keeper: %d filters, none reaching %s\n", len(filters), ciCopyFilter)
 	return nil
 }
 
