@@ -169,6 +169,47 @@ theorem task_completion_enters_wait (c : TaskCompletion)
       completionAfter (decide (.taskCompletion c)) c false = ⟨"verifying", false, true⟩ := by
   simp [decide, completionAfter, hd, hi, hp, ho, hm]
 
+/-- The inputs to `judgeOpenChange` that decide whether it ends or reports finished work. -/
+structure OpenChangeEvidence where
+  noOwnPullRequest : Bool
+  reasonsResolved : Bool
+  workFinished : Bool
+
+/-- Only the finishing event can ask for more work. Later reads judge the change with
+`workFinished = false`, so they do not repeat the notice. -/
+def tellsFinishedWork (e : OpenChangeEvidence) : Bool :=
+  e.noOwnPullRequest && !e.reasonsResolved && e.workFinished
+
+structure CompletionEffects where
+  standing : CompletionStanding
+  hasRunningSteps : Bool
+  tellsArchitect : Bool
+  deriving DecidableEq, Repr
+
+/-- The last task clears running steps before the open-change judgment. That judgment either ends
+the change or keeps its phase and, if finished work with no pull request left reasons unresolved,
+asks the architect to give it more work. -/
+def completionEffects (a : Action) (c : TaskCompletion) (e : OpenChangeEvidence)
+    (hasRunningSteps : Bool) : CompletionEffects :=
+  let standing := completionAfter a c (e.noOwnPullRequest && e.reasonsResolved)
+  if a == .judgeOpenChange then ⟨standing, false, tellsFinishedWork e⟩
+  else ⟨standing, hasRunningSteps, false⟩
+
+def FinishesOpenChange (effects : Action → TaskCompletion → OpenChangeEvidence → Bool → CompletionEffects) : Prop :=
+  ∀ c : TaskCompletion, c.wouldStandDone = true → c.inWorkflow = true → c.phase ≠ "verifying" →
+    c.worksOpenChange = true →
+    effects (decide (.taskCompletion c)) c ⟨true, false, true⟩ true =
+      ⟨⟨c.phase, true, false⟩, false, true⟩
+
+theorem finished_open_change_writes_standing_and_tells : FinishesOpenChange completionEffects := by
+  intro c hd hi hp ho
+  have h := (task_completion_leaves_change_to_judge c hd hi hp ho).1
+  simp [completionEffects, completionAfter, tellsFinishedWork, h, ho]
+
+theorem no_finished_notice_on_later_read (e : OpenChangeEvidence) :
+    tellsFinishedWork { e with workFinished := false } = false := by
+  simp [tellsFinishedWork]
+
 /-- The place the issue paused, which determines how it returns from the park. -/
 inductive WaitPlace where
   | verifying

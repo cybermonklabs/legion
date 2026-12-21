@@ -79,6 +79,33 @@ theorem refutes_task_verifies_open_change : ¬ LeavesChangeToJudge taskVerifiesO
   rw [task_verifies_open_change_witness] at bad
   exact (by decide : (⟨"verifying", true, true⟩ : CompletionStanding) ≠ ⟨"testing", true, false⟩) bad
 
+/-- The last task leaves no running step and tells the architect; a later read that still
+cannot end the same change does not send a second notice. -/
+theorem task_finishes_open_change_without_pull_request :
+    completionEffects (Doors.decide (.taskCompletion duringNextChange)) duringNextChange
+      ⟨true, false, true⟩ true = ⟨⟨"testing", true, false⟩, false, true⟩ ∧
+    tellsFinishedWork ⟨true, false, false⟩ = false := by
+  decide
+
+/-- The last task went to the judge without writing its cleared standing or telling the architect. -/
+def leavesStaleRunning (a : Action) (c : TaskCompletion) (e : OpenChangeEvidence)
+    (hasRunningSteps : Bool) : CompletionEffects :=
+  { completionEffects a c e hasRunningSteps with hasRunningSteps, tellsArchitect := false }
+
+theorem refutes_stale_running : ¬ FinishesOpenChange leavesStaleRunning := by
+  intro h
+  have bad := h duringNextChange rfl rfl (by decide) rfl
+  exact (by decide : leavesStaleRunning (Doors.decide (.taskCompletion duringNextChange)) duringNextChange
+    ⟨true, false, true⟩ true ≠ ⟨⟨"testing", true, false⟩, false, true⟩) bad
+
+/-- A later read mistaken for finished work repeats the notice. -/
+def readRepeatsFinishedNotice (e : OpenChangeEvidence) : Bool :=
+  tellsFinishedWork { e with workFinished := true }
+
+theorem refutes_repeated_finished_notice :
+    readRepeatsFinishedNotice ⟨true, false, false⟩ = true ∧ tellsFinishedWork ⟨true, false, false⟩ = false := by
+  decide
+
 /-- info: 'Close.Faults.MergeCloses.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms refutes
 /-- info: 'Close.Faults.MergeCloses.refutes_lingering' depends on axioms: [propext, Classical.choice, Quot.sound] -/
