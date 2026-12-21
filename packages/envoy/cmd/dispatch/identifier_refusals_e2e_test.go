@@ -1698,14 +1698,12 @@ func identifierOwnRequestTablesOf(req identifierBuiltRequest) []string {
 	return tables
 }
 
-// identifierWToBEventTables is, by event type, the tables the positive value contract reads for an
-// event of that type: the thread's user_threads rows for person-inbox read (1) (wtobThreadEvent),
-// with the messages a message event's thread root is found up (wtobEventThread), the ask's
-// ask_followers rows for an event whose follower copies are gap routes (wtobGapRoute), an ask
-// event's ask with its project for read (3) (wtobAskedOfPerson), and a project.updated's project
+// identifierWToBEventTables is, by event type, the tables a capture reads beside those the write
+// changes: the thread's user_threads rows, the messages up to a message event's thread root, the
+// ask's ask_followers rows, an ask event's ask with its project, and a project.updated's project
 // rows of project_rank_orders and delivery_rank_project_revisions, which WB-34 binds W's rank_order
-// and WB-17 B's rank_revision to. A comment event names an ask for read (3) only where it is in an
-// ask's thread, and no entry writes a comment there, so a comment type reads no asks.
+// and WB-17 B's rank_revision to. A comment event names an ask only where it is in an ask's thread,
+// and no entry writes a comment there, so a comment type reads no asks.
 var identifierWToBEventTables = map[string][]string{
 	"comment.created":  {"user_threads", "ask_followers"},
 	"comment.answered": {"user_threads"},

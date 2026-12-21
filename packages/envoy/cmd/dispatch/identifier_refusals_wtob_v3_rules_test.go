@@ -102,15 +102,22 @@ func wtobV3TestWB1(t *testing.T) {
 		kept := `{"known":true,"items":[{"kind":"role","id":"` + role + `","state":"will_keep"}],"event_ids":[3]}`
 		routed := strings.Replace(kept, "will_keep", `routed","session_id":"`+holder, 1)
 		none := `{"known":true,"items":[],"event_ids":[3]}`
+		// build is the route PATCH answering recipients for an event on issueKey, whose case routed
+		// K-1 to the role with claim (routes) or gave no route: the case predicts the role item its
+		// claim gives (will_keep unless it seeded a holder, then pending), beside the issue.updated of
+		// K-1.
 		build := func(recipients, issueKey, claim string, routes bool) identifierWToBCase {
+			predicted := wtobPredictEvents(wtobPredictedEventOf("issue.updated", "key", "K-1"))
 			fixture := identifierWToBFixture{}
 			if routes {
-				seeded := ""
+				seeded, item := "", expectedRecipientItem{Kind: "role", ID: role, State: "will_keep"}
 				if claim == wtobRoleClaimed {
-					seeded = holder
+					seeded, item = holder, expectedRecipientItem{Kind: "role", ID: role, State: "pending", SessionID: &seeded}
 				}
+				predicted.Items = []expectedRecipientItem{item}
 				fixture.RoleRoutes = map[string]identifierWToBRoleRoute{"setup:route": {Issue: "K-1", Role: role, Claim: claim, Holder: seeded}}
 			}
+			fixture.Predicted = map[string]identifierWToBPrediction{"setup:route": predicted}
 			c := wtobTestCase(route, w, b(recipients, event(issueKey)), fixture)
 			c.Answer = "setup:route"
 			return c
@@ -119,7 +126,7 @@ func wtobV3TestWB1(t *testing.T) {
 		wtobTestRunAnswers(t, []wtobTestAnswerCase{
 			{"the-recorded-kept-role", recorded, wtobShapeObject, wtobWB1Answer, wtobTestPasses},
 			{"a-role-item-where-no-role-route-exists", build(kept, "K-1", wtobRoleUnclaimed, false), wtobShapeObject, wtobWB1Answer, wtobTestFails},
-			{"a-role-item-on-another-issue's-event", build(kept, "K-2", wtobRoleUnclaimed, true), wtobShapeObject, wtobWB1Answer, wtobTestFails},
+			{"a-role-item-on-another-issue's-event", build(kept, "K-2", wtobRoleUnclaimed, true), wtobShapeObject, wtobWB1Answer, wtobTestRefused},
 			{"a-kept-state-where-the-case-held-a-claim", build(kept, "K-1", wtobRoleClaimed, true), wtobShapeObject, wtobWB1Answer, wtobTestFails},
 			{"a-routed-state-where-the-case-held-no-claim", build(routed, "K-1", wtobRoleUnclaimed, true), wtobShapeObject, wtobWB1Answer, wtobTestFails},
 			{"a-missing-role-item", build(none, "K-1", wtobRoleUnclaimed, true), wtobShapeObject, wtobWB1Answer, wtobTestFails},
@@ -170,24 +177,6 @@ func wtobV3TestWB1(t *testing.T) {
 		})
 		t.Run("no-rule", func(t *testing.T) { noRule(t, recorded) })
 		t.Run("only-wb-1-admits-it", func(t *testing.T) { onlyWB1(t, recorded) })
-		t.Run("predicted-from-rows-where-no-attempt-was-written", func(t *testing.T) {
-			c := commentCase(value(holder, ""), identifierWToBFixture{RoleRoutes: fixture(pending, wtobRoleClaimed, holder).RoleRoutes, InboxPerson: map[int64][]string{9: {}}})
-			c.B.RequestEffects = wtobTestDelta(1, map[string][]r4TableRow{"events": {{Key: "id=9", Columns: map[string]any{"operation": "added", "after": map[string]any{
-				"id": json.Number("9"), "type": "comment.created", "issue_key": "K-1", "notify": true, "payload": map[string]any{"id": "c-1"},
-				"published_destinations": []any{wtobTestSubjectKey},
-			}}}}}, nil)
-			wtobTestClassify(t, &c, wtobShapeObject)
-			want, pattern, err := wtobContractWant(&c, wtobWB1Patterns)
-			if err != nil || pattern != "pending role" || len(want.Items) != 1 || *want.Items[0].SessionID != holder {
-				t.Fatalf("items %+v pattern %q err %v, want the pending role of the seeded holder", want.Items, pattern, err)
-			}
-			c.B.RequestEffects.Tables["comment_deliveries"] = []r4TableRow{{Key: "comment_id=c-1", Columns: map[string]any{"operation": "added", "after": map[string]any{
-				"comment_id": "c-1", "target": "role:" + role, "state": "pending", "delivery": "aside", "attempt": json.Number("1"), "session_id": holder,
-			}}}}
-			if _, pattern, err := wtobContractWant(&c, wtobWB1Patterns); pattern == "pending role" {
-				t.Fatalf("a window that wrote an attempt of the role must give no pending role, got %q %v", pattern, err)
-			}
-		})
 	})
 
 	t.Run("routed-then-attempted", func(t *testing.T) {
@@ -233,10 +222,14 @@ func wtobV3TestWB1InterestReadsFailed(t *testing.T) {
 		"id": json.Number("2"), "type": "issue.created", "issue_key": "IDRF-1", "notify": true, "payload": map[string]any{"key": "IDRF-1"},
 		"published_destinations": []any{wtobTestSubjectKey, wtobTestSubjectProject},
 	}}}
+	// build is the create answering recipients, on a stack whose interest reads fail where refused:
+	// the case predicts the issue.created event, and an unknown audience on the refused stack.
 	build := func(recipients string, refused bool) identifierWToBCase {
 		b := wtobTestAnswer(1, 201, issue+`,"write_recipients":`+recipients+"}\n", nil)
 		b.RequestEffects = wtobTestDelta(1, map[string][]r4TableRow{"events": {event}}, nil)
-		fixture := identifierWToBFixture{}
+		predicted := wtobPredictEvents(wtobPredictedEventOf("issue.created"))
+		predicted.Known = !refused
+		fixture := identifierWToBFixture{Predicted: map[string]identifierWToBPrediction{"setup": predicted}}
 		if refused {
 			fixture.InterestReadsFailed = map[string]bool{"setup": true}
 		}
@@ -277,12 +270,20 @@ func wtobV3TestWB1InterestReadsFailed(t *testing.T) {
 	retryValue := func(attempt int) string {
 		return fmt.Sprintf(`{"known":false,"items":[{"kind":"session","id":%q,"state":"attempted","attempts":[{"item_id":"m-1","target":"session:%s","session_id":%q,"state":"failed","kept":false,"attempt":%d,"delivery":"aside"}]}],"event_ids":[8]}`, session, session, session, attempt)
 	}
+	// buildRetry is the retry answering recipients: the case predicts its one attempt, failed in mode
+	// aside as the stub's 503 makes it, and the receipt, unknown on the refused stack.
 	buildRetry := func(recipients string, refused bool) identifierWToBCase {
 		w := wtobTestAnswer(0, 201, `{"id":"m-1"}`+"\n", nil)
 		w.RequestEffects = wtobTestDelta(0, nil, nil)
 		b := wtobTestAnswer(1, 201, `{"id":"m-1","write_recipients":`+recipients+"}\n", nil)
 		b.RequestEffects = wtobTestDelta(1, map[string][]r4TableRow{"events": {receipt}, "message_deliveries": {delivery}}, nil)
-		fixture := identifierWToBFixture{}
+		id := session
+		predicted := wtobPredictEvents(wtobPredictedEventOf("message.delivery"))
+		predicted.Known = !refused
+		predicted.Items = []expectedRecipientItem{{Kind: "session", ID: session, State: "attempted", Attempts: []expectedRecipientAttempt{{
+			ItemID: "m-1", Target: "session:" + session, SessionID: &id, State: "failed", Delivery: "aside", Attempt: 2,
+		}}}}
+		fixture := identifierWToBFixture{Predicted: map[string]identifierWToBPrediction{"send_retry": predicted}}
 		if refused {
 			fixture.InterestReadsFailed = map[string]bool{"send_retry": true}
 		}
