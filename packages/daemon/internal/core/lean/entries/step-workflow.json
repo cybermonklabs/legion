@@ -8485,6 +8485,11 @@
       "test": "TestLean_ReviewHandler_handler_stale_report_off_main"
     },
     {
+      "name": "Workflow.ReviewHandler.reportPasses_core",
+      "module": "Cores.Workflow.ReviewHandler",
+      "test": "TestLean_ReviewHandler_reportPasses_core"
+    },
+    {
       "name": "Workflow.Witnesses.WorkOnMainVerdict.case_pass_beside_own_request",
       "module": "Cores.Workflow.Witnesses.WorkOnMainVerdict",
       "test": "TestLean_Witnesses_WorkOnMainVerdict_case_pass_beside_own_request"

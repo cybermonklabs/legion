@@ -301,7 +301,8 @@ var reviewHandler = leanlink.NewTheorems("../../lean", "Cores.Workflow.ReviewHan
 	"Workflow.ReviewHandler.handler_report_decides_on_main", "Workflow.ReviewHandler.handler_report_decides_off_main",
 	"Workflow.ReviewHandler.handler_named_fail_on_main", "Workflow.ReviewHandler.handler_named_fail_off_main",
 	"Workflow.ReviewHandler.handler_mixed_fail_on_main", "Workflow.ReviewHandler.handler_mixed_fail_off_main",
-	"Workflow.ReviewHandler.handler_stale_report_on_main", "Workflow.ReviewHandler.handler_stale_report_off_main")
+	"Workflow.ReviewHandler.handler_stale_report_on_main", "Workflow.ReviewHandler.handler_stale_report_off_main",
+	"Workflow.ReviewHandler.reportPasses_core")
 
 func TestLean_ReviewHandler_handler_leaves_unstood(t *testing.T) {
 	reviewHandler.Check(t, "Workflow.ReviewHandler.handler_leaves_unstood")
@@ -368,6 +369,9 @@ func TestLean_ReviewHandler_handler_stale_report_on_main(t *testing.T) {
 }
 func TestLean_ReviewHandler_handler_stale_report_off_main(t *testing.T) {
 	reviewHandler.Check(t, "Workflow.ReviewHandler.handler_stale_report_off_main")
+}
+func TestLean_ReviewHandler_reportPasses_core(t *testing.T) {
+	reviewHandler.Check(t, "Workflow.ReviewHandler.reportPasses_core")
 }
 
 func TestLean_start_point_coverage(t *testing.T) { proofs.Check(t, "Workflow.start_point_coverage") }

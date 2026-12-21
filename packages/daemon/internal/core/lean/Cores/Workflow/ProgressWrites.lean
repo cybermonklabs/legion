@@ -1760,8 +1760,31 @@ theorem moves_passAttested {s : State} {y : Stepping} {t : Task} {e : Int64} (h 
     Moves s (enginePassAttestedByReport y t e).s :=
   h.evidence ⟨rfl, rfl⟩
 
-/-- The engine's decision by the report (`engineByReport`), its task running at a step: a move on, after a keep of the
-reviewer's reads as passes (`moves_passAttested`) or not, nothing, or the return of the work. -/
+/-- A task running at a step and waiting for its join is settled. -/
+theorem settled_joining {a : Bool} {t : Task} (hr : t.state = TaskRunning) (hw : t.wait = WaitJoin)
+    (hs : (stepAt t t.«at»).2 = true) : Settled a t := by
+  have hp : t.state ≠ TaskPassed := by rw [hr]; decide
+  have hwa : t.wait ≠ WaitAttestation := by rw [hw]; decide
+  exact ⟨⟨Or.inl hr, Or.inr ⟨hr, Or.inr (Or.inl hw)⟩, fun _ => Or.inl hs,
+    fun h => h.elim (fun h => absurd h hp) (fun h => absurd h hwa), fun h => absurd h hp, fun h => absurd h hwa⟩,
+    fun h => by rw [h.2] at hw; exact absurd hw (by decide), by rw [hw]; decide⟩
+
+/-- The engine's new join of a stale report (`engineRequeueJoin`), its task running at a step: the task waits for its
+join at its place (`settled_joining`). -/
+theorem moves_engineRequeueJoin {s : State} {y : Stepping} {ti : Nat} (h : Moves s y.s)
+    (hr : (y.s.tasks.getD ti default).state = TaskRunning)
+    (hs : (stepAt (y.s.tasks.getD ti default) (y.s.tasks.getD ti default).«at»).2 = true) :
+    Opt (fun z => Moves s z.s) (engineRequeueJoin y ti) := by
+  unfold engineRequeueJoin
+  dsimp only
+  split
+  · intro x hx
+    cases hx
+  · exact opt_some (h.put (by frame_rfl) rfl ⟨rfl, rfl, ⟨rfl, rfl⟩, Or.inr (Or.inl (settled_joining hr rfl hs))⟩)
+
+/-- The engine's decision by the report (`engineByReport`), its task running at a step: nothing, a new join of a stale
+report (`moves_engineRequeueJoin`), a move on, after a keep of the reviewer's reads as passes (`moves_passAttested`)
+or not, or the return of the work. -/
 theorem moves_engineByReport {s : State} {y : Stepping} {ti : Nat} {row : Row} (h : Moves s y.s)
     (hB : ∀ u ∈ s.tasks, u.line.length < 2 ^ 62) (hr : (y.s.tasks.getD ti default).state = TaskRunning)
     (hs : (stepAt (y.s.tasks.getD ti default) (y.s.tasks.getD ti default).«at»).2 = true) :
@@ -1769,12 +1792,14 @@ theorem moves_engineByReport {s : State} {y : Stepping} {ti : Nat} {row : Row} (
   unfold engineByReport
   dsimp only
   split
-  · exact moves_engineMoveOn (moves_passAttested h) hr hs (h.bound hB ti)
+  · exact opt_some h
   · split
-    · exact opt_some h
+    · exact moves_engineRequeueJoin h hr hs
     · split
-      · exact moves_engineMoveOn h hr hs (h.bound hB ti)
-      · exact moves_engineReturnWork h hB hr hs
+      · exact moves_engineMoveOn (moves_passAttested h) hr hs (h.bound hB ti)
+      · split
+        · exact moves_engineMoveOn h hr hs (h.bound hB ti)
+        · exact moves_engineReturnWork h hB hr hs
 
 /-- The engine's settle by the report (`engineSettleByReport`): a tell of the request, a frame write
 (`requestOnMain_frame`), then the decision by the report (`moves_engineByReport`). -/
