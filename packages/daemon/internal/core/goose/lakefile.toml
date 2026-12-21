@@ -1,0 +1,22 @@
+name = "legiongoose"
+defaultTargets = ["Legion"]
+
+[[require]]
+name = "perennial"
+git = "https://github.com/mit-pdos/perennial"
+rev = "24604b5c9a029cf90b704f82d77e6d650a203e43"
+
+# Resolve Cores imports in place. Only build what the Legion modules import.
+[[lean_lib]]
+name = "Cores"
+srcDir = "../lean"
+globs = ["Cores.+"]
+
+[[lean_lib]]
+name = "Legion"
+globs = ["Legion.Code.+", "Legion.GeneratedProof.+", "Legion.Proof.+", "Legion.Statements.+"]
+
+[[lean_exe]]
+name = "goosecheck"
+root = "GooseCheck"
+supportInterpreter = true
