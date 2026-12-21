@@ -204,6 +204,9 @@ func (s *supervision) endPluginRounds(claims []supervise.Claim) {
 // running wave relies on. It is posted mid-turn as well, since its turn is never waited out
 // (refreshPlugin).
 func (s *supervision) refreshStalePlugins(ctx context.Context, claims []supervise.Claim, trigger string) {
+	if trigger == "boot" {
+		time.Sleep(2 * time.Second) // TL8 fault injection: let the controller keeper look before the boot pass posts
+	}
 	noInstall := func(ctx context.Context, c supervise.Claim) (bool, error) {
 		read, end := context.WithTimeout(ctx, stalePluginReadBound())
 		defer end()
