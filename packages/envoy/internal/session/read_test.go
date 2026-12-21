@@ -569,7 +569,11 @@ func TestARefreshTheFenceDropsAnswersTheBucketsEntry(t *testing.T) {
 	r.watcher.Start()
 	waitFollowing(t, r)
 
-	deliverFiller(t, r)
+	var finalRev uint64
+	for range 20 {
+		finalRev = putRaw(t, r.watcher.KV().Legacy(), "ses_filler", SessionEntry{Port: 9, MachineID: "m1"})
+	}
+	_ = finalRev // Isolated base: no delivery wait.
 	if err := r.Put("ses_a", SessionEntry{Port: 1, MachineID: "m1", Title: "old"}); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
