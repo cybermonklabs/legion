@@ -743,7 +743,7 @@ func checkOpenThenEnd(t *testing.T, run wayRun, lines []longtx.Line, hold time.D
 // TestTheObserverLooksBeforeAndAfterTheThreshold and
 // TestAnEndBetweenTheThresholdLooksRemainsUnresolved hold the reads just past 5 s on a clock the
 // test moves.
-const pastThresholdHold = 6 * time.Second
+const pastThresholdHold = 5100 * time.Millisecond
 
 // A transaction held open past 5 s (pastThresholdHold) and then committed has the line written
 // after 5 s, with its id, path and age, and the end line with its length and end=commit (rollback
