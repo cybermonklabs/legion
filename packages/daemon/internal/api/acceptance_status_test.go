@@ -1004,10 +1004,13 @@ func seedSinksPlan(t *testing.T, h *harness, oneSink bool) {
 // as the fact does (Engine.apply), so the owning architect's sign_off and close_root of a held
 // issue are answered 409 PLAN_SINKS_HELD with the words that name the version that ends the hold,
 // and nothing is written in Dispatch or the outbox. Before, each route's judgement went on past
-// the fences to its own refusals, which read the plan's tasks without the hold: a sign-off chose a
-// task to accept, and the close of a held root was answered CLOSE_AFTER_PHASE_STARTED for its open
-// pull request. The control of each is the same call on a plan of one such task, which the hold
-// does not answer.
+// the fences to its own refusals, which read the plan's tasks without the hold: a sign-off was
+// refused for the step the issue stands in, and the close of a held root went on to read its
+// branches from GitHub. The close runs on heldRootWorkflowHarness, whose GitHub answers every
+// compare 500, so the held root is answered before its branches are read, and GitHub is asked
+// nothing. The control of each is the same call on a plan of one such task, which the hold does
+// not answer: its close reads GitHub and is answered 502 CLOSE_BRANCHES_UNREAD, as
+// TestTheRecordsRefusalOfAHeldRootComesBeforeTheReadOfItsBranches's control is.
 func TestTheSignOffAndCloseRoutesOfAHeldPlanAnswerTheHold(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -1036,28 +1039,28 @@ func TestTheSignOffAndCloseRoutesOfAHeldPlanAnswerTheHold(t *testing.T) {
 			}
 		})
 		t.Run("close_root: "+tc.name, func(t *testing.T) {
-			h, statuses := newWorkflowAcceptanceHarness(t, func(context.Context, *harness, *workflow.Engine) {})
-			setIssue(t, h, "LEGION-208", func(issue *record.Issue) {
-				issue.Phase, issue.Hold = phase.Held, &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped}
-			})
+			github := newHeldRootGitHub(t)
+			github.compareStatus = http.StatusInternalServerError
+			h, statuses, architect := heldRootWorkflowHarness(t, github)
 			seedSinksPlan(t, h, tc.oneSink)
-			if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-				return record.NewStore().PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208",
-					Repo: "acme/widgets", Number: 7, Branch: "legion/LEGION-208", HeadSHA: "head-7", Failing: []string{}})
-			}); err != nil {
-				t.Fatalf("seed the open pull request of LEGION-208: %v", err)
-			}
 			rows := outboxRowsOf(t, h, "LEGION-208")
-			architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 			answer := h.request(http.MethodPost, "/legion/v1/roots/close", map[string]any{
 				"grantId": architect.grant(t), "issue": "LEGION-208", "reason": "The person answered: close it.",
 			}, nil)
 			if tc.oneSink {
-				refused(t, answer, http.StatusConflict, "CLOSE_AFTER_PHASE_STARTED")
-			} else if answer.Code != http.StatusConflict || !strings.Contains(answer.Body.String(), "PLAN_SINKS_HELD") ||
-				!strings.Contains(answer.Body.String(), "registers a new version of the plan (register_plan)") {
-				t.Fatalf("the owning architect's close_root of the held LEGION-208 = %d %s, want 409 PLAN_SINKS_HELD with the words that name the version",
-					answer.Code, answer.Body)
+				refused(t, answer, http.StatusBadGateway, "CLOSE_BRANCHES_UNREAD")
+				if len(github.paths()) == 0 {
+					t.Fatalf("the close of the one-sink LEGION-208 asked GitHub nothing, want its branches read")
+				}
+			} else {
+				if answer.Code != http.StatusConflict || !strings.Contains(answer.Body.String(), "PLAN_SINKS_HELD") ||
+					!strings.Contains(answer.Body.String(), "registers a new version of the plan (register_plan)") {
+					t.Fatalf("the owning architect's close_root of the held LEGION-208 = %d %s, want 409 PLAN_SINKS_HELD with the words that name the version",
+						answer.Code, answer.Body)
+				}
+				if paths := github.paths(); len(paths) != 0 {
+					t.Fatalf("the close of the held LEGION-208 asked GitHub for %q, want nothing: the hold is answered before the branches are read", paths)
+				}
 			}
 			if len(statuses.writes) != 0 || len(statuses.acceptances) != 0 || outboxRowsOf(t, h, "LEGION-208") != rows {
 				t.Fatalf("Dispatch writes %+v, acceptances %q and %d outbox rows (%d before), want none written", statuses.writes, statuses.acceptances,

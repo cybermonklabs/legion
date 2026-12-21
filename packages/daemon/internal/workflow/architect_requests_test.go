@@ -279,7 +279,7 @@ func TestAnArchitectsRequestOnAHeldPlanIsJudgedOnTheRecordBeforeTheHold(t *testi
 				if window.between != nil {
 					window.between(t, pool, engine)
 				}
-				before := standingOf(t, pool, engine, read.Key, true)
+				before := heldRecordOf(t, pool, engine, read.Key)
 				result := applyFacts(t, pool, engine)("request", fact)
 				if window.want == nil {
 					if result.Refusal == nil || result.Refusal.Status != 409 || result.Refusal.Code != sinksHeldCode || !result.Unspent ||
@@ -296,10 +296,35 @@ func TestAnArchitectsRequestOnAHeldPlanIsJudgedOnTheRecordBeforeTheHold(t *testi
 						t.Fatalf("the refused %s names the held plan: %q", request.name, result.Refusal.Message)
 					}
 				}
-				if now := standingOf(t, pool, engine, read.Key, true); !reflect.DeepEqual(now, before) {
+				if now := heldRecordOf(t, pool, engine, read.Key); !reflect.DeepEqual(now, before) {
 					t.Fatalf("the refused %s changed %s:\n before %+v\n after  %+v", request.name, read.Key, before, now)
 				}
 			})
 		}
 	}
+}
+
+// heldRecordAt is what a refused request must leave as it found on an issue held for its plan's
+// tasks that no task needs: the issue, the stored plan's version and tasks, and the number of
+// outbox rows. It reads the rows alone, since the scope readers standingOf uses (roleRowOf,
+// taskOf) refuse a plan that has no one task that merges.
+type heldRecordAt struct {
+	issue   record.Issue
+	version record.PlanVersion
+	tasks   []record.PlanTask
+	outbox  int
+}
+
+func heldRecordOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) heldRecordAt {
+	t.Helper()
+	at := heldRecordAt{issue: issueOf(t, pool, engine, key), outbox: outboxRows(t, pool)}
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		stored, err := record.NewStore().Plan(t.Context(), tx, key, at.issue.Generation)
+		if err != nil || stored == nil {
+			return fmt.Errorf("read the plan of %s at generation %d: %v (plan %v)", key, at.issue.Generation, err, stored != nil)
+		}
+		at.version, at.tasks = stored.Version, stored.Tasks
+		return nil
+	})
+	return at
 }
