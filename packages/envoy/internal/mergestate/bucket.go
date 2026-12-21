@@ -14,8 +14,8 @@ import (
 )
 
 // Bucket is the retained merge-state bucket: a read of one key, a create and a
-// compare-and-swap update, and a scan of the keys a filter names. bus.KeyValue serves it through
-// KV; a test serves it from memory.
+// compare-and-swap update, a write that expires, and a scan of the keys a filter names.
+// bus.KeyValue serves it through KV; a test serves it from memory.
 type Bucket interface {
 	// Get answers a key's value and revision, and nats.ErrKeyNotFound when it holds none.
 	Get(key string) (value []byte, revision uint64, err error)
@@ -23,6 +23,9 @@ type Bucket interface {
 	Create(key string, value []byte) (uint64, error)
 	// Update writes a key whose revision is still last, and fails otherwise.
 	Update(key string, value []byte, last uint64) (uint64, error)
+	// PutExpiring writes key's value whatever it held, for the bucket to remove ttl after this
+	// write: a delivery's receipt (Listener.receive).
+	PutExpiring(key string, value []byte, ttl time.Duration) error
 	// Delete removes generations through revision, retaining any newer generation.
 	Delete(key string, revision uint64) error
 	// Scan visits each live key the filter names, with its value.
@@ -121,6 +124,16 @@ func (k KV) Create(key string, value []byte) (uint64, error) { return k.KV.Creat
 
 func (k KV) Update(key string, value []byte, last uint64) (uint64, error) {
 	return k.KV.Update(key, value, last)
+}
+
+// PutExpiring publishes value on key's subject with a Nats-TTL of ttl, which the server honours
+// only on a stream that allows per-message TTLs (Open turns that on): on any other it refuses the
+// write, so no receipt is ever kept without its lifetime.
+func (k KV) PutExpiring(key string, value []byte, ttl time.Duration) error {
+	msg := nats.NewMsg("$KV." + k.KV.Bucket() + "." + key)
+	msg.Data = value
+	_, err := k.JS.PublishMsg(msg, nats.MsgTTL(ttl))
+	return err
 }
 
 func (k KV) Delete(key string, revision uint64) error {

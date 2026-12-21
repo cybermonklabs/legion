@@ -25,8 +25,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"maps"
-	"math"
 	"slices"
 	"strings"
 	"time"
@@ -137,82 +135,61 @@ type Record struct {
 	Closed   bool  `json:"closed,omitempty"`
 	ClosedAt int64 `json:"closed_at,omitempty"`
 	Merged   bool  `json:"merged,omitempty"`
-	// Triggers holds, under GitHub's GUID of each delivery that owed the record a read, when the
-	// listener last took it (Unix milliseconds), for triggerWindow (Record.trigger): GitHub sends a
-	// redelivery under the delivery's own GUID, and the webhook listener tells the merge state of it
-	// as of the first, so a repeat owes no second read. They outlive a read's reset of a closed
-	// record (Apply) and the compaction of one (Listener.pruneOne).
-	Triggers map[string]int64 `json:"triggers,omitempty"`
+	// InFlight holds, under the token of each delivery the listener applied to the record
+	// (deliveryToken), when the listener last took it (Unix milliseconds), until that delivery's
+	// receipt is written (Listener.Observe). The listener writes the token in the same write as the
+	// delivery's effect, so a repeat that finds no receipt finds the token in each record the
+	// delivery reached and owes it nothing again, whatever point a crash stopped the delivery at.
+	// A token goes at the record's next delivery once its receipt exists or receiptLifetime has
+	// passed (Listener.settle), so the record holds the deliveries still in flight and not the ones
+	// done. Tokens outlive a read's reset of a closed record (Apply) and the compaction of one
+	// (Listener.pruneOne).
+	InFlight map[string]int64 `json:"in_flight,omitempty"`
 }
 
-// triggerWindow is how long a record keeps a delivery's GUID after the listener last took it.
-// GitHub redelivers a delivery for three days after it delivered it
+// receiptLifetime is how long a delivery's receipt lasts after the listener last took the
+// delivery. GitHub redelivers a delivery for three days after it delivered it
 // (https://docs.github.com/en/webhooks/testing-and-troubleshooting-webhooks/redelivering-webhooks),
 // and the hour past them covers a redelivery asked for at their end that GitHub sends late. A
 // redelivery is a delivery GitHub can redeliver for three days too, so each one the listener takes
-// renews its GUID's time; an attempt the listener never took renews nothing.
-const triggerWindow = 73 * time.Hour
+// renews its receipt; an attempt the listener never took renews nothing.
+const receiptLifetime = 73 * time.Hour
 
-// triggerMemory caps the GUIDs a record keeps within triggerWindow. Each push to a pull request's
-// base is a trigger of it: legion's main took 709 pushes in the busiest 72 hours to 2026-12-21
-// (`git log --first-parent`), up from 444 in November, and the cap is over five times that. A key
-// is at most triggerKeyBytes, so the GUIDs take at most 331,777 bytes of JSON (81 bytes a key and
-// time), under a third of the largest value the bucket takes: it sets no max value size, so the hub's
-// max_payload of 1 MiB bounds it. GitHub's GUIDs, 36-byte UUIDs, take 217,089. Past the cap the
-// GUID taken longest ago goes, and its redelivery owes one read again: one GitHub `mergeable` read,
-// which tells nobody twice (Apply tells a head once).
-const triggerMemory = 4096
+// receiptPrefix begins the key of a delivery's receipt, receipt.<token>: two tokens, which no
+// record's key (five, IsKey) has, so the records' filter (AllKeys) reads no receipt.
+const receiptPrefix = "receipt."
 
-// triggerKeyBytes bounds the key a record keeps a delivery under (triggerKey).
-const triggerKeyBytes = 64
+// receiptKey is the bucket key of the receipt of the delivery whose token is token.
+func receiptKey(token string) string { return receiptPrefix + token }
 
-// triggerKey is the key a record keeps delivery under: the GUID itself when it is at most
-// triggerKeyBytes of letters, digits, `-`, `_` and `.`, which JSON writes as they are, as GitHub's
-// are; otherwise its SHA-256. No signature covers X-GitHub-Delivery, so a signed body sent again
-// under a forged header chooses the id.
-func triggerKey(delivery string) string {
-	if len(delivery) <= triggerKeyBytes && !strings.ContainsFunc(delivery, notKeyRune) {
+// Receipt says the listener applied a delivery to every record it reached (Listener.Observe). At
+// is when the listener last took the delivery, Unix milliseconds: a receipt older than
+// receiptLifetime says nothing, whether or not the bucket has removed it yet.
+type Receipt struct {
+	At int64 `json:"at"`
+}
+
+// deliveryTokenBytes bounds a delivery's token (deliveryToken).
+const deliveryTokenBytes = 64
+
+// deliveryToken is the token a delivery is kept under, in a record (Record.InFlight) and in its
+// receipt's key: GitHub's GUID itself when it is at most deliveryTokenBytes of letters, digits and
+// `-`, as GitHub's, 36-byte UUIDs, are; otherwise `_` and the base64url of its SHA-256, which no
+// GUID kept as it is starts with. A token holds no `.`, so a receipt's key stays two tokens, and
+// JSON writes it as it is. No signature covers X-GitHub-Delivery, so a signed body sent again
+// under a forged header chooses the id. GitHub gives every webhook one GUID for one event (the
+// `guid` of its delivery API: "shared with all deliveries for all webhooks that subscribe to this
+// event"), so the deliveries of one event to both Apps' hooks share one token too.
+func deliveryToken(delivery string) string {
+	if len(delivery) <= deliveryTokenBytes && !strings.ContainsFunc(delivery, notTokenRune) {
 		return delivery
 	}
 	sum := sha256.Sum256([]byte(delivery))
-	return "sha256:" + base64.RawURLEncoding.EncodeToString(sum[:])
+	return "_" + base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
-func notKeyRune(c rune) bool {
-	return !('a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || c == '-' || c == '_' || c == '.')
-}
-
-// expireTriggers forgets each GUID the listener last took more than triggerWindow before now, which
-// GitHub can no longer redeliver.
-func (r *Record) expireTriggers(now time.Time) {
-	t := ms(now)
-	maps.DeleteFunc(r.Triggers, func(_ string, at int64) bool { return t-at > triggerWindow.Milliseconds() })
-}
-
-// trigger notes delivery, GitHub's GUID of the delivery that owes the record a read, taken at now,
-// and reports whether it is new: false for a GUID the record holds, which owes nothing again but
-// renews the GUID's time. An empty GUID names no delivery and is always new.
-func (r *Record) trigger(delivery string, now time.Time) bool {
-	if delivery == "" {
-		return true
-	}
-	r.expireTriggers(now)
-	key := triggerKey(delivery)
-	at, seen := r.Triggers[key]
-	if r.Triggers == nil {
-		r.Triggers = map[string]int64{}
-	}
-	r.Triggers[key] = max(at, ms(now))
-	if !seen && len(r.Triggers) > triggerMemory {
-		oldest, oldestAt := "", int64(math.MaxInt64)
-		for k, at := range r.Triggers {
-			if at < oldestAt {
-				oldest, oldestAt = k, at
-			}
-		}
-		delete(r.Triggers, oldest)
-	}
-	return !seen
+func notTokenRune(c rune) bool {
+	return !('a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || c == '-')
 }
 
 // Answer is GitHub's answer for one pull request.
@@ -251,8 +228,10 @@ func RepositoryKeys(owner, repo string) string {
 	return KeyPrefix + "." + keyCleaner.Replace(owner) + "." + keyCleaner.Replace(repo) + ".*." + keySuffix
 }
 
-// AllKeys is the key filter of every record.
-const AllKeys = ">"
+// AllKeys is the key filter of every record: five tokens ending in state, as IsKey's. It is no
+// wider, so a scan of the records reads no delivery's receipt (receiptKey), which the bucket holds
+// beside them.
+const AllKeys = "*.*.*.*." + keySuffix
 
 // IsKey reports whether a key names a merge-state record in the dedicated bucket.
 func IsKey(key string) bool {
@@ -322,7 +301,7 @@ func (r *Record) Apply(a Answer, now time.Time) bool {
 	if a.State != "OPEN" {
 		*r = Record{PullRequest: r.PullRequest, Told: r.Told, Delivered: r.Delivered,
 			Observed: r.Observed, Queued: r.Queued, OwedSeq: r.OwedSeq, Closed: true, ClosedAt: r.ClosedAt,
-			Merged: r.Merged || a.State == "MERGED", Triggers: r.Triggers}
+			Merged: r.Merged || a.State == "MERGED", InFlight: r.InFlight}
 		if r.ClosedAt == 0 {
 			r.ClosedAt = t
 		}
