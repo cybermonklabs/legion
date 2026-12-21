@@ -834,6 +834,15 @@ theorem KeepsMain.rejoinAttester {a x : Stepping} {ti : Nat} (h : KeepsMain a x)
   ok_unfold [Workflow.rejoinAttester]
   repeat' kmn_step
 
+/-- A stalled gate's tell writes a told record and a notice alone (`tellGateStalled`). -/
+theorem KeepsMain.tellGateStalled {a x : Stepping} {t : Task} (h : KeepsMain a x) :
+    KeepsMain a (tellGateStalled x t) := by
+  unfold Workflow.tellGateStalled
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact h
+  · exact KeepsMain.emit (KeepsMain.mk h rfl)
+
 theorem KeepsMain.joinCarried {a x : Stepping} (h : KeepsMain a x) : KeepsMain a (joinCarried x) := by
   ok_unfold [Workflow.joinCarried]
   repeat' kmn_step
@@ -1211,7 +1220,8 @@ theorem KeepsMain.returnMoved {a p : Stepping} {id : String} {why : FailedInput}
       rw [hid, ← h.index, Rows.taskIndex_getD_self]
       exact hT)))
 
-/-- The settle's last pass returns or rejoins tasks, and makes none verifying or done. -/
+/-- The settle's last pass returns or rejoins tasks, or tells a stalled gate (`tellGateStalled`), and makes none
+verifying or done. -/
 theorem KeepsMain.returnLacking {a x : Stepping} (h : KeepsMain a x) : KeepsMain a (returnLacking x) := by
   rw [returnLacking_eq]
   split
@@ -1222,7 +1232,9 @@ theorem KeepsMain.returnLacking {a x : Stepping} (h : KeepsMain a x) : KeepsMain
       split
       · exact KeepsMain.returnMoved hp
       · split
-        · exact KeepsMain.rejoinAttester hp
+        · split
+          · exact KeepsMain.tellGateStalled hp
+          · exact KeepsMain.rejoinAttester hp
         · exact hp
 
 /-- The return of attested work, through its trace (`returnAttested_input_trace`, `ProofsReturn.lean`): the task waits
