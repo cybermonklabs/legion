@@ -43,7 +43,7 @@ const unrepairedDelay = bus.RepairGrace
 
 // readAgainLater ends generation's read without completing it -- its scan timed out, or the stream
 // it read could not be confirmed, or its newest record not read or not delivered (completeRead,
-// consume) -- so the cache removes nothing, and the watcher
+// expireWait) -- so the cache removes nothing, and the watcher
 // reads the bucket again after rereadDelay, or its re-read backoff's wait (armReread, reread),
 // rather than wait for a Rewatch that nothing would start: the watcher has not ended, so Err stays
 // nil and the listener's self-health rebuild has nothing to rebuild. cause names the re-read in the
@@ -56,6 +56,31 @@ func (w *Watcher) readAgainLater(generation uint64, cause string) {
 	}
 	w.reading = false
 	w.armReread(generation, rereadDelay, cause)
+}
+
+// readIncomplete is readAgainLater for a read that counts toward ReadErr's run: one whose read of
+// the newest record of its keys failed (completeRead), or whose wait for that record outlasted the
+// idle timeout (expireWait). Under mu, and only while the read may still complete (completes) -
+// one a disconnect, a stop or a replaced bucket took that right from counts for nothing - it adds
+// the read and err, its error, to the run, which a first read starts at its wait's start, or now
+// for one that never waited. It ends the read's wait either way.
+func (w *Watcher) readIncomplete(generation uint64, cause string, err error) {
+	w.mu.Lock()
+	if w.completes(generation) {
+		if w.incompleteRuns == 0 {
+			w.incompleteSince = w.waitSince
+			if w.incompleteSince.IsZero() {
+				w.incompleteSince = w.now()
+			}
+		}
+		w.incompleteRuns++
+		w.incompleteErr = err
+	}
+	if generation == w.generation {
+		w.waitSince = time.Time{}
+	}
+	w.mu.Unlock()
+	w.readAgainLater(generation, cause)
 }
 
 // armReread arms the re-read of generation's bucket (reread) after delay, under mu, in place of
@@ -114,6 +139,7 @@ func (w *Watcher) retire() {
 	}
 	w.watcher = nil
 	w.clearIdleArm()
+	w.waitSince = time.Time{}
 	done := make(chan error, 1)
 	if w.stopping == nil {
 		w.stopping = map[*subscription]chan error{}

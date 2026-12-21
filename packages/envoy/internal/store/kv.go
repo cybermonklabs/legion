@@ -464,6 +464,17 @@ func (r *Registry) WatchErr() error {
 	return r.roleWatcher.Err()
 }
 
+// ReadErr is the interest watcher's reads that have not completed for its stale bound, else the
+// role claim watcher's, or nil (kvwatch.Watcher.ReadErr), as WatchErr answers for the two. Each
+// report names its own watcher and bucket, so one of the role claim watcher's is not read as the
+// interest bucket's.
+func (r *Registry) ReadErr() error {
+	if err := r.watcher.ReadErr(); err != nil {
+		return err
+	}
+	return r.roleWatcher.ReadErr()
+}
+
 // StopWatch retires both watchers for a shutdown (kvwatch.Watcher.Stop).
 func (r *Registry) StopWatch() {
 	r.watcher.Stop()
@@ -578,6 +589,10 @@ func (c WatcherCache) Ping() error {
 
 // WatchErr is the watcher's terminal error, or nil while it runs.
 func (c WatcherCache) WatchErr() error { return c.watcher().Err() }
+
+// ReadErr is the watcher's reads that have not completed for its stale bound, or nil
+// (kvwatch.Watcher.ReadErr).
+func (c WatcherCache) ReadErr() error { return c.watcher().ReadErr() }
 
 // NeedsRead reports whether the copy does not follow its bucket with no read under way to make it
 // (kvwatch.Watcher.NeedsRead).

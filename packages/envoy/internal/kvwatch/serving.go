@@ -52,6 +52,55 @@ func (w *Watcher) servable() error {
 	return ErrRefilling
 }
 
+// ErrReadIncomplete is what ReadErr wraps: for longer than the copy's stale bound, the watcher's
+// reads of its bucket have not completed, failing or still waiting for the newest record of their
+// keys.
+var ErrReadIncomplete = errors.New("kvwatch: no read of the bucket completed")
+
+// ReadErr reports reads of the bucket that have not completed for the stale bound (2 minutes
+// unless WithStaleBound set another, or half the stream's MaxAge when that is shorter), or nil. A
+// watcher whose reads fail so keeps running, so Err stays nil, and a read of its bucket's stream
+// (Check) answers: this is what says its copy has stopped following for good.
+//
+// It reports an unbroken run of reads that completeRead read again without completing
+// (readIncomplete), measured from the first one's wait for its newest record, or from its failure
+// for one that never waited. A read counts when its read of the newest record of its keys from the
+// stream's leader fails, or when its wait for that record outlasts the idle timeout whatever the
+// stream read after it finds, unless that read finds the bucket deleted or created again
+// (expireWait). It counts only while it may still complete (completes): one a disconnect, a stop
+// or a probe's finding took that right from counts for nothing, and so does one whose scan timed
+// out or whose stream read at completion failed or found the bucket replaced. None of those
+// changes a run; only a read that completes ends it (finishRead).
+//
+// Before a run, it reports a read still waiting for its newest record, measured from when
+// completeRead armed the wait, until the wait ends: the read ends past it, completed or not, the
+// wait expires, or the read's generation ends (a new watch, the watcher's own end, Stop).
+//
+// The error names the watcher and its bucket, how long the reads have not completed, and the run's
+// count and last error, and wraps ErrReadIncomplete. A cache that answers for two watchers
+// (store.Registry) reports the first one's, under that one's own name.
+func (w *Watcher) ReadErr() error {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	since := w.incompleteSince
+	if w.incompleteRuns == 0 {
+		since = w.waitSince
+	}
+	if since.IsZero() {
+		return nil
+	}
+	waiting := w.now().Sub(since)
+	if waiting < w.bound {
+		return nil
+	}
+	if w.incompleteRuns == 0 {
+		return fmt.Errorf("%s (KV bucket %s): %w for %s, past the %s stale bound: the read is still waiting for the newest record of its keys",
+			w.name, w.bucket, ErrReadIncomplete, waiting.Round(time.Second), w.bound)
+	}
+	return fmt.Errorf("%s (KV bucket %s): %w for %s over %d reads, past the %s stale bound: %w",
+		w.name, w.bucket, ErrReadIncomplete, waiting.Round(time.Second), w.incompleteRuns, w.bound, w.incompleteErr)
+}
+
 // WaitComplete blocks until the copy can be served, the state Servable reports, and then returns
 // nil: a view that answers no read until then (store.Registry.RolesHeldBy) gates its caller on
 // this rather than on WaitReady, which a read whose scan timed out releases too. Being servable is

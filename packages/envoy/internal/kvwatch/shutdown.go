@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -32,6 +33,7 @@ func (w *Watcher) Stop() {
 	w.clearScheduledArm()
 	w.clearProbeArm()
 	w.clearIdleArm()
+	w.waitSince = time.Time{}
 	w.generation++
 	// A stopped watcher completes no read, so a caller waiting for a copy it can serve stops
 	// waiting (WaitComplete).

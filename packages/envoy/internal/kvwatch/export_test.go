@@ -52,3 +52,11 @@ func SetStreamReads(w *Watcher, n uint64) {
 	defer w.mu.Unlock()
 	w.streamReads = n
 }
+
+// Waiting reports whether w's current read waits for its consumer to deliver the newest record of
+// its keys (completeRead's settle): from when the wait is armed until it ends.
+func Waiting(w *Watcher) bool {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	return !w.waitSince.IsZero()
+}

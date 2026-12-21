@@ -260,6 +260,19 @@ type Watcher struct {
 	// streamReads counts the reads of the bucket's stream that this watcher's watches began, each
 	// one the start of a read (Read.StreamRead), whether or not its watch then installed.
 	streamReads uint64
+	// waitSince is when the current read began waiting for its consumer to deliver the newest
+	// record of its keys (completeRead's settle), on now, zero while it waits for none. The wait
+	// ends where its read stops waiting: the read's end past it (finishRead, finishWaitedRead), its
+	// idle expiry (expireWait), and the end of its generation (watch, recordEnd, Stop, retire).
+	// incompleteSince is when the first of an unbroken run of reads that completeRead read again
+	// without completing began waiting, or failed for one that never waited (readIncomplete), zero
+	// once a read completes (finishRead); incompleteRuns counts the run's reads and incompleteErr
+	// is the last one's error. ReadErr reports the run, or else the wait, once it outlasts the
+	// stale bound.
+	waitSince       time.Time
+	incompleteSince time.Time
+	incompleteRuns  int
+	incompleteErr   error
 
 	// completedOnce is set by the first read that completed, and following while the copy follows
 	// the bucket: from a read's completion until the next stop (stopFollowing, watch). staleSince is
@@ -661,6 +674,7 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64) err
 	idle := make(chan struct{}, 1)
 	idleSince := w.now()
 	w.armIdle(w.scanIdle, idle)
+	w.waitSince = time.Time{}
 	read := Read{Epoch: w.epoch, Recreated: recreated, MaxAge: state.MaxAge, Stream: stream, LastSeq: state.LastSeq, StreamRead: streamRead}
 	w.mu.Unlock()
 	w.cache.BeginRead(read)
@@ -698,7 +712,8 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64) err
 // the idle timeout, counted from since (when its idle wait was armed) and then from its last entry,
 // ends as timed out instead (idleExpired, signalled on idle by the scan's idle wait): the read
 // completes nothing and is read again (readAgainLater), and so is a read whose consumer delivers
-// nothing for the idle timeout while it waits for those records. Until the re-read replaces it, the
+// nothing for the idle timeout while it waits for those records, unless that read may no longer
+// complete or its bucket's stream was replaced (expireWait). Until the re-read replaces it, the
 // watcher goes on applying what it delivers, its scan's nil included as nothing more than a late
 // marker; a watcher with a re-read backoff retires it at once instead (retire). A watcher that ends
 // before its scan's nil completes nothing either: the cache removes nothing for a read it cannot
@@ -729,8 +744,8 @@ func (w *Watcher) consume(sub *subscription, generation uint64, read Read, start
 				scanning = false
 				settle = w.endScan(generation, read, scan, started, true, idle)
 			case settle != 0 && w.idleExpired(generation, last, idle):
+				w.expireWait(generation, read, settle)
 				settle = 0
-				w.readAgainLater(generation, unsettledCause)
 				w.readEnded(generation)
 			}
 			continue
@@ -850,6 +865,7 @@ func (w *Watcher) reportEnd(err error) {
 func (w *Watcher) recordEnd(generation uint64, err error) {
 	w.watcher = nil
 	w.clearIdleArm()
+	w.waitSince = time.Time{}
 	// Only a Rewatch repairs a watcher that ended on its own, and a scheduled read would install
 	// over the terminal error recorded here, on the handle whose connection may be the one that
 	// closed.
