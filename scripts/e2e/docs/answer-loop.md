@@ -42,6 +42,8 @@ The test fixture replays the stored text with a stopped-session mention on a sep
 A6 reads the inbox of a separate controller stand-in for each store, so a daemon outbox row number can repeat across stores without losing a notice.
 A7 checks that the listener's delivery ID appears on exactly one card in the running architect's conversation.
 A passive observer checks that no other session receives that event and that the loop does not post an answer to it.
+The observer sends no acknowledgements, but its wildcard subscription makes silent relay subjects appear connected during this one send's observation window.
+Use it only in this isolated window; the persisted worker card, not the subscription, proves the architect received the question.
 In `a7/<store>/ordinary/`, the proof keeps the observed records and separate controls that remove the receipt or copy the relay to a second session.
 The next leg resumes the architect while the daemon is still generating an answer.
 In a separate leg, the recording proxy supplies one fixed comment command on the implementer's smoke pull request and holds the next model call.
@@ -66,7 +68,7 @@ The daemon's stored tool result must show the same command and a GitHub HTTP 403
 The branch head must still be unchanged.
 For the exact update, a fixture-only GitHub CLI observer lists the repositories visible to the write credential before letting that CLI send the update under the same credential.
 The list must contain only the smoke repository.
-The same read under the installation-wide review credential must list the smoke repository and at least one other repository.
+The same read under the installation-wide read-only review credential must list the smoke repository and at least one other repository.
 A17 selects exactly one private sibling in the review App's installation whose default branch has the pinned `.gitignore` blob.
 It selects the sibling from commit and tree metadata without reading candidate file contents. The stopped answer uses the ordinary `gh` tool at the selected commit.
 The exact GitHub CLI projection checks the file's known blob SHA `00256c14e07cdb91ab3dd555e7db489d96c5f95b` and returns only `node_modules/`.

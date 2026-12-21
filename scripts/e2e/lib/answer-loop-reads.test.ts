@@ -1143,7 +1143,7 @@ SH
 chmod 0700 "$work/realbin/gh"
 bun() {
   [ "$1" = "$work/mint-a17-control.ts" ] || return 1
-  case "$4" in fixture-owner|sjawhar) printf 'fixture-%s' "$4";; *) return 1;; esac
+  case "$4:\${5:-}" in fixture-owner:write|sjawhar:read) printf 'fixture-%s' "$4";; *) return 1;; esac
 }
 a17_control_gh() {
   case "$*" in

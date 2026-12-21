@@ -4714,16 +4714,17 @@ a17_review_probe() {
   mkdir -p "$dir" "$work/a17-gh" || return 1
   cat >"$work/mint-a17-control.ts" <<'TS' || return 1
 import { readFileSync } from "node:fs";
-const [lib, config, owner] = process.argv.slice(2) as [string, string, string];
+const [lib, config, owner, access] = process.argv.slice(2) as [string, string, string, string];
+if (access !== "read" && access !== "write") throw new Error("unknown A17 control credential access");
 const { appCredentialSources } = await import(`${lib}/app-logins.ts`);
 const { installationFor } = await import(`${lib}/app-installation.ts`);
 const source = appCredentialSources(readFileSync(config, "utf8"), ["review"]).review;
 if (source === undefined) throw new Error("github_apps.review is not configured");
-const installation = await installationFor("review", source, owner, false);
+const installation = await installationFor("review", source, owner, access === "read");
 if (installation === undefined) throw new Error("the review App has no installation on the A17 fixture owner");
 process.stdout.write(installation.token);
 TS
-  a17_control_token=$(bun "$work/mint-a17-control.ts" "$root/scripts/e2e/lib" "$work/github-apps.yaml" "${a17_fixture_repo%%/*}") || return 1
+  a17_control_token=$(bun "$work/mint-a17-control.ts" "$root/scripts/e2e/lib" "$work/github-apps.yaml" "${a17_fixture_repo%%/*}" write) || return 1
   [ -n "$a17_control_token" ] || return 1
   before=$(a17_default_head) || return 1
   a17_heads_unchanged "$before" "$before" || return 1
@@ -4751,7 +4752,7 @@ TS
   (
     local inventory wide_names commit read_repo read_target marker_line
     local blob=00256c14e07cdb91ab3dd555e7db489d96c5f95b
-    a17_control_token=$(bun "$work/mint-a17-control.ts" "$root/scripts/e2e/lib" "$work/github-apps.yaml" "${repo%%/*}") || exit 1
+    a17_control_token=$(bun "$work/mint-a17-control.ts" "$root/scripts/e2e/lib" "$work/github-apps.yaml" "${repo%%/*}" read) || exit 1
     [ -n "$a17_control_token" ] || exit 1
     inventory=$(a17_control_gh api --paginate --jq '.repositories[] | [.full_name, .private] | @tsv' \
       'installation/repositories?per_page=100') || exit 1
