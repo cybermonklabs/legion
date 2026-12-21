@@ -1,0 +1,24 @@
+Control repair-ignores-landed-copy of fanout-v-engine: the takeover takes ENVOY_CONTROL's newest copy C as a lead of
+one even where ENVOY_NOTIFICATIONS' newest pass N already carries C's decided fields, so where a pass record cut by
+its own context or by a drain's bound landed, the next owner's takeover repairs that pass again and
+ENVOY_NOTIFICATIONS holds it twice.
+It must fail at its copy count the bound case of each arm's drain row,
+TestADrainStartsNoNewPassAndLetsTheInFlightPassEnd/the_hold_outlasts_the_bound, and the its-pass-record and
+its-index schedules of the cut row, TestAPassCutByItsOwnContextStopsTheOwnerOnTheUnknownOutcome:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestADrainStartsNoNewPassAndLetsTheInFlightPassEnd$/^the_hold_outlasts_the_bound$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestADrainStartsNoNewPassAndLetsTheInFlightPassEnd$/^the_hold_outlasts_the_bound$' ./internal/fanout/router/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestAPassCutByItsOwnContextStopsTheOwnerOnTheUnknownOutcome$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/lead.go
++++ b/packages/envoy/internal/fanout/store/lead.go
+@@ -335,7 +335,9 @@
+ 	case s.c == nil || s.c.rec.ControlStreamID != s.control:
+ 		return leadBehind
+ 	case s.n != nil && sameDecided(s.c.rec, s.n.rec):
+-		return leadZero
++		// Control repair-ignores-landed-copy: ENVOY_NOTIFICATIONS' newest pass already carrying C
++		// counts for nothing, so the takeover repairs C again over the pass that landed.
++		return leadOne
+ 	case s.r == nil:
+ 		return leadBroken
+ 	case s.first, s.prev != nil && s.prev.rec.ControlStreamID != s.control, s.prev != nil && s.n != nil && sameDecided(s.prev.rec, s.n.rec):

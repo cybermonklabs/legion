@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  Fan-out's check of a validation record's claim answers unavailable on an ENVOY_NOTIFICATIONS whose
+  settings allow purges, as it does where they allow deletes or per-message TTLs: a record that
+  expects a sequence above 0 stands as stored, and a scan of a record's subject counts from its
+  front, only where the stream denies deletes, purges and per-message TTLs, so a message leaves a
+  subject by the stream's age alone. `bus.StreamStatus` reads `deny_purge` beside `deny_delete`.
+time: 2026-12-21T23:00:00Z
+custom:
+    Issue: INFRA-8633

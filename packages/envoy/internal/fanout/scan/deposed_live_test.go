@@ -30,7 +30,7 @@ import (
 // the arm sends anything, until the test ends, it crashes or it drains.
 func (w *world) startArmOn(t *testing.T, conn *natsgo.Conn, proxy *testnats.Proxy, cfg scan.Config) *replica {
 	t.Helper()
-	arm, err := scan.New(conn, cfg)
+	arm, err := scan.New(conn, w.pinnedThrough(t, proxy, cfg))
 	if err != nil {
 		t.Fatalf("the arm of %s: %v", cfg.Holder, err)
 	}
@@ -224,10 +224,10 @@ func startGapRig(t *testing.T, end gapEnd) *gapRig {
 	a.crash(t)
 	if end == fDeleted {
 		// A live owner of partition 0, so B's arm contends for the session's partition alone.
-		conn, _ := w.rig.ConnectFanout(t, 2)
+		conn, proxy := w.rig.ConnectFanout(t, 2)
 		cfg := w.config("replica-c")
 		cfg.Authority.PassEvery = time.Hour
-		p, err := scan.Activate(testnats.Context(t), conn, cfg, 0)
+		p, err := scan.Activate(testnats.Context(t), conn, w.pinnedThrough(t, proxy, cfg), 0)
 		if err != nil {
 			t.Fatalf("replica C's activation of partition 0: %v", err)
 		}
@@ -267,7 +267,7 @@ func (r *gapRig) startB(t *testing.T, logs *logtest.Recorder, clk clock.Clock) *
 	cfg.Authority.PassEvery = time.Hour
 	cfg.Logger = slog.New(logs)
 	cfg.Clock = clk
-	p, err := scan.Activate(testnats.Context(t), r.bConn, cfg, r.partition)
+	p, err := scan.Activate(testnats.Context(t), r.bConn, r.pinnedThrough(t, r.bProxy, cfg), r.partition)
 	if err != nil {
 		t.Fatalf("B's activation of the partition: %v", err)
 	}

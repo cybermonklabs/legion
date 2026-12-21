@@ -57,6 +57,18 @@ func (c PassChain) Passes() []PassLink {
 	return out
 }
 
+// Copies is how many of the chain's pass records carry rec's decided fields (SameDecided): one
+// where the pass is stored once, more where a repair or a resend stored it again.
+func (c PassChain) Copies(rec listenerwire.CatchupPassRecord) int {
+	n := 0
+	for _, link := range c.Passes() {
+		if SameDecided(link.Record, rec) {
+			n++
+		}
+	}
+	return n
+}
+
 // Lead is what CheckLead read: both pass chains, and how many passes ENVOY_CONTROL's newest copy
 // leads ENVOY_NOTIFICATIONS by, as a takeover reads it.
 type Lead struct {

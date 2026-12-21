@@ -20,11 +20,12 @@ import (
 
 // Every wake report the listener publishes is a listenerwire.WakeReport, the one shape the Legion
 // daemon decodes and fan-out publishes too, and its payload is the same text the listener wrote
-// before that shape was shared: each kind's fields in the order kind, role, session, topic, at, and
-// no service. Each report is raised on the path the listener raises it on: a role send's report
-// through the reporter, the sweep's keyed role report, an agent send's report through the reporter
-// and the agent delivery's own, a followed-topic report stored under its key as a delivery stores
-// it, and the liveness report at the listener's start.
+// before that shape was shared: each kind's fields in the order kind, role, session, topic, at, then
+// kept where the listener stored the copy before it reported (the sweep's), and no service. Each
+// report is raised on the path the listener raises it on: a role send's report through the
+// reporter, the sweep's keyed role report, an agent send's report through the reporter and the
+// agent delivery's own, a followed-topic report stored under its key as a delivery stores it, and
+// the liveness report at the listener's start.
 func TestTheListenerPublishesItsWakeReportsAsTheSharedType(t *testing.T) {
 	t.Parallel()
 	rig := newWakeCopiesRig(t)

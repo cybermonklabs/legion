@@ -1,0 +1,21 @@
+Control claim-ignores-purges of fanout-v-eligibility: the settings guard of a validation record's
+check reads deletes and per-message TTLs and leaves purges out, so on a stream that denies deletes
+and allows purges a record that expects a message stands as stored, and a scan of a record that
+expects 0 counts from a front a purge may have moved, as if its messages left by age.
+It must fail the purges-allowed rows of TestAValidationRecordsClaimIsUnavailableWhereTheStreamLetsAMessageLeaveElsewhere
+(both records) and TestATakeoverOnAStreamThatLetsAMessageLeaveElsewhereStoresNothingPastItsValidationRecord:
+  go -C packages/envoy test -tags natslive -count=1 -run '^(TestAValidationRecordsClaimIsUnavailableWhereTheStreamLetsAMessageLeaveElsewhere|TestATakeoverOnAStreamThatLetsAMessageLeaveElsewhereStoresNothingPastItsValidationRecord)$/^purges_allowed' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/chain.go
++++ b/packages/envoy/internal/fanout/store/chain.go
+@@ -80,7 +80,9 @@
+ // subject only by the stream's age: deletes, purges and per-message TTLs denied. Otherwise it is
+ // ErrClaimUnavailable for the validation record at x on subject.
+ func frontOnly(status bus.StreamStatus, subject string, x uint64) error {
+-	if status.DenyDelete && status.DenyPurge && !status.AllowsMessageTTL {
++	// Control claim-ignores-purges: a stream that allows purges counts as one whose messages
++	// leave a subject by age alone.
++	if status.DenyDelete && !status.AllowsMessageTTL {
+ 		return nil
+ 	}
+ 	return fmt.Errorf("store: %w: %s allows deletes (%t), purges (%t) or per-message TTLs (%t), under which neither the server's check of the validation record at %d on %s nor a scan's front holds",

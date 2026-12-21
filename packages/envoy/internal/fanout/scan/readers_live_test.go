@@ -98,7 +98,7 @@ type activated struct {
 func (w *world) activate(t *testing.T, member int, cfg scan.Config, partition uint32) *activated {
 	t.Helper()
 	conn, proxy := w.rig.ConnectFanout(t, member)
-	p, err := scan.Activate(testnats.Context(t), conn, cfg, partition)
+	p, err := scan.Activate(testnats.Context(t), conn, w.pinnedThrough(t, proxy, cfg), partition)
 	if err != nil {
 		t.Fatalf("activate partition %d as %s: %v", partition, cfg.Holder, err)
 	}

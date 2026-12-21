@@ -201,6 +201,10 @@ type Config struct {
 	// which every owner the replica runs shares, so each record is checked once in the replica; nil
 	// for the arm's own, or the owner's own where Activate runs one alone.
 	ValidationClaims *store.ValidationClaims
+	// Pinned is the replica's pinned connection (store.PinnedClient), which every owner the replica
+	// runs confirms each registration on (store.Config.Pinned); an owner confirms none without it,
+	// and holds the registration's source.
+	Pinned *store.PinnedClient
 	// Unreadable is each owner's store.Config.Unreadable, the replica's
 	// envoy_unreadable_subject_total, which the guard's reads count on; nil counts nothing.
 	Unreadable *metrics.Counter

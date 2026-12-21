@@ -30,8 +30,10 @@ type confirmingOwner struct {
 	heads *fanouttest.Heads
 	conn  *natsgo.Conn
 	proxy *testnats.Proxy
-	owner *scan.Partition
-	c     *fanouttest.HeadContext
+	// pinned is the replica's pinned connection, through proxy, which the owner confirms on.
+	pinned *store.PinnedClient
+	owner  *scan.Partition
+	c      *fanouttest.HeadContext
 	// key is the context's head key, subject its subject in envoy_context_records' stream, and
 	// headSubject the subject the bucket's source stores each head on in ENVOY_NOTIFICATIONS.
 	key, subject, headSubject string
@@ -44,11 +46,13 @@ func newConfirmingOwner(t *testing.T) *confirmingOwner {
 	return confirmingOwnerIn(t, startWorld(t))
 }
 
-// routedConfig is the configuration of holder's routed owner of partition 1 of 2 in these tests.
-func routedConfig(holder string) scan.Config {
+// routedConfig is the configuration of holder's routed owner of partition 1 of 2 in these tests,
+// which confirms each registration on pinned, the replica's pinned connection.
+func routedConfig(holder string, pinned *store.PinnedClient) scan.Config {
 	return scan.Config{
 		Partitions: 2, Holder: holder,
 		ContextCap: contextCap, ScopePermits: native.ScopePermits, Visibility: privateProjects{},
+		Pinned: pinned,
 	}
 }
 
@@ -58,7 +62,8 @@ func confirmingOwnerIn(t *testing.T, w *world, opts ...natsgo.Option) *confirmin
 	const partition, partitions = uint32(1), uint32(2)
 	r := &confirmingOwner{w: w, heads: fanouttest.ContextHeads(t, w.ops)}
 	r.conn, r.proxy = w.rig.ConnectFanout(t, 0, opts...)
-	owner, err := scan.ActivateRouted(testnats.Context(t), r.conn, routedConfig(holderA), partition)
+	r.pinned = w.rig.KeepPinned(t, r.proxy.URL())
+	owner, err := scan.ActivateRouted(testnats.Context(t), r.conn, routedConfig(holderA, r.pinned), partition)
 	if err != nil {
 		t.Fatalf("activate the owner of partition %d: %v", partition, err)
 	}
@@ -210,9 +215,9 @@ func TestARefusedConfirmationReadsTheHeadKeyAgainAndAppliesOnce(t *testing.T) {
 		t.Fatalf("the owner took its refused confirmation as an error: %v", processErr)
 	}
 	// The server reads a connection's operations in order, so the released write is judged before
-	// this flush returns, whatever answer the owner waited for.
-	if err := r.conn.FlushWithContext(testnats.Context(t)); err != nil {
-		t.Fatalf("flush the owner's connection: %v", err)
+	// this flush of the pinned connection it went on returns, whatever answer the owner waited for.
+	if err := r.pinned.Client().Flush(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the owner's pinned connection: %v", err)
 	}
 
 	if stored := r.headKey(t); stored.Sequence != readerRevision || !bytes.Equal(stored.Data, confirmed) {
@@ -403,8 +408,8 @@ func TestARefusedConfirmationOverALossMarkAppliesNothing(t *testing.T) {
 			}
 			lostSource := r.w.publish(t, backfillTopic, bus.Stream)
 			r.decide(t, lostSource)
-			if err := r.conn.FlushWithContext(testnats.Context(t)); err != nil {
-				t.Fatalf("flush the owner's connection: %v", err)
+			if err := r.pinned.Client().Flush(testnats.Context(t)); err != nil {
+				t.Fatalf("flush the owner's pinned connection: %v", err)
 			}
 
 			if stored := r.headKey(t); stored.Sequence != written.Sequence || !bytes.Equal(stored.Data, written.Data) {

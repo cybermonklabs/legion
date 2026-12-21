@@ -31,6 +31,7 @@ const (
 type scriptedLeader struct {
 	identity             string
 	denyDelete, allowTTL bool
+	denyPurge            bool
 	held                 map[uint64]string
 	// passOver is how many more next reads pass over the message at each sequence, as a read of a
 	// next message passes over one whose load fails; loadErrors how many more reads by sequence
@@ -45,10 +46,10 @@ type scriptedLeader struct {
 	nexts, scans, readings int
 }
 
-// leaderOf is a scripted leader of identity that denies deletes and per-message TTLs and holds
-// each message of subjects, by sequence.
+// leaderOf is a scripted leader of identity that denies deletes, purges and per-message TTLs and
+// holds each message of subjects, by sequence.
 func leaderOf(identity string, held map[uint64]string) *scriptedLeader {
-	return &scriptedLeader{identity: identity, denyDelete: true, held: held, passOver: map[uint64]int{}, loadErrors: map[uint64]int{}}
+	return &scriptedLeader{identity: identity, denyDelete: true, denyPurge: true, held: held, passOver: map[uint64]int{}, loadErrors: map[uint64]int{}}
 }
 
 func (s *scriptedLeader) NextBySubject(_ context.Context, _, filter string, seq uint64) (bus.SubjectMessage, error) {
@@ -96,7 +97,7 @@ func (s *scriptedLeader) StreamStatus(_ context.Context, _, filter string) (bus.
 			count++
 		}
 	}
-	return bus.StreamStatus{ID: s.identity, LastSequence: last, DenyDelete: s.denyDelete, AllowsMessageTTL: s.allowTTL, Subjects: map[string]uint64{filter: count}}, nil
+	return bus.StreamStatus{ID: s.identity, LastSequence: last, DenyDelete: s.denyDelete, DenyPurge: s.denyPurge, AllowsMessageTTL: s.allowTTL, Subjects: map[string]uint64{filter: count}}, nil
 }
 
 // unreadableCount is what registry's envoy_unreadable_subject_total holds for ENVOY_NOTIFICATIONS
@@ -247,8 +248,8 @@ func TestAValidationRecordsScanReadsOnThroughTheReadingsLastSequence(t *testing.
 }
 
 // A validation record that expects a message, the record at 11 expecting the race write at 9,
-// stands as stored where the stream's reading denies deletes and per-message TTLs: one reading of
-// the stream, and no scan.
+// stands as stored where the stream's reading denies deletes, purges and per-message TTLs: one
+// reading of the stream, and no scan.
 func TestAValidationRecordExpectingAMessageStandsOnAStreamThatDeniesDeletesAndTTLs(t *testing.T) {
 	leader := raceLeader()
 	next, identity, err := checkClaim(context.Background(), leader, nil, claimSubject, 11, 9)
@@ -258,22 +259,23 @@ func TestAValidationRecordExpectingAMessageStandsOnAStreamThatDeniesDeletesAndTT
 	}
 }
 
-// Where a message can leave a subject other than from its front, neither the server's check of a
-// record's expectation nor a scan's front holds: under a reading that allows deletes, or one that
-// allows per-message TTLs, a record that expects 0 and one that expects a message each answer
-// ErrClaimUnavailable, and the second is not taken as it stands.
+// Where a message can leave a subject other than by age, neither the server's check of a record's
+// expectation nor a scan's front holds: under a reading that allows deletes, one that allows
+// purges, or one that allows per-message TTLs, a record that expects 0 and one that expects a
+// message each answer ErrClaimUnavailable, and the second is not taken as it stands.
 func TestAValidationRecordsClaimIsUnavailableWhereTheStreamLetsAMessageLeaveElsewhere(t *testing.T) {
 	for _, row := range []struct {
-		name                 string
-		denyDelete, allowTTL bool
+		name                            string
+		denyDelete, denyPurge, allowTTL bool
 	}{
-		{"deletes allowed", false, false},
-		{"per-message TTLs allowed", true, true},
+		{"deletes allowed", false, true, false},
+		{"purges allowed", true, false, false},
+		{"per-message TTLs allowed", true, true, true},
 	} {
 		for _, record := range []struct{ x, expected uint64 }{{9, 0}, {11, 9}} {
 			t.Run(fmt.Sprintf("%s, the record at %d expecting %d", row.name, record.x, record.expected), func(t *testing.T) {
 				leader := raceLeader()
-				leader.denyDelete, leader.allowTTL = row.denyDelete, row.allowTTL
+				leader.denyDelete, leader.denyPurge, leader.allowTTL = row.denyDelete, row.denyPurge, row.allowTTL
 				if next, _, err := checkClaim(context.Background(), leader, nil, claimSubject, record.x, record.expected); !errors.Is(err, ErrClaimUnavailable) {
 					t.Fatalf("the check under %s = %d, %v; want ErrClaimUnavailable", row.name, next, err)
 				}

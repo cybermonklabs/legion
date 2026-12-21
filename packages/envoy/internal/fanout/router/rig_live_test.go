@@ -144,6 +144,14 @@ func (w *world) config(holder string) router.Config {
 	}
 }
 
+// pinnedThrough keeps both connections behind the same network faults: a pinned connection that
+// bypasses the replica's proxy could confirm a registration while the replica is cut off.
+func (w *world) pinnedThrough(t *testing.T, proxy *testnats.Proxy, cfg router.Config) router.Config {
+	t.Helper()
+	cfg.Pinned = w.rig.KeepPinned(t, proxy.URL())
+	return cfg
+}
+
 // running is a router, an owner or an arm running on a connection of its own until the test ends,
 // it crashes or it drains; an arm's or owners' connection runs through proxy.
 type running struct {
@@ -238,6 +246,7 @@ func (w *world) startOwners(t *testing.T, member int, cfg router.Config, partiti
 		}
 	}
 	conn, proxy := w.rig.ConnectFanout(t, member)
+	cfg = w.pinnedThrough(t, proxy, cfg)
 	var owners []*router.Owner
 	var loops []func(context.Context) error
 	for _, p := range partitions {
@@ -267,7 +276,7 @@ func (w *world) startOwners(t *testing.T, member int, cfg router.Config, partiti
 func (w *world) startArm(t *testing.T, member int, cfg router.Config) (*router.Arm, *running) {
 	t.Helper()
 	conn, proxy := w.rig.ConnectFanout(t, member)
-	arm, err := router.New(conn, cfg)
+	arm, err := router.New(conn, w.pinnedThrough(t, proxy, cfg))
 	if err != nil {
 		t.Fatalf("the arm of %s: %v", cfg.Holder, err)
 	}

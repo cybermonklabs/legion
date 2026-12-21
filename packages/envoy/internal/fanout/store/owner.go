@@ -26,8 +26,8 @@ import (
 // Owner is a partition's active owner: the term whose owner key is active with every fence it
 // holds. Its writes are serialized: a state batch, a fence refresh and an acknowledgement never
 // overlap. Its liveness renewal runs beside them and waits for none of them (Run). A state batch
-// the stream does not commit and a fence write it cannot make stop it for good (StopError); a
-// replica that is to own the partition again acquires it at a new term.
+// that fails where a read finds the owner key moved, and a fence write it cannot make, stop it for
+// good (StopError); a replica that is to own the partition again acquires it at a new term.
 type Owner struct {
 	cfg   Config
 	h     handles
@@ -373,12 +373,12 @@ func (o *Owner) ObserveNotifications(chain listenerwire.RecoveryChain) {
 // (commitBatch): the changed state keys, in ascending order, then the checkpoint, each message
 // conditional on the owner key's last sequence being the owner's revision, so the stream commits
 // all of it only while the owner key is the owner's, and none of it otherwise (commitOwnedLocked).
-// A batch the stream does not commit stops the owner (ErrStateWriteRefused), but for one it
-// answers as a wrong last sequence while the owner key still holds the owner's revision, which
-// answers ErrWriteUnavailable, stops nothing and leaves the progress pending; one the replica's
-// clock skew holds (ClockSkew.Held) is not sent, stops nothing, and leaves the progress pending
-// too. Then it purges each nonce key whose source the committed checkpoint has settled
-// (purgeSettledNoncesLocked).
+// A batch that fails stops the owner (ErrStateWriteRefused) only where a read of the owner key
+// finds another writer's record there; while the key holds the owner's revision, or where the read
+// cannot decide, it answers ErrWriteUnavailable, stops nothing, acknowledges nothing past the last
+// committed checkpoint and leaves the progress pending. One the replica's clock skew holds
+// (ClockSkew.Held) is not sent, stops nothing, and leaves the progress pending too. Then it purges
+// each nonce key whose source the committed checkpoint has settled (purgeSettledNoncesLocked).
 func (o *Owner) Checkpoint(ctx context.Context) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -425,33 +425,31 @@ func (o *Owner) commitLocked(ctx context.Context) error {
 }
 
 // commitOwnedLocked commits entries as one state batch conditional on the owner key's revision
-// (commitBatch). A wrong last sequence (JetStream 10071 or 10164) does not prove that another
-// writer moved the key, so the owner reads the key at envoy_fanout's leader
+// (commitBatch). No failure of the batch proves that another writer moved the key: a wrong last
+// sequence (JetStream 10071 or 10164) no server version tells apart from a fault, and a batch with
+// no answer, which a writer hold that ends the connection leaves, may have landed. So on any
+// failure the owner reads the key at envoy_fanout's leader through the guard
 // (bus.ReadSubjectMessage) before it acts: another revision or value there, or none, stops the
 // owner (ErrStateWriteRefused); the owner's own sends the batch again, maxAttempts batches in all,
 // and past them, or where the read cannot decide, the batch answers ErrWriteUnavailable with the
-// owner running. Every other failure of the batch stops the owner. what names the batch in its
-// errors.
+// owner running. what names the batch in its errors.
 func (o *Owner) commitOwnedLocked(ctx context.Context, what string, entries []batchEntry) error {
 	subject := stateSubject(OwnerKey(o.cfg.Partition))
 	for attempt := 1; ; attempt++ {
 		err := commitBatch(ctx, o.h.js, subject, o.revision, entries)
-		switch {
-		case err == nil:
+		if err == nil {
 			return nil
-		case !wrongStateRevision(err):
-			return o.stopLocked(ErrStateWriteRefused, fmt.Errorf("%s: %w", what, err))
 		}
 		read, readErr := bus.ReadSubjectMessage(ctx, o.h.api, stateStream, subject, guardWriter)
 		switch {
 		case errors.Is(readErr, bus.ErrUnreadableSubject):
-			return fmt.Errorf("store: %s: %w: %w", what, ErrWriteUnavailable, keyUnavailable(o.log, stateStream, OwnerKey(o.cfg.Partition), readErr))
+			return fmt.Errorf("store: %s: %w: the batch failed: %w, and %w", what, ErrWriteUnavailable, err, keyUnavailable(o.log, stateStream, OwnerKey(o.cfg.Partition), readErr))
 		case readErr != nil:
-			return fmt.Errorf("store: %s: %w: the stream answered %w, and the owner key's read failed: %w", what, ErrWriteUnavailable, err, readErr)
+			return fmt.Errorf("store: %s: %w: the batch failed: %w, and the owner key's read failed: %w", what, ErrWriteUnavailable, err, readErr)
 		case !o.holdsOwnerKeyLocked(read):
 			return o.stopLocked(ErrStateWriteRefused, fmt.Errorf("%s: the owner key moved past revision %d: %w: %w", what, o.revision, ErrSuperseded, err))
 		case attempt == maxAttempts:
-			return fmt.Errorf("store: %s: %w: the stream answered %d batches as a wrong last sequence while the owner key held the owner's revision %d: %w", what, ErrWriteUnavailable, maxAttempts, o.revision, err)
+			return fmt.Errorf("store: %s: %w: %d batches failed while the owner key held the owner's revision %d, the last with: %w", what, ErrWriteUnavailable, maxAttempts, o.revision, err)
 		}
 	}
 }
@@ -1160,11 +1158,11 @@ func subjectMatches(filter, subject string) bool {
 // CheckpointEvery; and refreshes both fences each FenceRefreshEvery, beside its other ticks, so a
 // refresh that waits for room, or for the delete of a replaced version, holds back no commit. Each
 // next tick is armed once the work of the one before is done (clock.Ticker), a refresh's once it
-// has ended. A state batch or a fence write that fails stops the owner. A batch or a refresh the
-// replica's clock skew holds (ErrClockSkewHold) stops nothing: the batch is committed at a later
-// checkpoint tick, and the refresh is made at the first checkpoint tick the hold no longer keeps it
-// from. Nor does a batch answered ErrWriteUnavailable, which is reported and committed at a later
-// checkpoint tick.
+// has ended. A state batch whose failure stops the owner (Checkpoint) and a fence write that fails
+// end it. A batch or a refresh the replica's clock skew holds (ErrClockSkewHold) stops nothing: the
+// batch is committed at a later checkpoint tick, and the refresh is made at the first checkpoint
+// tick the hold no longer keeps it from. Nor does a batch answered ErrWriteUnavailable, which is
+// reported and committed at a later checkpoint tick.
 func (o *Owner) Run(ctx context.Context) error {
 	checkpoints := clock.NewTicker(o.clock, cmp.Or(o.cfg.CheckpointEvery, CheckpointEvery), false)
 	defer checkpoints.Stop()

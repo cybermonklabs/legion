@@ -5,7 +5,7 @@ It must fail the failure row's fence schedule, TestAFailedControlStoreWriteStops
 
 --- a/packages/envoy/internal/fanout/store/lead.go
 +++ b/packages/envoy/internal/fanout/store/lead.go
-@@ -159,34 +159,15 @@
+@@ -158,32 +158,15 @@
  	if err != nil {
  		return err
  	}
@@ -31,8 +31,6 @@ It must fail the failure row's fence schedule, TestAFailedControlStoreWriteStops
 -			}
 -		case errors.As(err, &refusal):
 -			return fmt.Errorf("the copy under the control fence at %d was refused: %w", fence.Seq, err)
--		case ctx.Err() != nil:
--			return a.cutLocked(fmt.Errorf("the copy under the control fence at %d, whose answer the pass's context ended the wait for: %w", fence.Seq, err))
 -		default:
 -			return a.owner.stop(ErrUnanswered, fmt.Errorf("the copy under the control fence at %d: %w", fence.Seq, err))
 -		}

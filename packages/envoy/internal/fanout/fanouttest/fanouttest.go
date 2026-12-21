@@ -12,6 +12,8 @@ package fanouttest
 
 import (
 	"cmp"
+	"context"
+	"log/slog"
 	"slices"
 	"strconv"
 	"testing"
@@ -21,10 +23,13 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/nativeaccounts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -46,6 +51,10 @@ type Options struct {
 	// loses the messages past the damage, and the stream's deleted list names them though it refuses
 	// every delete.
 	NotificationsAllowDeletes bool
+	// NotificationsAllowPurges makes ENVOY_NOTIFICATIONS without deny_purge while it keeps
+	// deny_delete, for a case of a reader that must refuse a stream from which a purge can take a
+	// message other than by age.
+	NotificationsAllowPurges bool
 	// NotificationsAllowMsgTTL makes ENVOY_NOTIFICATIONS allow a per-message TTL (Nats-TTL), for a
 	// case of a reader that must refuse a stream whose messages can leave other than by age.
 	NotificationsAllowMsgTTL bool
@@ -85,7 +94,7 @@ func declared(options Options) []topology.Store {
 			MaxBytes:    options.NotificationsMaxBytes,
 			Discard:     natsgo.DiscardNew,
 			DenyDelete:  !options.NotificationsAllowDeletes,
-			DenyPurge:   !options.NotificationsAllowDeletes,
+			DenyPurge:   !options.NotificationsAllowDeletes && !options.NotificationsAllowPurges,
 			AllowMsgTTL: options.NotificationsAllowMsgTTL,
 			Storage:     natsgo.FileStorage,
 			Replicas:    3,
@@ -361,6 +370,25 @@ func (r *Rig) ConnectFanout(t testing.TB, member int, opts ...natsgo.Option) (*n
 	}
 	t.Cleanup(conn.Close)
 	return conn, proxy
+}
+
+// KeepPinned is a replica's pinned connection as fan-out's storage user to urls
+// (store.PinnedClient), once its first client is dialled: the replica dials each client, the first
+// and the replacement of each whose connection ended, with bus.WithoutReconnect. It closes when the
+// test ends.
+func (u Users) KeepPinned(t testing.TB, urls ...string) *store.PinnedClient {
+	t.Helper()
+	options := bustest.AnsweredOnTheWallClock(t, bus.WithName(t.Name()+" pinned"), bus.WithEnvironment(testnats.SeedOnly(u.Fanout.Seed)),
+		bus.WithInboxPrefix(u.Fanout.InboxPrefix), bus.WithoutStreamSubjects(), bus.WithoutReconnect())
+	pinned := store.KeepPinnedClient(context.Background(), func() (*bus.Client, error) {
+		return bus.Connect(urls, options...)
+	}, slog.Default())
+	t.Cleanup(pinned.Close)
+	testwait.Until(t, "the replica's first pinned connection", func() (bool, bool) {
+		dialled := pinned.Client() != nil
+		return dialled, dialled
+	})
+	return pinned
 }
 
 // HoldWriters stands in for the writer hold, whose own operation runs through the auth service's

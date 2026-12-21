@@ -1,0 +1,23 @@
+Control reader-no-recovery of fanout-v-ops-replay: a reader's pull of one delivery that ends with
+none resets nothing, so a delivery its durable, taking no acknowledgement, sent and the reader lost
+on the way is never taken again while nothing is written to the bucket after it: a check of
+absence, a takeover's first among them, waits for it for good, and a positions reader never counts
+its receipt.
+It must fail TestAnAbsenceCheckEndsPastAPresenceWhoseDeliveryWasLost,
+TestATakeoversAbsenceChecksEndPastAPresenceWhoseDeliveryItsFirstPullLost and
+TestARunningPositionsReaderCountsAWriteWhoseDeliveryWasLostWithinAMinute:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^(TestAnAbsenceCheckEndsPastAPresenceWhoseDeliveryWasLost|TestATakeoversAbsenceChecksEndPastAPresenceWhoseDeliveryItsFirstPullLost|TestARunningPositionsReaderCountsAWriteWhoseDeliveryWasLostWithinAMinute)$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/readers.go
++++ b/packages/envoy/internal/fanout/store/readers.go
+@@ -284,7 +284,9 @@
+ 				continue
+ 			}
+ 		}
+-		behind := r.behind()
++		// Control reader-no-recovery: no pull counts as begun below a last sequence the leader
++		// answered, so a pull that ends with no delivery resets nothing.
++		behind := false
+ 		msg, err := r.consumer.Next(jetstream.FetchMaxWait(readerWait))
+ 		switch {
+ 		case errors.Is(err, nats.ErrTimeout) || errors.Is(err, jetstream.ErrNoMessages):

@@ -1,0 +1,37 @@
+Control claim-scans-anyway of fanout-v-eligibility: a validation record's check scans its subject
+whatever ENVOY_NOTIFICATIONS' settings allow. One that expects a message, on a stream that allows
+deletes, purges or per-message TTLs, is checked by one scan as one that expects 0 is, and the scan
+takes its front and the reading's count under any settings, so a takeover on such a stream takes
+its validation record's claim from a scan that comes out complete and stores its pass.
+It must fail TestATakeoverOnAStreamThatLetsAMessageLeaveElsewhereStoresNothingPastItsValidationRecord and
+TestAValidationRecordsClaimIsUnavailableWhereTheStreamLetsAMessageLeaveElsewhere, each in every row:
+  go -C packages/envoy test -tags natslive -count=1 -run '^(TestATakeoverOnAStreamThatLetsAMessageLeaveElsewhereStoresNothingPastItsValidationRecord|TestAValidationRecordsClaimIsUnavailableWhereTheStreamLetsAMessageLeaveElsewhere)$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/chain.go
++++ b/packages/envoy/internal/fanout/store/chain.go
+@@ -70,8 +70,11 @@
+ 	if err != nil {
+ 		return 0, "", fmt.Errorf("store: read %s's settings for the validation record at %d on %s: %w", bus.Stream, x, subject, err)
+ 	}
+-	if err := frontOnly(status, subject, x); err != nil {
+-		return 0, "", err
++	if frontOnly(status, subject, x) != nil {
++		// Control claim-scans-anyway: on a stream that lets a message leave a subject other than
++		// by age, a record that expects a message is checked by one scan, as one that expects 0
++		// is.
++		return checkZeroClaim(ctx, reads, unreadable, subject, x)
+ 	}
+ 	return expected, status.ID, nil
+ }
+@@ -120,9 +123,8 @@
+ 		if err != nil {
+ 			return 0, "", fmt.Errorf("store: read %s's count for the validation record at %d: %w", subject, x, err)
+ 		}
+-		if err := frontOnly(status, subject, x); err != nil {
+-			return 0, "", err
+-		}
++		// Control claim-scans-anyway: the scan takes its front and the reading's count under any
++		// settings.
+ 		last = status.LastSequence
+ 		if scanned, err = scanOn(ctx, reads, subject, scanned, lastOf(scanned)+1, last); err != nil {
+ 			return 0, "", fmt.Errorf("store: scan %s through %d for the validation record at %d: %w", subject, last, x, err)

@@ -7,7 +7,7 @@ It must fail TestTheFirstPassAfterATakeoverDecidesAnEventEveryPartitionHolds:
 
 --- a/packages/envoy/internal/fanout/scan/partition.go
 +++ b/packages/envoy/internal/fanout/scan/partition.go
-@@ -863,6 +863,9 @@
+@@ -920,6 +920,9 @@
  	if p.authority == nil || p.clock.Now().Before(p.nextPass) {
  		return nil
  	}
@@ -15,5 +15,5 @@ It must fail TestTheFirstPassAfterATakeoverDecidesAnEventEveryPartitionHolds:
 +		return nil
 +	}
  	p.nextPass = p.clock.Now().Add(cmp.Or(p.cfg.Authority.PassEvery, store.AuthorityPassEvery))
- 	if err := p.Pass(ctx); err != nil {
- 		if stop := p.stopped(ctx); stop != nil {
+ 	if err := p.runPass(ctx); err != nil {
+ 		if p.passing != nil {

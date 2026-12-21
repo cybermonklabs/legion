@@ -320,8 +320,10 @@ func (p *Proxy) WithholdPublishAck(stream string, sequence uint64) *Withheld {
 // contains reach the server, drops the server's answer to each of the next n, the message the
 // server sends to the publish's reply subject, as a network that loses that one reply does, and
 // holds back the answer to each later one for late, none where late is 0: the server acts on each
-// request, and its client hears late or never. A publish with no reply subject is not counted.
-// Lost says when the nth answer is dropped. Nothing releases a dropped answer.
+// request, and its client hears late or never. The answer to a pull of a consumer is the first
+// message the consumer delivers to it, or the status that ends it with none. A publish with no
+// reply subject is not counted. Lost says when the nth answer is dropped. Nothing releases a
+// dropped answer.
 func (p *Proxy) LoseAnswers(subject, contains string, n int, late time.Duration) *LostAnswers {
 	return p.answers(subject, contains, &LostAnswers{proxy: p, left: n, n: n, late: late, lost: make(chan struct{})})
 }
@@ -847,11 +849,19 @@ func (p *Proxy) recordKept(c *proxyConn, line []byte) {
 }
 
 // recordSubscription records that c's client subscribed to subject under sid, so a kept delivery
-// on c names the subscription it reached (recordKept).
+// on c names the subscription it reached (recordKept), and a Withheld judges a server's message on
+// c by it too (subscriptionOf).
 func (p *Proxy) recordSubscription(c *proxyConn, sid, subject []byte) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	c.subscriptions[string(sid)] = string(subject)
+}
+
+// subscriptionOf is the subject of c's client's subscription sid, "" for one the proxy never read.
+func (p *Proxy) subscriptionOf(c *proxyConn, sid []byte) string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return c.subscriptions[string(sid)]
 }
 
 // recorded closes the channel Traffic hands out, at each record, and makes the next one. The
@@ -1063,6 +1073,7 @@ func (p *Proxy) relay(c *proxyConn, serverToClient bool) {
 	if serverToClient {
 		served = &protocolStream{fromServer: true}
 		keptLine = func(line []byte) { p.recordKept(c, line) }
+		operations.inbox = func(sid []byte) string { return p.subscriptionOf(c, sid) }
 	} else {
 		reader = src.RemoteAddr().String()
 		operations.pulled = func(pull PullRequest) { p.recordPull(c, pull) }
@@ -1162,7 +1173,10 @@ func (p *Proxy) relay(c *proxyConn, serverToClient bool) {
 // is whole (Traffic).
 // With server set it reads MSG and HMSG lines with serverMessageLine instead, so a
 // WithholdPublishAck can hold a whole server reply, and a StaleAnswers replace one and a
-// RecordAnswers keep one; pull and subscription tracking is client-only.
+// RecordAnswers keep one; pull and subscription tracking is client-only. A server's message is on
+// the subject its line names and on the subject of the client's subscription its sid names
+// (inbox), so the answer to a pull, a stream message under the subject the stream stored it on, is
+// on the pull's reply subject too.
 type clientOperations struct {
 	// server says this is the server's stream to the client rather than the client's to the server.
 	server bool
@@ -1181,13 +1195,19 @@ type clientOperations struct {
 	payload int
 	// message is the message kept for the Withholds, from its control line on, or nil while none
 	// is kept; subject is where its subject lies in it, reply where a client's reply subject lies
-	// (zero for none), body where its headers and payload start, and headers how many bytes of a
-	// server's message after body are its headers (zero for none).
+	// (zero for none), body where its headers and payload start, headers how many bytes of a
+	// server's message after body are its headers (zero for none), and to the subject of the
+	// client's subscription a server's message reaches ("" for a client's).
 	message []byte
 	subject [2]int
 	reply   [2]int
 	body    int
 	headers int
+	to      string
+	// inbox, on the server's stream, is the subject of the client's subscription of sid: a stream
+	// message a consumer delivers names on the wire the subject the stream stored it on, not the
+	// subject it is delivered to, such as a pull's reply subject.
+	inbox func(sid []byte) string
 	// broken says the stream cannot be read as NATS protocol.
 	broken bool
 	// pulled takes each pull request once its message is whole, and pull is the pull request whose
@@ -1301,10 +1321,11 @@ func (s *clientOperations) readLine(out, piece []byte, withholds []*Withheld) []
 	s.sub, s.notSub = s.sub[:0], false
 	if !s.skip {
 		var subject, reply [2]int
+		var sid []byte
 		var headers, size int
 		var err error
 		if s.server {
-			subject, headers, size, err = serverMessageLine(s.line)
+			subject, sid, headers, size, err = serverMessageLine(s.line)
 		} else {
 			subject, reply, size, err = messageLine(s.line)
 		}
@@ -1322,11 +1343,17 @@ func (s *clientOperations) readLine(out, piece []byte, withholds []*Withheld) []
 		if name := s.line[subject[0]:subject[1]]; !s.server && bytes.HasPrefix(name, []byte(pullRequestSubjects)) {
 			s.pull = &PullRequest{Subject: string(name), Inbox: string(s.line[reply[0]:reply[1]])}
 		}
+		var to string
+		if kept && s.server {
+			to = s.inbox(sid)
+		}
 		switch {
 		case !kept:
-		case slices.ContainsFunc(withholds, func(w *Withheld) bool { return w.subject == "" || w.subject == string(s.line[subject[0]:subject[1]]) }):
+		case slices.ContainsFunc(withholds, func(w *Withheld) bool {
+			return w.subject == "" || w.subject == string(s.line[subject[0]:subject[1]]) || w.subject == to
+		}):
 			s.message = append(make([]byte, 0, len(s.line)+min(s.payload, proxyReadBuffer)), s.line...)
-			s.subject, s.reply, s.headers, s.body = subject, reply, headers, len(s.line)
+			s.subject, s.reply, s.headers, s.body, s.to = subject, reply, headers, len(s.line), to
 		default:
 			out = append(out, s.line...)
 		}
@@ -1351,7 +1378,7 @@ func (s *clientOperations) withhold(withholds []*Withheld, queue *relayQueue) []
 		if decided && w.records == nil {
 			continue
 		}
-		matches := (w.subject == "" || w.subject == string(subject)) && bytes.Contains(body, w.contains)
+		matches := (w.subject == "" || w.subject == string(subject) || w.subject == s.to) && bytes.Contains(body, w.contains)
 		if w.takes != nil {
 			if matches && s.reply[1] > s.reply[0] {
 				w.takes.take(string(s.message[s.reply[0]:s.reply[1]]))
@@ -1612,23 +1639,23 @@ func (p *Proxy) close() {
 
 // serverMessageLine reads line, a whole MSG or HMSG line the server sent, LF included: MSG <subject>
 // <sid> [reply-to] <#bytes> or HMSG <subject> <sid> [reply-to] <#header bytes> <#total bytes>. It
-// returns where the line's subject lies in it, how many bytes of its message are headers, none for
-// a MSG, and how many bytes its message holds before the message's CRLF.
-func serverMessageLine(line []byte) (subject [2]int, headers, size int, err error) {
+// returns where the line's subject lies in it, its sid, how many bytes of its message are headers,
+// none for a MSG, and how many bytes its message holds before the message's CRLF.
+func serverMessageLine(line []byte) (subject [2]int, sid []byte, headers, size int, err error) {
 	fields := bytes.Fields(line)
 	hmsg := len(fields) >= 5 && bytes.Equal(fields[0], []byte("HMSG"))
 	if len(fields) < 4 || !hmsg && !bytes.Equal(fields[0], []byte("MSG")) {
-		return subject, 0, 0, fmt.Errorf("not a server message: %q", line)
+		return subject, nil, 0, 0, fmt.Errorf("not a server message: %q", line)
 	}
 	size, ok := messageSize(fields[len(fields)-1])
 	if !ok {
-		return subject, 0, 0, fmt.Errorf("not a server message size: %q", line)
+		return subject, nil, 0, 0, fmt.Errorf("not a server message size: %q", line)
 	}
 	if hmsg {
 		if headers, ok = messageSize(fields[len(fields)-2]); !ok || headers > size {
-			return subject, 0, 0, fmt.Errorf("not a server message's header size: %q", line)
+			return subject, nil, 0, 0, fmt.Errorf("not a server message's header size: %q", line)
 		}
 	}
 	start := bytes.Index(line, fields[1])
-	return [2]int{start, start + len(fields[1])}, headers, size, nil
+	return [2]int{start, start + len(fields[1])}, fields[2], headers, size, nil
 }

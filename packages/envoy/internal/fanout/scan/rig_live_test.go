@@ -136,6 +136,14 @@ func (w *world) config(holder string) scan.Config {
 	}
 }
 
+// pinnedThrough keeps both connections behind the same network faults: a pinned connection that
+// bypasses the replica's proxy could confirm a registration while the replica is cut off.
+func (w *world) pinnedThrough(t *testing.T, proxy *testnats.Proxy, cfg scan.Config) scan.Config {
+	t.Helper()
+	cfg.Pinned = w.rig.KeepPinned(t, proxy.URL())
+	return cfg
+}
+
 // replica is a running arm, on a connection of its own through proxy.
 type replica struct {
 	*scan.Arm
@@ -152,7 +160,7 @@ type replica struct {
 func (w *world) startArm(t *testing.T, member int, cfg scan.Config) *replica {
 	t.Helper()
 	conn, proxy := w.rig.ConnectFanout(t, member)
-	arm, err := scan.New(conn, cfg)
+	arm, err := scan.New(conn, w.pinnedThrough(t, proxy, cfg))
 	if err != nil {
 		t.Fatalf("the arm of %s: %v", cfg.Holder, err)
 	}
@@ -199,8 +207,8 @@ func (r *replica) drain(t *testing.T) {
 // it until the test ends, and returns it.
 func (w *world) startPartition(t *testing.T, member int, cfg scan.Config, partition uint32) *scan.Partition {
 	t.Helper()
-	conn, _ := w.rig.ConnectFanout(t, member)
-	p, err := scan.Activate(testnats.Context(t), conn, cfg, partition)
+	conn, proxy := w.rig.ConnectFanout(t, member)
+	p, err := scan.Activate(testnats.Context(t), conn, w.pinnedThrough(t, proxy, cfg), partition)
 	if err != nil {
 		t.Fatalf("activate partition %d as %s: %v", partition, cfg.Holder, err)
 	}

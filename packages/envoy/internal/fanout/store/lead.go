@@ -138,9 +138,8 @@ func (a *AuthorityWriter) storePass(ctx context.Context, rec listenerwire.Catchu
 // (ErrComputedUnderEarlierIdentity). A copy the stream refuses for room waits, unsettled, and is
 // stored again each retryEvery with the same decided fields, while the owner keeps its term; a
 // refusal by the control fence stops the owner (ErrFenceRefused), and a write whose outcome is
-// unknown stops it too (ErrUnanswered), but for one whose answer the pass's own context ended the
-// wait for, which cuts the pass (cutLocked); any other definite refusal stores nothing and
-// discards the pass.
+// unknown stops it too (ErrUnanswered); any other definite refusal stores nothing and discards the
+// pass.
 func (a *AuthorityWriter) writeCopy(ctx context.Context, rec listenerwire.CatchupPassRecord) error {
 	identity, err := a.readControlIdentity(ctx, false)
 	if err != nil {
@@ -181,8 +180,6 @@ func (a *AuthorityWriter) writeCopy(ctx context.Context, rec listenerwire.Catchu
 			}
 		case errors.As(err, &refusal):
 			return fmt.Errorf("the copy under the control fence at %d was refused: %w", fence.Seq, err)
-		case ctx.Err() != nil:
-			return a.cutLocked(fmt.Errorf("the copy under the control fence at %d, whose answer the pass's context ended the wait for: %w", fence.Seq, err))
 		default:
 			return a.owner.stop(ErrUnanswered, fmt.Errorf("the copy under the control fence at %d: %w", fence.Seq, err))
 		}
@@ -195,8 +192,7 @@ func (a *AuthorityWriter) writeCopy(ctx context.Context, rec listenerwire.Catchu
 // cause no stream decided: a send nats.go refused while it reconnected, a fence or tip read that
 // decided nothing, or a validation record whose claim it could not check yet. Any definite refusal
 // stops the owner, by the copy fence (ErrFenceRefused) or otherwise (ErrPassRefused), and so does a
-// write whose outcome is unknown (ErrUnanswered). Where the pass's own context ends first, its copy
-// stored and the pass not, the pass is cut (cutLocked).
+// write whose outcome is unknown (ErrUnanswered).
 func (a *AuthorityWriter) writePass(ctx context.Context, rec listenerwire.CatchupPassRecord) (uint64, error) {
 	for waited := false; ; waited = true {
 		seq, err := a.writeChained(ctx, native.AuthorityPassSubject, func(predecessor uint64) ([]byte, error) {
@@ -209,7 +205,7 @@ func (a *AuthorityWriter) writePass(ctx context.Context, rec listenerwire.Catchu
 		case a.owner.Err() != nil:
 			return 0, a.owner.Err()
 		case ctx.Err() != nil:
-			return 0, a.cutLocked(err)
+			return 0, err
 		case refusedForRoom(err), errors.Is(err, bus.ErrReconnecting), errors.Is(err, bus.ErrNoStreamResponder),
 			errors.Is(err, ErrWriteUnavailable), errors.Is(err, ErrUndecided), errors.Is(err, ErrKeyUnavailable), errors.Is(err, ErrClaimUnavailable):
 			if !waited {
@@ -217,9 +213,6 @@ func (a *AuthorityWriter) writePass(ctx context.Context, rec listenerwire.Catchu
 					"term", a.owner.term, "error", err)
 			}
 			if err := a.owner.sleep(ctx); err != nil {
-				if ctx.Err() != nil && a.owner.Err() == nil {
-					return 0, a.cutLocked(err)
-				}
 				return 0, err
 			}
 		default:

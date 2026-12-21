@@ -55,7 +55,9 @@ func TestAnExpiredCopyFenceRefusesTheWritesItGuardsUntilANewFence(t *testing.T) 
 }
 
 // Withhold the commit after the first state message was staged, then close the writer's
-// connection. Neither that message nor its checkpoint may become visible to the next owner.
+// connection. The writer, whose read of its owner key fails on the closed connection, answers the
+// batch unavailable and keeps its term. Neither that message nor its checkpoint may become visible
+// to the next owner.
 func TestAnAbandonedStateBatchCommitsNothing(t *testing.T) {
 	for _, arm := range []string{"scan", "router"} {
 		t.Run(arm, func(t *testing.T) {

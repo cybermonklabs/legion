@@ -153,9 +153,11 @@ func newScanArm(w *world) *scanArm {
 func (a *scanArm) contend(term int) error {
 	conn, proxy := connect(a.w, term)
 	a.conns[term] = connection{conn, proxy}
+	cfg := scanConfig(a.w, term, a.clock)
+	cfg.Pinned = a.w.rig.KeepPinned(a.w.t, proxy.URL())
 	ctx, cancel := stepContext(a.w.t)
 	defer cancel()
-	acq, err := scan.Contend(ctx, conn, scanConfig(a.w, term, a.clock), 0)
+	acq, err := scan.Contend(ctx, conn, cfg, 0)
 	if err != nil {
 		return err
 	}
@@ -472,9 +474,11 @@ func (a *routerArm) contend(term int) error {
 	conn, proxy := connect(a.w, term)
 	a.conns[term] = connection{conn, proxy}
 	a.clocks[term] = clocktest.New(time.Now())
+	cfg := routerConfig(a.w, term, a.clocks[term])
+	cfg.Pinned = a.w.rig.KeepPinned(a.w.t, proxy.URL())
 	ctx, cancel := stepContext(a.w.t)
 	defer cancel()
-	acq, err := router.ContendOwner(ctx, conn, routerConfig(a.w, term, a.clocks[term]), 0)
+	acq, err := router.ContendOwner(ctx, conn, cfg, 0)
 	if err != nil {
 		return err
 	}

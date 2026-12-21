@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  A fan-out owner's reader of envoy_presence or envoy_session_positions takes again a delivery its
+  pull lost on the way, such as one the server sends as the pull expires, which its durable, taking
+  no acknowledgement, counts as delivered and never sends again. Where a pull of one delivery that
+  began below a last sequence the owner read at the bucket stream's leader, by a check of absence or
+  by the reader's own read of the stream at least once a minute, ends with no delivery, the reader
+  resets its durable to the stream sequence after the last one it took. A check of absence, a
+  takeover's first among them, then ends within a few of the reader's pulls of a lost delivery with
+  nothing written to the bucket after it, where it waited before until the next write, so a quiet
+  bucket no longer stalls its partition; a positions reader counts the lost write within a minute.
+time: 2026-12-21T23:10:00Z
+custom:
+  Issue: INFRA-8633

@@ -36,6 +36,7 @@ func TestTheOwnerConfirmsARegistrationBeforeItAppliesIt(t *testing.T) {
 	owner, err := scan.Activate(testnats.Context(t), conn, scan.Config{
 		Partitions: partitions, Holder: holderA,
 		ContextCap: contextCap, ScopePermits: native.ScopePermits, Visibility: privateProjects{},
+		Pinned: w.rig.KeepPinned(t, proxy.URL()),
 	}, partition)
 	if err != nil {
 		t.Fatalf("activate the scan owner: %v", err)

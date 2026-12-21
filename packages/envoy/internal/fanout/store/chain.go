@@ -31,18 +31,20 @@ import (
 // as an empty subject (stream.go, jetstream_batching.go); and where a message can leave a subject
 // other than from its front, by a delete or a per-message TTL, the leader can take an older Q for
 // the subject's last with no error (filestore.go recalculateForSubj). So a record that expects a
-// message stands as stored only where a reading of the stream shows deletes and per-message TTLs
-// denied, and one that expects 0 can be a race write stored over a message its check could not
-// read, such as a deposed owner's over the current owner's record: a walk or a writer takes it only
-// once one complete scan of its subject finds no message before it (ValidationClaims), and
-// otherwise the walk goes on from the subject's last real message before it.
+// message stands as stored only where a reading of the stream shows deletes, purges and
+// per-message TTLs denied, under which a message leaves a subject by the stream's age alone, and
+// one that expects 0 can be a race write stored over a message its check could not read, such as
+// a deposed owner's over the current owner's record: a walk or a writer takes it only once one
+// complete scan of its subject finds no message before it (ValidationClaims), and otherwise the
+// walk goes on from the subject's last real message before it.
 
 // ErrClaimUnavailable is wrapped by the error of a read or a write that needs a validation record's
-// claim and cannot check it yet: ENVOY_NOTIFICATIONS' settings allow a delete or a per-message
-// TTL, under which neither the server's check of the record's expectation nor the front of a scan
-// holds; claimShortfalls scans in a row of the subject of a record that expects 0 were not
-// complete, as where the leader holds a message it does not hand over; or the replica's check of
-// the same record is under way. The caller reads again later.
+// claim and cannot check it yet: ENVOY_NOTIFICATIONS' settings allow a delete, a purge or a
+// per-message TTL, under which a message can leave a subject other than by age, so neither the
+// server's check of the record's expectation nor the front of a scan holds; claimShortfalls scans
+// in a row of the subject of a record that expects 0 were not complete, as where the leader holds
+// a message it does not hand over; or the replica's check of the same record is under way. The
+// caller reads again later.
 var ErrClaimUnavailable = errors.New("store: a validation record's claim cannot be checked yet")
 
 // claimReads are the reads at ENVOY_NOTIFICATIONS' leader a validation record's check makes
@@ -58,8 +60,8 @@ type claimReads interface {
 // leader: expected where the record's claim holds, and otherwise the subject's last real message
 // before x, which a race write hides. A record that expects a message stands as stored where one
 // STREAM.INFO filtered to the subject (bus.Client.StreamStatus) shows the stream's settings
-// denying deletes and per-message TTLs (frontOnly), and one that expects 0 is checked by one scan
-// of its subject (checkZeroClaim).
+// denying deletes, purges and per-message TTLs (frontOnly), and one that expects 0 is checked by
+// one scan of its subject (checkZeroClaim).
 func checkClaim(ctx context.Context, reads claimReads, unreadable *metrics.Counter, subject string, x, expected uint64) (uint64, string, error) {
 	if expected == 0 {
 		return checkZeroClaim(ctx, reads, unreadable, subject, x)
@@ -75,14 +77,14 @@ func checkClaim(ctx context.Context, reads claimReads, unreadable *metrics.Count
 }
 
 // frontOnly is nil where status, a reading of ENVOY_NOTIFICATIONS, shows a message leaving a
-// subject only from its front, by age: deletes and per-message TTLs denied. Otherwise it is
+// subject only by the stream's age: deletes, purges and per-message TTLs denied. Otherwise it is
 // ErrClaimUnavailable for the validation record at x on subject.
 func frontOnly(status bus.StreamStatus, subject string, x uint64) error {
-	if status.DenyDelete && !status.AllowsMessageTTL {
+	if status.DenyDelete && status.DenyPurge && !status.AllowsMessageTTL {
 		return nil
 	}
-	return fmt.Errorf("store: %w: %s allows deletes (%t) or per-message TTLs (%t), under which neither the server's check of the validation record at %d on %s nor a scan's front holds",
-		ErrClaimUnavailable, bus.Stream, !status.DenyDelete, status.AllowsMessageTTL, x, subject)
+	return fmt.Errorf("store: %w: %s allows deletes (%t), purges (%t) or per-message TTLs (%t), under which neither the server's check of the validation record at %d on %s nor a scan's front holds",
+		ErrClaimUnavailable, bus.Stream, !status.DenyDelete, !status.DenyPurge, status.AllowsMessageTTL, x, subject)
 }
 
 // checkZeroClaim is subject's last real message before the validation record at x, which expects
@@ -97,8 +99,8 @@ func frontOnly(status bus.StreamStatus, subject string, x uint64) error {
 // subject's count, the stream's last sequence L and its settings; the scan reads on through L, and
 // a get by sequence of each scanned message, oldest first, finds the front, the oldest one the
 // stream still holds: one that answers no message left by age. The front is the reason the count
-// can be compared at all, and it holds only where a message leaves a subject from its front, so a
-// reading whose settings allow a delete or a per-message TTL is ErrClaimUnavailable (frontOnly).
+// can be compared at all, and it holds only where a message leaves a subject by age alone, so a
+// reading whose settings allow a delete, a purge or a per-message TTL is unavailable (frontOnly).
 // The scan is complete where the count equals the scanned messages from the front through L. A
 // read that answers no message before x ends the scan short, and a no-message answer at the front
 // that was a load error moves the front past a message the count still holds, so either falls

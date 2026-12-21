@@ -30,8 +30,8 @@ TestABackfillBelowARaceWrittenValidationRecordReadsTheRealChain:
 --- a/packages/envoy/internal/fanout/store/authority.go
 +++ b/packages/envoy/internal/fanout/store/authority.go
 @@ -792,8 +792,9 @@
- // its claim (ValidationClaims): one that expects a message where the stream denies deletes and
- // per-message TTLs, and one that expects 0 where its subject holds no message before it.
+ // its claim (ValidationClaims): one that expects a message where the stream denies deletes,
+ // purges and per-message TTLs, and one that expects 0 where its subject holds no message before it.
  func (a *AuthorityWriter) proves(ctx context.Context, subject string, seq, expected uint64) (bool, error) {
 -	next, err := a.owner.cfg.ValidationClaims.next(ctx, a.owner.h.client, a.owner.h.api.Unreadable, "", subject, seq, expected)
 -	return next == expected, err

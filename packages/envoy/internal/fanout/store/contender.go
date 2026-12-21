@@ -46,6 +46,9 @@ type Config struct {
 	// and owners shares, so each record is checked once in the replica; nil for one of the
 	// contender's own.
 	ValidationClaims *ValidationClaims
+	// Pinned is the replica's pinned connection, which each of its owners shares: an owner confirms
+	// each registration on it (Owner.ConfirmRegistration), and confirms none without it.
+	Pinned *PinnedClient
 	// AfterOwnerKey, which only a test sets, runs right after the contender's write of the owner
 	// key, with its partition, before any read the takeover makes after that write.
 	AfterOwnerKey func(ctx context.Context, partition uint32) error

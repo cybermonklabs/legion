@@ -40,7 +40,7 @@ func (w *world) mailboxRouter(t *testing.T, member int, holder string, ttl time.
 	cfg.CheckpointEvery, cfg.FenceRefreshEvery = time.Second, time.Hour
 	conn, proxy := w.rig.ConnectFanout(t, member, reconnecting()...)
 	proxy.SetLatency(90 * time.Millisecond)
-	owner, err := router.ActivateOwner(testnats.Context(t), conn, cfg, 1)
+	owner, err := router.ActivateOwner(testnats.Context(t), conn, w.pinnedThrough(t, proxy, cfg), 1)
 	if err != nil {
 		t.Fatal(err)
 	}

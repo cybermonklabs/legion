@@ -106,6 +106,9 @@ type Partition struct {
 	controlHeld  bool
 	controlAfter uint64
 	nextPass     time.Time
+	// passing answers the error of partition 0's pass under way that the run ended before, nil with
+	// none (runPass).
+	passing <-chan error
 	// committed is whether a CommitStep of this activation has committed; checkpoint is the last
 	// checkpoint it committed, and accepted that checkpoint's source sequence; saved is the state
 	// keys of envoy_fanout as the owner last read or committed them.
@@ -268,7 +271,7 @@ func contend(ctx context.Context, conn *nats.Conn, cfg Config, partition uint32,
 		Partition: partition, Holder: cfg.Holder,
 		CheckpointEvery: cfg.CheckpointEvery, LivenessEvery: cfg.LivenessEvery, FenceRefreshEvery: cfg.FenceRefreshEvery,
 		Clock: cfg.Clock, Logger: cfg.Logger, ClockSkew: cfg.ClockSkew, ValidationClaims: cfg.ValidationClaims,
-		Unreadable: cfg.Unreadable, AfterOwnerKey: cfg.AfterOwnerKey,
+		Pinned: cfg.Pinned, Unreadable: cfg.Unreadable, AfterOwnerKey: cfg.AfterOwnerKey,
 	})
 	if err != nil {
 		p.Close()
@@ -911,19 +914,59 @@ func (p *Partition) Pass(ctx context.Context) error {
 
 // passIfDue runs partition 0's pass where its interval has come: at once on taking the partition,
 // and each PassEvery after the last pass began. A refused pass is reported, and the next comes at
-// the next interval.
+// the next interval. Where ctx ends while the pass is under way, it answers ctx's error and the
+// pass goes on (runPass).
 func (p *Partition) passIfDue(ctx context.Context) error {
 	if p.authority == nil || p.clock.Now().Before(p.nextPass) {
 		return nil
 	}
 	p.nextPass = p.clock.Now().Add(cmp.Or(p.cfg.Authority.PassEvery, store.AuthorityPassEvery))
-	if err := p.Pass(ctx); err != nil {
+	if err := p.runPass(ctx); err != nil {
+		if p.passing != nil {
+			return err
+		}
 		if stop := p.stopped(ctx); stop != nil {
 			return stop
 		}
 		p.log.Warn("partition 0's authority pass was refused; it runs again at its next interval", "error", err)
 	}
 	return nil
+}
+
+// runPass runs Pass on a context that ctx's end does not cut and the end of the partition's
+// intervals (Close) does, and answers the pass's error, or ctx's where ctx ends first. A write of
+// the pass cut before its answer has an unknown outcome, which stops the owner, so the end of an
+// owner's run cuts none: the run starts no next pass, and the one under way goes on until it ends,
+// which Drain, or the next run before its first pass, waits for (passing).
+func (p *Partition) runPass(ctx context.Context) error {
+	if p.passing != nil {
+		select {
+		case <-p.passing:
+			p.passing = nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	if err := p.running.Err(); err != nil {
+		return err
+	}
+	passCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	stop := context.AfterFunc(p.running, cancel)
+	done := make(chan error, 1)
+	p.runs.Add(1)
+	go func() {
+		defer p.runs.Done()
+		defer stop()
+		defer cancel()
+		done <- p.Pass(passCtx)
+	}()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		p.passing = done
+		return ctx.Err()
+	}
 }
 
 // Run takes the partition's two steps until ctx ends or its owner stops, and answers why. Each
@@ -1008,12 +1051,22 @@ func (p *Partition) untilPass() time.Duration {
 	return p.nextPass.Sub(p.clock.Now())
 }
 
-// Drain ends the owner's activation in order: it stops the owner's intervals and the readers,
-// commits a checkpoint through the last settled source, which acknowledges what it covers, hands
-// back every delivery it does not cover (release, store.Owner.Release), so the next owner receives
-// each at once, and takes the partition's liveness key out where it still names this owner, so
-// another replica acquires the partition at once.
+// Drain ends the owner's activation in order: it waits, until ctx ends, for partition 0's pass the
+// run ended under (runPass), so a drain cuts no write of a pass that ends within its bound, and at
+// ctx's end the pass is cut, a write cut before its answer stopping the owner; it then stops the
+// owner's intervals and the readers, commits a checkpoint through the last settled source, which
+// acknowledges what it covers, hands back every delivery it does not cover (release,
+// store.Owner.Release), so the next owner receives each at once, and takes the partition's
+// liveness key out where it still names this owner, so another replica acquires the partition at
+// once.
 func (p *Partition) Drain(ctx context.Context) error {
+	if p.passing != nil {
+		select {
+		case <-p.passing:
+		case <-ctx.Done():
+		}
+		p.passing = nil
+	}
 	p.Close()
 	<-p.halted
 	err := p.CommitStep(ctx)

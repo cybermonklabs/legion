@@ -7,9 +7,9 @@ It must fail the ENVOY_CONTROL restore row's fourth schedule, TestARestoreOfTheC
 
 --- a/packages/envoy/internal/fanout/store/lead.go
 +++ b/packages/envoy/internal/fanout/store/lead.go
-@@ -142,13 +142,8 @@
- // wait for, which cuts the pass (cutLocked); any other definite refusal stores nothing and
- // discards the pass.
+@@ -141,13 +141,8 @@
+ // unknown stops it too (ErrUnanswered); any other definite refusal stores nothing and discards the
+ // pass.
  func (a *AuthorityWriter) writeCopy(ctx context.Context, rec listenerwire.CatchupPassRecord) error {
 -	identity, err := a.readControlIdentity(ctx, false)
 -	if err != nil {

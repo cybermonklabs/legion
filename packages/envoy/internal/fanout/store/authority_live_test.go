@@ -1508,8 +1508,8 @@ func requireRaceWrite(t *testing.T, what string, got protocol.Read, err error, r
 // write to S: B's pass stores acme/pub's set again and its index lists acme.pub. Its one scan is of
 // acme.pub, for the record that expects 0; its validation record on the pass subject, which its
 // takeover stores before its first pass, expects A's last pass record, which stands as stored on
-// this stream, which denies deletes and per-message TTLs: one reading of the stream filtered to the
-// pass subject over both passes, and no scan of it.
+// this stream, which denies deletes, purges and per-message TTLs: one reading of the stream
+// filtered to the pass subject over both passes, and no scan of it.
 func TestAValidationRecordWhoseExpectedPredecessorIsNotTheMessageBeforeItIsARaceWrite(t *testing.T) {
 	w := startWorld(t)
 	ctx := testnats.Context(t)
@@ -1800,9 +1800,9 @@ func TestAReadingWhoseSettingsAllowPerMessageTTLsAnswersUnavailable(t *testing.T
 	}
 }
 
-// On a stream that denies deletes and per-message TTLs, a validation record that expects a message
-// stands as stored: the read takes its claim from one reading of the stream filtered to its
-// subject, and scans nothing.
+// On a stream that denies deletes, purges and per-message TTLs, a validation record that expects a
+// message stands as stored: the read takes its claim from one reading of the stream filtered to
+// its subject, and scans nothing.
 func TestAValidationRecordExpectingANonZeroSequenceMakesNoScan(t *testing.T) {
 	if got := readOverValidation(t, fanouttest.Options{}, true); got.err != nil || len(got.read.RaceWrites) != 0 || got.scans != 0 || got.readings != 1 {
 		t.Fatalf("a read over a validation record expecting a message = race writes %v, %v after %d scans and %d readings; want its claim taken, after no scan and one reading",
@@ -1818,6 +1818,45 @@ func TestARecordExpectingANonZeroSequenceOnAStreamThatAllowsDeletesIsChecked(t *
 	if got := readOverValidation(t, fanouttest.Options{NotificationsAllowDeletes: true}, true); !errors.Is(got.err, store.ErrClaimUnavailable) || got.readings != 1 {
 		t.Fatalf("a read over a validation record expecting a message on a stream that allows deletes = %v after %d readings, want store.ErrClaimUnavailable after one",
 			got.err, got.readings)
+	}
+}
+
+// A takeover of partition 0 on a stream that lets a message leave a subject other than by age
+// takes no claim of its validation record. The pass subject holds an earlier term's pass record,
+// which the takeover's validation record there expects, and the check answers
+// store.ErrClaimUnavailable, though a scan of this sound subject would come out complete: a
+// delete, a purge or a per-message TTL can take a message other than by age, which no scan tells
+// from one never stored. The pass stores nothing past that validation record, in
+// ENVOY_NOTIFICATIONS or as its copy in ENVOY_CONTROL, whose pass subject ends with the takeover's
+// validation record there, and the owner goes on.
+func TestATakeoverOnAStreamThatLetsAMessageLeaveElsewhereStoresNothingPastItsValidationRecord(t *testing.T) {
+	for _, row := range []struct {
+		name    string
+		options fanouttest.Options
+	}{
+		{"deletes allowed", fanouttest.Options{NotificationsAllowDeletes: true}},
+		{"purges allowed", fanouttest.Options{NotificationsAllowPurges: true}},
+		{"per-message TTLs allowed", fanouttest.Options{NotificationsAllowMsgTTL: true}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			w := startWorldOf(t, row.options)
+			earlier := w.passRecord(t, 0)
+			owner, _, _ := w.acquire(t, 0, config(0, holderA))
+			cipher := startCipher(t, "P01")
+			writer := authorityWriter(t, owner, cipher, store.AuthorityConfig{}, "P01")
+			after := w.lastSeq(t)
+			if err := writer.Pass(testnats.Context(t)); !errors.Is(err, store.ErrClaimUnavailable) || owner.Err() != nil {
+				t.Fatalf("the takeover's pass = %v, owner's stop %v; want store.ErrClaimUnavailable and no stop", err, owner.Err())
+			}
+			if records := w.authorityRecords(t, after); len(records) != 1 || !takeoverValidation(records[0]) || records[0].names != earlier {
+				t.Fatalf("the takeover's pass stored %+v, want only its validation record on the pass subject, naming the earlier pass record at %d", records, earlier)
+			}
+			last := fanouttest.LastOn(t, w.ops.Leader(topology.ControlStream), topology.ControlStream, store.ControlPassSubject)
+			proof, err := listenerwire.DecodeCatchupChained[listenerwire.CatchupPassRecord](last.Sequence, last.Header[listenerwire.CatchupAuthorityValidationHeader], last.Data)
+			if err != nil || !proof.Validation || proof.Names != 0 {
+				t.Fatalf("ENVOY_CONTROL's pass subject ends with %+v (%v), want the takeover's validation record there, expecting nothing, and no copy", proof, err)
+			}
+		})
 	}
 }
 
