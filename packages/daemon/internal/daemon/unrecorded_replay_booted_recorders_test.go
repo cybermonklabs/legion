@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -138,6 +139,70 @@ func TestTheTwoBootRecordersOfAPullRequest(t *testing.T) {
 			t.Parallel()
 			raceBootRecorders(t, first)
 		})
+	}
+}
+
+// A boot recorder that skips serialization must not take the global fact lock from its workflow
+// handler. A normal fact can already hold that lock and be waiting for the recorder's identity key.
+func TestUnserializedBootRecorderDoesNotDeadlockWithSerializedFact(t *testing.T) {
+	// Keep #86's test hook out of other tests that use the same number.
+	r := heldReadsRig(t, &atomic.Bool{})
+	ctx, cancel := context.WithTimeout(t.Context(), recorderHoldBound)
+	var facts sync.WaitGroup
+	defer func() {
+		cancel()
+		facts.Wait()
+	}()
+
+	held, release := make(chan struct{}), make(chan struct{})
+	restore := sync.OnceFunc(intake.UseTestHooksFor(86, intake.TestHooks{
+		Unserialized: true,
+		AfterPullRequestKeys: func(ctx context.Context, _, _ string, _ intake.Fact) {
+			close(held)
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+		},
+	}))
+	defer restore()
+
+	booted := make(chan error, 1)
+	facts.Go(func() {
+		booted <- r.w.applyBoot(ctx, intake.DaemonBooted{Boot: 1, Links: &intake.BootLinks{
+			Issues: map[string]intake.IssueLinks{"CAPTURE-1": {Links: []intake.PullRequestLink{{Repo: "acme/widgets", Number: 86}}}},
+			Reads:  []intake.PullRequestLinkReadDone{bootLinkRead(86, "legion/CAPTURE-1")},
+		}})
+	})
+	select {
+	case <-held:
+	case err := <-booted:
+		t.Fatalf("boot ended before taking #86's identity lock: %v", err)
+	case <-ctx.Done():
+		t.Fatal("boot did not reach the hold after #86's identity lock")
+	}
+
+	// ApplyFact already captured the boot's hooks. Removing the hook makes the next fact take
+	// the global lock first. Its wait on #86's identity lock then proves it reached the second lock.
+	restore()
+	serialized := make(chan error, 1)
+	facts.Go(func() {
+		_, err := intake.ApplyFact(ctx, r.w.pool, "github", "serialized-opened:86", intake.PullRequestOpened{
+			Repo: "acme/widgets", Number: 86, Branch: "legion/CAPTURE-1", HeadSHA: captureHead,
+		})
+		serialized <- err
+	})
+	testwait.WithinPolling(t, recorderHoldBound/2, 10*time.Millisecond, "the serialized fact to wait on #86's identity lock",
+		func() bool { return identityLockWaitersOf(t, r.pool, 86) > 0 })
+	close(release)
+	if err := <-booted; err != nil {
+		t.Errorf("apply the boot: %v", err)
+	}
+	if err := <-serialized; err != nil {
+		t.Errorf("apply the serialized fact: %v", err)
+	}
+	if !t.Failed() && !r.recorded86() {
+		t.Fatal("the boot did not record #86")
 	}
 }
 
