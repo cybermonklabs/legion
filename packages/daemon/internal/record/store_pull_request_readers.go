@@ -609,6 +609,23 @@ func (s *Postgres) OpenPullRequests(ctx context.Context, tx pgx.Tx, project stri
 	return collectPullRequests(rows, describe, "OpenPullRequests")
 }
 
+// OpenPullRequestRepositories is Store.OpenPullRequestRepositories: each distinct repository an
+// open pull request row of the Dispatch project's issues names, or a row whose close or merge was
+// written while its issue worked on another repository (ended_while_left), as the row spells it,
+// in order.
+func (s *Postgres) OpenPullRequestRepositories(ctx context.Context, tx pgx.Tx, project string) ([]string, error) {
+	rows, err := tx.Query(ctx, `select distinct repo from pull_requests where (state = $1 or ended_while_left)
+		and issue in (select key from issues where project = $2) order by repo`, PullRequestOpen, project)
+	if err != nil {
+		return nil, fmt.Errorf("list the repositories of the open pull requests of %s: %w", project, err)
+	}
+	repos, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("list the repositories of the open pull requests of %s: %w", project, err)
+	}
+	return repos, nil
+}
+
 // OpenPullRequestsOnBase is every open pull request of repo whose recorded base branch is base,
 // repo compared without case, by issue key. It is one indexed lookup (pull_requests_open_on_base,
 // a partial index of the open rows by the lowered repository and the base, migration
