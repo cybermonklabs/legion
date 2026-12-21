@@ -3908,6 +3908,9 @@ const (
 	OwedAnySession  = "any-session"
 )
 
+// A parked goal must not hold a mention behind a delivery this outbox cannot make.
+const OutboxReservedGoalPattern = `'goal.%'`
+
 // MentionCopyHolderSQL reads the earlier event a copy of a mention waits behind before it reaches
 // the session it is bound for - its id and its publish_error, the reason its last publish attempt
 // failed - and no row while the copy waits for nothing. The copy is of the comment whose
@@ -3968,11 +3971,14 @@ const MentionCopyHolderSQL = `select k.id, k.publish_error
 		cross join lateral (
 			select coalesce(
 				(select n.seq from events n where n.issue_key = c.issue_key
-				   and (n.payload ->> 'pending') is distinct from 'true' order by n.seq desc limit 1),
+				   and (n.payload ->> 'pending') is distinct from 'true'
+				   and n.type not like ` + OutboxReservedGoalPattern + ` order by n.seq desc limit 1),
 				(select n.seq from events n where n.artifact_id = c.artifact_id
-				   and (n.payload ->> 'pending') is distinct from 'true' order by n.seq desc limit 1),
+				   and (n.payload ->> 'pending') is distinct from 'true'
+				   and n.type not like ` + OutboxReservedGoalPattern + ` order by n.seq desc limit 1),
 				(select n.seq from events n where n.project_key = c.project_key
-				   and (n.payload ->> 'pending') is distinct from 'true' order by n.seq desc limit 1)
+				   and (n.payload ->> 'pending') is distinct from 'true'
+				   and n.type not like ` + OutboxReservedGoalPattern + ` order by n.seq desc limit 1)
 			) as last_seq offset 0
 		) o
 		join events k on coalesce(k.issue_key, k.artifact_id::text, k.project_key) = coalesce(c.issue_key, c.artifact_id::text, c.project_key)
@@ -3980,6 +3986,7 @@ const MentionCopyHolderSQL = `select k.id, k.publish_error
 		  and k.id < c.id
 		  and k.published_at is null
 		  and (k.payload ->> 'pending') is distinct from 'true'
+		  and k.type not like ` + OutboxReservedGoalPattern + `
 		  and (k.owed_keys is null
 		       or k.owed_seq is null
 		       or k.owed_seq < o.last_seq
@@ -4003,6 +4010,7 @@ const MentionCopyRolesSQL = `select distinct on (owed.owed_key) owed.owed_key, k
 		  and k.id < c.id
 		  and k.published_at is null
 		  and (k.payload ->> 'pending') is distinct from 'true'
+		  and k.type not like ` + OutboxReservedGoalPattern + `
 		  and starts_with(owed.owed_key, '` + contracts.RoleTopicPrefix + `')
 		order by owed.owed_key, k.id`
 

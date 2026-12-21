@@ -164,7 +164,7 @@ const readBatchSQL = `
 `
 
 // Leave targeted goals for the publisher that can deliver them after the outbox lease moves.
-const compatibleEventTypes = `type not like 'goal.%'`
+const compatibleEventTypes = `type not like ` + model.OutboxReservedGoalPattern
 
 // readBatch reads a batch (readBatchSQL), in owner order and each owner's events in id order. It
 // writes no row. stopped reports a row that failed to scan, which ends pgx's cursor: the rows after

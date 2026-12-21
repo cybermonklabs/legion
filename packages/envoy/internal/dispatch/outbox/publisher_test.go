@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -105,6 +106,15 @@ func TestCompatibilityOutboxLeavesGoalRowsPending(t *testing.T) {
 		} else if !settled {
 			t.Errorf("compatibility outbox did not settle %s", event.Type)
 		}
+	}
+	comment := appendEvent(t, db, broker, model.Event{
+		IssueKey: new(issue), Type: "comment.created", Notify: true,
+		Actor:   model.Actor{Kind: "user", ID: "alice"},
+		Payload: map[string]any{"id": "c-1", "body": "@session:s1 look"},
+	})
+	held, err := copyrule.Holder(ctx, db.Pool, comment.ID, contracts.LegacyAgentSubject("s1"), nil)
+	if err != nil || held != nil {
+		t.Fatalf("the later mention waits behind a parked goal: %+v, %v", held, err)
 	}
 }
 
