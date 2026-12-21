@@ -218,11 +218,13 @@ GRAPH = {
                                            "data": [E2E_DATA]},
     E2E_DATA: {"kind": "filegroup", "data": ["//packages/dispatch:e2e_inputs"]},
     "//packages/dispatch:e2e_inputs": {"kind": "filegroup"},
-    # The two-build tests: the cacheable previous scenario holds its pinned release. The
-    # newest-release comparison, which builds the release a release dispatch names, is a run target
-    # the release-builds job runs, not a test.
+    # The cacheable previous scenario holds its pinned release. The newest-release fixture
+    # exercises the selector with both tags: release-comparison matters; merge-group-excluded does not.
     "//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test": {
         "kind": "sh_test", "tags": ["x86_64"]},
+    "//packages/envoy/cmd/dispatch:dispatch_twobuild_newest_release_test": {
+        "kind": "sh_test",
+        "tags": ["x86_64", "merge-group-excluded", "release-comparison"]},
     "//packages/dispatch:e2e_cross_build_previous": {
         "kind": "sh_test",
         "tags": ["x86_64", "exclusive", "leg-prepare:dispatch-host", "release-comparison"],
@@ -248,6 +250,7 @@ GRAPH = {
 # The arm64 tests but //a:external_test, which a pull request leaves out and every other route adds.
 ARM = ["//.github/scripts:disk_watch_test", "//a:api_test", "//a:arm2_test", "//a:arm_test", "//b:wrapped_test"]
 X86 = ["//packages/dispatch:e2e_cross_build_previous", "//packages/dispatch:e2e_host_suite",
+       "//packages/envoy/cmd/dispatch:dispatch_twobuild_newest_release_test",
        "//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test",
        "//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test", "//x:smoke_name_test", "//x:x86_test"]
 BROWSER = ["//packages/dispatch:e2e_chromium_bus", "//packages/dispatch:e2e_full_shard_1"]
@@ -539,9 +542,9 @@ class Routes(unittest.TestCase):
         self.assertNotIn("//a:rig_binary", placed)
         self.assertIn("//a:independent_manual_test", placed)
 
-    def test_group_routes_keep_the_host_suite(self):
-        # Every test a change reaches runs before it lands: a merge group and the train leave out no
-        # test the scheduled run keeps, an exclusive host suite among them.
+    def test_group_routes_keep_the_host_suite_and_tagged_release_test(self):
+        # Every test a change reaches runs before it lands: neither the host suite nor the
+        # release test carrying merge-group-excluded is left out of the group route.
         for event, ref in (("merge_group", "refs/heads/gh-readonly-queue/main/pr-1-abc"),
                            ("workflow_dispatch", "refs/heads/force-march/train")):
             graph = Graph()
@@ -732,7 +735,8 @@ class Routes(unittest.TestCase):
     def test_release_selects_exactly_the_release_comparison_set(self):
         graph = Graph()
         self.assertEqual(graph.select("release", event="workflow_dispatch", ref="refs/tags/v1").returncode, 0, graph.stderr)
-        self.assertSelected(graph, [], ["//packages/dispatch:e2e_cross_build_previous"], [])
+        self.assertSelected(graph, [], ["//packages/dispatch:e2e_cross_build_previous",
+                                        "//packages/envoy/cmd/dispatch:dispatch_twobuild_newest_release_test"], [])
         wrong = dict(GRAPH)
         wrong["//a:arm_test"] = {"kind": "go_test", "tags": ["release-comparison"]}
         refused = Graph(wrong)
