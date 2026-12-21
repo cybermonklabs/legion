@@ -1,6 +1,6 @@
 load("//bazel/go:defs.bzl", "all_files")
 load("//bazel/sh:defs.bzl", "harness_test")
-load(":cores.bzl", "lean_cores")
+load(":cores.bzl", "lean_archive", "lean_cores", "lean_link")
 
 # The Lean copies of the daemon's pure cores (README.md). all_files, context_files and go_files
 # (bazel/go/defs.bzl): all_files holds every file of the package.
@@ -46,6 +46,20 @@ lean_cores(
         ],
         "step-workflow": ["//packages/daemon/internal/core/workflow/leancopy:leancopy_test"],
     },
+)
+
+# The archive and the link of the take-in rule's comparison (core/workflow's acquire_tagged).
+lean_archive(
+    name = "acquire_archive",
+    module = ":Cores.Workflow.Acquire.Link",
+    toolchain = "//bazel/tools:lean_toolchain",
+)
+
+lean_link(
+    name = "acquire_link",
+    archive = ":acquire_archive",
+    toolchain = "//bazel/tools:lean_toolchain",
+    visibility = ["//packages/daemon/internal/core/workflow:__pkg__"],
 )
 
 # entry-test.sh's deep fuzz runs four workers whatever CPU count the box reports.

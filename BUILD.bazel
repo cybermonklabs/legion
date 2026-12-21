@@ -679,6 +679,7 @@ filegroup(
         "//packages/daemon/internal/core/leancopy:all_files",
         "//packages/daemon/internal/core/leanlink:all_files",
         "//packages/daemon/internal/core/workflow:all_files",
+        "//packages/daemon/internal/core/workflow/acquirelean:all_files",
         "//packages/daemon/internal/core/workflow/leancopy:all_files",
         "//packages/daemon/internal/corerun:all_files",
         "//packages/daemon/internal/corerun/workflowcore:all_files",
