@@ -270,7 +270,7 @@ theorem rejoin_calm (x : Stepping) (ti : Nat) : Calm x.s (rejoinAttester x ti).s
   · exact Calm.refl _
   · rw [clearRejoinedRound_eq, mootOwed_eq]
     refine calm_set rfl rfl rfl rfl rfl (fun o h => (List.mem_filter.1 h).1) ?_
-    rintro - ⟨-, -, hw | ⟨o, ho, hot, -⟩⟩ -
+    rintro - ⟨-, hw | ⟨o, ho, hot, -⟩⟩ -
     · exact absurd hw waitJoin_ne
     · have hf := (List.mem_filter.1 ho).2
       simp [hot] at hf

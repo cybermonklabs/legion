@@ -894,8 +894,10 @@ def holdTask : Task := { retroTask with «at» := 2, wait := "", state := TaskAw
 theorem holdOut_writes :
     retroOut.s.runs ≠ [] ∧ retroOut.s.owed ≠ [] ∧
       holdOut.s =
-        { retroOut.s with tasks := [holdTask], runs := [], owed := [], beneath := ["c"], lastEffect := 4,
-          childrenWait := { owner := "x", start := Retro, since := retroCase.«at», children := ["c"],
+        { retroOut.s with
+          tasks := [holdTask], runs := [], owed := [], beneath := ["c"], lastEffect := 4
+          childrenWait := {
+            owner := "x", start := Retro, since := retroCase.«at», children := ["c"]
             reason := childrenWaitReason retroCase.s.issue
               (heldCause (ending0 retroCase).1.phase (ending0 retroCase).1.role false)
               [{ (default : OpenChild) with key := "c" }] } } ∧
