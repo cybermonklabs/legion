@@ -16,7 +16,7 @@ Each item below names a function, then what it does.
 
 - `drop_role_environment`
 
-  takes a Legion role's own environment out of the shell when `LEGION_ROLE` says the script runs inside a role's process, as in an issue pod: the role's Oh My Pi session and profile, its production Envoy and Dispatch, its GitHub routing and its Legion role, all but the run's own `LEGION_E2E_*` inputs and `LEGION_OMP_PATH`;
+  takes the caller's own Oh My Pi session and profile (`PI_*`, `OMP_*`, `OMPCODE`) out of the shell in every run, since a pane would take that session's file, overlays and id for its own, and, when `LEGION_ROLE` says the script runs inside a role's process, as in an issue pod, the role's production Envoy and Dispatch, its GitHub routing and its Legion role too, all but the run's own `LEGION_E2E_*` inputs and `LEGION_OMP_PATH`;
   `role_environment_dropped` holds the names it dropped, never their values
 
 - `start_postgres`, `start_nats`, `stop_rig_services`, `db_value`

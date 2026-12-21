@@ -26,35 +26,38 @@
 # which pane_watcher and assert_claim_endpoints read (an Oh My Pi pane's is
 # `launched "$shim" "$omp_exe"` below the shim pane_shim names).
 
-# ---- the role's environment, which no process of the run inherits ------------------------------
-# drop_role_environment takes a Legion role's own environment out of this shell before anything else
-# runs, when LEGION_ROLE says the script runs inside a role's process, as in an issue pod: every
-# process the run starts inherits this shell's environment, the daemon and its panes among them. It
-# drops the role's Oh My Pi session and profile (PI_*, OMP_*, OMPCODE), whose session store
-# (OMP_SESSION_SQL_DSN_FILE) holds every agent's conversation of the deployment and whose agent
-# directory (PI_CODING_AGENT_DIR) is the role's live one; its production Envoy and Dispatch (ENVOY_*,
-# DISPATCH_*); its GitHub routing (GH_CONFIG_DIR, GH_TOKEN, GH_HOST, and GIT_CONFIG_COUNT with its
-# GIT_CONFIG_KEY_<n> and GIT_CONFIG_VALUE_<n>), whose credential helper hands out the role's own
-# App tokens; and its Legion role (LEGION_*), all but the run's own
-# inputs (LEGION_E2E_*, LEGION_OMP_PATH). Everything else stays: HOME, PATH, TMPDIR, the XDG and mise
-# directories, the secrets broker's client (AGENT_SECRETS_*), which the run's agent-secrets calls
-# need, proxies and CA files, and the Go and Bun caches. role_environment_dropped holds the names it
-# dropped, which prerequisites notes, never their values; the names are read from the exported
-# environment, so a variable a later release of the role adds goes too. With LEGION_ROLE unset, as
-# in an operator's own session on a devbox, it drops nothing: the devbox's proof human is that
-# session's gh (require_proof_human).
+# ---- the caller's own environment, which no process of the run inherits ------------------------
+# drop_role_environment takes out of this shell, before anything else runs, what of its caller's own
+# environment every process the run starts would inherit, the daemon and its panes among them.
+# In every run it drops the caller's Oh My Pi session and profile (PI_*, OMP_*, OMPCODE): an
+# operator's own session carries its session file (PI_SESSION_FILE), its config overlays
+# (PI_CONFIG_FILES) and its session id, which a pane would take for its own, and a pane that read
+# them on a devbox exited a few seconds after it started. When LEGION_ROLE says the script runs inside
+# a role's process, as in an issue pod, it also drops the role's production Envoy and Dispatch
+# (ENVOY_*, DISPATCH_*); its GitHub routing (GH_CONFIG_DIR, GH_TOKEN, GH_HOST, and GIT_CONFIG_COUNT
+# with its GIT_CONFIG_KEY_<n> and GIT_CONFIG_VALUE_<n>), whose credential helper hands out the
+# role's own App tokens; and its Legion role (LEGION_*), all but the run's own inputs (LEGION_E2E_*,
+# LEGION_OMP_PATH). A role's Oh My Pi session store (OMP_SESSION_SQL_DSN_FILE) holds every agent's
+# conversation of the deployment and its agent directory (PI_CODING_AGENT_DIR) is the role's live
+# one. Everything else stays: HOME, PATH, TMPDIR, the XDG and mise directories, the secrets broker's
+# client (AGENT_SECRETS_*), which the run's agent-secrets calls need, proxies and CA files, and the
+# Go and Bun caches; and with LEGION_ROLE unset, as in an operator's own session on a devbox, its
+# GitHub routing, since the devbox's proof human is that session's gh (require_proof_human).
+# role_environment_dropped holds the names it dropped, which prerequisites notes, never their
+# values; the names are read from the exported environment, so a variable a later release adds goes
+# too.
 drop_role_environment() {
   local name
   role_environment_dropped=()
-  [ -n "${LEGION_ROLE+set}" ] || return 0
   for name in $(compgen -e); do
     case $name in
       LEGION_E2E_* | LEGION_OMP_PATH) ;;
-      PI_* | OMP_* | OMPCODE | ENVOY_* | DISPATCH_* | LEGION_*) role_environment_dropped+=("$name") ;;
-      GH_CONFIG_DIR | GH_TOKEN | GH_HOST | GIT_CONFIG_COUNT | GIT_CONFIG_KEY_* | GIT_CONFIG_VALUE_*) role_environment_dropped+=("$name") ;;
+      PI_* | OMP_* | OMPCODE) role_environment_dropped+=("$name") ;;
+      ENVOY_* | DISPATCH_* | LEGION_*) [ -z "${LEGION_ROLE+set}" ] || role_environment_dropped+=("$name") ;;
+      GH_CONFIG_DIR | GH_TOKEN | GH_HOST | GIT_CONFIG_COUNT | GIT_CONFIG_KEY_* | GIT_CONFIG_VALUE_*) [ -z "${LEGION_ROLE+set}" ] || role_environment_dropped+=("$name") ;;
     esac
   done
-  unset "${role_environment_dropped[@]}"
+  [ "${#role_environment_dropped[@]}" = 0 ] || unset "${role_environment_dropped[@]}"
 }
 
 # ---- the rig's Postgres and NATS, and the Oh My Pi it runs ---------------------------------------
@@ -103,7 +106,7 @@ start_nats() {
   local nats_version
   claim_nats_host "$work" || fail "no loopback address could be claimed for NATS (above)"
   if command -v docker >/dev/null; then
-    # shellcheck source-path=SCRIPTDIR source=lib/nats-image.sh
+    # shellcheck source-path=SCRIPTDIR source=nats-image.sh
     . "$root/scripts/e2e/lib/nats-image.sh"
     docker run -d --name "$nats_container" --cpus 1 --memory 512m -p "$nats_host::4222" "$nats_image" -js >/dev/null
     port_nats=$(docker port "$nats_container" 4222/tcp | sed -n '1s/.*://p')

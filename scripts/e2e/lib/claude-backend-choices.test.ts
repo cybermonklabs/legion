@@ -23,13 +23,13 @@ import {
 } from "./script-functions";
 
 // Credential isolation and PostgreSQL image selection in claude-backend-tmux.sh, using the script's
-// own functions under its shell settings and lib/rig.sh. Stand-ins record calls without reaching an
-// outside service.
+// own functions and those of lib/tmux-deployment.sh, the deployment it sources, under its shell
+// settings and lib/rig.sh. Stand-ins record calls without reaching an outside service.
 const script = join(import.meta.dir, "..", "claude-backend-tmux.sh");
 const rig = join(import.meta.dir, "rig.sh");
 const workflow = join(import.meta.dir, "workflow.sh");
 const root = join(import.meta.dir, "..", "..", "..");
-const fn = scriptFunctions(script);
+const fn = scriptFunctions(script, join(import.meta.dir, "tmux-deployment.sh"));
 const assignment = scriptAssignments(script);
 const functions = [
   "drop_role_environment",
@@ -46,10 +46,11 @@ const functions = [
   .join("\n");
 // The globals those functions read and set, as the script assigns them before any of them runs:
 // repo among them, which a comment of legion.yaml names, and role_issue, read from LEGION_ISSUE
-// before drop_role_environment runs; and lib/workflow.sh's proof_human_login, which the proof
-// human's broker reason names.
+// before drop_role_environment runs; the run's name and label, which the deployment's names and
+// the proof human's broker reason read; and lib/workflow.sh's proof_human_login, which that reason
+// names too.
 const globals = [
-  ...["repo", "role_issue", "rig_path", "proof_human_bin", "github_route", "airlock_bundle"].map(
+  ...["repo", "role_issue", "deployment_tag", "deployment_label", "rig_path", "proof_human_bin", "github_route", "airlock_bundle"].map(
     assignment
   ),
   scriptAssignments(workflow)("proof_human_login"),
@@ -388,6 +389,26 @@ fact path "$PATH"`;
       expect(r.facts.get("home")).toBe(kept.HOME);
       expect(r.facts.get("tmpdir")).toBe(dir);
       expect(r.facts.get("path")).toBe(hostBin);
+    },
+    slow
+  );
+
+  test(
+    "with LEGION_ROLE unset, as in an operator's own session: the session's Oh My Pi variables are gone, named, and its Envoy, Dispatch and GitHub routing stay",
+    () => {
+      const session = Object.fromEntries(
+        Object.entries(role).filter(([name]) => /^(PI_|OMP_|OMPCODE$)/.test(name))
+      );
+      const own = Object.fromEntries(
+        Object.entries(role).filter(([name]) => !/^(PI_|OMP_|OMPCODE$|LEGION_ROLE$)/.test(name))
+      );
+      const r = run(scrub, [hostBin], { ...own, ...session, ...kept });
+      expect(r.err).not.toMatch(/^(FAIL|fail:)/m);
+      expect(r.code).toBe(0);
+      expect((r.facts.get("dropped") ?? "").split(" ").sort()).toEqual(Object.keys(session).sort());
+      const left = (r.facts.get("left") ?? "").split(" ");
+      for (const name of Object.keys(session)) expect(left).not.toContain(name);
+      for (const name of [...Object.keys(own), ...Object.keys(kept), "PATH"]) expect(left).toContain(name);
     },
     slow
   );

@@ -555,14 +555,13 @@ rest() {
 architect_sessions() {
   claims_list | jq -r --arg issue "$1" '.claims[] | select(.issue == $issue and .role == "architect" and (.session // "") != "") | .session' | sort -u
 }
-# architect_ready ISSUE waits for ISSUE's architect to be live, then checks its pane's endpoints
-# (wait_for_architect): the daemon first makes the issue's workspace, a clone of the smoke
-# repository, which a loaded host takes minutes to make, past wait_for_architect's own 300 s.
+# architect_ready ISSUE waits for ISSUE's architect to be live: the daemon first makes the issue's
+# workspace, a clone of the smoke repository, which a loaded host takes minutes to make. The run
+# instructs no agent, so no pane is checked here: the watcher checks every pane the daemon launches
+# before it registers (pane_watcher), and every-launch-endpoint-checked holds it to every launch. A
+# one-off read of the pane at this point can find the architect relaunching, with no live locator.
 architect_live_or_rest() { architect_is_live "$1" || rest; }
-architect_ready() {
-  until_true 1800 "the live architect of $1 to register" architect_live_or_rest "$1"
-  wait_for_architect "$1"
-}
+architect_ready() { until_true 1800 "the live architect of $1 to register" architect_live_or_rest "$1"; }
 
 # ---- M, the issue of four tasks -------------------------------------------------------------------
 m_tasks() { record "$issue_m" | jq -c '[.tasks[]?.id] | sort'; }
@@ -798,7 +797,7 @@ every_launch_endpoint_checked() {
 
 begin prerequisites
 [ "${#role_environment_dropped[@]}" = 0 ] ||
-  note "a Legion role's environment (LEGION_ROLE was set): the run dropped ${#role_environment_dropped[@]} variables of the role's own Oh My Pi session and profile, Envoy, Dispatch, GitHub routing and Legion role: ${role_environment_dropped[*]}"
+  note "the caller's environment: the run dropped ${#role_environment_dropped[@]} variables its processes would otherwise inherit: ${role_environment_dropped[*]}"
 read_role_apps
 model_route=${LEGION_E2E_MODEL_ROUTE:-}
 case "$model_route" in

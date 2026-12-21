@@ -192,5 +192,6 @@ its GitHub routing (`GH_CONFIG_DIR`, `GH_TOKEN`, `GH_HOST`, and `GIT_CONFIG_COUN
 its production Envoy and Dispatch (`ENVOY_*`, `DISPATCH_*`);
 and its Legion role (`LEGION_*`), all but the run's own `LEGION_E2E_*` inputs and `LEGION_OMP_PATH`.
 Everything else stays, `HOME`, `PATH`, `TMPDIR` and the broker's own `AGENT_SECRETS_*` among it, and the run's notes name each variable it dropped, never a value.
-With `LEGION_ROLE` unset, as in an operator's own session, it drops nothing.
+With `LEGION_ROLE` unset, as in an operator's own session, it drops that session's Oh My Pi variables alone (`PI_*`, `OMP_*`, `OMPCODE`), which name the session's own file, config overlays and id: a pane that inherited them on a devbox exited seconds after it started.
+The session's GitHub routing stays, since its `gh` is the proof human.
 The `EXIT` trap stops every process and container, `legion-testpg`'s cluster with `legion-testpg stop` and the nats-server with its tree before the sweep of the run's processes, copies every Oh My Pi session and Claude Code transcript into the evidence directory's `transcripts/`, closes any pull request of the run's project, and deletes the issue's branch on the smoke repository.

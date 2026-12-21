@@ -105,12 +105,13 @@
 # The NATS container publishes its port, and the built nats-server binds, on a loopback
 # address of this run's own, which packages/envoy/scripts/lib/nats-host.sh claims (127.0.0.1 off
 # Linux).
-# Run inside a Legion role's process, as in an issue pod (LEGION_ROLE is set), the script first drops
-# that role's own environment, which every process the run starts would inherit: its Oh My Pi
-# session and profile, among them the deployment's live session store and the role's own agent
-# directory; its GitHub routing, which hands out the role's own App tokens; its production Envoy and
-# Dispatch; and its Legion role, all but the run's own LEGION_E2E_* inputs and LEGION_OMP_PATH
-# (drop_role_environment). The notes name what it dropped. No operator's session is there to make
+# The script first drops its caller's Oh My Pi session and profile, which every process the run
+# starts would otherwise inherit, and, run inside a Legion role's process, as in an issue pod
+# (LEGION_ROLE is set), the rest of that role's own environment: among them the deployment's live
+# session store and the role's own agent directory; its GitHub routing, which hands out the role's
+# own App tokens; its production Envoy and Dispatch; and its Legion role, all but the run's own
+# LEGION_E2E_* inputs and LEGION_OMP_PATH (drop_role_environment). The notes name what it dropped. No
+# operator's session is there to make
 # the proof human, so LEGION_E2E_PROOF_HUMAN_SECRET (optional, no default) names a broker proxy
 # profile of the proof human's App, which the driver's own gh alone runs through, narrowed to the
 # smoke repository; the daemon, its panes, the listener and Dispatch run on the PATH from before
@@ -710,9 +711,9 @@ read_step_models() {
 }
 
 begin prerequisites
-# What drop_role_environment took out of a Legion role's environment, by name alone.
+# What drop_role_environment took out of the caller's environment, by name alone.
 [ "${#role_environment_dropped[@]}" = 0 ] ||
-  note "a Legion role's environment (LEGION_ROLE was set): the run dropped ${#role_environment_dropped[@]} variables of the role's own Oh My Pi session and profile, Envoy, Dispatch, GitHub routing and Legion role: ${role_environment_dropped[*]}"
+  note "the caller's environment: the run dropped ${#role_environment_dropped[@]} variables its processes would otherwise inherit: ${role_environment_dropped[*]}"
 # The GitHub route and its App inputs (read_role_apps), read before the rest of the inputs.
 read_role_apps
 model_route=${LEGION_E2E_MODEL_ROUTE:-}
