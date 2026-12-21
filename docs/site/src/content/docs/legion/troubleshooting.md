@@ -1085,6 +1085,7 @@ prompt, or an experiment arm's instructions.
 
 Once the cause is fixed, `legion claims retry --claim <token>` starts a failed claim again. The
 daemon launches a claim that has not failed yet again on its own, after the backoff below.
+When a role has more than one claim, use the token shown by `read_state`, `legion state --json` under `issues.<KEY>.claims`, or `legion claims list` to select the claim; the controller's `stop`, `retry`, `suspend`, `resume_agent`, `compact` and `fresh_session` accept it as `claim`.
 
 Before the `supervise: claim failed` line come `supervise: launch failed` or `supervise: process
 died` warnings, one per attempt, each but the last followed by `supervise: waiting before the
@@ -1295,14 +1296,16 @@ The line `supervise: wake ran` of a wake that queue let out names its current `r
 names none.
 An issue's numeric priority gives no wake a preference.
 
-A controller's or operator's suspension or stop keeps a waiting launch's queue position in memory.
-The machine saves its queue, join sequence, original join time and original join turn.
+A controller's or operator's suspension or stop keeps a waiting launch's queue position with the
+claim: its queue, the original join's boot ID, sequence and time, and its turn counter.
 A resume, retry or fresh session returns the next launch before later joins of its queue.
 A kept first-queue place survives clearing a charged death. A current first-queue reason,
 including sign-off, promotes a kept second-queue place. A let-out that wins the race with the
 suspension or stop spends the place.
 
-The place ends at the claim's next let-out or ready agent.
+The claim stores the place until its next let-out, an unpaced launch run or a ready agent, so it
+survives a daemon restart, after which it returns ahead of places that later boots joined in its
+queue.
 The operator's direct retry of a launch that still waits runs immediately, without a paced turn.
 The pacing reads no rank. Where shared effective delivery rank orders a queue, the saved
 sequence orders only launches of equal rank in that queue. A launch of higher effective delivery
@@ -1312,9 +1315,10 @@ A first-queue wake runs within `k + 2 + floor(k/3)` turns of its latest entry in
 The entry is its join, a later message or sign-off mark, or the return of a kept place. The bound
 holds while it stays in that queue until its let-out. `k` counts first-queue let-outs ahead of it
 in that interval, including returned kept places. An older kept place can delay a newer one.
-The log's `joinedAt` and `turnsWaited` count from the original join.
+The log's `joinedAt` names the original join; `turnsWaited` counts from that join within one
+daemon boot, or from the kept place's return after a restart.
 
-A daemon restart forgets each waiting wake's place. The launches it finds unfinished, a
+A daemon restart forgets each waiting wake's place but a kept one. The launches it finds unfinished, a
 claim launching with no process, and the relaunches of processes the previous daemon found dead go
 back into the pacing's two queues, each queue in one order, the order their tasks were queued, the
 oldest first, so among those a claim that waited before the restart goes ahead of work owed after
@@ -1352,7 +1356,7 @@ The daemon logs both: the wake's own line when it runs, `supervise: wake ran`, n
 For a returned kept place, these four fields describe the wait at its return, not its original join.
 
 A kept place's return can release immediately yet report `waited=true` and `waitedFor` from the original join, without those four fields.
-`joinedAt` and `turnsWaited` still describe the original join.
+`joinedAt` still names the original join; after a daemon restart, `turnsWaited` counts from the return.
 
 A `turnLate` there is a turn, or the daemon's decision after it, that came more than one interval late.
 A `catch-up` that waited names the same fields, its work starting when the outbox publishes it.
@@ -1788,6 +1792,8 @@ A claim's agent works in the copy of the last phase task whose prompt it took, a
 Its jobs stay in the copy where a turn started them, so the daemon counts the claim's background work in every copy whose phase task the agent took since its process started.
 Where the daemon does not know that copy, as for a claim that has taken no phase task since its process started, the claim's turns and background work hold every working copy of the issue.
 So the tasks of one plan, each in its own copy, run at the same time, and an issue of one task waits as before.
+If a turn starts before the daemon receives the phase prompt's acknowledgement, the daemon may not yet know its working copy.
+When the acknowledgement identifies the copy, the daemon checks waiting tasks again. The turn still holds adoption of that copy, but not adoption of other copies.
 
 When a turn or send hold reaches `worker_background_hours`, the daemon queues one `worker-background-stalled` notice for the issue's architect naming the current holder.
 The daemon counts that turn wait in memory from the delivery's first turn hold across repeated turns and changing holders.
@@ -2353,7 +2359,7 @@ legion state --config legion.yaml --json | jq '.issues["WIDGETS-12"] | {podHold,
 
 ## The work loops or stops
 
-These arrive as messages on the Dispatch issue:
+These arrive as comments on the Dispatch issue:
 
 - **`Legion hook work-back fired at 5 moves back: testing to implementing. Prompted: implementer, tester, reviewer.`**
   A hook of your `legion.yaml` ([hooks](/legion/legion/running-legion/#legionyaml)) counted that

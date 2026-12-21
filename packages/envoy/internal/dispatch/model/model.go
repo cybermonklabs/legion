@@ -39,9 +39,9 @@ const (
 	// credential that holds it and not ScopePerson and names one project creates in that project
 	// alone (api's refuseIssueCreateWithoutScope). A Dispatch sign-in holds it where its person
 	// approved it, and the personal token APIs mint or edit a token to hold it only where the
-	// request names it. Of the secrets broker's other tokens, it grants it to a project
-	// controller's own token alone (BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS), and Dispatch reads it
-	// from the broker's answer (brokerTokenActor).
+	// request names it. Of the secrets broker's other tokens, it grants it only to the token of the
+	// pod BROKER_EXCHANGE_ISSUE_CREATE_PODS names for its account, such as a project's controller
+	// pod, and Dispatch reads it from the broker's answer (brokerTokenActor).
 	ScopeIssueCreate = oauthwire.ScopeIssueCreate
 )
 
@@ -3267,6 +3267,30 @@ func (a *AskAnswer) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// Line is the answer as one line of text, the one rendering of an answer Dispatch's server
+// shows: the labels it selected, ", " between them, then " - " and the text it was given, with
+// either half alone where the other is empty, and nothing where both are. An ask's answer part
+// (refs.AskParts), whose text and identity hash its index stores, the summary of an ask.answered
+// event (outbox's askAnswerText) and the Inbox's reply row of an answer (api's answerReplyRows)
+// are each this line. The TypeScript client renders its own copy (askAnswerText in
+// packages/envoy-client/src/ask-answer.ts); the shared cases of
+// testdata/cases/ask-answer-lines.json hold both to the same line.
+func (a AskAnswer) Line() string {
+	selected := strings.Join(a.Selected, ", ")
+	written := ""
+	if a.Text != nil {
+		written = *a.Text
+	}
+	switch {
+	case written == "":
+		return selected
+	case selected == "":
+		return written
+	default:
+		return selected + " - " + written
+	}
+}
+
 // OpenAskOwner identifies the issue or standalone project document holding an ask.
 type OpenAskOwner struct {
 	Issue    *OpenAskIssue    `json:"issue,omitempty"`
@@ -3514,11 +3538,33 @@ type SessionAnswer struct {
 
 // SessionAnswersResponse is what people wrote to one session since Since, newest first by At,
 // then by ID. Total counts every item in the window, also when max_chars stopped Items early.
+// Cursor is where a later read takes up from (SessionAnswersChanges): set on a read of the present
+// that names no max_chars, whose Items hold every item of the window, and omitted on every other.
 type SessionAnswersResponse struct {
 	SessionID string          `json:"session_id"`
 	Since     time.Time       `json:"since"`
 	Total     int             `json:"total"`
 	Items     []SessionAnswer `json:"items"`
+	Cursor    string          `json:"cursor,omitempty" description:"Where a later read takes up from: ?after= this cursor answers what changed since this read. Opaque. Set on a read of the present that names no max_chars, omitted on every other."`
+}
+
+// SessionAnswersChanges is what changed in one session's answers since the read that returned
+// the cursor the request named (?after=): each item a write since touched that the session's list
+// renders now, at its current words (Changed, in the order of the list), and each item a write
+// since touched that the session reached and its list no longer renders (Removed). Cursor is
+// where the next read takes up from.
+type SessionAnswersChanges struct {
+	SessionID string             `json:"session_id"`
+	Cursor    string             `json:"cursor"`
+	Changed   []SessionAnswer    `json:"changed"`
+	Removed   []SessionAnswerRef `json:"removed"`
+}
+
+// SessionAnswerRef names one item of a session's answers by its kind and id, as a SessionAnswer
+// carries them.
+type SessionAnswerRef struct {
+	Kind string `json:"kind"`
+	ID   string `json:"id"`
 }
 
 // AskResolution records why a question no longer needs a human answer. Reason holds the

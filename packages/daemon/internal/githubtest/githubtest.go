@@ -54,7 +54,7 @@ func Serve(t *testing.T, spec Spec) *httptest.Server {
 
 // Unexpected answers a request the fake did not expect: it fails the test naming the method and
 // path, and answers 404.
-func Unexpected(t *testing.T, w http.ResponseWriter, r *http.Request) {
+func Unexpected(t testing.TB, w http.ResponseWriter, r *http.Request) {
 	t.Helper()
 	t.Errorf("unexpected GitHub request %s %s", r.Method, r.URL.Path)
 	w.WriteHeader(http.StatusNotFound)

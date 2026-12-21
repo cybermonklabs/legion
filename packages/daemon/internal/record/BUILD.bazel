@@ -188,6 +188,7 @@ go_test(
         "claim_named_test.go",
         "claims_statements_test.go",
         "clear_generation_test.go",
+        "clear_left_pull_request_test.go",
         "clear_newest_merge_test.go",
         "close_wait_document_test.go",
         "close_wait_parse_test.go",
@@ -280,6 +281,7 @@ go_test(
         "plan_branch_test.go",
         "plan_givers_test.go",
         "plan_held_test.go",
+        "plan_held_verifying_test.go",
         "plan_rules_test.go",
         "plan_test.go",
         "plan_together_test.go",
@@ -350,6 +352,7 @@ go_test(
     ],  # keep
     data = [
         "//packages/contracts:files_fixtures_dispatch_results_any",  # keep
+        "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",  # keep
         # TestEveryRecordStatementThatReadsClaimsUsesItsIndex reads the store's list of callers.
         "//packages/daemon/internal/store:testdata/claims-statements.txt",  # keep
     ],
