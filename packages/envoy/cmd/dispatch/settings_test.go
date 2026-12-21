@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -955,6 +956,7 @@ func TestDocumentDepsCarryEveryBootSetting(t *testing.T) {
 		SettleDelay:       11 * time.Second,
 		MarkWait:          12 * time.Second,
 		UnrecordedMarkTTL: 13 * time.Second,
+		RoomQueryDeadline: clock.DeadlineAt(time.Date(2026, time.December, 21, 12, 0, 0, 0, time.UTC), true),
 		EditNoticeQuiet:   14 * time.Second,
 		MaxLiveRooms:      15,
 		MaxDocConnections: 16,
@@ -968,6 +970,7 @@ func TestDocumentDepsCarryEveryBootSetting(t *testing.T) {
 		{"Settle", got.Settle, boot.SettleDelay},
 		{"MarkWait", got.MarkWait, boot.MarkWait},
 		{"UnrecordedMarkTTL", got.UnrecordedMarkTTL, boot.UnrecordedMarkTTL},
+		{"RoomQueryDeadline", got.RoomQueryDeadline, boot.RoomQueryDeadline},
 		{"EditNoticeQuiet", got.EditNoticeQuiet, boot.EditNoticeQuiet},
 		{"MaxLiveRooms", got.MaxLiveRooms, boot.MaxLiveRooms},
 		{"MaxDocConnections", got.MaxDocConnections, boot.MaxDocConnections},
