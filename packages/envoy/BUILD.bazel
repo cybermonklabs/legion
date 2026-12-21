@@ -109,8 +109,8 @@ exports_files(
 # host before Docker compiles it inside the image), and the module tree the build reads as its
 # go-licenses-modules context. .github/scripts/check-image-trigger-paths.sh holds the list to the
 # Dockerfile: the data hold every file the build reads from the checkout and nothing more, but the
-# tree's own check script (bazel/tools/go-module-pinned.sh), an input of the action that makes the
-# tree.
+# tree's own downloader and check scripts (bazel/go/module-proxy.sh, bazel/tools/go-module-pinned.sh),
+# inputs of the action that makes the tree.
 # The wrapper is in its deps (merge_window_image_build), not its data: it runs the build and is not
 # a file the build reads.
 # The build reads no module proxy and no Alpine package: GOPROXY=off, so the build stage installs

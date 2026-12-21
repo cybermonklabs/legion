@@ -78,7 +78,8 @@ harness_test(
 # pmdoc at the base from git and at the head with the host go (GOWORK=off) and reads the corpus with
 # bun through the checkout's node_modules (`bun install`), so it runs in the checkout. Its data are
 # what it reads: the envoy module (pmdoc, its corpus and gen/), the proof editor's sources and the
-# Bun install.
+# Bun install. It stays external on the host go: it builds pmdoc at the change's base, which differs
+# in every merge group, and that base's modules need not be in the declared module proxy.
 step_test(
     name = "differential",
     command = [

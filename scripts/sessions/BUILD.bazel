@@ -3,8 +3,9 @@ load("//bazel/go:defs.bzl", "all_files")  # keep
 
 # Job test-arm64: the session message-wait script's test (`bun test --timeout 200000
 # scripts/sessions` from the root). The suite creates a session-store database on the server
-# LEGION_TEST_PG_DSN names (the leg's Postgres service; the macros give it to each external target),
-# refuses without one, and spawns message-wait.ts. Both import node: builtins and bun alone, so the
+# LEGION_TEST_PG_DSN names, the target's postgres_bun service, a Postgres of its own, refuses
+# without one, and spawns message-wait.ts. It runs in the sandbox under block-network and reads no
+# server a job runs, so Bazel reuses its pass. Both import node: builtins and bun alone, so the
 # job installs nothing and this target runs with no install: a change to bun.lock or a manifest
 # does not reach it.
 #
@@ -31,7 +32,7 @@ bun_test(
     directory = "",
     install = False,
     script = None,
-    tags = ["requires-network"],
+    services = ["postgres_bun"],
 )
 
 # Job test-arm64: the session message-wait script's lint (`bunx biome check --error-on-warnings

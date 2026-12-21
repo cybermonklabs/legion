@@ -92,8 +92,8 @@
 #     reads, which the data may declare whole by its tree although the .dockerignore drops some of
 #     its files. The Bazel pins every test holds are no input, nor is the runner step_test runs the
 #     build with (bazel/sh/checkout.sh, which deadline_test puts in the data of a step with a
-#     deadline), nor the check that the action making a declared module tree runs over its
-#     download (bazel/go/module_proxy.bzl), a tree a build reads as a named context of its own,
+#     deadline), nor the downloader and the check that the action making a declared module tree
+#     runs (bazel/go/module_proxy.bzl), a tree a build reads as a named context of its own,
 #     and neither is the data of another image target in its data: that is a build on
 #     its image (the held-port image's on the smoke image's), whose own data that target answers
 #     for. On a pull request, bazel-diff reaches a test that holds an image target in its data
@@ -236,11 +236,11 @@ WORKFLOWS = Path(".github/workflows")
 # Bazel pins (bazel/sh/defs.bzl), and a step_test with a deadline holds its runner, checkout.sh
 # (deadline_test puts its src in its data); the image target is a test of the build, not its
 # context. A declared module tree in its data (//packages/envoy:merge_window_image's
-# @go_module_proxy_go_licenses), which the build reads as a named context, brings the check the
-# action that makes the tree runs over its download: an input of that action, not of the build.
+# @go_module_proxy_go_licenses), which the build reads as a named context, brings the downloader
+# and the check the action that makes the tree runs: inputs of that action, not of the build.
 PINS = "//:bazel_pins"
 RUNNER = "//bazel/sh:checkout.sh"
-MODULE_TREE_CHECK = "//bazel/tools:go-module-pinned.sh"
+MODULE_TREE_TOOLS = "//bazel/go:module-proxy.sh //bazel/tools:go-module-pinned.sh"
 
 
 def bazel_query(expression: str, output: str = "label") -> tuple[list[str] | None, str]:
@@ -331,7 +331,7 @@ def named_context_refusal(args: list[str]) -> str | None:
 def image_targets() -> tuple[list[tuple[str, str, str, set[str]]], list[str]]:
     """(label, Dockerfile, context, the source files of its data) for each image target, and the
     refusals of the targets and the queries this check could not read. The data are read but the
-    Bazel pins, the step's runner, a module tree's check and the data of each other image target
+    Bazel pins, the step's runner, a module tree's tools and the data of each other image target
     among them."""
     lines, error = bazel_query(IMAGE_TARGETS_QUERY, output="streamed_jsonproto")
     if lines is None:
@@ -367,7 +367,7 @@ def image_targets() -> tuple[list[tuple[str, str, str, set[str]]], list[str]]:
         others = " ".join(sorted(labels - {label}))
         data = f"labels(data, {label})" + (f" except set({others})" if others else "")
         sources, error = bazel_query(
-            f'kind("source file", deps({data})) except kind("source file", deps(set({PINS} {RUNNER} {MODULE_TREE_CHECK})))'
+            f'kind("source file", deps({data})) except kind("source file", deps(set({PINS} {RUNNER} {MODULE_TREE_TOOLS})))'
         )
         if sources is None:
             refusals.append(f"::error::`bazel query` of the data of {label} fails: {error}")
@@ -623,14 +623,17 @@ PINNED_IMAGE_GATES: list[tuple[str, str, str, str]] = [
         ".github/workflows/ci-image-build.yaml",
         "build",
         "needs.prepare.outputs.publish == 'true'",
-        "the prepare job reads the amd64 config at the digest .github/ci-images.yaml's row "
-        "for the called Dockerfile pins and compares the label .github/scripts/ci_images.py's "
+        "the prepare job reads the amd64 config at the digest .github/scripts/ci_images.py's "
+        "build_outputs names — the digest .github/ci-images.yaml's row for the called "
+        "Dockerfile pins, or, on a push to the source ref of a row that names one, the image "
+        "ci_images.recipe_tag names for this recipe where the package holds one — and compares "
+        "the label .github/scripts/ci_images.py's "
         "BUILT_IMAGES registers for it with the sha256 of this build's whole recipe as this "
         "tree holds it — the Dockerfile's path, every file of its build context directory, "
         ".github/workflows/ci-image-build.yaml and the registered platforms, hashed by "
         ".github/scripts/ci_images.py's recipe_sha256 — and the term is false only where the "
-        "two are equal, that is, only where the package already serves, under the digest the "
-        "row names, an image built from this very recipe; each consumer that must run that "
+        "two are equal, that is, only where the package already serves, under the digest it "
+        "read, an image built from this very recipe; each consumer that must run that "
         "image pins that digest, and the push that moves the row moves those pins. Its caller, "
         ".github/workflows/image-publish.yaml, runs on every push to main with no path filter, "
         "so every change to a recipe input reaches this comparison. "
@@ -639,13 +642,31 @@ PINNED_IMAGE_GATES: list[tuple[str, str, str, str]] = [
         "pins of the action and BuildKit image. The recipe hash includes that workflow and "
         "every file of the registered context, so the comparison covers those build inputs. "
         "What the trigger exists to guarantee, that a change "
-        "to a build input produces the image the row pins, is therefore already true wherever "
+        "to a build input produces the image of that recipe, is therefore already true wherever "
         "the build is skipped, and this gate cannot hide a changed input, because the hash of "
         "every input is the thing it reads. The other half of the argument is rule 10 of "
         ".github/scripts/check-ci-images.sh: it refuses a `built:` row if any registered "
-        "platform is missing or carries any other sha256 than the tree's recipe. A head "
+        "platform is missing or carries any other sha256 than the tree's recipe, but at the "
+        "digest the change base pins for a row only its source ref builds, which waits there "
+        "for a change of its own that moves it onto the image that ref built. A head "
         "whose recipe moved while its build was skipped is refused rather than merging quietly. "
-        "Any failure of the prepare job's registry read leaves the term true and the build runs.",
+        "A failed read of the recipe tag falls back to the row's digest, and a failed read of "
+        "the config leaves the term true and the build runs.",
+    ),
+    (
+        ".github/workflows/image-publish.yaml",
+        "tar-build-image",
+        "github.ref == 'refs/heads/main'",
+        "the term reads the ref the run is for. The one trigger of this workflow this check "
+        "reads is its push to main, where the ref is refs/heads/main on every run, so the term "
+        "is false on no run of it and narrows no change that reaches the build. It is false only "
+        "on a dispatch of another ref, which this check reads as no trigger, and there "
+        ".github/scripts/ci_images.py's build_outputs, which the called workflow's prepare job "
+        "runs, refuses the tar-build image anyway, because only main builds and attests it "
+        "(ci_images.BUILT_IMAGES' source_ref). The term only keeps such a dispatch, which "
+        "builds the browser and pgvector-textsearch images, from ending in that refusal. "
+        "Rule 10 of .github/scripts/check-ci-images.sh is the gate behind it: a tar-build row "
+        "that moves off the change base's digest must carry this tree's recipe.",
     ),
     (
         ".github/workflows/worker-image.yaml",

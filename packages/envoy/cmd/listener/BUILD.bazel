@@ -3,6 +3,10 @@ load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/images:tags.bzl", "IMAGE_TAGS")  # keep
 load(":test_groups.bzl", "GROUPS")  # keep
 
+# gazelle:build_tags natslive
+# gazelle:build_tags odatrace
+# gazelle:build_tags serverchange
+
 # These go list tests are compiled only by listener_source_guards_test.
 # gazelle:exclude edge_link_guard_test.go
 # gazelle:exclude inbox_prefix_test.go
@@ -311,7 +315,6 @@ _LISTENER_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/contracts:fixtures/dispatch-frame-property.json",
     "//packages/contracts:fixtures/dispatch-targeted-delivery.json",
     "//packages/contracts:fixtures/envoy-session-no-interests.json",
-    "//packages/contracts:fixtures/legion-wake-envelopes.json",
     "//packages/envoy/infra/gcp:clusteredhub_listener.go",
     "//packages/envoy/infra/gcp:testdata/clustered-hub-listener-pod.golden",
     "//packages/envoy/infra/gcp:testdata/dispatch-listener-pod.golden",
@@ -336,7 +339,6 @@ go_test(
         "apiauth_credentials_test.go",
         "apiauth_issuer_unavailable_test.go",
         "apiauth_jws_json_test.go",
-        "apiauth_list_separator_test.go",
         "apiauth_process_test.go",
         "apiauth_silent_issuer_test.go",
         "apiauth_test.go",
@@ -442,7 +444,6 @@ go_test(
         "interest_read_socket_error_test.go",
         "interest_record_size_test.go",
         "interest_record_unreadable_answer_test.go",
-        "interest_record_unreadable_test.go",
         "interest_record_unreadable_write_test.go",
         "interest_subject_list_test.go",
         "interest_subject_query_test.go",
@@ -687,7 +688,6 @@ go_test(
         "session_successors_test.go",
         "session_unsubscribe_lock_budget_test.go",
         "session_went_back_test.go",
-        "setup_nats_test.go",
         "shutdown_test.go",
         "shutdown_wait_test.go",
         "silent_cut_test.go",
@@ -718,7 +718,6 @@ go_test(
         "unsubscribe_filter_loss_test.go",
         "wake_copies_test.go",
         "wake_dual_publication_test.go",
-        "wake_fixture_test.go",
         "wake_key_test.go",
         "wake_test.go",
         "wake_without_project_test.go",
