@@ -91,10 +91,11 @@ func TestACloseCommittedWhileAWriterWaitsOnTheOwnerLockIsRefused(t *testing.T) {
 	if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), `"code":"ISSUE_CLOSED"`) {
 		t.Fatalf("ask that waited out the close: status=%d body=%s, want 409 ISSUE_CLOSED", response.Code, response.Body.String())
 	}
-	// The close changed the issue row and, as a change of its status, the issue's delivery-rank
+	// The close changed the issue row, its row of issue_list_times (the closed_at that the update
+	// trigger of issues copies) and, as a change of its status, the issue's delivery-rank
 	// revision; the refused ask changed nothing at all: no ask, no event, no part row.
 	after := databaseFingerprint(t, database)
-	for _, closed := range []string{"issues", "delivery_rank_issue_revisions"} {
+	for _, closed := range []string{"issues", "issue_list_times", "delivery_rank_issue_revisions"} {
 		delete(before, closed)
 		delete(after, closed)
 	}
