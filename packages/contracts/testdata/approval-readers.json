@@ -361,9 +361,7 @@
     {
       "id": "G21",
       "reads": "newestApproval reads a document's newest review (docs.NewestReview)",
-      "anchors": [
-        ["envoy/internal/dispatch/docs/retire.go", "func newestApproval("]
-      ],
+      "anchors": [["envoy/internal/dispatch/docs/retire.go", "func newestApproval("]],
       "mode": "go typed",
       "held": [],
       "later": []
