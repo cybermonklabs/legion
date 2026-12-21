@@ -206,12 +206,13 @@ func (s *selection) choose(name string) choice {
 		return choice{answer: Answer{Case: CaseAbsent, Detail: s.noRunDetail(name, app, others)}, app: app, others: others}
 	}
 	if contracts.NamesCIOK(name) {
-		// From contracts.CIOKEvidenceEnd a pull request's run of ci.yaml tests nothing, so only a
-		// run of ci-ok's that started before it counts, whatever later run of the name the head
-		// holds; with none, the newest run reads as no run.
+		// From contracts.CIOKEvidenceEnd a run of ci-ok's proves no check, since a check names the
+		// job or the test target that proves it and ci-ok, which judges every job of its run, names
+		// neither. So only a run of ci-ok's that started before it counts, whatever later run of the
+		// name the head holds; with none, the newest run reads as no run.
 		proving := slices.DeleteFunc(slices.Clone(kept), func(run Run) bool { return !contracts.CIOKRunProves(run.StartedAt) })
 		if len(proving) == 0 {
-			return choice{answer: Answer{Case: CaseAbsent, Detail: s.ciOKUntestedDetail(kept[len(kept)-1])}, held: true, app: app, others: others}
+			return choice{answer: Answer{Case: CaseAbsent, Detail: s.ciOKProvesNothingDetail(kept[len(kept)-1])}, held: true, app: app, others: others}
 		}
 		kept = proving
 	}
@@ -545,13 +546,14 @@ func (s *selection) noRunDetail(name string, app int64, others []Run) string {
 		name, app, s.head.Place, appNames(others))
 }
 
-func (s *selection) ciOKUntestedDetail(run Run) string {
+// ciOKProvesNothingDetail is the detail of a run of ci-ok's at the head that proves nothing.
+func (s *selection) ciOKProvesNothingDetail(run Run) string {
 	end := contracts.CIOKEvidenceEnd.Format(time.RFC3339)
 	if run.StartedAt.IsZero() {
-		return fmt.Sprintf("CI run %s at %s holds no start, so nothing shows it started before %s, from when a pull request's run of ci.yaml tests nothing: it proves no check.",
+		return fmt.Sprintf("CI run %s at %s holds no start, so nothing shows it started before %s, from when ci-ok proves no check: a check names the job or the test target that proves it, and ci-ok, which judges every job of its run, names neither.",
 			run.Name, s.head.Place, end)
 	}
-	return fmt.Sprintf("CI run %s at %s started at %s, at or after %s, from when a pull request's run of ci.yaml tests nothing: it proves no check.",
+	return fmt.Sprintf("CI run %s at %s started at %s, at or after %s, from when ci-ok proves no check: a check names the job or the test target that proves it, and ci-ok, which judges every job of its run, names neither.",
 		run.Name, s.head.Place, run.StartedAt.UTC().Format(time.RFC3339), end)
 }
 

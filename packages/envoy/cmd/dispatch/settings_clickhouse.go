@@ -1,7 +1,6 @@
 package main
 
-// clickHouseSettingGroup is the DISPATCH_CLICKHOUSE_* group; its test reads the URL's description.
-var clickHouseSettingGroup = declareSettingGroup(settingGroup{
+var _ = declareSettingGroup(settingGroup{
 	Order: 96,
 	Settings: []setting{
 		{Name: "DISPATCH_CLICKHOUSE_URL", Default: "none: Dispatch runs without the event store", Required: "no",
