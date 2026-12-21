@@ -839,7 +839,8 @@ theorem Reach.mergedDefects {s : State} {t : Core.Time} {r : Report} {st : Stepp
     (task : Task) (row : Row) (report : Report) (h : Reach s t r st) :
     Reach s t r (recordMergedDefects st task row report).2 := by
   have hf : ∀ (ids : List String) (x : Stepping) (k : String) (b : Bool), Reach s t r x →
-      Reach s t r (ids.foldl (fun x id => recordDefect x task id report.role report.commit row.summary row.record k b)
+      Reach s t r (ids.foldl (fun x id =>
+        recordDefect x task id report.role (defectHead report.commit (taskOf x.s.tasks id).1) row.summary row.record k b)
         x) := by
     intro ids
     induction ids with
@@ -847,7 +848,7 @@ theorem Reach.mergedDefects {s : State} {t : Core.Time} {r : Report} {st : Stepp
     | cons id ids ih =>
       intro x k b hx
       simp only [List.foldl_cons]
-      exact ih _ _ _ (Reach.defect task id report.role report.commit row.summary row.record k b hx)
+      exact ih _ _ _ (Reach.defect task id report.role _ row.summary row.record k b hx)
   unfold recordMergedDefects
   dsimp only
   generalize onMainFailure st.s (namedFailed st.s task row) = b

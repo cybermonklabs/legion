@@ -6670,7 +6670,8 @@ theorem Al.recordDefect {st : Stepping} {t : Task} {failed role head summary rec
 theorem Al.recordMergedDefects {st : Stepping} {t : Task} {row : Row} {r : Report} (h : Al L st) :
     Al L (Workflow.recordMergedDefects st t row r).2 := by
   have hf : ∀ (ids : List String) (x : Stepping) (k : String) (b : Bool), Al L x →
-      Al L (ids.foldl (fun x id => Workflow.recordDefect x t id r.role r.commit row.summary row.record k b) x) := by
+      Al L (ids.foldl (fun x id =>
+        Workflow.recordDefect x t id r.role (defectHead r.commit (taskOf x.s.tasks id).1) row.summary row.record k b) x) := by
     intro ids
     induction ids with
     | nil => intro x k b hx; exact hx

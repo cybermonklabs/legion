@@ -1004,7 +1004,8 @@ theorem KeepsMerged.recordMergedDefects {a x : Stepping} {t : Task} {row : Row} 
     KeepsMergedP a (Workflow.recordMergedDefects x t row r) := by
   show KeepsMerged a (Workflow.recordMergedDefects x t row r).2
   have hf : ∀ (ids : List String) (y : Stepping) (k : String) (b : Bool), KeepsMerged a y →
-      KeepsMerged a (ids.foldl (fun y id => Workflow.recordDefect y t id r.role r.commit row.summary row.record k b) y) := by
+      KeepsMerged a (ids.foldl (fun y id =>
+        Workflow.recordDefect y t id r.role (defectHead r.commit (taskOf y.s.tasks id).1) row.summary row.record k b) y) := by
     intro ids
     induction ids with
     | nil => intro y k b hy; exact hy

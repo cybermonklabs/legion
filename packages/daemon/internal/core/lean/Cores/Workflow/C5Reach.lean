@@ -107,7 +107,8 @@ theorem Pre.mergedDefects {s : State} {t : Core.Time} {r : Report} {st : Steppin
     (task : Task) (row : Row) (report : Report) (h : Pre s t r st) :
     Pre s t r (recordMergedDefects st task row report).2 := by
   have hf : ∀ (ids : List String) (x : Stepping) (k : String) (b : Bool), Pre s t r x →
-      Pre s t r (ids.foldl (fun x id => recordDefect x task id report.role report.commit row.summary row.record k b)
+      Pre s t r (ids.foldl (fun x id =>
+        recordDefect x task id report.role (defectHead report.commit (taskOf x.s.tasks id).1) row.summary row.record k b)
         x) := by
     intro ids
     induction ids with
@@ -115,7 +116,7 @@ theorem Pre.mergedDefects {s : State} {t : Core.Time} {r : Report} {st : Steppin
     | cons id ids ih =>
       intro x k b hx
       simp only [List.foldl_cons]
-      exact ih _ _ _ (Pre.defect task id report.role report.commit row.summary row.record k b hx)
+      exact ih _ _ _ (Pre.defect task id report.role _ row.summary row.record k b hx)
   unfold recordMergedDefects
   dsimp only
   generalize onMainFailure st.s (namedFailed st.s task row) = b

@@ -231,7 +231,8 @@ theorem recordDefect_tasks (x : Stepping) (T : Task) (failed role head summary r
 theorem recordMergedDefects_tasks (st : Stepping) (T : Task) (row : Row) (r : Report) :
     (recordMergedDefects st T row r).2.s.tasks = st.s.tasks := by
   have hf : ∀ (ids : List String) (x : Stepping) (k : String) (b : Bool),
-      (ids.foldl (fun x id => recordDefect x T id r.role r.commit row.summary row.record k b) x).s.tasks =
+      (ids.foldl (fun x id =>
+        recordDefect x T id r.role (defectHead r.commit (taskOf x.s.tasks id).1) row.summary row.record k b) x).s.tasks =
         x.s.tasks := by
     intro ids
     induction ids with
