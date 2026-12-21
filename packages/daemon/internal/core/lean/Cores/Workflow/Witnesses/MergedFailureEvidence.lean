@@ -15,7 +15,8 @@ the join as the move on left it, as after a pass), `moved_marker_control`,
 `old_later_row_keeps_marker`, `mixed_next_failure_recovers`, `left_main_rejoins` (a mark holds only while each other
 task it names is on main) and `own_leaves_main_control` (an own-work failure keeps its mark when its move on clears the
 task's own ancestry fact, as a pass would) (the defect marker's life), `missing_source_run_taken` and
-`started_run_ends_no_run_marker` (the no-run case), `held_failure_has_no_end` (a task already held at its gate emits no
+`started_run_ends_no_run_marker` (the no-run case), `no_commit_defect_head` (a completion that names no commit: its
+defect holds the head of the work on main the state records), `held_failure_has_no_end` (a task already held at its gate emits no
 second end), `gate_opened_failure_ends_failed` (the settle that opens that gate ends the held run failed).
 `stale_join_clears_report` is the planted rejoin's fault. Witnesses of excluded premises:
 `duplicate_row_shadows_report` and `duplicate_evidence_shadows_failure` (the loader's sorted, unique rows and
@@ -294,6 +295,35 @@ theorem started_run_ends_no_run_marker :
       (rowAt noRunOut.1.rows "a" 1 Tester) = false := by
   decide +kernel
 
+/-- `OwnMainFailure`'s failure with no commit, which the contract lets a tester's completion name none of. -/
+def noCommitReport : Report := { Workflow.Witnesses.OwnMainFailure.failure with commit := "" }
+/-- `a` on main by its own pull request, merged at `a2`, its ancestry fact unset. -/
+def ownMergedState : State :=
+  let s := Workflow.Witnesses.OwnMainFailure.state
+  { s with tasks := s.tasks.map fun u =>
+    { u with passedHeadOnMain := false, pullState := PullRequestMerged, pullHead := "a2" } }
+def noCommitOut : State × List Effect := step Workflow.Witnesses.OwnMainFailure.state (NewReport 200 noCommitReport)
+def ownMergedNoCommitOut : State × List Effect := step ownMergedState (NewReport 200 noCommitReport)
+def namedCommitOut : State × List Effect :=
+  step Workflow.Witnesses.OwnMainFailure.state (NewReport 200 { noCommitReport with commit := "a9" })
+
+/-- F3Check's finding 1 (INFRA-6532 t-g1-f3): a current failure of work on main whose completion names no commit is
+taken and stands, and its one defect holds the head of that work on main the state records (`defectHead`): the passed
+head its base holds, `a1`, or, with `a` on main by its own pull request, that pull request's head, `a2`. A defect names
+a full commit ID (the defects table's check), which the empty commit is not. The control: a completion that names a
+commit, `a9`, gives the defect that commit. Before the fix the defect held the empty commit, and `decide` refutes the
+first and second heads. -/
+theorem no_commit_defect_head :
+    Taken Workflow.Witnesses.OwnMainFailure.state noCommitReport ∧
+    Current Workflow.Witnesses.OwnMainFailure.state noCommitReport ∧
+    Case.late Workflow.Witnesses.OwnMainFailure.state noCommitReport = false ∧
+    (noCommitOut.2.filter (fun e => e.kind == EffectRecordDefect)).map (·.defect.head) = ["a1"] ∧
+    (taskOf noCommitOut.1.tasks "a").1.«at» = 2 ∧
+    Taken ownMergedState noCommitReport ∧
+    (ownMergedNoCommitOut.2.filter (fun e => e.kind == EffectRecordDefect)).map (·.defect.head) = ["a2"] ∧
+    (namedCommitOut.2.filter (fun e => e.kind == EffectRecordDefect)).map (·.defect.head) = ["a9"] := by
+  decide +kernel
+
 /-- `t` of `Witnesses.UnreadReturn.attesterNoRun` (passed, implementing nothing, no run at its place, unreadable), its
 step's row holding a no-run mark of a failure of work on main: the input `a` it names on main by its ancestry fact, so
 the mark holds (`mergedFailure`). -/
@@ -467,6 +497,12 @@ info: 'Workflow.Witnesses.MergedFailureEvidence.started_run_ends_no_run_marker' 
  Quot.sound]
 -/
 #guard_msgs in #print axioms started_run_ends_no_run_marker
+/--
+info: 'Workflow.Witnesses.MergedFailureEvidence.no_commit_defect_head' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms no_commit_defect_head
 /--
 info: 'Workflow.Witnesses.MergedFailureEvidence.held_failure_has_no_end' depends on axioms: [propext,
  Classical.choice,

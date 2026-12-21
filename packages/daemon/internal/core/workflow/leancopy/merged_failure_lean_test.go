@@ -127,6 +127,7 @@ var mfEvidence = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.Me
 	"Workflow.Witnesses.MergedFailureEvidence.duplicate_evidence_shadows_failure",
 	"Workflow.Witnesses.MergedFailureEvidence.missing_source_run_taken",
 	"Workflow.Witnesses.MergedFailureEvidence.started_run_ends_no_run_marker",
+	"Workflow.Witnesses.MergedFailureEvidence.no_commit_defect_head",
 	"Workflow.Witnesses.MergedFailureEvidence.held_failure_has_no_end",
 	"Workflow.Witnesses.MergedFailureEvidence.joined_mark_holds",
 	"Workflow.Witnesses.MergedFailureEvidence.unread_no_run_mark_rejoins",
@@ -166,6 +167,9 @@ func TestLean_Witnesses_MergedFailureEvidence_missing_source_run_taken(t *testin
 }
 func TestLean_Witnesses_MergedFailureEvidence_started_run_ends_no_run_marker(t *testing.T) {
 	mfEvidence.Check(t, "Workflow.Witnesses.MergedFailureEvidence.started_run_ends_no_run_marker")
+}
+func TestLean_Witnesses_MergedFailureEvidence_no_commit_defect_head(t *testing.T) {
+	mfEvidence.Check(t, "Workflow.Witnesses.MergedFailureEvidence.no_commit_defect_head")
 }
 func TestLean_Witnesses_MergedFailureEvidence_held_failure_has_no_end(t *testing.T) {
 	mfEvidence.Check(t, "Workflow.Witnesses.MergedFailureEvidence.held_failure_has_no_end")

@@ -6394,6 +6394,11 @@
       "test": "TestLean_Witnesses_MergedFailureEvidence_started_run_ends_no_run_marker"
     },
     {
+      "name": "Workflow.Witnesses.MergedFailureEvidence.no_commit_defect_head",
+      "module": "Cores.Workflow.Witnesses.MergedFailureEvidence",
+      "test": "TestLean_Witnesses_MergedFailureEvidence_no_commit_defect_head"
+    },
+    {
       "name": "Workflow.Witnesses.MergedFailureEvidence.held_failure_has_no_end",
       "module": "Cores.Workflow.Witnesses.MergedFailureEvidence",
       "test": "TestLean_Witnesses_MergedFailureEvidence_held_failure_has_no_end"
