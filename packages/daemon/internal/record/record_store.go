@@ -1158,10 +1158,6 @@ type Store interface {
 	// read from its plan rows with issue standing where stands says (RunningOf): the caller's
 	// standing, never issue's copy of its phase and hold.
 	RunningSteps(ctx context.Context, tx pgx.Tx, issue Issue, stands PhaseCopy) ([]RunningStep, error)
-	// StoppedStep is the step the stop of task, a task of issue's run, ended, read from its plan
-	// rows as a running step is read; for task "" the step of the first stopped task while a stop
-	// holds the issue. ok is false for a task that is not stopped, and for any other issue.
-	StoppedStep(ctx context.Context, tx pgx.Tx, issue Issue, task string) (step RunningStep, ok bool, err error)
 	// MoveTask writes where task stands and its state, which is not stopped (StopTask) or held
 	// (HoldTask), clears a stop's reason and ends a hold's reason, its step's wait and what its
 	// start kept for after that wait, and clears the hold's unknown-origin mark.
@@ -1577,10 +1573,6 @@ type Store interface {
 	TaskBranchQueued(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, attempt int) (bool, error)
 	// TaskAttestationReadQueued fences a computed read to one step entry as well as its join.
 	TaskAttestationReadQueued(ctx context.Context, tx pgx.Tx, issue string, read TaskBranch) (bool, error)
-	// StepStopQueued says whether the outbox still holds a supervise row of issue whose op is
-	// step_stop, queued before the row before, whatever its lease or its next_at: the process of a
-	// stopped task's step may still run.
-	StepStopQueued(ctx context.Context, tx pgx.Tx, issue string, before int64) (bool, error)
 	// OutboxQueued says whether the outbox still holds a row of kind for issue, whatever its lease
 	// or its next_at, the row a lane runs now among them.
 	OutboxQueued(ctx context.Context, tx pgx.Tx, issue string, kind OutboxKind) (bool, error)

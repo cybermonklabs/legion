@@ -844,15 +844,6 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 			return err
 		}
 	}
-	stopped, ok, err := e.store.StoppedStep(ctx, tx, issue, task)
-	if err != nil {
-		return err
-	}
-	if ok {
-		if err := tell(stopped.Task, stopped.Role); err != nil {
-			return err
-		}
-	}
 	if working != phase.Merging {
 		s, err := pullRequestScopeIn(issue, stored, *pr)
 		if err != nil {

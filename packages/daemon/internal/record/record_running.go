@@ -104,7 +104,7 @@ type RunningStep struct {
 // RolesAt, RunWorkerAt, WorkingRoles and the workflow's) answers for such a parent as
 // it does on that line, with no case of its own. A read that holds no hold reason (IssueStanding)
 // reads the merge row as it stands, and takes no open step from a held issue. A reader of the
-// task's own place reads the plan rows (StoredPlan.Running, Store.StoppedStep) or PlacedAtOf.
+// task's own place reads the plan rows (StoredPlan.Running) or PlacedAtOf.
 func RunningOf(stands PhaseCopy, planned bool, rows []pods.RunningRow) []RunningStep {
 	if !standsAtStep(PlacedAtOf(stands.Phase, stands.Hold)) {
 		return nil
@@ -148,9 +148,7 @@ func standsAtStep(p phase.Phase) bool {
 // stands at apart from its own. A retro and a merge keep the task's place as their own: their
 // phases rows stand at place 0, whichever plan step the row carries. A merge is the merger's own,
 // so the plan step its row carries, the one that runs the task's retro, names no agent of it. It is
-// the one reading of a row: the running steps (RunningOf), the step a stop ended
-// (Postgres.StoppedStep) and the steps that wait for their agent (Postgres.AgentWaiters) each read
-// it.
+// The running steps and those that wait for their agent use the same row shape.
 func stepOfRow(row pods.RunningRow) RunningStep {
 	place := TaskPlace{Kind: row.Kind, Position: row.Position}
 	step := RunningStep{Task: row.Task, Place: place, At: place}

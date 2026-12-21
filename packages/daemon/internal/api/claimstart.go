@@ -205,30 +205,9 @@ func (s *server) restartWorkedPhase(r *http.Request, token claim.Token, c superv
 	return http.StatusAccepted, "", nil, true
 }
 
-// worksPhase says whether role works a step of recorded at the phase it stands at
-// (record.StandsAt), by the workflow's rule (record.WorksAt): a running step of the
-// role stands there, held or not (record.Issue.RunsAt), or the issue is held there for its stopped
-// task and the step the stop ended is the role's (record.Store.StoppedStep). The stop's step is
-// read in a short read-only transaction of its own, and only for an issue held for its stopped
-// task. A stopped task's step is no running step, and a retry of its role is the workflow's to
-// refuse with the stop's own answer. A record the daemon does not hold works no step.
+// worksPhase checks the recorded running step, not a phase inferred from a stopped task.
 func (s *server) worksPhase(ctx context.Context, recorded *record.Issue, role claim.Role) (bool, error) {
-	if recorded == nil {
-		return false, nil
-	}
-	if recorded.RunsAt(record.StandsAt(*recorded), role) {
-		return true, nil
-	}
-	if !record.HeldFor(*recorded, record.HoldTaskStopped) {
-		return false, nil
-	}
-	var works bool
-	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		works, err = record.WorksAt(ctx, s.records, tx, *recorded, record.StandsAt(*recorded), role)
-		return err
-	})
-	return works, err
+	return recorded != nil && recorded.RunsAt(record.StandsAt(*recorded), role), nil
 }
 
 // heldTaskOfClaim is the held task a retry of token, a claim of role on recorded, is of, read in a

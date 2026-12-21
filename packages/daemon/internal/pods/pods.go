@@ -295,14 +295,8 @@ func JoinedReviewColumn(key, generation string) string {
 const joinedToPlaceSQL = `(s.position >= t.position and not exists (select 1 from plan_steps g where g.issue = t.issue ` +
 	`and g.generation = t.generation and g.task = t.task and g.position > t.position and g.position <= s.position and not g.together))`
 
-// StoppedColumn is RunningColumn's read of the tasks of the run in the state stopped instead:
-// the step each stands at, which its stop ended (record.StoppedStep).
-func StoppedColumn(key, generation string) string {
-	return stepsColumn(key, generation, `t.state = 'stopped'`, `t.task`)
-}
-
 // ActsColumn is RunningColumn's read of every task of the run that stands at an act, whatever its
-// state and its wait: a step that waits and a stopped one among them (record's TaskActsOf).
+// state and its wait (record's TaskActsOf).
 func ActsColumn(key, generation string) string {
 	return stepsColumn(key, generation, `true`, `t.task`)
 }

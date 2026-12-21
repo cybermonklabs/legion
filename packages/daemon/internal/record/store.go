@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -613,12 +612,7 @@ func scanIssue(ctx context.Context, row scanner) (*Issue, error) {
 	return &issue, nil
 }
 
-// runningStepsSQL and stoppedStepSQL read the running steps of one issue at one generation, and
-// the step its stop ended, from its plan rows alone (RunningSteps, StoppedStep).
-var (
-	runningStepsSQL = builtSQL("select " + pods.RunningColumn("$1::text", "$2::bigint"))
-	stoppedStepSQL  = builtSQL("select " + pods.StoppedColumn("$1::text", "$2::bigint"))
-)
+var runningStepsSQL = builtSQL("select " + pods.RunningColumn("$1::text", "$2::bigint"))
 
 // RunningSteps is the running steps of issue as a fresh read of it would answer them
 // (Issue.Running), read in tx at issue.Key and issue.Generation from the plan rows alone, with the
@@ -649,50 +643,6 @@ func readStepRows(ctx context.Context, tx pgx.Tx, query builtSQL, what string, i
 		return nil, false, fmt.Errorf("read %s of %s at generation %d: %w", what, issue.Key, issue.Generation, err)
 	}
 	return rows, planned, nil
-}
-
-// StoppedStep is the step that the stop of task, a task of issue's run, ended, read in tx from the
-// plan rows of its generation as a running step is read (pods.StoppedColumn, stepOfRow): the step
-// task stands stopped at, since a stopped task keeps its place, whatever the issue's other tasks
-// do. For task "", the read of a reader that holds the issue and names no task of it (a start that
-// names no plan task, admission's stalled-tree notice, the stranded claims), it is the step of the
-// first stopped task, in task id order, whose phase is the one the issue's hold is from, while a
-// task-stopped hold holds the issue (HoldTaskStopped, on the copy of its standing issue was read
-// with, which the workflow's one function wrote: a stop holds the issue only while no task of it
-// runs). A run with no plan rows has no task row a stop holds, since a stop settles the plan of its
-// first step first (workflow's stopTask); for task "" such a run walks the one task default on
-// today's line, as its running steps are read (RunningOf), so the step its stop ended is that
-// task's step at the phase the hold is from. A stopped task's step is no running step
-// (Issue.Running), and its role still answers for the step the stop ended: the role a stop stopped
-// and that starts again only with its task, and the role a late report, a failed claim and an
-// operator's retry of that step each meet the stop with. ok is false for a task that is not
-// stopped, for a stop at no act, for task "" where no stop holds the issue, and for a named task of
-// a run with no plan rows.
-func (s *Postgres) StoppedStep(ctx context.Context, tx pgx.Tx, issue Issue, task string) (step RunningStep, ok bool, err error) {
-	if task == "" && !HeldFor(issue, HoldTaskStopped) {
-		return RunningStep{}, false, nil
-	}
-	rows, planned, err := readStepRows(ctx, tx, stoppedStepSQL, "the stopped step", issue)
-	if err != nil {
-		return RunningStep{}, false, err
-	}
-	if !planned {
-		if task != "" {
-			return RunningStep{}, false, nil
-		}
-		standing := RunningOf(PhaseCopy{Phase: issue.Hold.From}, false, nil)
-		if len(standing) == 0 {
-			return RunningStep{}, false, nil
-		}
-		return standing[0], true, nil
-	}
-	for _, row := range rows {
-		step := stepOfRow(row)
-		if task == "" && step.Phase == issue.Hold.From || task != "" && step.Task == task {
-			return step, true, nil
-		}
-	}
-	return RunningStep{}, false, nil
 }
 
 // TaskActsOf reads the current task places in one statement.
@@ -729,25 +679,6 @@ func (s *Postgres) TaskActsOf(ctx context.Context, tx pgx.Tx, project string) (m
 		return nil, fmt.Errorf("list the task acts of %s: %w", project, err)
 	}
 	return acts, nil
-}
-
-// WorkingRoles reads the roles of the issue's running steps and any step its stop ended.
-func WorkingRoles(ctx context.Context, s Store, tx pgx.Tx, issue Issue, p phase.Phase) ([]claim.Role, error) {
-	roles := issue.RolesAt(p)
-	if StandsAt(issue) != p {
-		return roles, nil
-	}
-	stopped, ok, err := s.StoppedStep(ctx, tx, issue, "")
-	if err != nil || !ok {
-		return roles, err
-	}
-	return append(roles, stopped.Role), nil
-}
-
-// WorksAt says whether role works a step of issue at p (WorkingRoles).
-func WorksAt(ctx context.Context, s Store, tx pgx.Tx, issue Issue, p phase.Phase, role claim.Role) (bool, error) {
-	roles, err := WorkingRoles(ctx, s, tx, issue, p)
-	return slices.Contains(roles, role), err
 }
 
 // ErrIssueUnreadable is a stored issue record no daemon can act on, which scanIssue refuses in Go:

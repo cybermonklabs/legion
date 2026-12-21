@@ -201,29 +201,14 @@ func (e *Engine) running(ctx context.Context, tx pgx.Tx, s TaskScope) ([]record.
 	return running, nil
 }
 
-// workingRoles is the role of each step that works s's issue at p (record.WorkingRoles, over s's
-// standing): each running step there, held or not (record.Issue.RolesAt), and, where s's task
-// stands stopped at p, the step its stop ended (record.Store.StoppedStep of s's task, read in tx on
-// store), since a stopped task's step is no running step: a late report of it, its claim's failure,
-// an operator's retry of it and a CI settlement each meet that stop rather than a phase another
-// role works.
-func workingRoles(ctx context.Context, store record.Store, tx pgx.Tx, s TaskScope, p phase.Phase) ([]claim.Role, error) {
-	roles := s.issue.RolesAt(p)
-	at, hold := s.standing()
-	if record.StandsAtOf(at, hold) != p || !record.HeldForOf(at, hold, record.HoldTaskStopped) {
-		return roles, nil
-	}
-	stopped, ok, err := store.StoppedStep(ctx, tx, s.issue, s.walk.Task)
-	if err != nil || !ok {
-		return roles, err
-	}
-	return append(roles, stopped.Role), nil
+// workingRoles names only roles the workflow still records at the place.
+func workingRoles(s TaskScope, p phase.Phase) []claim.Role {
+	return s.issue.RolesAt(p)
 }
 
 // worksAt says whether role works a step of s's issue at p (workingRoles).
 func (e *Engine) worksAt(ctx context.Context, tx pgx.Tx, s TaskScope, p phase.Phase, role claim.Role) (bool, error) {
-	roles, err := workingRoles(ctx, e.store, tx, s, p)
-	return slices.Contains(roles, role), err
+	return slices.Contains(workingRoles(s, p), role), nil
 }
 
 // heldAsWritten says whether written, the issue as the one writer wrote it (putStanding, which
@@ -604,19 +589,16 @@ func (e *Engine) scopeOfRole(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	if step, ok := openStepIn(issue.Running, role); ok {
 		return finish(scopeOrStanding(issue, stored, step.Task))
 	}
-	if s, ok := heldOrStoppedOf(issue, stored, role); ok {
+	if s, ok := heldScopeOfRole(issue, stored, role); ok {
 		return finish(s, nil)
 	}
 	return finish(standingScopeOn(issue, stored))
 }
 
-// heldOrStoppedOf is the scope of the held or stopped task of stored, the plan of issue's run, whose
-// step at its place is role's (Walk.endingRole), first in task id order: a stopped task's step is no
-// running step, so a fact of role reaches it here (scopeOfRole, completionScope). ok is false
-// where no such task stands.
-func heldOrStoppedOf(issue record.Issue, stored *record.StoredPlan, role claim.Role) (TaskScope, bool) {
+// heldScopeOfRole finds a held step of this role, in task order.
+func heldScopeOfRole(issue record.Issue, stored *record.StoredPlan, role claim.Role) (TaskScope, bool) {
 	for _, s := range scopesOn(issue, stored) {
-		if (s.walk.State == record.TaskHeld || s.walk.State == record.TaskStopped) && s.walk.endingRole(s.standsAt()) == role {
+		if s.walk.State == record.TaskHeld && s.walk.endingRole(s.standsAt()) == role {
 			return s, true
 		}
 	}
@@ -721,7 +703,7 @@ func (e *Engine) completionScope(ctx context.Context, tx pgx.Tx, issue record.Is
 		}
 	}
 	if task == "" && token != "" {
-		if s, ok := heldOrStoppedOf(issue, stored, fact.Role); ok {
+		if s, ok := heldScopeOfRole(issue, stored, fact.Role); ok {
 			s, err := scopeWithRun(ctx, e.store, tx, s)
 			return s, err == nil, err
 		}

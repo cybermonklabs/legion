@@ -51,7 +51,7 @@ import (
 func (e *Engine) leftItsPhase(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, entry record.Run, role claim.Role, token claim.Token) (bool, error) {
 	issue := s.issue
 	at := s.at()
-	if s.heldFor(record.HoldForChildren) || s.heldFor(record.HoldTaskStopped) {
+	if s.heldFor(record.HoldForChildren) {
 		at = s.standsAt()
 	}
 	if role == claim.RoleMerger && at == phase.Verifying && issue.MergerCompletionOwed {
@@ -60,11 +60,10 @@ func (e *Engine) leftItsPhase(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 	if at == phase.Admitted || !leavesAPhase(role) {
 		return false, nil
 	}
-	// No role works a phase no step runs at, and a role that works one there, the step its stopped
-	// task stood at among them (workingRoles), has left no phase.
-	works, err := workingRoles(ctx, e.store, tx, s, at)
-	if err != nil || len(works) == 0 || slices.Contains(works, role) {
-		return false, err
+	// A role that still works this phase has left no phase.
+	works := workingRoles(s, at)
+	if len(works) == 0 || slices.Contains(works, role) {
+		return false, nil
 	}
 	return e.ranUnreported(issue, row, entry, token), nil
 }
@@ -126,25 +125,16 @@ func (e *Engine) ranUnreported(issue record.Issue, row record.PhaseRow, entry re
 	return entry.Entry.Task != ""
 }
 
-// pastCompletion answers role's completion of reported, a phase issue no longer stands in, in one
-// of three ways: now, the refusal handoff answers at once, where the completion is of no run it
-// records or refuses as late (NotCurrentPhase); late, the refusal handoff answers after the
-// lingering tree's, for a task with plan rows whose stop ended the step's run (lateReport); or
-// neither, where handoff records the completion of a run the daemon moved the issue on from
-// without it (leftPhaseReported), on its own row, moving nothing, with or without plan rows. row is
-// the role's row where s's task stands, as the caller read it in this transaction, which nothing
-// has written since.
-func (e *Engine) pastCompletion(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, entry record.Run, fact intake.HandoffComplete, reported phase.Phase) (now, late *intake.Refusal, err error) {
-	issue := s.issue
+// pastCompletion refuses a report that matches no earlier run the workflow can record.
+func (e *Engine) pastCompletion(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, entry record.Run, fact intake.HandoffComplete, reported phase.Phase) (*intake.Refusal, error) {
 	past, err := e.pastReportOf(ctx, tx, s, row, entry, fact, reported)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	late = e.lateReport(s, row, entry, fact, reported, past)
-	if past != leftPhaseReported && late == nil {
-		return intake.NotCurrentPhase(fact.Role, s.at(), issue.Key), nil, nil
+	if past != leftPhaseReported {
+		return intake.NotCurrentPhase(fact.Role, s.at(), s.issue.Key), nil
 	}
-	return nil, late, nil
+	return nil, nil
 }
 
 // returnToOf is the place of the earlier step a failed step's report names as the one its task
@@ -359,10 +349,9 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 			reported = s.walk.steps()[own-1]
 		}
 	}
-	var late *intake.Refusal
 	if !current {
 		var now *intake.Refusal
-		if now, late, err = e.pastCompletion(ctx, tx, s, row, entry, fact, reported); err != nil || now != nil {
+		if now, err = e.pastCompletion(ctx, tx, s, row, entry, fact, reported); err != nil || now != nil {
 			return intake.Result{Refusal: now}, err
 		}
 	}
@@ -374,12 +363,6 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	}
 	if lingers {
 		return refusedLingering(*issue, fmt.Sprintf("the %s's completion of phase %s", fact.Role, reported)), nil
-	}
-	if late != nil {
-		if err := e.spendLateHandoff(ctx, tx, fact, row); err != nil {
-			return intake.Result{}, err
-		}
-		return intake.Result{Refusal: late}, nil
 	}
 	returnTo, refusal := e.returnToOf(s, fact, reported, current)
 	if refusal != nil {

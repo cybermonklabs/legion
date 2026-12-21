@@ -337,25 +337,10 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []re
 	if err != nil {
 		return err
 	}
-	// The step a stop ended is no running step, and the notice names its role all the same, read
-	// from the plan rows of each member its stopped task holds (record.Store.StoppedStep, for no
-	// named task: the first stopped task's step while a stop holds the member).
-	stoppedSteps := map[string]claim.Role{}
-	for _, root := range unsent {
-		for _, member := range members[root.Key] {
-			step, ok, err := a.store.StoppedStep(ctx, tx, member, "")
-			if err != nil {
-				return err
-			}
-			if ok {
-				stoppedSteps[member.Key] = step.Role
-			}
-		}
-	}
 	for _, root := range unsent {
 		measure := quiet[root.Key]
 		notice := record.ControllerNotice{Kind: record.TreeStalledNotice,
-			Reason: stalledTreeReason(root.Key, measure, members[root.Key], requests, stoppedSteps)}
+			Reason: stalledTreeReason(root.Key, measure, members[root.Key], requests)}
 		told, err := a.wakeController(ctx, tx, notice, root.Key, a.now())
 		if err != nil {
 			return fmt.Errorf("tell the controller that the tree of %s has stopped: %w", root.Key, err)
@@ -993,9 +978,7 @@ func (a *Admission) everyIssueWaitsByDesign(members []record.Issue, holds lineHo
 // table (requests, keyed by issue), because the state a stopped tree is most often in is a
 // merged one — the tree whose work landed and whose roles then stopped — which no list of the
 // open pull requests could answer.
-func stalledTreeReason(root string, measure record.TreeQuiet, members []record.Issue, requests map[string][]record.PullRequest,
-	stopped map[string]claim.Role,
-) string {
+func stalledTreeReason(root string, measure record.TreeQuiet, members []record.Issue, requests map[string][]record.PullRequest) string {
 	var reason strings.Builder
 	fmt.Fprintf(&reason, "%s has stopped. The tree has been quiet for %.1f hours. No agent of the tree is at work.",
 		root, measure.Quiet.Hours())
@@ -1006,9 +989,6 @@ func stalledTreeReason(root string, measure record.TreeQuiet, members []record.I
 			if !slices.Contains(roles, step.Role) {
 				roles = append(roles, step.Role)
 			}
-		}
-		if role, ok := stopped[member.Key]; ok && !slices.Contains(roles, role) {
-			roles = append(roles, role)
 		}
 		if len(roles) == 0 {
 			reason.WriteString("No role works this phase. ")
