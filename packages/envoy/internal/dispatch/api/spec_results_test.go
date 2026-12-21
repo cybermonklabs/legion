@@ -273,6 +273,7 @@ type specGitHub struct {
 	treeReads              int
 	blobReads              int
 	workflowsAsked         []string
+	requestURIs            []string
 }
 
 // specGitHubRefusal answers status, where it is set, as GitHub answers a read it refuses or fails,
@@ -418,7 +419,12 @@ func (g *specGitHub) serve(t *testing.T) string {
 		}
 		_ = json.NewEncoder(w).Encode(answer)
 	})
-	return githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP})
+	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		g.mu.Lock()
+		g.requestURIs = append(g.requestURIs, r.URL.RequestURI())
+		g.mu.Unlock()
+		mux.ServeHTTP(w, r)
+	}})
 }
 
 // specResultsRig is a Dispatch whose verifier serves results tokens as cmd/dispatch's does, a
