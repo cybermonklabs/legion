@@ -394,6 +394,28 @@
     },
     {
       "package": "github.com/sjawhar/envoy/cmd/listener",
+      "function": "main",
+      "call": "github.com/sjawhar/envoy/cmd/listener.openV1Routes",
+      "store": "ENVOY_NOTIFICATIONS",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/cmd/listener",
       "function": "readBuckets",
       "call": "(github.com/nats-io/nats.go.JetStreamManager).StreamInfo",
       "store": "KV_envoy_ci_state",
@@ -538,6 +560,28 @@
       ],
       "reached": [],
       "mode": "edge"
+    },
+    {
+      "package": "github.com/sjawhar/envoy/cmd/listener",
+      "function": "unwiredRepositoryWarning",
+      "call": "github.com/sjawhar/envoy/cmd/listener.streamInfoWithin",
+      "store": "ENVOY_NOTIFICATIONS",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
     },
     {
       "package": "github.com/sjawhar/envoy/consumernames",
@@ -2627,156 +2671,6 @@
     },
     {
       "package": "github.com/sjawhar/envoy/internal/bus",
-      "function": "addBucketStream",
-      "call": "(github.com/nats-io/nats.go.JetStreamManager).AddStream",
-      "store": "KV_envoy_dpop_proofs",
-      "ordinal": 0,
-      "verbs": [
-        "CREATE"
-      ],
-      "reached": [
-        {
-          "process": "dispatch-listener",
-          "settings": {},
-          "use": "open",
-          "when": "start",
-          "by": "start"
-        },
-        {
-          "process": "webhook-listener",
-          "settings": {},
-          "use": "open",
-          "when": "start",
-          "by": "start"
-        }
-      ]
-    },
-    {
-      "package": "github.com/sjawhar/envoy/internal/bus",
-      "function": "addBucketStream",
-      "call": "(github.com/nats-io/nats.go.JetStreamManager).AddStream",
-      "store": "KV_envoy_merge_state",
-      "ordinal": 0,
-      "verbs": [
-        "CREATE"
-      ],
-      "reached": [
-        {
-          "process": "webhook-listener",
-          "settings": {
-            "ENVOY_WEBHOOKS": "github,slack"
-          },
-          "use": "open",
-          "when": "after-readiness",
-          "by": "loop:merge-state-open"
-        }
-      ]
-    },
-    {
-      "package": "github.com/sjawhar/envoy/internal/bus",
-      "function": "addBucketStream",
-      "call": "(github.com/nats-io/nats.go.JetStreamManager).AddStream",
-      "store": "KV_envoy_webhook_redelivery",
-      "ordinal": 0,
-      "verbs": [
-        "CREATE"
-      ],
-      "reached": [
-        {
-          "process": "dispatch",
-          "settings": {
-            "DISPATCH_APP_CLIENT_ID": "<set>",
-            "DISPATCH_APP_PEM_B64": "<set>"
-          },
-          "use": "open",
-          "when": "start",
-          "by": "loop:redelivery-sweep"
-        },
-        {
-          "process": "reach-back",
-          "settings": {},
-          "use": "open",
-          "when": "start",
-          "by": "start"
-        }
-      ]
-    },
-    {
-      "package": "github.com/sjawhar/envoy/internal/bus",
-      "function": "addBucketStream",
-      "call": "(github.com/nats-io/nats.go.JetStreamManager).AddStream",
-      "store": "KV_legion_agents",
-      "ordinal": 0,
-      "verbs": [
-        "CREATE"
-      ],
-      "reached": [
-        {
-          "process": "dispatch-listener",
-          "settings": {},
-          "use": "open",
-          "when": "start",
-          "by": "start"
-        },
-        {
-          "process": "webhook-listener",
-          "settings": {},
-          "use": "open",
-          "when": "start",
-          "by": "start"
-        }
-      ]
-    },
-    {
-      "package": "github.com/sjawhar/envoy/internal/bus",
-      "function": "addBucketStream",
-      "call": "github.com/sjawhar/envoy/internal/bus.createStream",
-      "store": "KV_envoy_dpop_proofs",
-      "ordinal": 0,
-      "verbs": [
-        "CREATE"
-      ],
-      "reached": [],
-      "mode": "not-reached"
-    },
-    {
-      "package": "github.com/sjawhar/envoy/internal/bus",
-      "function": "addBucketStream",
-      "call": "github.com/sjawhar/envoy/internal/bus.createStream",
-      "store": "KV_envoy_merge_state",
-      "ordinal": 0,
-      "verbs": [
-        "CREATE"
-      ],
-      "reached": [],
-      "mode": "not-reached"
-    },
-    {
-      "package": "github.com/sjawhar/envoy/internal/bus",
-      "function": "addBucketStream",
-      "call": "github.com/sjawhar/envoy/internal/bus.createStream",
-      "store": "KV_envoy_webhook_redelivery",
-      "ordinal": 0,
-      "verbs": [
-        "CREATE"
-      ],
-      "reached": [],
-      "mode": "not-reached"
-    },
-    {
-      "package": "github.com/sjawhar/envoy/internal/bus",
-      "function": "addBucketStream",
-      "call": "github.com/sjawhar/envoy/internal/bus.createStream",
-      "store": "KV_legion_agents",
-      "ordinal": 0,
-      "verbs": [
-        "CREATE"
-      ],
-      "reached": [],
-      "mode": "not-reached"
-    },
-    {
-      "package": "github.com/sjawhar/envoy/internal/bus",
       "function": "bind",
       "call": "(github.com/nats-io/nats.go.JetStream).Subscribe",
       "store": "",
@@ -2799,210 +2693,6 @@
           "process": "webhook-listener",
           "settings": {},
           "use": "read"
-        }
-      ]
-    },
-    {
-      "package": "github.com/sjawhar/envoy/internal/bus",
-      "function": "createBucketStream",
-      "call": "(github.com/nats-io/nats.go.JetStreamManager).StreamInfo",
-      "store": "KV_envoy_dpop_proofs",
-      "ordinal": 0,
-      "verbs": [
-        "INFO"
-      ],
-      "reached": [
-        {
-          "process": "dispatch-listener",
-          "settings": {},
-          "use": "open",
-          "when": "start",
-          "by": "start"
-        },
-        {
-          "process": "webhook-listener",
-          "settings": {},
-          "use": "open",
-          "when": "start",
-          "by": "start"
-        }
-      ]
-    },
-    {
-      "package": "github.com/sjawhar/envoy/internal/bus",
-      "function": "createBucketStream",
-      "call": "(github.com/nats-io/nats.go.JetStreamManager).StreamInfo",
-      "store": "KV_envoy_merge_state",
-      "ordinal": 0,
-      "verbs": [
-        "INFO"
-      ],
-      "reached": [
-        {
-          "process": "webhook-listener",
-          "settings": {
-            "ENVOY_WEBHOOKS": "github,slack"
-          },
-          "use": "open",
-          "when": "after-readiness",
-          "by": "loop:merge-state-open"
-        }
-      ]
-    },
-    {
-      "package": "github.com/sjawhar/envoy/internal/bus",
-      "function": "createBucketStream",
-      "call": "(github.com/nats-io/nats.go.JetStreamManager).StreamInfo",
-      "store": "KV_envoy_webhook_redelivery",
-      "ordinal": 0,
-      "verbs": [
-        "INFO"
-      ],
-      "reached": [
-        {
-          "process": "dispatch",
-          "settings": {
-            "DISPATCH_APP_CLIENT_ID": "<set>",
-            "DISPATCH_APP_PEM_B64": "<set>"
-          },
-          "use": "open",
-          "when": "start",
-          "by": "loop:redelivery-sweep"
-        },
-        {
-          "process": "reach-back",
-          "settings": {},
-          "use": "open",
-          "when": "start",
-          "by": "start"
-        }
-      ]
-    },
-    {
-      "package": "github.com/sjawhar/envoy/internal/bus",
-      "function": "createBucketStream",
-      "call": "(github.com/nats-io/nats.go.JetStreamManager).StreamInfo",
-      "store": "KV_legion_agents",
-      "ordinal": 0,
-      "verbs": [
-        "INFO"
-      ],
-      "reached": [
-        {
-          "process": "dispatch-listener",
-          "settings": {},
-          "use": "open",
-          "when": "start",
-          "by": "start"
-        },
-        {
-          "process": "webhook-listener",
-          "settings": {},
-          "use": "open",
-          "when": "start",
-          "by": "start"
-        }
-      ]
-    },
-    {
-      "package": "github.com/sjawhar/envoy/internal/bus",
-      "function": "createBucketStream",
-      "call": "(github.com/nats-io/nats.go.JetStreamManager).UpdateStream",
-      "store": "KV_envoy_dpop_proofs",
-      "ordinal": 0,
-      "verbs": [
-        "UPDATE"
-      ],
-      "reached": [
-        {
-          "process": "dispatch-listener",
-          "settings": {},
-          "use": "open",
-          "when": "start",
-          "by": "start"
-        },
-        {
-          "process": "webhook-listener",
-          "settings": {},
-          "use": "open",
-          "when": "start",
-          "by": "start"
-        }
-      ]
-    },
-    {
-      "package": "github.com/sjawhar/envoy/internal/bus",
-      "function": "createBucketStream",
-      "call": "(github.com/nats-io/nats.go.JetStreamManager).UpdateStream",
-      "store": "KV_envoy_merge_state",
-      "ordinal": 0,
-      "verbs": [
-        "UPDATE"
-      ],
-      "reached": [
-        {
-          "process": "webhook-listener",
-          "settings": {
-            "ENVOY_WEBHOOKS": "github,slack"
-          },
-          "use": "open",
-          "when": "after-readiness",
-          "by": "loop:merge-state-open"
-        }
-      ]
-    },
-    {
-      "package": "github.com/sjawhar/envoy/internal/bus",
-      "function": "createBucketStream",
-      "call": "(github.com/nats-io/nats.go.JetStreamManager).UpdateStream",
-      "store": "KV_envoy_webhook_redelivery",
-      "ordinal": 0,
-      "verbs": [
-        "UPDATE"
-      ],
-      "reached": [
-        {
-          "process": "dispatch",
-          "settings": {
-            "DISPATCH_APP_CLIENT_ID": "<set>",
-            "DISPATCH_APP_PEM_B64": "<set>"
-          },
-          "use": "open",
-          "when": "start",
-          "by": "loop:redelivery-sweep"
-        },
-        {
-          "process": "reach-back",
-          "settings": {},
-          "use": "open",
-          "when": "start",
-          "by": "start"
-        }
-      ]
-    },
-    {
-      "package": "github.com/sjawhar/envoy/internal/bus",
-      "function": "createBucketStream",
-      "call": "(github.com/nats-io/nats.go.JetStreamManager).UpdateStream",
-      "store": "KV_legion_agents",
-      "ordinal": 0,
-      "verbs": [
-        "UPDATE"
-      ],
-      "reached": [
-        {
-          "process": "dispatch-listener",
-          "settings": {},
-          "use": "open",
-          "when": "start",
-          "by": "start"
-        },
-        {
-          "process": "webhook-listener",
-          "settings": {},
-          "use": "open",
-          "when": "start",
-          "by": "start"
         }
       ]
     },
