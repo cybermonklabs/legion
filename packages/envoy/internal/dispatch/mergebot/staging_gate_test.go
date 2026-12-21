@@ -160,6 +160,7 @@ func TestMergeBotReadySkipsTheDesignGateForPullRequestsNotNamedByADaemon(t *test
 		} {
 			t.Run(gc.name+"/"+row.name, func(t *testing.T) {
 				r := newStagingRig(t)
+				r.b.GroupSizes = mergebot.GroupSizes{stagingRepo: len(r.group.Members)}
 				linkGateToPullRequest(t, r, gc, 2, row.daemonPR)
 				recheckGroup(t, r)
 				group, found, err := r.s.LastGroup(t.Context(), stagingRepo)
