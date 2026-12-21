@@ -574,8 +574,8 @@ async function main() {
       ],
       spec
     );
-    const key = /^Created ([A-Z][A-Z0-9]{0,9}-[1-9]\d*): /.exec(created)?.[1];
-    requireInput(key && key.startsWith(`${target.project}-`), "create returned no issue key");
+    const key = /^Created ([A-Z][A-Z0-9]{0,9}-[1-9]\d*): /.exec(created)?.[1] ?? "";
+    requireInput(key.startsWith(`${target.project}-`), "create returned no issue key");
     const run: Manifest = {
       target,
       issue: key,
