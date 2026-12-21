@@ -225,7 +225,7 @@ def awaitChildren (st : Stepping) (ti : Nat) (t : Task) (movedBack : Bool) (carr
   let mut st := st
   let step := (stepAt t t.«at»).1
   let «from» := ended.phase
-  let cause := heldCause «from» ended.role movedBack
+  let cause := if ended.why != "" then ended.why else heldCause «from» ended.role movedBack
   let mut children : List String := []
   for child in s.openChildren do
     if !children.contains child.key then
@@ -242,7 +242,7 @@ def awaitChildren (st : Stepping) (ti : Nat) (t : Task) (movedBack : Bool) (carr
     kind := EffectAwaitChildren
     owe := { (default : Owe) with
       claim := claimOf st.s t t.«at», role := step.role, task := t.id, place := t.«at», phase := step.phase,
-      movedBack, report := carried } }).2
+      movedBack, report := carried, reason := ended.why } }).2
   st := (emit st { (default : Effect) with
     kind := EffectNotice
     notice := { (default : Notice) with

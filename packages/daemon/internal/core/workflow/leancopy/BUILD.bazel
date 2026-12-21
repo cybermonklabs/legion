@@ -35,6 +35,7 @@ go_test(
         "rules_lean_test.go",
         "settle_lean_test.go",
         "step_lean_test.go",
+        "testing_rules_lean_test.go",
     ],
     data = glob(["testdata/**"]),
     embed = [":leancopy"],
