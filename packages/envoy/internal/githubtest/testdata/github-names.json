@@ -9,5 +9,6 @@
   },
   { "raw": "0123456789012345678901234567890123456789/x", "refused": true },
   { "raw": "acme/x", "refused": false },
-  { "raw": "my-org/repo.name_x-1", "refused": false }
+  { "raw": "my-org/repo.name_x-1", "refused": false },
+  { "raw": "012345678901234567890123456789012345678/x", "refused": false }
 ]
