@@ -115,8 +115,8 @@
 # holds the tarball the primary serves to the row's `primary_digest` and the member to the row's
 # digest.
 # natscli, prometheus-nats-exporter and shfmt take a copy for the same reason: their releases are
-# GitHub release assets and nothing else. Their reader is .github/scripts/fetch-ci-tool.sh, which
-# the scripts and tests that run them outside .github/actions fetch them with.
+# GitHub release assets and nothing else. Scripts outside Bazel fetch them with
+# .github/scripts/fetch-ci-tool.sh. Bazel's ci_tools_archive also reads both shfmt rows.
 # PyYAML takes a copy too, and its primary is PyPI, the one publisher of its source distribution:
 # its reader is ci_tools_archive alone, for the tree checks that import it as a declared input.
 # watchman takes a copy, as jj does, and its reader is ci_tools_archive alone, for the tests that
@@ -1202,10 +1202,10 @@ tools:
     mirror_from: https://github.com/nats-io/prometheus-nats-exporter/releases/download/v0.20.2/prometheus-nats-exporter-v0.20.2-linux-arm64.tar.gz
     mirror_member: ""
 
-  # shfmt, the parser scripts/e2e/lib/source-scan.ts reads each script's syntax tree with
-  # (`shfmt --to-json`), through .github/scripts/fetch-ci-tool.sh. The release ships bare binaries
-  # and no checksum file; the digest is the one GitHub records for this release asset, and a
-  # download of it on 2026-12-16 read the same.
+  # shfmt prints the shell syntax trees that scripts/e2e/lib/source-scan.ts reads.
+  # Bazel's ci_tools_archive reads the pin for its declared tool. Direct runs use
+  # .github/scripts/fetch-ci-tool.sh. The release ships bare binaries and no checksum file;
+  # GitHub records the digest of each release asset.
   - name: shfmt
     version: 3.14.1
     digest: 76e77641faa025814b77f153b29796b8e6fa2fca03e0c76a691608b86c7ea7bf
@@ -1220,9 +1220,7 @@ tools:
     mirror_from: https://github.com/mvdan/sh/releases/download/v3.14.1/shfmt_v3.14.1_linux_amd64
     mirror_member: ""
 
-  # shfmt for an arm64 machine, which the test-arm64 legs of ci.yaml run the source scan on: the
-  # release of the row above, built for arm64. The digest is the one GitHub records for this
-  # release asset, and a download of it on 2026-12-16 read the same.
+  # The same shfmt release for arm64, used by the test-arm64 CI legs or fetched by direct runs.
   - name: shfmt-aarch64
     version: 3.14.1
     digest: 5f2db09dae91fca848f7adbdd014632e921a383863a2ad7e0450ad3aba0c6489

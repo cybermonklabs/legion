@@ -19,11 +19,17 @@ The header of `lib/source-scan.ts` lists each rule.
 
 ## What it needs
 
-`//scripts/e2e/lib:bun_test` supplies `shfmt` as a Bazel tool in `LEGION_TEST_SHFMT`. The scan uses that executable without fetching from the network. An invalid path fails the scan.
+`//scripts/e2e/lib:bun_test` supplies `shfmt` as a Bazel tool in `LEGION_TEST_SHFMT`.
+The scan uses that executable without fetching from the network.
+An invalid path fails the scan.
 
-Without `LEGION_TEST_SHFMT`, the scan fetches `shfmt` through `.github/scripts/fetch-ci-tool.sh`. The `shfmt` row of `.github/ci-tools.yaml` (`shfmt-aarch64` on arm64) pins the release and its SHA-256 digest. The fetch needs `curl`, `python3`, and the GitHub release or its registry mirror. A failed fetch fails the scan.
+Without `LEGION_TEST_SHFMT`, the scan fetches `shfmt` through `.github/scripts/fetch-ci-tool.sh`.
+The `shfmt` row of `.github/ci-tools.yaml` (`shfmt-aarch64` on arm64) pins the release and its SHA-256 digest.
+The fetch needs `curl`, `python3`, and the GitHub release or its registry mirror.
+A failed fetch fails the scan.
 
-The scan reuses the binary in the same directory until it is removed. A test file can supply its own temporary directory with `fetchShfmtIn`; otherwise the scan makes one and removes it at exit or when a fetch fails.
+The scan reuses the binary in the same directory until it is removed.
+A test file can supply its own temporary directory with `fetchShfmtIn`; otherwise the scan makes one and removes it at exit or when a fetch fails.
 
 ## The start scan
 

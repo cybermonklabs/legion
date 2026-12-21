@@ -937,7 +937,9 @@ Runtime inputs come from the declared producers, not a hash of the caller workfl
 `runtime-inputs runner` records actual host executable and resolved-library bytes, including the
 host formatter, Git helpers/templates, GCC support files, the files python3 loads for PyYAML and
 libpq, and architecture, as `LEGION_RUNNER_TOOLS`.
-`setup-bazel` also exports `LEGION_TEST_KERNEL_RELEASE` from `uname -r`. `//scripts/e2e/lib:bun_test` inherits it because `unread-proc.test.ts` reads `/proc` while a child exits. Tests that do not inherit it keep their existing keys.
+`setup-bazel` also exports `LEGION_TEST_KERNEL_RELEASE` from `uname -r`.
+`//scripts/e2e/lib:bun_test` inherits it because `unread-proc.test.ts` reads `/proc` while a child exits.
+Tests that do not inherit it keep their existing keys.
 The service step of `.github/scripts/ci-leg.sh` calls the same Go writer's `services` mode over the
 job's own container alone (test-browser's image and options; a host leg passes none), which every
 test of a container job runs in.
