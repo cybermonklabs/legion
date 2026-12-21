@@ -45,12 +45,9 @@ type StreamTurnStart struct {
 // StreamTurnEnd is the agent's turn ending.
 type StreamTurnEnd struct{ Claim claim.Token }
 
-// IssueTurnEnded is a turn ending on another claim of this claim's issue, posted by the daemon to
-// every other claim of the issue once that turn's own machine has recorded its end. The roles of
-// an issue work one jj workspace, so a phase task this claim is holding rather than adopt that
-// working copy under an open turn (sendPending) may go now. It carries no fact of its own — the
-// send asks again which claims are in a turn — so one posted for a turn another role began
-// meanwhile simply holds again.
+// IssueTurnEnded asks a claim to decide a held phase task again: another claim's turn or adoption
+// ended, or the working copy of its turn became known. The event carries no fact for the decision.
+// sendPending reads the current holds again, so a turn or adoption in the same copy still holds.
 type IssueTurnEnded struct{ Claim claim.Token }
 
 // StreamToolStep is one tool call of the agent's turn beginning or ending, as the stream read
@@ -4116,6 +4113,7 @@ func reregister(m *Machine, ctx context.Context, ev Event) error {
 // survived (machine.go's Claim).
 func ready(m *Machine, ctx context.Context, _ Event) error {
 	m.keptPlace = wakepace.KeptPlace{}
+	m.claim.WakePlace = nil
 	m.claim.State = StateReady
 	// The cause of a forget is kept for the launches of the fresh agent until it comes up
 	// (Machine.lostCause): the first launch after this ready continues a session of its own.

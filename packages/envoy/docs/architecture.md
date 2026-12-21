@@ -47,7 +47,7 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
 - one GitHub receiver container on the public EC2 host
 - one Slack receiver container on the public EC2 host
 - NATS cluster across all machines via Tailscale mesh, with JetStream for durable notifications and core NATS for live role routing
-- JetStream stream `ENVOY_NOTIFICATIONS` with 72h retention for non-role notification replay on listener restart, and an optional byte limit (`ENVOY_STREAM_MAX_BYTES`) past which it refuses new publishes (`DiscardNew`; the sender gets the retryable `bus.ErrStreamFull`, which the webhook answers 503) and keeps every stored message for its 72h, so the limit is sized above the stream's 72-hour volume; per-machine durable consumers carry a 7d inactive threshold so the server garbage-collects consumers of decommissioned listeners. A restart resumes the machine's durable at its cursor. A durable the listener creates (under a new machine id, or after its durable was deleted) starts at deliver policy new, so it replays nothing stored before the create: it reports no wake and forwards no role message for an older message, and a deleted durable's unacknowledged messages are skipped (`packages/envoy/deploy/README.md`, "Recreating a listener's durable")
+- JetStream stream `ENVOY_NOTIFICATIONS` with 72h retention for non-role notification replay on listener restart, and an optional byte limit (`ENVOY_STREAM_MAX_BYTES`) past which it refuses new publishes (`DiscardNew`; the sender gets the retryable `bus.ErrStreamFull`, which the webhook answers 503) and drops no stored message to make room, so the limit is sized above the stream's 72-hour volume. It runs limits retention unless `ENVOY_NOTIFICATIONS_RETENTION=interest` on the session listener; under interest retention a GitHub CI copy (`notifications.github.*.*.ci.>`) is stored only while a consumer covers it and leaves once every consumer that covers it acknowledged it, or with the last deleted consumer that wanted it, and every other message stays its 72h because the session listener keeps `keep-to-max-age-g<stream generation>`, a durable nothing reads over every other subject; per-machine durable consumers carry a 7d inactive threshold so the server garbage-collects consumers of decommissioned listeners. A restart resumes the machine's durable at its cursor. A durable the listener creates (under a new machine id, or after its durable was deleted) starts at deliver policy new, so it replays nothing stored before the create: it reports no wake and forwards no role message for an older message, and a deleted durable's unacknowledged messages are skipped (`packages/envoy/deploy/README.md`, "Recreating a listener's durable")
 - Role lanes and delivery-exception lanes for role topics use core NATS; they have no durable consumer, retention, or replay. Stream reconciliation excludes role subjects and purges any role message captured while that configuration is updated. The listener forwards a role message to its holder's agent subject, which the stream stores, so a holder on consumer delivery gets the forward through its session consumer also after a restart.
 - Session consumers: a session that asks at registration (`delivery`) gets a durable pull consumer `s-<session id>` on the stream, filtered on its agent subject and its stored followed topics; the listener that owns the session relays it in stream order on `notifications.envoy.deliver.<session id>` (core NATS, not stored) and acks a message only on the session's `done`.
   The session sends `done` after writing the message or deliberately skipping it.
@@ -166,8 +166,35 @@ and from nothing else — never from whether a cache, a list or the bucket's key
 | `unresponsive` | Its last registration is older than the live window and newer than `ENVOY_SESSION_GONE_HORIZON` (a Go duration, default 1h). It is not dead: it keeps its role claims and its issue claims, a message sent to it is stored and reaches it when it answers again, and nothing starts a replacement for it |
 | `gone` | Its last registration is older than the gone horizon, or the registry holds no record of it |
 
+The session registry measures each row's age at the current time, with one exception: the listing
+behind `GET /v1/sessions` (`session.SessionRegistry`'s `List`, or `ListByIDs` for its `ids`
+filter, called with the `AtStaleEpisodeStart` option) and the `envoy_active_sessions` gauge
+(`LiveCount` with the same option), which counts what that listing shows, during a stale episode
+in which the copy can still be served. A stale episode begins when the copy stops following its
+bucket, for any reason "Listener API" above lists, and ends when a completed read restores
+following. The copy can still be served during an episode only if one of its reads completed
+before the episode began, so a copy on its first read gets no exception. The copy also stops being
+served once the episode is longer than the stale bound: 2 minutes, or half the bucket's `MaxAge`
+when that is shorter.
+
+While the copy can still be served, that listing and the gauge measure each row's age at the
+moment the episode began, since the copy cannot see the heartbeats that could renew a session
+during the episode. So a row that read `live` when the episode began is still listed and counted
+`live`. A session that stopped registering after the episode began can also stay listed until a
+completed read restores following or the episode passes the stale bound. After either, they
+measure age at the current time again.
+
+Every other reader measures age at the current time throughout an episode: the one-session reads
+(`Get`, `Lookup`, `LastSeen`, and `Refresh` and `RefreshFromLeader`, which answer through `Get`),
+`List` without the option, and so every decision that acts on a session being live or gone, such
+as a role resolution (`roles.ResolveHolder`), a send's recipient state or a reaper.
+
 Every list row, every one-session lookup, every send or publish refusal that names a session and
-every role answer carries that session's `state` and `last_seen`. A role answer names the holder's
+every role answer carries that session's `state` and `last_seen`. Only the rows of
+`GET /v1/sessions` keep the stale episode's moment above; every other answer judges the session at
+the current time. So during an episode `GET /v1/registry/<id>`, a role answer's `holder_state`,
+`last_seen` in a 404 and a Legion agent's `live` field can call a session `unresponsive` that
+`GET /v1/sessions` still lists `live`. A role answer names the holder's
 state as `holder_state` and says, with `claim_released`, whether that answer released the claim;
 it is always `false`, because no answer releases one. `GET /v1/roles/<role>` also carries
 `handed_back` where the holder's claim carries the hand-back mark, on the 200 and on a lapsed
@@ -1504,8 +1531,10 @@ name that event's copy: the notice's sequence is not below its own; the role's k
 message there that no read can decode, or another copy than Dispatch's copy of that event under
 the notice's dedupe key; or the lane holds nothing there, and the sequence is at or past the
 first message the stream still holds, so the stream's retention did not remove a copy there: the
-stream removes messages oldest first by its age alone, since it discards new messages at its byte
-limit, and this assumes it has no per-subject limit, which would remove older messages mid-stream. A
+stream removes kept-lane messages oldest first by their age alone, since it discards new messages at
+its byte limit and, under interest retention, the retention durable (`keep-to-max-age-g<stream
+generation>`) covers `notifications.envoy.kept.>`, so no acknowledgement removes one mid-stream; and
+this assumes it has no per-subject limit, which would remove older messages mid-stream. A
 passed-over notice writes no row, so nothing is kept again and nothing is recorded undelivered.
 It records each other notice in `outbox_role_copy_expiries`, keyed by the event, the role and
 the attempt, which is the outbox's own next attempt for that pair (the notice's own attempt is

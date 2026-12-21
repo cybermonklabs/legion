@@ -1190,6 +1190,32 @@ export class AgentStreamPublisher {
     this.#show(subject, entry);
   }
 
+  /**
+   * Takes `superseded` out of the ring and names it on `key`'s frames (`supersedes`): a copy a
+   * restore drew under a transcript key before the session knew the message `key` holds was the
+   * same one. A viewer removes the copy in the update that applies `key`'s frame, and no replay
+   * holds it again. Nothing changes unless the ring holds both.
+   */
+  supersede(subject: string, key: string, superseded: string): void {
+    const previous = this.#history.get(key);
+    if (previous === undefined || key === superseded || !this.#history.has(superseded)) return;
+    this.#forget(superseded);
+    const entry: RingEntry = {
+      ...previous,
+      seq: ++this.#seq,
+      supersedes: [...(previous.supersedes ?? []), superseded.slice(2)],
+    };
+    this.#history.set(key, entry);
+    this.#show(subject, entry);
+  }
+
+  /** Takes `key`'s entry out of the ring and out of the records kept beside it. */
+  #forget(key: string): void {
+    this.#history.delete(key);
+    this.#settled.delete(key);
+    this.#publishedAt.delete(key);
+  }
+
   /** Publishes `entry`'s frame while a viewer watches, else marks `subject`'s replay stale through
    *  it, so a page that kept its frames through a lapsed watch learns of the change. A `snapshot`
    *  of a message still streaming goes out at most once each `snapshotIntervalMs`, so a token storm
@@ -1406,9 +1432,7 @@ export class AgentStreamPublisher {
       if (pagesOnly === undefined || !inTranscript.has(entry.key)) continue;
       if (compareHistory(entry, pagesOnly) > 0) continue;
       this.#noteOutsideRing(entry.key);
-      this.#history.delete(entry.key);
-      this.#settled.delete(entry.key);
-      this.#publishedAt.delete(entry.key);
+      this.#forget(entry.key);
       this.#historyEvicted = true;
     }
     this.#order = order;
@@ -1621,6 +1645,7 @@ export class AgentStreamPublisher {
       seq: this.#seq,
       streaming: stillStreaming,
       written,
+      ...(previous?.supersedes !== undefined && { supersedes: previous.supersedes }),
     };
     this.#history.set(key, entry);
     if (!stillStreaming) this.#settled.add(key);
@@ -1638,10 +1663,8 @@ export class AgentStreamPublisher {
           if (compareHistory(entry, oldest) < 0) oldest = entry;
         }
       }
-      this.#history.delete(oldest.key);
       this.#noteOutsideRing(oldest.key);
-      this.#settled.delete(oldest.key);
-      this.#publishedAt.delete(oldest.key);
+      this.#forget(oldest.key);
       this.#historyEvicted = true;
     }
   }

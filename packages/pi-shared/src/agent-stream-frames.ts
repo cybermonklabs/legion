@@ -122,6 +122,8 @@ export interface RingEntry extends OrderedHistoryEntry {
   readonly dispatchMessageId: string | undefined;
   /** False for a message the host never writes to its transcript (`record`'s `written`). */
   readonly written: boolean;
+  /** The ids of messages this entry takes the place of (`supersede`), which its frames name. */
+  readonly supersedes?: readonly string[];
 }
 
 /** The custom type of the card the Envoy plugin shows the session each Envoy message in. */
@@ -721,7 +723,8 @@ export type FrameOf = (
 /** The frame each ring entry becomes, which is where a frame reads a message's content. Two other
  *  places read it: `keyFor`, for the text of a card that names no id, and `restore`, which copies
  *  each message its bound kept (`detached`). Every frame carries the entry's place, which the
- *  conversation order can have moved past the message's own stamp (`ConversationOrder`).
+ *  conversation order can have moved past the message's own stamp (`ConversationOrder`), and a
+ *  message frame the messages it takes the place of (`supersedes`).
  *  `describe` is the runtime adapter's table of kinds (`AgentStreamPublisherDeps.describeTools`)
  *  as the publisher checks it (`frameDescriber`). A call with no result whose message stands at or
  *  before the newest turn boundary (`settling`) reads `incomplete` where the table gave it no end
@@ -729,6 +732,7 @@ export type FrameOf = (
 export function frameMaker(describe: FrameDescriber | undefined): FrameOf {
   return (entry, cleared, replayFrameBytes, hasHistory, settling) => {
     const conversationSeq = entry.seq === AGENT_STREAM_TRANSCRIPT_SEQ ? undefined : cleared?.seq;
+    const superseding = entry.supersedes === undefined ? {} : { supersedes: entry.supersedes };
     const { dispatchMessageId, message } = entry;
     if (message.role === "toolResult" && message.toolCallId !== undefined) {
       const content = message.host.content;
@@ -789,6 +793,7 @@ export function frameMaker(describe: FrameDescriber | undefined): FrameOf {
         },
         seq: entry.seq,
         ...(conversationSeq !== undefined && { conversationSeq }),
+        ...superseding,
         v: AGENT_STREAM_PROTOCOL,
       } as const satisfies AgentStreamFrame;
       // Live events can use a replay's entire row budget. Replay also reserves its current header,
@@ -862,6 +867,7 @@ export function frameMaker(describe: FrameDescriber | undefined): FrameOf {
         ...describe?.images(message.host, content),
       },
       ...(conversationSeq !== undefined && { conversationSeq }),
+      ...superseding,
       seq: entry.seq,
       v: AGENT_STREAM_PROTOCOL,
     };
