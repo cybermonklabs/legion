@@ -1,0 +1,36 @@
+--- a/packages/envoy/internal/dispatch/api/issue_queries.go
++++ b/packages/envoy/internal/dispatch/api/issue_queries.go
+@@ -950,7 +950,7 @@
+ 		select key, bool_or(named) as named from advances_spread group by key
+ 	), advances_origin_keys as (
+ 		select key from advances_stated where $15::boolean and (named or $13::boolean)
+-	), ` + advancesOriginTerms("advances_relations", "advances_origin_keys", seen) + `, advances_originating as (
++	), ` + advancesOriginTerms("advances_relations", "advances_origin_keys", nil) + `, advances_originating as (
+ 		select key, bool_or(priority = any($11::text[])) as named
+ 		from advances_origins
+ 		group by key
+--- a/packages/envoy/internal/dispatch/api/issue_list_v2.go
++++ b/packages/envoy/internal/dispatch/api/issue_list_v2.go
+@@ -438,12 +438,7 @@
+ 		from priority_members m
+ 		` + priorityMembersLive + `
+ 		where ` + v2ReaderCuts + ` and ` + issueAdvancesOwnAskedV2 + `
+-		  and (not m.inherited
+-		       or exists (select 1 from v2_cut_roots c where c.key = m.issue_key)
+-		       or exists (
+-			select 1 from issues p join advances_tainted t on t.key = p.parent_key
+-			where p.key = m.issue_key and t.priority = m.priority_id
+-		  ))
++		  and not m.inherited
+ 	), priority_tainted as (
+ 		select c.key, 0 as depth
+ 		from v2_cut_roots c
+@@ -1040,7 +1035,7 @@
+ 	), filter_advances_chain as not materialized (
+ 		select c.start collate "C" as start, c.key as issue_key, c.depth
+ 		from filter_chain c
+-		where c.seen_open and (cardinality($11::text[]) > 0 or $12::boolean or $13::boolean)
++		where (cardinality($11::text[]) > 0 or $12::boolean or $13::boolean)
+ 	), filter_advances_current as (
+ 		` + prioritystore.AdvancesTupleRead(`, t.asserted`, `and t.from_id in (select issue_key from filter_advances_chain)`) + `
+ 	), filter_advances as (
