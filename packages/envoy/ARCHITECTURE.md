@@ -152,3 +152,5 @@ The notes in `.dispatch/architecture/` at the repository root that describe this
 - `envoy.md`: Envoy, with the packages no child note claims; `envoy-listener.md`, `envoy-intake.md`, `mcp-bridge.md` and `contracts.md` describe the listener, the webhook intake receiver, the MCP bridge and the contracts.
 
 - `dispatch-server.md`: the Dispatch server; each note whose `parent` chain leads to it describes one part of the server.
+
+This line holds one sentence. This line holds a second sentence on the same line.
