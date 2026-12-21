@@ -1281,7 +1281,7 @@ def groupEvent (s : State) (p : PullRequestEvent) : Bool :=
 /-- Go's `pullRequestEvent` (`held.go`). A task that stands at a group of joined steps settles the group
 (`settleGroup`) on the pull request as the event leaves it: the engine takes each end of a joined reviewer's round as
 that member's report and raises this event, and raises it too where a later fact of GitHub invalidates a round the
-group already took. A group holds no implementation step (plan intake refuses one), so no held completion stands at it.
+group already took. This is the group's settle, not an individual member's move.
 -/
 def pullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
   if groupEvent s p then
@@ -1863,5 +1863,109 @@ def step (s : State) (e : Event) : State × List Effect :=
   else if e.kind == EventSettleStart then settleStart s e.«at» e.starting
   else if e.kind == EventWorkPoint && e.point.kind == "start" then agentAvailable s e.«at» s.generation (some e.point)
   else (s, [])
+
+end Workflow
+
+
+namespace Workflow
+
+namespace HandGroup
+
+def handStart (s : State) (ti : Nat) (start : Owe) : Owe :=
+  if (start.report == default && start.groupReports.isEmpty) = true then
+    { start with report := completedWork s (s.tasks.getD ti default) }
+  else start
+
+end HandGroup
+
+namespace AwaitAgentRepeat
+
+private def memberBusyFor (s : State) (t : Task) (p : Int64) : Bool :=
+  memberBusy s (memberView t p) (stepAt t p).1 (claimOf s (memberView t p) p)
+
+private def memberBusyAt (q : Stepping) (ti : Nat) (start : Owe) (ps : List Int64) (t : Task) (p : Int64) : Bool :=
+  memberBusyFor (handMembers ti start (ps.takeWhile (· != p)) q).s t p
+
+/-- An earlier member's start can make the agent busy at this member's turn. -/
+def handoffMemberBusy (s : State) (at_ : Core.Time) (ti : Nat) (start : Owe) (p : Int64) : Bool :=
+  let t := s.tasks.getD ti default
+  let start' := HandGroup.handStart s ti start
+  memberBusyAt { s, effects := [], «at» := at_, carry := start'.groupReports } ti start' (groupOf t) t p
+
+end AwaitAgentRepeat
+
+
+namespace GroupEpisode0
+
+def planner : LineStep := { (default : LineStep) with phase := Planning, role := Planner, claim := "p" }
+
+def tester : LineStep := { (default : LineStep) with phase := Testing, role := Tester, claim := "t", agent := "x" }
+
+/-- The checker, joined to the tester before it, under `x`. -/
+def checker : LineStep :=
+  { (default : LineStep) with phase := StepPhase, role := "checker", claim := "c", agent := "x", together := true }
+
+def implementer : LineStep :=
+  { (default : LineStep) with phase := Implementing, role := Implementer, claim := "i", agent := "x", implements := true }
+
+/-- `a` at its tester on `line`, `b` running its implementer under `x`, the last id `last`. -/
+def state (line : List LineStep) (last : Int64) : State :=
+  { (default : State) with
+    issue := "L-7", generation := 3, runningAgentsKnown := true, lastEffect := last,
+    tasks := [{ (default : Task) with id := "a", line, «at» := 2, state := TaskRunning },
+              { (default : Task) with id := "b", line := [planner, implementer], «at» := 2, state := TaskRunning }],
+    runningAgents := [{ task := "b", place := 2, agent := "x", claimAgent := "i", childrenHeld := false }] }
+
+/-- `a` in a group of the tester and the checker, from the last id -3. -/
+def grouped3 : State := state [planner, tester, checker] (-3)
+
+/-- `a` in no group, from the last id -1. -/
+def alone1 : State := state [planner, tester] (-1)
+
+/-- `a`'s tester start handed over. -/
+def hand : Event :=
+  NewAwaitAgent 300 { (default : Owe) with claim := "t", role := Tester, task := "a", place := 2, phase := Testing }
+
+/-- In the group, an `await_agent` of id 0 is the checker's: the head's has id -2. The old premise holds, the new one
+fails, and the second hand-off changes nothing. -/
+theorem witness :
+    (∃ f ∈ (step grouped3 hand).2, f.kind = EffectAwaitAgent ∧ f.id = 0) ∧
+    (∃ f ∈ (step grouped3 hand).2, f.kind = EffectAwaitAgent ∧ f.owe.place = 2 ∧ f.id ≠ 0) ∧
+    ¬ (∃ f ∈ (step grouped3 hand).2, f.kind = EffectAwaitAgent ∧ f.id = 0 ∧ f.owe.task = hand.agentStart.task ∧
+      f.owe.place = hand.agentStart.place) ∧
+    (step (step grouped3 hand).1 hand).2 = [] := by
+  decide +kernel
+
+/-- The control: in no group the old and the new premise both hold, and the second hand-off holds the start again. -/
+theorem control :
+    (∃ f ∈ (step alone1 hand).2, f.kind = EffectAwaitAgent ∧ f.id = 0) ∧
+    (∃ f ∈ (step alone1 hand).2, f.kind = EffectAwaitAgent ∧ f.id = 0 ∧ f.owe.task = hand.agentStart.task ∧
+      f.owe.place = hand.agentStart.place) ∧
+    (∃ f ∈ (step (step alone1 hand).1 hand).2, f.kind = EffectAwaitAgent ∨ f.kind = EffectOweTask) := by
+  decide +kernel
+end GroupEpisode0
+
+
+namespace GroupMemberAnswer
+
+open GroupEpisode0 (planner tester checker state hand)
+
+def shared : State := { state [planner, tester, checker] 0 with runningAgents := [] }
+
+def separate : State := { state [planner, tester, { checker with agent := "y" }] 0 with runningAgents := [] }
+
+/-- The checker is free on the input, but the tester's owe holds the shared agent by the checker's turn. -/
+theorem busy_at_turn :
+    (let t := shared.tasks.getD 0 default
+     memberBusy shared (memberView t 3) checker (claimOf shared (memberView t 3) 3) = false) ∧
+    AwaitAgentRepeat.handoffMemberBusy shared hand.«at» 0 hand.agentStart 3 = true ∧
+    (step shared hand).2.map (·.kind) = [EffectOweTask, EffectOpen, EffectAwaitAgent, EffectOpen] ∧
+    AwaitAgentRepeat.handoffMemberBusy separate hand.«at» 0 hand.agentStart 3 = false ∧
+    (step separate hand).2.map (·.kind) = [EffectOweTask, EffectOpen, EffectOweTask, EffectOpen] := by
+  decide +kernel
+end GroupMemberAnswer
+
+/-- info: 'Workflow.GroupMemberAnswer.busy_at_turn' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms GroupMemberAnswer.busy_at_turn
 
 end Workflow
