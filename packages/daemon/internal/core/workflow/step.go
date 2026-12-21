@@ -145,11 +145,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		return st.refuseSpent(r, "TREE_LINGERING", lingeringWords(s.Tree, r.Role, reported, s.Issue))
 	}
 	if r.ReturnTo > 0 {
-		site := stepOfRole(t, r.Role)
-		if current {
-			site = t.At
-		}
-		if words := returnRefusal(s.Issue, t, site, reported, r.ReturnTo); words != "" {
+		if words := returnRefusal(s.Issue, t, place, reported, r.ReturnTo); words != "" {
 			return st.refuseSpent(r, "RETURN_REFUSED", words)
 		}
 	}
@@ -352,10 +348,8 @@ func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason s
 	st.emit(Effect{Kind: EffectEndStep, Step: worked})
 }
 
-// returnPlace is the place a fail of t's step at its place returns the work to: returnTo, where the
-// report names a step; else the first step before it of the type implementation (returnTarget);
-// else, where none stands before it, the step itself, which runs again. A failed fix with no step of
-// that type before it so returns to itself, as does a failed first step of a task.
+// returnPlace is the requested earlier step, else the default implementation step, else the
+// reporting step itself.
 func returnPlace(t Task, returnTo int64) int64 {
 	if returnTo > 0 {
 		return returnTo
@@ -674,15 +668,6 @@ func rolePlace(t Task, role string) int64 {
 	return 0
 }
 
-func stepOfRole(t Task, role string) int64 {
-	for p := int64(1); p <= int64(len(t.Line)); p++ {
-		if t.Line[p-1].Role == role && isStepPlace(t, p) {
-			return p
-		}
-	}
-	return 0
-}
-
 func stepCount(t Task) int64 {
 	var n int64
 	for p := int64(1); p <= int64(len(t.Line)); p++ {
@@ -694,10 +679,27 @@ func stepCount(t Task) int64 {
 }
 
 func returnTarget(t Task) int64 {
-	for p := int64(1); p < t.At && p <= int64(len(t.Line)); p++ {
-		if t.Line[p-1].Implements && isStepPlace(t, p) {
-			return p
+	if t.At < 2 {
+		return 0
+	}
+	step, _ := stepAt(t, t.At)
+	return int64(ImplementationBefore(int(min(t.At-1, int64(len(t.Line)))), step.Attests, func(place int) bool {
+		return t.Line[place-1].Implements && isStepPlace(t, int64(place))
+	}))
+}
+
+// ImplementationBefore chooses from the n preceding steps. An attesting failure returns to the
+// last implementation; any other failure returns to the first. Zero means none.
+func ImplementationBefore(n int, attests bool, implements func(place int) bool) int {
+	place, advance := 1, 1
+	if attests {
+		place, advance = n, -1
+	}
+	for place >= 1 && place <= n {
+		if implements(place) {
+			return place
 		}
+		place += advance
 	}
 	return 0
 }
@@ -870,11 +872,9 @@ type ReportSite struct {
 	Ran   bool
 }
 
-// ReportSiteOf is where r is read on s, as report reads it: the task r is read on (scopeTask), its
-// role's place there (rolePlace), and that place's row and run of the role (rowAt, entryRun); for a
-// role its task gives no place, the row and run of that role's run of the highest entry
-// (roleEntryRun). It is false where no task of s is r's. The workflow core's adapter reads a report
-// the step applied on the same site.
+// ReportSiteOf reads the task and place of a report and the latest row and run there. A report
+// with an exact entry reads its own place, even if the same role works another step of the task.
+// For a role its task gives no place, it reads the row and run of the role's highest entry.
 func ReportSiteOf(s State, r Report) (ReportSite, bool) {
 	ti, found := taskIndex(s.Tasks, scopeTask(s, r))
 	if !found {
@@ -882,8 +882,17 @@ func ReportSiteOf(s State, r Report) (ReportSite, bool) {
 	}
 	t := s.Tasks[ti]
 	place := rolePlace(t, r.Role)
-	row := rowAt(s.Rows, t.ID, place, r.Role)
 	entry, ran := entryRun(s.Runs, t.ID, place, r.Role)
+	if r.Entry > 0 && r.Claim != "" && (entry.Entry != r.Entry || entry.Claim != r.Claim) {
+		run, found := reportedRun(s, r)
+		if found && run.Entry == r.Entry && run.Task == t.ID && run.Role == r.Role && run.Place != place {
+			if step, ok := stepAt(t, run.Place); ok && step.Role == run.Role {
+				place = run.Place
+				entry, ran = entryRun(s.Runs, t.ID, place, r.Role)
+			}
+		}
+	}
+	row := rowAt(s.Rows, t.ID, place, r.Role)
 	if place == 0 {
 		if entry, ran = roleEntryRun(s.Runs, r.Role); ran {
 			row = rowAt(s.Rows, entry.Task, entry.Place, r.Role)

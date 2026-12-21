@@ -107,7 +107,6 @@ const (
 	taskIssue
 	acceptanceNoKey
 	stepKey
-	roleTwice
 	noImplementer
 	readsBeforeImplementer
 	implementationAfter
@@ -144,7 +143,6 @@ var causeWords = [causes]string{
 	taskIssue:              "tasks that bind another issue's workflow",
 	acceptanceNoKey:        "steps that name acceptance with no key",
 	stepKey:                "steps that name a key this release does not take",
-	roleTwice:              "roles a task names at two steps",
 	noImplementer:          "tasks with no step implementer that need no task or have a step of the type implementation",
 	readsBeforeImplementer: "steps that read a pull request before their task's step implementer",
 	implementationAfter:    "steps of the type implementation after the step implementer",
