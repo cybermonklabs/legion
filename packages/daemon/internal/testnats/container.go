@@ -40,10 +40,6 @@ import (
 // runs on it.
 const Release = "2.15.4"
 
-// SkippingRelease is nats-server 2.10.29, a server that can skip such a message (Release): the one
-// test that shows the daemon refusing it starts it.
-const SkippingRelease = "2.10.29"
-
 // imageHelperEnv names the image helper's path in the test's runfiles, under RUNFILES_DIR, else
 // TEST_SRCDIR, as Bazel sets them.
 const imageHelperEnv = "LEGION_TEST_NATS_IMAGE_HELPER"
@@ -76,7 +72,7 @@ func (s *ContainerServer) Logs() (string, error) {
 // nkey users alone, each held to its permissions, and returns once the server refuses a client with
 // no credential (answering); with none it admits any client and returns once its JetStream API
 // answers. It returns the server, for a test that reads its log, and its client URL. It is for a
-// test of a release itself (the hubs' releases, SkippingRelease); a test that needs only a server
+// test of a release itself (the hubs' releases); a test that needs only a server
 // takes the pool's through URL or an in-process one (StartNkeyAuthorizedInProcess).
 func StartContainer(t testing.TB, release string, users ...NkeyUser) (*ContainerServer, string) {
 	t.Helper()
