@@ -154,7 +154,7 @@ func (st *stepping) checkMergerApproval(ti int) bool {
 func (st *stepping) tellMergerApproval(ti int) {
 	t := st.s.Tasks[ti]
 	pr := st.s.PullRequest
-	if standing(t) != Merging || pr.State != PullRequestOpen {
+	if standing(t) != Merging || pr.State != PullRequestOpen || pr.Task != t.ID {
 		return
 	}
 	needsReview := rolePlace(t, Reviewer) != 0
@@ -345,7 +345,7 @@ func completionApproves(row Row, head string) bool {
 
 func (st *stepping) discardUnbackedApproval(t Task) bool {
 	pr := &st.s.PullRequest
-	if !pr.Approval.Yes || slices.ContainsFunc(st.s.Rows, func(row Row) bool {
+	if pr.Task != t.ID || !pr.Approval.Yes || slices.ContainsFunc(st.s.Rows, func(row Row) bool {
 		return row.Task == t.ID && completionApproves(row, pr.Approval.Head)
 	}) {
 		return false
@@ -358,8 +358,7 @@ func (st *stepping) discardUnbackedApproval(t Task) bool {
 // Linked decisions stay scoped to the heads they read.
 func (st *stepping) changeOn(ti int, p PullRequestEvent) {
 	pr := p.PullRequest
-	if st.s.OwnsPullRequest(pr) {
-		t, old := st.s.Tasks[ti], st.s.PullRequest
+	if t, old := st.s.Tasks[ti], st.s.PullRequest; pr.Task == t.ID && old.Task == t.ID && st.s.OwnsPullRequest(pr) {
 		moved := old.Head != pr.Head
 		unbacked := (moved || standing(t) == Merging) && st.discardUnbackedApproval(t)
 		old = st.s.PullRequest
@@ -391,7 +390,7 @@ func (st *stepping) changeOn(ti int, p PullRequestEvent) {
 
 func (st *stepping) carryLegacyApproval(ti int, preMergeHead string, discarded bool) {
 	t, pr := st.s.Tasks[ti], st.s.PullRequest
-	if pr.State != PullRequestOpen || pr.Approval.Yes {
+	if pr.Task != t.ID || pr.State != PullRequestOpen || pr.Approval.Yes {
 		return
 	}
 	place, atMerge := rolePlace(t, Reviewer), standing(t) == Merging
@@ -449,7 +448,7 @@ func (st *stepping) roundAfter(ti int, by string) {
 		place := rolePlace(t, Reviewer)
 		row := rowAt(st.s.Rows, t.ID, place, Reviewer)
 		pr := st.s.PullRequest
-		if by == CauseMergeState && deferredFor(row, pr) &&
+		if by == CauseMergeState && pr.Task == t.ID && deferredFor(row, pr) &&
 			(pr.Mergeability == MergeabilityMergeable ||
 				conflictRound(pr) && pr.Mergeability == MergeabilityConflicting && pr.HeadChecks == HeadChecksConcluded) {
 			st.s.Rows = putRow(st.s.Rows, withoutDeferred(row))

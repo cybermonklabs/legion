@@ -170,7 +170,7 @@ func reviewRound(s State, t Task, row Row, at core.Time) round {
 		return round{}
 	}
 	var own *PullRequest
-	if s.PullRequest.State != "" {
+	if s.PullRequest.State != "" && s.PullRequest.Task == t.ID {
 		own = &s.PullRequest
 	}
 	r := pullRound(at, row, row.Decision, own, true)
@@ -596,11 +596,12 @@ func (st *stepping) clearRound(ti int) int64 {
 
 func roundWaits(s State, t Task) bool {
 	pr := s.PullRequest
-	if pr.State == "" && len(s.Linked) == 0 {
+	own := pr.State != "" && pr.Task == t.ID
+	if !own && len(s.Linked) == 0 {
 		return false
 	}
 	row := rowAt(s.Rows, t.ID, rolePlace(t, Reviewer), Reviewer)
-	if pr.State != "" &&
+	if own &&
 		(deferredFor(row, pr) || completionDecided(row, row.Decision) && roundWaitsOnMergeState(row.Decision, pr, true)) {
 		return reviewRerunDecisionCurrent(s, t, row)
 	}

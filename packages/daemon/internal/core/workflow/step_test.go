@@ -261,7 +261,7 @@ func testedRow(at core.Time) Row {
 func atTesting() State {
 	return State{
 		Issue: issueKey, Tree: treeKey, Generation: 3, Owner: owner,
-		PullRequest: PullRequest{State: PullRequestOpen, Head: "h2"},
+		PullRequest: PullRequest{Task: "a", State: PullRequestOpen, Head: "h2"},
 		MovedAt:     100,
 		Tasks:       []Task{{ID: "a", Line: line(), At: 3, State: TaskRunning}},
 		Runs:        []Run{run(1, Planner, cPlanner, 1), run(2, Implementer, cImplementer, 1), run(3, Tester, cTester, 1)},

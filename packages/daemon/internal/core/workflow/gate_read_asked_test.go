@@ -95,7 +95,7 @@ func TestReviewBindsApprovalOnlyWhenTheGateLetsItMove(t *testing.T) {
 			// The focused pull request need not belong to the task that moves.
 			start.PullRequest.Number = 41
 			if tc.focusedHead != "" {
-				start.PullRequest = workflow.PullRequest{State: workflow.PullRequestOpen, Head: reviewed, Repo: "o/r", Number: 42,
+				start.PullRequest = workflow.PullRequest{Task: "m", State: workflow.PullRequestOpen, Head: reviewed, Repo: "o/r", Number: 42,
 					Approval: workflow.Approval{Yes: true, Head: tc.focusedHead}}
 			}
 			row := &start.Rows[0]

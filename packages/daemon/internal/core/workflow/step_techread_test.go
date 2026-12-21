@@ -54,7 +54,7 @@ func TestIsHeadIsReviewroundsSpelling(t *testing.T) {
 }
 
 func trPullRequest() PullRequest {
-	return PullRequest{State: PullRequestOpen, Head: "h2", Repo: trRepo, Number: 42, ConflictingHead: "h2"}
+	return PullRequest{Task: "a", State: PullRequestOpen, Head: "h2", Repo: trRepo, Number: 42, ConflictingHead: "h2"}
 }
 
 func trConflicting() State {

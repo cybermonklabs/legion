@@ -227,7 +227,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	if decides {
 		row = reviewedHead(s, row, entry, r)
 		st.recordLinkedReview(t, entry, row.Decision)
-		if pr := st.s.PullRequest; pr.State != "" && pr.Head == r.Commit {
+		if pr := st.s.PullRequest; pr.State != "" && pr.Task == t.ID && pr.Head == r.Commit {
 			if r.Verdict == VerdictPass {
 				st.s.PullRequest.Approval = Approval{Yes: true, Head: r.Commit}
 			} else {
@@ -239,7 +239,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	if endsRetro {
 		row.Rating, row.Reason = r.Rating, r.Reason
 	}
-	deferred := current && technicalReadOwed(s, t, row)
+	deferred := current && s.PullRequest.Task == t.ID && technicalReadOwed(s, t, row)
 	if deferred {
 		row.Decision.Deferred = deferredStuck(s.PullRequest, row)
 	}
@@ -394,7 +394,7 @@ func (st *stepping) moveOnWithApproval(ti int, carried Handoff, ended Notice, wo
 		return
 	}
 	t := st.s.Tasks[ti]
-	if approvedHead != "" {
+	if pr := st.s.PullRequest; approvedHead != "" && (pr.State == "" || pr.Number != approvedPull || pr.Task == t.ID) {
 		st.emit(Effect{Kind: EffectBindApproval, Bind: ApprovalBinding{Task: t.ID, Head: approvedHead, Entry: worked.Entry, PullRequest: approvedPull}})
 	}
 	st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At }, core.NoLongerWanted)

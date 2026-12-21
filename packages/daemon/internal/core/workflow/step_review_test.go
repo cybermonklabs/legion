@@ -299,7 +299,7 @@ func runSequence(t *testing.T, c sequence) {
 
 // pull is the task's own pull request o/r#7, open at h2 and clean, as change leaves it.
 func pull(change func(*PullRequest)) PullRequest {
-	pr := PullRequest{State: PullRequestOpen, Head: "h2", Repo: "o/r", Number: 7, MergeState: MergeStateClean}
+	pr := PullRequest{Task: "a", State: PullRequestOpen, Head: "h2", Repo: "o/r", Number: 7, MergeState: MergeStateClean}
 	if change != nil {
 		change(&pr)
 	}
@@ -410,6 +410,7 @@ func again(key string, at core.Time) Event {
 // then a check of the type testing, standing at place.
 func reviewStepTask(place int64) State {
 	return with(atTesting(), func(s *State) {
+		s.PullRequest.Task = "d"
 		s.Tasks = []Task{{ID: "d", At: place, State: TaskRunning, Line: []LineStep{
 			{Phase: Implementing, Role: Implementer, Claim: cImplementer, Implements: true, Type: TypeImplementation},
 			{Phase: StepPhase, Role: "auditor", Claim: cAuditor, Type: TypeReview},
@@ -601,7 +602,7 @@ func reviewSequences() []sequence {
 	// implementation task i, its round asking for changes at h3.
 	attestingOne := with(atTesting(), func(s *State) {
 		s.Attests = true
-		s.PullRequest = pull(nil)
+		s.PullRequest = pull(func(pr *PullRequest) { pr.Task = "x" })
 		s.Tasks = []Task{
 			{ID: "i", At: 1, State: TaskDone, PassedHead: "p1", Line: []LineStep{{Phase: Implementing, Role: Implementer, Claim: cImplementer, Implements: true, Type: TypeImplementation}}},
 			{ID: "x", At: 1, State: TaskRunning, Needs: []string{"i"}, JoinAttempt: 1, Line: []LineStep{{Phase: Reviewing, Role: Reviewer, Claim: cReviewer, Attests: true, Type: TypeReview}}},
