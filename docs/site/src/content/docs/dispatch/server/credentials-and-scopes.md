@@ -157,8 +157,8 @@ It keeps no answer after its request: it reads the writer's claims and settles o
 As in a writer's read, `githubapp.Client.RepositoryToken` fills the installation and token caches, and `delivery.Branches.unseenHeld` deletes a lapsed unseen hold when read.
 The REST transport records a limit GitHub answers in `github_rate_limits` for every process (`githubapp.Client.recordRESTLimit`).
 So every read at the present time asks GitHub what a writer's read at that moment asks.
-For each result commit with no stored head, claim, settlement or hold, the request can read `GET /repos/{owner}/{repo}/commits/{sha}/pulls`.
-It follows at most 10 pages of 30 results, each at most 16 MiB (`githubapp.CommitPullRequestsResponseLimit`).
+For each result commit whose plan finds no stored head, claim, settlement or hold, the request makes one pulls read (`GET /repos/{owner}/{repo}/commits/{sha}/pulls`).
+It follows each next page GitHub names, up to 10 pages of 30 results (`delivery.commitPullPages`), each page read within 16 MiB (`githubapp.CommitPullRequestsResponseLimit`).
 A page past that bound fails the pulls read, so its commit reads as unknown, never as a commit no pull request heads.
 For each pull request that read names, it reads commit messages when the head is in the pull request's own repository and no link, eligible cited GitHub issue, branch or body `Dispatch:` trailer names an issue Dispatch holds, whatever its title or body mentions (`delivery.attributeHead`).
 It reads those messages once within the results read, however many of that read's pulls reads name the same pull request (`delivery.CommitMessageReads`).

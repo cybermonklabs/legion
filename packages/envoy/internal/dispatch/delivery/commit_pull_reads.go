@@ -398,7 +398,7 @@ func RecordCommitPullAnswered(ctx context.Context, pool *store.Pool, repoFull, s
 // It reads first and deletes only where a row is there. Postgres gives a transaction its id at the
 // first row it changes or locks, so a delete that matches no row takes none, but the xid rig takes
 // a delete it cannot place between two of its polls as the start of the window it measures
-// (storetest.XidShape), and most head writes are at a commit no hold names. On the intake's path
+// (xidwindowtest.XidShape), and most head writes are at a commit no hold names. On the intake's path
 // the delivery's claim (claimEffect) gave the transaction its id already, so there the read and any
 // delete run inside its window. A hold recorded after the read is one recorded after the head
 // write, which is harmless: every read reads the stored heads at a commit before any hold of it.
