@@ -358,6 +358,7 @@ def reportWith (attOf : State → Task → Row → Run → Report → Bool → B
       st := if merged then goesOnFailed st' ti carried ended worked
         else returnWork st' ti r.returnTo carried "" ended worked
   else if stands == Reviewing then
+    st := recordReport st t row entry r
     let (merged, st') := recordMergedDefects st t row r
     st := if merged then goesOnFailed st' ti carried ended worked
       else if onMain t && (namedFailed st'.s t row).length > 0 then returnWork st' ti 0 carried "" ended worked

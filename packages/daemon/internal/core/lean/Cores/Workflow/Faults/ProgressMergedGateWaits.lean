@@ -429,6 +429,7 @@ def reportGate (gate : Stepping → Nat → Bool × Stepping) (s : State) («at�
       st := if merged then goesOnFailedGate gate st' ti carried ended worked
         else returnWorkGate gate st' ti r.returnTo carried "" ended worked
   else if stands == Reviewing then
+    st := recordReport st t row entry r
     let (merged, st') := recordMergedDefects st t row r
     st := if merged then goesOnFailedGate gate st' ti carried ended worked
       else if onMain t && (namedFailed st'.s t row).length > 0 then

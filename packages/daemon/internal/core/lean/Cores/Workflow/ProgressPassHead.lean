@@ -972,6 +972,10 @@ theorem Ph.recordMergedDefects {st : Stepping} {t : Task} {row : Row} {r : Repor
   ok_unfold [Workflow.recordMergedDefects]
   repeat' ph_step
 
+/-- The core's record of a report-decided review (`recordReport`, Go ab3771a5) writes the rows alone, no evidence. -/
+theorem Ph.recordReport {st : Stepping} {t : Task} {row : Row} {entry : Run} {r : Report} (h : Ph st) :
+    Ph (recordReport st t row entry r) := h
+
 theorem Ph.returnInput {st : Stepping} {id : String} {place : Int64} {why : FailedInput} {c : Handoff}
     (h : Ph st) : Ph (returnInput st id place why c) := by
   ok_unfold [Workflow.returnInput]
