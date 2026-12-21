@@ -23,7 +23,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"shown. before=<source_seq> keeps the mentions below it. sort=-created_at (the default, newest first), " +
 			"created_at, source_seq or -source_seq, and with no sort an after reads up source_seq and a before alone down it. " +
 			"limit 1 to 200 (default 50) and offset; total the exact count " +
-			"of the edges the filters keep. 404 NOT_FOUND for a node nothing holds, 409 ID_AMBIGUOUS for a short id two items " +
+			"of the edges the filters keep. 404 NOT_FOUND for a node nothing holds, 410 ARTIFACT_DELETED for a document deleted, 409 ID_AMBIGUOUS for a short id two items " +
 			"carry; an after above the highest event id written, or an after or a before that is no integer of 0 or more, is " +
 			"400 POSITION_INVALID naming the parameter and source_seq. " + referenceBlockIndexOwedDescription(),
 		Handler:  s.listReferencesV2,
@@ -33,6 +33,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Refusals: listRefusals(positionRefusal, referenceInvalidRefusal,
 			apicode.Refusal{Condition: apicode.ReferenceNodeMissing, Code: apicode.NotFound},
 			apicode.Refusal{Condition: apicode.ReferencedBlockIndexOwed, Code: apicode.BlockIndexOwed},
-			refPrefixAmbiguousRefusal),
+			refPrefixAmbiguousRefusal, documentDeletedRefusal),
 	}
 })

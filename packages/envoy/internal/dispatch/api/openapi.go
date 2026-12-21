@@ -991,7 +991,8 @@ var callerCodes = []apicode.Code{
 //     the mark that does not state ResultsScope: RESULTS_ONLY_TOKEN; a route without the mark
 //     that the approve list does not name whole: APPROVE_ONLY_TOKEN;
 //   - a route that is not public, and one whose scope gate or authority gate resolves the caller:
-//     every code that resolution answers (callerCodes);
+//     every code that resolution answers (callerCodes); a public route: the service-token gate's
+//     UNAUTHORIZED (decideServiceToken);
 //   - a route that needs a scope, or a value of whose request needs one: OAUTH_SCOPE_REQUIRED;
 //   - a route that resolves an id written short: the prefix layer's ID_AMBIGUOUS and its 404s;
 //   - a write: the login check's LOGIN_CHANGED and the sign-in check's SIGN_IN_REQUIRED, the
@@ -1031,6 +1032,11 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 func (route apiRoute) operationCodes() []apicode.Code {
 	codes := slices.Concat(route.handlerRefusalCodes(),
 		[]apicode.Code{apicode.QueryKeyUnknown, apicode.InvalidQuery, apicode.NULCharacter, apicode.InvalidUTF8})
+	// A public route resolves no caller, but the service-token gate in front of every route
+	// (decideServiceToken) answers a service-account token that no list admits there.
+	if route.Auth == authPublic {
+		codes = append(codes, apicode.Unauthorized)
+	}
 	if !route.CallerIntrospection {
 		// A route the approve list names whole never answers it; one it names by state answers it for
 		// every other state (apiRoute.ApproveStates).
