@@ -47,6 +47,9 @@ const (
 type StoredWait struct {
 	Entered           time.Time         `json:"entered"`
 	EnteredGeneration uint64            `json:"enteredGeneration,omitempty"`
+	ChildWaitSince    *time.Time        `json:"childWaitSince,omitempty"`
+	HasChildren       bool              `json:"hasChildren,omitempty"`
+	ReopenedParent    bool              `json:"reopenedParent,omitempty"`
 	UnlistedTold      []string          `json:"unlistedTold,omitempty"`
 	Checks            []WaitCheck       `json:"checks,omitempty"`
 	Production        *WaitProduction   `json:"production,omitempty"`
@@ -349,6 +352,10 @@ func CloseWaitDocument(issue Issue) (string, error) {
 		}
 		section(heading)
 		for _, waiting := range issues {
+			if heading == openChildrenHeading && waiting.Status == DoneStatus {
+				fmt.Fprintf(&doc, itemMark+"An open descendant of %s, since %s\n", waiting.Key, waitTime(waiting.Since))
+				continue
+			}
 			fmt.Fprintf(&doc, itemMark+"%s (%s), since %s\n", waiting.Key, waiting.Status, waitTime(waiting.Since))
 		}
 	}

@@ -1,0 +1,9 @@
+kind: Fixed
+custom:
+  Issue: INFRA-3570
+body: |-
+  A parent with no open tasks keeps its Dispatch status while a descendant remains open,
+  including one in backlog or icebox. Legion writes done after the last descendant closes and
+  the parent's checks pass, including when Dispatch repaired a parent recorded at phase done.
+  The controller's periodic report lists idle parents that have waited for a descendant for
+  at least 24 hours.

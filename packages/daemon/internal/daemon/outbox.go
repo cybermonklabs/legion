@@ -2081,13 +2081,15 @@ func (r *outbox) overAcceptance(ctx context.Context, row record.OutboxRow, paylo
 // (record.OrdinaryStatusRow).
 type ordinaryRule struct{}
 
-// firstAttempt settles nothing of its own: an ordinary row's fences are the ones every kind
-// shares, which its caller has taken.
-func (ordinaryRule) firstAttempt(context.Context, *outbox, record.OutboxRow, record.StatusWrite, dispatch.Issue) (bool, error) {
-	return true, nil
+func (ordinaryRule) firstAttempt(ctx context.Context, r *outbox, row record.OutboxRow, _ record.StatusWrite, _ dispatch.Issue) (bool, error) {
+	return r.phaseStatusAllowed(ctx, row)
 }
 
 func (ordinaryRule) stillWanted(ctx context.Context, r *outbox, row record.OutboxRow, payload record.StatusWrite, read dispatch.Issue) (bool, error) {
+	allowed, err := r.phaseStatusAllowed(ctx, row)
+	if err != nil || !allowed {
+		return allowed, err
+	}
 	return r.statusStillWanted(ctx, row, payload, read)
 }
 

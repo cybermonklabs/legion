@@ -85,7 +85,7 @@ func TestDecodeOnlyWatchedForeignIssues(t *testing.T) {
 func TestRankRevisionIsReadFromAnIssueEvent(t *testing.T) {
 	t.Parallel()
 	raw := []byte(`{"id":301,"issue_key":"OTHER-7","project":"OTHER","seq":31,"type":"issue.updated","payload":{"key":"OTHER-7","status":"todo","blocked_by":[],"rank_revision":4}}`)
-	decoded, err := decodeForeignIssueEvent("OTHER-7", raw, func(string, []string) bool { return true })
+	decoded, err := decodeForeignIssueEvent("OTHER-7", "CAPTURE", raw, func(string, []string) bool { return true })
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -625,5 +625,5 @@ func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 			return err
 		}
 	}
-	return e.judgeEachOnChecks(ctx, tx, issues)
+	return e.judgeEachOnChecks(ctx, tx, issues, true)
 }

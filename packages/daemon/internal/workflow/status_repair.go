@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -121,6 +122,15 @@ func (e *Engine) correctStatuses(ctx context.Context, tx pgx.Tx, issues []record
 		if want == "" || issue.DispatchStatus == "" || record.OutOfWorkflow(issue.DispatchStatus) || issue.DispatchStatus == want {
 			continue
 		}
+		if issue.Phase == phase.Verifying {
+			wait, err := storedWaitOf(issue)
+			if err != nil {
+				return err
+			}
+			if wait.HasChildren {
+				continue
+			}
+		}
 		if e.cfg.IssueLocks.Accepting(issue.Key) {
 			accepting = append(accepting, issue.Key)
 			continue
@@ -231,7 +241,7 @@ func (e *Engine) statusRepairTick(ctx context.Context, tx pgx.Tx) (intake.Result
 	if err := e.correctStatuses(ctx, tx, issues, running, "tick"); err != nil {
 		return intake.Result{}, err
 	}
-	if err := e.judgeEachOnChecks(ctx, tx, issues); err != nil {
+	if err := e.judgeEachOnChecks(ctx, tx, issues, false); err != nil {
 		return intake.Result{}, err
 	}
 	if err := e.tellEachStanding(ctx, tx, issues); err != nil {

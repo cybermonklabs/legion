@@ -523,12 +523,13 @@ func TestAMergeWithAnIssueBeneathWaitsInVerifying(t *testing.T) {
 		t.Fatalf("the root's close_read rows after its child left = %d, want one", got)
 	}
 	rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: waitChild, Status: "backlog"}}, passing("c-after", waitRootMerge)))
+	rig.stands(waitRoot, phase.Verifying, "testing")
+	rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: waitChild, Status: "done"}}, passing("c-after", waitRootMerge)))
 	closedOnChecks(t, rig, waitRoot)
 }
 
 // Each read of the checks reads the issue's children from Dispatch: a child in backlog that the
-// record does not hold keeps the close waiting, and closeWait's open children name it. Its move to
-// icebox frees the close at the next read.
+// record does not hold keeps the close waiting. Parking it in icebox does not close it.
 func TestTheCloseReadsTheChildrenFromDispatch(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
@@ -550,6 +551,8 @@ func TestTheCloseReadsTheChildrenFromDispatch(t *testing.T) {
 		t.Fatalf("the stored wait's open children = %+v, want LEGION-300", stored.OpenChildren)
 	}
 	rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: "LEGION-300", Status: "icebox"}}, passing("c-after", waitRootMerge)))
+	rig.stands(waitRoot, phase.Verifying, "testing")
+	rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: "LEGION-300", Status: "done"}}, passing("c-after", waitRootMerge)))
 	closedOnChecks(t, rig, waitRoot)
 }
 
@@ -578,14 +581,7 @@ func TestAFreshUnsequencedChildReopenHoldsTheParentsClose(t *testing.T) {
 	}
 }
 
-// A Dispatch child that is a tree of its own is no member of the merged issue's tree, so the issues
-// beneath it (record.OpenBeneath, which reads this tree's members) never count it, and only the
-// open children do. Its record is read from the store whatever tree holds it, so a rule that drops
-// every child the record holds in the workflow dropped this one too, and neither term counted it:
-// the root closed while Dispatch held its child open and at work. Once that child has merged and
-// stands in verifying it holds the close no longer: the parent waits for its work to land, and its
-// checks belong to its own tree and root (D10, the lead's ruling on the second read). The control
-// is the same child done, which holds nothing.
+// A Dispatch child holds the close until it is done, even in a separately recorded tree.
 func TestAChildThatIsATreeOfItsOwnHoldsTheClose(t *testing.T) {
 	t.Parallel()
 	const own = "LEGION-301"
@@ -595,11 +591,10 @@ func TestAChildThatIsATreeOfItsOwnHoldsTheClose(t *testing.T) {
 		holds        bool
 	}{
 		{name: "its own tree at work", status: "in_progress", stands: phase.Implementing, holds: true},
-		{name: "its own tree merged, waiting for its checks", status: "testing", stands: phase.Verifying},
+		{name: "its own tree merged, waiting for its checks", status: "testing", stands: phase.Verifying, holds: true},
 		{name: "control: its own tree done", status: "done", stands: phase.Done},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
 			rig := newWaitRig(t, "")
 			rig.seedRoot(phase.Merging, "retro")
 			seedAt(t, rig.pool, record.Issue{Key: own, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: own, Project: "LEGION",
@@ -722,6 +717,8 @@ func TestTheLastChildsLeaveQueuesARead(t *testing.T) {
 		}
 		rig.stands(waitRoot, phase.Verifying, "testing")
 		rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: waitChild, Status: "icebox"}}, passing("c-after", waitRootMerge)))
+		rig.stands(waitRoot, phase.Verifying, "testing")
+		rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: waitChild, Status: "done"}}, passing("c-after", waitRootMerge)))
 		closedOnChecks(t, rig, waitRoot)
 	})
 }

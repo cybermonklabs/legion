@@ -50,7 +50,7 @@ func TestEachEventJudgesTheCloseAgain(t *testing.T) {
 		rig.stands(waitRoot, phase.Verifying, "testing")
 	})
 
-	t.Run("an unrecorded filed child, at the controller's tick", func(t *testing.T) {
+	t.Run("an unrecorded child's close is a cue without a tick", func(t *testing.T) {
 		rig := newWaitRig(t, "")
 		rig.seedRoot(phase.Merging, "retro")
 		rig.mergeRoot()
@@ -58,8 +58,11 @@ func TestEachEventJudgesTheCloseAgain(t *testing.T) {
 		rig.stands(waitRoot, phase.Verifying, "testing")
 		rig.ranOut(waitRoot, "close_read")
 		rig.fact(intake.ControllerTick{})
+		readsQueued(t, rig, 0)
+		rig.fact(intake.DispatchIssue{Key: "LEGION-300", Seq: 2, Type: "issue.closed", Status: "done",
+			StatusChanged: true, Parent: waitRoot, CloseAncestors: []string{waitRoot}})
 		readsQueued(t, rig, 1)
-		rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: "LEGION-300", Status: "icebox"}}, passing("c-after", waitRootMerge)))
+		rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: "LEGION-300", Status: "done"}}, passing("c-after", waitRootMerge)))
 		closedOnChecks(t, rig, waitRoot)
 	})
 

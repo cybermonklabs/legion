@@ -28,6 +28,7 @@ go_library(
         "judgement.go",
         "merged_new_work.go",
         "owed_pass.go",
+        "parent_wait_report.go",
         "pass_record.go",
         "rank.go",
         "signal_gate.go",

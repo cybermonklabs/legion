@@ -137,6 +137,9 @@ func closeWaitReason(wait *api.CloseWaitView) string {
 	case len(wait.Beneath) > 0:
 		return closeWaitItem(fmt.Sprintf("%s beneath it", wait.Beneath[0].Key), ", which is ", wait.Beneath[0].Status)
 	case len(wait.OpenChildren) > 0:
+		if wait.OpenChildren[0].Status == record.DoneStatus {
+			return fmt.Sprintf("an open descendant of %s.", wait.OpenChildren[0].Key)
+		}
 		return closeWaitItem(fmt.Sprintf("its open child %s", wait.OpenChildren[0].Key), ", which is ", wait.OpenChildren[0].Status)
 	case len(wait.PullRequests) > 0:
 		held := wait.PullRequests[0]

@@ -80,7 +80,11 @@ type DispatchIssue struct {
 	// daemon's own status write from a user's or an untyped actor's: a pending hand-over fence is
 	// consumed only by its daemon-authored todo event. It supplies neither PersonActor nor
 	// authority to confirm never-merged work.
-	DaemonActor bool
+	DaemonActor    bool
+	ParentReopened bool
+	// CloseAncestors is the chain in the event itself, independent of admission's ancestry read.
+	CloseAncestors []string
+	ParentChanged  bool
 	// PersonActor is the person who asked for the state the event shows: a Dispatch user actor's
 	// nonempty id as decoded, or the name a route's own write through the operator's grant gives
 	// (api's recordOwnStatusWrite). A later request of either takes over a request that waits for

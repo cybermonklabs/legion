@@ -1737,7 +1737,7 @@ func readDispatchFact(work context.Context, log messageLog, position *streamPosi
 	case ProjectUpdated:
 		stored, err = decodeProjectReadBack(decoded.ProjectKey, event)
 	case ForeignIssue:
-		stored, err = decodeForeignIssueEvent(decoded.IssueKey, event, spec.RankWatch)
+		stored, err = decodeForeignIssueEvent(decoded.IssueKey, spec.Project, event, spec.RankWatch)
 	default:
 		stored, err = decodeDispatchIssueEvent(decoded.IssueKey, spec.Project, event)
 	}

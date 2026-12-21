@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -105,9 +106,7 @@ func (e *Engine) closeWaitFrom(ctx context.Context, tx pgx.Tx, issue record.Issu
 				return closeView{}, err
 			}
 			view.facts.Merges = scoped.Merges
-			if view.facts.OpenChildren, err = e.openChildren(ctx, tx, answer.Children, members); err != nil {
-				return closeView{}, err
-			}
+			view.facts.OpenChildren = openDescendantSubtrees(answer.Children)
 			if len(answer.Unmerged) > 0 && view.facts.ReadCounts() {
 				view.facts.Unmerged = answer.Unmerged
 			}
@@ -117,39 +116,14 @@ func (e *Engine) closeWaitFrom(ctx context.Context, tx pgx.Tx, issue record.Issu
 	return view, nil
 }
 
-// openChildren is each child of the read's Dispatch issue that the children-first rule reads as
-// open (record.ChildOpen) and that the issues beneath do not already count: a child the record
-// holds in the workflow as a member of this tree is an issue beneath (record.OpenBeneath), whose
-// own record judges it. A child that is a tree of its own is no member, so OpenBeneath never
-// counts it, and it is kept here as ChildOpen answers, its record read from the store whatever
-// tree holds it. So no close comes past such a child while its work has still to land; once it
-// stands in verifying it holds the close no longer, since its checks are its own tree's (D10).
-func (e *Engine) openChildren(ctx context.Context, tx pgx.Tx, children []dispatch.IssueChild, members []record.Issue) ([]string, error) {
-	byKey := make(map[string]record.Issue, len(members))
-	for _, member := range members {
-		byKey[member.Key] = member
-	}
+func openDescendantSubtrees(children []dispatch.IssueChild) []string {
 	var open []string
 	for _, child := range children {
-		member, beneath := byKey[child.Key]
-		recorded := &member
-		if !beneath {
-			read, err := e.store.Issue(ctx, tx, child.Key)
-			if err != nil {
-				return nil, err
-			}
-			recorded = read
+		if coreworkflow.IncompleteSubtree(child.Status, child.SubtreeDone, child.SubtreeTotal) {
+			open = append(open, child.Key)
 		}
-		if !record.ChildOpen(record.DispatchIssueRow{Key: child.Key, Status: child.Status}, recorded) {
-			continue
-		}
-		if beneath && record.InWorkflow(member) {
-			continue
-		}
-		open = append(open, child.Key)
 	}
-	slices.Sort(open)
-	return open, nil
+	return open
 }
 
 // storedWaitOf is the stored wait the issue's row holds (issues.close_wait), the zero wait where
@@ -197,6 +171,11 @@ func (e *Engine) waitOf(issue record.Issue, view closeView, old record.StoredWai
 	wait := view.wait
 	stored := record.StoredWait{Entered: old.Entered, EnteredGeneration: old.EnteredGeneration, UnlistedTold: wait.Told, Ended: old.Ended,
 		Withdrawn: slices.Clone(old.Withdrawn)}
+	stored.ReopenedParent = old.ReopenedParent
+	stored.HasChildren = old.HasChildren
+	if view.facts.ReadCounts() && view.answer != nil {
+		stored.HasChildren = len(view.answer.Children) != 0
+	}
 	var keeps bool
 	stored.Failed, keeps = failedRead(view, old)
 	prior := readTermsOf(old)
@@ -321,6 +300,12 @@ func (e *Engine) waitOf(issue record.Issue, view closeView, old record.StoredWai
 		stored.Unlisted = stored.Failed.Unlisted
 		stored.Unread = stored.Failed.Unread
 	}
+	if len(stored.OpenChildren) != 0 {
+		stored.ChildWaitSince = old.ChildWaitSince
+		if stored.ChildWaitSince == nil {
+			stored.ChildWaitSince = &now
+		}
+	}
 	return stored
 }
 
@@ -434,7 +419,7 @@ func worksOpenChange(issue record.Issue) bool {
 // of the Verification document, ask for that read where this holds, and a parked change asks for
 // none.
 func checksJudged(issue record.Issue) bool {
-	return issue.Phase == phase.Verifying || worksOpenChange(issue)
+	return judgesIssueClose(issue) || worksOpenChange(issue)
 }
 
 // askCloseRead queues the read of issue's checks (record.CloseRead) where none waits to run: one
@@ -627,16 +612,16 @@ func (e *Engine) waitEntered(ctx context.Context, tx pgx.Tx, issue record.Issue,
 }
 
 // closeWaitsReason is the close-waits notice of an entry into verifying: the merge, as
-// owner/name#number, that the issue waits there with the status testing, each issue beneath it the
+// owner/name#number, that the issue waits there for its checks, each issue beneath it the
 // close waits for, and where the wait is read. The merge is the one the issue's merge snapshot
 // names, whose checks the close reads; applied, where not empty, is the pull request whose merge
 // made the move, another one, and the notice names it as the merge and the snapshot's as the merge
 // the checks are read at.
 func closeWaitsReason(issue record.Issue, applied string, wait record.CloseWait) string {
 	merge := prName(issue.Merge.Repo, issue.Merge.Number)
-	reason := fmt.Sprintf("Pull request %s of %s merged. %s now waits in verifying for the checks of its goal, with the status testing.", merge, issue.Key, issue.Key)
+	reason := fmt.Sprintf("Pull request %s of %s merged. %s now waits in verifying for the checks of its goal.", merge, issue.Key, issue.Key)
 	if applied != "" {
-		reason = fmt.Sprintf("Pull request %s of %s merged. %s now waits in verifying for the checks of its goal at the merge of %s, the newest merge of its pull requests by GitHub's merge time, with the status testing.",
+		reason = fmt.Sprintf("Pull request %s of %s merged. %s now waits in verifying for the checks of its goal at the merge of %s, the newest merge of its pull requests by GitHub's merge time.",
 			applied, issue.Key, issue.Key, merge)
 	}
 	if len(wait.Beneath) > 0 {
@@ -703,6 +688,9 @@ func (e *Engine) closeChecksRead(ctx context.Context, tx pgx.Tx, fact intake.Clo
 		if err := e.keepFailedRead(ctx, tx, issue, replaced, read.ReadAt); err != nil {
 			return intake.Result{}, err
 		}
+	}
+	if issue.Phase == phase.Done && judgesIssueClose(*issue) {
+		return intake.Result{}, e.judgeClose(ctx, tx, *issue)
 	}
 	if issue.Phase != phase.Verifying {
 		if record.OnNextChange(*issue) {
@@ -859,7 +847,7 @@ func (e *Engine) openChecksInVerifying(ctx context.Context, tx pgx.Tx, issue rec
 // this process's boot has still to take the links of the running issues is another, read from the
 // store (awaitsBoot) where both places open the checks (openChecksInVerifying).
 func checkHeldBack(wait record.CloseWait) bool {
-	return len(wait.Beneath) > 0 || len(wait.PullRequests) > 0
+	return len(wait.Beneath) > 0 || len(wait.OpenChildren) > 0 || len(wait.PullRequests) > 0
 }
 
 // resultChanged asks for a fresh read after a result, pull-request move or deploy.
@@ -889,6 +877,10 @@ func (e *Engine) resultChanged(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	}
 	switch issue.Phase {
 	case phase.Done:
+		if judgesIssueClose(*issue) {
+			decided(asks, "reopened_parent")
+			return intake.Result{}, e.askCloseRead(ctx, tx, *issue)
+		}
 		decided(asksNo, "done")
 		return intake.Result{}, e.tellClosedCheckFailed(ctx, tx, *issue, fact)
 	case phase.Verifying:
@@ -1235,7 +1227,7 @@ func (e *Engine) askAncestorsRead(ctx context.Context, tx pgx.Tx, issue record.I
 		return err
 	}
 	for _, ancestor := range record.Above(issue, members) {
-		if ancestor.Phase != phase.Verifying {
+		if !judgesIssueClose(ancestor) {
 			continue
 		}
 		if err := e.askCloseRead(ctx, tx, ancestor); err != nil {
@@ -1279,19 +1271,26 @@ func (e *Engine) judgeClose(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 // An older publication row therefore reads that wait, not an empty non-closed one. The boot's own
 // sweep judges the close again over the links the boot took (judgeEachOnChecks).
 func (e *Engine) judgeCloseNoting(ctx context.Context, tx pgx.Tx, issue record.Issue, withdrawn []record.WaitWithdrawal) error {
-	if issue.Phase != phase.Verifying {
+	if !judgesIssueClose(issue) {
 		return nil
 	}
 	view, err := e.closeWait(ctx, tx, issue)
 	if err != nil {
 		return err
 	}
-	if view.wait.Done() {
+	decision, err := e.parentCloseDecision(ctx, tx, issue, view)
+	if err != nil {
+		return err
+	}
+	if decision == coreworkflow.ParentStatusWriteDone {
 		waits, err := e.awaitsBoot(ctx, tx)
 		if err != nil {
 			return err
 		}
 		if !waits {
+			if issue.Phase == phase.Done {
+				return e.closeReopenedParent(ctx, tx, issue, view)
+			}
 			return e.closeOnChecks(ctx, tx, issue, view, withdrawn)
 		}
 		e.logOnCommit(ctx, "workflow: an issue in verifying whose close waits for nothing the store holds waits until the boot has taken the links of the running issues",
@@ -1308,6 +1307,9 @@ func (e *Engine) judgeCloseNoting(ctx context.Context, tx pgx.Tx, issue record.I
 			return err
 		}
 		return e.WriteIssue(ctx, tx, issue)
+	}
+	if issue.Phase == phase.Done {
+		return e.storeReopenedParentWait(ctx, tx, issue, view)
 	}
 	if err := e.tellHolds(ctx, tx, issue, view.holds); err != nil {
 		return err
@@ -1515,6 +1517,9 @@ func (e *Engine) closeOnChecks(ctx context.Context, tx pgx.Tx, issue record.Issu
 	}
 	closedAt := now
 	s.issue.ClosedOnChecksAt = &closedAt
+	if view.answer != nil && len(view.answer.Children) != 0 && s.issue.DispatchStatus != "" {
+		s.issue.Status = s.issue.DispatchStatus
+	}
 	if err := e.publishWait(ctx, tx, s.issue); err != nil {
 		return err
 	}
@@ -1579,9 +1584,17 @@ func (e *Engine) closeLingeringMember(ctx context.Context, tx pgx.Tx, s TaskScop
 // change of an issue working it in any phase but done, so a change whose last reason was withdrawn
 // or passed ends with no other event. A parked change is not judged. The read is queued or made
 // due now before the stored read is judged under the existing freshness rules.
-func (e *Engine) judgeEachOnChecks(ctx context.Context, tx pgx.Tx, issues []record.Issue) error {
+func (e *Engine) judgeEachOnChecks(ctx context.Context, tx pgx.Tx, issues []record.Issue, boot bool) error {
 	for _, listed := range issues {
 		if !checksJudged(listed) {
+			continue
+		}
+		wait, err := storedWaitOf(listed)
+		if err != nil {
+			return err
+		}
+		parent := wait.HasChildren || wait.ReopenedParent
+		if parent && !boot {
 			continue
 		}
 		issue, err := e.store.Issue(ctx, tx, listed.Key)
@@ -1594,7 +1607,10 @@ func (e *Engine) judgeEachOnChecks(ctx context.Context, tx pgx.Tx, issues []reco
 		if err := e.askCloseRead(ctx, tx, *issue); err != nil {
 			return err
 		}
-		if issue.Phase != phase.Verifying {
+		if parent {
+			continue
+		}
+		if !judgesIssueClose(*issue) {
 			if err := e.judgeOpenChange(ctx, tx, *issue, nil); err != nil {
 				return err
 			}
@@ -1632,7 +1648,7 @@ func (e *Engine) tellEachStanding(ctx context.Context, tx pgx.Tx, issues []recor
 		if err != nil {
 			return err
 		}
-		if view.wait.Done() {
+		if view.wait.Done() || len(view.wait.OpenChildren) != 0 {
 			continue
 		}
 		stored, err := storedWaitOf(*issue)

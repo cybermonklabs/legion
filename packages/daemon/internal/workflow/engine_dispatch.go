@@ -107,6 +107,9 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	if issue.Outdates(record.EventSeq, fact.Seq) {
 		return intake.Result{}, nil
 	}
+	if fact.ParentReopened && fact.Status == "in_progress" && issue.Phase == phase.Done {
+		return intake.Result{}, e.reopenParentClose(ctx, tx, *issue, fact)
+	}
 	// The daemon has seen the issue move (record.Issue.MovedAt). This is the first of the eleven
 	// points that write that mark, and the rule every one of them follows is written here.
 	//

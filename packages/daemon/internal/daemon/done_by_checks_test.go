@@ -1066,12 +1066,11 @@ func openItemsRefused(r *doneByChecksRig, c *stepClaimant) {
 
 // A child filed after the boot holds its root's close (c-children-read). After the daemon's boot,
 // the architect files a child of the merged root in backlog in Dispatch. The root's check passes,
-// and the root stays in verifying, close-wait.md naming the child, until the child moves to
-// icebox: the controller's tick reads the root's children from Dispatch again, and the root
-// closes at that read.
+// and the root stays in verifying. The child's move to icebox still holds the close; only its
+// close prompts the read that lets the root close.
 func TestAChildFiledAfterTheBootHoldsItsRootsClose(t *testing.T) {
 	t.Parallel()
-	r := newDoneByChecksRigWith(t, doneByChecksOptions{controllerWake: 2 * time.Second, issues: []doneByChecksIssueSpec{
+	r := newDoneByChecksRigWith(t, doneByChecksOptions{issues: []doneByChecksIssueSpec{
 		{title: doneByChecksTitle, verification: doneByChecksVerification, number: doneByChecksPull, head: stepRecordsHead},
 	}})
 	root := r.key
@@ -1108,13 +1107,16 @@ func TestAChildFiledAfterTheBootHoldsItsRootsClose(t *testing.T) {
 	// write names the child in backlog and does not hold, and close_reads keeps only the newest
 	// read, so the read that holds read the children after the move.
 	r.sessionStatus(child, architect, "icebox")
-	r.awaitCloseRead(root, "the child's move to icebox", inBacklog.readAt, func(read doneByChecksRead) error {
-		if filed, listed := read.child(child); listed && filed.Status != "icebox" {
+	iceboxed := r.awaitCloseRead(root, "the child's move to icebox", inBacklog.readAt, func(read doneByChecksRead) error {
+		if filed, listed := read.child(child); !listed || filed.Status != "icebox" {
 			return fmt.Errorf("the read's children name %s as %+v, want it in icebox", child, filed)
 		}
 		return nil
 	})
-	r.awaitIssue(root, "the child's move to icebox", inPhase(phase.Done))
+	r.awaitIssue(root, "the child still open in icebox", inVerifying)
+	r.person(http.MethodPatch, "/api/v1/issues/"+child, map[string]string{"status": "done"}, http.StatusOK, nil)
+	r.awaitCloseRead(root, "the child's close", iceboxed.readAt, parentSubtree(child, 1, 1))
+	r.awaitIssue(root, "the child's close", inPhase(phase.Done))
 }
 
 // fileChild is c's session filing a child of the walk's issue in Dispatch, as a role's `dispatch
