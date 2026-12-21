@@ -496,13 +496,13 @@ func TestRenamingAPullRepublishesDeliveredAttestationsWithoutABoot(t *testing.T)
 						Number: pull.Number, HeadSHA: pull.Head, State: PullRequestOpen, Branch: fmt.Sprintf("fix/pr-%d", pull.Number)}))
 				}
 				f.report("pass", carried)
-				f.checkQueued("delivery of the previous pass", "pass", carried)
+				previous := f.checkQueued("delivery of the previous pass", "pass", carried)
 				f.report(tc.verdict, x, unchanged)
 				sent := []AttestationPull{unchanged, x}
 				if tc.verdict == "fail" {
 					sent = append(sent, carried)
 				}
-				f.checkQueued("delivery before the rename", tc.verdict, sent...)
+				current := f.checkQueued("delivery before the rename", tc.verdict, sent...)
 
 				if tc.move {
 					must(t, f.records.MovePullRequest(ctx, f.tx, from, x.Number, to))
@@ -510,16 +510,98 @@ func TestRenamingAPullRepublishesDeliveredAttestationsWithoutABoot(t *testing.T)
 					_, err := RenameIssueRepository(ctx, f.tx, f.issue.Key, from, to)
 					must(t, err)
 				}
-				x.Repo = strings.ToLower(to)
-				want := []AttestationPull{x}
-				if tc.verdict == "fail" && !tc.move {
-					carried.Repo = x.Repo
-					want = append(want, carried)
+				var want []AttestationRecord
+				for _, write := range current {
+					if write.Repo == from && (!tc.move || write.PullRequest == x.Number) {
+						write.Repo = strings.ToLower(to)
+						want = append(want, write)
+					}
 				}
-				f.checkQueued("republish within the rename transaction", tc.verdict, want...)
+				if tc.verdict != "fail" && !tc.move {
+					for _, write := range previous {
+						write.Repo = strings.ToLower(to)
+						want = append(want, write)
+					}
+				}
+				if got := f.takeQueued(); !slices.Equal(got, want) {
+					t.Errorf("rename queued %+v, want the last delivered record of each renamed pull: %+v", got, want)
+				}
 			})
 		})
 	}
+}
+
+func TestRenameRepublishesADeliveredPullWhileItsSiblingWriteIsPending(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                 string
+		sameRepo, singleMove bool
+	}{
+		{name: "repository rename with same number in another repository"},
+		{name: "repository rename with another pull still pending", sameRepo: true},
+		{name: "single pull request move", sameRepo: true, singleMove: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			const from, to = "acme/widgets", "Acme/Renamed"
+			delivered := AttestationPull{Repo: from, Number: 41, Head: "read-x"}
+			pending := AttestationPull{Repo: "acme/zone", Number: 41, Head: "read-y"}
+			if tc.sameRepo {
+				pending.Repo, pending.Number = from, 42
+			}
+			withAttestationPublications(t, func(f *attestationPublicationFixture) {
+				ctx := t.Context()
+				for _, pull := range []AttestationPull{delivered, pending} {
+					must(t, f.records.PutPullRequest(ctx, f.tx, PullRequest{Issue: f.issue.Key, Repo: pull.Repo,
+						Number: pull.Number, HeadSHA: pull.Head, State: PullRequestOpen, Branch: "fix/" + pull.Head}))
+				}
+				f.report("pass", delivered, pending)
+				sent, err := f.tx.Exec(ctx, `delete from outbox where issue = $1 and kind = $2
+					and payload->>'repo' = $3 and (payload->>'pull_request')::int = $4`,
+					f.issue.Key, string(OutboxKindAttestationRecord), delivered.Repo, delivered.Number)
+				must(t, err)
+				if sent.RowsAffected() != 1 {
+					t.Fatalf("delivered %d writes, want precisely the first pull request's write", sent.RowsAffected())
+				}
+				if tc.singleMove {
+					must(t, f.records.MovePullRequest(ctx, f.tx, from, delivered.Number, to))
+				} else {
+					_, err := RenameIssueRepository(ctx, f.tx, f.issue.Key, from, to)
+					must(t, err)
+				}
+				delivered.Repo = strings.ToLower(to)
+				if tc.sameRepo && !tc.singleMove {
+					pending.Repo = delivered.Repo
+				}
+				f.checkQueued("rename after partial delivery", "pass", delivered, pending)
+			})
+		})
+	}
+}
+
+func TestRenameRetainsTheEarlierPassThatALaterReadDidNotReplace(t *testing.T) {
+	t.Parallel()
+	const from, to = "acme/widgets", "Acme/Renamed"
+	x := AttestationPull{Repo: from, Number: 41, Head: "read-x"}
+	y := AttestationPull{Repo: "acme/zone", Number: 42, Head: "read-y"}
+	withAttestationPublications(t, func(f *attestationPublicationFixture) {
+		ctx := t.Context()
+		must(t, f.records.PutPullRequest(ctx, f.tx, PullRequest{Issue: f.issue.Key, Repo: x.Repo,
+			Number: x.Number, HeadSHA: x.Head, State: PullRequestOpen, Branch: "fix/x"}))
+		f.report("pass", x)
+		delivered := f.checkQueued("delivery of the pass for X", "pass", x)
+		if len(delivered) != 1 {
+			t.Fatalf("X's original pass = %+v, want one record", delivered)
+		}
+		f.report("read", y)
+		f.checkQueued("delivery of the later read of Y only", "read", y)
+		_, err := RenameIssueRepository(ctx, f.tx, f.issue.Key, from, to)
+		must(t, err)
+		delivered[0].Repo = strings.ToLower(to)
+		if got := f.takeQueued(); !slices.Equal(got, delivered) {
+			t.Errorf("rename queued %+v, want X's original pass under the new name: %+v", got, delivered)
+		}
+	})
 }
 
 type attestationPublicationFixture struct {
@@ -568,13 +650,14 @@ func (f *attestationPublicationFixture) reportAt(verdict, head string, pulls ...
 	must(f.t, err)
 	must(f.t, f.records.PutAttestation(ctx, f.tx, Attestation{
 		Issue: f.issue.Key, Generation: f.issue.Generation, Task: "a", Attester: "c", Position: 1, Entry: f.entry,
-		Step: stepID, SourceHead: "source-a", ReadHead: head, Verdict: verdict,
+		Step: stepID, Attempt: int(f.entry), SourceHead: "source-a", ReadHead: head, Verdict: verdict,
+		Report: fmt.Sprintf("b2f976d1-52fa-4b01-ac1f-%012d", f.entry),
 	}))
 	end(f.t, f.tx, run.Ref)
 }
 
-// checkQueued consumes the batch so the next assertion sees only the next publication or replay.
-func (f *attestationPublicationFixture) checkQueued(source, verdict string, want ...AttestationPull) {
+// takeQueued consumes the batch so the next assertion sees only the next publication or replay.
+func (f *attestationPublicationFixture) takeQueued() []AttestationRecord {
 	f.t.Helper()
 	rows, err := f.tx.Query(f.t.Context(), `with sent as (
 		delete from outbox where issue = $1 and kind = $2 returning payload
@@ -591,6 +674,12 @@ func (f *attestationPublicationFixture) checkQueued(source, verdict string, want
 		return a, err
 	})
 	must(f.t, err)
+	return writes
+}
+
+func (f *attestationPublicationFixture) checkQueued(source, verdict string, want ...AttestationPull) []AttestationRecord {
+	f.t.Helper()
+	writes := f.takeQueued()
 	var got []AttestationPull
 	for _, a := range writes {
 		if a.Verdict != verdict || a.Entry != f.entry || a.Generation != f.issue.Generation || a.Task != "a" || a.Attester != "c" || a.Place != 1 {
@@ -601,6 +690,7 @@ func (f *attestationPublicationFixture) checkQueued(source, verdict string, want
 	if !slices.Equal(got, want) {
 		f.t.Errorf("%s queued %s for %+v, want %+v", source, verdict, got, want)
 	}
+	return writes
 }
 
 // A run carried into a later generation gives its verdict there, a generation it did not start in.

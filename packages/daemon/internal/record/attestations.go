@@ -413,8 +413,10 @@ func (s *Postgres) queueAttestationRecords(ctx context.Context, tx pgx.Tx, a Att
 	if err := tx.QueryRow(ctx, `select now(), publication_pulls from task_attestations where `+key, args...).Scan(&due, &pulls); err != nil {
 		return 0, fmt.Errorf("read the saved attestation publications for task %s of %s: %w", a.Task, a.Issue, err)
 	}
-	if refresh || len(pulls) == 0 {
-		previous := pulls
+	saved := pulls
+	recomputed := refresh || len(pulls) == 0
+	if recomputed {
+		previous := saved
 		if previous == nil {
 			// A NULL list predates named publications. Its earlier verdict used the unnamed key.
 			previous = []AttestationPull{{Head: a.ReadHead, Carried: true}}
@@ -423,31 +425,88 @@ func (s *Postgres) queueAttestationRecords(ctx context.Context, tx pgx.Tx, a Att
 		if err != nil {
 			return 0, err
 		}
-		if !slices.Equal(next, pulls) {
-			if _, err := tx.Exec(ctx, `update task_attestations set publication_pulls = $8 where `+key, append(args, next)...); err != nil {
-				return 0, fmt.Errorf("save the attestation publications for task %s of %s: %w", a.Task, a.Issue, err)
+		pulls = next
+	}
+	changed := false
+	if a.Step != "" {
+		for i := range pulls {
+			if a.publishesPull(pulls[i]) {
+				p := a.publication(pulls[i].Head)
+				if pulls[i].LastPublication != p {
+					pulls[i].LastPublication = p
+					changed = true
+				}
 			}
 		}
-		pulls = next
+	} else if recomputed {
+		// A verdict without a step cannot reach Dispatch. Keep an earlier write if it has one.
+		for i := range pulls {
+			if at := slices.IndexFunc(saved, func(p AttestationPull) bool {
+				return p.Repo == pulls[i].Repo && p.Number == pulls[i].Number
+			}); at >= 0 {
+				pulls[i].LastPublication = saved[at].LastPublication
+			}
+		}
+	}
+	if recomputed {
+		changed = !slices.Equal(saved, pulls)
+	}
+	if changed {
+		if _, err := tx.Exec(ctx, `update task_attestations set publication_pulls = $8 where `+key, append(args, pulls)...); err != nil {
+			return 0, fmt.Errorf("save the attestation publications for task %s of %s: %w", a.Task, a.Issue, err)
+		}
 	}
 	return s.enqueueAttestationPublications(ctx, tx, a, due, pulls)
 }
 
-func (s *Postgres) enqueueAttestationPublications(ctx context.Context, tx pgx.Tx, a Attestation, due time.Time, pulls []AttestationPull) (int, error) {
-	payload := AttestationRecord{
-		Generation: a.Generation, Task: a.Task, Attester: a.Attester, Place: a.Position, Step: a.Step, Entry: a.Entry,
-		TaskBlockID: a.TaskBlockID, AttesterBlockID: a.AttesterBlockID,
-		Attempt: a.Attempt, SourceHead: a.SourceHead, Verdict: a.Verdict, Report: a.Report,
+// attestationPublication keeps what changes between writes to one pull request. Generation and
+// block IDs prevent rename from turning a copied history entry into a pass on a different key.
+type attestationPublication struct {
+	Generation      uint64 `json:"generation"`
+	TaskBlockID     string `json:"task_block_id,omitempty"`
+	AttesterBlockID string `json:"attester_block_id,omitempty"`
+	Step            string `json:"step"`
+	Entry           int64  `json:"entry"`
+	Attempt         int    `json:"attempt"`
+	SourceHead      string `json:"source_head"`
+	ReadHead        string `json:"read_head"`
+	Verdict         string `json:"verdict"`
+	Report          string `json:"report,omitempty"`
+}
+
+func (a Attestation) publication(head string) attestationPublication {
+	return attestationPublication{
+		Generation: a.Generation, TaskBlockID: a.TaskBlockID, AttesterBlockID: a.AttesterBlockID,
+		Step: a.Step, Entry: a.Entry, Attempt: a.Attempt, SourceHead: a.SourceHead, ReadHead: head,
+		Verdict: a.Verdict, Report: a.Report,
 	}
+}
+
+func (p attestationPublication) matches(a Attestation) bool {
+	return p.Generation == a.Generation && p.TaskBlockID == a.TaskBlockID && p.AttesterBlockID == a.AttesterBlockID
+}
+
+func (p attestationPublication) record(a Attestation, pull AttestationPull) AttestationRecord {
+	return AttestationRecord{
+		Generation: p.Generation, Task: a.Task, Attester: a.Attester, Place: a.Position,
+		TaskBlockID: p.TaskBlockID, AttesterBlockID: p.AttesterBlockID, Repo: pull.Repo, PullRequest: pull.Number,
+		Step: p.Step, Entry: p.Entry, Attempt: p.Attempt, SourceHead: p.SourceHead, ReadHead: p.ReadHead,
+		Verdict: p.Verdict, Report: p.Report,
+	}
+}
+
+// A pass or read names only what the current run read. A failure also revokes earlier passes.
+func (a Attestation) publishesPull(pull AttestationPull) bool {
+	return !pull.Carried || a.Verdict == "fail"
+}
+
+func (s *Postgres) enqueueAttestationPublications(ctx context.Context, tx pgx.Tx, a Attestation, due time.Time, pulls []AttestationPull) (int, error) {
 	queued := 0
 	for _, pull := range pulls {
-		// A pass or a read names only what this run read: a pull request carried from an earlier
-		// verdict takes a fail, which revokes its pass, and nothing the run did not give it.
-		if pull.Carried && a.Verdict != "fail" {
+		if !a.publishesPull(pull) {
 			continue
 		}
-		payload.Repo, payload.PullRequest, payload.ReadHead = pull.Repo, pull.Number, pull.Head
-		if err := s.enqueueAttestationRecord(ctx, tx, a.Issue, payload, due); err != nil {
+		if err := s.enqueueAttestationRecord(ctx, tx, a.Issue, a.publication(pull.Head).record(a, pull), due); err != nil {
 			return 0, err
 		}
 		queued++
@@ -524,7 +583,8 @@ func attestationPublicationPulls(ctx context.Context, tx pgx.Tx, a Attestation, 
 		if pull.Named() {
 			add(pull, true)
 		} else if !slices.ContainsFunc(pulls, func(held AttestationPull) bool { return !held.Named() }) {
-			pulls = append(pulls, AttestationPull{Head: pull.Head, Carried: true})
+			pull.Repo, pull.Number, pull.Carried = "", 0, true
+			pulls = append(pulls, pull)
 		}
 	}
 	return pulls, nil
@@ -584,13 +644,14 @@ func (s *Postgres) bindLegacyAttestationBlocks(ctx context.Context, tx pgx.Tx, i
 	return nil
 }
 
-// Both boot replay and rename leave a key alone if its batch is still queued.
-const noQueuedAttestationBatchSQL = `not exists (select 1 from outbox o
-	where o.kind = '` + string(OutboxKindAttestationRecord) + `' and o.issue = a.issue
+// queuedAttestationKeySQL matches an outbox row o to its attestation a, apart from the pull request.
+const queuedAttestationKeySQL = `o.kind = '` + string(OutboxKindAttestationRecord) + `' and o.issue = a.issue
 		and (o.payload->>'generation')::bigint = a.generation and o.payload->>'task' = a.task
 		and o.payload->>'attester' = a.attester and (o.payload->>'place')::int = a.position
 		and coalesce(o.payload->>'task_block_id', '') = a.task_block_id
-		and coalesce(o.payload->>'attester_block_id', '') = a.attester_block_id)`
+		and coalesce(o.payload->>'attester_block_id', '') = a.attester_block_id`
+
+const noQueuedAttestationBatchSQL = `not exists (select 1 from outbox o where ` + queuedAttestationKeySQL + `)`
 
 // QueueOpenAttestations sends the current verdicts of open issues without rerunning their steps.
 // Skip verdicts without a step record and keys with a pending batch. A replay can repair a missing

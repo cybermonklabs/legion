@@ -319,8 +319,8 @@ func RenameIssueRepository(ctx context.Context, tx pgx.Tx, issue, from, to strin
 }
 
 // renamePullReferences changes only pull requests found on the destination under this issue.
-// A zero number selects all of them. Pending writes move with the pull request. When no batch
-// is pending, publish the current verdict under each changed key in the same transaction.
+// A zero number selects all of them. Pending writes move with their pull request. A pull request
+// with no pending write gets its last publication under the new name in the same transaction.
 func renamePullReferences(ctx context.Context, tx pgx.Tx, issue, from, to string, number int) (int, error) {
 	const pr = `lower(s.pr_repo) = lower($2) and s.pr_number in (select number from moved)`
 	const given = `lower(s.given_pull_repo) = lower($2) and s.given_pull_number in (select number from moved)`
@@ -347,11 +347,17 @@ func renamePullReferences(ctx context.Context, tx pgx.Tx, issue, from, to string
 		returning a.*, b.numbers
 	)
 	select a.generation, now(), a.task, a.attester, a.position, a.entry, a.attempt, a.source_head,
-		a.read_head, a.verdict, a.report, a.task_block_id, a.attester_block_id, a.step_id,
-		(select jsonb_agg(pull order by ord) from jsonb_array_elements(a.publication_pulls) with ordinality as refs(pull, ord)
-			where pull->>'repo' = lower($3) and (pull->>'pull_request')::integer = any(a.numbers))
+		a.read_head, a.verdict, a.report, a.task_block_id, a.attester_block_id, a.step_id, republish.pulls
 	from publications a `+currentAttestationTasks+`
-	where `+noQueuedAttestationBatchSQL+`
+	cross join lateral (
+		select jsonb_agg(pull order by ord) as pulls
+		from jsonb_array_elements(a.publication_pulls) with ordinality as refs(pull, ord)
+		where pull->>'repo' = lower($3) and (pull->>'pull_request')::integer = any(a.numbers)
+			and not exists (select 1 from outbox o where `+queuedAttestationKeySQL+`
+				and lower(o.payload->>'repo') in (lower($2), lower($3))
+				and (o.payload->>'pull_request')::integer = (pull->>'pull_request')::integer)
+	) republish
+	where republish.pulls is not null
 	order by a.generation, a.task, a.attester, a.position`, issue, from, to, number)
 	if err != nil {
 		return 0, fmt.Errorf("write %s over %s on the saved pull request references of %s: %w", to, from, issue, err)
@@ -383,11 +389,22 @@ func renamePullReferences(ctx context.Context, tx pgx.Tx, issue, from, to string
 	queued := int(tag.RowsAffected())
 	records := NewStore()
 	for _, batch := range batches {
-		n, err := records.enqueueAttestationPublications(ctx, tx, batch.attestation, batch.at, batch.pulls)
-		if err != nil {
-			return 0, err
+		a := batch.attestation
+		for _, pull := range batch.pulls {
+			published := pull.LastPublication
+			if published.Generation == 0 && a.publishesPull(pull) {
+				// Earlier publication lists did not keep payloads. Only entries the current
+				// verdict wrote can be recovered from that verdict.
+				published = a.publication(pull.Head)
+			}
+			if published.Step == "" || !published.matches(a) {
+				continue
+			}
+			if err := records.enqueueAttestationRecord(ctx, tx, a.Issue, published.record(a, pull), batch.at); err != nil {
+				return 0, err
+			}
+			queued++
 		}
-		queued += n
 	}
 	return queued, nil
 }
