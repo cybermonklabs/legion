@@ -1383,6 +1383,7 @@ MODULES = {
         "Cores.Workflow.DoneOnly",
         "Cores.Workflow.Progress",
         "Cores.Workflow.SettleRules",
+        "Cores.Workflow.TestingFrame",
     ],
     "Cores.Workflow.ProgressRelease": [
         "Cores.Workflow.C5Queue",
