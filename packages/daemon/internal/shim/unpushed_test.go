@@ -239,7 +239,8 @@ func unpushedRequest(id string) shimwire.ReadUnpushed {
 // clone's own `default` workspace on an empty working copy no remote holds; and the issue's
 // workspace added to that clone on the issue's branch with no files and then checked out, as
 // Provision adds one. Every command is real git or jj under fixtureenv.Isolated of a home of the
-// fixture's own and names the directory it runs in (docs/testing.md).
+// fixture's own (docs/testing/a-test-that-starts-jj-or-git-inherits-no-pods-environment.md) and
+// names the directory it runs in (docs/testing/a-test-that-starts-jj-or-git-names-a-working-directory.md).
 type unpushedWorkspace struct {
 	t                       *testing.T
 	home, remote, clone, ws string

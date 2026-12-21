@@ -5023,7 +5023,7 @@ func timesADelivery(kind TimerKind) bool {
 // machine's own send the mark adds nothing: the result that stored it marked that send answered
 // (sending.resulted). The mark counts only on a confirmed delivery, the only one promptResulted
 // marks, so a mark that a release older than the column left standing on a later delivery of the
-// claim (docs/kubernetes.md) never drops the acknowledgement whose copy clears it (copyTurnNews,
+// claim (docs/rollbacks/20261119203047_design_news.md) never drops the acknowledgement whose copy clears it (copyTurnNews,
 // Delivery.credit).
 //
 // So is the outcome of a send this machine no longer holds that wrote no prompt because an answer

@@ -624,7 +624,7 @@ func (m *projectMove) dryRun(t *testing.T) {
 	}
 }
 
-// recover is the operator's recovery of the left pod, as docs/kubernetes.md tells it: with the
+// recover is the operator's recovery of the left pod, as docs/kubernetes/releasing-a-projects-pods.md tells it: with the
 // daemon restarted on the configuration of the cluster that holds the pod, `legion claims resume`
 // of its operator-suspended claims, and a release in that cluster, which now asks the pod's roles
 // and deletes it, leaving no Sandbox (exit 0).

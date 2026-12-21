@@ -450,7 +450,7 @@ func printProjectRelease(c *operatorCall, release api.ProjectReleaseResponse, an
 		}
 	}
 	if len(left) > 0 {
-		fmt.Fprintf(c.stderr, "%s: release %d left %d Sandbox(es) of the project: %s; move nothing while one stands (docs/kubernetes.md, \"Releasing a project's pods\")\n",
+		fmt.Fprintf(c.stderr, "%s: release %d left %d Sandbox(es) of the project: %s; move nothing while one stands (docs/kubernetes/releasing-a-projects-pods.md)\n",
 			c.name(), release.ID, len(left), strings.Join(left, ", "))
 		code = 1
 	}

@@ -188,7 +188,7 @@ type idleRigOptions struct {
 	// (heldSocketListen), as a deployment's port is fixed in its configuration: the role process of
 	// a pod a restart did not end reaches the restarted daemon's API, which is how a restart adopts
 	// a pod. No other program can take the port while the daemon is down, as every rig of this
-	// package holds the ports it hands out (docs/testing.md).
+	// package holds the ports it hands out (docs/testing/the-fixtures-a-test-takes-rather-than-copies.md).
 	holdAPIPort bool
 	// orphanSweep is how often the daemon's sweep runs (overrides.orphanSweep), which carries the
 	// pod update rounds; zero is the daemon's minute.
