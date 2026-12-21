@@ -361,6 +361,10 @@ type DispatchArgs struct {
 	// before Dispatch creates an issue. Leave it false until the setting's rollout prerequisites
 	// hold (packages/envoy/cmd/dispatch/settings_issue_create.go). False leaves the variable unset.
 	IssueCreateScope bool `pulumi:"issueCreateScope,optional"`
+	// NativeRemovalStep renders DISPATCH_NATIVE_REMOVAL_STEP: on when true, off otherwise, in every
+	// mode that runs Dispatch. The variable is never absent, so that a later Dispatch build that
+	// refuses to start without the setting can reach a stack that already renders it.
+	NativeRemovalStep bool `pulumi:"nativeRemovalStep,optional"`
 	// PublicOrigin is Dispatch's canonical address where the deployment serves it from an entrance
 	// of its own, such as a load balancer, which forwards to the app's Service <hostname> on 8766:
 	// the address a reader is sent back to, DISPATCH_SERVER_URL and the url output. It is an origin
@@ -1283,6 +1287,7 @@ type dispatchSettings struct {
 	signInWorkspaceDomains                      []string
 	parentStatusRule                            bool
 	issueCreateScope                            bool
+	nativeRemovalStep                           bool
 	// legionStateTokens are the project keys of legionStateTokens, in its order, each named once,
 	// and legionStateTokenURLs the DISPATCH_LEGION_STATE_TOKEN_URLS that binds each to its stateUrl.
 	legionStateTokens                           []string
@@ -1556,6 +1561,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"signInWorkspaceDomains", len(args.SignInWorkspaceDomains) > 0},
 		{"parentStatusRule", args.ParentStatusRule},
 		{"issueCreateScope", args.IssueCreateScope},
+		{"nativeRemovalStep", args.NativeRemovalStep},
 		{"legionStateTokens", len(args.LegionStateTokens) > 0},
 		{"publicOrigin", args.PublicOrigin != ""},
 		{"servedOrigins", len(args.ServedOrigins) > 0},
@@ -2834,6 +2840,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	s.signInOutside = args.SignInOutside
 	s.parentStatusRule = args.ParentStatusRule
 	s.issueCreateScope = args.IssueCreateScope
+	s.nativeRemovalStep = args.NativeRemovalStep
 	if s.legionStateTokens, s.legionStateTokenURLs, err = dispatchLegionStateTokens(args.LegionStateTokens); err != nil {
 		return dispatchSettings{}, err
 	}
