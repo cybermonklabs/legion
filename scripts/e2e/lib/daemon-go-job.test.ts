@@ -58,6 +58,8 @@ const maxConnections = Number(connectionSetting[1]);
 const straceInputs = "a".repeat(64);
 const straceDigest = "b".repeat(64);
 const customTimeFlag = /--custom-time=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z/;
+const normalizedCopyCalls = (calls: string) =>
+  readFileSync(calls, "utf8").replaceAll(new RegExp(customTimeFlag.source, "g"), "--custom-time=<time>");
 /** Where the fixture bucket keeps that recorder: one place for every project's client. */
 const straceStore = `gs://example/out/builds/prepush-strace/${straceInputs}`;
 
@@ -1179,19 +1181,32 @@ function runSharedCopy(
     join(bin, "gcloud"),
     `#!/bin/bash
 printf '%s\\n' "$*" >> "$CALLS"
+if [ "$1 $2 $3" = "storage objects describe" ]; then
+  [ "$5" = '--format=value(generation)' ] || exit 2
+  case "$4" in
+    "$REGIONAL") [ -f "$REGIONAL_FILE" ] && echo 12;;
+    "$CLIENT_OBJECT") [ -f "$LIVE_FILE" ] && echo 19;;
+    *) exit 2;;
+  esac
+  exit $?
+fi
 if [ "$1 $2 $3" = "storage objects update" ]; then
-  [ "$#" -eq 5 ] && [ "$4" = "$REGIONAL" ] && [[ $5 =~ ^${customTimeFlag.source}$ ]] || exit 2
+  [ "$#" -eq 6 ] && [[ $5 =~ ^${customTimeFlag.source}$ ]] || exit 2
+  case "$4 $6" in
+    "$REGIONAL#12 --if-generation-match=12"|"$CLIENT_OBJECT#19 --if-generation-match=19");;
+    *) exit 2;;
+  esac
   [ "$REFRESH_FAILS" = 0 ]
   exit $?
 fi
 [ "$1" = storage ] && [ "$2" = cp ] || exit 2
 shift 2
 case "$1" in
-  "$REGIONAL") cp "$REGIONAL_FILE" "$2";;
+  "$REGIONAL"|"$REGIONAL#12") cp "$REGIONAL_FILE" "$2";;
   "$CLIENT_OBJECT#7")
     [ -f "$CLIENT_FILE" ] || exit 44
     cp "$CLIENT_FILE" "$2";;
-  "$CLIENT_OBJECT")
+  "$CLIENT_OBJECT"|"$CLIENT_OBJECT#19")
     [ -f "$LIVE_FILE" ] || exit 44
     cp "$LIVE_FILE" "$2";;
   --if-generation-match=0)
@@ -1255,7 +1270,7 @@ test.each([
   ["success", false],
   ["failure", true],
 ] as const)(
-  "a managed regional hit reuses verified bytes after timestamp update %s",
+  "a managed regional hit attempts to renew the exact generation before download: update %s",
   (_, refreshFails) => {
     const run = runSharedCopy("trusted shared bytes\n", null, {
       kind: "gomodcache",
@@ -1264,8 +1279,10 @@ test.each([
     });
     expect(run.result.exitCode).toBe(0);
     expect(readFileSync(run.output, "utf8")).toBe(run.good);
-    expect(readFileSync(run.calls, "utf8").replace(customTimeFlag, "--custom-time=<time>")).toBe(
-      `storage cp ${run.regional} ${run.output}\nstorage objects update ${run.regional} --custom-time=<time>\n`
+    expect(normalizedCopyCalls(run.calls)).toBe(
+      `storage objects describe ${run.regional} --format=value(generation)\n` +
+        `storage objects update ${run.regional}#12 --custom-time=<time> --if-generation-match=12\n` +
+        `storage cp ${run.regional}#12 ${run.output}\n`
     );
     expect(run.result.stderr.toString().includes("could not refresh regional cache")).toBe(
       refreshFails
@@ -1274,14 +1291,17 @@ test.each([
   }
 );
 
-test("a corrupt managed regional copy is not refreshed", () => {
+test("a corrupt managed regional copy is discarded even after its generation was renewed", () => {
   const run = runSharedCopy("bad regional bytes\n", "trusted shared bytes\n", {
     kind: "gomodcache",
     liveContents: null,
   });
   expect(run.result.exitCode).toBe(0);
-  expect(readFileSync(run.calls, "utf8").replace(customTimeFlag, "--custom-time=<time>")).toBe(
-    `storage cp ${run.regional} ${run.output}\n` +
+  expect(readFileSync(run.output, "utf8")).toBe(run.good);
+  expect(normalizedCopyCalls(run.calls)).toBe(
+    `storage objects describe ${run.regional} --format=value(generation)\n` +
+      `storage objects update ${run.regional}#12 --custom-time=<time> --if-generation-match=12\n` +
+      `storage cp ${run.regional}#12 ${run.output}\n` +
       `storage cp ${run.object}#7 ${run.output}\n` +
       `storage cp --if-generation-match=0 --custom-metadata=sha256=${run.sha} --custom-time=<time> ${run.output} ${run.regional}\n`
   );
@@ -1322,42 +1342,57 @@ test("a corrupt pinned client copy is refused without a regional upload", () => 
   expect(existsSync(run.uploaded)).toBe(false);
 });
 
-test.each([["legion-snapshot"], ["gomodcache"]] as const)(
-  "a managed %s copy uses matching live bytes when the regional copy and pinned generation are gone",
-  (kind) => {
-    const run = runSharedCopy(null, null, { kind, liveContents: "trusted shared bytes\n" });
-    expect({ code: run.result.exitCode, stderr: run.result.stderr.toString() }).toMatchObject({
-      code: 0,
+test.each([
+  ["legion-snapshot", false],
+  ["gomodcache", false],
+  ["gomodcache", true],
+] as const)(
+  "a managed %s copy renews the verified live generation (update fails: %s)",
+  (kind, refreshFails) => {
+    const run = runSharedCopy(null, null, {
+      kind,
+      liveContents: "trusted shared bytes\n",
+      refreshFails,
     });
+    expect(run.result.exitCode, run.result.stderr.toString()).toBe(0);
     expect(readFileSync(run.output, "utf8")).toBe(run.good);
     expect(readFileSync(run.uploaded, "utf8")).toBe(run.good);
-    expect(readFileSync(run.calls, "utf8").replace(customTimeFlag, "--custom-time=<time>")).toBe(
-      `storage cp ${run.regional} ${run.output}\n` +
+    expect(normalizedCopyCalls(run.calls)).toBe(
+      `storage objects describe ${run.regional} --format=value(generation)\n` +
         `storage cp ${run.object}#7 ${run.output}\n` +
-        `storage cp ${run.object} ${run.output}\n` +
+        `storage objects describe ${run.object} --format=value(generation)\n` +
+        `storage cp ${run.object}#19 ${run.output}\n` +
+        `storage objects update ${run.object}#19 --custom-time=<time> --if-generation-match=19\n` +
         `storage cp --if-generation-match=0 --custom-metadata=sha256=${run.sha} --custom-time=<time> ${run.output} ${run.regional}\n`
+    );
+    expect(run.result.stderr.toString().includes("could not refresh source cache")).toBe(
+      refreshFails
     );
   }
 );
 
-test.each([
-  ["missing", null],
-  ["of a different digest", "replacement bytes\n"],
-] as const)(
-  "a managed shared copy requests replay when the pinned generation is gone and the live copy is %s",
-  (_, liveContents) => {
-    const run = runSharedCopy(null, null, { kind: "gomodcache", liveContents });
-    expect({ code: run.result.exitCode, stderr: run.result.stderr.toString() }).toMatchObject({
-      code: 75,
-    });
-    expect(readFileSync(run.calls, "utf8")).toBe(
-      `storage cp ${run.regional} ${run.output}\n` +
-        `storage cp ${run.object}#7 ${run.output}\n` +
-        `storage cp ${run.object} ${run.output}\n`
-    );
-    expect(existsSync(run.uploaded)).toBe(false);
-  }
-);
+test("a managed shared copy requests replay when neither source generation is readable", () => {
+  const run = runSharedCopy(null, null, { kind: "gomodcache", liveContents: null });
+  expect(run.result.exitCode, run.result.stderr.toString()).toBe(75);
+  expect(readFileSync(run.calls, "utf8")).toBe(
+    `storage objects describe ${run.regional} --format=value(generation)\n` +
+      `storage cp ${run.object}#7 ${run.output}\n` +
+      `storage objects describe ${run.object} --format=value(generation)\n`
+  );
+  expect(existsSync(run.uploaded)).toBe(false);
+});
+
+test("a managed shared copy refuses a different digest from the current generation", () => {
+  const run = runSharedCopy(null, null, { kind: "gomodcache", liveContents: "replacement bytes\n" });
+  expect(run.result.exitCode, run.result.stderr.toString()).toBe(1);
+  expect(readFileSync(run.calls, "utf8")).toBe(
+    `storage objects describe ${run.regional} --format=value(generation)\n` +
+      `storage cp ${run.object}#7 ${run.output}\n` +
+      `storage objects describe ${run.object} --format=value(generation)\n` +
+      `storage cp ${run.object}#19 ${run.output}\n`
+  );
+  expect(existsSync(run.uploaded)).toBe(false);
+});
 
 test("a managed shared copy refuses corrupt pinned bytes even when the live copy matches", () => {
   const run = runSharedCopy(null, "bad client bytes\n", {
@@ -1367,7 +1402,8 @@ test("a managed shared copy refuses corrupt pinned bytes even when the live copy
   expect(run.result.exitCode).toBe(1);
   expect(run.result.stderr.toString()).toContain("is not the copy of sha256");
   expect(readFileSync(run.calls, "utf8")).toBe(
-    `storage cp ${run.regional} ${run.output}\n` + `storage cp ${run.object}#7 ${run.output}\n`
+    `storage objects describe ${run.regional} --format=value(generation)\n` +
+      `storage cp ${run.object}#7 ${run.output}\n`
   );
   expect(existsSync(run.uploaded)).toBe(false);
 });
@@ -1946,6 +1982,7 @@ test("the client retries a Job read and reports missing evidence", () => {
 test.each([
   ["replays a bootstrap failure once for a matching shared-cache marker", ""],
   ["replays a module cache miss and reports the replacement verdict", "module-recovery"],
+  ["does not replay when the current snapshot has the wrong digest", "wrong-digest"],
   ["replays with the submitted bootstrap even if the checkout template changes", "template-change"],
   ["does not replay a bootstrap failure for another Job's shared-cache marker", "wrong-marker"],
   ["does not replay after a disrupted pod leaves an earlier cache marker", "disrupted"],
@@ -1959,6 +1996,7 @@ test.each([
   ["reports evidence failure if replacement cannot re-pin the modules", "modules"],
 ] as const)("the client %s", (_, scenario) => {
   const moduleRecovery = scenario === "module-recovery";
+  const wrongDigest = scenario === "wrong-digest";
   const replay = scenario === "" || scenario === "template-change" || moduleRecovery;
   const unavailable = scenario === "snapshot" || scenario === "modules" ? scenario : "";
   const dir = scratch();
@@ -2069,7 +2107,8 @@ const ran = Bun.spawnSync([...command, ...args.map(mounted)], {
   stdout: "pipe", stderr: "pipe",
 });
 writeFileSync(join(trace, pod + ".exit"), String(ran.exitCode));
-const expected = process.env.SCENARIO === "module-recovery" && n === "2" ? 0 : 75;
+const expected = process.env.SCENARIO === "wrong-digest" ? 1
+  : process.env.SCENARIO === "module-recovery" && n === "2" ? 0 : 75;
 if (ran.exitCode !== expected) throw new Error(ran.stdout.toString() + ran.stderr.toString());
 `
   );
@@ -2167,6 +2206,10 @@ case "$*" in
     if [ ! -f "$TRACE/fixture-job-$n-cache.exit" ]; then
       ${JSON.stringify(process.execPath)} "$TRACE/bootstrap-fixture.ts" "$n" >&2
     fi
+    if [ "$SCENARIO" = wrong-digest ]; then
+      code=$(cat "$TRACE/fixture-job-$n-cache.exit")
+      failure=$(printf '%s' "$failure" | jq --arg code "$code" '.status.conditions[0].message |= sub("exit code 75"; ("exit code " + $code))')
+    fi
     printf '%s' "$failure";;
   *"delete job "*)
     while [ "$1" != job ]; do shift; done
@@ -2186,9 +2229,15 @@ for arg; do last=$arg; done
 if [ "\${IN_POD:-}" = 1 ]; then
   case "$*" in
     "storage cp "*/tools.tar#11" "*) cp "$TRACE/tools.tar" "$4";;
+    "storage objects describe "*/legion-snapshot/*" --format=value(generation)")
+      [[ "$SCENARIO" = wrong-digest && $4 == gs://example/* ]] || exit 44
+      echo 19;;
     "storage cp gs://example/"*/legion-snapshot/*"#7 "*|"storage cp gs://example/"*/legion-snapshot/*"#17 "*)
       [ "$SCENARIO" = module-recovery ] || exit 44
       cp "$TRACE/snapshot.pack" "$4";;
+    "storage cp gs://example/"*/legion-snapshot/*"#19 "*|"storage cp gs://example/"*/legion-snapshot/*" "*)
+      [[ "$SCENARIO" = wrong-digest && ( $3 != *"#"* || $3 == *"#19" ) ]] || exit 44
+      printf 'wrong snapshot bytes\\n' > "$4";;
     "storage cp "*/gomodcache/*"#18 "*)
       [ "$FIXTURE_POD_NUMBER" = 2 ] && [ "$SCENARIO" = module-recovery ] || exit 44
       cp "$TRACE/modules.tar" "$4";;
@@ -2280,6 +2329,13 @@ esac
     expect(result.stderr.toString()).toContain("fixture render failure");
     expect(result.stdout.toString()).not.toContain("VERDICT");
     expect(existsSync(join(dir, "lifecycle"))).toBe(false);
+    return;
+  }
+  if (wrongDigest) {
+    expect(readFileSync(join(dir, "fixture-job-1-cache.exit"), "utf8")).toBe("1");
+    expect(existsSync(join(dir, "shared-cache-miss-fixture-job-1-cache"))).toBe(false);
+    expect(existsSync(join(dir, "job-2.yaml"))).toBe(false);
+    expect(result.stdout.toString()).not.toContain("VERDICT");
     return;
   }
   expect(result.stderr.toString()).toContain("no copy of");

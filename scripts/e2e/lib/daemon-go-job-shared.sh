@@ -4,35 +4,54 @@
 set -euo pipefail
 object=$1 generation=$2 sha256=$3 file=$4 policy=${5:-fixed}
 check() { printf '%s  %s\n' "$sha256" "$file" | sha256sum --check --status; }
+current_generation() {
+  local gen
+  gen=$(gcloud storage objects describe "$1" --format='value(generation)') &&
+    [[ $gen =~ ^[0-9]+$ ]] && printf '%s\n' "$gen"
+}
+renew() {
+  gcloud storage objects update "$1#$2" "${time_flags[@]}" --if-generation-match="$2" >&2 ||
+    echo "could not refresh $3 cache: $1#$2" >&2
+}
 regional=''
 time_flags=()
+if [ "$policy" = refresh ]; then
+  time_flags=("--custom-time=$(date -u +%Y-%m-%dT%H:%M:%SZ)")
+fi
 if [ -n "${BUILD_IO_BUCKET:-}" ]; then
   name=${object#gs://*/}
   if [ "$policy" = refresh ]; then
     name=daemon-go-cache/${name#out/builds/}
-    time_flags=("--custom-time=$(date -u +%Y-%m-%dT%H:%M:%SZ)")
   fi
   regional="gs://$BUILD_IO_BUCKET/$name.sha256-$sha256"
 fi
-if [ -n "$regional" ] && gcloud storage cp "$regional" "$file" 2>/dev/null && check; then
-  if [ "$policy" = refresh ]; then
-    gcloud storage objects update "$regional" "${time_flags[@]}" >&2 ||
-      echo "could not refresh regional cache: $regional" >&2
+regional_read=$regional
+if [ -n "$regional" ] && [ "$policy" = refresh ]; then
+  regional_read=''
+  if regional_generation=$(current_generation "$regional" 2>/dev/null); then
+    # The version the pod downloads must be the one it protected from expiry.
+    renew "$regional" "$regional_generation" regional
+    regional_read="$regional#$regional_generation"
   fi
-  echo "shared input: $regional"
+fi
+if [ -n "$regional_read" ] && gcloud storage cp "$regional_read" "$file" 2>/dev/null && check; then
+  echo "shared input: $regional_read"
   exit 0
 fi
 source="$object#$generation"
-if gcloud storage cp "$source" "$file"; then
-  check || { echo "$source is not the copy of sha256 $sha256 that the client read" >&2; exit 1; }
-else
-  status=$?
+status=0 current=''
+gcloud storage cp "$source" "$file" || status=$?
+if [ "$status" -ne 0 ]; then
   [ "$policy" = refresh ] || exit "$status"
-  source=$object
-  if ! gcloud storage cp "$source" "$file" || ! check; then
+  if ! current=$(current_generation "$object") || ! gcloud storage cp "$object#$current" "$file"; then
     echo "no copy of $object matches the submitted sha256 $sha256" >&2
     exit 75
   fi
+  source="$object#$current"
+fi
+check || { echo "$source is not the copy of sha256 $sha256 that the client read" >&2; exit 1; }
+if [ -n "$current" ]; then
+  renew "$object" "$current" source
 fi
 echo "shared input: $source"
 if [ -n "$regional" ]; then
