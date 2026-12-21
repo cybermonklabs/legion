@@ -65,7 +65,7 @@ async function run(url: string, account: boolean) {
     AGENT_SECRETS_SIGNIN_DIR: join(dir, "signins"),
   };
   if (account) env.AGENT_SECRETS_ACCOUNT_TOKEN_FILE = accountFile;
-  const child = Bun.spawn(["bun", SCRIPT], { env, stdout: "pipe", stderr: "pipe" });
+  const child = Bun.spawn([process.execPath, SCRIPT], { env, stdout: "pipe", stderr: "pipe" });
   const [stdout, stderr, exit] = await Promise.all([
     new Response(child.stdout).text(),
     new Response(child.stderr).text(),
