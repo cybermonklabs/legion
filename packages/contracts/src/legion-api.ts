@@ -3761,7 +3761,10 @@ export const LegionOperatorPodReleaseConfirmationRequest = z.strictObject({
  * all (`BASIS_INCOMPLETE`), and the daemon checks the basis against what Dispatch shows before it
  * records anything, refusing one it cannot take with a code that names what Dispatch shows
  * (`BASIS_*`, `ROOT_VERSION_NOT_LATEST`, `ROOT_CHANGES_REQUESTED`, `VIEW_*`, `REASON_INVALID`,
- * `REASON_HOLDS_DECISION_BLOCK`). */
+ * `REASON_HOLDS_DECISION_BLOCK`). Since entry 20261221072851 (gate-blocks-from-dispatch), it reads
+ * each version's requirements and checks from Dispatch's read of it with its blocks, and refuses a
+ * version Dispatch gives without them (`BLOCKS_UNREADABLE`) or serves as a stored file's bytes
+ * (`VERSION_STORED_FILE`). */
 export const LegionGateRegisterRequest = z.strictObject({
   grantId: nonEmptyString,
   issue: nonEmptyString,

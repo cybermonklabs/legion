@@ -101,16 +101,24 @@ func (f *readFailure) Error() string { return "read " + f.what + ": " + f.err.Er
 func (f *readFailure) Unwrap() error { return f.err }
 
 // refuseFailedRead answers a failed Dispatch read as register_gate answers every one, nothing
-// recorded. A version Dispatch gives without its blocks (dispatch.WithoutBlocks) is 502
-// BLOCKS_UNREADABLE, naming the version and Dispatch's answer: no requirement or check of it can be
-// read until the build that serves it reads its blocks, and the same read answers the same until
-// then. Every other failure, a failed request, is 502 DISPATCH_FAILED, so the architect's
-// register_gate retries.
+// recorded. A version Dispatch serves as a stored file's bytes (dispatch.ErrStoredFile) is 409
+// VERSION_STORED_FILE, naming the version: a read of it again answers the same bytes, so the
+// refusal asks for a version written as Markdown, as register_plan's PLAN_VERSION_STORED_FILE does.
+// A version Dispatch gives without its blocks (dispatch.WithoutBlocks) is 502 BLOCKS_UNREADABLE,
+// naming the version and Dispatch's answer: no requirement or check of it can be read until the
+// build that serves it reads its blocks, and the same read answers the same until then. Every other
+// failure, a failed request, is 502 DISPATCH_FAILED, so the architect's register_gate retries.
 func (s *server) refuseFailedRead(w http.ResponseWriter, r *http.Request, err error) {
 	what, cause := "Dispatch", err
 	var failure *readFailure
 	if errors.As(err, &failure) {
 		what, cause = failure.what, failure.err
+	}
+	if errors.Is(cause, dispatch.ErrStoredFile) {
+		s.writeFailure(w, r, http.StatusConflict, "VERSION_STORED_FILE", fmt.Sprintf(
+			"Dispatch serves %s as a stored file's bytes, not as Markdown, so Legion cannot read the requirements and checks it holds. Nothing was recorded; register the gate on a version written as Markdown",
+			what))
+		return
 	}
 	if answer, without := dispatch.WithoutBlocks(cause); without {
 		s.writeFailure(w, r, http.StatusBadGateway, "BLOCKS_UNREADABLE", fmt.Sprintf(

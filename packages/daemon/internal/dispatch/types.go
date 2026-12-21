@@ -998,15 +998,16 @@ func RequirementIDs(blocks []DocumentBlock) []string {
 var ErrNoBlocks = errors.New("Dispatch answered the document version without its blocks: it predates the version read with ?blocks=true")
 
 // WithoutBlocks is why err, a failure of VersionBlocks, is Dispatch's answer that gives the version
-// without its blocks, in Dispatch's words, and whether it is one: no blocks key (ErrNoBlocks), a
-// stored file's bytes (ErrStoredFile), or a build's 409 refusal of the version's blocks, DOC_SCHEMA
-// where the version holds what its schema refuses and DOC_NEWER_CONTENT where it holds an element
-// its schema does not declare. Each is an answer that Dispatch gives that version again until the
-// build that serves it reads its blocks, where a failed request, a 404 or a 5xx, is not.
+// without its blocks, in Dispatch's words, and whether it is one: no blocks key (ErrNoBlocks), or a
+// build's 409 refusal of the version's blocks, DOC_SCHEMA where the version holds what its schema
+// refuses and DOC_NEWER_CONTENT where it holds an element its schema does not declare. Each is an
+// answer that Dispatch gives that version again until the build that serves it reads its blocks,
+// where a failed request, a 404 or a 5xx, is not. A stored file's bytes (ErrStoredFile) is none: no
+// build reads blocks from it.
 func WithoutBlocks(err error) (string, bool) {
 	var refusal *Error
 	switch {
-	case errors.Is(err, ErrNoBlocks), errors.Is(err, ErrStoredFile):
+	case errors.Is(err, ErrNoBlocks):
 		return err.Error(), true
 	case errors.As(err, &refusal) && refusal.Status == http.StatusConflict && (refusal.Code == "DOC_SCHEMA" || refusal.Code == "DOC_NEWER_CONTENT"):
 		return strconv.Itoa(refusal.Status) + " " + refusal.Error(), true

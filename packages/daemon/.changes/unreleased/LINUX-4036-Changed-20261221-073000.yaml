@@ -4,10 +4,11 @@ body: |-
   version with its blocks, never from the version's Markdown: register_gate's basis and view fact,
   the re-parent seed and the close's read of the Verification document. A requirement or a check
   that holds a list counts, where a reader of the Markdown older than Dispatch dropped it.
-  register_gate refuses a version that Dispatch gives without its blocks (no blocks key, a stored
-  file's bytes, or a 409 DOC_SCHEMA or DOC_NEWER_CONTENT) with `502 BLOCKS_UNREADABLE`. Every
-  Dispatch request of the daemon and of the `legion` CLI's reports states the daemon's API contract
-  in `Legion-Daemon-Contract` (contract entry 20261221072851, gate-blocks-from-dispatch).
+  register_gate refuses a version that Dispatch gives without its blocks (no blocks key, or a 409
+  DOC_SCHEMA or DOC_NEWER_CONTENT) with `502 BLOCKS_UNREADABLE`, and a version Dispatch serves as a
+  stored file's bytes with `409 VERSION_STORED_FILE`. Every Dispatch request of the daemon and of
+  the `legion` CLI's reports states the daemon's API contract in `Legion-Daemon-Contract`. Contract
+  entry 20261221072851 (gate-blocks-from-dispatch).
 time: 2026-12-21T07:30:00Z
 custom:
   Issue: LINUX-4036

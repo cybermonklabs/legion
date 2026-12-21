@@ -963,10 +963,10 @@ func servedBlocks(t *testing.T, answer versionAnswer, artifactID string, version
 //   - R's primary document at the version that marks p2 and p:4: 409 VIEW_HOLDS_REQUIREMENT.
 //   - P's version answered with its markdown holding p2 and its blocks leaving it out: the daemon
 //     counts no p2, so k1 serves no requirement of P, 409 VIEW_SERVES_OUTSIDE_BASIS.
-//   - P's version given without its blocks, with no blocks key, as a stored file's bytes, or as a
-//     build's 409 DOC_SCHEMA or 409 DOC_NEWER_CONTENT: 502 BLOCKS_UNREADABLE naming the version
-//     and Dispatch's answer. A failed request, a 503, is 502 DISPATCH_FAILED. None records
-//     anything.
+//   - P's version given without its blocks, with no blocks key or as a build's 409 DOC_SCHEMA or
+//     409 DOC_NEWER_CONTENT: 502 BLOCKS_UNREADABLE naming the version and Dispatch's answer. P's
+//     version served as a stored file's bytes: 409 VERSION_STORED_FILE naming the version. A
+//     failed request, a 503, is 502 DISPATCH_FAILED. None records anything.
 //
 // The fault is a reader of the version's Markdown with a block reader older than the Dispatch that
 // wrote it: it drops p2, p:4, k1 and k2, so the first registration is refused
@@ -1066,24 +1066,25 @@ func TestTheGateBasisIsReadFromDispatchsBlocks(t *testing.T) {
 	for index, tc := range []struct {
 		name   string
 		answer versionAnswer
+		status int
 		code   string
 		says   string
 	}{
 		{name: "a version Dispatch gives with no blocks key", answer: versionAnswer{status: http.StatusOK, body: dispatchtest.WithoutBlocks(t, requirements)},
-			code: "BLOCKS_UNREADABLE", says: "Dispatch gave version 2 of " + pSpec + " without its blocks (Dispatch answered the document version without its blocks"},
+			status: http.StatusBadGateway, code: "BLOCKS_UNREADABLE", says: "Dispatch gave version 2 of " + pSpec + " without its blocks (Dispatch answered the document version without its blocks"},
 		{name: "a version Dispatch serves as a stored file's bytes", answer: versionAnswer{status: http.StatusOK, body: requirements, attachment: true},
-			code: "BLOCKS_UNREADABLE", says: "stored file's bytes"},
+			status: http.StatusConflict, code: "VERSION_STORED_FILE", says: "Dispatch serves version 2 of " + pSpec + " as a stored file's bytes"},
 		{name: "a version a build that reads no list in a requirement refuses", answer: versionAnswer{status: http.StatusConflict,
-			body: dispatchtest.VersionBlocksFixture(t, "older-build-list-refusal.json")}, code: "BLOCKS_UNREADABLE", says: "(409 DOC_SCHEMA: "},
+			body: dispatchtest.VersionBlocksFixture(t, "older-build-list-refusal.json")}, status: http.StatusBadGateway, code: "BLOCKS_UNREADABLE", says: "(409 DOC_SCHEMA: "},
 		{name: "a version holding an element a build does not declare", answer: versionAnswer{status: http.StatusConflict,
-			body: dispatchtest.VersionBlocksFixture(t, "older-build-newer-content.json")}, code: "BLOCKS_UNREADABLE", says: "(409 DOC_NEWER_CONTENT: "},
+			body: dispatchtest.VersionBlocksFixture(t, "older-build-newer-content.json")}, status: http.StatusBadGateway, code: "BLOCKS_UNREADABLE", says: "(409 DOC_NEWER_CONTENT: "},
 		{name: "a failed request", answer: versionAnswer{status: http.StatusServiceUnavailable,
-			body: []byte(`{"code":"FILE_STORE_UNAVAILABLE","error":"the file store did not answer"}`)}, code: "DISPATCH_FAILED", says: "Dispatch read of version 2 of " + pSpec + " failed"},
+			body: []byte(`{"code":"FILE_STORE_UNAVAILABLE","error":"the file store did not answer"}`)}, status: http.StatusBadGateway, code: "DISPATCH_FAILED", says: "Dispatch read of version 2 of " + pSpec + " failed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			listWorld(int64(604+index), tc.answer)
 			before := len(facts.recorded())
-			if refusal := refused(t, h.request(http.MethodPost, "/legion/v1/gates/register", onP(), nil), http.StatusBadGateway, tc.code); !strings.Contains(refusal, tc.says) {
+			if refusal := refused(t, h.request(http.MethodPost, "/legion/v1/gates/register", onP(), nil), tc.status, tc.code); !strings.Contains(refusal, tc.says) {
 				t.Fatalf("refusal = %q, want it naming %q", refusal, tc.says)
 			}
 			if got := facts.recorded(); len(got) != before {
