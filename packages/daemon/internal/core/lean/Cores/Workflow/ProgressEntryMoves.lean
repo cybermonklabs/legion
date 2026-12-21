@@ -43,11 +43,11 @@ theorem grows_holdRetro (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold)
   · exact ((grows_putTask _ _ _).trans (grows_tellEnded _ _)).trans (grows_emit _ _)
   · exact (grows_putTask _ _ _).trans (grows_tellEnded _ _)
 
-theorem grows_awaitChildren (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (n : Notice) :
-    Grows st (awaitChildren st ti t mb c n) := by
+theorem grows_awaitChildren (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (n : Notice)
+    {kids : List OpenChild} : Grows st (awaitChildren st ti t mb c n kids) := by
   unfold awaitChildren
   simp only [Id.run_bind, Id.run_pure]
-  split
+  repeat' split
   all_goals exact ((grows_of_eq rfl rfl).trans (grows_emit _ _)).trans (grows_emit _ _)
 
 theorem grows_rememberHeldRetroAgent (st : Stepping) (task : String) :
@@ -69,6 +69,7 @@ theorem grows_holdsStart (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n
     | exact grows_putTask _ _ _
     | exact grows_holdRetro _ _ _ _ _
     | exact grows_awaitChildren _ _ _ _ _ _
+    | exact (grows_tellEnded _ _).trans (grows_awaitChildren _ _ _ _ _ _)
 
 theorem grows_enterRest (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice) :
     Grows st (enterRest st t mb c reason n) := by

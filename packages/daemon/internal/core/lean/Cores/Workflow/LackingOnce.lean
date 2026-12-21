@@ -419,7 +419,7 @@ theorem RunsAt.holdRetro {st : Stepping} {ti : Nat} {t : Task} {hold : RetroHold
   repeat' runs_step
 
 theorem RunsAt.awaitChildren {st : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : RunsAt a st) : RunsAt a (awaitChildren st ti t mb c n) := by
+    {kids : List OpenChild} (h : RunsAt a st) : RunsAt a (awaitChildren st ti t mb c n kids) := by
   runs_unfold [Workflow.awaitChildren]
   repeat' runs_step
 

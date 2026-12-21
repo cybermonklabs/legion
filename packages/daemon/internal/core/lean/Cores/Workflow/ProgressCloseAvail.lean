@@ -382,7 +382,7 @@ theorem Fields.holdRetro {st : Stepping} {ti : Nat} {t : Task} {hold : RetroHold
   repeat' fields_step
 
 theorem Fields.awaitChildren {st : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : Fields a st) : Fields a (awaitChildren st ti t mb c n) := by
+    {kids : List OpenChild} (h : Fields a st) : Fields a (awaitChildren st ti t mb c n kids) := by
   fields_unfold [Workflow.awaitChildren]
   repeat' fields_step
 
@@ -459,7 +459,7 @@ theorem holdsStart_free (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n 
         (holdsStart st t mb c n).2 =
           { st with s.tasks := putTask st.s.tasks (taskIndex st.s.tasks t.id).1 { t with retroHeldTold := [] } }) := by
   have hrh : retroHoldOf st.s t = (default, false) := by
-    unfold retroHoldOf
+    unfold retroHoldOf acceptanceHoldOf
     simp [hb, hr, hc]
   have hch : childrenHold st t n.phase = false := by
     unfold childrenHold

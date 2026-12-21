@@ -1509,9 +1509,9 @@ theorem holdsStart_free (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n 
       (false, if ((heldBefore t).2 && t.retroHeldTold != []) = true then
         { st with s.tasks := putTask st.s.tasks (taskIndex st.s.tasks t.id).1 { t with retroHeldTold := [] } }
         else st) := by
-  unfold holdsStart retroHoldOf childrenHold
-  simp only [hb, hr, hc, List.length_nil, Nat.lt_irrefl, decide_false, Bool.false_and, Bool.and_false, Bool.false_eq_true,
-    ↓reduceIte, Id.run_bind, Id.run_pure]
+  unfold holdsStart retroHoldOf acceptanceHoldOf childrenHold
+  simp only [hb, hr, hc, List.isEmpty_nil, Bool.not_true, List.length_nil, Nat.lt_irrefl, decide_false,
+    Bool.false_and, Bool.and_false, Bool.false_eq_true, ↓reduceIte, Id.run_bind, Id.run_pure]
   cases h1 : (heldBefore t).2 <;> by_cases h2 : t.retroHeldTold = [] <;> simp [h1, h2]
 
 theorem fr_holdsStart (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n : Notice) (hb : st.s.beneath = [])

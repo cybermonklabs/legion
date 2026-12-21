@@ -81,7 +81,8 @@ theorem entry_task_kept {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Ha
         obtain ⟨j6, j7⟩ := hr
         exact by_bool j6 j7 (fun ho => by rw [hout ho]; exact hw _ hwait) (fun ho => by rw [hout ho]; exact hw _ hwait)
     · rw [hout (h2 hh hc)]; exact hw _ ⟨rfl, rfl, Or.inl rfl⟩
-  · rw [hout (h1 hh)]; exact hw _ ⟨rfl, rfl, Or.inl rfl⟩
+  · rw [hout (h1 hh)]
+    split <;> exact hw _ ⟨rfl, rfl, Or.inl rfl⟩
 
 /-- The control: `d`'s tester fails `a` on an attesting plan, a valid fail of no late review whose one failed input
 `a` passed, the case clause 23 reads; the copy returns `a` to its implementation at place 1 with its

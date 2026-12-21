@@ -223,9 +223,11 @@ The runner's contract is that `State.tasks` comes from the `plan_tasks` rows of 
 `State.explicitPlan` is true exactly when the selected stored plan's `Version.Source` is `owner`; a default plan
 or no plan gives false. The loader reads the stored source, not the number of tasks.
 [`TestLoadReadsExplicitPlanFromSelectedSource`](https://github.com/cybermonklabs/legion/blob/99a31a50d3fe59b12fadcbd2682363cc0a1103b8/packages/daemon/internal/corerun/workflowcore/child_plan_load_test.go)
-checks all three cases. Open children can hold the default integration task's ordinary start or retro until the
-issue's own pull request merges. A merge into another issue's branch does not count. A resting root can still
-hold the retro. A parked waiter of the child wait's owner does not reserve its agent.
+checks all three cases. Open children can hold the default integration task's ordinary start or its first
+terminal start until the issue's own pull request merges. A merge into another issue's branch does not count.
+A terminal wait saves the default task's start without marking any earlier run as preceding the wait. The
+final review report can still arrive for that exact task and run. A resting root holds the retro separately.
+A parked waiter of the child wait's owner does not reserve its agent.
 
 No line step in phase `Merging` carries `Implements`. A merging step marked as implementing admits an `entry_superseded` moot with no work carrier on the unrestricted core state. The runner's [`lineSteps`](https://github.com/cybermonklabs/legion/blob/3b62fccee733/packages/daemon/internal/corerun/workflowcore/line.go#L156-L170) sets `Implements` only on a `PlaceStep`; its synthetic merge is a `PlaceMerge` ([`taskPlace`](https://github.com/cybermonklabs/legion/blob/3b62fccee733/packages/daemon/internal/corerun/workflowcore/line.go#L98-L108)), and [`plan.RunsAs`](https://github.com/cybermonklabs/legion/blob/3b62fccee733/packages/daemon/internal/plan/plan.go#L410-L415) does not map a planned role to `Merging`. LEGION is adding a projection test for the contract.
 

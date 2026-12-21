@@ -237,7 +237,7 @@ theorem starts_waitAgent_ge (id : String) (st : Stepping) (t : Task) (step : Lin
   omega
 
 theorem starts_awaitChildren_ge (id : String) (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff)
-    (ended : Notice) : starts id st ≤ starts id (awaitChildren st ti t mb c ended) := by
+    (ended : Notice) {kids : List OpenChild} : starts id st ≤ starts id (awaitChildren st ti t mb c ended kids) := by
   unfold awaitChildren
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_ite, count_ite', count_emit, count_mk]
   kinds
@@ -258,8 +258,13 @@ theorem starts_holdsStart_ge (id : String) (st : Stepping) (t : Task) (mb : Bool
   unfold holdsStart
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
   repeat' split
-  all_goals first | exact Nat.le_refl _ | exact starts_holdRetro_ge _ _ _ _ _ _ |
-    exact starts_awaitChildren_ge _ _ _ _ _ _ _ | (simp only [starts, count_mk]; exact Nat.le_refl _)
+  all_goals first
+    | exact Nat.le_refl _
+    | exact starts_holdRetro_ge _ _ _ _ _ _
+    | exact starts_awaitChildren_ge _ _ _ _ _ _ _
+    | exact Nat.le_trans (by simp only [starts, count_tellEnded]; kinds)
+        (starts_awaitChildren_ge _ _ _ _ _ _ _)
+    | (simp only [starts, count_mk]; exact Nat.le_refl _)
 
 theorem starts_takeMerge_ge (id : String) (st : Stepping) (t : Task) (step : LineStep) (claim : String)
     (ended : Notice) : starts id st ≤ starts id (takeMerge st t step claim ended) := by
