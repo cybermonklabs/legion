@@ -32,7 +32,7 @@ const (
 	AwaitingAnswer = "awaiting the person's answer"
 )
 
-// patchAsk is the ask on a patched server for the harm of rows A2 and A4.
+// patchAsk is the ask on a patched server for the harm of rows A2 and A4, and of fan-out's rows.
 const patchAsk = "dispatch://INFRA-6722/ask/05d70186-8237-4721-aa49-87d434640ece"
 
 // Asks are the records a declared harm rests on, by link: an answered ask by its Dispatch link
@@ -92,4 +92,9 @@ var Declared = []Declaration{
 	{Row: "A4", Owner: "INFRA-7052", Writer: WriterListener, Shape: "before-landing", Fault: "leader-copy", Placement: "after-reads", Harms: []string{"lost"}, Ask: patchAsk},
 	{Row: "A4", Owner: "INFRA-7052", Writer: WriterListener, Shape: "before-landing", Fault: "every-copy", Placement: "after-reads", Harms: []string{"lost"}, Ask: patchAsk},
 	{Row: "A4", Owner: "INFRA-7052", Writer: WriterListener, Shape: "before-landing", Fault: "transient", Placement: "after-reads", Harms: []string{"lost"}, Ask: patchAsk},
+	// Row C1, a partition's owner key (INFRA-8633), before landing: under a lasting fault the second
+	// replica's batch, which read the key and the checkpoint absent, creates the key over the
+	// first's record, which no member keeps.
+	{Row: "C1", Owner: "INFRA-8633", Writer: WriterFanOut, Shape: "before-landing", Fault: "leader-copy", Placement: "after-reads", Harms: []string{"lost"}, Ask: patchAsk},
+	{Row: "C1", Owner: "INFRA-8633", Writer: WriterFanOut, Shape: "before-landing", Fault: "every-copy", Placement: "after-reads", Harms: []string{"lost"}, Ask: patchAsk},
 }

@@ -892,6 +892,39 @@ harness_test(
     ],
 )
 
+# keep
+harness_test(
+    name = "lastseqfault_fanout_store_test",
+    timeout = "long",
+    src = "forced-order.sh",
+    args = [
+        "-C",
+        "packages/envoy",
+        "-tests",
+        "TestLastSeqFault",
+        "-norace",
+        "-timeout",
+        "12m",
+        "./internal/fanout/store/",
+    ],
+    checkout = True,
+    data = [
+        ":files",
+        ":lastseqfault_fanout_store_go_srcs",
+        "//:go_work",
+        "//packages/envoy/internal/fanout/store:all_files",
+        "//packages/envoy/internal/lastseqfault:all_files",
+        "//packages/envoy/internal/testnats:all_files",
+    ],
+    deadline = 900,
+    env = {"LASTSEQFAULT_REQUIRE": "1"},
+    tags = [
+        "merge-group-placement",
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
 # The shared Go sources of the forced-order runs, with every package their tests import.
 # keep
 go_srcs(
@@ -912,6 +945,14 @@ go_srcs(
     name = "lastseqfault_go_srcs",
     testonly = True,
     deps = ["//packages/envoy/internal/lastseqfault:lastseqfault_test"],
+)
+
+# The LoadLastSeq fault target of internal/fanout/store compiles that package's cases.
+# keep
+go_srcs(
+    name = "lastseqfault_fanout_store_go_srcs",
+    testonly = True,
+    deps = ["//packages/envoy/internal/fanout/store:store_test"],
 )
 
 # The linked-server run also compiles the Legion and topology forced-order tests.
