@@ -82,13 +82,27 @@ def _redact_text(text):
     return _PG_PASSWORD.sub(r'\1[redacted credential]\2', text)
 
 
+def redact_record(record, redact_key, redact_item):
+    """Keep field order and every value, even when redacted names collide."""
+    result = {}
+    for key, item in record.items():
+        name = redact_key(key) if isinstance(key, str) else key
+        if name != key and (name in record or name in result):
+            stem, index = name, 1
+            while name in record or name in result:
+                name = f'{stem}#{index}'
+                index += 1
+        result[name] = redact_item(key, item)
+    return result
+
+
 def redact_credentials(value):
     if isinstance(value, str):
         return redact_field(value, _redact_text)
     if isinstance(value, (list, tuple)):
         return [redact_credentials(item) for item in value]
     if isinstance(value, dict):
-        return {key: redact_credentials(item) for key, item in value.items()}
+        return redact_record(value, redact_credentials, lambda _, item: redact_credentials(item))
     return value
 
 

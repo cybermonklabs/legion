@@ -40,6 +40,71 @@ class EpisodesTest(unittest.TestCase):
             self.assertEqual(second['message']['raw_line'], 5)
             self.assertEqual(second['source'], 'transcript-store')
 
+    def test_caps_before_context_but_keeps_large_next_turn_and_original_size(self):
+        from episodes import build_episodes
+
+        text = 'Read the failed output.'
+        typed = Word('typed-1', '2026-01-01T00:00:05Z', text, 'typed',
+                     'example-box', 's1', 'x.jsonl', 5)
+        past = 'earlier output line\n' * 11_000
+        followup = 'next action line\n' * 12_000
+        cells = [row(4, 'tool_result', past), row(5, 'user', text), row(6, 'assistant', followup)]
+        with TemporaryDirectory() as d:
+            path = Path(d)
+            receipt = build_episodes([typed], path, deliveries=[], session_rows=lambda _: cells,
+                                     raw_session=lambda *_: None)
+            [case] = read_rows(path / 'episodes.jsonl')
+            self.assertEqual(case['before'][0]['text'], past[-200_000:])
+            self.assertEqual(case['after'][0]['text'], followup)
+            self.assertEqual(case['original_evidence_chars'], len(past) + len(text) + len(followup))
+            self.assertEqual(case['before_window']['cut']['raw_line'], 4)
+            self.assertEqual(receipt['before_context_cut'], 1)
+
+    def test_raw_anchor_checks_redaction_without_scanning_discarded_history(self):
+        from episodes import build_episodes
+        from sources import redact_credentials
+
+        token = 'ghp_' + 'q' * 36
+        message = f'Correct the session with {token}'
+        typed = Word('typed-1', '2026-01-01T00:00:02Z', redact_credentials(message), 'typed',
+                     'legion-example', 's1', 'x.jsonl', 2)
+        raw = [{'type': 'session', 'irrelevant': 'not evidence'},
+               raw_message(2, 'user', message), raw_message(3, 'assistant', 'The full next turn.')]
+        read = []
+
+        def redact(record):
+            read.append(record)
+            return redact_credentials(record)
+
+        with TemporaryDirectory() as d:
+            path = Path(d)
+            build_episodes([typed], path, deliveries=[], session_rows=lambda _: [],
+                           raw_session=lambda *_: raw, redact=redact)
+            [case] = read_rows(path / 'episodes.jsonl')
+            self.assertEqual(case['source'], 'legion-postgres')
+            self.assertEqual(case['after'][0]['raw']['content'][0]['text'], 'The full next turn.')
+            self.assertNotIn(token, str(case))
+            self.assertNotIn(raw[0], read)
+
+    def test_independent_session_batches_read_concurrently_and_write_in_order(self):
+        from threading import Barrier
+        from episodes import build_episodes
+
+        # 33 files require two reads with the existing 32-file query batches.
+        rendezvous = Barrier(2, timeout=4)
+        words = [Word(f'typed:{i}', '2026-01-01T00:00:05Z', 'Check the result.', 'typed',
+                      'example-box', f's{i:02d}', f'{i:02d}.jsonl', 5) for i in range(33)]
+
+        def read(keys):
+            rendezvous.wait()
+            return [row(5, 'user', 'Check the result.', host=host, session=session, file=file)
+                    for host, session, file in keys]
+
+        with TemporaryDirectory() as d:
+            path = Path(d)
+            build_episodes(words, path, deliveries=[], session_rows=read, raw_session=lambda *_: None)
+            self.assertEqual([item['id'] for item in read_rows(path / 'episodes.jsonl')], [word.id for word in words])
+
     def test_missing_oversized_field_is_counted_before_model_selection(self):
         from episodes import build_episodes
 

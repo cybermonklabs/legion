@@ -82,6 +82,14 @@ def _cell(value):
     return str(value).replace('\n', ' ').replace('\r', ' ').replace('|', r'\|')
 
 
+BEFORE_CONTEXT_PREFIX = 'Before-context shortened'
+
+
+def _before_context_count(episodes):
+    n = sum(e.get('before_window', {}).get('cut') is not None for e in episodes)
+    return f'{BEFORE_CONTEXT_PREFIX} to the last 200,000 characters in {n} episodes.'
+
+
 def render_report(out_dir, book, metadata, exclusions, audit, passages=None):
     episodes = list(episode_index(out_dir).values())
     start, end = map(instant, (metadata['start'], metadata['end']))
@@ -109,6 +117,9 @@ def render_report(out_dir, book, metadata, exclusions, audit, passages=None):
             '## Exclusions and gaps', '', '| Reason | Count |', '| --- | ---: |']
     if 'classifier' in metadata:
         text.insert(6, f'Classifier: {CLASSIFIERS[metadata["classifier"]]}.')
+    if any('before_window' in episode for episode in episodes):
+        text.insert(text.index('## Exclusions and gaps') - 1,
+                    _before_context_count(e for e in episodes if e['id'] in in_window))
     text.extend(f'| {_cell(key.replace("_", " "))} | {value} |' for key, value in sorted(exclusions.items()))
     if coverage := metadata.get('source_coverage'):
         text += ['', '## Source coverage', '',
@@ -201,6 +212,11 @@ def verify_report(text, out_dir, start, end, *, link_base=''):
         f'Owner messages: {len(in_window)}. Classified: {classified}.',
     ]:
         raise ValueError('report coverage differs from episodes and labels')
+    if any('before_window' in episode for episode in episodes.values()):
+        if [line for line in lines if line.startswith(BEFORE_CONTEXT_PREFIX)] != [
+            _before_context_count(episodes[identity] for identity in in_window),
+        ]:
+            raise ValueError('report before-context count differs from episodes')
     found, links = set(), 0
     section = None
     for line in lines:

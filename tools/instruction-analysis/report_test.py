@@ -169,6 +169,40 @@ class ReportTest(unittest.TestCase):
                     self.assertNotIn(bare, text)
                     self.assertNotIn(password, text)
 
+    def test_record_field_names_cannot_leak_credentials_or_merge_values(self):
+        from sources import redact_credentials
+
+        first, second = ('ghp_' + mark * 36 for mark in 'ab')
+        result = redact_credentials({first: 'first', '[redacted credential]': 'literal key', second: 'second'})
+        self.assertEqual(list(result.values()), ['first', 'literal key', 'second'])
+        self.assertNotIn(first, result)
+        self.assertNotIn(second, result)
+        self.assertEqual(result['[redacted credential]'], 'literal key')
+
+    def test_report_recounts_shortened_before_windows(self):
+        from report import render_report, verify_report
+
+        def example_window(number, cut):
+            case = episode(number)
+            case['before_window'] = {'original_chars': 240000 if cut else 23, 'retained_chars': 23,
+                                     'cut': {'raw_line': 1} if cut else None}
+            return case
+
+        book = Codebook('fixture-book', (Kind('failed_check', 'Check failed', 'Error', 'Success', ()),))
+        meta = {'start': START, 'end': END, 'commit': 'fixture', 'started_at': START,
+                'wall_seconds': 1.25, 'models': ['fixture']}
+        cases = [example_window(1, True), example_window(2, False)]
+        with TemporaryDirectory() as d:
+            path = Path(d)
+            write_rows(path / 'episodes.jsonl', cases)
+            write_rows(path / 'labels.jsonl', [label(case, 'no_failure') for case in cases])
+            text = render_report(path, book, meta, {'before_context_cut': 1}, [])
+            expected = 'Before-context shortened to the last 200,000 characters in 1 episodes.'
+            self.assertIn(expected, text)
+            self.assertEqual(verify_report(text, path, START, END), {'kinds': 0, 'links': 0})
+            with self.assertRaisesRegex(ValueError, 'before-context count'):
+                verify_report(text.replace(expected, expected.replace('in 1', 'in 2')), path, START, END)
+
     def test_field_redaction_masks_credentials_on_adjacent_lines(self):
         from sources import redact_credentials
 

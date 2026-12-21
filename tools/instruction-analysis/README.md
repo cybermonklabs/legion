@@ -48,6 +48,11 @@ Messages, tool inputs, and tool outputs pass through the credential filter as se
 The filter reads long fields in overlapping windows at line boundaries. If a field cannot be
 split safely, the output preserves its line count but withholds its text. An episode that needs
 withheld evidence is counted separately and not classified.
+The episode keeps raw evidence from at most the last 200,000 characters before the owner's
+message and the full first agent turn after it. Each episode records its original before-context
+length, retained length, and cut position when applicable. The report counts shortened episodes.
+Up to eight independent normalized session batches prepare at a time; raw reads still have a
+separate four-reader limit.
 Dispatch direct deliveries stay Dispatch messages even when the session represents them as user turns.
 Typed message identifiers include the transcript file as well as the session and line.
 The report refuses duplicate episode identifiers instead of silently combining cases.
