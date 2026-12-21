@@ -572,9 +572,10 @@ func TestTheBrokersRefusalIsTypedOnV2AndRelayedUnderItsOwnCodeOnV1(t *testing.T)
 // ISSUER_UNAVAILABLE, asking for a wait, when it could not check Dispatch's own account token
 // because the key set of that token's issuer could not be read, on every route a credential
 // handler calls. Each /api/v2 credential route, each arm of the
-// state route's among them, answers it as the broker did: 503 ISSUER_UNAVAILABLE with the broker's
-// message and its Retry-After, a wait past a minute included, so its caller asks again no sooner
-// than the broker asked, and lists the code at 503 in its x-refusal-codes. A call that did not
+// state route's among them, answers it as the broker did: 503 ISSUER_UNAVAILABLE with its
+// Retry-After, a wait past a minute included, so its caller asks again no sooner than the broker
+// asked, under Dispatch's fixed message for the code (brokerFixedMessages) and none of the broker's
+// words, and lists the code at 503 in its x-refusal-codes. A call that did not
 // declare it would answer 502 AGENT_SECRETS_REFUSAL_UNDECLARED, which carries no Retry-After. The
 // stand-in replays the broker's own answer, captured from its server (unreadablekeysettest); a
 // 5xx carries no answer_id.
@@ -627,9 +628,10 @@ func TestAV2CredentialRouteAnswersTheBrokersKeySetOutageWithItsRetryAfter(t *tes
 			}
 			var answered map[string]any
 			_ = json.Unmarshal(v2.Body.Bytes(), &answered)
-			if retryAfter := v2.Header().Get("Retry-After"); v2.Code != outage.Status || retryAfter != outage.RetryAfter || !maps.Equal(answered, brokerBody) {
-				t.Fatalf("%s %s answered %d, Retry-After %q, %s; want the broker's %d with its Retry-After %q and its code and message %v",
-					method, test.path, v2.Code, retryAfter, v2.Body.String(), outage.Status, outage.RetryAfter, brokerBody)
+			want := map[string]any{"code": apicode.IssuerUnavailable.Name(), "error": brokerFixedMessages[apicode.IssuerUnavailable]}
+			if retryAfter := v2.Header().Get("Retry-After"); v2.Code != outage.Status || retryAfter != outage.RetryAfter || !maps.Equal(answered, want) {
+				t.Fatalf("%s %s answered %d, Retry-After %q, %s; want the broker's %d with its Retry-After %q and %v",
+					method, test.path, v2.Code, retryAfter, v2.Body.String(), outage.Status, outage.RetryAfter, want)
 			}
 			if listed := openAPIOperationCodes(operations[test.v2Route])[apicode.IssuerUnavailable.Name()]; listed != any(outage.Status) {
 				t.Errorf("%s answered %d %s, which its x-refusal-codes lists at %v", test.v2Route, v2.Code, apicode.IssuerUnavailable.Name(), listed)

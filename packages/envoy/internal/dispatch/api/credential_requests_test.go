@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -22,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -401,9 +403,10 @@ func TestCredentialRouteRelaysBrokerRefusalWithFixedMessage(t *testing.T) {
 
 // TestACredentialRouteRelaysTheBrokersRetryAfter: the broker answers 503 ISSUER_UNAVAILABLE,
 // asking for a wait, when it could not check Dispatch's own account token because the key set of
-// that token's issuer could not be read. The page gets the broker's answer whole: its 503, its
-// body and its Retry-After, a wait past a minute included, so it does not ask again sooner than
-// the broker asked. The stand-in replays the broker's own answer, captured from its server
+// that token's issuer could not be read. The page gets the broker's 503, its code and its
+// Retry-After, a wait past a minute included, so it does not ask again sooner than the broker
+// asked, under Dispatch's fixed message for the code (brokerFixedMessages) and none of the
+// broker's words. The stand-in replays the broker's own answer, captured from its server
 // (unreadablekeysettest).
 func TestACredentialRouteRelaysTheBrokersRetryAfter(t *testing.T) {
 	t.Parallel()
@@ -421,9 +424,12 @@ func TestACredentialRouteRelaysTheBrokersRetryAfter(t *testing.T) {
 			handler := newCredentialTestHandler(t, rig.server.URL)
 
 			response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/credential-requests?approver=me", nil, "alice")
-			if response.Code != http.StatusServiceUnavailable || response.Header().Get("Retry-After") != row.retryAfter || response.Body.String() != string(outage.Body) {
-				t.Fatalf("the pending list = %d, Retry-After %q, %s; want the broker's 503 with Retry-After %s and its body %s",
-					response.Code, response.Header().Get("Retry-After"), response.Body.String(), row.retryAfter, outage.Body)
+			var answered map[string]any
+			_ = json.Unmarshal(response.Body.Bytes(), &answered)
+			want := map[string]any{"code": apicode.IssuerUnavailable.Name(), "error": brokerFixedMessages[apicode.IssuerUnavailable]}
+			if response.Code != http.StatusServiceUnavailable || response.Header().Get("Retry-After") != row.retryAfter || !maps.Equal(answered, want) {
+				t.Fatalf("the pending list = %d, Retry-After %q, %s; want the broker's 503 with Retry-After %s and %v",
+					response.Code, response.Header().Get("Retry-After"), response.Body.String(), row.retryAfter, want)
 			}
 		})
 	}

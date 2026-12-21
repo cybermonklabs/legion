@@ -283,6 +283,7 @@ var brokerFixedMessages = map[apicode.Code]string{
 	apicode.AccountTokenInvalid:       "the secrets broker refused Dispatch's own ServiceAccount token: it is not valid",
 	apicode.AccountTokenTooLongLived:  "the secrets broker refused Dispatch's own ServiceAccount token: it lives longer than the broker allows",
 	apicode.AccountTokensOff:          "the secrets broker accepts no ServiceAccount token from Dispatch",
+	apicode.IssuerUnavailable:         "the secrets broker could not check Dispatch's own ServiceAccount token, since it could not read the key set of the token's issuer; try again after the Retry-After",
 	apicode.RateLimited:               "the secrets broker is limiting the calls Dispatch makes; try again in a minute",
 	apicode.ApproverAccountInput:      "approver_issuer and approver_subject name one account, so both are given or neither is",
 	apicode.ApproverIsGroup:           "the approver must be a person, not a group",
