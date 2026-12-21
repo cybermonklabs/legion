@@ -2524,8 +2524,10 @@ func wtobTestRunDelta(run wtobTestRun) *identifierRequestEffectDelta {
 // 400 ACTOR_KIND, or its ACTOR_SESSION_MISMATCH text), and B either writes it, its record and its
 // key row held to the run's node and tuples, which are taken out of B's window, or refuses another
 // session with its own text. WB-31: W's router 404 on the attestation routes, and B's attestation,
-// its daemon refusal or its ACTOR_KIND. Each passing cell has controls: another member, fact, maker,
-// text or caller fails, or leaves the case to no entry.
+// its daemon refusal or its ACTOR_KIND. WB-38: B's step record carries repo, pull_request and
+// plan_document null, where W's carries none of them; a named plan document, one absent on B and
+// one on W each fail naming WB-38. Each passing cell has controls:
+// another member, fact, maker, text or caller fails, or leaves the case to no entry.
 func TestIdentifierWToBListV3StepWriters(t *testing.T) {
 	t.Parallel()
 	const (
@@ -2550,11 +2552,20 @@ func TestIdentifierWToBListV3StepWriters(t *testing.T) {
 		r.cred, r.body = credPersonalPerson, `{`+facts+`,"actor":{"kind":"session","id":"ses-a"}}`
 	})
 	record := func(endCommit string) string {
-		return `{"id":"` + runID + `","issue":"` + key + `","task":"default","step":4,"kind":"step","role":"acceptance","type":"","agent":"","session":"",` +
+		return `{"plan_document":null,"id":"` + runID + `","issue":"` + key + `","task":"default","step":4,"kind":"step","role":"acceptance","type":"","agent":"","session":"",` +
 			`"model":"","set_model":"","answers":null,"profile":null,"generation":1,"attempt":1,"started_at":null,"ended_at":"2026-01-02T03:04:05Z",` +
 			`"result":"passed","returned_to":null,"report":null,"rating":null,"rating_reason":null,"experiment":null,"variant":null,` +
 			`"start_commit":null,"end_commit":` + endCommit + `,"fix_check":null,"repo":"acme/widgets","pull_request":12,"write_recipients":` + wtobTestKnownEmpty + `}` + "\n"
 	}
+	// planDocument is record with its plan_document, WB-38's member, written as value, or gone
+	// where value is empty.
+	planDocument := func(record, value string) string {
+		if value == "" {
+			return strings.Replace(record, `"plan_document":null,`, "", 1)
+		}
+		return strings.Replace(record, `"plan_document":null`, `"plan_document":`+value, 1)
+	}
+	const namedPlan = `{"artifact_id":"0b6f1e52-7c3a-4d8e-9f10-2a3b4c5d6e7f","version":2}`
 	attrs := func() map[string]any {
 		return map[string]any{"issue": key, "project": "K7", "task": "default", "step": json.Number("4"), "kind": "step", "role": "acceptance",
 			"generation": json.Number("1"), "result": "passed", "ended_at": "2026-01-02T03:04:05Z", "repo": "acme/widgets", "pull_request": json.Number("12")}
@@ -2604,6 +2615,22 @@ func TestIdentifierWToBListV3StepWriters(t *testing.T) {
 			{"node-made-by-a-session", accepted(acceptance, wRefusal(403, daemonOnly), record("null"), vary, withRun(func(r *wtobTestRun) {
 				r.maker = map[string]any{"kind": "session", "id": "ses-a"}
 			})), wtobShapeRefusedWrite, wtobWB30Answer, wtobTestRefused},
+			{"plan-document-named", accepted(acceptance, wRefusal(403, daemonOnly), planDocument(record("null"), namedPlan), vary, madeRun()), wtobShapeRefusedWrite, wtobWB30Answer, wtobTestFails},
+			{"plan-document-absent", accepted(acceptance, wRefusal(403, daemonOnly), planDocument(record("null"), ""), vary, madeRun()), wtobShapeRefusedWrite, wtobWB30Answer, wtobTestFails},
+		})
+
+		t.Run("plan-document-fails-by-name", func(t *testing.T) {
+			for _, tc := range []struct{ name, body, want string }{
+				{"named", planDocument(record("null"), namedPlan), "WB-38 permits B's step record plan_document null alone"},
+				{"absent", planDocument(record("null"), ""), "WB-38 requires B's step record to carry plan_document"},
+			} {
+				c := accepted(acceptance, wRefusal(403, daemonOnly), tc.body, vary, madeRun())
+				rules := wtobTestBuild(t, c, wtobShapeRefusedWrite, wtobWB30Answer)
+				res := wtobTestCompare(c.W, c.B, rules, compareWToB)
+				if res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.Contains(d, tc.want) }) {
+					t.Fatalf("%s: B's record must fail naming %q: %v", tc.name, tc.want, res.Differences)
+				}
+			}
 		})
 
 		t.Run("takes-out-the-run", func(t *testing.T) {
@@ -2846,6 +2873,8 @@ func TestIdentifierWToBListV3StepWriters(t *testing.T) {
 		})
 		base := `{"id":"` + runID + `","issue":"` + key + `","task":"default","step":1,"kind":"step","role":"plan"`
 		wRecord := base + "}\n"
+		// planned is base with B's plan_document first, null as a write answers it.
+		planned := `{"plan_document":null,` + strings.TrimPrefix(base, "{")
 		nulls := `,"repo":null,"pull_request":null`
 		named := `,"repo":"acme/widgets","pull_request":12`
 		written := func(r wtobTestRequest, wBody, bBody string) identifierWToBCase {
@@ -2857,17 +2886,35 @@ func TestIdentifierWToBListV3StepWriters(t *testing.T) {
 			r.pattern, r.path = "/api/v2/issues/{key}/plans/{id}", "/api/v2/issues/"+key+"/plans/"+runID
 		})
 		wtobTestRunAnswers(t, []wtobTestAnswerCase{
-			{"null-members", written(daemonStep, wRecord, base+nulls+"}\n"), wtobShapeObject, wtobWB38Answer, wtobTestPasses},
-			{"commits", written(daemonStep.with(func(r *wtobTestRequest) { r.pattern, r.path = commitsPattern, stepPath+"/commit-set" }), wRecord, base+nulls+"}\n"), wtobShapeObject, wtobWB38Answer, wtobTestPasses},
-			{"a-named-pull-request", written(daemonStep, wRecord, base+named+"}\n"), wtobShapeObject, wtobWB38Answer, wtobTestFails},
-			{"one-member", written(daemonStep, wRecord, base+`,"repo":null}`+"\n"), wtobShapeObject, wtobWB38Answer, wtobTestFails},
-			{"members-on-w", written(daemonStep, base+nulls+"}\n", base+nulls+"}\n"), wtobShapeObject, wtobWB38Answer, wtobTestFails},
-			{"another-member", written(daemonStep, wRecord, strings.Replace(base, `"plan"`, `"retro"`, 1)+nulls+"}\n"), wtobShapeObject, wtobWB38Answer, wtobTestFails},
-			{"another-route", written(plans, wRecord, base+nulls+"}\n"), wtobShapeObject, wtobWB38Answer, wtobTestNoRule},
+			{"null-members", written(daemonStep, wRecord, planned+nulls+"}\n"), wtobShapeObject, wtobWB38Answer, wtobTestPasses},
+			{"commits", written(daemonStep.with(func(r *wtobTestRequest) { r.pattern, r.path = commitsPattern, stepPath+"/commit-set" }), wRecord, planned+nulls+"}\n"), wtobShapeObject, wtobWB38Answer, wtobTestPasses},
+			{"a-named-pull-request", written(daemonStep, wRecord, planned+named+"}\n"), wtobShapeObject, wtobWB38Answer, wtobTestFails},
+			{"one-member", written(daemonStep, wRecord, planned+`,"repo":null}`+"\n"), wtobShapeObject, wtobWB38Answer, wtobTestFails},
+			{"members-on-w", written(daemonStep, base+nulls+"}\n", planned+nulls+"}\n"), wtobShapeObject, wtobWB38Answer, wtobTestFails},
+			{"another-member", written(daemonStep, wRecord, strings.Replace(planned, `"plan"`, `"retro"`, 1)+nulls+"}\n"), wtobShapeObject, wtobWB38Answer, wtobTestFails},
+			{"another-route", written(plans, wRecord, planned+nulls+"}\n"), wtobShapeObject, wtobWB38Answer, wtobTestNoRule},
+			{"plan-document-named", written(daemonStep, wRecord, planDocument(planned+nulls+"}\n", namedPlan)), wtobShapeObject, wtobWB38Answer, wtobTestFails},
+			{"plan-document-absent-on-b", written(daemonStep, wRecord, base+nulls+"}\n"), wtobShapeObject, wtobWB38Answer, wtobTestFails},
+			{"plan-document-on-w", written(daemonStep, planned+"}\n", planned+nulls+"}\n"), wtobShapeObject, wtobWB38Answer, wtobTestFails},
+		})
+
+		t.Run("plan-document-fails-by-name", func(t *testing.T) {
+			for _, tc := range []struct{ name, wBody, bBody, want string }{
+				{"named", wRecord, planDocument(planned+nulls+"}\n", namedPlan), "WB-38 permits B's step record plan_document null alone"},
+				{"absent-on-b", wRecord, base + nulls + "}\n", "WB-38 requires B's step record to carry plan_document"},
+				{"on-w", planned + "}\n", planned + nulls + "}\n", "WB-38 requires W's step record to lack plan_document"},
+			} {
+				c := written(daemonStep, tc.wBody, tc.bBody)
+				rules := wtobTestBuild(t, c, wtobShapeObject, wtobWB38Answer)
+				res := wtobTestCompare(c.W, c.B, rules, compareWToB)
+				if res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.Contains(d, tc.want) }) {
+					t.Fatalf("%s: the step record must fail naming %q: %v", tc.name, tc.want, res.Differences)
+				}
+			}
 		})
 
 		t.Run("a-named-pull-request-fails-by-name", func(t *testing.T) {
-			c := written(daemonStep, wRecord, base+named+"}\n")
+			c := written(daemonStep, wRecord, planned+named+"}\n")
 			rules := wtobTestBuild(t, c, wtobShapeObject, wtobWB38Answer)
 			res := wtobTestCompare(c.W, c.B, rules, compareWToB)
 			if res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool {
@@ -2886,9 +2933,11 @@ func TestIdentifierWToBListV3StepWriters(t *testing.T) {
 				name, bBody string
 				pass        bool
 			}{
-				{"null-members", base + nulls + "}\n", true},
-				{"a-named-pull-request", base + named + "}\n", false},
-				{"another-member", strings.Replace(base, `"plan"`, `"retro"`, 1) + nulls + "}\n", false},
+				{"null-members", planned + nulls + "}\n", true},
+				{"a-named-pull-request", planned + named + "}\n", false},
+				{"another-member", strings.Replace(planned, `"plan"`, `"retro"`, 1) + nulls + "}\n", false},
+				{"plan-document-absent", base + nulls + "}\n", false},
+				{"plan-document-named", planDocument(planned+nulls+"}\n", namedPlan), false},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					c := written(keyed, wRecord, tc.bBody)
