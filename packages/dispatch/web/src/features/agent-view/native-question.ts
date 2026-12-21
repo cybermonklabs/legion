@@ -1,8 +1,5 @@
-import {
-  AGENT_STREAM_LIMITS,
-  type AgentStreamQuestion,
-  type AgentStreamToolCallView,
-} from "@legion/contracts";
+import { AGENT_STREAM_LIMITS } from "@legion/contracts/agent-stream";
+import type { AgentStreamQuestion, AgentStreamToolCallView } from "@legion/contracts/agent-stream-tools";
 
 const NON_ANSWER_INPUTS: Record<string, true> = {
   button: true,

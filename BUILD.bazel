@@ -295,6 +295,12 @@ exports_files(
     ],
 )
 
+# keep
+exports_files(
+    [".github/workflows/e2e.yaml"],
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
 # The configuration //packages/envoy:squawk_migrations reads.
 # keep
 exports_files(
@@ -631,7 +637,6 @@ filegroup(
         "//bazel/bun:all_files",
         "//bazel/deb:all_files",
         "//bazel/go:all_files",
-        "//bazel/go/testdata/narrow:all_files",
         "//bazel/go/testdata/wrapped:all_files",
         "//bazel/images:all_files",
         "//bazel/nats:all_files",
@@ -832,6 +837,7 @@ filegroup(
         "//packages/envoy/cmd/dispatch:all_files",
         "//packages/envoy/cmd/dispatch-freeze-test:all_files",
         "//packages/envoy/cmd/dispatch-grant:all_files",
+        "//packages/envoy/cmd/dispatch-migrate:all_files",
         "//packages/envoy/cmd/dispatch-modules:all_files",
         "//packages/envoy/cmd/dispatch-readme-guard:all_files",
         "//packages/envoy/cmd/dispatch-route-adopt:all_files",
@@ -847,6 +853,7 @@ filegroup(
         "//packages/envoy/cmd/natsprobe:all_files",
         "//packages/envoy/cmd/natstail:all_files",
         "//packages/envoy/cmd/spec-check:all_files",
+        "//packages/envoy/commitid:all_files",
         "//packages/envoy/consumernames:all_files",
         "//packages/envoy/consumernames/pgstore:all_files",
         "//packages/envoy/deploy/scripts:all_files",

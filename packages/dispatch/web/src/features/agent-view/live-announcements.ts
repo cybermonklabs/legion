@@ -1,10 +1,10 @@
-import {
-  type AgentStreamPlan,
-  type AgentStreamSubagent,
-  type AgentStreamSubagentState,
-  type AgentStreamTurnFrame,
-  agentStreamSubagentEnded,
+import type {
+  AgentStreamPlan,
+  AgentStreamSubagent,
+  AgentStreamSubagentState,
+  AgentStreamTurnFrame,
 } from "@legion/contracts";
+import { agentStreamSubagentEnded } from "@legion/contracts/agent-stream-tools";
 import { useEffect, useRef, useState } from "react";
 
 import { currentPlanEntry } from "./plan-subagents";

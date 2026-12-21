@@ -1,11 +1,11 @@
-import {
-  type AgentStreamPlan,
-  type AgentStreamPlanEntry,
-  type AgentStreamPlanStatus,
-  type AgentStreamSubagent,
-  type AgentStreamSubagentState,
-  agentStreamSubagentEnded,
+import type {
+  AgentStreamPlan,
+  AgentStreamPlanEntry,
+  AgentStreamPlanStatus,
+  AgentStreamSubagent,
+  AgentStreamSubagentState,
 } from "@legion/contracts";
+import { agentStreamSubagentEnded } from "@legion/contracts/agent-stream-tools";
 
 import type { AgentStreamSubagentsFrame } from "./conversation";
 
