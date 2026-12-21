@@ -1246,6 +1246,77 @@ func TestChildrenInheritASharedWorkspace(t *testing.T) {
 	}
 }
 
+func TestChildWorkspaceConflictIsARefusal(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{lease: 2 * time.Second})
+	r.agent("lead", "You lead.")
+	r.agent("worker", "You work.")
+	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+		if len(req.results()) == 0 {
+			return calls(toolCall{"child", "task", `{"agent":"worker","task":"inspect the workspace"}`}), nil
+		}
+		return say("continued after the refusal"), nil
+	}
+	parent := r.session(sessionlog.SessionSpec{Agent: "lead", Tools: []string{"task"}, Depth: 1, Workspace: r.ws})
+
+	// Pause StartChild before Create, while the running task still has the old workspace.
+	loading, moved := make(chan struct{}), make(chan struct{})
+	var pause sync.Once
+	r.start("driver", func(c *Config) {
+		load := c.Agents
+		c.Agents = func(name string) ([]byte, error) {
+			if name == "worker" {
+				pause.Do(func() {
+					close(loading)
+					select {
+					case <-moved:
+					case <-t.Context().Done():
+					}
+				})
+			}
+			return load(name)
+		}
+	})
+	r.send(parent, "task", "start a child")
+	testwait.Receive(t, "the child definition load to start", loading)
+	start := r.await(parent, "the task call to start", kind(event.KindToolStarted))
+	ctx := testwait.Context(t)
+	change := mustEvent(t, event.KindWorkspaceSet, event.AuthorGateway, event.WorkspaceSet{
+		DeliveryID: "move-parent", Reason: event.WorkspacePause,
+		Workspace: &event.WorkspaceRef{ExecutorID: r.ws.ExecutorID, Dir: t.TempDir()},
+	})
+	if _, _, err := r.log.AppendInput(ctx, parent, testOwner, change, sessionlog.AppendOpts{}); err != nil {
+		t.Fatalf("move the parent's workspace: %v", err)
+	}
+	other, err := r.log.Create(ctx, event.Person("other@example.com"), sessionlog.SessionSpec{Agent: "lead", Workspace: r.ws})
+	if err != nil {
+		t.Fatalf("claim the old workspace as another owner: %v", err)
+	}
+	close(moved)
+
+	want := "is in use by session " + other.String() + " of another owner"
+	answer := r.await(parent, "the task call's result", kind(event.KindToolResult))
+	result := decode[event.ToolResult](t, answer)
+	if result.Status != event.StatusError || !result.Result.IsError || len(result.Result.Content) != 1 ||
+		!strings.Contains(result.Result.Content[0].Text, want) {
+		t.Fatalf("the task answered %+v, want an error containing %q", result, want)
+	}
+	end := r.await(parent, "the parent's turn to end after the refusal", turnEnded(1))
+	if code := decode[event.TurnEnded](t, end).Code; code != event.CodeDone || answer.Epoch != start.Epoch || end.Epoch != start.Epoch {
+		t.Fatalf("the parent ended %s under epochs %d, %d, %d; want done without losing the lease", code, start.Epoch, answer.Epoch, end.Epoch)
+	}
+	requests := r.model.seen()
+	if len(requests) != 2 {
+		t.Fatalf("the model received %d requests, want one before and one after the refusal", len(requests))
+	}
+	if results := requests[1].results(); len(results) != 1 || !results[0].isError || !strings.Contains(results[0].text, want) {
+		t.Fatalf("the model received results %+v, want the workspace refusal %q", results, want)
+	}
+	if children, err := r.log.Children(ctx, parent); err != nil || len(children) != 0 {
+		t.Fatalf("the refused task created children %v (%v), want none", children, err)
+	}
+}
+
 func onlyChild(t *testing.T, r *rig, parent uuid.UUID) uuid.UUID {
 	t.Helper()
 	children, err := r.log.Children(testwait.Context(t), parent)
