@@ -48,12 +48,10 @@
 # The design-step sweep looks for the word decisions in double quotes in the contracts, web app
 # and end-to-end tests. It allows uses that name the live Decisions view or that read legacy
 # values, but rejects callers that send the retired design step or ask for the retired document.
-# An allowed query key, call or list must not hide another use of the quoted word on the same line.
 # A bare member in a list or union can be admitted only in the declaration that gives it meaning.
-# The planted controls use the same search and admission as the checkout. They catch admissions
-# that accidentally accept a whole file, accept a step list beside an allowed use, or accept a
-# quoted word outside the declaration that gives it meaning. A copy of event-refresh.ts also
-# checks that the legitimate query keys remain admitted. The script then checks the daemon's
+# The planted controls use the same search and admission as the checkout. A copy of
+# event-refresh.ts also checks that the legitimate query keys remain admitted.
+# The script then checks the daemon's
 # contract, which narrows now: legionDesignStep in packages/contracts/src/legion-api.ts (through
 # the two schemas that export it, LegionGateRegisterRequest's step and
 # LegionControllerSecretResponse's designGateSteps, which bun parses) and the `register_gate` step
