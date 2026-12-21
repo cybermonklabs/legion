@@ -346,6 +346,48 @@ func TestAFreshRestartThatNarrowsTheFilterReportsWhatItPassesOver(t *testing.T) 
 	}
 }
 
+// A fresh restart that replaces a consumer whose delivered message awaits an acknowledgement
+// reports Redeliver, as the fixed mode's recreate does (RestartAtFloor), since the replacement
+// delivers that message again; it then does. A fresh mode that dropped this evidence would answer
+// Redeliver unset, and the listener would count the recreation under other.
+func TestAFreshReplaceOfAConsumerWithAMessageAwaitingAnAckReportsTheRedelivery(t *testing.T) {
+	t.Parallel()
+	owner, consumers, _ := freshSessionConsumersOnStream(t)
+	ctx := testwait.Context(t)
+	const session = "ses_fresh_replace_redeliver"
+	agent := contracts.LegacyAgentSubject(session)
+	filters := []string{agent}
+	held := publishStored(t, owner, agent, "held")
+	var created SessionConsumerStart
+	if err := madeAgainOnceBack(ctx, func() (err error) {
+		created, err = consumers.Ensure(ctx, session, filters, 0)
+		return err
+	}); err != nil || !created.Created {
+		t.Fatalf("Ensure = %+v, %v; want the session's consumer created", created, err)
+	}
+	pull := pullSessionNamed(t, consumers, session, created.Name)
+	if msg := next(t, pull); msg.StreamSeq != held {
+		t.Fatalf("the session's consumer delivered %d, want %d", msg.StreamSeq, held)
+	}
+	pull.Stop()
+	waitForAckPending(t, consumers, session, 1)
+
+	var restarted SessionConsumerStart
+	if err := madeAgainOnceBack(ctx, func() (err error) {
+		restarted, err = consumers.RestartAtFloor(ctx, session, filters)
+		return err
+	}); err != nil {
+		t.Fatalf("restart at floor: %v", err)
+	}
+	if !restarted.Created || restarted.Name == created.Name || restarted.StartSeq != held || !restarted.Redeliver {
+		t.Fatalf("the fresh replace with a message awaiting an ack = %+v, want a fresh name in place of %s created at %d and reported as a redelivery", restarted, created.Name, held)
+	}
+	again := pullSessionNamed(t, consumers, session, restarted.Name)
+	if msg := next(t, again); msg.StreamSeq != held {
+		t.Fatalf("the replacement %s first delivered %d, want the unacknowledged %d again", restarted.Name, msg.StreamSeq, held)
+	}
+}
+
 // pullSessionNamed starts a pull of sessionID's consumer name, stopped when the test ends. A pull
 // started while the session consumers' client reads its connection down sends nothing and answers
 // the loss at once (Pull), which a loaded runner can read for a connection that is up

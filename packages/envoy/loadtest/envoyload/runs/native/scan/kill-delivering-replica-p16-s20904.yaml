@@ -6,6 +6,7 @@ native:
   layout: scan
   partitions: 16
   stopped_replicas: 0
+  deciding: true
 builds:
   - program: fanoutproto
     commit: benchmark
@@ -17,6 +18,7 @@ phases:
     scale: "1"
     ramp: 2m
     duration: 15m
+    decision_trace: off
     events:
       - event: kill_delivering_replica
         at: 9m

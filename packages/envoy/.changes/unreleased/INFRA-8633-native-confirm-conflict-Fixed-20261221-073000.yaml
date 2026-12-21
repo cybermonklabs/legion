@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  A native load run's session registration no longer fails when another writer confirms the same
+  registration first. The run's replicated context-records bucket refuses the harness's own
+  confirmation with error 10071, or with 10164 while the other writer's update is still being
+  applied; nats.go answers both as `ErrKeyRevisionMismatch`, and only 10071 as `ErrKeyExists`. On
+  either, the harness now waits until the head's revision is past its own, reads it back, and keeps
+  the registration where the head holds the same registration, change, cut and stream. A head that
+  holds another registration still fails the step, and the error names the head's key, revision and
+  registration.
+time: 2026-12-21T07:30:00Z
+custom:
+    Issue: INFRA-8633

@@ -150,13 +150,13 @@ type ContextBucket struct {
 	Share    float64 `yaml:"share" json:"share"`
 }
 
-// NativeInputs are the settings of fan-out a native run takes from the reading its version is
-// built from (profiles_native.go), each with no default: the context cap, the replicas, and the
-// hard byte limit of each stream the run writes.
+// NativeInputs are the settings a native run takes from the reading its version is built from
+// (profiles_native.go), each with no default: fan-out's context cap and replicas, and the byte
+// limit of each stream fan-out writes on the run's hub.
 type NativeInputs struct {
-	ContextCap      *NativeInput               `yaml:"context_cap,omitempty" json:"context_cap,omitempty"`
-	Replicas        *NativeInput               `yaml:"replicas,omitempty" json:"replicas,omitempty"`
-	ReservedStreams map[string]*ReservedStream `yaml:"reserved_streams,omitempty" json:"reserved_streams,omitempty"`
+	ContextCap   *NativeInput            `yaml:"context_cap,omitempty" json:"context_cap,omitempty"`
+	Replicas     *NativeInput            `yaml:"replicas,omitempty" json:"replicas,omitempty"`
+	StreamLimits map[string]*NativeInput `yaml:"stream_limits,omitempty" json:"stream_limits,omitempty"`
 }
 
 // NativeInput is one input as its reading states it: the value as written, its source and its
@@ -165,11 +165,6 @@ type NativeInput struct {
 	Value   string `yaml:"value" json:"value"`
 	Source  string `yaml:"source" json:"source"`
 	Capture string `yaml:"capture" json:"capture"`
-}
-
-// ReservedStream is one stream's hard byte limit M, which the run's hub sets as its MaxBytes.
-type ReservedStream struct {
-	HardLimit *NativeInput `yaml:"hard_limit,omitempty" json:"hard_limit,omitempty"`
 }
 
 // The native path's axes, which only a native run requires.

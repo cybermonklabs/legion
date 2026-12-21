@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  A native run file's phase takes `decision_trace: on|off`, on where the file leaves it out. Each
+  fanoutproto replica starts with the trace of the phase it starts in (`ENVOY_FANOUT_DECISION_TRACE`,
+  which a build may no longer set), and at the start of each later phase the driver switches every
+  running replica to that phase's state through its supervisor's new `trace-on` and `trace-off`
+  (SIGUSR1 and SIGUSR2). The generated native run files turn the trace off in every load, stress
+  profile and fault phase and keep it on in the full-store phase. Each native step's record gives
+  `decision_trace`: the state its phase intended and the one the replicas' own "fan-out decision
+  trace" lines show (`on`, `off` or `unknown`).
+time: 2026-12-21T06:30:00Z
+custom:
+    Issue: INFRA-8633

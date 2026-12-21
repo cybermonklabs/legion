@@ -44,8 +44,8 @@ func (s NativeSetup) Validate() error {
 	return nil
 }
 
-// NativeStreamLimits are M, the hard byte limits the run's hub sets on the two reserved streams,
-// from which each soft limit S is computed.
+// NativeStreamLimits are the byte limits the run's hub sets, with discard new, on the two streams
+// fan-out writes.
 type NativeStreamLimits struct {
 	Mailboxes, Notifications int64
 }
@@ -60,7 +60,7 @@ func ApplyNativeSetup(ctx context.Context, connection NativeStoreConnections, se
 		return nil, err
 	}
 	if limits.Mailboxes <= 0 || limits.Notifications <= 0 {
-		return nil, fmt.Errorf("native setup: the reserved streams' hard byte limits %+v must each be above 0", limits)
+		return nil, fmt.Errorf("native setup: the streams' byte limits %+v must each be above 0", limits)
 	}
 	if connection == nil {
 		return nil, errors.New("native setup: no store-account connections")
@@ -82,14 +82,7 @@ func ApplyNativeSetup(ctx context.Context, connection NativeStoreConnections, se
 	if err != nil {
 		return nil, err
 	}
-	notifications := topology.Store{Stream: &nats.StreamConfig{
-		Name:      bus.Stream,
-		Subjects:  nativeaccounts.NotificationsSubjects(),
-		Retention: nats.LimitsPolicy, MaxAge: contracts.DeliveryDuplicateWindow,
-		Duplicates: contracts.DeliveryDuplicateWindow, Discard: nats.DiscardNew,
-		DenyDelete: true, DenyPurge: true,
-		Storage: nats.FileStorage, Replicas: 3, MaxBytes: limits.Notifications, Metadata: map[string]string{bus.StreamIDMetadataKey: identity},
-	}}
+	notifications := topology.Store{Stream: new(nativeNotificationsConfig(limits, identity))}
 	control := topology.ControlFixedSettings()
 	control.Stream.Metadata = map[string]string{bus.StreamIDMetadataKey: controlIdentity}
 	mailboxes := topology.MailboxFixedSettings()
@@ -166,6 +159,24 @@ func ApplyNativeSetup(ctx context.Context, connection NativeStoreConnections, se
 		return changes, err
 	}
 	return changes, nil
+}
+
+// nativeNotificationsConfig is ENVOY_NOTIFICATIONS as the run provisions it, of identity: the
+// subjects of the provisioning table's row and the harness's own lane notifications.load.>, kept
+// for the delivery duplicate window, discarding new writes at its byte limit, and refusing every
+// delete and purge of a message and every message TTL, so that no writer, fan-out among them,
+// removes a source a reader still owes. The harness's lane, which the listener run's stream also
+// carries, holds the family no row names (nativeUnroutedSubject) and the recovery probes, and
+// fan-out classifies none of it, so copies it nowhere.
+func nativeNotificationsConfig(limits NativeStreamLimits, identity string) nats.StreamConfig {
+	return nats.StreamConfig{
+		Name:      bus.Stream,
+		Subjects:  append(nativeaccounts.NotificationsSubjects(), "notifications.load.>"),
+		Retention: nats.LimitsPolicy, MaxAge: contracts.DeliveryDuplicateWindow,
+		Duplicates: contracts.DeliveryDuplicateWindow, Discard: nats.DiscardNew,
+		Storage: nats.FileStorage, Replicas: 3, MaxBytes: limits.Notifications, Metadata: map[string]string{bus.StreamIDMetadataKey: identity},
+		DenyDelete: true, DenyPurge: true, AllowMsgTTL: false,
+	}
 }
 
 // nativeAPI asks the raw JetStream API, whose source configuration includes fields nats.go cannot

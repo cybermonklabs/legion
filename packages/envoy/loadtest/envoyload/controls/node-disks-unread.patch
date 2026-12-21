@@ -1,0 +1,15 @@
+Control node-disks-unread of the launcher's admission record: the launcher keeps none of the node's
+disks, so no NATS store names the disk that backs it.
+It must fail TestTheLauncherRecordsTheNodesPodsAndDisks:
+  go -C packages/envoy test -count=1 -run '^TestTheLauncherRecordsTheNodesPodsAndDisks$' ./loadtest/envoyload/
+
+--- a/packages/envoy/loadtest/envoyload/launch.go
++++ b/packages/envoy/loadtest/envoyload/launch.go
+@@ -161,7 +161,6 @@
+ 		if nodeErr != nil {
+ 			errs = append(errs, fmt.Errorf("envoy-job launch: %s's node: %w", job.name, nodeErr))
+ 		} else {
+-			job.admission.NodeDisks = nodeDisks(node)
+ 			if err := job.admission.timingMachineErr(); err != nil {
+ 				errs = append(errs, fmt.Errorf("envoy-job launch: %w", err))
+ 			}

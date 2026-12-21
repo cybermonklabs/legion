@@ -2,12 +2,19 @@ package envoyload
 
 import (
 	"bufio"
+	"fmt"
 	"io"
+	"maps"
 	"net"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	natsserver "github.com/nats-io/nats-server/v2/server"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // delayProxyTestServer accepts one connection on a loopback port and hands it to serve.
@@ -98,10 +105,99 @@ func TestTheDelayProxyAddsItsRoundTripAndKeepsOrder(t *testing.T) {
 	}
 }
 
-// While it records, the delay proxy keeps each publish fan-out sends through it, PUB or HPUB, with
+// A route through the delay proxy runs at the round trip the proxy is set to, as nats-server
+// measures it with its route pings. Two servers whose routes cross a proxy set to production's
+// lowest link reading, 0.505 ms, read every round trip at least that; and the median of the least
+// each of their routes read is at most 0.15 ms above a twin pair's, whose routes cross a proxy
+// set to nothing, plus 0.505 ms. The twin carries what the pod's own loopback and the relay cost,
+// which under gVisor is above 0.15 ms by itself; a quarter millisecond held on Go's timer, which
+// wakes on whole milliseconds, put the median a millisecond or more above it.
+func TestARouteThroughTheDelayProxyRunsAtItsSetRoundTrip(t *testing.T) {
+	t.Parallel()
+	const roundTrip, above = 505 * time.Microsecond, 150 * time.Microsecond
+	twin, delayed := delayProxyRouteLeast(t, "twin", 0), delayProxyRouteLeast(t, "delayed", roundTrip)
+	twinMedian, delayedMedian := medianDuration(twin), medianDuration(delayed)
+	if delayedMedian > twinMedian+roundTrip+above {
+		t.Errorf("the routes through the proxy at %s read %v at the least, median %s; want at most %s above the twin's %s (%v) plus %s",
+			roundTrip, delayed, delayedMedian, above, twinMedian, twin, roundTrip)
+	}
+}
+
+// delayProxyRouteLeast starts two in-process servers named for pair, the second routing to the
+// first through a route delay proxy of roundTrip, and answers the least round trip each route of
+// either server read in its first ten distinct readings, a route pinging every 20 ms. A reading
+// below roundTrip fails t.
+func delayProxyRouteLeast(t *testing.T, pair string, roundTrip time.Duration) []time.Duration {
+	t.Helper()
+	const readings = 10
+	start := func(name string, routes []*url.URL) *natsserver.Server {
+		t.Helper()
+		srv, err := natsserver.NewServer(&natsserver.Options{ServerName: name, Host: "127.0.0.1", Port: natsserver.RANDOM_PORT, NoSigs: true, NoLog: true,
+			Cluster: natsserver.ClusterOpts{Name: pair, Host: "127.0.0.1", Port: natsserver.RANDOM_PORT, NoAdvertise: true, PingInterval: 20 * time.Millisecond},
+			Routes:  routes})
+		if err != nil {
+			t.Fatal(err)
+		}
+		go srv.Start()
+		t.Cleanup(srv.Shutdown)
+		if !srv.ReadyForConnections(10 * time.Second) {
+			t.Fatalf("server %s did not start", name)
+		}
+		return srv
+	}
+	b := start(pair+"-b", nil)
+	proxy, err := startRouteDelayProxy("127.0.0.1:0", b.ClusterAddr().String(), roundTrip)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = proxy.Close() })
+	a := start(pair+"-a", []*url.URL{{Scheme: "nats", Host: proxy.Addr()}})
+
+	type route struct {
+		server string
+		rid    uint64
+	}
+	last, read, least := map[route]string{}, map[route]int{}, map[route]time.Duration{}
+	testwait.Eventually(t, fmt.Sprintf("each route of %s to read %d round trips", pair, readings), func() bool {
+		enough := true
+		for _, srv := range []*natsserver.Server{a, b} {
+			routez, err := srv.Routez(&natsserver.RoutezOptions{})
+			if err != nil || len(routez.Routes) == 0 {
+				return false
+			}
+			for _, r := range routez.Routes {
+				key := route{srv.Name(), r.Rid}
+				if rtt, err := time.ParseDuration(r.RTT); err == nil && rtt > 0 && r.RTT != last[key] && read[key] < readings {
+					last[key], read[key] = r.RTT, read[key]+1
+					if rtt < roundTrip {
+						t.Errorf("%s's route %d read a round trip of %s, below the proxy's %s", key.server, key.rid, rtt, roundTrip)
+					}
+					if l, ok := least[key]; !ok || rtt < l {
+						least[key] = rtt
+					}
+				}
+				enough = enough && read[key] >= readings
+			}
+		}
+		return enough
+	})
+	return slices.Collect(maps.Values(least))
+}
+
+// medianDuration is the median of ds, the lower middle one of an even count.
+func medianDuration(ds []time.Duration) time.Duration {
+	sorted := slices.Sorted(slices.Values(ds))
+	return sorted[(len(sorted)-1)/2]
+}
+
+// Once it records, the delay proxy keeps each publish fan-out sends through it, PUB or HPUB, with
 // its subject and the time it read it, and the time it read the server's message to the publish's
-// reply subject where one came, however the protocol's lines and payloads split across reads; a
-// publish with no reply keeps no reply time, and nothing before Record or after Take is kept.
+// reply subject where one came, with that message's header status where it has one, as a direct
+// get of a missing key answers 404; and of a message delete, PUB or HPUB, the sequence its body
+// names; however the protocol's lines, headers and payloads split across reads; a publish with no
+// reply keeps no reply time, and nothing before Record is kept. Take hands the requests over and
+// the proxy goes on recording; it holds back a request still awaiting its answer, and every later
+// one, until the answer comes or the wait passes, unless asked for all.
 func TestTheDelayProxyRecordsEachRequestAndItsReply(t *testing.T) {
 	t.Parallel()
 	answered := make(chan struct{})
@@ -124,6 +220,12 @@ func TestTheDelayProxyRecordsEachRequestAndItsReply(t *testing.T) {
 				_, _ = io.WriteString(conn, "MSG _INBOX.fan")
 				time.Sleep(10 * time.Millisecond)
 				_, _ = io.WriteString(conn, ".2 9 8\r\n{\"ok\":1}\r\n")
+			case strings.HasPrefix(line, "PUB $JS.API.DIRECT.GET.KV_envoy_fanout_liveness.$KV.envoy_fanout_liveness.0 "):
+				_, _ = lines.ReadString('\n')
+				// A missing key's answer, its header split mid-status.
+				_, _ = io.WriteString(conn, "HMSG _INBOX.fan.3 9 34 34\r\nNATS/1.0 4")
+				time.Sleep(10 * time.Millisecond)
+				_, _ = io.WriteString(conn, "04 Message Not Found\r\n\r\n\r\n")
 			case strings.HasPrefix(line, "PUB done"):
 				_, _ = lines.ReadString('\n')
 				close(answered)
@@ -169,26 +271,51 @@ func TestTheDelayProxyRecordsEachRequestAndItsReply(t *testing.T) {
 		t.Fatalf("the second answer is %q, %v", line, err)
 	}
 	_, _ = replies.ReadString('\n')
-	requests := proxy.Take()
+	deleteBody := `{"seq":42,"no_erase":true}`
+	write(fmt.Sprintf("PUB $JS.API.STREAM.MSG.DELETE.ENVOY_MAILBOXES %d\r\n%s", len(deleteBody), deleteBody[:9]), deleteBody[9:]+"\r\n")
+	write("PUB $JS.API.DIRECT.GET.KV_envoy_fanout_liveness.$KV.envoy_fanout_liveness.0 _INBOX.fan.3 0\r\n\r\n")
+	if line, err := replies.ReadString('\n'); err != nil || line != "HMSG _INBOX.fan.3 9 34 34\r\n" {
+		t.Fatalf("the third answer is %q, %v", line, err)
+	}
+	for range 3 {
+		_, _ = replies.ReadString('\n')
+	}
+	write("PUB $JS.API.CONSUMER.INFO.ENVOY_MAILBOXES.unanswered _INBOX.fan.4 0\r\n\r\n")
+	time.Sleep(50 * time.Millisecond)
+	held := proxy.Take(false)
 	write("PUB done 0\r\n\r\n")
 	<-answered
-	if more := proxy.Take(); len(more) != 0 {
-		t.Errorf("after Take the proxy kept %+v", more)
+	time.Sleep(50 * time.Millisecond)
+	rest := proxy.Take(true)
+	subjectsOf := func(requests []ProxyRequest) []string {
+		var subjects []string
+		for _, r := range requests {
+			subjects = append(subjects, r.Subject)
+		}
+		return subjects
 	}
-	var subjects []string
+	if got, want := subjectsOf(held), []string{"$JS.API.STREAM.INFO.ENVOY_MAILBOXES"}; !slices.Equal(got, want) {
+		t.Errorf("a Take while notifications.mailbox.s1 awaits its answer handed over %v, want what precedes it %v", got, want)
+	}
+	requests := append(held, rest...)
 	for _, r := range requests {
-		subjects = append(subjects, r.Subject)
 		if r.ReadAt.Before(start) {
 			t.Errorf("%s was read at %s, before the recording began at %s", r.Subject, r.ReadAt, start)
 		}
 	}
-	if want := []string{"$JS.API.STREAM.INFO.ENVOY_MAILBOXES", "notifications.mailbox.s1", "$JS.API.STREAM.MSG.DELETE.ENVOY_MAILBOXES"}; !slices.Equal(subjects, want) {
-		t.Fatalf("the proxy recorded %v, want %v", subjects, want)
+	deletes := "$JS.API.STREAM.MSG.DELETE.ENVOY_MAILBOXES"
+	if got, want := subjectsOf(requests), []string{"$JS.API.STREAM.INFO.ENVOY_MAILBOXES", "notifications.mailbox.s1", deletes, deletes,
+		"$JS.API.DIRECT.GET.KV_envoy_fanout_liveness.$KV.envoy_fanout_liveness.0", "$JS.API.CONSUMER.INFO.ENVOY_MAILBOXES.unanswered", "done"}; !slices.Equal(got, want) {
+		t.Fatalf("the proxy recorded %v across its two Takes, want %v", got, want)
 	}
-	for i, wantReply := range []bool{true, false, true} {
+	for i, want := range []struct {
+		reply  bool
+		status string
+		seq    uint64
+	}{{true, "", 0}, {false, "", 0}, {true, "", 7}, {false, "", 42}, {true, "404", 0}} {
 		r := requests[i]
-		if (r.ReplyAt != nil) != wantReply || (r.ReplyAt != nil && r.ReplyAt.Before(r.ReadAt)) {
-			t.Errorf("%s: reply at %v after read at %s, want a reply %t", r.Subject, r.ReplyAt, r.ReadAt, wantReply)
+		if (r.ReplyAt != nil) != want.reply || (r.ReplyAt != nil && r.ReplyAt.Before(r.ReadAt)) || r.ReplyStatus != want.status || r.Seq != want.seq {
+			t.Errorf("%s: reply at %v after read at %s with status %q, sequence %d; want a reply %t with status %q, sequence %d", r.Subject, r.ReplyAt, r.ReadAt, r.ReplyStatus, r.Seq, want.reply, want.status, want.seq)
 		}
 	}
 	if !requests[0].ReadAt.Before(requests[2].ReadAt) {

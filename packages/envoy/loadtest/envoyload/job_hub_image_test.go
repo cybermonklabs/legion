@@ -9,7 +9,7 @@ import (
 
 // A native run's NATS servers run the clustered hub's next image, the one Envoy's tests run, by
 // default: with no -nats-image and no -nats-version the render stages testnats.HubImage and its
-// version as the nats-server build's, and each NATS Job fetches that image's server.
+// version as the nats-server build's, which the driver fetches for each NATS container of its pod.
 func TestANativeRunsNATSImageDefaultsToTheHubImage(t *testing.T) {
 	t.Parallel()
 	if benchmarkNATSImage != testnats.HubImage {
@@ -37,12 +37,6 @@ func TestANativeRunsNATSImageDefaultsToTheHubImage(t *testing.T) {
 	for _, b := range eff.Builds {
 		if b.Program == programNATSServer && b.Digest != testnats.HubImage {
 			t.Errorf("the nats-server build is %+v, want testnats.HubImage", b)
-		}
-	}
-	for _, nats := range jobs[1:] {
-		container := yamlAt(t, nats, "spec", "template", "spec", "containers", 0).(map[string]any)
-		if env := containerEnv(container); env["NATS_IMAGE"] != testnats.HubImage || env["NATS_VERSION"] != "2.15.4" {
-			t.Errorf("%v fetches %v at version %v, want testnats.HubImage at 2.15.4", container["name"], env["NATS_IMAGE"], env["NATS_VERSION"])
 		}
 	}
 }

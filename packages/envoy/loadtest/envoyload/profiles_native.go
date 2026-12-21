@@ -41,12 +41,12 @@ func nativeRoutedFamily(family string) bool {
 }
 
 // NativeSettings are a version's native inputs as the run applies them: fan-out's context cap and
-// replica count, and M of each stream on the run's hub.
+// replica count, and the byte limit of each stream fan-out writes, which the run's hub sets.
 type NativeSettings struct {
-	ContextCap             int
-	Replicas               int
-	MailboxesHardLimit     int64
-	NotificationsHardLimit int64
+	ContextCap            int
+	Replicas              int
+	MailboxesMaxBytes     int64
+	NotificationsMaxBytes int64
 }
 
 // RequireMeasuredNative is the native inputs of version, the version a native run reads, once it
@@ -55,7 +55,7 @@ type NativeSettings struct {
 // lacks; a family histogram for a family bus.SubjectFamily does not name, a stored family a routed
 // class carries with no histogram, and a family fan-out copies nowhere whose histogram names a
 // recipient; and each of native_inputs that is missing, has no source or capture, or is not a
-// value fan-out's settings table takes. It never puts a value in place of a missing one.
+// value the run can apply. It never puts a value in place of a missing one.
 func RequireMeasuredNative(version ProfileVersion) (NativeSettings, error) {
 	var errs []error
 	refuse := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
@@ -107,8 +107,20 @@ func RequireMeasuredNative(version ProfileVersion) (NativeSettings, error) {
 	return settings, nil
 }
 
+// readNativeInput is input's value, refusing by name an input that is missing or that names no
+// source or capture.
+func readNativeInput(name string, input *NativeInput) (string, error) {
+	if input == nil || strings.TrimSpace(input.Value) == "" {
+		return "", fmt.Errorf("%s is missing: no default stands in for a declared input", name)
+	}
+	if strings.TrimSpace(input.Source) == "" || strings.TrimSpace(input.Capture) == "" {
+		return "", fmt.Errorf("%s needs its source and its capture", name)
+	}
+	return strings.TrimSpace(input.Value), nil
+}
+
 // nativeSettings reads inputs, refusing by name each that is missing, unsourced or not such a
-// value.
+// value, and a stream limit of a stream the run does not write.
 func nativeSettings(inputs *NativeInputs) (NativeSettings, error) {
 	if inputs == nil {
 		inputs = &NativeInputs{}
@@ -135,31 +147,25 @@ func nativeSettings(inputs *NativeInputs) (NativeSettings, error) {
 			return nil
 		}
 	}
+	byteLimit := func(into *int64) func(string) error {
+		return func(raw string) error {
+			n, err := strconv.ParseInt(raw, 10, 64)
+			if err != nil || n < 1 || strings.ContainsAny(raw, "+-") {
+				return errors.New("want a whole number of bytes above 0")
+			}
+			*into = n
+			return nil
+		}
+	}
 	read("context_cap", inputs.ContextCap, whole(&s.ContextCap, 1, native.SessionContextsMaxIDs))
 	read("replicas", inputs.Replicas, whole(&s.Replicas, 1, math.MaxInt32))
-	for _, stream := range slices.Sorted(maps.Keys(inputs.ReservedStreams)) {
+	read("stream_limits."+native.MailboxStream, inputs.StreamLimits[native.MailboxStream], byteLimit(&s.MailboxesMaxBytes))
+	read("stream_limits."+bus.Stream, inputs.StreamLimits[bus.Stream], byteLimit(&s.NotificationsMaxBytes))
+	for _, stream := range slices.Sorted(maps.Keys(inputs.StreamLimits)) {
 		if stream != native.MailboxStream && stream != bus.Stream {
-			errs = append(errs, fmt.Errorf("native_inputs.reserved_streams.%s: the run writes no such reserved stream", stream))
+			errs = append(errs, fmt.Errorf("native_inputs.stream_limits.%s: the run writes no such stream", stream))
 		}
 	}
-	hardLimit := func(stream string, into *int64) {
-		name := "reserved_streams." + stream
-		input := inputs.ReservedStreams[stream]
-		if input == nil {
-			errs = append(errs, fmt.Errorf("native_inputs.%s is missing: its hard_limit is a declared input", name))
-			return
-		}
-		read(name+".hard_limit", input.HardLimit, func(raw string) error {
-			n, err := strconv.ParseUint(raw, 10, 63)
-			if err != nil || n < 1 {
-				return fmt.Errorf("want a whole number from 1 to %d", int64(math.MaxInt64))
-			}
-			*into = int64(n)
-			return nil
-		})
-	}
-	hardLimit(native.MailboxStream, &s.MailboxesHardLimit)
-	hardLimit(bus.Stream, &s.NotificationsHardLimit)
 	return s, errors.Join(errs...)
 }
 
@@ -185,16 +191,4 @@ func checkNativeProfile(profile ResolvedProfile, settings NativeSettings) error 
 		}
 	}
 	return errors.Join(errs...)
-}
-
-// readNativeInput is input's value, refusing by name an input that is missing or that names no
-// source or capture.
-func readNativeInput(name string, input *NativeInput) (string, error) {
-	if input == nil || strings.TrimSpace(input.Value) == "" {
-		return "", fmt.Errorf("%s is missing: no default stands in for a declared input", name)
-	}
-	if strings.TrimSpace(input.Source) == "" || strings.TrimSpace(input.Capture) == "" {
-		return "", fmt.Errorf("%s needs its source and its capture", name)
-	}
-	return strings.TrimSpace(input.Value), nil
 }

@@ -2134,3 +2134,114 @@ func TestTheJudgeAcceptsOnlyRegisteredControlExits(t *testing.T) {
 		})
 	}
 }
+
+// The judge takes a native run's record only where its launcher's admission record shows the run's
+// Job on a C4D node: it refuses one whose Job's node has another machine type, naming the node and
+// its machine type, and one that holds no admission, whatever the clauses read. A listener run's
+// record, which holds no admission, is judged as before.
+func TestTheJudgeRefusesANativeRecordOfANodeOutsideC4D(t *testing.T) {
+	t.Parallel()
+	const check = "h-v-job"
+	m, _ := CheckClauseManifest(check)
+	reg := newJudgeRegistry()
+	reg.addCheck(check, SideA, passingJudge(m, SideA, "", ClausePass))
+	admission := func(machine string) jobj {
+		return jobj{"submitted_at": jt(0), "bound_s": 1800, "read_at": jt(3 * time.Minute), "within_bound": true, "jobs": []any{jobj{
+			"name": "envoy-harness-" + judgeTestRun + "-abcde", "role": "driver", "created_at": jt(0), "admitted_at": jt(time.Second),
+			"ready_at": jt(2 * time.Minute), "pod": "envoy-harness-" + judgeTestRun + "-abcde-xyz", "node": "gk3-timing-node-1", "zone": "us-west1-b",
+			"compute_class": "build-timing-c4d", "machine_type": machine}}}
+	}
+	native := func(admission any) jobj {
+		rec := judgeBase(check)
+		rec["run"].(jobj)["effective"] = jobj{"driver": DriverNative}
+		rec["cluster"] = jobj{"native_jobs": jobj{"admission": admission}}
+		return rec
+	}
+	for _, row := range []struct {
+		name    string
+		record  jobj
+		refusal string
+	}{
+		{"a native run on a C4D node", native(admission("c4d-highmem-96-lssd")), ""},
+		{"a listener run", judgeBase(check), ""},
+		{"a native run on an N4D node", native(admission("n4d-highmem-48")),
+			`envoy-harness-` + judgeTestRun + `-abcde's pod's node "gk3-timing-node-1" has machine type "n4d-highmem-48": a timing run measures only on C4D`},
+		{"a native run with no admission", native(nil), "no admission"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			report, err := reg.judge(context.Background(), check, judgeRecordOf(t, row.record), JudgeOptions{})
+			if row.refusal == "" && (err != nil || !report.Passed) {
+				t.Errorf("the record reads %s (%v, %s), want a pass", report.Status, err, report.Error)
+			}
+			if row.refusal != "" && (err == nil || !strings.Contains(err.Error(), row.refusal) || report.Passed) {
+				t.Errorf("the judge answers %v and passed %t, want a refusal naming %q", err, report.Passed, row.refusal)
+			}
+		})
+	}
+}
+
+// A deciding run's record is judged only where the launcher's readings of its node's pods, at the
+// launch's end and during the run, show its pod alone among the Jobs' pods there, of any namespace:
+// the judge refuses one whose readings hold a Job's pod, by its owner or its job-name label alone,
+// naming it, its Job, its CPU request and when it was read, and one with no reading at the launch's
+// end or none during the run, while a DaemonSet's pod and a static pod count for nothing. A
+// smoke's record, no deciding run's, is judged whatever shared its node.
+func TestTheJudgeRefusesADecidingRecordWhoseNodeHeldAnotherBuildPod(t *testing.T) {
+	t.Parallel()
+	const check = "h-v-job"
+	m, _ := CheckClauseManifest(check)
+	reg := newJudgeRegistry()
+	reg.addCheck(check, SideA, passingJudge(m, SideA, "", ClausePass))
+	daemon := jobj{"namespace": "kube-system", "name": "fluentbit-gke-x1", "cpu_request_m": 100, "owner_kind": "DaemonSet", "job_name": ""}
+	static := jobj{"namespace": "kube-system", "name": "kube-proxy-gk3-c4d-node-1", "cpu_request_m": 100, "owner_kind": "Node", "job_name": ""}
+	build := jobj{"namespace": "builds", "name": "legion-build-z3", "cpu_request_m": 1500, "owner_kind": "Job", "job_name": "legion-build"}
+	otherBuild := jobj{"namespace": "ci-builds", "name": "infra-build-q7", "cpu_request_m": 2000, "owner_kind": "Job", "job_name": "infra-build"}
+	labelled := jobj{"namespace": "ci-builds", "name": "infra-build-r8", "cpu_request_m": 500, "owner_kind": "", "job_name": "infra-build-r"}
+	reading := func(at time.Duration, pods ...any) jobj {
+		return jobj{"read_at": jt(at), "node": "gk3-c4d-node-1", "pods": append([]any{}, pods...)}
+	}
+	record := func(deciding bool, atEnd any, during ...any) jobj {
+		rec := judgeBase(check)
+		native := jobj{"layout": "scan", "partitions": 4, "stopped_replicas": 1}
+		if deciding {
+			native["deciding"] = true
+		}
+		rec["run"].(jobj)["effective"] = jobj{"driver": DriverNative, "native": native}
+		job := jobj{"name": "envoy-harness-" + judgeTestRun + "-abcde", "role": "driver", "created_at": jt(0), "admitted_at": jt(time.Second),
+			"ready_at": jt(2 * time.Minute), "pod": "envoy-harness-" + judgeTestRun + "-abcde-xyz", "node": "gk3-c4d-node-1", "zone": "us-west1-b",
+			"compute_class": "build-nosandbox-c4d", "machine_type": "c4d-highmem-32", "node_pods": atEnd}
+		rec["cluster"] = jobj{"native_jobs": jobj{"node_pods": during,
+			"admission": jobj{"submitted_at": jt(0), "bound_s": 1800, "read_at": jt(3 * time.Minute), "within_bound": true, "end": "ready", "jobs": []any{job}}}}
+		return rec
+	}
+	for _, row := range []struct {
+		name    string
+		record  jobj
+		refusal string
+	}{
+		{"a deciding run beside DaemonSet and static pods alone", record(true, reading(3*time.Minute, daemon, static), reading(8*time.Minute, daemon), reading(13*time.Minute, daemon, static)), ""},
+		{"a deciding run beside a build pod during the run", record(true, reading(3*time.Minute, daemon), reading(8*time.Minute, daemon), reading(13*time.Minute, daemon, build)),
+			`node gk3-c4d-node-1 held the build pod builds/legion-build-z3 of Job "legion-build", requesting 1500m CPU, at 2026-12-10T00:13:00Z: a deciding run measures only on a node no other build pod shares`},
+		{"a deciding run beside a build pod at the launch's end", record(true, reading(3*time.Minute, daemon, build), reading(8*time.Minute, daemon)),
+			`held the build pod builds/legion-build-z3 of Job "legion-build", requesting 1500m CPU, at 2026-12-10T00:03:00Z`},
+		{"a deciding run beside a Job's pod of another namespace", record(true, reading(3*time.Minute, daemon), reading(8*time.Minute, daemon, otherBuild)),
+			`held the build pod ci-builds/infra-build-q7 of Job "infra-build", requesting 2000m CPU, at 2026-12-10T00:08:00Z`},
+		{"a deciding run beside a pod with a job-name label alone", record(true, reading(3*time.Minute, daemon), reading(8*time.Minute, labelled)),
+			`held the build pod ci-builds/infra-build-r8 of Job "infra-build-r"`},
+		{"a deciding run with no reading during the run", record(true, reading(3*time.Minute, daemon)), "read no pods on the run's node during the run"},
+		{"a deciding run with no reading at the launch's end", record(true, nil, reading(8*time.Minute, daemon)), "read no pods on the run's node at the launch's end"},
+		{"a smoke beside build pods", record(false, reading(3*time.Minute, daemon, build), reading(8*time.Minute, daemon, otherBuild)), ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			report, err := reg.judge(context.Background(), check, judgeRecordOf(t, row.record), JudgeOptions{})
+			if row.refusal == "" && (err != nil || !report.Passed) {
+				t.Errorf("the record reads %s (%v, %s), want a pass", report.Status, err, report.Error)
+			}
+			if row.refusal != "" && (err == nil || !strings.Contains(err.Error(), row.refusal) || report.Passed) {
+				t.Errorf("the judge answers %v and passed %t, want a refusal naming %q", err, report.Passed, row.refusal)
+			}
+		})
+	}
+}

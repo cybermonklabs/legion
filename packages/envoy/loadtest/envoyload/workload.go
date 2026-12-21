@@ -46,30 +46,27 @@ import (
 //go:embed testdata/introspection-active.json
 var workloadIdentityTemplate []byte
 
-// WorkloadServer identifies a node's listeners: on Host, loopbackHost where empty, as where the
-// servers share the driver's pod. ControlDir belongs to envoy-node in that node's container, and
-// ControlURL, where set, is the HTTP control of envoy-node in a NATS pod of its own, which
-// replaces it; cgroup files must be read through one of them. LogFile is the server's log, which
+// WorkloadServer identifies a node's loopback listeners. ControlDir belongs to envoy-node in that
+// node's container; cgroup files must be read through it. LogFile is the server's log, which
 // envoy-node has the server write (its -log), empty for a server whose log the run cannot read
-// (DriverView.ServerLogs), as one in a pod of its own, which uploads its log itself.
+// (DriverView.ServerLogs). On a native run RouteProxyPorts are, by peer, the ports of the delay
+// proxies before the server's cluster port that each peer's routes dial, and AdvertisePort the
+// port where nothing listens that the server advertises to its peers (clusterRoutes).
 type WorkloadServer struct {
-	Name        string
-	Host        string
-	ClientPort  int
-	MonitorPort int
-	ProfPort    int
-	ClusterPort int
-	ControlDir  string
-	ControlURL  string
-	LogFile     string
+	Name            string
+	ClientPort      int
+	MonitorPort     int
+	ProfPort        int
+	ClusterPort     int
+	RouteProxyPorts map[string]int
+	AdvertisePort   int
+	ControlDir      string
+	LogFile         string
 }
 
-// host is the address the server listens on.
-func (s WorkloadServer) host() string { return cmp.Or(s.Host, loopbackHost) }
-
-// hostPort is the server's host with port.
+// hostPort is the server's loopback address with port.
 func (s WorkloadServer) hostPort(port int) string {
-	return net.JoinHostPort(s.host(), strconv.Itoa(port))
+	return net.JoinHostPort(loopbackHost, strconv.Itoa(port))
 }
 
 // WorkloadRuntimeOptions replaces process and network boundaries, not the load
@@ -125,9 +122,10 @@ type WorkloadRuntimeOptions struct {
 	// ConnzPageLimit, above 0, is how many connections each page of a driver view's /connz read
 	// asks for (DriverView.Connz); 0 asks for connzPageLimit, the monitor's own default.
 	ConnzPageLimit int
-	// NATSPods is where a native run's driver finds its NATS servers, each in a Job of its own
-	// (awaitNATSPods); nil where the servers share the driver's pod.
-	NATSPods *NativeNATSPods
+	// ClusterFolder is a native run's cluster folder (ClusterPrefix), where the launcher writes
+	// its reading of production and the Job's admission; nil reads the folder in the bucket of
+	// the attempt's own store.
+	ClusterFolder ObjectReader
 }
 
 type workloadRuntimeKey struct{}
@@ -167,9 +165,10 @@ type loadWorkload struct {
 	resources     map[string]*R3Process
 	serverSamples map[string]*serverProcessSample
 	consumerReads R3ConsumerReads
-	// replicaSamples are each replica container's reads so far (recordReplicaWindows), guarded by
-	// sampleMu.
+	// replicaSamples are each replica container's reads so far, and proxySamples the route-proxies
+	// container's (recordContainerWindows), guarded by sampleMu.
 	replicaSamples map[string][]replicaSample
+	proxySamples   []proxySample
 	// listResendAfter is how long after its first send an unanswered CONSUMER.LIST page is sent
 	// once more, consumerListResendAfter where zero; only a control of the sampler sets another.
 	listResendAfter time.Duration
@@ -246,11 +245,17 @@ type loadWorkload struct {
 	// lastConsumers, sessions, abandoned and roleSends. Each write holds it for that write alone.
 	recordMu      sync.Mutex
 	lastConsumers json.RawMessage // the last consumer read, as its consumers line holds it
-	// natsPods is each NATS pod of a native run as the driver found it (awaitNATSPods), and
-	// cluster the record's cluster section once a server answered, which the end of the run fills
-	// with each pod's log and the launcher's admission record (stopNATSPods).
-	natsPods []NativeNATSPod
-	cluster  map[string]any
+	// nativePod is a native run's pod, production the launcher's reading of production, natsRoutes
+	// each route's round trip as its server's /routez read it (readRoutes), natsReach each reach of
+	// the servers' addresses (reachNATSServers), and cluster the record's cluster section, which a
+	// native run holds from its start (startNativeCluster) and whose native_jobs the end of the run
+	// fills with the launcher's admission record (finishNativeRecord).
+	nativePod  NativePod
+	production *ProductionSpread
+	natsRoutes []NATSRouteRTT
+	natsLinks  []NATSLinkRTT
+	natsReach  []NATSReach
+	cluster    map[string]any
 	// abandoned is the sessions the run abandoned at its cut, in a run whose driver is observed,
 	// whose records the record so far keeps (recordedSessions); roleSends is each role send such a
 	// run made (DriverRecord.RoleSends).
@@ -340,23 +345,29 @@ func buildLoadWorkload(ctx context.Context, oc *ObserverContext) (LoadWorkload, 
 	opts, _ := ctx.Value(workloadRuntimeKey{}).(WorkloadRuntimeOptions)
 	if len(opts.Servers) == 0 {
 		// The Job's servers: job.yaml.tmpl starts each one's envoy-node with its control directory
-		// and its log under the work volume, the attempt's work directory, or on a native run in a
-		// Job of its own, which the driver finds through the run's cluster folder.
+		// and its log under the work volume, the attempt's work directory; a native run's launcher
+		// writes its records to the run's cluster folder.
 		for i := range 3 {
 			name := fmt.Sprintf("nats-%d", i)
-			server := WorkloadServer{Name: name, ClientPort: 14220 + i, MonitorPort: 18220 + i, ProfPort: 16060 + i, ClusterPort: 16220 + i}
-			if oc.Run.Native == nil {
-				server.ControlDir, server.LogFile = filepath.Join(oc.WorkDir, "control", name), filepath.Join(oc.WorkDir, "out", name+".log")
+			server := WorkloadServer{Name: name, ClientPort: 14220 + i, MonitorPort: 18220 + i, ProfPort: 16060 + i, ClusterPort: 16220 + i,
+				ControlDir: filepath.Join(oc.WorkDir, "control", name), LogFile: filepath.Join(oc.WorkDir, "out", name+".log")}
+			if oc.Run.Native != nil {
+				server.RouteProxyPorts, server.AdvertisePort = map[string]int{}, routeProxyBasePort+11*i
+				for peer := range 3 {
+					if peer != i {
+						server.RouteProxyPorts[fmt.Sprintf("nats-%d", peer)] = routeProxyBasePort + 10*peer + i
+					}
+				}
 			}
 			opts.Servers = append(opts.Servers, server)
 		}
-		if oc.Run.Native != nil && opts.NATSPods == nil {
+		if oc.Run.Native != nil && opts.ClusterFolder == nil {
 			store, ok := oc.Recorder.Store.(GCSAttemptStore)
 			if !ok || !strings.HasSuffix(store.Prefix, oc.Recorder.PodUID+"/") {
-				return nil, errors.New("load workload: a native run's NATS pods write to the bucket of the attempt's own store, which this attempt has none of")
+				return nil, errors.New("load workload: a native run reads its launcher's records from the bucket of the attempt's own store, which this attempt has none of")
 			}
 			store.Prefix = strings.TrimSuffix(store.Prefix, oc.Recorder.PodUID+"/") + clusterFolder + "/"
-			opts.NATSPods = &NativeNATSPods{Store: store, Run: oc.Recorder.RunID, WaitFrom: oc.Recorder.StartedAt, Bound: NativeNATSWaitBound}
+			opts.ClusterFolder = store
 		}
 	}
 	if opts.ReadyTimeout == 0 {
@@ -391,6 +402,10 @@ func buildLoadWorkload(ctx context.Context, oc *ObserverContext) (LoadWorkload, 
 	}
 	w := newLoadWorkload(oc, opts)
 	w.native = newNativeWorkload(oc.Run)
+	if w.native != nil {
+		w.nativePod = NativePod{Name: os.Getenv("POD_NAME"), UID: oc.Recorder.PodUID, Node: os.Getenv("NODE_NAME"), Job: os.Getenv("JOB_NAME")}
+		w.startNativeCluster()
+	}
 	w.setupHooks = hooks
 	w.probeControl = newWorkloadProbe(w)
 	for _, target := range []*string{&w.secret, &w.apiToken, &w.webhookSecret} {
@@ -669,8 +684,8 @@ func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, erro
 		}
 		w.auth.Users = append(w.auth.Users, user)
 	}
-	if w.opts.NATSPods != nil {
-		if err := w.awaitNATSPods(ctx); err != nil {
+	if w.native != nil && w.opts.ClusterFolder != nil {
+		if err := w.readNativeProduction(ctx); err != nil {
 			return nil, err
 		}
 	}
@@ -680,26 +695,27 @@ func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, erro
 	}
 	var configs []string
 	var configBytes []byte
+	// Every server's route proxies run in the route-proxies container, which an in-process cluster
+	// has none of.
+	if w.native != nil && w.opts.StartCluster == nil {
+		w.native.routeProxies = filepath.Join(w.oc.WorkDir, "control", routeProxiesContainer)
+	}
 	for _, server := range w.opts.Servers {
-		var routes []string
-		for _, peer := range w.opts.Servers {
-			if peer.Name != server.Name {
-				routes = append(routes, "nats://"+peer.hostPort(peer.ClusterPort))
-			}
-		}
+		routes, advertise := w.clusterRoutes(server)
 		// The chart describes a cluster. A single-node test keeps its chart
 		// render, but never depends on a second node becoming available.
 		if len(routes) == 0 {
 			routes = []string{"nats://" + server.hostPort(server.ClusterPort)}
 		}
 		opts := w.auth.ServerOptions(ServerConfigOptions{
-			ServerName: server.Name, ClusterName: "envoy-load", Host: server.Host,
+			ServerName: server.Name, ClusterName: "envoy-load",
 			ClientPort: server.ClientPort, MonitorPort: server.MonitorPort,
 			ProfPort: server.ProfPort, ClusterPort: server.ClusterPort,
-			StoreDir: filepath.Join(w.oc.WorkDir, "nats", server.Name), Routes: routes,
+			StoreDir: nativeStoreDir(w.oc.WorkDir, server.Name), Routes: routes, ClusterAdvertise: advertise,
 		}, "auth")
 		if w.native != nil {
 			opts.NativeAccounts = w.native.accounts
+			opts.MaxFileStore = nativeStorage(w.native.run.Settings).MaxFileStoreBytes
 		}
 		config, err := RenderServerConfig(natsConfTemplate, opts)
 		if err != nil {
@@ -711,14 +727,14 @@ func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, erro
 		}
 		configs = append(configs, name)
 		configBytes = append(configBytes, config...)
+		if w.native != nil && w.native.routeProxies != "" {
+			if err := writeControlFile(w.native.routeProxies, routeProxyFile(server.Name), workloadRaw(w.routeProxyConfig(server))); err != nil {
+				return nil, err
+			}
+		}
 	}
 	if w.native != nil {
 		if err := w.checkNATSVersion(ctx); err != nil {
-			return nil, err
-		}
-	}
-	if w.opts.NATSPods != nil {
-		if err := w.startNATSPods(ctx); err != nil {
 			return nil, err
 		}
 	}
@@ -749,8 +765,9 @@ func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, erro
 		}
 	}
 	// cluster is what preparation observed: nil until a server answers, then each server that
-	// answered, and the stream once its read is stored. An error from there on answers it as well,
-	// so the record keeps what the cut or the failure left.
+	// answered, and the stream once its read is stored, and on a native run the section it held
+	// from its start. An error from there on answers it as well, so the record keeps what the cut
+	// or the failure left.
 	var cluster map[string]any
 	servers := []map[string]any{}
 	ids := map[string]bool{}
@@ -777,19 +794,11 @@ func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, erro
 		servers = append(servers, map[string]any{"name": server.Name, "server_id": id,
 			"client_port": server.ClientPort, "monitor_port": server.MonitorPort, "prof_port": server.ProfPort})
 		if cluster == nil {
-			cluster = map[string]any{
-				"chart_archive": map[string]string{"path": "infra/internal/natschart/nats-2.15.1.tgz", "sha256": "b209c62784b1b24c714d5ff6503b4c7dd948ec187d4222beee16b579f1258cc1"},
-				"config_sha256": sha256Hex(configBytes), "accounts": accounts, "streams": []any{},
+			cluster = w.nativeCluster()
+			if cluster == nil {
+				cluster = map[string]any{}
 			}
-			if w.native != nil {
-				cluster["production_nats_server_version"] = productionNATSVersion
-			}
-			if w.opts.NATSPods != nil {
-				w.recordMu.Lock()
-				cluster["native_jobs"] = w.opts.NATSPods.record(w.natsPods, nil)
-				w.cluster = cluster
-				w.recordMu.Unlock()
-			}
+			cluster["chart_archive"], cluster["config_sha256"], cluster["accounts"], cluster["streams"] = natsChartArchive, sha256Hex(configBytes), accounts, []any{}
 		}
 		cluster["nats_server_version"], cluster["servers"] = connection.ConnectedServerVersion(), servers
 		if server.Name == w.oc.Run.Run.ObserverServer || (w.oc.Run.Run.ObserverServer == "" && w.conn == nil) {
@@ -900,11 +909,6 @@ func (w *loadWorkload) applyAuth(ctx context.Context, next AuthClusterSpec) erro
 	w.auth = next
 	if w.opts.ReloadAuth != nil {
 		return w.opts.ReloadAuth(ctx, next)
-	}
-	if w.opts.NATSPods != nil {
-		if err := w.sendAuthFiles(ctx); err != nil {
-			return err
-		}
 	}
 	for _, server := range w.opts.Servers {
 		before, err := w.serverConfigLoadTime(ctx, server)
@@ -1606,47 +1610,18 @@ func (w *loadWorkload) node(ctx context.Context, name, command string) (nodeAnsw
 	if index < 0 {
 		return nodeAnswer{}, fmt.Errorf("load cluster: no server %s", name)
 	}
-	if server := w.opts.Servers[index]; server.ControlURL != "" {
-		return w.controlRequest(ctx, server.ControlURL, command, nil)
-	}
 	return w.request(ctx, w.opts.Servers[index].ControlDir, command)
 }
 
 // request writes command as a request to the supervisor of the control directory dir, envoy-node
 // or envoy-replica, and answers its answer once it is whole; an answer's error is the request's.
 func (w *loadWorkload) request(ctx context.Context, dir, command string) (nodeAnswer, error) {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return nodeAnswer{}, err
-	}
-	base := filepath.Join(dir, fmt.Sprintf("driver-%08d", w.nodeID.Add(1)))
-	if err := os.WriteFile(base+".next", []byte(command+"\n"), 0o600); err != nil {
-		return nodeAnswer{}, err
-	}
-	if err := os.Rename(base+".next", base+".req"); err != nil {
-		return nodeAnswer{}, err
-	}
-	for {
-		raw, err := os.ReadFile(base + ".done")
-		if err == nil {
-			var answer nodeAnswer
-			if err := json.Unmarshal(raw, &answer); err != nil {
-				return answer, err
-			}
-			if answer.Command != command {
-				return answer, errors.New("load cluster: node answered a different command")
-			}
-			if answer.Error != "" {
-				return answer, errors.New(answer.Error)
-			}
-			return answer, nil
-		}
-		if !errors.Is(err, os.ErrNotExist) {
-			return nodeAnswer{}, err
-		}
-		if err := workloadSleep(ctx, 20*time.Millisecond); err != nil {
-			return nodeAnswer{}, err
-		}
-	}
+	return w.requestBody(ctx, dir, command, nil)
+}
+
+// requestBody is request with body, which the request file holds after its command's line.
+func (w *loadWorkload) requestBody(ctx context.Context, dir, command string, body []byte) (nodeAnswer, error) {
+	return askControl(ctx, dir, fmt.Sprintf("driver-%08d", w.nodeID.Add(1)), command, body)
 }
 
 type workloadNodes struct{ work *loadWorkload }
@@ -1823,9 +1798,9 @@ func (w *loadWorkload) sampleProcesses(ctx context.Context) error {
 	if err := w.resources["harness"].Observe(time.Now().UTC(), status.VmRSSKB*1024, w.cpuTime(stat)); err != nil {
 		return err
 	}
-	// Each server's node and each replica's supervisor answers at its next poll, so every one is
-	// asked at once; the answers apply in server order, then replica order, and the first error in
-	// that order is the sample's.
+	// Each server's node, each replica's supervisor and the route-proxies container's supervisor
+	// answers at its next poll, so every one is asked at once; the answers apply in server order,
+	// then replica order, then the route proxies', and the first error in that order is the sample's.
 	type serverRead struct {
 		varz   []byte
 		answer nodeAnswer
@@ -1855,6 +1830,19 @@ func (w *loadWorkload) sampleProcesses(ctx context.Context) error {
 			defer cancel()
 			replicaReads[i].answer, replicaReads[i].err = w.replicaRequest(readCtx, id, "read-cgroup")
 			replicaReads[i].lost = replicaReads[i].err != nil && ctx.Err() == nil && errors.Is(context.Cause(readCtx), errNodeSilent)
+		})
+	}
+	var proxiesRead serverRead
+	routeProxies := ""
+	if w.native != nil {
+		routeProxies = w.native.routeProxies
+	}
+	if routeProxies != "" {
+		asked.Go(func() {
+			readCtx, cancel := context.WithTimeoutCause(ctx, lostAfter, errNodeSilent)
+			defer cancel()
+			proxiesRead.answer, proxiesRead.err = w.request(readCtx, routeProxies, "read-cgroup")
+			proxiesRead.lost = proxiesRead.err != nil && ctx.Err() == nil && errors.Is(context.Cause(readCtx), errNodeSilent)
 		})
 	}
 	asked.Wait()
@@ -1909,6 +1897,20 @@ func (w *loadWorkload) sampleProcesses(ctx context.Context) error {
 			return err
 		}
 	}
+	if routeProxies != "" {
+		if w.resources[routeProxiesContainer] == nil {
+			w.resources[routeProxiesContainer] = &R3Process{Name: routeProxiesContainer, Kind: "route_proxies", MemorySource: "cgroup"}
+		}
+		if err := w.recordProxyContainer(proxiesRead.answer, proxiesRead.lost); err != nil {
+			return err
+		}
+		if proxiesRead.err != nil {
+			return fmt.Errorf("load cluster: %s: %w", routeProxiesContainer, proxiesRead.err)
+		}
+		if err := w.observeProxySample(proxiesRead.answer); err != nil {
+			return err
+		}
+	}
 	return w.emit(ctx, "process_sample", w.processSnapshot())
 }
 
@@ -1934,6 +1936,7 @@ func (w *loadWorkload) recordContainer(name string, answer nodeAnswer, lost bool
 	if answer.Cgroup != nil {
 		container.MemoryCurrent = new(answer.Cgroup.MemoryCurrent)
 		container.MemoryMax, container.MemoryEvents, container.CPUMax = answer.Cgroup.MemoryMax, answer.Cgroup.MemoryEvents, answer.Cgroup.CPUMax
+		container.CPUUsageUsec = answer.Cgroup.CPUUsageUsec
 	}
 	if answer.Proc != nil {
 		container.GoMemLimit = answer.Proc.GoMemLimit
@@ -2000,7 +2003,7 @@ func containerOOMKilled(what, process string, events map[string]uint64, state fu
 // observeReplicaSample keeps replica id's resources from its supervisor's read-cgroup answer: the
 // memory and CPU of its container's cgroup, since the container holds the program and its
 // supervisor alone, and its limits are the container's. Each read joins the replica's samples
-// (recordReplicaWindows).
+// (recordContainerWindows).
 func (w *loadWorkload) observeReplicaSample(id string, answer nodeAnswer) error {
 	if answer.Cgroup == nil || answer.Cgroup.CPUUsageUsec == nil {
 		return fmt.Errorf("load workload: %s's container read gave no memory.current and cpu.stat usage_usec", id)
@@ -2013,6 +2016,69 @@ func (w *loadWorkload) observeReplicaSample(id string, answer nodeAnswer) error 
 		w.replicaSamples = map[string][]replicaSample{}
 	}
 	w.replicaSamples[id] = append(w.replicaSamples[id], replicaSample{at: answer.At, memory: memory, usage: usage})
+	return nil
+}
+
+// recordProxyContainer keeps the route-proxies container (R3Process.ProxyContainer) from its
+// supervisor's read-cgroup answer, with the windows its record holds so far, as
+// recordReplicaContainer keeps a replica's: a lost supervisor, and an OOM kill that memory.events
+// counts, each fail the sample, naming the container's state, since no route runs without its
+// proxy.
+func (w *loadWorkload) recordProxyContainer(answer nodeAnswer, lost bool) error {
+	resource := w.resources[routeProxiesContainer]
+	previous := resource.ProxyContainer
+	what := "load cluster: " + routeProxiesContainer
+	if lost {
+		var container ProxyContainer
+		if previous != nil {
+			container = *previous
+		}
+		container.LostAt = new(time.Now().UTC())
+		resource.ProxyContainer = &container
+		return w.containerLost(what, container.ReadAt, container.state)
+	}
+	if answer.At.IsZero() {
+		return nil
+	}
+	container := &ProxyContainer{ReadAt: new(answer.At), ProxySpinNS: answer.ProxySpinNS, OutsideServerLimits: true, Windows: []ProxyWindow{}}
+	if previous != nil {
+		container.Windows = previous.Windows
+	}
+	if answer.Cgroup != nil {
+		container.MemoryCurrent = new(answer.Cgroup.MemoryCurrent)
+		container.MemoryMax, container.MemoryEvents, container.CPUMax = answer.Cgroup.MemoryMax, answer.Cgroup.MemoryEvents, answer.Cgroup.CPUMax
+		container.CPUUsageUsec = answer.Cgroup.CPUUsageUsec
+	}
+	resource.ProxyContainer = container
+	if container.MemoryEvents["oom_kill"] > 0 {
+		return fmt.Errorf("%s was OOM-killed: its container's %s", what, container.state())
+	}
+	return nil
+}
+
+// proxySample is one read of the route-proxies container: when, its memory.current, cpu.stat's
+// usage_usec, and how long its proxies had spun.
+type proxySample struct {
+	replicaSample
+	spin uint64
+}
+
+// observeProxySample keeps the route-proxies container's resources from its supervisor's
+// read-cgroup answer, the memory and CPU of its cgroup, which holds the proxies and their
+// supervisor alone, and adds the read to its samples (recordContainerWindows). A read with no
+// proxy spin is one of a supervisor that runs no proxy, which fails the sample.
+func (w *loadWorkload) observeProxySample(answer nodeAnswer) error {
+	if answer.Cgroup == nil || answer.Cgroup.CPUUsageUsec == nil {
+		return fmt.Errorf("load cluster: %s's container read gave no memory.current and cpu.stat usage_usec", routeProxiesContainer)
+	}
+	if answer.ProxySpinNS == nil {
+		return fmt.Errorf("load cluster: %s's read gave no proxy_spin_ns: its supervisor runs no route proxy", routeProxiesContainer)
+	}
+	memory, usage := answer.Cgroup.MemoryCurrent, *answer.Cgroup.CPUUsageUsec
+	if err := w.resources[routeProxiesContainer].Observe(answer.At, memory, time.Duration(usage)*time.Microsecond); err != nil {
+		return fmt.Errorf("load cluster: %s: %w", routeProxiesContainer, err)
+	}
+	w.proxySamples = append(w.proxySamples, proxySample{replicaSample{at: answer.At, memory: memory, usage: usage}, *answer.ProxySpinNS})
 	return nil
 }
 
@@ -3453,13 +3519,25 @@ func (w *loadWorkload) storeServerLogs(ctx context.Context, _ []ProcessOutput, e
 // shutdownEvidence stores the programs-stopped hook record through the execution's artifacts,
 // since the recorder refuses ordinary event parts once finalization has claimed the end. On a
 // native run it first ends each replica still running, which no child sweep of the recorder
-// reaches, since each runs in a container of its own, and last, once the observers' hooks have
-// run, each NATS pod's supervisor, whose log and the launcher's admission record go into the
-// cluster section (stopNATSPods).
+// reaches, since each runs in a container of its own, reads each partition's largest counts from
+// the replicas' logs (recordFanoutMaxima), stores the trace of every request
+// the replicas sent as an artifact (finishRequestTrace), and last, once the observers' hooks have
+// run, puts the launcher's admission record into the cluster section (finishNativeRecord).
 func (w *loadWorkload) shutdownEvidence(ctx context.Context, outputs []ProcessOutput, execution *ExecutionRecord, load *LoadSections) []FailureRecord {
 	var failures []FailureRecord
 	if w.native != nil {
 		failures = append(failures, w.stopNativeReplicas(ctx)...)
+		failures = append(failures, w.recordFanoutMaxima()...)
+		if w.native.trace != nil {
+			failures = append(failures, w.finishRequestTrace(ctx)...)
+			artifacts, missing, found := w.oc.Recorder.storeArtifacts(ctx, w.oc.WorkDir, []string{fanoutTraceFile})
+			execution.Artifacts = append(execution.Artifacts, artifacts...)
+			execution.MissingArtifacts = append(execution.MissingArtifacts, missing...)
+			failures = append(failures, found...)
+			for _, path := range missing {
+				failures = append(failures, FailureRecord{Kind: "missing_artifact", Detail: path})
+			}
+		}
 	}
 	if err := w.stopObservers(ctx); err != nil {
 		failures = append(failures, FailureRecord{Kind: "workload", Detail: err.Error(), At: new(time.Now().UTC())})
@@ -3478,8 +3556,8 @@ func (w *loadWorkload) shutdownEvidence(ctx context.Context, outputs []ProcessOu
 		}
 	}
 	failures = append(failures, w.storeServerLogs(ctx, outputs, execution)...)
-	if w.opts.NATSPods != nil {
-		failures = append(failures, w.stopNATSPods(ctx, load)...)
+	if w.native != nil {
+		failures = append(failures, w.finishNativeRecord(ctx, load)...)
 	}
 	if load != nil {
 		w.recordMu.Lock()
@@ -3527,6 +3605,9 @@ func (w *loadWorkload) Run(ctx context.Context, rec *AttemptRecorder) (out LoadO
 		if out.WorkloadCutAt.IsZero() {
 			out.WorkloadCutAt = ended
 		}
+		if cluster == nil {
+			cluster = w.nativeCluster()
+		}
 		out.Sections = w.sections(cluster)
 		if !ended.Before(reserve) && ctx.Err() == nil {
 			out.CutShort = true
@@ -3571,6 +3652,18 @@ func (w *loadWorkload) Run(ctx context.Context, rec *AttemptRecorder) (out LoadO
 	cluster, err = w.prepareCluster(workCtx)
 	if err != nil {
 		return out, err
+	}
+	// A native run reads each route's round trip once its cluster serves. A gate-only run ends once
+	// each server's addresses were reached from the driver and each replica's container, before
+	// the broker, any program and any phase.
+	if w.native != nil {
+		routesErr := w.readRoutes(workCtx)
+		if w.native.run.GateOnly {
+			return out, errors.Join(routesErr, w.reachNATSServers(workCtx))
+		}
+		if routesErr != nil {
+			return out, routesErr
+		}
 	}
 	broker, _, err := w.startBroker()
 	if err != nil {
@@ -3659,6 +3752,11 @@ func (w *loadWorkload) Run(ctx context.Context, rec *AttemptRecorder) (out LoadO
 	// A return before the run's end leaves the sessions as the run's end does.
 	defer w.abandonSessions()
 	for phaseIndex, phase := range w.oc.Run.Phases {
+		if w.native != nil {
+			if err := w.switchDecisionTrace(workCtx, phaseIndex, phase); err != nil {
+				return out, err
+			}
+		}
 		if err := w.moment(workCtx, MomentPhaseStart, phase.Name); err != nil {
 			return out, err
 		}
@@ -4827,6 +4925,10 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 	}
 	// settled is when the deliveries settled after the schedule, zero until they have.
 	var settled time.Time
+	// fill is the step's fill_mailboxes event once its drain ended (takeFill), and fillErr its
+	// drain's and its guard's error, which fail the step.
+	var fill *nativeFill
+	var fillErr error
 	// sample records the registrations so far and a gauge sample, reads the consumers (previous is
 	// sampleConsumers') and samples the processes. It answers the start of its consumer read.
 	sample := func(ctx context.Context, previous time.Time) (time.Time, error) {
@@ -4904,8 +5006,16 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 			// The windows' bounds are the schedule's only once its clock started.
 			select {
 			case <-scheduleStarted:
-				w.recordReplicaWindows(phase.Name, index, rampEnd, ended)
+				w.recordContainerWindows(phase.Name, index, rampEnd, ended)
 			default:
+			}
+		}
+		if w.native != nil && fill == nil {
+			// A step that failed before its end took its fill_mailboxes event ends the event's drain,
+			// whose raise still goes out, and keeps what the event read.
+			endSchedule()
+			if fill, _ = w.takeFill(context.WithoutCancel(ctx)); fill != nil {
+				fillErr = errors.Join(fillErr, fill.err)
 			}
 		}
 		registrations := sessions.recordRegistrations()
@@ -4937,9 +5047,24 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 			eligibleByFamily[bus.SubjectFamily(message.Subject)] = append(eligibleByFamily[bus.SubjectFamily(message.Subject)], len(result.Recipients))
 		}
 		absent := sessions.absentSessions()
+		accounting := DeliveryAccounting{Registrations: registrations}
+		if fill != nil && fill.store.record.Drain != nil {
+			drain, partitions := *fill.store.record.Drain, w.native.run.Setup.Partitions
+			accounting.Owed = func(l LostDelivery) bool { return drain.owes(l, partitions) }
+		}
+		var counts StorageToReceiptSummary
 		lost := []LostDelivery{}
-		accounting := DeliveryAccounting{Registrations: registrations, OnLost: func(l LostDelivery) { lost = append(lost, l) }}
-		counts := accounting.CountStorageToReceipt(stored, w.eligibility(), frames, absent)
+		var lostCopies *LostCopies
+		if w.native != nil {
+			readCtx, readCancel := context.WithTimeout(context.WithoutCancel(ctx), nativeLostReadBound)
+			var copies LostCopies
+			counts, lost, copies = w.countNativeDeliveries(readCtx, accounting, stored, frames, absent)
+			readCancel()
+			lostCopies = &copies
+		} else {
+			accounting.OnLost = func(l LostDelivery) { lost = append(lost, l) }
+			counts = accounting.CountStorageToReceipt(stored, w.eligibility(), frames, absent)
+		}
 		if fault != nil {
 			// The window's boundaries are the schedule's only once its clock started.
 			select {
@@ -5003,9 +5128,14 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		stepErr = errors.Join(stepErr, answerErr)
 		eventCtx, eventCancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		for i := range records {
+			if fill != nil && records[i].Name == fillMailboxes {
+				setFullStoreFields(&records[i], fill.store.record)
+				markFailed(&records[i], fillErr)
+			}
 			completeKillTimings(&records[i], frames, ended)
 			stepErr = errors.Join(stepErr, w.writeEventRecord(eventCtx, &records[i], index))
 		}
+		stepErr = errors.Join(stepErr, fillErr)
 		eventCancel()
 		byKind := RegisteredEventMakers()
 		eventNames := []string{}
@@ -5022,7 +5152,8 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 			"prepared_at": prepared, "started_at": started, "ramp_end_at": rampEnd, "ended_at": ended, "replay_rate_per_s": replayRatePerS,
 			"sessions": cameBy,
 			"offered":  w.phaseOffered(rampEnd, ended, eligibleByFamily), "counts": counts,
-			"lost_deliveries": lost, "settled_at": settledAt, "comparison_cut_at": comparisonCut,
+			"lost_deliveries": lost, "lost_copies": lostCopies, "decision_trace": w.decisionTraceRecord(phase.Name),
+			"settled_at": settledAt, "comparison_cut_at": comparisonCut,
 			"answers": answers, "request_answers": answerParts, "step": index, "kv_writes_per_s": kvRates,
 			"stream_bytes_read": bytesRead, "stream_bytes_per_delivered": StreamBytesPerDeliveredMessage(bytesRead, counts.Delivered),
 			"events": eventNames, "fault": faultName, "session_stops": stops,
@@ -5118,8 +5249,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 	options.Message = func(ctx context.Context, message ProfileMessage) error {
 		if w.native != nil {
 			id := fmt.Sprintf("load-%d", w.readID.Add(1))
-			return w.publishOffered(ctx, message.Subject, listenerwire.Envelope{EventID: id, TraceID: id, Source: "agent", SourceEventID: id,
-				Topic: message.Subject, DedupeKey: id, IssuedAt: time.Now().UnixMilli(), PayloadSummary: "Load workload"})
+			return w.publishOffered(ctx, message.Subject, nativeSource(id, message.Subject, "Load workload"))
 		}
 		client, err := firstClient()
 		if err != nil {
@@ -5264,6 +5394,15 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 	if err != nil {
 		return err
 	}
+	settleUntil := time.Now().Add(w.oc.Run.Settle)
+	if w.native != nil {
+		// The full-store phase's drain may outlast its schedule; its settle runs until the later of
+		// the drain's end and the settle bound after the phase's end.
+		fill, fillErr = w.takeFill(ctx)
+		if fill != nil && fill.store.record.Drain != nil {
+			settleUntil = fullStoreSettleUntil(*fill.store.record.Drain, ended, w.oc.Run.Settle)
+		}
+	}
 	info, err := w.legacy.StreamInfo(bus.Stream, nats.Context(ctx))
 	if err != nil {
 		return err
@@ -5271,10 +5410,13 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 	if err := w.tracker.DrainTo(ctx, info.State.LastSeq); err != nil {
 		return err
 	}
-	if err := w.settleDeliveries(ctx, sessions, firstSeq); err != nil {
+	if err := w.settleDeliveries(ctx, sessions, firstSeq, settleUntil); err != nil {
 		return err
 	}
 	settled = time.Now().UTC()
+	if fill != nil && fillErr == nil {
+		fillErr = w.finishFill(ctx, fill)
+	}
 	// The last step's settle as the run's observers read it (DriverView.Settle).
 	var settle DriverSettle
 	if last && w.driver().observed() {
@@ -5331,12 +5473,12 @@ func (w *loadWorkload) bindRole(ctx context.Context, sessions *workloadSessions,
 	return nil
 }
 
-func (w *loadWorkload) settleDeliveries(ctx context.Context, sessions *workloadSessions, firstSeq uint64) error {
-	bound := w.oc.Run.Settle
-	if bound <= 0 {
+// settleDeliveries waits until every delivery of the messages stored after firstSeq has its frame,
+// or until, polling every 100 milliseconds.
+func (w *loadWorkload) settleDeliveries(ctx context.Context, sessions *workloadSessions, firstSeq uint64, until time.Time) error {
+	if !time.Now().Before(until) {
 		return nil
 	}
-	until := time.Now().Add(bound)
 	absent := sessions.absentSessions()
 	for {
 		stored := w.tracker.StoredAfter(firstSeq)

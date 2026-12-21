@@ -12,26 +12,25 @@ import (
 // The events and planted faults a native run has makers for (README "The native driver"): each
 // acts on fanoutproto's replicas, the cluster or the sessions, never on a listener.
 var (
-	nativeEvents = []string{"kill_delivering_replica", "kill_nats_server", "reconnect_all"}
+	nativeEvents = []string{"kill_delivering_replica", "kill_nats_server", "reconnect_all", fillMailboxes}
 	nativeFaults = []string{"paused_former_holder"}
 )
 
 // fanoutDriverSettings are the settings of cmd/fanoutproto's table the driver sets on each
 // replica: the run's resources (its cluster, credentials, holder name and the broker stand-in
-// that answers as Cipher and as Dispatch), its arm, and the measured version's native inputs. A
-// fanoutproto build that sets one is refused.
+// that answers as Cipher and as Dispatch), its arm, the measured version's native inputs, and the
+// decision trace of the phase the replica starts in. A fanoutproto build that sets one is refused.
 var fanoutDriverSettings = []string{
 	"ENVOY_FANOUT_LAYOUT", "ENVOY_FANOUT_NATS_URLS", "ENVOY_FANOUT_CREDENTIALS_FILE", "ENVOY_FANOUT_HOLDER",
 	"ENVOY_FANOUT_PARTITIONS", "ENVOY_FANOUT_CONTEXT_CAP", "ENVOY_FANOUT_PROJECTS", "ENVOY_FANOUT_CIPHER_URL",
 	"ENVOY_FANOUT_CIPHER_TOKEN_FILE", "ENVOY_FANOUT_DISPATCH_URL", "ENVOY_FANOUT_DISPATCH_TOKEN_FILE",
+	fanoutDecisionTraceSetting,
 }
 
 // nativeInputEnv are the settings of each replica that come from the measured version's native
 // inputs: the context cap.
 func nativeInputEnv(s NativeSettings) map[string]string {
-	return map[string]string{
-		"ENVOY_FANOUT_CONTEXT_CAP": strconv.Itoa(s.ContextCap),
-	}
+	return map[string]string{"ENVOY_FANOUT_CONTEXT_CAP": strconv.Itoa(s.ContextCap)}
 }
 
 // profilesOf is the profiles file rf's phases resolve against: the committed one for a run on the
@@ -90,7 +89,11 @@ func (c *runCheck) nativeRun(rf *RunFile, eff *EffectiveRun) {
 		if rf.Native.StoppedReplicas < 0 {
 			c.add("native.stopped_replicas %d is below 0", rf.Native.StoppedReplicas)
 		}
-		native.Setup, native.StoppedReplicas = rf.Native.NativeSetup, rf.Native.StoppedReplicas
+		native.Setup, native.StoppedReplicas, native.Deciding, native.GateOnly = rf.Native.NativeSetup, rf.Native.StoppedReplicas, rf.Native.Deciding, rf.Native.GateOnly
+		native.RouteRTT = rf.Native.RouteRoundTrip
+		if err := native.RouteRTT.problem(); err != nil {
+			c.add("native.route_round_trip: %w", err)
+		}
 	}
 	var fanout, server bool
 	for i, b := range rf.Builds {

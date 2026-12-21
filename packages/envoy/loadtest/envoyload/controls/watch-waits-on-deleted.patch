@@ -1,0 +1,16 @@
+Control watch-waits-on-deleted of the launcher's watch of the run's node: a read of the Job that
+answers not found counts as a failed read, so the watch keeps waiting on a deleted Job.
+It must fail TestTheWatchEndsAtTheFirstReadOfTheJobsEnd:
+  go -C packages/envoy test -count=1 -run '^TestTheWatchEndsAtTheFirstReadOfTheJobsEnd$' ./loadtest/envoyload/
+
+--- a/packages/envoy/loadtest/envoyload/launch.go
++++ b/packages/envoy/loadtest/envoyload/launch.go
+@@ -730,8 +730,6 @@
+ 			if state.State != jobActive {
+ 				w.End = state.State
+ 			}
+-		case errors.Is(err, errJobNotFound):
+-			w.End = watchDeleted
+ 		default:
+ 			w.FailedReads, last = w.FailedReads+1, err
+ 		}

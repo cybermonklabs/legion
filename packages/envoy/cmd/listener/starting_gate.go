@@ -23,6 +23,9 @@ type startingGate struct {
 	name   string
 	logger *logging.Logger
 	mux    atomic.Pointer[http.ServeMux]
+	// refusals counts a registration the closed gate refuses, not_ready (registrationRefusals):
+	// main sets the /v1 gate's before it serves; the webhook gate's is nil and counts nothing.
+	refusals *registrationRefusals
 }
 
 // newStartingGate returns a closed gate whose refusals log under name.
@@ -70,7 +73,7 @@ func (g *startingGate) refuse(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost && (r.URL.Path == "/v1/roles/set" || r.URL.Path == "/v1/roles/set-if-holder") {
 		writeJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{Error: "service starting", Code: listenerwire.CodeRoleClaimNotWritten})
 	} else {
-		writeJSONError(w, http.StatusServiceUnavailable, "service starting")
+		g.refusals.writeError(w, r, refusedNotReady, http.StatusServiceUnavailable, "service starting")
 	}
 	if record := requestRecordOf(r); record != nil {
 		record.write(http.StatusServiceUnavailable, outcomeStarting)

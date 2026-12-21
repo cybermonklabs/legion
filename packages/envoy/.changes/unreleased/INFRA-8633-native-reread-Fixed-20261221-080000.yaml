@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  A native load run's counts tell a second stored copy from a second read of one copy. Each native
+  frame records its copy's sequence in ENVOY_MAILBOXES (`MailboxSeq`); a native step counts
+  `delivered_twice` only where a recipient read two distinct stored copies of one source, and counts
+  a read of one copy again as `counts.reread`, a harness fault the record names that the deciding
+  run's correctness reading does not count as fan-out's. A restarted native session resumes each
+  context after the last copy its previous run handled and writes its position at the revision that
+  run left. Before, it read its whole mailbox again, which counted each copy its previous run had read
+  as delivered twice, and every position write it made failed.
+time: 2026-12-21T08:00:00Z
+custom:
+    Issue: INFRA-8633

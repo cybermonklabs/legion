@@ -256,8 +256,11 @@ func (o *NATSNativeOps) Register(ctx context.Context, sid, ctxID string, project
 		return NativeRegistration{}, err
 	}
 	revision, err := o.heads.Update(ctx, key, value, c.revision)
-	if errors.Is(err, jetstream.ErrKeyExists) {
-		stored, readErr := o.records.LastBySubject(ctx, "KV_"+native.ContextRecordsBucket, "$KV."+native.ContextRecordsBucket+"."+key)
+	// nats.go answers a refused update as ErrKeyRevisionMismatch whether the server refused it with
+	// 10071 or, while the other update of the key was still being applied, with 10164, which
+	// ErrKeyExists does not match.
+	if errors.Is(err, jetstream.ErrKeyRevisionMismatch) {
+		stored, readErr := o.headAfter(ctx, key, c.revision)
 		if readErr != nil {
 			return NativeRegistration{}, readErr
 		}
@@ -267,7 +270,13 @@ func (o *NATSNativeOps) Register(ctx context.Context, sid, ctxID string, project
 		}
 		if current.Registration.ID != id || current.Change.ID != id || current.Registration.Seq == nil ||
 			*current.Registration.Seq != cut || current.Registration.Stream != stream {
-			return NativeRegistration{}, errors.New("native sessions: a refused confirmation found another registration")
+			found := "no cut"
+			if current.Registration.Seq != nil {
+				found = "cut " + strconv.FormatUint(*current.Registration.Seq, 10)
+			}
+			return NativeRegistration{}, fmt.Errorf("native sessions: the confirmation of %s's registration %s at cut %d was refused (%w), "+
+				"and its head at revision %d holds registration %s, change %s, %s on stream %q instead",
+				key, id, cut, err, stored.Sequence, current.Registration.ID, current.Change.ID, found, current.Registration.Stream)
 		}
 		revision, confirmed, err = stored.Sequence, current, nil
 	}
@@ -467,6 +476,25 @@ func (o *NATSNativeOps) write(ctx context.Context, sid, ctxID string, c *nativeH
 	return o.landed(ctx, sid, ctxID, revision)
 }
 
+// headAfter reads the newest head of key at the bucket's leader once its revision is above
+// revision: a refusal with 10164 can reach the writer before the update that caused it is stored.
+func (o *NATSNativeOps) headAfter(ctx context.Context, key string, revision uint64) (bus.SubjectMessage, error) {
+	subject := "$KV." + native.ContextRecordsBucket + "." + key
+	ticker := time.NewTicker(nativeHeadPoll)
+	defer ticker.Stop()
+	for {
+		stored, err := o.records.LastBySubject(ctx, "KV_"+native.ContextRecordsBucket, subject)
+		if err != nil || stored.Sequence > revision {
+			return stored, err
+		}
+		select {
+		case <-ctx.Done():
+			return bus.SubjectMessage{}, fmt.Errorf("native sessions: the head of %s above revision %d: %w", key, revision, context.Cause(ctx))
+		case <-ticker.C:
+		}
+	}
+}
+
 // landed waits until ENVOY_NOTIFICATIONS holds the sourced head of the context at revision, read at
 // the stream's leader, and answers its sequence.
 func (o *NATSNativeOps) landed(ctx context.Context, sid, ctxID string, revision uint64) (uint64, error) {
@@ -548,6 +576,7 @@ type NativeSessions struct {
 	frames        []FrameTranscript
 	registrations []RegistrationTranscript
 	stops         []StopTranscript
+	resume        map[string]nativeResume
 }
 
 var (
@@ -585,6 +614,14 @@ type nativeContext struct {
 	repeats      uint64
 }
 
+// nativeResume is where a stopped session's context stopped reading: the last copy it handled,
+// its position's revision and its repeats. The session's next run resumes the context there, as a
+// client resumes, so that it reads no copy its previous run read and writes its position at the
+// revision that run left.
+type nativeResume struct {
+	lastSeq, revision, repeats uint64
+}
+
 // NewNativeSessions refuses a config with no operations or a zero seed.
 func NewNativeSessions(cfg NativeSessionsConfig) (*NativeSessions, error) {
 	switch {
@@ -597,7 +634,8 @@ func NewNativeSessions(cfg NativeSessionsConfig) (*NativeSessions, error) {
 	if now == nil {
 		now = time.Now
 	}
-	return &NativeSessions{cfg: cfg, now: now, readers: make(chan struct{}, nativeMailboxReaders), sessions: map[string]*nativeSession{}}, nil
+	return &NativeSessions{cfg: cfg, now: now, readers: make(chan struct{}, nativeMailboxReaders), sessions: map[string]*nativeSession{},
+		resume: map[string]nativeResume{}}, nil
 }
 
 // contextsOf are the contexts spec names, or one of the person scope of the driver's project.
@@ -641,6 +679,11 @@ func (s *NativeSessions) StartSession(ctx context.Context, spec SessionSpec) err
 	case s.sessions[spec.ID] != nil:
 		s.mu.Unlock()
 		return fmt.Errorf("native sessions: %s is already running", spec.ID)
+	}
+	for _, c := range contexts {
+		if r, ok := s.resume[spec.ID+"/"+c.ctx]; ok {
+			c.lastSeq, c.revision, c.repeats = r.lastSeq, r.revision, r.repeats
+		}
 	}
 	s.sessions[spec.ID] = sess
 	s.mu.Unlock()
@@ -799,8 +842,8 @@ func (s *NativeSessions) handleLocked(sess *nativeSession, c *nativeContext, fra
 		return
 	}
 	copied := frame.Item.Copy
-	transcript := FrameTranscript{SessionID: sess.id, Context: c.ctx, ReplySubject: frame.Subject, Subject: copied.OriginSubject, StreamID: copied.SourceStreamID,
-		Delivered: 1, StoredAt: frame.StoredAt(), ReceivedAt: s.now().UTC(), GapHeader: frame.GapBefore != nil}
+	transcript := FrameTranscript{SessionID: sess.id, Context: c.ctx, MailboxSeq: frame.Sequence, ReplySubject: frame.Subject, Subject: copied.OriginSubject,
+		StreamID: copied.SourceStreamID, Delivered: 1, StoredAt: frame.StoredAt(), ReceivedAt: s.now().UTC(), GapHeader: frame.GapBefore != nil}
 	if copied.SourceSeq != nil {
 		transcript.StreamSeq = *copied.SourceSeq
 	}
@@ -877,10 +920,16 @@ func (s *NativeSessions) StopSession(ctx context.Context, sessionID string) erro
 	if err != nil {
 		answer.Status, answer.Err = 0, err.Error()
 	}
+	closed := s.closeLive(sess)
+	sess.mu.Lock()
 	s.mu.Lock()
 	s.stops = append(s.stops, StopTranscript{SessionID: sess.id, ClientInstanceID: sess.instance, StartedAt: began, RoleHandBacks: []RoleHandBack{}, Delete: answer})
+	for _, c := range sess.contexts {
+		s.resume[sess.id+"/"+c.ctx] = nativeResume{lastSeq: c.lastSeq, revision: c.revision, repeats: c.repeats}
+	}
 	s.mu.Unlock()
-	return errors.Join(err, s.closeLive(sess))
+	sess.mu.Unlock()
+	return errors.Join(err, closed)
 }
 
 // FollowTopics registers each of the session's contexts again with topics beside its follows, in

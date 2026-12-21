@@ -401,12 +401,45 @@ func VerifyManagerJobRecord(job ManagerJobRecord, expectedRunID string, rec *End
 
 // JudgeRecord judges check from rec with envoy-judge's registry. It refuses a check the manifest
 // lacks, a variant the check has not, an unregistered copy kind, a Job record that is active or
-// of another run, and a record of another run or of a run that does not serve the check. A nil
-// rec with an ended Job record is a killed attempt (A5), which fails. Each required clause with no
-// verdict is incomplete, and an incomplete clause never passes. A check with no registered judge
-// is refused with every clause incomplete.
+// of another run, a record of another run or of a run that does not serve the check, and a native
+// run's record that does not show the run's Job on a C4D node, or a deciding run's that does not
+// show its pod alone among the Jobs' pods of any namespace on its node (timingRecordErr). A nil rec
+// with an ended Job record is a killed attempt (A5), which fails. Each required clause with no
+// verdict is incomplete, and an incomplete clause never passes. A check with no registered judge is
+// refused with every clause incomplete.
 func JudgeRecord(ctx context.Context, check string, rec *EndRecord, opts JudgeOptions) (JudgeReport, error) {
 	return defaultJudges.judge(ctx, check, rec, opts)
+}
+
+// timingRecordErr refuses a native run's record whose admission record does not show the run's Job
+// on a C4D node (AdmissionRecord.timingMachineErr), and a deciding run's record whose readings of
+// its node's pods do not show its pod alone among the Jobs' pods there (decidingNodeErr). The
+// driver fails the first record's end too, but a Job runs the driver of its own harness commit,
+// which may predate that, and the judge runs from the operator's checkout.
+func timingRecordErr(rec *EndRecord) error {
+	if rec.Run.Effective["driver"] != DriverNative {
+		return nil
+	}
+	var cluster struct {
+		NativeJobs struct {
+			Admission *AdmissionRecord `json:"admission"`
+			NodePods  []NodePods       `json:"node_pods"`
+		} `json:"native_jobs"`
+	}
+	if rec.LoadSections != nil && presentJSON(rec.Cluster) {
+		if err := json.Unmarshal(rec.Cluster, &cluster); err != nil {
+			return fmt.Errorf("run %s's record is no timing measurement: its cluster section does not read: %w", rec.RunID, err)
+		}
+	}
+	if err := cluster.NativeJobs.Admission.timingMachineErr(); err != nil {
+		return fmt.Errorf("run %s's record is no timing measurement: %w", rec.RunID, err)
+	}
+	if native, _ := rec.Run.Effective["native"].(map[string]any); native["deciding"] == true {
+		if err := decidingNodeErr(cluster.NativeJobs.Admission, cluster.NativeJobs.NodePods); err != nil {
+			return fmt.Errorf("run %s's record is no deciding measurement: %w", rec.RunID, err)
+		}
+	}
+	return nil
 }
 
 func (r *judgeRegistry) judge(ctx context.Context, check string, rec *EndRecord, opts JudgeOptions) (JudgeReport, error) {
@@ -464,6 +497,10 @@ func (r *judgeRegistry) judge(ctx context.Context, check string, rec *EndRecord,
 		}
 		report.Status, report.Error = ReportKilled, detail
 		return report, nil
+	}
+
+	if err := timingRecordErr(rec); err != nil {
+		return report, err
 	}
 
 	if transform != nil {

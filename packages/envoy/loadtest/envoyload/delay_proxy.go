@@ -2,10 +2,14 @@ package envoyload
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"net"
+	"runtime"
+	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -23,15 +27,26 @@ const delayProxyMaxLine = 4096
 // each direction, as a route to a NATS server in another zone does: each chunk it reads is written
 // on half the round trip after its read, the chunks of a direction in the order they were read, and
 // a chunk waiting for its time stops no later read from being queued behind it. It is what each
-// fan-out replica's container puts between fan-out and each NATS server it dials.
+// fan-out replica's container puts between fan-out and each NATS server it dials, with no round
+// trip, so it relays each chunk as it reads it, and what each NATS server of a native run puts
+// between its peers' routes and its cluster port.
 //
-// While it records (Record), it keeps each publish a client sends through it, PUB or HPUB, with its
-// subject and the time it read it, and the time it read the server's first message to the
-// publish's reply subject, which is the request's answer; Take hands them over.
+// A proxy of a client's connections reads the NATS client protocol. Once it records (Record), it
+// keeps each publish a client sends through it, PUB or HPUB, with its subject and the time it read
+// it, and the time it read the server's first message to the publish's reply subject, which is the
+// request's answer, with that answer's header status; Take hands them over. It holds each chunk of
+// a round trip it is given on Go's timer, which wakes about a millisecond late.
+//
+// A proxy of routes reads no protocol and keeps nothing. Production's route links run at about half
+// a millisecond, which Go's timer cannot hold, so it holds each chunk with a shortSleeper and counts
+// the time that spent spinning (Spun), CPU of the route-proxies container it runs in
+// (RunProxiesCommand).
 type DelayProxy struct {
 	listener net.Listener
 	target   string
 	delay    time.Duration
+	route    bool
+	spun     atomic.Int64
 
 	mu        sync.Mutex
 	recording bool
@@ -46,17 +61,31 @@ type DelayProxy struct {
 
 // ProxyRequest is one publish a client sent through a DelayProxy while it recorded: its subject,
 // when the proxy read it, and when it read the first message the server sent to its reply subject,
-// nil where none came or the publish named no reply. Server is the NATS server whose proxy read it,
-// which a replica's supervisor names (NodeSupervisor.takeRequests).
+// nil where none came or the publish named no reply, with the status code of that message's
+// header, as a direct get of a missing key answers 404, "" where it has none. Seq is the sequence a
+// message delete ($JS.API.STREAM.MSG.DELETE.<stream>) names, 0 for any other publish. Server is the
+// NATS server whose proxy read it, which a replica's supervisor names (NodeSupervisor.takeRequests).
 type ProxyRequest struct {
-	Server  string     `json:"server,omitempty"`
-	Subject string     `json:"subject"`
-	ReadAt  time.Time  `json:"read_at"`
-	ReplyAt *time.Time `json:"reply_at"`
+	Server      string     `json:"server,omitempty"`
+	Subject     string     `json:"subject"`
+	Seq         uint64     `json:"seq,omitempty"`
+	ReadAt      time.Time  `json:"read_at"`
+	ReplyAt     *time.Time `json:"reply_at"`
+	ReplyStatus string     `json:"reply_status,omitempty"`
 }
 
-// StartDelayProxy listens on listen and relays each connection to target with roundTrip added.
+// StartDelayProxy listens on listen and relays each connection to target with roundTrip added,
+// reading the NATS client protocol of each.
 func StartDelayProxy(listen, target string, roundTrip time.Duration) (*DelayProxy, error) {
+	return startDelayProxy(listen, target, roundTrip, false)
+}
+
+// startRouteDelayProxy is StartDelayProxy for NATS routes, whose protocol it does not read.
+func startRouteDelayProxy(listen, target string, roundTrip time.Duration) (*DelayProxy, error) {
+	return startDelayProxy(listen, target, roundTrip, true)
+}
+
+func startDelayProxy(listen, target string, roundTrip time.Duration, route bool) (*DelayProxy, error) {
 	if roundTrip < 0 {
 		return nil, errors.New("delay proxy: the round trip is negative")
 	}
@@ -64,7 +93,7 @@ func StartDelayProxy(listen, target string, roundTrip time.Duration) (*DelayProx
 	if err != nil {
 		return nil, err
 	}
-	p := &DelayProxy{listener: listener, target: target, delay: roundTrip / 2, pending: map[string]int{}, conns: map[net.Conn]struct{}{}}
+	p := &DelayProxy{listener: listener, target: target, delay: roundTrip / 2, route: route, pending: map[string]int{}, conns: map[net.Conn]struct{}{}}
 	p.wg.Add(1)
 	go p.accept()
 	return p, nil
@@ -73,22 +102,46 @@ func StartDelayProxy(listen, target string, roundTrip time.Duration) (*DelayProx
 // Addr is the address the proxy listens on.
 func (p *DelayProxy) Addr() string { return p.listener.Addr().String() }
 
-// Record starts keeping each request, forgetting none kept before.
+// Spun is how long the proxy has spun waiting for its chunks' times, nothing for a client's proxy.
+func (p *DelayProxy) Spun() time.Duration { return time.Duration(p.spun.Load()) }
+
+// proxyAnswerWait is how long Take holds back a request whose answer has not come, so a request
+// taken while its answer is on its way still has it.
+const proxyAnswerWait = 10 * time.Second
+
+// Record starts keeping each request, until the proxy closes.
 func (p *DelayProxy) Record() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.recording = true
 }
 
-// Take returns each request kept since Record, in the order the proxy read them, and stops
-// keeping them.
-func (p *DelayProxy) Take() []ProxyRequest {
+// Take hands over the requests kept so far in the order the proxy read them, up to the first that
+// still awaits its answer and was read less than proxyAnswerWait ago, or every one where all is
+// set, and goes on recording.
+func (p *DelayProxy) Take(all bool) []ProxyRequest {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	taken := p.requests
-	p.recording, p.requests, p.pending = false, nil, map[string]int{}
+	cut := len(p.requests)
+	if !all {
+		now := time.Now()
+		for _, i := range p.pending {
+			if i < cut && now.Sub(p.requests[i].ReadAt) < proxyAnswerWait {
+				cut = i
+			}
+		}
+	}
+	taken := slices.Clone(p.requests[:cut])
 	if taken == nil {
 		taken = []ProxyRequest{}
+	}
+	p.requests = slices.Clone(p.requests[cut:])
+	for reply, i := range p.pending {
+		if i < cut {
+			delete(p.pending, reply)
+		} else {
+			p.pending[reply] = i - cut
+		}
 	}
 	return taken
 }
@@ -149,8 +202,45 @@ type delayChunk struct {
 	due  time.Time
 }
 
+// fineTimerLateAtFirst is how late a shortSleeper expects its timer to end a sleep before it has
+// slept once: about as late as Go's timer wakes, so its first waits spin rather than run late.
+const fineTimerLateAtFirst = 2 * time.Millisecond
+
+// shortSleeper waits for one direction's chunks of a route proxy: it sleeps on its fineTimer for
+// the part of each wait that such a sleep is expected to end within, and spins the rest, so a chunk
+// leaves within microseconds of its time and never before. late is that expectation: it rises at
+// once to a sleep that ended later, and eases by a sixteenth toward each that ended sooner, and
+// toward nothing on each wait too short to sleep, so a stall raises it for a few chunks rather than
+// for good. On a node's kernel a short sleep ends within tens of microseconds and most of each wait
+// sleeps; under gVisor one often ends a millisecond late and most waits spin.
+type shortSleeper struct {
+	timer *fineTimer
+	late  time.Duration
+}
+
+// wait returns at due, never before, and answers how long it spun.
+func (s *shortSleeper) wait(due time.Time) time.Duration {
+	if sleep := time.Until(due) - s.late; sleep > 0 {
+		start := time.Now()
+		s.timer.sleep(sleep)
+		if over := time.Since(start) - sleep; over > s.late {
+			s.late = over
+		} else {
+			s.late -= (s.late - over) / 16
+		}
+	} else {
+		s.late -= s.late / 16
+	}
+	spin := time.Now()
+	for now := spin; now.Before(due); now = time.Now() {
+		runtime.Gosched()
+	}
+	return time.Since(spin)
+}
+
 // relay reads src and writes each chunk to dst at its due time. Once src ends, the chunks read are
-// written, and dst's write side is closed, so a peer that ends its writes is seen to end.
+// written, and dst's write side is closed, so a peer that ends its writes is seen to end. A route
+// proxy that cannot make its direction's timer relays nothing and closes src.
 func (p *DelayProxy) relay(src, dst net.Conn, fromServer bool) {
 	defer p.wg.Done()
 	chunks := make(chan delayChunk, delayProxyQueue)
@@ -158,11 +248,24 @@ func (p *DelayProxy) relay(src, dst net.Conn, fromServer bool) {
 	go func() {
 		defer close(written)
 		failed := false
+		var short *shortSleeper
+		if p.route {
+			timer, err := newFineTimer()
+			if err != nil {
+				failed = true
+				_ = src.Close()
+			} else {
+				defer timer.close()
+				short = &shortSleeper{timer: timer, late: fineTimerLateAtFirst}
+			}
+		}
 		for chunk := range chunks {
 			if failed {
 				continue
 			}
-			if wait := time.Until(chunk.due); wait > 0 {
+			if short != nil {
+				p.spun.Add(int64(short.wait(chunk.due)))
+			} else if wait := time.Until(chunk.due); wait > 0 {
 				time.Sleep(wait)
 			}
 			if _, err := dst.Write(chunk.data); err != nil {
@@ -171,14 +274,21 @@ func (p *DelayProxy) relay(src, dst net.Conn, fromServer bool) {
 			}
 		}
 	}()
-	parser := &natsLines{server: fromServer}
+	var parser *natsLines
+	if !p.route {
+		parser = &natsLines{server: fromServer}
+	}
 	buffer := make([]byte, 32<<10)
 	for {
 		n, err := src.Read(buffer)
 		if n > 0 {
 			read := time.Now()
 			data := bytes.Clone(buffer[:n])
-			parser.read(data, func(subject, reply []byte) { p.observe(fromServer, subject, reply, read) })
+			if parser != nil {
+				parser.read(data, read, func(subject, reply []byte, status string, seq uint64, at time.Time) {
+					p.observe(fromServer, subject, reply, status, seq, at)
+				})
+			}
 			chunks <- delayChunk{data: data, due: read.Add(p.delay)}
 		}
 		if err != nil {
@@ -195,8 +305,9 @@ func (p *DelayProxy) relay(src, dst net.Conn, fromServer bool) {
 }
 
 // observe keeps a client's publish read at, or marks the answer to a kept one: subject and reply
-// are a client's PUB or HPUB, or a server's MSG or HMSG, whose reply is nil.
-func (p *DelayProxy) observe(fromServer bool, subject, reply []byte, at time.Time) {
+// are a client's PUB or HPUB, with the sequence a message delete names, or a server's MSG or HMSG,
+// whose reply is nil and whose header's status is status.
+func (p *DelayProxy) observe(fromServer bool, subject, reply []byte, status string, seq uint64, at time.Time) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if !p.recording {
@@ -204,36 +315,94 @@ func (p *DelayProxy) observe(fromServer bool, subject, reply []byte, at time.Tim
 	}
 	if fromServer {
 		if i, ok := p.pending[string(subject)]; ok {
-			p.requests[i].ReplyAt = &at
+			p.requests[i].ReplyAt, p.requests[i].ReplyStatus = &at, status
 			delete(p.pending, string(subject))
 		}
 		return
 	}
-	p.requests = append(p.requests, ProxyRequest{Subject: string(subject), ReadAt: at})
+	p.requests = append(p.requests, ProxyRequest{Subject: string(subject), Seq: seq, ReadAt: at})
 	if len(reply) > 0 {
 		p.pending[string(reply)] = len(p.requests) - 1
 	}
 }
 
+// natsStatusLine caps the bytes of a header's first line the proxy keeps to read its status: the
+// version and a three-digit code.
+const natsStatusLine = 16
+
+// natsDeletePrefix is the subject of JetStream's message delete of a stream, whose body names the
+// sequence it deletes, and natsDeleteBody caps the bytes of that body the proxy keeps to read it:
+// fan-out's is {"seq":N,"no_erase":true}.
+const (
+	natsDeletePrefix = "$JS.API.STREAM.MSG.DELETE."
+	natsDeleteBody   = 256
+)
+
+// natsMessage takes one message line natsLines read: its subject, a client's reply subject, a
+// server's HMSG header status, the sequence a client's message delete names, and when it was read.
+type natsMessage func(subject, reply []byte, status string, seq uint64, at time.Time)
+
 // natsLines reads one direction of a NATS connection as its peer's parser does, in reads split
 // anywhere: a control line ends at its LF, and a client's PUB or HPUB, or a server's MSG or HMSG, is
 // followed by as many bytes as its last field says and a CRLF, which hold no control line. Each
-// message line it reads whole it hands to its callback, with its subject and, for a client's, its
-// reply subject. A stream it cannot read as the protocol it reads no further.
+// message line it reads whole it hands to its callback, with its subject, for a client's its reply
+// subject, and the time of the read that held the line; a server's HMSG it hands over once it has
+// read its header's first line too, with that line's status code, and a client's message delete
+// once it has read its body, with the sequence the body names. A stream it cannot read as the
+// protocol it reads no further.
 type natsLines struct {
 	server  bool
 	line    []byte
 	skip    bool
 	payload int
 	broken  bool
+	// header is how many bytes of a pending HMSG's header are still to read, status the start of
+	// its first line, and pending and pendingAt its subject and the time of its control line's read;
+	// for a pending message delete, pendingReply is its reply, bodySkip the header bytes still
+	// before its body, and body the body read so far, bodyLeft more of it still to keep.
+	header       int
+	status       []byte
+	pending      []byte
+	pendingAt    time.Time
+	pendingReply []byte
+	bodySkip     int
+	bodyLeft     int
+	body         []byte
 }
 
-func (s *natsLines) read(data []byte, message func(subject, reply []byte)) {
+func (s *natsLines) read(data []byte, at time.Time, message natsMessage) {
 	for len(data) > 0 && !s.broken {
 		if s.payload > 0 {
 			taken := min(s.payload, len(data))
+			if s.pending != nil && s.server {
+				head := data[:min(taken, s.header)]
+				s.header -= len(head)
+				end := bytes.IndexByte(head, '\n')
+				if end >= 0 {
+					head = head[:end]
+				}
+				s.status = append(s.status, head[:min(len(head), natsStatusLine-len(s.status))]...)
+				if end >= 0 || s.header == 0 {
+					s.emitPending(message)
+				}
+			}
+			if s.pending != nil && !s.server {
+				chunk := data[:taken]
+				skipped := min(s.bodySkip, len(chunk))
+				s.bodySkip, chunk = s.bodySkip-skipped, chunk[skipped:]
+				kept := min(s.bodyLeft, len(chunk))
+				s.body, s.bodyLeft = append(s.body, chunk[:kept]...), s.bodyLeft-kept
+			}
 			s.payload -= taken
 			data = data[taken:]
+			if s.payload == 0 && s.pending != nil && !s.server {
+				var body struct {
+					Seq uint64 `json:"seq"`
+				}
+				_ = json.Unmarshal(s.body, &body)
+				message(s.pending, s.pendingReply, "", body.Seq, s.pendingAt)
+				s.pending, s.pendingReply, s.body = nil, nil, s.body[:0]
+			}
 			continue
 		}
 		piece := data
@@ -253,15 +422,26 @@ func (s *natsLines) read(data []byte, message func(subject, reply []byte)) {
 			continue
 		}
 		if !s.skip {
-			s.message(message)
+			s.message(at, message)
 		}
 		s.line, s.skip = s.line[:0], false
 	}
 }
 
-// message reads the whole control line s.line: a message line sets the payload to skip and goes to
-// the callback; any other line is its own operation.
-func (s *natsLines) message(message func(subject, reply []byte)) {
+// emitPending hands the pending HMSG to message with its header's status code.
+func (s *natsLines) emitPending(message natsMessage) {
+	var status string
+	if fields := bytes.Fields(s.status); len(fields) >= 2 {
+		status = string(fields[1])
+	}
+	message(s.pending, nil, status, 0, s.pendingAt)
+	s.pending, s.status, s.header = nil, s.status[:0], 0
+}
+
+// message reads the whole control line s.line, read at at: a message line sets the payload to skip
+// and goes to the callback, a server's HMSG once its header's first line is read; any other line is
+// its own operation.
+func (s *natsLines) message(at time.Time, message natsMessage) {
 	fields := bytes.Fields(s.line)
 	if len(fields) == 0 {
 		return
@@ -290,17 +470,30 @@ func (s *natsLines) message(message func(subject, reply []byte)) {
 	default:
 		return
 	}
-	size := 0
+	var values [2]int
 	for i, field := range sizes {
 		n, err := strconv.Atoi(string(field))
 		if err != nil || n < 0 {
 			s.broken = true
 			return
 		}
-		if i == len(sizes)-1 {
-			size = n
-		}
+		values[i] = n
 	}
-	s.payload = size + len("\r\n")
-	message(subject, reply)
+	s.payload = values[len(sizes)-1] + len("\r\n")
+	if s.server && op == "HMSG" && values[0] > 0 {
+		// The subject's bytes are s.line's, which the next control line reuses.
+		s.pending, s.pendingAt, s.header = bytes.Clone(subject), at, values[0]
+		return
+	}
+	if !s.server && bytes.HasPrefix(subject, []byte(natsDeletePrefix)) {
+		// The subject's and reply's bytes are s.line's, which the next control line reuses.
+		s.pending, s.pendingReply, s.pendingAt = bytes.Clone(subject), bytes.Clone(reply), at
+		s.bodySkip = 0
+		if len(sizes) == 2 {
+			s.bodySkip = values[0]
+		}
+		s.bodyLeft, s.body = min(max(values[len(sizes)-1]-s.bodySkip, 0), natsDeleteBody), s.body[:0]
+		return
+	}
+	message(subject, reply, "", 0, at)
 }

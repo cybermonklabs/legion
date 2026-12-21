@@ -6,6 +6,7 @@ native:
   layout: router
   partitions: 16
   stopped_replicas: 1
+  deciding: true
 builds:
   - program: fanoutproto
     commit: benchmark
@@ -17,9 +18,21 @@ phases:
     scale: "1"
     ramp: 2m
     duration: 15m
+    decision_trace: off
   - name: ten-times
     scale: "10"
     ramp: 2m
     duration: 15m
+    decision_trace: off
+  - name: full-store
+    scale: "1"
+    ramp: 0s
+    duration: 11m
+    decision_trace: on
+    events:
+      - event: fill_mailboxes
+        at: 0s
+        hold: 1m
+        drain_bound: 10m
 settle:
   bound: 2m

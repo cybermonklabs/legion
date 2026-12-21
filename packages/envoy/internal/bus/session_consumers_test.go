@@ -889,8 +889,8 @@ func TestRestartAtFloorWithAMessageAwaitingAnAckCreatesTheConsumerAgain(t *testi
 	}
 	if start.Name != fixedName(t, session) || !start.CreatedAt.Equal(consumerCreatedAt(t, consumers, session)) ||
 		!start.Created || start.Updated || start.StartSeq != held || start.Gap || start.Clamped ||
-		start.StreamID != streamIDOf(t, consumers) || start.AckFloor != held-1 {
-		t.Fatalf("RestartAtFloor with a message awaiting an ack = %+v, want the consumer created again at %d", start, held)
+		start.StreamID != streamIDOf(t, consumers) || start.AckFloor != held-1 || !start.Redeliver {
+		t.Fatalf("RestartAtFloor with a message awaiting an ack = %+v, want the consumer created again at %d, reported as a recreation for the message awaiting an ack", start, held)
 	}
 	var after *jetstream.ConsumerInfo
 	if err := madeAgainOnceBack(ctx, func() (err error) {

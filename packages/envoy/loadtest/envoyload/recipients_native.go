@@ -134,13 +134,7 @@ func (l *nativeLedger) reach(subject string) func(c *nativeLedgerContext, follow
 			return c.sid == sid && slices.Contains(c.projects, project)
 		}
 	case family == nativeGitHubFamily:
-		_, repo, _ := contracts.SubjectProject(subject)
-		var holders []string
-		for _, project := range slices.Sorted(maps.Keys(l.repositories)) {
-			if slices.Contains(l.repositories[project], repo) {
-				holders = append(holders, project)
-			}
-		}
+		holders := l.repositoryHolders(subject)
 		return func(c *nativeLedgerContext, follows []string) bool {
 			return followed(follows) && slices.ContainsFunc(holders, func(p string) bool { return slices.Contains(c.projects, p) })
 		}
@@ -149,6 +143,30 @@ func (l *nativeLedger) reach(subject string) func(c *nativeLedgerContext, follow
 		return func(c *nativeLedgerContext, follows []string) bool { return followed(follows) && c.sees(project) }
 	}
 	return nil
+}
+
+// repositoryHolders is the projects whose repositories hold the repository a GitHub subject names.
+func (l *nativeLedger) repositoryHolders(subject string) []string {
+	_, repo, _ := contracts.SubjectProject(subject)
+	var holders []string
+	for _, project := range slices.Sorted(maps.Keys(l.repositories)) {
+		if slices.Contains(l.repositories[project], repo) {
+			holders = append(holders, project)
+		}
+	}
+	return holders
+}
+
+// githubProjects is the projects through which recipient, <sid>/<ctx>, takes a GitHub event on
+// subject (EligibleRecipients): those of its scope whose repositories hold the event's repository.
+func (l *nativeLedger) githubProjects(recipient, subject string) []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	c := l.contexts[recipient]
+	if c == nil {
+		return nil
+	}
+	return slices.DeleteFunc(l.repositoryHolders(subject), func(project string) bool { return !slices.Contains(c.projects, project) })
 }
 
 // nativeAddressed reads <project>.<sid>, the tail of a direct or sender-notice subject.

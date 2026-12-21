@@ -35,29 +35,6 @@ import (
 // no other path reaches a session.
 const deliveryModeConsumer = "consumer"
 
-// The reasons a registration is refused for want of a session consumer (deliveryRefusal.Reason),
-// short and machine-readable.
-const (
-	// deliveryReasonNoGrant: the listener's NATS user may not manage session consumers (a hub whose
-	// grant predates them, bus.ErrConsumerNotGranted).
-	deliveryReasonNoGrant = "no_grant"
-	// deliveryReasonConsumerLimit: the stream holds as many consumers as its max_consumers allows,
-	// so the server refuses to create this session's (bus.ErrConsumerLimitReached).
-	deliveryReasonConsumerLimit = "consumer_limit"
-	// deliveryReasonInvalidSessionID: the session id names no consumer (bus.SessionConsumerName).
-	deliveryReasonInvalidSessionID = "invalid_session_id"
-	// deliveryReasonConsumerError: the consumer could not be read, created or updated, or this
-	// listener has no session-consumer connection.
-	deliveryReasonConsumerError = "consumer_error"
-	// deliveryReasonTooLarge: the consumer's filter makes a create or update request past the
-	// server's max payload, which the bus refuses at every retry (bus.ErrTooLarge).
-	deliveryReasonTooLarge = "too_large"
-	// deliveryReasonNotRequested: the registration asked for no consumer, registered no serving
-	// port, and came from no client this listener gives a consumer unasked (readsUnaskedRelay), so
-	// nothing would deliver to the session it describes.
-	deliveryReasonNotRequested = "not_requested"
-)
-
 // consumerPluginPackage and consumerPluginMinimumVersion name the release of Oh My Pi's plugin
 // that first asked for the session's durable consumer, @sjawhar/pi-envoy 14.1.0
 // (packages/pi-envoy/CHANGELOG.md, 14.1.0, "Consumer delivery"); every release before it receives
@@ -112,9 +89,11 @@ type deliveryRefusal struct {
 	// dispatch://INFRA-771: it starts with Envoy inbound unavailable, says so, and asks again at
 	// each heartbeat.
 	status int
-	// Error and Reason are the body the route answers (listenerwire.DeliveryRefusal).
+	// Error is the body's error (listenerwire.DeliveryRefusal). Reason is the refusal's cause,
+	// short and machine-readable, which the body carries and envoy_registrations_refused_total
+	// counts it under (registrationRefusals).
 	Error  string
-	Reason string
+	Reason registrationRefusal
 	// filtered is set on a refusal decided after a consumer call was sent (consumerFor): the call
 	// that failed, which may have set the session consumer's filter to the plan it was made for,
 	// and the read of the stream's end that failed after a call that set it. The registration that
@@ -211,6 +190,10 @@ type sessionDelivery struct {
 	// api.go), which the relay holds the session's frames to (edge_frames.go). Every other listener
 	// records none.
 	admissions edgeAdmissions
+	// consumerCounts counts the sessions this listener's relays found without a consumer and each
+	// recreation of a session's consumer (sessionConsumerCounts); nil, which counts nothing, unless
+	// main or a test sets it.
+	consumerCounts *sessionConsumerCounts
 	// marks is the last mark taken (mark).
 	marks atomic.Uint64
 	// now is the clock of the no-grant backoff; time.Now unless a test sets it.
@@ -658,6 +641,7 @@ func (m *sessionDelivery) repairRegistered(ctx context.Context, d *listenerDeps,
 			m.logger.Warn("listener created the consumer of a session the bucket holds a record for again",
 				slog.String("session_id", sessionID), slog.String("after", after), slog.Any("filter", want.filter),
 				slog.Uint64("consumer_start", want.start), slog.Uint64("ack_floor", ackFloor))
+			m.consumerCounts.repaired(sessionID)
 		case start.Updated:
 			m.logger.Warn("listener set the filter of the consumer of a session to the topics the bucket holds for it",
 				slog.String("session_id", sessionID), slog.String("after", after), slog.Any("filter", want.filter))
@@ -1047,7 +1031,7 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 			status: http.StatusConflict,
 			Error: fmt.Sprintf("%s asked for no session consumer: a session receives only what its own consumer holds, so register with delivery.consumer true; %s",
 				body.SessionID, noConsumerRemedy(body)),
-			Reason: deliveryReasonNotRequested,
+			Reason: refusedNotRequested,
 		}, noUnlock
 	}
 	if _, ok := bus.SessionConsumerName(body.SessionID); !ok {
@@ -1055,14 +1039,14 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 			status: http.StatusConflict,
 			Error: fmt.Sprintf("%q names no session consumer: a session id holds no dot, star, angle bracket, slash or whitespace",
 				body.SessionID),
-			Reason: deliveryReasonInvalidSessionID,
+			Reason: refusedInvalidSessionID,
 		}, noUnlock
 	}
 	if m == nil || m.consumers == nil {
 		return sessionDeliveryOutcome{}, &deliveryRefusal{
 			status: http.StatusServiceUnavailable,
 			Error:  "this listener holds no session-consumer connection, so it can give " + body.SessionID + " no consumer",
-			Reason: deliveryReasonConsumerError,
+			Reason: refusedConsumerError,
 		}, noUnlock
 	}
 	if m.grantRefused() {
@@ -1108,7 +1092,7 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 		return sessionDeliveryOutcome{}, &deliveryRefusal{
 			status: http.StatusServiceUnavailable,
 			Error:  "the session consumer of " + body.SessionID + " could not be read or created: another call held the session's lock for the whole of the consumer call's budget",
-			Reason: deliveryReasonConsumerError,
+			Reason: refusedConsumerError,
 		}, noUnlock
 	}
 	// While a create of this session's consumer is in flight, a registration makes no consumer
@@ -1165,6 +1149,8 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 	answered := start
 	if create == nil {
 		m.granted()
+		// The session holds a consumer now (sessionConsumerCounts.registered).
+		m.consumerCounts.registered(body.SessionID, start.Created)
 	} else {
 		answered = create.Start
 	}
@@ -1449,6 +1435,12 @@ func (m *sessionDelivery) runCreate(ctx context.Context, d *listenerDeps, sessio
 			}
 		}
 	}
+	// The session holds a consumer once its create lands, whether its registration waited for it
+	// or answered first, and one created for a session whose relay found none is a consumer made
+	// again after it was lost (sessionConsumerCounts.registered).
+	if err == nil {
+		m.consumerCounts.registered(sessionID, true)
+	}
 	m.createsMu.Lock()
 	creating.landed, creating.err, creating.unconfirmed = landed, err, unconfirmed
 	detached := creating.detached
@@ -1595,7 +1587,7 @@ func noGrantRefusal(sessionID string) *deliveryRefusal {
 	return &deliveryRefusal{
 		status: http.StatusServiceUnavailable,
 		Error:  "this listener may not manage session consumers, so it can give " + sessionID + " none",
-		Reason: deliveryReasonNoGrant,
+		Reason: refusedNoGrant,
 	}
 }
 
@@ -1608,7 +1600,7 @@ func consumerLimitRefusal(sessionID string) *deliveryRefusal {
 		status: http.StatusServiceUnavailable,
 		Error: "the " + bus.Stream + " stream holds as many consumers as its max_consumers allows, so it can give " +
 			sessionID + " none and that session receives nothing: raise the stream's max_consumers",
-		Reason: deliveryReasonConsumerLimit,
+		Reason: refusedConsumerLimit,
 	}
 }
 
@@ -1630,7 +1622,7 @@ func (m *sessionDelivery) refused(sessionID string, err error) *deliveryRefusal 
 			status: http.StatusRequestEntityTooLarge,
 			Error: fmt.Sprintf("the session consumer of %s cannot be created or updated: %s. A wildcard topic that covers many of the topics makes the filter smaller",
 				sessionID, err),
-			Reason: deliveryReasonTooLarge,
+			Reason: refusedTooLarge,
 		}
 	}
 	if consumerLimitReached(err) {
@@ -1691,7 +1683,7 @@ func (m *sessionDelivery) refused(sessionID string, err error) *deliveryRefusal 
 	return &deliveryRefusal{
 		status: http.StatusServiceUnavailable,
 		Error:  refusal,
-		Reason: deliveryReasonConsumerError,
+		Reason: refusedConsumerError,
 	}
 }
 

@@ -65,6 +65,7 @@ go_library(
         "publish_in_process.go",
         "raise_holder_epochs.go",
         "recipients.go",
+        "registration_refusals.go",
         "relay_socket.go",
         "relay_socket_caller.go",
         "relay_socket_queue.go",
@@ -567,6 +568,8 @@ go_test(
         "registration_leaderless_test.go",
         "registration_left_out_log_test.go",
         "registration_loss_test.go",
+        "registration_refusals_live_test.go",
+        "registration_refusals_test.go",
         "relay_detach_wait_test.go",
         "relay_restart_closed_test.go",
         "relay_socket_caller_test.go",
@@ -682,6 +685,7 @@ go_test(
         "send_state_test.go",
         "sender_limit_test.go",
         "sender_stamp_test.go",
+        "served_series_test.go",
         "server_change_drain_test.go",
         "server_change_test.go",
         "session_consumer_clean_stop_test.go",
@@ -1023,6 +1027,20 @@ go_test(
 go_srcs(
     name = "guards_go_srcs",
     deps = [":listener"],
+)
+
+# The rules harness checks its selectors against the actual listener series inventory.
+# keep
+exports_files(
+    ["testdata/served-series.txt"],
+    visibility = ["//packages/envoy/alerts:__pkg__"],
+)
+
+# The load harness checks its missing-series build control against this source.
+# keep
+exports_files(
+    ["session_relay.go"],
+    visibility = ["//packages/envoy/loadtest/envoyload:__pkg__"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

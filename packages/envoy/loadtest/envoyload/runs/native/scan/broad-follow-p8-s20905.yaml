@@ -6,6 +6,7 @@ native:
   layout: scan
   partitions: 8
   stopped_replicas: 1
+  deciding: true
 builds:
   - program: fanoutproto
     commit: benchmark
@@ -17,5 +18,6 @@ phases:
     scale: "fanout"
     ramp: 2m
     duration: 15m
+    decision_trace: off
 settle:
   bound: 2m

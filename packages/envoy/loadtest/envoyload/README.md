@@ -45,11 +45,11 @@ Side B's makers, checks, comparator and its `comparison` field contract go in `C
 | Session identity sources | `workload.go`, `RegisterSessionIdentitySource` ("Session identity sources") | the sessions another side's makers start during a run, reserved by prefix before any server starts: each reserved id's NATS user, the refusals before authorization is written, and the pool that gives each id to one session |
 | The results record | `testdata/results-v1.schema.json` and `loadgen envoy-judge` ("Results") | the offered load by axis, the counts, times and reads, the build identities and the verdict records |
 | The corpus manifest | `testdata/corpus-manifest-v1.schema.json` ("The corpus manifest") and the generator's own form ("The generator's corpus") | the deliveries a replay sends: the fixture corpus in version 1, the generator's corpus as the generator writes it |
-| The Job, the cluster and the builds | `loadgen envoy-job`, `loadgen envoy-node`, `loadgen envoy-replica` and `build.go` ("Where a run runs") | any program by digest or commit, with its settings, against the cluster of `nats/values.yaml` |
+| The Job, the cluster and the builds | `loadgen envoy-job`, `loadgen envoy-node`, `loadgen envoy-replica`, `loadgen envoy-proxies` and `build.go` ("Where a run runs") | any program by digest or commit, with its settings, against the cluster of `nats/values.yaml` |
 
 ## Where a run runs
 
-Each run is one Job on the build farm's MultiKueue manager, in namespace `builds`, and a native run is four.
+Each run is one Job, with one pod, on the build farm's MultiKueue manager, in namespace `builds`.
 The build farm's heavy-work procedure, which the deployment repository documents, is the authority on its fields, its admission and its sizing; the steps below follow it.
 
 - **One pod, no Kubernetes API.**
@@ -57,30 +57,37 @@ The build farm's heavy-work procedure, which the deployment repository documents
   Its main container `driver` builds every program, then writes `/work/bin/ready` on the pod's shared `emptyDir`; the containers `nats-0`, `nats-1` and `nats-2` each start `loadgen envoy-node` once that file exists.
   No init container runs, so the pod is Ready when its containers start.
   No two harness pods share a node: each Job's required pod anti-affinity keys on `<label domain>/kind: envoy-harness` and the node's host name, since two runs on one node slowed each other's session registrations about fourfold.
+  A deciding run's pod (`native.deciding`, "The native run files") shares its node with no other build pod, since build pods of several namespaces share these nodes: its one term matches each pod that carries the Job controller's `batch.kubernetes.io/job-name` label, in every namespace (`namespaceSelector: {}`), and the scheduler holds an existing pod's required anti-affinity against each pod it places later, so no later Job's pod joins it either.
+  The term takes Job pods alone, since one that matched every pod would match each node's DaemonSet pods and leave the pod no node.
+  A smoke's pod keeps only other harness pods off its node.
 
-- **A native run is four Jobs on one worker.**
-  The driver's Job holds `driver` and one container `fanoutproto-<i>` for each replica of the measured `native_inputs.replicas`, which starts `loadgen envoy-replica` once `/work/bin/ready` exists; the supervisor starts the replica's program only on the driver's request.
-  Each NATS server runs in a Job of its own, `envoy-harness-<run id>-nats-<n>-<suffix>`, whose name the API server makes from that `generateName`, as the build farm's `build-jobs` policy requires of every build Job; its one container builds loadgen from the harness commit as the driver does, fetches the NATS image's `nats-server` and checks its version, and runs `loadgen envoy-node -control-addr :7400`: the supervisor serves its commands over HTTP, and a `files` command writes the config and auth files the driver sends.
-  The manager serves `batch/v1` Jobs alone, so Kueue admits each of the four by itself; each pod template pins its Job to the run's worker with the annotation `<label domain>/cluster: <worker>` (`-worker`, never a label), each Job carries Kueue's `kueue.x-k8s.io/wait-for-pods-ready` at 1800 seconds, and none carries a queue label.
-  No pod can make a Service, so each NATS pod writes its IP, from the downward API's `status.podIP`, with its control port and its `nats-server`'s SHA-256 and version, to `cluster/<server>/<pod uid>/address.json` under the run's folder in the bucket (`ClusterPrefix`), where `ReadAttemptState` reads no attempt.
-  The driver starts no phase until every NATS pod has written its address, waiting `NativeNATSWaitBound`, 30 minutes from its attempt's start; past it the run fails, naming each NATS Job whose pod wrote none, as not admitted or not Ready.
-  It refuses a pod whose `nats-server` is not the build it fetched for the record; then each server listens on its pod's IP, its routes name the other pods' addresses, and the driver's clients, monitor reads and node commands go to those addresses.
-  `ReadClientSendQueueBytes` reads the driver pod's own sockets, which hold the drives' connections; a NATS server's `/proc/net/tcp` is read, as before, by its own supervisor (`read-cgroup`).
-  At its end the driver stops each NATS pod's supervisor, which stops its server and uploads its log to `cluster/<server>/<pod uid>/server.log` before it answers, since Kueue deletes the worker's pods seconds after a Job ends; a NATS pod lives as long as the driver Job's two attempts, so a second attempt finds the servers and restarts them with its own files.
-  `loadgen envoy-job launch -manifest <file>` submits the four Jobs together, reads each Job's admission from its Workload on the manager and its first pod's Ready time on the worker until every pod is Ready or the bound has passed, and writes them to `cluster/admission.json`; the driver puts that record into the run's `cluster.native_jobs` at its end ("R3: counts, times and reads").
+- **A native run is one pod of every container.**
+  The build farm's `builds` namespace gives a build pod no ingress and no egress to the cluster's pod network (its NetworkPolicy `isolation`), so no pod of a run could reach another; a native run's Job therefore holds every container in its one pod, which share the pod's network and its `emptyDir`.
+  Beside `driver`, the pod holds `nats-0`, `nats-1` and `nats-2`, one container `route-proxies`, and one container `fanoutproto-<i>` for each replica of the measured `native_inputs.replicas`, which starts `loadgen envoy-replica` once `/work/bin/ready` exists; the supervisor starts the replica's program only on the driver's request.
+  Each NATS container starts `loadgen envoy-node` with its control directory under the work volume, and the driver writes its config and auth files there, as on the listener; every server listens on loopback, on ports of its own.
+  The pod template pins the Job to the run's worker with the annotation `<label domain>/cluster: <worker>` (`-worker`, never a label), the Job carries Kueue's `kueue.x-k8s.io/wait-for-pods-ready` at 1800 seconds (`NativePodReadyBound`), and it carries no queue label.
+  One pod stands in one zone, so it cannot spread its servers as production's hub does across three; each server's route to a peer instead dials a delay proxy of that ordered link, which adds production's round trip of that link (`routeProxyConfig`), and each server advertises a port where nothing listens, so no route learned from gossip skips a proxy.
+  Every route proxy runs in the `route-proxies` container, never in a NATS container, so no proxy takes CPU from a server's production limits: the driver writes each server's route proxy file to that container's control directory, `/work/control/route-proxies/route-proxy-<server>.json`, before `/work/bin/ready`, and its `loadgen envoy-proxies` starts every file's proxies once that file exists and answers the driver's requests there, as `envoy-node` does; the NATS containers run no proxy.
+  The render reads production's round trip of each link ("A native run's NATS image and delay") and production's hub and listener with the issue pod's own `kubectl` (`ReadProductionSpread`).
+  `loadgen envoy-job launch -manifest <file>` reads production's hub again, with the version each hub server's `nats` container's image tag names, and refuses, submitting nothing, a run whose NATS version is not production's; it writes that reading to `cluster/production.json` under the run's folder in the bucket (`ClusterPrefix`), where `ReadAttemptState` reads no attempt, and only then submits the Job, reads its Workload on the manager and its pod's Ready time and node on the worker until the pod is Ready, Kueue evicts the Workload or the bound has passed, then the node's zone, compute class, machine type and creation time, and writes them to `cluster/admission.json` with how the Job waited for its node ("The wait for a node").
+  The driver refuses to start a run whose `cluster/production.json` is missing or names another version than the run's, and its record's `cluster` section is there from the run's start: `cluster.native_jobs` holds the pod, production's readings, the route delays, each route's measured round trip, each reach, the launcher's admission record and its readings of the other pods on the node during the run ("The node and its neighbours"), each part as read before any failure ("R3: counts, times and reads").
+  A run rendered with `-gate-only` stops after the gate: once its servers serve, the driver reads each server's routes (`/routez`), reaches each server's client and cluster ports, each of its route proxies and its control directory itself, and has each replica's supervisor reach them directly and the client port through the replica's proxy; it records each reach in `cluster.native_jobs.reach` and ends before the broker, any program and any phase.
 
 - **The image.**
   Every container runs the Legion worker image by its index digest, which carries Go, Bun, `nats-server`, PostgreSQL with pgvector and pg_textsearch, `jq` and `yq`; Dispatch's search migration needs pg_textsearch, which the harness's Postgres preloads.
   Tools the image lacks run pinned through `go run`: `github.com/google/go-containerregistry/cmd/crane@v0.22.1` for `crane export`, and `github.com/nats-io/natscli/nats@v0.5.2` for the spike's stream backup and restore capture (`spike.sh`).
   Prometheus comes from the release archive that the `promtool` row of `.github/ci-tools.yaml` names, checked against that row's digest: the harness sets no second pin.
 
-- **An unsandboxed class.**
+- **The build class, and a node of another family refused.**
+  The pod selects the compute class `build-nosandbox-c4d`, which takes C4D on demand first, each C4D priority a named size with no local SSD, so a run draws on no local-SSD quota and its emptyDir lies on the node's boot disk; where no C4D machine can be had, the class falls back to N4D, C3D, N4 and C4N.
+  No selector holds the pod to C4D: the manager's admission policy refuses `cloud.google.com/machine-family` and `node.kubernetes.io/instance-type` beside a compute class on the worker, as a node selector or a required node affinity alike.
+  A timing run measures only on C4D, since the benchmark compares its runs' times, which another family's processors and disks would change, so a fallback node is refused, never measured: the launcher refuses it as soon as the scheduler places the run's pod on it, before the pod's containers start, and deletes the Job ("The machine type").
   The pod runs unsandboxed, so each NATS container and each replica's container has cgroup v2 files of its own (`memory.current`, `memory.stat`, `memory.max`, `memory.events`, `cpu.max`, `cpu.stat`) and the drives see real kernel socket queues.
   It runs on demand, so no reclaim cuts a timed run.
 
 - **Default allocations.**
   `envoy-job render` uses `job.yaml.tmpl`'s default resource requests and limits, except each NATS container's memory (below) and a native run's NATS and replica containers (below).
-  `size.<label-domain>/source` and each container's sizing JSON identify these as `default-allocations`; the sizing JSON of a native run's NATS and replica containers, each on its own Job's pod, names them as the deciding run's recorded limits.
+  `size.<label-domain>/source` and each container's sizing JSON identify these as `default-allocations`; the sizing JSON of a native run's NATS and replica containers names them as the deciding run's recorded limits.
   The render does not read the build farm's live kind measurements.
   The annotations record allocation provenance, not a measurement or capacity result.
   Use the run's measured resource and workload results to assess whether its allocations suffice.
@@ -93,13 +100,21 @@ The build farm's heavy-work procedure, which the deployment repository documents
 
 - **A native run's limits.**
   The deciding fan-out benchmark records its NATS and replica limits as inputs, so a native run's containers run at those alone, each request equal to its limit (`nativeNATSCPU` and `jobReplicaCPU` with their memories in `job.go`).
-  Each NATS server's container runs at 5 CPU and `32Gi`, under the hub's `GOMEMLIMIT` for it, `26214MiB`, with `16Gi` of ephemeral storage for its build of loadgen beside its JetStream store; a native run file that sets another `nats.memory` is refused.
+  Each NATS server's container runs at 5 CPU and `32Gi`, under the hub's `GOMEMLIMIT` for it, `26214MiB`; a native run file that sets another `nats.memory` is refused.
+  Each server's JetStream `max_file_store` follows the clustered hub's rule for the run's stream byte limits (`infra/gcp/clusteredhub.go`): ⌈(1.1 × the sum of ENVOY_NOTIFICATIONS' and ENVOY_MAILBOXES' limits + 1 GiB) / 1 GiB⌉, 5 GiB for limits of 2e9 and 1e9 bytes, in place of the chart's 2 GiB, which cannot hold both streams; the pod's work volume holds the three stores beside the driver's 16 GiB, and each NATS container's ephemeral storage, request and limit, its store beside its own 4 GiB; the record holds all three (`cluster.native_storage`).
   Each replica's container runs at 2 CPU and `8Gi`, with no ephemeral storage and no `GOMEMLIMIT`, which the inputs do not name; the run measures each layout against 60% of these limits, and a layout above that mark is the run's result, never a reason to raise them.
-  The driver's pod requests 8 CPU and 22 GiB with two replicas (the driver's 4 and `6Gi`, two replicas' 4 and `16Gi`), and each NATS pod 5 CPU and 32 GiB: 23 CPU and 118 GiB on four nodes of the worker, which the manager's server dry run and the launcher's admission record show the build class admits or not.
+  The `route-proxies` container runs at 2 CPU and `1Gi`, request equal to limit, a provisional size until a run's measured CPU of the container (`processes[].proxy_container`) sizes it.
+  The pod's containers request 25 CPU and 119 GiB with two replicas: the driver's 4 and `6Gi`, three NATS containers' 15 and `96Gi`, the route proxies' 2 and `1Gi`, two replicas' 4 and `16Gi`, every request equal to its limit, which a C4D node of 32 cores or more holds: GKE reserves 6% of the first core, 1% of the second, 0.5% of the next two and 0.25% of each above four, which gives a `c4d-highmem-32` 31.85 CPU, the 47.81 of a `c4d-highmem-48` and the 63.77 of a `c4d-standard-64` read from nodes, less about 0.66 CPU of the node's own daemons; the manager's server dry run and the launcher's admission record show which size the class gives it.
 
-- **A native run's NATS image and delay.**
-  A native run's servers run `testnats.HubImage` by default, the clustered hub's next image, `nats:2.15.4-alpine`, on which the fence proof runs too (`-nats-image` and `-nats-version` override it); the record names production's served version, 2.15.3, beside it (`cluster.production_nats_server_version`).
-  Each replica's supervisor puts a delay proxy between fan-out and each NATS server, on a loopback port of the driver's pod, which adds the deciding run's 45 ms round trip, half to each direction of each chunk as it is read, the chunks written on in the order they were read (`DelayProxy`); the record holds that round trip (`cluster.native_jobs.fanout_nats_round_trip_ms`).
+- **A native run's NATS image and delays.**
+  A native run's servers run `testnats.HubImage` by default, the clustered hub's next image, `nats:2.15.4-alpine`, on which the fence proof runs too (`-nats-image` and `-nats-version` override it); the launcher and the driver refuse a run whose version is not the one each of production's hub servers runs, read at the run, and the record holds that reading beside the version the run ran (`cluster.native_jobs.production`), with each hub server's JetStream store: the claim of the one persistent volume its `nats` container mounts, the claim's storage class and capacity, and that class's provisioner and disk type (`production.nats[].store`), which a run's emptyDir on the node's boot disk stands beside.
+  Each replica's supervisor puts a proxy between fan-out and each NATS server, on a loopback port of the pod, which adds no delay: it relays each chunk as it reads it, in the order read, and keeps fan-out's requests for the run's trace (`DelayProxy`, "The native driver"), so every phase, the load phases among them, measures fan-out against servers as near as the pod's loopback.
+  Each route link carries production's own round trip of that link: the render reads, in the project the metadata server names and with its token, Cloud Monitoring's PromQL `histogram_quantile(0.5, sum by (pod_name, remote_zone, le) (rate(networking_googleapis_com:pod_flow_rtt_bucket{namespace_name="envoy",pod_name=~"envoy-nats-[0-9]+",remote_namespace="envoy",remote_workload="envoy-nats"}[1d])))`, GKE's round trip of each TCP flow from one hub NATS pod to the hub pod in another zone over the last day (`ReadProductionRouteRTT`).
+  The rig's `nats-<n>` stands for production's `envoy-nats-<n>`, in order, so the route from `nats-i` to `nats-j` carries the median of `envoy-nats-i`'s flows to `envoy-nats-j`'s zone; the render refuses a run that lacks a positive reading of any ordered link, stages the reading into the run file as `native.route_round_trip`, and refuses a committed run file that writes one.
+  The record holds the reading, with its query, window and mapping (`cluster.native_jobs.production_route_rtt`), and each route's round trip as its server's `/routez` read it (`cluster.native_jobs.routes`), with the link it crosses, from the server that dialed it to the one whose proxy it crosses (`from`, `to`), that link's reading (`set_ms`) and how far above it the route measured (`over_ms`).
+  Production's reading is a day's median of a link's flows and a route's is one PING and PONG through two servers, so the gate compares like with like: each link's routes' median may be at most 0.15 ms above the link's reading, and no route below it (`routeGate`, `nativeRouteRTTOver`); the record holds each link's median, most and excess (`cluster.native_jobs.links`).
+  Go's timer wakes on whole milliseconds, so it cannot hold a route's quarter millisecond: a route proxy sleeps each chunk's wait on a timerfd of its direction for the part that such a sleep is expected to end within, and spins the rest (`shortSleeper`), so on a node's kernel most of a wait sleeps, and under gVisor, whose short sleeps often end a millisecond late, most of it spins.
+  The spin is CPU of the `route-proxies` container, never of a NATS container, so its process record holds the container's `cpu_usage_usec` beside the time its proxies had spun (`proxy_spin_ns`), each over each step's windows as well as at the last read, and `outside_server_limits: true` (`processes[].proxy_container`), and each server's container CPU is the server's and its node's alone.
 
 - **Dispatch and its Postgres.**
   A run whose profile has a question-map rate above 0 runs Dispatch's server, with a PostgreSQL of its own in the pod and a seed.
@@ -113,6 +128,28 @@ The build farm's heavy-work procedure, which the deployment repository documents
 - **The machine type.**
   The pod reads no node label.
   The submitter reads the node's machine type from outside while the pod runs, with the two commands in `r8.yaml`'s header, and records it with the run's result.
+  A native run's launcher reads the node's compute class, machine family and machine type as soon as the scheduler places the run's pod, before its containers start, and the record keeps them (`cluster.native_jobs.admission`).
+  A timing run measures only on C4D, whose machine types start `c4d-` (`timingMachineErr`): where the node's is another, the launcher refuses it there, deletes the Job on the manager so that nothing of the run starts on that node, and ends the launch `refused`, keeping the refused node's machine family and type, when it refused it and the time the run lost from its submission (`refused`), and fails naming the node and its machine type; the driver fails the end of a record whose admission record is missing or names such a node, so the record is no complete measurement; and the judge refuses such a record, since a Job runs the driver of its own harness commit while the judge runs from the operator's checkout.
+
+- **The node and its neighbours.**
+  The launcher keeps, in `cluster/admission.json`, the node's disks as its labels and status show them: the boot disk's type and size in GB (`cloud.google.com/gke-boot-disk` and `cloud.google.com/gke-boot-disk-size`), whether its ephemeral storage is on local SSD (`cloud.google.com/gke-ephemeral-storage-local-ssd`) and that storage's capacity (`jobs[].node_disks`).
+  It keeps each NATS server's store as the Job declares it: its directory under the driver's work directory, the container's mount that holds it, that volume's kind, medium and size limit, and the disk that backs it, the node's boot disk or local SSD for an emptyDir of default medium (`jobs[].nats_stores`).
+  It reads the other pods on the node, each with its namespace, name and CPU request, its containers' requests summed, the kind of its controlling owner and the Job its `batch.kubernetes.io/job-name` label names, at the launch's end (`jobs[].node_pods`), and then every `-watch`, 5 minutes by default, until the Job ends, writing each reading to `cluster/node-pods/<sequence>.json`, which the driver reads into the record at its end (`cluster.native_jobs.node_pods`); so `envoy-job launch` runs as long as the run.
+  It reads the manager's Job every 5 seconds, so that it notices the Job's end within that time, and ends its watch at the first read that answers complete, failed or not found: a Job not found before a read answered complete or failed was deleted, and a run whose Job was deleted never reads as complete.
+  It writes how the watch ended to `cluster/node-watch.json` (`$defs/node_watch` in the results schema): `complete`, `failed`, `deleted`, or `unended` where one `-watch` past the Job's active deadline from its admission passed first, when, the last state it read of the Job and when, and how many readings it wrote and reads failed.
+  The Job ends after the driver writes the run's record, so no record holds that end; `envoy-job launch` prints it and fails for every end but `complete`.
+  The issue pod's `kubectl` routes no read of pods by node, so it answers from the cluster the pod runs in, the worker of a run pinned there.
+  The judge refuses a deciding run's record whose readings hold a Job's pod of any namespace, by its owner or its label, naming it, its Job, its CPU request and when it was read, and one with no reading at the launch's end or none during the run (`decidingNodeErr`); a DaemonSet's pod and a static pod are listed but do not count.
+
+- **The wait for a node.**
+  A native run's Job can wait long for its node while a capacity cooldown or a lack of capacity holds the class's machines off.
+  So `cluster/admission.json`, written however the launch ends, keeps what shows that wait (`cluster.native_jobs.admission`):
+  how the launch ended (`end`: `ready`; `refused`, where the scheduler placed the pod on a node of another family than C4D, which ends the launch there ("The machine type"); `evicted`, where Kueue evicted the Workload before its pod was Ready, which ends the launch then; or `timed_out`, where the bound passed);
+  each state of the Workload's conditions that a read on the manager answered at each poll, in the order first read, so that an admission, an eviction and a requeue each keep their time, with Kueue's requeue state and evictions from the last read and the worker MultiKueue placed it on (`jobs[].workload`);
+  each event of the Job's pods, its Workload and the Job, with its reason, message, reporting component, count and first and last time (`jobs[].events`);
+  the compute class's conditions and each of its priorities', where GKE says why it scales up no machine, such as an active capacity cooldown, read at the launch's end (`compute_class`);
+  and the node of the Ready pod, or where no pod was Ready of one the scheduler placed, with when that node was created (`jobs[].node`, `jobs[].node_created_at`).
+  The issue pod's `kubectl` routes no read of events or of a compute class, so it answers both from the cluster the pod runs in, which is the worker of a run pinned there, as it answers the launcher's read of the node; the manager's side of the wait is the Workload's conditions.
 
 ## Inputs no committed file names
 
@@ -210,18 +247,20 @@ The harness commit must be pushed, or held by a git bundle staged under `gs://<b
 
    The render prints the run id it gives this run, and refuses a run file that breaks a rule of "The run file".
 
-   A run file with `driver: native` ("The native run files") renders four Jobs ("Where a run runs") only from three more inputs, and the render refuses each one that is missing, naming its flag, and writes no Job:
+   A run file with `driver: native` ("The native run files") renders its one pod ("Where a run runs") only from three more inputs, and the render refuses each one that is missing, naming its flag, and writes no Job:
 
    ```sh
      -profiles <measured profiles file> -benchmark-commit <commit> -worker <cluster> \
-     [-nats-image '<registry>/nats@sha256:<digest>' -nats-version <version>]
+     [-nats-image '<registry>/nats@sha256:<digest>' -nats-version <version>] [-gate-only]
    ```
 
    `-profiles` is the measured profiles file, which the render stages whole into the run file with its name and SHA-256 (`measured_profiles`), so the record keeps the inputs the run read.
    `-benchmark-commit` is the commit whose `cmd/fanoutproto` the run builds; the run file writes `commit: benchmark` for it, and the render refuses any other commit there.
-   `-worker` is the cluster the four Jobs are pinned to, a run input since the build farm's buckets and machines differ by worker.
-   `-nats-image` is the NATS image, by its digest, whose `usr/local/bin/nats-server` each NATS pod runs, `testnats.HubImage` where unset; `-nats-version` is the version it runs, `2.15.4` where unset, and the cluster does not start when that binary reports another.
-   A committed run file that writes the profiles, the image or the version itself is refused.
+   `-worker` is the cluster the Job is pinned to, a run input since the build farm's buckets and machines differ by worker.
+   `-nats-image` is the NATS image, by its digest, whose `usr/local/bin/nats-server` each NATS container runs, `testnats.HubImage` where unset; `-nats-version` is the version it runs, `2.15.4` where unset, and the cluster does not start when that binary reports another.
+   `-gate-only` stages `native.gate_only`, which stops the run after the gate ("Where a run runs").
+   The render reads production's hub with the issue pod's own `kubectl` and its round trip of each route link from Cloud Monitoring as the pod's own account, and stages that reading as `native.route_round_trip`; it fails, writing no Job, where it cannot read either.
+   A committed run file that writes the profiles, the image, the version, `gate_only` or `route_round_trip` itself is refused.
 
    Before the manager dry run, follow the heavy-work procedure: read the live kind measurements and justify the run's resource requests and limits.
    Put any per-run resource changes in the rendered file, not in `job.yaml.tmpl`.
@@ -236,19 +275,21 @@ The harness commit must be pushed, or held by a git bundle staged under `gs://<b
    ```
 
    The server dry run on the manager is the final word on the Job's fields.
-   Submit a native run's four Jobs together with the launcher in place of the create, so that the record holds each Job's admission and Ready times:
+   Submit a native run's Job with the launcher in place of the create, so that the record holds its admission and Ready times:
 
    ```sh
    go run ./loadtest envoy-job launch -manifest "$TMPDIR/<run>.yaml"
    ```
 
-   It runs the issue pod's plain `kubectl`, with no `KUBECONFIG` of its own, which sends each Job's create and its Workload's reads to the manager and the reads of an admitted Job's pods to the worker that runs them.
-   It writes `cluster/admission.json` under the run's folder with the identity of the metadata server, prints each Job's times, and fails, naming each Job that was not admitted or not Ready within 30 minutes of the submission.
+   It runs the issue pod's plain `kubectl`, with no `KUBECONFIG` of its own, which reads production's pods and their nodes in the cluster the pod runs in, and sends the Job's create and its Workload's reads to the manager and the reads of the admitted Job's pod and node to the worker that runs them.
+   It writes `cluster/production.json` and `cluster/admission.json` under the run's folder with the identity of the metadata server, prints the Job's times, node, the other pods on it, zone, compute class, machine type and the node's creation time, how the launch ended and how many events it kept, and fails, naming the Job, where it was not admitted or not Ready within 30 minutes of the submission, naming the Workload and Kueue's reason where Kueue evicted it, naming each read of the wait that failed, and naming the node and its machine type where that is not C4D, a node it refuses as soon as the pod is placed there, deleting the Job ("The machine type").
+   It then reads the node's other pods every `-watch` until the Job ends and writes each reading, and fails unless the Job read complete before it was deleted ("The node and its neighbours"); stopping it early leaves the record of a deciding run without them, which the judge refuses.
 
 3. Find the worker cluster that admitted the Job, as the heavy-work procedure's `job-where` step does.
    While the pod runs, watch its pods and follow the `driver` container's log there, and read the node's machine type.
 
 4. Read the Job's conditions on the manager until they read `Complete` or `Failed`.
+   Delete the Job only once `envoy-job launch` has ended, since a Job deleted before its watch reads it complete leaves the watch's end `deleted`.
    Before deleting the Job, save its whole record:
 
    ```sh
@@ -263,7 +304,7 @@ The harness commit must be pushed, or held by a git bundle staged under `gs://<b
    ```
 
    The judge reads storage with the issue pod's metadata credential, never from the worker after the Job ends.
-   It refuses a Job record that is still active or that names another run.
+   It refuses a Job record that is still active or that names another run, and a native run's record whose admission record is missing or shows its Job on a node that is not C4D ("The machine type").
    It prints a verdict for every clause of the check and exits 0 only when every required clause passes, or when the control's exact expected-failure set fails and every other clause passes.
    `-record <file>` judges a committed record in place of a run; `-copy <kind>` judges a registered copy of a run's record.
 
@@ -400,6 +441,7 @@ Each entry of `builds` is one program under test.
 | `replay_rate_per_s` | none | Replays the run's corpus at this rate in place of the profile's webhook axis for the phase. |
 | `events` | `[]` | Events of the catalogue, each `{event: <name>, at: <time from the phase's start>, <parameters>}`. An event the catalogues lack is refused. |
 | `fault` | none | One planted fault of the catalogue, `{fault: <name>, <parameters>}`, over the phase's first step. A fault with no maker is refused. The driver arms it once the step's sessions have started and its roles are bound, before the schedule's clock starts; keeps it in effect through the ramp, the measured window and the settle; and removes it only after the comparison cut of the transcripts. The fault's record holds those times in `boundaries`: `armed_at`, `measured_from` (the ramp's end), `workload_stopped_at` (the schedule's end), `settled_at`, `comparison_cut_at` and `removed_at`. The stored messages, the transcripts and the raw `/metrics` snapshots it compares are all of that one window. |
+| `decision_trace` | `on` on a native run; refused on a run on the listener | Whether fanoutproto's decision trace, its "fan-out decided a source" line of each source an owner decides, is on in the phase: `on` or `off`, and any other value is refused. Each replica starts with the first phase's state, and the driver switches every running replica to each later phase's state at its start ("The native driver"). |
 
 ### Knobs
 
@@ -472,6 +514,7 @@ native:
   layout: scan
   partitions: 4
   stopped_replicas: 1
+  deciding: true
 builds:
   - program: fanoutproto
     commit: benchmark
@@ -488,16 +531,19 @@ settle:
 ```
 
 `native.layout` is `scan`, the partition-scanning arm, or `router`, the read-once arm; `native.partitions` is at least 1; `native.stopped_replicas` is how many of fan-out's replicas the driver stops once all are ready, before the first phase, and must leave one serving.
-The number of replicas, the context cap and each stream's hard limit are `native_inputs` of the measured version, not fields of the run file ("The profiles file").
+`native.deciding: true` marks a run of the deciding benchmark: its pod shares its node with no other build pod ("Where a run runs"), and the judge refuses its record where the launcher's readings show another build pod on the node ("The node and its neighbours"); a smoke's own file leaves it out.
+The number of replicas, the context cap and the byte limit of each stream fan-out writes are `native_inputs` of the measured version, not fields of the run file ("The profiles file").
 `commit: benchmark` and the `nats-server` build's digest and version are the render's inputs ("Running a run").
 
 A native run starts no listener, role service or Dispatch, so it refuses `session_assignment`, `dispatch: on`, every observer but `core`, a phase multiplier on an axis it does not offer, a build or program of the listener, Dispatch or the probe, and a `fanoutproto` setting the driver sets (`fanoutDriverSettings` in `run_native.go`), naming each.
-Its events are `kill_delivering_replica`, `kill_nats_server` and `reconnect_all`, and its one planted fault is `paused_former_holder` ("The native driver").
+Its events are `kill_delivering_replica`, `kill_nats_server`, `reconnect_all` and `fill_mailboxes`, and its one planted fault is `paused_former_holder` ("The native driver", "The full-store phase").
 `kill_delivering_replica` takes no `machine_id`: its `owner` is `partitions` (the default) or, on the read-once arm alone, `router`.
 
-The files under `runs/native/<layout>/` are the output of one generator, `nativeRunFiles` in `runs_native_test.go`; `TestTheNativeRunFilesRenderIntoTheirArmsAndFaults` renders a selection of them with synthetic measured inputs and checks the run each becomes: its arm, partition count, seed, stopped replicas, benchmark commit, scales, events and fault.
-For each layout and each engineering seed (20903, 20904 and 20905), `nativeRunFiles` writes `load-p<n>-s<seed>.yaml` at every partition count from 1 to 32, with a one-times and a ten-times phase of 15 minutes each.
+The files under `runs/native/<layout>/` are the output of one generator, `nativeRunFiles` in `runs_native_test.go`; `TestTheNativeRunFilesRenderIntoTheirArmsAndFaults` renders a selection of them with synthetic measured inputs and checks the run each becomes: its arm, partition count, seed, stopped replicas, benchmark commit, scales, events, fault and decision trace, and that the full-store phase is in each `load-p<n>-s20903.yaml` after its ten-times phase and in no other file.
+For each layout and each engineering seed (20903, 20904 and 20905), `nativeRunFiles` writes `load-p<n>-s<seed>.yaml` at every partition count from 1 to 32, with a one-times and a ten-times phase of 15 minutes each, and in seed 20903's the full-store phase after them ("The full-store phase").
 At each bracket count (1, 2, 4, 8, 16 and 32), the generator writes one file for each stress profile and fault: `broad-follow`, `reconnect-all`, `kill-delivering-replica`, `kill-nats-server` and `paused-former-holder`, plus `kill-router-owner` on the read-once arm.
+The generator writes `decision_trace: off` on every phase but the full-store phase, which it writes `on`, because the load, stress profile and fault phases are compared across the two arms and the trace's cost falls unequally on them; a run file that leaves the field out, as a smoke run's own file does, traces every phase.
+It writes `native.deciding: true` in every file, each being a run of the deciding benchmark, and `TestTheNativeRunFilesRenderIntoTheirArmsAndFaults` holds every committed file to the generator's.
 Run every file twice, as separate Jobs with the same seed, for one complete repeat of the paired matrix.
 Every load file and every stress profile file stops one replica, so that with the measured two replicas one serves alone and the run measures it against its container's limits ("A native run's limits").
 A file that kills or pauses a replica (`kill-delivering-replica`, `paused-former-holder` and `kill-router-owner`) stops none: with one of two stopped, the kill would leave no replica to deliver next and the pause none to take the paused one's partitions over, so the fault starts with both serving and the survivor serves alone after it.
@@ -656,42 +702,76 @@ Each phase's `offered` counts the keep-alives of its window in `keep_alives_per_
 `NativeSessions` (`sessions_native.go`) implements `Sessions` and `SessionConnections` on the native path, for a run with `driver: native`.
 Every session operation goes through one interface, `NativeSessionOps`: a context's registration as catch-up makes it, its retirement, its live subject, its mailbox reads, its receipts and position writes, and its presence.
 `NATSNativeOps` is its implementation with the harness's own NATS calls, so that the Go client library and the callout credentials can replace those calls in one place.
-A native session holds one or more contexts, each a registration of the person scope of its projects, and each frame of its transcript names its context.
+A native session holds one or more contexts, each a registration of the person scope of its projects, and each frame of its transcript names its context and the copy's own sequence in ENVOY_MAILBOXES (`MailboxSeq`).
 A session registers with no listener: a move changes only its connection, and it holds no role.
+A stopped session that starts again resumes each context after the last copy its previous run handled, as a client resumes, and writes its position at the revision that run left, so it reads no copy twice.
 
 Before any program starts, the run provisions `internal/nativeaccounts`' shared layout: four JetStream store accounts (`MAILBOXES`, `NOTIFICATIONS`, `PRESENCE`, `STORE`) and the JetStream-disabled serving accounts (`FANOUT`, `ROLE`, `SERVING`, `SESSION`), with each user identified by its nkey.
-The driver checks that the NATS image's `nats-server` reports the render's `-nats-version`, and each NATS pod checks its own before it writes its address.
+The driver checks that the NATS image's `nats-server` reports the render's `-nats-version`.
 `ApplyNativeSetup` applies each fixed native store through its owning account's operator connection, ENVOY_CONTROL among them, beside ENVOY_NOTIFICATIONS, and provisions the context-head source into ENVOY_NOTIFICATIONS.
+ENVOY_NOTIFICATIONS refuses every delete and purge and allows no message TTL (`deny_delete`, `deny_purge`, `allow_msg_ttl: false`), as fan-out's rig makes it (`internal/fanout/fanouttest`): an authority validation record's claim holds only where age alone takes a message from the stream, and partition 0's owner proves one before its first pass.
+Fan-out's user holds no `$JS.API.STREAM.MSG.DELETE.ENVOY_NOTIFICATIONS`, while it keeps its delete of ENVOY_MAILBOXES, where it replaces its mailbox fences (`fanoutGrant`).
 It creates the arm's notification durables from `scan.ConsumerConfig` or `router.ConsumerConfig` and the presence and position reader durable for every partition from `scan.ReaderConsumerConfig`, before any fan-out process starts.
-ENVOY_NOTIFICATIONS refuses deletes, purges and per-message TTLs, as fan-out's rig makes it (`internal/fanout/fanouttest`): an authority validation record's claim holds only where age alone takes a message from the stream, and partition 0's owner proves one before its first pass.
 `NATSNativeOps` uses the owning-account connection for each stream's head, mailbox, position and presence operations; only live subscriptions use session credentials.
-The record keeps the setup and its changes in `cluster.native_setup`.
-The driver then starts `native_inputs.replicas` replicas of `fanoutproto`, `fanoutproto-0` to `fanoutproto-<N-1>`, all as fan-out's one user in the isolated `FANOUT` account, each ready once it logs its start, with the broker stand-in as its Cipher (`ENVOY_FANOUT_CIPHER_URL`) and as its Dispatch (`ENVOY_FANOUT_DISPATCH_URL`), which answers the workload's project as public, and stops `native.stopped_replicas` of them with SIGTERM, the last started first, so that every phase runs with that many replicas stopped (`replica_stopped`).
+The record keeps the setup and its changes in `cluster.native_setup`, with the configuration of ENVOY_NOTIFICATIONS and ENVOY_MAILBOXES as their leaders answer it (`streams`) and fan-out's grant (`fanout_grant`).
+The driver then starts `native_inputs.replicas` replicas of `fanoutproto`, `fanoutproto-0` to `fanoutproto-<N-1>`, all as fan-out's one user in the isolated `FANOUT` account, each ready once it logs its start, with the broker stand-in as its Cipher (`ENVOY_FANOUT_CIPHER_URL`) and as its Dispatch (`ENVOY_FANOUT_DISPATCH_URL`), which answers the workload's project as public, waits within the ready timeout until every slot of the arm, each partition and on the read-once arm the router, holds its owner key, its copy fence and a partition's mailbox fence, and records that start (`cluster.fanout_start`: when the last was in place, or what was still missing, and each replica's requests from its first start, the owner keys' creation and the first fence installs among them); it then stops `native.stopped_replicas` of them with SIGTERM, the last started first, so that every phase runs with that many replicas stopped (`replica_stopped`).
 Each replica runs in its own container `fanoutproto-<i>` ("Where a run runs"), whose `loadgen envoy-replica` the driver reaches as it reaches each `envoy-node`, by request files in the replica's control directory `/work/control/fanoutproto-<i>`.
-For a start, the driver writes the replica's settings to `<control directory>/env`, 0600: a JSON object of paths and settings, never a credential, since the replica reads its seed and the broker's bearer from the 0600 files whose paths it names.
-It writes the replica's delay proxies to `<control directory>/proxy.json`, 0600: for each NATS server, a loopback address of the driver's pod that the replica dials (`ENVOY_FANOUT_NATS_URLS`) and the server's address, with the 45 ms round trip; the supervisor starts the proxies with the program's first start and keeps them for its life.
-The supervisor runs `/work/builds/fanoutproto` with them over its own environment, its standard output and error to `/work/out/fanoutproto-<i>.log`, and the driver reads that log for the start line.
+For a start, the driver writes the replica's settings to `<control directory>/env`, 0600: a JSON object of paths and settings, never a credential, since the replica reads its seed and the broker stand-in's bearers, as its Cipher and as its Dispatch, from the 0600 files whose paths it names.
+It writes the replica's proxies to `<control directory>/proxy.json`, 0600: for each NATS server, a loopback address of the pod that the replica dials (`ENVOY_FANOUT_NATS_URLS`) and the server's address, with no round trip, so the proxy adds no delay; the supervisor starts the proxies with the program's first start and keeps them for its life.
+The proxies keep every request fan-out sends, from the program's first start: each PUB or HPUB's subject and the time the proxy read it, with the time and header status of the server's first message to its reply subject.
+Every 5 seconds the driver takes them (`take-requests`, which holds back a request still awaiting its answer for up to 10 seconds) into the run's trace, and at the run's end it takes the rest (`take-all-requests`) and stores the trace beside the record as the artifact `fanout-requests.jsonl.gz`, one JSON request a line with its replica, so the record stays small however long the run.
+The record names the artifact with the run's arm and its count of requests, and counts the requests whose subject names `envoy_admission`, which must be 0: each one fails the run (`cluster.fanout_requests`).
+The supervisor runs `/work/builds/fanoutproto` with those settings over its own environment, its standard output and error to `/work/out/fanoutproto-<i>.log`, and the driver reads that log for the start line.
 A SIGTERM of a replica is the supervisor's `term` (SIGTERM, then SIGKILL after 20 seconds), a SIGKILL its `kill`, a pause and a resume its `stop` and `continue`; each `term` and `kill` answers how the program ended, which is the replica's Wait result, and its program's output streams reached their ends by then, since the supervisor reads them through pipes to their ends before it answers.
+The supervisor's `trace-on` and `trace-off` send the program SIGUSR1 and SIGUSR2, which turn fanoutproto's decision trace on and off.
+Each replica starts with the `decision_trace` of the phase it starts in, as `ENVOY_FANOUT_DECISION_TRACE` in its settings, and at the start of each phase after the first the driver sends every running replica that phase's `trace-on` or `trace-off`, also where the state does not change, so that each replica logs its "fan-out decision trace" line in every phase.
+Each step's record gives the trace in `decision_trace`: `intended`, its phase's `decision_trace`, and `observed`, read from the replicas' own lines alone: `on` or `off` where every replica running at the phase's start logged that state in each such line since the phase's switch, and `unknown` where one logged none, its lines or two replicas disagree, or its log cannot be read.
 A replica whose program still runs when the run ends, as on a run that ended before its end stop, is ended by its supervisor's `term` in the shutdown evidence, before its log is stored.
 
 Each step lays out its sessions' contexts and the subject of each message so that each message of a family reaches the number of contexts its histogram drew, through that family's own routing class (`planNative` in `workload_native.go`).
 A topic family's message goes on a subject that exactly that many contexts follow; a GitHub event goes on a repository that exactly that many contexts follow and that the broker stand-in answers for the workload's project; direct mail and a sender notice go to a session with at least that many contexts, under a project that exactly that many of its contexts see.
-A family that fan-out copies nowhere is stored at its rate with no recipient.
+A GitHub event names its repository in its payload as the edge listener's does: the step's message and the full-store burst each store the edge listener's envelope of a push (`contracts.GithubEnvelope`), from the source `github`, on the event's subject, with a payload whose `repo` is the audience repository the subject names (`nativeSource`), since fan-out reads a GitHub event's repository from its payload alone (`githubevent.Repository`) and the ledger reads it from the subject.
+A family that fan-out copies nowhere is stored at its rate with no recipient, on a subject of that family that the run's ENVOY_NOTIFICATIONS stores: an exception on a team topic's exception lane, a resume or takeover record on its own lane, and the family no row of `bus.SubjectFamily` names (`other`) on the harness's own lane `notifications.load.>`, which the run's ENVOY_NOTIFICATIONS carries beside the provisioning table's row, as the listener run's stream does, and which fan-out classifies under no row.
 A draw that no context set can meet, or that is above the context cap, fails the step, naming it.
 The absent contexts are sessions of their own that read nothing, so each copy to them is retained, never received.
 `nativeLedger` (`recipients_native.go`) is the run's record of who may receive each stored message, from the registrations in force when it was stored, and the counts read it in place of the listener's ledger.
+At a native step's end, after its settle, the lost-delivery guard reads each delivery the step's count finds lost from its recipient context's mailbox at ENVOY_MAILBOXES' leader, through the harness's operator connection, from the first message stored at or after the delivery's source (`countNativeDeliveries`): fan-out's copy of the source, which names the source by its `Envoy-Source-Stream-Id`, `Envoy-Source-Seq` and `Envoy-Origin-Subject`, and its `repository_withheld` marker of the source, whose `Nats-Msg-Id` carries the id `native.FanoutMarkerID` derives from the source's position and the mailbox.
+Each lost delivery's entry gives what the guard read (`lost_deliveries[].copy`): `stored`, with the copy's `mailbox_seq` and `stored_at`, `absent`, or `unreadable`, with the read's `error`, and the marker's `withheld_marker_seq` where the mailbox holds one; the phase counts the entries in each state (`lost_copies`).
+A GitHub delivery whose recipient holds the marker counts `withheld` in the phase's `counts`, not lost, where ENVOY_NOTIFICATIONS' pass records (`notifications.envoy.authority.pass`, read at its leader through the operator connection) show that no pass fresh enough covered any project through which the context takes the source, by fan-out's freshness rule (`protocol.FreshnessWindow`, `nativePassStale`); any other marked delivery counts lost.
+The guard reads nothing of fan-out's trace or logs, so the count stays the run's own.
 
 On a native run `kill_delivering_replica` reads `envoy_fanout`'s owner records just before the kill and SIGKILLs one replica, which its `owner` names the role of: on the scanning arm, the replica that owns the partitions of the recipients of the messages in flight; on the read-once arm, the replica that holds the larger partition share, the most `owner.<p>` keys, a replica that holds no `owner.router` on a tie, or with `owner: router` the holder of `owner.router`, each in a run of its own.
-Its record gives the owners before and after, the role it took its target for (`target_role`) and whether that replica held the other role too (`held_other_role`), as where one replica holds both and the partition run's kill takes both, and, for every partition the kill affected, the time until it copies again.
-Just before the kill, the driver has each other running replica's proxies keep every request fan-out sends: each PUB or HPUB's subject and the time the proxy read it, with the time the server's first message to its reply subject came; once the affected sessions' frames came or the bound passed, the record holds them by replica (`takeover_requests`), so the run shows which requests precede each `$JS.API.STREAM.MSG.DELETE.ENVOY_MAILBOXES` and each state read of the takeover.
+Its record gives the owners before and after, the role it took its target for (`target_role`) and whether that replica held the other role too (`held_other_role`), as where one replica holds both and the partition run's kill takes both, and, for every partition the kill affected, the time from the kill until one of its sessions receives a frame again (`partitions_resumed_ms`).
+It also measures each affected partition's takeover as the fan-out prototypes' replica-loss tests do (`partition_takeovers`, with the longest in `partition_takeover_max_ms`), from the latest last renewal among the liveness keys the partition's first copy waits for (`waits_for`): its own where the kill took its owner, and the router's where the kill took the router, since no partition copies until a router is back.
+Each renewal is the key's newest revision at the liveness stream's leader, read once the killed replica has exited, with the replica that made it; the takeover runs to that partition's first copy after the kill on a mailbox of any of its sessions, as the mailbox stream's leader stored it; a marker is no copy, and a copy the killed owner wrote under its own mailbox fence that the stream stored after the kill is not the takeover's.
+For every liveness key whose holder the kill killed, the router's among them, the record gives its last renewal before the kill and the replica that made it, each survivor's first liveness read after the kill that the server answered 404, which is when that survivor found the key gone, and the start of its takeover, a survivor's first request after the kill that reads or writes the slot's owner key (`killed_keys`).
+At the run's end the record holds, for each partition, the largest of each of the counts line's per-partition maps that any replica reported, null where fan-out reported none: unsettled sources (`cluster.fanout_max_unsettled`, fanoutproto's `max_unsettled`), commits a second (`cluster.fanout_max_commits_per_second`), live nonces (`cluster.fanout_max_live_nonces`) and nonce markers (`cluster.fanout_max_nonce_markers`).
+The record holds the survivors' requests from just before the kill until the affected sessions' frames came or the bound passed, by replica, from the run's trace (`takeover_requests`), so the run shows which requests precede each `$JS.API.STREAM.MSG.DELETE.ENVOY_MAILBOXES` and each state read of the takeover.
 `reconnect_all` closes every session's live subjects at once; each reconnects and reads its mailbox from its position.
 `paused_former_holder` pauses (SIGSTOP) a replica that owns partitions until another replica takes them, publishes to its recipients while it is paused, and then resumes it, so the copy and mailbox fences must refuse its writes.
 The moment of a kill or a pause opens a window of each replica's container to the end of its step, beside the step's steady window, so the record holds the survivor's CPU and memory after the fault ("R3: counts, times and reads").
 
+### The full-store phase
+
+The first load file of seed 20903 at each partition count, `load-p<n>-s20903.yaml`, runs a third phase after its `ten-times` phase, `full-store`, at scale `"1"` with `ramp: 0` and `duration: 11m`, whose one event is `fill_mailboxes` at its start with `hold: 1m` and `drain_bound: 10m`; no other file holds it, and no planted fault falls inside it.
+The phase runs at one-times load, never inside the measured ten-times minutes, so `drain_finished` reads as a plain check that copying resumes and finishes once the store frees, at no drain time coupled to the partition count.
+A run file that names `fill_mailboxes` on a run on the listener, without a positive `hold` and `drain_bound`, with `at`, `hold` and `drain_bound` past its phase's end, or beside another event or a fault in its phase, is refused.
+
+`fill_mailboxes` (`native_fill.go`) reads ENVOY_MAILBOXES and ENVOY_NOTIFICATIONS with `deleted_details` (`streams_before`), refuses an ENVOY_MAILBOXES that does not discard new writes at its limit, since then the edit would delete, and sends ENVOY_MAILBOXES' whole configuration, as `STREAM.INFO` answers it in raw JSON, back by `STREAM.UPDATE` with only `max_bytes` changed, to the bytes the stream stores then, so the stream is full at once and refuses every copy.
+Both edits keep `metadata`, from which the copy writer reads the stream's identity, and `allow_atomic`, which `nats.StreamConfig` drops; neither goes through `topology.Apply`, which never lowers a byte limit.
+While the stream is held full, beside the one-times load, the driver stores a burst into ENVOY_NOTIFICATIONS through `publishOffered`, taking the step plan's routed subjects in turn, each only while a partition it reaches is short, until every partition has had at least 4 × `Batch` of the burst's sources, a source counting once for each partition it reaches by the contexts `nativeLedger` gives it (`native.FanoutPartition`); `Batch` is the `fanoutproto` build's `ENVOY_FANOUT_BATCH`, else `scan.DefaultBatch`, 256.
+At one-times load a partition getting under about 4.3 sources a second never fills a window of 256 in the hold's minute, so without the burst its M would stay at the tick rate; the burst is the phase's own load, inside the `full-store` step that no criterion reads, and the record gives each partition's share of it.
+Once `hold` has passed since the edit and the burst is stored, the driver sends the provisioned limit back, reads ENVOY_NOTIFICATIONS' last source and each partition's burst sources above the checkpoint that gates its copies (`backlog_at_drain`: its own checkpoint on the scan arm, the router's on the read-once arm, where the window clause reads the router's backlog), and drains: it reads every partition's committed checkpoint, and on the read-once arm the router's, at `envoy_fanout`'s leader every half second until each passes that last source (`drain_finished`) or `drain_bound` has passed since the raise.
+Through the drain an ordered consumer of the checkpoint keys counts each partition's and the router's commits by the second (`checkpoint_commits_per_s`), and `m` is the router's on the read-once arm and the most of the partitions' on the scan arm.
+The hold, the raise and the drain run beside the step's load, since the schedule's actions run in turn; the step awaits the drain at its end and then settles until the later of the drain's end and `settle.bound` after the phase's end, polled as every step's settle is, so a copy checkpointed in the phase's last second still gets the usual wait for its receipt.
+Where the drain did not finish, a delivery with no frame at the settle's deadline whose source is above its partition's committed checkpoint, or the router's, which a source above has no partition yet, counts as `owed` in the phase's `counts`, not as lost (`FullStoreDrain.owes`); with `drain_finished` true every such delivery is lost, and `sources_above_checkpoints`, how many sources the lowest checkpoint had not passed, is 0.
+After the settle the full-store guard reads both streams again (`streams_after`), takes every request the replicas' proxies hold, those awaiting answers too, and holds each sequence gone from a stream during the phase, the `deleted_details` entries new since the first read and every sequence below the new `first_seq` that the first read still held, since a delete of the oldest message moves `first_seq` rather than listing it: on ENVOY_MAILBOXES a gone sequence must be one a replica's traced `$JS.API.STREAM.MSG.DELETE.ENVOY_MAILBOXES` named (`traced_deletes`), and from ENVOY_NOTIFICATIONS nothing may go; any other gone sequence fails the run (`fullStoreGuard`), and the record gives each stream's gone sequences, those excused and the verdict (`gone`, `guard`).
+Copies and markers carry a `Nats-TTL` of 72 hours, so no message expires within a run.
+
 ## The event catalogue
 
 Each name between the two markers below is an event, a planted fault or a drive event of side A.
-Each has a maker in `events.go`, `faults.go` or `drives.go`, and a record field in `testdata/results-v1.schema.json`: `events.<name>`, `faults.<name>` or `drives.<name>`.
+Each has a maker in `events.go`, `faults.go`, `drives.go` or `native_fill.go`, and a record field in `testdata/results-v1.schema.json`: `events.<name>`, `faults.<name>` or `drives.<name>`.
 `TestEveryEventOfTheCatalogueHasAMakerAndARecord` reads the names between the markers, and side B's catalogue between the same markers in `COUNTERS.md` where that file is present.
 An event names the evidence outside the program under test that shows it happened; side B's relay-record comparison adds the records each event must cause.
 
@@ -709,6 +789,7 @@ An event names the evidence outside the program under test that shows it happene
 | `kill_delivering_replica` | event | `machine_id`, `messages_after_move` | Runs the hooks registered before a kill, then sends `SIGKILL` to that replica's process, which does not start again in the run. Each of its sessions registers with a surviving replica, and the driver stores `messages_after_move` messages to the moved sessions after the move. | the process's Wait result; registration answers at the survivors; frames each moved session reads while assigned to a survivor, with their reply subjects | `events.kill_delivering_replica` |
 | `rolling_restart` | event | `machine_id`, `new_instance_id`, `messages_after_move` | Starts the generation `new_instance_id` with the replica's machine id, its own address and inbox prefix while the old process runs and holds the machine's binding, and waits until it answers on `/v1`. Runs the hooks registered before a `SIGTERM`, sends the old process `SIGTERM`, and moves the replica's sessions to the new address at their next registration. Waits for each moved session's registration answer within the settle bound, then stores `messages_after_move` messages to the moved sessions and records their delivery. It never waits for a frame before storing those messages. | both processes' starts and Wait results; the new process's `/v1` answer; registration answers; frames each moved session reads while assigned to the new generation, with their reply subjects | `events.rolling_restart` |
 | `kill_nats_server` | event | `server`, `down_for` | Kills that server's `nats-server` through its node supervisor and starts it again after `down_for`. Refused for `observer_server`. | the supervisor's kill and start; the first publish the stream accepts after the kill | `events.kill_nats_server` |
+| `fill_mailboxes` | event | `hold`, `drain_bound` | A native run's alone ("The full-store phase"): lowers ENVOY_MAILBOXES' `max_bytes` to its stored bytes, stores a burst of at least 4 × `Batch` sources for each partition while it is full, raises the limit back after `hold`, and drains until every committed checkpoint passes the last source or `drain_bound`. | both streams' `STREAM.INFO` with `deleted_details` before and after; each edit's answer; the committed checkpoints at `envoy_fanout`'s leader; the replicas' traced deletes | `events.fill_mailboxes` |
 | `revoke_credential` | event | `sessions` | Revokes the credential of each of that many sessions: the broker stand-in answers its token as revoked, and a reload of the NATS authorization drops its user's grant. | the reload's answer; the stand-in's answers; each path's last message in the session's transcript | `events.revoke_credential` |
 | `nojs_requests` | event | `share` | Sends JetStream API requests from `NOJS` as `harness-nojs`, at that share of the step's calls. Needs `audit.nojs: true`. | the `NOJS` advisories on the audit connections | `events.nojs_requests` |
 | `run_end_stop` | event | none; never in a run file | The driver's own end of every run ("Finalization"): after the workload cut, `SIGTERM` to every listener still running. | each listener's Wait result and both output EOFs | `events.run_end_stop` |
@@ -1044,20 +1125,21 @@ versions:
     native_inputs:
       context_cap: {value: "<n>", source: <section>, capture: <capture>}
       replicas: {value: "<n>", source: <section>, capture: <capture>}
-      reserved_streams:
-        ENVOY_MAILBOXES:
-          hard_limit: {value: "<M bytes>", source: <section>, capture: <capture>}
-        ENVOY_NOTIFICATIONS:
-          hard_limit: {value: "<M bytes>", source: <section>, capture: <capture>}
+      stream_limits:
+        ENVOY_MAILBOXES: {value: "<bytes>", source: <section>, capture: <capture>}
+        ENVOY_NOTIFICATIONS: {value: "<bytes>", source: <section>, capture: <capture>}
 ```
 
 Each axis holds `value` and exactly one of `source` and `assumed`, and may name its `capture`, the file or command its source was read from; a `capture` beside `assumed` is refused.
 A `null` value is a missing value, never a measured zero: `absent_contexts: {value: 0, …}` is a measured empty population.
 
 The last three axes and `native_inputs` are the native path's.
-A native run reads the one version of its measured profiles file, and `RequireMeasuredNative` (`profiles_native.go`) refuses, naming each: a provisional version; an axis the native run offers that is assumed or names no capture; each native axis the version lacks; a family histogram of a family `bus.SubjectFamily` does not name, a routed family stored with no histogram, or a family fan-out copies nowhere whose histogram names a recipient; and each `native_inputs` entry that is missing, has no source or capture, or is not a value fan-out's settings table takes.
+A native run reads the one version of its measured profiles file, and `RequireMeasuredNative` (`profiles_native.go`) refuses, naming each: a provisional version; an axis the native run offers that is assumed or names no capture; each native axis the version lacks; a family histogram of a family `bus.SubjectFamily` does not name, a routed family stored with no histogram, or a family fan-out copies nowhere whose histogram names a recipient; and each `native_inputs` entry that is missing, has no source or capture, or is not a value the run can apply.
 No value stands in for a missing one.
-For each stream the run writes, `reserved_streams` declares its `hard_limit`, M, which the setup applies as its `MaxBytes`.
+
+`stream_limits` holds the byte limit of each stream fan-out writes, ENVOY_MAILBOXES and ENVOY_NOTIFICATIONS, which the setup applies as that stream's `MaxBytes`, with discard new: a full stream refuses a write, and fan-out's copy waits unsettled until room frees.
+The render refuses a missing limit, one that is not a whole number of bytes above 0, and a limit of a stream the run does not write.
+The run gives fan-out no soft limit, no reserve, no reading age and no sender rate, and makes no sender-budget reservation: the driver passes each replica the context cap alone of the native inputs, and a profiles file that still writes `reading_age`, `clock_rate_error` or `reserved_streams` is refused.
 `testdata/profiles-native-synthetic.yaml` holds synthetic values for tests alone; no run file reads it.
 
 `rules` holds for every version: `ten_times` multiplies each axis by `multiplier` but the axes in `keep`, so the recipient and topic distributions stay; each stress profile is the ten-times profile with its one `axis` multiplied again by its `multiplier`.
@@ -1152,7 +1234,7 @@ Each object is written once: it is created on the condition that no object of it
 | `audit-subjects.json` | at the audit run's end | the tally by whole API subject |
 | `output/<instance id>/<stream>-<n>` | while each child runs | its stdout or stderr, part by part ("Process output") |
 | `metrics/<instance id>-<n>.prom` | at each scrape the record cites | a program's raw `/metrics` answer |
-| `artifacts/<path>` | after an external test's child exits, or during a load run's shutdown evidence | each expected artifact; for load, each existing NATS server log as `artifacts/<name>.log`, and on a native run each replica's log as `artifacts/fanoutproto-<i>.log`; a native run's NATS pods upload their own logs to `cluster/<server>/<pod uid>/server.log` under the run's folder, which `cluster.native_jobs.pods[].log` names |
+| `artifacts/<path>` | after an external test's child exits, or during a load run's shutdown evidence | each expected artifact; for load, each existing NATS server log as `artifacts/<name>.log`, and on a native run each replica's log as `artifacts/fanoutproto-<i>.log` and the trace of every request its replicas sent as `artifacts/fanout-requests.jsonl.gz` |
 | `results.json` or `failed.json` | once, last | the end record, `testdata/results-v1.schema.json` |
 
 ### Attempt states
@@ -1196,7 +1278,7 @@ A timeout, a missing Wait result, EOF or flush, or a capture error makes the rec
 After the bound, the supervisor ends each child it owns by its exact process id.
 An already-timed-out finalization can publish its failure once under a separate deadline capped by the remaining 300-second reserve and the attempt's deadline.
 A failed or stalled end publication returns its error; the driver does not retry an ambiguous write or extend the successful finalization budget.
-Load shutdown evidence stores each existing NATS server log, and each native replica's log, byte-for-byte as `artifacts/<name>.log`, with its size, SHA-256 and object generation in `execution.artifacts`; it first ends each native replica whose program still runs, through its supervisor's `term`, and last, on a native run, stops each NATS pod's supervisor, which uploads its server's log to the run's cluster folder before it answers, and reads the launcher's admission record into `cluster.native_jobs`.
+Load shutdown evidence stores each existing NATS server log, and each native replica's log, byte-for-byte as `artifacts/<name>.log`, with its size, SHA-256 and object generation in `execution.artifacts`; on a native run it first ends each native replica whose program still runs, through its supervisor's `term`, reads the replicas' largest counts, takes their last requests into the trace and stores it as `artifacts/fanout-requests.jsonl.gz`, and last reads the launcher's admission record into `cluster.native_jobs`.
 The shutdown hook artifact `artifacts/driver-programs-stopped.json` records the moment, phase, start and end, and each hook's observer, start, end and error, for audit and non-audit runs.
 This collection runs under the same finalization bound after child output is final, including when workload preparation or a sample failed; it does not depend on observer-finalizer admission.
 It snapshots the file while the NATS server still runs, so it does not claim to include later server output.
@@ -1242,12 +1324,16 @@ A delivery is one pair of a stored message and one of its eligible recipients, w
 | `counts.stored` | the messages the ordered consumer saw stored, delivered or not |
 | `counts.eligible` | the deliveries the harness owes |
 | `counts.delivered` | the deliveries with at least one receipt in a transcript |
-| `counts.delivered_twice` | the deliveries whose recipient received a second frame of the message |
+| `counts.delivered_twice` | the deliveries whose recipient read two stored copies of the message: on a native step two frames of different mailbox sequences, on the listener any second frame |
+| `counts.reread` | a native step's deliveries whose recipient read one stored copy more than once, frames of the same mailbox sequence; absent from a run on the listener, whose frames name no copy. A nonzero `reread` is a harness fault the record names, and the deciding run's correctness reading does not count it as fan-out's |
 | `counts.lost` | the deliveries with no receipt by the settle, whose recipient was not intentionally absent; a stored message no transcript received is lost, never left out |
+| `counts.withheld` | a native step's GitHub deliveries with no receipt by the settle that fan-out withheld as its freshness rule allows: the recipient's mailbox holds fan-out's `repository_withheld` marker of the source, and the pass records show no pass fresh enough for it ("The native driver"); counted apart from `lost`, and absent from a run on the listener |
 | `counts.absent` | the deliveries to intentionally absent recipients, counted apart |
 | `counts.gaps` | the gap notices, counted as the client reads them |
 | `counts.storage_to_receipt` | the time from storage to each first receipt: p50, p99 and max |
-| `lost_deliveries` | each delivery `counts.lost` counts, as that count counts it: the session, and the stored message's `stream_seq`, `subject` and `stored_at`; empty where it counts none |
+| `lost_deliveries` | each delivery `counts.lost` counts, as that count counts it: the session, and the stored message's `stream_seq`, `subject` and `stored_at`, and on a native step what the lost-delivery guard read of the recipient's mailbox (`copy`); empty where it counts none |
+| `lost_copies` | a native step's `lost_deliveries` by the state of each one's `copy`: `stored`, `absent` and `unreadable`; `null` on a run on the listener |
+| `decision_trace` | a native step's fan-out decision trace: `intended`, its phase's `decision_trace`, and `observed`, what the replicas' own "fan-out decision trace" lines since the phase's switch say, `on`, `off` or `unknown` ("The native driver"); `null` on a run on the listener |
 | `settled_at` | when the step's drain and settle ended; `null` where the step ended before them, as at a failure, so its counts hold what was owed at `comparison_cut_at`, not what was lost, and `events.no-loss` reads them as incomplete |
 | `comparison_cut_at` | when the step took the transcripts it counts |
 

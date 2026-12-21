@@ -105,8 +105,8 @@ func TestARegistrationReadsItsConsumerAgainAfterALeaderlessAnswer(t *testing.T) 
 		if refusal == nil || outcome.answer != nil {
 			t.Fatalf("the registration whose every read was answered 10008 = %+v, refusal %+v; want a refusal", outcome, refusal)
 		}
-		if refusal.unanswered != nil || refusal.filtered || refusal.status != http.StatusServiceUnavailable || refusal.Reason != deliveryReasonConsumerError {
-			t.Fatalf("the refusal = %+v; want 503 %s for an answered call, with no filter settle", refusal, deliveryReasonConsumerError)
+		if refusal.unanswered != nil || refusal.filtered || refusal.status != http.StatusServiceUnavailable || refusal.Reason != refusedConsumerError {
+			t.Fatalf("the refusal = %+v; want 503 %s for an answered call, with no filter settle", refusal, refusedConsumerError)
 		}
 		if got := reads.Load(); got > 2 {
 			t.Fatalf("the registration read its consumer %d times; want no read once its context ended", got)
@@ -236,8 +236,8 @@ func TestARegistrationWhoseCreateIsAnsweredLeaderlessCountsItAsMaybeWritten(t *t
 			if refusal == nil {
 				t.Fatal("the registration whose create was answered 10008 and never answered after was given a consumer; want a refusal")
 			}
-			if !refusal.filtered || refusal.unanswered != nil || refusal.status != http.StatusServiceUnavailable || refusal.Reason != deliveryReasonConsumerError {
-				t.Fatalf("the refusal after a create answered 10008 = %+v; want 503 %s with filtered set, since that create may have been made", refusal, deliveryReasonConsumerError)
+			if !refusal.filtered || refusal.unanswered != nil || refusal.status != http.StatusServiceUnavailable || refusal.Reason != refusedConsumerError {
+				t.Fatalf("the refusal after a create answered 10008 = %+v; want 503 %s with filtered set, since that create may have been made", refusal, refusedConsumerError)
 			}
 			if info, err := rig.consumers.Info(testwait.Context(t), tc.sessionID); !errors.Is(err, bus.ErrSessionConsumerNotFound) {
 				t.Fatalf("the consumer of %s after the refusal = %+v (%v); want none, since the server saw no create", tc.sessionID, info, err)

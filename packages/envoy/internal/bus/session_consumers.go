@@ -544,6 +544,13 @@ type SessionConsumerStart struct {
 	// StartSeq, so there too AckFloor is StartSeq-1. Every start a relay runs from carries it
 	// (cmd/listener relayPassedSet.prune).
 	AckFloor uint64
+	// Redeliver is the report of RestartAtFloor or RestartAtFloorDroppingRequests that it deleted
+	// and created again a consumer whose delivered messages awaited an acknowledgement, so the
+	// consumer it created delivers them again. A restart that kept its consumer, one that recreated
+	// a consumer with nothing awaiting an acknowledgement (its next sequence past the stream's end,
+	// or a waiting pull request the server still held for it), one that created a consumer at the
+	// start a failed restart left pending, and every other call report it unset.
+	Redeliver bool
 }
 
 // Ensure makes sessionID's consumer carry the session consumer settings and the filters subjects
@@ -835,9 +842,13 @@ func (s *SessionConsumers) restartAtFloor(ctx context.Context, sessionID string,
 	}
 	var startSeq uint64
 	var passedOver map[string]uint64
+	// redeliver is set when the consumer read had delivered messages awaiting an acknowledgement,
+	// which the create below delivers again (SessionConsumerStart.Redeliver).
+	redeliver := false
 	switch {
 	case err == nil:
 		startSeq = ackFloor(info) + 1
+		redeliver = info.NumAckPending > 0
 		// The consumer created again at startSeq holds nothing on a subject its filter drops,
 		// so every message on it from startSeq on, delivered and awaiting an ack or not, is
 		// passed over: counted before the delete, as an update's are (passedOverBy). The loss is
@@ -873,6 +884,7 @@ func (s *SessionConsumers) restartAtFloor(ctx context.Context, sessionID string,
 		return SessionConsumerStart{}, err
 	}
 	s.setPendingStart(name, 0)
+	start.Redeliver = redeliver
 	return start, nil
 }
 
@@ -1774,8 +1786,9 @@ func (s *SessionConsumers) create(ctx context.Context, sessionID, name string, f
 // the one consumer create call and the lines create logs once the server confirms it.
 type SessionConsumerCreate struct {
 	// Start is what the create answers once the server confirms it: Created set, the start, its
-	// gap, whether that start was clamped (Clamped), the stream's identity and the ack floor create
-	// fixed from its reads. Only the server's CreatedAt is left out, which Send's answer carries.
+	// gap, whether that start was clamped (Clamped), the stream's identity, the stream tail and the
+	// ack floor create fixed from its reads. Only the server's CreatedAt is left out, which Send's
+	// answer carries.
 	Start SessionConsumerStart
 
 	s         *SessionConsumers

@@ -99,10 +99,18 @@ type RunFile struct {
 }
 
 // RunNative is a native run's arm: its layout and partition count, and how many of fan-out's
-// replicas it stops once they are all ready, before its first phase.
+// replicas it stops once they are all ready, before its first phase. Deciding marks a run of the
+// deciding benchmark, whose pod shares its node with no other pod of its namespace and whose
+// record the judge refuses where one did. GateOnly, which only the render stages (-gate-only),
+// stops the run once every NATS server serves and is reached, before any phase. RouteRoundTrip,
+// which only the render stages, is production's route round trip, which the run adds on each route
+// of its cluster.
 type RunNative struct {
 	NativeSetup     `yaml:",inline"`
-	StoppedReplicas int `yaml:"stopped_replicas"`
+	StoppedReplicas int                 `yaml:"stopped_replicas"`
+	Deciding        bool                `yaml:"deciding,omitempty"`
+	GateOnly        bool                `yaml:"gate_only,omitempty"`
+	RouteRoundTrip  *ProductionRouteRTT `yaml:"route_round_trip,omitempty"`
 }
 
 // RunMeasuredProfiles is a measured profiles file as the render staged it: the name it was given,
@@ -223,6 +231,9 @@ type RunPhase struct {
 	ReplayRatePerS *float64           `yaml:"replay_rate_per_s"`
 	Events         []PhaseEvent       `yaml:"events"`
 	Fault          *PhaseFault        `yaml:"fault"`
+	// DecisionTrace is a native phase's fanoutproto decision trace, on or off; the defaults make it
+	// on where the file leaves it out.
+	DecisionTrace string `yaml:"decision_trace,omitempty"`
 }
 
 // PhaseEvent is one entry of a phase's events: {event: <name>, at: <time from the phase's start>,
@@ -377,12 +388,16 @@ type EffectiveNative struct {
 	StoppedReplicas int
 	Settings        NativeSettings
 	NATSVersion     string
+	Deciding        bool
+	GateOnly        bool
+	RouteRTT        *ProductionRouteRTT
 }
 
 // EffectivePhase is one phase as the driver runs it. Profiles holds the resolved profile of its
 // scale, or of each of its steps; QuestionMapPerS is the highest question-map rate among them.
 // Each event's At is its time from the phase's start, as the run file writes it. Length is the
-// phase's ramp and duration, or each step's ramp and step duration.
+// phase's ramp and duration, or each step's ramp and step duration. DecisionTrace is whether a
+// native phase runs with fanoutproto's decision trace on.
 type EffectivePhase struct {
 	Name            string
 	Profiles        []ResolvedProfile
@@ -393,6 +408,7 @@ type EffectivePhase struct {
 	QuestionMapPerS float64
 	Events          []ScheduledEvent
 	Fault           *ScheduledEvent
+	DecisionTrace   bool
 }
 
 // Meta is the record's run: the file's name and SHA-256, and the run as the driver applies it.
@@ -724,6 +740,9 @@ func (rf RunFile) withDefaults() RunFile {
 	for i := range rf.Phases {
 		if len(rf.Phases[i].Steps) == 0 {
 			rf.Phases[i].Scale = cmp.Or(rf.Phases[i].Scale, "1")
+		}
+		if rf.Driver == DriverNative {
+			rf.Phases[i].DecisionTrace = cmp.Or(rf.Phases[i].DecisionTrace, decisionTraceOn)
 		}
 	}
 	return rf
@@ -1270,6 +1289,18 @@ func (c *runCheck) phases(rf *RunFile, idx programIndex) []EffectivePhase {
 		if p.Fault != nil {
 			ep.Fault = c.fault(rf, kinds, p.Name, where+" fault ("+p.Fault.Fault+")", p.Fault)
 		}
+		if slices.ContainsFunc(p.Events, func(e PhaseEvent) bool { return e.Event == fillMailboxes }) && (len(p.Events) > 1 || p.Fault != nil) {
+			c.add("%s: fill_mailboxes is the one event of its phase, with no planted fault beside it: the full-store phase measures no fault", where)
+		}
+		switch {
+		case rf.Driver != DriverNative && p.DecisionTrace != "":
+			c.add("%s: decision_trace is refused on a run on the listener: it switches fanoutproto's decision trace", where)
+		case rf.Driver != DriverNative:
+		case p.DecisionTrace == decisionTraceOn:
+			ep.DecisionTrace = true
+		case p.DecisionTrace != decisionTraceOff:
+			c.add("%s: decision_trace %q is not on or off", where, p.DecisionTrace)
+		}
 		out = append(out, ep)
 	}
 	return out
@@ -1331,6 +1362,18 @@ func (c *runCheck) event(rf *RunFile, idx programIndex, kinds map[string]string,
 		}
 		if share, err := eventNumber(params, "share", 0); err == nil && share <= 0 {
 			c.add("%s: nojs_requests needs a share above 0 of the step's calls", where)
+		}
+	case e.Event == fillMailboxes:
+		if rf.Driver != DriverNative {
+			c.add("%s: fill_mailboxes is a native run's event: it fills fan-out's ENVOY_MAILBOXES", where)
+		}
+		hold, holdErr := fullStoreDuration(params, "hold")
+		bound, boundErr := fullStoreDuration(params, "drain_bound")
+		switch {
+		case holdErr != nil || boundErr != nil:
+			c.join(errors.Join(holdErr, boundErr))
+		case err == nil && at+hold+bound > length:
+			c.add("%s: at %s, hold %s and drain_bound %s pass the phase's end at %s", where, at, hold, bound, length)
 		}
 	}
 	c.counts(where, params, "sessions", "messages_after_move")
@@ -1483,7 +1526,8 @@ type R3ConsumerReads struct {
 
 // R3Process is one process's peak and end memory and CPU (results-v1.schema.json,
 // process_resources). Container is a NATS server's container, nil for every other process and for
-// an in-process server; ReplicaContainer is a fan-out replica's, nil for every other process.
+// an in-process server; ReplicaContainer is a fan-out replica's, and ProxyContainer the
+// route-proxies container's, of kind route_proxies, each nil for every other process.
 type R3Process struct {
 	Name             string            `json:"name"`
 	Kind             string            `json:"kind"`
@@ -1491,20 +1535,24 @@ type R3Process struct {
 	MemorySource     string            `json:"memory_source"`
 	Container        *NATSContainer    `json:"container,omitempty"`
 	ReplicaContainer *ReplicaContainer `json:"replica_container,omitempty"`
+	ProxyContainer   *ProxyContainer   `json:"proxy_container,omitempty"`
 	ProcessResourceSummary
 }
 
 // NATSContainer is a NATS server's container as its node's last read-cgroup answer read it
 // (results-v1.schema.json, nats_container): its cgroup's memory.current, memory.max (max for no
 // limit), memory.events and cpu.max, and the GOMEMLIMIT of its server process's environment (""
-// where it holds none), each nil where that answer did not read it. LostAt is when its node
-// answered no read within WorkloadRuntimeOptions.NodeLostAfter; the values stay the last answer's.
+// where it holds none), each nil where that answer did not read it. CPUUsageUsec is its cgroup's
+// cpu.stat usage_usec, the CPU of every process in it, among which no delay proxy runs
+// (ProxyContainer). LostAt is when its node answered no read within
+// WorkloadRuntimeOptions.NodeLostAfter; the values stay the last answer's.
 type NATSContainer struct {
 	ReadAt        *time.Time        `json:"read_at"`
 	MemoryCurrent *uint64           `json:"memory_current"`
 	MemoryMax     *string           `json:"memory_max"`
 	MemoryEvents  map[string]uint64 `json:"memory_events"`
 	CPUMax        *CPUMax           `json:"cpu_max"`
+	CPUUsageUsec  *uint64           `json:"cpu_usage_usec"`
 	GoMemLimit    *string           `json:"gomemlimit"`
 	LostAt        *time.Time        `json:"lost_at"`
 }
@@ -1555,15 +1603,57 @@ type ReplicaContainer struct {
 
 // state is the container's last read as a failure names it; ReadAt is set.
 func (c ReplicaContainer) state() string {
+	return containerState(c.ReadAt, c.MemoryCurrent, c.MemoryMax, c.MemoryEvents, c.CPUMax)
+}
+
+// containerState is a container's read at readAt, its memory and its cpu.max, as a failure names
+// them.
+func containerState(readAt *time.Time, current *uint64, memoryMax *string, events map[string]uint64, cpuMax *CPUMax) string {
 	limit := "not read"
-	if c.CPUMax != nil {
+	if cpuMax != nil {
 		quota := "max"
-		if c.CPUMax.QuotaUsec != nil {
-			quota = strconv.FormatUint(*c.CPUMax.QuotaUsec, 10)
+		if cpuMax.QuotaUsec != nil {
+			quota = strconv.FormatUint(*cpuMax.QuotaUsec, 10)
 		}
-		limit = quota + "/" + strconv.FormatUint(c.CPUMax.PeriodUsec, 10)
+		limit = quota + "/" + strconv.FormatUint(cpuMax.PeriodUsec, 10)
 	}
-	return fmt.Sprintf("read at %s: %s, cpu.max %s", c.ReadAt.Format(time.RFC3339Nano), memoryState(c.MemoryCurrent, c.MemoryMax, c.MemoryEvents), limit)
+	return fmt.Sprintf("read at %s: %s, cpu.max %s", readAt.Format(time.RFC3339Nano), memoryState(current, memoryMax, events), limit)
+}
+
+// ProxyContainer is the route-proxies container, which runs every NATS server's route delay
+// proxies on a native run, as its supervisor's last read-cgroup answer read it
+// (results-v1.schema.json, proxy_container): its cgroup's memory.current, memory.max (max for no
+// limit), memory.events, cpu.max and cpu.stat usage_usec, and how long its proxies had spun by then
+// (DelayProxy.Spun), CPU in that usage, each nil where that answer did not read it, with the windows
+// of each step's samples so far. OutsideServerLimits states that the proxies run outside every NATS
+// container's limits, so no server's CPU holds their spin. LostAt is when its supervisor answered
+// no read within WorkloadRuntimeOptions.NodeLostAfter; the values stay the last answer's.
+type ProxyContainer struct {
+	ReadAt              *time.Time        `json:"read_at"`
+	MemoryCurrent       *uint64           `json:"memory_current"`
+	MemoryMax           *string           `json:"memory_max"`
+	MemoryEvents        map[string]uint64 `json:"memory_events"`
+	CPUMax              *CPUMax           `json:"cpu_max"`
+	CPUUsageUsec        *uint64           `json:"cpu_usage_usec"`
+	ProxySpinNS         *uint64           `json:"proxy_spin_ns"`
+	OutsideServerLimits bool              `json:"outside_server_limits"`
+	LostAt              *time.Time        `json:"lost_at"`
+	Windows             []ProxyWindow     `json:"windows"`
+}
+
+// state is the container's last read as a failure names it; ReadAt is set.
+func (c ProxyContainer) state() string {
+	return containerState(c.ReadAt, c.MemoryCurrent, c.MemoryMax, c.MemoryEvents, c.CPUMax)
+}
+
+// ProxyWindow is the route-proxies container over one window of a step (results-v1.schema.json,
+// proxy_window), as ReplicaWindow reads a replica's, with the CPU its cgroup used and how long its
+// proxies spun from its first sample in the window to its last, each nil where the window holds
+// fewer than two.
+type ProxyWindow struct {
+	ReplicaWindow
+	CPUUsageUsec *uint64 `json:"cpu_usage_usec"`
+	ProxySpinNS  *uint64 `json:"proxy_spin_ns"`
 }
 
 // The kinds of a replica's window: a step's steady window, from its ramp's end to its end, and
@@ -1922,7 +2012,7 @@ func RunCommand(args []string) error {
 	} {
 		fs.StringVar(f.value, f.name, os.Getenv(f.env), f.description+" ($"+f.env+")")
 	}
-	fs.StringVar(&o.WorkDir, "work-dir", "/work", "the attempt's working directory")
+	fs.StringVar(&o.WorkDir, "work-dir", jobWorkDir, "the attempt's working directory")
 	fs.BoolVar(&o.DryRun, "dry-run", false, "print the run as the driver applies it, and write nothing")
 	if err := fs.Parse(args); err != nil {
 		return err

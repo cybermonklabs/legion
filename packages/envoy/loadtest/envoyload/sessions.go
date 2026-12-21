@@ -150,10 +150,12 @@ func sessionPlugins(v any) ([]sessionPlugin, error) {
 }
 
 // FrameTranscript is one relay frame a session read and its answer. Context is the native
-// context whose mailbox the copy is in, "" on the listener.
+// context whose mailbox the copy is in, "" on the listener, and MailboxSeq the copy's own sequence
+// in ENVOY_MAILBOXES, 0 on the listener, whose frames name no stored copy.
 type FrameTranscript struct {
-	SessionID string
-	Context   string `json:",omitempty"`
+	SessionID  string
+	Context    string `json:",omitempty"`
+	MailboxSeq uint64 `json:",omitempty"`
 	// ListenerInstance is the listener the session was assigned to when the frame came.
 	ListenerInstance string
 	// ReplyInbox is the inbox of the listener connection that asked for the answer: the frame's
@@ -299,10 +301,22 @@ type StorageToReceiptSummary struct {
 	Eligible int `json:"eligible"`
 	// Delivered is the deliveries with at least one frame in a transcript.
 	Delivered int `json:"delivered"`
-	// DeliveredTwice is the deliveries whose recipient read a second frame of the message.
+	// DeliveredTwice is the deliveries whose recipient read two stored copies of the message: two
+	// mailbox copies on a native step (FrameTranscript.MailboxSeq), and any second frame on the
+	// listener.
 	DeliveredTwice int `json:"delivered_twice"`
+	// Reread is the deliveries whose recipient read one stored copy more than once, nil where the
+	// frames name no copy (DeliveryAccounting.MailboxCopies): a harness fault the record names,
+	// which the deciding run's correctness reading does not count as fan-out's.
+	Reread *int `json:"reread,omitempty"`
 	// Lost is the deliveries with no frame, whose recipient was not intentionally absent.
 	Lost int `json:"lost"`
+	// Owed is the deliveries with no frame that DeliveryAccounting.Owed takes as owed rather than
+	// lost, nil where the count has no such rule.
+	Owed *int `json:"owed,omitempty"`
+	// Withheld is the deliveries with no frame that DeliveryAccounting.Withheld takes as withheld
+	// rather than lost, nil where the count has no such rule.
+	Withheld *int `json:"withheld,omitempty"`
 	// Absent is the deliveries to intentionally absent recipients.
 	Absent int `json:"absent"`
 	// Gaps is the gap notices, counted as the client reads them (GapTracker).
@@ -315,19 +329,31 @@ type StorageToReceiptSummary struct {
 // answers, whose gap the client reads beside each frame's Envoy-Gap. OnLost, nil for none, takes
 // each delivery the count finds lost, as it counts it: a step's own count sets it to keep the lost
 // identities in its phase record, and the settle's polls, which count only to wait, leave it nil.
+// Owed, nil for none, takes each delivery with no frame and answers whether it is owed, which the
+// count then counts as owed and not lost: the full-store phase's where its drain did not finish
+// (FullStoreDrain.owes). Withheld, nil for none, takes each delivery with no frame that is not owed
+// and answers whether fan-out withheld it as its rule allows, which the count then counts as
+// withheld and not lost: a native step's GitHub delivery under no fresh pass (countNativeDeliveries).
+// MailboxCopies is whether each frame names the mailbox copy it read, as a native step's do, so
+// that the count tells a second stored copy from a second read of one copy.
 type DeliveryAccounting struct {
 	Registrations []RegistrationTranscript
 	OnLost        func(LostDelivery)
+	Owed          func(LostDelivery) bool
+	Withheld      func(LostDelivery) bool
+	MailboxCopies bool
 }
 
 // LostDelivery is one delivery CountStorageToReceipt counted lost: the recipient's session, and the
 // stored message's stream sequence, subject and storage time from the harness's own record of what
-// the stream stored (StoredMessage). That record holds no stream id, so neither does this.
+// the stream stored (StoredMessage). That record holds no stream id, so neither does this. Copy is
+// what a native step's guard read of the recipient's mailbox at the step's end, nil elsewhere.
 type LostDelivery struct {
 	SessionID string    `json:"session_id"`
 	StreamSeq uint64    `json:"stream_seq"`
 	Subject   string    `json:"subject"`
 	StoredAt  time.Time `json:"stored_at"`
+	Copy      *LostCopy `json:"copy,omitempty"`
 }
 
 // eligibility is the harness's own record of who may receive each stored message: the listener's
@@ -348,16 +374,18 @@ func frameRecipient(f FrameTranscript) string {
 // CountStorageToReceipt counts each stored message's deliveries, by the eligible recipients ledger
 // gives it, against the frames of the transcripts. A delivery with no frame is lost, never left
 // out, and goes to OnLost where it is set, unless its recipient is in absentSessions, when it
-// counts as absent; a second frame of the same message to the same recipient makes the delivery
-// delivered twice and adds no delivery.
+// counts as absent. A frame of a second stored copy of the message to the same recipient makes the
+// delivery delivered twice, and, where the frames name their copies (MailboxCopies), a second
+// frame of one copy makes it reread; neither adds a delivery.
 func (a DeliveryAccounting) CountStorageToReceipt(stored []StoredMessage, ledger eligibility, frames []FrameTranscript, absentSessions map[string]bool) StorageToReceiptSummary {
 	type delivery struct {
 		session string
 		seq     uint64
 	}
 	type receipt struct {
-		frames int
-		first  time.Time
+		frames, copies int
+		first          time.Time
+		read           []uint64
 	}
 	receipts := make(map[delivery]receipt, len(frames))
 	for _, f := range frames {
@@ -367,10 +395,17 @@ func (a DeliveryAccounting) CountStorageToReceipt(stored []StoredMessage, ledger
 			r.first = f.ReceivedAt
 		}
 		r.frames++
+		if !a.MailboxCopies || !slices.Contains(r.read, f.MailboxSeq) {
+			r.copies++
+			if a.MailboxCopies {
+				r.read = append(r.read, f.MailboxSeq)
+			}
+		}
 		receipts[d] = r
 	}
 	s := StorageToReceiptSummary{Stored: len(stored)}
 	var latencies []float64
+	owed, withheld, reread := 0, 0, 0
 	for _, m := range stored {
 		for _, recipient := range ledger.EligibleRecipients(m).Recipients {
 			session, ok := receivingSession(recipient)
@@ -384,20 +419,40 @@ func (a DeliveryAccounting) CountStorageToReceipt(stored []StoredMessage, ledger
 			}
 			r, received := receipts[delivery{session, m.StreamSeq}]
 			if !received {
-				s.Lost++
-				if a.OnLost != nil {
-					a.OnLost(LostDelivery{SessionID: session, StreamSeq: m.StreamSeq, Subject: m.Subject, StoredAt: m.StoredAt})
+				lost := LostDelivery{SessionID: session, StreamSeq: m.StreamSeq, Subject: m.Subject, StoredAt: m.StoredAt}
+				switch {
+				case a.Owed != nil && a.Owed(lost):
+					owed++
+				case a.Withheld != nil && a.Withheld(lost):
+					withheld++
+				default:
+					s.Lost++
+					if a.OnLost != nil {
+						a.OnLost(lost)
+					}
 				}
 				continue
 			}
 			s.Delivered++
-			if r.frames > 1 {
+			if r.copies > 1 {
 				s.DeliveredTwice++
+			}
+			if r.frames > r.copies {
+				reread++
 			}
 			latencies = append(latencies, float64(r.first.Sub(m.StoredAt))/float64(time.Millisecond))
 		}
 	}
 	s.StorageToReceipt = latencySummary(latencies)
+	if a.Owed != nil {
+		s.Owed = &owed
+	}
+	if a.Withheld != nil {
+		s.Withheld = &withheld
+	}
+	if a.MailboxCopies {
+		s.Reread = &reread
+	}
 	s.Gaps = countGapNotices(a.Registrations, frames)
 	return s
 }
