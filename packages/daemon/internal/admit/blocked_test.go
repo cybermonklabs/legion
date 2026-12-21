@@ -145,7 +145,7 @@ func TestTheRootIsAdmittedOnItsLastBlockersCloseExactlyAsAnUnblockedOneIs(t *tes
 	t.Parallel()
 	seed := func(t *testing.T, pool *pgxpool.Pool, blockerStatus string) {
 		t.Helper()
-		seedSlotted(t, pool, "LEGION-OTHER", "A")
+		seedSlottedInPhase(t, pool, testProject, "LEGION-OTHER", "A", phase.Implementing, nil)
 		seedWaiting(t, pool, "LEGION-ROOT", "B")
 		putIssue(t, pool, record.Issue{Key: "LEGION-BLOCKER", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 			Project: testProject, Title: "the blocker", Tree: "LEGION-OTHER", Parent: new("LEGION-OTHER"), Phase: phase.Implementing,

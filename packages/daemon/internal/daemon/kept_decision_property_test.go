@@ -3975,6 +3975,7 @@ func (r *keptRun) refsIn(text string) []string {
 // keptRowOfDelivery is the outbox row a delivery id was minted from (outboxDeliveryPrefix), and 0
 // for an id no row minted.
 func keptRowOfDelivery(id string) int64 {
+	id = strings.TrimPrefix(id, supervise.ChildDesignTaskID(""))
 	rest, found := strings.CutPrefix(id, outboxDeliveryPrefix)
 	if !found {
 		return 0

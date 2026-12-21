@@ -231,8 +231,9 @@ func TestAnArchitectCanReportDesignWhileItsApprovalAskIsOpen(t *testing.T) {
 	}
 
 	h.recordIssue(record.Issue{Key: key, Tree: key, Project: testDispatchProject, Title: key, Rank: "C",
-		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Phase: phase.Admitted,
-		Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", LastDispatchSeq: 1, HandedOver: true})
+		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Phase: phase.AwaitingPerson,
+		Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", LastDispatchSeq: 1, HandedOver: true,
+		Awaiting: &record.Awaiting{Ask: question, Since: record.EventMark{Seq: 3, At: now}}})
 	h.openTree(t, testDispatchProject, key)
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().PutSlot(ctx, tx, record.Slot{Issue: key, Index: 1, AdmittedAt: now})

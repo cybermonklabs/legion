@@ -35,9 +35,6 @@ func TestAStoppedTasksOldEntryIsNotDeliveredAfterAReplacementPlan(t *testing.T) 
 	holdSlot(t, pool, issue.Key)
 	engine := entryEngine(t)
 	owner := mustClaimToken(t, issue.Key, claim.RoleArchitect)
-	receipt := record.WorkStart{At: time.Now(), Generation: issue.Generation, Claim: owner,
-		Session: "ses-architect", Summary: "Design complete", Report: `{"summary":"Start the original plan."}`}
-	issue.WorkStart = &record.WorkStartMark{At: receipt.At, Generation: receipt.Generation, Claim: receipt.Claim}
 	const document = "plan-artifact"
 	const oldText, newText = "stale-task-original-marker", "stale-task-replacement-marker"
 	const oldSteps = " Steps: 1 implementer, 2 reviewer then"
@@ -47,10 +44,8 @@ func TestAStoppedTasksOldEntryIsNotDeliveredAfterAReplacementPlan(t *testing.T) 
 			Steps: []planmodel.Step{{Role: "implementer"}, {Role: "reviewer"}}}}},
 	}, engine)
 	reportDesign(t, pool, issue.Key, engine)
+	issue = *readIssue(t, pool, issue.Key)
 	if err := store.Transact(engine.OpenFact(pg.InClass(ctx, pg.ClassFacts)), pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.RecordWorkStart(ctx, tx, issue.Key, issue.Generation, receipt); err != nil {
-			return err
-		}
 		if err := engine.StartFirstPhase(ctx, tx, issue, nil); err != nil {
 			return err
 		}

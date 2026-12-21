@@ -137,14 +137,31 @@ func TestADecisionASupersededTaskNamedIsToldToTheReadmittedArchitect(t *testing.
 		t.Fatalf("%s keeps %#v, want %s claimed by the catch-up %d", r.key, kept, ref, catchUp.ID)
 	}
 
-	catchUp.LeaseToken = leaseOutboxRow(t, r.pool, catchUp.ID)
-	if err := r.runner.execute(r.ctx, catchUp); err != nil {
-		t.Fatalf("run the catch-up %d: %v", catchUp.ID, err)
+	// The design reminder shares the architect's notice lane, so it must leave before the catch-up.
+	rows, err := r.pool.Query(r.ctx, `select id, kind, issue, payload from outbox
+		where issue = $1 and kind = 'notice' and (id = $2 or (id < $2 and payload->>'kind' = $3))
+		order by id`, r.key, catchUp.ID, string(record.DesignReportNeededNotice))
+	if err != nil {
+		t.Fatalf("read notices before catch-up %d: %v", catchUp.ID, err)
 	}
-	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.FinishOutbox(r.ctx, tx, catchUp.ID, catchUp.LeaseToken)
-	}); err != nil {
-		t.Fatalf("finish the catch-up %d: %v", catchUp.ID, err)
+	notices, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (record.OutboxRow, error) {
+		var notice record.OutboxRow
+		err := row.Scan(&notice.ID, &notice.Kind, &notice.Issue, &notice.Payload)
+		return notice, err
+	})
+	if err != nil {
+		t.Fatalf("read notices before catch-up %d: %v", catchUp.ID, err)
+	}
+	for _, notice := range notices {
+		notice.LeaseToken = leaseOutboxRow(t, r.pool, notice.ID)
+		if err := r.runner.execute(r.ctx, notice); err != nil {
+			t.Fatalf("run notice %d: %v", notice.ID, err)
+		}
+		if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+			return r.records.FinishOutbox(ctx, tx, notice.ID, notice.LeaseToken)
+		}); err != nil {
+			t.Fatalf("finish notice %d: %v", notice.ID, err)
+		}
 	}
 	told := false
 	publisher := r.runner.notices.(*outboxPublisher)

@@ -555,11 +555,9 @@ func TestAStoppedTaskOfAHeldRootMovedBackToTodoLaunchesItsFirstStepAtOnce(t *tes
 	wantLaunchedAfresh(t, machine)
 }
 
-// A claim takes each re-admission once, however many come between: the
-// child's architect takes the child's re-admission C from the child's first phase, and then its
-// root's re-admission R from the return of the tree's members, the launches of each refused within
-// the hour. The outbox then attempts C's start again, as it attempts a row whose launch was refused,
-// and that start resets nothing: the claim waits out the hour of the failures since R.
+// The child's architect takes the child's re-admission from its design assignment and the root's
+// re-admission when the tree resumes. Retrying the child's original row must not refill the
+// budget that the root's re-admission already spent.
 //
 // The child closed with no merge in its record, so a person's confirmation that its work never
 // merged (D17 of the done-by-checks plan) is what lets its todo take today's re-entry, C, where
@@ -578,12 +576,26 @@ func TestAReadmissionAClaimTookIsNotTakenAgainAfterAnother(t *testing.T) {
 
 	confirmOutboxNeverMerged(t, r.pool, child)
 	r.moved(child, root.Key, "todo")
-	reportDesign(t, r.pool, child, r.engine, r.admission)
-	childs := r.startRow(child, claim.RoleArchitect)
+	design := r.startRow(child, claim.RoleArchitect)
 	r.rt.ScriptSpawn(fake.SpawnResult{Err: refused}, fake.SpawnResult{Err: refused})
-	r.run(childs, 0, architect)
+	r.run(design, 0, architect)
 	if got := len(r.rt.CallsOf("Spawn")); got != 4 {
 		t.Fatalf("the child's re-admission launched its architect to %d launches in all, want 4", got)
+	}
+	if _, err := r.pool.Exec(r.ctx, `delete from outbox where id = $1`, design.ID); err != nil {
+		t.Fatalf("finish the child's design start %d: %v", design.ID, err)
+	}
+	reportDesign(t, r.pool, child, r.engine, r.admission)
+	// The phase start revives the failed architect under the child's same re-admission.
+	// Its design row can no longer serve as the retry once its report arrived.
+	childs := r.startRow(child, claim.RoleArchitect)
+	payload, err := record.DecodeOutboxPayload(childs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := payload.(record.SuperviseRequest)
+	if childs.ID <= design.ID || start.ChildDesign || readmissionOf(start).Issue != child {
+		t.Fatalf("after the design start %d, got row %d (%+v), want an ordinary revive on the child's re-admission", design.ID, childs.ID, start)
 	}
 
 	r.readmitRoot()

@@ -991,10 +991,6 @@ func (r *ownerStepsRig) createRunningChildChange(held bool) (string, int64, int6
 	r.heldOutbox.hold(child, record.OutboxKindDispatchStatus)
 	r.applyChildCheckRead(child, "create", intake.CloseChecksRead{Issue: child, Generation: prior.issue.Generation, Answer: &passing})
 	created := createdIdentity("after the creation read")
-	r.d.completeIssueDesign(child, r.workerOf(child, claim.RoleArchitect).grant())
-	if held {
-		created = createdIdentity("after the architect's design report with no slot free")
-	}
 	var oldReadKept bool
 	if err := r.st.Pool().QueryRow(context.Background(), `select exists(select 1 from outbox
 		where id = $1 and kind = 'close_read' and (payload->>'generation')::bigint = $2 and lease_until is null)`,

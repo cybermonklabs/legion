@@ -280,21 +280,6 @@ func (r *mnwRig) apply(source string, fact intake.Fact) {
 	}
 }
 
-func (r *mnwRig) reportDesign(key string) {
-	r.t.Helper()
-	issue := r.issue(key)
-	if issue.Phase != phase.Admitted || issue.WorkStart != nil {
-		r.t.Fatalf("%s before its design report = %+v, want an admitted issue with no report", key, issue)
-	}
-	owner, err := claim.NewToken(mnwToken, key, claim.RoleArchitect)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	applyFact(r.t, r.pool, "api", fmt.Sprintf("mnw-design:%s:%d", key, issue.Generation), intake.DesignCompleted{Issue: key, Generation: issue.Generation,
-		Start: record.WorkStart{At: r.clock(), Generation: issue.Generation, Claim: owner, Session: "ses-child-architect",
-			Summary: "Design complete", Report: `{"summary":"Carry out the next change."}`}}, r.handlers...)
-}
-
 // mnwPerson is the Dispatch user whose events the tests apply: the person a scratch Dispatch
 // trusts (dispatchCall's identity).
 const mnwPerson = "smoke"

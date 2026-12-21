@@ -55,9 +55,8 @@ func TestAClearedMergedChildRecoversItsMergeFromDispatch(t *testing.T) {
 	r.waits(mnwChild, 1, record.RequesterPerson)
 
 	r.readMerge(mnwChild, 20)
-	// The first phase needs both admission's rank decision and the architect's design report.
+	// Admission supplies the rank before the carried design can start the first phase.
 	r.ranked()
-	r.reportDesign(mnwChild)
 
 	got := r.started(mnwChild, 2, record.RequesterPerson)
 	if got.Tree != mnwRoot || got.Parent == nil || *got.Parent != mnwRoot {

@@ -40,9 +40,6 @@ func TestAWorkflowStartCarriesItsStepsAgentToTheClaim(t *testing.T) {
 	// The owner's plan, task p: its first step is the implementer, so the first phase the root
 	// starts is implementing, under the agent step:1:p.
 	owner := mustClaimToken(t, key, claim.RoleArchitect)
-	receipt := record.WorkStart{At: time.Now(), Generation: issue.Generation, Claim: owner,
-		Session: "ses-architect", Summary: "Design complete", Report: `{"summary":"Build the widget."}`}
-	issue.WorkStart = &record.WorkStartMark{At: receipt.At, Generation: receipt.Generation, Claim: receipt.Claim}
 	roles := stepplan.BuiltinRoles()
 	steps := record.NameAgents(nil, nil, nil, []record.PlanStep{
 		{Issue: key, Generation: 1, Task: "p", Position: 1, Role: "implementer", Type: roles["implementer"].Type},
@@ -53,9 +50,6 @@ func TestAWorkflowStartCarriesItsStepsAgentToTheClaim(t *testing.T) {
 		Source: record.PlanSourceOwner, GivenBy: owner, GivenAt: time.Date(2026, 11, 22, 0, 0, 0, 0, time.UTC)}
 	task := record.PlanTask{Issue: key, Generation: 1, Task: "p", PlanVersion: 2, BlockText: "Build the widget.", State: record.TaskWaiting}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.RecordWorkStart(ctx, tx, key, issue.Generation, receipt); err != nil {
-			return err
-		}
 		return records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps)
 	}); err != nil {
 		t.Fatalf("write the owner's plan: %v", err)
@@ -64,6 +58,7 @@ func TestAWorkflowStartCarriesItsStepsAgentToTheClaim(t *testing.T) {
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
 		Steps: config.DesignGateOff.Steps()}, quietLogger(), workflowtest.Core)
 	reportDesign(t, pool, key, engine)
+	issue = *readIssue(t, pool, key)
 	factCtx := engine.OpenFact(pg.InClass(ctx, pg.ClassFacts))
 	if err := store.Transact(factCtx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := engine.StartFirstPhase(ctx, tx, issue, nil); err != nil {

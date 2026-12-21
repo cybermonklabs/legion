@@ -1124,11 +1124,8 @@ func assertCaptureKeptItsSlot(t *testing.T, pool *store.Pool) *record.Issue {
 	return got
 }
 
-// The first boot after the upgrade replays nothing of a root recorded before the cursor existed:
-// a daemon of the earlier release applied that history live, and replayed through this release's
-// handlers it would read a question answered long ago as a fresh hand-back, suspend the running
-// architect, put the root in awaiting_person, resume it with a stale task and tell a changes request again. The
-// boot only sets the cursor to the issue's latest sequence; the next boot reads from there.
+// The first boot advances the cursor without replaying old questions or reviews.
+// Repairing a missing design report is the periodic pass's job, not replay.
 func TestTheFirstBootAfterTheUpgradeReplaysNothing(t *testing.T) {
 	t.Parallel()
 	gate := &record.DesignGate{Issue: "CAPTURE-100", ArtifactID: "artifact-root", LatestVersion: 3}
@@ -1146,7 +1143,7 @@ func TestTheFirstBootAfterTheUpgradeReplaysNothing(t *testing.T) {
 		t.Fatalf("event log read after %v, want no read on the first boot", client.afters)
 	}
 	if notices := captureNotices(t, pool); len(notices) != 0 {
-		t.Fatalf("notices = %v, want none", notices)
+		t.Fatalf("notices = %v, want none on the first boot", notices)
 	}
 	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
 		cursor, set, err := records.CaughtUpSeq(ctx, tx, "CAPTURE-100")
@@ -1215,11 +1212,8 @@ func TestTheCatchUpReadsNoRootThatLeftTheWorkflow(t *testing.T) {
 	}
 }
 
-// A question its architect opened and a person answered while the daemon was down is applied at
-// the boot with the root held out of admission's decision until the whole window is in: one pass
-// then finds nothing still with the person and takes the hand-back in, so the running architect,
-// which had the answer through Dispatch already, receives no new task and keeps its slot. A window
-// that leaves a second question with the person is decided once, on that question.
+// A question answered entirely during an outage must not suspend the architect
+// or replay the answer. A question still with the person is declared once.
 func TestAnOutageWindowIsDecidedOnceAfterItsCatchUp(t *testing.T) {
 	t.Parallel()
 	cursor := catchUpHandout
@@ -1235,7 +1229,7 @@ func TestAnOutageWindowIsDecidedOnceAfterItsCatchUp(t *testing.T) {
 			t.Fatalf("declared_seq = %d, want the answered hand-back taken in", got.DeclaredSeq)
 		}
 		if notices := captureNotices(t, pool); len(notices) != 0 {
-			t.Fatalf("notices = %v, want none", notices)
+			t.Fatalf("notices = %v, want none for the answered window", notices)
 		}
 	})
 	t.Run("a second question left with the person", func(t *testing.T) {

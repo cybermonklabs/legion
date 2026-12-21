@@ -3373,8 +3373,12 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	if err := a.tellChildrenFirst(ctx, tx, issues, facts); err != nil {
 		return 0, released, err
 	}
-	if err := a.tellDesignReportNeeded(ctx, tx, issues, facts); err != nil {
-		return 0, released, err
+	// A new architect task already asks for the report. Repair older handouts on the tick,
+	// without turning every incoming fact into a scan for unrelated reminders.
+	if kind == signals.PassTick {
+		if err := a.tellDesignReportNeeded(ctx, tx, issues, facts); err != nil {
+			return 0, released, err
+		}
 	}
 	// Every tree of this project that has stopped is told to the controller here, after the
 	// releases and the line's judgement: the rule reads the facts this pass already holds —
