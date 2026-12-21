@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
@@ -22,6 +23,7 @@ func TestIdentifierWToBListV3Entries(t *testing.T) {
 	t.Parallel()
 	t.Run("WB-1-amendment", wtobV3TestWB1)
 	t.Run("WB-9d", wtobV3TestWB9d)
+	t.Run("WB-10a-amendment", wtobV3TestWB10a)
 	t.Run("WB-17-amendment", wtobV3TestWB17)
 	t.Run("WB-18-amendment", wtobV3TestWB18)
 	t.Run("WB-24", wtobV3TestWB24)
@@ -1264,4 +1266,47 @@ func wtobV3TestWB42(t *testing.T) {
 	delete(noVersion.W.RequestEffects.Tables, "artifact_versions")
 	delete(noVersion.B.RequestEffects.Tables, "artifact_versions")
 	wtobFxExpect(t, "a window that stored no version", false, wtobFxEffects(compareWToB, noVersion, wtobWB42Answer))
+}
+
+func wtobV3TestWB10a(t *testing.T) {
+	// The comment event of r4/outputs/outbox-holder as OutputsHarness3's runs at B e8e1d26b stored
+	// it: W's stream holds the key-only envelope, and B's that one and its project-keyed copy.
+	keyOnly := contracts.LegacyDispatchIssueSubject("K-1", "comment.created")
+	project := contracts.DispatchIssueSubject("P1", "K-1", "comment.created")
+	event := func(dests ...string) r4TableRow {
+		listed := make([]any, len(dests))
+		for i, d := range dests {
+			listed[i] = d
+		}
+		return r4TableRow{Key: "id=7", Columns: map[string]any{"id": json.Number("7"), "type": "comment.created", "issue_key": "K-1", "published_destinations": listed}}
+	}
+	envelope := func(place int, subject, msgID string, payload map[string]any) r4TableRow {
+		return r4TableRow{Key: fmt.Sprintf("envelope=%d", place), Columns: map[string]any{
+			"subject": subject,
+			"headers": map[string]any{"Nats-Msg-Id": []any{msgID}, "Nats-Expected-Stream": []any{"ENVOY_NOTIFICATIONS"}},
+			"data":    map[string]any{"source": "dispatch", "source_event_id": "7", "event_id": "dispatch-7", "topic": subject, "payload": payload},
+		}}
+	}
+	payload := map[string]any{"id": "c-1", "body": "D32 outbox event on role-routed issue"}
+	legacy := envelope(0, keyOnly, "dispatch-7", payload)
+	copied := envelope(1, project, bus.ForwardMsgID("dispatch-7", project), payload)
+	observe := func(bEnvelopes ...r4TableRow) identifierWToBObservationCase {
+		return identifierWToBObservationCase{Mode: compareWToB, CaseID: "r4/outputs/outbox-holder/ordinary",
+			W: r4Observation{Tables: map[string][]r4TableRow{"events": {event(keyOnly)}, wtobFxStoredEnvelopes: {legacy}}},
+			B: r4Observation{Tables: map[string][]r4TableRow{"events": {event(keyOnly, project)}, wtobFxStoredEnvelopes: bEnvelopes}}}
+	}
+	noRule := func(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
+	recorded := observe(legacy, copied)
+	wtobFxExpect(t, "the project-keyed copy B stored", true, wtobFxR4(compareWToB, recorded, wtobWB10aObservation))
+	wtobFxExpect(t, "the same rules in B-to-H", false, wtobFxR4(compareBToH, recorded, wtobWB10aObservation))
+	wtobFxExpect(t, "no rule", false, wtobFxR4(compareWToB, recorded, noRule))
+	wtobV3ExpectNamed(t, "an extra envelope on another subject", "B's envelopes once its project-keyed copies are taken out",
+		wtobFxR4(compareWToB, observe(legacy, copied, envelope(2, "notifications.dispatch.issue.K-1.other", "dispatch-7:other", payload)), wtobWB10aObservation))
+	second := envelope(2, project, bus.ForwardMsgID("dispatch-7", project), payload)
+	wtobV3ExpectNamed(t, "two extra envelopes", "B stored 2 envelopes of event 7 on its project-keyed subject",
+		wtobFxR4(compareWToB, observe(legacy, copied, second), wtobWB10aObservation))
+	wtobV3ExpectNamed(t, "a payload that differs", "the project-keyed copy's envelope is not the key-only one's",
+		wtobFxR4(compareWToB, observe(legacy, envelope(1, project, bus.ForwardMsgID("dispatch-7", project), map[string]any{"id": "c-1", "body": "another"})), wtobWB10aObservation))
+	wtobV3ExpectNamed(t, "a copy whose Nats-Msg-Id names the key-only subject", "Nats-Msg-Id is not its event's on its subject",
+		wtobFxR4(compareWToB, observe(legacy, envelope(1, project, "dispatch-7", payload)), wtobWB10aObservation))
 }
