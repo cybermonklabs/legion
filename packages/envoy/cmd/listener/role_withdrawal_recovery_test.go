@@ -523,12 +523,16 @@ func runLateDuplicateWinner(t *testing.T, alreadyRead bool) {
 	release := sync.OnceFunc(func() { close(gate) })
 	defer release()
 	var once sync.Once
-	rig.afterStoreOf(func(_ contracts.Envelope, ack bus.StoredAck) (bus.StoredAck, error) {
-		if ack.Duplicate && ack.Sequence == winner.Sequence {
+	var stray atomic.Uint64
+	rig.afterStoreOf(func(forwarded contracts.Envelope, ack bus.StoredAck) (bus.StoredAck, error) {
+		switch {
+		case ack.Duplicate && ack.Sequence == winner.Sequence:
 			once.Do(func() {
 				close(held)
 				<-gate
 			})
+		case !ack.Duplicate && forwarded.EventID == item.EventID && forwarded.KeptAt == nil && ack.Sequence != winner.Sequence:
+			stray.CompareAndSwap(0, ack.Sequence)
 		}
 		return ack, nil
 	})
@@ -541,7 +545,7 @@ func runLateDuplicateWinner(t *testing.T, alreadyRead bool) {
 		}
 		read.Store(true)
 	}
-	testwait.Receive(t, "recovery to meet W as a duplicate", held)
+	awaitDuplicateMeeting(t, "recovery to meet W as a duplicate", held, &stray, item.EventID, holder, winner.Sequence)
 	info, err := rig.consumers.Info(ctx, holder)
 	if err != nil {
 		t.Fatal(err)
@@ -568,6 +572,36 @@ func runLateDuplicateWinner(t *testing.T, alreadyRead bool) {
 	if copies, all := arbitrationCopies(t, rig, role, item, winner.Sequence), countStoredMatching(t, cfg.client, bus.KeptRoleSubject(role), anyStored); copies != 1 || all != 1 {
 		t.Fatalf("role %s's kept lane holds %d messages, %d of them the arbitration copy of the accepted late winner W at %d; want that copy alone", role, all, copies, winner.Sequence)
 	}
+}
+
+// awaitDuplicateMeeting waits for met, which the row's afterStore hook closes when recovery's
+// forward of event to holder meets W at seq as its duplicate. It fails t when stray, which the same
+// hook sets, holds a forward of event the stream stored as a new message at another sequence
+// instead: recovery names every forward of its run by an id fixed from its message and holder, or
+// an extension of its own stored replacement's id (recoverRoleStoredFrame), and the stream answers
+// a known id as a duplicate for its whole retention, so a forward stored new proves recovery's id is
+// not W's and that none of its forwards can meet W. met is read first, and again before stray
+// fails t, so a meeting always wins.
+func awaitDuplicateMeeting(t *testing.T, what string, met <-chan struct{}, stray *atomic.Uint64, event, holder string, seq uint64) {
+	t.Helper()
+	testwait.Until(t, what, func() (string, bool) {
+		select {
+		case <-met:
+			return "", true
+		default:
+		}
+		stored := stray.Load()
+		if stored == 0 {
+			return "recovery's forward has not met W", false
+		}
+		select {
+		case <-met:
+			return "", true
+		default:
+		}
+		t.Fatalf("recovery's forward of event %s to %s stored a new message at %d instead of meeting W at %d as its duplicate", event, holder, stored, seq)
+		return "", false
+	})
 }
 
 // The lines and counters of recovery's copy check before a late acceptance, as an operator reads
@@ -987,6 +1021,7 @@ func runPublishMarkedWinner(t *testing.T, consumedWhileAway bool) {
 	letProceed := sync.OnceFunc(func() { close(proceed) })
 	defer letProceed()
 	var meeting sync.Once
+	var stray atomic.Uint64
 	var onward struct {
 		sync.Mutex
 		seq, floor uint64
@@ -1009,12 +1044,14 @@ func runPublishMarkedWinner(t *testing.T, consumedWhileAway bool) {
 				}
 			}
 			onward.Unlock()
+		case !ack.Duplicate && forwarded.EventID == first.EventID && forwarded.KeptAt == nil && ack.Sequence != marked.stored.Sequence:
+			stray.CompareAndSwap(0, ack.Sequence)
 		}
 		return ack, nil
 	})
 
 	old := rig.relayed(origin, answerDone)
-	testwait.Receive(t, "the recovery's first forward to "+holder+" meeting W as its duplicate", met)
+	awaitDuplicateMeeting(t, "the recovery's first forward to "+holder+" meeting W as its duplicate", met, &stray, first.EventID, holder, marked.stored.Sequence)
 	info, err := rig.consumers.Info(ctx, origin)
 	if err != nil {
 		t.Fatal(err)
