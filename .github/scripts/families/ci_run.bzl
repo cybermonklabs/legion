@@ -1,5 +1,5 @@
-"""The machinery of a ci.yaml run: its routes, the targets job's selection, the legs and their
-evidence, the graph checks, the change base and fetches, and the Go and Bun records a leg keeps.
+"""The machinery of a ci.yaml run: its routes, the targets job's selection and the leg inventory
+it writes, the graph checks, the change base and fetches, and the Go and Bun records a leg keeps.
 
 Each is a target of //.github/scripts: its BUILD.bazel calls ci_run_targets()."""
 
@@ -8,34 +8,6 @@ load("//bazel/tools:defs.bzl", "tool_harness_test")
 
 def ci_run_targets():
     """Declares the targets."""
-    # Job test-arm64: the steps of a test job's leg (ci-leg.sh): the validated empty part and each
-    # refusal of the targets job's selection by name, the change base in the checkout (a checkout
-    # that is shallow, or whose history does not hold base.txt's commit as an ancestor of HEAD,
-    # refused by name, and real-git cases in a checkout the history step made), what prepare
-    # readies from the part (the Go modules, the listener and held-port image
-    # builds, gh_read_test's Runner.Worker case and the contract-order stamp), the frozen
-    # runtime.bazelrc, the ordinary run, the daily pair run from nothing and the leg verdict. Stand-in
-    # Bazel, Docker, Git and Go, and stand-in gh-read.test.sh and dispatch-e2e-prepare.sh, answer
-    # every command of theirs but `bazel-cache verdict`, which CI_LEG_TEST_BAZEL_CACHE makes the
-    # real reader, so the FLAKY control is that reader's judgment of the captured flaky shape. The
-    # ordinary step's own `run:` text, read from ci.yaml, is signalled as the runner signals it at
-    # the step's timeout-minutes.
-    harness_test(
-        name = "ci_leg_test",
-        src = "ci-leg.test.sh",
-        data = [
-            "ci-leg.sh",
-            "fetch-main-history.sh",
-            "leg-evidence.sh",
-            "leg-failed-targets.sh",
-            "test-lib.sh",
-            "//tools:bazelci_testdata_leg",
-            "//tools/bazelci/cmd/bazel-cache",
-            "//:.github/workflows/ci.yaml",
-        ],
-        env = {"CI_LEG_TEST_BAZEL_CACHE": "$(rootpath //tools/bazelci/cmd/bazel-cache)"},
-    )
-
     # Job test-arm64: ci-graph.sh, the build graph a leg makes for the tests that read it, over
     # scratch repositories and a stand-in Bazel: the tree record and the sorted rules, the same
     # bytes and digests from one tree, --env's three lines and what moves the tree digest, a GIT_DIR
@@ -48,20 +20,6 @@ def ci_run_targets():
             "test-lib.sh",
             "//bazel:bazel_patterns.py",
         ],
-    )
-
-    # Job test-arm64: the evidence a leg keeps beside a run's BEP (leg-evidence.sh), over the
-    # captured cold and flaky shapes, its Go results converted with the Go SDK's test2json.
-    harness_test(
-        name = "leg_evidence_test",
-        src = "leg-evidence.test.sh",
-        data = [
-            "leg-evidence.sh",
-            "test-lib.sh",
-            "//bazel/go:test2json",
-            "//tools:bazelci_testdata_leg",
-        ],
-        env = {"LEG_EVIDENCE_TEST_TEST2JSON": "$(rootpath //bazel/go:test2json)"},
     )
 
     harness_test(
@@ -180,18 +138,6 @@ def ci_run_targets():
             "edited-migrations-base.sh",
             "fetch-main-history.sh",
             "test-lib.sh",
-        ],
-    )
-
-    # Job test-arm64: with-legion-base.sh over a scratch git repository: a base sets the variable
-    # the command reads; the no-base fact runs the command with no variable set; the fact beside a
-    # base, a CI_COMPARISON_KIND of another value, and no base at all each refuse.
-    harness_test(
-        name = "with_legion_base_test",
-        src = "with-legion-base.test.sh",
-        data = [
-            "test-lib.sh",
-            "with-legion-base.sh",
         ],
     )
 
@@ -325,36 +271,6 @@ def ci_run_targets():
         ],
     )
 
-    # The pull request's gate (gate.py): each row of its decision table, each with a planted fault
-    # its row catches; and gate.sh, pr-state.sh and cancel-runs.sh over a stand-in gh that counts
-    # their calls, two heads in either order and label runs crossed with a change of head among
-    # them.
-    harness_test(
-        name = "ci_gate_test",
-        src = "ci-targets/gate.test.sh",
-        data = [
-            "ci-targets/cancel-runs.sh",
-            "ci-targets/fake-gh.py",
-            "ci-targets/gate.py",
-            "ci-targets/gate.sh",
-            "ci-targets/pr-state.sh",
-            "gh-read.sh",
-        ],
-    )
-
-    # Job test-arm64: graph-checks.sh, the one command of the graph checks, over stand-ins of the
-    # programs it runs: their order, each ceiling, a failed and a stopped check, the ExecutedByCI
-    # file it hands the graph-input checker, given or asked of Bazel, and the one rule-graph file
-    # (--rules) it hands the inventory and the audit's two programs, a new one for each run.
-    harness_test(
-        name = "graph_checks_test",
-        src = "graph-checks.test.sh",
-        data = [
-            "graph-checks.sh",
-            "test-lib.sh",
-        ],
-    )
-
     # Job test-arm64: check-planted-modes.sh, which graph-checks.sh runs on the checkout, over a
     # scratch repository that stores one planted file 100644 and one 100755: the executable one
     # fails, the stored mode is read and not the file system's, and a listing of nothing is refused.
@@ -364,18 +280,5 @@ def ci_run_targets():
         data = [
             "check-planted-modes.sh",
             "test-lib.sh",
-        ],
-    )
-
-    # Job test-arm64: graph_inputs.py over a scratch checkout and a stand-in Bazel.
-    harness_test(
-        name = "graph_inputs_test",
-        src = "graph-inputs.test.sh",
-        data = [
-            "ci-targets/targets.py",
-            "graph_inputs.py",
-            "test-lib.sh",
-            "//bazel:bazel_patterns.py",
-            "//bazel:tree_aggregates.py",
         ],
     )

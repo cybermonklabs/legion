@@ -61,9 +61,8 @@
 # would read the same as one that found nothing missing.
 #
 # Run from anywhere: .github/scripts/check-legion-release-paths.sh
-# CI runs it as the Bazel test //.github/scripts:check_legion_release_paths, and its tests as
-# //.github/scripts:check_legion_release_paths_test, in ci.yaml's test-arm64 job, which holds no
-# release credential.
+# CI runs it as the Bazel test //.github/scripts:check_legion_release_paths, in ci.yaml's
+# test-arm64 job, which holds no release credential.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."

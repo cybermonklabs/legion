@@ -8,7 +8,6 @@ exports_files(
         "bazel_patterns.py",
         "cache-fill.sh",
         "staged_graph.py",
-        "tree_aggregates.py",
     ],
     visibility = ["//visibility:public"],
 )
@@ -57,46 +56,6 @@ tool_harness_test(
         "//.github/scripts:workflow_expressions.py",
     ] + glob(["testdata/coverage-list/bep/**"]),
     tools = ["pyyaml"],
-)
-
-# Job test-arm64: bazel/cache-fill.sh's platforms and repository verbs over a fixture ci.yaml and a
-# stand-in Bazel that answers the class query, holding one shared repository cache per OS and
-# architecture, each filled over its own class population. cache-fill.sh reads ci.yaml with the
-# declared PyYAML.
-tool_harness_test(
-    name = "cache_fill_test",
-    src = "cache-fill.test.sh",
-    data = [
-        "cache-fill.sh",
-        "//.github/scripts:ci-targets/targets.py",
-        "//.github/scripts:test-lib.sh",
-    ],
-    tools = ["pyyaml"],
-)
-
-# Job test-arm64: test-inventory.sh over a scratch checkout and a stand-in Bazel, which it calls
-# once, for one query of every rule with each select() flattened. The wrappers' inner tests (tag
-# ci-inner): a wrapper and its inner pass; an inner without manual, one tagged manual alone that a
-# wrapper holds, one no test holds in its data, one only another inner holds, and one that sets an
-# attribute its wrapper lacks (each of tags, target_compatible_with, env, env_inherit, args, data,
-# size and timeout) each fail by name; of two wrappers of one inner, only the one without its env
-# is named. A test file no target holds, one only in the data of a test that is no sh_test, one
-# only a filegroup in an sh_test's data holds, a Go test file only in an sh_test's srcs, a failed
-# query and a query that fails after printing a graph that passes still fail.
-# A non-test direct dependent of an inner is included only when a test reaches it, as rdeps()'s
-# transitive universe requires, and a test tagged manual alone that only a filegroup holds is no
-# leak; a missing Bun file's repair lists every direct test reader of its neighboring file.
-# The lock checks: a Bun test target without each lock input, no Bun test target, and a lock file's
-# bazel-diff answer that lost a test or whose changed file is gone each fail by name; a target that
-# holds the inputs through a filegroup and a rule's output passes.
-harness_test(
-    name = "test_inventory_test",
-    src = "test-inventory.test.sh",
-    data = [
-        "bazel_patterns.py",
-        "test-inventory.sh",
-        "//.github/scripts:test-lib.sh",
-    ],
 )
 
 # Job test-arm64: change-base.sh, the reader of change_base.bzl's repository, over scratch

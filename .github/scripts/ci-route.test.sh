@@ -2953,7 +2953,7 @@ class Gate(unittest.TestCase):
 
     def run_gate(self, row):
         """One row run through the real gate.sh (pr-state.sh, gate.py decide, cancel-runs.sh) over
-        the stand-in GitHub that gate.test.sh uses (ci-targets/fake-gh.py), as the gate step runs:
+        the stand-in GitHub ci-targets/fake-gh.py, as the gate step runs:
         the step outputs it appends to GITHUB_OUTPUT. The pull request's head is HEAD_SHA."""
         action, label, event_head, draft, labels, review, others, verdicts, records = row
         with tempfile.TemporaryDirectory(prefix="ci-route-gate-") as directory:

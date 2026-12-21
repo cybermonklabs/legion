@@ -12,7 +12,7 @@
 # NO CASE REACHES THE NETWORK OR PLAYWRIGHT: each one is directories, files and the script.
 #
 # Run from anywhere: .github/scripts/dispatch-browser-reading-leg-exits.test.sh
-# CI runs it from dispatch-browser-reading-rows.test.sh.
+# CI runs it as the Bazel test //.github/scripts:dispatch_browser_reading_leg_exits_test.
 set -euo pipefail
 # Every fixture is built inside `root=$(fixture …)`, and bash does not carry errexit into a
 # command substitution on its own: without this, a tree that failed to build is used anyway.

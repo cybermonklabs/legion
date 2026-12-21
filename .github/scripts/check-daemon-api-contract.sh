@@ -84,8 +84,8 @@
 # Run from anywhere: .github/scripts/check-daemon-api-contract.sh, with GITHUB_EVENT_NAME of a
 # pull request, with DAEMON_API_CONTRACT_BASE=<rev>, which a merge group's run must set, or with
 # CI_COMPARISON_KIND=none, with no base.
-# CI runs it as //.github/scripts:check_daemon_api_contract, through with-legion-base.sh, and its
-# tests as //.github/scripts:check_daemon_api_contract_test, each in a test leg of ci.yaml.
+# CI runs it as //.github/scripts:check_daemon_api_contract, through with-legion-base.sh, in a test
+# leg of ci.yaml.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."

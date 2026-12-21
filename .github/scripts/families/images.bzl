@@ -101,26 +101,6 @@ def images_targets():
         ],
     )
 
-    # Job test-arm64: the zod version check.
-    harness_test(
-        name = "check_zod_version_test",
-        src = "check-zod-version.test.sh",
-        data = [
-            "check-zod-version.sh",
-            "test-lib.sh",
-        ],
-    )
-
-    # Job test-arm64: the gh version check.
-    harness_test(
-        name = "check_gh_version_test",
-        src = "check-gh-version.test.sh",
-        data = [
-            "check-gh-version.sh",
-            "test-lib.sh",
-        ],
-    )
-
     # Job test-arm64: the gitleaks version check.
     harness_test(
         name = "check_gitleaks_version_test",

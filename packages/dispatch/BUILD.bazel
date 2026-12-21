@@ -50,16 +50,12 @@ _LANE_DATA = glob(
     ],
 ) + _LANE_LABELS
 
-# The web lanes' data, the same for both: what every target reads, every test file of web/ (the
-# files a lane does not run stay in its copy), the base script, which
-# web/src/__tests__/clone-gate.test.ts copies into its merge-group rows' repositories, and the
-# history step's script, which its pull request row runs in the checkout it makes as CI does.
+# The web lanes' data, the same for both: what every target reads and every test file of web/ (the
+# files a lane does not run stay in its copy).
 _WEB_DATA = _LANE_DATA + glob([
     "web/**/*.test.ts",
     "web/**/*.test.tsx",
 ]) + [
-    "//.github/scripts:edited-migrations-base.sh",
-    "//.github/scripts:fetch-main-history.sh",
     "//packages/contracts:api_documents",
     "//packages/contracts:reads_dispatch_web",
     "//packages/envoy/internal/dispatch/api:reads_dispatch",

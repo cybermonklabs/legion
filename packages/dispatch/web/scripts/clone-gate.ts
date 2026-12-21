@@ -84,7 +84,10 @@ import { parseArgs } from "node:util";
 /** packages/dispatch, where jscpd and git run; its real path, as git and jscpd print paths. */
 const PACKAGE_DIR = realpathSync(resolve(import.meta.dir, "..", ".."));
 
-const BASELINE = "web/scripts/jscpd-baseline.json";
+/** The committed baseline, by its absolute path from this script's own directory: the scripts
+ *  census (census/groups/scripts.ts, kind 2) places the file by this join. Bun gives
+ *  import.meta.dir as the real path, so the path is below PACKAGE_DIR and git's root. */
+const BASELINE = join(import.meta.dir, "jscpd-baseline.json");
 
 const SCAN_ROOTS = ["web/src", "../proof-editor/src"] as const;
 
@@ -751,7 +754,7 @@ function baseSide(sha: string, path: string, fault: Fault): Side | null {
 /** The baseline on disk: the working tree's, not HEAD's blob. */
 function headSide(path: string): Side {
   try {
-    return sideOf(readFileSync(join(PACKAGE_DIR, BASELINE), "utf8"));
+    return sideOf(readFileSync(BASELINE, "utf8"));
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return { kind: "none" };
     return { kind: "invalid", why: `${path} could not be read (${oneLine(String(error))})` };
@@ -823,7 +826,7 @@ function main(given: string | undefined, update: boolean): number {
     return 1;
   }
   const top = topRun.stdout.trim();
-  const baselinePath = repoPath(top, join(PACKAGE_DIR, BASELINE));
+  const baselinePath = repoPath(top, BASELINE);
   const files = scanFiles(top, fault);
   if (files !== null && files.length === 0) {
     fault(

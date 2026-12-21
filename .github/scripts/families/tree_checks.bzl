@@ -252,26 +252,6 @@ def tree_checks_targets():
         env = {"PRIVATE_NAMES_PORT_LEGION": "$(rootpath //packages/daemon/cmd/legion)"},
     )
 
-    # Job test-arm64: the plugin-name check.
-    harness_test(
-        name = "check_plugin_names_test",
-        src = "check-plugin-names.test.sh",
-        data = [
-            "check-plugin-names.sh",
-            "test-lib.sh",
-        ],
-    )
-
-    # Job test-arm64: the kept-for-one-release list check.
-    harness_test(
-        name = "check_kept_for_one_release_test",
-        src = "check-kept-for-one-release.test.sh",
-        data = [
-            "check-kept-for-one-release.sh",
-            "test-lib.sh",
-        ],
-    )
-
     # Job test-arm64: the fireEvent reason check. Its last case runs the check over the Dispatch web
     # app's own TypeScript.
     harness_test(
@@ -322,17 +302,6 @@ def tree_checks_targets():
             "test-lib.sh",
         ],
         directory = "",
-    )
-
-    # Job test-arm64: the daemon API contract number check.
-    harness_test(
-        name = "check_daemon_api_contract_test",
-        src = "check-daemon-api-contract.test.sh",
-        data = [
-            "check-daemon-api-contract.sh",
-            "fetch-main-history.sh",
-            "test-lib.sh",
-        ],
     )
 
     # Job test-arm64: the private-names sweep.

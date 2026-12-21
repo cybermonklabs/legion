@@ -112,10 +112,6 @@
       "uncached_seconds": 2.1,
       "uncached_runs": ["50592398535", "50601219288"]
     },
-    "//.github/scripts:check_changelog_fragments_test": {
-      "uncached_seconds": 3.1,
-      "uncached_runs": ["50592398535"]
-    },
     "//.github/scripts:check_ci_images_package": {
       "uncached_seconds": 16.5,
       "uncached_runs": ["50592398535", "50601219288"]
@@ -140,10 +136,6 @@
       "uncached_seconds": 2.3,
       "uncached_runs": ["50592398535", "50601219288"]
     },
-    "//.github/scripts:check_daemon_api_contract_test": {
-      "uncached_seconds": 58.4,
-      "uncached_runs": ["50592398535"]
-    },
     "//.github/scripts:check_fireevent_reasons": {
       "uncached_seconds": 8.5,
       "uncached_runs": ["50592398535", "50601219288"]
@@ -155,10 +147,6 @@
     "//.github/scripts:check_gh_version": {
       "uncached_seconds": 1.1,
       "uncached_runs": ["50592398535", "50601219288"]
-    },
-    "//.github/scripts:check_gh_version_test": {
-      "uncached_seconds": 0.7,
-      "uncached_runs": ["50592398535"]
     },
     "//.github/scripts:check_gitleaks_version": {
       "uncached_seconds": 0.2,
@@ -192,16 +180,8 @@
       "uncached_seconds": 7.7,
       "uncached_runs": ["50592398535", "50601219288"]
     },
-    "//.github/scripts:check_kept_for_one_release_test": {
-      "uncached_seconds": 1.2,
-      "uncached_runs": ["50592398535"]
-    },
     "//.github/scripts:check_legion_release_paths": {
       "uncached_seconds": 11.6,
-      "uncached_runs": ["50592398535", "50601219288"]
-    },
-    "//.github/scripts:check_legion_release_paths_test": {
-      "uncached_seconds": 49,
       "uncached_runs": ["50592398535", "50601219288"]
     },
     "//.github/scripts:check_playwright_version": {
@@ -215,10 +195,6 @@
     "//.github/scripts:check_plugin_names": {
       "uncached_seconds": 15.8,
       "uncached_runs": ["50592398535", "50601219288"]
-    },
-    "//.github/scripts:check_plugin_names_test": {
-      "uncached_seconds": 17.3,
-      "uncached_runs": ["50592398535"]
     },
     "//.github/scripts:check_private_names": {
       "uncached_seconds": 33.9,
@@ -263,18 +239,6 @@
     "//.github/scripts:check_zod_version": {
       "uncached_seconds": 0.5,
       "uncached_runs": ["50592398535"]
-    },
-    "//.github/scripts:check_zod_version_test": {
-      "uncached_seconds": 3.8,
-      "uncached_runs": ["50592398535"]
-    },
-    "//.github/scripts:ci_gate_test": {
-      "uncached_seconds": 87.8,
-      "uncached_runs": ["50592398535"]
-    },
-    "//.github/scripts:ci_leg_test": {
-      "uncached_seconds": 172.6,
-      "uncached_runs": ["50592398535", "50601219288"]
     },
     "//.github/scripts:ci_ok_browser_rows_test": {
       "uncached_seconds": 7.2,
@@ -328,10 +292,6 @@
       "uncached_seconds": 6.9,
       "uncached_runs": ["50592398535"]
     },
-    "//.github/scripts:dispatch_browser_reading_rows_test": {
-      "uncached_seconds": 17.7,
-      "uncached_runs": ["50592398535"]
-    },
     "//.github/scripts:dispatch_browser_run_identity_test": {
       "uncached_seconds": 0.2,
       "uncached_runs": ["50592398535"]
@@ -342,10 +302,6 @@
     },
     "//.github/scripts:dispatch_browser_samples_test": {
       "uncached_seconds": 10.3,
-      "uncached_runs": ["50592398535"]
-    },
-    "//.github/scripts:dispatch_e2e_prepare_test": {
-      "uncached_seconds": 2.7,
       "uncached_runs": ["50592398535"]
     },
     "//.github/scripts:dispatch_modules_mode_test": {
@@ -392,14 +348,6 @@
       "uncached_seconds": 71.2,
       "uncached_runs": ["50601219288"]
     },
-    "//.github/scripts:graph_checks_test": {
-      "uncached_seconds": 2.3,
-      "uncached_runs": ["50592398535"]
-    },
-    "//.github/scripts:graph_inputs_test": {
-      "uncached_seconds": 3.3,
-      "uncached_runs": ["50592398535"]
-    },
     "//.github/scripts:group_held_test": {
       "uncached_seconds": 23.9,
       "uncached_runs": ["50592398535", "50601219288"]
@@ -410,10 +358,6 @@
     },
     "//.github/scripts:harness_pool_test": {
       "uncached_seconds": 85.3,
-      "uncached_runs": ["50592398535"]
-    },
-    "//.github/scripts:leg_evidence_test": {
-      "uncached_seconds": 1.5,
       "uncached_runs": ["50592398535"]
     },
     "//.github/scripts:leg_selection_test": {
@@ -511,10 +455,6 @@
     "//.github/scripts:testcontainers_links_test": {
       "uncached_seconds": 12.5,
       "uncached_runs": ["50592398535", "50601219288"]
-    },
-    "//.github/scripts:with_legion_base_test": {
-      "uncached_seconds": 1.1,
-      "uncached_runs": ["50592398535"]
     },
     "//.github/scripts:worker_image_contract_order_test": {
       "uncached_seconds": 0.5,
@@ -972,10 +912,6 @@
       "uncached_seconds": 0.1,
       "uncached_runs": ["50592398535"]
     },
-    "//bazel:cache_fill_test": {
-      "uncached_seconds": 4.8,
-      "uncached_runs": ["50592398535", "50601219288"]
-    },
     "//bazel:change_base_test": {
       "uncached_seconds": 2,
       "uncached_runs": ["50592398535"]
@@ -986,10 +922,6 @@
     },
     "//bazel:coverage_list_test": {
       "uncached_seconds": 6.4,
-      "uncached_runs": ["50592398535"]
-    },
-    "//bazel:test_inventory_test": {
-      "uncached_seconds": 22,
       "uncached_runs": ["50592398535"]
     },
     "//docs/site:build": {

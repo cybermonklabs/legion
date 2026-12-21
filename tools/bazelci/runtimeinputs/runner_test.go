@@ -163,7 +163,7 @@ func TestRunnerIncludesFormatterBytes(t *testing.T) {
 // main_bypass_check_test's yq, release_push_test's changie and ssh, go_cache_working_set_test's go,
 // workspace_test's codegraph, bun_test_harness's psql, test-fixtures'
 // echo, Bazel's own test-setup.sh's whoami (every test), the wrapped Go tests' file, the dispatch
-// e2e shards' locale, weed and wget, leakguard_test's tput and yes, ci_leg_test's df; and every
+// e2e shards' locale, weed and wget, leakguard_test's tput and yes; and every
 // other program the PATH-shim observation saw run, from a call it could tie to a test or not
 // (getopt, lsb_release, stdbuf and tree among them), since a test that starts a program with an
 // environment of its own hides the test's name from it. mise is not among them although the

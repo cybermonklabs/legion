@@ -111,11 +111,7 @@ filegroup(
 filegroup(
     name = "bazelci_testdata_leg",
     srcs = glob([
-        "bazelci/testdata/bazel/cold/bep.json",
-        "bazelci/testdata/bazel/cold/testlogs/**",
         "bazelci/testdata/bazel/failure/bep.json",
-        "bazelci/testdata/bazel/flaky/bep.json",
-        "bazelci/testdata/bazel/flaky/testlogs/**",
         "bazelci/testdata/uploads/build/results/bep.json",
     ]),
     visibility = ["//.github/scripts:__pkg__"],

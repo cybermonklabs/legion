@@ -143,6 +143,8 @@
         "served-hosts-proxy.ts",
         // README.md gives its command.
         "tools/check-table-controls-coverage.ts",
+        // .github/scripts/ci-ok-browser-rows.sh.
+        "tools/dispatch-browser-target-rows.ts",
         // .github/scripts/dispatch-browser-reading-rows.sh.
         "tools/leg-rows.ts",
         // Preloaded by the browser entry commands.

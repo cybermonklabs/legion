@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """A stand-in gh for the pull-request gate's scripts (pr-state.sh, cancel-runs.sh and gate.sh),
-shared by gate.test.sh and ci-route.test.sh, which copy it to bin/gh.
+which ci-route.test.sh copies to bin/gh.
 
 It logs each call to FAKE_CALLS and answers from the files under FAKE_DIR: state.json (the GraphQL
 answer), runs.json (the list of ci.yaml runs), checks.json (the head's ci-ok check runs),

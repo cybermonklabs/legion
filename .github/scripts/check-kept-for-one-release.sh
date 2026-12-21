@@ -16,8 +16,7 @@
 #
 # Run from anywhere: .github/scripts/check-kept-for-one-release.sh
 # CI runs it over the repository as //.github/scripts:check_kept_for_one_release, beside
-# //.github/scripts:check_plugin_names, and its tests as
-# //.github/scripts:check_kept_for_one_release_test, each in a test leg of ci.yaml.
+# //.github/scripts:check_plugin_names, in a test leg of ci.yaml.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."

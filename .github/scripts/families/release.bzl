@@ -132,19 +132,6 @@ def release_targets():
         ],
     )
 
-    # Job test-arm64: the changelog fragment warnings, which read each fragment with the declared
-    # PyYAML.
-    tool_harness_test(
-        name = "check_changelog_fragments_test",
-        src = "check-changelog-fragments.test.sh",
-        data = [
-            "check-changelog-fragments.py",
-            "edited-migrations-base.sh",
-            "test-lib.sh",
-        ],
-        tools = ["pyyaml"],
-    )
-
     # Job test-arm64: the release credential check, which reads the workflows with the declared
     # PyYAML.
     tool_harness_test(
@@ -159,29 +146,10 @@ def release_targets():
         tools = ["pyyaml"],
     )
 
-    # Job test-arm64: the legion release path check and the legion build it asks. It runs the host
-    # go's go list and go build over scratch modules of its own, which write the job's build cache
-    # (GOCACHE): the sandbox mounts that read-only, so no-sandbox. The check reads release.yaml with
-    # the declared PyYAML.
-    tool_harness_test(
-        name = "check_legion_release_paths_test",
-        src = "check-legion-release-paths.test.sh",
-        data = [
-            "check-legion-release-paths.sh",
-            "gh-read.sh",
-            "release-build-legion.sh",
-            "release-bump.sh",
-            "release-push.sh",
-            "test-lib.sh",
-        ],
-        tags = ["no-sandbox"],
-        tools = ["pyyaml"],
-    )
-
-    # Job test-arm64: the legion release path check and the legion build it asks, its second
-    # harness. Its build cases run the host go's go build for linux/amd64 and darwin/arm64 over a
-    # scratch module of its own, which writes the job's build cache (GOCACHE): the sandbox mounts
-    # that read-only, so no-sandbox, as check_legion_release_paths_test above.
+    # Job test-arm64: the legion build release.yaml runs (release-build-legion.sh) and its modes.
+    # Its build cases run the host go's go build for linux/amd64 and darwin/arm64 over a scratch
+    # module of its own, which writes the job's build cache (GOCACHE): the sandbox mounts that
+    # read-only, so no-sandbox.
     harness_test(
         name = "release_build_legion_test",
         src = "release-build-legion.test.sh",

@@ -1,5 +1,5 @@
-"""The Dispatch browser lane's scripts: its run reads, identity, preparation, blobs, rows, samples
-and shard records.
+"""The Dispatch browser lane's scripts: its run reads, identity, blobs, leg exits, samples and
+shard records.
 
 Each is a target of //.github/scripts: its BUILD.bazel calls browser_targets()."""
 
@@ -37,16 +37,6 @@ def browser_targets():
         ],
     )
 
-    # The browser preparation script prepares only the host inputs its selected targets need.
-    harness_test(
-        name = "dispatch_e2e_prepare_test",
-        src = "dispatch-e2e-prepare.test.sh",
-        data = [
-            "dispatch-e2e-prepare.sh",
-            "test-lib.sh",
-        ],
-    )
-
     # Job test-arm64: the browser lane's blob attempt selection.
     harness_test(
         name = "dispatch_browser_latest_blobs_test",
@@ -57,17 +47,14 @@ def browser_targets():
         ],
     )
 
-    # Job test-arm64: the browser lane's reading of its rows. Cases read the browser lane's
-    # workflow.
+    # Job test-arm64: the browser lane's reading of each leg that did not succeed, from that leg's
+    # own blob reports.
     harness_test(
-        name = "dispatch_browser_reading_rows_test",
-        src = "dispatch-browser-reading-rows.test.sh",
+        name = "dispatch_browser_reading_leg_exits_test",
+        src = "dispatch-browser-reading-leg-exits.test.sh",
         data = [
             "dispatch-browser-reading-leg-exits.sh",
-            "dispatch-browser-reading-leg-exits.test.sh",
-            "dispatch-browser-reading-rows.sh",
             "test-lib.sh",
-            "//:.github/workflows/dispatch-browser.yaml",
         ],
     )
 

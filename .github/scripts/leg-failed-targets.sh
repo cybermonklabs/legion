@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # leg-failed-targets.sh <job> <leg> <frozen rc>: a failed test leg's failed-target file,
-# $RUNNER_TEMP/leg-failed/failed-targets.json, for ci-leg.sh failed-targets; its test is in
-# ci-leg.test.sh. The queries run under the frozen rc so they reuse the ordinary run's Bazel
-# server. A failed query fails the script, so ci-ok reads the leg as unexplained.
+# $RUNNER_TEMP/leg-failed/failed-targets.json, for ci-leg.sh failed-targets. The queries run under
+# the frozen rc so they reuse the ordinary run's Bazel server. A failed query fails the script, so
+# ci-ok reads the leg as unexplained.
 set -euo pipefail
 shopt -s inherit_errexit
 
