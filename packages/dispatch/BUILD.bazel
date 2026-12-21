@@ -35,6 +35,8 @@ _LANE_LABELS = [
     "//scripts:third-party-notices.ts",
 ]
 
+_BLACKHOLE_NETWORK = "e2e/__tests__/with-blackhole-network.sh"
+
 # What every target of the package reads: its own files and _LANE_LABELS. Not what a local run
 # writes: the builds' dist and the typecheck's .tsbuild.
 _LANE_DATA = glob(
@@ -44,6 +46,7 @@ _LANE_DATA = glob(
         "**/*.test.tsx",
         ".tsbuild/**",
         "blob-report/**",
+        _BLACKHOLE_NETWORK,
         "e2e/playwright-report/**",
         "e2e/test-results/**",
         "web/dist/**",
@@ -209,21 +212,27 @@ bun_test(
     ],
 )
 
-# These rows need a network that drops TEST-NET-1. A refusal must fail this CI target,
-# rather than skipping the reach rows or exercising the edge row's immediate-refusal path.
+# These rows need TEST-NET-1 to drop connections, not refuse them. The test starts its own
+# network namespace with loopback and a dummy interface for that subnet. CI keys the host
+# ip and unshare binaries in LEGION_RUNNER_TOOLS.
+# The moderate timeout lets pull-request CI run these rows without running the rest of the lane.
 bun_test(
     name = "bun_test_harness_blackhole",
-    timeout = "long",
+    timeout = "moderate",
     srcs = _BLACKHOLE_TESTS,
     before = _SAME_TEST_SCRIPT,
+    # The Dispatch census reads command arguments as literals.
     bun_args = [
         "e2e/__tests__/outside-edge-refusals-blackhole.test.ts",
         "e2e/__tests__/outside-path-reach-blackhole.test.ts",
     ],
-    data = _LANE_DATA,
+    data = _LANE_DATA + [_BLACKHOLE_NETWORK],
     env = {"DISPATCH_REQUIRE_BLACKHOLE": "1"},
-    script = "test:harness",
-    tags = ["requires-network"],
+    script = "test:harness:blackhole",
+    tags = [
+        "block-network",
+        "requires-userns",
+    ],
 )
 
 bun_test(
