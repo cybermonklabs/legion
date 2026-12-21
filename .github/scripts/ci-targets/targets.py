@@ -57,6 +57,11 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      A test whose exec_properties hold a key without the test. prefix, which every action of the
      target would take, its builds included, or test.arch or test.OSFamily, which its platform
      sets, refuses the selection on every route.
+     So does a test that Bazel runs on the machine that runs it, never on an executor, whatever
+     --noremote_local_fallback says: one tagged local, no-remote, no-remote-exec or exclusive
+     (exclusive-if-local is the tag of a test that runs alone), or whose rule sets local = True.
+     Every test the route reads is held to this, a test the route then leaves out included, and
+     the refusal names each.
   3. What the route leaves out or keeps: every route leaves out tests tagged ci-shared-image, the
      image targets the image leg's preparation builds (step 4); pull_request leaves out each
      reached test whose effective timeout is long or eternal, and each tagged external: its
@@ -319,6 +324,10 @@ TEST_PROPERTY = "test."
 CLASS_ARCH = {"arm64": "arm64", "x86_64": "x86_64", "browser": "x86_64"}
 # The properties each execution platform of bazel/remote/BUILD.bazel sets, which no test sets.
 PLATFORM_PROPERTIES = ("OSFamily", "arch")
+# The tags with which Bazel runs a test on the machine that runs Bazel and never sends it to an
+# executor, which --noremote_local_fallback does not change: exclusive adds no-remote-exec, and
+# exclusive-if-local is the tag of a test that runs alone. A rule's local = True is the local tag.
+CLIENT_TAGS = ("exclusive", "local", "no-remote", "no-remote-exec")
 
 
 class Refusal(Exception):
@@ -421,7 +430,7 @@ def query_failure(result, expression, what="bazel query"):
 
 def query_xml(expression):
     """The rules `bazel query` answers for expression, by label: kind, tags, data, env_inherit,
-    exec_properties, and size and timeout, each None where the rule sets none
+    exec_properties, local, and size and timeout, each None (local False) where the rule sets none
     (--noxml:default_values prints no attribute its BUILD file leaves at its default, so an absent
     one is the default). A filegroup's data holds its srcs too: they reach a test's runfiles as its
     data does, and //packages/dispatch:e2e_harness_data holds PLAYWRIGHT_DATA in its srcs alone.
@@ -450,9 +459,11 @@ def query_xml(expression):
                 for pair in item.findall("pair"):
                     key, value = (string.get("value") for string in pair.findall("string"))
                     exec_properties[key] = value
+        local = any(item.get("name") == "local" and item.get("value") == "true" for item in element.findall("boolean"))
         rules[element.get("name")] = {"kind": element.get("class"), "tags": tags, "data": data,
                                       "env_inherit": env_inherit, "exec_properties": exec_properties,
-                                      "size": strings.get("size"), "timeout": strings.get("timeout")}
+                                      "local": local, "size": strings.get("size"),
+                                      "timeout": strings.get("timeout")}
     return rules
 
 
@@ -1128,12 +1139,18 @@ def select(args):
     # Each (architecture, set) pair by the tests that ask for it: of every test read, and of the
     # tests the route keeps, with those a pull request leaves to the group, which the group runs.
     asked_all, asked = {}, {}
+    # Each test Bazel would run on the machine that runs it, by what keeps it there: of every test
+    # read, so a pull request that reaches such a test refuses before the group reads it.
+    client = {}
     for label in sorted(rules):
         tags = rules[label]["tags"]
         klass = class_of(tags)
         job = class_job(klass)
         asks = property_set(label, rules[label], klass)
         asked_all.setdefault(asks, []).append(label)
+        on_client = [f"the {tag} tag" for tag in CLIENT_TAGS if tag in tags] + (["local = True"] if rules[label]["local"] else [])
+        if on_client:
+            client[label] = on_client
         prepared = sorted(tag for tag in tags if tag.startswith(LEG_PREPARE_PREFIX))
         if prepared and job not in LEG_PREPARE_JOBS:
             raise Refusal(f"{label} carries {', '.join(prepared)} and runs in the {klass} class, but only a "
@@ -1173,6 +1190,12 @@ def select(args):
         if klass == "browser":
             expected.append(browser_identity(label, tags))
 
+    if client:
+        raise Refusal("; ".join(f"{label} sets {' and '.join(reasons)}" for label, reasons in sorted(client.items())[:10])
+                      + (f" and {len(client) - 10} more" if len(client) > 10 else "")
+                      + ", with which Bazel runs a test on the machine that runs Bazel and never on an executor, so "
+                        "a runner would run it on its own host: tag a test that must run alone exclusive-if-local "
+                        "with cpu:16 (bazel/remote/README.md), and take the other tags off")
     if pr_left_out:
         print(f"select: the pull_request route leaves out {len(pr_left_out)} reached test(s) that its legs do not "
               f"run (a long or eternal timeout, the external tag, or the listener image), which the merge group or "

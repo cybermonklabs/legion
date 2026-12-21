@@ -11,6 +11,7 @@ bazel --bazelrc=<the operator's file> test --config=remote \
 
 Bazel reads a `--bazelrc` file after the repository's `.bazelrc`, so its `build:remote` lines add to the repository's.
 Run it on a host of `<arch>`, `x86_64` or `arm64`: repository rules pick host binaries for the client's architecture (`bazel/bun/repositories.bzl`), so each architecture has a client of its own.
+Each pull request's graph checks (`.github/scripts/graph-checks.sh`) run `bazel test --config=remote` with no operator file, so an option of the repository's `remote` lines that the pinned Bazel refuses fails the pull request, not a runner's staging.
 
 ## The operator's file
 
@@ -19,8 +20,8 @@ It holds:
 - `build:remote --remote_executor=grpcs://<executor>.internal.example:443`, the service's address.
 - `build:remote --remote_instance_name=<instance>`, the instance the service runs this repository's actions under.
 - One credential route: `build:remote --credential_helper=<executor>.internal.example=<path to a helper>`, or `build:remote --tls_client_certificate=<path>` with `build:remote --tls_client_key=<path>`.
-- `test:remote --test_env=LEGION_RUNNER_TOOLS=<identity>` and `test:remote --test_env=LEGION_SERVICE_IMAGES=<identity>`, the identities of the executor's images.
-  These two variables put the machine that runs a test into the test's key, as CI's legs set them for a runner (`.bazelrc`, `test:ci`), so a change of an executor image runs the tests on it again.
+- `test:remote --test_env=LEGION_RUNNER_TOOLS=<identity>`, `test:remote --test_env=LEGION_SERVICE_IMAGES=<identity>` and `test:remote --test_env=LEGION_SERVICE_SETTINGS=<identity>`: the identities of the executor's tools, of the container image its actions run in, and of that container's settings, in the encoding `tools/bazelci/cmd/runtime-inputs` writes for a CI leg.
+  These three variables put the machine that runs a test into the test's key, as CI's legs set them for a runner and its container (`.bazelrc`, `test:ci`), so a change of an executor's tools, image or settings runs the tests on it again.
 
 Keep the file outside this checkout: every file of the checkout is an input of the tests that read the whole tree.
 
@@ -53,3 +54,6 @@ Each capability's executor keeps the contract that CI's legs keep today for the 
 A test that must run alone carries `exclusive-if-local` and `cpu:16`.
 On a developer's machine or in a CI leg, Bazel runs it alone, as it ran an `exclusive` test.
 Bazel keeps an `exclusive` test off any executor (`no-remote-exec`), and sends an `exclusive-if-local` one to the executor with the platform's properties alone: `cpu:16` is a tag, not an execution property, so no pool reads it.
+
+Bazel runs a test tagged `local`, `no-remote`, `no-remote-exec` or `exclusive`, or one whose rule sets `local = True`, on the machine that runs Bazel, and `--noremote_local_fallback` does not stop it.
+So on every route the test selection refuses such a test and names it, and a pull request that adds one fails before a runner's staging would run it on the runner's own host.

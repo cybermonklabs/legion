@@ -45,10 +45,13 @@
 # before it; with no such test there is no image leg; every selected label is in exactly one leg; and
 # a reader outside the x86_64 class refuses.
 # A selected test whose (architecture, set) pair bazel/remote/property-sets.json does not list
-# refuses on every route, each architecture's pair its own; so does a test whose exec_properties
-# hold a key without the test. prefix, test.arch or test.OSFamily; the group route, which reads all
-# of //..., also refuses a listed pair no test of //... asks for; a list that is missing, malformed,
-# unsorted or holds a pair twice refuses, each with its own message.
+# refuses on every route, each architecture's pair its own, and so does a test a pull request leaves
+# to the group; so does a test whose exec_properties hold a key without the test. prefix, test.arch
+# or test.OSFamily; the group route, which reads all of //..., also refuses a listed pair no test of
+# //... asks for; a list that is missing, malformed, unsorted or holds a pair twice refuses, each
+# with its own message. Every test a route reads that is tagged local, no-remote, no-remote-exec or
+# exclusive, or sets local = True, refuses on every route, one the route leaves out too, each named,
+# while exclusive-if-local, no-sandbox and requires-network are selected.
 # A test's timeout, size, tags and env_inherit alone keep it off pull requests: the table places no test.
 # impacted: bazel-diff's invocation over a worktree of the base, the worktree removed after, the
 # whole graph where the commits name different Bazel versions, and the head job's actual home rc
@@ -202,6 +205,8 @@ FAKE_BAZEL = textwrap.dedent(r'''
             print('        <dict name="exec_properties">' + "".join(
                 f'<pair><string value={quoteattr(k)}/><string value={quoteattr(v)}/></pair>'
                 for k, v in rule["exec_properties"].items()) + '</dict>')
+        if "local" in rule:
+            print(f'        <boolean name="local" value="{"true" if rule["local"] else "false"}"/>')
         print('    </rule>')
     print('</query>')
 ''').lstrip()
@@ -2375,6 +2380,57 @@ class PropertySets(unittest.TestCase):
                 if sets is None:
                     (graph.root / PROPERTY_SETS).unlink()
                 self.assertRefused(graph, "pull_request", text, impacted=EVERYTHING)
+
+
+class OnTheClient(unittest.TestCase):
+    """A test Bazel runs on the machine that runs Bazel, never on an executor, refuses the selection
+    on every route, named with what keeps it there: the local, no-remote, no-remote-exec or
+    exclusive tag, or local = True. A test that runs alone carries exclusive-if-local."""
+
+    def assertRefused(self, graph, route, texts, **kwargs):
+        self.assertEqual(graph.select(route, **kwargs).returncode, 1, graph.stderr)
+        for text in texts:
+            self.assertIn(text, graph.stderr)
+        self.assertFalse((graph.out / "selection.json").exists())
+
+    def test_each_tag_and_the_local_attribute_that_keep_a_test_on_the_client_refuse(self):
+        cases = {
+            "local": ({"tags": ["local"]}, "//c:client_test sets the local tag"),
+            "no-remote": ({"tags": ["no-remote"]}, "//c:client_test sets the no-remote tag"),
+            "no-remote-exec": ({"tags": ["no-remote-exec"]}, "//c:client_test sets the no-remote-exec tag"),
+            "exclusive": ({"tags": ["exclusive"]}, "//c:client_test sets the exclusive tag"),
+            "local = True": ({"local": True}, "//c:client_test sets local = True"),
+        }
+        routes = (("pull_request", {"impacted": ["//c:client_test"]}), ("group", {"event": "merge_group"}),
+                  ("full", {"event": "schedule", "ref": "refs/heads/main"}))
+        for name, (attributes, text) in cases.items():
+            for route, kwargs in routes:
+                with self.subTest(name=name, route=route):
+                    fixture = {**GRAPH, "//c:client_test": {"kind": "sh_test", **attributes}}
+                    self.assertRefused(Graph(fixture), route, [text], **kwargs)
+
+    def test_a_test_the_route_leaves_out_refuses_too_and_each_is_named(self):
+        # A pull request leaves a long test to the group, and the group leaves out
+        # merge-group-excluded: neither runs the test, and each still refuses it, so a pull request
+        # fails before a staging would run it.
+        fixture = {**GRAPH, "//c:long_test": {"kind": "sh_test", "timeout": "long", "tags": ["no-remote-exec"]},
+                   "//c:excluded_test": {"kind": "sh_test", "tags": ["local", "merge-group-excluded"]}}
+        self.assertRefused(Graph(fixture), "pull_request", ["//c:long_test sets the no-remote-exec tag"],
+                           impacted=["//c:long_test"])
+        self.assertRefused(Graph(fixture), "group", ["//c:excluded_test sets the local tag",
+                                                    "//c:long_test sets the no-remote-exec tag"], event="merge_group")
+
+    def test_a_test_that_runs_alone_or_outside_the_sandbox_is_selected(self):
+        # The controls: exclusive-if-local runs a test alone and still sends it to an executor;
+        # no-sandbox and requires-network leave the sandbox, not the executor; local = False is the
+        # default.
+        controls = {"//c:alone_test": {"kind": "sh_test", "tags": ["cpu:16", "exclusive-if-local"]},
+                    "//c:host_test": {"kind": "sh_test", "tags": ["external", "no-sandbox", "requires-network"]},
+                    "//c:remote_test": {"kind": "sh_test", "local": False}}
+        graph = Graph({**GRAPH, **controls})
+        self.assertEqual(graph.select("group", event="merge_group").returncode, 0, graph.stderr)
+        for label in controls:
+            self.assertIn(label, graph.labels("test-arm64"))
 
 
 # A pull request's legs run the reached tests whose timeout is short or moderate (the timeout

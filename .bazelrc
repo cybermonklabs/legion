@@ -148,7 +148,9 @@ test:ci --test_env=GOROOT
 # A run on an operator's executor service, which an operator's file names (bazel/remote/README.md):
 # `bazel --bazelrc=<the operator's file> test --config=remote …`. This repository names no executor,
 # instance or credential. The runner of each architecture adds --extra_execution_platforms and
-# --platforms of its //bazel/remote platform.
+# --platforms of its //bazel/remote platform. Each pull request's graph checks run
+# `bazel test --config=remote` with no operator file, so an option below that this Bazel refuses
+# fails the pull request (.github/scripts/graph-checks.sh).
 # One run names every failure: a failed action stops no other.
 build:remote --keep_going
 # An action the executor refuses fails; it never runs on the client, whose machine is not the one
