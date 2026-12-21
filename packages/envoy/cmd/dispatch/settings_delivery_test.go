@@ -19,7 +19,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if issuer, _ := cancelAppSigns(t, values, &key.PublicKey); issuer != "Iv1.from-the-table" {
 			t.Errorf("the cancel App's JWT names %q, want Iv1.from-the-table", issuer)
 		}
-		t.Run("refusals", TestCancelSettingsRefusePartialCredentials)
 	},
 	"DISPATCH_CANCEL_APP_ID": func(t *testing.T) {
 		key, pemText := githubtest.Key(t)
@@ -35,7 +34,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if issuer, _ := cancelAppSigns(t, values, &key.PublicKey); issuer != "Iv1.cancel" {
 			t.Errorf("the cancel App's JWT names %q, want Iv1.cancel", issuer)
 		}
-		t.Run("the dev sign-in fence", TestCancelCredentialsRespectDevSignInFence)
 	},
 	"DISPATCH_TEST_RECONCILE_AT_START": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_RECONCILE_AT_START": "1"}); !boot.ReconcileAtStart {

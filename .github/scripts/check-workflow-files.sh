@@ -74,9 +74,9 @@
 #      its conditions fail (the `ci-ok (dispatch)` and `pr-title (schedule)` names of the main CI
 #      workflow) is evaluated wherever its job runs, and
 #      a skipped one posts the expression's text, so it is held to nothing here. A job named for a
-#      check only on a merge group's first attempt (workflow_paths.MERGE_GROUP_CHECK_IF, its first
-#      condition) is held to its `if:` as any other is but sets no condition for the other jobs of its
-#      file, since such a check holds no pull request out of the queue. A job that can carry such a
+#      check only on a merge group (workflow_paths.MERGE_GROUP_CHECK_IF, its first condition) is
+#      held to its `if:` as any other is but sets no condition for the other jobs of its file,
+#      since such a check holds no pull request out of the queue. A job that can carry such a
 #      check's name, plainly or as a literal of its name expression, is refused unless it is that
 #      check's job in the workflow workflow_paths.MERGE_GROUP_CHECKS maps it to (private-names.yaml
 #      for private-names) or ci.yaml's job of that id, or its workflow runs only when another calls
@@ -85,6 +85,14 @@
 #      call, a matrix value, `private-${{ 'names' }}`) is not read, and a pull request runs its own
 #      copy of this rule, so the rule holds for a pull request that leaves it as main has it, and the
 #      review of a pull request's workflow files holds back a hostile one.
+#      And the workflow MERGE_GROUP_CHECKS maps a check to leaves out no base branch: such a file
+#      that holds no workflow mapping this rule can read, no key written `on` (a loaded document
+#      holds a `yes` or `true` key as that key too, so the trigger is read from the written key),
+#      no `pull_request_target` trigger, a trigger that is neither empty nor a mapping, or a
+#      trigger that carries a `branches` or `branches-ignore` filter, is refused. A filter can only
+#      leave bases out, GitHub runs main's copy of the file whatever the base, and no other job
+#      checks a pull request's head and text against the deployment's list, so a pull request into
+#      a base left out would be checked against it nowhere.
 #  10. in ci.yaml and every workflow of this repository it reaches through its calls (the run a
 #      pull request and the merge queue get), a line of a step's `run:` that runs `bun test`, or
 #      `bun run` of a script whose name starts with `test`, other than under
@@ -458,6 +466,38 @@ def check_check_posters(path: Path, jobs: dict) -> None:
                               f"a passing check of that name, which main's ruleset requires." + limits(path))
 
 
+def check_every_base(path: Path, node: yaml.MappingNode) -> None:
+    """Rule 9's base rule, which the header says: the workflow MERGE_GROUP_CHECKS maps a check to
+    leaves out no base branch, from a `pull_request_target` trigger under the key written `on` with
+    no filter of the base branch. The trigger is constructed from that key's own node: the loaded
+    document holds `on` as True, as it holds a `yes` or a `true` key, so it cannot tell them apart."""
+    base_read.add(path.as_posix())
+    written = mapping_get(node, "on")
+    if written is None:
+        problem(path, f"{path} has no key written `on`, the key GitHub's workflow syntax reads the triggers "
+                      f"from, so the workflow runs on no pull request." + limits(path))
+        return
+    triggers = events({"on": yaml.SafeLoader("").construct_document(copy.deepcopy(written))})
+    if "pull_request_target" not in triggers:
+        problem(path, f"{path} has no pull_request_target trigger, so no pull request gets this workflow's run "
+                      f"from main's copy of the file, and no other job checks a pull request's head and text "
+                      f"against the deployment's list." + limits(path))
+        return
+    spec = triggers["pull_request_target"]
+    if spec is not None and not isinstance(spec, dict):
+        problem(path, f"{path}: on.pull_request_target is {one_line(spec)}, neither empty nor a mapping, the "
+                      f"two forms GitHub's workflow syntax gives the event, so the workflow runs on no pull "
+                      f"request." + limits(path))
+        return
+    for key in ("branches", "branches-ignore"):
+        if spec is not None and key in spec:
+            problem(path, f"{path}: on.pull_request_target sets {key} ({one_line(spec[key])}), but this "
+                          f"workflow must leave out no base branch: no other job checks a pull request's head "
+                          f"and text against the deployment's list, so a base the filter leaves out is "
+                          f"checked nowhere. GitHub runs main's copy of this file, under main's ref, whatever "
+                          f"the base, so the trigger needs no filter." + limits(path))
+
+
 def check_one_condition(path: Path, jobs: dict) -> None:
     """Rule 9, which the header says in full. Every job is read: its name is its `name:`, or its job
     id where it has none, as GitHub names it; a plain name that is a required check, or an
@@ -797,6 +837,8 @@ census = Census()
 bad_workflow_yaml = False
 # The workflow files rules 3 and 4 refuse, as ci_workflow_rules.check() reads their paths.
 refused_workflows = set()
+# The MERGE_GROUP_CHECKS workflows whose `on:` rule 9's base rule read.
+base_read: set[str] = set()
 for path in targets:
     size = path.stat().st_size
     if size > GITHUB_CAP:
@@ -864,6 +906,18 @@ for path in targets:
         check_one_condition(path, jobs)
         if set(map(str, events(document))) != {"workflow_call"}:
             check_check_posters(path, jobs)
+    # The document loads as a mapping, so its composed root is one, and the rule reads that.
+    if isinstance(document, dict) and path.as_posix() in MERGE_GROUP_CHECKS.values():
+        check_every_base(path, node)
+
+# A MERGE_GROUP_CHECKS workflow the base rule read no mapping of (an empty file, a document that is
+# no mapping, one no constructor loads) runs on no pull request, as one with no trigger does. A file
+# rules 3 and 4 refused already has its refusal.
+for workflow in sorted(set(MERGE_GROUP_CHECKS.values())):
+    if Path(workflow) in targets and workflow not in base_read and workflow not in refused_workflows:
+        problem(Path(workflow), f"{workflow} holds no workflow mapping rule 9 can read, so it runs on no pull "
+                                f"request, and no other job checks a pull request's head and text against the "
+                                f"deployment's list." + limits(Path(workflow)))
 
 for path in actions:
     check_action(path)
@@ -926,6 +980,13 @@ print(
     f"action files UNKNOWN: there is no file named action.yml or action.yaml under {ACTIONS}, so "
     f"rule 11 read none"
 )
+for workflow in sorted(set(MERGE_GROUP_CHECKS.values())):
+    print(
+        f"{workflow}'s pull_request_target trigger, under the key written `on`, has no base-branch filter"
+        if workflow in base_read else
+        f"the base branches {workflow} runs on UNKNOWN: there is no such file, so rule 9 read no "
+        f"trigger of it"
+    )
 print(
     f"{ROUTER} and the workflows it calls gate no job or step on a push, keep a merge-group job for "
     f"each check another workflow posts on a pull request, and restore only what a "

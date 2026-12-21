@@ -43,7 +43,7 @@ var _ = declareSettingGroup(settingGroup{
 })
 
 var _ = declareSettingGroup(settingGroup{
-	Order: 126,
+	Order: 125,
 	Settings: []setting{
 		{Name: "DISPATCH_TEST_ROUTE_ROSTER_TTL", Default: "`5s`", Required: "no",
 			Description: "How long a test process's stored listener answer serves issue reads' `route_status` and `GET /api/v1/agents`; a positive Go duration. Set only with `DISPATCH_TEST_HOOKS=1`."},
@@ -71,7 +71,15 @@ var _ = declareSettingGroup(settingGroup{
 })
 
 var _ = declareSettingGroup(settingGroup{
-	Order: 141,
+	Order: 139,
+	Settings: []setting{
+		{Name: "DISPATCH_TEST_ENVOY_CALL_DEADLINE", Default: "each call's window: `5s` after the call starts", Required: "no",
+			Description: "When each call a test process makes to the Envoy listener ends, instead of 5 seconds after it starts. Accepts an RFC 3339 moment or `none` for no end. A test that holds a call at its stand-in listener until a fact it waits on sets its own give-up moment, so a slow machine does not end the call first. A call whose own context ends sooner still ends then. Set only with `DISPATCH_TEST_HOOKS=1`, never in a real deployment."},
+	},
+})
+
+var _ = declareSettingGroup(settingGroup{
+	Order: 142,
 	Settings: []setting{
 		{Name: "DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL", Default: "`1m`", Required: "no",
 			Description: "How often a test process's maintenance sweep runs - the Idempotency-Keys and spent DPoP proofs past their windows, and the deliveries a process that died left owed - in place of the minute a deployment runs it at; a positive Go duration, for an end-to-end test only and never a real deployment. Set only with `DISPATCH_TEST_HOOKS=1`."},
@@ -79,7 +87,7 @@ var _ = declareSettingGroup(settingGroup{
 })
 
 var _ = declareSettingGroup(settingGroup{
-	Order: 143,
+	Order: 144,
 	Settings: []setting{
 		{Name: "DISPATCH_TEST_PROCESS_HEARTBEAT", Default: "`" + processes.HeartbeatInterval.String() + "`", Required: "no",
 			Description: "How often a test process stamps its row in the registry of live server processes, in place of the heartbeat a deployment runs it at. The live window stays three heartbeat intervals long. A process refused at boot waits that window and one heartbeat for the process that refused it to stop counting as live. A positive Go duration, for an end-to-end test only and never a real deployment. Set only with `DISPATCH_TEST_HOOKS=1`."},
@@ -87,7 +95,7 @@ var _ = declareSettingGroup(settingGroup{
 })
 
 var _ = declareSettingGroup(settingGroup{
-	Order: 147,
+	Order: 148,
 	Settings: []setting{
 		{Name: "DISPATCH_TEST_HTTP_DRAIN", Default: "`11s`", Required: "no",
 			Description: "How long a test process's shutdown waits for the requests in flight before its document service settles the documents owed with requests still running, in place of the eleven seconds a deployment waits; a positive Go duration of at most `11s`, so the document service's budget after it still ends at least five seconds inside the thirty-second stop grace, for an end-to-end test whose request holds the drain. Set only with `DISPATCH_TEST_HOOKS=1`."},

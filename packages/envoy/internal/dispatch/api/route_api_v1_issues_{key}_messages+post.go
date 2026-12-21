@@ -21,6 +21,7 @@ var routePostV1IssuesKeyMessages = declareRoute(routeDecl{
 	Replay:     issueMessageReplay,
 	Successor:  successorIs(http.MethodPost, "/issues/{key}/messages"),
 	WriteClass: scopeProject,
+	Delegation: delegationIssueMessage,
 	Shape: routeShape{
 		Status: http.StatusCreated, Response: shapedMessage{}, Request: createMessageInput{}, Advice: writeAdvice{},
 	},

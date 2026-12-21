@@ -21,6 +21,7 @@ var _ = moduleRoutes("dispatch-documents",
 	"DELETE /api/v2/artifacts/{id}",
 	"DELETE /api/v2/artifacts/{id}/subscribers/{session_id}",
 	"GET /api/v1/artifacts/_test/rooms",
+	"GET /api/v1/artifacts/_test/schema-rechecks",
 	"GET /api/v1/artifacts/{id}/_test/ask-attributes",
 	"GET /api/v1/artifacts/{id}/_test/live-write-pauses/{point}",
 	"GET /api/v1/artifacts/{id}/_test/room-counters",
@@ -30,6 +31,7 @@ var _ = moduleRoutes("dispatch-documents",
 	"GET /api/v1/me/definitions",
 	"GET /api/v1/words",
 	"GET /api/v2/_test/artifacts/rooms",
+	"GET /api/v2/_test/artifacts/schema-rechecks",
 	"GET /api/v2/_test/artifacts/{id}/ask-attributes",
 	"GET /api/v2/_test/artifacts/{id}/live-write-pauses/{point}",
 	"GET /api/v2/_test/artifacts/{id}/room-counters",
@@ -52,7 +54,6 @@ var _ = moduleRoutes("dispatch-documents",
 	"GET /api/v2/words",
 	"PATCH /api/v2/artifacts/{id}",
 	"POST /api/v1/artifacts/_test/quiesce",
-	"POST /api/v1/artifacts/_test/schema-recheck",
 	"POST /api/v1/artifacts/{id}/_test/block-cut",
 	"POST /api/v1/artifacts/{id}/_test/emptied-task",
 	"POST /api/v1/artifacts/{id}/_test/hold-persistence",
@@ -62,7 +63,6 @@ var _ = moduleRoutes("dispatch-documents",
 	"POST /api/v1/artifacts/{id}/restores",
 	"POST /api/v1/definitions",
 	"POST /api/v2/_test/artifacts/quiesce",
-	"POST /api/v2/_test/artifacts/schema-recheck",
 	"POST /api/v2/_test/artifacts/{id}/block-cut",
 	"POST /api/v2/_test/artifacts/{id}/emptied-task",
 	"POST /api/v2/_test/artifacts/{id}/hold-persistence",
@@ -89,6 +89,8 @@ var _ = moduleRoutes("dispatch-documents",
 
 var _ = AddReadRowDrives(map[string]rowDrive{
 	"GET /api/v1/artifacts/_test/rooms": {target: "/api/v1/artifacts/_test/rooms", fromMemory: testHookRead},
+	"GET /api/v1/artifacts/_test/schema-rechecks": {target: "/api/v1/artifacts/_test/schema-rechecks",
+		fromMemory: testHookRead, status: http.StatusNotFound},
 	"GET /api/v1/artifacts/{id}/_test/ask-attributes": {target: "/api/v1/artifacts/$spec/_test/ask-attributes",
 		fromMemory: documentHookRead, status: http.StatusNotFound},
 	"GET /api/v1/artifacts/{id}/_test/room-counters": {target: "/api/v1/artifacts/$spec/_test/room-counters",
@@ -115,6 +117,7 @@ var _ = AddReadRowDriveCopies(map[string]driveCopy{
 	"GET /api/v2/artifacts/{id}/changes":                         {from: "GET /api/v1/artifacts/{id}/changes", target: "/api/v2/artifacts/$notes/changes?version_from=1&version_to=2"},
 	"GET /api/v2/block-schema":                                   {from: "GET /api/v1/schema/blocks", target: "/api/v2/block-schema"},
 	"GET /api/v2/_test/artifacts/rooms":                          {from: "GET /api/v1/artifacts/_test/rooms", target: "/api/v2/_test/artifacts/rooms"},
+	"GET /api/v2/_test/artifacts/schema-rechecks":                {from: "GET /api/v1/artifacts/_test/schema-rechecks", target: "/api/v2/_test/artifacts/schema-rechecks"},
 	"GET /api/v2/_test/artifacts/{id}/ask-attributes":            {from: "GET /api/v1/artifacts/{id}/_test/ask-attributes", target: "/api/v2/_test/artifacts/$spec/ask-attributes"},
 	"GET /api/v2/_test/artifacts/{id}/room-counters":             {from: "GET /api/v1/artifacts/{id}/_test/room-counters", target: "/api/v2/_test/artifacts/$spec/room-counters"},
 	"GET /api/v2/_test/artifacts/{id}/yjs-state":                 {from: "GET /api/v1/artifacts/{id}/_test/yjs-state", target: "/api/v2/_test/artifacts/$spec/yjs-state"},
@@ -137,7 +140,6 @@ var _ = AddPostCalls(map[string]postCall{
 	"POST /api/v1/artifacts/{id}/_test/hold-persistence": noObject,
 	"POST /api/v1/definitions":                           noObject,
 	"POST /api/v1/artifacts/_test/quiesce":               noObject,
-	"POST /api/v1/artifacts/_test/schema-recheck":        noObject,
 })
 
 var _ = AddV2CreateCalls(map[string]v2CreateCall{
@@ -158,13 +160,13 @@ var _ = AddV2CreateCalls(map[string]v2CreateCall{
 
 var _ = AddTestHookNames([]string{
 	"POST /api/v1/artifacts/_test/quiesce",
-	"POST /api/v1/artifacts/_test/schema-recheck",
 	"POST /api/v1/artifacts/{id}/_test/outside-schema",
 	"POST /api/v1/artifacts/{id}/_test/newer-content",
 	"POST /api/v1/artifacts/{id}/_test/emptied-task",
 	"POST /api/v1/artifacts/{id}/_test/stored-version",
 	"POST /api/v1/artifacts/{id}/_test/block-cut",
 	"GET /api/v1/artifacts/_test/rooms",
+	"GET /api/v1/artifacts/_test/schema-rechecks",
 	"GET /api/v1/artifacts/{id}/_test/ask-attributes",
 	"GET /api/v1/artifacts/{id}/_test/room-counters",
 	"GET /api/v1/artifacts/{id}/_test/yjs-state",
@@ -670,3 +672,8 @@ func rewriteDefineTourSteps() []tourStep {
 		},
 	}
 }
+
+var _ = AddDelegationComputationRows(map[string]bool{
+	"POST /api/v2/markdown-round-trips":      true,
+	"POST /api/v2/markdown-file-round-trips": true,
+})

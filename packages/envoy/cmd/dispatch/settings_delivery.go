@@ -29,7 +29,7 @@ var _ = declareSettingGroup(settingGroup{
 })
 
 var _ = declareSettingGroup(settingGroup{
-	Order: 140,
+	Order: 141,
 	Settings: []setting{
 		{Name: "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL", Default: "`5m`", Required: "no",
 			Description: "How often a test process's delivery reconcile pass runs, in place of the five minutes a deployment runs it at; a positive Go duration, for an end-to-end test only and never a real deployment. Set only with `DISPATCH_TEST_HOOKS=1`."},

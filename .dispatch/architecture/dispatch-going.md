@@ -11,6 +11,8 @@ paths:
   - packages/envoy/internal/dispatch/api/server_going_state.go
   - packages/envoy/internal/dispatch/api/testserver_going_test.go
   - packages/envoy/cmd/dispatch/boot_config_going.go
+  - packages/envoy/cmd/dispatch/settings_going.go
   - packages/envoy/cmd/dispatch/settings_answerer.go
+  - packages/envoy/cmd/dispatch/settings_going_test.go
   - packages/envoy/cmd/dispatch/settings_answerer_test.go
 ---

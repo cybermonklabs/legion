@@ -19,7 +19,7 @@ var _ = declareSettingGroup(settingGroup{
 })
 
 var _ = declareSettingGroup(settingGroup{
-	Order: 146,
+	Order: 147,
 	Settings: []setting{
 		{Name: "DISPATCH_TEST_SEARCH_INDEX_BACKGROUND", Required: "no",
 			Description: "Set to `1` to have a test process's boot read `search_items` as larger than the size up to which it builds the search indexes before it serves, whatever the table's size, so it builds them in the background once it serves, as on a deployment's large table. For an end-to-end test only, and never a real deployment. Set only with `DISPATCH_TEST_HOOKS=1`."},

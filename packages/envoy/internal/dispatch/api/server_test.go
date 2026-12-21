@@ -204,7 +204,7 @@ type testServerOptions struct {
 	defineBound time.Duration
 	// tracer is installed on every connection of the server's pool (storetest.Traced), so a test
 	// sees each statement the server runs; nil leaves the pool untraced. The xid window tests
-	// (xid_window_test.go) pass a storetest.XidTracer.
+	// (xid_window_test.go) pass an xidwindowtest.XidTracer.
 	tracer pgx.QueryTracer
 	// liveSocketAge is the server's Deps.LiveSocketAge: nil draws each socket's age as
 	// production does.
@@ -2705,10 +2705,10 @@ func quietBusy(t testing.TB, ctx context.Context, database *store.Store, name st
 
 // quietProjects reads every project key of database: the keys a statistics refresh runs under
 // (ensureSearchTermStats), which the quiet wait joins, read as the statistics pass reads them
-// (searchTermStatsProjects).
+// (SearchTermStatsProjects).
 func quietProjects(t testing.TB, database *store.Store) []string {
 	t.Helper()
-	projects, err := searchTermStatsProjects(context.Background(), database.Pool)
+	projects, err := SearchTermStatsProjects(context.Background(), database.Pool)
 	if err != nil {
 		t.Fatalf("read the projects whose statistics may be refreshing: %v", err)
 	}

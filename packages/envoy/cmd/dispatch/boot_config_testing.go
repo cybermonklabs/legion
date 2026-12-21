@@ -59,6 +59,9 @@ func resolveBootTestSettings(env settingValues, boot bootConfig) (bootConfig, er
 	if boot, err = resolveBootChecksTestSettings(env, boot); err != nil {
 		return bootConfig{}, err
 	}
+	if err := testHookDeadline(env, "DISPATCH_TEST_ENVOY_CALL_DEADLINE", boot.TestHooksEnabled, &boot.EnvoyCallDeadline); err != nil {
+		return bootConfig{}, err
+	}
 	if boot, err = resolveBootEmbedqueueTestSettings(env, boot); err != nil {
 		return bootConfig{}, err
 	}
@@ -93,6 +96,9 @@ func resolveBootTestSettings(env settingValues, boot bootConfig) (bootConfig, er
 		return bootConfig{}, err
 	}
 	boot.PoolBudget = budget
+	if boot, err = resolveBootGoingTestSettings(env, boot); err != nil {
+		return bootConfig{}, err
+	}
 	return boot, nil
 }
 

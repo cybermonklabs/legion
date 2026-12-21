@@ -1093,6 +1093,11 @@ func RefusalCodes(p Policy, facts RouteFacts) map[string]any {
 		if p.Read.Writes == ReadWritesNothing && p.Read.AsOf == AsOfNoHistory {
 			codes = append(codes, apicode.AsOfTokenNotServed)
 		}
+		// A route that admits a delegated token for a text answer operation still refuses one
+		// outside the token's project or thread, in the delegation checks.
+		if !p.admitsDelegation(facts.Method) || p.Delegation != "" {
+			codes = append(codes, apicode.DelegationOnlyToken)
+		}
 	}
 	if p.CreatesCredential || len(p.CreatesCredentialStates) > 0 {
 		codes = append(codes, apicode.BrowserSignInRequired)

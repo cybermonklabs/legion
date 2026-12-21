@@ -2,6 +2,8 @@ package goroutinetest_test
 
 import (
 	"fmt"
+	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -25,7 +27,7 @@ func TestLiveFollowsAGoroutineUntilItReturns(t *testing.T) {
 		t.Fatalf("goroutine %d is parked on a channel, and Live reports it returned", id)
 	}
 	header := fmt.Sprintf("goroutine %d [", id)
-	if trace, live := goroutinetest.Trace(id); !live || !strings.HasPrefix(trace, header) || !strings.Contains(trace, "goroutinetest_test.parkUntil(") {
+	if trace, live := goroutinetest.Trace(id); !live || !strings.HasPrefix(trace, header) || !strings.Contains(trace, parkUntilFrame) {
 		t.Fatalf("goroutine %d is parked in parkUntil, and Trace answers %t with\n%s", id, live, trace)
 	}
 	close(release)
@@ -50,3 +52,10 @@ func parkUntil(ids chan<- uint64, release <-chan struct{}) {
 	ids <- goroutinetest.ID()
 	<-release
 }
+
+// parkUntilFrame is parkUntil's call as a trace opens its frame (`<import path>.parkUntil(`). It
+// comes from the runtime's own name of the function, since the test package's import path depends
+// on the build: `go test` names it github.com/sjawhar/envoy/internal/goroutinetest_test, and Bazel
+// names it from the target's label, as
+// packages/envoy/internal/goroutinetest/goroutinetest_test_test.
+var parkUntilFrame = runtime.FuncForPC(reflect.ValueOf(parkUntil).Pointer()).Name() + "("

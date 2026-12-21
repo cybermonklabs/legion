@@ -112,8 +112,9 @@ type deliveryRefusal struct {
 	// dispatch://INFRA-771: it starts with Envoy inbound unavailable, says so, and asks again at
 	// each heartbeat.
 	status int
-	Error  string `json:"error"`
-	Reason string `json:"reason"`
+	// Error and Reason are the body the route answers (listenerwire.DeliveryRefusal).
+	Error  string
+	Reason string
 	// filtered is set on a refusal decided after a consumer call was sent (consumerFor): the call
 	// that failed, which may have set the session consumer's filter to the plan it was made for,
 	// and the read of the stream's end that failed after a call that set it. The registration that
@@ -978,12 +979,12 @@ func versionPart(version string, i int) (int, bool) {
 // (bus.SessionConsumerStart.Clamped), lowered to the resume record's floor, or where the consumer
 // the call found stands: the stream's sequences went back under that point, so messages stored
 // after it may be gone. That last sequence is the one the read that gave the stream's identity
-// holds, and a seq above it is held to a second read begun after that one - create's own, for a
-// start it clamped (bus.SessionConsumers.create), and otherwise one made once the consumer call
-// returns, or, for a create sent on its own goroutine, once its start is fixed and before it is
-// sent (resumeGap) - so the answer reads the gap only when the seq is above that read's last
-// sequence too or that read names another identity. A second read that fails refuses the
-// registration. A seq at or below the stream's last sequence costs no second read and reads no
+// holds, and a seq above it is held to a later read begun after that one - create's own reads
+// again, for a start it clamped (bus.SessionConsumers.create), and otherwise one read made once
+// the consumer call returns, or, for a create sent on its own goroutine, once its start is fixed
+// and before it is sent (resumeGap) - so the answer reads the gap only when the seq is above that
+// read's last sequence too or that read names another identity. A later read that fails refuses
+// the registration. A seq at or below the stream's last sequence costs no later read and reads no
 // gap of its own.
 // A resume point with a non-empty stream_id other than the stream's is answered gap: true wherever
 // its consumer starts: its seq counts another stream's messages. A consumer created below the
@@ -1218,9 +1219,9 @@ func (m *sessionDelivery) resumeGap(ctx context.Context, sessionID string, resum
 	}
 	// A resume point past the stream's end is a gap wherever the consumer starts, and the call
 	// reports no clamp for a create the resume record lowered or a consumer it found. The point is
-	// held to a second read, begun after the first, as create holds a start past its read's end
-	// (bus.SessionConsumers.create), so a point the stream has reached by then is never answered a
-	// gap.
+	// held to a second read, begun after the first, as create holds a start past its read's end to
+	// its own later reads (bus.SessionConsumers.create), so a point the stream has reached by then is
+	// never answered a gap.
 	var newerID string
 	var newerLastSeq uint64
 	if err := m.retryLeaderless(ctx, sessionID, func() (err error) {

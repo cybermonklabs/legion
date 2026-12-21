@@ -218,20 +218,40 @@ func newWholeSplits(t *testing.T, whole ...wholeMap) split {
 	t.Helper()
 	files := map[string]string{"README.md": "readme\n"}
 	branch := map[string]string{}
+	var splits []mainSplit
 	for _, w := range whole {
 		files[w.m.Sources[0]] = w.base
 		branch[w.m.Sources[0]] = w.branch
+		splits = append(splits, mainSplit{m: w.m, main: w.main})
 	}
+	return newSplitHistory(t, files, branch, splits, nil)
+}
+
+// mainSplit is a map whose split files main edits after the move, as the split of main, the whole
+// file those edits give.
+type mainSplit struct {
+	m    manifest.Manifest
+	main string
+}
+
+// newSplitHistory builds the history of splits in a git repository, with main at U and the branch
+// checked out at H: B holds files; main is the move of each map of splits, then the move of each
+// map of later, then main's edits of each map's split files; H writes branch over B.
+func newSplitHistory(t *testing.T, files, branch map[string]string, splits []mainSplit, later []manifest.Manifest) split {
+	t.Helper()
 	dir := testrepo.Init(t, files)
 	r := openRepo(t, dir)
 	s := split{dir: dir, base: testrepo.Git(t, dir, "rev-parse", "HEAD")}
 	moved := s.base
-	for _, w := range whole {
-		moved = splittest.MoveCommit(t, r, moved, w.m)
+	for _, sp := range splits {
+		moved = splittest.MoveCommit(t, r, moved, sp.m)
+	}
+	for _, l := range later {
+		moved = testrepo.MoveCommit(t, r, moved, l)
 	}
 	tree := moved
-	for _, w := range whole {
-		tree = splitTreeOf(t, r, tree, w.m, w.main)
+	for _, sp := range splits {
+		tree = splitTreeOf(t, r, tree, sp.m, sp.main)
 	}
 	upstream, err := r.CommitTree(context.Background(), nil, tree, []string{moved}, "main edits the split files\n")
 	if err != nil {

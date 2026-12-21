@@ -16,6 +16,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
+// attestationWriteOf is the issue's daemon's write of the attestation step 3 of task default gives
+// on that task's work in the issue's first run, on the shared token naming the daemon's session.
+func attestationWriteOf(issue tourIssue) tourRequest {
+	return tourRequest{
+		Path: map[string]string{"key": issue.Key, "generation": "1", "task": "default", "attester": "default", "place": "3"},
+		Body: map[string]any{
+			"actor": map[string]any{"kind": "session", "id": legionDaemonSessionOf(issue.Key)},
+			"step":  uuid.NewString(), "entry": 1, "attempt": 0, "source_head": headX, "read_head": headX, "verdict": "pass",
+		},
+		As: tourBearer("agent-token"),
+	}
+}
+
 // tourStepStart is the start of the implementing step of an issue's first run, as the daemon writes
 // it: the run's identity, which makes its record, and when it started.
 func tourStepStart() map[string]any {

@@ -2,6 +2,7 @@ package api
 
 import (
 	"fmt"
+	"net/http"
 	"reflect"
 	"strings"
 
@@ -39,6 +40,11 @@ type Policy struct {
 	ApproveOnly         bool
 	ApproveState        string
 	ApproveApprovalAsks bool
+	// Delegation, DelegationState and DelegationRead are a /api/v1 route's grant to a
+	// delegation-only token, which the composition compiles over every route (applyDelegationPolicy).
+	Delegation      DelegationWrite
+	DelegationState string
+	DelegationRead  bool
 	// ResultsScope is a route a results token may call.
 	ResultsScope bool
 	// CallerIntrospection marks a route every credential class reaches.
@@ -117,6 +123,7 @@ func (p Policy) WithDefaults(defaults Policy) Policy {
 var operationOnlyFields = []string{
 	"Auth", "OAuthScopes", "Read", "Scope", "CallerIntrospection", "ResultsScope",
 	"ApproveOnly", "ApproveState", "ApproveApprovalAsks", "NoRequestKey",
+	"Delegation", "DelegationState", "DelegationRead",
 }
 
 // defaultRefusals names each field of a module's default Policy that only a route's own
@@ -147,7 +154,7 @@ func (row routeRow) policy() Policy {
 		DataChecks: row.DataChecks, Freshness: row.Freshness, Deadline: row.Deadline,
 		StatusChangeForm: row.StatusChangeForm, AnswersLatency: row.AnswersLatency,
 		RefusesCut: row.RefusesCut, RefusesClosedOwner: row.RefusesClosedOwner,
-		AbsentFields: row.AbsentFields,
+		AbsentFields: row.AbsentFields, DelegationRead: row.DelegationRead,
 	}
 }
 
@@ -160,12 +167,13 @@ func (declaration routeDecl) policy() Policy {
 		DocumentOwner: documentOwnerOf(declaration.Pattern), IDs: declaration.ID,
 		ApproveOnly: declaration.ApproveOnly, ApproveState: declaration.ApproveState,
 		ApproveApprovalAsks: declaration.ApproveApprovalAsks, ResultsScope: declaration.ResultsScope,
+		Delegation: declaration.Delegation, DelegationState: declaration.DelegationState,
 		CreatesCredential: declaration.CreatesCredential, VariesOnAsks: declaration.VariesOnAsks,
 		BodyLimit: declaration.bodyLimit(), Resumes: declaration.Resumes,
 		AnswerHoldsSecret: declaration.AnswerHoldsSecret, Freshness: declaration.Freshness,
 		Deadline: declaration.Deadline, StatusChangeForm: declaration.StatusChangeForm,
 		AnswersLatency: declaration.AnswersLatency, RefusesClosedOwner: declaration.RefusesClosedOwner,
-		AbsentFields: declaration.AbsentFields,
+		AbsentFields: declaration.AbsentFields, DelegationRead: declaration.DelegationRead,
 	}
 	if strings.Contains(declaration.Pattern, "{session_id}") {
 		policy.SessionPath = "session_id"
@@ -173,10 +181,19 @@ func (declaration routeDecl) policy() Policy {
 	return policy
 }
 
+// admitsDelegation reports whether a delegation-only token gets past the limited-token gate of a
+// route under p served at method: a read as its session, a computation read the route grants, or
+// a text answer operation, which the delegation checks then hold to its own project and thread.
+func (p Policy) admitsDelegation(method string) bool {
+	return p.CallerIntrospection || p.Delegation != "" || p.DelegationRead ||
+		(method == http.MethodGet && p.Read.Writes == ReadWritesNothing)
+}
+
 // routeFromPolicy is the apiRoute of a route served at method and pattern, the whole pattern it is
 // mounted at, under policy p, with its query, its body and the Go type of its success answer: every
-// fact the chain reads of it, before applyApprovePolicy stamps the approve-only admission. Its
-// handler, description, successor and keyed hooks are the declaration's own and no part of it.
+// fact the chain reads of it, before applyApprovePolicy stamps the approve-only admission and
+// applyDelegationPolicy the delegation grant. Its handler, description, successor and keyed hooks
+// are the declaration's own and no part of it.
 func routeFromPolicy(method, pattern string, p Policy, query any, body requestBody, out reflect.Type) apiRoute {
 	row := routeRow{
 		Method: method, Pattern: pattern, Auth: p.Auth, VariesOnAsks: p.VariesOnAsks,
@@ -190,7 +207,7 @@ func routeFromPolicy(method, pattern string, p Policy, query any, body requestBo
 		RefusesClosedOwner: p.RefusesClosedOwner, NoRequestKey: p.NoRequestKey, Resumes: p.Resumes,
 		AnswerHoldsSecret: p.AnswerHoldsSecret, DocumentOwner: p.DocumentOwner, Freshness: p.Freshness,
 		Deadline: p.Deadline, StatusChangeForm: p.StatusChangeForm, AnswersLatency: p.AnswersLatency,
-		RefusesCut: p.RefusesCut, AbsentFields: p.AbsentFields,
+		RefusesCut: p.RefusesCut, AbsentFields: p.AbsentFields, DelegationRead: p.DelegationRead,
 	}
 	if out != nil {
 		row.Shape.Response = reflect.New(out).Elem().Interface()

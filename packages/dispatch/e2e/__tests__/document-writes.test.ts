@@ -10,9 +10,9 @@ import {
   writeVarUint8Array,
 } from "lib0/encoding";
 
+import { documentWrite, followServer } from "../corpus-guard";
 import { SYNC_STEP_2, SYNC_UPDATE } from "../document-frames";
 import { documentFrames, watchDocumentWrites } from "../document-writes";
-import { documentWrite, followServer } from "../visual-guard";
 
 // The watch of a page's document writes (e2e/document-writes.ts) reads each frame the page sends
 // against one copy of the server's document per document, across the page's sockets. These rows

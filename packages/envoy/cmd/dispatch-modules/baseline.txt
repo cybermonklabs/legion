@@ -1,5 +1,6 @@
 cmd/dispatch internal/cipher/netaddr dispatch-cipher-published-only INFRA-6724
 cmd/dispatch internal/ciphertoken dispatch-cipher-published-only INFRA-6724
+cmd/dispatch internal/dispatch/api dispatch-module-order-going INFRA-7486
 cmd/dispatch internal/dispatch/api dispatch-module-order-identity INFRA-7486
 cmd/dispatch internal/dispatch/api dispatch-module-order-projects INFRA-7486
 cmd/dispatch internal/dispatch/api dispatch-module-order-search INFRA-7486

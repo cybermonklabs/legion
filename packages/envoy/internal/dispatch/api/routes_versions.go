@@ -507,6 +507,11 @@ type routeRow struct {
 	// the routes callerIntrospectionRoutes names may state it (readClassRefusals). Its handler
 	// applies the credential's own limits inside its answer.
 	CallerIntrospection bool
+	// DelegationRead admits a delegated token to this computation, which stores nothing, at each
+	// version that mounts the row. A row that a /api/v1 route file answers for takes the mark from
+	// that file's declaration instead (routeDecl.DelegationRead), so both versions admit alike
+	// (applyDelegationPolicy).
+	DelegationRead bool
 
 	// CLI lists the commands that call this operation, with the inputs that select and fill
 	// each command. Only /api/v2 publishes these bindings.
@@ -617,6 +622,11 @@ type apiRoute struct {
 	// may call for an approval request alone, on both versions: an approve-only token's keyed
 	// answer of any other ask is refused before its key is judged (gateApproveOnlyAskAnswer).
 	ApproveApprovalAsks bool
+	// Delegation and DelegationState are written by applyDelegationPolicy alone, which compiles
+	// each /api/v1 declaration's grant onto its route and its successor, so both versions admit the
+	// same text answer operation.
+	Delegation      delegationWrite
+	DelegationState string
 	// storesNothing marks a computation that stores nothing: the mount of a row of kind
 	// kindComputation, at either version, and a /api/v1 route file whose successor is such a row
 	// (routes). Its answer names no write's recipients (reportsWriteRecipients).
@@ -670,7 +680,7 @@ func v1Route(s *server, declaration routeDecl) apiRoute {
 		Description: declaration.Description,
 		Scope:       declaration.WriteClass, OAuthScopes: declaration.OAuthScopes, Shape: declaration.Shape,
 		IDs: declaration.ID, Read: declaration.Read, CreatesCredential: declaration.CreatesCredential,
-		VariesOnAsks: declaration.VariesOnAsks, BodyLimit: declaration.bodyLimit(),
+		DelegationRead: declaration.DelegationRead, VariesOnAsks: declaration.VariesOnAsks, BodyLimit: declaration.bodyLimit(),
 		RefusesClosedOwner: declaration.RefusesClosedOwner, Resumes: declaration.Resumes,
 		Reread: declaration.Reread, AnswerHoldsSecret: declaration.AnswerHoldsSecret,
 		StatusChangeForm: declaration.StatusChangeForm, AnswersLatency: declaration.AnswersLatency,

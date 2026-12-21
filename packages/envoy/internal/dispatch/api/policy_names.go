@@ -25,6 +25,7 @@ type (
 	documentOwnerKind = DocumentOwnerKind
 	cliBinding        = CLIBinding
 	dataCheck         = DataCheck
+	delegationWrite   = DelegationWrite
 
 	routeIndexPosition = RouteIndexPosition
 	routeAnswer        = StatusBody
@@ -90,4 +91,11 @@ const (
 	documentOwnerNone    = DocumentOwnerNone
 	documentOwnerIssue   = DocumentOwnerIssue
 	documentOwnerProject = DocumentOwnerProject
+
+	delegationIssueComment    = DelegationIssueComment
+	delegationDocumentComment = DelegationDocumentComment
+	delegationCommentReply    = DelegationCommentReply
+	delegationIssueMessage    = DelegationIssueMessage
+	delegationMessageReply    = DelegationMessageReply
+	delegationResolve         = DelegationResolve
 )

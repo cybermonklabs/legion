@@ -17,7 +17,7 @@ var _ = declareSettingGroup(settingGroup{
 })
 
 var _ = declareSettingGroup(settingGroup{
-	Order: 144,
+	Order: 145,
 	Settings: []setting{
 		{Name: "DISPATCH_TEST_COVERAGE_FILL_TIMEOUT", Required: "no",
 			Description: "How long a test process's fill of the search coverage counts may run before it is a failed fill, in place of the bound a deployment runs it under; a positive Go duration, for an end-to-end test only and never a real deployment. Set only with `DISPATCH_TEST_HOOKS=1`."},

@@ -30,8 +30,9 @@
 #            context (rule 10
 #            hashes it), .github/workflows/ci-image-build.yaml (rule 10 hashes it too),
 #            .github/actions/install-crane, and every file of CI's reach, whose pins rule 9
-#            reads. The package can also change under a run that touches none of them, and a
-#            re-run reads it again.
+#            reads, besides the rows .github/ci-images.yaml holds at the change base (rule 10's
+#            admission), which @ci_images_base reads (MODULE.bazel). The package can also change
+#            under a run that touches none of them, and a re-run reads it again.
 #
 # Both modes read .github/ci-images.yaml, because the package mode asks ghcr.io about each row's
 # digest, and both read the Dockerfile a `built` row names: the tree mode to see that this tree
@@ -132,8 +133,18 @@
 #      starts names the bytes the loader loaded. An oci.pull no entry names is refused too: a
 #      loader is added with the first test that starts its image, so such a pull is an image no
 #      test can start. Without the oci.pull reading, a row could move to a new digest while
-#      Bazel kept fetching the old one. This rule is numbered after the package mode's two,
+#      Bazel kept fetching the old one. This rule is numbered after the package mode's 9 and 10,
 #      because other files cite those by number.
+#  12. a constant a loader's test holds its loaded tag to, at a digest that tag does not carry.
+#      Outside Bazel, testpg starts the image its constant Image names, and the NATS helper of
+#      packages/envoy-client the image NATS_IMAGE_DIGEST names. Under Bazel each starts its
+#      loader's tag instead, and refuses a tag that does not end in the first eight hex of the
+#      constant's digest, so that a cached pass of the target speaks for the image the helper's
+#      other callers start. Rule 9 lets such a constant name any digest the package holds, so a
+#      loader that moved without it passed this check and failed its test.
+#      So each LOADED_CONSTANTS entry whose loader IMAGE_TAGS tags must be a string constant of
+#      its file, `ghcr.io/cybermonklabs/legion/ci@<digest>`, whose digest starts with the last
+#      `-`-separated part of that loader's tag.
 #
 # IN PACKAGE MODE:
 #
@@ -169,18 +180,36 @@
 #      the row moves each pin that must run the new image (.github/ci-images.yaml's header).
 #      The tree mode cannot make this comparison, because the label is on the published image
 #      and only a read of the registry can see it.
-#      The remedy is the build: let .github/workflows/ci-image-build.yaml push the image this
-#      recipe makes, then move the row's digest, and each pin that must run the image, onto
-#      what it pushed.
+#      The remedy is the build: dispatch .github/workflows/image-publish.yaml on the branch, so
+#      .github/workflows/ci-image-build.yaml pushes the image this recipe makes, then run
+#      `.github/scripts/mirror-ci-images.sh pin-built <dockerfile> <digest>` with the digest it
+#      printed, which moves the row's digest and tag, and every tracked file that pins them.
 #      What this rule does NOT prove is where the published bytes came from: it reads only the
 #      image's label, which the run that published the image writes, so it passes any image at
 #      the row's digest whose label carries this tree's recipe hash, whatever built its bytes.
-#      On a pull request that run executes the pull request's own copy of that workflow, and of
-#      the install-crane action and ci_images.py it runs before the build, none of which is
-#      checked against the bytes it pushed. What it catches is a row left behind at an old
-#      digest. A gate on the bytes would read the attestation's source commit; none exists, by
-#      the controller's decision, no such attack having been seen, and no by-hand reading stands
-#      in for it (one was written and withdrawn).
+#      pin-built proves that before it writes: it runs `gh attestation verify` with
+#      ci_images.attestation_verify_args, which accepts only an attestation of the digest that
+#      this repository's registered signer workflow made on a GitHub-hosted runner, at the
+#      row's source ref when ci_images.BUILT_IMAGES names one (main, for the tar-build row),
+#      and refuses another workflow, another repository, a self-hosted runner and a
+#      digest with no attestation. A row moved by hand instead is held by this rule to its label
+#      alone.
+#      A row whose BuiltImage names a source ref (the tar-build row, main) is admitted at a
+#      digest the row pins at the change base, whatever recipe its image's label carries:
+#      ci_images.py refuses to build that row's image on any other ref, so a change that moves
+#      its recipe cannot publish the image it makes, and the row keeps the base's digest until
+#      the push to main has published the new recipe and a change of its own moves the row onto
+#      that digest with pin-built. A digest of that row other than the base's is held to this
+#      tree's recipe like any other. The base is the commit LEGION_BASE_SHA names, which
+#      //.github/scripts:check_ci_images_package reads through @ci_images_base and names in
+#      CI_IMAGES_BASE_STATE; a run with none admits no row at a base digest.
+#  12. a `tar` stage of packages/daemon/docker/worker.Dockerfile whose FROM names any image but
+#      the digest of the row built from .github/tar-build/tar-build.Dockerfile. Production's
+#      worker image copies its /usr/bin/tar from that stage, and that row alone is built and
+#      attested on main alone; rule 6 accepts a FROM on any row's digest, so without this rule a
+#      change that added a row could point the stage at it. While that row exists, a worker
+#      Dockerfile with no stage named `tar` is refused too, so renaming the stage does not take
+#      the copy past this rule.
 #
 # CI'S REACH is every tracked .github/workflows/*.yaml, every tracked .github/actions/*/action.yml,
 # and each other file a CI job runs that names an image. The first two kinds come from those two
@@ -401,9 +430,6 @@ RUNNER_REGISTRY = "ghcr.io:443/cybermonklabs/legion/ci"
 CI_IMAGES = Path(".github/ci-images.yaml")
 MIRROR_SCRIPT = ".github/scripts/mirror-ci-images.sh"
 MIRROR_JOB = "image-publish.yaml's ci-images job"
-# The build of a `built:` row runs in .github/workflows/ci-image-build.yaml, which image-publish.yaml
-# calls on a push to main and on a dispatch of a branch: a pull request that changes a recipe
-# dispatches image-publish.yaml to get the digest its row pins.
 PUBLISH_DISPATCH = "gh workflow run image-publish.yaml --ref <branch>"
 # The workflow that publishes a row of the second kind, and the Dockerfiles it builds with the
 # label each build writes the hash of its whole build recipe into, are ci_images.py's
@@ -420,12 +446,28 @@ PUBLISH_DISPATCH = "gh workflow run image-publish.yaml --ref <branch>"
 CRANE_ACTION = ".github/actions/install-crane"
 BUN_PIN = Path(".bun-version")
 WORKER_DOCKERFILE = Path("packages/daemon/docker/worker.Dockerfile")
+# The stage of WORKER_DOCKERFILE that production's worker image copies /usr/bin/tar from, and the
+# Dockerfile whose row alone may feed it. Rule 6 accepts a FROM on any row's digest, so the
+# package mode holds this stage's FROM to that row's digest: a change that added a row could
+# otherwise point the stage at it, past the tar-build row's main-only attestation.
+TAR_STAGE = "tar"
+TAR_BUILD = ".github/tar-build/tar-build.Dockerfile"
+# The change base's state file of @ci_images_base (bazel/change_base.bzl), as a runfiles path
+# below TEST_SRCDIR, which //.github/scripts:check_ci_images_package names: rule 10 reads the rows
+# .github/ci-images.yaml holds at the base from beside it.
+BASE_STATE = "CI_IMAGES_BASE_STATE"
 # MODULE.bazel's oci.pull calls fetch the images requires-docker tests load, each for the
 # oci_load of LOADERS that has the pull's name, and IMAGE_TAGS_FILE's IMAGE_TAGS gives each loader
 # the tag it loads its image under. Rule 11 holds the two to each other and to the rows.
 MODULE = Path("MODULE.bazel")
 IMAGE_TAGS_FILE = Path("bazel/images/tags.bzl")
 LOADERS = "//bazel/images"
+# Rule 12: the loaders whose test holds the loaded tag to a string constant of its source, each
+# with that file and constant. A loader IMAGE_TAGS does not tag holds nothing.
+LOADED_CONSTANTS = {
+    "ci_pgvector_textsearch": (Path("packages/envoy/internal/testpg/testpg.go"), "Image"),
+    "ci_nats_2_10": (Path("packages/envoy-client/test/nats-server.ts"), "NATS_IMAGE_DIGEST"),
+}
 # The two upstream repositories a pin of this repository names: rule 3 asks for a row at each
 # pin, and rule 7 holds a Dockerfile FROM on a GOLANG_REPOSITORY row to ARG GO_VERSION. Both are
 # written as upstream_parts gives a repository, with Docker Hub's implicit `library/` spelled
@@ -1396,6 +1438,11 @@ def expand(text: str, defaults: dict[str, str]) -> str:
     return text
 
 
+# Each stage of WORKER_DOCKERFILE and the FROM it builds on, ARG defaults substituted, at each
+# line that names it: the package mode holds TAR_STAGE's to the tar-build row.
+worker_stages: dict[str, list[tuple[int, str]]] = {}
+
+
 def scan_dockerfile(path: Path, lines: list[str]) -> None:
     """Rules 4 to 7 over a Dockerfile: every FROM, read with the ARG defaults substituted
     into it. A FROM naming an earlier stage of the same Dockerfile is not a reference, nor is
@@ -1429,6 +1476,8 @@ def scan_dockerfile(path: Path, lines: list[str]) -> None:
         image = rest[0]
         if len(rest) > 2 and rest[1].upper() == "AS":
             stages.add(rest[2].lower())
+            if path == WORKER_DOCKERFILE:
+                worker_stages.setdefault(rest[2].lower(), []).append((line, expand(image, defaults)))
         if image.lower() in stages or image.lower() == "scratch":
             continue
         if VARIABLE.search(image):
@@ -1650,6 +1699,39 @@ for path in reach:
             f"{path.suffix or 'suffixless'} file. Teach it how, or drop the file from REACH."
         )
 
+
+def base_digests() -> tuple[dict[str, set[str]], str]:
+    """The digests each `built` row of CI_IMAGES holds at the change base, by its Dockerfile, and
+    what was read. Empty with no base: a run outside Bazel names none, and a run of Bazel with no
+    LEGION_BASE_SHA reads `none` or `unset`, so rule 10 then admits no row at its base digest."""
+    name = os.environ.get(BASE_STATE, "")
+    if not name:
+        return {}, f"no change base, since {BASE_STATE} is unset"
+    state_file = Path(os.environ.get("TEST_SRCDIR", "")) / name
+    try:
+        state = state_file.read_text().strip()
+    except OSError as error:
+        fatal(f"{BASE_STATE} names {state_file}, which could not be read: {error}")
+    if state in {"none", "unset"}:
+        return {}, f"no change base, since @ci_images_base reads {state}"
+    if state != "base":
+        fatal(f"{state_file} holds {state!r}, not base, none or unset")
+    base_file = state_file.parent / "files" / CI_IMAGES
+    if not base_file.is_file():
+        return {}, f"the change base holds no {CI_IMAGES}"
+    try:
+        document = yaml.safe_load(base_file.read_text())
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as error:
+        fatal(f"the change base's {CI_IMAGES} could not be read: {one_line(error)}")
+    digests: dict[str, set[str]] = {}
+    rows = document.get("images") if isinstance(document, dict) else None
+    for row in rows if isinstance(rows, list) else []:
+        kind = row_kind(row)
+        if kind and kind[0] == BUILT and isinstance(row.get("digest"), str):
+            digests.setdefault(Path(kind[1]).as_posix(), set()).add(row["digest"].strip())
+    return digests, f"the change base's {CI_IMAGES}"
+
+
 if MODE == PACKAGE:
     # Rule 1, a row's own shape, is the tree mode's, and that mode reads every change. A row
     # this mode cannot read is one it asks ghcr.io nothing about, so this mode names the rows and
@@ -1659,7 +1741,10 @@ if MODE == PACKAGE:
     problems = list(unread_reach)
     held = 0
     compared = 0
+    admitted = 0
+    bound = 0
     pinned = 0
+    base, base_read = base_digests()
     row_digests = {row.digest for row in readable}
     # Rule 9's second half: each digest of the package that a reference of CI's reach names and
     # no row holds, read once, and named at the first reference that names it. A row's digest is
@@ -1727,6 +1812,14 @@ if MODE == PACKAGE:
                     f"Dockerfile, or register this one."
                 )
                 continue
+            base_pins = base.get(Path(source).as_posix(), set())
+            if image.source_ref is not None and digest in base_pins:
+                # No branch can publish this row's image, so a change that moves its recipe
+                # keeps the digest the change base pins, whatever recipe its label carries, until
+                # the push to image.source_ref publishes the new recipe and a later change moves
+                # the row onto that digest with pin-built.
+                admitted += 1
+                continue
             label_name = image.label
             # A tree without the workflow cannot hash a row against it.
             if not Path(BUILT_WORKFLOW).is_file():
@@ -1752,6 +1845,29 @@ if MODE == PACKAGE:
             if not carried:
                 compared += 1
                 continue
+            if image.source_ref is None:
+                remedy = (
+                    f"Dispatch .github/workflows/image-publish.yaml on this branch "
+                    f"(`{PUBLISH_DISPATCH}`), whose build pushes the image this recipe makes, "
+                    f"then run `{MIRROR_SCRIPT} pin-built {one_line(source)} <the digest it "
+                    f"printed>`"
+                )
+            else:
+                pinned_at_base = (
+                    f"it pins {', '.join(sorted(base_pins))}" if base_pins else base_read
+                )
+                remedy = (
+                    f"Only a run on {image.source_ref} builds this image, so keep the digest the "
+                    f"change base pins, which this rule admits whatever its label ({pinned_at_base}), "
+                    f"and once this change has merged and the push to {image.source_ref} has "
+                    f"printed the digest of this recipe's image, run `{MIRROR_SCRIPT} pin-built "
+                    f"{one_line(source)} <that digest>` in a change of its own"
+                )
+            provenance = (
+                " at any ref of this repository, so the pin's provenance names the ref and "
+                "commit that built it, which need not be on main"
+                if image.source_ref is None else f" at {image.source_ref}"
+            )
             problems.append(
                 f"{CI_IMAGES}:{line}: {REGISTRY}@{digest} ({tag}) is not the image this tree's "
                 f"build recipe makes: the name {one_line(source)}, every file of {recipe} and "
@@ -1761,9 +1877,10 @@ if MODE == PACKAGE:
                 f"{BUILT_WORKFLOW} writes that recipe's own sha256 into the image it pushes, "
                 f"as that label, so the two differ when a file of the recipe changed and no "
                 f"build pushed the change: every job pinning this row would keep running the "
-                f"image built before it. Dispatch .github/workflows/image-publish.yaml on this "
-                f"branch (`{PUBLISH_DISPATCH}`), whose build pushes the image this recipe makes, "
-                f"then move this row's digest onto what it pushed."
+                f"image built before it. {remedy}: it moves this row and every tracked file "
+                f"pinning its digest or tag only once each registered platform carries this "
+                f"recipe and `gh attestation verify` accepts the digest as signed by "
+                f"{image.signer} of this repository on a GitHub-hosted runner{provenance}."
             )
         for digest, (path, line, how) in pins.items():
             read = reads.get(digest)
@@ -1787,11 +1904,45 @@ if MODE == PACKAGE:
                     f"runs, in this change's run, after the merge, on a schedule or by hand. Name a "
                     f"digest the package holds, such as a row's of {CI_IMAGES}."
                 )
+    # The production tar stage builds on the tar-build row's digest alone, and while that row
+    # exists, the worker Dockerfile holds such a stage: a stage renamed past this rule could carry
+    # the copy from any row's image.
+    tar_digests = {
+        row.digest for row in readable
+        if row.kind == BUILT and Path(row.source).as_posix() == TAR_BUILD
+    }
+    tar_stages = worker_stages.get(TAR_STAGE, [])
+    for line, text in tar_stages:
+        parts = split_reference(text)
+        if parts and package_of(parts[0], parts[1]) == REGISTRY and parts[3] in tar_digests:
+            bound += 1
+            continue
+        tar_row = (
+            f"which pins {', '.join(sorted(tar_digests))}" if tar_digests
+            else f"and {CI_IMAGES} holds no such row"
+        )
+        problems.append(
+            f"{WORKER_DOCKERFILE}:{line}: the {TAR_STAGE} stage, whose /usr/bin/tar production's "
+            f"worker image copies, builds FROM {one_line(text)}, and only the digest of the row "
+            f"built from {TAR_BUILD} may feed it ({tar_row}), because only that row's image is "
+            f"built and attested on main alone. Name {REGISTRY}@<that row's digest>."
+        )
+    if tar_digests and not tar_stages:
+        problems.append(
+            f"{WORKER_DOCKERFILE}:1: this Dockerfile names no stage {TAR_STAGE}, and {CI_IMAGES} "
+            f"holds the row built from {TAR_BUILD} ({', '.join(sorted(tar_digests))}), whose image "
+            f"alone may feed the /usr/bin/tar production's worker image copies, because only that "
+            f"row's image is built and attested on main alone. Build that copy in a stage named "
+            f"{TAR_STAGE}, FROM {REGISTRY}@<that row's digest>, so this rule holds the stage to the "
+            f"row."
+        )
     verdict(
         f"between {CI_IMAGES}, CI's reach and the package",
         f"{CI_IMAGES} holds {len(readable)} row(s), {held} of them in the package, "
-        f"{compared} built row(s) at the build recipe this tree holds; {pinned} pinned "
-        f"digest(s) no row holds, each of them in the package",
+        f"{compared} built row(s) at the build recipe this tree holds and {admitted} at the "
+        f"digest the change base pins ({base_read}), {bound} {TAR_STAGE} stage(s) of "
+        f"{WORKER_DOCKERFILE} on the tar-build row; {pinned} pinned digest(s) no row holds, "
+        f"each of them in the package",
     )
 
 
@@ -1906,6 +2057,38 @@ if pulls is not None:
                 f"oci.pull."
             )
 
+# ---------------------------------------------------------------- rule 12: the loaded constants
+# A loader's test refuses a loaded tag that does not end in the start of its constant's digest,
+# and rule 9 lets the constant name any digest the package holds, so the two are held here.
+constants_held = 0
+for name, (path, constant) in LOADED_CONSTANTS.items():
+    if name not in loaders:
+        continue
+    tag = (split_reference(loaders[name][1]) or ("", "", "", ""))[2]
+    suffix = tag.rpartition("-")[2]
+    text = read_text(path) if path.is_file() else None
+    found = re.search(rf'^(?:export\s+)?const\s+{constant}\s*=\s*"([^"\n]*)"', text or "", re.M)
+    if found is None:
+        problems.append(
+            f"{path}:1: the test of {LOADERS}:{name} holds its loaded tag to this file's constant "
+            f"{constant}, and the file assigns {constant} no string literal. Write "
+            f'const {constant} = "{REGISTRY}@<the digest of the oci.pull {name}>".'
+        )
+        continue
+    constants_held += 1
+    line = text.count("\n", 0, found.start(1)) + 1
+    host, repository, _, digest = split_reference(found.group(1)) or ("", "", "", "")
+    named = f"{host}/{repository}" if host else repository
+    if named != REGISTRY or not suffix or not digest.startswith(f"sha256:{suffix}"):
+        pull = pulled.get(name) if pulls is not None else None
+        wanted = f"{REGISTRY}@{pull.digest}" if pull and pull.digest else f"{REGISTRY}@<digest>"
+        problems.append(
+            f"{path}:{line}: {constant} is {one_line(found.group(1))}, and {LOADERS}:{name} loads "
+            f"its image under {one_line(loaders[name][1])}, whose digest starts with {suffix}. The "
+            f"test refuses that tag at run time, because it does not end in the start of "
+            f"{constant}'s digest. Write {wanted}, the digest of the oci.pull {name}."
+        )
+
 # ---------------------------------------------------------------- the mirror.gcr.io sweep
 # The files git tracks (the tracked list above).
 
@@ -1961,7 +2144,8 @@ verdict(
     f"between {CI_IMAGES} and the images CI fetches",
     f"{CI_IMAGES} holds {len(readable)} row(s); {len(references)} reference(s) in {len(reach)} "
     f"file(s) of CI's reach name {REGISTRY} by digest; {len(loaders)} loader(s) of {LOADERS} load "
-    f"the oci.pull of their name under its row's tag; of {len(swept)} tracked text file(s) "
+    f"the oci.pull of their name under its row's tag; {constants_held} constant(s) a loader's "
+    f"test holds its tag to name that tag's digest; of {len(swept)} tracked text file(s) "
     f"swept, the {len(naming_mirror)} that name {MIRROR} are all in the exception list",
 )
 PY

@@ -2,7 +2,7 @@ kind: Changed
 body: |-
   The graph's edge read into one node (`refs.Edges` and `refs.ReferencedBy`, behind
   `GET /api/v1/references?to=` and `GET /api/v1/artifacts/{id}/references`) reads the tuple log
-  through a new index, `graph_tuples_current_in` (migration 20261218033500), keyed on the far end
+  through a new index, `graph_tuples_current_in` (migration 20261220000107), keyed on the far end
   and then the near end, so it walks the node's tuples newest first and sorts nothing, where it
   read each inbound tuple from the table and sorted them. The index is built concurrently and holds
   only the tuples the edge read reads; before the deploy, an operator builds it by hand against
