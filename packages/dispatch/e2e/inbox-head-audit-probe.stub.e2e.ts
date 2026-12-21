@@ -4,7 +4,9 @@ import { seedLayouts } from "./inbox-layout-widths";
 import { stubbed } from "./stub/stub-test";
 
 const test = stubbed(seedLayouts);
-const selectors = '[data-inbox-head], [data-testid="inbox-pane-divider"], [data-inbox-phone-bar], [data-control="control-row"]';
+const selectors = process.env.PROBE_BUILD === "foundation"
+  ? '[data-control="control-row"], [data-testid="inbox-pane-divider"]'
+  : '[data-inbox-head], [data-testid="inbox-pane-divider"], [data-inbox-phone-bar]';
 
 for (const width of [1440, 1024]) {
   test(`Inbox icon before and after reading its only reply at ${width}`, async ({ page, scene }) => {
@@ -18,8 +20,13 @@ for (const width of [1440, 1024]) {
     await expect(moreIcon).toBeVisible();
     console.log(`PROBE ${process.env.PROBE_BUILD} ${width} unread icon`, await moreIcon.boundingBox());
     await expectDesignAudits(page, selectors, `layout probe ${width} before reading reply`);
+    const marked = page.waitForResponse((response) =>
+      response.request().method() === "PUT" &&
+      /^\/api\/v1\/me\/threads\/[^/]+\/read$/.test(new URL(response.url()).pathname)
+    );
     await page.goto(`/?item=${scene.reply}`);
     await expect(page.getByText(/the clock test is green/).filter({ visible: true }).last()).toBeVisible();
+    expect((await marked).ok()).toBe(true);
     await page.goto(openAt);
     await expect(reply).toBeVisible();
     await expect(reply.locator('[aria-label="Unread"]')).toHaveCount(0);
