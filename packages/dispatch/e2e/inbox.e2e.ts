@@ -17,7 +17,6 @@ import {
   getInbox,
   getIssue,
   getIssueEvents,
-  getMyInbox,
   patchIssue,
   putIssueState,
   putProjectDefaultAssignee,
@@ -60,7 +59,7 @@ import { spendPageClock } from "./round-trips";
 import { setCreatedAt } from "./seed";
 import { navigateInApp } from "./sends";
 import { sessionIds } from "./session-ids";
-import { expect, type Locator, test } from "./test";
+import { type BrowserContext, expect, type Locator, test } from "./test";
 import { watchTraffic } from "./traffic";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
@@ -73,6 +72,15 @@ const session = {
   },
   as: "agent" as const,
 };
+
+/** Take the full server answer: the client rejects a list response without Dispatch-As-Of. */
+async function inboxSnapshot(reader: BrowserContext, waitingOn?: "anyone") {
+  const query = waitingOn === undefined ? "" : `?waiting_on=${waitingOn}`;
+  const response = await reader.request.get(`/api/v2/me/inbox${query}`);
+  expect(response.status(), "the signed-in Inbox snapshot").toBe(200);
+  expect(response.headers()["dispatch-as-of"], "the Inbox snapshot's server time").toBeTruthy();
+  return response;
+}
 
 test("ask cards show urgency accents and copy their session ID, title, and tmux target", async ({
   browser,
@@ -288,8 +296,8 @@ test("an event before a delayed Inbox response refreshes that ask's thread", asy
     { question: "Which delayed thread should refresh?" },
     session
   );
-  const snapshot = await getMyInbox();
   const alice = await asUser(browser, "alice");
+  const snapshot = await inboxSnapshot(alice);
   const page = await alice.newPage();
   // Every request the page sends from its load on, for the quiet after the snapshot lands.
   const traffic = watchTraffic(page);
@@ -310,7 +318,7 @@ test("an event before a delayed Inbox response refreshes that ask's thread", asy
     heldFirstInbox = true;
     listRequested.resolve();
     await releaseList.promise;
-    await route.fulfill({ contentType: "application/json", json: snapshot });
+    await route.fulfill({ response: snapshot });
   });
 
   try {
@@ -366,8 +374,8 @@ test("a later Inbox response clears a hidden ask's pending refresh", async ({ br
   // The list of two people's asks reads every open ask (`waiting_on=anyone`) and keeps theirs:
   // bob's ask is in every answer of it, and off screen until the filter widens.
   const listed = "/?assignee=alice&assignee=carol";
-  const snapshot = await getMyInbox({ waiting_on: "anyone" });
   const alice = await asUser(browser, "alice");
+  const snapshot = await inboxSnapshot(alice, "anyone");
   const page = await alice.newPage();
   let inboxReads = 0;
   let hiddenAskReads = 0;
@@ -391,7 +399,7 @@ test("a later Inbox response clears a hidden ask's pending refresh", async ({ br
     holdInbox = false;
     listRequested.resolve();
     await releaseList.promise;
-    await route.fulfill({ contentType: "application/json", json: snapshot });
+    await route.fulfill({ response: snapshot });
   });
 
   try {
@@ -1734,9 +1742,9 @@ test("a stale Inbox body landing inside the debounce seeds a later card's thread
   const hiddenAsk = await createAsk(hiddenIssue.key, { question: "Hidden question" }, session);
   // The list of two people's asks reads every open ask (`waiting_on=anyone`) and keeps theirs:
   // bob's ask is in every answer of it, and off screen until the filter widens.
-  const snapshot = await getMyInbox({ waiting_on: "anyone" });
 
   const alice = await asUser(browser, "alice");
+  const snapshot = await inboxSnapshot(alice, "anyone");
   const page = await alice.newPage();
   let askReads = 0;
   page.on("request", (request) => {
@@ -1764,11 +1772,11 @@ test("a stale Inbox body landing inside the debounce seeds a later card's thread
     if (inboxLoads === 1) {
       secondRequested.resolve();
       await releaseSecond.promise;
-      await route.fulfill({ contentType: "application/json", json: snapshot });
+      await route.fulfill({ response: snapshot });
       return;
     }
     await releaseRest.promise;
-    await route.fulfill({ contentType: "application/json", json: snapshot });
+    await route.fulfill({ response: snapshot });
   });
 
   try {

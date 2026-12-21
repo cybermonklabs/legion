@@ -615,12 +615,6 @@ export function getInbox(options: ApiOptions = {}) {
   return get("/api/v1/inbox", {}, options);
 }
 
-/** `GET /api/v2/me/inbox`: the one Inbox read the SPA's Inbox page and drawer send, in its list
- *  form (`waiting_on` `me` by default), which a row may hand the page back as a held answer. */
-export function getMyInbox(query: Query<"/api/v2/me/inbox", "get"> = {}, options: ApiOptions = {}) {
-  return get("/api/v2/me/inbox", { query }, options);
-}
-
 /** `GET /api/v1/search`: the palette's own read, so a row's `href` here is the path a reader
  *  lands on by clicking that hit. */
 export function search(query: string, options: ApiOptions = {}) {
