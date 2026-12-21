@@ -31,15 +31,12 @@ import { expect, type Page, type TestInfo, test } from "./test";
 import { asUser } from "./users";
 
 /**
- * The rewrite badge in the card's top row: on every surface that draws an ask's card, on the
- * desktop's 1440 px window and a phone's own screen, and on two desktop cards at exactly 32rem
- * of ask body - the reading pane's, and the Dashboard tab's inside `NoTooltips` asked by a
- * session that stamps a long title - the badge stands on the provenance row
- * after who asked and the relative time, with stable card content. Each row
- * reads the card before Rewrite, then in each badge state in turn: Rewriting… while the stand-in
- * holds a rewrite that breaks a kept part (an option's label), Rewrite failed once the server
- * refuses it, the same with the badge's layout wrapper hidden and then shown again, Rewriting…
- * again while the stand-in holds a kept rewrite, Rewritten, Original after `w`, and Rewritten
+ * The badge follows the author and time on each ask surface, at 1440 px, on a phone's screen,
+ * and at exactly 32rem of ask body. It fits beside them or wraps below them without moving the
+ * card's content. Each test reads the card before Rewrite and in each badge state:
+ * Rewriting… while the stand-in holds a rewrite that changes a kept option label, Rewrite failed
+ * after the server refuses it, the same with the badge's layout wrapper hidden and shown again,
+ * Rewriting… again while the stand-in holds a kept rewrite, Rewritten, Original after `w`, and Rewritten
  * after a second `w`. On the phone's screen Rewrite is the card's menu item and the badge's own
  * press stands for `w`, as a phone's reader has no keys. Each row writes a picture of the card
  * in Rewriting… and in Rewritten under its output directory.
@@ -50,28 +47,23 @@ import { asUser } from "./users";
  * has no kind): each of these is recorded as drawn or absent before Rewrite, and stays so in
  * every later reading.
  *
- * In every state with a badge, the badge's box lies inside the top row's height, starts after
- * the time's box ends, and holds the time's vertical middle, so it stands on the time's line.
- * In every state the top row's height and the question's top are what they were before Rewrite,
+ * In every state the badge's box lies inside the byline's height and follows the time. If its
+ * reserved slot does not fit on that line, it starts below the author and time. The byline's
+ * height and the question's top stay as they were before Rewrite,
  * except the question's top on a decision block in Original: there the block's text hides and
  * the card draws the original wording under its own top row, so that question stands under the
  * top row, and where it stands in a second reading of the state with the badge hidden
  * (`display: none`).
- * While the wording is the one before Rewrite (Rewriting… and Rewrite failed) every part read
- * stands where it stood, at its size, unless the badge has no room on its line: at any width of
- * the ask body, where the badge with its margin is wider than the room that stood free after the
- * time before Rewrite (`Reading.room`), the asker's name may give up width to it, so who asked's
- * width and the time's left edge are the two numbers that comparison leaves out, outside
- * `NoTooltips` only. Inside it every recorded box, the name and time included, stays fixed.
- * Each badge state is weighed by its own width. On an ask body narrower than 32rem, provenance
- * starts under the kind, or under the state label where no kind leads, in every state, before
- * Rewrite too; time and badge may take provenance's next line where the complete group cannot fit.
+ * While the wording is unchanged, the shared card keeps every recorded box fixed. On the
+ * legacy card outside `NoTooltips`, only the asker's width and the time's left edge may change,
+ * and only when the badge needs more room than the line had free. On a body narrower than
+ * 32rem, provenance still starts under the kind or state.
  * With the badge's wrapper hidden after Rewrite failed, every part stands as it stood before
  * Rewrite, and shown again, as it stood in Rewrite failed, the badge too, with nothing left out.
  * Rewritten after the second `w` is Rewritten before the first, part for part, the badge too.
  *
  * At exactly 32rem the desktop reading pane also keeps the issue-first head's lines separate
- * from one provenance line (asker, Asked, time, badge), all above the question.
+ * from its provenance, all above the question.
  */
 
 /** How long the stand-in holds each answer, so the badge is read while it says Rewriting…. */
@@ -160,6 +152,7 @@ interface Reading {
   } | null;
   readonly body: { readonly narrow: boolean; readonly width: number };
   readonly faults: readonly string[];
+  readonly framed: { readonly group: Box; readonly slot: Box; readonly gap: number } | null;
   readonly headStacked: boolean;
   readonly parts: Readonly<Record<string, Box>>;
   readonly room: number;
@@ -257,6 +250,21 @@ function readCard(
           }
         }
         room = edge - after;
+      }
+      const line = end?.querySelector("[data-byline-line]");
+      const group = line?.querySelector("[data-byline-provenance]");
+      const slot = line?.querySelector("[data-byline-badge-room]");
+      let framed: Reading["framed"] = null;
+      if (line && group && slot) {
+        const groupRect = group.getBoundingClientRect();
+        framed = {
+          group: boxOf(groupRect),
+          slot: boxOf(slot.getBoundingClientRect()),
+          gap: Number.parseFloat(getComputedStyle(line).columnGap),
+        };
+        room = line.getBoundingClientRect().right - groupRect.right;
+      } else if (end?.matches("[data-ask-byline]")) {
+        faults.push("the shared byline lacks its provenance group or reserved badge slot");
       }
       const absent: string[] = [];
       for (const [name, selector] of Object.entries(optional)) {
@@ -372,6 +380,7 @@ function readCard(
               },
         body: { narrow: width < 32 * rem, width },
         faults,
+        framed,
         headStacked: (found.head?.width ?? Number.POSITIVE_INFINITY) < 44 * rem,
         parts: found,
         room,
@@ -416,6 +425,10 @@ function sameReading(one: Reading, other: Reading): boolean {
       : offset(one.badge.box, other.badge.box) <= SLACK &&
         Math.abs(one.badge.need - other.badge.need) <= SLACK) &&
     Math.abs(one.room - other.room) <= SLACK &&
+    (one.framed === null || other.framed === null
+      ? one.framed === other.framed
+      : offset(one.framed.group, other.framed.group) <= SLACK &&
+        offset(one.framed.slot, other.framed.slot) <= SLACK) &&
     names.length === Object.keys(other.parts).length &&
     names.every((name) => {
       const box = other.parts[name];
@@ -481,11 +494,10 @@ function expectTopRowKept(
     .toBeLessThanOrEqual(SLACK);
 }
 
-/** Holds the badge to the top row in `now`: inside the row's height, after the time, and around
- *  the time's vertical middle, so on the time's line; the row as tall as `before`, and the
- *  question's top where it was. Where the card draws the original wording in place of a
- *  decision block's text, `withoutBadge` is the same state read with the badge hidden, and the
- *  card's question stands under the top row instead, at the top it has there. */
+/** Holds the badge inside the byline, beside the time when it fits and under the provenance
+ *  group otherwise. The row is as tall as `before`, and the question's top stays where it was.
+ *  If a decision block swaps in the original wording, compare its question's top to the same
+ *  wording with the badge hidden. */
 function expectBadgeInTopRow(
   what: string,
   before: Reading,
@@ -505,19 +517,63 @@ function expectBadgeInTopRow(
       `${what}: the badge lies inside the top row's height (${boxes})`
     )
     .toBe(true);
-  expect
-    .soft(
-      badge !== undefined && time !== undefined && badge.x >= time.x + time.width - SLACK,
-      `${what}: the badge starts after the relative time ends (${boxes})`
-    )
-    .toBe(true);
-  const middle = time === undefined ? Number.NaN : time.y + time.height / 2;
-  expect
-    .soft(
-      badge !== undefined && middle >= badge.y - SLACK && middle <= badge.y + badge.height + SLACK,
-      `${what}: the relative time's vertical middle lies inside the badge's height (${boxes})`
-    )
-    .toBe(true);
+  if (before.framed !== null && now.framed !== null) {
+    const { group, slot, gap } = before.framed;
+    expect.soft(slot.width, `${what}: the byline reserves badge space`).toBeGreaterThan(0);
+    expect
+      .soft(offset(slot, now.framed.slot), `${what}: the badge slot keeps its position`)
+      .toBeLessThanOrEqual(SLACK);
+    expect
+      .soft(offset(group, now.framed.group), `${what}: the author and time stay in place`)
+      .toBeLessThanOrEqual(SLACK);
+    expect
+      .soft(
+        badge !== undefined &&
+          badge.x >= slot.x - SLACK &&
+          badge.x + badge.width <= slot.x + slot.width + SLACK &&
+          badge.y >= slot.y - SLACK &&
+          badge.y + badge.height <= slot.y + slot.height + SLACK,
+        `${what}: the badge stays in the reserved box (${boxes})`
+      )
+      .toBe(true);
+    if (before.room + SLACK < slot.width + gap) {
+      expect
+        .soft(
+          badge !== undefined &&
+            badge.y >= group.y + group.height - SLACK &&
+            slot.y >= group.y + group.height - SLACK &&
+            Math.abs(slot.x - group.x) <= SLACK,
+          `${what}: only the badge wraps, below the group at its left edge (${boxes})`
+        )
+        .toBe(true);
+    } else {
+      expect
+        .soft(
+          badge !== undefined &&
+            time !== undefined &&
+            badge.x >= time.x + time.width - SLACK &&
+            Math.abs(slot.y - group.y) <= SLACK &&
+            time.y + time.height / 2 >= badge.y - SLACK &&
+            time.y + time.height / 2 <= badge.y + badge.height + SLACK,
+          `${what}: the badge fits and follows the time on its line (${boxes})`
+        )
+        .toBe(true);
+    }
+  } else {
+    expect
+      .soft(
+        badge !== undefined && time !== undefined && badge.x >= time.x + time.width - SLACK,
+        `${what}: the badge starts after the relative time ends (${boxes})`
+      )
+      .toBe(true);
+    const middle = time === undefined ? Number.NaN : time.y + time.height / 2;
+    expect
+      .soft(
+        badge !== undefined && middle >= badge.y - SLACK && middle <= badge.y + badge.height + SLACK,
+        `${what}: the relative time's vertical middle lies inside the badge's height (${boxes})`
+      )
+      .toBe(true);
+  }
   expectTopRowKept(what, before, now, { questionTop: withoutBadge === undefined });
   if (withoutBadge === undefined) return;
   // The block's text hides, and the card draws the original wording under its own top row.
@@ -559,9 +615,8 @@ function expectAskerUnderFirstLine(what: string, reading: Reading): void {
 function expectReadingPaneBoundary(what: string, reading: Reading, before = reading): void {
   const { parts } = reading;
   const bottom = (box: Box | undefined) => (box === undefined ? Number.NaN : box.y + box.height);
-  const sameLine = (label: string, names: readonly string[], badge?: Box) => {
+  const sameLine = (label: string, names: readonly string[]) => {
     const boxes = names.map((name) => parts[name]);
-    if (badge !== undefined) boxes.push(badge);
     const top = Math.max(...boxes.map((box) => box?.y ?? Number.NaN));
     const end = Math.min(...boxes.map(bottom));
     const drawn = boxes.map(shownBox).join("; ");
@@ -585,11 +640,7 @@ function expectReadingPaneBoundary(what: string, reading: Reading, before = read
       "copy control",
     ]);
   }
-  sameLine(
-    "the asker, Asked, time and any badge",
-    ["who asked", "asked", "relative time"],
-    reading.badge?.box
-  );
+  sameLine("the asker, Asked and time", ["who asked", "asked", "relative time"]);
   const asked = parts.asked;
   const asker = parts["who asked"];
   const time = parts["relative time"];
@@ -605,11 +656,11 @@ function expectReadingPaneBoundary(what: string, reading: Reading, before = read
       `${what}: the asker, Asked and time stand in that order`
     )
     .toBeGreaterThanOrEqual(-SLACK);
+  const provenance = reading.framed;
+  if (row === undefined || provenance === null) throw new Error(`${what}: no framed byline`);
+  const edge = Math.max(bottom(provenance.group), bottom(provenance.slot));
   expect
-    .soft(
-      (row?.height ?? Number.NaN) - (asked?.height ?? Number.NaN),
-      `${what}: provenance is one line tall (byline ${shownBox(row)}, Asked ${shownBox(asked)})`
-    )
+    .soft(Math.abs(bottom(row) - edge), `${what}: the byline has no extra rows`)
     .toBeLessThanOrEqual(SLACK);
   expect
     .soft(
@@ -855,9 +906,7 @@ async function badgeOn(
       .toEqual(before.absent);
     return reading;
   };
-  // Outside NoTooltips only, who asked's width and the time's left edge may change where this
-  // state's badge, with its margin, is wider than the room free after the time before Rewrite.
-  // Inside it every box stays fixed. The room and badge width are both in the message.
+  // Only a legacy card outside NoTooltips may shift the time or shrink the name to fit a badge.
   const expectKeptBesideBadge = (what: string, now: Reading) => {
     const need = now.badge?.need ?? 0;
     expectEveryBoxKept(
@@ -865,7 +914,9 @@ async function badgeOn(
       before,
       now,
       "before Rewrite",
-      !ISSUE_PAGE_SURFACES.some((one) => one === surface) && before.room + SLACK < need
+      before.framed === null &&
+        !ISSUE_PAGE_SURFACES.some((one) => one === surface) &&
+        before.room + SLACK < need
         ? ROOMLESS_BADGE_EXEMPT
         : {}
     );

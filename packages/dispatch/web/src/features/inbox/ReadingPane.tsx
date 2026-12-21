@@ -380,6 +380,10 @@ function ApprovalBody({
     scrollElementToTop(block, column);
   }, [askId]);
 
+  const approvalControls = (
+    <ApprovalPaneControls artifact={artifact} ask={ask} onAnswered={onAnswered} />
+  );
+
   const body = (): ReactNode => {
     /** The request's own words about the document, rendered with their Markdown and links. */
     const question = (
@@ -420,6 +424,7 @@ function ApprovalBody({
           </div>
         ) : null}
         <ApprovalExchange ask={ask} key={ask.id} />
+        {onPhone ? approvalControls : null}
         <ApprovalDocumentFloor per={ask.id}>
           {opening ? (
             <LoadingSkeleton label={`Opening ${approval.name}`} />
@@ -468,7 +473,7 @@ function ApprovalBody({
           documentReading={{
             content: (
               <>
-                <ApprovalPaneControls artifact={artifact} ask={ask} onAnswered={onAnswered} />
+                {onPhone ? null : approvalControls}
                 {body()}
               </>
             ),

@@ -1916,16 +1916,29 @@ test("an ask card's time stays with its author, never opening a line of its own 
     // The card of the row the reader opens, read in place of the list on a phone.
     const card = await askCard(page, ask.id);
     await expect(card).toBeVisible();
-    const middle = async (locator: Locator) => {
-      const box = await locator.boundingBox();
-      return Math.round((box?.y ?? -1) + (box?.height ?? 0) / 2);
-    };
+    const name = card.locator("[data-ask-asker-name]").first();
     const chip = card.getByRole("button", { name: /Reviewing PR #1489/ });
     const time = card.locator("time").first();
     await expect(chip).toBeVisible();
     await expect(time).toBeVisible();
-    // Who and when are one group: the separator that joins them never starts a line.
-    expect(await middle(time)).toBe(await middle(chip));
+    // The name can draw several lines. The age shares its first text line, not the middle of
+    // the button's full height or a flex line of its own.
+    const lines = await name.evaluate((element) => {
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      return [...range.getClientRects()]
+        .filter(({ width, height }) => width > 0 && height > 0)
+        .map(({ top, bottom, right }) => ({ top, bottom, right }));
+    });
+    const firstTop = Math.min(...lines.map(({ top }) => top));
+    expect(Math.max(...lines.map(({ top }) => top))).toBeGreaterThan(firstTop + 1);
+    const first = lines.filter(({ top }) => top <= firstTop + 1);
+    const age = await time.boundingBox();
+    if (age === null) throw new Error("the byline age has no box");
+    const middle = age.y + age.height / 2;
+    expect(middle).toBeGreaterThanOrEqual(firstTop);
+    expect(middle).toBeLessThanOrEqual(Math.max(...first.map(({ bottom }) => bottom)));
+    expect(age.x).toBeGreaterThanOrEqual(Math.max(...first.map(({ right }) => right)));
   } finally {
     await alice.close();
   }
