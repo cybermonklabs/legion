@@ -240,16 +240,17 @@ func (s *server) currentDeploysIn(ctx context.Context, value string) (string, []
 		return "", nil, errorf(apicode.DatabaseUnavailable, "database unavailable")
 	}
 	current, err := delivery.CurrentDeploys(ctx, s.deps.Store.Pool, repo)
-	if err != nil {
-		return "", nil, err
+	// The answer is CurrentDeploys's, converted, whatever its error: the same deploys, nil where it
+	// answered nil, and otherwise a list made with its length rather than appended from nil, so
+	// that a repository with no deploy answers an empty list and not null.
+	var deploys []displaymodel.Deploy
+	if current != nil {
+		deploys = make([]displaymodel.Deploy, len(current))
+		for index, deploy := range current {
+			deploys[index] = displaymodel.Deploy(deploy)
+		}
 	}
-	// Made with its length rather than appended from nil, so that a repository with no deploy
-	// answers an empty list and not null.
-	deploys := make([]displaymodel.Deploy, len(current))
-	for index, deploy := range current {
-		deploys[index] = displaymodel.Deploy(deploy)
-	}
-	return repo, deploys, nil
+	return repo, deploys, err
 }
 
 type currentDeploysAnswer struct {

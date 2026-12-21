@@ -26,6 +26,7 @@ go_library(
         "comment_nodes.go",
         "decision_nodes.go",
         "decisions_document.go",
+        "display_tree.go",
         "documents.go",
         "event_post_marks.go",
         "excerpts.go",
