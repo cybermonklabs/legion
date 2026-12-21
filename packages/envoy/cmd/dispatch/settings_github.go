@@ -21,7 +21,7 @@ var _ = declareSettingGroup(settingGroup{
 		{Name: "DISPATCH_REVIEWER_APP_ID", Required: "no",
 			Description: "The verdict App's numeric ID under its former name, read only while `DISPATCH_VERDICT_APP_ID` is unset or blank. A value that is not a positive decimal number is logged at WARN and kept as it was set, which matches no App."},
 		{Name: contracts.VerificationAppEnvVar, Required: "no",
-			Description: "Comma-separated GitHub App IDs for `Dispatch verification`. Set the same list on the listener. The CI reconciler marks new runs of this name from these Apps and ignores runs of this name from other Apps. Unset or blank makes new runs ordinary CI. Every write of the same `CheckRunID` preserves its stored mark, including an absent mark, regardless of the setting. Each ID must be a positive whole number without leading zeros."},
+			Description: "Comma-separated GitHub App IDs for `Dispatch verification`. Set the same list on the listener. The CI reconciler marks new runs of this name from these Apps and ignores runs of this name from other Apps. When unset or blank, Dispatch counts finished runs in ordinary CI groups, even if the record holds a mark. An unfinished marked run stays outside those groups and does not hold settlement. A write of the same `CheckRunID` preserves its stored mark. Each ID must be a positive whole number without leading zeros."},
 		{Name: "DISPATCH_APP_SLUG", Required: "no",
 			Description: "The GitHub App's slug."},
 		{Name: "DISPATCH_APP_NAME", Required: "no",

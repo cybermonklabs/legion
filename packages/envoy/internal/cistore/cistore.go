@@ -275,7 +275,9 @@ type State struct {
 	Generation     uint64            `json:"generation"`
 	EmittedCount   uint64            `json:"emitted_count"`
 	SettledEmitted bool              `json:"settled_emitted"`
-	Claim          *SettlementClaim  `json:"claim,omitempty"`
+	// SettledReadMarks records the interpretation used by the last settlement.
+	SettledReadMarks bool             `json:"settled_read_marks,omitempty"`
+	Claim            *SettlementClaim `json:"claim,omitempty"`
 	// Overflowed says the listener never settles this head again, because the head is past what it
 	// can publish: a check run or check suite was refused because it would take the record past
 	// maxRecordBytes or the record's settlement past maxSettlementBytes even with no commit status
@@ -1553,6 +1555,65 @@ func (s *Store) WaitForCacheReady(ctx context.Context) error {
 	return s.watcher.WaitReady(ctx)
 }
 
+// RearmMarkReads gives a settled head a new publication when startup changes how
+// the listener reads its stored verification mark. The snapshot and verify answer stay valid.
+func (s *Store) RearmMarkReads(ctx context.Context) error {
+	if err := s.WaitForCacheReady(ctx); err != nil {
+		return err
+	}
+	readMarks := s.readsVerificationMarks()
+	var keys []string
+	s.mu.RLock()
+	for key, row := range s.cache.All() {
+		if row.SettledEmitted && !row.Overflowed && row.verificationRunID != 0 && row.settledReadMarks != readMarks {
+			keys = append(keys, key)
+		}
+	}
+	s.mu.RUnlock()
+	count := 0
+	var failures error
+	for _, key := range keys {
+		if err := ctx.Err(); err != nil {
+			failures = errors.Join(failures, err)
+			break
+		}
+		state, changed, err := s.casStateContext(ctx, key, func(st *State) (bool, error) {
+			if !st.SettledEmitted || st.Overflowed || st.SettledReadMarks == readMarks || st.markedVerificationRunID() == 0 {
+				return false, nil
+			}
+			rearm(st)
+			return true, nil
+		})
+		if err != nil {
+			if !errors.Is(err, nats.ErrKeyNotFound) {
+				failures = errors.Join(failures, fmt.Errorf("re-arm %s: %w", key, err))
+			}
+			continue
+		}
+		if changed {
+			count++
+			s.logger.Info("dispatch verification marks read again: head re-armed",
+				slog.String("owner", state.Owner), slog.String("repo", state.Repo),
+				slog.String("number", state.Number), slog.String("sha", state.SHA),
+				slog.Uint64("check_run_id", uint64(state.markedVerificationRunID())))
+		}
+	}
+	s.logger.Info("dispatch verification marks read again", slog.Int("count", count))
+	return failures
+}
+
+func (s *Store) readsVerificationMarks() bool {
+	return len(s.verificationApps) != 0
+}
+
+func (st State) markedVerificationRunID() checkRunID {
+	check := st.Checks[contracts.DispatchVerificationCheck]
+	if check.Verification {
+		return check.CheckRunID
+	}
+	return 0
+}
+
 // Record folds one check observation of a webhook into the per-commit state via CAS, waiting for
 // it no longer than ctx allows (update), and sets the record's webhook mark (marked). It answers
 // the error alone, which is the shape webhook.CIRecorder takes and all the webhook handler has a
@@ -2315,8 +2376,14 @@ func casBackoff(attempt int) time.Duration {
 // bucket the write went to is the one the watcher reads: a revision of a bucket since recreated
 // would fence out the new bucket's, which number from 1 again.
 func (s *Store) casState(key string, apply func(st *State) (ok bool, err error)) (State, bool, error) {
+	return s.casStateContext(context.Background(), key, apply)
+}
+
+func (s *Store) casStateContext(ctx context.Context, key string, apply func(st *State) (ok bool, err error)) (State, bool, error) {
 	kv, epoch := s.watcher.Handle()
-	state, revision, ok, err := s.casRecord(context.Background(), kv, key, kv.Update, func(st *State) (bool, error) {
+	state, revision, ok, err := s.casRecord(ctx, kv, key, func(key string, value []byte, last uint64) (uint64, error) {
+		return kv.UpdateWithin(ctx, key, value, last)
+	}, func(st *State) (bool, error) {
 		ok, err := apply(st)
 		if ok && err == nil {
 			st.Schema = recordSchema
@@ -2633,6 +2700,7 @@ func (s *Store) MarkSettled(key string, published State) (bool, error) {
 		state.EmittedCount++
 		if state.Generation == generation && state.Claim.Hash == state.Hash() {
 			state.SettledEmitted = true
+			state.SettledReadMarks = s.readsVerificationMarks()
 			if state.Claim.Verify || resettles(state.SettledHash, state.Claim.Hash) {
 				state.SettledHash = state.Claim.Hash
 			} else {

@@ -77,7 +77,7 @@ var windowGreenRecord = cistore.State{Generation: 1, Checks: map[string]cistore.
 // read of that record is the same observation again.
 func recordGreenSettlement(t *testing.T, ctx context.Context, pool *store.Pool, number int, head string) {
 	t.Helper()
-	s := cistore.SummaryOf(windowGreenRecord)
+	s := cistore.SummaryOf(windowGreenRecord, true)
 	s.Repo, s.Number, s.SHA = "acme/widgets", strconv.Itoa(number), head
 	raw, err := json.Marshal(s)
 	if err != nil {

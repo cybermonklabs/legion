@@ -800,7 +800,8 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 	if !held {
 		return publishRefused
 	}
-	env, err := settlementEnvelope(state, contracts.NowMillis())
+	sum := SummaryOf(state, store.readsVerificationMarks())
+	env, err := settlementEnvelope(state, sum, contracts.NowMillis())
 	if err != nil {
 		logger.Error("checks payload failed", slog.String("error", err.Error()))
 		return publishEnded
@@ -836,6 +837,14 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 		}
 		return publishEnded
 	}
+	inNoGroup := sum.inNoGroup
+	if inNoGroup == nil {
+		inNoGroup = []string{}
+	}
+	verificationGroup := sum.verificationGroup
+	if verificationGroup == "" {
+		verificationGroup = "none"
+	}
 	logger.Info("checks settlement published",
 		slog.String("owner", state.Owner),
 		slog.String("repo", state.Repo),
@@ -845,6 +854,8 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 		slog.String("snapshot", snapshot),
 		slog.Bool("superseded", state.EmittedCount > 0),
 		slog.Uint64("verify_request", requested),
+		slog.Any("in_no_group", inNoGroup),
+		slog.String("dispatch_verification_group", verificationGroup),
 	)
 	marked, err := store.MarkSettled(key, state)
 	if err != nil {
@@ -864,8 +875,7 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 }
 
 // settlementEnvelope is the checks envelope that settles state, issued at issuedAt.
-func settlementEnvelope(state State, issuedAt int64) (contracts.Envelope, error) {
-	sum := SummaryOf(state)
+func settlementEnvelope(state State, sum Summary, issuedAt int64) (contracts.Envelope, error) {
 	payload, err := json.Marshal(sum)
 	if err != nil {
 		return contracts.Envelope{}, err

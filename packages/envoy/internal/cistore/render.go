@@ -102,7 +102,9 @@ type Summary struct {
 	// Consumers name a check by its conclusion word; which group a check is in
 	// stays the listener's rule (classify), so a word a consumer does not know
 	// still lands in one group.
-	CheckRuns            []CheckRunRef  `json:"check_runs"`
+	CheckRuns            []CheckRunRef `json:"check_runs"`
+	inNoGroup            []string
+	verificationGroup    string
 	Generation           uint64         `json:"generation"`
 	Snapshot             string         `json:"snapshot"`
 	SupersededSettlement string         `json:"superseded_settlement,omitempty"`
@@ -191,11 +193,13 @@ func statusFailed(state string) bool {
 // timestamp and JSON encoding. A consumer that reads a record rather than a settlement, Dispatch's
 // merge window reconcile, reads it in this shape, so the record and the settlement are one kind
 // of observation, ordered and named by one rule.
-func SummaryOf(s State) Summary {
+func SummaryOf(s State, readVerificationMarks bool) Summary {
 	groups := map[category][]string{}
 	failingChecks := make([]FailingCheck, 0)
 	checkRuns := make([]CheckRunRef, 0)
 	var concludedRuns []ConcludedRunRef
+	var inNoGroup []string
+	var verificationGroup string
 	for key, check := range s.Checks {
 		name := check.Name
 		if name == "" {
@@ -204,10 +208,17 @@ func SummaryOf(s State) Summary {
 		if check.CheckRunID > 0 {
 			checkRuns = append(checkRuns, CheckRunRef{Name: name, ID: uint64(check.CheckRunID), Conclusion: check.Conclusion, AppID: checkAppID(check)})
 		}
-		if check.Verification {
+		category := classify(check)
+		// A disabled writer may never conclude its run. Do not present it as a CI hold.
+		if check.Verification && (readVerificationMarks || category == catRunning || category == catQueued) {
+			if check.CheckRunID > 0 {
+				inNoGroup = append(inNoGroup, name)
+			}
 			continue
 		}
-		category := classify(check)
+		if name == contracts.DispatchVerificationCheck && check.CheckRunID > 0 {
+			verificationGroup = category.name()
+		}
 		groups[category] = append(groups[category], name)
 		if category == catFailed {
 			failingChecks = append(failingChecks, FailingCheck{Name: name, URL: check.URL})
@@ -225,23 +236,26 @@ func SummaryOf(s State) Summary {
 	})
 	sort.Slice(checkRuns, func(i, j int) bool { return checkRuns[i].Name < checkRuns[j].Name })
 	sort.Slice(concludedRuns, func(i, j int) bool { return concludedRuns[i].Name < concludedRuns[j].Name })
+	sort.Strings(inNoGroup)
 	failed := group(groups[catFailed])
 	sum := Summary{
-		Kind:          "checks",
-		Repo:          s.Owner + "/" + s.Repo,
-		Number:        s.Number,
-		SHA:           s.SHA,
-		CheckRuns:     checkRuns,
-		Generation:    s.Generation,
-		Snapshot:      s.Hash(),
-		Failed:        failed,
-		Running:       group(groups[catRunning]),
-		Passed:        group(groups[catPassed]),
-		Queued:        group(groups[catQueued]),
-		Cancelled:     group(groups[catCancelled]),
-		Skipped:       group(groups[catSkipped]),
-		FailingChecks: failingChecks,
-		ConcludedRuns: concludedRuns,
+		Kind:              "checks",
+		Repo:              s.Owner + "/" + s.Repo,
+		Number:            s.Number,
+		SHA:               s.SHA,
+		CheckRuns:         checkRuns,
+		inNoGroup:         inNoGroup,
+		verificationGroup: verificationGroup,
+		Generation:        s.Generation,
+		Snapshot:          s.Hash(),
+		Failed:            failed,
+		Running:           group(groups[catRunning]),
+		Passed:            group(groups[catPassed]),
+		Queued:            group(groups[catQueued]),
+		Cancelled:         group(groups[catCancelled]),
+		Skipped:           group(groups[catSkipped]),
+		FailingChecks:     failingChecks,
+		ConcludedRuns:     concludedRuns,
 	}
 	if contexts := statusContexts(s.Statuses); contexts != nil {
 		sum.Statuses = make([]StatusRef, len(contexts))

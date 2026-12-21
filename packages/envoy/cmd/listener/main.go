@@ -2641,6 +2641,11 @@ func main() {
 	// former name waits on its checks as much as on its comments.
 	summaryCtx, summaryCancel := context.WithCancel(context.Background())
 	if ciStore != nil {
+		go func() {
+			if err := ciStore.RearmMarkReads(summaryCtx); err != nil && summaryCtx.Err() == nil {
+				logger.Warn("checks could not re-arm every head for the verification setting", slog.Any("error", err))
+			}
+		}()
 		ciDebounce := envconf.Duration(logger.Slog(), os.LookupEnv, "ENVOY_CI_DEBOUNCE", 5*time.Second)
 		cistore.StartSummaryLoop(summaryCtx, ciStore, publisher, ciDebounce, listenerCISummaryTick, ciLegacyHeld, logger)
 	}

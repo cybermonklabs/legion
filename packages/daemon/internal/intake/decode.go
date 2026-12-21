@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"regexp"
 	"slices"
@@ -1672,26 +1673,32 @@ func decodeChecks(subject string, repository ghrepo.Repository, links *linkIndex
 	if defect != "" {
 		return nil, nil, "cancelled " + defect
 	}
-	if value, present := raw["skipped"]; present {
-		skipped, unreadable := rawStatusGroup(value)
-		if unreadable != "" {
-			unread = append(unread, "skipped "+unreadable+": no check run of "+headSHA+" is read as skipped")
-		}
-		for _, name := range skipped {
-			if i, found := slices.BinarySearchFunc(runs, name, func(run record.AttemptRun, name string) int {
-				return strings.Compare(run.Name, name)
-			}); found {
-				runs[i].Conclusion = record.RunSkipped
-			}
-		}
-		if unreadable == "" {
-			readUngroupedRuns(runs, raw, failed, cancelled, skipped)
+	skippedRaw, hasSkipped := raw["skipped"]
+	skipped, unreadable := rawStatusGroup(skippedRaw)
+	if hasSkipped && unreadable != "" {
+		unread = append(unread, "skipped "+unreadable+": no check run of "+headSHA+" is read as skipped")
+	}
+	for _, name := range skipped {
+		if i, found := slices.BinarySearchFunc(runs, name, func(run record.AttemptRun, name string) int {
+			return strings.Compare(run.Name, name)
+		}); found {
+			runs[i].Conclusion = record.RunSkipped
 		}
 	}
+	verificationGroup := readUngroupedRuns(runs, raw, failed, cancelled, skipped, hasSkipped && unreadable == "")
 	concluded, unreadConcluded := rawConcludedRuns(raw["concluded_runs"])
 	unread = append(unread, unreadConcluded...)
 	checks := PullRequestChecks{Repo: linkName(links, repository, number), Number: number, HeadSHA: headSHA, CheckRuns: runs, Generation: generation,
 		Snapshot: snapshot, Failing: failed, Cancelled: cancelled, Concluded: concluded}
+	inNoGroup := []string{}
+	for _, run := range runs {
+		if run.InNoGroup {
+			inNoGroup = append(inNoGroup, run.Name)
+		}
+	}
+	slog.Info("intake: checks settlement taken", "owner", repository.Owner(), "repo", repository.Name(),
+		"number", number, "sha", headSHA, "generation", generation, "in_no_group", inNoGroup,
+		"dispatch_verification_group", verificationGroup)
 	statuses, defect := rawStatuses(raw["statuses"])
 	if defect != "" {
 		checks.StatusesUnread = true
@@ -1703,28 +1710,36 @@ func decodeChecks(subject string, repository ghrepo.Repository, links *linkIndex
 
 // A run is ungrouped only when we can read all six groups. Older or incomplete
 // settlements do not prove that a run missing from the named groups is outside CI.
-func readUngroupedRuns(runs []record.AttemptRun, raw map[string]json.RawMessage, failed, cancelled, skipped []string) {
+func readUngroupedRuns(runs []record.AttemptRun, raw map[string]json.RawMessage, failed, cancelled, skipped []string, readSkipped bool) string {
 	passed, passedDefect := rawStatusGroup(raw["passed"])
 	running, runningDefect := rawStatusGroup(raw["running"])
 	queued, queuedDefect := rawStatusGroup(raw["queued"])
-	if passedDefect != "" || runningDefect != "" || queuedDefect != "" {
-		return
-	}
-	groups := make(map[string]record.RunConclusion, len(passed)+len(failed)+len(cancelled)+len(skipped)+len(running)+len(queued))
-	for _, name := range passed {
-		groups[name] = record.RunSucceeded
-	}
-	for _, names := range [][]string{failed, cancelled, skipped, running, queued} {
-		for _, name := range names {
-			groups[name] = ""
+	complete := readSkipped && passedDefect == "" && runningDefect == "" && queuedDefect == ""
+	groups := make(map[string]string, len(passed)+len(failed)+len(cancelled)+len(skipped)+len(running)+len(queued))
+	for _, group := range []struct {
+		name   string
+		checks []string
+	}{
+		{"passed", passed}, {"failed", failed}, {"cancelled", cancelled},
+		{"skipped", skipped}, {"running", running}, {"queued", queued},
+	} {
+		for _, name := range group.checks {
+			groups[name] = group.name
 		}
 	}
+	verificationGroup := "none"
 	for i := range runs {
 		run := &runs[i]
-		if conclusion, grouped := groups[run.Name]; grouped {
-			if conclusion == record.RunSucceeded {
-				run.Conclusion = conclusion
+		if group, grouped := groups[run.Name]; grouped {
+			if run.Name == "Dispatch verification" {
+				verificationGroup = group
 			}
+			if complete && group == "passed" {
+				run.Conclusion = record.RunSucceeded
+			}
+			continue
+		}
+		if !complete {
 			continue
 		}
 		run.InNoGroup = true
@@ -1739,6 +1754,7 @@ func readUngroupedRuns(runs []record.AttemptRun, raw map[string]json.RawMessage,
 			run.Conclusion = record.RunSkipped
 		}
 	}
+	return verificationGroup
 }
 
 // concludedGroups is the conclusion each group a concluded run can be in comes to, as the

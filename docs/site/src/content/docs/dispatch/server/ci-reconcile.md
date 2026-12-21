@@ -252,6 +252,8 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   Set Dispatch and the listener to the same verdict App so both accept `tester` and `architect` check runs from the same App.
   Set `ENVOY_VERIFICATION_APP_ID` to the same list on Dispatch and the listener.
   When the list is set, both mark a new `Dispatch verification` run of a listed App and drop runs of that name from other Apps.
+  An unset or blank list makes the window and the listener include finished runs of that name in the ordinary settlement groups, even when the record retains a mark.
+  An unfinished marked run stays outside the groups and does not hold settlement.
 
 - **CI record fields across releases.**
   Each check keeps optional `app_id`, `merge_window`, `merge_bot` and `verification` fields.
@@ -260,6 +262,9 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   A claim keeps its `id` while it stands.
   A changed CI snapshot re-arms the head and clears `settled_hash`.
   Marked runs from the window, the bot and `Dispatch verification` stay out of that snapshot (`State.snapshot`).
+  The snapshot does not depend on the App setting.
+  The listener records the setting used by its last settlement in `settled_read_marks`.
+  At startup it schedules a new settlement for a settled head with a stored verification mark if the setting's reading changed.
   A marked window run can re-arm a settled head without changing its verified `settled_hash`.
   A marked `merge-bot` run re-arms nothing.
   A new completed run or changed conclusion of a marked `Dispatch verification` run re-arms a settled head and keeps the verified `settled_hash`.

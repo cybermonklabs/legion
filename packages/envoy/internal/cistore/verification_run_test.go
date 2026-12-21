@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -50,6 +51,132 @@ func TestARecordOfAMarkedVerificationRunAloneCarriesNothing(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAMarkedRunIsOrdinaryCIOnceTheAppIsUnset(t *testing.T) {
+	conn, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	fake := verifyFake()
+	configured := openStore(t, conn, WithClock(stampsOn(t, fake)), WithVerify(true), WithVerificationApps([]string{windowApp}))
+	ciOK := recordRunsCheck("ci-ok", 1, "completed", "success", "2026-11-22T00:05:00Z")
+	run := verificationObservation(2, "completed", "failure", "2026-11-22T00:06:00Z", windowApp)
+	for _, observation := range []contracts.CIObservation{ciOK, run} {
+		if err := configured.Record(t.Context(), observation); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitCacheChecks(t, configured, recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA, 2)
+	h := &windowHead{s: configured, writer: dispatchWriter(t, conn), z: testSummarizer(configured, 0), pub: &recPub{}, fake: fake}
+	h.pass()
+	h.answer(t, asked(t, h.z), ciOK, run)
+	h.pass()
+	if h.pub.count() != 1 || h.settlement(t).Failed.Count != 0 {
+		t.Fatal("configured listener did not settle once without the marked failure")
+	}
+	before, _ := recordRunsStored(t, configured)
+	if before.SettledHash != before.Hash() {
+		t.Fatal("the original settlement was not verified")
+	}
+	configured.StopWatch()
+
+	restart := func(apps []string) Summary {
+		store := openStore(t, conn, WithClock(stampsOn(t, fake)), WithVerify(true), WithVerificationApps(apps))
+		defer store.StopWatch()
+		if err := store.RearmMarkReads(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		h := &windowHead{s: store, z: testSummarizer(store, 0), pub: &recPub{}, fake: fake}
+		h.pass()
+		if h.pub.count() > 1 {
+			t.Fatalf("restart published %d settlements, want at most one", h.pub.count())
+		}
+		after, _ := recordRunsStored(t, store)
+		if after.Hash() != before.Hash() || after.SettledHash != before.SettledHash || after.Checks[verificationName] != before.Checks[verificationName] {
+			t.Fatal("restart changed the verified snapshot or the stored run")
+		}
+		if revision, held := heldRequest(t, store); held {
+			t.Fatalf("restart requested another verification at revision %d", revision)
+		}
+		if h.pub.count() == 0 {
+			return Summary{}
+		}
+		return h.settlement(t)
+	}
+	rolledBack := restart(nil)
+	if rolledBack.Snapshot != before.Hash() || !slices.Equal(rolledBack.Failed.Checks, []string{verificationName}) ||
+		len(rolledBack.FailingChecks) != 1 || rolledBack.FailingChecks[0].Name != verificationName {
+		t.Fatalf("rollback settlement = %+v, want unchanged snapshot and ordinary CI failure", rolledBack)
+	}
+	if again := restart(nil); again.Snapshot != "" {
+		t.Fatal("second start with the same setting republished the settlement")
+	}
+	restored := restart([]string{windowApp})
+	if restored.Snapshot != before.Hash() || restored.Failed.Count != 0 {
+		t.Fatalf("re-enabling the setting did not settle with the mark: %+v", restored)
+	}
+}
+
+func TestAnUnfinishedMarkedRunHoldsNoSettlementOnceTheAppIsUnset(t *testing.T) {
+	conn, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	fake := verifyFake()
+	first := openStore(t, conn, WithClock(stampsOn(t, fake)), WithVerificationApps([]string{windowApp}))
+	for _, observation := range []contracts.CIObservation{
+		recordRunsCheck("ci-ok", 1, "completed", "success", "2026-11-22T00:05:00Z"),
+		verificationObservation(2, "in_progress", "", "2026-11-22T00:06:00Z", windowApp),
+	} {
+		if err := first.Record(t.Context(), observation); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before, _ := recordRunsStored(t, first)
+	if !before.Checks[verificationName].Verification {
+		t.Fatal("configured listener did not store the mark")
+	}
+	first.StopWatch()
+
+	store := openStore(t, conn, WithClock(stampsOn(t, fake)))
+	h := &windowHead{s: store, z: testSummarizer(store, 0), pub: &recPub{}, fake: fake}
+	h.pass()
+	if h.pub.count() != 1 {
+		t.Fatalf("the unfinished marked run held settlement after restart: got %d publications", h.pub.count())
+	}
+	got := h.settlement(t)
+	if got.Running.Count != 0 || got.Queued.Count != 0 || got.Failed.Count != 0 ||
+		!slices.Equal(got.Passed.Checks, []string{"ci-ok"}) ||
+		!slices.Contains(got.CheckRuns, CheckRunRef{Name: verificationName, ID: 2, AppID: 5341305}) {
+		t.Fatalf("rollback settlement = %+v, want the unfinished run only in check_runs", got)
+	}
+}
+
+func TestTheSettlementLineNamesItsRunsInNoGroup(t *testing.T) {
+	h := claimVerificationHead(t, WithVerificationApps([]string{windowApp}))
+	run := verificationObservation(3, "completed", "failure", "2026-11-22T00:08:00Z", windowApp)
+	h.observe(t, run)
+	h.answer(t, h.request, h.ciOK, h.window, run)
+	publish := func(h *windowHead, group string, want []any) {
+		t.Helper()
+		h.z.pass(t.Context(), h.pub, logging.NewWithWriter("listener", h.logs), h.fake.Now().UnixMilli())
+		line, found := logtest.LineWhere(logtest.JSONLines(t, h.logs.String()), func(line map[string]any) bool {
+			return line["msg"] == "checks settlement published"
+		})
+		names, ok := line["in_no_group"].([]any)
+		if !found || !ok || !slices.Equal(names, want) || line["dispatch_verification_group"] != group {
+			t.Fatalf("settlement log = %+v, want in_no_group %v and dispatch_verification_group %s", line, want, group)
+		}
+	}
+	publish(h, "none", []any{verificationName})
+	h.s.StopWatch()
+
+	conn, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	fake := verifyFake()
+	store := openStore(t, conn, WithClock(stampsOn(t, fake)))
+	ordinary := &windowHead{s: store, z: testSummarizer(store, 0), pub: &recPub{}, fake: fake, logs: &logtest.Buffer{}}
+	if err := store.RearmMarkReads(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	publish(ordinary, "failed", []any{})
 }
 
 func claimVerificationHead(t *testing.T, options ...Option) *windowHead {
@@ -164,7 +291,7 @@ func TestTheReconcileWriterMarksANewVerificationRunOfItsApp(t *testing.T) {
 	if got := st.Checks[verificationName]; !got.Verification || uint64(got.CheckRunID) != trusted.CheckRunID {
 		t.Fatalf("recovered verification = %+v, want the marked trusted run", got)
 	}
-	if got := SummaryOf(st); !SettlementReady(st) || got.Failed.Count != 0 || !slices.Contains(got.CheckRuns, CheckRunRef{Name: verificationName, ID: 3, Conclusion: "failure", AppID: 5341240}) {
+	if got := SummaryOf(st, true); !SettlementReady(st) || got.Failed.Count != 0 || !slices.Contains(got.CheckRuns, CheckRunRef{Name: verificationName, ID: 3, Conclusion: "failure", AppID: 5341240}) {
 		t.Fatalf("recovered head cannot settle with only ci-ok grouped: %+v", got)
 	}
 }
@@ -225,7 +352,7 @@ func TestTheReconcileWriterWithNoAppKeepsTodaysBehaviour(t *testing.T) {
 	run := verificationObservation(4, "completed", "failure", "2026-11-22T00:08:00Z", foreignApp)
 	recordVerificationWriterRuns(t, writer, run)
 	st, _ := recordRunsStored(t, store)
-	if got := SummaryOf(st).Failed; got.Count != 1 || !slices.Equal(got.Checks, []string{verificationName}) {
+	if got := SummaryOf(st, false).Failed; got.Count != 1 || !slices.Equal(got.Checks, []string{verificationName}) {
 		t.Fatalf("without configured Apps, failed checks = %+v, want Dispatch verification", got)
 	}
 }
@@ -306,7 +433,7 @@ func TestAMarkedVerificationFailureIsInNoGroup(t *testing.T) {
 	run := verificationObservation(3, "completed", "failure", "2026-11-22T00:08:00Z", windowApp)
 	h.observe(t, run)
 	stored, _ := recordRunsStored(t, h.s)
-	got := SummaryOf(stored)
+	got := SummaryOf(stored, true)
 	if !slices.Contains(got.CheckRuns, CheckRunRef{Name: verificationName, ID: 3, Conclusion: "failure", AppID: 5341305}) {
 		t.Fatalf("check runs = %+v, want the failed verification run visible", got.CheckRuns)
 	}
@@ -387,7 +514,7 @@ func TestAnUnmarkedVerificationRunCountsAsAnyRun(t *testing.T) {
 				t.Fatal(err)
 			}
 			stored, _ := recordRunsStored(t, h.s)
-			if got := SummaryOf(stored).Failed; got.Count != len(row.fails) || !slices.Equal(got.Checks, row.fails) {
+			if got := SummaryOf(stored, len(row.apps) != 0).Failed; got.Count != len(row.fails) || !slices.Equal(got.Checks, row.fails) {
 				t.Fatalf("failed checks = %+v, want %v", got, row.fails)
 			}
 		})

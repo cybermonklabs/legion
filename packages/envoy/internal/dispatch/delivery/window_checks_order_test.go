@@ -30,10 +30,10 @@ type windowChecksAnswer struct {
 
 func windowChecksAnswers() []windowChecksAnswer {
 	return []windowChecksAnswer{
-		{"inserts head-7's checks row", "", cistore.SummaryOf(windowGreenRecord), true},
-		{"answers head-7's unread checks row", "unread", cistore.SummaryOf(windowGreenRecord), true},
+		{"inserts head-7's checks row", "", cistore.SummaryOf(windowGreenRecord, true), true},
+		{"answers head-7's unread checks row", "unread", cistore.SummaryOf(windowGreenRecord, true), true},
 		{"writes head-7's read checks row again for a changed view", "read", windowChangedSummary(), true},
-		{"finds head-7's read checks row at the view it holds", "read", cistore.SummaryOf(windowGreenRecord), false},
+		{"finds head-7's read checks row at the view it holds", "read", cistore.SummaryOf(windowGreenRecord, true), false},
 	}
 }
 
@@ -171,6 +171,30 @@ func seedWindowChecksOrder(t *testing.T, before string) (*WindowReconcile, *wind
 	}
 	ci.set(cistore.State{}, false, errors.New("the CI record could not be read"))
 	return r, ci
+}
+
+func TestTheWindowReconcileReadsAMarkAsAbsentWithNoApp(t *testing.T) {
+	t.Parallel()
+	for _, configured := range []bool{false, true} {
+		r, ci := seedWindowChecksOrder(t, "")
+		if configured {
+			r.WithVerificationApps([]string{"5341305"})
+		}
+		state := cistore.State{Owner: "acme", Repo: "widgets", Number: "7", SHA: "head-7", Generation: 1,
+			Checks: map[string]cistore.Check{
+				"ci-ok":                 {Name: "ci-ok", CheckRunID: 1, Status: "completed", Conclusion: "success"},
+				"Dispatch verification": {Name: "Dispatch verification", CheckRunID: 2, Status: "completed", Conclusion: "failure", Verification: true},
+			}}
+		ci.set(state, true, nil)
+		runWindowChecksRead(t, r)
+		got := windowStoredChecks(t, r)
+		if !got.found || got.unread || (got.view.Failed.Count == 0) != configured {
+			t.Fatalf("configured=%t: recorded checks = %+v, want failure only with no configured App", configured, got)
+		}
+		if !configured && (len(got.view.Failed.Checks) != 1 || got.view.Failed.Checks[0] != "Dispatch verification") {
+			t.Fatalf("recorded failing checks = %v, want the verification run", got.view.Failed.Checks)
+		}
+	}
 }
 
 // windowChecksConnection is a pool of one connection and its backend's pid. The read and this

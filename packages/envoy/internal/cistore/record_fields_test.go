@@ -757,7 +757,7 @@ func TestAReaderOfTheReleaseBeforeIgnoresTheConcludedRun(t *testing.T) {
 		t.Fatalf("the release before writes the check again as %s (%v), want it without its concluded run", rewritten, err)
 	}
 
-	sum := SummaryOf(st)
+	sum := SummaryOf(st, true)
 	if want := []ConcludedRunRef{{Name: "go-tests", ID: 200, Conclusion: "failure", Group: "failed"}}; !slices.Equal(sum.ConcludedRuns, want) {
 		t.Fatalf("the settlement names concluded runs %+v, want %+v", sum.ConcludedRuns, want)
 	}

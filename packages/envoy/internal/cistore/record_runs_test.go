@@ -269,7 +269,7 @@ func TestASkippedRunKeepsTheOlderFailedRunOfItsName(t *testing.T) {
 				t.Fatalf("go-tests is %+v, want the skipped run keeping the failed run, %+v", got, want)
 			}
 
-			sum := SummaryOf(st)
+			sum := SummaryOf(st, true)
 			wantRuns := []CheckRunRef{{Name: "build", ID: 100, Conclusion: "success"}, {Name: "go-tests", ID: 300, Conclusion: "skipped"}}
 			if !slices.Equal(sum.CheckRuns, wantRuns) || !slices.Equal(sum.Skipped.Checks, []string{"go-tests"}) || sum.Failed.Count != 0 || len(sum.FailingChecks) != 0 {
 				t.Fatalf("the settlement names runs %+v, skipped %v, failed %v, failing %+v; want the skipped run in check_runs and skipped, and no failure",
@@ -283,7 +283,7 @@ func TestASkippedRunKeepsTheOlderFailedRunOfItsName(t *testing.T) {
 			check := plain.Checks["go-tests"]
 			check.Concluded = ConcludedRun{}
 			plain.Checks["go-tests"] = check
-			today := SummaryOf(plain)
+			today := SummaryOf(plain, true)
 			sum.Snapshot, sum.ConcludedRuns, today.Snapshot = "", nil, ""
 			if !reflect.DeepEqual(sum, today) {
 				t.Fatalf("the concluded run changed the settlement's other fields:\n%+v\nwant, as without it,\n%+v", sum, today)
@@ -328,7 +328,7 @@ func TestANewerRunThatConcludesClearsTheConcludedRun(t *testing.T) {
 				if got := st.Checks["go-tests"]; got.CheckRunID != 400 || got.Concluded.CheckRunID != 200 || got.Concluded.Conclusion != "failure" {
 					t.Fatalf("while run 400 is %s, go-tests is %+v; want run 400 keeping the failed run 200", run.Status, got)
 				}
-				if sum := SummaryOf(st); sum.ConcludedRuns != nil || !slices.Equal(sum.Running.Checks, []string{"go-tests"}) {
+				if sum := SummaryOf(st, true); sum.ConcludedRuns != nil || !slices.Equal(sum.Running.Checks, []string{"go-tests"}) {
 					t.Fatalf("while run 400 is %s, the settlement names running %v and concluded runs %+v; want go-tests running and no concluded run",
 						run.Status, sum.Running.Checks, sum.ConcludedRuns)
 				}
@@ -351,7 +351,7 @@ func TestANewerRunThatConcludesClearsTheConcludedRun(t *testing.T) {
 			if raw, ok := wire.Checks["go-tests"]["concluded"]; ok {
 				t.Fatalf("the record still writes go-tests's concluded run %s", raw)
 			}
-			sum := SummaryOf(st)
+			sum := SummaryOf(st, true)
 			payload, err := json.Marshal(sum)
 			if err != nil {
 				t.Fatalf("encode the settlement: %v", err)
@@ -397,7 +397,7 @@ func TestANeutralRunIsNoSkippedRunForTheConcludedRun(t *testing.T) {
 			if got := st.Checks["go-tests"]; got != want {
 				t.Fatalf("go-tests is %+v, want the neutral run alone, %+v", got, want)
 			}
-			if sum := SummaryOf(st); sum.ConcludedRuns != nil || !slices.Equal(sum.Skipped.Checks, []string{"go-tests"}) || sum.Failed.Count != 0 {
+			if sum := SummaryOf(st, true); sum.ConcludedRuns != nil || !slices.Equal(sum.Skipped.Checks, []string{"go-tests"}) || sum.Failed.Count != 0 {
 				t.Fatalf("the settlement names skipped %v, failed %v and concluded runs %+v; want go-tests skipped alone",
 					sum.Skipped.Checks, sum.Failed.Checks, sum.ConcludedRuns)
 			}
@@ -431,7 +431,7 @@ func TestAnOlderRunThatDidNotConcludeIsNoConcludedRun(t *testing.T) {
 				t.Fatalf("the %s run 200 moved the record's revision from %d to %d and left go-tests %+v; want no change",
 					tc.name, revision, written, st.Checks["go-tests"])
 			}
-			if sum := SummaryOf(st); sum.ConcludedRuns != nil {
+			if sum := SummaryOf(st, true); sum.ConcludedRuns != nil {
 				t.Fatalf("the settlement names concluded runs %+v, want none", sum.ConcludedRuns)
 			}
 		})
