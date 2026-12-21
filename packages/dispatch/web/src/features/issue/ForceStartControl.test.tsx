@@ -1,4 +1,4 @@
-import { expect, spyOn, test } from "bun:test";
+import { expect, jest, spyOn, test } from "bun:test";
 import { FORCE_START_REQUEST_WINDOW_MS } from "@legion/contracts/dispatch-api-constants";
 import type { ForceStartRequestState } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -158,6 +158,79 @@ test("pending recovery reads the original request and shows the daemon's later r
     expect(send).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("button", { name: "Check result" })).toBeNull();
   } finally {
+    cleanup();
+    client.clear();
+    send.mockRestore();
+    recover.mockRestore();
+  }
+});
+
+test("a moved issue keeps its pending Force start request and checks that same request", async () => {
+  const answer = Promise.withResolvers<unknown>();
+  const send = spyOn(api, "send").mockImplementation(() => answer.promise as never);
+  const recover = spyOn(api, "forceStartRequestState").mockResolvedValue({
+    request: {} as never,
+    result: { issue: "CORE-1", request_id: ID, state: "started" },
+  });
+  const client = draw();
+  try {
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Force start CORE-1" }));
+    await act(async () => answer.resolve({ issue: "CORE-1", request_id: ID, state: "pending" }));
+    await screen.findByRole("button", { name: "Check result" });
+
+    cleanup();
+    draw(null, client);
+    await user.click(screen.getByRole("button", { name: "Check result" }));
+    await waitFor(() => expect(screen.getByRole("status").textContent).toContain("Started."));
+    expect(recover).toHaveBeenCalledWith("CORE-1", ID);
+    expect(send).toHaveBeenCalledTimes(1);
+  } finally {
+    cleanup();
+    client.clear();
+    send.mockRestore();
+    recover.mockRestore();
+  }
+});
+
+test("an offscreen issue can check the same pending Force start after cache eviction", async () => {
+  const answer = Promise.withResolvers<unknown>();
+  const send = spyOn(api, "send").mockImplementation(() => answer.promise as never);
+  const recover = spyOn(api, "forceStartRequestState").mockResolvedValue({
+    request: {} as never,
+    result: { issue: "CORE-1", request_id: ID, state: "started" },
+  });
+  const cacheLifetime = 5 * 60_000;
+  const client = draw(
+    grantedUser,
+    new QueryClient({ defaultOptions: { queries: { gcTime: cacheLifetime, retry: false } } })
+  );
+  try {
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Force start CORE-1" }));
+    await act(async () => answer.resolve({ issue: "CORE-1", request_id: ID, state: "pending" }));
+    await screen.findByRole("button", { name: "Check result" });
+
+    jest.useFakeTimers();
+    cleanup();
+    const control = ["inactive-query"] as const;
+    client.setQueryData(control, "cached");
+    expect(client.getQueryData<string>(control)).toBe("cached");
+    act(() => jest.advanceTimersByTime(cacheLifetime + 1));
+    expect(client.getQueryData(control)).toBeUndefined();
+    jest.useRealTimers();
+
+    draw(grantedUser, client);
+    expect(screen.getByRole("button", { name: "Force start CORE-1" })).toHaveAttribute(
+      "aria-disabled",
+      "true"
+    );
+    await user.click(screen.getByRole("button", { name: "Check result" }));
+    await waitFor(() => expect(screen.getByRole("status").textContent).toContain("Started."));
+    expect(recover).toHaveBeenCalledWith("CORE-1", ID);
+    expect(send).toHaveBeenCalledTimes(1);
+  } finally {
+    jest.useRealTimers();
     cleanup();
     client.clear();
     send.mockRestore();

@@ -58,6 +58,7 @@ type idleRigRole struct {
 	Secret      string
 	Session     string
 	SessionFile string
+	Generation  uint64
 	Registered  int
 	Stopping    int
 	Resumes     []string
@@ -311,7 +312,10 @@ func (a *idleRigAgents) bootToken(w http.ResponseWriter, r *http.Request) {
 // registered records a role process's registration and writes the session row its next resume is
 // looked up by, as the agent's own Oh My Pi writes its session into the session table.
 func (a *idleRigAgents) registered(w http.ResponseWriter, r *http.Request) {
-	var request struct{ Pod, Role, Claim, Secret, Session, SessionFile, Resume string }
+	var request struct {
+		Pod, Role, Claim, Secret, Session, SessionFile, Resume string
+		Generation                                             uint64
+	}
 	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -331,6 +335,7 @@ func (a *idleRigAgents) registered(w http.ResponseWriter, r *http.Request) {
 		a.roles[key] = seen
 	}
 	seen.Claim, seen.Secret, seen.Session, seen.SessionFile = request.Claim, request.Secret, request.Session, request.SessionFile
+	seen.Generation = request.Generation
 	seen.Registered++
 	seen.Resumes = append(seen.Resumes, request.Resume)
 	a.mu.Unlock()
@@ -1018,6 +1023,7 @@ func (p *idleRigRoleProcess) register(bootToken string) error {
 	return p.post(p.rig+"/agent/registered", map[string]any{
 		"pod": p.pod, "role": p.role, "claim": string(p.claimToken), "secret": p.secret,
 		"session": p.session, "sessionFile": sessionFile, "resume": p.resume,
+		"generation": answer.Generation,
 	}, nil)
 }
 

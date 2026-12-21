@@ -12,8 +12,8 @@
 // the boot and its lane, and its Sandbox runtime makes every pod: the controller's and each
 // issue's, under gVisor, from the checkout's worker image. Facts reach it only as production's do:
 // Dispatch's issue.updated events on the ENVOY_NOTIFICATIONS stream of the run's own JetStream,
-// which its real intake decodes and handles, and the operator's P0 bound route. What the proof
-// stands in for lies outside the mark: every role's agent is a sleep stub, so no pod dials a model
+// which its real intake decodes and handles. The proof substitutes only dependencies outside the
+// mark: every role's agent is a sleep stub, so no pod dials a model
 // (gatewayClassKindStub, through overrides.editSandboxOptions), the boot's image probe is a stand-in
 // (gatewayClassKindProbe, overrides.probe), since the cluster has no route for the agents' models
 // the real one resolves, the App tokens are placeholders (gatewayClassLiveTokens), the project's
@@ -112,8 +112,8 @@ var gatewayLiveControls = map[string]struct {
 // of internal/intake/testdata/dispatch-resolved/resolved-only.json, whose events name ACME-13 under
 // ACME-7, rewritten to the run's issues 13 and 12.
 const (
-	issueHolder      = 1  // case 2: the P0 root that fills the P0 bound of 1
-	issueHeld        = 2  // case 2: the P0 root the bound holds, launched once the bound is lifted
+	issueHolder      = 1  // the P0 root that remains running through case 7
+	issueHeld        = 2  // case 2: the P0 root that waits for removal of its dependency
 	issueOwn         = 3  // case 3: the root whose own priority moves
 	issueParent      = 7  // case 2's P1 root; case 8's refused write
 	issueChildParent = 12 // case 4: the Dispatch parent of case 4's issue, never handed to Legion, so admission starts case 4's issue as a root of its own while Dispatch still resolves its priority through this parent
@@ -201,7 +201,7 @@ type markLive struct {
 
 	mu sync.Mutex
 	// seq is the last Dispatch sequence of each issue's events; high is the class the record of
-	// each issue the run drove holds after its last event (record.Issue.StartsNow).
+	// each issue the run drove holds after its last event.
 	seq  map[string]int
 	high map[string]bool
 	// kept is the first read of each pod the run reads, by pod name, which the end compares with a
@@ -484,42 +484,40 @@ func (r *markLive) caseController(t *testing.T) {
 	r.observe("case=1 volume_claim=%s uid=%s", claimName, pvc.UID)
 }
 
-// caseLaunch is case 2, in the order that leaves no other writer of the mark to hide a launch that
-// writes none (control (a)): a P0 root fills the P0 bound of 1, so the next P0 root's record is
-// committed while the bound holds it; once that record's own row has run and found no Sandbox, the
-// operator lifts the bound, which admits and launches it, and its pod's first watch event carries
-// the label. A P1 root's pod carries none at its first.
+// caseLaunch is case 2. A dependency holds the P0 issue until its gateway-class row finds no
+// Sandbox. Removing the dependency without changing priority lets the launch's own write decide
+// the mark at the pod's first watch event (control (a)). A P1 root's pod has no mark at its first.
 func (r *markLive) caseLaunch(t *testing.T) {
 	holder, held, plain := r.key(issueHolder), r.key(issueHeld), r.key(issueParent)
 	r.handOver(t, holder, "", ownP0)
 	r.awaitAdmitted(t, holder)
 	r.awaitRunning(t, r.sandboxOf(t, holder))
 
-	sent := r.handOver(t, held, "", ownP0)
+	sent := r.handOver(t, held, "", ownP0, holder)
 	name := r.sandboxOf(t, held)
-	if !r.until(t, 2*time.Minute, func() bool { return waitsFirst(r.state(t), held) }) {
-		t.Fatalf("%s did not wait first in the line at the P0 bound of 1 within 2 minutes", held)
+	if !r.until(t, 2*time.Minute, func() bool { return slices.Equal(blockedBy(r.state(t), held), []string{holder}) }) {
+		t.Fatalf("%s did not appear blocked by %s within 2 minutes", held, holder)
 	}
-	holdLines := slices.DeleteFunc(r.logLines(t, p0HoldLine), func(line markLogLine) bool { return line.fields["issue"] != held })
 	gone, ok := r.awaitLine(t, markGoneLog, name, sent, time.Minute)
 	if !ok {
 		t.Fatalf("no line of the daemon's says the row of %s's record ran and found no Sandbox %s within a minute of its event", held, name)
 	}
 	if _, err := r.dyn.Resource(controllerSweepLiveSandboxes).Namespace(r.namespace).Get(r.ctx, name, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
-		t.Fatalf("Sandbox %s exists (read: %v) while the bound holds %s", name, err, held)
+		t.Fatalf("Sandbox %s exists (read: %v) while %s waits for %s", name, err, held, holder)
 	}
-	r.observe("case=2 issue=%s sandbox=%s sent=%s held_lines=%d row_ran_no_sandbox=%s found=%v", held, name, stamp(sent), len(holdLines), stamp(gone.at), gone.fields["found"])
+	r.observe("case=2 issue=%s sandbox=%s sent=%s blocker=%s row_ran_no_sandbox=%s found=%v", held, name, stamp(sent), holder, stamp(gone.at), gone.fields["found"])
 
-	status, body := r.operatorPost(t, p0BoundOperatorRoute, api.OperatorP0BoundRequest{Unbounded: true, Reason: "c-kind-mark case 2: start the P0 root the bound holds"})
-	if status != http.StatusOK {
-		t.Fatalf("POST %s = %d %s, want 200", p0BoundOperatorRoute, status, body)
-	}
-	lifted := time.Now()
+	noBlockers := []string{}
+	r.board.block(held, noBlockers)
+	_, release, eventID := r.storeNextEvent(held, &ownP0, func(body map[string]any) {
+		body["blocked_by"] = noBlockers
+	}, "blocked_by")
+	released := r.publishStored(t, held, release, eventID)
 	added, ok := r.pods.await(t, 5*time.Minute, func(e liveEvent) bool { return e.Name == name && e.Type == string(watch.Added) })
 	if !ok {
-		t.Fatalf("no pod %s appeared within 5 minutes of the bound's lift", name)
+		t.Fatalf("no pod %s appeared within 5 minutes of removing its dependency", name)
 	}
-	r.observe("case=2 issue=%s pod=%s uid=%s bound_lifted=%s first_event=ADDED at=%s phase=%s label=%q counter=%s", held, name, added.UID, stamp(lifted), stamp(added.At),
+	r.observe("case=2 issue=%s pod=%s uid=%s dependency_removed=%s first_event=ADDED at=%s phase=%s label=%q counter=%s", held, name, added.UID, stamp(released), stamp(added.At),
 		added.Phase, added.Label, added.Seq)
 	// No other writer of the mark came between the row that found no Sandbox and the pod: no row of
 	// the record was queued, so the launch's own writes alone made the template the pod took.
@@ -1231,11 +1229,16 @@ func (r *markLive) measure(t *testing.T, which, what, key string, high bool, sen
 // priority: the board shows it todo with Legion's label, and Dispatch's issue.updated of that
 // move, at sequence 2, goes out on the stream; the daemon admits it and launches its architect. It
 // answers the moment the event went out.
-func (r *markLive) handOver(t *testing.T, key, parent string, priority liveDispatchPriority) time.Time {
+func (r *markLive) handOver(t *testing.T, key, parent string, priority liveDispatchPriority, blockers ...string) time.Time {
 	t.Helper()
 	r.board.place(key, "todo", parent, true)
 	r.board.prioritize(key, priority)
 	r.board.sequence(key, "U", 2)
+	changed := []string{"status", "labels"}
+	if len(blockers) != 0 {
+		r.board.block(key, blockers)
+		changed = append(changed, "blocked_by")
+	}
 	at := time.Now().UTC().Format(time.RFC3339Nano)
 	var parentKey any
 	ancestors := []string{}
@@ -1245,8 +1248,8 @@ func (r *markLive) handOver(t *testing.T, key, parent string, priority liveDispa
 	number, _ := strconv.Atoi(strings.TrimPrefix(key, r.cfg.Project+"-"))
 	issue := map[string]any{
 		"key": key, "title": key, "number": number, "project": r.cfg.Project, "parent": parentKey, "ancestors": ancestors,
-		"status": "todo", "changed": []string{"status", "labels"}, "rank": "U", "labels": liveDispatchLabels(true),
-		"claim": nil, "blocked_by": []string{}, "last_seq": 2, "resolved_repo": gatewayClassKindRepository.String(), "closed_at": nil,
+		"status": "todo", "changed": changed, "rank": "U", "labels": liveDispatchLabels(true),
+		"claim": nil, "blocked_by": append([]string{}, blockers...), "last_seq": 2, "resolved_repo": gatewayClassKindRepository.String(), "closed_at": nil,
 		"created_at": at, "updated_at": at,
 	}
 	maps.Copy(issue, priority.fields())
@@ -1377,7 +1380,10 @@ func priorityShown(priority liveDispatchPriority) string {
 // awaitAdmitted waits until the state shows key holding an admission slot.
 func (r *markLive) awaitAdmitted(t *testing.T, key string) {
 	t.Helper()
-	if !r.until(t, 2*time.Minute, func() bool { return holdsSlot(r.state(t), key) }) {
+	if !r.until(t, 2*time.Minute, func() bool {
+		state := r.state(t)
+		return slices.Contains(state.Admission.Active, key) && state.Issues[key].Slot != nil
+	}) {
 		t.Fatalf("%s holds no admission slot within 2 minutes of its hand-over", key)
 	}
 }
@@ -1484,28 +1490,6 @@ func (r *markLive) state(t *testing.T) api.State {
 		t.Fatalf("decode the state: %v", err)
 	}
 	return state
-}
-
-// operatorPost sends one operator request, under the operator's bearer.
-func (r *markLive) operatorPost(t *testing.T, path string, body any) (int, []byte) {
-	t.Helper()
-	encoded, err := json.Marshal(body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	request, err := http.NewRequestWithContext(r.ctx, http.MethodPost, r.base()+path, strings.NewReader(string(encoded)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	request.Header.Set("Authorization", "Bearer "+testOperatorToken)
-	request.Header.Set("Content-Type", "application/json")
-	response, err := (&http.Client{Timeout: 30 * time.Second}).Do(request)
-	if err != nil {
-		t.Fatalf("POST %s: %v", path, err)
-	}
-	defer response.Body.Close()
-	answer, _ := io.ReadAll(response.Body)
-	return response.StatusCode, answer
 }
 
 // until polls cond every half second for limit and answers whether it held.

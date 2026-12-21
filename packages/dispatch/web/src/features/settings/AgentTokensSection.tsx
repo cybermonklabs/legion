@@ -512,8 +512,8 @@ export function AgentTokensSection(): ReactNode {
             <code>--scope person,p0</code> and tick {SET_P0.label} when you approve it. For issue
             creation without acting as you on other routes, run it with{" "}
             <code>--scope issue-create</code>. A current holder can request{" "}
-            <code>--scope force-start</code> and tick {FORCE_START.label} for an independent capacity
-            override. It starts unticked. To ask for no scope, run it with{" "}
+            <code>--scope force-start</code> and tick {FORCE_START.label} for an independent
+            capacity override. It starts unticked. To ask for no scope, run it with{" "}
             <code>--scope none</code>.
           </p>
         </div>

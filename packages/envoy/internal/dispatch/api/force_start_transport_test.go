@@ -427,18 +427,41 @@ func TestForceStartDecisionIsOwnProjectDaemonOnlyAndWriteOnce(t *testing.T) {
 		firstRequest.Header.Set(contracts.IdempotencyKeyHeader, "daemon-decision")
 		first := rig.serve(firstRequest)
 		requireTaken(t, "own-project daemon decision", first, http.StatusOK)
+		decisionAndEvents := func(reply *httptest.ResponseRecorder) (map[string]json.RawMessage, []int64) {
+			t.Helper()
+			body := decodeBody[map[string]json.RawMessage](t, reply)
+			var receipt *model.WriteRecipients
+			if err := json.Unmarshal(body["write_recipients"], &receipt); err != nil || receipt == nil {
+				t.Fatalf("decision carried no write receipt: %s", reply.Body)
+			}
+			delete(body, "write_recipients")
+			return body, receipt.EventIDs
+		}
+		want, events := decisionAndEvents(first)
+		if len(events) != 1 {
+			t.Fatalf("first decision reports %d events, want one: %v", len(events), events)
+		}
 		for range 2 {
 			again := rig.send(t, "daemon-"+brokerTestProject, http.MethodPut, path, decision)
 			requireTaken(t, "same decision unchanged", again, http.StatusOK)
-			if again.Body.String() != first.Body.String() {
-				t.Fatalf("same decision changed: %s vs %s", again.Body.String(), first.Body.String())
+			got, appended := decisionAndEvents(again)
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("same decision changed: %s vs %s", again.Body, first.Body)
+			}
+			if len(appended) != 0 {
+				t.Fatalf("repeated publication reported new events: %v", appended)
 			}
 		}
 		keyed := rig.caller.presenting(t, http.MethodPut, path, "daemon-"+brokerTestProject, decision)
 		keyed.Header.Set(contracts.IdempotencyKeyHeader, "daemon-decision")
 		keyedReply := rig.serve(keyed)
-		if keyedReply.Code != http.StatusOK || !replayed(keyedReply) || keyedReply.Body.String() != first.Body.String() {
+		requireTaken(t, "keyed decision replay", keyedReply, http.StatusOK)
+		got, replayEvents := decisionAndEvents(keyedReply)
+		if !replayed(keyedReply) || !reflect.DeepEqual(got, want) {
 			t.Fatalf("keyed decision replay: %d %s", keyedReply.Code, keyedReply.Body.String())
+		}
+		if !slices.Equal(replayEvents, events) {
+			t.Fatalf("keyed replay lost the original event: got %v, want %v", replayEvents, events)
 		}
 		conflict := map[string]any{"state": "refused", "generation": 4, "code": "PAUSED", "message": "project pause prevents the run"}
 		requireRefused(t, rig.send(t, "daemon-"+brokerTestProject, http.MethodPut, path, conflict), http.StatusConflict, apicode.ForceStartDecisionConflict.Name())

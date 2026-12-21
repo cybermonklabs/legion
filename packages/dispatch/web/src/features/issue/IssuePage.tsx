@@ -18,6 +18,7 @@ import {
   useNavigationType,
 } from "react-router-dom";
 
+import { ApiError } from "../../api/client";
 import { issueCoverageQuery, issueQuery } from "../../api/queries";
 import type { Artifact, IssueDetails, IssuePriority } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";

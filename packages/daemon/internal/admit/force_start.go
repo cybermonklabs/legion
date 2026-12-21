@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // UseForceStart enables new decisions only when the daemon can publish them with
@@ -176,7 +175,7 @@ func (a *operation) applyForceStart(ctx context.Context, tx pgx.Tx, fact intake.
 		session = request.Actor.Act.Session
 	}
 	permit := record.RunPermit{Generation: target.Generation, GrantedAt: a.now().UTC(), Source: record.RunPermitForce, Owner: request.Actor.ID, Session: session}
-	err = store.Savepoint(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	err = pg.Savepoint(ctx, tx, func(ctx context.Context, tx pgx.Tx) error {
 		return a.engine.StartTargetFact(ctx, tx, fact.Issue, func(ctx context.Context, tx pgx.Tx) error {
 			started, err := a.promoteOne(ctx, tx, *selected, read.slots, read.issues, judged.rows, judged.judgedFacts, &permit)
 			if err != nil {

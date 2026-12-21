@@ -532,7 +532,10 @@
 //     changes a task whose work is on main except to close it; and HANDOFF_NO_PULL_REQUEST where T
 //     stands at implementing and its own pull request can change no more and does not hold
 //     r.Commit: closed without merging, or merged, into any branch, at another Head; the words give
-//     the reason and name the merged head, and the issue stays in implementing, as the completion
+//     the reason and, for a merge, name the merged head and the route that works: after a merge into
+//     another issue's branch, a pull request of the task's branch to its base; after a merge to main,
+//     the implementer tells its architect, which stops the task with stop_task and gives a plan version
+//     with a new task in its place; and the issue stays in implementing, as the completion
 //     route refuses it before the fact. A completion with no pull request known yet is taken and
 //     held (rule 17) until a pull request at the commit it reports moves T on.
 //     Then the inputs r attests, where current, Attests and T is at a step place; otherwise none, and

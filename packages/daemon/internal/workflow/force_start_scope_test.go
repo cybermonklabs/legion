@@ -23,9 +23,9 @@ func TestForceStartScopeDiscardsTentativeFactMemoryBeforeOuterSettlement(t *test
 	before := issueOf(t, pool, engine, root.Key)
 	refused := errors.New("the initial role is missing")
 	hook := false
-	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
 		outer := engine.OpenFact(ctx)
-		err := store.Savepoint(outer, func(ctx context.Context, tx pgx.Tx) error {
+		err := pg.Savepoint(outer, tx, func(ctx context.Context, tx pgx.Tx) error {
 			return engine.StartTargetFact(ctx, tx, root.Key, func(ctx context.Context, tx pgx.Tx) error {
 				changed := before
 				changed.Title = "tentative title"
@@ -99,9 +99,9 @@ func TestForceStartScopeStartsOnlyTheTargetAndLeavesHeldParentsAndWaiters(t *tes
 		return engine.store.MoveTask(t.Context(), tx, holder, stepPlace(1), record.TaskDone)
 	})
 	beforeParent, beforeWaiter := issueOf(t, pool, engine, parent), tasksOf(t, pool, engine, waiter)
-	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		outer := engine.OpenFact(ctx)
-		if err := store.Savepoint(outer, func(ctx context.Context, tx pgx.Tx) error {
+	verified := false
+	factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		return pg.Savepoint(ctx, tx, func(ctx context.Context, tx pgx.Tx) error {
 			return engine.StartTargetFact(ctx, tx, target, func(ctx context.Context, tx pgx.Tx) error {
 				issue, err := engine.store.Issue(ctx, tx, target)
 				if err != nil {
@@ -116,14 +116,13 @@ func TestForceStartScopeStartsOnlyTheTargetAndLeavesHeldParentsAndWaiters(t *tes
 				if !queued {
 					t.Fatal("the first task and its entry must be queued before the Force start decision")
 				}
+				verified = true
 				return nil
 			})
-		}); err != nil {
-			return err
-		}
-		return engine.SettleFact(outer, tx)
-	}); err != nil {
-		t.Fatal(err)
+		})
+	})
+	if !verified {
+		t.Fatal("Force start did not verify its queued task")
 	}
 	if starts := roleStartsOf(t, pool, target, claim.RoleImplementer); len(starts) != 1 || starts[0].OwedEffect == 0 {
 		t.Fatalf("target's first task starts = %+v, want one start owed by the workflow core", starts)

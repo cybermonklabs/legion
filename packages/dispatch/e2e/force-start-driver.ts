@@ -97,12 +97,19 @@ const CommandOrderSchema = z.object({
   as: z.string(),
   issue: z.string(),
 });
+const ProjectSurfaceSchema = z.object({
+  key: z.string(),
+  view: z.enum(["Board", "List"]),
+  filter: z.string(),
+  neighbor: z.string(),
+});
 const BrowserOrderSchema = z.object({
   op: z.literal("browser"),
   as: z.string(),
   issue: z.string(),
   visible: z.boolean(),
   newPage: z.boolean(),
+  project: ProjectSurfaceSchema.optional(),
   conversation: z.boolean().optional(),
   permission: z.enum(["absent-field", "failed-read"]).optional(),
   click: z.boolean().optional(),
@@ -115,7 +122,10 @@ const BeginBrowserOrderSchema = z.object({
   as: z.string(),
   issue: z.string(),
   newPage: z.boolean(),
+  project: ProjectSurfaceSchema.optional(),
   conversation: z.boolean().optional(),
+  click: z.boolean().optional(),
+  state: z.string().optional(),
 });
 const MintOrderSchema = z.object({
   op: z.literal("mint"),
@@ -548,6 +558,8 @@ async function command(order: CommandOrder) {
   await evidence(`${++serial}-${order.op}-${order.as}-${order.issue}.json`, answer);
   return answer;
 }
+class MissingProjectForceStart extends Error {}
+
 async function browserCase(
   order: BrowserOrder,
   refresh?: { ready: () => void; wait: Promise<void> }
@@ -567,6 +579,14 @@ async function browserCase(
   ]);
   if (order.newPage) await withIssuePage(context, c.owner);
   const trace: unknown[] = [];
+  const forcePosts: string[] = [];
+  const project = order.project;
+  if (project) {
+    context.on("request", (req) => {
+      const path = new URL(req.url()).pathname;
+      if (req.method() === "POST" && path.endsWith("/force-start-requests")) forcePosts.push(path);
+    });
+  }
   let failPermissionReads = false;
   let failedPermissionReads = 0;
   await context.route("**/auth/whoami", async (route) => {
@@ -599,7 +619,26 @@ async function browserCase(
       trace.push({ method: req.method(), path, status: response.status() });
   });
   const page = await context.newPage();
-  const prefix = `${++serial}-page-${order.as}-${order.issue}-${order.newPage ? "outline" : "classic"}${order.conversation ? "-conversation" : ""}`;
+  const surface = project?.view ?? (order.newPage ? "outline" : "classic");
+  const prefix = `${++serial}-page-${order.as}-${order.issue}-${surface}${order.conversation ? "-conversation" : ""}`;
+  const projectPath = project && `/projects/${project.key}/issues`;
+  const issues =
+    project?.view === "Board"
+      ? page.getByRole("region", { name: "Project board", exact: true })
+      : page.getByRole("table", { name: "Project issues table", exact: true });
+  const host = (key: string) =>
+    issues.locator(
+      project?.view === "Board" ? `[data-board-card="${key}"]` : `tr[data-issue-row="${key}"]`
+    );
+  const priority = (key: string) =>
+    host(key).getByRole("button", { name: `Priority of ${key} P0`, exact: true });
+  const actionName = `Force start ${order.issue}`;
+  const control = (project ? host(order.issue) : page).getByRole("button", {
+    name: actionName,
+    exact: true,
+  });
+  const postPath = `/api/v2/issues/${order.issue}/force-start-requests`;
+  let uiError: string | undefined;
   try {
     const readPermission = async (response: Response, visible: boolean) => {
       const body = object(await response.json());
@@ -612,7 +651,16 @@ async function browserCase(
       trace.push({ path: "/auth/whoami", login: body.login, force_start: body.force_start });
       await response.finished();
     };
-    const openDetails = async () => {
+    const openSurface = async () => {
+      if (project) {
+        failure = `${surface} preflight: view selection`;
+        const toggle = page.getByRole("button", { name: project.view, exact: true });
+        await toggle.click();
+        await expectPage(toggle).toHaveAttribute("aria-pressed", "true");
+        await expectPage(page).toHaveURL((url) => url.pathname === projectPath);
+        await expectPage(issues).toBeVisible();
+        return;
+      }
       if (order.newPage) {
         await expectPage(page.getByTestId("issue-column")).toBeVisible();
         await expectPage(page.locator("[data-issue-page]")).toHaveCount(1);
@@ -625,17 +673,56 @@ async function browserCase(
         await expectPage(page.locator("[data-issue-page]")).toHaveCount(0);
       }
     };
-    const control = page.getByRole("button", { name: `Force start ${order.issue}`, exact: true });
+    const shot = (suffix: string) =>
+      page.screenshot({ path: join(config.out, `${prefix}${suffix}.png`), fullPage: true });
+    const checkProjectRows = async () => {
+      if (!project) return;
+      await expectPage(host(order.issue), `${surface} target ${order.issue}`).toHaveCount(1);
+      await expectPage(priority(order.issue), `${surface} target has numeric P0`).toBeVisible();
+      await expectPage(priority(project.neighbor), `${surface} unrelated row has P0`).toBeVisible();
+    };
     const capture = async (suffix: string, visible: boolean) => {
       await page.setViewportSize({ width: 1440, height: 1000 });
-      if (visible) await expectPage(control).toBeVisible();
+      if (project) {
+        failure = `${surface} preflight: project and both numeric P0 controls`;
+        await checkProjectRows();
+        await priority(order.issue).scrollIntoViewIfNeeded();
+        if (visible && suffix === "") {
+          await evidence(`${prefix}-preflight.json`, {
+            path: projectPath,
+            view: project.view,
+            target: order.issue,
+            ordinary: project.neighbor,
+            priority: 0,
+          });
+          await shot("-preflight-desktop");
+        }
+        failure = `${surface}: scoped ${actionName} visibility`;
+        if (visible) {
+          try {
+            await expectPage(control, failure).toBeVisible();
+          } catch (cause) {
+            await checkProjectRows();
+            await expectPage(control).toHaveCount(0);
+            throw new MissingProjectForceStart(failure, { cause });
+          }
+          await expectPage(page.getByRole("button", { name: actionName, exact: true })).toHaveCount(
+            1
+          );
+        } else {
+          await expectPage(page.getByRole("button", { name: actionName, exact: true })).toHaveCount(
+            0
+          );
+        }
+      } else if (visible) await expectPage(control).toBeVisible();
       else await expectPage(control).toHaveCount(0);
       await page.screenshot({
         path: join(config.out, `${prefix}${suffix}-desktop.png`),
         fullPage: true,
       });
       await page.setViewportSize({ width: 390, height: 844 });
-      if (order.newPage)
+      if (project) await checkProjectRows();
+      else if (order.newPage)
         await expectPage(page.getByRole("dialog", { name: "Details", exact: true })).toBeVisible();
       if (visible) await expectPage(control).toBeVisible();
       else await expectPage(control).toHaveCount(0);
@@ -652,12 +739,16 @@ async function browserCase(
         response.status() === 200,
       { timeout: 60_000 }
     );
-    await page.goto(`/issues/${order.issue}${order.conversation ? "/conversation" : ""}`);
+    await page.goto(
+      project
+        ? `${projectPath}?q=${encodeURIComponent(project.filter)}`
+        : `/issues/${order.issue}${order.conversation ? "/conversation" : ""}`
+    );
     await readPermission(await initial, order.visible);
-    await openDetails();
+    await openSurface();
     failure = "browser scoped control visibility";
     await capture("", order.visible);
-    if (refresh !== undefined) {
+    if (refresh !== undefined && !order.click) {
       // The rig deletes this signed-in person's stored grant between these two orders.
       refresh.ready();
       await refresh.wait;
@@ -672,7 +763,7 @@ async function browserCase(
       );
       await page.reload();
       await readPermission(await refreshed, false);
-      await openDetails();
+      await openSurface();
       await capture("-revoked", false);
     }
     if (order.permission === "failed-read") {
@@ -697,28 +788,106 @@ async function browserCase(
       await expectPage.poll(() => failedPermissionReads).toBeGreaterThan(0);
       failure = "browser hides cached authority after failed permission refresh";
       await capture("-failed-read", false);
-      // AuthGate keeps the signed-in shell only while its earlier whoami data remains cached.
-      if (order.newPage) await expectPage(page.getByTestId("issue-column")).toBeVisible();
+      if (project) await checkProjectRows();
+      else if (order.newPage) await expectPage(page.getByTestId("issue-column")).toBeVisible();
       else await expectPage(issueDetailsButton(page)).toBeVisible();
     }
     let result: Record<string, unknown> = {},
       status: number | undefined;
     if (order.click) {
+      const selection =
+        project?.view === "List"
+          ? host(project.neighbor).getByRole("checkbox", {
+              name: `Select ${project.neighbor}`,
+              exact: true,
+            })
+          : undefined;
+      if (project) {
+        await page.setViewportSize({ width: 1440, height: 1000 });
+        await selection?.check();
+        if (selection) await expectPage(selection).toBeChecked();
+        await control.focus();
+      }
+      const originalHost = project ? await host(order.issue).elementHandle() : undefined;
       const answer = page
         .waitForResponse(
           (response) =>
-            response.request().method() === "POST" &&
-            new URL(response.url()).pathname ===
-              `/api/v2/issues/${order.issue}/force-start-requests`,
+            response.request().method() === "POST" && new URL(response.url()).pathname === postPath,
           { timeout: 90_000 }
         )
         .catch(() => null);
-      await control.click();
+      if (project) await control.press("Enter");
+      else await control.click();
       const response = await answer;
       if (response === null) throw new Error("Force start POST did not answer within 90s");
       status = response.status();
       result = object(await response.json());
-      if (order.state) {
+      if (project && refresh && order.state === "pending") {
+        const id = z.string().parse(result.request_id);
+        expect(result, "real project-surface POST").toMatchObject({
+          issue: order.issue,
+          state: "pending",
+        });
+        await evidence(`${prefix}-pending.json`, { status, body: publicValue(result) });
+        const displayed = page.getByRole("status").filter({ hasText: id });
+        const checkView = async () => {
+          expect(new URL(page.url()).pathname, "action stayed on the same project surface").toBe(
+            projectPath
+          );
+          await expectPage(
+            page.getByRole("button", { name: project.view, exact: true })
+          ).toHaveAttribute("aria-pressed", "true");
+          if (selection) await expectPage(selection).toBeChecked();
+        };
+        const recordUIError = async (stage: string, cause: unknown) => {
+          const hostDetached =
+            originalHost !== undefined && !(await originalHost.evaluate((el) => el.isConnected));
+          uiError = redact(`${surface} ${stage}; hostDetached=${hostDetached}\n${describe(cause)}`);
+          await evidence(`${prefix}-ui-error.json`, { stage, hostDetached, error: uiError });
+          await shot("-ui-error");
+        };
+        try {
+          await expectPage(displayed).toContainText("Pending. No outcome is known.");
+          await expectPage(displayed).toBeVisible();
+          await expectPage(control).toBeFocused();
+          await checkView();
+          await shot("-pending");
+        } catch (cause) {
+          await recordUIError("pending confirmation", cause);
+        }
+        // The test holds only publication, not admission; release it after the actual pending
+        // answer so the same page can recover the stored decision, even when the row moved.
+        refresh.ready();
+        await refresh.wait;
+        if (!uiError) {
+          try {
+            const check = page.getByRole("button", { name: "Check result", exact: true });
+            await expectPage(check).toBeVisible();
+            const recovery = page
+              .waitForResponse(
+                (response) =>
+                  response.request().method() === "GET" &&
+                  new URL(response.url()).pathname === `${postPath}/${id}`,
+                { timeout: 60_000 }
+              )
+              .catch(() => null);
+            await check.click();
+            const recovered = await recovery;
+            if (recovered === null) throw new Error("Check result did not read the saved request");
+            expect(recovered.status()).toBe(200);
+            const body = publicValue(await recovered.json());
+            await evidence(`${prefix}-recovered.json`, body);
+            expect(body).toMatchObject({
+              result: { request_id: id, issue: order.issue, state: "started" },
+            });
+            await expectPage(displayed).toContainText("Started.");
+            await expectPage(displayed).toBeVisible();
+            await checkView();
+          } catch (cause) {
+            await recordUIError("terminal confirmation", cause);
+          }
+        }
+      } else if (order.state) {
         failure = "browser displayed daemon result";
         expect(result.state, "browser real daemon result").toBe(order.state);
         const displayed = page
@@ -748,9 +917,14 @@ async function browserCase(
         fullPage: true,
       });
     }
+    if (project)
+      expect(
+        forcePosts,
+        `${surface} must issue only the scoped POST, and only when clicked`
+      ).toEqual(order.click ? [postPath] : []);
     if (order.click) await evidence(`${prefix}-result.json`, { status, body: publicValue(result) });
     await evidence(`${prefix}-http.json`, trace);
-    return { status, body: result };
+    return { status, body: result, stderr: uiError };
   } finally {
     await evidence(`${prefix}-http.json`, trace);
     await context.close();
@@ -808,7 +982,13 @@ async function act(order: Order): Promise<unknown> {
       );
       pending.set(order.name, result);
       void result.then(() => ready.resolve(), ready.reject);
-      await ready.promise;
+      try {
+        await ready.promise;
+      } catch (error) {
+        pending.delete(order.name);
+        browserRefreshes.delete(order.name);
+        throw error;
+      }
       return { begun: true };
     }
     case "begin": {
@@ -856,9 +1036,8 @@ async function start(): Promise<boolean> {
   process.stdout.write(`${JSON.stringify({ ready: true })}\n`);
   return true;
 }
-/** Answers each order until `close`. The first failure is answered with the assertion it reached
- *  (`error`) and the real error, then each error no order caught, with every credential withheld
- *  (`detail`), and ends the driver. */
+/** Keep the browser running after a proved missing project control so the other surface can
+ *  fail independently. Other failures still end the driver. */
 async function serve() {
   try {
     for await (const line of createInterface({ input: process.stdin, crlfDelay: Infinity })) {
@@ -878,6 +1057,7 @@ async function serve() {
       } catch (error) {
         const detail = [redact(describe(error)), ...stray].join("\ncaught by no order: ");
         process.stdout.write(`${JSON.stringify({ ok: false, error: failure, detail })}\n`);
+        if (error instanceof MissingProjectForceStart && stray.length === 0) continue;
         process.exitCode = 1;
         break;
       }

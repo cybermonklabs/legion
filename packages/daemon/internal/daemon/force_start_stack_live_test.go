@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -26,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
@@ -62,6 +64,7 @@ func TestForceStartRunningStack(t *testing.T) {
 	t.Run("NamedPrerequisites", func(t *testing.T) { defer r.useTest(t)(); r.prerequisiteCases(t, bootstrap) })
 	t.Run("CredentialAndSurfaceMatrix", func(t *testing.T) { defer r.useTest(t)(); r.surfaceCases(t) })
 	t.Run("DurableIntakeAndRecovery", func(t *testing.T) { defer r.useTest(t)(); r.transportCases(t) })
+	t.Run("ProjectIssueSurfaces", func(t *testing.T) { defer r.useTest(t)(); r.projectIssueSurfaces(t) })
 	r.drive(map[string]any{"op": "close"})
 }
 
@@ -508,33 +511,195 @@ func (r *forceStackRig) surfaceCases(t *testing.T) {
 			t.Run("browser-identity/"+state+"/"+surface, func(t *testing.T) {
 				defer r.useTest(t)()
 				key := r.eligible("browser identity " + state + " " + surface)
-				if state == "revoked" {
-					// This cookie names its own person, whose grant the rig changes in the store.
-					login := "revoked-" + surface + "@example.com"
-					r.drive(map[string]any{"op": "signin", "name": "revoked", "login": login})
-					tag, err := r.board.Exec(t.Context(), `insert into explicit_scope_grants (person, scope, granted_by) values ($1, 'force-start', 'fixture')`, login)
-					if err != nil || tag.RowsAffected() != 1 {
-						t.Fatalf("revoked browser grant setup: %v, rows %d", err, tag.RowsAffected())
-					}
-					r.drive(map[string]any{"op": "begin-browser", "name": "revoked", "as": "revoked", "issue": key, "newPage": surface != "browser", "conversation": surface == "conversation"})
-					tag, err = r.board.Exec(t.Context(), `delete from explicit_scope_grants where person = $1 and scope = 'force-start'`, login)
-					if err != nil || tag.RowsAffected() != 1 {
-						t.Fatalf("revoked browser grant deletion: %v, rows %d", err, tag.RowsAffected())
-					}
-					r.drive(map[string]any{"op": "end", "name": "revoked"})
-				} else {
-					r.drive(map[string]any{"op": "browser", "as": "owner", "issue": key, "visible": state == "failed-read", "permission": state, "newPage": surface != "browser", "conversation": surface == "conversation"})
-				}
-				var requests int
-				if err := r.board.QueryRow(t.Context(), `select count(*) from force_start_requests where issue_key = $1`, key).Scan(&requests); err != nil {
-					t.Fatal(err)
-				}
-				if requests != 0 {
-					t.Fatal("browser permission observation created a Force start request")
-				}
-				r.noStart(key)
+				r.browserPermission(t, state, surface, map[string]any{"issue": key, "newPage": surface != "browser", "conversation": surface == "conversation"})
 			})
 		}
+	}
+}
+
+func (r *forceStackRig) browserPermission(t *testing.T, state, surface string, order map[string]any) {
+	t.Helper()
+	if state == "revoked" {
+		// This cookie names its own person, whose stored grant changes between browser reads.
+		login := "revoked-" + strings.ToLower(surface) + "@example.com"
+		r.drive(map[string]any{"op": "signin", "name": "revoked", "login": login})
+		tag, err := r.board.Exec(t.Context(), `insert into explicit_scope_grants (person, scope, granted_by) values ($1, 'force-start', 'fixture')`, login)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("revoked browser grant setup: %v, rows %d", err, tag.RowsAffected())
+		}
+		order["op"], order["name"], order["as"] = "begin-browser", "revoked", "revoked"
+		r.drive(order)
+		tag, err = r.board.Exec(t.Context(), `delete from explicit_scope_grants where person = $1 and scope = 'force-start'`, login)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("revoked browser grant deletion: %v, rows %d", err, tag.RowsAffected())
+		}
+		r.drive(map[string]any{"op": "end", "name": "revoked"})
+	} else {
+		order["op"], order["as"], order["visible"] = "browser", "owner", state == "failed-read"
+		if state == "ungranted" {
+			order["as"] = "nonholder"
+		} else {
+			order["permission"] = state
+		}
+		r.drive(order)
+	}
+	key := order["issue"].(string)
+	if requests := r.projectForceRequestCount(key); requests != 0 {
+		t.Fatalf("browser permission observation created %d Force start requests", requests)
+	}
+	r.noStart(key)
+}
+
+func (r *forceStackRig) projectForceRequestCount(key string) int {
+	r.t.Helper()
+	var requests int
+	if err := r.board.QueryRow(r.t.Context(), `select count(*) from force_start_requests where issue_key = $1`, key).Scan(&requests); err != nil {
+		r.t.Fatal(err)
+	}
+	return requests
+}
+
+func (r *forceStackRig) projectIssueSurfaces(t *testing.T) {
+	for _, surface := range []string{"Board", "List"} {
+		t.Run(surface, func(t *testing.T) {
+			defer r.useTest(t)()
+			// The first scoped row adds a slot. Fill the next row's ceiling with the actual
+			// holders so each starts at the ceiling, not already above it.
+			holders := r.daemon.api.state().Admission.Active
+			ceiling := len(holders)
+			if ceiling == 0 {
+				t.Fatal("project browser proof has no running slot holder")
+			}
+			r.signals.blocked.Store(false)
+			samples := r.signals.samples.Load()
+			r.daemon.cfg.AdmissionCap = ceiling
+			r.daemon.restart()
+			filter := "force" + strings.ToLower(surface) + strings.ReplaceAll(uuid.NewString(), "-", "")
+			ordinary := r.broker.createIssue(rigP, filter+" ordinary", "")
+			target := r.broker.createIssue(rigP, filter+" target", "")
+			for _, key := range []string{ordinary, target} {
+				// The person-scoped P0 token can set priority but cannot authorize Force start.
+				answer := r.call("p0", http.MethodPatch, "/api/v1/issues/"+key, map[string]any{
+					"status": "todo", "labels_add": []string{"legion"}, "priority": 0,
+					"actor": map[string]string{"kind": "session", "id": "project-priority-proof"},
+				})
+				if answer.Status != http.StatusOK {
+					t.Fatalf("numeric P0 setup for %s: HTTP %d %s", key, answer.Status, answer.Body)
+				}
+			}
+			order := func() map[string]any {
+				return map[string]any{"issue": target, "newPage": false, "project": map[string]string{
+					"key": rigP, "view": surface, "filter": filter, "neighbor": ordinary,
+				}}
+			}
+			for _, permission := range []string{"ungranted", "absent-field", "revoked", "failed-read"} {
+				t.Run(permission, func(t *testing.T) {
+					defer r.useTest(t)()
+					r.browserPermission(t, permission, surface, order())
+				})
+			}
+			t.Run("starts", func(t *testing.T) {
+				defer r.useTest(t)()
+				boardRank := func() string {
+					var rank string
+					var priority int
+					if err := r.board.QueryRow(t.Context(), `select rank, priority from issues where key = $1`, target).Scan(&rank, &priority); err != nil {
+						t.Fatal(err)
+					}
+					if rank == "" || priority != 0 {
+						t.Fatalf("%s is not a ranked numeric P0: rank=%q priority=%d", target, rank, priority)
+					}
+					return rank
+				}
+				rank := boardRank()
+				before := testwait.Until(t, "both numeric P0 roots in the live ranked line at a full ceiling", func() (api.Admission, bool) {
+					line := r.daemon.api.state().Admission
+					if r.signals.samples.Load() <= samples || line.Rank == nil || line.Rank.ReadAt == nil {
+						return line, false
+					}
+					for _, key := range []string{ordinary, target} {
+						row := r.issue(key)
+						if row == nil || row.Priority != record.P0 || row.AdmissionPriority() != record.P0 {
+							return line, false
+						}
+						if row.RunPermit != nil || row.CarriesRun() {
+							t.Fatalf("ordinary numeric P0 %s started before the browser action at ceiling %d", key, ceiling)
+						}
+						if !slices.Contains(line.Rank.Order, key) || !slices.Contains(line.Waiting, key) {
+							return line, false
+						}
+						for _, blocked := range line.Blocked {
+							if blocked.Issue == key {
+								t.Fatalf("fixture %s is blocked by %v, not just the ceiling", key, blocked.BlockedBy)
+							}
+						}
+					}
+					return line, line.Cap == ceiling && len(line.Active) == ceiling
+				})
+				daemonBefore := r.issue(target)
+				if daemonBefore.Rank != rank {
+					t.Fatalf("daemon target rank %q does not match board rank %q", daemonBefore.Rank, rank)
+				}
+				r.noStart(ordinary)
+				r.noStart(target)
+				r.save("project-"+surface+"-before.json", map[string]any{
+					"admission": before, "signals_at_limit": false, "ordinary": ordinary, "target": target, "priority": 0, "board_rank": rank,
+				})
+
+				r.holdPublication.Store(true)
+				defer r.holdPublication.Store(false)
+				browser := order()
+				browser["op"], browser["name"], browser["as"] = "begin-browser", surface, "owner"
+				browser["click"], browser["state"] = true, "pending"
+				r.drive(browser)
+				id := r.requestID(target)
+				committed := r.decision(id).Result
+				if committed.State != "started" || committed.Issue != target || committed.RequestID != id {
+					t.Fatalf("daemon did not start exactly the clicked %s: %+v", target, committed)
+				}
+				path := forceStackPath(target) + "/" + id
+				unpublished := r.call("owner", http.MethodGet, path, nil)
+				var waiting dispatch.ForceStartRequestState
+				if unpublished.Status != http.StatusOK || json.Unmarshal(unpublished.Body, &waiting) != nil ||
+					waiting.Request.RequestID != id || waiting.Request.Issue != target || waiting.Result != nil {
+					t.Fatalf("held publication did not leave a readable pending request: HTTP %d %s", unpublished.Status, unpublished.Body)
+				}
+
+				r.holdPublication.Store(false)
+				testwait.Eventually(t, "public request status to report the actual committed outcome", func() bool {
+					answer := r.call("owner", http.MethodGet, path, nil)
+					var recovered dispatch.ForceStartRequestState
+					return answer.Status == http.StatusOK && json.Unmarshal(answer.Body, &recovered) == nil &&
+						recovered.Request.RequestID == id && recovered.Request.Issue == target &&
+						recovered.Result != nil && reflect.DeepEqual(*recovered.Result, committed)
+				})
+				answer := r.drive(map[string]any{"op": "end", "name": surface})
+				if pending := r.result(answer, "pending", ""); pending.RequestID != id || pending.Issue != target {
+					t.Fatal("browser's real pending response lost its issue or request identity")
+				}
+				r.firstPrompt(committed, r.actors["owner"], "cookie")
+				r.noStart(ordinary)
+				if r.projectForceRequestCount(ordinary) != 0 || r.projectForceRequestCount(target) != 1 {
+					t.Fatal("the browser write created a request for another issue or more than one for its target")
+				}
+				after := r.daemon.api.state().Admission
+				expected := append(slices.Clone(before.Active), target)
+				if !slices.Equal(slices.Sorted(slices.Values(after.Active)), slices.Sorted(slices.Values(expected))) {
+					t.Fatalf("only %s may take a slot: active before=%v after=%v", target, before.Active, after.Active)
+				}
+				daemonAfter := r.issue(target)
+				if boardRank() != rank || daemonAfter == nil || daemonAfter.Rank != rank ||
+					daemonAfter.Priority != daemonBefore.Priority || daemonAfter.Resolved != daemonBefore.Resolved {
+					t.Fatal("Force start changed the target's board rank or priority")
+				}
+				r.save("project-"+surface+"-after.json", map[string]any{
+					"admission": after, "board_rank": rank, "stable_result": committed, "browser_error": answer.Stderr,
+				})
+				if answer.Stderr != "" {
+					t.Errorf("scoped browser outcome not confirmed; daemon and stable status read both say started for %s: %s", id, answer.Stderr)
+				}
+			})
+		})
 	}
 }
 
@@ -553,7 +718,17 @@ func (r *forceStackRig) prerequisiteCases(t *testing.T, started string) {
 		PrimaryArtifactID string `json:"primary_artifact_id"`
 	}
 	r.broker.call("GET", "/api/v1/issues/"+started, true, nil, 200, &document)
-	architect := r.daemon.agents.role(started, string(claim.RoleArchitect))
+	architectToken := r.daemon.token(idleRigIssue{key: started, role: claim.RoleArchitect})
+	architect := testwait.Until(t, "the architect's current launch to register", func() (idleRigRole, bool) {
+		current := r.daemon.api.claim(architectToken)
+		if !idleRigWorking(current.State) {
+			return idleRigRole{}, false
+		}
+		registered := r.daemon.agents.role(started, string(claim.RoleArchitect))
+		return registered, registered.Generation == current.Generation &&
+			registered.Session == current.Session && registered.Secret != ""
+	})
+	t.Logf("using the registered architect %s generation %d, session %s", architectToken, architect.Generation, architect.Session)
 	grant := sessionGrants(t, r.daemon.api, architect.Session, architect.Secret, started)
 	if status, body := r.daemon.api.request("POST", "/legion/v1/gates/register",
 		api.GateRegisterRequest{GrantID: grant(), Issue: started, ArtifactID: document.PrimaryArtifactID, Version: 1}, false); status != 200 {
@@ -788,7 +963,7 @@ func (r *forceStackRig) transportCases(t *testing.T) {
 		}
 	}
 	r.rejectWriters(t, result)
-	r.fabricatedEvent(t, event)
+	t.Run("fabricated-event", func(t *testing.T) { defer r.useTest(t)(); r.fabricatedEvent(t, event) })
 	// A terminal record remains the same after workflow exit and a new generation.
 	before := r.decision(result.RequestID)
 	r.broker.call("PATCH", "/api/v1/issues/"+result.Issue, true, map[string]any{"status": "backlog", "labels_remove": []string{"legion"}}, 200, nil)
@@ -945,20 +1120,28 @@ func (r *forceStackRig) rejectWriters(t *testing.T, result dispatch.ForceStartRe
 
 func (r *forceStackRig) fabricatedEvent(t *testing.T, template forceStackEvent) {
 	t.Helper()
+	const eventNumber = 99_999_999
 	key := r.eligible("fabricated authorization target")
 	id := uuid.NewString()
+	path := fmt.Sprintf("/api/v1/issues/%s/events?ids=%d", key, eventNumber)
+	var stored []json.RawMessage
+	r.broker.call(http.MethodGet, path, true, nil, http.StatusOK, &stored)
+	if stored == nil || len(stored) != 0 {
+		t.Fatalf("Dispatch did not return an empty feed for the fabricated event: %s", stored)
+	}
 	var envelope map[string]json.RawMessage
 	if err := json.Unmarshal(template.data, &envelope); err != nil {
 		t.Fatal(err)
 	}
-	payload, _ := json.Marshal(map[string]any{"id": 99999999, "issue_key": key, "seq": 99999999, "notify": true, "type": "issue.force_start_requested", "actor": map[string]any{"kind": "user", "id": r.broker.broker.Operator, "proven": true}, "payload": map[string]any{"request_id": id, "scopes": []string{"force-start"}, "owner": r.broker.broker.Operator}})
+	payload, _ := json.Marshal(map[string]any{"id": eventNumber, "issue_key": key, "seq": eventNumber, "notify": true, "type": "issue.force_start_requested", "actor": map[string]any{"kind": "user", "id": r.broker.broker.Operator, "proven": true}, "payload": map[string]any{"request_id": id, "scopes": []string{"force-start"}, "owner": r.broker.broker.Operator}})
 	envelope["payload"], _ = json.Marshal(string(payload))
-	eventID := uuid.NewString()
+	eventID := intake.DispatchEventID(eventNumber)
 	envelope["event_id"], _ = json.Marshal(eventID)
 	envelope["dedupe_key"], _ = json.Marshal(eventID)
 	subject := "notifications.dispatch.issue." + key + ".issue.force_start_requested"
 	envelope["topic"], _ = json.Marshal(subject)
 	encoded, _ := json.Marshal(envelope)
+	mark := r.broker.proxy.count()
 	ack, err := r.js.Publish(t.Context(), subject, encoded)
 	if err != nil {
 		t.Fatal(err)
@@ -975,12 +1158,17 @@ func (r *forceStackRig) fabricatedEvent(t *testing.T, template forceStackEvent) 
 		info, err := c.Info(t.Context())
 		return err == nil && info.AckFloor.Stream >= ack.Sequence
 	})
+	if !slices.ContainsFunc(r.broker.proxy.since(mark), func(call proxyRecord) bool {
+		return call.Method == http.MethodGet && call.Route == path && call.Status == http.StatusOK
+	}) {
+		t.Fatalf("acknowledged %s without an observed successful Dispatch read of %s", eventID, path)
+	}
 	var applied bool
 	if err := r.daemon.pool.QueryRow(t.Context(), `select exists(select 1 from processed_events where source = 'dispatch' and event_id = $1)`, eventID).Scan(&applied); err != nil {
 		t.Fatal(err)
 	}
-	if !applied {
-		t.Fatal("fabricated event was malformed or dropped before the authorization decision")
+	if applied {
+		t.Fatal("the daemon recorded a fabricated Dispatch event as applied")
 	}
 	var decisions int
 	if err := r.daemon.pool.QueryRow(t.Context(), `select count(*) from force_start_decisions where request_id=$1`, id).Scan(&decisions); err != nil {

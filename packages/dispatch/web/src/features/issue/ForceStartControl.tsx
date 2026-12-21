@@ -1,4 +1,5 @@
-import { useMutation, useQuery } from "@tanstack/react-query";
+import type { ForceStartResponse } from "@legion/contracts/dispatch-api-v2";
+import { skipToken, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
 import { api, apiErrorMessage, forceStartRequest } from "../../api/client";
@@ -9,29 +10,83 @@ import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { pageHeaderControl } from "../../theme/classes";
 import { endedWithoutVerdict } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
+import { badgeReachHandlers } from "./badge-select";
 
 /** Observe AuthGate's cookie-authority answer without starting another read.
  *  A failed refresh can retain cached authority, so only a successful answer grants visibility. */
 export function ForceStartControl({ issueKey }: { issueKey: string }): ReactNode {
   const signedIn = useQuery({ ...whoAmIQuery(), enabled: false });
   if (!signedIn.isSuccess || signedIn.data.force_start !== true) return null;
-  return <ForceStartAction issueKey={issueKey} key={issueKey} />;
+  const { login } = signedIn.data;
+  return <ForceStartAction issueKey={issueKey} key={`${login}:${issueKey}`} login={login} />;
 }
 
-function ForceStartAction({ issueKey }: { issueKey: string }): ReactNode {
+type PendingStart = Extract<ForceStartResponse, { state: "pending" }>;
+type OpenStart =
+  | { readonly action: "requesting"; readonly outcome?: undefined }
+  | { readonly action?: "checking"; readonly outcome: PendingStart };
+type OpenStarts = ReadonlyMap<string, OpenStart>;
+
+function ForceStartAction({ issueKey, login }: { issueKey: string; login: string }): ReactNode {
+  const client = useQueryClient();
+  const openKey = ["force-start-open", login] as const;
+  const resultKey = ["force-start-result", login, issueKey] as const;
+  // A List row can be offscreen longer than the lifetime of its inactive query.
+  const { data: open } = useQuery({
+    queryKey: openKey,
+    queryFn: skipToken,
+    gcTime: Infinity,
+    select: (starts: OpenStarts) => starts.get(issueKey),
+  });
+  const { data: settled } = useQuery<ForceStartResponse | null>({
+    queryKey: resultKey,
+    queryFn: skipToken,
+  });
+  const outcome = open?.outcome ?? settled;
+  const setOpen = (state?: OpenStart) => {
+    client.setQueryData<OpenStarts>(openKey, (current) => {
+      if (state === undefined && !current?.has(issueKey)) return current;
+      const next = new Map(current);
+      if (state === undefined) next.delete(issueKey);
+      else next.set(issueKey, state);
+      return next;
+    });
+  };
   const press = useSubmitGuard();
   const create = useKeyedWrite({
     inline: true,
     label: () => `Force start ${issueKey}`,
+    onMutate: () => {
+      client.setQueryData<ForceStartResponse | null>(resultKey, null);
+      setOpen({ action: "requesting" });
+    },
+    onSettled: (answer) => {
+      if (answer?.state === "pending") {
+        setOpen({ outcome: answer });
+      } else {
+        client.setQueryData<ForceStartResponse | null>(resultKey, answer ?? null);
+        setOpen();
+      }
+    },
     request: () => forceStartRequest(issueKey),
     target: () => `force-start:${issueKey}`,
   });
   const recovery = useMutation({
     mutationFn: (request: string) => api.forceStartRequestState(issueKey, request),
     networkMode: "always",
+    onMutate: () => {
+      if (open?.outcome !== undefined) setOpen({ action: "checking", outcome: open.outcome });
+    },
+    onSettled: (data) => {
+      if (data?.result != null) {
+        client.setQueryData<ForceStartResponse | null>(resultKey, data.result);
+        setOpen();
+      } else if (open?.outcome !== undefined) {
+        setOpen({ outcome: open.outcome });
+      }
+    },
   });
-  const outcome = recovery.data?.result ?? create.data;
-  const busy = create.isPending || recovery.isPending;
+  const busy = open?.action !== undefined || create.isPending || recovery.isPending;
   const start = () => {
     if (busy) return;
     press.guard(() => {
@@ -40,14 +95,14 @@ function ForceStartAction({ issueKey }: { issueKey: string }): ReactNode {
     });
   };
   return (
-    <div className="flex min-w-0 flex-wrap items-center gap-2">
+    <div className="flex min-w-0 flex-wrap items-center gap-2" {...badgeReachHandlers()}>
       <button
         aria-label={`Force start ${issueKey}`}
         className={pageHeaderControl}
         {...heldPress(busy || outcome?.state === "started" || outcome?.state === "pending", start)}
         type="button"
       >
-        {create.isPending ? "Requesting start…" : "Force start"}
+        {open?.action === "requesting" ? "Requesting start…" : "Force start"}
       </button>
       {outcome == null ? null : (
         <span className="break-words text-sm" role="status">
@@ -63,7 +118,7 @@ function ForceStartAction({ issueKey }: { issueKey: string }): ReactNode {
           {...heldPress(busy, () => recovery.mutate(outcome.request_id))}
           type="button"
         >
-          {recovery.isPending ? "Checking…" : "Check result"}
+          {open?.action === "checking" ? "Checking…" : "Check result"}
         </button>
       ) : null}
       {create.isError ? (
