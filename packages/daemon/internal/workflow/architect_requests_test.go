@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // subTreeTarget is LEGION-211 of the tree LEGION-208, beneath LEGION-209, whose architect is a
@@ -295,10 +296,11 @@ func TestAnArchitectsRequestOnAHeldPlanIsJudgedOnTheRecordBeforeTheHold(t *testi
 // close of generation 1 answers CLOSE_STALE_GENERATION, unspent with nothing changed and none of the
 // hold's words, where a generation of 0 is a request of an issue its route read unrecorded, which
 // requestRefusal does not judge stale. The control, its architect's close of the generation the
-// root stands at, answers 409 PLAN_SINKS_HELD, before the open pull request #42 of the held root
-// could answer CLOSE_AFTER_PHASE_STARTED. The close has no lost-owner window: an adoption that
-// moves a root moves the root architect's own issue into the adopting tree with it, and an
-// architect of any issue of a tree is an architect of that tree (record.ArchitectOfTree).
+// root stands at, answers 409 PLAN_SINKS_HELD, where the route's judgement without the hold went
+// on to read the held root's branches, which this test's close carries none of, and answered
+// CLOSE_BRANCHES_UNREAD. The close has no lost-owner window: an adoption that moves a root moves
+// the root architect's own issue into the adopting tree with it, and the architect of an issue is
+// an architect of its tree and owns that issue (record.ArchitectOfTree, record.ArchitectAbove).
 func TestACloseOfAHeldRootIsJudgedOnTheRecordBeforeTheHold(t *testing.T) {
 	t.Parallel()
 	for _, stale := range []bool{false, true} {
@@ -361,13 +363,14 @@ func seedSecondSink(t *testing.T, pool *pgxpool.Pool, key string, generation uin
 }
 
 // judgedReadOnly runs judge, a route's judgement before it writes, in a read-only transaction of
-// one snapshot, as the route does (api's readAndJudge, refusedBeforeRead).
+// one snapshot with a commit scope, as the route does (api's readAndJudge, refusedBeforeRead):
+// the hold's refusal logs its line on that scope's commit.
 func judgedReadOnly(t *testing.T, pool *pgxpool.Pool, judge func(ctx context.Context, tx pgx.Tx) (*intake.Refusal, error)) *intake.Refusal {
 	t.Helper()
 	var refusal *intake.Refusal
-	if err := pgx.BeginTxFunc(t.Context(), pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(tx pgx.Tx) error {
+	if err := store.TransactWith(t.Context(), pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		refusal, err = judge(t.Context(), tx)
+		refusal, err = judge(ctx, tx)
 		return err
 	}); err != nil {
 		t.Fatalf("judge read-only: %v", err)
