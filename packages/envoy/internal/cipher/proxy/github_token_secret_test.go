@@ -421,7 +421,7 @@ func TestReadOnlyTokenServesAGraphQLQueryAndRefusesAMutation(t *testing.T) {
 //     by a path naming forks or generate in any letter case, which the broker folds.
 //
 // Nothing of a refused write reaches GitHub but the lookups. A read GitHub answers 200 with no
-// data (its GraphQL budget spent) is refused 502, a read not answered. The named reverts:
+// data (its GraphQL budget spent) is answered 502, a read not answered. The named reverts:
 // proxy-token-secret-update-branch-head-unchecked, proxy-token-secret-rest-update-branch-unchecked,
 // proxy-token-secret-rest-update-branch-number-unread, proxy-token-secret-input-ids-unread,
 // proxy-token-secret-legacy-ids-strict, proxy-token-secret-sub-issue-unchecked,
@@ -498,10 +498,21 @@ func TestAStoredTokensWriteLandsInsideItsServes(t *testing.T) {
 	}
 	// A read GitHub answers 200 with no data, as it answers a token whose GraphQL budget is spent,
 	// says nothing of where the write lands: a REST branch update, whose read asks about no node
-	// id, is refused 502 as a read not answered, not 403 as a pull request GitHub does not show.
+	// id, is answered 502 as a read not answered, not 403 as a pull request GitHub does not show.
+	// As every 502 of the chooser's, it is no refusal of the call (no refusal line), and the stand
+	// sees the lookup alone.
 	whole.stand.SpendGraphQL()
-	calls, seen := len(whole.logs.calls()), len(whole.standCalls(0))
+	refusals, seen := len(whole.logs.refusals()), len(whole.standCalls(0))
 	answer, body := whole.call(http.MethodPut, "/repos/upstream/u/pulls/1/update-branch", `{}`, whole.holder(routedPublic, ""))
-	checkRefused(t, whole.rig, "a REST branch update whose read GitHub answered with no data", answer, body, http.StatusBadGateway, codeUpstream, "could not be read")
-	checkNothingSent(t, whole, "a REST branch update whose read GitHub answered with no data", calls, seen)
+	if answer.StatusCode != http.StatusBadGateway || !strings.Contains(body, "could not be read") {
+		t.Errorf("a REST branch update whose read GitHub answered with no data: answered %d %q; want 502 saying GitHub's answer could not be read", answer.StatusCode, body)
+	}
+	if got := len(whole.logs.refusals()); got != refusals {
+		t.Errorf("a REST branch update whose read GitHub answered with no data: the proxy wrote %d refusal lines, %d before it; want none: GitHub not answering is no refusal of the call", got, refusals)
+	}
+	for _, call := range whole.standCalls(seen) {
+		if !isLookup(call) {
+			t.Errorf("a REST branch update whose read GitHub answered with no data: the stand saw %+v; want the lookup alone", call)
+		}
+	}
 }
