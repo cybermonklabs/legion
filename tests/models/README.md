@@ -228,6 +228,9 @@ A family records `NORESULT` if the generator fails, the shard file is missing, t
 Validation does not require the shard file.
 The result row and summary include the family name, shard and verdict.
 
+`ci.yaml`'s `formal-models-deep` job is the CI home of the `deep` stage and its families: it runs every model at `deep`, with `MODELS_JAVA=1` where a leg runs TLC and the workflow run's number as `--run-number`, daily on main and on `gh workflow run ci.yaml --ref <ref> -f job=formal-models-deep`, where `-f formal-models-models='<id> <id>'` names models.
+Its legs are the `select --depth deep --lists` matrix (see [Select models](#select-models)).
+
 ### Planted faults
 
 Except for a Quint property's fault at a depth with a fault module (below), the runner applies each fault patch with `-p1` in a separate scratch tree.
@@ -340,6 +343,17 @@ Without filters, `select` includes every model. Use `--all` for the same selecti
 Repeat `--stage` or `--property` to filter as with `run`; `--stage` keeps each leg that runs a named stage.
 Unknown names exit `2`. No matching models print `[]` and exit `0`.
 
+`select --depth deep --lists` prints the matrix of `ci.yaml`'s `formal-models-deep` job instead: one JSON array, never empty, of legs with `id`, `model`, `leg`, `route`, `jobs`, `java`, `lean`, `properties` and `reason`.
+`properties` lists each check the leg decides at `deep`: `name`, the property, and `check`, the check's id in `.dispatch/spec/models.yaml`.
+That id is the model, `deep` and the property in kebab case; a word that a spec id reads as a position, digits alone or one letter and digits, has each digit written as its name, so `airlock`'s `T1` is `airlock-deep-t-one`.
+`--runner-memory-gib`, `--runner-cpus` and `--runner-minutes` give the runner the legs landed on, all three or none, and only with `--lists`.
+`route` is one of these:
+
+- `runner`: the leg runs with `--jobs` set to `jobs`, the fit rule's figure on `HostedRunner`, which `validate` checks, and the runner the flags give fits it there. Without the flags, `HostedRunner`'s reading decides alone. `reason` gives the fit rule's worst case: the minutes and the GiB of heaps at that `--jobs`.
+- `unfit`: the leg fits `HostedRunner` but not the runner the flags give at that `--jobs`, or fits `HostedRunner` at none. `reason` names the runner's figures, `HostedRunner`'s and the term that breaks. The leg fails, and never moves to another `--jobs` or to a build Job.
+- `job`: the leg needs PostgreSQL or Bun, which the deep job does not install. The leg fails, and `reason` names its `models job` command (see [Build Jobs](#build-jobs)).
+- `none`: the one leg of a selection with no leg, since GitHub fails a matrix with no row. Its `properties` lists every check at `deep` of every model.
+
 #### Select by change
 
 `select` and `run` both accept `--changed-since <rev>` to compare the named commit with `HEAD`, not with uncommitted changes.
@@ -435,8 +449,9 @@ go -C packages/envoy test -count=1 -v ./modelreplay/fixturelock
 ### Build Jobs
 
 Run the exhaustive stage in CI or in an approved Kubernetes build namespace.
-For models with input families at `deep`, the `formal-models` job of `.github/workflows/ci-results.yaml` runs the families with `MODELS_JAVA=1` at the depth `deep`: its daily schedule on main runs each model a check of `.dispatch/spec` names.
-The `job` command refuses those models at `deep`.
+`ci.yaml`'s `formal-models-deep` job runs the `deep` stage of every model, its families included, with `MODELS_JAVA=1` (see [Deep input families](#deep-input-families)).
+The `job` command refuses models with families at `deep`.
+A deep leg that needs PostgreSQL or Bun, which that job does not install, fails the run with `route: job`, and its `reason` names the `models job` command for its exhaustive stage where `job` runs one: no workflow holds a build-namespace credential, so a person submits the Job.
 For other exhaustive runs, `job` prints a Job manifest without contacting Kubernetes.
 Use the digest-pinned Debian image shown by `job --help` or in the `NOTRUN` line:
 

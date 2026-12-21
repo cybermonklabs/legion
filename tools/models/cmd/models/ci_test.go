@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,7 +12,11 @@ import (
 	"strings"
 	"testing"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/sjawhar/legion/tools/models/internal/buildjob"
+	"github.com/sjawhar/legion/tools/models/internal/manifest"
+	"github.com/sjawhar/legion/tools/models/internal/selection"
 )
 
 const matrixLean = `{"id":"lean","kind":"lean","dir":"model","code":[],"owner":"DEMO-1","protocol":"A proof.",
@@ -168,11 +174,186 @@ func TestJobRefusesDeepFamiliesWithOrWithoutAnExhaustiveProfile(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			root := ciRepo(t, tc.catalog)
 			args := []string{"job", "lock", "--stage", "exhaustive", "--image", buildjob.Image, "--commit", sha, "--depth"}
-			command(t, root, append(slices.Clone(args), "deep"), 2, "", "job: families run in ci-results.yaml's formal-models job at the depth deep (its daily schedule on main, for each model a check of .dispatch/spec names)\n")
+			command(t, root, append(slices.Clone(args), "deep"), 2, "", "job: families run in ci.yaml's formal-models-deep job (daily on main, and gh workflow run ci.yaml -f job=formal-models-deep), at the depth deep\n")
 			var stdout, stderr bytes.Buffer
 			if code := execute(root, append(args, "ci"), &stdout, &stderr); code != 0 || stderr.Len() != 0 || !json.Valid(stdout.Bytes()) {
 				t.Fatalf("ci = (%d, %q, %q)", code, &stdout, &stderr)
 			}
 		})
+	}
+}
+
+// The runner flags describe the machine a deep leg landed on, so they come together, and only
+// with --lists at deep, where they route each leg; each refusal comes before the catalog loads.
+func TestSelectRouteFlagsTogether(t *testing.T) {
+	runner := []string{"--runner-memory-gib", "15", "--runner-cpus", "4", "--runner-minutes", "360"}
+	deep := []string{"select", "--depth", "deep", "--lists"}
+	together := "select: give --runner-memory-gib, --runner-cpus and --runner-minutes together, or none\n"
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{append(slices.Clone(deep), runner[:2]...), together},
+		{append(slices.Clone(deep), runner[2:]...), together},
+		{[]string{"select", "--depth", "ci", "--lists"}, "select: --lists needs --depth deep\n"},
+		{append([]string{"select", "--depth", "ci"}, runner...), "select: the runner flags need --lists, at --depth deep\n"},
+		{append([]string{"select", "--depth", "deep"}, runner...), "select: the runner flags need --lists, at --depth deep\n"},
+		{append(slices.Clone(deep), "--runner-memory-gib", "0", "--runner-cpus", "4", "--runner-minutes", "360"), "select: --runner-memory-gib, --runner-cpus and --runner-minutes must be positive\n"},
+	} {
+		command(t, t.TempDir(), tc.args, 2, "", tc.want)
+	}
+	root := ciRepo(t, ciCatalog())
+	reason := "needs PostgreSQL, which this job does not install, and no workflow holds a build-namespace credential; " +
+		"models job runs no stage of it, since it runs only the exhaustive stage of a Quint model whose deep depth runs no family"
+	leg := `[{"id":"lean","model":"lean","leg":"","route":"job","jobs":0,"java":false,"lean":true,` +
+		`"properties":[{"name":"verified","check":"lean-deep-verified"},{"name":"agrees","check":"lean-deep-agrees"}],"reason":"` + reason + `"}]` + "\n"
+	command(t, root, append(slices.Clone(deep), "--model", "lean"), 0, leg, "")
+	command(t, root, append(append(slices.Clone(deep), runner...), "--model", "lean"), 0, leg, "")
+}
+
+// repositoryFile reads a file of the checkout from this package's directory, where go test starts
+// the test, and where Bazel does in the runfiles that the test's data holds.
+func repositoryFile(t *testing.T, name string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("..", "..", "..", "..", filepath.FromSlash(name)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+// specNode is one document of a Dispatch spec file, as far as this test reads it.
+type specNode struct {
+	Type           string   `yaml:"type"`
+	ID             string   `yaml:"id"`
+	Kind           string   `yaml:"kind"`
+	Text           []string `yaml:"text"`
+	Serves         string   `yaml:"serves"`
+	Subject        string   `yaml:"subject"`
+	Procedure      string   `yaml:"procedure"`
+	TimeLimit      string   `yaml:"time_limit"`
+	Claim          string   `yaml:"claim"`
+	ProcedureText  []string `yaml:"procedure_text"`
+	FailingExample []string `yaml:"failing_example"`
+	Test           *struct {
+		Runner   string `yaml:"runner"`
+		Selector string `yaml:"selector"`
+		Job      string `yaml:"job"`
+	} `yaml:"test"`
+}
+
+// Each property a model's deep stage decides has one check in .dispatch/spec/models.yaml, which
+// the deep job's legs report to; a check the manifest does not back is named too, and so is a
+// failing example that does not name a planted fault of its property.
+func TestDeepSpecChecksMatchManifest(t *testing.T) {
+	const requirement = "formal-models-deep-checks-pass"
+	var raw struct {
+		Models []json.RawMessage `json:"models"`
+	}
+	if err := json.Unmarshal(repositoryFile(t, manifest.Path), &raw); err != nil {
+		t.Fatal(err)
+	}
+	type wanted struct{ selector, model, property string }
+	want := map[string]wanted{}
+	planted := map[string][]string{}
+	for _, entry := range raw.Models {
+		m, err := manifest.ModelOf(entry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range selection.DeepChecks([]manifest.Model{m}) {
+			want[c.Check] = wanted{m.ID + " " + c.Name, m.ID, c.Name}
+			for _, f := range m.Faults {
+				if f.Violates == c.Name {
+					planted[c.Check] = append(planted[c.Check], f.Name)
+				}
+			}
+		}
+	}
+	if len(want) == 0 {
+		t.Fatal("the manifest gives no deep property: the test would compare nothing")
+	}
+	decoder := yaml.NewDecoder(bytes.NewReader(repositoryFile(t, ".dispatch/spec/models.yaml")))
+	var requirements []string
+	seen := map[string]bool{}
+	for {
+		var node specNode
+		if err := decoder.Decode(&node); err != nil {
+			if !errors.Is(err, io.EOF) {
+				t.Fatal(err)
+			}
+			break
+		}
+		switch node.Type {
+		case "requirement":
+			requirements = append(requirements, node.ID)
+		case "check":
+			w, ok := want[node.ID]
+			if !ok || seen[node.ID] {
+				t.Errorf("check %s: no deep property of the manifest, or a second check of one", node.ID)
+				continue
+			}
+			seen[node.ID] = true
+			if node.Serves != requirement || node.Subject != "code" || node.Procedure != "program" || node.TimeLimit != "48h0m0s" ||
+				node.Test == nil || node.Test.Runner != "models" || node.Test.Selector != w.selector || node.Test.Job != "formal-models-deep / formal-models-deep" {
+				t.Errorf("check %s: %+v, want it to serve %s, a program over code, models selector %q, job %q and a 48h0m0s limit",
+					node.ID, node, requirement, w.selector, "formal-models-deep / formal-models-deep")
+			}
+			if node.Claim == "" || len(node.ProcedureText) == 0 || len(node.FailingExample) == 0 {
+				t.Errorf("check %s: no claim, procedure or failing example", node.ID)
+			}
+			for _, fault := range planted[node.ID] {
+				if !strings.Contains(strings.Join(node.FailingExample, "\n"), fault) {
+					t.Errorf("check %s: the failing example does not name the planted fault %s", node.ID, fault)
+				}
+			}
+		default:
+			t.Errorf("a %s node %s: the file holds the deep requirement and its checks", node.Type, node.ID)
+		}
+	}
+	if !slices.Equal(requirements, []string{requirement}) {
+		t.Errorf("requirements %v, want %s alone", requirements, requirement)
+	}
+	for id, w := range want {
+		if !seen[id] {
+			t.Errorf("no check %s for %s's deep property %s", id, w.model, w.property)
+		}
+	}
+}
+
+// The route a deep family's refusal names is a job of ci.yaml that calls the deep workflow, which a
+// dispatch naming it starts.
+func TestFamilyRouteNamesTheJob(t *testing.T) {
+	var ci struct {
+		On struct {
+			Dispatch struct {
+				Inputs map[string]struct {
+					Description string `yaml:"description"`
+				} `yaml:"inputs"`
+			} `yaml:"workflow_dispatch"`
+		} `yaml:"on"`
+		Jobs map[string]struct {
+			Uses string            `yaml:"uses"`
+			With map[string]string `yaml:"with"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal(repositoryFile(t, ".github/workflows/ci.yaml"), &ci); err != nil {
+		t.Fatal(err)
+	}
+	const name = "formal-models-deep"
+	job, ok := ci.Jobs[name]
+	if !ok || job.Uses != "./.github/workflows/ci-job-models.yaml" || job.With["job"] != name {
+		t.Fatalf("ci.yaml's job %s = %+v (present %t), want a call of ci-job-models.yaml with job %s", name, job, ok, name)
+	}
+	if !strings.Contains(ci.On.Dispatch.Inputs["job"].Description, name) {
+		t.Errorf("the job input's description %q does not name %s", ci.On.Dispatch.Inputs["job"].Description, name)
+	}
+	if _, ok := ci.On.Dispatch.Inputs["formal-models-models"]; !ok {
+		t.Error("ci.yaml's dispatch has no formal-models-models input")
+	}
+	for _, part := range []string{"ci.yaml's " + name + " job", "gh workflow run ci.yaml -f job=" + name, "at the depth deep"} {
+		if !strings.Contains(selection.FamilyCIRoute, part) {
+			t.Errorf("FamilyCIRoute %q does not name %q", selection.FamilyCIRoute, part)
+		}
 	}
 }
