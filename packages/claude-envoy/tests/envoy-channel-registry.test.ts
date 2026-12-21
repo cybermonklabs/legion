@@ -2,6 +2,7 @@ import { afterEach, expect, jest, spyOn, test } from "bun:test"
 import {
   BUS_UNANSWERED_PREFIX,
   canonicalTopic,
+  LISTENER_CALL_TIMEOUT_MS,
   legacyDispatchIssueSubject,
   uncapturedTopicWarning,
 } from "@legion/contracts"
@@ -102,6 +103,25 @@ test("a shared owner handoff retains the listener route until the thread unloads
   } finally {
     await owner.shutdown()
   }
+})
+
+test("the shutdown DELETE is one attempt of the listener's timeout, the call's last, so a trade still unanswered cannot hold it past the pane's kill grace", async () => {
+  // With two attempts, a trade still unanswered at stop holds the first back to its 4 s share and
+  // the DELETE leaves at about 8 s, after the 5 s between SIGTERM and SIGKILL. One attempt goes
+  // without the credential at its share's end instead.
+  const deletes: (number | undefined)[] = []
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity("ses_claude", "/tmp"), scratchState(), {
+      connection: new FakeNats(),
+      client: recordingClient([], {
+        unregisterSession: async ({ timeoutMs }) => {
+          deletes.push(timeoutMs)
+        },
+      }),
+    }),
+  )
+  await session.shutdown(async () => false)
+  expect(deletes).toEqual([LISTENER_CALL_TIMEOUT_MS])
 })
 
 test("drops local topics named by a human Dispatch subscription removal", async () => {

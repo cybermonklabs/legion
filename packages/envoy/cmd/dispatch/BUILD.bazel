@@ -243,8 +243,8 @@ go_library(
         "//packages/envoy/pgdsn",
         "//packages/envoy/poolguard",
         "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
-        "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_pmezard_go_difflib//difflib",
     ],
@@ -544,6 +544,7 @@ go_test(
         "//packages/envoy/testpool",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgproto3",
@@ -750,10 +751,8 @@ harness_test(
 # Their 1,800 s deadline covers the preparation (a build of a release takes about two minutes on
 # a miss) and the run. release-comparison: the release route's population (a two-builds-previous
 # dispatch runs these with the previous build that dispatch names, TWO_BUILDS_PREVIOUS); the
-# same-build scenario is not in it, since it ran only on a merge group or the schedule.
-# merge-group-placement: the four are the work the two dispatch-two-builds jobs ran, in the merge
-# group and never on a pull request, before the graph chose CI's work, and they keep that placement,
-# which is no hold: a pull request leaves them out, and every other run that reaches them runs them.
+# same-build scenario is not in it, since it takes this tree's own build as the previous build
+# (below), not the one the dispatch names.
 # keep
 go_tagged_inner(
     name = "dispatch_twobuild_inner",
@@ -788,7 +787,6 @@ dispatch_build_test(
     inner = ":dispatch_twobuild_inner",
     tag = "twobuild",
     tags = [
-        "merge-group-placement",
         "no-sandbox",
         "release-comparison",
         "requires-network",
@@ -808,7 +806,6 @@ dispatch_build_test(
     env_inherit = ["GITHUB_SHA"],
     inner = ":dispatch_twobuild_inner",
     tags = [
-        "merge-group-placement",
         "no-sandbox",
         "release-comparison",
         "requires-network",
@@ -828,7 +825,6 @@ dispatch_build_test(
     deadline = 1800,
     inner = ":dispatch_basebuild_inner",
     tags = [
-        "merge-group-placement",
         "no-sandbox",
         "release-comparison",
         "requires-network",
@@ -852,7 +848,6 @@ dispatch_build_test(
     inner = ":dispatch_twobuild_inner",
     tag = "twobuild",
     tags = [
-        "merge-group-placement",
         "no-sandbox",
         "requires-network",
         "x86_64",

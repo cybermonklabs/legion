@@ -335,8 +335,6 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 
 ## [nats-callout-sessions.sh](docs/nats-callout-sessions.md)
 
-## [Forward-only scored runs](docs/forward-only-scored-runs.md)
-
 ## [forward-count-control.sh](docs/forward-count-control.md)
 
 ## [forward-count.sh](docs/forward-count.md)

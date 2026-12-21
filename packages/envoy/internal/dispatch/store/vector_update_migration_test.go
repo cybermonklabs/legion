@@ -2,13 +2,12 @@ package store
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/url"
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
@@ -121,11 +120,11 @@ func requireVectorRecorded(t *testing.T, s *Store) {
 // requireRefused fails the test unless err is Postgres's error code, with a message holding want.
 func requireRefused(t *testing.T, err error, code, want, what string) {
 	t.Helper()
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != code || !strings.Contains(pgErr.Message, want) {
+	refusal := ReadSQLState(err)
+	if !refusal.Is(code) || !strings.Contains(refusal.PgError().Message, want) {
 		t.Fatalf("%s answered %v; want SQLSTATE %s, %q", what, err, code, want)
 	}
-	t.Logf("%s: %s (SQLSTATE %s)", what, pgErr.Message, pgErr.Code)
+	t.Logf("%s: %s (SQLSTATE %s)", what, refusal.PgError().Message, refusal.PgError().Code)
 }
 
 // unguardedVectorUpdate is the migration's one statement without its block: what an unguarded
@@ -229,8 +228,7 @@ func TestTheVectorMigrationLeavesAVectorAnotherRoleOwns(t *testing.T) {
 	login := "vector_update_" + randomDatabaseSuffix(t)
 	password := randomDatabaseSuffix(t)
 	if _, err := s.Pool.Exec(ctx, "create role "+login+" login password '"+password+"'"); err != nil {
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == "42501" {
+		if ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
 			testdb.SkipOutsideCI(t, "the test server's login cannot create the login this test migrates as (it needs CREATEROLE or superuser): %v", err)
 		}
 		t.Fatalf("create the migrating login: %v", err)
@@ -256,7 +254,7 @@ func TestTheVectorMigrationLeavesAVectorAnotherRoleOwns(t *testing.T) {
 	if err := migrating.Pool.QueryRow(ctx, `select rolsuper from pg_roles where rolname = current_user`).Scan(&superuser); err != nil || superuser {
 		t.Fatalf("%s reads as a superuser (%t, %v); want a login that is none", login, superuser, err)
 	}
-	requireRefused(t, runUnguardedVectorUpdate(t, migrating), "42501", "must be owner of extension vector",
+	requireRefused(t, runUnguardedVectorUpdate(t, migrating), pgerrcode.InsufficientPrivilege, "must be owner of extension vector",
 		fmt.Sprintf("the unguarded update, run as %s on a vector %s owns", login, created.Owner))
 	migrateAbove(t, migrating, before, vectorUpdateVersion)
 	requireVectorRecorded(t, s)
@@ -326,7 +324,7 @@ func TestTheVectorMigrationLeavesVectorOnAServerWithoutTheTarget(t *testing.T) {
 	if offered || latest != "0.8.6" {
 		t.Fatalf("with extension_control_path naming %s, the database's default vector is %s and it offers %s: %t; want the default 0.8.6 and no %s", directory, latest, vectorUpdateTarget, offered, vectorUpdateTarget)
 	}
-	requireRefused(t, runUnguardedVectorUpdate(t, older), "22023", `no update path from version "0.8.5" to version "0.8.7"`,
+	requireRefused(t, runUnguardedVectorUpdate(t, older), pgerrcode.InvalidParameterValue, `no update path from version "0.8.5" to version "0.8.7"`,
 		"the unguarded update, on a server that offers vector up to 0.8.6")
 	migrateAbove(t, older, before, vectorUpdateVersion)
 	requireVectorRecorded(t, s)

@@ -392,7 +392,6 @@ bun_test(
     ],
     tags = [
         "cpu:4",
-        "slow",
         "x86_64",
     ],
     tools = _GO_TOOLS,
