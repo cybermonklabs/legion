@@ -555,11 +555,10 @@ type Config struct {
 	// for a shared human-tier secret: the issue its claim names, whose assignee alone is asked to
 	// decide it in their Dispatch Inbox. Required with the rest of JudgeSettings.
 	JudgeDispatchURL string
-	// BROKER_JUDGE_DISPATCH_TOKEN_FILE: the file holding the broker's own projected
-	// ServiceAccount token for the Dispatch at BROKER_JUDGE_DISPATCH_URL. Read when the judge
-	// calls Dispatch and not at boot, through the reader every other projected token in this
-	// binary goes through (ciphertoken.AccountToken), which reads the file again once what it
-	// last read is 30 seconds old, so a rotation reaches the judge without a restart.
+	// BROKER_JUDGE_DISPATCH_TOKEN_FILE holds a bearer that can read the issue, spec and ask
+	// routes on BROKER_JUDGE_DISPATCH_URL. A projected Kubernetes service-account token is
+	// refused on those routes. The file is read at call time and cached for up to 30 seconds
+	// (ciphertoken.AccountToken).
 	// Required with the rest of JudgeSettings.
 	JudgeDispatchTokenFile string
 	// BROKER_JUDGE_TEST_SKIP_CHECKS: with it true, the judge's checks before the model are off,
@@ -1328,7 +1327,7 @@ const noUIToken = "the broker's approval routes take the calling service's own K
 // project, and the read of which repositories a project's issues resolve to. So a deployment that
 // still sets one of the five is configured for a Dispatch the broker never writes to and a
 // credential it never holds.
-const noDispatchCredential = "the broker opens no Dispatch ask and issues nothing in Dispatch; it reads there with projected ServiceAccount tokens of its own, and writes nothing: its model judge, whether an issue is open and whom a Legion pod's issue is assigned to, at BROKER_JUDGE_DISPATCH_URL (BROKER_JUDGE_DISPATCH_TOKEN_FILE), whether a person may see a project at BROKER_PROJECT_ACCESS_URL (BROKER_PROJECT_ACCESS_TOKEN_FILE), and which repositories a project's issues resolve to at BROKER_PROJECT_REPOSITORIES_URL (BROKER_PROJECT_REPOSITORIES_TOKEN_FILE)"
+const noDispatchCredential = "the broker opens no Dispatch ask and issues nothing in Dispatch. Its judge reads issues, specs and asks at BROKER_JUDGE_DISPATCH_URL with the bearer in BROKER_JUDGE_DISPATCH_TOKEN_FILE, which cannot be a projected Kubernetes service-account token. The broker uses projected service-account tokens for its project access reads (BROKER_PROJECT_ACCESS_URL and BROKER_PROJECT_ACCESS_TOKEN_FILE) and project repository reads (BROKER_PROJECT_REPOSITORIES_URL and BROKER_PROJECT_REPOSITORIES_TOKEN_FILE)."
 
 // noDatabasePassword is why BROKER_DATABASE_PASSWORD and its placeholder are gone: BROKER_DATABASE_URL
 // alone says how the broker signs in.

@@ -475,9 +475,9 @@ type DispatchArgs struct {
 	BrokerProxyUrl    string `pulumi:"brokerProxyUrl,optional"`
 	BrokerCaConfigMap string `pulumi:"brokerCaConfigMap,optional"`
 
-	// OidcAudience turns on Dispatch's own service-account verifier, the one the secrets
-	// broker's judge reads Dispatch with: DISPATCH_OIDC_AUDIENCE is the audience a projected
-	// ServiceAccount token must carry, and DISPATCH_OIDC_ISSUER the issuers that sign one,
+	// OidcAudience enables verification of projected service-account tokens.
+	// DISPATCH_OIDC_AUDIENCE is the audience the token must carry, and
+	// DISPATCH_OIDC_ISSUER names the issuers that sign one,
 	// which default to the cluster Dispatch runs in, the component's own or the one
 	// existingCluster names (the serviceAccountIssuer output), and which oidcIssuer replaces:
 	// one https issuer URL for a token another cluster mints, or Dispatch's comma-separated
@@ -487,14 +487,10 @@ type DispatchArgs struct {
 	// one), so the component renders both or neither, and an oidcIssuer with no oidcAudience is
 	// refused.
 	//
-	// Turning this on with one issuer URL opens Dispatch to every workload that can get a token
-	// for that audience under that issuer: while no subject list names any entry, such a caller
-	// reaches every one of Dispatch's authAny routes, the writes among them (an issue's create and
-	// status, a message), as a service actor, and a service actor holds no scope, so Dispatch
-	// admits whatever subject the token names (serviceTokenActor, internal/dispatch/api/server.go).
-	// Only the audience bounds it. Beside named entries Dispatch admits a token only as an entry of
-	// a subject list (servesServiceToken). Pick an audience no other workload of the cluster asks
-	// the kubelet for, and leave it unset where no caller needs it.
+	// Verification grants no route by itself: the access answers and project repositories
+	// each require an entry in their own list. No other API route, including the issue,
+	// spec and ask routes the secrets broker's judge reads, admits projected tokens.
+	// Leave oidcAudience unset where no caller needs it.
 	OidcAudience string `pulumi:"oidcAudience,optional"`
 	OidcIssuer   string `pulumi:"oidcIssuer,optional"`
 
