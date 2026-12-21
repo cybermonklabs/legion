@@ -32,7 +32,7 @@ var attestationIssue = record.Issue{Key: "LEGION-208", Repo: "acme/widgets", Def
 // every field set: what the completion of that run writes (workflowcore's saveEvidence).
 func testerAttestation(run record.Run, entry int64) record.Attestation {
 	return record.Attestation{Issue: attestationIssue.Key, Generation: attestationIssue.Generation, Task: run.Ref.Task().String(),
-		Attester: run.Ref.Task().String(), Position: run.Ref.Place().Place, Entry: entry, Attempt: 2,
+		Attester: run.Ref.Task().String(), Position: run.Ref.Place().Place, Entry: entry, Attempt: 2, Step: run.Kept.ID,
 		SourceHead: "1111111111111111111111111111111111111111", ReadHead: "2222222222222222222222222222222222222222",
 		Verdict: "pass", Report: "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b"}
 }
@@ -248,11 +248,7 @@ func TestAnAttestationOfNoRunEndsWithOneWarning(t *testing.T) {
 	}
 }
 
-// An attestation whose attester's step raised no run of its entry still lets its completion commit:
-// the row is queued naming no step record, and its publication ends it with no write and as a
-// refusal no retry changes, so the line that says Dispatch does not hold the attestation stands for
-// it. The control is the same row naming a step, which the publication sends.
-func TestAnAttestationOfNoRunEndsWithoutAWrite(t *testing.T) {
+func TestAnAttestationOfNoRunStaysLocal(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
@@ -261,39 +257,19 @@ func TestAnAttestationOfNoRunEndsWithoutAWrite(t *testing.T) {
 	unnamed := record.Attestation{Issue: attestationIssue.Key, Generation: 1, Task: "default", Attester: "default", Position: 3,
 		Entry: 41, Attempt: 0, SourceHead: "1111111111111111111111111111111111111111", ReadHead: "2222222222222222222222222222222222222222", Verdict: "read"}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return records.PutAttestation(ctx, tx, unnamed)
+		if err := records.PutAttestation(ctx, tx, unnamed); err != nil {
+			return err
+		}
+		kept, err := records.Attestations(ctx, tx, unnamed.Issue, unnamed.Generation)
+		if err == nil && (len(kept) != 1 || kept[0].Step != "" || kept[0].ReadHead != unnamed.ReadHead) {
+			t.Errorf("local verdicts = %+v, want the verdict without a step", kept)
+		}
+		return err
 	}); err != nil {
 		t.Fatalf("write an attestation of no run: %v", err)
 	}
-	queued := queuedAttestations(t, pool)
-	if len(queued) != 1 {
-		t.Fatalf("attestation rows queued = %d, want one", len(queued))
-	}
-	payload, err := record.DecodeOutboxPayload(queued[0])
-	if err != nil {
-		t.Fatalf("decode the queued row: %v", err)
-	}
-	if step := payload.(record.AttestationRecord).Step; step != "" {
-		t.Fatalf("the row of an attestation of no run names step %q, want none", step)
-	}
-	client := &stepRecordDispatch{outboxDispatch: &outboxDispatch{}}
-	attestations := &attestationDispatch{stepRecordDispatch: client}
-	runner := &outbox{dispatch: attestations, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
-	err = runner.run(ctx, queued[0])
-	if err == nil || !permanentRefusal(queued[0], err) {
-		t.Fatalf("the publication of an attestation of no run answered %v, want a refusal no retry changes", err)
-	}
-	if len(attestations.taken) != 0 {
-		t.Fatalf("Dispatch took %+v, want no write of an attestation that names no step record", attestations.taken)
-	}
-
-	named := payload.(record.AttestationRecord)
-	named.Step = "7a8b9c0d-1e2f-5a3b-8c4d-5e6f7a8b9c0d"
-	if err := runner.run(ctx, mustOutboxRow(t, attestationIssue.Key, named, time.Now())); err != nil {
-		t.Fatalf("publish the control, the same row naming a step: %v", err)
-	}
-	if len(attestations.taken) != 1 || attestations.taken[0].Step != named.Step {
-		t.Fatalf("Dispatch took %+v, want the control's one write", attestations.taken)
+	if queued := queuedAttestations(t, pool); len(queued) != 0 {
+		t.Fatalf("attestation rows queued = %d, want none without a step", len(queued))
 	}
 }
 

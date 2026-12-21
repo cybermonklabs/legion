@@ -30,10 +30,15 @@ func TestAttestationsSurvivePhaseClearsAndCarriedRuns(t *testing.T) {
 		State: TaskRunning, Place: TaskPlace{Kind: PlaceStep, Position: 1}})
 	steps = append(steps, PlanStep{Issue: planIssue, Generation: gen, Task: "c", Position: 1, Role: "tester", Type: "testing"})
 	a := Attestation{Issue: planIssue, Generation: gen, Task: "a", Attester: "c", Position: 1, Entry: 2, Attempt: 3,
-		SourceHead: "implementation-a", ReadHead: "joined-a", Verdict: "pass", Report: "test-report"}
+		SourceHead: "implementation-a", ReadHead: "joined-a", Verdict: "pass", Report: "test-report", Step: "16aee37d-b058-49b3-98a4-164ed7e6467a"}
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, writeIssue(ctx, tx, records, issue))
 		putPlan(t, tx, v, tasks, steps)
+		_, err := records.StartRun(ctx, tx, taskOf(t, tx, planIssue, gen, "c").ID, TaskPlace{Kind: PlaceStep, Position: 1}, RunStart{
+			Claim: claim.Token("legion-legion-legion-208-tester"), StartedAt: planGivenAt, Entry: RunEntry{Entry: a.Entry},
+			Record: func(StepRef) StepRecord { return StepRecord{ID: a.Step, Role: "tester"} },
+		})
+		must(t, err)
 		must(t, records.MarkRunStarted(ctx, tx, planIssue, gen, planIssue, planGivenAt, true))
 		must(t, records.SetPassedHead(ctx, tx, planIssue, gen, "a", a.SourceHead))
 		must(t, records.SetJoinedHeads(ctx, tx, planIssue, gen, "c", a.ReadHead, map[string]string{"a": a.SourceHead}))
@@ -131,7 +136,7 @@ func TestAttestationReplayKeepsTheStepThatActuallyReported(t *testing.T) {
 		task := taskOf(t, tx, planIssue, gen, "c").ID
 		before := startRole(tx, task, "tester", oldStep, "tester-launch-head")
 		evidence := Attestation{Issue: planIssue, Generation: gen, Task: "a",
-			Attester: "c", Position: 1, Entry: 8, Attempt: 1, SourceHead: "source", ReadHead: "joined", Verdict: "pass"}
+			Attester: "c", Position: 1, Entry: 8, Attempt: 1, Step: oldStep, SourceHead: "source", ReadHead: "joined", Verdict: "pass"}
 		must(t, records.PutAttestation(ctx, tx, evidence))
 		var first string
 		must(t, tx.QueryRow(ctx, `select payload->>'step' from outbox where kind = $1`, string(OutboxKindAttestationRecord)).Scan(&first))
@@ -174,7 +179,7 @@ func TestAttestationReplayKeepsTheStepThatActuallyReported(t *testing.T) {
 			_, err := tx.Exec(ctx, `delete from outbox where kind = $1`, string(OutboxKindAttestationRecord))
 			must(t, err)
 		}
-		evidence.Verdict, evidence.Attempt = "read", 2
+		evidence.Verdict, evidence.Attempt, evidence.Step = "read", 2, newStep
 		must(t, records.PutAttestation(ctx, tx, evidence))
 		current, err := records.Attestations(ctx, tx, planIssue, gen)
 		must(t, err)
@@ -507,8 +512,14 @@ func TestRenamingAPullRepublishesDeliveredAttestationsWithoutABoot(t *testing.T)
 				if tc.move {
 					must(t, f.records.MovePullRequest(ctx, f.tx, from, x.Number, to))
 				} else {
-					_, err := RenameIssueRepository(ctx, f.tx, f.issue.Key, from, to)
+					written, err := RenameIssueRepository(ctx, f.tx, f.issue.Key, from, to)
 					must(t, err)
+					if rewritten := written.Rows[RenameTableOutbox]; rewritten != 0 {
+						t.Errorf("rename rewrote %d outbox rows, want none because delivery drained them", rewritten)
+					}
+					if queued := written.AttestationsQueued; queued != 2 {
+						t.Errorf("rename queued %d new attestation rows, want both renamed pulls", queued)
+					}
 				}
 				var want []AttestationRecord
 				for _, write := range current {
@@ -602,6 +613,111 @@ func TestRenameRetainsTheEarlierPassThatALaterReadDidNotReplace(t *testing.T) {
 			t.Errorf("rename queued %+v, want X's original pass under the new name: %+v", got, delivered)
 		}
 	})
+}
+
+func TestAnAttestationWithoutAStepDoesNotBorrowOneOnRename(t *testing.T) {
+	t.Parallel()
+	const from, to = "acme/widgets", "Acme/Renamed"
+	x := AttestationPull{Repo: from, Number: 41, Head: "read-x"}
+	withAttestationPublications(t, func(f *attestationPublicationFixture) {
+		ctx := t.Context()
+		must(t, f.records.PutPullRequest(ctx, f.tx, PullRequest{Issue: f.issue.Key, Repo: x.Repo,
+			Number: x.Number, HeadSHA: x.Head, State: PullRequestOpen, Branch: "fix/x"}))
+		f.report("pass", x)
+		f.checkQueued("deliver the identified pass", "pass", x)
+		a, err := f.records.Attestations(ctx, f.tx, f.issue.Key, f.issue.Generation)
+		must(t, err)
+		if len(a) != 1 || a[0].Step == "" {
+			t.Fatalf("initial evidence = %+v, want one verdict with a step", a)
+		}
+		unidentified := a[0]
+		unidentified.Attempt++
+		unidentified.Step, unidentified.Verdict = "", "read"
+		must(t, f.records.PutAttestation(ctx, f.tx, unidentified))
+		current, err := f.records.Attestations(ctx, f.tx, f.issue.Key, f.issue.Generation)
+		must(t, err)
+		if len(current) != 1 || current[0].Step != "" || current[0].Verdict != "read" {
+			t.Errorf("the unidentified report saved %+v, want a read with no borrowed step identity", current)
+		}
+		f.takeQueued()
+		_, err = RenameIssueRepository(ctx, f.tx, f.issue.Key, from, to)
+		must(t, err)
+		if got := f.takeQueued(); len(got) != 0 {
+			t.Errorf("rename queued %+v for a key with no current step", got)
+		}
+	})
+}
+
+func TestAttestationPublicationUsesTheAdjudicatedStepNotTheStandingEntry(t *testing.T) {
+	t.Parallel()
+	const stepID = "16aee37d-b058-49b3-98a4-164ed7e6467a"
+	for _, test := range []struct {
+		name  string
+		step  string
+		entry int64
+	}{
+		{name: "an earlier adjudicated step", step: stepID, entry: 2},
+		{name: "no adjudicated step", entry: 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			withAttestationPublications(t, func(f *attestationPublicationFixture) {
+				ctx, key, gen := t.Context(), f.issue.Key, f.issue.Generation
+				repo := strings.ToLower(f.issue.GitHubRepo)
+				input := AttestationPull{Repo: repo, Number: 41, Head: "source-a"}
+				own := AttestationPull{Repo: repo, Number: 42, Head: "verified-c"}
+				linked := AttestationPull{Repo: repo, Number: 43, Head: "linked-at-launch"}
+				a := taskOf(t, f.tx, key, gen, "a").ID
+				var ownRow PullRequest
+				for _, task := range []struct {
+					id   TaskID
+					pull AttestationPull
+					head string
+				}{{a, input, input.Head}, {f.attester, own, "stale-c"}} {
+					branch, err := f.records.AssignTaskBranch(ctx, f.tx, task.id)
+					must(t, err)
+					pr := PullRequest{Issue: key, Repo: f.issue.GitHubRepo, Number: task.pull.Number,
+						Branch: branch, HeadSHA: task.head, Base: f.issue.DefaultBranch, State: PullRequestOpen}
+					must(t, f.records.PutPullRequest(ctx, f.tx, pr))
+					ownRow = pr
+				}
+				run, err := f.records.StartRun(ctx, f.tx, f.attester, TaskPlace{Kind: PlaceStep, Position: 1}, RunStart{
+					Claim: claim.Token("legion-legion-legion-208-reviewer"), StartedAt: planGivenAt, Entry: RunEntry{Entry: 1},
+					Record:          func(StepRef) StepRecord { return StepRecord{ID: stepID, Role: "reviewer"} },
+					PullRequestRead: true, PullRequest: &ownRow, AttestationPulls: []AttestationPull{linked},
+				})
+				must(t, err)
+				if run.Entry.Entry != 1 || run.Kept.ID != stepID {
+					t.Fatalf("the run is at entry %d with step %q, want entry 1 and %q", run.Entry.Entry, run.Kept.ID, stepID)
+				}
+				f.entry = test.entry
+				must(t, f.records.PutAttestation(ctx, f.tx, Attestation{
+					Issue: key, Generation: gen, Task: "a", Attester: "c", Position: 1,
+					Entry: test.entry, Step: test.step, SourceHead: input.Head, ReadHead: own.Head, Verdict: "read",
+				}))
+				var want []AttestationPull
+				if test.step != "" {
+					want = []AttestationPull{input, own, linked}
+				}
+				for _, write := range f.checkQueued(test.name, "read", want...) {
+					if write.Step != test.step {
+						t.Errorf("publication for pull %d names step %q, want %q", write.PullRequest, write.Step, test.step)
+					}
+				}
+				if test.step == "" {
+					count, err := f.records.QueueOpenAttestations(ctx, f.tx, f.issue.Project)
+					must(t, err)
+					local, err := f.records.Attestations(ctx, f.tx, key, gen)
+					must(t, err)
+					if len(local) != 1 || local[0].Step != "" || local[0].ReadHead != own.Head || local[0].SourceHead != input.Head {
+						t.Fatalf("the unidentified verdict was not kept locally: %+v", local)
+					}
+					if count != 0 {
+						t.Errorf("boot queued %d writes without a step, want none", count)
+					}
+				}
+			})
+		})
+	}
 }
 
 type attestationPublicationFixture struct {

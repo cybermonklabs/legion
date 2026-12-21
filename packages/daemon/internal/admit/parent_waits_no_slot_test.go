@@ -1430,9 +1430,19 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 				if !strings.HasSuffix(reviewing.Task, named) {
 					t.Fatalf("the reviewer's start after the tester's pass = %+v, want its task ending with its round's sentences %q", reviewing, named)
 				}
+				run := entryRun(t, pool, spParent, claim.RoleReviewer)
+				if len(run.AttestationPulls) != 1 {
+					t.Fatalf("review launch heads = %+v, want the review's own pull request", run.AttestationPulls)
+				}
+				pull := run.AttestationPulls[0]
+				head := fmt.Sprintf("%s#%d at %s", pull.Repo, pull.Number, pull.Head)
+				if !strings.HasPrefix(reviewing.Task, run.Entry.Given) ||
+					!strings.Contains(reviewing.Task, head) || strings.Contains(run.Entry.Given, head) {
+					t.Fatalf("the review launch should name %q after the held task: sent %q, held %q", head, reviewing.Task, run.Entry.Given)
+				}
 				putWorkerClaim(t, pool, spParent, spParent, claim.RoleReviewer, 1, supervise.StateWorking, "")
 				pwDeliver(t, pool, spParent, pwRoleToken(t, spParent, claim.RoleReviewer), reviewing)
-				return strings.TrimSuffix(reviewing.Task, named)
+				return run.Entry.Given
 			}},
 			{name: "on an entry the release before raised", stop: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) string {
 				pwMidPhaseOn(t, pool, spParent, phase.Reviewing, supervise.StateWorking, "",

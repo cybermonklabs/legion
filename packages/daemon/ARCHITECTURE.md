@@ -103,6 +103,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   A late report that names its entry keeps the run it was for, and an answer about a run reads that run: no reader infers a worker from the number of tasks or from a role's latest report.
   A testing or review run keeps the heads of the pull requests it was given at launch (`record.Run.AttestationPulls`), so a later push cannot change the head Legion attests for a linked pull request in Dispatch.
   The attester's own pull request and an attested input's are attested at the heads the workflow core checked the verdict at, and a later fail also reaches every pull request an earlier verdict of its task, attester and place reached (`task_attestations.publication_pulls`), while a pass or a read names only the pull requests its run read.
+  An attestation identifies the step run whose work the workflow judged, and a repository rename republishes each affected pull request's last verdict in the rename transaction.
 
 - A review-App review decides its round only where the daemon's record of its submission names it under the reviewer's claim and session (`submit_review`, table `submitted_reviews`), at the head the record held when it posted the review, since GitHub rewrites a review's `commit_id`; the review carries no footer.
   Under a project's `review_on_github: comment` none decides, since one App then writes and reviews and GitHub lets no author approve its own pull request.

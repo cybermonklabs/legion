@@ -712,7 +712,7 @@ func attestationPullLine(pulls []record.AttestationPull) string {
 		return ""
 	}
 	if len(pulls) == 0 {
-		return " This attestation names no pull request at launch."
+		return " No pull request heads were recorded at launch."
 	}
 	var line strings.Builder
 	line.WriteString(" Pull request heads at launch: ")

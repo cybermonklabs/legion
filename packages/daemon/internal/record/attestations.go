@@ -364,8 +364,8 @@ func (s *Postgres) SetJoinedHeads(ctx context.Context, tx pgx.Tx, issue string, 
 // PutAttestation writes one attestation into task_attestations, replacing the row of its key only
 // with an attempt and entry not below the row's, and queues its write onto Dispatch
 // (AttestationRecord) in tx where the row changed, so Dispatch holds what the daemon holds. It
-// names the attesting run's step record: a carried run gives a verdict in a generation it did not
-// start in, so the run is read in a's generation or the latest earlier one that holds it.
+// validates the adjudicated step, which can be from an earlier generation or entry. Entry orders
+// verdicts and does not identify the run. Without a step ID, keep the verdict but infer no run.
 func (s *Postgres) PutAttestation(ctx context.Context, tx pgx.Tx, a Attestation) error {
 	if a.SourceHead == "" || a.ReadHead == "" || a.Position < 1 || (a.Verdict != "pass" && a.Verdict != "fail" && a.Verdict != "read") {
 		return fmt.Errorf("record attestation of task %s by %s: missing head, step or verdict", a.Task, a.Attester)
@@ -374,9 +374,9 @@ func (s *Postgres) PutAttestation(ctx context.Context, tx pgx.Tx, a Attestation)
 			task_block_id, attester_block_id, step_id, publication_pulls)
 		select $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11, target.block_id, attester.block_id,
 			coalesce((select r.record->>'id' from step_starts r
-				where r.issue = $1 and r.generation <= $2 and (r.task, r.kind, r.place, r.entry) = ($4,'step',$5,$6)
+				where r.issue = $1 and r.generation <= $2 and (r.task, r.kind, r.place) = ($4,'step',$5)
 					and (r.block_id = attester.block_id or r.block_id = '' and r.entry > 0)
-					and r.role = step.role and ($12 = '' or r.record->>'id' = $12)
+					and r.role = step.role and r.record->>'id' = nullif($12, '')
 				order by (r.block_id = attester.block_id) desc, r.generation desc, r.starts desc limit 1), ''), '[]'::jsonb
 		from (values ($1::text, $2::bigint, $3::text, $4::text, $5::int)) as key(issue, generation, task, attester, position)
 		left join plan_tasks target on (target.issue, target.generation, target.task) = (key.issue, key.generation, key.task)
@@ -405,6 +405,11 @@ func (s *Postgres) PutAttestation(ctx context.Context, tx pgx.Tx, a Attestation)
 // queueAttestationRecords saves the batch so a resend needs neither today's pull request rows
 // nor a guess about what an earlier verdict named.
 func (s *Postgres) queueAttestationRecords(ctx context.Context, tx pgx.Tx, a Attestation, refresh bool) (int, error) {
+	if a.Step == "" {
+		// Keep the local verdict and earlier publication history. Dispatch requires a step ID,
+		// and the standing entry cannot identify the run that reported.
+		return 0, nil
+	}
 	const key = `issue = $1 and generation = $2 and task = $3 and attester = $4 and position = $5
 		and task_block_id = $6 and attester_block_id = $7`
 	args := []any{a.Issue, int64(a.Generation), a.Task, a.Attester, a.Position, a.TaskBlockID, a.AttesterBlockID}
@@ -428,23 +433,12 @@ func (s *Postgres) queueAttestationRecords(ctx context.Context, tx pgx.Tx, a Att
 		pulls = next
 	}
 	changed := false
-	if a.Step != "" {
-		for i := range pulls {
-			if a.publishesPull(pulls[i]) {
-				p := a.publication(pulls[i].Head)
-				if pulls[i].LastPublication != p {
-					pulls[i].LastPublication = p
-					changed = true
-				}
-			}
-		}
-	} else if recomputed {
-		// A verdict without a step cannot reach Dispatch. Keep an earlier write if it has one.
-		for i := range pulls {
-			if at := slices.IndexFunc(saved, func(p AttestationPull) bool {
-				return p.Repo == pulls[i].Repo && p.Number == pulls[i].Number
-			}); at >= 0 {
-				pulls[i].LastPublication = saved[at].LastPublication
+	for i := range pulls {
+		if a.publishesPull(pulls[i]) {
+			p := a.publication(pulls[i].Head)
+			if pulls[i].LastPublication != p {
+				pulls[i].LastPublication = p
+				changed = true
 			}
 		}
 	}
@@ -534,11 +528,14 @@ func attestationPublicationPulls(ctx context.Context, tx pgx.Tx, a Attestation, 
 	haveTarget := target.Named()
 	var ended AttestationPull
 	err := tx.QueryRow(ctx, `with launched as (
-		select attestation_pulls, coalesce(nullif(given_pull_repo, ''), pr_repo) as repo,
-			coalesce(nullif(given_pull_number, 0), pr_number) as number
-		from step_starts
-		where issue = $1 and task = $2 and kind = 'step' and place = $3 and entry = $4
-			and generation <= $5 and record->>'id' = nullif($6, '')
+		select r.attestation_pulls, coalesce(nullif(r.given_pull_repo, ''), r.pr_repo) as repo,
+			coalesce(nullif(r.given_pull_number, 0), r.pr_number) as number
+		from step_starts r join plan_steps step
+			on (step.issue, step.generation, step.task, step.position) = ($1, $2, $4, $5)
+		where (r.issue, r.task, r.kind, r.place, r.role) = ($1, $4, 'step', $5, step.role)
+			and r.generation <= $2 and (r.block_id = $10 or r.block_id = '' and r.entry > 0)
+			and r.record->>'id' = $6
+		order by (r.block_id = $10) desc, r.generation desc, r.starts desc limit 1
 	)
 	select launched.attestation_pulls, coalesce(launched.repo, ''), coalesce(launched.number, 0),
 		coalesce(input.pr_repo, ''), coalesce(input.pr_number, 0)
@@ -546,12 +543,12 @@ func attestationPublicationPulls(ctx context.Context, tx pgx.Tx, a Attestation, 
 	left join launched on true
 	left join lateral (
 		select pr_repo, pr_number from step_starts
-		where $10::boolean and $7 <> $2 and issue = $1 and task = $7 and kind = 'step' and generation <= $5
-			and (block_id = $9 or block_id = '' and entry > 0)
-			and record->>'type' = 'implementation' and run = 'ended' and end_commit = $8
+		where $9::boolean and $3 <> $4 and issue = $1 and task = $3 and kind = 'step' and generation <= $2
+			and (block_id = $8 or block_id = '' and entry > 0)
+			and record->>'type' = 'implementation' and run = 'ended' and end_commit = $7
 		order by generation desc, place desc, starts desc limit 1
 	) input on true`,
-		a.Issue, a.Attester, a.Position, a.Entry, int64(a.Generation), a.Step, a.Task, a.SourceHead, a.TaskBlockID, !haveTarget).
+		a.Issue, int64(a.Generation), a.Task, a.Attester, a.Position, a.Step, a.SourceHead, a.TaskBlockID, !haveTarget, a.AttesterBlockID).
 		Scan(&launch, &own.Repo, &own.Number, &ended.Repo, &ended.Number)
 	if err != nil {
 		return nil, fmt.Errorf("read the launch of attestation step %q for task %s of %s: %w", a.Step, a.Task, a.Issue, err)

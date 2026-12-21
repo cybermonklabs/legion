@@ -244,7 +244,7 @@ func (s *Postgres) MovePullRequest(ctx context.Context, tx pgx.Tx, repo string, 
 	case err != nil:
 		return fmt.Errorf("move pull request %s#%d to %s: %w", repo, number, to, err)
 	}
-	if _, err := renamePullReferences(ctx, tx, issue, repo, to, number); err != nil {
+	if _, _, err := renamePullReferences(ctx, tx, issue, repo, to, number); err != nil {
 		return err
 	}
 	noteIssueWrite(ctx, issue)

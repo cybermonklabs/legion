@@ -1663,8 +1663,8 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 		}
 	}
 	if carried {
-		// Each carried attestation is a row of the new generation, which Dispatch keys by its
-		// generation: its write is queued as each write of the row is (PutAttestation).
+		// Dispatch keys a carried attestation by the new generation. Queue it under that
+		// key only when it names a step (as for PutAttestation).
 		carriedEvidence, err := s.Attestations(ctx, tx, issue, to)
 		if err != nil {
 			return fmt.Errorf("%s: %w", describe, err)
