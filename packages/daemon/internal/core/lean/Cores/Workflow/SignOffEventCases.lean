@@ -146,6 +146,19 @@ theorem waiting_refused :
       [(waitingOnChildren, signOffWaitingWords "LEGION-208" (waiting.tasks.getD 0 default) waiting.openChildren)] := by
   decide +kernel
 
+example :
+    let e := NewSignOff 300 ""
+    let live := { openChild with beneath := beneathTwo.beneath }
+    let own := { live with pullRequest := { (default : PullRequest) with state := PullRequestMerged } }
+    (signOffJudged { live with explicitPlan := true } "").1 = "" ∧
+    (signOffJudged own "").1 = "" ∧
+    (signOffJudged { own with pullRequest.mergedIntoIssueBase := true } "").1 = signOffChildInWorkflow ∧
+    (signOffJudged { live with explicitPlan := true, resting := restingOne.resting } "").1 = signOffRestingRoot ∧
+    (step { waiting with explicitPlan := true,
+      childrenWait := { (default : ChildrenWait) with owner := "a", start := Reviewing } } e).2.map (·.refuse.code) =
+      [waitingOnChildren] := by
+  decide +kernel
+
 /-- `implementer acceptance:owner tester`. -/
 def acceptTester : List LineStep :=
   [fixStep Implementing Implementer "i" true, fixStep Accepting Architect ownerClaim false true,

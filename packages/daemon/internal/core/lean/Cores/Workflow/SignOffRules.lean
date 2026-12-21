@@ -46,7 +46,11 @@ open SettleFrame SettleAttest
 
 /-- doc.go:646-647: one of the three holds on the issue's acceptance holds it: an issue beneath it still in the
 workflow (Beneath), a root that rests on its approval (Resting), an open Dispatch child (OpenChildren). -/
-def AcceptanceHeld (s : State) : Prop := s.beneath ≠ [] ∨ s.resting ≠ [] ∨ s.openChildren ≠ []
+def BeneathHolds (s : State) : Prop := childrenAreTaskInputs s = true ∧ s.beneath ≠ []
+
+def OpenChildrenHold (s : State) : Prop := childrenAreTaskInputs s = true ∧ s.openChildren ≠ []
+
+def AcceptanceHeld (s : State) : Prop := BeneathHolds s ∨ s.resting ≠ [] ∨ OpenChildrenHold s
 
 /-- `T` stands signed off at its owner's acceptance: running at a place of its line whose step is the acceptance, with
 no wait, and the acceptance's row completed (the owner's sign-off). Go's `SignedOff` (`core/workflow/settle.go`): an
@@ -112,9 +116,9 @@ def SignOffsFor (p : Stepping → Stepping) : Prop :=
 /-! ## The copy's reading of the rule -/
 
 theorem signOffHeld_iff (s : State) : signOffHeld s = true ↔ AcceptanceHeld s := by
-  unfold signOffHeld acceptanceHoldOf AcceptanceHeld
-  by_cases h1 : s.beneath = [] <;> by_cases h2 : s.resting = [] <;> by_cases h3 : s.openChildren = [] <;>
-    simp [h1, h2, h3]
+  unfold signOffHeld acceptanceHoldOf AcceptanceHeld BeneathHolds OpenChildrenHold
+  cases hc : childrenAreTaskInputs s <;> by_cases h1 : s.beneath = [] <;>
+    by_cases h2 : s.resting = [] <;> by_cases h3 : s.openChildren = [] <;> simp [hc, h1, h2, h3]
 
 theorem signedOff_iff (s : State) (T : Task) : signedOff s T = true ↔ SignedOff s T := by
   unfold signedOff SignedOff
