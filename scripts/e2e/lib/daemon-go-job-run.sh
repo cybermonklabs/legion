@@ -79,7 +79,8 @@ daemon_go_main() {
   source "$(dirname "$0")/report-port.sh"
   mkdir -p "$out/artifacts" "$scratch/testpg" "$scratch/bin" "$scratch/nats"
   local download_cache=${GOMODCACHE:-$scratch/gomod}/cache/download
-  daemon_go_module_downloads "$download_cache" > "$scratch/module-downloads-before"
+  local cache_baseline=$scratch/module-downloads-before
+  daemon_go_module_downloads "$download_cache" > "$cache_baseline" || cache_baseline=''
   export LEGION_TESTPG_DIR="$scratch/testpg"
   export LEGION_TEST_PG_DSN='postgres://legion_test@127.0.0.1:5433/legion_test?sslmode=disable'
   export DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN"
@@ -178,18 +179,25 @@ daemon_go_main() {
     done < "$out/step-$n.verdict"
   done < <(jq -c '.steps[]' "$config")
   [ -z "$nats_pid" ] || kill "$nats_pid" 2>/dev/null || true
-  daemon_go_module_downloads "$download_cache" > "$scratch/module-downloads-after"
-  LC_ALL=C comm -13 "$scratch/module-downloads-before" "$scratch/module-downloads-after" > "$scratch/module-downloads-added"
   local status_json
   status_json=$(printf '%s\n' "${step_codes[@]}" | jq -s '.')
   jq --arg job "${JOB_NAME:-}" --argjson connections "$max_connections" --argjson prepared "$max_prepared_transactions" \
-    --argjson statuses "$status_json" --rawfile downloads "$scratch/module-downloads-added" '
+    --argjson statuses "$status_json" '
+      del(.go_module_cache_misses, .go_module_cache_miss_count) |
+      .job = $job | .step_exit_codes = $statuses |
+      .postgresql = {rolsuper: true, max_connections: $connections, max_prepared_transactions: $prepared}
+    ' "$config" > "$out/run.json"
+  if ! { [ -n "$cache_baseline" ] &&
+    daemon_go_module_downloads "$download_cache" > "$scratch/module-downloads-after" &&
+    LC_ALL=C comm -13 "$cache_baseline" "$scratch/module-downloads-after" > "$scratch/module-downloads-added" &&
+    jq --rawfile downloads "$scratch/module-downloads-added" '
       ([$downloads | splits("\n") | capture("^(?<path>.+)/@v/(?<version>[^/]+)\\.(info|mod|zip)$")
         | "\(.path)@\(.version)" | gsub("!(?<letter>[a-z])"; .letter | ascii_upcase)] | unique) as $misses |
-      .job = $job | .step_exit_codes = $statuses |
-      .postgresql = {rolsuper: true, max_connections: $connections, max_prepared_transactions: $prepared} |
       .go_module_cache_misses = $misses | .go_module_cache_miss_count = ($misses | length)
-    ' "$config" > "$out/run.json"
+    ' "$out/run.json" > "$out/run-with-cache.json" &&
+    mv -f "$out/run-with-cache.json" "$out/run.json"; }; then
+    echo 'warning: Go module cache misses not reported' >&2
+  fi
   gcloud storage cp "$out/run.json" "$destination/run.json"
   if [ -n "$(find "$out/artifacts" -type f -print -quit)" ]; then
     gcloud storage cp --recursive "$out/artifacts" "$destination/"

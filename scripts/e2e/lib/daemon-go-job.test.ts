@@ -56,13 +56,32 @@ const maxConnections = Number(connectionSetting[1]);
 const straceInputs = "a".repeat(64);
 const straceDigest = "b".repeat(64);
 const customTimeFlag = /--custom-time=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z/;
+/** Where the fixture bucket keeps that recorder: one place for every project's client. */
+const straceStore = `gs://example/out/builds/prepush-strace/${straceInputs}`;
 
-/** The first lines of a fixture gcloud: they answer the client's read and copy of the recorder the
- *  bucket keeps under straceInputs, and leave every other call to the lines after them. */
+/** A fixture gcloud's JSON listing of straceStore's identity file: `versions` gives each version's
+ *  noncurrent_time, empty for the live one. gcloud lists the versions a replace or a delete left. */
+function straceListing(...versions: string[]): string {
+  const name = `out/builds/prepush-strace/${straceInputs}/install-identity.json`;
+  const rows = versions.map((noncurrent, n) => ({
+    name,
+    generation: String(n + 4),
+    ...(noncurrent ? { noncurrent_time: noncurrent } : {}),
+  }));
+  return `printf '%s' '${JSON.stringify(rows)}'`;
+}
+/** The identity file of straceStore after one replace: a version the replace left, and the live one. */
+const straceListed = straceListing("2026-12-20T00:09:42+0000", "");
+/** The identity file of straceStore, recording a build of straceInputs. */
+const straceIdentity = `printf '%s' '${JSON.stringify({ inputs_sha256: straceInputs, binary_sha256: straceDigest })}' > "$last"`;
+
+/** The first lines of a fixture gcloud: they answer the client's listing, read and copy of the
+ *  recorder the bucket keeps in straceStore, and leave every other call to the lines after them. */
 const straceAnswers = `for arg; do last=$arg; done
 case "$*" in
-  *"/prepush-strace/${straceInputs}/install-identity.json "*) printf '%s' '${JSON.stringify({ inputs_sha256: straceInputs, binary_sha256: straceDigest })}' > "$last"; exit 0;;
-  *"/prepush-strace/${straceInputs}/strace gs://"*) exit 0;;
+  "storage objects list ${straceStore}/install-identity.json "*) ${straceListed}; exit 0;;
+  "storage cp ${straceStore}/install-identity.json "*) ${straceIdentity}; exit 0;;
+  "storage cp --if-generation-match=0 ${straceStore}/strace gs://"*) exit 0;;
   *"objects describe"*"/prepush-strace"*) echo 7; exit 0;;
   *"objects describe"*"value(generation,custom_fields.sha256)"*) printf '7\\t%s\\n' '${"d".repeat(64)}'; exit 0;;
 esac
@@ -141,7 +160,7 @@ esac
   );
 }
 
-function validSettings(dir: string): string {
+function validSettings(dir: string, project = "infra"): string {
   const path = join(dir, "settings.json");
   writeFileSync(
     path,
@@ -151,7 +170,7 @@ function validSettings(dir: string): string {
       managerKubeconfig: "/example",
       nodeSelector: { "cloud.google.com/compute-class": "spot" },
       owner: "owner",
-      project: "infra",
+      project,
     })
   );
   return path;
@@ -1463,29 +1482,94 @@ test("an upload failure has no verdict and exits 3", () => {
   expect(result.stdout.toString()).not.toContain("VERDICT");
 });
 
-test("the client refuses before any upload, with the command that builds and uploads one, where the bucket keeps no prepush strace recorder of install-strace's inputs", () => {
+test("the client refuses before it uploads the run's inputs where the bucket keeps no usable prepush strace recorder of install-strace's inputs, and names a read or copy it could not make as such", () => {
   const dir = scratch();
   const repo = checkout(dir);
   const bin = join(dir, "bin");
   mkdirSync(bin);
-  const store = `gs://example/out/builds/infra/prepush-strace/${straceInputs}`;
-  const rows: [string, string, string][] = [
-    [
-      "none",
-      "exit 1",
-      `the bucket holds no prepush strace recorder of install-strace inputs ${straceInputs}.`,
-    ],
-    [
-      "other",
-      `printf '%s' '${JSON.stringify({ inputs_sha256: "d".repeat(64), binary_sha256: straceDigest })}' > "$last"`,
-      `${store}/install-identity.json does not record a build of install-strace inputs ${straceInputs}.`,
-    ],
+  const identity = `${straceStore}/install-identity.json`;
+  const listing = `storage objects list ${identity} --format=json`;
+  const read = `storage cp ${identity} `;
+  const copy = `storage cp --if-generation-match=0 ${straceStore}/strace gs://example/in/builds/infra/`;
+  const fail = (error: string) => `echo ${JSON.stringify(error)} >&2; exit 1`;
+  /** One case: the fixture's answers to the listing, the read of the identity file and the copy of
+   *  the binary; the refusal; whether it is about what the bucket holds, and so carries the command
+   *  that uploads a build; the error gcloud printed for a read or copy that failed; and the calls
+   *  the client makes. */
+  type Row = {
+    name: string;
+    list: string;
+    identity?: string;
+    binary?: string;
+    refusal: string;
+    upload?: boolean;
+    gcloudError?: string;
+    calls: string[];
+  };
+  const missing = `the bucket holds no prepush strace recorder of install-strace inputs ${straceInputs}.`;
+  const rows: Row[] = [
+    { name: "none", list: straceListing(), refusal: missing, upload: true, calls: [listing] },
+    {
+      name: "deleted",
+      list: straceListing("2026-12-20T18:23:41+0000"),
+      refusal: missing,
+      upload: true,
+      calls: [listing],
+    },
+    {
+      name: "denied",
+      // gcloud prints an empty list on stdout before it fails on a denied bucket.
+      list: `echo '[]'; ${fail("ERROR: (gcloud.storage.objects.list) HTTPError 403: denied")}`,
+      refusal: `could not list ${identity} (gcloud's error is above), so whether the bucket holds the prepush strace recorder of install-strace inputs ${straceInputs} is unknown`,
+      gcloudError: "ERROR: (gcloud.storage.objects.list) HTTPError 403: denied",
+      calls: [listing],
+    },
+    {
+      name: "garbled",
+      list: "echo 'not a listing'",
+      refusal: `the listing of ${identity} is no JSON list of objects: not a listing`,
+      calls: [listing],
+    },
+    {
+      name: "unreadable",
+      list: straceListed,
+      identity: fail("ERROR: (gcloud.storage.cp) HTTPError 503: unavailable"),
+      refusal: `could not read ${identity}, which the bucket lists (gcloud's error is above)`,
+      gcloudError: "ERROR: (gcloud.storage.cp) HTTPError 503: unavailable",
+      calls: [listing, read],
+    },
+    {
+      name: "other",
+      list: straceListed,
+      identity: `printf '%s' '${JSON.stringify({ inputs_sha256: "d".repeat(64), binary_sha256: straceDigest })}' > "$last"`,
+      refusal: `${identity} does not record a build of install-strace inputs ${straceInputs}. The objects there must be removed before a build of these inputs can be uploaded`,
+      upload: true,
+      calls: [listing, read],
+    },
+    {
+      name: "binary",
+      list: straceListed,
+      identity: straceIdentity,
+      binary: fail("ERROR: (gcloud.storage.cp) HTTPError 404: no strace"),
+      refusal: `could not copy ${straceStore}/strace, beside an identity of install-strace inputs ${straceInputs}, into the run's input (gcloud's error is above)`,
+      gcloudError: "ERROR: (gcloud.storage.cp) HTTPError 404: no strace",
+      calls: [listing, read, copy],
+    },
   ];
-  for (const [name, answer, message] of rows) {
-    const calls = join(dir, `calls-${name}`);
+  const upload = `bash .github/actions/install-strace/install.sh "$dir" && gcloud storage cp --if-generation-match=0 "$dir/bin/strace" "$dir/install-identity.json" ${straceStore}/`;
+  for (const row of rows) {
+    const calls = join(dir, `calls-${row.name}`);
     writeFileSync(
       join(bin, "gcloud"),
-      `#!/bin/bash\necho "$*" >> "$CALLS"\nfor arg; do last=$arg; done\ncase "$*" in *install-identity.json*) ${answer};; esac\n`,
+      `#!/bin/bash
+echo "$*" >> "$CALLS"
+for arg; do last=$arg; done
+case "$*" in
+  "storage objects list "*) ${row.list};;
+  *install-identity.json*) ${row.identity ?? "exit 1"};;
+  *"/strace gs://"*) ${row.binary ?? "exit 0"};;
+esac
+`,
       { mode: 0o755 }
     );
     const result = client(
@@ -1500,7 +1584,7 @@ test("the client refuses before any upload, with the command that builds and upl
         "--session-title",
         "fixture",
         "--out",
-        join(dir, `out-${name}`),
+        join(dir, `out-${row.name}`),
       ],
       {
         LEGION_BUILD_JOB_SETTINGS: validSettings(dir),
@@ -1510,13 +1594,17 @@ test("the client refuses before any upload, with the command that builds and upl
     );
     expect(result.exitCode).toBe(2);
     const stderr = result.stderr.toString();
-    expect(stderr).toContain(message);
-    expect(stderr).toContain(
-      `bash .github/actions/install-strace/install.sh "$dir" && gcloud storage cp --if-generation-match=0 "$dir/bin/strace" "$dir/install-identity.json" ${store}/`
-    );
-    const made = readFileSync(calls, "utf8").trim().split("\n");
-    expect(made).toHaveLength(1);
-    expect(made[0]).toStartWith(`storage cp ${store}/install-identity.json `);
+    expect(stderr).toContain(row.refusal);
+    if (row.upload) {
+      expect(stderr).toContain(upload);
+    } else {
+      // A listing, read or copy that failed says nothing about what the bucket holds.
+      expect(stderr).not.toContain("holds no prepush strace recorder");
+      expect(stderr).not.toContain(upload);
+    }
+    if (row.gcloudError) expect(stderr).toContain(row.gcloudError);
+    const lines = readFileSync(calls, "utf8").trim().split("\n");
+    expect(lines.map((line, n) => line.slice(0, row.calls[n]?.length))).toEqual(row.calls);
   }
 });
 
@@ -1578,51 +1666,57 @@ test("the client refuses before any upload where the tree the Job tests holds an
   }
 });
 
-test("the client copies the recorder of install-strace's inputs into the run's input and names it, with the digest kept beside it, in the Job's configuration", () => {
+test("the client of every project copies the one recorder of install-strace's inputs into the run's input and names it, with the digest kept beside it, in the Job's configuration", () => {
   const dir = scratch();
   const repo = checkout(dir);
   const bin = join(dir, "bin");
   mkdirSync(bin);
   writeFileSync(join(bin, "kubectl"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
-  const calls = join(dir, "calls");
   writeFileSync(
     join(bin, "gcloud"),
     `#!/bin/bash\necho "$*" >> "$CALLS"\n${straceAnswers}case "$*" in *"objects describe"*) echo 1;; esac\n`,
     { mode: 0o755 }
   );
-  const out = join(dir, "out");
-  const result = client(
-    repo,
-    [
-      "--ref",
-      "HEAD",
-      "--step",
-      "packages/daemon:./internal/intake:TestExample",
-      "--session",
-      "abc",
-      "--session-title",
-      "fixture",
-      "--out",
-      out,
-    ],
-    {
-      LEGION_BUILD_JOB_SETTINGS: validSettings(dir),
-      CALLS: calls,
-      PATH: `${bin}:${process.env.PATH}`,
-    }
-  );
-  expect(result.exitCode).toBe(3);
-  const config = JSON.parse(readFileSync(join(out, "config.json"), "utf8"));
-  const object = `gs://example/in/builds/infra/${config.run}/prepush-strace`;
-  expect(config.prepush_strace).toEqual({
-    object,
-    generation: "7",
-    sha256: straceDigest,
-    inputs: straceInputs,
-  });
-  expect(readFileSync(calls, "utf8")).toContain(
-    `storage cp --if-generation-match=0 gs://example/out/builds/infra/prepush-strace/${straceInputs}/strace ${object}\n`
-  );
+  // The build depends on install-strace's inputs alone, so a client of another project than the
+  // one that uploaded it reads the same objects.
+  for (const project of ["infra", "linux"]) {
+    const calls = join(dir, `calls-${project}`);
+    const out = join(dir, `out-${project}`);
+    const result = client(
+      repo,
+      [
+        "--ref",
+        "HEAD",
+        "--step",
+        "packages/daemon:./internal/intake:TestExample",
+        "--session",
+        "abc",
+        "--session-title",
+        "fixture",
+        "--out",
+        out,
+      ],
+      {
+        LEGION_BUILD_JOB_SETTINGS: validSettings(dir, project),
+        CALLS: calls,
+        PATH: `${bin}:${process.env.PATH}`,
+      }
+    );
+    expect(result.exitCode).toBe(3);
+    const config = JSON.parse(readFileSync(join(out, "config.json"), "utf8"));
+    const object = `gs://example/in/builds/${project}/${config.run}/prepush-strace`;
+    expect(config.prepush_strace).toEqual({
+      object,
+      generation: "7",
+      sha256: straceDigest,
+      inputs: straceInputs,
+    });
+    const made = readFileSync(calls, "utf8");
+    expect(made).toContain(`storage cp ${straceStore}/install-identity.json `);
+    expect(made).toContain(`storage cp --if-generation-match=0 ${straceStore}/strace ${object}\n`);
+    // The generation the runner fetches is the run's copy's, not the shared build's.
+    expect(made).toContain(`storage objects describe ${object} --format=value(generation)\n`);
+  }
 });
 
 test("a verdict that omits a requested test is not evidence", () => {
@@ -2271,6 +2365,28 @@ test("the client reports zero module cache misses when all downloads were staged
   expect(cached.exitCode).toBe(0);
   expect(cached.stdout.toString()).toContain("Go module cache misses: 0\nVERDICT pass");
 });
+
+test.each([
+  ["missing", {}],
+  ["malformed", { go_module_cache_miss_count: 0, go_module_cache_misses: false }],
+] as const)(
+  "the client reports %s cache telemetry as not reported without changing the verdict",
+  (kind, telemetry) => {
+    const { dir, fixture, step } = artifactJob();
+    writeFileSync(
+      join(fixture, "run.json"),
+      JSON.stringify({ step_exit_codes: [0], ...telemetry })
+    );
+    const result = step(join(dir, "out"));
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+    expect(result.stdout.toString()).toContain(
+      "Go module cache misses: not reported\nVERDICT pass\n"
+    );
+    expect(
+      result.stderr.toString().includes("warning: could not format Go module cache misses")
+    ).toBe(kind === "malformed");
+  }
+);
 
 test("the client exits 3 on a failed Job and prints its failure reason", () => {
   const { dir, step } = artifactJob();
@@ -3033,60 +3149,139 @@ test.each([
   ["missing", [], ["example.test/Tools@v1.0.0"]],
   ["partially cached", ["info", "mod"], ["example.test/Tools@v1.0.0"]],
   ["cached", ["info", "mod", "zip"], []],
-] as const)(
-  "the runner reports module cache misses when a module is %s",
-  (_, cached, misses) => {
-    requireHostTools("go", "python3");
-    const dir = scratch();
-    const bin = join(dir, "bin");
-    const remote = join(dir, "remote");
-    const cache = join(dir, "gomod", "cache");
-    const modulePath = "example.test/Tools";
-    const escaped = "example.test/!tools/@v";
-    const version = "v1.0.0";
-    const proxy = join(dir, "proxy", escaped);
-    const seed = join(dir, "seed");
-    mkdirSync(bin);
-    mkdirSync(remote);
-    mkdirSync(cache, { recursive: true });
-    mkdirSync(proxy, { recursive: true });
-    mkdirSync(join(seed, "download", escaped), { recursive: true });
-    fakePostgres(bin);
-    writeFileSync(join(bin, "legion-testpg"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-    writeFileSync(join(bin, "gcloud"), '#!/bin/bash\nshift 2\ncp "$1" "$2"\n', { mode: 0o755 });
+] as const)("the runner reports module cache misses when a module is %s", (_, cached, misses) => {
+  requireHostTools("go", "python3");
+  const dir = scratch();
+  const bin = join(dir, "bin");
+  const remote = join(dir, "remote");
+  const cache = join(dir, "gomod", "cache");
+  const modulePath = "example.test/Tools";
+  const escaped = "example.test/!tools/@v";
+  const version = "v1.0.0";
+  const proxy = join(dir, "proxy", escaped);
+  const staged = join(cache, "download", escaped);
+  mkdirSync(bin);
+  mkdirSync(remote);
+  mkdirSync(proxy, { recursive: true });
+  mkdirSync(staged, { recursive: true });
+  fakePostgres(bin);
+  writeFileSync(join(bin, "legion-testpg"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  writeFileSync(join(bin, "gcloud"), '#!/bin/bash\nshift 2\ncp "$1" "$2"\n', { mode: 0o755 });
 
-    const depMod = `module ${modulePath}\n\ngo 1.24\n`;
-    writeFileSync(join(proxy, `${version}.mod`), depMod);
-    writeFileSync(join(proxy, `${version}.info`), JSON.stringify({ Version: version }));
-    const zip = Bun.spawnSync([
-      "python3",
-      "-c",
-      `import sys, zipfile
+  const depMod = `module ${modulePath}\n\ngo 1.24\n`;
+  writeFileSync(join(proxy, `${version}.mod`), depMod);
+  writeFileSync(join(proxy, `${version}.info`), JSON.stringify({ Version: version }));
+  const zip = Bun.spawnSync([
+    "python3",
+    "-c",
+    `import sys, zipfile
 with zipfile.ZipFile(sys.argv[1], "w") as z:
     z.writestr(sys.argv[2] + "/go.mod", sys.argv[3])
     z.writestr(sys.argv[2] + "/tools.go", "package tools\\n")`,
-      join(proxy, `${version}.zip`),
-      `${modulePath}@${version}`,
-      depMod,
-    ]);
-    expect(zip.exitCode).toBe(0);
-    for (const ext of cached) {
-      copyFileSync(
-        join(proxy, `${version}.${ext}`),
-        join(seed, "download", escaped, `${version}.${ext}`)
+    join(proxy, `${version}.zip`),
+    `${modulePath}@${version}`,
+    depMod,
+  ]);
+  expect(zip.exitCode).toBe(0);
+  for (const ext of cached) {
+    copyFileSync(join(proxy, `${version}.${ext}`), join(staged, `${version}.${ext}`));
+  }
+  writeFileSync(
+    join(dir, "go.mod"),
+    `module example.test/fixture\n\ngo 1.24\n\nrequire ${modulePath} ${version}\n`
+  );
+  writeFileSync(
+    join(dir, "fixture_test.go"),
+    `package fixture\nimport ("testing"; _ "${modulePath}")\nfunc TestModule(t *testing.T) {}\n`
+  );
+  const config = join(dir, "config.json");
+  writeFileSync(
+    config,
+    JSON.stringify({
+      nats: false,
+      race: false,
+      timeout: "1m",
+      steps: [{ dir: ".", packages: ["."], tests: ["TestModule"] }],
+    })
+  );
+  const result = Bun.spawnSync(
+    ["bash", stagedRunner(dir), config, join(dir, "out"), remote, join(dir, "work")],
+    {
+      cwd: dir,
+      env: {
+        ...process.env,
+        PATH: `${bin}:${process.env.PATH}`,
+        GOENV: "off",
+        GOFLAGS: "-mod=mod",
+        GOMODCACHE: dirname(cache),
+        GONOPROXY: "",
+        GOPRIVATE: "",
+        GOPROXY: cached.length === 3 ? "off" : pathToFileURL(join(dir, "proxy")).href,
+        GOSUMDB: "off",
+        GOTOOLCHAIN: "local",
+        GOWORK: "off",
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    }
+  );
+  expect(result.exitCode, result.stderr.toString()).toBe(0);
+  expect(
+    readFileSync(join(remote, "verdict.tsv"), "utf8"),
+    readFileSync(join(remote, "step-1.stderr.log"), "utf8")
+  ).toBe("1\tTestModule\tPASS\t.\n");
+  expect(existsSync(join(cache, "download", escaped, `${version}.zip`))).toBe(true);
+  expect(JSON.parse(readFileSync(join(remote, "run.json"), "utf8"))).toMatchObject({
+    step_exit_codes: [0],
+    go_module_cache_miss_count: misses.length,
+    go_module_cache_misses: misses,
+  });
+});
+
+test.each(["before the step", "after the step", "at comparison"])(
+  "the runner still publishes evidence when cache telemetry fails %s",
+  (fault) => {
+    const dir = scratch();
+    const bin = join(dir, "bin");
+    const out = join(dir, "out");
+    const remote = join(dir, "remote");
+    const cache = join(dir, "gomod");
+    const evidence = join(out, "artifacts/evidence.txt");
+    const injected = join(dir, "injected");
+    mkdirSync(bin);
+    mkdirSync(remote);
+    mkdirSync(join(cache, "cache/download"), { recursive: true });
+    fakePostgres(bin);
+    writeFileSync(join(bin, "legion-testpg"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    writeFileSync(
+      join(bin, "gcloud"),
+      '#!/bin/sh\nshift 2\nif [ "$1" = --recursive ]; then shift; cp -R "$1" "$2"; else cp "$1" "$2"; fi\n',
+      { mode: 0o755 }
+    );
+    writeFileSync(
+      join(bin, "go"),
+      `#!/bin/bash
+if [[ "$*" == *"mod edit -json"* ]]; then echo '{"Module":{"Path":"example.test/fixture"}}'; exit 0; fi
+printf 'step evidence\\n' > "$STEP_EVIDENCE"
+echo '{"Action":"pass","Package":"example.test/fixture","Test":"TestCache"}'
+`,
+      { mode: 0o755 }
+    );
+    const fail = 'printf "injected cache failure\\n" > "$CACHE_FAULT"; exit 42';
+    if (fault === "at comparison") {
+      writeFileSync(join(bin, "comm"), `#!/bin/bash\n${fail}\n`, { mode: 0o755 });
+    } else {
+      const trigger = fault === "after the step" ? '-f "$STEP_EVIDENCE"' : '! -f "$STEP_EVIDENCE"';
+      writeFileSync(
+        join(bin, "find"),
+        `#!/bin/bash
+if [[ "$1" == "$GOMODCACHE/cache/download" && ${trigger} ]]; then ${fail}; fi
+PATH=\${PATH#*:}
+exec find "$@"
+`,
+        { mode: 0o755 }
       );
     }
-    const archive = join(dir, "gomodcache.tar");
-    expect(Bun.spawnSync(["tar", "-cf", archive, "-C", seed, "download"]).exitCode).toBe(0);
-    expect(Bun.spawnSync(["tar", "-xf", archive, "-C", cache]).exitCode).toBe(0);
-    writeFileSync(
-      join(dir, "go.mod"),
-      `module example.test/fixture\n\ngo 1.24\n\nrequire ${modulePath} ${version}\n`
-    );
-    writeFileSync(
-      join(dir, "fixture_test.go"),
-      `package fixture\nimport ("testing"; _ "${modulePath}")\nfunc TestModule(t *testing.T) {}\n`
-    );
     const config = join(dir, "config.json");
     writeFileSync(
       config,
@@ -3094,43 +3289,43 @@ with zipfile.ZipFile(sys.argv[1], "w") as z:
         nats: false,
         race: false,
         timeout: "1m",
-        steps: [{ dir: ".", packages: ["."], tests: ["TestModule"] }],
+        steps: [{ dir: ".", packages: ["."], tests: ["TestCache"] }],
       })
     );
     const result = Bun.spawnSync(
-      ["bash", stagedRunner(dir), config, join(dir, "out"), remote, join(dir, "work")],
+      ["bash", stagedRunner(dir), config, out, remote, join(dir, "work")],
       {
         cwd: dir,
         env: {
           ...process.env,
           PATH: `${bin}:${process.env.PATH}`,
-          GOENV: "off",
-          GOFLAGS: "-mod=mod",
-          GOMODCACHE: dirname(cache),
-          GONOPROXY: "",
-          GOPRIVATE: "",
-          GOPROXY: cached.length === 3 ? "off" : pathToFileURL(join(dir, "proxy")).href,
-          GOSUMDB: "off",
-          GOTOOLCHAIN: "local",
-          GOWORK: "off",
+          GOMODCACHE: cache,
+          STEP_EVIDENCE: evidence,
+          CACHE_FAULT: injected,
         },
         stdout: "pipe",
         stderr: "pipe",
       }
     );
+    expect(readFileSync(injected, "utf8")).toBe("injected cache failure\n");
     expect(result.exitCode, result.stderr.toString()).toBe(0);
-    expect(
-      readFileSync(join(remote, "verdict.tsv"), "utf8"),
-      readFileSync(join(remote, "step-1.stderr.log"), "utf8")
-    ).toBe("1\tTestModule\tPASS\t.\n");
-    expect(existsSync(join(cache, "download", escaped, `${version}.zip`))).toBe(true);
-    expect(JSON.parse(readFileSync(join(remote, "run.json"), "utf8"))).toMatchObject({
-      step_exit_codes: [0],
-      go_module_cache_miss_count: misses.length,
-      go_module_cache_misses: misses,
-    });
-  },
-  60_000
+    expect(result.stderr.toString()).toContain("Go module cache misses not reported");
+    const record = JSON.parse(readFileSync(join(remote, "run.json"), "utf8"));
+    expect(record.step_exit_codes).toEqual([0]);
+    expect(record).not.toHaveProperty("go_module_cache_miss_count");
+    expect(record).not.toHaveProperty("go_module_cache_misses");
+    expect(readFileSync(join(remote, "verdict.tsv"), "utf8")).toBe("1\tTestCache\tPASS\t.\n");
+    expect(readFileSync(join(remote, "step-1.log"), "utf8")).toContain('"Action":"pass"');
+    expect(readFileSync(join(remote, "artifacts/evidence.txt"), "utf8")).toBe("step evidence\n");
+    const archive = Bun.spawnSync([
+      "tar",
+      "-xOf",
+      join(remote, "artifacts.tar"),
+      "artifacts/evidence.txt",
+    ]);
+    expect(archive.exitCode).toBe(0);
+    expect(archive.stdout.toString()).toBe("step evidence\n");
+  }
 );
 
 test("the runner sets LEGION_PREPUSH_STRACE to the recorder it fetched only when it has the digest the client read", () => {
