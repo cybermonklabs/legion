@@ -112,7 +112,7 @@ The broker reads each typed secret’s value once for each new version or type, 
 
 - `rolegeneration` — a role's holder generation in one Cloud Storage object, raised by `envoy-infra roles generation` (`infra/`); it sits outside `internal/` so that the `infra/` CLI and the role service can import one implementation, and its fake of Cloud Storage is `rolegeneration/rolegenerationtest`
 
-- `docker/Dockerfile` — the one Envoy image, holding the listener, Dispatch, the broker and `agent-secrets`; `docker/merge-window.Dockerfile` — the merge window's conflict worker, `envoy-merge-window`
+- `docker/Dockerfile` — the Envoy image, including `event-jobs`; `docker/merge-window.Dockerfile` — the merge window's conflict worker, `envoy-merge-window`
 
 - `deploy` — compose files and deploy scripts
 
@@ -298,6 +298,32 @@ The `envoy-infra:gcp:Dispatch` input `mergeWindowImage` runs it beside Dispatch 
 app's `DISPATCH_MERGE_WINDOW_WORKER_URL` (`infra/README.md`). The release's first push creates
 the GHCR package `envoy-merge-window` private, and the component's pods pull with no credential,
 so an organization owner sets that package public after that first push.
+
+## Code survival
+
+Run `event-jobs code-survival` from the Envoy image with a writable work volume.
+The job clones each repository in `events.code_repository_list`, replays the default branch's first-parent Git patches with rename detection, and removes the clone after the run.
+It records lines added and still present 30 days after each pull request's merge commit, and which later pull requests removed those lines.
+It waits another 48 hours before writing a measurement, to account for late arrivals with earlier committer times.
+It stores counts and issue keys, not patches, titles or bodies.
+When a force-push removes a measured merge from the first-parent chain, the job marks the pull request gone; if the merge returns, the job measures it again.
+
+The job reads pull request facts from `events.github_pull_messages`.
+For older commits with no stored message, it reads GitHub's pull request list.
+For a missing message at or after the oldest stored one, it asks GitHub about the commit and saves the answer in `events.code_commit_pulls`, including when the commit merged no pull request.
+The job also fetches a body marked truncated when it needs it.
+The deployment installs the job's views and result tables before the first run.
+The job checks the columns it uses at startup and writes the measured tip after the rows it covers.
+
+| Required setting | Value |
+| --- | --- |
+| `EVENT_JOBS_CLICKHOUSE_URL` | ClickHouse's HTTP or HTTPS endpoint. |
+| `EVENT_JOBS_CLICKHOUSE_USER` | The job's scoped ClickHouse login. |
+| `EVENT_JOBS_CLICKHOUSE_PASSWORD` | That login's password. |
+| `GITHUB_TOKEN` | A read-only GitHub installation token with contents and pull request access to the listed repositories. |
+| `EVENT_JOBS_WORK_DIR` | Writable directory with space for the largest listed repository. |
+
+An isolated test can set `GITHUB_API_URL` and `CODE_SURVIVAL_GIT_BASE` to its own endpoints instead of `https://api.github.com` and `https://github.com`.
 
 ## The edge listener
 
