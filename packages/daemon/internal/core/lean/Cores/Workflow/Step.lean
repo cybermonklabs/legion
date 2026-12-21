@@ -137,7 +137,7 @@ def setAgentWaitFailure (st : Stepping) (episode : Core.EffectID) (failed : Fail
 
 /-- Another member can occupy the agent while this member waits. Read open runs and owed starts, not the
 running-agent snapshot, which also lists members still waiting for an agent. -/
-private def groupAgentRunning (s : State) (t : Task) (place : Int64) (identity : AgentIdentity) : Bool :=
+def groupAgentRunning (s : State) (t : Task) (place : Int64) (identity : AgentIdentity) : Bool :=
   let first := groupStart t
   let limit := groupLimit t
   let holds := fun p claim =>
@@ -271,8 +271,9 @@ def enterFresh (st : Stepping) (t : Task) (movedBack : Bool) (carried : Handoff)
     let (row, stands) := enteredRow st.s t step
     if stands then st := { st with s.rows := putRow st.s.rows row }
     st := mootOwed st (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role) Core.EntrySuperseded
-    st := waitAgent st t step { (default : Owe) with claim, movedBack, report := carried, reason, fresh,
-      groupReports := st.carry } st.«at»
+    st := waitAgent st t step
+      { (default : Owe) with
+        claim, movedBack, report := carried, reason, fresh, groupReports := st.carry } st.«at»
     return tellEnded st ended
   return enterReady st t step claim movedBack carried reason ended false default fresh
 
@@ -1281,7 +1282,8 @@ private def backwardScope (s : State) (b : Backward) : Except Refusal Nat := Id.
     match accepting with
     | [] => return .ok merge
     | [t] => return .ok (taskIndex s.tasks t.id).1
-    | _ => return .error { status := 409, code := "TASK_REQUIRED",
+    | _ => return .error {
+        status := 409, code := "TASK_REQUIRED",
         words := taskRequiredWords s.issue (accepting.map (·.id)) Accepting }
   let task := if b.task != "" then b.task else if b.by_ == "" then "" else
     ((s.runs.foldl (fun latest run =>
@@ -1359,7 +1361,8 @@ private def backwardGuard (s : State) (b : Backward) (ti : Nat) (target : Int64)
   if onMain t then
     return refuse s!"the {b.role}'s move of {s.issue} to {b.to} changed nothing: its pull request has merged; a merged change never moves back"
   if s.lingers then
-    return .error { status := 409, code := "TREE_LINGERING",
+    return .error {
+      status := 409, code := "TREE_LINGERING",
       words := s!"the tree {s.tree} is lingering after it left the workflow, so the {b.role}'s backward move to {b.to} of {s.issue} changed nothing" }
   let (entry, ran) := backwardEntry s t b.role
   if b.entry != 0 && b.entry < entry.entry then
@@ -1368,16 +1371,19 @@ private def backwardGuard (s : State) (b : Backward) (ti : Nat) (target : Int64)
       "judge that task's work at the head it names, and move the issue back in its turn if that work calls for it")
   let worker := if ran then entry.claim else claimOf s t (rolePlace t b.role)
   if b.role != Architect && b.by_ != "" && t.id != "" && worker != "" && b.by_ != worker then
-    return .error { status := 409, code := "BACKWARD_REFUSED", unspent := true,
+    return .error {
+      status := 409, code := "BACKWARD_REFUSED", unspent := true,
       words := s!"{b.by_} is a claim of the {b.role} of {s.issue}, and {worker} works its step: only that claim's move sends the step back; this move changed nothing" }
   return .ok (ti, target)
 
-private def backwardJudge (s : State) (b : Backward) : Except Refusal (Nat × Int64) := do
+def backwardJudge (s : State) (b : Backward) : Except Refusal (Nat × Int64) := do
   if b.role == Architect && b.generation != 0 && b.generation != s.generation then
-    throw { status := 409, code := "BACKWARD_STALE_GENERATION", unspent := true,
+    throw {
+      status := 409, code := "BACKWARD_STALE_GENERATION", unspent := true,
       words := s!"the backward move was asked for generation {b.generation} of {s.issue}, and {s.issue} is on generation {s.generation} now. Read the issue again before you move it back. This move changed nothing." }
   if b.role == Architect && b.run != s.openStep then
-    throw { status := 409, code := "BACKWARD_STALE_ENTRY", unspent := true,
+    throw {
+      status := 409, code := "BACKWARD_STALE_ENTRY", unspent := true,
       words := s!"the backward move was asked of {describeEntry b.run} of {s.issue}, and {s.issue} stands at {describeEntry s.openStep} now. Read the run that stands before you move it back. This move changed nothing." }
   let ti ← backwardScope s b
   let t := s.tasks.getD ti default
@@ -1389,7 +1395,8 @@ private def backwardJudge (s : State) (b : Backward) : Except Refusal (Nat × In
       throw { status := 409, code := "BACKWARD_REFUSED", words := backwardReturnWords s t stands b.returnTo }
     let step := (stepAt t b.returnTo).1
     if step.phase != b.to then
-      throw { status := 409, code := "BACKWARD_REFUSED",
+      throw {
+        status := 409, code := "BACKWARD_REFUSED",
         words := s!"returnTo {b.returnTo} names step {b.returnTo} ({stepWord step}) of task {t.id}, which runs as {step.phase}, and to names {b.to}; this move changed nothing." }
     backwardGuard s b ti b.returnTo []
   else
@@ -1411,12 +1418,13 @@ def backward (s : State) (at_ : Core.Time) (b : Backward) : State × List Effect
     let ended := { ended with summary := "", verdict := "", why := s!"moved back to {to} by the {here.role}: {b.reason}" }
     st := { st with s.movedAt := at_ }
     if stands == Retro || stands == Merging then
-      st := (emit st { (default : Effect) with kind := EffectCarryDefects,
+      st := (emit st { (default : Effect) with
+        kind := EffectCarryDefects,
         step := { (default : StepRecord) with task := t.id, place := t.«at», role := here.role } }).2
     let moved := { t with wait := "", «at» := target, pass := t.pass + 1 }
     st := enter { st with s.tasks := putTask st.s.tasks ti moved } moved true default b.reason ended
-    st := (emit st { (default : Effect) with kind := EffectEndStep,
-      step := { worked with result := ResultFailed, returnedTo := target } }).2
+    st := (emit st { (default : Effect) with
+      kind := EffectEndStep, step := { worked with result := ResultFailed, returnedTo := target } }).2
     if (st.s.tasks.getD ti default).state != TaskAwaitingChildren then
       let asked := s!"Legion moved this issue from {stands} back to {to} at the {b.role}'s request"
       let body := if b.reason == "" then asked ++ ", which gave no reason."
@@ -1433,7 +1441,7 @@ private def requestEntry (s : State) (claim role : String) : Option Run :=
     if run.claim == claim && run.role == role && latest.all (fun r => run.entry > r.entry) then some run
     else latest) none
 
-private def retryTask (s : State) (r : Retry) : Nat :=
+def retryTask (s : State) (r : Retry) : Nat :=
   let (ti, named) := taskIndex s.tasks r.task
   if r.task != "" && named then ti else
     let fromRun := if r.claim == "" then none else (requestEntry s r.claim r.role).bind fun run =>
@@ -1455,8 +1463,9 @@ private def retryLingering (st : Stepping) (r : Retry) : State × List Effect :=
 
 private def retryEntered (st : Stepping) (r : Retry) (run : Run) (phase : Phase) (resend : Bool) :
     State × List Effect :=
-  let o : Owe := { (default : Owe) with claim := run.claim, role := run.role, task := run.task,
-    place := run.place, phase, entry := run.entry, movedBack := run.movedBack, reason := r.reason, fresh := r.fresh }
+  let o : Owe := { (default : Owe) with
+    claim := run.claim, role := run.role, task := run.task, place := run.place, phase, entry := run.entry,
+    movedBack := run.movedBack, reason := r.reason, fresh := r.fresh }
   let out := if resend then
     (emit st { (default : Effect) with kind := EffectOweEntry, owe := { o with resent := true } }).2
   else owe st EffectOweEntry o
@@ -1501,8 +1510,8 @@ def retry (s : State) (at_ : Core.Time) (r : Retry) : State × List Effect := Id
       if w.generation == s.generation && w.task == t.id && w.place == t.«at» then some w else held) none
     if !r.fresh || held.any (fun w => w.episode != 0 && w.start.fresh) then return (s, [])
     let start : Owe := held.elim { (default : Owe) with claim := worker, reason := r.reason } (·.start)
-    let start := { start with claim := claimOf s t t.«at», role := step.role, task := t.id, place := t.«at»,
-      phase := step.phase, fresh := true }
+    let start := { start with
+      claim := claimOf s t t.«at», role := step.role, task := t.id, place := t.«at», phase := step.phase, fresh := true }
     let st := mootOwed st (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role) Core.EntrySuperseded
     let st := waitAgent (forgetRunningAgent st t.id) t step start (held.elim at_ (·.since))
     return (st.s, st.effects)
@@ -1525,7 +1534,8 @@ def workerLost (s : State) (at_ : Core.Time) (w : WorkerLost) : State × List Ef
   if run.entry == 0 || current.entry != run.entry || !runsFreeAt s.tasks run.task run.place ||
       heldStartAt s run.task run.place || owes s.owed w.claim run || !onLine || step.role != w.role then
     return (s, [])
-  let o : Owe := { (default : Owe) with claim := w.claim, role := w.role, task := run.task, place := run.place,
+  let o : Owe := { (default : Owe) with
+    claim := w.claim, role := w.role, task := run.task, place := run.place,
     phase := step.phase, entry := run.entry, movedBack := run.movedBack }
   let (count, n) := s.lostWorkers.foldl (fun (count, n) p =>
     if p.claim == w.claim && p.task == run.task && p.place == run.place && p.entry == run.entry then
@@ -1534,9 +1544,10 @@ def workerLost (s : State) (at_ : Core.Time) (w : WorkerLost) : State × List Ef
   let point : LostWorker := { claim := w.claim, task := run.task, place := run.place, entry := run.entry, «at» := at_, n }
   let st : Stepping := { s := { s with lostWorkers := s.lostWorkers ++ [point] }, effects := [], «at» := at_ }
   let st := if w.limit > 0 && count + 1 >= w.limit then
-    (emit st { (default : Effect) with kind := EffectNotice,
-      notice := { (default : Notice) with to := s.owner, kind := "worker-restarts-stopped", task := o.task,
-        place := o.place, role := o.role, phase := o.phase,
+    (emit st { (default : Effect) with
+      kind := EffectNotice,
+      notice := { (default : Notice) with
+        to := s.owner, kind := "worker-restarts-stopped", task := o.task, place := o.place, role := o.role, phase := o.phase,
         why := s!"the {o.role}'s session of task {o.task} of {s.issue}, the claim {o.claim} at run {o.entry} of the step at place {o.place}, ended {w.limit} times, " ++
           "so the workflow starts it no more. Find what ends it, then escalate (the legion tool's escalate) to ask the controller " ++
           s!"to retry the claim {o.claim} (legion claims retry) once that is fixed." } }).2
