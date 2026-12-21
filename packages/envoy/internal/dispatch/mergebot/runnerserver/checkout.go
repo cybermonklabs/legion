@@ -23,7 +23,8 @@ import (
 type checkout struct {
 	dir string
 	// mirror is the bare mirror the checkout's origin names, which the server updates only before
-	// a staging, so every check of a staging reads the same refs.
+	// a run of the checkout's kind, so every check of a run reads the refs its history step left:
+	// the staging mirror before a staging, and the record runs' own before a record run.
 	mirror string
 	// url is the repository's, which only the server's fetches reach, with read's token.
 	url  string
@@ -39,10 +40,6 @@ const gitWaitDelay = 10 * time.Second
 // packages/envoy/scripts/dispatch-build-prepare.sh resolves, as the GitHub leg's history step
 // (.github/scripts/fetch-main-history.sh) fetches them.
 const releaseTags = "refs/tags/legion-envoy-v*"
-
-// upstream is the remote of a record checkout that names the repository itself, which a record run
-// fetches from while a staging holds the mirror's refs still.
-const upstream = "upstream"
 
 // historyLock is the lock packages/envoy/scripts/dispatch-build-prepare.sh takes in the checkout's
 // git directory, the one file of it the staging user writes.
@@ -120,9 +117,8 @@ func (c *checkout) syncMirror(ctx context.Context, ref string) error {
 // syncCheckout brings the checkout's history to the mirror's main, ref and release tags, without
 // their files: a partial clone of the mirror the first time. A checkout that is there already is
 // kept as it is, a shallow one too: the base script refuses it, and the run is red rather than
-// repaired. fromUpstream fetches from the repository itself in place of the mirror, for a record
-// run while a staging holds the mirror still.
-func (c *checkout) syncCheckout(ctx context.Context, ref string, fromUpstream bool) error {
+// repaired.
+func (c *checkout) syncCheckout(ctx context.Context, ref string) error {
 	if err := c.user.share(c.dir); err != nil {
 		return err
 	}
@@ -141,23 +137,7 @@ func (c *checkout) syncCheckout(ctx context.Context, ref string, fromUpstream bo
 	if err := c.stagingLock(); err != nil {
 		return err
 	}
-	source := "origin"
-	if fromUpstream {
-		if err := c.upstreamRemote(ctx); err != nil {
-			return err
-		}
-		source = upstream
-	}
-	_, err := c.git(ctx, c.dir, fromUpstream, nil, append([]string{"fetch", "--quiet", "--no-tags", "--filter=blob:none", source}, refspecs(ref, "refs/remotes/origin/")...)...)
-	return err
-}
-
-// upstreamRemote names the repository as the checkout's remote upstream, without its token.
-func (c *checkout) upstreamRemote(ctx context.Context) error {
-	if _, err := c.git(ctx, c.dir, false, nil, "config", "remote."+upstream+".url", c.url); err != nil {
-		return err
-	}
-	_, err := c.git(ctx, c.dir, false, nil, "config", "remote."+upstream+".promisor", "true")
+	_, err := c.git(ctx, c.dir, false, nil, append([]string{"fetch", "--quiet", "--no-tags", "--filter=blob:none", "origin"}, refspecs(ref, "refs/remotes/origin/")...)...)
 	return err
 }
 

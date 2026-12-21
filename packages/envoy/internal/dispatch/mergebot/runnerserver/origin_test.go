@@ -73,11 +73,7 @@ func newOrigin(t *testing.T, files map[string]string, commits int) origin {
 			fmt.Fprintf(&stream, "from :%d\n", n-1)
 		} else {
 			for path, content := range files {
-				mode := "100644"
-				if strings.HasSuffix(path, ".sh") || strings.HasSuffix(path, ".py") || strings.HasPrefix(content, "#!") {
-					mode = "100755"
-				}
-				fmt.Fprintf(&stream, "M %s inline %s\n", mode, path)
+				fmt.Fprintf(&stream, "M %s inline %s\n", fileMode(path, content), path)
 				writeData(&stream, content)
 			}
 		}
@@ -92,6 +88,14 @@ func writeData(b *bytes.Buffer, data string) {
 	fmt.Fprintf(b, "data %d\n%s\n", len(data), data)
 }
 
+// fileMode is the mode a fixture's file is committed with: a script's is executable.
+func fileMode(path, content string) string {
+	if strings.HasSuffix(path, ".sh") || strings.HasSuffix(path, ".py") || strings.HasPrefix(content, "#!") {
+		return "100755"
+	}
+	return "100644"
+}
+
 // commit makes a commit on parent that writes files, at ref, and answers its id.
 func (o origin) commit(t *testing.T, ref, parent string, files map[string]string) string {
 	t.Helper()
@@ -100,7 +104,7 @@ func (o origin) commit(t *testing.T, ref, parent string, files map[string]string
 	writeData(&stream, "on "+parent)
 	fmt.Fprintf(&stream, "from %s\n", parent)
 	for path, content := range files {
-		fmt.Fprintf(&stream, "M 100644 inline %s\n", path)
+		fmt.Fprintf(&stream, "M %s inline %s\n", fileMode(path, content), path)
 		writeData(&stream, content)
 	}
 	runGit(t, o.dir(), stream.Bytes(), "fast-import", "--quiet", "--force")
@@ -110,6 +114,17 @@ func (o origin) commit(t *testing.T, ref, parent string, files map[string]string
 func (o origin) tip(t *testing.T, ref string) string {
 	t.Helper()
 	return runGit(t, o.dir(), nil, "rev-parse", "refs/heads/"+ref)
+}
+
+// tag makes the tag name at rev, an annotated one where annotated, and answers its commit.
+func (o origin) tag(t *testing.T, name, rev string, annotated bool) string {
+	t.Helper()
+	args := []string{"tag", name, rev}
+	if annotated {
+		args = []string{"-c", "user.name=CI", "-c", "user.email=ci@example.com", "tag", "--annotate", "--message=" + name, name, rev}
+	}
+	runGit(t, o.dir(), nil, args...)
+	return runGit(t, o.dir(), nil, "rev-parse", name+"^{commit}")
 }
 
 // script is a file of this checkout, which the runfiles of the package's tests hold at the same

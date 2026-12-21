@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/runner"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // historyOrigin is an origin whose main holds 200 commits and the repository's own base script.
@@ -86,6 +87,16 @@ func TestHistoryIsWholeAndTheBaseIsTheMergeBaseWithMain(t *testing.T) {
 	}
 }
 
+// resultCheck is the result's check of that id, the zero check where it holds none.
+func resultCheck(result runner.Result, id string) runner.CheckResult {
+	for _, check := range result.Checks {
+		if check.ID == id {
+			return check
+		}
+	}
+	return runner.CheckResult{}
+}
+
 // A workdir cloned with --depth=1 makes the base script exit 2 and the run red: base.
 func TestAShallowCheckoutIsRedBase(t *testing.T) {
 	o := historyOrigin(t)
@@ -98,15 +109,9 @@ func TestAShallowCheckoutIsRedBase(t *testing.T) {
 	}
 	runGit(t, s.Workdir, nil, "clone", "--quiet", "--depth=1", "--no-checkout", o.url()+"/"+o.repo+".git", dir)
 	r := openRunner(t, s)
-	p := newTestPass(t, r, testRequest("run-a", "automation/merge-bot-run", stagingA, 1, staged, main))
-	if p.history(testContext(t)) {
-		t.Fatal("history of a shallow checkout passed")
-	}
-	if p.checks["base"] != runner.Failed || !strings.Contains(p.details["base"], "exited 2") {
-		t.Fatalf("base is %s (%s), want failed with the script's exit 2", p.checks["base"], p.details["base"])
-	}
-	if verdict, reason := verdictOf(verdictInput{Arches: []string{s.Arch}, Evidence: runner.RunnerEvidence{Checks: p.checks}, Bound: s.RunBound}); verdict != runner.Red || reason != "base" {
-		t.Fatalf("the run is %s %q, want red base", verdict, reason)
+	result := start(t, r, testRequest("run-a", "automation/merge-bot-run", stagingA, 1, staged, main))
+	if base := resultCheck(result, "base"); result.Verdict != runner.Red || result.Reason != "base" || base.Outcome != runner.Failed || !strings.Contains(base.Detail, "exited 2") {
+		t.Fatalf("the run is %s %q with base %s (%s), want red base with the script's exit 2", result.Verdict, result.Reason, base.Outcome, base.Detail)
 	}
 }
 
@@ -117,23 +122,23 @@ func TestABaseThatIsNoAncestorIsRedBase(t *testing.T) {
 	staged := o.commit(t, "automation/merge-bot-run/"+stagingA+"/1", main, map[string]string{"a.txt": "a\n"})
 	later := o.commit(t, "main", main, map[string]string{"later.txt": "later\n"})
 	r := openRunner(t, testSettings(t, o, "/bin/false"))
-	p := newTestPass(t, r, testRequest("run-a", "automation/merge-bot-run", stagingA, 1, staged, later))
-	if p.history(testContext(t)) {
-		t.Fatal("history passed with a base that is no ancestor of the commit")
-	}
-	if p.checks["base"] != runner.Failed || !strings.Contains(p.details["base"], "is no ancestor of "+staged) {
-		t.Fatalf("base is %s (%s), want failed naming the request's base", p.checks["base"], p.details["base"])
+	result := start(t, r, testRequest("run-a", "automation/merge-bot-run", stagingA, 1, staged, later))
+	if base := resultCheck(result, "base"); result.Verdict != runner.Red || result.Reason != "base" || base.Outcome != runner.Failed || !strings.Contains(base.Detail, "is no ancestor of "+staged) {
+		t.Fatalf("the run is %s %q with base %s (%s), want red base naming the request's base", result.Verdict, result.Reason, base.Outcome, base.Detail)
 	}
 }
 
-// Over HTTP, every request of the clone, the fetches and the checkout's blob fetch carries the
-// request's token, and the token reaches no file of the workdir: not the clone's configuration,
-// not the run's record.
+// Over HTTP, every request of a staging's and of a record run's history carries the request's
+// token: each mirror's clone and fetches, a record run's own mirror's too, and their blob fetches;
+// and the token reaches no file of the workdir: not a mirror's or a checkout's configuration, not
+// a run's record.
 func TestTheTokenReachesTheOriginAndNoFile(t *testing.T) {
 	o := historyOrigin(t)
 	main := o.tip(t, "main")
 	staged := o.commit(t, "automation/merge-bot-run/"+stagingA+"/1", main, map[string]string{"a.txt": "a\n"})
+	pushed := o.commit(t, "main", main, map[string]string{"main.txt": "pushed\n"})
 	req := testRequest("run-a", "automation/merge-bot-run", stagingA, 1, staged, main)
+	record := runner.Request{Run: "record", Repo: "owner/name", SHA: pushed, Base: main, Ref: "main", Read: req.Read}
 	want := "Basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:"+req.Read.Token))
 	backend := strings.TrimSpace(runGit(t, o.root, nil, "--exec-path")) + "/git-http-backend"
 	var mu sync.Mutex
@@ -154,25 +159,22 @@ func TestTheTokenReachesTheOriginAndNoFile(t *testing.T) {
 	s := testSettings(t, o, "/bin/false")
 	s.Origin = server.URL
 	r := openRunner(t, s)
-	var p *pass
-	r.execute = func(ctx context.Context, rec *record) {
-		p = r.newPass(rec)
-		if err := p.fresh(); err == nil {
-			p.history(ctx)
+	ended := historiesOf(r, req.Run, record.Run)
+	before := 0
+	for _, run := range []runner.Request{req, record} {
+		if _, _, err := r.Start(run); err != nil {
+			t.Fatal(err)
 		}
-	}
-	if _, _, err := r.Start(req); err != nil {
-		t.Fatal(err)
-	}
-	r.wait(req.Run)
-	mu.Lock()
-	seen, without := requests, refused
-	mu.Unlock()
-	if seen == 0 || without > 0 {
-		t.Fatalf("the origin saw %d requests, %d of them without the token", seen, without)
-	}
-	if p.checks["base"] != runner.Passed {
-		t.Fatalf("history over HTTP failed: %v %v (%s)", p.checks, p.details, p.reasonDetail)
+		if end := testwait.Receive(t, "the history step of run "+run.Run, ended[run.Run]); !end.passed {
+			t.Fatalf("the history step of run %s over HTTP failed: %v %v (%s)", run.Run, end.checks, end.details, end.reason)
+		}
+		mu.Lock()
+		made, without := requests-before, refused
+		before = requests
+		mu.Unlock()
+		if made == 0 || without > 0 {
+			t.Fatalf("the history step of run %s made %d requests of the origin, and %d requests so far went without the token", run.Run, made, without)
+		}
 	}
 	for _, secret := range []string{req.Read.Token, want} {
 		if holders := filesHolding(t, s.Workdir, secret); len(holders) > 0 {
@@ -204,48 +206,163 @@ func filesHolding(t *testing.T, root, secret string) []string {
 	return holders
 }
 
+// releaseOrigin is an origin whose main holds 200 commits, the base script and the scripts that
+// dispatch-build-prepare.sh resolve previous runs, and the release tags legion-envoy-v30.11.0, an
+// annotated one, at main~150 and legion-envoy-v30.12.0 at main~100, whose commit it answers.
+func releaseOrigin(t *testing.T) (origin, string) {
+	t.Helper()
+	o := newOrigin(t, map[string]string{
+		".github/scripts/edited-migrations-base.sh":        script(t, ".github/scripts/edited-migrations-base.sh"),
+		"packages/envoy/scripts/dispatch-build-prepare.sh": script(t, "packages/envoy/scripts/dispatch-build-prepare.sh"),
+		"packages/envoy/scripts/build-dispatch-build.sh":   script(t, "packages/envoy/scripts/build-dispatch-build.sh"),
+	}, 200)
+	o.tag(t, "legion-envoy-v30.11.0", "main~150", true)
+	return o, o.tag(t, "legion-envoy-v30.12.0", "main~100", false)
+}
+
+// resolvePrevious runs dispatch-build-prepare.sh resolve previous as the staging user in p's
+// checkout, as a check of p's run would, and answers the release it printed; it fails t where the
+// script fails or fetches from origin.
+func resolvePrevious(t *testing.T, p *pass) string {
+	t.Helper()
+	exit, stdout, detail := p.command(testContext(t), "prepare", p.checkout.dir, nil, "bash", "packages/envoy/scripts/dispatch-build-prepare.sh", "resolve", "previous")
+	log, err := os.ReadFile(filepath.Join(p.logs, "prepare.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exit != 0 || strings.Contains(string(log), "fetched") {
+		t.Fatalf("dispatch-build-prepare.sh resolve previous exited %d (%s), or fetched from origin:\n%s", exit, detail, log)
+	}
+	return strings.TrimSpace(string(stdout))
+}
+
 // The staging's checkout's origin is the server's mirror, which the server fetched before the
 // staging's code runs, with every release tag and every file of its commit: a check's own read of
 // origin finds nothing to fetch. dispatch-build-prepare.sh resolve previous, run as the staging
 // user, resolves the previous release from it with no fetch, and a release tag made upstream after
 // the server's fetch stays out of it.
 func TestAChecksReadOfOriginFindsNothingToFetch(t *testing.T) {
-	o := newOrigin(t, map[string]string{
-		".github/scripts/edited-migrations-base.sh":        script(t, ".github/scripts/edited-migrations-base.sh"),
-		"packages/envoy/scripts/dispatch-build-prepare.sh": script(t, "packages/envoy/scripts/dispatch-build-prepare.sh"),
-		"packages/envoy/scripts/build-dispatch-build.sh":   script(t, "packages/envoy/scripts/build-dispatch-build.sh"),
-	}, 200)
-	tag := func(name, rev string, annotated bool) string {
-		args := []string{"tag", name, rev}
-		if annotated {
-			args = []string{"-c", "user.name=CI", "-c", "user.email=ci@example.com", "tag", "--annotate", "--message=" + name, name, rev}
-		}
-		runGit(t, o.dir(), nil, args...)
-		return runGit(t, o.dir(), nil, "rev-parse", name+"^{commit}")
-	}
-	tag("legion-envoy-v30.11.0", "main~150", true)
-	previous := tag("legion-envoy-v30.12.0", "main~100", false)
+	o, previous := releaseOrigin(t)
 	main := o.tip(t, "main")
 	staged := o.commit(t, "automation/merge-bot-run/"+stagingA+"/1", main, map[string]string{"a.txt": "a\n"})
 	r := openRunner(t, testSettings(t, o, "/bin/false"))
-	ctx := testContext(t)
 	p := newTestPass(t, r, testRequest("run-a", "automation/merge-bot-run", stagingA, 1, staged, main))
-	if !p.history(ctx) {
+	if !p.history(testContext(t)) {
 		t.Fatalf("history failed: %v %v (%s)", p.checks, p.details, p.reasonDetail)
 	}
-	later := tag("legion-envoy-v30.13.0", "main~10", true)
-	exit, stdout, detail := p.command(ctx, "prepare", p.checkout.dir, nil, "bash", "packages/envoy/scripts/dispatch-build-prepare.sh", "resolve", "previous")
-	log, err := os.ReadFile(filepath.Join(p.logs, "prepare.log"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if exit != 0 || strings.TrimSpace(string(stdout)) != previous {
-		t.Fatalf("dispatch-build-prepare.sh resolve previous exited %d printing %q (%s), want %s, the release before the server's fetch; later is %s:\n%s", exit, stdout, detail, previous, later, log)
-	}
-	if strings.Contains(string(log), "fetched") {
-		t.Fatalf("dispatch-build-prepare.sh fetched from origin:\n%s", log)
+	later := o.tag(t, "legion-envoy-v30.13.0", "main~10", true)
+	if got := resolvePrevious(t, p); got != previous {
+		t.Fatalf("dispatch-build-prepare.sh resolve previous printed %q, want %s, the release before the server's fetch; later is %s", got, previous, later)
 	}
 	if got := runGit(t, r.checkoutDir(), nil, "tag", "--list", "legion-envoy-v30.13.0"); got != "" {
 		t.Fatalf("the checkout holds the tag made after the server's fetch: %q", got)
+	}
+}
+
+// A record run's checkout's origin is the record runs' own mirror, which the server fetched
+// before the record run's code runs: a release tag made after the last staging, which the
+// staging's mirror lacks, is on it, and dispatch-build-prepare.sh resolve previous, run as the
+// staging user in the record checkout, resolves that release with no fetch.
+func TestARecordRunsChecksReadTheReleasesOfItsOwnFetch(t *testing.T) {
+	o, _ := releaseOrigin(t)
+	main := o.tip(t, "main")
+	staged := o.commit(t, "automation/merge-bot-run/"+stagingA+"/1", main, map[string]string{"a.txt": "a\n"})
+	r := openRunner(t, testSettings(t, o, "/bin/false"))
+	if p := newTestPass(t, r, testRequest("run-a", "automation/merge-bot-run", stagingA, 1, staged, main)); !p.history(testContext(t)) {
+		t.Fatalf("the staging's history failed: %v %v (%s)", p.checks, p.details, p.reasonDetail)
+	}
+	later := o.tag(t, "legion-envoy-v30.13.0", "main~10", true)
+	pushed := o.commit(t, "main", main, map[string]string{"main.txt": "pushed\n"})
+	p := newTestPass(t, r, runner.Request{Run: "record", Repo: "owner/name", SHA: pushed, Base: main, Ref: "main"})
+	if !p.history(testContext(t)) {
+		t.Fatalf("the record run's history failed: %v %v (%s)", p.checks, p.details, p.reasonDetail)
+	}
+	if got := resolvePrevious(t, p); got != later {
+		t.Fatalf("dispatch-build-prepare.sh resolve previous in the record checkout printed %q, want %s, the release made after the last staging", got, later)
+	}
+	if got := runGit(t, r.mirrorDir(), nil, "tag", "--list", "legion-envoy-v30.13.0"); got != "" {
+		t.Fatalf("the staging's mirror holds the tag made after the last staging: %q", got)
+	}
+}
+
+// historyEnd is what a run's history step left: whether it passed, the base it found and each
+// check it recorded.
+type historyEnd struct {
+	passed  bool
+	base    string
+	checks  map[string]runner.Outcome
+	details map[string]string
+	reason  string
+}
+
+// historiesOf makes r's runs run their history step alone, and answers the channel each run's
+// end reaches, by run.
+func historiesOf(r *Runner, runs ...string) map[string]chan historyEnd {
+	ended := map[string]chan historyEnd{}
+	for _, run := range runs {
+		ended[run] = make(chan historyEnd, 1)
+	}
+	r.execute = func(ctx context.Context, rec *record) {
+		p := r.newPass(rec)
+		passed := p.fresh() == nil && p.history(ctx)
+		ended[rec.Request.Run] <- historyEnd{passed: passed, base: p.base, checks: p.checks, details: p.details, reason: p.reasonDetail}
+	}
+	return ended
+}
+
+// A record run of main never makes a staging wait: on a volume where no staging has run yet, a
+// record run whose base script holds its history step, and a staging started after it, which ends
+// its own history step while the record run's is still held.
+func TestARecordRunsHistoryMakesNoStagingWait(t *testing.T) {
+	o := historyOrigin(t)
+	main := o.tip(t, "main")
+	hold := t.TempDir()
+	held, release := filepath.Join(hold, "held"), filepath.Join(hold, "release")
+	holding := strings.Replace(script(t, ".github/scripts/edited-migrations-base.sh"), "\n",
+		"\n: > '"+held+"'\nuntil [ -e '"+release+"' ]; do sleep 0.05; done\n", 1)
+	pushed := o.commit(t, "main", main, map[string]string{".github/scripts/edited-migrations-base.sh": holding})
+	staged := o.commit(t, "automation/merge-bot-run/"+stagingA+"/1", main, map[string]string{"a.txt": "a\n"})
+	r := openRunner(t, testSettings(t, o, "/bin/false"))
+	// Runs before openRunner's Close, which would otherwise wait for the held script's kill.
+	t.Cleanup(func() { _ = os.WriteFile(release, nil, 0o600) })
+	ended := historiesOf(r, "record", "staging")
+	if _, _, err := r.Start(runner.Request{Run: "record", Repo: "owner/name", SHA: pushed, Base: main, Ref: "main", Read: runner.ReadAccess{Token: "token-that-must-not-leak", Permissions: map[string]string{"contents": "read"}}}); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the record run's base script to hold its history step", func() bool {
+		select {
+		case end := <-ended["record"]:
+			t.Fatalf("the record run's history step ended before its base script held it: %+v", end)
+		default:
+		}
+		_, err := os.Stat(held)
+		return err == nil
+	})
+	if _, _, err := r.Start(testRequest("staging", "automation/merge-bot-run", stagingA, 1, staged, main)); err != nil {
+		t.Fatal(err)
+	}
+	var staging historyEnd
+	testwait.Eventually(t, "the staging's history step to end while the record run's is held", func() bool {
+		select {
+		case staging = <-ended["staging"]:
+			return true
+		default:
+			return false
+		}
+	})
+	select {
+	case end := <-ended["record"]:
+		t.Fatalf("the record run's history step ended before the test released it: %+v", end)
+	default:
+	}
+	if !staging.passed || staging.base != main {
+		t.Fatalf("the staging's history step is %v with base %q (%v %v %s), want passed with main %s", staging.passed, staging.base, staging.checks, staging.details, staging.reason, main)
+	}
+	if err := os.WriteFile(release, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	record := testwait.Receive(t, "the record run's history step to end once released", ended["record"])
+	if !record.passed || record.base != main {
+		t.Fatalf("the record run's history step is %v with base %q (%v %v %s), want passed with main %s", record.passed, record.base, record.checks, record.details, record.reason, main)
 	}
 }

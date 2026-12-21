@@ -205,6 +205,10 @@ func (r *Runner) recordCheckoutDir() string { return r.archDir("record", "checko
 
 func (r *Runner) mirrorDir() string { return filepath.Join(r.s.Workdir, "mirror.git") }
 
+// recordMirrorDir is the record runs' own mirror, which their checkout's origin names, so a record
+// run never writes the refs a staging's checks read, and its own checks read the refs it fetched.
+func (r *Runner) recordMirrorDir() string { return r.archDir("record", "mirror.git") }
+
 // gitconfig is the global git configuration of the staging user's commands: git admits the
 // checkouts and the mirror, which the server owns, to it (safe.directory). A file and not
 // GIT_CONFIG_COUNT, since git drops the latter from the environment of the upload-pack a fetch or
@@ -238,7 +242,7 @@ func (r *Runner) layout() error {
 	quote := strings.NewReplacer(`\`, `\\`, `"`, `\"`)
 	var config strings.Builder
 	config.WriteString("[safe]\n")
-	for _, dir := range []string{r.checkoutDir(), r.recordCheckoutDir(), r.mirrorDir()} {
+	for _, dir := range []string{r.checkoutDir(), r.recordCheckoutDir(), r.mirrorDir(), r.recordMirrorDir()} {
 		config.WriteString("\tdirectory = \"" + quote.Replace(dir) + "\"\n")
 	}
 	if err := os.WriteFile(r.gitconfig(), []byte(config.String()), 0o644); err != nil {
@@ -608,7 +612,7 @@ func (r *Runner) newPass(rec *record) *pass {
 		requestedAt: rec.Result.RequestedAt,
 	}
 	if p.recordRun {
-		p.checkout.dir = r.recordCheckoutDir()
+		p.checkout.dir, p.checkout.mirror = r.recordCheckoutDir(), r.recordMirrorDir()
 	}
 	return p
 }

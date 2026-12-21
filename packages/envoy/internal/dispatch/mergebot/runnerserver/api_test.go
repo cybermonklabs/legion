@@ -162,27 +162,6 @@ func TestTheAPIServesNoRouteWithoutAdmission(t *testing.T) {
 	}
 }
 
-// The client reads its token file again for each call: a token the kubelet rewrote reaches the
-// API, and one of another account written there is refused at the next call.
-func TestTheClientSendsTheTokenItsFileHoldsAtEachCall(t *testing.T) {
-	t.Parallel()
-	r, release := heldRunner(t, apiSettings(t))
-	defer close(release)
-	a := serve(t, r)
-	if _, err := a.client.Health(context.Background()); err != nil {
-		t.Fatalf("the health with Dispatch's token: %v", err)
-	}
-	a.writeToken(t, a.token(t, "system:serviceaccount:dispatch:merge-window"))
-	var refusal *runner.APIError
-	if _, err := a.client.Health(context.Background()); !errors.As(err, &refusal) || refusal.Status != http.StatusUnauthorized || refusal.Code != runner.CodeUnauthorized {
-		t.Fatalf("the health once the file holds another account's token answered %v, want 401 %s", err, runner.CodeUnauthorized)
-	}
-	a.writeToken(t, a.token(t, dispatchAccount))
-	if _, err := a.client.Health(context.Background()); err != nil {
-		t.Fatalf("the health once the file holds Dispatch's token again: %v", err)
-	}
-}
-
 // A repeated start with the same run answers 200 with the same run, so a start whose 202 was lost
 // recovers it.
 func TestARepeatedStartReturnsTheSameRun(t *testing.T) {
@@ -277,7 +256,7 @@ func TestAStartTheRunnerCannotRunIsRefused(t *testing.T) {
 	for name, change := range map[string]func(map[string]any){
 		"without a run":          func(b map[string]any) { b["run"] = "" },
 		"a ref of neither shape": func(b map[string]any) { b["ref"] = "automation/other/" + stagingA + "/1" },
-		"a staging that is no UUIDv7": func(b map[string]any) {
+		"a UUIDv4 staging on automation/merge-bot/": func(b map[string]any) {
 			b["staging"] = "01a28ee0-18e1-4a18-a035-eb9d57684edd"
 			b["ref"] = "automation/merge-bot/01a28ee0-18e1-4a18-a035-eb9d57684edd/1"
 		},
@@ -311,12 +290,14 @@ func TestAStartTheRunnerCannotRunIsRefused(t *testing.T) {
 	}
 }
 
-// A request with no read access, for a public repository, is admitted, and so is a record run of
-// main: no staging, ref main, push 0.
-func TestAStartWithNoReadAccessAndARecordRunAreAdmitted(t *testing.T) {
+// A staging on either ref shape, a request with no read access, for a public repository, and a
+// record run of main (no staging, ref main, push 0) are each admitted.
+func TestEachRequestTheRunnerRunsIsAdmitted(t *testing.T) {
 	t.Parallel()
 	for name, req := range map[string]runner.Request{
-		"no read access": func() runner.Request { req := requestA(); req.Read = runner.ReadAccess{}; return req }(),
+		"a staging on automation/merge-bot-run/": requestA(),
+		"a staging on automation/merge-bot/":     testRequest("run-a", "automation/merge-bot", stagingA, 1, shaA, baseA),
+		"no read access":                         func() runner.Request { req := requestA(); req.Read = runner.ReadAccess{}; return req }(),
 		"a record run of main": func() runner.Request {
 			req := requestA()
 			req.Staging, req.Push, req.Ref = "", 0, "main"

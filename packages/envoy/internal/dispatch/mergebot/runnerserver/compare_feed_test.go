@@ -17,8 +17,8 @@ const greenCapture = "../runner/testdata/native/50503770135"
 
 // runCapture runs the green captured staging on a runner of each architecture: the fake scripts
 // give the capture's selection, at the run's own head, and the fake bazel a passing result for
-// each requested test. It answers each architecture's runner and result.
-func runCapture(t *testing.T) (map[string]*Runner, map[string]runner.Result) {
+// each requested test but those of failed. It answers each architecture's runner and result.
+func runCapture(t *testing.T, failed ...string) (map[string]*Runner, map[string]runner.Result) {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(greenCapture, "ci-targets", "selection.json"))
 	if err != nil {
@@ -35,6 +35,11 @@ func runCapture(t *testing.T) (map[string]*Runner, map[string]runner.Result) {
 	f := newRunFixture(t)
 	if err := os.WriteFile(filepath.Join(f.rec, "selection.json"), data, 0o600); err != nil {
 		t.Fatal(err)
+	}
+	if len(failed) > 0 {
+		if err := os.WriteFile(filepath.Join(f.rec, "fail"), []byte(strings.Join(failed, "\n")+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	main := f.origin.tip(t, "main")
 	staged := f.origin.commit(t, "automation/merge-bot-run/"+stagingA+"/1", main, map[string]string{"a.txt": "a\n"})
@@ -116,5 +121,22 @@ func TestTheRunnersRunOfTheGreenCaptureAgreesWithIt(t *testing.T) {
 	c = runner.CompareGroup(native, ev)
 	if c.Agree || !slices.Contains(c.Disagreements(), "check graph-checks: GitHub passed, runner missing") {
 		t.Fatalf("the comparison of the run without its graph-checks result agrees %v:\n%s", c.Agree, strings.Join(c.Disagreements(), "\n"))
+	}
+}
+
+// A test the runner's run of the captured commit fails, which the GitHub run passed, is a
+// disagreement on that test's own row: here the fake Bazel fails one test of the capture's x86_64
+// legs.
+func TestARunnersFailureOfATestGitHubPassedDisagreesOnThatTest(t *testing.T) {
+	native, err := runner.LoadNative(greenCapture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const failed = "//packages/daemon/internal/classify:classify_test"
+	runners, results := runCapture(t, failed)
+	c := runner.CompareGroup(native, evidenceOf(t, runners, results))
+	want := "target " + failed + " on x86_64: GitHub PASSED, runner FAILED"
+	if c.Agree || !slices.Contains(c.Disagreements(), want) {
+		t.Fatalf("the comparison of a run that failed %s agrees %v, want %q among its disagreements:\n%s", failed, c.Agree, want, strings.Join(c.Disagreements(), "\n"))
 	}
 }

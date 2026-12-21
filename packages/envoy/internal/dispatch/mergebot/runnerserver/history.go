@@ -22,9 +22,7 @@ import (
 // failure, so the run is unavailable; a refused base is the push's, `red: base`. It answers false
 // where no later step can run.
 func (p *pass) history(ctx context.Context) bool {
-	mirror, release := p.r.holdMirror(p.recordRun)
-	defer release()
-	if err := p.fetch(ctx, mirror); err != nil {
+	if err := p.fetch(ctx); err != nil {
 		p.unavailable(runner.ReasonRunnerSetup, "the checkout of "+p.req.SHA+": "+err.Error())
 		return false
 	}
@@ -56,7 +54,7 @@ func (p *pass) history(ctx context.Context) bool {
 			return false
 		}
 	}
-	if err := p.fetchHistoryFiles(ctx, mirror, base); err != nil {
+	if err := p.fetchHistoryFiles(ctx, base); err != nil {
 		p.unavailable(runner.ReasonRunnerSetup, "the files of the history from "+base+" to "+p.req.SHA+": "+err.Error())
 		return false
 	}
@@ -65,36 +63,17 @@ func (p *pass) history(ctx context.Context) bool {
 	return true
 }
 
-// holdMirror holds the mirror for a run's history: a staging's always, waiting for a record run's
-// fetch to end; a record run's only while no staging is in flight and no other run holds it, since
-// a staging's checks read the mirror's refs as its history step left them. It answers whether the
-// run fetches through the mirror, and the release of its hold.
-func (r *Runner) holdMirror(record bool) (bool, func()) {
-	if !record {
-		r.mirror.Lock()
-		return true, r.mirror.Unlock
-	}
-	r.mu.Lock()
-	staging := r.activeStaging != nil
-	r.mu.Unlock()
-	if staging || !r.mirror.TryLock() {
-		return false, func() {}
-	}
-	return true, r.mirror.Unlock
-}
-
-// fetch brings the checkout to the run's commit: the mirror's history first, where the run fetches
-// through it, then the checkout's, the files of the commit's tree and of main's, which leaveMain
-// may put back, and the checkout reset to the commit. A staging tests the tip of its ref; a record
-// run a commit of main's history.
-func (p *pass) fetch(ctx context.Context, mirror bool) error {
+// fetch brings the checkout to the run's commit through the mirror of the run's kind: the mirror's
+// history first, then the checkout's, the files of the commit's tree and of main's, which leaveMain
+// may put back, and the checkout reset to the commit. A record run has a mirror of its own, so it
+// never writes the refs a staging's checks read, nor waits for a staging, and its own checks read
+// the refs it fetched. A staging tests the tip of its ref; a record run a commit of main's history.
+func (p *pass) fetch(ctx context.Context) error {
 	c := p.checkout
-	if mirror {
-		if err := c.syncMirror(ctx, p.req.Ref); err != nil {
-			return err
-		}
+	if err := c.syncMirror(ctx, p.req.Ref); err != nil {
+		return err
 	}
-	if err := c.syncCheckout(ctx, p.req.Ref, !mirror); err != nil {
+	if err := c.syncCheckout(ctx, p.req.Ref); err != nil {
 		return err
 	}
 	tips := map[string]string{}
@@ -112,7 +91,7 @@ func (p *pass) fetch(ctx context.Context, mirror bool) error {
 	} else if tips[p.req.Ref] != p.req.SHA {
 		return fmt.Errorf("the origin's %s is %s, not %s, the commit this run tests", p.req.Ref, tips[p.req.Ref], p.req.SHA)
 	}
-	if err := p.fetchFiles(ctx, mirror, []string{p.req.SHA, tips["main"]}); err != nil {
+	if err := p.fetchFiles(ctx, []string{p.req.SHA, tips["main"]}); err != nil {
 		return err
 	}
 	return c.reset(ctx, p.req.SHA)
@@ -120,7 +99,7 @@ func (p *pass) fetch(ctx context.Context, mirror bool) error {
 
 // fetchHistoryFiles fetches every file of the base, of each first-parent commit from the base to
 // the run's commit, of main and of each release tag.
-func (p *pass) fetchHistoryFiles(ctx context.Context, mirror bool, base string) error {
+func (p *pass) fetchHistoryFiles(ctx context.Context, base string) error {
 	c := p.checkout
 	line, err := c.git(ctx, c.dir, false, nil, "rev-list", "--first-parent", p.req.SHA, "^"+base)
 	if err != nil {
@@ -131,17 +110,13 @@ func (p *pass) fetchHistoryFiles(ctx context.Context, mirror bool, base string) 
 		return err
 	}
 	commits := append(append([]string{base}, strings.Fields(string(line))...), strings.Fields(string(refs))...)
-	return p.fetchFiles(ctx, mirror, commits)
+	return p.fetchFiles(ctx, commits)
 }
 
-// fetchFiles fetches every file of commits into the mirror, where the run fetches through it, and
-// then into the checkout from its origin; or, where it does not, into the checkout from the
-// repository itself.
-func (p *pass) fetchFiles(ctx context.Context, mirror bool, commits []string) error {
+// fetchFiles fetches every file of commits into the run's mirror, and then into the checkout from
+// its origin, that mirror.
+func (p *pass) fetchFiles(ctx context.Context, commits []string) error {
 	c := p.checkout
-	if !mirror {
-		return c.fetchFiles(ctx, c.dir, upstream, true, commits)
-	}
 	if err := c.fetchFiles(ctx, c.mirror, "origin", true, commits); err != nil {
 		return err
 	}
