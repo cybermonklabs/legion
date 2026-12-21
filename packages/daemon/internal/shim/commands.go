@@ -274,7 +274,13 @@ func (s *shim) adoptionDir(ctx context.Context, budget time.Duration, jj, dir, b
 	if err != nil {
 		return "", fmt.Errorf("worker-shim: git is not on PATH (%s); no git to make the working copy of %s with", os.Getenv("PATH"), branch)
 	}
-	run := workspace.NewRunner(s.children.Starter(), budget, map[string]string{"git": git, "jj": jj})
+	tools := map[string]string{"git": git, "jj": jj}
+	var run workspace.Runner
+	if s.cfg.PodGitConfig {
+		run = workspace.NewPodRunner(s.children.Starter(), s.cfg.Env, budget, tools)
+	} else {
+		run = workspace.NewRunner(s.children.Starter(), budget, tools)
+	}
 	task, err := workspace.ProvisionTask(ctx, s.commands, run, dir, branch, func(line string) { s.log.Printf("[worker-shim] %s", line) })
 	if err != nil {
 		return "", fmt.Errorf("worker-shim: make the working copy of %s: %w", branch, err)

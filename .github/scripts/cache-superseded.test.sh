@@ -135,6 +135,26 @@ check "keeps other ref entry (104)" "$(is "$(contains " $deleted " ' 104 ')" fal
 check "keeps the other platform's entries (201, 202)" \
   "$(is "$(contains " $deleted " ' 201 \| 202 ')" false)"
 
+echo "case: hash cleanup keeps the new tar archive and scopes deletion to its ref and architecture"
+new_tar_hash=$(printf '%064d' 1)
+old_tar_hash=$(printf '%064d' 2)
+tar_caches=$(cat <<JSON
+[
+  {"id": 301, "key": "worker-tar-v1-X64-$new_tar_hash", "ref": "refs/heads/main"},
+  {"id": 302, "key": "worker-tar-v1-X64-$old_tar_hash", "ref": "refs/heads/main"},
+  {"id": 303, "key": "worker-tar-v1-ARM64-$old_tar_hash", "ref": "refs/heads/main"},
+  {"id": 304, "key": "worker-tar-v1-X64-$old_tar_hash", "ref": "refs/heads/other"},
+  {"id": 305, "key": "worker-tar-v2-X64-$old_tar_hash", "ref": "refs/heads/main"}
+]
+JSON
+)
+REF=refs/heads/main KEEP="worker-tar-v1-X64-$new_tar_hash" run_superseded "$tar_caches" "" hash worker-tar-v1
+check "exits 0" "$(is "$status" 0)"
+check "deletes only the superseded tar cache entry" "$(is "$deleted" 302)"
+REF=refs/heads/main KEEP="worker-tar-v1-X64-$(printf '%064d' 3)" run_superseded "$tar_caches" "" hash worker-tar-v1
+check "if the replacement is not visible, the old cache is kept" "$(is "$deleted" "")"
+check "the missing replacement is reported" "$(contains "$out" 'the new worker-tar-v1 entry is not among this ref')"
+
 echo "case: a platform whose new entry is missing keeps its old entries"
 caches_partial=$(cat <<JSON
 [
