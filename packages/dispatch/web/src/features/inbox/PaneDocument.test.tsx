@@ -2257,6 +2257,56 @@ test.each([
   }
 );
 
+/** `SECOND_THREAD_READ` with a reply of 18,000 characters the reader has read before its reply
+ *  `comment-6`, its newest and its first unread one. */
+const SECOND_THREAD_AFTER_LONG_READ = {
+  comment: SECOND_THREAD_READ.comment,
+  replies: [
+    {
+      ...comment("comment-5-read", "Words. ".repeat(2_600), "comment-5"),
+      created_at: "2026-10-12T00:10:00Z",
+    },
+    comment("comment-6", "Only while it renews.", "comment-5"),
+  ],
+};
+
+// A thread's first draw holds the replies whose Markdown reaches 18,000 characters, so a thread
+// placed under its block in the commit that selects it must draw through its first unread reply in
+// that commit, which tells the column where it opens. Under Oldest first every read reply before
+// the first unread one folds but the newest two, so that reply lies past the first draw only
+// behind a long read reply kept beside it.
+test("in a document already drawn, a thread whose first unread reply comes after a read reply of 18,000 characters opens under its block at that reply in the commit that selects it", async () => {
+  jest.useFakeTimers();
+  getComment.mockImplementation(async (id) =>
+    id === "comment-5" ? SECOND_THREAD_AFTER_LONG_READ : THREAD_READ
+  );
+  /** Where the column stood at the end of each commit since the reader selected the thread. */
+  let painted: number[] | undefined;
+  const { rerender, runtime, view } = renderPane(
+    issueThread(),
+    drawMarkedSection,
+    (client) => client.setQueryData(["comment", "comment-5"], SECOND_THREAD_AFTER_LONG_READ),
+    () => {
+      const column = document.querySelector<HTMLElement>('[data-testid="inbox-pane-scroller"]');
+      if (column !== null) painted?.push(column.scrollTop);
+    }
+  );
+  const layout = layOutThread(50);
+  try {
+    const scroller = screen.getByTestId("inbox-pane-scroller");
+    await placeThread(runtime, view.container);
+    painted = [];
+    rerender(SECOND_THREAD);
+    expect(painted[0], "in the commit that selects it").toBe(PLACED_TURNS["comment-6"]);
+    for (let frame = 0; frame < 4; frame += 1) await act(nextFrame);
+    expect(scroller.scrollTop, "once its passes have run").toBe(PLACED_TURNS["comment-6"]);
+  } finally {
+    view.unmount();
+    layout.restore();
+    realClock();
+  }
+});
+
 /** The issue's other thread anchored in another block of the same spec, `limits`. */
 const THREAD_UNDER_LIMITS: MyReplyThreadRow = {
   ...SECOND_THREAD,
