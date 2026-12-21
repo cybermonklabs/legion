@@ -38,7 +38,7 @@ for (const route of layoutRoutes) {
   // SLOW(>=2s): a drawn page at each of its widths, loaded fresh at each or resized above
   // 1280 px, and loaded again for each of its states after the first that does not continue the
   // state before it, each settled and measured.
-  test(`${route.name} breaks no layout rule${fills} from ${widths[0]} to ${widths.at(-1)} px @pr`, async ({
+  test(`${route.name} breaks no layout rule${fills} from ${widths[0]} to ${widths.at(-1)} px`, async ({
     page,
     scene,
   }, testInfo) => {

@@ -57,6 +57,9 @@ go_test(
     embed = [":holdrecord"],
     # Its tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL).
     services = ["postgres"],
+    # resources:memory: its processes held 1,269 MB at once (run 50601219288's test-arm64 (4), its
+    # leg's `ci-leg: machine` line at 08:34:39Z), with a tenth more (INFRA-6469).
+    tags = ["resources:memory:1400"],  # keep
     deps = [
         "//packages/envoy/internal/bus/signedrecord",
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",

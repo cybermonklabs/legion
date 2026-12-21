@@ -1,0 +1,17 @@
+on: [pull_request, merge_group]
+jobs:
+  targets:
+    runs-on: ubuntu-24.04
+    outputs:
+      legs: ${{ steps.plan.outputs.legs }}
+    steps:
+      - id: plan
+        run: echo plan
+  test-arm64:
+    needs: [targets]
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        leg: ${{ fromJSON(needs.targets.outputs.legs)['test-arm64'] }}
+    steps:
+      - run: echo test

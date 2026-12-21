@@ -118,7 +118,7 @@ const emptyTest = stubbed(async () => ({ rows: 0 }));
 test.describe("inbox selection", () => {
   // Two rows can fail for two reasons; the bar names the first and says there are others rather
   // than flattening a sign-out and a validation refusal into one sentence.
-  test("a bulk snooze refused two different ways names the first reason and says so @pr", async ({
+  test("a bulk snooze refused two different ways names the first reason and says so", async ({
     page,
     scene,
   }) => {
@@ -153,10 +153,7 @@ test.describe("inbox selection", () => {
 
   // Ticking a box with the pointer leaves focus on the `<input>`, and the registry's editable
   // policy decides whether the next key is a shortcut or typing. A checkbox takes no text.
-  test("keys still work with a pointer-ticked checkbox holding focus @pr", async ({
-    page,
-    scene,
-  }) => {
+  test("keys still work with a pointer-ticked checkbox holding focus", async ({ page, scene }) => {
     await openInbox(page, scene.rows);
     const rows = page.locator("[data-inbox-row]");
     await rows.nth(0).getByRole("checkbox").check();
@@ -188,7 +185,7 @@ test.describe("inbox selection", () => {
 
   // Escape is always one level out. The per-row picker honours it through `back`; the bulk picker
   // has no row ancestor, so it needs its own way back to the list.
-  test("Escape leaves the bulk picker for the row it was opened from, keeping the marks @pr", async ({
+  test("Escape leaves the bulk picker for the row it was opened from, keeping the marks", async ({
     page,
     scene,
   }) => {
@@ -224,7 +221,7 @@ test.describe("inbox selection", () => {
   // Escape is one level out, and while the assignee popover is open it is the innermost level:
   // it closes, and the selection the same key would otherwise clear stays made. Two undos for
   // one press is what the page's binding stands down for (`clear-selection`'s `!filterOpen`).
-  test("Escape inside the assignee popover closes it and clears nothing @pr", async ({
+  test("Escape inside the assignee popover closes it and clears nothing", async ({
     page,
     scene,
   }) => {
@@ -256,7 +253,7 @@ test.describe("inbox selection", () => {
   });
   // Two asks on one issue are two different questions, and a control named after the issue alone
   // says the same thing twice.
-  twinsTest("each row's controls are named after its own ask @pr", async ({ page, scene }) => {
+  twinsTest("each row's controls are named after its own ask", async ({ page, scene }) => {
     await openInbox(page, scene.rows);
     const rows = page.locator("[data-inbox-row]");
     const named = async (attribute: string) =>
@@ -303,7 +300,7 @@ test.describe("inbox selection", () => {
   // follow the reader into their own list, where its row is not on screen and a bulk snooze
   // would write unseen.
   assigneeTest(
-    "a mark made under a wider filter neither counts nor snoozes once its row is out of the list @pr",
+    "a mark made under a wider filter neither counts nor snoozes once its row is out of the list",
     async ({ page, scene }) => {
       await page.goto("/?assignee=everyone");
       const rows = page.locator("[data-inbox-row]");
@@ -344,7 +341,7 @@ test.describe("inbox selection", () => {
   // The `?agent=` chip narrows the list the same way the assignee filter does, and the Inbox
   // stays mounted across it: the chip's press and the browser's own Back are client-side moves.
   agentFilterTest(
-    "a mark made outside the agent filter does not count inside it @pr",
+    "a mark made outside the agent filter does not count inside it",
     async ({ page, scene }) => {
       await page.goto(`/?agent=${scene.agent}`);
       const rows = page.locator("[data-inbox-row]");
@@ -375,10 +372,7 @@ test.describe("inbox selection", () => {
 
   // The keyboard raised the refusal, so the keyboard dismisses it - even once the reader has
   // unticked the rows it named and the bar is counting nothing.
-  test("Escape dismisses a refusal the reader has already unticked @pr", async ({
-    page,
-    scene,
-  }) => {
+  test("Escape dismisses a refusal the reader has already unticked", async ({ page, scene }) => {
     await openInbox(page, scene.rows);
     await page.route("**/api/v1/me/asks/*/snooze", (route) =>
       route.fulfill({
@@ -406,7 +400,7 @@ test.describe("inbox selection", () => {
 
   // `h` with a selection live still starts from the list: a reader answering an ask is not in it.
   answeringTest(
-    "h does not pull the reader out of an ask they are answering @pr",
+    "h does not pull the reader out of an ask they are answering",
     async ({ page, scene }) => {
       await openInbox(page, scene.rows);
       const bar = page.getByRole("toolbar", { name: "Selected rows" });
@@ -423,7 +417,7 @@ test.describe("inbox selection", () => {
   );
   // Reaching the picker with the pointer leaves no `h` behind it, so Escape must not send the
   // reader to whatever row an earlier `h` happened to be on.
-  test("Escape from a pointer-opened bulk picker goes to the list, not a stale row @pr", async ({
+  test("Escape from a pointer-opened bulk picker goes to the list, not a stale row", async ({
     page,
     scene,
   }) => {
@@ -455,7 +449,7 @@ test.describe("inbox selection", () => {
 // ---------------------------------------------------------------------------
 
 paneTest(
-  "l focuses the pane and Escape returns from it where the pane draws the question as a card @pr",
+  "l focuses the pane and Escape returns from it where the pane draws the question as a card",
   async ({ page, scene }) => {
     await openPane(page, scene);
     const rows = page.locator("[data-inbox-row]");
@@ -475,7 +469,7 @@ paneTest(
 );
 
 paneTest(
-  "l moves no focus below 1280 px, where the Inbox draws no reading pane @pr",
+  "l moves no focus below 1280 px, where the Inbox draws no reading pane",
   async ({ page, scene }) => {
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(`${error.name}: ${error.message}`));
@@ -498,7 +492,7 @@ paneTest(
 );
 
 emptyTest(
-  "l moves no focus with an empty list, where no row is selected @pr",
+  "l moves no focus with an empty list, where no row is selected",
   async ({ page, scene }) => {
     // The recording's seeding makes nothing, so the Inbox lists nothing: with no row selected
     // there is no pane at all, and `l` has nothing to focus.
@@ -517,7 +511,7 @@ emptyTest(
   }
 );
 paneTest(
-  "j from inside the reading pane leaves the focus on a row, not on the body @pr",
+  "j from inside the reading pane leaves the focus on a row, not on the body",
   async ({ page, scene }) => {
     await openPane(page, scene);
     await goToRow(page, 0);
@@ -534,7 +528,7 @@ paneTest(
   }
 );
 
-test("? lists l for the reading pane and f for the search box under Inbox alone @pr", async ({
+test("? lists l for the reading pane and f for the search box under Inbox alone", async ({
   page,
   scene,
 }) => {

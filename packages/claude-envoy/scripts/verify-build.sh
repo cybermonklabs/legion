@@ -4,9 +4,9 @@
 #
 # This is the one statement of what the published plugin must hold. release.yaml's
 # claude_envoy_build runs it and then packs the tarball it publishes to npm;
-# //packages/claude-envoy:verify_build runs the very same command in ci.yaml's test-arm64 leg on a
-# pull request whose change reaches it, so a pull request fails a check for whatever the release
-# would refuse instead of merging and then failing every release on main.
+# //packages/claude-envoy:verify_build runs the very same command in ci.yaml's test-arm64 leg in
+# the merge group, so a change fails a check for whatever the release would refuse instead of
+# merging and then failing every release on main.
 #
 # It writes no file of the checkout: nothing commits dist/ or legion/, and jj records whatever a
 # command writes into the working copy. Every build goes into a scratch directory outside the

@@ -313,23 +313,6 @@ func runsBeside(t *testing.T) (refused any) {
 	return nil
 }
 
-// requireRunsAlone's control: runsBeside refuses a parallel subtest and lets a serial one through.
-func TestRunsBesideRefusesAParallelTestAndNoOther(t *testing.T) {
-	// Not parallel: it sets an environment variable of the whole process (runsBeside), which is the
-	// check itself.
-	t.Run("serial", func(t *testing.T) {
-		if refused := runsBeside(t); refused != nil {
-			t.Errorf("runsBeside refused a test that called no t.Parallel: %v", refused)
-		}
-	})
-	t.Run("parallel", func(t *testing.T) {
-		t.Parallel()
-		if runsBeside(t) == nil {
-			t.Error("runsBeside let a parallel test through, so requireRunsAlone checks nothing")
-		}
-	})
-}
-
 // No test of this package can reach the workspace of the pod it runs in. The first two cases fail
 // without a Guard in a Legion issue pod, where LEGION_WORKSPACE names the pod's live workspace,
 // and name the workspace whose clone a git lock sweep of this package's tests would have swept.

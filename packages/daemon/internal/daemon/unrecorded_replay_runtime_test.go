@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
@@ -233,8 +234,7 @@ func TestRuntimeABootLeavesOutAPullRequestAKeptReviewHoldsBack(t *testing.T) {
 type boundRig struct {
 	consumers *intake.Consumers
 	log       syncBuffer
-	mu        sync.Mutex
-	now       time.Time
+	clock     *clocktest.Fake
 }
 
 func newBoundRig(t *testing.T, pool *store.Pool, maxAge time.Duration, now time.Time) *boundRig {
@@ -247,10 +247,10 @@ func newBoundRig(t *testing.T, pool *store.Pool, maxAge time.Duration, now time.
 		t.Fatalf("open JetStream: %v", err)
 	}
 	testnats.CreateStream(t, js, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}, MaxAge: maxAge})
-	b := &boundRig{now: now}
+	b := &boundRig{clock: clocktest.New(now)}
 	b.consumers, err = intake.OpenConsumers(ctx, js, pool, intake.ConsumerSpec{
 		Project: "CAPTURE", Repositories: []ghrepo.Repository{ghrepo.MustParse("acme/widgets")}, AckWait: 10 * time.Second, NakDelay: time.Second,
-		Logger: slog.New(slog.NewTextHandler(&b.log, nil)), Now: b.clock,
+		Logger: slog.New(slog.NewTextHandler(&b.log, nil)), Clock: b.clock,
 		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "the bound test's consumers"),
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the bound test's consumers"),
 	})
@@ -260,17 +260,7 @@ func newBoundRig(t *testing.T, pool *store.Pool, maxAge time.Duration, now time.
 	return b
 }
 
-func (b *boundRig) clock() time.Time {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.now
-}
-
-func (b *boundRig) set(at time.Time) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.now = at
-}
+func (b *boundRig) set(at time.Time) { b.clock.Set(at) }
 
 // pass runs one deletion pass at the daemon's clock at, and answers what it deleted.
 func (b *boundRig) pass(t *testing.T, at time.Time) int64 {

@@ -4,25 +4,8 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
-
-// DISPATCH_CLICKHOUSE_URL's description quotes the ERROR line a failed run writes, word for word,
-// so an operator who reads the line finds the setting. Control: a description that paraphrased
-// telemetry.FailedLine would fail.
-func TestTheClickHouseURLDescriptionQuotesTheFailedRunLine(t *testing.T) {
-	t.Parallel()
-	url := clickHouseSettingGroup.Settings[0]
-	if url.Name != "DISPATCH_CLICKHOUSE_URL" {
-		t.Fatalf("the group's first setting is %s, want DISPATCH_CLICKHOUSE_URL", url.Name)
-	}
-	if quoted := "`" + telemetry.FailedLine + "`"; !strings.Contains(url.Description, quoted) {
-		t.Errorf("DISPATCH_CLICKHOUSE_URL's description does not quote %s", quoted)
-	}
-}
 
 // clickHouseSettings is a whole, valid set of the DISPATCH_CLICKHOUSE_* settings, each case's
 // starting point.

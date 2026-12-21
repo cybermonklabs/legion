@@ -101,13 +101,14 @@ func TestOnMainTable(t *testing.T) {
 				"task m: at=1 state=running wait= pass=1 pull=open joinAttempt=0",
 				"effect owe_task task=m place=1", "effect open"}},
 		// The settle's Reviewing hold: x implements and waits for attestation at its review, approved at
-		// another head than its own pull request's; on main its wait is not held for the review.
+		// another head than its own pull request's; on main its wait is not held for the review. The settle's
+		// next pass finds x passed and asks the ancestry read of its head (finishAttested).
 		{name: "the_reviewing_hold_of_a_task_on_main_is_not_held",
 			start: msWaitingOpen("x", []LineStep{msImplStep("i"), msReviewStep}, 2, "x2",
 				Row{Task: "x", Place: 2, Role: Reviewer, Claim: "v", Commit: "x1", Completed: 250, Decision: msDecision(DecisionApproved, "x1")}),
 			on: []string{"x"}, event: NewSettle(300),
 			want: []string{"task x: at=2 state=passed wait= pass=0 pull=open joinAttempt=0", "effect notice",
-				"effect end_step task=x result=passed returnedTo=0"},
+				"effect end_step task=x result=passed returnedTo=0", "effect read_attestations"},
 			control: []string{"task x: at=2 state=running wait=attestation pass=0 pull=open joinAttempt=0"}},
 		// returnsLacking: c passed, and its read of its own head lacks its input a.
 		{name: "a_passed_task_on_main_whose_read_lacks_an_input_is_not_returned",

@@ -20,9 +20,6 @@ A row of the Dispatch browser suite (`packages/dispatch/e2e`) follows these rule
 - A markdown shape is a file in `packages/envoy/internal/dispatch/pmdoc/testdata/corpus/` and
   `bun run gen` in `pmdoc/gen` (`pmdoc/doc.go`), never a string in a spec.
 
-- A real-stack row takes `@pr`, the pull-request lane's tag, only with a `// @pr: <why>` line
-  beside it.
-
 - A row whose next act sends the request a `page.route` answers adds that route before the load
   of the page, not between the load and that act.
   A route first added to a page already loaded can miss a request the page sends straight after

@@ -1511,12 +1511,15 @@ func TestPushStepPrintsEachCommitTheBoundLeftUnrun(t *testing.T) {
 // A signal to the outer part: SIGINT, SIGTERM and SIGHUP, one case each, sent to the process group
 // of a push started in a session of its own, as a terminal's signal reaches its foreground group,
 // git and the hook among it, once the stand-in runs under STALL. The step kills the work's session
-// and cleans up as at the bound, the hook exits 128 plus the signal (gitKit's hook writes its
-// status), git refuses the push, no ref of Q moves, and no process and no worktree of the push is
-// left.
+// and cleans up as at the bound before it exits, so no process of the push outside the push's own
+// session is alive at the moment gitKit's hook writes its status, which it does once the step has
+// exited (push reads that at once); the hook exits 128 plus the signal, git refuses the push, no
+// ref of Q moves, and no process and no worktree of the push is left. It waits for no bound, so it
+// runs on the production bound (gitProductionKit): the stand-in has the step's whole work to start
+// in.
 func TestPushStepLeavesNoProcessWhenStopped(t *testing.T) {
 	t.Parallel()
-	kit := gitKit(t)
+	kit := gitProductionKit(t)
 	for _, sig := range []struct {
 		name   string
 		signal syscall.Signal

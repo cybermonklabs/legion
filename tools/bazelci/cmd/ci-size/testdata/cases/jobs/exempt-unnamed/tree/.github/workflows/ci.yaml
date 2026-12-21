@@ -1,0 +1,26 @@
+on: [pull_request, merge_group]
+env:
+  CI_EXEMPT_RIG_JOB: rig
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo image
+  rig:
+    needs: [image]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 23
+    strategy:
+      matrix:
+        rig: [one, two, three]
+    steps:
+      - run: echo rig
+  rig-copy:
+    needs: [image]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 23
+    strategy:
+      matrix:
+        rig: [one, two, three]
+    steps:
+      - run: echo rig

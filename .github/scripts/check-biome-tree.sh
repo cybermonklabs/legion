@@ -22,9 +22,10 @@
 # file. A run that read nothing is never reported clean.
 #
 # Run from anywhere, after `bun install`: .github/scripts/check-biome-tree.sh
-# CI runs it as the test target //.github/scripts:check_biome_tree, and its tests
-# (check-biome-tree.test.sh) as //.github/scripts:check_biome_tree_test, each in a leg of a test
-# job of ci.yaml.
+# CI runs it as a step of ci.yaml's pr-title job on a pull request that is not a draft, and as the
+# test target //.github/scripts:check_biome_tree, which is external, so a merge group, the train and
+# the daily run run it and a pull request's legs leave it out; its tests (check-biome-tree.test.sh)
+# run as //.github/scripts:check_biome_tree_test in a leg of a test job of ci.yaml.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
