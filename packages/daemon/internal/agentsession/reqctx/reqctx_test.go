@@ -87,7 +87,7 @@ var tools = []agentloop.ToolSpec{{Name: "bash", Description: "Runs a command.", 
 
 const model = "claude-test"
 
-var target = Target{API: agentloop.AnthropicMessages, Model: model}
+var target = Target{Provider: "anthropic", API: agentloop.AnthropicMessages, Model: model}
 
 // TestPrefixStable builds the request of each model call of a session through two turns, a wake
 // input during a tool, calls answered out of order, a failed attempt, two revisions of the notes
@@ -200,7 +200,7 @@ func prefixStableScript(t *testing.T) prefixScript {
 	var requests []modelcall.Request
 	build := func(w Window) {
 		t.Helper()
-		req, err := Build(current(), w, target)
+		req, err := Build(current(), w, target, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -293,11 +293,11 @@ func TestAnAppendedWindowBuildsWhatAWholeOneDoes(t *testing.T) {
 	check := func(seq int64) {
 		t.Helper()
 		for _, route := range targets {
-			want, err := Build(current, whole, route)
+			want, err := Build(current, whole, route, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
-			got, err := Build(current, grown, route)
+			got, err := Build(current, grown, route, nil)
 			if err != nil {
 				t.Fatalf("seq %d, target %+v: %v", seq, route, err)
 			}
@@ -345,7 +345,7 @@ func TestDecodeWorkDoesNotGrowOverATurn(t *testing.T) {
 		for _, ev := range events[i*eventsPerStep : (i+1)*eventsPerStep] {
 			w.Append(ev)
 		}
-		if _, err := Build(current, w, target); err != nil {
+		if _, err := Build(current, w, target, nil); err != nil {
 			t.Fatal(err)
 		}
 		switch n := decodes.Load() - before; {
@@ -459,7 +459,7 @@ func TestAReplyOfAnotherModelLosesItsOpaqueItems(t *testing.T) {
 		{Target{API: agentloop.AnthropicMessages, Model: "claude-other"}, false},
 		{Target{API: agentloop.OpenAIResponses, Model: model}, false},
 	} {
-		req, err := Build(WindowHead(head(), tools), Window{Events: s.events}, tc.target)
+		req, err := Build(WindowHead(head(), tools), Window{Events: s.events}, tc.target, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

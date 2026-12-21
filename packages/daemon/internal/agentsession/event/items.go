@@ -42,10 +42,11 @@ const (
 	ItemToolsAllowed       ItemType = "legion:tools_allowed"
 )
 
-// ReplayTarget names the only API and model to which a copied opaque item may be replayed.
+// ReplayTarget names the provider, API and model to which a copied opaque item may be replayed.
 type ReplayTarget struct {
-	API   string `json:"api"`
-	Model string `json:"model"`
+	Provider string `json:"provider"`
+	API      string `json:"api"`
+	Model    string `json:"model"`
 }
 
 // ToolsAllowed records a tool withdrawal; an empty list withdraws every tool.

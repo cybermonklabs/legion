@@ -56,12 +56,12 @@ func (s *session) callModel(e core.CallModel) error {
 	}
 	// Every route's request is built from the window as it stands now, so the one request_seq
 	// recorded on each attempt names what each was sent.
-	window, requestSeq := s.window, s.fed
+	window, requestSeq, base := s.window, s.fed, s.base
 	current := reqctx.WindowHead(s.reqHead, s.d.tools.Specs(s.allowed))
 	sid, turn, step := s.id, int(e.Turn), int(e.Step)
 	live := s.d.live
 	build := func(route modelcall.Route) (modelcall.Request, error) {
-		req, err := reqctx.Build(current, window, reqctx.Target{API: route.Model.Endpoint.Kind, Model: route.Model.ID})
+		req, err := reqctx.Build(current, window, reqctx.Target{Provider: route.Provider, API: route.Model.Endpoint.Kind, Model: route.Model.ID}, base)
 		if err != nil {
 			return req, err
 		}

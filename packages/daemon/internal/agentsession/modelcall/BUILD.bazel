@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "items.go",
         "modelcall.go",
+        "toolchange.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/modelcall",
     visibility = ["//packages/daemon:__subpackages__"],

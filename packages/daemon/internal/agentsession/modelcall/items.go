@@ -110,8 +110,18 @@ func ResultItem(callID string, status event.ResultStatus, result event.CallToolR
 // consecutive model items one assistant message, and consecutive call outputs one tool message.
 // Compaction items, which only the provider that wrote them reads, are left out.
 func Messages(items []event.Item) ([]agentloop.Message, error) {
+	msgs, _, err := Convert(items)
+	return msgs, err
+}
+
+// Convert also returns the tool restrictions and their positions in the message sequence.
+func Convert(items []event.Item) ([]agentloop.Message, []agentloop.ToolChange, error) {
 	var out []agentloop.Message
+	var changes toolChanges
 	add := func(role agentloop.Role, b agentloop.Block, merge bool) {
+		if role == agentloop.Assistant {
+			changes.finishRun(out)
+		}
 		if merge && len(out) > 0 && out[len(out)-1].Role == role {
 			last := &out[len(out)-1]
 			last.Blocks = append(last.Blocks, b)
@@ -121,12 +131,17 @@ func Messages(items []event.Item) ([]agentloop.Message, error) {
 	}
 	for i, item := range items {
 		switch item.Type {
+		case event.ItemToolsAllowed:
+			if item.Tools == nil {
+				return nil, nil, fmt.Errorf("item %d: tool restriction has no tools list", i)
+			}
+			changes.pending = item.Tools
 		case event.ItemMessage:
 			if item.Role == event.RoleAssistant {
 				for _, part := range item.Content {
 					b, err := partBlock(part)
 					if err != nil {
-						return nil, fmt.Errorf("item %d: %w", i, err)
+						return nil, nil, fmt.Errorf("item %d: %w", i, err)
 					}
 					b.Phase = item.Phase
 					add(agentloop.Assistant, b, true)
@@ -137,7 +152,7 @@ func Messages(items []event.Item) ([]agentloop.Message, error) {
 			for _, part := range item.Content {
 				b, err := partBlock(part)
 				if err != nil {
-					return nil, fmt.Errorf("item %d: %w", i, err)
+					return nil, nil, fmt.Errorf("item %d: %w", i, err)
 				}
 				msg.Blocks = append(msg.Blocks, b)
 			}
@@ -158,7 +173,7 @@ func Messages(items []event.Item) ([]agentloop.Message, error) {
 				for _, part := range item.Output {
 					pb, err := partBlock(part)
 					if err != nil {
-						return nil, fmt.Errorf("item %d: %w", i, err)
+						return nil, nil, fmt.Errorf("item %d: %w", i, err)
 					}
 					b.Content = append(b.Content, pb)
 				}
@@ -180,10 +195,11 @@ func Messages(items []event.Item) ([]agentloop.Message, error) {
 			add(agentloop.Assistant, agentloop.Block{Kind: agentloop.ThinkingBlock, Redacted: item.EncryptedContent}, true)
 		case event.ItemCompaction:
 		default:
-			return nil, fmt.Errorf("item %d: no request holds an item of type %q", i, item.Type)
+			return nil, nil, fmt.Errorf("item %d: no request holds an item of type %q", i, item.Type)
 		}
 	}
-	return out, nil
+	changes.finishRun(out)
+	return out, changes.changes, nil
 }
 
 func partBlock(p event.Part) (agentloop.Block, error) {
