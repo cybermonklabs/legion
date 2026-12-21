@@ -225,9 +225,9 @@ func TestTheReleaseBeforeBootsOverADatabaseTheNextReleaseBootedWithAReplacedFile
 // build, since its runner judges the applied text, and N+1 (nextRelease) for the pull request's
 // tree, which edits 0001_init, #4466's migration and the three migrations whose statements an edit
 // before the statement rule changed, each of which records a later text of its chain than its first
-// (store's earlierTexts). The row's database comes from laneDatabase, where every row's database
-// comes from, given N as the earlier build and N+1 as the later: N migrates it from empty and N+1
-// migrates it forward, so it records N's text of each edited version as applied, and N boots over
+// (store's earlierTexts). N migrates from empty, either for its solo template or for this case
+// alone when N is the unstamped same-source control. N seeds its own database, and N+1 then
+// migrates it forward, so it records N's text of each edited version as applied and N boots over
 // it. A database N+1 migrated from empty records, of each edited version, the earlier text N
 // records (pgmigrate.Migration.AppliedChecksum), since N+1's edit changed comments alone, and N
 // boots over it too, as a rolling update and a rollback of a database the later release created
@@ -239,12 +239,19 @@ func TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShipped
 	ctx := context.Background()
 	next, files := nextRelease(t, append([]string{editedMigration, attributionRule}, laterTextMigrations...)...)
 
-	lane := laneDatabase(t, "release N, then N+1 editing "+strings.Join(append([]string{editedMigration, attributionRule}, laterTextMigrations...), ", "), b.executable, next)
+	key := "release N, then N+1 editing " + strings.Join(append([]string{editedMigration, attributionRule}, laterTextMigrations...), ", ")
+	var lane *store.Store
+	if b.executable.stamp == "" {
+		// The same-source control must not inherit a stamped build's starting state.
+		lane = laneDatabase(t, key, b.executable, next)
+	} else {
+		lane = laneDatabaseFromSolo(t, key, "solo current", b.executable, next)
+	}
 	options := b.options(nil)
 	release := b.executable.start(t, databaseURLOf(t, lane), options)
 	waitTwoBuildHealthy(t, release)
 	stop(t, release)
-	t.Logf("release N booted over the lane's database (laneDatabase), which N migrated from empty and N+1 migrated forward")
+	t.Log("release N booted over the seeded database: N migrated its starting schema from empty and N+1 migrated it forward")
 
 	embedded, err := store.EmbeddedMigrations()
 	if err != nil {

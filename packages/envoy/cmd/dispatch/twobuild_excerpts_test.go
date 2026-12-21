@@ -103,33 +103,22 @@ func newExcerptSide(t *testing.T, name, templateKey string, binary twoBuildExecu
 	}
 }
 
-// soloDatabase returns a clone of a template database migrated by binary alone, with any
-// owner_lock_legacy_mark cleared if the schema binary migrated holds that table.
+// soloDatabase returns a writable clone of the cold migration template. Clear the legacy mark
+// on the clone only; it is part of an earlier release's starting state for the seeded rollout.
 func soloDatabase(t *testing.T, key string, binary twoBuildExecutable) *store.Store {
 	t.Helper()
-	return storetest.OpenFrom(t, key, func(rawURL string) error {
-		migrateInOrder(t, rawURL, binary)
-		ctx := context.Background()
-		config, err := store.ConnConfig(rawURL)
-		if err != nil {
-			return err
+	database := storetest.OpenBuilt(t, soloMigrationTemplate(t, key, binary))
+	ctx := context.Background()
+	var hasLegacyMark bool
+	if err := database.Pool.QueryRow(ctx, `select to_regclass('owner_lock_legacy_mark') is not null`).Scan(&hasLegacyMark); err != nil {
+		t.Fatalf("find the solo database's legacy owner lock mark: %v", err)
+	}
+	if hasLegacyMark {
+		if _, err := database.Pool.Exec(ctx, `delete from owner_lock_legacy_mark`); err != nil {
+			t.Fatalf("clear the solo database's legacy owner lock mark: %v", err)
 		}
-		conn, err := pgx.ConnectConfig(ctx, config)
-		if err != nil {
-			return err
-		}
-		defer conn.Close(ctx)
-		var hasLegacyMark bool
-		if err := conn.QueryRow(ctx, `select to_regclass('owner_lock_legacy_mark') is not null`).Scan(&hasLegacyMark); err != nil {
-			return err
-		}
-		if hasLegacyMark {
-			if _, err := conn.Exec(ctx, `delete from owner_lock_legacy_mark`); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
+	}
+	return database
 }
 
 func (s *excerptSide) start(t *testing.T) {

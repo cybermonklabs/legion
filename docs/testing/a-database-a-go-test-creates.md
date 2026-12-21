@@ -138,6 +138,10 @@ A `Filled` template that cannot be made fails each test that asks for it, with t
 A package whose tests clone a state a process writes names a `storetest.Built`, a key and a `Build`, which `OpenBuilt` clones.
 A `Built` copies its `From`'s template, or Open's where `From` is nil, or `template1`, an empty database, where `From` is `storetest.Template1`: a `Build` that brings a database from empty to an earlier release's schema starts there.
 Two `Built` templates that share one `From` copy one template of it, made once.
+The Dispatch two-build tests copy an earlier executable's cold migration template for both solo tests and the seeded rollout.
+The earlier executable still writes the rollout rows through its own API before the later executable migrates them.
+The seeded copy discards the inherited dashboard receipt so the test can still tell which executable started first on that copy.
+The fresh migration-overlay check still starts from an empty database.
 A package whose `TestMain` is `storetest.MainEagerBuilt(m, built...)` (or `storetest.RunEagerBuilt` around another harness's Main) makes each `Built` it names in `TestMain`, each `From` first, and writes the same line for each as `MainEager` does.
 
 Each store that `storetest` makes gives three bounds of the migration runner an end of its own in place of their durations (`pgmigrate.Locking.Deadline`, set through `store.Store.SetLockingDeadlineForTest`).

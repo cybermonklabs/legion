@@ -54,6 +54,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -244,28 +245,78 @@ func newTwoBuildsOf(t *testing.T, build previousBuild) *twoBuilds {
 // distinguish an earlier-first boot even when the earlier build is this checkout's own build.
 func laneDatabaseAfter(t *testing.T, build previousBuild) *store.Store {
 	t.Helper()
-	return laneDatabase(t, "two builds after "+build.dir, build.executable(),
-		unstampedTwoBuildExecutable(t, "migration-order"))
+	earlier := build.executable()
+	later := unstampedTwoBuildExecutable(t, "migration-order")
+	key := "two builds after " + build.dir
+	if build.variable != previousBuildVariable {
+		// The other pinned releases have no solo reference comparison.
+		return laneDatabase(t, key, earlier, later)
+	}
+	return laneDatabaseFromSolo(t, key, "solo previous "+build.dir, earlier, later)
 }
 
-// laneDatabase is the database a row's two builds share: a clone of a template made once per key
-// in the test binary, in production's order, over rows the earlier build wrote. The earlier build
-// migrates the empty database, as the release before this tree migrated production's, and writes
-// rows through its own API (seedThroughTheEarlierBuild); the later one then migrates it forward
-// over those rows, as a rollout does (migrateInOrderOverSeededRows), so the earlier build boots on
-// what production would hold, and every row of the suite runs over the seeded rows. A database the
-// later build migrated from empty, as storetest.Open's is for this tree, records the later
-// build's text of every migration as applied, which an earlier build that judges the applied text
-// refuses wherever the later one edits a migration it holds: the lane would be red for every pull
-// request that edits a shipped migration, its replaces line in place
-// (TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration, which runs
-// this function with such a pair).
+// laneDatabase starts from empty where the earlier executable has no matching solo fixture.
+// Use laneDatabaseFromSolo only for the same earlier executable, not a different stamp or a
+// migration overlay. Both paths seed through the earlier build before booting the later one.
 func laneDatabase(t *testing.T, key string, earlier, later twoBuildExecutable) *store.Store {
 	t.Helper()
 	return storetest.OpenFrom(t, key, func(url string) error {
 		migrateInOrderOverSeededRows(t, url, earlier, later)
 		return nil
 	})
+}
+
+func soloMigrationTemplate(t *testing.T, key string, binary twoBuildExecutable) storetest.Built {
+	t.Helper()
+	return storetest.Built{
+		Key: key, From: storetest.Template1,
+		Build: func(_ context.Context, url string) error {
+			migrateInOrder(t, url, binary)
+			return nil
+		},
+	}
+}
+
+// laneDatabaseFromSolo copies the state the earlier build migrated from empty, before any
+// test writes. It seeds the copy through that same build and boots later only over those rows.
+// Starting from the later build's template would record the wrong applied texts when the
+// later build edits a migration in place.
+func laneDatabaseFromSolo(t *testing.T, key, soloKey string, earlier, later twoBuildExecutable) *store.Store {
+	t.Helper()
+	solo := soloMigrationTemplate(t, soloKey, earlier)
+	return storetest.OpenBuilt(t, storetest.Built{
+		Key: key, From: &solo,
+		Build: func(ctx context.Context, url string) error {
+			if err := clearCopiedLanePublisher(ctx, url, earlier.stamp); err != nil {
+				return err
+			}
+			migrateInOrderOverSeededRows(t, url, earlier, later)
+			return nil
+		},
+	})
+}
+
+// clearCopiedLanePublisher checks which binary first booted the source, then removes that
+// receipt from the copy. An inherited receipt would let a later-first boot of the copy pass
+// requireEarlierBuildFirst. The seed must publish the lane page anew.
+func clearCopiedLanePublisher(ctx context.Context, url, commit string) error {
+	config, err := store.ConnConfig(url)
+	if err != nil {
+		return err
+	}
+	conn, err := pgx.ConnectConfig(ctx, config)
+	if err != nil {
+		return err
+	}
+	defer conn.Close(ctx)
+	tag, err := conn.Exec(ctx, "delete from dashboard_builds where entry = $1 and commit = $2", lanePageEntry, commit)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("the cold migration template has %d first publishers for %s at %q, want one", tag.RowsAffected(), lanePageEntry, commit)
+	}
+	return nil
 }
 
 // lanePageEntry is the entry chunk of lanePage, the dashboard every process laneBoots starts
