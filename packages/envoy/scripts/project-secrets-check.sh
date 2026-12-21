@@ -668,13 +668,13 @@ echo
 POD="PRIV's pod"
 mapfile -t pod_env < <(base_env "$POD_BOX")
 pod_env+=(AGENT_SECRETS_KEY_DIR="$POD_BOX/keys" AGENT_SECRETS_SIGNIN_DIR="$POD_BOX/signins" AGENT_SECRETS_HELPER_SOCK=)
+capture pod-enroll env -i "${pod_env[@]}" agent-secrets enroll --pod --service "$PRIV_SERVICE" \
+  --pod-token-file "$PRIV_POD_TOKEN_FILE" --out "$POD_BOX/keys"
+[ "$RC" = 0 ] || setup_fail "$POD: agent-secrets enroll --pod exited $RC: $(said)"
 trade pod-trade "${pod_env[@]}" AGENT_SECRETS_MACHINE_IDENTITY=kubernetes \
   AGENT_SECRETS_MACHINE_TOKEN_FILE="$PRIV_EXCHANGE_TOKEN_FILE" AGENT_SECRETS_SESSION="$PRIV_SESSION" \
   AGENT_SECRETS_ACCOUNT_TOKEN_FILE="$ACCOUNT_TOKEN_FILE"
 expect_trade "$POD" named "[\"$PRIV_PROJECT\"]"
-capture pod-enroll env -i "${pod_env[@]}" agent-secrets enroll --pod --service "$PRIV_SERVICE" \
-  --pod-token-file "$PRIV_POD_TOKEN_FILE" --out "$POD_BOX/keys"
-[ "$RC" = 0 ] || note "$POD: agent-secrets enroll --pod exited $RC: $(said)"
 for secret in "$PRIV_SECRET" "$PUB_SECRET"; do
   capture "pod-$secret" env -i "${pod_env[@]}" agent-secrets request "$secret" --json
   expect_granted "$POD" "$secret"
