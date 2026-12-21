@@ -261,6 +261,9 @@ const mermaidQueue = new WorkerQueue<WorkerJob, DrawnSource, MermaidDrawing>({
 export const MERMAID_PENDING_ATTRIBUTE = "data-mermaid-pending";
 
 const drawnBlocks = new WeakSet<HTMLPreElement>();
+/** The source each block `drawMermaidDiagrams` asked for is waiting on, until its draw runs or its
+ *  cancel does (`holdMermaidDrawings`). */
+const waitingBlocks = new WeakMap<HTMLPreElement, string>();
 
 /** Replaces `pre` with its drawn figure, moving `pre` itself into the source disclosure; with no
  *  renderer (`unavailable`) it leaves `pre` as code. `key` is the source's key, under which an
@@ -382,22 +385,44 @@ export function drawMermaidDiagrams(
   for (const pre of blocks) {
     if (drawnBlocks.has(pre)) continue;
     let answered = false;
-    const cancel = requestMermaidDrawing(pre.textContent ?? "", (drawn, key) => {
+    const source = pre.textContent ?? "";
+    const cancel = requestMermaidDrawing(source, (drawn, key) => {
       answered = true;
+      waitingBlocks.delete(pre);
       pre.removeAttribute(MERMAID_PENDING_ATTRIBUTE);
       drawBlock(pre, drawn, key);
     });
     if (answered) continue;
+    waitingBlocks.set(pre, source);
     if (isInboxOpenIdentifier(pre.getAttribute("elementtiming") ?? "")) {
       pre.setAttribute(MERMAID_PENDING_ATTRIBUTE, "");
     }
     cancels.push(() => {
       cancel();
+      waitingBlocks.delete(pre);
       pre.removeAttribute(MERMAID_PENDING_ATTRIBUTE);
     });
   }
   return () => {
     for (const cancel of cancels) cancel();
+  };
+}
+
+/**
+ * Asks again, drawing nothing, for each source a block of `element` is still waiting on
+ * (`drawMermaidDiagrams`), and answers the release of those asks. A paint that cancels those
+ * blocks' draws and asks again for copies of them only once the copies are on the page, as a
+ * reselection does (`useRenderedMarkdown`), holds the sources between the two, so a diagram still
+ * drawing goes on drawing rather than having its worker stopped (`stopAnAbandonedJob`).
+ */
+export function holdMermaidDrawings(element: HTMLElement): () => void {
+  const releases: (() => void)[] = [];
+  for (const pre of mermaidCodeBlocks(element)) {
+    const source = waitingBlocks.get(pre);
+    if (source !== undefined) releases.push(requestMermaidDrawing(source, noop));
+  }
+  return () => {
+    for (const release of releases) release();
   };
 }
 

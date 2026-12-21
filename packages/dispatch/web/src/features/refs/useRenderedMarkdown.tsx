@@ -42,6 +42,7 @@ import {
 import {
   drawMermaidDiagrams,
   endsInOpenMermaidFence,
+  holdMermaidDrawings,
   lastMermaidCodeBlock,
 } from "./mermaid-diagrams";
 import {
@@ -202,10 +203,9 @@ const SLICE_MS = 50;
  *
  * `replaceBlockInSlices`, the reconciler's `attach` and a reselection's swap (`swapInBlocks`) use
  * this threshold for new nodes, and put a text holder in whole however many nodes it holds, in a
- * task of its own, so its first paint shows all its words (`opensForAttach`). The swap counts the
- * old children it puts back on the page in a tagged container's new shell as new nodes, and puts
- * them back whole the same way. The reconciler moves a kept subtree whole, even if it exceeds the
- * threshold. `paintsAcrossTasks` uses the same threshold to decide which bodies need slices.
+ * task of its own, so its first paint shows all its words (`opensForAttach`). The reconciler
+ * moves a kept subtree whole, even if it exceeds the threshold. `paintsAcrossTasks` uses the
+ * same threshold to decide which bodies need slices.
  */
 export const ATTACH_BATCH = 500;
 
@@ -275,7 +275,9 @@ function paintSlice(
 
 /** Run a replacing paint, starting in this task. Call `onComplete` when the generator finishes.
  *  A wait the paint hands over holds its next task until it settles. Cancellation drops the timer
- *  and closes the generator, which rolls back unfinished attachment. */
+ *  and closes the generator, which rolls back unfinished attachment. A render one of its steps
+ *  sets off (`stage`'s `flushSync`) can cancel it from inside that step, so the generator is
+ *  closed once the step has returned. */
 function paintAcrossTasks(
   slices: Generator<PaintYield>,
   afterPageBatch: () => void,
@@ -283,8 +285,19 @@ function paintAcrossTasks(
 ): () => void {
   let timer: number | undefined;
   let stopped = false;
+  let stepping = false;
   const nextSlice = (): void => {
-    const done = paintSlice(slices, afterPageBatch);
+    let done: boolean | Promise<unknown>;
+    stepping = true;
+    try {
+      done = paintSlice(slices, afterPageBatch, () => stopped);
+    } finally {
+      stepping = false;
+    }
+    if (stopped) {
+      slices.return(undefined);
+      return;
+    }
     if (done === true) {
       onComplete();
       return;
@@ -302,7 +315,7 @@ function paintAcrossTasks(
   return () => {
     stopped = true;
     window.clearTimeout(timer);
-    slices.return(undefined);
+    if (!stepping) slices.return(undefined);
   };
 }
 
@@ -534,28 +547,27 @@ function holdSidewaysOffsets(block: Node): () => void {
 }
 
 /** Gives `shell`, a block on the page, the attributes of `built`, the block of a new paint that
- *  fills it, and answers what gives it back its own. */
+ *  fills it, but its own `elementtiming`, and answers what gives it back its own. A shell the swap
+ *  fills holds only blocks (`opensForAttach`), so Chromium paints no words of its own for it and
+ *  times no paint of it, and no tag is written onto an element on the page. */
 function takeAttributes(shell: Element, built: Element): () => void {
-  const own = Array.from(shell.attributes, ({ name, value }) => ({ name, value }));
+  const attributesOf = (block: Element) =>
+    Array.from(block.attributes, ({ name, value }) => ({ name, value })).filter(
+      ({ name }) => name !== "elementtiming"
+    );
+  const own = attributesOf(shell);
   const set = (attributes: readonly { name: string; value: string }[]): void => {
     for (const name of shell.getAttributeNames()) {
-      if (!attributes.some((attribute) => attribute.name === name)) shell.removeAttribute(name);
+      if (name !== "elementtiming" && !attributes.some((attribute) => attribute.name === name)) {
+        shell.removeAttribute(name);
+      }
     }
     for (const { name, value } of attributes) {
       if (shell.getAttribute(name) !== value) shell.setAttribute(name, value);
     }
   };
-  set(Array.from(built.attributes, ({ name, value }) => ({ name, value })));
+  set(attributesOf(built));
   return () => set(own);
-}
-
-/** Puts `shell`, an empty block, in `from`'s place on the page with `from`'s children in it, in
- *  one task, each scroller among them at the sideways offset it had. */
-function takeShell(from: Element, shell: Element): void {
-  const giveBack = holdSidewaysOffsets(from);
-  from.replaceWith(shell);
-  shell.append(...from.childNodes);
-  giveBack();
 }
 
 /**
@@ -563,18 +575,14 @@ function takeShell(from: Element, shell: Element): void {
  * batch a task: each new block goes in where its counterpart stands, which comes out in the same
  * task, so no frame shows fewer blocks than before or a block twice. A block container larger
  * than a batch is filled the same way (`opensForAttach`), in its counterpart's shell, as
- * `element` itself is, which takes its attributes: so a list shows as one list at every task end,
- * each item at its own number. A container tagged as a text holder (a list item holding a nested
- * list) must carry the new paint's tag from its first paint, where the old shell would keep the
- * old one, so its new shell takes the old one's place in one task, with the old children in it,
- * and is filled the same way: the list around it holds it once, at its own number. Those children
- * are put back on the page as new nodes are, so where they are more than a batch they go in a
- * task of their own. A table goes in as a shell of its own beside its counterpart, whose sideways
- * offset it takes at the end of each task that fills it, and so does a container of another kind
- * than its counterpart. A text holder goes in whole, and so does a portal's outlet (`outlets`),
- * whose children React mounted and removes from it itself. Each new block takes the sideways
- * offsets of the one it replaces. A swap a newer paint interrupts undoes every step, so the
- * element shows what it showed before.
+ * `element` itself is, which takes its attributes but its own tag (`takeAttributes`): so a list
+ * shows as one list at every task end, each item at its own number, and a list item holding a
+ * nested list stays the one item it was. A table goes in as a shell of its own beside its
+ * counterpart, whose sideways offset it takes at the end of each task that fills it, and so does
+ * a container of another kind than its counterpart. A text holder goes in whole, with the new
+ * paint's tag, and so does a portal's outlet (`outlets`), whose children React mounted and
+ * removes from it itself. Each new block takes the sideways offsets of the one it replaces. A
+ * swap a newer paint interrupts undoes every step, so the element shows what it showed before.
  */
 function* swapInBlocks(
   element: HTMLElement,
@@ -602,34 +610,15 @@ function* swapInBlocks(
           next instanceof HTMLElement &&
           !outlets.has(next) &&
           opensForAttach(next);
-        const sameShell =
+        const inPlace =
           opens &&
           prior instanceof Element &&
           prior.parentNode === parent &&
           prior.nodeName === next.nodeName &&
           !next.matches(PAINTED_SCROLLERS);
-        if (sameShell && !next.hasAttribute("elementtiming")) {
+        if (inPlace) {
           undo.push(takeAttributes(prior, next));
           yield* swap(prior, [...prior.childNodes], [...next.childNodes], beforePage);
-          filled = true;
-        } else if (sameShell) {
-          const children = [...next.childNodes];
-          next.replaceChildren();
-          const moved = nodeCount(prior, ATTACH_BATCH + 1);
-          if (moved > ATTACH_BATCH && batch.left < ATTACH_BATCH) {
-            batch.left = ATTACH_BATCH;
-            beforePage();
-            yield "page";
-          }
-          takeShell(prior, next);
-          undo.push(() => takeShell(next, prior));
-          batch.left -= moved;
-          if (batch.left <= 0) {
-            batch.left = ATTACH_BATCH;
-            beforePage();
-            yield "page";
-          }
-          yield* swap(next, [...next.childNodes], children, beforePage);
           filled = true;
         } else if (opens) {
           // The old container's own offset, read before its children leave it, which clamps it
@@ -1083,6 +1072,9 @@ export function useRenderedMarkdown(
   /** A running preserving paint and the latest ready answer, if one arrived while it ran. */
   const preservingPaint = useRef<PreservingPaintRunner | undefined>(undefined);
   const drawing = useRef<(() => void) | undefined>(undefined);
+  /** The release of a reselection's hold on the diagrams the element's blocks were waiting for,
+   *  from the cancel of their draws until the paint asks for its own (`holdMermaidDrawings`). */
+  const heldDiagrams = useRef<(() => void) | undefined>(undefined);
   /** The watch of the element's table cells' one-line widths. It outlives a paint, since its own
    *  observer reads the cells a repaint changes and the tables it adds: started by the first
    *  paint that leaves a table in the element, and stopped once the element is gone or another
@@ -1096,6 +1088,7 @@ export function useRenderedMarkdown(
       preservingPaint.current = undefined;
       active?.cancel();
       drawing.current?.();
+      heldDiagrams.current?.();
       cellLines.current?.stop();
       cellLines.current = undefined;
     },
@@ -1196,8 +1189,19 @@ export function useRenderedMarkdown(
     }
 
     function applyPaint({ engine, openMermaidFence, parsed }: MarkdownRendering): void {
+      // A paint for a new identifier draws the same diagrams again, a reselection's once its
+      // blocks are on the page: each source the blocks shown wait on is held until then.
+      if (painted.current !== undefined && shownTiming.current !== inboxOpenTiming) {
+        heldDiagrams.current ??= holdMermaidDrawings(element);
+      }
       drawing.current?.();
       drawing.current = undefined;
+      /** Gives up the hold, once the paint has asked for what it draws or draws none. */
+      const releaseDiagrams = (): void => {
+        const release = heldDiagrams.current;
+        heldDiagrams.current = undefined;
+        release?.();
+      };
       const replacesPending = wasPending.current;
       if (runner === undefined) wasPending.current = owed();
       const first =
@@ -1233,6 +1237,7 @@ export function useRenderedMarkdown(
         if (runner === undefined || preservingPaint.current === runner) onRenderedRef.current?.();
       };
       if (engine === undefined || parsed === undefined) {
+        releaseDiagrams();
         painted.current = undefined;
         paintedTree.current = undefined;
         blockPaint.current = undefined;
@@ -1291,6 +1296,7 @@ export function useRenderedMarkdown(
         settlePending();
         land(prepared);
         drawing.current = drawAddOns(element, openFence);
+        releaseDiagrams();
         if (element.querySelector("table") !== null) drawCellLines();
         notifyRendered();
       };
