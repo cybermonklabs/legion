@@ -28,6 +28,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -56,6 +58,7 @@ type routeTour struct {
 	// serviceTokens signs the service-account tokens the server verifies, among them the
 	// projectRepositoryReader's, which the server lists as a project repository reader.
 	serviceTokens *serviceTokenIssuer
+	actionsTokens *actionsResultsRig
 	// personToken and scopelessToken are alice's personal tokens, one holding the person scope
 	// and one holding no scope: an agent of alice's acting with and without her authority.
 	personToken, scopelessToken string
@@ -91,6 +94,8 @@ func newRouteTour(t *testing.T) *routeTour {
 	agentStream.SetInterrupt(interruptTestSession, agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`))
 	principals := &onePrincipalIdentity{login: tourPrincipalLogin, principal: tourPrincipal}
 	serviceTokens := newServiceTokenIssuer(t)
+	issuer := oidctest.New(t)
+	actionsTokens := &actionsResultsRig{issuer: issuer, signing: issuer.PublishKey(t, "tour-actions")}
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 		testHooks:                true,
 		envoyURL:                 listenerURL,
@@ -99,6 +104,7 @@ func newRouteTour(t *testing.T) *routeTour {
 		agentSecretsURL:          secrets.server.URL,
 		brokerTokens:             stubBrokerTokens(t, brokerTokens),
 		oidc:                     serviceTokens.verifier(t),
+		actionsTokens:            oidc.NewLazyVerifier(issuer.URL(), actionsAudience),
 		projectRepositoryReaders: []ServiceSubject{{Subject: projectRepositoryReader}},
 		agentStream:              agentStream,
 		rewriteDefine:            NewRewriteDefine(RewriteDefineConfig{Model: standInModel(stand.URL), Rules: reviewer.DefaultRules}),
@@ -118,6 +124,7 @@ func newRouteTour(t *testing.T) *routeTour {
 		handler: handler, database: database, served: served, routes: routes,
 		listener: listener, github: github, secrets: secrets, brokerTokens: brokerTokens,
 		serviceTokens:  serviceTokens,
+		actionsTokens:  actionsTokens,
 		agentStream:    agentStream,
 		personToken:    personalTokenOwnedBy(t, database, "alice", model.ScopePerson),
 		scopelessToken: personalTokenOwnedBy(t, database, "alice"),

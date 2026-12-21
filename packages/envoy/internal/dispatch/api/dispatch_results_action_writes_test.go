@@ -3,6 +3,8 @@ package api
 import (
 	"encoding/json"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -137,14 +139,33 @@ func resultsActionInvocation(t *testing.T) string {
 	return directory
 }
 
-// A failed setup of Bun leaves the dispatch command, which runs under Bun, unable to run: the
-// workspace's install is skipped, the join and the step report still run, no spec check is
-// written, one error annotation says why, and the step fails; the job's Bazel invocation is still
-// sent. This rig's server has no ci-targets route and answers it with Go's plain `404 page not
-// found`, which proves the request reached it, and which ci-report writes as failed, with an error
-// annotation of its own.
+// Bun's failure prevents the spec result write but does not prevent reporting the Bazel invocation.
 func (s *resultsActionSuite) sendsBazelReportsPastAFailedBunSetup(t *testing.T) {
+	t.Run("mounted report route stores the invocation", func(t *testing.T) {
+		s.checkBazelReportsPastAFailedBunSetup(t, false)
+	})
+	t.Run("older Dispatch answers NO_ROUTE and skips the report", func(t *testing.T) {
+		s.checkBazelReportsPastAFailedBunSetup(t, true)
+	})
+}
+
+func (s *resultsActionSuite) checkBazelReportsPastAFailedBunSetup(t *testing.T, olderDispatch bool) {
+	t.Helper()
 	rig, served := s.newRig(t)
+	outcome, wantStored := "reported", int64(1)
+	if olderDispatch {
+		older := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPost && r.URL.Path == targetReportPath {
+				WriteJSON(w, http.StatusNotFound, map[string]string{
+					"code": "NO_ROUTE", "error": "no route for POST " + targetReportPath,
+				})
+				return
+			}
+			rig.handler.ServeHTTP(w, r)
+		}))
+		t.Cleanup(older.Close)
+		served, outcome, wantStored = older.URL, "not_reported", 0
+	}
 	run := s.runAction(t, rig, s.repo.checkout(t, "queue"), "merge_group", s.queueRunOf(resultsActionLegCheckRun),
 		s.inputsOf(served, actionsProject, map[string]string{"report": s.report, "bazel-results": resultsActionInvocation(t), "unit": "envoy-go"}), true,
 		resultsActionVariant{bunFails: true})
@@ -162,12 +183,15 @@ func (s *resultsActionSuite) sendsBazelReportsPastAFailedBunSetup(t *testing.T) 
 	}
 	want := []string{
 		"::error title=Dispatch results not written::no spec check result of this job is written: the dispatch command runs under Bun, and Bun's setup ended failure and the workspace's install skipped",
-		"::error title=Dispatch target report not stored::Bazel report 1 of ordinary: Dispatch answered 404 to POST /api/v2/projects/" + actionsProject + "/ci-targets: 404 page not found",
+		// The older server's explicit NO_ROUTE is not a report failure.
 	}
 	if errs := run.annotations("::error"); !slices.Equal(errs, want) {
 		t.Errorf("the run printed the errors %q, want %q", errs, want)
 	}
 	rig.holds(t, 0)
+	if stored := countRows(t, rig.database, `select count(*) from ci_target_reports where project_key=$1 and commit_sha=$2`, actionsProject, s.repo.queue); stored != wantStored {
+		t.Errorf("stored %d Bazel reports, want %d", stored, wantStored)
+	}
 	var lines []string
 	for line := range strings.Lines(run.stdout["report"]) {
 		var sent struct{ Check, Outcome string }
@@ -175,8 +199,8 @@ func (s *resultsActionSuite) sendsBazelReportsPastAFailedBunSetup(t *testing.T) 
 			lines = append(lines, sent.Check+" "+sent.Outcome)
 		}
 	}
-	if !slices.Equal(lines, []string{"Bazel report 1 of ordinary failed"}) {
-		t.Errorf("the step report's Bazel lines are %q, want the one sent report, failed on the rig's 404\n%s%s", lines, run.stdout["report"], run.stderr["report"])
+	if want := []string{"Bazel report 1 of ordinary " + outcome}; !slices.Equal(lines, want) {
+		t.Errorf("the step report's Bazel lines are %q, want %q\n%s%s", lines, want, run.stdout["report"], run.stderr["report"])
 	}
 }
 

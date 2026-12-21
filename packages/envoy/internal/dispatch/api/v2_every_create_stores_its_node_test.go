@@ -188,6 +188,9 @@ var v2CreateCalls = map[string]v2CreateCall{
 	// path is a route postCalls holds, and no /api/v1 row there answers for it: it is called with
 	// the empty body, as every row that can create no such row is (noObject).
 	"POST /api/v2/search-records/{id}/opened-hits": {postCall: noObject},
+	// CI reports append observations outside the graph; neither route creates a graph node.
+	"POST /api/v2/projects/{key}/ci-targets":    {postCall: noObject},
+	"POST /api/v2/projects/{key}/ci-selections": {postCall: noObject},
 	// A marked status write writes the status of the issue its path names, as the PATCH's status
 	// write does: it appends that issue's events, and a close or a reopen changes the state of the
 	// issue's own asks. It makes no issue, document, ask, message or comment, and so no row of a

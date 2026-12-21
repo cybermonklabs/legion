@@ -284,6 +284,13 @@ func TestV2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T) {
 				request.Query = withQueryValue(request.Query, "zz_undeclared", "1")
 				contract.holdRefusal(t, route, tour, request, apicode.QueryKeyUnknown)
 			})
+			if step.UndeclaredBody.Name() != "" {
+				t.Run("an undeclared JSON member", func(t *testing.T) {
+					request := setup
+					request.Body = withUndeclaredMember(t, request.Body)
+					contract.holdRefusal(t, route, tour, request, step.UndeclaredBody)
+				})
+			}
 			for _, missing := range step.Missing {
 				t.Run("{"+missing.Param+"} naming no stored object", func(t *testing.T) {
 					request := setup

@@ -281,6 +281,7 @@ func TestPullRequestReportRefusesAnAttemptAtAnotherHead(t *testing.T) {
 }
 
 func TestUnadmittedProducerCannotProduceATargetPass(t *testing.T) {
+	// Not parallel: pmdoc.CreateStagedForTest sets the process-wide permission to create staged elements.
 	restore := pmdoc.CreateStagedForTest()
 	defer restore()
 	rig := newActionsResultsRig(t)
@@ -297,6 +298,7 @@ func TestUnadmittedProducerCannotProduceATargetPass(t *testing.T) {
 const reportCheckDocument = ":::check{#target ci_target=\"//example:checks_test\" negative_control=\"Fail the target.\"}\nThe target proves this check.\n:::\n"
 
 func TestAPostedReportMovesTheCheckStateAtItsHead(t *testing.T) {
+	// Not parallel: pmdoc.CreateStagedForTest sets the process-wide permission to create staged elements.
 	restore := pmdoc.CreateStagedForTest()
 	defer restore()
 	rig := newActionsResultsRig(t)
@@ -324,6 +326,7 @@ func TestAPostedReportMovesTheCheckStateAtItsHead(t *testing.T) {
 }
 
 func TestAPostedSelectionMovesTheCheckStateAtItsHead(t *testing.T) {
+	// Not parallel: pmdoc.CreateStagedForTest sets the process-wide permission to create staged elements.
 	restore := pmdoc.CreateStagedForTest()
 	defer restore()
 	rig := newActionsResultsRig(t)
