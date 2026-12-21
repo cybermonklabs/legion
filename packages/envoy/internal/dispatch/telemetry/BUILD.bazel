@@ -98,9 +98,6 @@ CONTAINER_PARTS = {
         "TestALiveDispatchEventOutranksItsHistoryCopy",
         "TestAVisibilityChangeOnlyInHistoryGuardsTheReaders",
         "TestTheHistoryCheckFindsACrossKeyPairUntilTheRepair",
-        "TestIssueCIWaitsIncludeEveryHeadAndUnionOverlaps",
-        "TestIssueCIWaitsKeepMissingQueueTimeUnknown",
-        "TestIssueCIWaitTracksQueuedStatus",
     ],
     "telemetry_containers_9_test": [
         "TestIssueCIWaitMarksStaleOpenUnknown",
@@ -112,6 +109,11 @@ CONTAINER_PARTS = {
         "TestIssueCIWaitUnsplitOverlap",
         "TestIssueCIWaitClassifiesOpenParentAttempt",
         "TestIssueCIWaitClassifiesNonRunningAndInvalid",
+        "TestIssueCIWaitTracksQueuedStatus",
+    ],
+    "telemetry_containers_11_test": [
+        "TestIssueCIWaitsIncludeEveryHeadAndUnionOverlaps",
+        "TestIssueCIWaitsKeepMissingQueueTimeUnknown",
     ],
     "telemetry_containers_ci_wait_volume_test": [
         "TestIssueCIWaitReadsWithinReaderLimitsAtVolume",
