@@ -35,7 +35,7 @@ func TestUpsertPlannedPreservesItsPreliminaryReadErrorAndWritesNothing(t *testin
 	if err != nil {
 		t.Fatalf("plan the initial registration: %v", err)
 	}
-	seeded, err := reg.UpsertPlanned(live, Interest{SessionID: sessionID, MachineID: "m1", Dir: "/work/seed"}, seedPlan)
+	seeded, _, err := reg.UpsertPlanned(live, Interest{SessionID: sessionID, MachineID: "m1", Dir: "/work/seed"}, seedPlan, nil)
 	if err != nil {
 		t.Fatalf("seed the stored interest: %v", err)
 	}
@@ -65,7 +65,7 @@ func TestUpsertPlannedPreservesItsPreliminaryReadErrorAndWritesNothing(t *testin
 	canceled, cancel := context.WithCancel(live)
 	cancel()
 
-	_, err = reg.UpsertPlanned(canceled, Interest{SessionID: sessionID, MachineID: "m2", Dir: "/work/updated"}, plan)
+	_, _, err = reg.UpsertPlanned(canceled, Interest{SessionID: sessionID, MachineID: "m2", Dir: "/work/updated"}, plan, nil)
 	if !errors.Is(err, context.Canceled) || errors.Is(err, ErrInterestPlanConflict) {
 		t.Fatalf("UpsertPlanned answered %v after its preliminary read failed, want context.Canceled and not ErrInterestPlanConflict", err)
 	}
@@ -128,20 +128,20 @@ func TestARemovalThatEmptiesARowStoresTheRowWithNoTopics(t *testing.T) {
 		{"an unsubscribe of the last topic", func(t *testing.T, reg *Registry, sessionID string) {
 			subscribe(t, reg, sessionID, first, second)
 			for _, topic := range []string{first, second} {
-				if _, err := reg.Remove(t.Context(), sessionID, []string{topic}, RoleReleaseAuthority{}); err != nil {
+				if _, err := reg.Remove(t.Context(), sessionID, []string{topic}, RoleReleaseAuthority{}, nil); err != nil {
 					t.Fatalf("unsubscribe %s from %s: %v", sessionID, topic, err)
 				}
 			}
 		}},
 		{"an unsubscribe naming every topic", func(t *testing.T, reg *Registry, sessionID string) {
 			subscribe(t, reg, sessionID, first, second)
-			if _, err := reg.Remove(t.Context(), sessionID, []string{first, second}, RoleReleaseAuthority{}); err != nil {
+			if _, err := reg.Remove(t.Context(), sessionID, []string{first, second}, RoleReleaseAuthority{}, nil); err != nil {
 				t.Fatalf("unsubscribe %s from every topic: %v", sessionID, err)
 			}
 		}},
 		{"a deregistration", func(t *testing.T, reg *Registry, sessionID string) {
 			subscribe(t, reg, sessionID, first, second)
-			if _, err := reg.Remove(t.Context(), sessionID, nil, RoleReleaseAuthority{Force: true}); err != nil {
+			if _, err := reg.Remove(t.Context(), sessionID, nil, RoleReleaseAuthority{Force: true}, nil); err != nil {
 				t.Fatalf("deregister %s: %v", sessionID, err)
 			}
 		}},
@@ -192,7 +192,7 @@ func TestARemovalFromASessionWithNoRowStoresNone(t *testing.T) {
 						t.Fatalf("delete %s's row: %v", sessionID, err)
 					}
 				}
-				removed, err := reg.Remove(t.Context(), sessionID, topics, RoleReleaseAuthority{Force: true})
+				removed, err := reg.Remove(t.Context(), sessionID, topics, RoleReleaseAuthority{Force: true}, nil)
 				if err != nil || removed != nil {
 					t.Fatalf("%s of %s, whose key is %s, answered %v, %v; want nothing removed and no error", removal, sessionID, key, removed, err)
 				}

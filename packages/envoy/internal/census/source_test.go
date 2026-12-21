@@ -47,7 +47,7 @@ func TestTheCensusSourceSnapshotsRegistrationsBeforeFollowingChanges(t *testing.
 	if err := registry.Put("ses_census_source", session.SessionEntry{MachineID: "envoy-hub", AdmissionToken: token("b")}); err != nil {
 		t.Fatal(err)
 	}
-	if err := registry.RenewWithin(t.Context(), "ses_census_source", func(session.SessionEntry) bool { return true }); err != nil {
+	if err := registry.RenewWithin(t.Context(), "ses_census_source", func(session.SessionEntry) bool { return true }, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := sourceRegistrations(source)["ses_census_source"]; got.AdmissionToken != token("b") || got.MachineID != "envoy-hub" || got.UpdatedAt != got.WrittenAt {
@@ -236,11 +236,11 @@ func (caughtUpSource) observe(context.Context) (continuity, error) {
 // (RecordRegistrationWithin). No other write creates a record.
 func registerKnown(t *testing.T, known *session.KnownSessions, sessionID string) {
 	t.Helper()
-	admission, err := known.AdmitRegistration(t.Context(), sessionID, "")
+	admission, err := known.AdmitRegistration(t.Context(), sessionID, "", nil, nil)
 	if err != nil {
 		t.Fatalf("admit %s's registration: %v", sessionID, err)
 	}
-	if err := known.RecordRegistrationWithin(t.Context(), admission, session.KnownSession{SessionID: sessionID}); err != nil {
+	if err := known.RecordRegistrationWithin(t.Context(), admission, session.KnownSession{SessionID: sessionID}, nil); err != nil {
 		t.Fatalf("record %s's registration: %v", sessionID, err)
 	}
 }

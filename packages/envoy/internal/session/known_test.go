@@ -94,7 +94,7 @@ func TestKnownSessionsTouchKeepsTheRecordAndMovesLastSeen(t *testing.T) {
 	}
 	first, _ := known.Get("ses_touch")
 	clock.set(clock.Now().Add(KnownSessionRefreshAge + time.Minute))
-	if err := known.TouchWithin(context.Background(), "ses_touch"); err != nil {
+	if err := known.TouchWithin(context.Background(), "ses_touch", nil); err != nil {
 		t.Fatalf("touch: %v", err)
 	}
 	moved, ok := known.Get("ses_touch")
@@ -107,7 +107,7 @@ func TestKnownSessionsTouchKeepsTheRecordAndMovesLastSeen(t *testing.T) {
 	if !slices.Equal(moved.Topics, topics) {
 		t.Errorf("topics = %v, want the record's own %v", moved.Topics, topics)
 	}
-	if err := known.TouchWithin(context.Background(), "ses_unknown"); err != nil {
+	if err := known.TouchWithin(context.Background(), "ses_unknown", nil); err != nil {
 		t.Fatalf("touch of a session with no record: %v", err)
 	}
 	if _, ok := known.Get("ses_unknown"); ok {
@@ -191,14 +191,14 @@ func TestARewriteOfAKnownSessionRecordKeepsANewerBuildsKeys(t *testing.T) {
 		Title:        "its topics changed through this build",
 		Capabilities: []string{"aside"},
 		Topics:       []string{"notifications.team.newer"},
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatalf("record: %v", err)
 	}
 	requireKept("RecordWithin")
 
 	storeNewer("written by a newer build once more")
 	clock.set(clock.Now().Add(time.Second))
-	if err := known.TouchWithin(context.Background(), sessionID); err != nil {
+	if err := known.TouchWithin(context.Background(), sessionID, nil); err != nil {
 		t.Fatalf("touch: %v", err)
 	}
 	requireKept("TouchWithin")
@@ -315,10 +315,10 @@ func TestNilKnownSessionsAnswersNothingAndPanicsNowhere(t *testing.T) {
 	known.MatchEach("notifications.team.deploy-squad", func(record KnownSession) {
 		t.Errorf("MatchEach on a nil store visited %#v", record)
 	})
-	if err := known.RecordWithin(context.Background(), KnownSession{SessionID: "ses_any"}); err != nil {
+	if err := known.RecordWithin(context.Background(), KnownSession{SessionID: "ses_any"}, nil); err != nil {
 		t.Errorf("RecordWithin on a nil store = %v, want nil", err)
 	}
-	if err := known.TouchWithin(context.Background(), "ses_any"); err != nil {
+	if err := known.TouchWithin(context.Background(), "ses_any", nil); err != nil {
 		t.Errorf("TouchWithin on a nil store = %v, want nil", err)
 	}
 	if err := known.Rewatch(context.Background(), nil); err != nil {

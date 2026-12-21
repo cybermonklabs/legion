@@ -48,9 +48,9 @@ func recheckHeld(t *testing.T, rig *sessionConsumerRig) {
 }
 
 // repairConsumer repairs sessionID's consumer as a registration's confirm does (repairRegistered),
-// and answers the repair's error.
+// and answers the repair's lost connection (repairResult.lost): over a held row the fence ends
+// unwritten by design, and only a lost connection makes the repair run again.
 func repairConsumer(t *testing.T, rig *relayRig, sessionID string) error {
 	t.Helper()
-	_, err := rig.deps.consumers.repairRegistered(testwait.Context(t), rig.deps, sessionID, 0, repairAfterRegistration)
-	return err
+	return rig.deps.consumers.repairRegistered(testwait.Context(t), rig.deps, sessionID, 0, repairAfterRegistration).lost
 }

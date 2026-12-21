@@ -199,8 +199,8 @@ func TestASessionKeepsAStoredTopicInItsFilterWhileTheStreamIsNarrowed(t *testing
 		built := 0
 		rig.deps.consumers.afterRepairPlan = func() { built++ }
 		defer func() { rig.deps.consumers.afterRepairPlan = nil }()
-		if _, err := rig.deps.consumers.repairRegistered(ctx, rig.deps, sesA, 0, "narrowed test"); err != nil {
-			t.Errorf("the repair lost its connection: %v", err)
+		if repair := rig.deps.consumers.repairRegistered(ctx, rig.deps, sesA, 0, "narrowed test"); repair.lost != nil {
+			t.Errorf("the repair lost its connection: %v", repair.lost)
 		}
 		if built == 0 {
 			t.Errorf("the repair built no target through registeredTarget")

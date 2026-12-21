@@ -74,7 +74,7 @@ func TestAnInterestRowNamingAnotherKeyIsReplacedNotMerged(t *testing.T) {
 	stored := testnats.ServerCopiesKey(t, conn, bus.InterestBucket, victim, bus.InterestBucket, source)
 	awaitInterestApplied(t, reg, victim, stored)
 
-	row, err := reg.UpsertWithin(ctx, Interest{SessionID: victim, MachineID: "edge-a", Dir: "/priv"}, []string{bindingPrivTopic})
+	row, err := reg.UpsertWithin(ctx, Interest{SessionID: victim, MachineID: "edge-a", Dir: "/priv"}, []string{bindingPrivTopic}, nil)
 	if err != nil {
 		t.Fatalf("%s for %s over the copy: %v", plannedWrite, victim, err)
 	}
@@ -110,7 +110,7 @@ func TestADeregistrationDeletesAnInterestRowNamingAnotherKey(t *testing.T) {
 	}
 	testnats.ServerCopiesKey(t, conn, bus.InterestBucket, "ses_priv", bus.InterestBucket, "ses_pub")
 
-	if _, err := reg.Remove(ctx, "ses_priv", nil, RoleReleaseAuthority{}); err != nil {
+	if _, err := reg.Remove(ctx, "ses_priv", nil, RoleReleaseAuthority{}, nil); err != nil {
 		t.Fatalf("deregister ses_priv over the copy: %v", err)
 	}
 	if row, revision, err := reg.RefreshAt(ctx, "ses_priv"); !errors.Is(err, natsgo.ErrKeyNotFound) {
@@ -148,7 +148,7 @@ func TestAnInterestRowNamingNoMachineOrTimeIsReplacedNotMerged(t *testing.T) {
 		if got, _, err := reg.RefreshAt(ctx, key); !errors.Is(err, ErrMalformedInterest) {
 			t.Errorf("RefreshAt(%s) = %+v, %v; want ErrMalformedInterest", key, got, err)
 		}
-		row, err := reg.UpsertWithin(ctx, Interest{SessionID: key, MachineID: "edge-a", Dir: "/priv"}, []string{bindingPrivTopic})
+		row, err := reg.UpsertWithin(ctx, Interest{SessionID: key, MachineID: "edge-a", Dir: "/priv"}, []string{bindingPrivTopic}, nil)
 		if err != nil {
 			t.Fatalf("register %s over the row: %v", key, err)
 		}
@@ -185,13 +185,13 @@ func TestAJetStreamAnswerAtAnInterestKeyIsHealedByTheNextWrite(t *testing.T) {
 	reg := openRegistry(t, conn)
 	ctx := context.Background()
 	victim := "ses_priv_planned"
-	if _, err := reg.UpsertWithin(ctx, Interest{SessionID: victim, MachineID: "edge-a", Dir: "/priv"}, []string{bindingPrivTopic}); err != nil {
+	if _, err := reg.UpsertWithin(ctx, Interest{SessionID: victim, MachineID: "edge-a", Dir: "/priv"}, []string{bindingPrivTopic}, nil); err != nil {
 		t.Fatalf("register %s: %v", victim, err)
 	}
 	stored := testnats.ServerWritesKey(t, conn, bus.InterestBucket, victim, testnats.StreamInfo("KV_"+bus.InterestBucket), nil)
 	awaitInterestApplied(t, reg, victim, stored)
 
-	row, err := reg.UpsertWithin(ctx, Interest{SessionID: victim, MachineID: "edge-a", Dir: "/priv"}, []string{bindingPrivTopic})
+	row, err := reg.UpsertWithin(ctx, Interest{SessionID: victim, MachineID: "edge-a", Dir: "/priv"}, []string{bindingPrivTopic}, nil)
 	if err != nil {
 		t.Fatalf("%s for %s over the stream info answer: %v", plannedWrite, victim, err)
 	}
@@ -242,7 +242,7 @@ func TestAWriteOverACopiedDeleteMarkerReplacesItAtItsTrueSequence(t *testing.T) 
 		// Sequential: every marker goes through the parent's registry and bucket handle.
 		t.Run(marker.name, func(t *testing.T) {
 			victim := "ses_marked_" + marker.suffix + "_planned"
-			if _, err := reg.UpsertWithin(ctx, Interest{SessionID: victim, MachineID: "edge-a", Dir: "/priv"}, []string{bindingPrivTopic}); err != nil {
+			if _, err := reg.UpsertWithin(ctx, Interest{SessionID: victim, MachineID: "edge-a", Dir: "/priv"}, []string{bindingPrivTopic}, nil); err != nil {
 				t.Fatalf("register %s: %v", victim, err)
 			}
 			var stored uint64
@@ -264,7 +264,7 @@ func TestAWriteOverACopiedDeleteMarkerReplacesItAtItsTrueSequence(t *testing.T) 
 				t.Fatalf("RefreshAt(%s) over %s = %+v at revision %d, %v; want no row at revision 0", victim, marker.name, row, revision, err)
 			}
 
-			row, err := reg.UpsertWithin(ctx, Interest{SessionID: victim, MachineID: "edge-a", Dir: "/priv"}, []string{bindingPrivTopic})
+			row, err := reg.UpsertWithin(ctx, Interest{SessionID: victim, MachineID: "edge-a", Dir: "/priv"}, []string{bindingPrivTopic}, nil)
 			if err != nil {
 				t.Fatalf("%s for %s over %s stored at %d: %v", plannedWrite, victim, marker.name, stored, err)
 			}

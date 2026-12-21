@@ -74,7 +74,7 @@ func TestADeregistrationEmptiesTheRowACopyBehindAnswers(t *testing.T) {
 				answered != nil && (err != nil || read.Revision() != answered.Revision()):
 				t.Fatalf("a direct get of %s through the copy = %v (%v), want %v: the copy is not as the row needs it", sessionID, read, err, answered)
 			}
-			if _, err := r.Remove(t.Context(), sessionID, nil, RoleReleaseAuthority{Force: true}); err != nil {
+			if _, err := r.Remove(t.Context(), sessionID, nil, RoleReleaseAuthority{Force: true}, nil); err != nil {
 				t.Fatalf("deregister %s: %v", sessionID, err)
 			}
 			requireRowWithNoTopics(t, bucket, sessionID, "m1", "the deregistration")

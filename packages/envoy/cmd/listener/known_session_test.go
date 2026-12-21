@@ -84,11 +84,11 @@ func knownMatchedIDs(known *session.KnownSessions, topic string) []string {
 // record of writes nothing (session.KnownSessions.RecordWithin).
 func recordKnown(t *testing.T, known *session.KnownSessions, record session.KnownSession) {
 	t.Helper()
-	admission, err := known.AdmitRegistration(testwait.Context(t), record.SessionID, record.Principal)
+	admission, err := known.AdmitRegistration(testwait.Context(t), record.SessionID, record.Principal, nil, nil)
 	if err != nil {
 		t.Fatalf("admit %s's registration as %q: %v", record.SessionID, record.Principal, err)
 	}
-	if err := known.RecordRegistrationWithin(testwait.Context(t), admission, record); err != nil {
+	if err := known.RecordRegistrationWithin(testwait.Context(t), admission, record, nil); err != nil {
 		t.Fatalf("record %s's registration: %v", record.SessionID, err)
 	}
 }
@@ -165,7 +165,7 @@ func TestARegistrationWhoseRecordWriteFailsWithTheBucketThereIsNotReadAsTheBucke
 	if _, err := js.UpdateStream(&info.Config); err != nil {
 		t.Fatalf("make the known-session stream take no write: %v", err)
 	}
-	if _, err := rig.known.AdmitRegistration(t.Context(), sessionID, ""); err != nil {
+	if _, err := rig.known.AdmitRegistration(t.Context(), sessionID, "", nil, nil); err != nil {
 		t.Fatalf("control: a registration's admission over the bucket that takes no write = %v; the case needs the read to stand and the write alone to fail", err)
 	}
 
@@ -428,7 +428,7 @@ func TestAListenerWhoseKnownSessionBucketIsNotOpenCarriesNeitherCount(t *testing
 	if _, recorded := known.Get("ses_sender"); recorded {
 		t.Error("a store whose bucket is not open answered a record")
 	}
-	if err := known.RecordWithin(testwait.Context(t), session.KnownSession{SessionID: "ses_sender"}); err != nil {
+	if err := known.RecordWithin(testwait.Context(t), session.KnownSession{SessionID: "ses_sender"}, nil); err != nil {
 		t.Errorf("a write to a store whose bucket is not open answered %v, want nil: it writes nothing and fails nothing", err)
 	}
 }

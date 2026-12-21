@@ -32,7 +32,7 @@ func newCountedBrokerRig(t *testing.T, topic string) *brokerRig {
 		id := fmt.Sprintf("ses_counted_follower_%d", i)
 		followers = append(followers, id)
 		rig.register(t, id)
-		if _, err := rig.deps.registry.UpsertWithin(ctx, store.Interest{SessionID: id, MachineID: "test-machine"}, []string{topic}); err != nil {
+		if _, err := rig.deps.registry.UpsertWithin(ctx, store.Interest{SessionID: id, MachineID: "test-machine"}, []string{topic}, nil); err != nil {
 			t.Fatalf("write %s's interest row: %v", id, err)
 		}
 		recordKnown(t, rig.deps.known, session.KnownSession{SessionID: id, Title: id, Topics: []string{topic}})
