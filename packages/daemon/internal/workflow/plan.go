@@ -92,7 +92,7 @@ func (e *Engine) groupOf(ctx context.Context, tx pgx.Tx, issue string) (record.A
 // branch in the transaction that moves it into its first step (startReady, startTaskCopy), whatever
 // the plan's count of tasks.
 //
-// An issue whose group runs the project's default steps (groupOf, takesNoPlan) takes the default
+// An issue whose plan group runs the project's default steps takes the default
 // steps: the owner's plans are passed over too (passOverOwners), and the one notice that tells
 // what it passed over names the group (tellNotTaken).
 func (e *Engine) planFirstStep(ctx context.Context, tx pgx.Tx, issue record.Issue) error {

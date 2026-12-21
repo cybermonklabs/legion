@@ -270,7 +270,7 @@ func (e *Engine) stopUnreturned(ctx context.Context, tx pgx.Tx, s TaskScope, end
 // task: no wait stands for either. A stop the request's rules refuse (requestRefusal), and a stop
 // the daemon makes itself (stopRefusal), end no wait.
 //
-// An issue whose group runs the project's default steps (groupOf, takesNoPlan) takes no stop of
+// An issue whose plan group runs the project's default steps takes no stop of
 // its tasks from its owner: the experiment decides how the issue is done. The stop is
 // answered PLAN_NOT_TAKEN before anything else is read, and the task goes on as it stood, so a
 // parent of such a group in awaiting_children is answered PLAN_NOT_TAKEN, not WAITING_ON_CHILDREN.
