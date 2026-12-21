@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  A broker request that is neither an approval nor a release, such as a new request or a denial,
+  no longer lists the whole secret store when it started just before the broker adopted a newer
+  policy revision. Its fence finds the committed revision ahead of the policy it started with, and
+  where the broker already serves that revision, as it does once a peer's reread has reached it,
+  the request runs again under it with no load. Before, it took its catch-up load, which lists
+  the store whenever the head came from a reread, since a reread does not fully validate the head.
+  Approvals and releases still take that load, since they need a fully validated head.
+time: 2026-12-21T04:38:38Z
+custom:
+    Issue: INFRA-6469
