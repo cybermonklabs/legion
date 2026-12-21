@@ -430,19 +430,28 @@ func TestPackageListingKeepsTestEmbedsAndTags(t *testing.T) {
 	}
 }
 
-// fitDeepEntry is the agentsession entry with its inductive stage, from the manifest package's
-// testdata, whose deep leg the fit rule fits at --jobs 4 on HostedRunner.
+// fitDeepEntry reads the checked-in agent session model, which fits the hosted runner at --jobs 4.
 func fitDeepEntry(t *testing.T) manifest.Model {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join("..", "manifest", "testdata", "fit-agentsession-deep.json"))
+	data, err := os.ReadFile(filepath.Join("..", "..", "..", "..", manifest.Path))
 	if err != nil {
 		t.Fatal(err)
 	}
-	m, err := manifest.ModelOf(data)
-	if err != nil {
+	var catalog struct{ Models []json.RawMessage }
+	if err := json.Unmarshal(data, &catalog); err != nil {
 		t.Fatal(err)
 	}
-	return m
+	for _, raw := range catalog.Models {
+		m, err := manifest.ModelOf(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m.ID == "agentsession" {
+			return m
+		}
+	}
+	t.Fatal("the manifest has no agentsession entry")
+	return manifest.Model{}
 }
 
 func deepLists(t *testing.T, root string, models []manifest.Model, o Options, r *manifest.Runner) []ListLeg {

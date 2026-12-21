@@ -255,7 +255,7 @@ func (q *search) runTLC(ctx context.Context, m *tlaModule, module string, c tlcC
 	// TLC reads <module>.cfg beside its main file, so the config is not an argument
 	// (quint/src/tlc.ts:139-152 runs the same command line).
 	args := []string{filepath.Join(q.env["JAVA_HOME"], "bin", "java"),
-		"-Xmx" + cmp.Or(q.bounds.Heap, "1G"), tlcStackSize, "-Djava.io.tmpdir=" + meta,
+		"-Xmx" + cmp.Or(q.bounds.Heap, "1G"), tlcStackSize, "-XX:+UseParallelGC", "-Djava.io.tmpdir=" + meta,
 		"-cp", q.jar(), "tlc2.TLC", "-deadlock", "-workers", cmp.Or(q.bounds.Workers.String(), "1"),
 		"-metadir", meta, main}
 	return q.session.captureSlots(ctx, checker.Command{Args: args, Dir: m.dir, Env: q.env, Timeout: limit}, q.workers)

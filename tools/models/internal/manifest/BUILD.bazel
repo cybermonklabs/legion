@@ -59,7 +59,6 @@ go_test(
         "//packages/envoy/modelreplay/fixturelock:tree",  # keep
         "//packages/envoy/scripts:airlock-lean-axioms.sh",  # keep
         "//tests/models:tree",  # keep
-        "testdata/fit-agentsession-deep.json",  # keep
         "//tools:go.mod",  # keep
     ],
     deadline = 900,  # keep
@@ -69,15 +68,4 @@ go_test(
     # round-robin over the shards (TEST_SHARD_INDEX, TEST_TOTAL_SHARDS).
     shard_count = 4,
     deps = ["//tools/internal/testcheckout"],
-)
-
-# The agentsession entry with its inductive stage that the fit rule's tests read, which the
-# selection and runner tests read too.
-# keep
-exports_files(
-    ["testdata/fit-agentsession-deep.json"],
-    visibility = [
-        "//tools/models/internal/runner:__pkg__",
-        "//tools/models/internal/selection:__pkg__",
-    ],
 )

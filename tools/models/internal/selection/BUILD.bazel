@@ -27,8 +27,7 @@ go_test(
         "test_fault_test.go",
         "workspace_test.go",
     ],
-    # TestSelectFitsDeepLegs reads the fit rule's agentsession entry from the manifest package.
-    data = ["//tools/models/internal/manifest:testdata/fit-agentsession-deep.json"],  # keep
+    data = ["//tests/models:manifest.json"],  # keep
     deadline = 900,  # keep
     embed = [":selection"],
     deps = [

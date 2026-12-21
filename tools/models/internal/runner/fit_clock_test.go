@@ -98,19 +98,10 @@ func fitTree(t *testing.T, root string, m manifest.Model) {
 	file(t, root, manifest.ToolRows, "")
 }
 
-// fitModels reads the fit rule's agentsession entry, from the manifest package's testdata, and the
-// repository manifest's fixture entry.
+// fitModels reads the checked-in bounds for the models the fake clock runs.
 func fitModels(t *testing.T) []manifest.Model {
 	t.Helper()
 	root, err := manifest.Root(".")
-	if err != nil {
-		t.Fatal(err)
-	}
-	entry, err := os.ReadFile(filepath.Join(root, "tools/models/internal/manifest/testdata/fit-agentsession-deep.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	agentsession, err := manifest.ModelOf(entry)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,13 +113,23 @@ func fitModels(t *testing.T) []manifest.Model {
 	if err := json.Unmarshal(data, &catalog); err != nil {
 		t.Fatal(err)
 	}
+	ids := []string{"agentsession", "fixture"}
+	models := make([]manifest.Model, len(ids))
 	for _, raw := range catalog.Models {
-		if m, err := manifest.ModelOf(raw); err == nil && m.ID == "fixture" {
-			return []manifest.Model{agentsession, m}
+		m, err := manifest.ModelOf(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i := slices.Index(ids, m.ID); i >= 0 {
+			models[i] = m
 		}
 	}
-	t.Fatal("the manifest has no fixture entry")
-	return nil
+	for i, m := range models {
+		if m.ID == "" {
+			t.Fatalf("the manifest has no %s entry", ids[i])
+		}
+	}
+	return models
 }
 
 // fitRun runs m's deep depth at --jobs jobs on the fake clock, every checker taking its full bound

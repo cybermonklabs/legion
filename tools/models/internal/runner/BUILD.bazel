@@ -90,10 +90,9 @@ go_test(
         "-test.skip",
         anchored(["TestActualNestedModelCommand"]),
     ],  # keep
-    # TestFitMatchesRunnerOnAFakeClock reads the fit rule's agentsession entry and the fixture's.
+    # TestFitMatchesRunnerOnAFakeClock reads the checked-in manifest.
     data = glob(["testdata/**"]) + [
         "//tests/models:manifest.json",
-        "//tools/models/internal/manifest:testdata/fit-agentsession-deep.json",
     ],  # keep
     deadline = 900,  # keep
     embed = [":runner"],

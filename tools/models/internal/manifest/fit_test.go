@@ -3,6 +3,7 @@ package manifest
 import (
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -12,25 +13,33 @@ import (
 // figures these tests hold; its model files need not exist, so it is read without validation.
 func agentsessionDeep(t *testing.T, edit func(entry map[string]any)) Model {
 	t.Helper()
-	data, err := os.ReadFile("testdata/fit-agentsession-deep.json")
+	data, err := os.ReadFile(filepath.Join(repositoryRoot(t), Path))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if edit != nil {
-		var entry map[string]any
-		if err := json.Unmarshal(data, &entry); err != nil {
-			t.Fatal(err)
-		}
-		edit(entry)
-		if data, err = json.Marshal(entry); err != nil {
-			t.Fatal(err)
-		}
-	}
-	m, err := ModelOf(data)
-	if err != nil {
+	var catalog struct{ Models []map[string]any }
+	if err := json.Unmarshal(data, &catalog); err != nil {
 		t.Fatal(err)
 	}
-	return m
+	for _, entry := range catalog.Models {
+		if entry["id"] != "agentsession" {
+			continue
+		}
+		if edit != nil {
+			edit(entry)
+		}
+		data, err := json.Marshal(entry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, err := ModelOf(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	t.Fatal("the manifest has no agentsession entry")
+	return Model{}
 }
 
 func deepBounds(entry map[string]any, stage string) map[string]any {
