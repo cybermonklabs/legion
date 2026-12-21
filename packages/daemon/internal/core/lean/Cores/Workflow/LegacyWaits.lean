@@ -399,10 +399,10 @@ def startedClose (B : Stepping) (j : Nat) : Effect :=
     close := { kind := "start", subject := agentWaitSubject B.s.issue (B.s.agentWaiters.getD j default),
                episode := (B.s.agentWaiters.getD j default).episode, outcome := Core.Started } }
 
-/-- A start emits, after the effects before it, the `Close` `started` of its held start first. -/
-theorem startFrom_effects {B : Stepping} {j : Nat} {s' : State} {effs : List Effect} (h : StartFrom B j s' effs) :
+private theorem startFromOwn_effects {B : Stepping} {j : Nat} {s' : State} {effs : List Effect}
+    (h : StartFromOwn B j s' effs) :
     ∃ rest, effs = B.effects ++ startedClose B j :: rest := by
-  unfold StartFrom at h
+  unfold StartFromOwn at h
   dsimp only at h
   obtain ⟨h1, h2, h3, h4⟩ := h
   generalize B.s.tasks.getD (taskIndex B.s.tasks (B.s.agentWaiters.getD j default).task).1 default = T at h1 h2 h3 h4
@@ -424,6 +424,26 @@ theorem startFrom_effects {B : Stepping} {j : Nat} {s' : State} {effs : List Eff
       exact ⟨_, he⟩
   · obtain ⟨-, he⟩ := h1 hr
     exact ⟨_, he⟩
+
+/-- A start emits, after the effects before it, the `Close` `started` of its held start first. -/
+theorem startFrom_effects {B : Stepping} {j : Nat} {s' : State} {effs : List Effect} (h : StartFrom B j s' effs) :
+    ∃ rest, effs = B.effects ++ startedClose B j :: rest := by
+  let w := B.s.agentWaiters.getD j default
+  let T := B.s.tasks.getD (taskIndex B.s.tasks w.task).1 default
+  unfold StartFrom at h
+  by_cases hm : memberStanding T w.place = true
+  · have hM := h.2 hm
+    unfold StartFromMember at hM
+    dsimp only at hM
+    obtain ⟨h1, h2, h3⟩ := hM
+    let M := memberView T w.place
+    let step := (stepAt T w.place).1
+    rcases ht : (step.phase == Merging && takesMergeAtMove B.s M) with _ | _
+    · rcases hb : (step.phase == Merging && M.pullState == PullRequestMerged && M.pullMergedIntoIssueBase) with _ | _
+      · exact ⟨_, (h3 ht hb).2⟩
+      · exact ⟨_, (h2 ht hb).2⟩
+    · exact ⟨_, (h1 ht).2⟩
+  · exact startFromOwn_effects (h.1 (Bool.eq_false_iff.mpr hm))
 
 /-- A starting pass keeps every effect it starts with. -/
 theorem startPass_keeps {p : Option WorkPoint} :
