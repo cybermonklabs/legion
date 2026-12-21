@@ -195,6 +195,35 @@ EOF
 Only one flag of a call may read stdin. The command refuses `--body -`, and its refusal names
 `--body-file -`.
 
+### Check in on plan items
+
+Run `dispatch items --issue KEY` to read the issue's owner items, their revisions and the latest check-in.
+To change an owner item, run `dispatch plan-update` with the issue key, a note and one `--change` per item.
+Each `--change` takes a JSON object.
+To pass the whole array at once, use `--changes-json`.
+To read the array from a file, use `--changes-json-file`.
+
+For example, if the `review` item is at revision 2, this command sets its state to `open`:
+
+```sh
+dispatch plan-update --issue DSP-1 --note "Review started" \
+  --change '{"block_id":"review","revision":2,"state":"open"}'
+```
+
+Use the current revision from `dispatch items`.
+If Dispatch refuses one change, it applies none of the changes in the check-in.
+A check-in does not change the plan document's version or notify anyone.
+
+An item marked `waiting` needs a wait type and a time to check again, at most 24 hours ahead.
+When you set a wait on an ask or issue, you must be able to read it.
+For a pull request, Dispatch must already track pull request heads for that repository.
+For a time wait, omit the target reference.
+An item marked `done` needs a link to evidence.
+An item marked `dropped` needs a reason and a link that records who decided.
+The item holder can change the items it holds.
+The issue's architect can change any of its owner items.
+Only Legion's own records provide the states of its tasks.
+
 ## Reading delivery rank
 
 `dispatch delivery-rank --project <KEY>` reads the project's delivery rank without changing Dispatch.
