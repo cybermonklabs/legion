@@ -321,6 +321,44 @@ theorem atRun_carry {x y : Stepping} {s : State} {t : Task} {q : Bool} {M : List
   rw [← hy]
   exact calm_carry (queueAttestationReadAtRun_calm x s t) hx
 
+open Lean Elab Tactic Meta in
+/-- Closes one goal of the settle's loop, `AgentInv y.s ∧ y.s.tasks.map (·.id) = M`, by the head of the stepping `y`:
+the loop's stepping `x` (`hx`), a rejoin (`hrej`), a move on (`hmv`), a tell of a stall at a merge's gate, or the read
+the settle asks at a task's run, named by its projection or by the pair it answers. It applies the one lemma of that
+head, so no goal is unified against another case's lemma. -/
+elab "settle_carry " x:ident hx:ident hrej:ident hmv:ident : tactic => withMainContext do
+  let tgt ← whnfR (← instantiateMVars (← getMainTarget))
+  let some (lhs, _) := tgt.and? | throwError "settle_carry: expected a conjunction{indentExpr tgt}"
+  let ys := lhs.appArg!.consumeMData
+  let y := (match ys with
+    | .proj _ _ e => e
+    | e => e.appArg!).consumeMData
+  let xv ← elabTerm x none
+  let t ← (match y with
+    | .fvar _ => do
+      if y == xv then `(tactic| exact $hx)
+      else
+        let found ← (← getLCtx).findDeclM? fun d => do
+          let some (_, l, r) := (← instantiateMVars d.type).eq? | return none
+          if l.isAppOf ``Workflow.queueAttestationReadAtRun && r.isAppOf ``Prod.mk && r.appFn!.appArg! == y then
+            return some (d.toExpr, false)
+          if r.isAppOf ``Workflow.queueAttestationReadAtRun && l.isAppOf ``Prod.mk && l.appFn!.appArg! == y then
+            return some (d.toExpr, true)
+          return none
+        let some (h, symm) := found | throwError "settle_carry: no pair names{indentExpr y}"
+        let hs ← Term.exprToSyntax h
+        if symm then `(tactic| exact atRun_carry (Eq.symm $hs) $hx) else `(tactic| exact atRun_carry $hs $hx)
+    | .proj ``Prod 0 _ => `(tactic| exact calm_carry (queueAttestationReadAtRun_calm _ _ _) $hx)
+    | _ =>
+      match y.getAppFn.constName? with
+      | some ``Prod.fst => `(tactic| exact calm_carry (queueAttestationReadAtRun_calm _ _ _) $hx)
+      | some ``Workflow.rejoinAttester => `(tactic| exact $hrej)
+      | some ``Workflow.moveOn => `(tactic| exact $hmv _ _ _)
+      | some ``Workflow.tellGateStalled => `(tactic| exact calm_carry (tellGateStalled_calm _ _) $hx)
+      | some ``Workflow.tellGateWorkStalled => `(tactic| exact calm_carry (tellGateWorkStalled_calm _ _) $hx)
+      | _ => throwError "settle_carry: no case for{indentExpr y}" : TacticM (TSyntax `tactic))
+  evalTactic t
+
 /-- The settle of the attestations keeps the invariant, where every move on keeps it: a rejoin waits for its join,
 owed nothing, and the read of a task's head at its run and the tells of a stall at a merge's gate write no task. -/
 theorem settleAttestations_keeps_of
@@ -355,15 +393,7 @@ theorem settleAttestations_keeps_of
     · exact ⟨_, rfl, hx⟩
     repeat' split
     all_goals refine ⟨_, rfl, ?_⟩
-    all_goals first
-      | with_reducible exact hx
-      | with_reducible exact hrej
-      | with_reducible exact hmv _ _ _
-      | with_reducible exact calm_carry (tellGateStalled_calm x _) hx
-      | with_reducible exact calm_carry (tellGateWorkStalled_calm x _) hx
-      | with_reducible exact calm_carry (queueAttestationReadAtRun_calm x _ _) hx
-      | exact atRun_carry (by assumption) hx
-      | exact atRun_carry (Eq.symm (by assumption)) hx
+    all_goals settle_carry x hx hrej hmv
 
 /-! ## The return pass -/
 

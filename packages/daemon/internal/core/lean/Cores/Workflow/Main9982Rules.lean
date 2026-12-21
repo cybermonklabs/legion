@@ -162,7 +162,7 @@ theorem unready_not_returned {s : State} {t : Task} (hr : (readInputs s t).2 = f
 theorem unread_waits_for_join : WaitsWhileJoinUnready returnLacking := by
   intro st hc j hj hr
   obtain ⟨hrl, hru⟩ := unready_not_returned hr
-  exact ((returnLacking_spec st hc).2.1 j hj).2.2 hrl hru
+  exact ((returnLacking_spec st hc).2.1 j hj).2.2.2 hrl hru
 
 /-! ## Row 5: the start names the missing inputs -/
 

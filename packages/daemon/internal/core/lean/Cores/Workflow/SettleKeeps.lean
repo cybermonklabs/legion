@@ -440,7 +440,7 @@ theorem Kept.queueAttestationReadAtRun {st : Stepping} {s' : State} {t : Task} (
 
 /-- The same read where the walk split its pair (`kept_step` splits the match): the stepping it names. -/
 theorem Kept.queueAttestationReadAtRun_eq {st y : Stepping} {s' : State} {t : Task} {b : Bool}
-    (he : queueAttestationReadAtRun st s' t = (y, b)) (h : Kept a st) : Kept a y := by
+    (he : Workflow.queueAttestationReadAtRun st s' t = (y, b)) (h : Kept a st) : Kept a y := by
   have hk := Kept.queueAttestationReadAtRun (s' := s') (t := t) h
   rw [he] at hk
   exact hk

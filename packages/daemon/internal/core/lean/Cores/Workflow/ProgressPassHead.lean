@@ -770,7 +770,7 @@ theorem Ph.queueAttestationReadAtRun {st : Stepping} {s' : State} {t : Task} (h 
 
 /-- The same read where a walk split its pair: the stepping it names. -/
 theorem Ph.queueAttestationReadAtRun_eq {st y : Stepping} {s' : State} {t : Task} {b : Bool}
-    (he : queueAttestationReadAtRun st s' t = (y, b)) (h : Ph st) : Ph y := by
+    (he : Workflow.queueAttestationReadAtRun st s' t = (y, b)) (h : Ph st) : Ph y := by
   have hk := Ph.queueAttestationReadAtRun (s' := s') (t := t) h
   rw [he] at hk
   exact hk
