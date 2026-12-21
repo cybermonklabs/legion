@@ -63,6 +63,7 @@ func TestTheClaimRecordsTheAgentOfItsSessionAndTheWayBackForgetsIt(t *testing.T)
 	// legacy reviewer runs' (20261210084214), which deletes its version row alone, then the step
 	// runs' (20261207052831), which gives claim_agent_from_steps and step_starts back the shape this
 	// migration's own way back and its roll forward read.
+	exec(signOffHeadWayBack(t))
 	exec(wayBackOf(t, noRoundCountVersion, noRoundCountRelease))
 	exec(wayBackOf(t, signOffTimeVersion, signOffTimeRelease))
 	exec(wayBackOf(t, generationBoundsVersion, generationBoundsRelease))

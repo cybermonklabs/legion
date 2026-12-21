@@ -65,7 +65,7 @@ func TestConvertedCounterResetRuleAcrossRollback(t *testing.T) {
 	// drops its column of the step runs' step_sign_offs, the generation bounds', which puts back the
 	// step runs' check on step_starts, and the legacy reviewer runs', which deletes its version row
 	// alone, before the step runs'.
-	for _, version := range []int{noRoundCountMigration, signOffTimeMigration, generationBoundsMigration, legacyReviewerRunsMigration} {
+	for _, version := range []int{migrations.SignOffHead, noRoundCountMigration, signOffTimeMigration, generationBoundsMigration, legacyReviewerRunsMigration} {
 		block, err := migrations.WayBack(version)
 		must(t, err)
 		_, err = st.Pool().Exec(ctx, block)

@@ -90,11 +90,11 @@ var carriers = map[workflow.EffectKind]carrier{
 		if err != nil {
 			return err
 		}
-		handoff, from, err := c.reportOf(ctx, tx, on, f.Owe)
+		reports, err := c.groupRowsOf(ctx, tx, on, f.Owe.GroupReports)
 		if err != nil {
 			return err
 		}
-		reports, err := c.groupRowsOf(ctx, tx, on, f.Owe.GroupReports)
+		handoff, from, err := c.reportOf(ctx, tx, on, f.Owe, reports)
 		if err != nil {
 			return err
 		}
@@ -277,12 +277,12 @@ func (c Core) owedStart(ctx context.Context, tx pgx.Tx, subject string, f workfl
 			return start{}, err
 		}
 	}
-	if s.handoff, s.from, err = c.reportOf(ctx, tx, reported, o); err != nil {
-		return start{}, err
-	}
 	// The reports a group's move carries are of the group's own task: for an input a group's attested
 	// failure returns, that is the attester's (o.Failed.Task, reported).
 	if s.reports, err = c.groupRowsOf(ctx, tx, reported, o.GroupReports); err != nil {
+		return start{}, err
+	}
+	if s.handoff, s.from, err = c.reportOf(ctx, tx, reported, o, s.reports); err != nil {
 		return start{}, err
 	}
 	switch {
@@ -318,7 +318,7 @@ func holdEnd(o workflow.Owe) bool {
 // the move left: for the settle's own-head return (ownHeadReturn) no row, and the phase of the
 // place the task stood at (o.Failed.Place); for a merge's end of a hold (holdEnd) no row, and the
 // phase of the place it enters again; else the row of o's report (handoffOf).
-func (c Core) reportOf(ctx context.Context, tx pgx.Tx, on owed, o workflow.Owe) (record.PhaseRow, phase.Phase, error) {
+func (c Core) reportOf(ctx context.Context, tx pgx.Tx, on owed, o workflow.Owe, reports []record.PhaseRow) (record.PhaseRow, phase.Phase, error) {
 	if ownHeadReturn(o) {
 		if o.Failed.Place > int64(len(on.line.phases)) {
 			return record.PhaseRow{}, "", fmt.Errorf("start the return of task %s of %s: its line has no place %d", o.Task, on.issue.Key, o.Failed.Place)
@@ -348,13 +348,18 @@ func (c Core) reportOf(ctx context.Context, tx pgx.Tx, on owed, o workflow.Owe) 
 			return record.PhaseRow{Issue: on.issue.Key}, on.line.phases[o.Place-1], nil
 		}
 	}
+	if o.Report.Role == workflow.Architect {
+		for _, row := range reports {
+			if row.Role == claim.RoleArchitect && row.HandoffCommit == o.Report.Head {
+				return row, phase.Accepting, nil
+			}
+		}
+	}
 	return c.handoffOf(ctx, tx, on, o.Report)
 }
 
-// groupRowsOf is the phases row of each member of a group whose reports the move that owes the task
-// carries (Owe.GroupReports), in place order, as the record holds them: the start's task names
-// each member's report beside the one the move carries (the engine's moveReport). A move of no
-// group carries none.
+// Carry the sign-off from the effect: the merger's start can consume its record before another
+// carrier from the same move, such as the retro's start, reads the group.
 func (c Core) groupRowsOf(ctx context.Context, tx pgx.Tx, on owed, reports []workflow.GroupReport) ([]record.PhaseRow, error) {
 	if len(reports) == 0 {
 		return nil, nil
@@ -366,6 +371,11 @@ func (c Core) groupRowsOf(ctx context.Context, tx pgx.Tx, on owed, reports []wor
 	out := make([]record.PhaseRow, 0, len(reports))
 	for _, g := range reports {
 		at := on.line.taskPlace(g.Place)
+		if g.Role == workflow.Architect && g.Place >= 1 && g.Place <= int64(len(on.line.phases)) && on.line.phases[g.Place-1] == phase.Accepting {
+			out = append(out, record.PhaseRow{Issue: on.issue.Key, Role: claim.RoleArchitect, StepTask: on.line.task.Task,
+				StepPlace: at.Position, HandoffCommit: g.Head})
+			continue
+		}
 		row, found := record.StepRowOf(rows, claim.Role(g.Role), on.line.task.Task, at.Position)
 		if found == record.NoRowOfTheStep {
 			return nil, fmt.Errorf("start the step after the group of task %s of %s: the record holds no row of step %d (%s)",
