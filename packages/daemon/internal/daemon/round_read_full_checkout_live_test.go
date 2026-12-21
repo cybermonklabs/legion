@@ -44,28 +44,20 @@
 package daemon
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"log/slog"
-	"net"
-	"net/http"
-	"net/http/httptest"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -73,26 +65,18 @@ import (
 	"k8s.io/client-go/rest"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	planmodel "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
-	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -149,6 +133,9 @@ const fullCheckoutIdleReleaseOff = "    idle_release:\n      idle_minutes: 0\n"
 const (
 	fullCheckoutKeptLine = "supervise: the read of this update round's pod found work that no branch or tag on origin holds, or could not be made; " +
 		"the round ends with no replacement, and the pod and its roles keep working on the old image and settings"
+	// fullCheckoutReplacedOverLine is the replacement's line where the round was over already when
+	// its record was finished, which carries the same read as podUpdateReplacedLine.
+	fullCheckoutReplacedOverLine = "supervise: the record of this update round's replacement is finished, and the round was over already"
 	// fullCheckoutStaleAddress is the runtime's word for a pod that holds an address the daemon no
 	// longer hands, which a relaunch replaces, ending every process in it.
 	fullCheckoutStaleAddress = "holds addresses a pod launched now is not handed"
@@ -252,6 +239,7 @@ type fullCheckoutReport struct {
 	Pod                string               `json:"pod"`
 	PodName            string               `json:"podName"`
 	Workspace          string               `json:"workspace"`
+	WorkingTreeFiles   int                  `json:"workingTreeFiles"`
 	WatchmanSocket     string               `json:"watchmanSocket"`
 	Watchman           string               `json:"watchman"`
 	AdoptionTook       string               `json:"adoptionTook"`
@@ -306,40 +294,13 @@ type fullCheckoutDecline struct {
 
 // fullCheckoutNotClaimed is what the run stands in for or leaves out, which report.json repeats.
 var fullCheckoutNotClaimed = []string{
-	"the issue, plan version 1, the implementer's claim and its phase task are seeded into the daemon's store, not made through Dispatch and the daemon's routes",
+	"the issue is created in scratch Dispatch through its API, but its daemon record, plan version 1, the implementer's claim and its phase task are seeded into the daemon's store, not made by the daemon from Dispatch and its routes",
 	"plan version 2 is applied with intake.ApplyFact under register_plan's id, as register_plan applies it, not through the register_plan route",
 	"the model is a stand-in that only holds the implementer's turn open; what the run asserts is the daemon's and the shim's",
 	"slow_command_timeout_seconds is lowered by a restart after the adoption, since the adoption snapshots the checkout under that setting at every commit",
 	"the pod's watchman cannot serve: its socket directory is a read-only mount, every role is told a socket that nothing serves, and jj walks the tree, " +
 		"as in an issue pod of legion-v30.25.4, which runs no watchman; the launcher runs one from legion-v30.29.0 on, and with it serving the read is far faster",
 	"the run shows the round's budget, not a deployment's timing: this checkout's snapshot on this runner is far shorter than 300 s",
-}
-
-func newFullCheckoutRun(t *testing.T) *fullCheckoutRun {
-	t.Helper()
-	f := &fullCheckoutRun{t: t, host: os.Getenv("LEGION_E2E_STREAM_HOST"), image: os.Getenv("LEGION_E2E_IMAGE"),
-		kubeconfig: os.Getenv("LEGION_E2E_KUBECONFIG"), kubeContext: os.Getenv("LEGION_E2E_KUBE_CONTEXT")}
-	for name, value := range map[string]string{"LEGION_E2E_STREAM_HOST": f.host, "LEGION_E2E_IMAGE": f.image,
-		"LEGION_E2E_KUBECONFIG": f.kubeconfig, "LEGION_E2E_KUBE_CONTEXT": f.kubeContext} {
-		if value == "" {
-			t.Fatalf("%s is required by %s", name, fullCheckoutScript)
-		}
-	}
-	if !strings.HasPrefix(f.kubeContext, "kind-") {
-		t.Fatalf("LEGION_E2E_KUBE_CONTEXT %q is no kind cluster's context (kind-<name>): the proof makes and deletes Sandboxes", f.kubeContext)
-	}
-	f.r = startFirstMessageRig(t, fullCheckoutScript, "Full-checkout round-read proof", nil)
-	r := f.r
-	dispatchCall(t, r.scratch.base, http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": fullCheckoutRepository.String()}, nil)
-	f.issue = firstMessageIssue(t, r, "Full-checkout round-read proof", false)
-	dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v1/issues/"+f.issue,
-		map[string]any{"status": workflow.PhaseStatus(phase.Implementing), "labels": []string{"legion"}}, nil)
-	f.implementer = r.token(f.issue, claim.RoleImplementer)
-	f.report = fullCheckoutReport{Project: r.cfg.Project, Issue: f.issue, Implementer: string(f.implementer), Image: f.image,
-		LargeBudgetSeconds: int(fullCheckoutLargeBudget.Seconds()), NotClaimed: fullCheckoutNotClaimed}
-	fmt.Printf("   project %s, issue %s, implementer %s; image %s; services at %s; evidence %s\n",
-		r.cfg.Project, f.issue, f.implementer, f.image, f.host, r.evidence)
-	return f
 }
 
 // ---- steps --------------------------------------------------------------------------------------
@@ -417,315 +378,6 @@ func (f *fullCheckoutRun) writeReport() {
 	}
 }
 
-// serveOrigin starts the run's git origin, imports the checkout as one commit on its default
-// branch, reads its counts back from git and points the issue's branch at it.
-func (f *fullCheckoutRun) serveOrigin(s *fullCheckoutStep) {
-	f.origin = serveUpgradeOrigin(f.t, f.t.TempDir(), f.r.evidence, f.host, f.host, fullCheckoutRepository)
-	started := time.Now()
-	f.importTree(s)
-	head := f.origin.head(f.origin.branch)
-	files, folders, size := f.census(s, head)
-	if files != fullCheckoutFiles || folders != fullCheckoutFolders || size != fullCheckoutBytes {
-		s.fail("origin's %s at %s holds %d files in %d folders, %d bytes, where %d files in %d folders, %d bytes are wanted",
-			f.origin.branch, head, files, folders, size, fullCheckoutFiles, fullCheckoutFolders, fullCheckoutBytes)
-	}
-	branch := claim.IssueBranch(f.issue)
-	f.origin.setBranch(branch, head)
-	if got := f.origin.head(branch); got != head {
-		s.fail("origin's %s is at %q after it was pointed at %s", branch, got, head)
-	}
-	var err error
-	if f.gitCA, err = os.ReadFile(f.origin.caFile); err != nil {
-		s.fail("read the origin's CA: %v", err)
-	}
-	f.report.Origin = fullCheckoutOrigin{Base: f.origin.base, Head: head, Files: files, Folders: folders, Bytes: size}
-	s.note("origin %s: %s and %s at %s, %d regular files in %d folders, %d bytes (git ls-tree -r -l), made in %s",
-		f.origin.base, f.origin.branch, branch, head, files, folders, size, time.Since(started).Round(time.Second))
-}
-
-// importTree writes the checkout's one commit onto origin's default branch with git fast-import,
-// fed through a pipe so no stream of the whole tree lands on disk: each file is
-// project-<folder>/entry-<n>.txt, of 512, 2048 or 8192 bytes of ordinary text.
-func (f *fullCheckoutRun) importTree(s *fullCheckoutStep) {
-	o := f.origin
-	parent := o.head(o.branch)
-	cmd := exec.Command(o.git, "--git-dir="+o.bare, "fast-import", "--quiet", "--done")
-	cmd.Env = append(os.Environ(), "HOME="+o.home, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
-	var output bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &output, &output
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		s.fail("open git fast-import's input: %v", err)
-	}
-	if err := cmd.Start(); err != nil {
-		s.fail("start git fast-import: %v", err)
-	}
-	in := bufio.NewWriterSize(stdin, 1<<20)
-	// A buffered writer keeps its first error and reports it at Flush.
-	const message = "The full-checkout round-read proof's tree\n"
-	fmt.Fprintf(in, "commit refs/heads/%s\ncommitter Round read proof <round-read-proof@example.invalid> %d +0000\ndata %d\n%s\nfrom %s\ndeleteall\n",
-		o.branch, time.Now().Unix(), len(message), message, parent)
-	padding := strings.Repeat("A generated entry carries ordinary text. This fixture has no production data.\n", 128)
-	for n := range fullCheckoutFiles {
-		folder := n % fullCheckoutFolders
-		header := fmt.Sprintf("Project %04d, entry %06d\n", folder, n)
-		size := 512
-		switch n % 16 {
-		case 12, 13, 14:
-			size = 2048
-		case 15:
-			size = 8192
-		}
-		fmt.Fprintf(in, "M 100644 inline project-%04d/entry-%06d.txt\ndata %d\n%s%s\n\n", folder, n, size, header, padding[:size-len(header)-1])
-	}
-	fmt.Fprint(in, "\ndone\n")
-	flushed := in.Flush()
-	closed := stdin.Close()
-	if err := cmd.Wait(); err != nil || flushed != nil || closed != nil {
-		s.fail("git fast-import into origin: %v (write %v, close %v): %s", err, flushed, closed, output.String())
-	}
-}
-
-// census counts the regular files, the top-level folders that hold them and their bytes in the
-// tree of commit, failing on any entry that is not a regular file one folder deep.
-func (f *fullCheckoutRun) census(s *fullCheckoutStep, commit string) (files, folders int, size int64) {
-	out, err := f.origin.gitBytes("ls-tree", "-r", "-l", "--end-of-options", commit)
-	if err != nil {
-		s.fail("git ls-tree -r -l %s: %v", commit, err)
-	}
-	seen := map[string]bool{}
-	for line := range strings.Lines(string(out)) {
-		meta, path, cut := strings.Cut(strings.TrimSuffix(line, "\n"), "\t")
-		fields := strings.Fields(meta)
-		folder, name, _ := strings.Cut(path, "/")
-		if !cut || folder == "" || name == "" || strings.Count(path, "/") != 1 || len(fields) != 4 || fields[0] != "100644" || fields[1] != "blob" {
-			s.fail("git ls-tree -r -l %s listed %q, which is no regular file one folder deep", commit, line)
-		}
-		n, err := strconv.ParseInt(fields[3], 10, 64)
-		if err != nil {
-			s.fail("git ls-tree -r -l %s gave no size in %q", commit, line)
-		}
-		files++
-		size += n
-		seen[folder] = true
-	}
-	return files, len(seen), size
-}
-
-// bootLargeBudget configures the daemon for the run, seeds the issue and boots the daemon with
-// slow_command_timeout_seconds at its default.
-func (f *fullCheckoutRun) bootLargeBudget(s *fullCheckoutStep) {
-	t, r := f.t, f.r
-	configPath := writeBurstableLiveConfig(t, t.TempDir(), r.cfg.Project, f.host, f.image, f.kubeconfig, f.kubeContext,
-		issuePodStartLiveResources+fullCheckoutIdleReleaseOff+firstMessagePodBroker(t, kindBrokerFromEnv(t)))
-	podConfig, err := config.LoadForValidation(configPath, nil)
-	if err != nil {
-		s.fail("load the kind configuration: %v", err)
-	}
-	r.cfg.Runtime = podConfig.Runtime
-	if minutes := r.cfg.Runtime.Kubernetes.IdleRelease.IdleMinutes; minutes != 0 {
-		s.fail("the idle release waits %d minutes, where the run switches it off", minutes)
-	}
-	r.cfg.DaemonURL = podURLForward(t, f.host, r.cfg.DaemonURL)
-	r.cfg.EnvoyURL = podURLForward(t, f.host, r.front.url)
-	// Under kubernetes no launch carries a Dispatch token, so the panes' bearer file has no reader,
-	// and the loader refuses it.
-	r.cfg.DispatchURL, r.cfg.DispatchTokenBroker, r.cfg.DispatchTokenFile = podURLForward(t, f.host, r.scratch.base), true, ""
-	// The daemon signs each Dispatch request for the forward's origin, which Dispatch refuses unless
-	// DISPATCH_PROOF_ORIGINS names it.
-	r.scratch.acceptProofsAt(r.cfg.DispatchURL)
-	r.cfg.NatsURLs = []string{podURLForward(t, f.host, r.nats.url)}
-	storeURL, err := url.Parse(r.cfg.PostgresDSN)
-	if err != nil {
-		s.fail("parse the test store URL: %v", err)
-	}
-	sessionDSN, err := testdb.DatabaseURL(r.cfg.PostgresDSN, strings.TrimPrefix(storeURL.Path, "/"))
-	if err != nil {
-		s.fail("derive the plain session database URL: %v", err)
-	}
-	if f.rc, err = kubeClient(*r.cfg.Runtime.Kubernetes); err != nil {
-		s.fail("the cluster's client: %v", err)
-	}
-	if f.kube, err = kubernetes.NewForConfig(f.rc); err != nil {
-		s.fail("the cluster's client: %v", err)
-	}
-	secret, err := liveProvidersSecret(r.cfg, quietLogger())
-	if err != nil {
-		s.fail("the providers Secret: %v", err)
-	}
-	secret.Data[r.cfg.Runtime.Kubernetes.SessionStore.DSNSecretKey()] = []byte(podURLForward(t, f.host, sessionDSN))
-	if _, err := f.kube.CoreV1().Secrets(secret.Namespace).Create(testwait.Context(t), secret, metav1.CreateOptions{}); err != nil {
-		s.fail("create the session Secret: %v", err)
-	}
-	t.Cleanup(func() {
-		_ = f.kube.CoreV1().Secrets(secret.Namespace).Delete(context.Background(), secret.Name, metav1.DeleteOptions{})
-	})
-	f.model = serveFullCheckoutModel(t)
-	f.configurePod(s)
-	f.leakAPI = serveLiveLeakCheck(t)
-	f.tokens = &firstMessagePodTokens{workflowTokenRecorder: &workflowTokenRecorder{}}
-	r.cfg.GitOrigin = workspace.GitOrigin{Base: f.origin.base, CAFile: f.origin.caFile}
-	r.cfg.SlowCommandTimeout, r.cfg.PodUpdateGrace, r.cfg.WorkerBootTimeout = fullCheckoutLargeBudget, fullCheckoutGrace, fullCheckoutBootTimeout
-	f.seed(s)
-	r.githubAPI = f.origin.serveGitHub(r.evidence)
-	f.streamSocket, f.streamPort = heldSocket(t)
-	r.cfg.WorkerStreamPort = f.streamPort
-	f.streamURL = "tcp://" + podTCPForward(t, f.host, net.JoinHostPort("127.0.0.1", strconv.Itoa(f.streamPort)))
-	f.roleEnter = f.roleEnterProgram(s)
-	r.d = startDaemonLoggingFor(t, t, r.cfg, f.overrides(), slog.New(r.daemon))
-	s.note("the daemon serves with slow_command_timeout_seconds %d, pod_update_grace_minutes %s, a sweep every %s and the idle release off; its worker stream is held at 127.0.0.1:%d and told to pods as %s",
-		int(r.cfg.SlowCommandTimeout.Seconds()), r.cfg.PodUpdateGrace, fullCheckoutSweep, f.streamPort, f.streamURL)
-}
-
-// configurePod points the pods' Oh My Pi at the run's model stand-in, as
-// configureFirstMessagePodModel points them at the rig's, and mounts a read-only empty directory
-// over the image's watchman directory, so the pod's watchman cannot serve.
-func (f *fullCheckoutRun) configurePod(s *fullCheckoutStep) {
-	t, r := f.t, f.r
-	models, err := os.ReadFile(filepath.Join(r.home, ".omp", "profiles", r.profile, "agent", "models.yml"))
-	if err != nil {
-		s.fail("read the rig's models.yml: %v", err)
-	}
-	if strings.Count(string(models), r.standin.url) != 1 {
-		s.fail("the rig's stand-in endpoint is not in its models.yml once: %s", models)
-	}
-	models = []byte(strings.Replace(string(models), r.standin.url, podURLForward(t, f.host, f.model.url), 1))
-	name := "round-read-model-" + r.project
-	ns := r.cfg.Runtime.Kubernetes.Namespace
-	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
-		Data: map[string]string{"models.yml": string(models), "overlay.yml": "modelRoles:\n  default: " + r.model + "\n"}}
-	if _, err := f.kube.CoreV1().ConfigMaps(ns).Create(testwait.Context(t), cm, metav1.CreateOptions{}); err != nil {
-		s.fail("create the model route's ConfigMap: %v", err)
-	}
-	t.Cleanup(func() { _ = f.kube.CoreV1().ConfigMaps(ns).Delete(context.Background(), name, metav1.DeleteOptions{}) })
-	pod := &r.cfg.Runtime.Kubernetes.Pod
-	pod.Env["PI_CONFIG_FILES"] = "/etc/legion-round-read/overlay.yml"
-	pod.Volumes = append(pod.Volumes,
-		corev1.Volume{Name: "round-read-model", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: name}}}},
-		corev1.Volume{Name: "round-read-no-watchman", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}})
-	pod.VolumeMounts = append(pod.VolumeMounts,
-		corev1.VolumeMount{Name: "round-read-model", MountPath: "/home/legion/.omp/profiles/legion/agent/models.yml", SubPath: "models.yml", ReadOnly: true},
-		corev1.VolumeMount{Name: "round-read-model", MountPath: "/etc/legion-round-read/overlay.yml", SubPath: "overlay.yml", ReadOnly: true},
-		corev1.VolumeMount{Name: "round-read-no-watchman", MountPath: launcher.WatchmanDir, ReadOnly: true})
-}
-
-// seed records the issue as the daemon's start path leaves it, in one transaction whose commit
-// runs its hooks (seedTransact), as the automatic-upgrade proof's seed does: a root of its own tree
-// in implementing on the origin's repository, holding a slot, its owner's plan in force at version
-// 1 (fullCheckoutPlan: task a running at its one step, the implementer's, and task b waiting on a),
-// task a on the issue's own branch, and its implementer started on a's step.
-func (f *fullCheckoutRun) seed(s *fullCheckoutStep) {
-	r := f.r
-	ctx := context.Background()
-	engine := workflow.New(r.records, engineConfig(r.cfg, "", nil), quietLogger(), workflowtest.Core)
-	issue := record.Issue{
-		Key: f.issue, Repo: fullCheckoutRepository.String(), DefaultBranch: f.origin.branch, GitHubRepo: fullCheckoutRepository.String(),
-		Tree: f.issue, Project: r.cfg.Project, Title: f.taskTitle(), Phase: phase.Implementing, Generation: 1,
-		Status: workflow.PhaseStatus(phase.Implementing), DispatchStatus: workflow.PhaseStatus(phase.Implementing), Rank: "A",
-		LastDispatchSeq: 1, HandedOver: true,
-	}
-	if err := seedTransact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := recordtest.WriteIssue(ctx, tx, r.records, issue); err != nil {
-			return err
-		}
-		if err := r.admit(ctx, tx, f.issue); err != nil {
-			return err
-		}
-		architect, err := claim.NewToken(r.project, f.issue, claim.RoleArchitect)
-		if err != nil {
-			return err
-		}
-		given := f.plan(1)
-		version := record.PlanVersion{Issue: f.issue, Generation: issue.Generation, Version: given.Version, ArtifactID: given.ArtifactID,
-			Source: record.PlanSourceOwner, GivenBy: architect, GivenAt: time.Now()}
-		var tasks []record.PlanTask
-		var steps []record.PlanStep
-		for _, task := range given.Tasks {
-			version.Added = append(version.Added, task.ID)
-			row := record.PlanTask{Issue: f.issue, Generation: issue.Generation, Task: task.ID, PlanVersion: given.Version, BlockText: task.Text,
-				Needs: task.Needs, State: record.TaskWaiting}
-			if len(task.Needs) == 0 {
-				row.State, row.Place = record.TaskRunning, record.TaskPlace{Kind: record.PlaceStep, Position: 1}
-			}
-			tasks = append(tasks, row)
-			for i, step := range task.Steps {
-				steps = append(steps, record.PlanStep{Issue: f.issue, Generation: issue.Generation, Task: task.ID, Position: i + 1, Role: step.Role,
-					Type: record.BuiltinDeployment.Roles[step.Role].Type, Agent: claim.RoleAgentName(claim.Role(step.Role))})
-			}
-		}
-		if err := r.records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
-			return err
-		}
-		stored, err := r.records.Plan(ctx, tx, f.issue, issue.Generation)
-		if err != nil {
-			return err
-		}
-		running, ok := stored.TaskOf("a")
-		if !ok {
-			return fmt.Errorf("the plan of %s at generation %d holds no task a", f.issue, issue.Generation)
-		}
-		if _, err := r.records.AssignTaskBranch(ctx, tx, running.ID); err != nil {
-			return err
-		}
-		seeded, err := seedIssueAt(ctx, tx, r.records, issue, phase.Implementing)
-		if err != nil {
-			return err
-		}
-		return startRoles(ctx, tx, r.records, engine, seeded, []claim.Role{claim.RoleImplementer})
-	}); err != nil {
-		s.fail("seed the issue through the daemon's start path: %v", err)
-	}
-	if _, err := r.st.OpenTreeLifecycle(ctx, r.project, f.issue, treelifecycle.AuthorityWorkflow); err != nil {
-		s.fail("open the lifecycle of %s: %v", f.issue, err)
-	}
-	f.generation = issue.Generation
-	s.note("seeded %s in implementing on %s, plan version 1 (task a: the implementer; task b, waiting on a: the reviewer), its implementer %s started",
-		f.issue, fullCheckoutRepository, f.implementer)
-}
-
-// taskTitle is the issue's title, which is also the text of its plan's task a.
-func (f *fullCheckoutRun) taskTitle() string { return "full-checkout round-read proof: " + f.issue }
-
-// plan is the owner's plan at version, as automatic_upgrade_live_test.go's upgradePlan gives it:
-// task a, whose one step is the implementer's, and task b, which needs a. Version 1 gives b a step
-// of the reviewer; every later version gives b a step of the implementer's role under a key of its
-// own, whose agent the workflow names implementer-2, since a's agent holds the role's own name.
-func (f *fullCheckoutRun) plan(version int) planmodel.Plan {
-	followUp := planmodel.Step{Role: string(claim.RoleReviewer)}
-	if version > 1 {
-		followUp = planmodel.Step{Role: string(claim.RoleImplementer), Key: "followup"}
-	}
-	return planmodel.Plan{ArtifactID: upgradePlanDocument, Version: version, Tasks: []planmodel.Task{
-		{ID: "a", Text: f.taskTitle(), Steps: []planmodel.Step{{Role: string(claim.RoleImplementer)}}},
-		{ID: "b", Text: "full-checkout round-read proof: the work after " + f.issue, Needs: []string{"a"}, Steps: []planmodel.Step{followUp}},
-	}}
-}
-
-// overrides is one boot of the daemon: the rig's API listener on its held socket, the worker
-// stream on the run's held socket, the Sandbox runtime built from the daemon's configuration as the
-// first-message pod proof builds it, which reads the daemon's own store, every pod told the one
-// stream relay and the run's git origin, and the run's sweep. Both boots take it, so a pod launched
-// under the first is handed the same addresses by the second.
-func (f *fullCheckoutRun) overrides() overrides {
-	r := f.r
-	o := r.overrides()
-	o.workflowTokens = f.tokens
-	o.streamListen = heldSocketListen(f.streamSocket, f.streamPort)
-	o.orphanSweep = fullCheckoutSweep
-	o.runtime = func(ctx context.Context, listener *stream.Listener, _ string, _ appauth.Source, _ appauth.RoleApps,
-		_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository) (runtime.Runtime, error) {
-		rt, _, err := burstableLiveRuntime(ctx, r.cfg, f.rc, listener, f.leakAPI, slog.New(r.daemon), fullCheckoutRepository,
-			func(opts *sandbox.Options) {
-				opts.Agent = nil
-				opts.Store = st
-				opts.StreamURL = f.streamURL
-				opts.GitBaseURL, opts.GitCA = f.origin.base, f.gitCA
-			})
-		return rt, err
-	}
-	return o
-}
-
 // podHoldsTheCheckout waits for the implementer's pod, its adoption of the working copy and its
 // held first turn, and reads that the pod's watchman cannot serve and that the workspace holds the
 // whole checkout, clean, as the shim sees it.
@@ -767,7 +419,18 @@ func (f *fullCheckoutRun) podHoldsTheCheckout(s *fullCheckoutStep) {
 		s.fail("the shim's LEGION_WORKSPACE is %q, where the issue's workspace is %q (%v)", ws, want.Dir, err)
 	}
 	f.report.Workspace = ws
-	files, err := f.asShim("sh", "-c", "git ls-files | wc -l")
+	// The working copy is the whole tree, written out: jj's sparse patterns cover the root, and the
+	// files on disk outside .git and .jj are as many as the tree holds, besides git's index entries.
+	sparse, err := f.asShim("jj", "sparse", "list", "--ignore-working-copy")
+	if err != nil || sparse != "." {
+		s.fail("jj sparse list --ignore-working-copy in %s printed %q (%v), where it prints . alone", ws, sparse, err)
+	}
+	present, err := f.asShim("bash", "-c", `set -o pipefail; find . \( -path ./.git -o -path ./.jj \) -prune -o \( -type f -o -type l \) -print | wc -l`)
+	if err != nil || strings.TrimSpace(present) != strconv.Itoa(fullCheckoutFiles) {
+		s.fail("find in %s counts %q files and links outside .git and .jj (%v), where %d are wanted", ws, present, err, fullCheckoutFiles)
+	}
+	f.report.WorkingTreeFiles = fullCheckoutFiles
+	files, err := f.asShim("bash", "-c", "set -o pipefail; git ls-files | wc -l")
 	if err != nil || strings.TrimSpace(files) != strconv.Itoa(fullCheckoutFiles) {
 		s.fail("git ls-files in %s counts %q tracked files (%v), where %d are wanted", ws, files, err, fullCheckoutFiles)
 	}
@@ -777,7 +440,8 @@ func (f *fullCheckoutRun) podHoldsTheCheckout(s *fullCheckoutStep) {
 	}
 	s.note("pod %s (%s) runs the implementer in session file %s; the adoption took %s; the stand-in holds its first turn",
 		f.pod.Name, f.pod.PodUID, held.SessionFile, took)
-	s.note("the shim's workspace %s holds %d tracked files and is clean (git ls-files, git status), read as the shim runs its commands", ws, fullCheckoutFiles)
+	s.note("the shim's workspace %s is the whole tree: jj sparse list prints ., %d files are on disk outside .git and .jj and %d tracked (find, git ls-files), and it is clean (git status), read as the shim runs its commands",
+		ws, fullCheckoutFiles, fullCheckoutFiles)
 }
 
 // actualUID is a pod's uid, "" for none.
@@ -966,14 +630,14 @@ func (f *fullCheckoutRun) oneTurn(s *fullCheckoutStep) {
 func (f *fullCheckoutRun) planNamesASlot(s *fullCheckoutStep) {
 	f.heldTurnStands(s)
 	f.watchmanCannotServe(s)
-	if decline := f.decline(); decline != nil {
+	if decline := f.decline(s); decline != nil {
 		s.fail("the issue holds a decline before the round, %+v, which would hold the round back", decline)
 	}
 	f.planMark = f.r.daemon.count()
 	agent := f.nameSecondImplementer(s)
 	round := supervise.PodRound(f.pod.PodUID)
 	read := s.await(5*time.Minute, "the update round the plan's slot opens over the pod", func() (bool, string) {
-		f.round = f.roundOnRecord()
+		f.round = f.roundOnRecord(s)
 		return f.round.Round == round && f.round.OpenedAt != nil, fmt.Sprintf("%+v", f.round)
 	})
 	f.report.Round = f.round
@@ -1026,7 +690,7 @@ func (f *fullCheckoutRun) roundReads(s *fullCheckoutStep) {
 	bound := f.round.OpenedAt.Add(f.r.cfg.PodUpdateGrace)
 	deadline := bound.Add(fullCheckoutRoundBudget + fullCheckoutOutcomeMargin)
 	want := func(rec loggedRecord) bool {
-		return (rec.Message == fullCheckoutKeptLine || rec.Message == podUpdateReplacedLine) && rec.Attrs["round"] == round
+		return (rec.Message == fullCheckoutKeptLine || rec.Message == podUpdateReplacedLine || rec.Message == fullCheckoutReplacedOverLine) && rec.Attrs["round"] == round
 	}
 	// Every poll before the outcome is logged reads that the stand-in still holds the implementer's
 	// turn, so the read ran inside it. A replacement deletes the pod before it logs its line, and
@@ -1045,7 +709,7 @@ func (f *fullCheckoutRun) roundReads(s *fullCheckoutStep) {
 					polls, time.Now().UTC().Format(time.RFC3339Nano), holding, f.pod.PodUID, state)
 			}
 		}
-		return false, fmt.Sprintf("round %+v, the stand-in holding %d turns", f.roundOnRecord(), holding)
+		return false, fmt.Sprintf("round %+v, the stand-in holding %d turns", f.roundOnRecord(s), holding)
 	})
 	f.report.OutcomePolls = polls
 	read, _ := outcome.Attrs["workspaceRead"].(string)
@@ -1062,7 +726,7 @@ func (f *fullCheckoutRun) roundReads(s *fullCheckoutStep) {
 	// The replacement deleted the pod that held the turn: no other turn was asked for before the
 	// outcome, and every poll before it read the turn held (above).
 	f.oneTurn(s)
-	f.replaced(s, round, read, by, outcome.at.Sub(bound))
+	f.replaced(s, round, read, by, outcome.Attrs["atTheBound"], outcome.at.Sub(bound))
 }
 
 // podEnding is whether the implementer's pod is gone or being deleted, as a replacement leaves it,
@@ -1126,7 +790,7 @@ func (f *fullCheckoutRun) kept(s *fullCheckoutStep, round, read, by, readErr str
 	}
 	var decline *fullCheckoutDecline
 	s.await(2*time.Minute, "the workspace_unread decline of the pod", func() (bool, string) {
-		decline = f.decline()
+		decline = f.decline(s)
 		return decline != nil && decline.Reason == pods.DeclineWorkspaceUnread && decline.PodUID == f.pod.PodUID, fmt.Sprintf("%+v", decline)
 	})
 	f.report.Decline = decline
@@ -1138,7 +802,7 @@ func (f *fullCheckoutRun) kept(s *fullCheckoutStep, round, read, by, readErr str
 	timedOut := fmt.Sprintf("Command timed out after %d s (", int(f.small.Seconds()))
 	command := timedOutCommand(readErr)
 	switch {
-	case strings.Contains(readErr, timedOut) && snapshotCommand(command):
+	case strings.Contains(readErr, timedOut) && snapshotCommand(command, f.report.Workspace):
 		s.fail("the round's read timed out after %d s, the slow_command_timeout_seconds it has here, in its snapshot of the %d-file checkout (%s): "+
 			"the round kept the pod %s with no replacement and wrote its %s decline, so this commit gives the round's read no budget of its own; the read's error: %s",
 			int(f.small.Seconds()), fullCheckoutFiles, command, f.pod.PodUID, decline.Reason, readErr)
@@ -1163,26 +827,32 @@ func timedOutCommand(readErr string) string {
 	return command
 }
 
-// snapshotCommand is whether command is the round read's snapshot of the working copy: a jj log of
-// the workspace at @ that reads the working copy.
-func snapshotCommand(command string) bool {
-	return strings.Contains(command, " log -R ") && strings.Contains(command, " -r @ ") && !strings.Contains(command, "--ignore-working-copy")
+// snapshotCommand is whether command is the round read's snapshot of the issue's working copy: a
+// jj log of workspace at @ that reads the working copy, not a task copy's.
+func snapshotCommand(command, workspace string) bool {
+	return strings.Contains(command, " log -R "+workspace+" -r @ ") && !strings.Contains(command, "--ignore-working-copy")
 }
 
 // replaced reads the round's replacement of the pod, which passes the run: the read by the
-// implementer found no work, no line kept the pod, the line came within the round's budget of its
-// bound, and the pod is replaced by one built with the slot.
-func (f *fullCheckoutRun) replaced(s *fullCheckoutStep, round, read, by string, fromBound time.Duration) {
+// implementer found no work, no line kept the pod, the replacement came at the round's bound and
+// its line within the round's budget of that bound, and the pod is replaced by one built with the
+// slot.
+func (f *fullCheckoutRun) replaced(s *fullCheckoutStep, round, read, by string, atTheBound any, fromBound time.Duration) {
 	if read != "found no work" || by != string(claim.RoleImplementer) {
 		s.fail("the round %s replaced the pod on a read by %q that %s, where the implementer's read finds no work", round, by, read)
 	}
 	if kept := f.r.daemon.firstAfter(0, func(rec loggedRecord) bool { return rec.Message == fullCheckoutKeptLine && rec.Attrs["round"] == round }); kept != nil {
 		s.fail("the round %s was also kept: %+v", round, kept.Attrs)
 	}
-	if fromBound >= fullCheckoutRoundBudget+fullCheckoutSweep {
-		s.fail("the round's outcome came %s after its bound, not within %s and a sweep", fromBound.Round(time.Second), fullCheckoutRoundBudget)
+	// The held turn never answers the round, so its read and replacement come at the bound, and the
+	// time from the bound to the line bounds the read from above.
+	if atTheBound != true {
+		s.fail("the round %s replaced the pod with atTheBound %v, where the held turn lets it through at its bound alone", round, atTheBound)
 	}
-	if decline := f.decline(); decline != nil && decline.Reason == pods.DeclineWorkspaceUnread && decline.PodUID == f.pod.PodUID {
+	if fromBound < 0 || fromBound >= fullCheckoutRoundBudget+fullCheckoutSweep {
+		s.fail("the round's outcome came %s after its bound, not within 0 and %s and a sweep", fromBound.Round(time.Second), fullCheckoutRoundBudget)
+	}
+	if decline := f.decline(s); decline != nil && decline.Reason == pods.DeclineWorkspaceUnread && decline.PodUID == f.pod.PodUID {
 		s.fail("the issue holds a workspace_unread decline of the pod %s: %+v", f.pod.PodUID, decline)
 	}
 	agent := claim.NumberedAgentName(claim.RoleImplementer, claim.FirstAgentNumber)
@@ -1201,7 +871,7 @@ func (f *fullCheckoutRun) replaced(s *fullCheckoutStep, round, read, by string, 
 	if built := fullCheckoutBuiltRoles(replacement.spec); !slices.Contains(built, claim.Role(agent)) {
 		s.fail("the pod %s that replaced %s is built with %s, without the slot %s", replacement.UID, f.pod.PodUID, runtime.JoinRoles(built), agent)
 	}
-	s.note("the implementer's read found no work and the round replaced the pod %s %s after its bound (an upper bound of the read's time; its lower bound is T_probe2 %s)",
+	s.note("the implementer's read found no work and the round replaced the pod %s at its bound, its line %s after the bound (an upper bound of the read's time); T_probe2 %s is a separate snapshot of the same checkout, measured before the round",
 		f.pod.PodUID, fromBound.Round(time.Second), f.report.TProbe2)
 	s.note("the pod %s that replaced it is built with the slot %s", replacement.UID, agent)
 }
@@ -1213,7 +883,7 @@ func (f *fullCheckoutRun) awaitLine(s *fullCheckoutStep, bound time.Duration, wh
 	var found *loggedRecord
 	s.await(bound, what, func() (bool, string) {
 		found = f.r.daemon.firstAfter(from, want)
-		return found != nil, fmt.Sprintf("round %+v, the stand-in holding %d turns", f.roundOnRecord(), f.model.holdingTurns())
+		return found != nil, fmt.Sprintf("round %+v, the stand-in holding %d turns", f.roundOnRecord(s), f.model.holdingTurns())
 	})
 	return *found
 }
@@ -1235,22 +905,26 @@ func (f *fullCheckoutRun) livePods(s *fullCheckoutStep) []upgradePod {
 	return live
 }
 
-// decline is the issue's row of idle_release_declines, nil where none is on record.
-func (f *fullCheckoutRun) decline() *fullCheckoutDecline {
-	var d fullCheckoutDecline
-	if err := f.r.st.Pool().QueryRow(context.Background(), `select reason, pod_uid, checked_at from idle_release_declines where issue = $1`,
-		f.issue).Scan(&d.Reason, &d.PodUID, &d.CheckedAt); err != nil {
+// decline is the issue's decline of its pod on record (store.Store.IdleDeclineOf), nil where none
+// stands.
+func (f *fullCheckoutRun) decline(s *fullCheckoutStep) *fullCheckoutDecline {
+	d, err := f.r.st.IdleDeclineOf(testwait.Context(f.t), f.r.project, f.issue)
+	if err != nil {
+		s.fail("read the decline of %s: %v", f.issue, err)
+	}
+	if d.At.IsZero() && d.CheckedAt.IsZero() {
 		return nil
 	}
-	return &d
+	return &fullCheckoutDecline{Reason: d.Reason, PodUID: d.PodUID, CheckedAt: d.CheckedAt}
 }
 
 // roundOnRecord is the implementer's claim's update round on record.
-func (f *fullCheckoutRun) roundOnRecord() upgradeRound {
-	var round upgradeRound
-	_ = f.r.st.Pool().QueryRow(context.Background(), `select update_round, update_reasons, update_opened_at from claims where token = $1`,
-		string(f.implementer)).Scan(&round.Round, &round.Reasons, &round.OpenedAt)
-	return round
+func (f *fullCheckoutRun) roundOnRecord(s *fullCheckoutStep) upgradeRound {
+	c, found := firstMessageRecordedClaim(f.t, f.r, f.implementer)
+	if !found {
+		s.fail("the store holds no claim of the implementer %s", f.implementer)
+	}
+	return upgradeRound{Round: c.UpdateRound, Reasons: c.UpdateReasons, OpenedAt: c.UpdateOpenedAt}
 }
 
 // roleEnterProgram is role_enter_sh of scripts/e2e/lib/role-namespaces.sh, the one program the
@@ -1280,88 +954,4 @@ func (f *fullCheckoutRun) asShim(command ...string) (string, error) {
 		return strings.TrimSpace(stdout.String()), fmt.Errorf("%s: %w: %s", strings.Join(command, " "), err, strings.TrimSpace(stderr.String()))
 	}
 	return strings.TrimSpace(stdout.String()), nil
-}
-
-// ---- the model stand-in ---------------------------------------------------------------------------
-
-// fullCheckoutModel is the pods' model: it holds each turn of the task open, writing the answer's
-// start at once and a ping every fullCheckoutPing, as a long model answer does, until the run lets
-// it go at its end or the turn's request ends; Oh My Pi's own side questions it answers at once. So
-// the implementer stays in its first turn from its start to the end of the run, and the stand-in
-// counts the turns it was asked for, which a second task's send would add to. It reads no word of a
-// prompt.
-type fullCheckoutModel struct {
-	url      string
-	released chan struct{}
-
-	mu      sync.Mutex
-	turns   int
-	holding int
-}
-
-// serveFullCheckoutModel starts the stand-in on loopback; the pods reach it through a relay. The
-// run lets every held turn go before the server closes, since a close waits for every request.
-func serveFullCheckoutModel(t *testing.T) *fullCheckoutModel {
-	t.Helper()
-	m := &fullCheckoutModel{released: make(chan struct{})}
-	server := httptest.NewServer(m)
-	t.Cleanup(server.Close)
-	t.Cleanup(func() { close(m.released) })
-	m.url = server.URL
-	return m
-}
-
-func (m *fullCheckoutModel) ServeHTTP(w http.ResponseWriter, req *http.Request) {
-	if req.Method != http.MethodPost {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"data":[]}`)
-		return
-	}
-	body, _ := io.ReadAll(req.Body)
-	if !strings.HasSuffix(req.URL.Path, "/v1/messages") {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"input_tokens":1000}`)
-		return
-	}
-	if isSideQuestion(string(body)) {
-		streamAnthropicText(w, rigModelProvider, "PROCEEDING")
-		return
-	}
-	m.mu.Lock()
-	m.turns++
-	m.holding++
-	m.mu.Unlock()
-	defer func() {
-		m.mu.Lock()
-		m.holding--
-		m.mu.Unlock()
-	}()
-	stream := anthropicHead(w, rigModelProvider+standinModelID)
-	ticker := time.NewTicker(fullCheckoutPing)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-m.released:
-			anthropicTail(stream, "end_turn", anthropicText("The held turn ends here."))
-			return
-		case <-req.Context().Done():
-			return
-		case <-ticker.C:
-			stream.Ping()
-		}
-	}
-}
-
-// turnsTaken is how many turns the stand-in was asked for.
-func (m *fullCheckoutModel) turnsTaken() int {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.turns
-}
-
-// holdingTurns is how many turns the stand-in holds open now.
-func (m *fullCheckoutModel) holdingTurns() int {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.holding
 }

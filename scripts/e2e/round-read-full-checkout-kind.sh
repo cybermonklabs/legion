@@ -37,8 +37,16 @@ image=${LEGION_E2E_IMAGE:-$(kind_sandbox_worker_image "$(git -C "$root" rev-pars
 volume_bytes=10000000000
 base=${RUNNER_TEMP:-/tmp}
 mkdir -p "$base"
-work=$(mktemp -d "$base/round-read-full-checkout.XXXXXXXX")
 evidence=${ROUND_READ_FULL_CHECKOUT_EVIDENCE_DIR:-$(mktemp -d "$base/round-read-full-checkout-evidence.XXXXXXXX")}
+# The run's verdict reads its evidence's void and report.json, so an earlier run's must not be
+# there; another file may be, such as the output log a hosted job writes beside them.
+for stale in void report.json transcript.log; do
+  if [ -e "$evidence/$stale" ] || [ -L "$evidence/$stale" ]; then
+    echo "the evidence directory $evidence already holds $stale; name a fresh one in ROUND_READ_FULL_CHECKOUT_EVIDENCE_DIR" >&2
+    exit 2
+  fi
+done
+work=$(mktemp -d "$base/round-read-full-checkout.XXXXXXXX")
 mkdir -p "$evidence" "$work/tmp"
 if [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ]; then
   sudo mkdir -p /mnt/legion-e2e
