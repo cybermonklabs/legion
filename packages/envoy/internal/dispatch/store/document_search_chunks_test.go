@@ -364,6 +364,10 @@ func TestTheDocumentSearchRebuildResumesKeepsEverySaveAndAHeldReaderRefusesItsSw
 		t.Fatalf("the killed batch moved the cursor from %q to %q; want it where it was", before, got)
 	}
 	saveSpecVersion(t, ctx, store, keys[1], "The okapi hides in the forest.")
+	var rebuilt int
+	if err := store.Pool.QueryRow(ctx, `select coalesce((select number from document_search_rebuild where artifact_id = $1::uuid), 0)`, documents[1]).Scan(&rebuilt); err != nil || rebuilt != 2 {
+		t.Fatalf("a save during the rebuild's fill left its rebuilt row at version %d (%v); want 2, written by the save", rebuilt, err)
+	}
 	buildAllOwedDocumentSearch(t, ctx, store)
 	stepDocumentSearchRebuildUntil(t, ctx, store, "the fill's end", func(DocumentSearchRebuildStep) bool {
 		var filled bool
