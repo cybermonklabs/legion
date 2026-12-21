@@ -100,7 +100,7 @@ theorem never_rejoined (n : Nat) :
 theorem refutes : ¬ UnjoinedIn passBefore := by
   intro h
   obtain ⟨hR, -, -, hP, -⟩ := control
-  have e := (h fjCase fj_ids rfl rfl 1 (by decide) hR (by decide +kernel)).1
+  have e := ((h fjCase fj_ids rfl rfl 1 (by decide) hR (by decide +kernel)).1 (by decide +kernel)).1
   rw [hP] at e
   have := congrArg Task.wait e
   exact absurd this (by decide +kernel)

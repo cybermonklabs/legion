@@ -689,6 +689,8 @@ theorem rowsOf_rejoin (st : Stepping) (j : Nat) {c : Bool} {id : String} (hid : 
   dsimp only [Id.run, pure, bind]
   split
   · exact RowsOf.refl _ _
+  split
+  · exact RowsOf.of_eq (by rcases waitVerifying_cases st j with h | ⟨-, h⟩ <;> rw [h] <;> rfl)
   · intro p r
     simp only [emit, clearRejoinedRound_eq, rows_mootOwed]
     refine rowOf_map_fix _ (fun row => ?_) (fun row hr => ?_) p r _
@@ -1376,6 +1378,8 @@ theorem rejoin_attests (st : Stepping) (j : Nat) {c : Bool} : (rejoinAttester st
   dsimp only [Id.run, pure, bind]
   split
   · rfl
+  split
+  · rcases waitVerifying_cases st j with h | ⟨-, h⟩ <;> rw [h] <;> rfl
   · simp only [emit, mootOwed_eq, clearRejoinedRound_eq]
 
 theorem finishAttested_attests (st : Stepping) : (finishAttested st).s.attests = st.s.attests := by
@@ -1490,12 +1494,17 @@ def MovedOn (st : Stepping) (k : Nat) (outT : Task) (outEffs : List Effect) : Pr
     (∃ l, outEffs = effs ++ l) ∧ DoneOrSame (s'.tasks.getD k default) outT
 
 /-- What the settle did by `x` to task `k` of `st` that goes back (`Rejoins`: idle, waiting at a step whose work stands,
-or waiting before its first join) or moves on. -/
+or waiting before its first join) or moves on. A task goes back only where no task of the stepping its step began with
+verifies (`aTaskVerifies`, `rejoinAttester`); where one does, it stays as it was, a passed one waiting for that
+verifying (`verifyingHeld`), or made done by a later read of the gate. -/
 def Good (st : Stepping) (k : Nat) (x : Stepping) : Prop :=
   (Rejoins st.s (st.s.tasks.getD k default) →
     (stepAt (st.s.tasks.getD k default) (firstAttesting (st.s.tasks.getD k default))).2 = true →
-    x.s.tasks.getD k default = Rejoined (st.s.tasks.getD k default) ∧
-      ∃ l, x.effects = st.effects ++ l ∧ AsksJoin (st.s.tasks.getD k default) l) ∧
+    (aTaskVerifies (settleAt st k).s.tasks = false →
+      x.s.tasks.getD k default = Rejoined (st.s.tasks.getD k default) ∧
+        ∃ l, x.effects = st.effects ++ l ∧ AsksJoin (st.s.tasks.getD k default) l) ∧
+    (aTaskVerifies (settleAt st k).s.tasks = true →
+      DoneOrSame (verifyingHeld (st.s.tasks.getD k default)) (x.s.tasks.getD k default))) ∧
   (MovesOn st.s (st.s.tasks.getD k default) →
     ((¬ GateRead (st.s.tasks.getD k default) ∨ GateOpensAt (settleAt st k) k) →
       (∃ l, x.effects = st.effects ++ l ∧ EndsStep st.s (st.s.tasks.getD k default) l) ∧
@@ -1515,8 +1524,9 @@ theorem Good.frame {st x y : Stepping} {k n : Nat} (h : Good st k x) (hF : Frame
     Good st k y := by
   obtain ⟨⟨-, -, -, l', hl'⟩, hd⟩ := hF
   have hdk := hd k hkn
-  refine ⟨fun c1 c2 => ?_, fun c => ⟨fun g => ?_, fun g1 g2 => ?_⟩⟩
-  · obtain ⟨hx, l, hl, hj⟩ := h.1 c1 c2
+  refine ⟨fun c1 c2 => ⟨fun c3 => ?_, fun c3 => ((h.1 c1 c2).2 c3).trans hdk⟩,
+    fun c => ⟨fun g => ?_, fun g1 g2 => ?_⟩⟩
+  · obtain ⟨hx, l, hl, hj⟩ := (h.1 c1 c2).1 c3
     refine ⟨?_, l ++ l', by rw [hl', hl, List.append_assoc], ?_⟩
     · rw [← hx]; exact (hdk.of_ne (by rw [hx]; exact running_ne_passed')).symm ▸ rfl
     · obtain ⟨f, hf, hfj⟩ := hj
@@ -1531,7 +1541,7 @@ theorem Good.frame {st x y : Stepping} {k n : Nat} (h : Good st k x) (hF : Frame
 theorem rejoin_exact (x : Stepping) (n : Nat) (hn : n < x.s.tasks.length)
     (hi : implements (x.s.tasks.getD n default) = false)
     (hok : (stepAt (x.s.tasks.getD n default) (firstAttesting (x.s.tasks.getD n default))).2 = true)
-    (c : Bool := false) :
+    (hv : aTaskVerifies x.s.tasks = false) (c : Bool := false) :
     (rejoinAttester x n c).s.tasks.getD n default = Rejoined (x.s.tasks.getD n default) ∧
     ∃ l, (rejoinAttester x n c).effects = x.effects ++ l ∧ AsksJoin (x.s.tasks.getD n default) l := by
   unfold rejoinAttester
@@ -1541,7 +1551,7 @@ theorem rejoin_exact (x : Stepping) (n : Nat) (hn : n < x.s.tasks.length)
   obtain ⟨step, ok⟩ := p
   dsimp only at hok
   subst hok
-  simp only [hi, Bool.not_true, Bool.or_false, Bool.false_eq_true, ↓reduceIte]
+  simp only [hi, hv, Bool.not_true, Bool.or_false, Bool.false_eq_true, ↓reduceIte]
   have hl : n < (mootOwed x (fun o => o.task == T.id) Core.EntrySuperseded).s.tasks.length := by
     rw [mootOwed_tasks]; exact hn
   refine ⟨?_, ?_⟩
@@ -1563,8 +1573,11 @@ entry superseded; then it is back at its first attesting place, running, waiting
 JoinAttempt raised; that place's round is cleared as an entry clears it, each row of its role there keeping of its
 report the completion's time and verdict alone (`rejoinedRow`), and at a reviewer's step no linked pull request keeping
 a decision (LEGION 2026-12-19 11:30:16Z); then its join is asked at that place, from where it stood, or, `carried`,
-keeping the start its row holds. -/
+keeping the start its row holds. While a task of `X` verifies (`aTaskVerifies`), it stays where it stands, carried or
+not, a passed task or one waiting for its attestation waiting for that verifying (`waitVerifying`): nothing re-attests
+while a task verifies (LEGION's rule). -/
 def rejoinedFrom (X : Stepping) (k : Nat) (carried : Bool := false) : Stepping :=
+  if aTaskVerifies X.s.tasks then waitVerifying X k else
   let T := X.s.tasks.getD k default
   let owedT := X.s.owed.filter fun o => o.task == T.id
   let L := lastAfter X.s.lastEffect owedT
@@ -1582,19 +1595,40 @@ def rejoinedFrom (X : Stepping) (k : Nat) (carried : Bool := false) : Stepping :
                     reason := if carried then "" else rejoinReason, carried } }],
     «at» := X.«at» }
 
-theorem rejoin_full (x : Stepping) (n : Nat) {c : Bool} (hi : implements (x.s.tasks.getD n default) = false)
-    (hok : (stepAt (x.s.tasks.getD n default) (firstAttesting (x.s.tasks.getD n default))).2 = true) :
-    rejoinAttester x n c = rejoinedFrom x n c := by
-  unfold rejoinAttester rejoinedFrom
+/-- While a task of `x` verifies, the rejoin of a task that implements nothing, whose first attesting place is on its
+line, carried or not, is the wait for that verifying (`waitVerifying`). -/
+theorem rejoin_verifying (x : Stepping) (n : Nat) {c : Bool} (hi : implements (x.s.tasks.getD n default) = false)
+    (hok : (stepAt (x.s.tasks.getD n default) (firstAttesting (x.s.tasks.getD n default))).2 = true)
+    (hv : aTaskVerifies x.s.tasks = true) : rejoinAttester x n c = waitVerifying x n := by
+  unfold rejoinAttester
   dsimp only [Id.run, pure, bind]
   generalize hT : x.s.tasks.getD n default = T at hi hok ⊢
   generalize hS : stepAt T (firstAttesting T) = p at hok ⊢
   obtain ⟨step, ok⟩ := p
   dsimp only at hok ⊢
   subst hok
-  simp only [hi, Bool.not_true, Bool.or_false, Bool.false_eq_true, ↓reduceIte, emit_eq, mootOwed_eq, putTask,
-    clearRejoinedRound_eq, List.append_assoc, List.singleton_append]
-  rfl
+  (simp only [hi, hv, Bool.not_true, Bool.or_false, Bool.false_eq_true, ↓reduceIte]) <;> rfl
+
+theorem rejoinedFrom_verifying (x : Stepping) (n : Nat) {c : Bool} (hv : aTaskVerifies x.s.tasks = true) :
+    rejoinedFrom x n c = waitVerifying x n := by
+  unfold rejoinedFrom
+  (simp only [hv, ↓reduceIte]) <;> rfl
+
+theorem rejoin_full (x : Stepping) (n : Nat) {c : Bool} (hi : implements (x.s.tasks.getD n default) = false)
+    (hok : (stepAt (x.s.tasks.getD n default) (firstAttesting (x.s.tasks.getD n default))).2 = true) :
+    rejoinAttester x n c = rejoinedFrom x n c := by
+  cases hv : aTaskVerifies x.s.tasks
+  · unfold rejoinAttester rejoinedFrom
+    dsimp only [Id.run, pure, bind]
+    generalize hT : x.s.tasks.getD n default = T at hi hok ⊢
+    generalize hS : stepAt T (firstAttesting T) = p at hok ⊢
+    obtain ⟨step, ok⟩ := p
+    dsimp only at hok ⊢
+    subst hok
+    simp only [hi, hv, Bool.not_true, Bool.or_false, Bool.false_eq_true, ↓reduceIte, emit_eq, mootOwed_eq, putTask,
+      clearRejoinedRound_eq, List.append_assoc, List.singleton_append]
+    rfl
+  · rw [rejoin_verifying x n hi hok hv, rejoinedFrom_verifying x n hv]
 
 theorem rejoin_noop (x : Stepping) (n : Nat) {c : Bool}
     (hok : (stepAt (x.s.tasks.getD n default) (firstAttesting (x.s.tasks.getD n default))).2 = false) :
@@ -1607,6 +1641,123 @@ theorem rejoin_noop (x : Stepping) (n : Nat) {c : Bool}
   dsimp only at hok ⊢
   subst hok
   simp
+
+/-- While a task of `x` verifies, the rejoin moves nothing: it is `x`, or the wait for that verifying. -/
+theorem rejoin_of_verifying (x : Stepping) (n : Nat) (hv : aTaskVerifies x.s.tasks = true) (c : Bool := false) :
+    rejoinAttester x n c = x ∨ rejoinAttester x n c = waitVerifying x n := by
+  cases hok : (stepAt (x.s.tasks.getD n default) (firstAttesting (x.s.tasks.getD n default))).2
+  · exact Or.inl (rejoin_noop x n hok)
+  cases hi : implements (x.s.tasks.getD n default)
+  · exact Or.inr (rejoin_verifying x n hi hok hv)
+  · left
+    unfold rejoinAttester
+    dsimp only [Id.run, pure, bind]
+    generalize x.s.tasks.getD n default = T at hi ⊢
+    generalize stepAt T (firstAttesting T) = p
+    obtain ⟨step, ok⟩ := p
+    dsimp only
+    simp [hi]
+
+/-- No pass of the attestation settle writes a verifying task: the finish takes passed tasks, a rejoin of a stepping a
+task of which verifies leaves the task or holds a passed or waiting one, and a move takes a running one. -/
+theorem settlePass_verifying (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) {j : Nat}
+    (hv : (st.s.tasks.getD j default).state = TaskVerifying) :
+    (settlePass st).s.tasks.getD j default = st.s.tasks.getD j default := by
+  have hnp : ∀ {T : Task}, T.state = TaskVerifying → T.state ≠ TaskPassed := by
+    intro T h
+    rw [h]
+    decide
+  have key : ∀ (x y : Stepping) (n : Nat), Frame n x y → (x.s.tasks.getD j default).state = TaskVerifying →
+      (n = j → y.s.tasks.getD j default = x.s.tasks.getD j default) →
+      y.s.tasks.getD j default = x.s.tasks.getD j default := by
+    intro x y n hF hxv hnj
+    by_cases h : n = j
+    · exact hnj h
+    · rcases hF.2 j (Ne.symm h) with e | ⟨hp, -⟩
+      · exact e
+      · exact absurd hp (hnp hxv)
+  unfold settlePass
+  dsimp only [Id.run, pure, bind]
+  split
+  · rfl
+  · have hW := whole_finishAttested st
+    have hf : (finishAttested st).s.tasks.getD j default = st.s.tasks.getD j default := by
+      rcases hW.2 j with e | ⟨hp, -⟩
+      · exact e
+      · exact absurd hp (hnp hv)
+    have h0 : Inv st (finishAttested st).s.tasks 0 (finishAttested st) := by
+      obtain ⟨⟨ha, hm, hid, l, hl⟩, hd⟩ := hW
+      refine ⟨⟨ha, hm, hid, l, hl, fun k => ?_⟩, fun k _ => DoneOrSame.refl _⟩
+      rcases hd k with h | ⟨hp, h⟩
+      · exact Or.inl h
+      · exact Or.inr (Or.inl ⟨hp, h⟩)
+    refine (forIn_pos (P := fun n x => Inv st (finishAttested st).s.tasks n x ∧
+        x.s.tasks.getD j default = st.s.tasks.getD j default) _ _ _ ⟨h0, hf⟩ ?_).2
+    intro n hn x hx
+    obtain ⟨hxI, hxj⟩ := hx
+    have hids : (finishAttested st).s.tasks.map (·.id) = st.s.tasks.map (·.id) := hW.1.2.2.1
+    have hxl : n < x.s.tasks.length := by
+      rw [length_of_ids hxI.1.2.2.1, ← length_of_ids hids]; exact hn
+    have hxN : (x.s.tasks.map (·.id)).Nodup := by rw [hxI.1.2.2.1]; exact hN
+    have hti : taskIndex x.s.tasks ((finishAttested st).s.tasks.getD n default).id = (n, true) := by
+      rw [← getD_id (hxI.1.2.2.1.trans hids.symm) n]
+      exact taskIndex_nodup hxN hxl
+    have hxv : (x.s.tasks.getD j default).state = TaskVerifying := by rw [hxj]; exact hv
+    have hrej : ∀ c, (rejoinAttester x n c).s.tasks.getD j default = x.s.tasks.getD j default := fun c =>
+      key _ _ n (rejoin_frame x n c).1 hxv fun hnj => by
+        rw [← hnj] at hxv ⊢
+        have hav : aTaskVerifies x.s.tasks = true := by
+          cases h : aTaskVerifies x.s.tasks
+          · exfalso
+            have hmem : x.s.tasks.getD n default ∈ x.s.tasks := by
+              simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hxl, Option.getD_some]
+              exact List.getElem_mem hxl
+            exact aTaskVerifies_eq_false.mp h _ hmem hxv
+          · rfl
+        have h1 : (TaskVerifying == TaskPassed) = false := by decide
+        have h2 : (TaskVerifying == TaskRunning) = false := by decide
+        have hnh : holdable (x.s.tasks.getD n default) = false := by
+          unfold holdable
+          rw [hxv, h1, h2]
+          simp
+        rcases rejoin_of_verifying x n hav c with e | e
+        · rw [e]
+        · rw [e, waitVerifying_of_not_holdable x n (Or.inl hnh)]
+    try dsimp only
+    rw [hti]
+    try dsimp only
+    split
+    · exact ⟨_, rfl, rejoin_step hxI (fun _ _ _ _ => hW.2 n), (hrej _).trans hxj⟩
+    split
+    · exact ⟨_, rfl, hxI.skip, hxj⟩
+    rename_i hB
+    obtain ⟨hr, hw⟩ := guard_bools hB
+    have hS := hW.2
+    have hmove : ∀ c e w, (moveOn x n c e w).s.tasks.getD j default = x.s.tasks.getD j default :=
+      fun c e w => key _ _ n (moveOn_frame x n c e w hxl hxN).1 hxv fun hnj => by
+        exfalso
+        rw [← hnj] at hf hv
+        rw [hf, hv] at hr
+        exact absurd hr (by decide)
+    repeat' split
+    all_goals refine ⟨_, rfl, ?_⟩
+    all_goals first
+      | with_reducible exact ⟨hxI.skip, hxj⟩
+      | with_reducible exact ⟨rejoin_step hxI (fun _ _ _ _ => hS n), (hrej _).trans hxj⟩
+      | with_reducible exact ⟨move_step hxI hS hxl hxN hr hw _ _ _ (endingOf_task _ _ _ _ _),
+          (hmove _ _ _).trans hxj⟩
+
+/-- No pass of the settle, nor the settle, writes a verifying task: each pass keeps it (`settlePass_verifying`). -/
+theorem settleAttestations_verifying (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) {j : Nat}
+    (hv : (st.s.tasks.getD j default).state = TaskVerifying) :
+    (settleAttestations st).s.tasks.getD j default = st.s.tasks.getD j default :=
+  (SettleRepeat.settle_inv
+    (fun x => (x.s.tasks.map (·.id)).Nodup ∧ x.s.tasks.getD j default = st.s.tasks.getD j default)
+    (fun x ⟨hxN, hxj⟩ => by
+      have hxv : (x.s.tasks.getD j default).state = TaskVerifying := by rw [hxj]; exact hv
+      refine ⟨by rw [(settled_pass x hxN).2.2.1]; exact hxN, ?_⟩
+      rw [settlePass_verifying _ hxN hxv, hxj])
+    st ⟨hN, rfl⟩).2
 
 theorem moveOn_held (x : Stepping) (n : Nat) (c : Handoff) (e : Notice) (w : StepRecord)
     (hb : (passAttested x n).1 = true) (hw : (x.s.tasks.getD n default).wait = WaitAttestation) :
@@ -1958,10 +2109,23 @@ theorem DoneInv.rejoin {st x : Stepping} {n : Nat} {c : Bool} (h : DoneInv st x)
   cases hok : (stepAt (x.s.tasks.getD n default) (firstAttesting (x.s.tasks.getD n default))).2
   · rw [rejoin_noop x n hok]
     exact h
+  cases hv : aTaskVerifies x.s.tasks
+  case true =>
+    rw [rejoin_verifying x n hi hok hv]
+    intro k hd hnd
+    rcases waitVerifying_getD x n k with e | ⟨-, -, hp, e⟩
+    · rw [e] at hd
+      exact h k hd hnd
+    · rw [e] at hd
+      have hd' : (x.s.tasks.getD k default).state = TaskDone := hd
+      unfold holdable at hp
+      simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at hp
+      rcases hp with hp | ⟨hp, -⟩ <;> rw [hp] at hd' <;> exact absurd hd' (by decide)
   · rw [rejoin_full x n hi hok]
     intro k hd hnd
     unfold rejoinedFrom at hd
-    dsimp only at hd
+    simp only [hv, Bool.false_eq_true, ↓reduceIte] at hd
+    try dsimp only at hd
     by_cases hkn : k = n
     · subst hkn
       rw [getD_set_self hn] at hd
@@ -2091,8 +2255,11 @@ theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
   generalize hU : (finishAttested st).s.tasks.getD n default = U at hTU hUx hkeep hy
   have hGood : ∀ y, (Rejoins st.s (st.s.tasks.getD n default) →
       (stepAt (st.s.tasks.getD n default) (firstAttesting (st.s.tasks.getD n default))).2 = true →
-      y.s.tasks.getD n default = Rejoined (st.s.tasks.getD n default) ∧
-        ∃ l, y.effects = st.effects ++ l ∧ AsksJoin (st.s.tasks.getD n default) l) →
+      ((aTaskVerifies (settleAt st n).s.tasks = false →
+        y.s.tasks.getD n default = Rejoined (st.s.tasks.getD n default) ∧
+          ∃ l, y.effects = st.effects ++ l ∧ AsksJoin (st.s.tasks.getD n default) l) ∧
+        (aTaskVerifies (settleAt st n).s.tasks = true →
+          DoneOrSame (verifyingHeld (st.s.tasks.getD n default)) (y.s.tasks.getD n default)))) →
       (MovesOn st.s (st.s.tasks.getD n default) →
         ((¬ GateRead (st.s.tasks.getD n default) ∨ GateOpensAt (settleAt st n) n) →
           (∃ l, y.effects = st.effects ++ l ∧ EndsStep st.s (st.s.tasks.getD n default) l) ∧
@@ -2140,8 +2307,9 @@ theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
     have hRI : RejoinsIdle st.s T := idle_of_c1 (by rw [← hUT1]; exact hc1)
     have hxT : DoneOrSame T (x.s.tasks.getD n default) := by rw [← hUT1]; exact hUx
     obtain ⟨hF, -⟩ := rejoin_frame x n
-    refine hQ.step (rejoin_step hQ.1) hF (fun k hk hkl => rowsOf_rejoin x n (hRk k hk hkl)) (by rw [hU]; exact hd)
-      (hGood _ (fun c hok => ?_) (fun c => ?_)) hyAt
+    refine hQ.step (rejoin_step hQ.1 (fun _ _ _ _ => hSx n)) hF (fun k hk hkl => rowsOf_rejoin x n (hRk k hk hkl))
+      (by rw [hU]; exact hd)
+      (hGood _ (fun c hok => ⟨fun hv => ?_, fun hv => ?_⟩) (fun c => ?_)) hyAt
       (hStep _ (fun _ => ⟨fun hok => ?_, fun hok => ?_⟩) (fun c => ?_) (fun hn _ => absurd (Or.inl hRI) hn))
       (DoneInv.rejoin hQ.2.2.2.2.2.2 hxl ((twin hxT []).1.trans hRI.1))
     · rcases c with c | c | c
@@ -2150,6 +2318,7 @@ theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
         have hx := twin hUx
         obtain ⟨hi, hs, hr, -, -⟩ := hx []
         obtain ⟨h1, l, hl, hj⟩ := rejoin_exact x n hxl (by rw [hi]; exact c.1) (by rw [hs]; exact hok)
+          (by rw [hXat]; exact hv)
         exact ⟨by rw [h1, hr], mx ++ l, by rw [hl, hmx, List.append_assoc], asks (((hx l).2.2.2.1).mp hj)⟩
       · exfalso
         have hUT := hwaits c.2.1
@@ -2161,6 +2330,11 @@ theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
         subst hUT
         rw [waiting_c1 c.2.2.1 c.2.2.2.1] at hc1
         exact Bool.false_ne_true hc1
+    · have hi : implements (x.s.tasks.getD n default) = false := (twin hxT []).1.trans hRI.1
+      have hok' : (stepAt (x.s.tasks.getD n default) (firstAttesting (x.s.tasks.getD n default))).2 = true := by
+        rw [(twin hxT []).2.1]; exact hok
+      rw [rejoin_verifying x n hi hok' (by rw [hXat]; exact hv), waitVerifying_getD_self x n hxl]
+      exact hxT.held
     · exfalso
       have hUT := hwaits c.1
       subst hUT
@@ -2224,15 +2398,19 @@ theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
           have hRU : RejoinsUnjoined st.s T := unjoined_of hr hw hj ho hr1 hu
           obtain ⟨-, -, hMno⟩ := unjoined_not hRU
           obtain ⟨hF, -⟩ := rejoin_frame x n true
-          refine hQ.step (rejoin_step hQ.1) hF (fun k hk hkl => rowsOf_rejoin x n (hRk k hk hkl)) hdn
-            (hGood _ (fun _ hok => ?_) (fun c => absurd c hMno)) hyAt
+          refine hQ.step (rejoin_step hQ.1 (fun _ _ _ _ => hSx n)) hF
+            (fun k hk hkl => rowsOf_rejoin x n (hRk k hk hkl)) hdn
+            (hGood _ (fun _ hok => ⟨fun hv => ?_, fun hv => ?_⟩) (fun c => absurd c hMno)) hyAt
             (hStep _ (fun _ => ⟨fun hok => ?_, fun hok => ?_⟩) (fun c => absurd c hMno)
               (fun hn _ => absurd (Rejoins.unjoined hRU) hn))
             (DoneInv.rejoin hQ.2.2.2.2.2.2 hxl (by rw [hxU]; exact hRU.1))
           · obtain ⟨h1, l, hl, hj⟩ :=
-              rejoin_exact x n hxl (by rw [hxU]; exact hRU.1) (by rw [hxU]; exact hok) true
+              rejoin_exact x n hxl (by rw [hxU]; exact hRU.1) (by rw [hxU]; exact hok) (by rw [hXat]; exact hv) true
             rw [hxU] at h1 hj
             exact ⟨h1, mx ++ l, by rw [hl, hmx, List.append_assoc], asks hj⟩
+          · rw [rejoin_verifying x n (by rw [hxU]; exact hRU.1) (by rw [hxU]; exact hok) (by rw [hXat]; exact hv),
+              waitVerifying_getD_self x n hxl, hxU]
+            exact DoneOrSame.refl _
           · rw [decide_eq_true hRU]
             exact rejoin_full x n (by rw [hxU]; exact hRU.1) (by rw [hxU]; exact hok)
           · exact rejoin_noop x n (by rw [hxU]; exact hok)
@@ -2256,17 +2434,21 @@ theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
           have hRW : RejoinsWaiting st.s T :=
             waiting_of_r2 ⟨hr, hw, hj, ho, stands_of_r1 (Bool.eq_false_iff.mpr hr1)⟩ hr2
           obtain ⟨hF, -⟩ := rejoin_frame x n
-          refine hQ.step (rejoin_step hQ.1) hF (fun k hk hkl => rowsOf_rejoin x n (hRk k hk hkl)) hdn
-            (hGood _ (fun c hok => ?_) (fun c => ?_)) hyAt
-            (hStep _ (fun _ => ⟨fun hok => ?_, fun hok => ?_⟩) (fun c => ?_)
-              (fun hn _ => absurd (Rejoins.waiting hRW) hn))
+          refine hQ.step (rejoin_step hQ.1 (fun _ _ _ _ => hSx n)) hF
+            (fun k hk hkl => rowsOf_rejoin x n (hRk k hk hkl)) hdn
+            (hGood _ (fun c hok => ⟨fun hv => ?_, fun hv => ?_⟩) (fun c => ?_)) hyAt
+            (hStep _ (fun _ => ⟨fun hok => ?_, fun hok => ?_⟩) (fun c => ?_) (fun hn _ => absurd (Rejoins.waiting hRW) hn))
             (DoneInv.rejoin hQ.2.2.2.2.2.2 hxl (by rw [hxU]; exact hRW.1))
           · rcases c with c | c | c
             · exact absurd (idleNo c hr hw) id
             · obtain ⟨h1, l, hl, hj⟩ := rejoin_exact x n hxl (by rw [hxU]; exact c.1) (by rw [hxU]; exact hok)
+                (by rw [hXat]; exact hv)
               rw [hxU] at h1 hj
               exact ⟨h1, mx ++ l, by rw [hl, hmx, List.append_assoc], asks hj⟩
             · exact absurd (unjoined_r1 c) hr1
+          · rw [rejoin_verifying x n (by rw [hxU]; exact hRW.1) (by rw [hxU]; exact hok) (by rw [hXat]; exact hv),
+              waitVerifying_getD_self x n hxl, hxU]
+            exact DoneOrSame.refl _
           · exfalso
             rw [moves_r2 c] at hr2; exact Bool.false_ne_true hr2
           · rw [decide_eq_false (fun hu => (unjoined_not hu).2.1 hRW)]
@@ -2462,6 +2644,10 @@ theorem grows_rejoin (x : Stepping) (n : Nat) {c : Bool} : Grows x (rejoinAttest
   dsimp only [Id.run, pure, bind]
   split
   · exact Grows.refl _
+  split
+  · rcases waitVerifying_cases x n with h | ⟨-, h⟩ <;> rw [h]
+    · exact Grows.refl _
+    · exact grows_with_tasks _ _
   · exact (((grows_mootOwed _ _ _).trans (grows_with_tasks _ _)).trans (grows_clearRejoinedRound _ _ _ _)).trans
       (grows_emit _ _)
 
@@ -2475,7 +2661,7 @@ theorem settleBody_grows (settled : State) (t : Task) (x : Stepping) :
   all_goals first
     | exact Grows.refl _
     | exact grows_rejoin _ _
-    | (obtain ⟨m, hm, -⟩ := keeps_moveOn 0 x _ _ _ _; exact ⟨m, hm⟩)
+    | (obtain ⟨m, hm, -⟩ := waits_moveOn 0 x _ _ _ _; exact ⟨m, hm⟩)
 
 theorem grows_settleAt (st : Stepping) (j : Nat) : Grows (finishAttested st) (settleAt st j) := by
   unfold settleAt
@@ -2509,7 +2695,8 @@ theorem settle_reads (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha :
 and the pass adds effects `m`. A passed task whose attestation is complete becomes done. An attester that
 implements nothing is rejoined at its first attesting place, running, with Pass and JoinAttempt raised, under
 `RejoinsIdle`, `RejoinsWaiting` or `RejoinsUnjoined`. Otherwise a waiting task whose work stands can move on,
-subject to the merge gate.
+subject to the merge gate. It goes back only where no task of the stepping its step begins with (`settleAt st j`)
+verifies (`aTaskVerifies`): nothing re-attests while a task verifies (LEGION's rule).
 
 doc.go lines 562-569 read the gate on the issue at `T`'s move, after the moves the settle made before it: the stepping
 `settleAt st j`. Where the gate is not read (`GateRead`), or is read and opens there (`GateOpensAt`), `T` moves on
@@ -2530,7 +2717,8 @@ def AttestRule (st : Stepping) (j : Nat) (outT : Task) (m : List Effect) : Prop 
   let T := st.s.tasks.getD j default
   (T.state = TaskPassed → AttestationComplete s T → outT = { T with state := TaskDone, wait := "" }) ∧
   (Rejoins s T → (stepAt T (firstAttesting T)).2 = true →
-    outT = Rejoined T ∧ AsksJoin T m) ∧
+    (aTaskVerifies (settleAt st j).s.tasks = false → outT = Rejoined T ∧ AsksJoin T m) ∧
+    (aTaskVerifies (settleAt st j).s.tasks = true → DoneOrSame (verifyingHeld T) outT)) ∧
   (MovesOn s T → (¬ GateRead T ∨ GateOpensAt (settleAt st j) j) →
     EndsStep s T m ∧ MovedOn st j outT (st.effects ++ m)) ∧
   (MovesOn s T → GateRead T → ¬ GateOpensAt (settleAt st j) j →
@@ -2752,16 +2940,17 @@ theorem settle_rule (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
   have hlen : (finishAttested st).s.tasks.length = st.s.tasks.length :=
     length_of_ids (whole_finishAttested st).1.2.2.1
   obtain ⟨m, hm, -⟩ := hL.1.1.2.2.2
-  refine ⟨m, hm, fun j hj => ⟨fun hp hc => ?_, fun c hok => ?_, fun c hg => ?_, fun c g1 g2 => ?_, fun hd => ?_,
-    fun hp hd => ?_, fun hd hnd => hL.2.2.2.2.2.2 j hd hnd⟩⟩
+  refine ⟨m, hm, fun j hj => ⟨fun hp hc => ?_, fun c hok => ⟨fun hv => ?_, fun hv => ?_⟩, fun c hg => ?_,
+    fun c g1 g2 => ?_, fun hd => ?_, fun hp hd => ?_, fun hd hnd => hL.2.2.2.2.2.2 j hd hnd⟩⟩
   · have hS := finishAttested_done st hj hp hc
     rw [hL.2.1 j (by rw [hS])]
     exact hS
-  · obtain ⟨h1, l, hl, hj'⟩ := (hL.2.2.2.1 j (by rw [hlen]; exact hj)).1 c hok
+  · obtain ⟨h1, l, hl, hj'⟩ := ((hL.2.2.2.1 j (by rw [hlen]; exact hj)).1 c hok).1 hv
     rw [hm] at hl
     have := List.append_cancel_left hl
     subst this
     exact ⟨h1, hj'⟩
+  · exact ((hL.2.2.2.1 j (by rw [hlen]; exact hj)).1 c hok).2 hv
   · obtain ⟨⟨l, hl, he⟩, hmv⟩ := ((hL.2.2.2.1 j (by rw [hlen]; exact hj)).2 c).1 hg
     rw [hm] at hl hmv
     have := List.append_cancel_left hl
@@ -2905,6 +3094,227 @@ theorem movesFrom_last_state {s : State} {B : Stepping} {k : Nat} {c : Handoff} 
   · exact Or.inl rfl
   · exact Or.inr rfl
 
+/-- While a task of `st` verifies, the settle's last pass returns and rejoins nothing (LEGION's rule): it
+leaves `st` but for the tasks, and each task as it was, or, where the pass names it (`returnsLacking`, `rejoinsUnread`),
+as it was or waiting for that verifying (`verifyingHeld`); a task its return case names, which has an implementing
+place, and a task its rejoin case names, which the rejoin reaches with an attesting step to go back to, wait for that
+verifying: the hold records the wait. -/
+theorem returnLacking_verifying_full (st : Stepping) (hnd : (st.s.tasks.map (·.id)).Nodup)
+    (hv : aTaskVerifies st.s.tasks = true) :
+    ∃ L : List Task, returnLacking st = { st with s.tasks := L } ∧ L.map (·.id) = st.s.tasks.map (·.id) ∧
+      ∀ j < st.s.tasks.length,
+        (returnsLacking st.s (st.s.tasks.getD j default) = true →
+          lastImplementation (st.s.tasks.getD j default) ≠ 0 →
+          L.getD j default = verifyingHeld (st.s.tasks.getD j default)) ∧
+        (rejoinsUnread st.s (st.s.tasks.getD j default) = true →
+          (returnsLacking st.s (st.s.tasks.getD j default) = false ∨
+            lastImplementation (st.s.tasks.getD j default) = 0) →
+          implements (st.s.tasks.getD j default) = false →
+          (stepAt (st.s.tasks.getD j default) (firstAttesting (st.s.tasks.getD j default))).2 = true →
+          L.getD j default = verifyingHeld (st.s.tasks.getD j default)) ∧
+        ((returnsLacking st.s (st.s.tasks.getD j default) = true ∨
+            rejoinsUnread st.s (st.s.tasks.getD j default) = true) →
+          L.getD j default = st.s.tasks.getD j default ∨ L.getD j default = verifyingHeld (st.s.tasks.getD j default)) ∧
+        (returnsLacking st.s (st.s.tasks.getD j default) = false →
+          rejoinsUnread st.s (st.s.tasks.getD j default) = false → L.getD j default = st.s.tasks.getD j default) := by
+  rw [returnLacking_eq]
+  split
+  · rename_i hg
+    simp only [Bool.or_eq_true, Bool.not_eq_true'] at hg
+    refine ⟨st.s.tasks, rfl, rfl, fun j _ => ⟨fun hr _ => ?_, fun hu _ _ _ => ?_, fun _ => Or.inl rfl,
+      fun _ _ => rfl⟩⟩
+    · exfalso
+      unfold returnsLacking at hr
+      rcases hg with hg | hg <;> simp [hg] at hr
+    · exfalso
+      unfold rejoinsUnread at hu
+      rcases hg with hg | hg <;> simp [hg] at hu
+  · let X := fun j => st.s.tasks.getD j default
+    let P : Nat → Stepping → Prop := fun n x =>
+      ∃ L : List Task, x = { st with s.tasks := L } ∧ L.map (·.id) = st.s.tasks.map (·.id) ∧
+        aTaskVerifies L = true ∧
+        ∀ j < st.s.tasks.length,
+          (j < n → returnsLacking st.s (X j) = true → lastImplementation (X j) ≠ 0 →
+            L.getD j default = verifyingHeld (X j)) ∧
+          (j < n → rejoinsUnread st.s (X j) = true →
+            (returnsLacking st.s (X j) = false ∨ lastImplementation (X j) = 0) → implements (X j) = false →
+            (stepAt (X j) (firstAttesting (X j))).2 = true → L.getD j default = verifyingHeld (X j)) ∧
+          (j < n → (returnsLacking st.s (X j) = true ∨ rejoinsUnread st.s (X j) = true) →
+            L.getD j default = X j ∨ L.getD j default = verifyingHeld (X j)) ∧
+          (¬ (j < n ∧ (returnsLacking st.s (X j) = true ∨ rejoinsUnread st.s (X j) = true)) →
+            L.getD j default = X j)
+    have h0 : P 0 st := ⟨st.s.tasks, rfl, rfl, hv, fun j _ =>
+      ⟨fun h => absurd h (Nat.not_lt_zero _), fun h => absurd h (Nat.not_lt_zero _),
+        fun h => absurd h (Nat.not_lt_zero _), fun _ => rfl⟩⟩
+    obtain ⟨L, hL, hids, -, hall⟩ := SettleFrame.forIn_pos st.s.tasks st
+        (fun t p => pure (ForInStep.yield (lackingStep st.s t p))) P h0 (by
+      intro n hn x hx
+      refine ⟨lackingStep st.s (st.s.tasks.getD n default) x, rfl, ?_⟩
+      obtain ⟨L, rfl, hids, hvx, hall⟩ := hx
+      have hlenx : L.length = st.s.tasks.length := by simpa using congrArg List.length hids
+      have hxn : L.getD n default = X n := (hall n hn).2.2.2 (by omega)
+      have hkk : (taskIndex L (st.s.tasks.getD n default).id).1 = n := by
+        have h1 : (L.getD n default).id = (st.s.tasks.getD n default).id := by rw [hxn]
+        rw [← h1, SettleFrame.taskIndex_nodup (by rw [hids]; exact hnd) (by omega)]
+      have hlt : lackingTask { st with s.tasks := L } (st.s.tasks.getD n default) = X n := by
+        show L.getD (taskIndex L (st.s.tasks.getD n default).id).1 default = X n
+        rw [hkk, hxn]
+      -- the step: as it was, the pass not naming the task; as it was or waiting for the verifying, the task named but
+      -- not returned with an implementing place, and waiting for it where the rejoin reaches it with a step to go back
+      -- to; or waiting for the verifying, the task returned
+      have hstep : (lackingStep st.s (st.s.tasks.getD n default) { st with s.tasks := L } =
+            { st with s.tasks := L } ∧ ¬ (returnsLacking st.s (X n) = true ∨ rejoinsUnread st.s (X n) = true)) ∨
+          ((returnsLacking st.s (X n) = true ∨ rejoinsUnread st.s (X n) = true) ∧
+            ¬ (returnsLacking st.s (X n) = true ∧ lastImplementation (X n) ≠ 0) ∧
+            (lackingStep st.s (st.s.tasks.getD n default) { st with s.tasks := L } = { st with s.tasks := L } ∨
+              lackingStep st.s (st.s.tasks.getD n default) { st with s.tasks := L } =
+                waitVerifying { st with s.tasks := L } n) ∧
+            (rejoinsUnread st.s (X n) = true → implements (X n) = false →
+              (stepAt (X n) (firstAttesting (X n))).2 = true →
+              lackingStep st.s (st.s.tasks.getD n default) { st with s.tasks := L } =
+                waitVerifying { st with s.tasks := L } n)) ∨
+          (returnsLacking st.s (X n) = true ∧
+            lackingStep st.s (st.s.tasks.getD n default) { st with s.tasks := L } =
+              waitVerifying { st with s.tasks := L } n) := by
+        unfold lackingStep
+        by_cases hg : (returnsLacking st.s (st.s.tasks.getD n default) &&
+            lastImplementation (lackingTask { st with s.tasks := L } (st.s.tasks.getD n default)) != 0) = true
+        · have hr0 := hg
+          simp only [Bool.and_eq_true] at hr0
+          rw [if_pos hg, if_pos hv]
+          refine Or.inr (Or.inr ⟨hr0.1, ?_⟩)
+          show waitVerifying _ (taskIndex L (st.s.tasks.getD n default).id).1 = _
+          rw [hkk]
+        · have hnr : ¬ (returnsLacking st.s (X n) = true ∧ lastImplementation (X n) ≠ 0) := by
+            rintro ⟨h1, h2⟩
+            apply hg
+            rw [hlt]
+            simp only [Bool.and_eq_true, bne_iff_ne, ne_eq]
+            exact ⟨h1, h2⟩
+          rw [if_neg hg]
+          by_cases hu : rejoinsUnread st.s (st.s.tasks.getD n default) = true
+          · rw [if_pos hu]
+            refine Or.inr (Or.inl ⟨Or.inr hu, hnr, ?_, fun _ hi hok => ?_⟩)
+            · show rejoinAttester _ (taskIndex L (st.s.tasks.getD n default).id).1 = _ ∨
+                rejoinAttester _ (taskIndex L (st.s.tasks.getD n default).id).1 = _
+              rw [hkk]
+              exact rejoin_of_verifying _ n hvx
+            · show rejoinAttester _ (taskIndex L (st.s.tasks.getD n default).id).1 = _
+              rw [hkk]
+              have hi' : implements (L.getD n default) = false := by rw [hxn]; exact hi
+              have hok' : (stepAt (L.getD n default) (firstAttesting (L.getD n default))).2 = true := by
+                rw [hxn]; exact hok
+              exact rejoin_verifying _ n hi' hok' hvx
+          · rw [if_neg hu]
+            by_cases hr : returnsLacking st.s (X n) = true
+            · exact Or.inr (Or.inl ⟨Or.inl hr, hnr, Or.inl rfl, fun hu' => absurd hu' hu⟩)
+            · exact Or.inl ⟨rfl, fun h => h.elim hr hu⟩
+      -- the waiting task, after the wait for the verifying at `n`, is the held one
+      have hself : (waitVerifying { st with s.tasks := L } n).s.tasks.getD n default = verifyingHeld (X n) := by
+        rw [waitVerifying_getD_self _ n (by show n < L.length; omega)]
+        show verifyingHeld (L.getD n default) = _
+        rw [hxn]
+      -- the stepping after the wait for the verifying at `n`, a task the pass names
+      have hwait : (returnsLacking st.s (X n) = true ∨ rejoinsUnread st.s (X n) = true) →
+          P (n + 1) (waitVerifying { st with s.tasks := L } n) := by
+        intro hnamed
+        have hW := waitVerifying_tasks { st with s.tasks := L } n
+        refine ⟨(waitVerifying { st with s.tasks := L } n).s.tasks, ?_, hW.2.1.trans hids,
+          (waitVerifying_aTaskVerifies _ n).trans hvx, fun j hj => ⟨fun hjn hjr hji => ?_,
+            fun hjn hju hjl hjm hjo => ?_, fun hjn hjr => ?_, fun hnot' => ?_⟩⟩
+        · rcases waitVerifying_cases { st with s.tasks := L } n with e | ⟨-, e⟩ <;> rw [e] <;> rfl
+        · by_cases hjn' : j = n
+          · subst hjn'; exact hself
+          · rcases waitVerifying_getD { st with s.tasks := L } n j with e | ⟨hjn'', -⟩
+            · rw [e]; exact (hall j hj).1 (by omega) hjr hji
+            · exact absurd hjn'' hjn'
+        · by_cases hjn' : j = n
+          · subst hjn'; exact hself
+          · rcases waitVerifying_getD { st with s.tasks := L } n j with e | ⟨hjn'', -⟩
+            · rw [e]; exact (hall j hj).2.1 (by omega) hju hjl hjm hjo
+            · exact absurd hjn'' hjn'
+        · by_cases hjn' : j = n
+          · subst hjn'; exact Or.inr hself
+          · rcases waitVerifying_getD { st with s.tasks := L } n j with e | ⟨hjn'', -⟩
+            · rw [e]; exact (hall j hj).2.2.1 (by omega) hjr
+            · exact absurd hjn'' hjn'
+        · by_cases hjn' : j = n
+          · subst hjn'; exact absurd ⟨Nat.lt_succ_self _, hnamed⟩ hnot'
+          · rcases waitVerifying_getD { st with s.tasks := L } n j with e | ⟨hjn'', -⟩
+            · rw [e]; exact (hall j hj).2.2.2 fun ⟨_, h2⟩ => hnot' ⟨by omega, h2⟩
+            · exact absurd hjn'' hjn'
+      rcases hstep with ⟨he, hnot⟩ | ⟨hnamed, hnr, he | he, he4⟩ | ⟨hr, he⟩
+      · rw [he]
+        refine ⟨L, rfl, hids, hvx, fun j hj => ⟨fun hjn hjr hji => ?_, fun hjn hju hjl hjm hjo => ?_,
+          fun hjn hjr => ?_, fun hnot' => ?_⟩⟩
+        · by_cases hjn' : j = n
+          · subst hjn'; exact absurd (Or.inl hjr) hnot
+          · exact (hall j hj).1 (by omega) hjr hji
+        · by_cases hjn' : j = n
+          · subst hjn'; exact absurd (Or.inr hju) hnot
+          · exact (hall j hj).2.1 (by omega) hju hjl hjm hjo
+        · by_cases hjn' : j = n
+          · subst hjn'; exact absurd hjr hnot
+          · exact (hall j hj).2.2.1 (by omega) hjr
+        · by_cases hjn' : j = n
+          · subst hjn'; exact hxn
+          · exact (hall j hj).2.2.2 fun ⟨_, h2⟩ => hnot' ⟨by omega, h2⟩
+      · rw [he]
+        refine ⟨L, rfl, hids, hvx, fun j hj => ⟨fun hjn hjr hji => ?_, fun hjn hju hjl hjm hjo => ?_,
+          fun hjn hjr => ?_, fun hnot' => ?_⟩⟩
+        · by_cases hjn' : j = n
+          · subst hjn'; exact absurd ⟨hjr, hji⟩ hnr
+          · exact (hall j hj).1 (by omega) hjr hji
+        · by_cases hjn' : j = n
+          · subst hjn'
+            have hx : waitVerifying { st with s.tasks := L } j = { st with s.tasks := L } :=
+              (he4 hju hjm hjo).symm.trans he
+            have := congrArg (fun y : Stepping => y.s.tasks.getD j default) hx
+            exact this.symm.trans hself
+          · exact (hall j hj).2.1 (by omega) hju hjl hjm hjo
+        · by_cases hjn' : j = n
+          · subst hjn'; exact Or.inl hxn
+          · exact (hall j hj).2.2.1 (by omega) hjr
+        · by_cases hjn' : j = n
+          · subst hjn'; exact absurd ⟨Nat.lt_succ_self _, hnamed⟩ hnot'
+          · exact (hall j hj).2.2.2 fun ⟨_, h2⟩ => hnot' ⟨by omega, h2⟩
+      · rw [he]; exact hwait hnamed
+      · rw [he]; exact hwait (Or.inl hr))
+    refine ⟨L, hL, hids, fun j hj => ⟨(hall j hj).1 hj, (hall j hj).2.1 hj, (hall j hj).2.2.1 hj,
+      fun hr hu => (hall j hj).2.2.2 ?_⟩⟩
+    rintro ⟨-, h | h⟩
+    · exact absurd (h.symm.trans hr) (by decide)
+    · exact absurd (h.symm.trans hu) (by decide)
+
+/-- `returnLacking_verifying_full` without the rejoin's exact form. -/
+theorem returnLacking_verifying (st : Stepping) (hnd : (st.s.tasks.map (·.id)).Nodup)
+    (hv : aTaskVerifies st.s.tasks = true) :
+    ∃ L : List Task, returnLacking st = { st with s.tasks := L } ∧ L.map (·.id) = st.s.tasks.map (·.id) ∧
+      ∀ j < st.s.tasks.length,
+        (returnsLacking st.s (st.s.tasks.getD j default) = true →
+          lastImplementation (st.s.tasks.getD j default) ≠ 0 →
+          L.getD j default = verifyingHeld (st.s.tasks.getD j default)) ∧
+        ((returnsLacking st.s (st.s.tasks.getD j default) = true ∨
+            rejoinsUnread st.s (st.s.tasks.getD j default) = true) →
+          L.getD j default = st.s.tasks.getD j default ∨ L.getD j default = verifyingHeld (st.s.tasks.getD j default)) ∧
+        (returnsLacking st.s (st.s.tasks.getD j default) = false →
+          rejoinsUnread st.s (st.s.tasks.getD j default) = false → L.getD j default = st.s.tasks.getD j default) := by
+  obtain ⟨L, hL, hids, hall⟩ := returnLacking_verifying_full st hnd hv
+  exact ⟨L, hL, hids, fun j hj => ⟨(hall j hj).1, (hall j hj).2.2.1, (hall j hj).2.2.2⟩⟩
+
+/-- While a task verifies, a task the settle's last pass would rejoin (`rejoinsUnread`), not returned with an
+implementing place, implementing nothing and with an attesting step to go back to, waits for that verifying. -/
+theorem returnLacking_verifying_rejoin (st : Stepping) (hnd : (st.s.tasks.map (·.id)).Nodup)
+    (hv : aTaskVerifies st.s.tasks = true) {j : Nat} (hj : j < st.s.tasks.length)
+    (hu : rejoinsUnread st.s (st.s.tasks.getD j default) = true)
+    (hr : returnsLacking st.s (st.s.tasks.getD j default) = false ∨ lastImplementation (st.s.tasks.getD j default) = 0)
+    (hi : implements (st.s.tasks.getD j default) = false)
+    (hok : (stepAt (st.s.tasks.getD j default) (firstAttesting (st.s.tasks.getD j default))).2 = true) :
+    (returnLacking st).s.tasks.getD j default = verifyingHeld (st.s.tasks.getD j default) := by
+  obtain ⟨L, hL, -, hall⟩ := returnLacking_verifying_full st hnd hv
+  rw [hL]
+  exact (hall j hj).2.1 hu hr hi hok
+
 end SettleAttest
 
 open SettleFrame SettleAttest
@@ -2912,10 +3322,12 @@ open SettleFrame SettleAttest
 /--
 One pass of doc.go's "To settle the attestations" (`settlePass`). It does nothing on a plan that does not attest
 or a tree that lingers. Otherwise it keeps the keys, `movedAt` and task ids, and only adds effects `m`.
-`pass_moves_frame` bounds which tasks it can change, and `AttestRule` says what happens to each:
+`pass_moves_frame` bounds which tasks it can change, a task held for a verifying (`holdable`: passed, or running and
+waiting for its attestation) waiting for it among them, and `AttestRule` says what happens to each:
 a passed task whose attestation is complete becomes done; an attester goes back to its first attesting place
-under `RejoinsIdle`, `RejoinsWaiting` or `RejoinsUnjoined`; another waiting task whose work stands moves on
-unless its merge gate is shut at its move, in which case it keeps waiting.
+under `RejoinsIdle`, `RejoinsWaiting` or `RejoinsUnjoined` where no task verifies, and is held for the verifying where
+one does; another waiting task whose work stands moves on unless its merge gate is shut at its move, in which case it
+keeps waiting.
 
 `SettleChain` fixes the pass's output (`SettleDetermined.settle_moves_determines`). The full settle repeats this
 pass until a pass changes nothing (`SettleFixpoint.settle_repeats`).
@@ -2932,13 +3344,21 @@ theorem settle_moves (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
            (((st.s.tasks.getD j default).wait = WaitAttestation ∨ implements (st.s.tasks.getD j default) = false) ∧
             ((out.s.tasks.getD j default).wait = WaitAttestation ∨
              ∃ f ∈ m, (f.kind = EffectEndStep ∧ f.step.task = (st.s.tasks.getD j default).id) ∨
-                      (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id)))) ∧
+                      (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id))) ∨
+           (holdable (st.s.tasks.getD j default) = true ∧
+            out.s.tasks.getD j default = { st.s.tasks.getD j default with wait := WaitVerifying })) ∧
       (st.s.attests = true → st.s.lingers = false →
         (∀ j, j < st.s.tasks.length → AttestRule st j (out.s.tasks.getD j default) m) ∧
         SettleChain st out) := by
   intro out
   obtain ⟨h1, h2, h3, h4, m, hm, hall⟩ := pass_moves_frame st hN
-  refine ⟨h1, h2, h3, h4, m, hm, hall, fun ha hl => ⟨fun j hj => ?_, settle_chain st hN ha hl⟩⟩
+  refine ⟨h1, h2, h3, h4, m, hm, ?_, fun ha hl => ⟨fun j hj => ?_, settle_chain st hN ha hl⟩⟩
+  · intro j
+    rcases hall j with h | h | h | ⟨hp, -, -, he⟩
+    · exact Or.inl h
+    · exact Or.inr (Or.inl h)
+    · exact Or.inr (Or.inr (Or.inl h))
+    · exact Or.inr (Or.inr (Or.inr ⟨hp, he⟩))
   obtain ⟨m', hm', hr⟩ := settle_rule st hN ha hl
   rw [hm] at hm'
   have := List.append_cancel_left hm'
@@ -2982,7 +3402,9 @@ def MovesBody (st out : Stepping) : Prop :=
            (((st.s.tasks.getD j default).wait = WaitAttestation ∨ implements (st.s.tasks.getD j default) = false) ∧
             ((out.s.tasks.getD j default).wait = WaitAttestation ∨
              ∃ f ∈ m, (f.kind = EffectEndStep ∧ f.step.task = (st.s.tasks.getD j default).id) ∨
-                      (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id)))) ∧
+                      (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id))) ∨
+           (holdable (st.s.tasks.getD j default) = true ∧
+            out.s.tasks.getD j default = { st.s.tasks.getD j default with wait := WaitVerifying })) ∧
       (st.s.attests = true → st.s.lingers = false →
         (∀ j, j < st.s.tasks.length → AttestRule st j (out.s.tasks.getD j default) m) ∧
         SettleChain st out)

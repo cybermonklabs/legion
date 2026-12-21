@@ -24,6 +24,11 @@ first join kept stands for the new one. It does not change what a rejection does
   takes only a task with no joined head), `x` with a run of its reviewer (`ran_waits`: its step ran, so this is no
   first join), and `x` while `a` is back at its implementation (`not_ready_waits`: its join is not ready, so the
   rejection's wait stands until `a` passes again).
+- While a task verifies, nothing re-attests (LEGION's rule, `aTaskVerifies`): the rejoin holds `x` for that verifying
+  instead, as it holds the other rejoins (`AttestRule`), so `UnjoinedIn` rejoins only where no task verifies at `x`'s
+  turn. The rule without that guard (`UnjoinedInUnguarded`) is false of the copy's pass: on `fjCase` with a third task
+  that verifies (`verifyingCase`) the pass holds `x` waiting for that verifying and asks no join
+  (`unguarded_refuted`); the same case with that task running (`runningCase`) is rejoined (`unguarded_control`).
 -/
 
 namespace Workflow.FirstJoinRules
@@ -35,20 +40,34 @@ open Workflow Workflow.SettleAttest
 /-- LEGION's ruling of 2026-12-19 11:30:16Z over a pass `p`: where the tasks' ids are distinct, on a plan that attests
 and a tree that does not linger, each task waiting for attestation before its first join whose join is ready
 (`RejoinsUnjoined`), its first attesting place on its line, is rejoined by `p` (back at that place, running, waiting for
-its join at the next attempt, its Pass raised) and its join is asked. -/
+its join at the next attempt, its Pass raised) and its join is asked, where no task of the stepping its step begins with
+(`settleAt st j`) verifies; where one does, nothing re-attests (LEGION's rule, `aTaskVerifies`), and `p` holds it for
+that verifying instead (`verifyingHeld`), as `AttestRule` holds the other rejoins. -/
 def UnjoinedIn (p : Stepping → Stepping) : Prop :=
   ∀ st : Stepping, (st.s.tasks.map (·.id)).Nodup → st.s.attests = true → st.s.lingers = false →
     ∀ j, j < st.s.tasks.length → RejoinsUnjoined st.s (st.s.tasks.getD j default) →
       (stepAt (st.s.tasks.getD j default) (firstAttesting (st.s.tasks.getD j default))).2 = true →
-      (p st).s.tasks.getD j default = Rejoined (st.s.tasks.getD j default) ∧
-        ∃ m, (p st).effects = st.effects ++ m ∧ AsksJoin (st.s.tasks.getD j default) m
+      (aTaskVerifies (settleAt st j).s.tasks = false →
+        (p st).s.tasks.getD j default = Rejoined (st.s.tasks.getD j default) ∧
+          ∃ m, (p st).effects = st.effects ++ m ∧ AsksJoin (st.s.tasks.getD j default) m) ∧
+      (aTaskVerifies (settleAt st j).s.tasks = true →
+        SettleFrame.DoneOrSame (verifyingHeld (st.s.tasks.getD j default)) ((p st).s.tasks.getD j default))
 
 /-- The copy's pass keeps the rule. -/
 theorem unjoined_in : UnjoinedIn settlePass := by
   intro st hN ha hl j hj hR hok
   obtain ⟨m, hm, hrule⟩ := settle_rule st hN ha hl
   obtain ⟨h1, h2⟩ := (hrule j hj).2.1 (Rejoins.unjoined hR) hok
-  exact ⟨h1, m, hm, h2⟩
+  exact ⟨fun hv => ⟨(h1 hv).1, m, hm, (h1 hv).2⟩, h2⟩
+
+/-- The rule over a pass `p` without the guard for a verifying: each such task is rejoined whether or not a task
+verifies. `unguarded_refuted` shows the copy's pass does not keep it. -/
+def UnjoinedInUnguarded (p : Stepping → Stepping) : Prop :=
+  ∀ st : Stepping, (st.s.tasks.map (·.id)).Nodup → st.s.attests = true → st.s.lingers = false →
+    ∀ j, j < st.s.tasks.length → RejoinsUnjoined st.s (st.s.tasks.getD j default) →
+      (stepAt (st.s.tasks.getD j default) (firstAttesting (st.s.tasks.getD j default))).2 = true →
+      (p st).s.tasks.getD j default = Rejoined (st.s.tasks.getD j default) ∧
+        ∃ m, (p st).effects = st.effects ++ m ∧ AsksJoin (st.s.tasks.getD j default) m
 
 /-! ## `fj_moves`'s state, `a` passed again -/
 
@@ -137,7 +156,7 @@ theorem fj_rejoins :
     ((settlePass fjCase).s.tasks.getD 1 default).joinAttempt = 2 ∧
     ((settlePass fjCase).s.tasks.getD 1 default).pass = 1 := by
   have hR : RejoinsUnjoined fjCase.s (fjCase.s.tasks.getD 1 default) := by decide +kernel
-  obtain ⟨h1, h2⟩ := unjoined_in fjCase fj_ids rfl rfl 1 (by decide) hR (by decide +kernel)
+  obtain ⟨h1, h2⟩ := (unjoined_in fjCase fj_ids rfl rfl 1 (by decide) hR (by decide +kernel)).1 (by decide +kernel)
   refine ⟨hR, h1, h2, ?_⟩
   rw [h1]
   decide +kernel
@@ -187,6 +206,42 @@ theorem not_ready_waits :
     ((settle returnedCase.s returnedCase.«at»).1.tasks.getD 1 default).wait = WaitAttestation := by
   decide +kernel
 
+/-- `v` implements, in state `state` at its one place. -/
+def vTask (state : String) : Task := { (default : Task) with id := "v", line := [implStep], «at» := 1, state }
+
+/-- `fjCase` with a third task `v` that verifies: the done task that merges while its issue's close waits. -/
+def verifyingCase : Stepping :=
+  { fjCase with s := { fjState aPassed "" with tasks := [aPassed, xWaiting "", vTask TaskVerifying] } }
+
+/-- Control: the same case with `v` running. -/
+def runningCase : Stepping :=
+  { fjCase with s := { fjState aPassed "" with tasks := [aPassed, xWaiting "", vTask TaskRunning] } }
+
+/-- **The rule without the guard is false of the copy's pass.** On `verifyingCase`, `x` is in the ruled case and `v`
+verifies, so the pass holds `x` waiting for that verifying, not rejoined, and asks no join at all. -/
+theorem unguarded_refuted : ¬ UnjoinedInUnguarded settlePass := by
+  intro h
+  have hR : RejoinsUnjoined verifyingCase.s (verifyingCase.s.tasks.getD 1 default) := by decide +kernel
+  have hheld : ((settlePass verifyingCase).s.tasks.getD 1 default).wait = WaitVerifying ∧
+      (settlePass verifyingCase).effects.all (fun f => f.kind != EffectJoin) = true := by
+    decide +kernel
+  have e := (h verifyingCase (by decide +kernel) rfl rfl 1 (by decide) hR (by decide +kernel)).1
+  have hw := congrArg Task.wait e
+  rw [hheld.1] at hw
+  exact absurd hw (by decide +kernel)
+
+/-- **Control.** On `runningCase`, where no task verifies, `x` is in the same ruled case, and the pass rejoins it: running
+at its review, waiting for its join at attempt 2 with its pass counted, its join asked. -/
+theorem unguarded_control :
+    aTaskVerifies runningCase.s.tasks = false ∧
+    RejoinsUnjoined runningCase.s (runningCase.s.tasks.getD 1 default) ∧
+    (settlePass runningCase).s.tasks.getD 1 default = Rejoined (runningCase.s.tasks.getD 1 default) ∧
+    ((settlePass runningCase).s.tasks.getD 1 default).wait = WaitJoin ∧
+    ((settlePass runningCase).s.tasks.getD 1 default).joinAttempt = 2 ∧
+    (settlePass runningCase).effects.any
+      (fun f => f.kind == EffectJoin && f.join.task == "x" && f.join.attempt == 2 && f.join.carried) = true := by
+  decide +kernel
+
 /-- info: 'Workflow.FirstJoinRules.unjoined_in' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms unjoined_in
 /-- info: 'Workflow.FirstJoinRules.fj_rejoins' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -199,5 +254,9 @@ theorem not_ready_waits :
 #guard_msgs in #print axioms ran_waits
 /-- info: 'Workflow.FirstJoinRules.not_ready_waits' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms not_ready_waits
+/-- info: 'Workflow.FirstJoinRules.unguarded_refuted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms unguarded_refuted
+/-- info: 'Workflow.FirstJoinRules.unguarded_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms unguarded_control
 
 end Workflow.FirstJoinRules
