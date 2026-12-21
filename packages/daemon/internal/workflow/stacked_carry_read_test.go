@@ -399,6 +399,67 @@ func TestAChildClosedAfterTheMergeOfTheTaskThatMergesIsStillRead(t *testing.T) {
 	}
 }
 
+// A hop that moves a wait onto a needed branch after the merge of the task that merges was applied
+// still gets its stacked carry read (carryWait, carryIfAlreadyMerged). ACME-1, a child of ACME-0,
+// merges #43 into legion/ACME-2, the branch of its sibling ACME-2, at 10:00 and closes, so its
+// check waits on legion/ACME-2. ACME-2's #50, whose head is legion/ACME-2, merges into
+// legion/ACME-0.b at 10:01 at merge-50, which moves the wait onto b's branch after 10:01. z's #45,
+// at head-45, which holds merge-50, merges legion/ACME-0 into main at 10:02. Each case:
+//   - merge_of_the_task_that_merges_applied_first (the deep review's probe 6): GitHub delivers
+//     #45's event before #50's, so #45's merge found no wait on b; the hop then moves the wait
+//     there and queues one read of merge-50 against head-45, and the answer ahead opens the check
+//     on #45.
+//   - control_in_merge_order: #50's event first: #45's merge queues the same one read.
+//
+// The fault it catches is a wait moved onto a needed branch after the merge that may carry it,
+// which waits for a merge of that branch that never comes.
+func TestAHopOntoANeededBranchAfterTheMergeIsStillRead(t *testing.T) {
+	t.Parallel()
+	const root, child, middle, repo, task = "ACME-0", "ACME-1", "ACME-2", "acme/widgets", "legion/ACME-0.b"
+	const middleBranch = "legion/ACME-2"
+	childAt := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name       string
+		mergeFirst bool
+	}{
+		{"merge_of_the_task_that_merges_applied_first", true},
+		{"control_in_merge_order", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, apply := stackedJoinTree(t,
+				planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-b"}, state: record.TaskDone},
+				planTask{id: "z", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-z"}, needs: []string{"b"},
+					state: record.TaskRunning, place: record.TaskPlace{Kind: record.PlaceMerge}})
+			for id, branch := range map[string]string{"b": task, "z": claim.IssueBranch(root)} {
+				seedTaskBranch(t, pool, root, id, branch)
+			}
+			seedAt(t, pool, record.Issue{Key: middle, Parent: new(root), Tree: root, Project: "ACME", Repo: repo, GitHubRepo: repo,
+				DefaultBranch: "main", Title: "middle", Phase: phase.Implementing, Status: "in_progress", Generation: 1, Rank: "C"}, phase.Implementing)
+			seedPR(t, pool, record.PullRequest{Issue: middle, Repo: repo, Number: 50, Branch: middleBranch, Base: task, HeadSHA: "head-50", State: record.PullRequestOpen})
+			seedPR(t, pool, record.PullRequest{Issue: root, Repo: repo, Number: 45, Branch: claim.IssueBranch(root), Base: "main", HeadSHA: "head-45", State: record.PullRequestOpen})
+			seedPR(t, pool, record.PullRequest{Issue: child, Repo: repo, Number: 43, Branch: "legion/ACME-1", Base: middleBranch, HeadSHA: "head", State: record.PullRequestOpen})
+			mergeChildAtAndClose(t, pool, apply, middleBranch, "merge-43", childAt)
+			hop := intake.PullRequestMerged{Repo: repo, Number: 50, HeadSHA: "head-50", MergeSHA: "merge-50", Base: task, MergedAt: childAt.Add(time.Minute)}
+			carry := intake.PullRequestMerged{Repo: repo, Number: 45, HeadSHA: "head-45", MergeSHA: "merge-45", Base: "main", MergedAt: childAt.Add(2 * time.Minute)}
+			if tc.mergeFirst {
+				apply("root-merged", carry)
+				apply("middle-merged", hop)
+			} else {
+				apply("middle-merged", hop)
+				apply("root-merged", carry)
+			}
+			reads := answerCarryReads(t, pool, apply, child, map[string][]string{"head-45": {"merge-50"}}, "")
+			if want := []carryRead{{issue: child, base: task, commit: "merge-50", head: "head-45"}}; !slices.Equal(reads, want) {
+				t.Errorf("stacked carry reads of %s = %+v, want %+v", child, reads, want)
+			}
+			if check := productionCheck(t, pool, child); check == nil || !check.Open() || check.Number != 45 {
+				t.Errorf("production check of %s = %+v, want open on #45, whose head holds merge-50", child, check)
+			}
+		})
+	}
+}
+
 // A join made of the branch a wait is on leaves the wait and its time as they were (carryWait,
 // stackedMergePath): the change has been on that branch since the merge that brought it there.
 // ACME-0's plan: z, the task that merges, on legion/ACME-0, needs b on legion/ACME-0.b, which needs
