@@ -426,7 +426,9 @@ func (s *session) reconcileOn(id string, calls []string) (executor.Reconciliatio
 // apply is the one call of Step: it moves the state and answers the effects. A stop the core
 // decides (a cost limit, a failed compaction) takes effect in the core only when it reads the
 // cancel_applied record, so from the moment the driver owes that record it holds the turn's model
-// calls and stops one already running; the record itself releases the hold.
+// calls; the record itself releases the hold. No model call runs when such a stop is decided: the
+// loop feeds nothing while one runs, and a cancel or close request read meanwhile stops the call
+// in catchUp.
 func (s *session) apply(e core.Event) []core.Effect {
 	if s.d.cfg.Stepped != nil {
 		s.d.cfg.Stepped(s.id, s.state, e)
@@ -439,9 +441,6 @@ func (s *session) apply(e core.Event) []core.Effect {
 	for _, eff := range effects {
 		if _, ok := eff.(core.ApplyCancel); ok {
 			s.stopping = true
-			if s.model != nil {
-				s.model.stop()
-			}
 		}
 	}
 	return effects
