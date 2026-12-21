@@ -142,7 +142,7 @@ func StepWrittenSince(issueKey, since string) string {
 func readSteps(ctx context.Context, q store.Queryer, keys []string, counted bool) (map[string]IssueRuns, error) {
 	lastColumn := `n.made_at`
 	if counted {
-		// The metrics rollup needs the tuple count, not the record's creation time.
+		// legionfacts' TestAPassKeepsMainsOtherStatements compares this query with its recorded SQL.
 		lastColumn = `(select count(*) from (` + nodeTuples("n.kind", "n.id") + `) own)`
 	}
 	rows, err := q.Query(ctx, `

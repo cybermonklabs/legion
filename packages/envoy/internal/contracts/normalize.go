@@ -16,7 +16,8 @@ import (
 	"unicode/utf8"
 )
 
-// LegionDaemonSessionPrefix starts the session ID a Legion daemon uses to write issue records.
+// LegionDaemonSessionPrefix mirrors oauthwire for packages that cannot import Cipher.
+// TestTheLegionDaemonSessionPrefixIsCiphers holds both values equal.
 const LegionDaemonSessionPrefix = "legion-daemon:"
 
 // IsLegionDaemonSession recognizes a Legion daemon's session for any Dispatch project.

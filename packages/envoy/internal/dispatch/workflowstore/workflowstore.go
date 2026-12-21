@@ -203,6 +203,7 @@ var (
 // person, with the session it acted through, for an acceptance the assignee recorded
 // (PutOwnAcceptance).
 // MadeAt is the first write's time (workflow_nodes.made_at); a retry does not move it.
+// The counted IssuesSteps read leaves MadeAt zero.
 type Step struct {
 	ID, Issue, Project, Task, Kind, Role, Type, Agent, Session, Model, SetModel, Profile, Result, Report string
 	StartCommit, EndCommit, FixCheck                                                                     string
