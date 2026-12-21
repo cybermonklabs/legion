@@ -39,6 +39,11 @@ body: |-
   `failed`), all three series from the listener's start, so a sweep that fails every run shows.
   The summary line drops `would_redeliver`.
 
+  One sweep reads at most 600 pages of GitHub's listing and leaves the rest to the next, which
+  bounds the first listing after a gap: that listing is as long as the gap, since no cursor
+  covers it, and at 4,500 deliveries a minute six hours of gap would otherwise be 16,200 requests
+  in one sweep. The cursor keeps every other sweep far below the cap.
+
   An older build ignores `judged`, `seen`, `measured`, `widened_until` and `hold`.
 time: 2026-12-20T23:14:00Z
 custom:

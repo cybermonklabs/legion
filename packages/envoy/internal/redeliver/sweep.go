@@ -242,6 +242,10 @@ type Sweeper struct {
 	// MaxDecisions caps the deliveries a sweep decides before it stops at the end of a page and
 	// leaves the rest of its listing to the next sweep; zero is 10,000 (defaultDecisions).
 	MaxDecisions int
+	// MaxListingPages caps the pages of GitHub's listing a sweep reads before it leaves the rest
+	// to the next sweep; zero is 600 (defaultListingPages). It bounds the first listing after a
+	// gap, which is as long as the gap; the cursor bounds every other sweep's far below it.
+	MaxListingPages int
 
 	// state is the bucket Open opened, the zero KeyValue until a sweep has opened it (openState).
 	// Every read and write of the sweep's state goes to it.

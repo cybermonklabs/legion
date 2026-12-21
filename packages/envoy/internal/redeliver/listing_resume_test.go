@@ -317,7 +317,9 @@ func (*generatedListing) Redeliver(context.Context, int64) error { return nil }
 
 // A sweep holds a page of attempts at a time, however many it lists: here a first sweep lists a
 // million, ten hours of workflow_job at 28 a second, and the heap still in use as it goes grows by
-// less than 16 MiB, where a million attempts held at once take well over 100 MiB.
+// less than 16 MiB, where a million attempts held at once take well over 100 MiB. The sweep is
+// given a listing-page cap of 10,000 so that it reads every page: what is measured here is the
+// heap of a listing that long, not the cap that keeps a deployed sweep from sending one.
 func TestASweepHoldsOnePageOfAttemptsHoweverManyItLists(t *testing.T) {
 	// Not parallel: it reads the process's heap, which another test's allocations would raise.
 	state := openState(t)
@@ -325,7 +327,8 @@ func TestASweepHoldsOnePageOfAttemptsHoweverManyItLists(t *testing.T) {
 	listing := &generatedListing{newest: now, gap: time.Second / 28, n: 1_000_000, sampleEvery: 500}
 	sweeper := &redeliver.Sweeper{
 		GitHub: listing, Logger: slog.New(slog.DiscardHandler), Clock: clocktest.New(now),
-		Open: func(context.Context) (bus.KeyValue, error) { return state, nil },
+		Open:            func(context.Context) (bus.KeyValue, error) { return state, nil },
+		MaxListingPages: 10_000,
 	}
 	listing.sample()
 	start := listing.peak
@@ -342,5 +345,48 @@ func TestASweepHoldsOnePageOfAttemptsHoweverManyItLists(t *testing.T) {
 	}
 	if growth > 16<<20 {
 		t.Fatalf("the heap in use grew by %d bytes while the sweep listed a million attempts, want under 16 MiB", growth)
+	}
+}
+
+// A sweep's listing is bounded by its cursor, but the first listing after a gap is as long as the
+// gap: a sweep that has not run for hours, a new deployment, a bucket whose cursor is gone. One
+// sweep reads at most Sweeper.MaxListingPages pages of it, so the burst GitHub sees is bounded
+// however long the gap was, and the rest is left to the next sweep: the progress is kept, and the
+// head's newest attempts are still read first. Here a 1,000-attempt listing is read by a sweep
+// capped at three pages, and the sweep after it, under the production cap, finishes. Without the
+// cap the first sweep would send all ten requests, and after a six-hour gap in production it would
+// send about 16,200.
+func TestASweepStopsAtItsListingPageCapAndTheNextFinishes(t *testing.T) {
+	t.Parallel()
+	state := openState(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	listing := &generatedListing{newest: now, gap: time.Second, n: 1_000, sampleEvery: 1_000_000}
+	capped := &redeliver.Sweeper{
+		GitHub: listing, Logger: slog.New(slog.DiscardHandler), Clock: clocktest.New(now),
+		Open:            func(context.Context) (bus.KeyValue, error) { return state, nil },
+		MaxListingPages: 3,
+	}
+	report, err := capped.Sweep(t.Context())
+	if err != nil {
+		t.Fatalf("the capped sweep: %v", err)
+	}
+	if report.ListingRequests != 3 || report.Complete {
+		t.Fatalf("the capped sweep sent %d listing requests, complete %t; want 3 and an unfinished listing",
+			report.ListingRequests, report.Complete)
+	}
+	if _, err := state.Get("listing"); err != nil {
+		t.Fatalf("the capped sweep left no listing progress for the next: %v", err)
+	}
+
+	next := &redeliver.Sweeper{
+		GitHub: listing, Logger: slog.New(slog.DiscardHandler), Clock: clocktest.New(now),
+		Open: func(context.Context) (bus.KeyValue, error) { return state, nil },
+	}
+	rest, err := next.Sweep(t.Context())
+	if err != nil {
+		t.Fatalf("the sweep after it: %v", err)
+	}
+	if !rest.Complete {
+		t.Fatalf("the sweep after the capped one left its listing unfinished: %+v", rest)
 	}
 }

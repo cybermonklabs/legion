@@ -47,7 +47,9 @@
 // attempt brings it into the sweep, and so does an OK redelivery of a delivery whose record is
 // still open, which closes that record (openRedelivered). A listing a failure, a rate limit or a
 // cap cuts short leaves its progress, and the next sweep takes it up at the first page this one
-// did not finish.
+// did not finish. One sweep reads at most defaultListingPages pages, which bounds the first
+// listing after a gap -- as long as the gap, since no cursor covers it -- and which the cursor
+// keeps every other sweep far below.
 //
 // A sweep whose cursor names a judged attempt measures how late GitHub logs failed attempts
 // (lateness.go), with no request more than it sends anyway: every attempt down to the end of its

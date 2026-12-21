@@ -95,6 +95,18 @@ func (s segment) owedFrom(next string) stretch {
 // bounds that set however many deliveries fail.
 const defaultDecisions = 10_000
 
+// defaultListingPages is how many pages of GitHub's listing one sweep reads, at most, before it
+// leaves the rest to the next sweep (Sweeper.MaxListingPages). The cursor keeps a sweep's listing
+// to the attempts since the sweep before, which no rate of deliveries takes near this; what the
+// cap bounds is the first listing after a gap -- a sweep that has not run for hours, a new
+// deployment, a bucket whose cursor is gone -- which is otherwise as long as the gap, and at 100
+// attempts a page and 4,500 deliveries a minute a six-hour gap is 16,200 requests in one sweep,
+// sent under the App's own key beside its token mints. 600 pages is about 13 minutes of attempts
+// at that rate, more than six sweeps of new traffic, and a sweep that stops here keeps its
+// progress, so the next sweep takes up where it stopped and the head's newest attempts are still
+// read first.
+const defaultListingPages = 600
+
 // appBudgetReserve sets the part of the App's budget a sweep leaves to the App's other calls
 // signed with its JWT, the token mints and installation lookups every installation token needs:
 // one appBudgetReserve-th of the X-RateLimit-Limit GitHub answers the sweep's own calls with. A
@@ -195,6 +207,13 @@ func (r *sweepRun) maxDecisions() int {
 	return defaultDecisions
 }
 
+func (r *sweepRun) maxListingPages() int {
+	if r.s.MaxListingPages > 0 {
+		return r.s.MaxListingPages
+	}
+	return defaultListingPages
+}
+
 // halted is the sweep at its cap of redelivery requests, or at the floor of the App's budget its
 // last answer named (appBudgetReserve): it sends GitHub nothing more. The first time the floor
 // halts it, it says so, and holds every sweep of its own until GitHub resets the budget
@@ -245,6 +264,13 @@ func (r *sweepRun) atDecisionCap() bool {
 	return len(r.decided) >= r.maxDecisions()
 }
 
+// atPageCap is a sweep that has read as many pages of GitHub's listing as one sweep may
+// (defaultListingPages). Every page of the sweep counts, its head, its due deliveries' and its
+// backlog's alike, since the cap is on what one sweep asks GitHub for.
+func (r *sweepRun) atPageCap() bool {
+	return r.report.ListingRequests >= r.maxListingPages()
+}
+
 // resume takes up the progress the bucket holds for a sweep whose head is head. It keeps as the
 // backlog the stretches an earlier sweep left unfinished, read as one from the newest one's page
 // down past the end of each (segment.ends): below the oldest bound and, where a stretch names a
@@ -288,7 +314,7 @@ func later(a, b time.Time) time.Time {
 func (r *sweepRun) read(seg segment) (limited bool, err error) {
 	link := seg.from
 	for {
-		if r.halted() || r.atDecisionCap() {
+		if r.halted() || r.atDecisionCap() || r.atPageCap() {
 			r.report.Complete = false
 			return false, nil
 		}
