@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -25,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -74,6 +76,27 @@ func passOwnerAcceptance(t *testing.T, r gateRig, head string) string {
 	return id
 }
 
+func recordProvenGateDaemonRun(t *testing.T, r gateRig, place int, role, head string, now time.Time) {
+	t.Helper()
+	step := workflowstore.StepWrite{
+		ID: uuid.NewString(), Issue: r.issue, Task: new("a"), Place: new(place),
+		Kind: new(workflowstore.StepKindStep), Role: new(role), Generation: new(int64(1)),
+		StartedAt: new(now), PullRequest: &workflowstore.StepPullRequest{Repo: r.repo, Number: 70},
+	}
+	if head != "" {
+		step.Result, step.EndedAt, step.EndCommit = new(workflowstore.ResultPassed), new(now), new(head)
+	}
+	ctx := t.Context()
+	if err := pgx.BeginFunc(ctx, r.served.deps.Store.Pool, func(tx pgx.Tx) error {
+		_, err := workflowstore.PutStep(ctx, tx, step, model.Actor{
+			Kind: "session", ID: daemonSessionOf("GATE"), Proven: true,
+		}, now)
+		return err
+	}); err != nil {
+		t.Fatalf("record proven daemon run on %s: %v", r.issue, err)
+	}
+}
+
 func requireAcceptanceReadiness(t *testing.T, r gateRig, head string, ready bool) {
 	t.Helper()
 	results, got := r.readinessAt(t, head, 70)
@@ -115,10 +138,7 @@ func testAssigneeAcceptanceAtAHead(t *testing.T) {
 				r.head(t, row.number, "b71", accepted, nil)
 			}
 			if row.legion {
-				putStepOK(t, r.handler, r.issue, uuid.NewString(), map[string]any{
-					"actor": daemonSessionOf("GATE"), "task": "a", "step": 1, "kind": "step", "role": "implementer",
-					"generation": 1, "started_at": at(10), "repo": r.repo, "pull_request": 70,
-				})
+				recordProvenGateDaemonRun(t, r, 1, "implementer", "", h.Clock.Now())
 			}
 			if _, err := r.served.deps.Store.Pool.Exec(t.Context(), `update issues set assignee = 'alice' where key = $1`, r.issue); err != nil {
 				t.Fatalf("make alice the assignee of %s: %v", r.issue, err)
@@ -143,13 +163,7 @@ func testAssigneeAcceptanceAtAHead(t *testing.T) {
 		t.Parallel()
 		r, h := newAcceptanceGateRig(t, true)
 		head := h.Origin.SHA("p11")
-		daemon := daemonSessionOf("GATE")
-		id := uuid.NewString()
-		putStepOK(t, r.handler, r.issue, id, map[string]any{
-			"actor": daemon, "task": "a", "step": 3, "kind": "step", "role": "acceptance", "generation": 1,
-			"started_at": at(10), "result": "passed", "ended_at": at(15), "repo": r.repo, "pull_request": 70,
-		})
-		putCommitsOK(t, r.handler, "/api/v1", r.issue, id, map[string]any{"actor": daemon, "end_commit": head})
+		recordProvenGateDaemonRun(t, r, 3, workflowstore.RoleAcceptance, head, h.Clock.Now())
 
 		results, readiness := r.readinessAt(t, head, 70)
 		if !results.AcceptanceRequired || results.AcceptancePassed || readiness.Ready ||
