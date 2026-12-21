@@ -14,10 +14,13 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strconv"
 	"sync"
 	"testing"
 )
+
+var topicPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,32}$`)
 
 type Subscription struct {
 	Endpoint string
@@ -107,6 +110,12 @@ func (s *Service) receive(w http.ResponseWriter, r *http.Request) {
 	case r.Header.Get("Content-Encoding") != "aes128gcm":
 		record.Err = errors.New("want aes128gcm content encoding")
 		status = http.StatusUnsupportedMediaType
+	case r.Header.Get("TTL") == "":
+		record.Err = errors.New("missing TTL")
+		status = http.StatusBadRequest
+	case !validTopics(r.Header.Values("Topic")):
+		record.Err = errors.New("invalid Topic")
+		status = http.StatusBadRequest
 	default:
 		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4096))
 		if err == nil {
@@ -121,6 +130,10 @@ func (s *Service) receive(w http.ResponseWriter, r *http.Request) {
 	s.requests = append(s.requests, record)
 	s.mu.Unlock()
 	w.WriteHeader(status)
+}
+
+func validTopics(values []string) bool {
+	return len(values) == 0 || len(values) == 1 && topicPattern.MatchString(values[0])
 }
 
 // The receiver derives the keys from the wire header and its own private key,

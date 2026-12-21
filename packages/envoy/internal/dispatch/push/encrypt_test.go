@@ -2,10 +2,12 @@ package push_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -227,5 +229,124 @@ func TestSendDoesNotFollowRedirect(t *testing.T) {
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusCreated || redirected.Load() != 1 {
 		t.Fatalf("original client no longer follows redirects: %d, redirected = %d", response.StatusCode, redirected.Load())
+	}
+}
+
+func TestFakePushServiceChecksDeliveryHeaders(t *testing.T) {
+	t.Parallel()
+	service := webpushtest.New(t)
+	sub := service.Subscribe(t)
+	body, err := webpush.Encrypt([]byte("An ask is waiting"), sub.P256dh, sub.Auth, rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		name, topic string
+		ttl         bool
+		status      int
+	}{
+		{"valid", strings.Repeat("A", 30) + "_-", true, http.StatusCreated},
+		{"33 characters", strings.Repeat("A", 33), true, http.StatusBadRequest},
+		{"not base64url", "ask+42", true, http.StatusBadRequest},
+		{"empty topic", "", true, http.StatusBadRequest},
+		{"missing TTL", "ask-42", false, http.StatusBadRequest},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			before := len(service.Requests())
+			request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, sub.Endpoint, bytes.NewReader(body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			request.Header.Set("Content-Encoding", "aes128gcm")
+			request.Header.Set("Topic", row.topic)
+			if row.ttl {
+				request.Header.Set("TTL", "86400")
+			}
+			response, err := service.Client().Do(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer response.Body.Close()
+			requests := service.Requests()
+			if len(requests) != before+1 {
+				t.Fatalf("got %d recorded pushes; want one new request after %d", len(requests), before)
+			}
+			got := requests[len(requests)-1]
+			if response.StatusCode != row.status || (got.Err != nil) != (row.status == http.StatusBadRequest) {
+				t.Errorf("push service returned %d and recorded %v; want status %d and an error only for refusal", response.StatusCode, got.Err, row.status)
+			}
+		})
+	}
+}
+
+func TestSendRefusesInvalidTopicBeforePosting(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusCreated)
+	}))
+	t.Cleanup(server.Close)
+	for name, topic := range map[string]string{
+		"empty": "", "33 characters": strings.Repeat("A", 33), "not base64url": "ask+42",
+	} {
+		t.Run(name, func(t *testing.T) {
+			before := calls.Load()
+			status, err := webpush.Send(t.Context(), server.Client(), server.URL, nil, "", topic)
+			if status != 0 || err == nil || calls.Load() != before {
+				t.Fatalf("send = %d, %v, with %d requests; want a local refusal without a request", status, err, calls.Load()-before)
+			}
+		})
+	}
+}
+
+func TestSendOmitsEndpointCredentialsFromErrors(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(server.Close)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	status, err := webpush.Send(ctx, server.Client(), server.URL+"/push/secret-token?x=y", nil, "", "ask-42")
+	if status != 0 || !errors.Is(err, context.Canceled) {
+		t.Fatalf("send = %d, %v; want a cancelled request", status, err)
+	}
+	if text := err.Error(); strings.Contains(text, "secret-token") || strings.Contains(text, "x=y") {
+		t.Fatal("send error contains endpoint credentials")
+	}
+}
+
+type pushResponseBody struct {
+	*strings.Reader
+	closed bool
+}
+
+func (b *pushResponseBody) Close() error {
+	b.closed = true
+	return nil
+}
+
+type pushRoundTripper func(*http.Request) (*http.Response, error)
+
+func (f pushRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+func TestSendDrainsAtMost4KiBOfResponse(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name            string
+		size, remaining int
+	}{
+		{"small", 8, 0},
+		{"large", 5000, 904},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			body := &pushResponseBody{Reader: strings.NewReader(strings.Repeat("x", row.size))}
+			client := &http.Client{Transport: pushRoundTripper(func(*http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: http.StatusCreated, Body: body, ContentLength: int64(row.size)}, nil
+			})}
+			status, err := webpush.Send(t.Context(), client, "https://push.example.com/push", nil, "", "ask-42")
+			if status != http.StatusCreated || err != nil || !body.closed || body.Len() != row.remaining {
+				t.Fatalf("send = %d, %v; closed = %t, bytes unread = %d; want 201, closed, %d unread", status, err, body.closed, body.Len(), row.remaining)
+			}
+		})
 	}
 }
