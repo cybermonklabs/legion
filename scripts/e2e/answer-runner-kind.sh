@@ -1027,6 +1027,23 @@ if [[ $control == [02] ]]; then
 fi
 
 begin oom-preconditions
+if [ "$control" = 0 ]; then
+  # Read outbox inserts independently of the processed event the state endpoint lists.
+  # Keep a copy even if the controller drains the row before the daemon restarts.
+  pg_exec -d legion <<'SQL'
+CREATE TABLE runner_exit_notice_witness (outbox_id bigint NOT NULL, payload jsonb NOT NULL);
+CREATE FUNCTION record_runner_exit_notice() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.payload->>'kind' = 'agent-question' AND NEW.payload->>'reason' = 'runner_exit_unknown' THEN
+    INSERT INTO runner_exit_notice_witness VALUES (NEW.id, NEW.payload);
+  END IF;
+  RETURN NULL;
+END;
+$$;
+CREATE TRIGGER witness_runner_exit_notice AFTER INSERT ON outbox
+  FOR EACH ROW EXECUTE FUNCTION record_runner_exit_notice();
+SQL
+fi
 ask_batch oom 4
 await 90 'four model requests held for the memory overrun' four_in_flight oom
 register_asker
@@ -1205,6 +1222,12 @@ await 60 'the fenced question to pass on without a model request' \
   inspect_controller blocked 1 "$evidence/fenced-new-question.json" runner_exit_unknown
 inspect_controller oom 4 "$evidence/fenced-original-questions.json" runner_exit_unknown ||
   fail 'daemon restart or a new question duplicated or lost an original controller pass'
+pg_exec -d legion -At -v "ref=envoy:${events[A27-oom-1]}" -v "token=$uncertain_token" <<'SQL' >"$evidence/fenced-original-outbox-count.txt"
+SELECT count(*) FROM runner_exit_notice_witness
+WHERE payload #>> '{question,ref}' = :'ref' AND payload #>> '{question,claim}' = :'token';
+SQL
+[[ $(<"$evidence/fenced-original-outbox-count.txt") == 1 ]] ||
+  fail "the original question did not produce exactly one controller notice for $uncertain_token"
 request "$model/calls" | jq -e 'has("A27-blocked-1") | not' >/dev/null ||
   fail "a new answer reached the uncertain conversation $uncertain_session"
 

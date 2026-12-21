@@ -374,6 +374,8 @@ func (c *Client) end(ctx context.Context, relay, canceled bool) {
 	grace := c.grace
 	select {
 	case <-c.exited:
+		_ = c.stdin.Close()
+		return
 	default:
 		select {
 		case <-c.ready:
