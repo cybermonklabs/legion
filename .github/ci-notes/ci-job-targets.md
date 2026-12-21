@@ -2,23 +2,26 @@
 
 The `targets` job of `.github/workflows/ci.yaml` validates the route, selects tests from the Bazel graph and uploads `ci-targets` for the test legs, `build` and the verdict.
 It does not choose jobs through outputs: each job reads the event and dispatch inputs directly in its `if:`.
-A refusal fails `targets`, so jobs that need it cannot start and `ci-ok` fails.
+A refusal fails `targets`, so jobs that need it cannot start and the run fails.
 The validator exposes its already-written route as a step output for `targets`' own graph-check condition; no job admission condition reads it.
 
 ## What a run tests, and where
 
 What a run tests, and where, is the Bazel graph's. `targets` validates the run's route (`.github/scripts/ci-route.sh`), finds the commit the change is measured against, the tests the change reaches and each test's machine class, and splits each class across the legs of its test job (`.github/scripts/ci-targets/targets.py`), which writes each job's leg numbers: as many as its selection needs, at least one, so each test job builds its matrix from that output.
 Each leg runs `bazel test` over its part (`.github/scripts/ci-leg.sh`), and ci-ok is the verdict over every job.
-Every job's `if:` reads the event (the event, the ref, the actor and the dispatch's inputs), and on a pull request `build` and the test jobs also read the gate's decision; no condition reads the selection, and `ci-route.test.sh` holds those conditions to the routes `ci-route.sh` admits.
+Every job's `if:` reads the event (the event, the ref, the actors and the dispatch's inputs), and on a pull request `build` and the test jobs also read the gate's decision; no condition reads the selection, and `ci-route.test.sh` holds those conditions to the routes `ci-route.sh` admits.
 ALL stands for the condition below, which each job writes out in full: every run but a dispatch that names a job or a release.
 The test jobs write it after `!cancelled() && needs.targets.result == 'success' && (github.event_name != 'pull_request' || needs.gate.outputs.decision == 'check') &&`, so on a pull request they start only where [the gate](#the-pull-request-gate) decided `check`.
 
 ```
 github.event_name != 'workflow_dispatch'
 || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '')
-|| (startsWith(github.ref, 'refs/heads/force-march/')
-    && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]'))
+|| (startsWith(github.ref, 'refs/heads/force-march/') && inputs.job == '' && inputs.two-builds-previous == ''
+    && (github.actor == 'sjawhar' || github.actor == 'sjawhar-agent[bot]'))
 ```
+
+Each test job's train term also needs `github.triggering_actor`, who started the attempt, to be one of the two ([routes and events](#routes-and-events)).
+The train names no job and no release, so `inputs.job == ''` and `inputs.two-builds-previous == ''` keep an owner's named dispatch or release comparison of a ref that spells `force-march/` in another case, which `ci-route.sh` routes as named or release, from taking the train term that GitHub's `startsWith` grants it without regard to case.
 
 The graph checks run exactly once per admitted route: last in `test-arm64` leg 1 wherever that job runs; otherwise in `targets`, on release and named non-arm64 routes ([the graph checks](#the-graph-checks)).
 The latter placement reads the validator's route step output, not another event selector, and changes no population.
@@ -60,6 +63,9 @@ The daily schedule tests main's tip, including tests no recent change reached, a
 A schedule uses `ci-schedule-<run id>` as its concurrency group so it cannot replace a pending bypass dispatch at the same commit.
 
 An off-main dispatch must name a work job or `two-builds-previous`, unless it is an authorized train.
+The train is a dispatch of a `force-march/` ref whose actor, `github.actor`, which a re-run keeps, is `sjawhar` or `sjawhar-agent[bot]`; a dispatch there by any other actor is a manual run like any other branch's, and so are its re-runs.
+Either of the two may start an attempt of the train, and ci-route.sh refuses one that another actor started, naming that actor.
+A re-run of failed jobs runs no `targets`, so ci-route.sh cannot refuse such an attempt: each test job's own `if:` skips it, and ci-ok fails it ([the verdict](#the-selection-and-the-verdict)).
 The merge bot's CI is ci.yaml's push trigger, which names its branches `automation/merge-bot/**` alone: each staging's `automation/merge-bot/<UUIDv7>/<n>`.
 ci-route.sh routes such a push as `group` and refuses a push of any other branch; the bot binds the push run on its own branch, so it starts and cancels no run.
 The run follows the group route's rules, but for a re-run: `private-names` runs on its first attempt alone, ci-ok refuses its re-run attempts (the bot reads attempt 1 alone), its legs check the merged registry range, pr-title does not run, and its concurrency group is its own, never cancelled.
@@ -401,6 +407,7 @@ Over the day above, 89 cancelled runs ran such a `ci-ok`, 101 billed minutes (ea
 The count is every first-attempt `ci-ok` of a cancelled ci.yaml run that started and ended neither `skipped` nor `cancelled`: `ci-ok` needs every other job, so in a run that ended `cancelled` such a `ci-ok` can only have started after the cancel, since one that started before it is cancelled with the run.
 A skipped work job is accepted only with successful `targets`, so the skip came from its event condition rather than a failed selection.
 Its first step fails it on any attempt but the first of the merge bot's staging push, whose attempt 1 alone the bot reads.
+Its second step fails an attempt of the train that another actor started, naming that actor: without it, the judge would pass the test jobs that attempt skipped.
 Before it judges, a run whose group the queue no longer holds gets no verdict: ci-ok force-cancels the run, so its check run concludes cancelled ([the withheld verdict](group-held.md#the-withheld-verdict)).
 
 Before judging job results, ci-ok downloads `ci-targets` and the `bazel-bep-test-browser-<leg>` artifacts on every run but a pull request's whose gate did not decide `check`, which ran no browser leg.
