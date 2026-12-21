@@ -3,7 +3,7 @@ package api
 // 20261220172023 sha256-defect-heads: `POST /legion/v1/defects/report` takes the head of a pull
 // request in a SHA-256 repository, a whole commit id of 64 lowercase hex digits as GitHub names
 // it, beside a SHA-1 repository's 40 (commitid.Valid), and records it as it records a 40-digit
-// one (migration `20261221030308_defect_head_sha256`, which is no part of this number, widens the
+// one (migration `20261221053340_defect_head_sha256`, which is no part of this number, widens the
 // defects table's check to match); any other length and upper case are still `400
 // DEFECT_HEAD_REQUIRED`. pi-shared's report_defect sends a 64-digit head from this entry on, and
 // refuses it below, where the daemon would answer that 400. Why: Legion records the pull requests

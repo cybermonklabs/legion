@@ -8,7 +8,7 @@ import (
 
 // defectHeadSHA256Version is the version of the migration this file tests, which widens the check
 // 20261201223437_done_by_checks writes on defects (defects_check) to a head of 40 or 64 digits.
-const defectHeadSHA256Version = 20261221030308
+const defectHeadSHA256Version = 20261221053340
 
 // defectsCheck is the definition Postgres holds for defects_check.
 func defectsCheck(t *testing.T, store *Store) string {
@@ -23,7 +23,7 @@ func defectsCheck(t *testing.T, store *Store) string {
 
 // A rollback past 20261201223437 runs the way back of every migration above it, this one's
 // included, and then that migration's block B, which drops defects. The roll forward makes defects
-// again with 20261201223437's check, a head of 40 digits alone, so it must apply 20261221030308
+// again with 20261201223437's check, a head of 40 digits alone, so it must apply 20261221053340
 // again: its way back deletes the row schema_version records for it and narrows the check back to
 // 40, which the block B below then drops with the table. After the roll forward the migration is
 // recorded once and defects takes a defect at a 64-digit head.
@@ -56,7 +56,7 @@ func TestTheDefectHeadCheckComesBackAfterARollbackPastTheDefectsTable(t *testing
 		t.Fatalf("after the roll forward %d is recorded %d times, want 1", defectHeadSHA256Version, got)
 	}
 	if check := defectsCheck(t, store); !strings.Contains(check, "{64}") {
-		t.Fatalf("defects_check after the rollback and roll forward = %s, want the 40-or-64 head of 20261221030308", check)
+		t.Fatalf("defects_check after the rollback and roll forward = %s, want the 40-or-64 head of 20261221053340", check)
 	}
 }
 
