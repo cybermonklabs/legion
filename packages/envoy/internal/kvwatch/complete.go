@@ -8,6 +8,7 @@ package kvwatch
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -42,9 +43,10 @@ func (w *Watcher) tellScanEnded(generation uint64, read Read) {
 // its keys the bucket holds from the stream's leader (settleFor); when the consumer has not yet
 // delivered that record, completeRead arms the scan's idle wait on idle and returns its sequence,
 // and consume completes the read once its consumer delivers a record at or past it
-// (finishWaitedRead), or reads the bucket again when the consumer delivers nothing for the idle
-// timeout. Otherwise it completes the read now and returns 0. A read of that record that fails, as
-// it does while the stream has no leader, completes nothing and is read again.
+// (finishWaitedRead), or ends it when the consumer delivers nothing for the idle timeout
+// (expireWait). Otherwise it completes the read now and returns 0. A read of that record that
+// fails, as it does while the stream has no leader, completes nothing, counts toward ReadErr and is
+// read again (readIncomplete).
 func (w *Watcher) completeRead(generation uint64, read Read, idle chan<- struct{}) uint64 {
 	switch check, state := w.streamBeforeCompletion(generation); check {
 	case streamReplaced, streamUnread:
@@ -60,12 +62,13 @@ func (w *Watcher) completeRead(generation uint64, read Read, idle chan<- struct{
 		if err != nil {
 			w.logger().Warn(w.name+" could not read the newest record of its keys once its scan ended; its cache is read again",
 				slog.String("bucket", w.bucket), slog.String("error", err.Error()))
-			w.readAgainLater(generation, newestUnreadCause)
+			w.readIncomplete(generation, newestUnreadCause, err)
 			return 0
 		}
 		w.mu.Lock()
 		if w.completes(generation) && settle > w.applied {
 			w.armIdle(w.scanIdle, idle)
+			w.waitSince = w.now()
 			w.mu.Unlock()
 			return settle
 		}
@@ -78,12 +81,52 @@ func (w *Watcher) completeRead(generation uint64, read Read, idle chan<- struct{
 // finishWaitedRead completes generation's read once its consumer has delivered the record the
 // read waited for (completeRead's settle), after reading the bucket's stream again as completeRead
 // does before it waits (streamBeforeCompletion): the bucket can have been deleted or created again
-// while the read waited.
+// while the read waited. The read's wait ends either way.
 func (w *Watcher) finishWaitedRead(generation uint64, read Read) {
 	if check, _ := w.streamBeforeCompletion(generation); check == streamReplaced || check == streamUnread {
+		w.endWait(generation)
 		return
 	}
 	w.finishRead(generation, read)
+}
+
+// expireWait ends generation's wait for its newest record (completeRead's settle), whose consumer
+// delivered nothing for the idle timeout, without completing the read. A read that may no longer
+// complete (completes), as after a disconnect, ends through finishRead, which refuses it, counts
+// for nothing and arms no re-read: the reconnect's Rewatch reads the bucket again. Otherwise the
+// bucket's stream is read first, in completeRead's order (confirmStream): a consumer left on a
+// bucket deleted, or deleted and created again, never delivers the record, so the read counts for
+// nothing and is left to what that read did, the re-read of a recreated bucket it arms, or for a
+// deleted one the stream probe's once the bucket is created again. Any other finding counts the
+// read toward ReadErr and reads the bucket again (readIncomplete), a stream read that failed under
+// its own cause.
+func (w *Watcher) expireWait(generation uint64, read Read, settle uint64) {
+	w.mu.RLock()
+	completes := w.completes(generation)
+	w.mu.RUnlock()
+	if !completes {
+		w.finishRead(generation, read)
+		return
+	}
+	cause := unsettledCause
+	switch check, _ := w.confirmStream(generation); check {
+	case streamReplaced:
+		w.endWait(generation)
+		return
+	case streamUnread:
+		cause = unconfirmedCause
+	}
+	w.readIncomplete(generation, cause, fmt.Errorf("its consumer delivered no record at or past sequence %d, the newest of its keys when its scan ended, within %s",
+		settle, w.scanIdle))
+}
+
+// endWait ends generation's wait for its newest record (waitSince) while generation is current.
+func (w *Watcher) endWait(generation uint64) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if generation == w.generation {
+		w.waitSince = time.Time{}
+	}
 }
 
 // streamBeforeCompletion reads the bucket's stream before generation's read completes, while the
@@ -144,8 +187,8 @@ func (w *Watcher) settleFor() (uint64, error) {
 // recreate found, or a disconnect, between the sweep and the state write skips the write: the read
 // did deliver every record of the stream it read, so its sweep stands, and the copy stays not
 // following until the next read. A read that completes arms the generation's scheduled read
-// (WithScheduledRead), so its wait counts from this completion, and starts the re-read backoff
-// again (WithRereadBackoff).
+// (WithScheduledRead), so its wait counts from this completion, starts the re-read backoff again
+// (WithRereadBackoff) and ends ReadErr's run. The read's wait ends whether or not it completes.
 func (w *Watcher) finishRead(generation uint64, read Read) {
 	w.applyMu.Lock()
 	defer w.applyMu.Unlock()
@@ -153,6 +196,7 @@ func (w *Watcher) finishRead(generation uint64, read Read) {
 	completes := w.completes(generation)
 	if generation == w.generation {
 		w.clearIdleArm()
+		w.waitSince = time.Time{}
 	}
 	// The read stays under way across CompleteRead: that call is the cache's own work, it is made
 	// with mu released, and a reader asking in between would otherwise find a copy that neither
@@ -179,6 +223,7 @@ func (w *Watcher) finishRead(generation uint64, read Read) {
 		w.staleSince = time.Time{}
 		w.advanceApplied(read.Epoch, read.LastSeq)
 		w.rereads = 0
+		w.incompleteSince, w.incompleteRuns, w.incompleteErr = time.Time{}, 0, nil
 		w.armScheduledRead(generation)
 		// The copy can be served now, so a caller waiting for one (WaitComplete) is released.
 		w.wakeComplete()

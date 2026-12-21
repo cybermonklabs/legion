@@ -1508,6 +1508,12 @@ func (s *Store) WatchErr() error {
 	return s.watcher.Err()
 }
 
+// ReadErr is the cache watcher's reads that have not completed for its stale bound, or nil
+// (kvwatch.Watcher.ReadErr).
+func (s *Store) ReadErr() error {
+	return s.watcher.ReadErr()
+}
+
 // NeedsRead reports whether the copy does not follow its bucket with no read under way to make it,
 // which only a Rewatch repairs (kvwatch.Watcher.NeedsRead).
 func (s *Store) NeedsRead() bool {
