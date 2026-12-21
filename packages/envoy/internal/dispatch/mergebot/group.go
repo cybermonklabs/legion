@@ -120,7 +120,7 @@ func Build(in Input) Group {
 			left(number, LeftOut{Reason: LeftOutStackNotProven})
 			return false
 		}
-		readiness := Ready(pr, admission, in.Results[number], in.Snapshot.RequiredChecks, in.Snapshot.DefaultBranch, in.Snapshot.ApprovalCheck)
+		readiness := Ready(pr, admission, in.Results[number], in.Snapshot.RequiredChecks, in.Snapshot.Rules.CheckApps, in.Snapshot.DefaultBranch, in.Snapshot.ApprovalCheck)
 		if !readiness.Ready {
 			out := LeftOut{Reason: readiness.Reason, Check: readiness.Check, Fact: readiness.Fact}
 			if out.Reason == LeftOutWaitsForLayer {
