@@ -10,8 +10,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -98,6 +100,55 @@ func TestAStreamMessageGetThroughTheProxyGetsTheAnswerTheTestChose(t *testing.T)
 	cancel()
 	if err := testwait.Receive(t, "the get whose answer the proxy dropped to end with its context", asked); !errors.Is(err, context.Canceled) {
 		t.Fatalf("the get whose answer the proxy dropped: %v, want it unanswered until its context ends", err)
+	}
+}
+
+// A pull of one delivery whose answer LoseAnswers drops gets nothing. The consumer sends the
+// stream's message to the pull's reply subject: on the wire it names the subject the stream stored
+// it on and reaches the reply subject by the sid of the client's subscription of it, and the proxy
+// drops it there. The consumer, which takes no acknowledgement, counts the message delivered, and
+// the client's next pull, past the count, gets the stream's next message.
+func TestLoseAnswersDropsTheDeliveryThatAnswersAPull(t *testing.T) {
+	uri := URL(t)
+	proxy := StartProxy(t, uri)
+	const stream, durable = "PROXY_ANSWERS_PULL", "pulled"
+	writer := legacyJetStream(t, Connect(t, uri))
+	if _, err := writer.AddStream(&natsgo.StreamConfig{Name: stream, Subjects: []string{"proxy.answers.pull.>"}}); err != nil {
+		t.Fatalf("create stream %s: %v", stream, err)
+	}
+	if _, err := writer.AddConsumer(stream, &natsgo.ConsumerConfig{Durable: durable, AckPolicy: natsgo.AckNonePolicy}); err != nil {
+		t.Fatalf("create the durable %s: %v", durable, err)
+	}
+	store(t, writer, "proxy.answers.pull.a", "lost", 1)
+	store(t, writer, "proxy.answers.pull.b", "next", 2)
+
+	js, err := jetstream.New(connectThroughProxy(t, proxy))
+	if err != nil {
+		t.Fatalf("open JetStream through the proxy: %v", err)
+	}
+	pulled, err := js.Consumer(Context(t), stream, durable)
+	if err != nil {
+		t.Fatalf("open the durable %s through the proxy: %v", durable, err)
+	}
+	lost := proxy.LoseAnswers("$JS.API.CONSUMER.MSG.NEXT."+stream+"."+durable, `"batch":1`, 1, 0)
+	if msg, err := pulled.Next(jetstream.FetchMaxWait(time.Second)); err == nil {
+		t.Fatalf("the pull whose answer the proxy drops got %q; want no message", msg.Data())
+	} else if !errors.Is(err, natsgo.ErrTimeout) {
+		t.Fatalf("the pull whose answer the proxy drops ended with %v; want it to expire with no message", err)
+	}
+	testwait.Receive(t, "the proxy to drop the delivery that answers the pull", lost.Lost())
+	if consumer, err := writer.ConsumerInfo(stream, durable); err != nil || consumer.Delivered.Stream != 1 {
+		t.Fatalf("the durable after the dropped delivery: %+v, %v; want it to count the message at 1 delivered", consumer, err)
+	}
+	msg, err := pulled.Next(jetstream.FetchMaxWait(time.Second))
+	if err != nil {
+		t.Fatalf("the pull past the count: %v, want the message at 2", err)
+	}
+	if meta, err := msg.Metadata(); err != nil || meta.Sequence.Stream != 2 || string(msg.Data()) != "next" {
+		t.Fatalf("the pull past the count got %q at %+v (%v), want %q at 2", msg.Data(), meta, err, "next")
+	}
+	if requests := lost.Requests(); requests != 2 {
+		t.Fatalf("the loss matched %d pulls, want 2", requests)
 	}
 }
 

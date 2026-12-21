@@ -18,6 +18,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/internal/fanout/scan"
@@ -299,6 +300,205 @@ func TestEachAbsenceCheckWaitsForThePresenceTheLeaderHeldWhenItBegan(t *testing.
 	}
 }
 
+// The reader durables take no acknowledgement, so a delivery lost on its way to the reader, as one
+// the server sends while the reader's pull expires is, counts as delivered and comes no more. Each
+// row below loses the delivery that answers one pull of one delivery, with nothing written to the
+// bucket after it, and requires the reader to take that write again within its recovery
+// (withinRecovery).
+
+// losePull drops the server's answer to the next pull of one delivery of partition 0's reader
+// durable on bucket that crosses proxy, as a network that loses that one reply does, and goes on
+// counting the reader's pulls of one delivery (LostAnswers.Requests).
+func losePull(proxy *testnats.Proxy, bucket string) *testnats.LostAnswers {
+	return proxy.LoseAnswers("$JS.API.CONSUMER.MSG.NEXT.KV_"+bucket+"."+scan.ReaderDurable(bucket, 0), `"batch":1`, 1, 0)
+}
+
+// loseWrite stores a write through write once the reader's next pull of one delivery of bucket has
+// crossed proxy, within that pull's wait, so the answer dropped is the write's delivery
+// (requireLost), and returns the write's sequence and the loss.
+func (w *world) loseWrite(t *testing.T, proxy *testnats.Proxy, bucket string, write func() uint64) (uint64, *testnats.LostAnswers) {
+	t.Helper()
+	lost := losePull(proxy, bucket)
+	testwait.Until(t, "the reader's next pull of one delivery", func() (int, bool) {
+		n := lost.Requests()
+		return n, n > 0
+	})
+	seq := write()
+	w.requireLost(t, lost, bucket, seq)
+	return seq, lost
+}
+
+// requireLost waits until lost has dropped its answer, and fails the test unless partition 0's
+// reader durable on bucket has delivered seq by then: the answer dropped was that delivery, not the
+// end of a pull that expired with none.
+func (w *world) requireLost(t *testing.T, lost *testnats.LostAnswers, bucket string, seq uint64) {
+	t.Helper()
+	testwait.Receive(t, "the dropped answer to the reader's pull", lost.Lost())
+	if got := fanouttest.ReaderDelivered(t, w.ops, bucket, 0); got < seq {
+		t.Fatalf("the reader durable of %s has delivered through %d, below the write at %d: the answer dropped was the end of a pull that expired with no delivery", bucket, got, seq)
+	}
+}
+
+// recoveryPulls is the most pulls of one delivery a reader sends from a moment it stands below a
+// last sequence its bucket's leader answered to the first it sends after it takes that sequence
+// again: the pull under way, one that expires with no delivery, the pull after its reset, which
+// takes the delivery, and the one it sends at once after the batch that follows.
+const recoveryPulls = 4
+
+// withinRecovery waits until done reports true, and fails the test, naming what, where lost counts
+// more than recoveryPulls further pulls of the reader first.
+func withinRecovery(t *testing.T, what string, lost *testnats.LostAnswers, done func() bool) {
+	t.Helper()
+	from := lost.Requests()
+	var pulls int
+	testwait.Until(t, what+", or the reader's pulls past its recovery", func() (int, bool) {
+		pulls = lost.Requests() - from
+		return pulls, done() || pulls > recoveryPulls
+	})
+	if !done() {
+		t.Fatalf("%s: none after %d more pulls of one delivery, so the reader stays below the last sequence its bucket's leader answered and its durable never sends the lost delivery again", what, pulls)
+	}
+}
+
+// The owner's first check of absence ends on a core whose session's context its former owner left
+// a minute short of the absence limit. Then the session returns: the delivery of its newest
+// presence, the answer to the reader's pull of one delivery, is lost on the way, and nothing is
+// written to envoy_presence after it. The owner's second check, two minutes later on its clock,
+// reads that presence as envoy_presence's last sequence at the leader and waits for it; the reader,
+// below that sequence for a whole pull with no delivery, resets its durable past the last presence
+// it took and reads the presence again, so the check ends within the reader's recovery and owes no
+// retirement.
+func TestAnAbsenceCheckEndsPastAPresenceWhoseDeliveryWasLost(t *testing.T) {
+	w := startWorld(t)
+	const partitions = 2
+	sid := sessionOf(t, "ses_returned", 0, partitions)
+	w.putPresence(t, sessionOf(t, "ses_other", 1, partitions), "instance-b")
+	owner, _, proxy := w.acquire(t, 0, config(0, holderA))
+	reader, err := owner.ReadPresence(testnats.Context(t), partitions, scan.ReaderDurable(native.PresenceBucket, 0), store.ReaderPosition{})
+	if err != nil {
+		t.Fatalf("the owner's presence reader: %v", err)
+	}
+	t.Cleanup(reader.Stop)
+	core := nearLimit(t, sid, partitions)
+	now := time.Now()
+	if writes, err := reader.CheckAbsence(testnats.Context(t), core, now); err != nil || len(writes) > 0 {
+		t.Fatalf("the first absence check answers %v, %v; want nothing before the clock has counted", writes, err)
+	}
+
+	newest, lost := w.loseWrite(t, proxy, native.PresenceBucket, func() uint64 { return w.putPresence(t, sid, "instance-a") })
+	reader.Apply(core)
+	if got := reader.Applied(); got.Seq >= newest {
+		t.Fatalf("the reader took envoy_presence through %d, past the presence at %d whose delivery was lost", got.Seq, newest)
+	}
+	checks := make(chan checked, 1)
+	go func() {
+		writes, err := reader.CheckAbsence(testnats.Context(t), core, now.Add(2*time.Minute))
+		checks <- checked{writes, err}
+	}()
+	withinRecovery(t, "the second absence check's answer", lost, func() bool { return len(checks) > 0 })
+	got := <-checks
+	if got.err != nil {
+		t.Fatalf("the second absence check: %v", got.err)
+	}
+	for _, write := range got.writes {
+		t.Errorf("the second absence check owes a %s of %s/%s naming revision %d: it weighed absence before the session's newest presence, whose delivery was lost", write.Kind, write.Session, write.Context, write.Revision)
+	}
+	if _, ok := core.State().Presence[sid]; !ok {
+		t.Errorf("the core holds no presence of %s, whose newest presence the leader held", sid)
+	}
+}
+
+// A former owner reads envoy_presence to its tail and crashes, and a returned session then writes
+// its newest presence. The successor takes the partition over and resets the presence durable to
+// the sequence after the former owner's position, and the delivery of that presence, the answer to
+// the successor's first pull, is lost on the way, with nothing written after it. The successor's
+// first two checks of absence, two minutes apart on a clock the former owner left a minute short of
+// the absence limit, end within the reader's recovery: the reader, below the last sequence the
+// first check read at the leader for a whole pull with no delivery, resets its durable and reads
+// the presence again, and neither check owes the session's retirement.
+func TestATakeoversAbsenceChecksEndPastAPresenceWhoseDeliveryItsFirstPullLost(t *testing.T) {
+	w := startWorld(t)
+	const partitions = 2
+	sid := sessionOf(t, "ses_returned", 0, partitions)
+	w.putPresence(t, sessionOf(t, "ses_other", 1, partitions), "instance-b")
+	durable := scan.ReaderDurable(native.PresenceBucket, 0)
+	a, _, aProxy := w.acquire(t, 0, config(0, holderA))
+	former, err := a.ReadPresence(testnats.Context(t), partitions, durable, store.ReaderPosition{})
+	if err != nil {
+		t.Fatalf("the former owner's presence reader: %v", err)
+	}
+	if _, err := former.CheckAbsence(testnats.Context(t), nearLimit(t, sid, partitions), time.Now()); err != nil {
+		t.Fatalf("the former owner's absence check: %v", err)
+	}
+	recorded := former.Applied()
+	aProxy.Cut()
+	former.Stop()
+	newest := w.putPresence(t, sid, "instance-a")
+
+	b, _, bProxy := w.acquire(t, 1, config(0, holderB))
+	lost := losePull(bProxy, native.PresenceBucket)
+	successor, err := b.ReadPresence(testnats.Context(t), partitions, durable, recorded)
+	if err != nil {
+		t.Fatalf("the successor's presence reader from %+v: %v", recorded, err)
+	}
+	t.Cleanup(successor.Stop)
+	w.requireLost(t, lost, native.PresenceBucket, newest)
+	core := nearLimit(t, sid, partitions)
+	successor.Apply(core)
+	if got := successor.Applied(); got.Seq >= newest {
+		t.Fatalf("the successor took envoy_presence through %d, past the presence at %d whose delivery was lost", got.Seq, newest)
+	}
+	checks := checkTwice(t, successor, core)
+	withinRecovery(t, "the successor's first absence check's answer", lost, func() bool { return len(checks) > 0 })
+	requireNoRetirement(t, checks)
+	if _, ok := core.State().Presence[sid]; !ok {
+		t.Errorf("the core holds no presence of %s, whose newest presence the leader held", sid)
+	}
+}
+
+// handledAt is a change of a native position to a handled one of the source at seq of
+// ENVOY_NOTIFICATIONS of identity notifications, raising read_seq and mailbox_seq to seq.
+func handledAt(notifications string, seq uint64) func(*native.NativePosition) {
+	return func(p *native.NativePosition) {
+		p.Outcome, p.ReadSeq, p.MailboxSeq, p.SourceStreamID, p.SourceSeq = native.OutcomeHandled, seq, seq, notifications, seq
+	}
+}
+
+// A running positions reader's pull of one delivery, answered by a handled write, loses that
+// delivery on the way, and nothing is written to envoy_session_positions after it. Within a minute
+// of the owner's clock the reader reads its bucket's stream again at the leader (store's
+// bucketCheckEvery), and, below the last sequence that read answers for a whole pull with no
+// delivery, resets its durable and counts the write's receipt once, within its recovery.
+func TestARunningPositionsReaderCountsAWriteWhoseDeliveryWasLostWithinAMinute(t *testing.T) {
+	w := startWorld(t)
+	const partitions = 2
+	sid := sessionOf(t, "ses_positions", 0, partitions)
+	notifications := w.streamID(t, bus.Stream)
+	fake := clocktest.New(time.Now())
+	cfg := config(0, holderA)
+	cfg.Clock = fake
+	owner, _, proxy := w.acquire(t, 0, cfg)
+	reader, err := owner.ReadPositions(testnats.Context(t), partitions, scan.ReaderDurable(native.PositionsBucket, 0), store.ReaderPosition{})
+	if err != nil {
+		t.Fatalf("the owner's positions reader: %v", err)
+	}
+	t.Cleanup(reader.Stop)
+	context := w.positionWriter(t, sid, ctxN(1))
+	written, lost := w.loseWrite(t, proxy, native.PositionsBucket, func() uint64 { return context.write(t, handledAt(notifications, 1)) })
+	if got := reader.Position(); got.Seq >= written {
+		t.Fatalf("the reader took envoy_session_positions through %d, past the write at %d whose delivery was lost", got.Seq, written)
+	}
+
+	fake.Advance(time.Minute)
+	withinRecovery(t, "the receipt of the write whose delivery was lost", lost, func() bool { return reader.Receipts() > 0 })
+	if got := reader.Position().Seq; got != written {
+		t.Errorf("the reader stands at %d, want %d, at the write whose delivery was lost", got, written)
+	}
+	if got := reader.Receipts(); got != 1 {
+		t.Errorf("the reader counted %d receipts, want 1, of the write whose delivery was lost", got)
+	}
+}
+
 // steadyWrites is how many presence writes, one each 20 ms, an absence check must end within.
 const steadyWrites = 1000
 
@@ -390,17 +590,19 @@ func (w *world) positionWriter(t *testing.T, sid, ctx string) *positionWriter {
 	}}
 }
 
-// write stores the position change makes of the last one.
-func (p *positionWriter) write(t *testing.T, change func(*native.NativePosition)) {
+// write stores the position change makes of the last one, and returns its revision.
+func (p *positionWriter) write(t *testing.T, change func(*native.NativePosition)) uint64 {
 	t.Helper()
 	change(&p.position)
 	raw, err := native.EncodeNativePosition(p.position)
 	if err != nil {
 		t.Fatalf("encode the position %+v: %v", p.position, err)
 	}
-	if _, err := p.kv.Put(testnats.Context(t), p.key, raw); err != nil {
+	revision, err := p.kv.Put(testnats.Context(t), p.key, raw)
+	if err != nil {
 		t.Fatalf("store the position of %s: %v", p.key, err)
 	}
+	return revision
 }
 
 // The receipt series counts a receipt for each write whose outcome is handled and that raises

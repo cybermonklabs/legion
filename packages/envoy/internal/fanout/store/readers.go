@@ -49,7 +49,12 @@ import (
 // deliveries between; one at or below it shows that a former owner reset the durable, or that the
 // durable was made again. Either way the reader takes nothing more of that pull and resets the
 // durable to the stream sequence after the last one it took, so it takes every write once and none
-// twice.
+// twice. Since the durable takes no acknowledgement, a delivery lost on its way, as one the server
+// sends while the reader's pull expires is, counts as delivered and comes no more, and no later
+// delivery shows it where nothing is written after it: so the reader resets the durable the same
+// way after a pull of one delivery that ends with none where, as that pull began, it stood below a
+// last sequence of the stream that a read at the leader answered, its own latest read again
+// (checkBucket, at least each bucketCheckEvery) or the one a check of absence waits for.
 
 // ReaderPosition is where a reader stands in its bucket's stream: the stream's identity, its
 // bus.StreamIDMetadataKey metadata, and the last sequence the reader took, the one before its reset
@@ -97,11 +102,16 @@ type reader struct {
 	from     uint64
 	// at is the last stream sequence the reader took, from-1 before any, and delivered the consumer
 	// sequence of the last delivery it took since its last reset; again is whether the durable is
-	// to be reset before the next pull, and checkAt when the stream is read again at the latest.
-	// Only run's goroutine reads and writes them after the start.
+	// to be reset before the next pull, checkAt when the stream is read again at the latest, and
+	// last the stream's last sequence as the latest of those reads answered it (tailOf), 0 before
+	// the first. Only run's goroutine reads and writes them after the start.
 	at, delivered uint64
 	again         bool
 	checkAt       time.Time
+	last          uint64
+	// checkWaits, where the bucket's reader sets it, reports whether a check of its own waits for a
+	// sequence a read of the stream at its leader answered and the reader has not taken.
+	checkWaits func() bool
 	// signaled asks run to read the bucket's stream again before its next pull.
 	signaled atomic.Bool
 
@@ -175,11 +185,11 @@ func (r *reader) reset(ctx context.Context, from uint64) error {
 	return nil
 }
 
-// checkBucket reads the bucket stream's identity and last sequence at its leader. Where the read
-// does not hold the reader's position, a restore while the owner runs, it resets the durable to
-// where the reader starts after that restore (start) and hands the bucket's reader the identity and
-// that sequence (restarted). A read that fails, or names no identity, leaves the signal set, so run
-// reads again before it pulls.
+// checkBucket reads the bucket stream's identity and last sequence at its leader, and keeps the
+// last sequence as the reader's last. Where the read does not hold the reader's position, a restore
+// while the owner runs, it resets the durable to where the reader starts after that restore (start)
+// and hands the bucket's reader the identity and that sequence (restarted). A read that fails, or
+// names no identity, leaves the signal set, so run reads again before it pulls.
 func (r *reader) checkBucket() error {
 	r.signaled.Store(false)
 	status, err := r.owner.h.status(r.owner.ctx, r.stream, "")
@@ -190,7 +200,7 @@ func (r *reader) checkBucket() error {
 		r.signaled.Store(true)
 		return err
 	}
-	r.checkAt = r.owner.clock.Now().Add(bucketCheckEvery)
+	r.checkAt, r.last = r.owner.clock.Now().Add(bucketCheckEvery), tailOf(status)
 	position := ReaderPosition{StreamID: r.identity, Seq: r.at}
 	if holds(status, position) {
 		return nil
@@ -232,11 +242,28 @@ func (r *reader) pause() {
 	}
 }
 
+// tailOf is the last sequence status, a read of a bucket's stream at its leader, names, and 0 where
+// the stream holds no message, so no reader stands below it.
+func tailOf(status bus.StreamStatus) uint64 {
+	if status.FirstSequence > status.LastSequence {
+		return 0
+	}
+	return status.LastSequence
+}
+
+// behind reports whether the reader stands below a last sequence a read of its stream at the
+// leader answered: its own latest read's (last), or one a check of its bucket's reader waits for
+// (checkWaits).
+func (r *reader) behind() bool {
+	return r.at < r.last || r.checkWaits != nil && r.checkWaits()
+}
+
 // run pulls until the reader stops: one delivery, waiting at most readerWait, then every delivery
 // ready, each taken while its consumer sequence follows the last one taken, and resets the durable
-// past the last one taken once a delivery skips one. Before a pull it reads the bucket's stream
-// again (checkBucket) where a restore signal asked for it or bucketCheckEvery has passed since the
-// last read.
+// past the last one taken once a delivery skips one, or once a pull of one delivery that began
+// below a last sequence the leader answered (behind) ends with none. Before a pull it reads the
+// bucket's stream again (checkBucket) where a restore signal asked for it or bucketCheckEvery has
+// passed since the last read.
 func (r *reader) run() {
 	for !r.stopped() {
 		if r.signaled.Load() || !r.owner.clock.Now().Before(r.checkAt) {
@@ -251,15 +278,23 @@ func (r *reader) run() {
 		if r.again {
 			if err := r.reset(r.owner.ctx, r.at+1); err != nil {
 				if !r.stopped() {
-					r.owner.log.Warn("a reader could not reset its durable past a skipped delivery; it resets again", "bucket", r.bucket, "durable", r.durable, "error", err)
+					r.owner.log.Warn("a reader could not reset its durable past the last delivery it took; it resets again", "bucket", r.bucket, "durable", r.durable, "error", err)
 					r.pause()
 				}
 				continue
 			}
 		}
+		behind := r.behind()
 		msg, err := r.consumer.Next(jetstream.FetchMaxWait(readerWait))
 		switch {
 		case errors.Is(err, nats.ErrTimeout) || errors.Is(err, jetstream.ErrNoMessages):
+			// The durable takes no acknowledgement, so a delivery lost on its way, as one the server
+			// sends while the pull expires is, counts as delivered and comes no more: a pull that
+			// began behind and ended with none resets the durable past the last one taken. A
+			// durable on a follower that lags the leader lost nothing and resets again at each
+			// such pull, which is safe: each reset names the sequence after the last one taken,
+			// so the reader takes no write twice and passes over none.
+			r.again = behind
 			continue
 		case err != nil:
 			r.signaled.Store(true)
@@ -341,7 +376,10 @@ type Presence struct {
 // durable can sit on a follower minutes behind the stream's leader, whose pending count is then
 // 0 with the leader's newest presences undelivered. Nor is the last sequence read again as
 // deliveries come: under steady presence writes a sequence read after each delivery stays ahead of
-// a lagging durable, and the check would never end.
+// a lagging durable, and the check would never end. While a check waits, the reader resets its
+// durable past the last presence it took after each pull of one delivery that ends with none
+// (reader.run), so a delivery lost on its way, which the durable never sends again, holds the check
+// up only until the pull after that reset.
 type PresenceReader struct {
 	r          *reader
 	partitions uint32
@@ -410,8 +448,17 @@ func (o *Owner) ReadPresence(ctx context.Context, partitions uint32, durable str
 	}
 	p.r, p.identity, p.at = r, r.identity, r.from-1
 	p.applied = ReaderPosition{StreamID: r.identity, Seq: r.from - 1}
+	r.checkWaits = p.checkWaits
 	go r.run()
 	return p, nil
+}
+
+// checkWaits reports whether a check of absence waits for a sequence the reader has not taken; a
+// restart ends such a wait.
+func (p *PresenceReader) checkWaits() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.wait != nil
 }
 
 // restart takes the reader's reset to from under identity, after a restore seen while the owner
@@ -482,15 +529,16 @@ func (p *PresenceReader) Applied() ReaderPosition { return p.applied }
 // CheckAbsence is the owner's check of absence at now, the active-owner stream-time clock: the
 // retirement requests core owes then (protocol.Partition.Tick). It reads envoy_presence's identity
 // and last sequence at the stream's leader, once, and waits until the reader has taken a delivery
-// at or past that sequence, or at once where the stream holds no message; then it applies to core
-// every presence read since the last check (Apply), marks the tail read at its first check
-// (protocol.Partition.PresenceTailRead) and ticks core, so no context's absence is weighed before
-// its session's newest presence the leader held when the check began. A check that does not get
-// there checks nothing, so core's clocks count nothing until a later check reads the tail: a read
-// that gets no answer; a read that does not hold the reader's position, a restore of the bucket,
-// which signals the reader to read the bucket again and reset as the restore asks; and a wait the
-// reader's reset after such a restore ends. The arm calls it from the one goroutine that runs core.
-// A stopped owner checks nothing and answers its stop.
+// at or past that sequence, or at once where the stream holds no message; a delivery lost on its
+// way to the reader holds it up until the reader's reset after its next pull with none
+// (reader.run). Then it applies to core every presence read since the last check (Apply), marks
+// the tail read at its first check (protocol.Partition.PresenceTailRead) and ticks core, so no
+// context's absence is weighed before its session's newest presence the leader held when the check
+// began. A check that does not get there checks nothing, so core's clocks count nothing until a
+// later check reads the tail: a read that gets no answer; a read that does not hold the reader's
+// position, a restore of the bucket, which signals the reader to read the bucket again and reset as
+// the restore asks; and a wait the reader's reset after such a restore ends. The arm calls it from
+// the one goroutine that runs core. A stopped owner checks nothing and answers its stop.
 func (p *PresenceReader) CheckAbsence(ctx context.Context, core *protocol.Partition, now time.Time) ([]protocol.Write, error) {
 	owner := p.r.owner
 	if err := owner.Err(); err != nil {
