@@ -95,13 +95,13 @@ func aGuardedPushFixture(t *testing.T, message string) (dir, url, line string) {
 
 // leakCheck runs the command as git's hook and a pod's scripts run it: stdin is what they pipe
 // in, and the status and what reached stderr are what they read. Standard output is the hook's
-// own, and the command writes nothing to it. The command's context ends at testwait.Bounded's
-// limit, testwait.DefaultSpan, and a command still running then fails the test by name: a check
-// that a loaded machine makes slow passes. A fixed minute would end a slow check, and the row would
-// read the guard's setup failure that follows.
+// own, and the command writes nothing to it. The command's context ends at testwait.Remaining's
+// limit, and a command still running then fails the test by name: a check that a loaded machine
+// makes slow passes. A fixed minute would end a slow check, and the row would read the guard's
+// setup failure that follows.
 func leakCheck(t *testing.T, stdin string, args ...string) (int, string) {
 	t.Helper()
-	limit := testwait.Bounded(t, testwait.DefaultSpan, testBoundMargin)
+	limit := testwait.Remaining(t)
 	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	t.Cleanup(cancel)
 	previous := leakCheckStdin

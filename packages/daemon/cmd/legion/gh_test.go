@@ -2391,12 +2391,12 @@ func TestLegionGhLeavesAnIgnoredHangupIgnoredForGh(t *testing.T) {
 		t.Fatal(err)
 	}
 	// gh ends within one tick of its release, and `legion gh` with it; one that never ends fails
-	// the row when its testwait.Bounded wait gives up, and the cleanup's kill then ends it.
+	// the row when its testwait.Remaining wait gives up, and the cleanup's kill then ends it.
 	var waited error
 	select {
 	case waited = <-done:
 		ended = true
-	case <-time.After(testwait.Bounded(t, testwait.DefaultSpan, 30*time.Second)):
+	case <-time.After(testwait.Remaining(t)):
 		t.Fatalf("legion gh did not end after gh was released, before its testwait bound expired: %s", readRecord(t, printed.Name()))
 	}
 	if waited != nil {

@@ -609,8 +609,8 @@ func (l *issueLock) Unlock() { l.shared.holder.Store(nil); l.shared.mu.Unlock() 
 // before its own checkout, so no checkout could ever start beside this one. A provision that
 // returns while a checkout is held is no overlap either, and ends the hold. Any other hold ends
 // when the other checkout starts, however long a loaded machine takes over the other provision's
-// commands; giveUpAt (testwait.Bounded, read when the runner is built) bounds only a jj that never
-// returns.
+// commands; giveUpAt (testwait.Remaining, read when the runner is built) bounds only a jj that
+// never returns.
 type overlapRunner struct {
 	*recordingRunner
 	lock *sharedStoreLock
@@ -675,7 +675,7 @@ func TestTwoIssuesProvisionedAtOnceOverlapOnlyInTheirCheckouts(t *testing.T) {
 	issues := []string{"WIDGETS-42", "WIDGETS-43"}
 	run := &overlapRunner{
 		recordingRunner: base, lock: lock, issueOf: map[string]string{}, returned: make(chan string, len(issues)),
-		giveUpAt: time.Now().Add(testwait.Bounded(t, testwait.DefaultSpan, 30*time.Second)), overlapped: make(chan struct{}),
+		giveUpAt: time.Now().Add(testwait.Remaining(t)), overlapped: make(chan struct{}),
 	}
 	for _, issue := range issues {
 		working, err := Location(req.StateDir, req.Repo, issue)

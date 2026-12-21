@@ -282,12 +282,12 @@ func splitWords(line string) ([]string, error) {
 // exit status, the sha256 of its standard output and its standard error. The checker keeps the
 // image hook's row comparable with the release before: under it the guard refuses a push for
 // want of a check, as every release did, where with no checker it would run its rules alone. A
-// run still going when its limit, testwait.Bounded's bound with testBoundMargin spare, has passed
-// is killed and fails the test by name: a call that waits on something is no call the table can
-// compare. A call that a loaded machine makes slow passes; a fixed twenty seconds failed one.
+// run still going when its limit, testwait.Remaining, has passed is killed and fails the test by
+// name: a call that waits on something is no call the table can compare. A call that a loaded
+// machine makes slow passes; a fixed twenty seconds failed one.
 func runInvocation(t *testing.T, legion string, args []string) (code int, digest, stderr string, err error) {
 	t.Helper()
-	limit := testwait.Bounded(t, testwait.DefaultSpan, testBoundMargin)
+	limit := testwait.Remaining(t)
 	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, legion, args...)

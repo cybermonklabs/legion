@@ -47,10 +47,10 @@ func TestTheLauncherCommandServesEveryRoleOfARolesDirectory(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = listener.Close() })
 	// Each wait below for what the launcher does is under testwait.DefaultSpan: the accepts share
-	// one deadline set here (testwait.Bounded), the log is waited for with testwait.Bounded and the
-	// exit with testwait.Receive. So a launcher a loaded machine makes slow passes, and one that
-	// never dials, never logs its connection or never leaves fails by name.
-	if err := listener.(*net.TCPListener).SetDeadline(time.Now().Add(testwait.Bounded(t, testwait.DefaultSpan, 30*time.Second))); err != nil {
+	// one deadline set here (testwait.Remaining), the log is waited for with testwait.Remaining and
+	// the exit with testwait.Receive. So a launcher a loaded machine makes slow passes, and one
+	// that never dials, never logs its connection or never leaves fails by name.
+	if err := listener.(*net.TCPListener).SetDeadline(time.Now().Add(testwait.Remaining(t))); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("POD_UID", "pod-7")
@@ -94,7 +94,7 @@ func TestTheLauncherCommandServesEveryRoleOfARolesDirectory(t *testing.T) {
 			t.Fatalf("role %s hello = %#v, want its own token, the sandbox and POD_UID's pod", role, hello)
 		}
 	}
-	if !testwait.Holds(testwait.Bounded(t, testwait.DefaultSpan, 30*time.Second), testwait.Poll, func() bool {
+	if !testwait.Holds(testwait.Remaining(t), testwait.Poll, func() bool {
 		return strings.Contains(stderr.String(), "tester: launcher: connected") && strings.Contains(stderr.String(), "reviewer: launcher: connected")
 	}) {
 		t.Fatalf("the launcher logged %q, want each role's acknowledged hello behind its role's name", stderr.String())
@@ -722,11 +722,11 @@ func TestTheLauncherCommandWritesNoURLCredentials(t *testing.T) {
 			go func() {
 				exited <- run(ctx, append([]string{"legion", "launcher", "--sandbox", "s", "--pod-uid", "p", "--stop-grace", "2s"}, tc.args...), &stdout, &stderr)
 			}()
-			// The log is waited for with testwait.Bounded and the exit with testwait.Receive, so a
-			// launcher a loaded machine makes slow passes and one that never gets there fails by
+			// The log is waited for with testwait.Remaining and the exit with testwait.Receive, so
+			// a launcher a loaded machine makes slow passes and one that never gets there fails by
 			// name before the test binary's deadline.
 			if tc.until != "" {
-				if !testwait.Holds(testwait.Bounded(t, testwait.DefaultSpan, 30*time.Second), testwait.Poll, func() bool { return strings.Contains(stderr.String(), tc.until) }) {
+				if !testwait.Holds(testwait.Remaining(t), testwait.Poll, func() bool { return strings.Contains(stderr.String(), tc.until) }) {
 					t.Fatalf("the launcher logged %q, want %q", stderr.String(), tc.until)
 				}
 				cancel()
@@ -773,10 +773,10 @@ func TestTheLauncherCommandWritesNoPartOfAUserinfoCutBeforeItsAt(t *testing.T) {
 		exited <- run(ctx, []string{"legion", "launcher", "--sandbox", "s", "--pod-uid", "p", "--stop-grace", "2s",
 			"--connect", connect, "--token-file", token, "--role", "controller", "--private-dir", t.TempDir()}, &stdout, &stderr)
 	}()
-	// The log is waited for with testwait.Bounded and the exit with testwait.Receive, so a launcher
-	// a loaded machine makes slow passes and one that never gets there fails by name before the
-	// test binary's deadline.
-	if !testwait.Holds(testwait.Bounded(t, testwait.DefaultSpan, 30*time.Second), testwait.Poll, func() bool {
+	// The log is waited for with testwait.Remaining and the exit with testwait.Receive, so a
+	// launcher a loaded machine makes slow passes and one that never gets there fails by name
+	// before the test binary's deadline.
+	if !testwait.Holds(testwait.Remaining(t), testwait.Poll, func() bool {
 		return strings.Contains(stderr.String(), "launcher: daemon connection:")
 	}) {
 		t.Fatalf("the launcher logged %q, want its failed daemon connection", stderr.String())
@@ -794,11 +794,11 @@ func TestTheLauncherCommandWritesNoPartOfAUserinfoCutBeforeItsAt(t *testing.T) {
 // refusalContext is the context of a launcher run that must refuse what launcher.Run refuses. The
 // command writes that refusal only while its context is live: an error once the context has ended
 // is the container's stop, which exits 0 (newLauncherCommand). So the context's bound is
-// testwait.DefaultSpan (testwait.Bounded), not a short span that a refusal a loaded machine makes
-// slow would outlast, and a launcher that dials the unreachable daemon instead of refusing still
-// ends at it, and the row fails naming the refusal it wanted.
+// testwait.Remaining's, not a short span that a refusal a loaded machine makes slow would outlast,
+// and a launcher that dials the unreachable daemon instead of refusing still ends at it, and the
+// row fails naming the refusal it wanted.
 func refusalContext(t *testing.T) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.Background(), testwait.Bounded(t, testwait.DefaultSpan, 30*time.Second))
+	return context.WithTimeout(context.Background(), testwait.Remaining(t))
 }
 
 // notADaemon is a far side at a launcher's --connect that is no daemon: it answers every hello

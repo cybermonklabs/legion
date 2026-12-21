@@ -1872,17 +1872,16 @@ func TestAClaudeCodeThatStopsReadingEndsTheBridge(t *testing.T) {
 // lockedBuffer is a log the bridge's goroutines write while a test reads it.
 type lockedBuffer = testlog.Buffer
 
-// deadlineMargin is how long before the test binary's deadline a wait of these tests gives up at
-// the latest: the time a row whose fact never came has to fail by name, and its cleanups to run,
-// before go test's alarm panics the binary.
+// deadlineMargin is how long before the test binary's deadline the fake's gate closes (gateWait).
+// It is no longer than testwait.Margin: every wait of the rig (waitBound) ends by testwait.Margin
+// before that deadline, so none outlasts the gate.
 const deadlineMargin = 30 * time.Second
 
 // waitBound is the bound of a wait for something the bridge or the fake Claude Code does:
-// testwait.Bounded of testwait.DefaultSpan, with deadlineMargin spare. Each of these waits is for a
-// fact, so a step a loaded machine makes slow is waited for, and a fact that never comes fails its
-// row by name before go test's alarm.
+// testwait.Remaining. Each of these waits is for a fact, so a step a loaded machine makes slow is
+// waited for, and a fact that never comes fails its row by name before go test's alarm.
 func waitBound(t *testing.T) time.Duration {
-	return testwait.Bounded(t, testwait.DefaultSpan, deadlineMargin)
+	return testwait.Remaining(t)
 }
 
 // gateWait is how long a replay waits for its gate (fakeClaudeGateDeadlineEnv): what is left of

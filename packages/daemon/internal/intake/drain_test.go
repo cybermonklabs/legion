@@ -255,12 +255,8 @@ func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.
 	// Nothing was logged at warn or above, so no message was poison, dropped, refused, read with a
 	// field taken as absent, cut or failed: a dropped settlement, a committed refusal and a field
 	// taken as absent are each acknowledged, so the count above cannot see them. One line is left
-	// out: lagWatch's (consume.go), which says the consumer reached a message more than
-	// consumerLagWarn, five minutes, after its publish. It tells how long the drain took, not
-	// whether it drained, and here that time follows from how long the handlers' store reads take:
-	// the consumer handles the backlog one message at a time, so reads that a loaded machine slows,
-	// each well inside the window, add up to a lag past five minutes while every count of this row
-	// holds, and the row's verdict does not depend on how long a store read takes.
+	// out: lagWatch's (consume.go). It reports delivery lag, not a failed handler. The testwait
+	// hang guard still applies.
 	// That line is known by what slog wrote of it, its message and its fields (isLagLine), never by
 	// its text appearing somewhere in a line: another line that quotes it is not it. The lines
 	// left out are logged.

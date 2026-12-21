@@ -83,9 +83,9 @@ func TestTheLauncherCatchesSIGTERMAndRunsItsOwnStop(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = listener.Close() })
 	// The daemon's accept and every read of the launcher's frames share one deadline, set here at
-	// testwait.DefaultSpan (testwait.Bounded), so a launcher a loaded machine makes slow passes,
-	// and one that never dials or never answers fails by name.
-	deadline := time.Now().Add(testwait.Bounded(t, testwait.DefaultSpan, 30*time.Second))
+	// testwait.Remaining's bound, so a launcher a loaded machine makes slow passes, and one that
+	// never dials or never answers fails by name.
+	deadline := time.Now().Add(testwait.Remaining(t))
 	if err := listener.(*net.TCPListener).SetDeadline(deadline); err != nil {
 		t.Fatal(err)
 	}

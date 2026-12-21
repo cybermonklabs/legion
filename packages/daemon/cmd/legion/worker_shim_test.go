@@ -427,7 +427,7 @@ esac
 	first.Env = append(os.Environ(), testMainEnv+"=1")
 	var printed bytes.Buffer
 	first.Stdout, first.Stderr = &printed, &printed
-	first.WaitDelay = testwait.Bounded(t, testwait.DefaultSpan, 30*time.Second)
+	first.WaitDelay = testwait.Remaining(t)
 	if err := first.Start(); err != nil {
 		t.Fatalf("start the first shim: %v", err)
 	}
@@ -700,10 +700,9 @@ exit 9
 			command.Stdout, command.Stderr = &printed, &printed
 			// A shim that ran no stop leaves the agent holding these pipes until it gives up on its
 			// own, a minute on, and Wait reads them to their end. The delay that cuts that read
-			// short is testwait.DefaultSpan (testwait.Bounded): a short one would cut short a read
-			// of the shim's last lines that a loaded machine made slow, and fail the row where the
-			// stop ran.
-			command.WaitDelay = testwait.Bounded(t, testwait.DefaultSpan, 30*time.Second)
+			// short is testwait.Remaining's: a short one would cut short a read of the shim's last
+			// lines that a loaded machine made slow, and fail the row where the stop ran.
+			command.WaitDelay = testwait.Remaining(t)
 			if err := command.Start(); err != nil {
 				t.Fatalf("start the shim: %v", err)
 			}

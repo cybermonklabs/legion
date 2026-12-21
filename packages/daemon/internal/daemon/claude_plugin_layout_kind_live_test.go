@@ -154,9 +154,14 @@ func TestClaudePluginLayoutOnAnOlderWorkerLive(t *testing.T) {
 	r.suspend(c)
 }
 
+// layoutCaptureSpan is the span of the capture's context and of its waits for a launch on kind:
+// the driver's -test.timeout of 90 minutes (scripts/e2e/claude-plugin-layout-kind.sh), which
+// TestClaudePluginLayoutOnAnOlderWorkerLive requires, so a launch the cluster makes slow is
+// still waited for within the run.
+const layoutCaptureSpan = testwait.Span(90 * time.Minute)
+
 func newLayoutCaptureRun(t *testing.T) *layoutCaptureRun {
-	// r.ctx serves every call of the capture, which the driver runs under -test.timeout=90m.
-	r := &layoutCaptureRun{t: t, ctx: testwait.Context(t, testwait.Span(90*time.Minute)), dir: roleProfileEnv(t, "LEGION_E2E_CAPTURE_DIR"), work: t.TempDir(),
+	r := &layoutCaptureRun{t: t, ctx: testwait.Context(t, layoutCaptureSpan), dir: roleProfileEnv(t, "LEGION_E2E_CAPTURE_DIR"), work: t.TempDir(),
 		headImage: roleProfileEnv(t, "LEGION_E2E_IMAGE"), kubectl: roleProfileEnv(t, "LEGION_E2E_KUBECTL_BIN"),
 		kubeconfig: roleProfileEnv(t, "LEGION_E2E_KUBECONFIG"), kubeContext: roleProfileEnv(t, "LEGION_E2E_KUBE_CONTEXT")}
 	if roleProfileEnv(t, "LEGION_E2E_OLD_IMAGE") != layoutOlderImage || !strings.HasPrefix(r.kubeContext, "kind-") {
@@ -377,7 +382,7 @@ func (r *layoutCaptureRun) seed(number int, configured bool) claim.Token {
 }
 
 func (r *layoutCaptureRun) advanceToChecker(implementer claim.Token) claim.Token {
-	// The pod starts on kind and the implementer registers by its deadline (launchSpan).
+	// The pod starts on kind and the implementer registers within the run (layoutCaptureSpan).
 	held := testwait.Until(r.t, string(implementer)+": the configured task's implementer is ready", func() (api.OperatorClaim, bool) {
 		for _, c := range r.d.claims() {
 			if c.Token == implementer {
@@ -386,7 +391,7 @@ func (r *layoutCaptureRun) advanceToChecker(implementer claim.Token) claim.Token
 			}
 		}
 		return api.OperatorClaim{}, false
-	}, r.launchSpan())
+	}, layoutCaptureSpan)
 	r.awaitStartupDrained(string(implementer), held)
 	status, body := r.d.request(http.MethodPost, "/legion/v1/grants",
 		api.GrantRequest{SessionID: held.Session, Secret: r.answers.secret(held), Tree: held.Tree, Issue: held.Issue}, false)
@@ -513,13 +518,6 @@ func (r *layoutCaptureRun) requireNotFailed(held api.OperatorClaim) {
 	}
 }
 
-// launchSpan is the span of a wait for a launch on kind to register and report ready: the
-// registration deadline the daemon retires such a launch at (runtime.RegistrationDeadline over
-// worker_boot_timeout_seconds), and a minute more.
-func (r *layoutCaptureRun) launchSpan() testwait.Span {
-	return testwait.Span(runtime.RegistrationDeadline(r.cfg.WorkerBootTimeout, r.cfg.WorkerBootRegistrationDeadlineIntervals, 0) + time.Minute)
-}
-
 func (r *layoutCaptureRun) capture(name string, token claim.Token, image string, previous *layoutLaunchCapture) *layoutLaunchCapture {
 	capture := &layoutLaunchCapture{Name: name, Claim: token, ConfiguredImage: r.cfg.Runtime.Kubernetes.Image}
 	r.launches = append(r.launches, capture)
@@ -528,7 +526,7 @@ func (r *layoutCaptureRun) capture(name string, token claim.Token, image string,
 		r.t.Fatal(err)
 	}
 	var resumed time.Time
-	// The pod starts on kind and the claim registers by its deadline (launchSpan).
+	// The pod starts on kind and the claim registers within the run (layoutCaptureSpan).
 	held := testwait.Until(r.t, name+": registration 200, ready 204 and an idle claim", func() (api.OperatorClaim, bool) {
 		c := r.d.claim(token)
 		r.requireNotFailed(c)
@@ -538,7 +536,7 @@ func (r *layoutCaptureRun) capture(name string, token claim.Token, image string,
 		}
 		newGeneration := previous == nil || c.Generation > previous.Generation
 		return c, newGeneration && c.State == string(supervise.StateIdle) && r.answers.ready(token, c.Generation)
-	}, r.launchSpan())
+	}, layoutCaptureSpan)
 	capture.Role = held.Role
 	capture.Generation, capture.Session = held.Generation, held.Session
 	uid := ""

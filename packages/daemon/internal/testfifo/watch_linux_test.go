@@ -14,7 +14,7 @@ import (
 
 // A plain open of a fifo waits for a writer; the watch reads that wait from the kernel, answers it,
 // and its own open for writing lets the waiting open go on. The verdict waits for the watch with
-// testwait.Bounded, not a short span of its own: a loaded machine only makes the open slower to
+// testwait.Remaining, not a short span of its own: a loaded machine only makes the open slower to
 // start.
 func TestAWatchSeesAPlainOpenOfItsFifoAndLetsItGoOn(t *testing.T) {
 	RequireWatch(t)
@@ -31,7 +31,7 @@ func TestAWatchSeesAPlainOpenOfItsFifoAndLetsItGoOn(t *testing.T) {
 		opened <- err
 	}()
 	watch := &Watch{Path: path}
-	bound := testwait.Bounded(t, testwait.DefaultSpan, 30*time.Second)
+	bound := testwait.Remaining(t)
 	giveUp := time.After(bound)
 	poll := time.NewTicker(testwait.Poll)
 	defer poll.Stop()

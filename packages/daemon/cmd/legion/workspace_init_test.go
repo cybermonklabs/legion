@@ -923,8 +923,8 @@ func TestWorkspaceInitProvisionsAtADefaultBranchWithASlash(t *testing.T) {
 // bound each command of the provisioning was given (issueVolume.proc's runner): the checkout's is
 // CheckoutTimeout, and every other command's is the runner's budget or, for a step of the shared
 // clone's own clone, what remains of the shared clone's bound (workspace.CloneBound, read through
-// programbound). The budget is testwait.DefaultSpan (testwait.Bounded), so no command a loaded
-// machine makes slow is stopped by it.
+// programbound). The budget is testwait.Remaining's, so no command a loaded machine makes slow is
+// stopped by it.
 func TestWorkspaceInitGivesTheCheckoutABoundOfItsOwn(t *testing.T) {
 	t.Parallel()
 	v := newIssueVolume(t).withRemote(t, "main")
@@ -932,9 +932,10 @@ func TestWorkspaceInitGivesTheCheckoutABoundOfItsOwn(t *testing.T) {
 	// a file for it to write there.
 	v.commitAddingAFile(t, v.env["WINIT_REMOTE"], "refs/heads/main", "refs/heads/main", "tree.txt", "tree\n")
 	v.provisionEnv()
-	budget := testwait.Bounded(t, testwait.DefaultSpan, 30*time.Second)
-	if budget == workspace.CheckoutTimeout {
-		// A budget equal to the checkout's bound could not tell the two apart.
+	budget := testwait.Remaining(t)
+	if budget == workspace.CheckoutTimeout || budget == workspace.CommandTimeout {
+		// A budget equal to the checkout's bound, or to the slow-command budget production gives
+		// every other command (workspace.CommandTimeout), could not tell the two apart.
 		budget--
 	}
 	// `provision` runs in this process on the volume's runner, production's wrapped to record each
@@ -1297,7 +1298,7 @@ func (v *issueVolume) holdsNoToken(t *testing.T, when string) {
 	if held, err := os.ReadFile(v.token); err != nil || strings.TrimSpace(string(held)) != provisionToken {
 		t.Fatalf("%s, the volume's token file %s holds %q (%v), not %q, the token the walk seeks", when, v.token, held, err, provisionToken)
 	}
-	walk := walkUntilComplete(testwait.Bounded(t, testwait.DefaultSpan, 30*time.Second), func() *tokenWalk {
+	walk := walkUntilComplete(testwait.Remaining(t), func() *tokenWalk {
 		w := &tokenWalk{dir: v.root}
 		w.err = filepath.WalkDir(v.root, w.visit)
 		return w

@@ -110,12 +110,12 @@ func trailerRunInput(t *testing.T, dir string, env []string, stdin io.Reader, na
 }
 
 // trailerRunLimit is how long trailerRunInput lets a command run before it kills its group:
-// testwait.Bounded's bound, with testBoundMargin spare. A git that a loaded machine makes slow
-// passes; one that never ends fails its row by name, and the margin holds the kill, WaitDelay and
-// the row's cleanups, before go test's alarm panics the binary. A fixed minute failed a run that a
-// loaded machine made slower than that.
+// testwait.Remaining. A git that a loaded machine makes slow passes; one that never ends fails its
+// row by name, and the margin Remaining leaves holds the kill, WaitDelay and the row's cleanups,
+// before go test's alarm panics the binary. A fixed minute failed a run that a loaded machine made
+// slower than that.
 func trailerRunLimit(t *testing.T) time.Duration {
-	return testwait.Bounded(t, testwait.DefaultSpan, testBoundMargin)
+	return testwait.Remaining(t)
 }
 
 // fifoWriterScript is the script of the shell each FIFO writer is, run as

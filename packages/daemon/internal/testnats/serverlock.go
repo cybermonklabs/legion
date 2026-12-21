@@ -21,17 +21,15 @@ func lockKey(url string) string {
 }
 
 // lockExternal holds the external server at url for t under its lock, waiting while a test of
-// another binary holds it, and returns its release. The wait is a queue behind other binaries'
-// tests, any one of which can hold the server for its whole NATS run, so it is testwait.Context's
-// with its span raised to 24 h: it gives up testwait.Margin before the test binary's deadline, or
-// after 24 h under -timeout 0, and then fails t.
+// another binary holds it, and returns its release. Run by go test outside Bazel, every binary
+// shares one server under this lock, and each test releases it in its cleanup, so a competing
+// binary can take it again for test after test: the wait is a queue on that fixture, not a fact of
+// this test. It waits under testwait.Context with its span raised to 24 h, which ends
+// testwait.Margin before the test binary's deadline, or after 24 h under -timeout 0, and then
+// fails t.
 func lockExternal(t testing.TB, url string) (release func()) {
 	t.Helper()
 	name := externalLockName(url)
-	// The wait is a queue behind other binaries' tests, not a fact of this test. Run by go test
-	// outside Bazel, every binary shares one server under this lock, and another binary can hold it
-	// for its whole NATS run, about 908 s under -race. So the span is raised to 24 h: the wait ends
-	// testwait.Margin before the test binary's deadline, or after 24 h under -timeout 0.
 	end := testwait.Context(t, testwait.Span(24*time.Hour))
 	began := time.Now()
 	waiting := false
@@ -49,7 +47,7 @@ func lockExternal(t testing.TB, url string) (release func()) {
 		}
 		select {
 		case <-end.Done():
-			t.Fatalf("testnats: gave up after %s waiting for %s, the lock on the external NATS server %s, which a test of another binary still holds: the wait ended as testwait.Context ended, its span raised to 24 h", time.Since(began).Round(time.Millisecond), name, url)
+			t.Fatalf("testnats: gave up after %s waiting for %s, the lock on the external NATS server %s, which a test of another binary still holds", time.Since(began).Round(time.Millisecond), name, url)
 		case <-time.After(lockPoll):
 		}
 	}

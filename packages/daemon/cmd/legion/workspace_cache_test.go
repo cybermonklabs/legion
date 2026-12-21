@@ -195,7 +195,7 @@ func TestWorkspaceInitCacheExitsOneWhenGitHubRefusesItsFirstClone(t *testing.T) 
 		if says := "The requested URL returned error: 403"; code != 1 || !strings.Contains(stderr.String(), says) {
 			t.Fatalf("cache exited %d, stderr %q; want 1 naming %q", code, stderr.String(), says)
 		}
-	case <-time.After(testwait.Bounded(t, testwait.DefaultSpan, 30*time.Second)):
+	case <-time.After(testwait.Remaining(t)):
 		t.Fatalf("cache did not end after GitHub refused its first clone, before its testwait bound expired: stdout %q, stderr %q", stdout.String(), stderr.String())
 	}
 	if got := fetchAttempts(t, attempts); got != 1 {
@@ -221,7 +221,7 @@ func TestWorkspaceInitCacheServesTheRepositoryUntilStopped(t *testing.T) {
 	}()
 
 	address := ""
-	if !testwait.Holds(testwait.Bounded(t, testwait.DefaultSpan, 30*time.Second), 10*time.Millisecond, func() bool {
+	if !testwait.Holds(testwait.Remaining(t), 10*time.Millisecond, func() bool {
 		for _, line := range strings.Split(stdout.String(), "\n") {
 			if found, ok := strings.CutPrefix(line, "workspace-init cache: serving acme/widgets on "); ok {
 				address = found
@@ -232,11 +232,10 @@ func TestWorkspaceInitCacheServesTheRepositoryUntilStopped(t *testing.T) {
 		t.Fatalf("cache never said where it serves: stdout %q, stderr %q", stdout.String(), stderr.String())
 	}
 	var health repocache.Health
-	// The reads of /healthz and the wait for one that says ready share one bound,
-	// testwait.DefaultSpan from here (testwait.Bounded): a /healthz that takes the connection and
-	// never answers fails the row by name, where a request with no bound would hang it to go test's
-	// alarm.
-	wait := testwait.Bounded(t, testwait.DefaultSpan, 30*time.Second)
+	// The reads of /healthz and the wait for one that says ready share one bound, taken here from
+	// testwait.Remaining: a /healthz that takes the connection and never answers fails the row by
+	// name, where a request with no bound would hang it to go test's alarm.
+	wait := testwait.Remaining(t)
 	readyCtx, readyCancel := context.WithTimeout(context.Background(), wait)
 	defer readyCancel()
 	if !testwait.Holds(wait, 20*time.Millisecond, func() bool {

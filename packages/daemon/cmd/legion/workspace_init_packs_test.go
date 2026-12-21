@@ -126,10 +126,10 @@ func (v *issueVolume) startPacksCache(t *testing.T, bucket bool) (*packsCacheRun
 			t.Errorf("cache exited %d once stopped, stderr %q", code, stderr.String())
 		}
 	})
-	// Each of the two waits below takes testwait.DefaultSpan (testwait.Bounded), and every request
-	// within them shares one context that ends that span from here, so a cache that never answers
-	// fails the row by name.
-	wait := testwait.Bounded(t, testwait.DefaultSpan, 30*time.Second)
+	// Each of the two waits below takes testwait.Remaining's bound, and every request within them
+	// shares one context that ends that bound from here, so a cache that never answers fails the
+	// row by name.
+	wait := testwait.Remaining(t)
 	bounded, boundedCancel := context.WithTimeout(context.Background(), wait)
 	t.Cleanup(boundedCancel)
 	address := ""

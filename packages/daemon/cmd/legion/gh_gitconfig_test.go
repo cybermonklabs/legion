@@ -66,7 +66,7 @@ func TestAGitReadThatOutlivesItsBoundIsStoppedWithWhatItStarted(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), tc.refused) {
 				t.Fatalf("%s = %v, want a refusal naming %q", tc.name, err, tc.refused)
 			}
-			testwait.WithinPolling(t, testwait.Bounded(t, testwait.DefaultSpan, testBoundMargin), testwait.Poll,
+			testwait.WithinPolling(t, testwait.Remaining(t), testwait.Poll,
 				fmt.Sprintf("git's child (pid %d) to end with the read's stop: want the stop to reach git's whole process group", pid),
 				func() bool { return !ghroutetest.HelperRunning(pid, childSeconds) })
 		})
