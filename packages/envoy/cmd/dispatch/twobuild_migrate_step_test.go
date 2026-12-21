@@ -159,20 +159,21 @@ func TestAnAskAnOlderBuildWritesAfterTheFirstReadyIsStatedByTheCandidatesTick(t 
 }
 
 // A process of the rollback floor 91be99d7ce57 (protocol 1) writes an ask whose asks row names no
-// node after the candidate's migrate step ends and before the candidate's first readiness read,
-// while the held registry keeps the candidate from registering and so from starting its decisions
-// tick. The candidate answers its first /readyz 200 with no second migrate run, its tick then marks
-// the row and states the ask's facts (requireAskTick), and the floor answers every read
-// throughout. The registry hold leaves the tick's start unbounded, so this test sets no tick-start
-// bound. It passes the floor's 201, so a read after the 201, by a tick before the stating one, that
-// missed the ask in a pass that can find it fails the test (requireFirstAskTick).
+// node after the candidate's migrate step ends and before the candidate starts, so before its
+// first readiness read, while the held registry keeps the candidate from registering and so from
+// starting its decisions tick. The candidate answers its first /readyz 200 with no second migrate
+// run, its tick then marks the row and states the ask's facts (requireAskTick), and the floor
+// answers every read throughout. The registry hold leaves the tick's start unbounded, so this test
+// sets no tick-start bound. It passes the floor's 201, so a read after the 201, by a tick before
+// the stating one, that missed the ask in a pass that can find it fails the test
+// (requireFirstAskTick).
 func TestTheFirstCandidateIsReadyThoughAnOlderBuildWroteAnAskAfterTheStep(t *testing.T) {
 	b, old, issue := mixedDecisionPair(t)
 	reads := startLaneReadStream(t, old, laneReadProjects, 25*time.Millisecond)
 	reads.waitForAnswer(t)
 	unlock := holdServingRegistry(t, b.database)
-	b.b = b.launchCurrent(t, releaseDSN(t, b.databaseURL(t), "application_name", candidateTickApplication), nil)
 	ask, answered := openEarlierAsk(t, old, issue)
+	b.b = b.launchCurrent(t, releaseDSN(t, b.databaseURL(t), "application_name", candidateTickApplication), nil)
 	testwait.Eventually(t, "the candidate's registration waiting on the held registry", func() bool {
 		return migrateRead[bool](t, b.database, `select exists (select from pg_stat_activity
 			where datname = current_database() and application_name = $1
