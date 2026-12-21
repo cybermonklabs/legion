@@ -4,7 +4,6 @@ import (
 	"errors"
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -179,29 +178,7 @@ func (r *rig) startReplacementExecutor(id string) string {
 	r.t.Helper()
 	work, records, output := r.mkdir(id+"-work"), r.mkdir(id+"-records"), r.mkdir(id+"-output")
 	addr := net.JoinHostPort(testport.LoopbackIP().String(), "0")
-	out, err := os.Create(filepath.Join(r.dir, id+".log"))
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	cmd := exec.Command(binary(r.t, "legion"), "harness", "executor", "--postgres-dsn-file", r.dsnFile,
-		"--executor-id", id, "--executor-listen", addr, "--executor-token-file", r.executorTokenFile,
-		"--record-dir", records, "--output-dir", output, "--workdir", work, "--toolwrap", binary(r.t, "legion-toolwrap"))
-	cmd.Dir = work
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + filepath.Join(r.dir, "home"), "TMPDIR=" + os.TempDir()}
-	cmd.Stdout, cmd.Stderr = out, out
-	if err := cmd.Start(); err != nil {
-		_ = out.Close()
-		r.t.Fatal(err)
-	}
-	p := &proc{role: id, cmd: cmd, log: out.Name(), exited: make(chan struct{})}
-	go func() {
-		p.err = cmd.Wait()
-		_ = out.Close()
-		close(p.exited)
-	}()
-	r.mu.Lock()
-	r.procs[id] = p
-	r.mu.Unlock()
+	p := r.spawnCommand(id, work, r.executorArgs(id, addr, records, output, work))
 	row := testwait.Until(r.t, "the replacement executor to register", func() (sessionlog.Executor, bool) {
 		select {
 		case <-p.exited:

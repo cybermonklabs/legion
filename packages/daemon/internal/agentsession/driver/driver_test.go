@@ -367,9 +367,11 @@ func (l *incarnationReads) ExecutorIncarnations(ctx context.Context, ids []strin
 	return got, err
 }
 
-func startCallAcrossRenewals(t *testing.T, r *rig, reg sessionlog.Executor, endpoints func(*Config)) (uuid.UUID, event.Event, *incarnationReads) {
+func startCallAcrossRenewals(t *testing.T, r *rig, reg sessionlog.Executor, endpoints func(*Config)) (*Driver, uuid.UUID, event.Event, *incarnationReads) {
 	t.Helper()
-	registerForRenewalTest(t, r, reg)
+	if reg.ID != "" {
+		registerForRenewalTest(t, r, reg)
+	}
 	r.agent("coder", "You code.")
 	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
 		if len(req.results()) > 0 {
@@ -378,7 +380,7 @@ func startCallAcrossRenewals(t *testing.T, r *rig, reg sessionlog.Executor, endp
 		return calls(toolCall{"call", "bash", `{"command":"sleep 300"}`}), nil
 	}
 	reads := &incarnationReads{Log: r.log}
-	r.start("driver", func(c *Config) {
+	d, _ := r.start("driver", func(c *Config) {
 		c.Renew = 100 * time.Millisecond
 		c.Log = reads
 		endpoints(c)
@@ -399,7 +401,7 @@ func startCallAcrossRenewals(t *testing.T, r *rig, reg sessionlog.Executor, endp
 			_ = syscall.Kill(-rec.PGID, syscall.SIGKILL)
 		}
 	})
-	return sid, started, reads
+	return d, sid, started, reads
 }
 
 func registerForRenewalTest(t *testing.T, r *rig, reg sessionlog.Executor) {
@@ -457,7 +459,7 @@ func TestARenewalReconcilesCallsOfARestartedExecutor(t *testing.T) {
 	reg := sessionlog.Executor{ID: r.ws.ExecutorID, URL: "http://127.0.0.1:1", Token: "token"}
 	current := &countedReconcile{Commander: r.exec}
 	var replacement atomic.Pointer[countedReconcile]
-	sid, started, reads := startCallAcrossRenewals(t, r, reg, func(c *Config) {
+	_, sid, started, reads := startCallAcrossRenewals(t, r, reg, func(c *Config) {
 		c.CurrentExecutor = func(context.Context, string) (executor.Commander, error) {
 			if next := replacement.Load(); next != nil {
 				return next, nil
@@ -493,7 +495,7 @@ func TestARestartAtTheSameAddressIsReconciledOnce(t *testing.T) {
 	t.Cleanup(server.Close)
 	reg := sessionlog.Executor{ID: r.ws.ExecutorID, URL: server.URL, Token: token}
 	dir := executor.NewDirectory(r.log.ResolveExecutor, server.Client())
-	sid, _, reads := startCallAcrossRenewals(t, r, reg, func(c *Config) {
+	_, sid, _, reads := startCallAcrossRenewals(t, r, reg, func(c *Config) {
 		c.Executor, c.CurrentExecutor = dir.Cached, dir.Current
 	})
 	registerForRenewalTest(t, r, reg)
@@ -513,7 +515,7 @@ func TestARenewalSettlesCallsOfARemovedExecutor(t *testing.T) {
 	r := newRig(t, rigOptions{})
 	reg := sessionlog.Executor{ID: r.ws.ExecutorID, URL: "http://127.0.0.1:1", Token: "token"}
 	var absent atomic.Int32
-	sid, started, _ := startCallAcrossRenewals(t, r, reg, func(c *Config) {
+	_, sid, started, _ := startCallAcrossRenewals(t, r, reg, func(c *Config) {
 		c.CurrentExecutor = func(ctx context.Context, id string) (executor.Commander, error) {
 			_, err := r.log.ResolveExecutor(ctx, id)
 			if errors.Is(err, sessionlog.ErrNoExecutor) {
@@ -526,7 +528,7 @@ func TestARenewalSettlesCallsOfARemovedExecutor(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitForMayHaveRun(t, r, sid, started)
-	if testwait.Holds(400*time.Millisecond, 20*time.Millisecond, func() bool { return absent.Load() != 1 }) {
+	if absent.Load() != 1 {
 		t.Fatalf("looked up the absent executor %d times; want once", absent.Load())
 	}
 }
@@ -538,7 +540,7 @@ func TestAFailedReconcileIsTriedAgainAtTheNextRenewal(t *testing.T) {
 	original := r.exec
 	var attempts atomic.Int32
 	var renewedAt [3]atomic.Int32
-	sid, started, _ := startCallAcrossRenewals(t, r, reg, func(c *Config) {
+	_, sid, started, _ := startCallAcrossRenewals(t, r, reg, func(c *Config) {
 		reads := c.Log.(*incarnationReads)
 		c.CurrentExecutor = func(context.Context, string) (executor.Commander, error) {
 			if next := replacement.Load(); next != nil {
@@ -564,6 +566,61 @@ func TestAFailedReconcileIsTriedAgainAtTheNextRenewal(t *testing.T) {
 	first, second, third := renewedAt[0].Load(), renewedAt[1].Load(), renewedAt[2].Load()
 	if first == 0 || second != first+1 || third != second+1 {
 		t.Fatalf("attempts followed registry reads %d, %d, %d; want three consecutive renewal reads", first, second, third)
+	}
+}
+
+func TestAnUnregisteredExecutorIsNotReconciledOnEveryRenewal(t *testing.T) {
+	r := newRig(t, rigOptions{})
+	current := &countedReconcile{Commander: r.exec}
+	_, sid, _, reads := startCallAcrossRenewals(t, r, sessionlog.Executor{}, func(c *Config) {
+		c.CurrentExecutor = func(context.Context, string) (executor.Commander, error) { return current, nil }
+	})
+	testwait.WithinPolling(t, 2*time.Second, 20*time.Millisecond, "three registry reads including resume", func() bool {
+		return reads.count.Load() >= 3
+	})
+	if n := current.open.Load(); n != 0 {
+		t.Fatalf("renewals reconciled the running call %d times for the unregistered executor; want zero", n)
+	}
+	if slices.Contains(kinds(r.events(sid)), event.KindToolResult) {
+		t.Fatal("the call ended before the renewal check")
+	}
+}
+
+type refusedSettlement struct {
+	sessionlog.Log
+	fired atomic.Bool
+}
+
+func (l *refusedSettlement) Write(ctx context.Context, sid uuid.UUID, epoch int64, evs ...event.Event) ([]int64, error) {
+	for _, ev := range evs {
+		if ev.Kind == event.KindToolResult && l.fired.CompareAndSwap(false, true) {
+			return nil, errors.New("injected failure to write the missing call's result")
+		}
+	}
+	return l.Log.Write(ctx, sid, epoch, evs...)
+}
+
+func TestARenewalSettlementErrorStopsTheSession(t *testing.T) {
+	r := newRig(t, rigOptions{})
+	reg := sessionlog.Executor{ID: r.ws.ExecutorID, URL: "http://127.0.0.1:1", Token: "token"}
+	fault := &refusedSettlement{}
+	d, sid, started, _ := startCallAcrossRenewals(t, r, reg, func(c *Config) {
+		fault.Log, c.Log = c.Log, fault
+		c.CurrentExecutor = func(ctx context.Context, id string) (executor.Commander, error) {
+			_, err := r.log.ResolveExecutor(ctx, id)
+			return r.exec, err
+		}
+	})
+	if err := r.log.RemoveExecutor(testwait.Context(t), reg.ID); err != nil {
+		t.Fatal(err)
+	}
+	testwait.WithinPolling(t, 2*time.Second, 20*time.Millisecond, "the session to stop after the failed settlement", func() bool {
+		return fault.fired.Load() && d.Held() == 0
+	})
+	for _, ev := range r.events(sid) {
+		if ev.Kind == event.KindToolResult && ev.Epoch == started.Epoch {
+			t.Fatalf("the failed settlement was retried under the same lease (seq %d, epoch %d)", ev.Seq, ev.Epoch)
+		}
 	}
 }
 

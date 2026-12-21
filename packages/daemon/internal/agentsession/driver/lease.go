@@ -13,7 +13,7 @@ import (
 
 // lease is a held session lease and the goroutine that renews it. ctx ends when the lease is lost
 // or let go, so a model call, an executor command or a write under it stops; lost closes only when
-// it is lost.
+// it is lost. renewed coalesces successful renewals because one read sees the current registry.
 type lease struct {
 	sid     uuid.UUID
 	epoch   int64

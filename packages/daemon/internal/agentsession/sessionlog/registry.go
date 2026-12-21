@@ -105,6 +105,7 @@ func (l *PG) ResolveExecutor(ctx context.Context, id string) (Executor, error) {
 	return e, nil
 }
 
+// ExecutorIncarnations reads a single registry snapshot of the requested IDs without their tokens.
 func (l *PG) ExecutorIncarnations(ctx context.Context, ids []string) (map[string]uuid.UUID, error) {
 	rows, err := l.pool.QueryText(ctx, `select id, incarnation from executors where id = any($1)`, ids)
 	if err != nil {
@@ -126,6 +127,7 @@ func (l *PG) ExecutorIncarnations(ctx context.Context, ids []string) (map[string
 	return out, nil
 }
 
+// RemoveExecutor retires an executor without requiring it to be running or still registered.
 func (l *PG) RemoveExecutor(ctx context.Context, id string) error {
 	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
 		_, err := tx.Exec(ctx, pg.Write(`delete from executors where id = $1`, id))

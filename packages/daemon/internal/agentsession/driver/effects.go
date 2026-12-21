@@ -174,6 +174,7 @@ func (s *session) afterFailedRun(call core.CallID, runErr error) error {
 	return s.settle(rec)
 }
 
+// settle reads the log before filling in missing results so a result that raced Reconcile wins.
 func (s *session) settle(rec executor.Reconciliation) error {
 	if err := s.catchUp(); err != nil {
 		return err

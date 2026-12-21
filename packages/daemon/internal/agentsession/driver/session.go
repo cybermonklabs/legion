@@ -162,7 +162,9 @@ func (d *Driver) runSession(ctx context.Context, sid uuid.UUID, e *entry) error 
 		case <-l.lost:
 			return stop(errLeaseLost)
 		case <-l.renewed:
-			s.checkIncarnations()
+			if err := s.checkIncarnations(); err != nil {
+				return stop(err)
+			}
 		case <-s.entry.kick:
 			if !d.wants(s.entry, s.fed) {
 				continue
@@ -367,8 +369,8 @@ func (s *session) newWindowHead() event.WindowHead {
 // reconcile asks each executor that holds an unfinished call where it stands: the one that
 // started it, else the workspace's. The workspace's executor is asked with no calls too: its
 // answer tells it the new epoch, after which it refuses every command of an older one. A started
-// call whose executor the log no longer knows is missing. Another failure is asked again. A
-// driver-placed call that started and has no result ran in a driver that is gone, so it is
+// call whose executor the log no longer knows is missing. The registry snapshot must succeed
+// before retrying executor requests. A call that ran in a former driver and has no result is
 // missing too: nobody can say how far it got.
 func (s *session) reconcile() (executor.Reconciliation, error) {
 	byExecutor := map[string][]string{}
@@ -437,6 +439,7 @@ func (s *session) reconcileOn(id string, calls []string) (executor.Reconciliatio
 	}
 }
 
+// reconcileOnce leaves retries to its caller: a renewing driver must not wait for a restart.
 func (s *session) reconcileOnce(id string, calls []string) (executor.Reconciliation, error) {
 	ex, err := s.d.cfg.CurrentExecutor(s.ctx(), id)
 	if errors.Is(err, sessionlog.ErrNoExecutor) {
