@@ -203,8 +203,8 @@ async function startSession({ extensions = [] }: { readonly extensions?: readonl
  *  tool turns (`writeLongSession`). Dispatch's list of people's answers holds the person's Sends:
  *  pi-envoy shows each only once the session's record proves it took it, which it reads before
  *  each model request, so on a long session that read is part of the work the case measures. */
-async function startLongSession(storedSteps: number) {
-  return await openSession([], {
+async function startLongSession(storedSteps: number, extensions: readonly string[] = []) {
+  return await openSession(extensions, {
     profile: ["display:", "  collapseCompacted: false"],
     listsSends: true,
     start(binary, host, failed) {
@@ -723,8 +723,15 @@ test.skipIf(skip)(
   }
 );
 
-/** The tool turns of the stored session the terminal-UI case resumes: 342,117 entries, 299 MB. */
+/** The tool turns of the stored session the terminal-UI case resumes: 341,626 entries, 298 MB. */
 const LONG_SESSION_STEPS = 52_606;
+
+/** A block of the host's event loop this long or longer, after a Stop, fails the terminal-UI case:
+ *  the stopped turn's end must not hold a Send or the next Stop. */
+const LONG_BLOCK_MS = 2_000;
+
+/** One line of the loop timer's log: the wall time a block began and how long it lasted. */
+const LoopBlock = z.object({ at: z.number(), ms: z.number() });
 
 /** How long a responsive host takes at most to end a turn after its last model response: the
  *  Sends after a turn go once its settled frame arrives or this long after that response, whichever
@@ -744,11 +751,36 @@ function runningTurn(frames: readonly AgentStreamTurnFrame[]): string | undefine
 // shape (`writeLongSession`). A card opens a turn that starts a background job, Sends go through
 // that turn, its end and the 90 s after it, and a second turn, which another card opens while the
 // job still runs, is stopped as the host sets up its streaming model request: its aborted end runs
-// the same redraw, and pi-envoy answers a Stop at the turn's end.
+// the same redraw. pi-envoy answers the Stop as that turn settles, which on some builds comes before
+// the redraw, so a loop timer in the session process also watches the time after the Stop.
 test.skipIf(skip)(
-  "in the terminal UI on a long session with compacted history shown inline, Sends are accepted within 1 s at the 90th percentile through a turn's end, and a Stop is answered within 2 s",
+  "in the terminal UI on a long session with compacted history shown inline, Sends are accepted within 1 s at the 90th percentile through a turn's end, and a Stop is answered within 2 s with no long block after it",
   async () => {
-    const session = await startLongSession(LONG_SESSION_STEPS);
+    const timerDirectory = extensionDirectory();
+    const blocksFile = join(timerDirectory, "loop-blocks.jsonl");
+    const loopTimer = join(timerDirectory, "loop-timer.ts");
+    // Each block of the host's event loop, with the wall time it began; the first line marks the
+    // timer's start, so a timer that never ran fails the case rather than passing it.
+    await writeFile(
+      loopTimer,
+      `import { appendFileSync } from "node:fs";
+import { isMainThread } from "node:worker_threads";
+export default function loopTimer() {
+  if (!isMainThread) return;
+  const tick = 50;
+  const write = (at, ms) => appendFileSync(${JSON.stringify(blocksFile)}, JSON.stringify({ at, ms }) + "\\n");
+  let last = Date.now();
+  write(last, 0);
+  setInterval(() => {
+    const now = Date.now();
+    const ms = now - last - tick;
+    if (ms >= 250) write(last + tick, ms);
+    last = now;
+  }, tick).unref();
+}
+`
+    );
+    const session = await startLongSession(LONG_SESSION_STEPS, [loopTimer]);
     const sends: { readonly body: string; readonly id: Promise<string> }[] = [];
     const sendNow = (body: string) => {
       const id = session.send(body);
@@ -868,6 +900,7 @@ test.skipIf(skip)(
     );
     await span(50, "the read's answer reaches the host before the Stop does");
     const pressed = performance.now();
+    const pressedAt = Date.now();
     const stop = session
       .interrupt(
         stoppedTurn,
@@ -885,6 +918,16 @@ test.skipIf(skip)(
       ids.every((id) => session.accepted.has(id))
     );
     await session.observe("the host to settle after the Stop", () => !runningTurn(session.frames));
+    const settledAt = Date.now();
+    await span(10_000, "the 10 s after the stopped turn's end, which the loop timer watches");
+    const blocks = (await readFile(blocksFile, "utf8").catch(() => ""))
+      .split("\n")
+      .filter((line) => line !== "")
+      .map((line) => LoopBlock.parse(JSON.parse(line)));
+    const longAfterStop = blocks.filter(
+      (block) =>
+        block.ms >= LONG_BLOCK_MS && block.at >= pressedAt && block.at <= settledAt + 10_000
+    );
     const aborted = (await newestEntries(session.sessions)).some(
       (entry) => AssistantEntry.safeParse(entry).data?.message.stopReason === "aborted"
     );
@@ -927,6 +970,12 @@ test.skipIf(skip)(
       }
     }
     if (!aborted) failures.push("the session file holds no aborted reply");
+    if (blocks.length === 0) failures.push("the session's loop timer recorded nothing");
+    for (const block of longAfterStop) {
+      failures.push(
+        `the session's event loop blocked ${block.ms} ms, ${block.at - pressedAt} ms after the Stop`
+      );
+    }
     expect(failures).toEqual([]);
   }
 );
