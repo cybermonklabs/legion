@@ -182,6 +182,7 @@ If it does not answer, the daemon logs `answers: off` with the reason and does n
 If the runner does not confirm the child's exit within 30 seconds, the daemon sends the original question to the controller and leaves the claim stopped. It does not post in the stopped agent's name.
 The daemon records the hold in PostgreSQL, so a daemon or runner restart cannot clear it. The held claim cannot start another answer. Only the controller's explicit resume of that claim clears the hold.
 Other claims whose runner exits are not in doubt can answer once the runner is ready again.
+Before downgrading to a daemon that does not check these holds, drain active answers and confirm that no held claim's answering process is still running. An older daemon will not enforce the hold.
 
 A daemon in a Kubernetes pod needs `runner_socket` to offer the answer loop.
 Without it, the daemon starts no Oh My Pi for answers and reports `answers: off` with the reason.
