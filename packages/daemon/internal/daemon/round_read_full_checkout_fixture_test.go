@@ -9,6 +9,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -173,7 +174,7 @@ func (f *fullCheckoutRun) census(s *fullCheckoutStep, commit string) (files, fol
 }
 
 // bootLargeBudget configures the daemon for the run, seeds the issue and boots the daemon with
-// slow_command_timeout_seconds at its default.
+// slow_command_timeout_seconds at an hour (fullCheckoutLargeBudget).
 func (f *fullCheckoutRun) bootLargeBudget(s *fullCheckoutStep) {
 	t, r := f.t, f.r
 	configPath := writeBurstableLiveConfig(t, t.TempDir(), r.cfg.Project, f.host, f.image, f.kubeconfig, f.kubeContext,
@@ -366,10 +367,11 @@ func (f *fullCheckoutRun) overrides() overrides {
 
 // fullCheckoutModel is the pods' model: it holds each turn of the task open, writing the answer's
 // start at once and a ping every fullCheckoutPing, as a long model answer does, until the run lets
-// it go at its end or the turn's request ends; Oh My Pi's own side questions it answers at once. So
-// the implementer stays in its first turn from its start to the end of the run, and the stand-in
-// counts the turns it was asked for, which a second task's send would add to. It reads no word of a
-// prompt.
+// it go at its end or the turn's request ends. Oh My Pi's own requests it answers at once and does
+// not count: the plugin's side question, and the upkeep that offers no tools (a skill's routing
+// hint, a label). So the implementer stays in its first turn from its start to the end of the run,
+// and the stand-in counts the turns it was asked for, which a second task's send would add to. It
+// reads no word of a prompt.
 type fullCheckoutModel struct {
 	url      string
 	released chan struct{}
@@ -403,7 +405,12 @@ func (m *fullCheckoutModel) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 		_, _ = io.WriteString(w, `{"input_tokens":1000}`)
 		return
 	}
-	if isSideQuestion(string(body)) {
+	var turn struct {
+		Tools []json.RawMessage `json:"tools"`
+	}
+	// A turn of the session offers the session's tools. A request that offers none is Oh My Pi's own
+	// upkeep (a skill's routing hint, a label), as step_models_live_test.go reads it.
+	if isSideQuestion(string(body)) || json.Unmarshal(body, &turn) != nil || len(turn.Tools) == 0 {
 		streamAnthropicText(w, rigModelProvider, "PROCEEDING")
 		return
 	}
