@@ -64,6 +64,7 @@ export const TREE_PAIRS: readonly string[] = [
   "MessageWithTrees.body",
   "MyAnswerReply.body",
   "MyAnswerRow.question",
+  "MyReplyReply.first_line",
   "MyReplyRow.subject",
   "PersonNode.title",
   "PremortemLens.verdict",

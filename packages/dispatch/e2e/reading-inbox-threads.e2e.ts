@@ -159,8 +159,9 @@ test("inbox-thread-title: a thread row's title draws every form of a stored refe
 
   await page.goto("/");
   for (const [index, forms] of groups.entries()) {
-    const title = inboxRow(page, replyRowId(roots[index] ?? ""))
-      .locator("[data-inbox-row-title] a[data-inbox-owner]");
+    const title = inboxRow(page, replyRowId(roots[index] ?? "")).locator(
+      "[data-inbox-row-title] a[data-inbox-owner]"
+    );
     await expect(title).toHaveCount(1);
     await expectReadsReferences(title, world, "inert", forms);
   }

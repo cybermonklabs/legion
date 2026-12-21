@@ -119,7 +119,9 @@ export function AskOwnerLink({
       {...timing}
     >
       <TruncatedText
-        className={wrapDocumentName ? "min-[1440px]:whitespace-normal min-[1440px]:break-words" : ""}
+        className={
+          wrapDocumentName ? "min-[1440px]:whitespace-normal min-[1440px]:break-words" : ""
+        }
         elementTiming={elementTiming}
       >
         {label}

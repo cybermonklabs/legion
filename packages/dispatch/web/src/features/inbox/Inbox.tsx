@@ -82,7 +82,12 @@ import { issuePriority } from "../issue/issue-priority";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { useAgentRegistry } from "../refs/agent-registry";
 import { COPY_REF_SELECTOR } from "../refs/CopyRefButton";
-import { buildIssuePath, buildProjectPath, INBOX_FILTER_FIELDS, type InboxFilterField } from "../refs/page-routes";
+import {
+  buildIssuePath,
+  buildProjectPath,
+  INBOX_FILTER_FIELDS,
+  type InboxFilterField,
+} from "../refs/page-routes";
 import {
   buildReferencePath,
   INBOX_ANSWERED_BY,
@@ -138,7 +143,6 @@ import { type AskOrdinal, askOrdinals } from "./ask-name";
 import { InAskRowContext, useHeldRefusalOf, useInboxWrites } from "./ask-writes";
 import { blockedOnYouText, needsYou, waitingOnHuman } from "./BlockedOnYou";
 import { ComposeDialog } from "./ComposeDialog";
-import { CompactInboxRow } from "./InboxRowShell";
 import { DismissControl, RowDismissContext } from "./DismissControl";
 import {
   DONE_AGREE_SELECTOR,
@@ -173,6 +177,7 @@ import {
   sortRows,
 } from "./grouping";
 import { GROUP_PAGE, groupItems } from "./InboxGroups";
+import { CompactInboxRow } from "./InboxRowShell";
 import { useInboxOpenTiming } from "./inbox-open-timing";
 import { buildInboxPath, type InboxRoute, useInboxRoute } from "./inbox-route";
 import { EMPTY_ATTRIBUTE, LIST_ATTRIBUTE, ROW_ATTRIBUTE, ROW_SELECTOR } from "./inbox-row";
@@ -492,10 +497,24 @@ function AskShortRow({
   const handOnRefused = useHeldRefusalOf(handOns.retries, ask.id);
   const answerRefused = useHeldRefusalOf(answers.retries, ask.id);
   const clarificationRefused = useHeldRefusalOf(clarifications.retries, ask.id);
-  const owner = ask.document !== undefined ? { document: ask.document } : ask.issue !== undefined ? { issue: ask.issue } : ask.issue_key === null ? null : { issue: { key: ask.issue_key, title: ask.issue_key } };
+  const owner =
+    ask.document !== undefined
+      ? { document: ask.document }
+      : ask.issue !== undefined
+        ? { issue: ask.issue }
+        : ask.issue_key === null
+          ? null
+          : { issue: { key: ask.issue_key, title: ask.issue_key } };
   const ownerHref = owner?.document
-    ? buildProjectPath({ kind: "document", project: owner.document.project, slug: owner.document.slug, item: { id: ask.id, kind: "ask" } })
-    : owner?.issue ? buildIssuePath({ id: ask.id, key: owner.issue.key, kind: "ask" }) : undefined;
+    ? buildProjectPath({
+        kind: "document",
+        project: owner.document.project,
+        slug: owner.document.slug,
+        item: { id: ask.id, kind: "ask" },
+      })
+    : owner?.issue
+      ? buildIssuePath({ id: ask.id, key: owner.issue.key, kind: "ask" })
+      : undefined;
   return (
     <CompactInboxRow
       check={
@@ -606,11 +625,16 @@ function ThreadShortRow({
   const reply = replies.of(thread.thread_id);
   const replyRefused = useHeldRefusalOf(replies.retries, thread.thread_id);
   const owner = threadOwner(thread);
-  const ownerHref = owner?.issue !== undefined
-    ? buildIssuePath({ kind: "issue", key: owner.issue.key })
-    : owner?.document === undefined
-      ? undefined
-      : buildProjectPath({ kind: "document", project: owner.document.project, slug: owner.document.slug });
+  const ownerHref =
+    owner?.issue !== undefined
+      ? buildIssuePath({ kind: "issue", key: owner.issue.key })
+      : owner?.document === undefined
+        ? undefined
+        : buildProjectPath({
+            kind: "document",
+            project: owner.document.project,
+            slug: owner.document.slug,
+          });
   return (
     <CompactInboxRow
       actions={thread.dismissed_at ? <DismissControl shown thread={thread} /> : null}
@@ -627,7 +651,9 @@ function ThreadShortRow({
       section={section}
       selected={selected}
       showPriority={showPriority}
-      title={<ThreadTitle className="block min-w-0 truncate" compact href={thread.ref} thread={thread} />}
+      title={
+        <ThreadTitle className="block min-w-0 truncate" compact href={thread.ref} thread={thread} />
+      }
     >
       {selected || thread.kind !== "ask" ? null : (
         <RowWriteNote
@@ -656,12 +682,21 @@ function AnsweredShortRow({
 }: InboxRowProps & ShortRowProps & { answered: AnsweredAsk }): ReactNode {
   const [newest] = answered.entries;
   const { owner } = newest;
-  const href = owner.issue !== undefined
-    ? buildIssuePath({ kind: "issue", key: owner.issue.key })
-    : owner.document === undefined ? undefined : buildProjectPath({ kind: "document", project: owner.document.project, slug: owner.document.slug });
+  const href =
+    owner.issue !== undefined
+      ? buildIssuePath({ kind: "issue", key: owner.issue.key })
+      : owner.document === undefined
+        ? undefined
+        : buildProjectPath({
+            kind: "document",
+            project: owner.document.project,
+            slug: owner.document.slug,
+          });
   return (
     <CompactInboxRow
-      actions={answered.thread === undefined ? null : <DismissControl shown thread={answered.thread} />}
+      actions={
+        answered.thread === undefined ? null : <DismissControl shown thread={answered.thread} />
+      }
       check={
         answered.thread === undefined ? (
           <span aria-hidden="true" className="size-4 shrink-0" />
@@ -678,7 +713,11 @@ function AnsweredShortRow({
       group={groupKey}
       onRelease={onRelease}
       onSelect={onSelect}
-      handled={<span className="max-w-28 shrink-0 truncate"><DoneActWords answered={answered} /></span>}
+      handled={
+        <span className="max-w-28 shrink-0 truncate">
+          <DoneActWords answered={answered} />
+        </span>
+      }
       owner={owner}
       ownerHref={href}
       phone={phone}
@@ -2882,7 +2921,10 @@ function InboxBody({
         }
         owner?.click();
       },
-      when: () => inHand("[data-inbox-owner]") !== null || handRow()?.kind === "answered" || handRow()?.kind === "thread",
+      when: () =>
+        inHand("[data-inbox-owner]") !== null ||
+        handRow()?.kind === "answered" ||
+        handRow()?.kind === "thread",
     },
     {
       // A short row has no copy button. On a phone, open its own control before pressing it.
@@ -2907,7 +2949,10 @@ function InboxBody({
       when: () => {
         if (inHand(COPY_REF_SELECTOR) !== null) return true;
         const row = handRow();
-        return mode === "list" && (row?.kind === "ask" || (row?.kind === "thread" && row.thread.kind !== "agent"));
+        return (
+          mode === "list" &&
+          (row?.kind === "ask" || (row?.kind === "thread" && row.thread.kind !== "agent"))
+        );
       },
     },
     {
@@ -4553,7 +4598,10 @@ function InboxBody({
       ordinal: row.kind === "ask" ? ordinals.get(row.ask.id) : undefined,
       row,
       section,
-      showPriority: done || groupBy !== "priority" || bandKey === LATER_GROUP_KEY ||
+      showPriority:
+        done ||
+        groupBy !== "priority" ||
+        bandKey === LATER_GROUP_KEY ||
         (phonePage && drawn[0]?.band.key === bandKey && !folded.has(bandKey)),
     };
     if (mode !== "cards") {

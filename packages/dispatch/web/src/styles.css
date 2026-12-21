@@ -1229,12 +1229,14 @@ html[data-issue-page-drawn] {
   }
 
   :is([data-inbox-marked] [data-inbox-row], [data-inbox-row]:hover, [data-inbox-row]:focus-within)
-    [data-inbox-compact-row] [data-inbox-row-face] {
+    [data-inbox-compact-row]
+    [data-inbox-row-face] {
     visibility: hidden;
   }
 
   :is([data-inbox-marked] [data-inbox-row], [data-inbox-row]:hover, [data-inbox-row]:focus-within)
-    [data-inbox-compact-row] [data-inbox-row-check] {
+    [data-inbox-compact-row]
+    [data-inbox-row-check] {
     opacity: 1;
     pointer-events: auto;
   }
@@ -1259,6 +1261,10 @@ html[data-issue-page-drawn] {
   .inbox-compact-row button[data-inbox-dismiss] {
     min-inline-size: 44px;
     position: relative;
+  }
+
+  [data-inbox-phone-row] a[data-inbox-key] {
+    inset-block-start: 4px;
   }
 
   .inbox-compact-row a[data-inbox-key]:has([title]) {

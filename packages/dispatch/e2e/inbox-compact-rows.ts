@@ -64,14 +64,23 @@ export async function seedCompactRows(mode: "short" | "long" | "picture" | "base
   const baseline = mode === "baseline";
   const picture = mode === "picture";
   const matrix = !baseline && !picture;
-  const cited = matrix ? await createIssue({ project: "CORE", title: "Replication runbook" }) : null;
+  const cited = matrix
+    ? await createIssue({ project: "CORE", title: "Replication runbook" })
+    : null;
   if (matrix) {
     await createProject({ key: "GATE", name: "Gated" });
     await setGatedSteps("GATE", ["spec", "criteria"]);
   }
 
-  async function issueFor(index: number, subject: string, project = "CORE", spec = "# Draft\n\nStill in review.\n") {
-    const [status, words] = STATUSES[index % STATUSES.length]!;
+  async function issueFor(
+    index: number,
+    subject: string,
+    project = "CORE",
+    spec = "# Draft\n\nStill in review.\n"
+  ) {
+    const entry = STATUSES[index % STATUSES.length];
+    if (entry === undefined) throw new Error(`no issue status for seed ${index}`);
+    const [status, words] = entry;
     const priority = index % 5;
     const title = long(subject);
     const issue = await createIssue({ force: true, project, spec, title });
@@ -81,25 +90,45 @@ export async function seedCompactRows(mode: "short" | "long" | "picture" | "base
     });
     return {
       issue,
-      props: { key: issue.key, priority: priority === 4 ? undefined : `P${priority}`, status: words, title },
+      props: {
+        key: issue.key,
+        priority: priority === 4 ? undefined : `P${priority}`,
+        status: words,
+        title,
+      },
     };
   }
 
-  for (const [index, urgency] of (["blocking", "high", "med", "low", "med", "high"] as const).entries()) {
+  for (const [index, urgency] of (
+    ["blocking", "high", "med", "low", "med", "high"] as const
+  ).entries()) {
     const { issue, props } = await issueFor(index, `Review sequence ${index + 1}`);
     const question = long(`Which service moves first in sequence ${index + 1}`);
     const ask = await createAsk(
       issue.key,
-      { question: index === 0 && cited ? `dispatch://${cited.key} first. ${question}` : question, urgency },
+      {
+        question: index === 0 && cited ? `dispatch://${cited.key} first. ${question}` : question,
+        urgency,
+      },
       asSession()
     );
-    rows.push({ ...props, approval: "Not requested", id: ask.id, kind: "question", text: question, urgency: URGENCIES[urgency] });
+    rows.push({
+      ...props,
+      approval: "Not requested",
+      id: ask.id,
+      kind: "question",
+      text: question,
+      urgency: URGENCIES[urgency],
+    });
     if (baseline) break;
   }
 
   if (!picture) {
     const name = mode === "long" ? LONG_DOCUMENT_NAME : "Runbook";
-    const { artifact } = await createProjectDocument("CORE", { content: "# Runbook\n\nRestart, reseed, reopen.\n", name });
+    const { artifact } = await createProjectDocument("CORE", {
+      content: "# Runbook\n\nRestart, reseed, reopen.\n",
+      name,
+    });
     const question = long("Does the runbook keep the old restart order");
     const ask = await createArtifactAsk(artifact.id, { question, urgency: "low" }, asSession());
     rows.push({ id: ask.id, key: name, kind: "document", text: question, urgency: "Low" });
@@ -111,15 +140,27 @@ export async function seedCompactRows(mode: "short" | "long" | "picture" | "base
     const text = long(`Which host moves first for change ${index + 1}`);
     const spec = `# Decision\n\n:::ask{#${id} urgency="${urgency}" multiple="false" state="open"}\n${text}\n\n- Ledger first\n- Mirror first\n:::\n`;
     const { props } = await issueFor(index, `Replay cutoff ${index + 1}`, "CORE", spec);
-    decisions.set(id, { ...props, approval: "Not requested", kind: "decision", text, urgency: URGENCIES[urgency] });
+    decisions.set(id, {
+      ...props,
+      approval: "Not requested",
+      kind: "decision",
+      text,
+      urgency: URGENCIES[urgency],
+    });
     if (baseline) break;
   }
 
   for (let index = 0; index < (baseline ? 1 : 3); index++) {
     const gated = matrix && index === 2;
-    const { issue, props } = await issueFor(index + 1, `Runbook draft ${index + 1}`, gated ? "GATE" : "CORE");
+    const { issue, props } = await issueFor(
+      index + 1,
+      `Runbook draft ${index + 1}`,
+      gated ? "GATE" : "CORE"
+    );
     const summary = long(`Review runbook draft ${index + 1}`);
-    const { ask } = withOpenedAsk(await requestApproval(issue.primary_artifact_id, { summary }, asSession()));
+    const { ask } = withOpenedAsk(
+      await requestApproval(issue.primary_artifact_id, { summary }, asSession())
+    );
     const approval = gated ? "Spec · Awaiting approval" : "Awaiting approval";
     rows.push({
       ...props,
@@ -139,7 +180,14 @@ export async function seedCompactRows(mode: "short" | "long" | "picture" | "base
     const { issue, props } = await issueFor(2, "Audit step for rotation", "GATE");
     const text = long("Should the audit wait for the spec");
     const ask = await createAsk(issue.key, { question: text, urgency: "med" }, asSession());
-    rows.push({ ...props, approval: "Spec · Not requested", id: ask.id, kind: "question", text, urgency: "Medium" });
+    rows.push({
+      ...props,
+      approval: "Spec · Not requested",
+      id: ask.id,
+      kind: "question",
+      text,
+      urgency: "Medium",
+    });
   }
 
   let done: string | undefined;
@@ -147,12 +195,19 @@ export async function seedCompactRows(mode: "short" | "long" | "picture" | "base
     const { issue, props } = await issueFor(index + 1, `Quarterly audit ${index + 1}`);
     const title = long(`Please review the clock test ${index + 1}`);
     const text = long(`The clock test ${index + 1} passed`);
-    const thread = await seedCommentThread(issue.key, title, `${text}\n\nThis second line must not be shown.`);
+    const thread = await seedCommentThread(
+      issue.key,
+      title,
+      `${text}\n\nThis second line must not be shown.`
+    );
     const id = replyRowId(thread);
     if (matrix && index === 3) {
       const { rows: waiting } = await listMyReplies({ kind: ["reply"], state: "inbox" });
-      const listed = (waiting ?? []).map(inboxThreadRow).find((entry) => entry.thread_id === thread);
-      if (listed === undefined || listed.kind === "agent") throw new Error(`the seed has no Reply ${thread}`);
+      const listed = (waiting ?? [])
+        .map(inboxThreadRow)
+        .find((entry) => entry.thread_id === thread);
+      if (listed === undefined || listed.kind === "agent")
+        throw new Error(`the seed has no Reply ${thread}`);
       await dismissInbox({ seen_replies: { [id]: { version: listed.version } }, threads: [id] });
       done = id;
     } else {
@@ -169,19 +224,25 @@ export async function seedCompactRows(mode: "short" | "long" | "picture" | "base
   let answered: string | undefined;
   if (matrix) {
     const { issue } = await issueFor(3, "Already answered rollout");
-    const ask = await createAsk(issue.key, {
-      options: [{ label: "Ship" }, { label: "Hold" }],
-      question: long("Do we ship the answered rollout"),
-    }, asSession());
+    const ask = await createAsk(
+      issue.key,
+      {
+        options: [{ label: "Ship" }, { label: "Hold" }],
+        question: long("Do we ship the answered rollout"),
+      },
+      asSession()
+    );
     await answerAsk(ask.id, { expected_edited_at: null, selected: ["Ship"] });
     answered = ask.id;
   }
 
   // The decision block's id is minted by the spec index, not by the issue write.
-  await expect.poll(async () => {
-    const inbox = await getInbox();
-    return inbox.filter((ask) => ask.block_id && decisions.has(ask.block_id)).length;
-  }).toBe(decisions.size);
+  await expect
+    .poll(async () => {
+      const inbox = await getInbox();
+      return inbox.filter((ask) => ask.block_id && decisions.has(ask.block_id)).length;
+    })
+    .toBe(decisions.size);
   for (const ask of await getInbox()) {
     const decision = ask.block_id ? decisions.get(ask.block_id) : undefined;
     if (decision !== undefined) {
@@ -192,7 +253,9 @@ export async function seedCompactRows(mode: "short" | "long" | "picture" | "base
       });
     }
   }
-  expect(rows, "independently seeded items in the compact-row scenario").toHaveLength(baseline ? 6 : picture ? 18 : 20);
+  expect(rows, "independently seeded items in the compact-row scenario").toHaveLength(
+    baseline ? 6 : picture ? 18 : 20
+  );
   return { answered, cited: cited?.key, done, rows };
 }
 
@@ -243,90 +306,138 @@ interface DrawnRow {
 }
 
 export function compactRowBoxes(page: Page, phone: boolean) {
-  return page.getByTestId("inbox-list").evaluate((list, { block, parts, rowSelector, height }) => {
-    const words = (element: Element) => {
-      const copy = element.cloneNode(true) as Element;
-      for (const title of copy.querySelectorAll("svg title")) title.remove();
-      return (copy.textContent ?? "").replace(/\s+/g, " ").trim();
-    };
-    const end = Math.min(list.getBoundingClientRect().bottom, window.innerHeight);
-    const rows: DrawnRow[] = [...list.querySelectorAll(rowSelector)].map((row) => {
-      const shell = row.querySelector(block);
-      const { top, bottom, left, right, height } = row.getBoundingClientRect();
-      const lines = ["one", "two"].map((line) => shell?.querySelector(`[data-inbox-row-line="${line}"]`));
-      const measured = Object.entries(parts).flatMap(([name, selector]) => {
-        const element = shell?.querySelector(selector);
-        if (element == null) return [];
-        const rect = element.getBoundingClientRect();
-        const clip = element.closest("[data-inbox-shortens]")?.getBoundingClientRect();
-        const style = getComputedStyle(element);
-        if (
-          rect.width === 0 || rect.height === 0 ||
-          style.clipPath === "inset(50%)" || style.clip === "rect(0px, 0px, 0px)" ||
-          (clip !== undefined && rect.top >= clip.bottom - 0.5)
-        ) return [];
-        const clippers = [element, ...element.querySelectorAll("*")].filter(
-          (each) => each.clientWidth > 0 && getComputedStyle(each).overflowX !== "visible"
-        );
-        const holder = clippers.reduce((best, each) =>
-          each.scrollWidth - each.clientWidth > best.scrollWidth - best.clientWidth ? each : best,
-          clippers[0] ?? element
-        );
-        const room = holder.clientWidth;
-        const ink = holder.scrollWidth;
-        const image = element.matches('[role="img"]') ? element : element.querySelector('[role="img"]');
-        const center = (rect.top + rect.bottom) / 2;
-        const line = lines.findIndex((candidate) => {
-          const band = candidate?.getBoundingClientRect();
-          return band !== undefined && center >= band.top && center <= band.bottom;
-        }) + 1;
-        let painted = true;
-        for (let node: Element | null = element; node !== null && node !== row; node = node.parentElement) {
-          const style = getComputedStyle(node);
-          if (Number(style.opacity) < 0.99 || style.visibility !== "visible") painted = false;
-        }
-        return [{
-          name, label: image?.getAttribute("aria-label") ?? element.getAttribute("aria-label"),
-          text: words(element), left: rect.left, right: rect.right, height: rect.height, line, painted,
-          room, ink, ellipsis: ink > room && getComputedStyle(holder).textOverflow === "ellipsis" &&
-            getComputedStyle(holder).overflowX !== "visible",
-        }];
-      });
-      const chips = [...row.querySelectorAll("*")].filter((element) => {
-        if (element.closest("svg, input") !== null) return false;
-        if (![...element.childNodes].some((node) =>
-          node.nodeType === Node.TEXT_NODE && (node.textContent ?? "").trim() !== ""
-        )) return false;
-        const style = getComputedStyle(element);
-        return (style.backgroundColor !== "transparent" && style.backgroundColor !== "rgba(0, 0, 0, 0)") ||
-          (Number.parseFloat(style.borderTopWidth) > 0 && style.borderTopStyle !== "none");
-      }).map(words);
-      return {
-        id: row.getAttribute("data-inbox-row"), box: { top, bottom, left, right, height },
-        blockHeight: shell?.getBoundingClientRect().height ?? null,
-        measured, chips,
-        columns: ["priority", "urgency"].map((part) =>
-          shell?.querySelector(`[data-inbox-${part}-column]`)?.getBoundingClientRect().left ?? null
-        ),
-        buttons: [...row.querySelectorAll('button, [role="button"], [data-copy-ref]')].map((button) =>
-          button.getAttribute("aria-label") || words(button) || "unnamed button"
-        ),
-        shortens: [...row.querySelectorAll("[data-inbox-shortens]")].map((element) => ({
-          line: element.getAttribute("data-inbox-shortens"), room: element.getBoundingClientRect().width,
-        })),
+  return page.getByTestId("inbox-list").evaluate(
+    (list, { block, parts, rowSelector, height }) => {
+      const words = (element: Element) => {
+        const copy = element.cloneNode(true) as Element;
+        for (const title of copy.querySelectorAll("svg title")) title.remove();
+        return (copy.textContent ?? "").replace(/\s+/g, " ").trim();
       };
-    });
-    const top = Math.max(0, rows[0]?.box.top ?? end);
-    return {
-      whole: rows.filter(({ box }) => box.top >= top - 0.5 && box.bottom <= end + 0.5).length,
-      capacity: Math.max(0, Math.floor((end - top + 0.5) / height)),
-      rows,
-    };
-  }, { block: phone ? PHONE_BLOCK : WIDE_BLOCK, parts: PARTS, rowSelector: ROW, height: ROW_HEIGHT });
+      const end = Math.min(list.getBoundingClientRect().bottom, window.innerHeight);
+      const rows: DrawnRow[] = [...list.querySelectorAll(rowSelector)].map((row) => {
+        const shell = row.querySelector(block);
+        const { top, bottom, left, right, height } = row.getBoundingClientRect();
+        const lines = ["one", "two"].map((line) =>
+          shell?.querySelector(`[data-inbox-row-line="${line}"]`)
+        );
+        const measured = Object.entries(parts).flatMap(([name, selector]) => {
+          const element = shell?.querySelector(selector);
+          if (element == null) return [];
+          const rect = element.getBoundingClientRect();
+          const clip = element.closest("[data-inbox-shortens]")?.getBoundingClientRect();
+          const style = getComputedStyle(element);
+          if (
+            rect.width === 0 ||
+            rect.height === 0 ||
+            style.clipPath === "inset(50%)" ||
+            style.clip === "rect(0px, 0px, 0px)" ||
+            (clip !== undefined && rect.top >= clip.bottom - 0.5)
+          )
+            return [];
+          const clippers = [element, ...element.querySelectorAll("*")].filter(
+            (each) => each.clientWidth > 0 && getComputedStyle(each).overflowX !== "visible"
+          );
+          const holder = clippers.reduce(
+            (best, each) =>
+              each.scrollWidth - each.clientWidth > best.scrollWidth - best.clientWidth
+                ? each
+                : best,
+            clippers[0] ?? element
+          );
+          const room = holder.clientWidth;
+          const ink = holder.scrollWidth;
+          const image = element.matches('[role="img"]')
+            ? element
+            : element.querySelector('[role="img"]');
+          const center = (rect.top + rect.bottom) / 2;
+          const line =
+            lines.findIndex((candidate) => {
+              const band = candidate?.getBoundingClientRect();
+              return band !== undefined && center >= band.top && center <= band.bottom;
+            }) + 1;
+          let painted = true;
+          for (
+            let node: Element | null = element;
+            node !== null && node !== row;
+            node = node.parentElement
+          ) {
+            const style = getComputedStyle(node);
+            if (Number(style.opacity) < 0.99 || style.visibility !== "visible") painted = false;
+          }
+          return [
+            {
+              name,
+              label: image?.getAttribute("aria-label") ?? element.getAttribute("aria-label"),
+              text: words(element),
+              left: rect.left,
+              right: rect.right,
+              height: rect.height,
+              line,
+              painted,
+              room,
+              ink,
+              ellipsis:
+                ink > room &&
+                getComputedStyle(holder).textOverflow === "ellipsis" &&
+                getComputedStyle(holder).overflowX !== "visible",
+            },
+          ];
+        });
+        const chips = [...row.querySelectorAll("*")]
+          .filter((element) => {
+            if (element.closest("svg, input") !== null) return false;
+            if (
+              ![...element.childNodes].some(
+                (node) => node.nodeType === Node.TEXT_NODE && (node.textContent ?? "").trim() !== ""
+              )
+            )
+              return false;
+            const style = getComputedStyle(element);
+            return (
+              (style.backgroundColor !== "transparent" &&
+                style.backgroundColor !== "rgba(0, 0, 0, 0)") ||
+              (Number.parseFloat(style.borderTopWidth) > 0 && style.borderTopStyle !== "none")
+            );
+          })
+          .map(words);
+        return {
+          id: row.getAttribute("data-inbox-row"),
+          box: { top, bottom, left, right, height },
+          blockHeight: shell?.getBoundingClientRect().height ?? null,
+          measured,
+          chips,
+          columns: ["priority", "urgency"].map(
+            (part) =>
+              shell?.querySelector(`[data-inbox-${part}-column]`)?.getBoundingClientRect().left ??
+              null
+          ),
+          buttons: [...row.querySelectorAll('button, [role="button"], [data-copy-ref]')].map(
+            (button) => button.getAttribute("aria-label") || words(button) || "unnamed button"
+          ),
+          shortens: [...row.querySelectorAll("[data-inbox-shortens]")].map((element) => ({
+            line: element.getAttribute("data-inbox-shortens"),
+            room: element.getBoundingClientRect().width,
+          })),
+        };
+      });
+      const top = Math.max(0, rows[0]?.box.top ?? end);
+      return {
+        whole: rows.filter(({ box }) => box.top >= top - 0.5 && box.bottom <= end + 0.5).length,
+        capacity: Math.max(0, Math.floor((end - top + 0.5) / height)),
+        rows,
+      };
+    },
+    { block: phone ? PHONE_BLOCK : WIDE_BLOCK, parts: PARTS, rowSelector: ROW, height: ROW_HEIGHT }
+  );
 }
 
 /** Report the broken part, not just that a row differs from an opaque snapshot. */
-export function rowFaults(row: DrawnRow, want: CompactRow, phone: boolean, touch: boolean): string[] {
+export function rowFaults(
+  row: DrawnRow,
+  want: CompactRow,
+  phone: boolean,
+  touch: boolean
+): string[] {
   const faults: string[] = [];
   const require = (ok: boolean, why: string) => {
     if (!ok) faults.push(why);
@@ -338,60 +449,90 @@ export function rowFaults(row: DrawnRow, want: CompactRow, phone: boolean, touch
   const status = part("status");
   const text = part("text");
   const title = part("title");
-  require(row.blockHeight === ROW_HEIGHT, `the two-line block measures ${row.blockHeight} px, not 56`);
+  require(row.blockHeight ===
+    ROW_HEIGHT, `the two-line block measures ${row.blockHeight} px, not 56`);
   require(key?.text === want.key, `the key or document name must read ${want.key ?? "nothing"}`);
-  require((status?.label ?? undefined) === want.status && (status === undefined || status.text === ""),
-    `the icon must name ${want.status ?? "no status"} without drawing a status word`);
-  require(part("priority")?.text === want.priority, `the priority must read ${want.priority ?? "nothing"}`);
-  require(part("urgency")?.text === want.urgency, `the urgency must read ${want.urgency ?? "nothing"}`);
-  require(part("approval")?.text === want.approval, `the approval mark must read ${want.approval ?? "nothing for a row with no gate"}`);
+  require((status?.label ?? undefined) === want.status &&
+    (status === undefined ||
+      status.text ===
+        ""), `the icon must name ${want.status ?? "no status"} without drawing a status word`);
+  require(part("priority")?.text ===
+    want.priority, `the priority must read ${want.priority ?? "nothing"}`);
+  require(part("urgency")?.text ===
+    want.urgency, `the urgency must read ${want.urgency ?? "nothing"}`);
+  require(part("approval")?.text ===
+    want.approval, `the approval mark must read ${want.approval ?? "nothing for a row with no gate"}`);
   require((part("age")?.text.length ?? 0) > 0, "the row draws no age");
   for (const each of row.measured) {
-    require(each.left >= row.box.left - 0.5 && each.right <= row.box.right + 0.5, `${each.name} is outside the row`);
-    const mayShorten = ["author", "text", "title"].includes(each.name) || (each.name === "key" && want.kind === "document");
-    require(each.ink <= each.room + (mayShorten ? 0 : 1) || (mayShorten && each.ellipsis),
-      `${each.name} is cut without a permitted ellipsis`);
+    require(each.left >= row.box.left - 0.5 &&
+      each.right <= row.box.right + 0.5, `${each.name} is outside the row`);
+    const mayShorten =
+      ["author", "text", "title"].includes(each.name) ||
+      (each.name === "key" && want.kind === "document");
+    require(each.ink <= each.room + (mayShorten ? 0 : 1) ||
+      (mayShorten && each.ellipsis), `${each.name} is cut without a permitted ellipsis`);
   }
   const order = (line: number, wanted: (keyof typeof PARTS)[]) => {
-    const actual = row.measured.filter((each) => each.line === line && wanted.some((name) => name === each.name))
-      .sort((a, b) => a.left - b.left).map((each) => each.name);
+    const actual = row.measured
+      .filter((each) => each.line === line && wanted.some((name) => name === each.name))
+      .sort((a, b) => a.left - b.left)
+      .map((each) => each.name);
     const used = wanted.filter((name) => part(name) !== undefined);
-    require(actual.join() === used.join(), `line ${line} draws ${actual.join(", ")} instead of ${used.join(", ")}`);
+    require(actual.join() ===
+      used.join(), `line ${line} draws ${actual.join(", ")} instead of ${used.join(", ")}`);
   };
   order(2, ["approval", "text", "age"]);
   if (want.kind === "document") {
-    require(key !== undefined && key.right - key.left >= 63.5, "the document name has less than 64 px");
+    require(key !== undefined &&
+      key.right - key.left >= 63.5, "the document name has less than 64 px");
   }
-  const omitted = (line: string) => row.shortens.some((item) => item.line === line && item.room < 40);
+  const omitted = (line: string) =>
+    row.shortens.some((item) => item.line === line && item.room < 40);
   if (!omitted("two")) {
-    require(text !== undefined && text.height <= 20.5 && text.text.includes(want.text.slice(0, 24)),
-      "line two does not show one line of the item's own first text");
-    require(text !== undefined && !text.text.includes("This second line must not be shown."), "line two repeats the rest of the reply");
+    require(text !== undefined &&
+      text.height <= 20.5 &&
+      text.text.includes(
+        want.text.slice(0, 24)
+      ), "line two does not show one line of the item's own first text");
+    require(text !== undefined &&
+      !text.text.includes(
+        "This second line must not be shown."
+      ), "line two repeats the rest of the reply");
   }
   if (phone) {
     order(1, ["check", "author", "status", "key", "priority", "urgency"]);
-    require(check !== undefined && (check.label?.startsWith("Select ") ?? false), "no Select checkbox");
-    require(part("author")?.text === (want.author ?? THREAD_SESSION.title), "the row does not show who wrote it");
+    require(check !== undefined &&
+      (check.label?.startsWith("Select ") ?? false), "no Select checkbox");
+    require(part("author")?.text ===
+      (want.author ?? THREAD_SESSION.title), "the row does not show who wrote it");
     require(row.buttons.length === 0, `the phone row holds a button: ${row.buttons.join(", ")}`);
-    require(row.chips.length === 0, `the phone row holds a chip, pill or badge: ${row.chips.join(", ")}`);
+    require(row.chips.length ===
+      0, `the phone row holds a chip, pill or badge: ${row.chips.join(", ")}`);
   } else {
     order(1, ["unread", "status", "key", "title", "priority", "urgency"]);
     require(avatar !== undefined && Boolean(avatar.label), "the writer's avatar has no kind badge");
-    if (touch) require(check?.painted === true && avatar !== undefined && check.right <= avatar.left + 0.5,
-      "the touch checkbox does not stand before the avatar");
+    if (touch)
+      require(check?.painted === true &&
+        avatar !== undefined &&
+        check.right <= avatar.left + 0.5, "the touch checkbox does not stand before the avatar");
     if (want.kind === "reply" || want.kind === "agent") {
       require(part("unread") !== undefined, "the unread thread has no unread mark");
     }
     if (want.title !== undefined && !omitted("one")) {
       const expected = want.kind === "reply" ? want.title.slice(0, 18) : want.title.slice(0, 24);
-      require(title?.text.includes(expected) === true, "line one does not show the title or subject");
+      require(title?.text.includes(expected) ===
+        true, "line one does not show the title or subject");
     }
-    const moved = row.buttons.filter((name) => /^(Dismiss|Copy reference|Move to Inbox)/.test(name));
+    const moved = row.buttons.filter((name) =>
+      /^(Dismiss|Copy reference|Move to Inbox)/.test(name)
+    );
     require(moved.length === 0, `the waiting row still holds ${moved.join(", ")}`);
     for (const item of row.shortens) {
       const seen = item.line === "one" ? title : text;
-      if (item.room < 39.5) require(seen === undefined, `line ${item.line} draws its text in less than 40 px`);
-      if (item.room > 40.5) require(seen !== undefined, `line ${item.line} omits its text with room to show it`);
+      if (item.room < 39.5)
+        require(seen === undefined, `line ${item.line} draws its text in less than 40 px`);
+      if (item.room > 40.5)
+        require(seen !== undefined, `line ${item.line} omits its text with room to show it`);
     }
   }
   return faults;

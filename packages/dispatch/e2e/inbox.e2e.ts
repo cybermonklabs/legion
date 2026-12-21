@@ -54,8 +54,8 @@ import {
   selectRow,
 } from "./inbox-pane";
 import { expectInboxCount, replyRowId, seedAskThread } from "./inbox-threads";
-import { pendingWrites } from "./keyed-writes";
 import { onBody } from "./keyboard-issue";
+import { pendingWrites } from "./keyed-writes";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { spendPageClock } from "./round-trips";
 import { setCreatedAt } from "./seed";
@@ -2001,8 +2001,10 @@ const rowWriteCases = [
     method: "POST",
     send: async (card: Locator, page: Page) => {
       await pressMenuItem(card, "decline");
-      await page.getByRole("dialog", { name: "Decline to answer" })
-        .getByRole("button", { exact: true, name: "Decline to answer" }).click();
+      await page
+        .getByRole("dialog", { name: "Decline to answer" })
+        .getByRole("button", { exact: true, name: "Decline to answer" })
+        .click();
     },
     path: (id: string) => `/api/v1/asks/${id}/decline`,
   },
@@ -2036,22 +2038,34 @@ const rowWriteCases = [
 
 async function expectRowNoteBelow(block: Locator, note: Locator, label: string) {
   await expect(note, label).toBeVisible();
-  await expect.poll(async () => {
-    const [compact, write] = await Promise.all([block.boundingBox(), note.boundingBox()]);
-    return compact !== null && write !== null && compact.height === 56 &&
-      write.y >= compact.y + compact.height;
-  }, { message: `${label}: the note is below the fixed 56 px block` }).toBe(true);
+  await expect
+    .poll(
+      async () => {
+        const [compact, write] = await Promise.all([block.boundingBox(), note.boundingBox()]);
+        return (
+          compact !== null &&
+          write !== null &&
+          compact.height === 56 &&
+          write.y >= compact.y + compact.height
+        );
+      },
+      { message: `${label}: the note is below the fixed 56 px block` }
+    )
+    .toBe(true);
 }
 
 for (const write of rowWriteCases) {
   // SLOW(>=2s): seed two asks, then drive a held Dispatch write in each Inbox layout.
-  test(`phone row and wide row keep a refused ${write.kind} below the compact lines @phone @phone-only`, async ({ browser }) => {
+  test(`phone row and wide row keep a refused ${write.kind} below the compact lines @phone @phone-only`, async ({
+    browser,
+  }) => {
     await createProject({ key: "CORE", name: "Core" });
     const issue = await createIssue({ project: "CORE", title: `Inbox ${write.kind} notes` });
     const other = await createAsk(issue.key, { question: "Which mirror is ready?" }, session);
-    const id = write.kind === "reply"
-      ? await seedAskThread(issue.key, "Do we rebuild?", "The mirror is ready.")
-      : (await createAsk(issue.key, { question: "Should we rebuild?" }, session)).id;
+    const id =
+      write.kind === "reply"
+        ? await seedAskThread(issue.key, "Do we rebuild?", "The mirror is ready.")
+        : (await createAsk(issue.key, { question: "Should we rebuild?" }, session)).id;
     const rowId = write.kind === "reply" ? replyRowId(id) : id;
     const path = write.path(id, issue.key);
     const alice = await asUser(browser, "alice");
@@ -2099,7 +2113,9 @@ for (const write of rowWriteCases) {
           const quiet = inboxRow(page, other.id);
           await expect(quiet).toHaveRole("listitem");
           await expect(quiet.getByRole("button")).toHaveCount(0);
-          await expect.poll(async () => (await quiet.locator(selector).boundingBox())?.height).toBe(56);
+          await expect
+            .poll(async () => (await quiet.locator(selector).boundingBox())?.height)
+            .toBe(56);
         } finally {
           release.resolve();
           await page.close();

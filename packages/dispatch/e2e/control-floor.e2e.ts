@@ -167,6 +167,13 @@ test("with a mouse below 1280 px a control takes its 1280 px height", async ({ b
 test("with touch the floor holds @phone", async ({ browser }, testInfo) => {
   const seed = await seedFloor();
   const width = testInfo.project.name === "iphone" ? 390 : 1024;
+  const other = width === 1024
+    ? await createAsk(
+        seed.key,
+        { question: "Which row is open before the tap?" },
+        { actor: { id: "e2e-control-floor", kind: "session" }, as: "agent" }
+      )
+    : undefined;
   const context = await asUser(browser, "alice", { hasTouch: true });
   try {
     const page = await context.newPage();
@@ -191,9 +198,14 @@ test("with touch the floor holds @phone", async ({ browser }, testInfo) => {
         .toBeGreaterThanOrEqual(44);
     }
     await page.keyboard.press("Escape");
-    atLeast44(
-      await box(await inboxLink(page, seed.askId, width), "the Inbox link"),
-      "the Inbox link"
+    const owner = await inboxLink(page, seed.askId, width);
+    if (other !== undefined) await page.goto(`/?assignee=everyone&item=${other.id}`);
+    await expect(page).toHaveURL((url) => url.searchParams.get("item") === (other?.id ?? null));
+    // The compact row opens the same item as a plain tap on its link.
+    atLeast44(await box(inboxRow(page, seed.askId), "the compact Inbox row"), "the Inbox row");
+    await owner.tap();
+    await expect(page, "an Inbox link tap stays in the Inbox and opens its own row").toHaveURL(
+      (url) => url.pathname === "/" && url.searchParams.get("item") === seed.askId
     );
   } finally {
     await context.close();

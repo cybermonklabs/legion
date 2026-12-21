@@ -4,7 +4,9 @@ import { Ajv2020 } from "ajv/dist/2020";
 import type { RouteSchema } from "../__tests__/route-schema";
 
 function fixture<T>(name: string): T {
-  return JSON.parse(readFileSync(new URL(`./__fixtures__/${name}.json`, import.meta.url), "utf8")) as T;
+  return JSON.parse(
+    readFileSync(new URL(`./__fixtures__/${name}.json`, import.meta.url), "utf8")
+  ) as T;
 }
 
 function validator(base: RouteSchema, components = base.components) {
@@ -16,7 +18,6 @@ function validator(base: RouteSchema, components = base.components) {
   ajv.addVocabulary(["components"]);
   return ajv.compile({ ...root, components });
 }
-
 
 function withoutStatus(value: unknown): unknown {
   if (value === null || typeof value !== "object") return value;
