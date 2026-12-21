@@ -54,7 +54,7 @@ func TestStagingWaitsForItsChangedInputThenUsesTheNewFacts(t *testing.T) {
 			r.readiness.Evaluation.InputFingerprint = "new-window-input"
 			want := mergebot.StagingPassed
 			if !ready {
-				r.readiness.Snapshot.PullRequests[0].SuccessfulChecks = nil
+				observedCheck(&r.readiness.Snapshot.PullRequests[0], mergebot.CIOKCheck).Conclusion = "FAILURE"
 				want = mergebot.StagingNotReady
 			}
 			r.step(t)
@@ -80,9 +80,7 @@ func TestReplicaCatchesUpItsStagingAfterAnotherReplicaJudgesChangedInput(t *test
 		if failed {
 			for i := range snapshot.PullRequests {
 				if snapshot.PullRequests[i].Number == 1 {
-					snapshot.PullRequests[i].SuccessfulChecks = nil
-					snapshot.PullRequests[i].PassedChecks = nil
-					snapshot.PullRequests[i].FailedChecks = []string{mergebot.CIOKCheck}
+					observedCheck(&snapshot.PullRequests[i], mergebot.CIOKCheck).Conclusion = "FAILURE"
 				}
 			}
 		}

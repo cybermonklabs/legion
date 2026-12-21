@@ -50,12 +50,14 @@ func TestAFailedGroupWriteJournalsNoFollowedOrder(t *testing.T) {
 		t.Run(map[bool]string{false: "recorded", true: "write fails"}[fail], func(t *testing.T) {
 			store := &groupWriteStore{fail: fail}
 			b := &Bot{Modes: Modes{repo: ModeLand}, GroupSizes: GroupSizes{repo: 4}, Store: store}
-			pr := mergewindow.PullRequest{Number: 1, Head: head, FactsHead: head, ChecksHead: head, BaseRef: "main",
-				Mergeable: mergewindow.MergeableYes, Rank: mergewindow.DeliveryRank{Known: true},
-				Approvals: []mergewindow.Approval{{Reviewer: "alice", Commit: head, At: time.Now().Add(-time.Hour)}}}
-			evaluation := mergewindow.Evaluation{Judgement: 1, PassAt: time.Now(), InputFingerprint: "input",
+			at := time.Now()
+			pr := mergewindow.PullRequest{Number: 1, Head: head, BaseRef: "main", Rank: mergewindow.DeliveryRank{Known: true},
+				GitHubReadiness: &mergewindow.GitHubReadiness{Head: head, BaseRef: "main", Base: "base", Review: "NONE", Conflict: mergewindow.MergeableYes,
+					Rules: &mergewindow.GitHubReadinessRules{Ref: "main", Checks: mergewindow.BranchRules{Read: true}}},
+			}
+			evaluation := mergewindow.Evaluation{Judgement: 1, PassAt: at, InputFingerprint: "input",
 				Heads: []mergewindow.HeadVerdict{{Head: head, PullRequests: []mergewindow.PullRequestVerdict{{Number: 1, Kind: mergewindow.Held}}}}}
-			StagingEvaluationForTest(b, repo, mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: "base", PullRequests: []mergewindow.PullRequest{pr}}, evaluation)
+			StagingEvaluationForTest(b, repo, mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: "base", PullRequests: []mergewindow.PullRequest{pr}, GitHubReadinessCompleteAt: &at}, evaluation)
 			recorded := b.recordGroup(t.Context(), repo, b.latest[repo])
 			followed := false
 			for _, entry := range store.journal {
