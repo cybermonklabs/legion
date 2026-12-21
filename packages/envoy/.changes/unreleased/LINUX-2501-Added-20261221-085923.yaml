@@ -9,10 +9,11 @@ body: |-
   and a subagent's start is a row with its title, kind and state. A press on a subagent's row, in
   the transcript or in the pins, opens its own transcript read-only in the main column, where a
   row of its own subagent opens that one's page over it, each with a way back to the page under
-  it. Consecutive calls of one kind fold into one line, such as "Ran 3 commands" or "Started 2
-  subagents", that a press opens; a run also opens when a row in the pins, a link, the view's
-  return to the reader's place or the browser's find reaches one of its calls, and the view never
-  folds it again by itself.
+  it. Consecutive calls of one kind fold into one line that a press opens, such as "Ran 3
+  commands", or "Started 2 subagents" for calls that each started a subagent; a run also opens
+  when a row in the pins, a link, the view's return to the reader's place or the browser's find
+  reaches one of its calls. It stays open while the view stays open: a view that sleeps draws it
+  folded again, as a reload does.
 time: 2026-12-21T08:59:23Z
 custom:
     Issue: LINUX-2501

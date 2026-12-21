@@ -18,15 +18,10 @@ import {
   useMemo,
   useRef,
   useState,
-  useSyncExternalStore,
 } from "react";
 
 import { REQUEST_DEADLINE_MS } from "../../api/client";
-import {
-  dispatchClockRead,
-  dispatchNow as readDispatchNow,
-  subscribeDispatchClock,
-} from "../../api/dispatch-clock";
+import { dispatchNow, subscribeDispatchClock } from "../../api/dispatch-clock";
 import type { Message } from "../../api/types";
 import {
   DISPATCH_TURN_PREFIX,
@@ -185,9 +180,9 @@ interface TranscriptInputs {
   /** The session's last replay said it streams the card of a Dispatch message
    *  (`AgentStreamReplay.dispatchCards`). */
   readonly dispatchCards: boolean;
-  /** Dispatch's time as the page last read its clock (`api/dispatch-clock.ts`), or undefined
-   *  before any read gave it. */
-  readonly dispatchNow: number | undefined;
+  /** Dispatch's time as the page read its clock once the stored read it made at a Send's accept
+   *  window's end answered, or undefined before any window ended. */
+  readonly windowRead: number | undefined;
   readonly sessionId: string;
   readonly viewer: string | undefined;
 }
@@ -200,10 +195,9 @@ interface TranscriptInputs {
  *  or the stored command whose report it repeats. History names turns by raw id, so a gap's line
  *  and a fetched turn's mark find their row here, whichever row that is. `staleAt` is the earliest
  *  Dispatch time at which a Send still waiting for its take will find that no frame can take it
- *  (`directTurnEnd`), so the page reads Dispatch's clock again then. */
+ *  (`directTurnEnd`), so the page reads the stored message again then. */
 function mergeTranscript({
   dispatchCards,
-  dispatchNow,
   keptCards,
   knownTakes,
   previous,
@@ -214,6 +208,7 @@ function mergeTranscript({
   stream,
   turns,
   viewer,
+  windowRead,
 }: TranscriptInputs) {
   const { byMessage, deferred, posted, slots, storedById } = rows;
   const timeline: TranscriptMessage[] = [];
@@ -261,7 +256,7 @@ function mergeTranscript({
         ? false
         : directTurnEnd(source, storedById, sessionId);
     const neverTaken =
-      end === true || (typeof end === "number" && dispatchNow !== undefined && dispatchNow > end);
+      end === true || (typeof end === "number" && windowRead !== undefined && windowRead > end);
     if (typeof end === "number" && !neverTaken) staleAt = Math.min(staleAt ?? end, end);
     local.set(
       slot.rowKey,
@@ -524,6 +519,7 @@ export function AgentRuntimeThread({
   notice,
   onPickMode,
   onSend,
+  onWindowEnd,
   ownSendCount,
   sends,
   placeholder,
@@ -538,6 +534,7 @@ export function AgentRuntimeThread({
   storedPending,
   streamStatus,
   viewer,
+  windowRead,
 }: {
   /** How the page shows the session's to-do list and subagents: whether it draws the pills, at
    *  which width, the subagents whose own pages stand over the transcript, and the session's
@@ -573,6 +570,9 @@ export function AgentRuntimeThread({
   onPickMode: (mode: MessageDeliveryMode) => void;
   /** Hands `body` to the session as a write of its own, as the page's delivery mode stands. */
   onSend: (body: string, again?: string, press?: Event) => void;
+  /** Reads the stored messages again once a Send's accept window has ended, then answers with
+   *  `windowRead`. One function for the life of the page. */
+  onWindowEnd: () => void;
   /** Bumped once per message this viewer sent that the session accepted, so their own send takes
    *  them back to the live end (`AgentThread`'s `useLiveFollow`). */
   ownSendCount: number;
@@ -596,6 +596,9 @@ export function AgentRuntimeThread({
   /** The signed-in human's login: their own messages read as theirs, every other one names its
    *  author. */
   viewer: string | undefined;
+  /** Dispatch's time as the page read its clock once the read `onWindowEnd` made answered, or
+   *  undefined before any window ended. */
+  windowRead: number | undefined;
 }): ReactNode {
   const { messages: streamedMessages, plan, results, subagents, turn } = conversation;
   const storedRows = useMemo(() => (stored === undefined ? [] : storedMessages(stored)), [stored]);
@@ -626,16 +629,10 @@ export function AgentRuntimeThread({
         : undefined,
     [cardBoundPassed, rows, stored, storedPending, stream, turns]
   );
-  const clockRead = useSyncExternalStore(subscribeDispatchClock, dispatchClockRead);
-  // Dispatch's time as the page read it when a Send's accept window ended with no read after it.
-  const [windowEnded, setWindowEnded] = useState<number>();
-  const dispatchNow =
-    clockRead === undefined ? undefined : Math.max(clockRead, windowEnded ?? clockRead);
   const merged = useMemo(
     () =>
       mergeTranscript({
         dispatchCards,
-        dispatchNow,
         keptCards,
         knownTakes: takes.positions,
         previous: previous.current?.transcript.messages,
@@ -646,11 +643,11 @@ export function AgentRuntimeThread({
         stream: cards?.stream ?? stream,
         turns,
         viewer,
+        windowRead,
       }),
     [
       cards,
       dispatchCards,
-      dispatchNow,
       keptCards,
       rows,
       sessionId,
@@ -660,19 +657,36 @@ export function AgentRuntimeThread({
       takes,
       turns,
       viewer,
+      windowRead,
     ]
   );
-  // A page that receives nothing more once a Send's accept window ends still moves the Send.
+  // A Send's accept window can end while the page receives nothing. The page then reads the
+  // stored message again, and the Send moves only on that read, so an accept the session made
+  // after the read before keeps it waiting for its take. A reading of Dispatch's clock can bring
+  // the end nearer, so each one arms the timer again; none renders the view.
   const { staleAt } = merged;
   useEffect(() => {
-    const now = readDispatchNow();
-    if (staleAt === undefined || clockRead === undefined || now === undefined) return;
-    const ended = window.setTimeout(
-      () => setWindowEnded(readDispatchNow()),
-      Math.max(0, staleAt - now) + 1
-    );
-    return () => window.clearTimeout(ended);
-  }, [clockRead, staleAt]);
+    if (staleAt === undefined) return;
+    let timer: number | undefined;
+    let reading = false;
+    const arm = () => {
+      const now = dispatchNow();
+      if (reading || now === undefined) return;
+      window.clearTimeout(timer);
+      if (now > staleAt) {
+        reading = true;
+        onWindowEnd();
+      } else {
+        timer = window.setTimeout(arm, staleAt - now + 1);
+      }
+    };
+    arm();
+    const stopArming = subscribeDispatchClock(arm);
+    return () => {
+      stopArming();
+      window.clearTimeout(timer);
+    };
+  }, [onWindowEnd, staleAt]);
   const initialReady = stored !== undefined && (replayCount > 0 || streamStatus === "unavailable");
   const transcript = useMemo(
     () =>

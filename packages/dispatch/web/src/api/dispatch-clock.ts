@@ -3,31 +3,28 @@
  * from the `Date` of each stored read of a session's conversation (`listAgentMessages`). A
  * response's `Date` is never ahead of Dispatch's clock when the response arrives, since Dispatch
  * writes it before the body and in whole seconds, so the largest offset seen is the nearest, and
- * a time read from it is never later than Dispatch's own.
+ * a time read from it is never later than Dispatch's own. The page's own clock is its monotonic
+ * one: `Date.now()` steps when the system clock is set, and a step forward would run the page
+ * ahead of Dispatch.
  */
 let offset: number | undefined;
-/** Dispatch's time when the page last read its clock. */
-let readAt: number | undefined;
 const listeners = new Set<() => void>();
 
-/** Takes Dispatch's time `dispatchAt`, as a response that arrived at the page's `receivedAt`
- *  gave it. */
-export function noteDispatchTime(dispatchAt: number, receivedAt: number): void {
-  const seen = dispatchAt - receivedAt;
-  if (!Number.isFinite(seen)) return;
-  if (offset === undefined || seen > offset) offset = seen;
-  readAt = receivedAt + offset;
-  for (const listener of listeners) listener();
+function pageNow(): number {
+  return performance.timeOrigin + performance.now();
 }
 
-/** Dispatch's time when the page last read its clock, or undefined before any read gave it. */
-export function dispatchClockRead(): number | undefined {
-  return readAt;
+/** Takes Dispatch's time `dispatchAt`, as a response that arrived just now gave it. */
+export function noteDispatchTime(dispatchAt: number): void {
+  const seen = dispatchAt - pageNow();
+  if (!Number.isFinite(seen)) return;
+  if (offset === undefined || seen > offset) offset = seen;
+  for (const listener of listeners) listener();
 }
 
 /** Dispatch's time now, in epoch milliseconds, or undefined before any read gave it. */
 export function dispatchNow(): number | undefined {
-  return offset === undefined ? undefined : Date.now() + offset;
+  return offset === undefined ? undefined : pageNow() + offset;
 }
 
 /** Calls `listener` each time the page reads Dispatch's clock. */
@@ -42,5 +39,4 @@ export function subscribeDispatchClock(listener: () => void): () => void {
  *  the clock another one set. */
 export function resetDispatchClock(): void {
   offset = undefined;
-  readAt = undefined;
 }

@@ -2381,7 +2381,7 @@ export class DispatchApiClient {
       press,
       (response) => {
         const date = Date.parse(response.headers.get("Date") ?? "");
-        if (Number.isFinite(date)) noteDispatchTime(date, Date.now());
+        if (Number.isFinite(date)) noteDispatchTime(date);
       }
     );
   }

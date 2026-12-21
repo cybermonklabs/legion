@@ -49,7 +49,7 @@ export interface Run {
   readonly statuses: readonly AgentStreamToolStatus[];
   /** The states of the children its subagent calls started, as their rows draw them. */
   readonly childStates: readonly AgentStreamSubagentState[];
-  /** How many subagents its calls started, or asked for where no child is known yet. */
+  /** How many subagents its calls started. */
   readonly started: number;
   /** The sender line of each notice it holds, in its order. */
   readonly notices: readonly string[];
@@ -70,9 +70,15 @@ export interface RunPlace {
 export interface ThreadRuns {
   readonly members: ReadonlyMap<RunMember, RunPlace>;
   readonly continued: ReadonlyMap<string, RunMember>;
+  /** The call that started each child, by the child's id: the first call that lists it. */
+  readonly starters: ReadonlyMap<string, RunMember>;
 }
 
-export const NO_RUNS: ThreadRuns = { continued: new Map(), members: new Map() };
+export const NO_RUNS: ThreadRuns = {
+  continued: new Map(),
+  members: new Map(),
+  starters: new Map(),
+};
 
 interface OpenRun {
   readonly kind: RunKind;
@@ -103,13 +109,11 @@ export function askedTasks(artifact: AgentToolArtifact): SubagentView | undefine
     : undefined;
 }
 
-/** How many subagents a call started, or asks for while it names no child. A call that waits on,
- *  messages or resumes a subagent names none it started and asks for none. */
+/** How many subagents a call started: the children it names and those it left out. A call that
+ *  asks for tasks names no child until one starts, and one that waits on, messages or resumes a
+ *  subagent names none it started. */
 function startedBy(artifact: AgentToolArtifact): number {
-  const known = (artifact.children?.length ?? 0) + (artifact.childrenOmitted ?? 0);
-  if (known > 0) return known;
-  const asked = askedTasks(artifact);
-  return asked === undefined ? 0 : asked.tasks.length + (asked.omitted ?? 0);
+  return (artifact.children?.length ?? 0) + (artifact.childrenOmitted ?? 0);
 }
 
 /** The run a call can join. A call about subagents that starts none, such as a wait for them,
@@ -147,6 +151,7 @@ export function threadRuns(
 ): ThreadRuns {
   const members = new Map<RunMember, RunPlace>();
   const continued = new Map<string, RunMember>();
+  const starters = new Map<string, RunMember>();
   // Written as a widened null: `close` resets it from inside a closure, which narrowing never sees.
   let current = null as OpenRun | null;
   let boxes = 0;
@@ -207,6 +212,9 @@ export function threadRuns(
         continue;
       }
       const artifact = (part.artifact ?? {}) as AgentToolArtifact;
+      for (const child of artifact.children ?? []) {
+        if (!starters.has(child.id)) starters.set(child.id, callMember(part.toolCallId ?? ""));
+      }
       const kind = runKind(artifact);
       if (kind === undefined) {
         close();
@@ -244,7 +252,7 @@ export function threadRuns(
     if (run !== null && shown > 0 && later === shown) run.continued.push(key);
   }
   close();
-  return { continued, members };
+  return { continued, members, starters };
 }
 
 /** What a run did, past tense, counted. */
@@ -352,6 +360,8 @@ export class RunsStore {
   readonly #listeners = new Set<() => void>();
   /** The turn the reader's place was on as the thread mounted, until the thread holds it. */
   #placeTurn: string | undefined;
+  /** The child whose starting call's run opens once the thread holds that call. */
+  #starting: string | undefined;
   readonly #shapes = new WeakMap<Run, RunShape>();
   #openRuns = new WeakMap<Run, boolean>();
   /** The shape each run had last, by its first member, so a frame that draws it alike keeps it. */
@@ -374,6 +384,11 @@ export class RunsStore {
       for (const member of this.#views.keys()) {
         if (!runs.members.has(member)) this.#views.delete(member);
       }
+    }
+    const starter = this.#starting === undefined ? undefined : runs.starters.get(this.#starting);
+    if (starter !== undefined) {
+      this.#starting = undefined;
+      this.#add(starter);
     }
     const turn = this.#placeTurn;
     if (turn === undefined) return;
@@ -408,6 +423,14 @@ export class RunsStore {
   /** Opens the run `member` stands in, or, where it stands in none yet, the run it joins. */
   open(member: RunMember): void {
     if (this.#add(member)) this.publish();
+  }
+
+  /** Opens the run of the call that started the child `childId` (`ThreadRuns.starters`), at once
+   *  or once the thread holds that call. */
+  openStarter(childId: string): void {
+    const starter = this.#runs.starters.get(childId);
+    this.#starting = starter === undefined ? childId : undefined;
+    if (starter !== undefined) this.open(starter);
   }
 
   #isOpen(run: Run): boolean {

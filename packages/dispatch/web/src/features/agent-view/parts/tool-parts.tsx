@@ -13,6 +13,7 @@ import { LeftOut } from "./left-out";
 import { TerminalBlock } from "./terminal-block";
 import { ToolFallback, ToolFallbackResult } from "./tool-fallback";
 import { RunMemberBox } from "./tool-group";
+import { keyedByWords } from "./word-keys";
 
 /** What each kind is called in a call's header. */
 export const KIND_WORDS: Readonly<Record<AgentStreamToolKind, string>> = {
@@ -41,9 +42,8 @@ function QuestionWords({ question }: { question: AgentStreamQuestion }): ReactNo
       <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{question.question}</p>
       {question.choices.length === 0 ? null : (
         <ul className="list-disc pl-6">
-          {question.choices.map((choice, index) => (
-            // A choice has no id and may repeat another's words; the list never changes order.
-            <li key={index}>{choice}</li>
+          {keyedByWords(question.choices, (choice) => choice).map(([key, choice]) => (
+            <li key={key}>{choice}</li>
           ))}
         </ul>
       )}
@@ -56,9 +56,8 @@ function QuestionWords({ question }: { question: AgentStreamQuestion }): ReactNo
 function FormWords({ form }: { form: QuestionForm }): ReactNode {
   return (
     <>
-      {form.questions.map((question, index) => (
-        // A question has no id and may repeat another's words; the form never changes order.
-        <QuestionWords key={index} question={question} />
+      {keyedByWords(form.questions, (question) => question.question).map(([key, question]) => (
+        <QuestionWords key={key} question={question} />
       ))}
       <LeftOut count={form.omitted} item={["question", "questions"]} />
     </>

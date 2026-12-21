@@ -14,6 +14,7 @@ import { LeftOut } from "./left-out";
 import { PLAN_STATUS_WORDS, TOOL_STATUS_WORDS } from "./status-words";
 import { SubagentState } from "./subagent-state";
 import { ToolFallbackOpened } from "./tool-fallback";
+import { keyedByWords } from "./word-keys";
 
 interface CallProps {
   readonly argsText: string;
@@ -262,16 +263,18 @@ export function SubagentCall({
   const omitted = artifact.childrenOmitted ?? asked?.omitted ?? 0;
   const rows = children.length + tasks.length;
   if (rows + omitted === 0) return fallback;
-  const row = (after: ReactNode) => (each: CallChild | AskedTask, index: number) =>
+  const listed: [key: string, each: CallChild | AskedTask][] = [
+    ...children.map((child): [string, CallChild] => [child.id, child]),
+    ...keyedByWords(tasks, (task) => task.title),
+  ];
+  const row = (after: ReactNode) => (key: string, each: CallChild | AskedTask) =>
     "id" in each ? (
-      <SubagentRow after={after} child={each} key={each.id} />
+      <SubagentRow after={after} child={each} key={key} />
     ) : (
       <div
         className="flex min-w-0 flex-wrap items-center gap-x-2"
         data-testid="agent-subagent-row"
-        // A task the call asked for has no id until its runtime starts a child for it, and the
-        // call's list never changes order.
-        key={index}
+        key={key}
       >
         <div className={ROW}>
           <SubagentWords child={each} />
@@ -279,11 +282,11 @@ export function SubagentCall({
         {after === undefined ? null : <> {after}</>}
       </div>
     );
-  const [only] = [...children, ...tasks];
+  const [only] = listed;
   if (only !== undefined && rows === 1 && omitted === 0) {
     return (
       <CallRowRoot artifact={artifact} toolCallId={toolCallId}>
-        {row(fold.toggle)(only, 0)}
+        {row(fold.toggle)(...only)}
         {fold.opened}
       </CallRowRoot>
     );
@@ -310,7 +313,7 @@ export function SubagentCall({
       </div>
       {fold.opened}
       <div className="flex flex-col pl-6">
-        {[...children, ...tasks].map(row(undefined))}
+        {listed.map((entry) => row(undefined)(...entry))}
         <LeftOut
           count={omitted}
           item={asked === undefined ? ["subagent", "subagents"] : ["task", "tasks"]}

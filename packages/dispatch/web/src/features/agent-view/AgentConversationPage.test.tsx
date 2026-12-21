@@ -110,6 +110,7 @@ import {
 } from "./AgentConversationPage";
 import { useAgentWorkspace } from "./agent-workspace";
 import { liveViewsOf } from "./live-views";
+import * as sendRows from "./use-send-rows";
 
 /** What each attempt of the live view's send is held to, beside the message it carries: its own
  *  deadline, nothing that would cut it short once it is out, and the key that names the press. */
@@ -407,6 +408,9 @@ function renderLiveView({
     answer(socket, replay ?? [], SESSION, responding ?? true, dispatchCards);
   }
   return Object.assign(queryClient, {
+    answerReads: (next: AgentConversationRead[]) => {
+      thread = next;
+    },
     frame: (frame: AgentStreamFrame) => {
       const open = socket ?? sockets.latest();
       const subscribed = open
@@ -423,7 +427,7 @@ function renderLiveView({
     storeThread: async (next: AgentConversationRead[], dispatchAt?: number) => {
       thread = next;
       await act(async () => {
-        if (dispatchAt !== undefined) noteDispatchTime(dispatchAt, Date.now());
+        if (dispatchAt !== undefined) noteDispatchTime(dispatchAt);
         await queryClient.invalidateQueries({ queryKey: ["agents", SESSION, "messages"] });
       });
     },
@@ -432,6 +436,9 @@ function renderLiveView({
 
 /** What a test does to a rendered live view after it opened. */
 interface LiveView {
+  /** From now on Dispatch's reads of the conversation answer `messages`, which the page has not
+   *  read yet. */
+  answerReads: (messages: AgentConversationRead[]) => void;
   frame: (frame: AgentStreamFrame) => void;
   /** The relay's next answer to whether the session answers on its control subject. */
   respond: (responding: boolean) => void;
@@ -3390,11 +3397,10 @@ test("a card of another message in a Send's words is drawn as its own row, and t
 
 /** A person's steer `body`, stored as `id` at `stored` with its one attempt to SESSION, bound once
  *  Dispatch's read answers with its clock at `stored` plus a second, inside the attempt's accept
- *  window. Then the session resumes, as the tester's stopped session did 66 s after Dispatch stored
- *  the Send: its accept is refused as stale, it takes the message as a card, and it writes
- *  `resumed` and `answered`. With `dispatchCards` false its replays do not say it streams the card
- *  of a Dispatch message, as Oh My Pi's released 25.2.0 plugin's do not, and no frame shows the
- *  card. */
+ *  window. Then the session, stopped until then, resumes 66 s after Dispatch stored the Send: its
+ *  accept is refused as stale, it takes the message as a card, and it writes `resumed` and
+ *  `answered`. With `dispatchCards` false its replays do not say it streams the card of a
+ *  Dispatch message, as Oh My Pi's released 25.2.0 plugin's do not, and no frame shows the card. */
 async function staleSteer(options: { busy: boolean; dispatchCards: boolean }) {
   const id = "stale-accept";
   const body = "Start an agent on the cache costs";
@@ -3457,24 +3463,129 @@ test("a Send whose accept Dispatch refused as stale, to a session that says it s
   expect(drawnTurns()).toEqual([history.message.id, resumed.message.id, answered.message.id, send]);
 });
 
-// A page that receives nothing more once the window closes still moves the Send: it reads
-// Dispatch's clock again as the window ends.
+/** How many reads of the conversation the page has made. */
+function storedReads(): number {
+  return (api.listAgentMessages as Mock<typeof api.listAgentMessages>).mock.calls.length;
+}
+
+/** `read` once the session accepted its attempt as its own turn at `acceptedAt`. */
+function acceptedRead(read: AgentConversationRead, acceptedAt: number): AgentConversationRead {
+  const deliveries = (read.message.deliveries ?? []).map((attempt) => ({
+    ...attempt,
+    accepted_as: "user_turn" as const,
+    accepted_at: new Date(acceptedAt).toISOString(),
+  }));
+  return { ...read, message: { ...read.message, deliveries } };
+}
+
+/** A person's steer `body` to a session that does not say it streams cards, stored as `id` at
+ *  `stored` with its one attempt to SESSION and bound by a read that gives no clock, so its
+ *  accept window waits for the clock a row gives on the fake clock. Then the session writes
+ *  `later`, which draws above the waiting Send (`waiting`) and below its stored place
+ *  (`storedPlace`). */
+async function steerBeforeLater(id: string, body: string) {
+  const { at, held, history, row, view } = await steerOut(body, { dispatchCards: false });
+  const stored = at + 100;
+  const read = staleAcceptRead(id, body, new Date(stored).toISOString());
+  await act(async () => held[0]?.resolve(read.message));
+  await view.storeThread([read]);
+  const send = `dispatch:${id}`;
+  await waitFor(() => expect(row).toHaveAttribute("data-dispatch-turn", send));
+  const later = assistantFrame(2, stored + 10_000, "Written after the Send was stored");
+  view.frame(later);
+  await screen.findByText("Written after the Send was stored");
+  const waiting = [history.message.id, later.message.id, send];
+  expect(drawnTurns()).toEqual(waiting);
+  const storedPlace = [history.message.id, send, later.message.id];
+  return { history, later, read, send, stored, storedPlace, view, waiting };
+}
+
+// A page that receives nothing more once the window closes still moves the Send: as the window
+// ends it reads the stored message again, and moves the Send on that read.
 test("a Send whose accept window closes with no read after it, to a session that does not say it streams cards, moves to its stored place as the window ends", async () => {
-  const { read, rows, send, stored, view } = await staleSteer({
-    busy: false,
-    dispatchCards: false,
+  const body = "Start an agent on the cache costs";
+  const { read, stored, storedPlace, view, waiting } = await steerBeforeLater("window-end", body);
+  await onFakeClock(async () => {
+    await view.storeThread([read], stored + 1_000);
+    await jump(DELIVERY_ACCEPT_WINDOW_MS - 1_100);
+    expect(drawnTurns()).toEqual(waiting);
+    const reads = storedReads();
+    await jump(200);
+    expect(storedReads()).toBe(reads + 1);
+    expect(drawnTurns()).toEqual(storedPlace);
   });
-  const [history, resumed, answered] = rows;
-  await view.storeThread([read], stored + DELIVERY_ACCEPT_WINDOW_MS - 200);
-  expect(drawnTurns()).toEqual([history.message.id, resumed.message.id, answered.message.id, send]);
-  await waitFor(() =>
-    expect(drawnTurns()).toEqual([
-      history.message.id,
-      send,
-      resumed.message.id,
-      answered.message.id,
-    ])
-  );
+});
+
+// A session can accept the Send after the page's last stored read, inside the window. The page
+// reads the stored message again as the window ends and finds the accept, so the Send waits for
+// its take below later rows and never stands at its stored place on the older read.
+test("a Send the session accepts after the page's last stored read, to a session that does not say it streams cards, waits through the window's end for its take", async () => {
+  const id = "late-accept";
+  const body = "Start an agent on the cache costs";
+  const { history, later, read, send, stored, view, waiting } = await steerBeforeLater(id, body);
+  const accepted = acceptedRead(read, stored + 50_000);
+  await onFakeClock(async () => {
+    await view.storeThread([read], stored + 1_000);
+    await jump(49_000);
+    view.answerReads([accepted]);
+    await jump(DELIVERY_ACCEPT_WINDOW_MS - 49_000);
+    expect(drawnTurns()).toEqual(waiting);
+    await view.storeThread([accepted], stored + 65_000);
+    await tick(0);
+    expect(drawnTurns()).toEqual(waiting);
+  });
+
+  const take = userFrame(3, stored + 70_000, body, id);
+  const reply = assistantFrame(4, stored + 71_000, "The answer to the Send");
+  view.frame(take);
+  view.frame(reply);
+  const live = [history.message.id, later.message.id, send, reply.message.id];
+  await waitFor(() => expect(drawnTurns()).toEqual(live));
+
+  reloadWith(view, [history, later, take, reply], false);
+  await waitFor(() => expect(drawnTurns()).toEqual(live));
+});
+
+// The page times the window on its own monotonic clock, which a step of the system clock leaves.
+// The row steps `Date.now` itself: Bun's `jest.setSystemTime` moves `performance.timeOrigin` too,
+// where a browser keeps the page's start as the origin.
+test("a Send whose accept window closes with no read after it, to a session that does not say it streams cards, moves as the window ends though the system clock stepped back while it waited", async () => {
+  const body = "Start an agent on the cache costs";
+  const { read, stored, storedPlace, view, waiting } = await steerBeforeLater("clock-step", body);
+  await onFakeClock(async () => {
+    await view.storeThread([read], stored + 1_000);
+    const fakeNow = Date.now;
+    const stepped = spyOn(Date, "now").mockImplementation(() => fakeNow() - 3_600_000);
+    try {
+      await jump(DELIVERY_ACCEPT_WINDOW_MS - 1_100);
+      expect(drawnTurns()).toEqual(waiting);
+      await jump(200);
+      expect(drawnTurns()).toEqual(storedPlace);
+    } finally {
+      stepped.mockRestore();
+    }
+  });
+});
+
+// Every stored read, of any session, gives the page Dispatch's clock, and no Send to a session that
+// says it streams cards waits on that clock.
+test("a new reading of Dispatch's clock does not merge again the transcript of a session that says it streams cards", async () => {
+  const at = Date.parse("2026-09-27T21:16:16Z");
+  renderLiveView({
+    agentState: {},
+    messages: [{ message: message("m1", "Where is the build log?"), replies: [] }],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    replay: [userFrame(1, at, "A turn the session wrote")],
+  });
+  await screen.findByText("Where is the build log?");
+  await screen.findByText("A turn the session wrote");
+  const placements = spyOn(sendRows, "placeSendRows");
+  try {
+    act(() => noteDispatchTime(at + 120_000));
+    expect(placements).not.toHaveBeenCalled();
+  } finally {
+    placements.mockRestore();
+  }
 });
 
 // The page's stored read can be older than an accept the session made inside the window. The page

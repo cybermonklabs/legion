@@ -66,8 +66,11 @@ test.each([
   ["the latest attempt failed", [attempt({ state: "failed" })]],
   ["the latest attempt went to another session", [attempt({ session_id: "reviewer-session" })]],
   [
-    "another session accepted an attempt",
-    [attempt({ accepted_as: "user_turn", accepted_at: OPENED, session_id: "reviewer-session" })],
+    "another session accepted an attempt, though the latest went to this session",
+    [
+      attempt({ accepted_as: "user_turn", accepted_at: OPENED, session_id: "reviewer-session" }),
+      attempt({ attempt: 2, envelope_id: "envelope-send-2" }),
+    ],
   ],
 ] as const)("no direct turn can take a message once %s", (_, deliveries) => {
   expect(directTurnEnd(sent([...deliveries]), NO_REPLIES, SESSION)).toBe(true);

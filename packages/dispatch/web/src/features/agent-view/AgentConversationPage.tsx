@@ -6,6 +6,7 @@ import { type ReactNode, useCallback, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { ApiError, agentMessageRequest, apiErrorMessage, interruptRequest } from "../../api/client";
+import { dispatchNow } from "../../api/dispatch-clock";
 import { agentMessagesQuery, whoAmIQuery } from "../../api/queries";
 import type { Message } from "../../api/types";
 import { ContextRing } from "../../components/ContextRing";
@@ -369,6 +370,20 @@ export function AgentConversationPage({
   // Seeing them is reading them, so only the view the person is looking at marks them read, as
   // the Agents page's collapsed row does.
   useMarkRepliesRead(sessionId, front ? stored.data : undefined);
+  // Dispatch's time once the stored read made at a Send's accept window's end answered
+  // (`AgentRuntimeThread`). The page holds it, not the view: a render of the page draws the read's
+  // newest answer, so the read's rows reach the view with the time, where a render of the view
+  // alone would draw that time over the rows of the read before.
+  const [windowRead, setWindowRead] = useState<number>();
+  const { refetch: readStored } = stored;
+  const onWindowEnd = useCallback(() => {
+    void (async () => {
+      let read = await readStored();
+      // A read that starts while this one is out cancels it, and that one started later still.
+      while (read.isFetching) read = await readStored({ cancelRefetch: false });
+      setWindowRead(dispatchNow());
+    })();
+  }, [readStored]);
   const viewer = useQuery(whoAmIQuery()).data;
   // The header's switch, one at a time; while one waits for the session's answer neither picker
   // nor Send takes another, so this page's next prompt reaches the session after the switch.
@@ -691,6 +706,7 @@ export function AgentConversationPage({
               notice={texts?.notice}
               onPickMode={setPicked}
               onSend={onSend}
+              onWindowEnd={onWindowEnd}
               ownSendCount={ownSendCount}
               sends={sends}
               placeholder={
@@ -719,6 +735,7 @@ export function AgentConversationPage({
               storedPending={stored.isPending}
               streamStatus={status}
               viewer={viewer?.kind === "user" ? viewer.login : undefined}
+              windowRead={windowRead}
             />
           </ErrorBoundary>
           {/* The rows under the message box set how this session takes a message and what it runs

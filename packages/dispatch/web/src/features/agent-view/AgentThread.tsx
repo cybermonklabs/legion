@@ -116,7 +116,6 @@ import { RunsProvider, useContinuedTurn, useRunsStore } from "./parts/tool-group
 import { MarkdownText, SessionTurnParts } from "./parts/turn-parts";
 import { type ReferenceKeys, ReferenceTriggers, writeTriggerPick } from "./ReferenceTriggers";
 import { settleDraftAttachment } from "./settle-draft-attachment";
-import { callMember } from "./thread-runs";
 import { ThreadWindow, windowsThread } from "./thread-window";
 import { BOX_WITH_KEYBOARD } from "./use-keyboard-overlay";
 import { useLiveFollow } from "./use-live-follow";
@@ -1134,18 +1133,8 @@ export function AgentThread({
   // lists it (`callChildren`), whose run opens, so the way back finds that call drawn.
   const opened = openedSubagents[0]?.id;
   useEffect(() => {
-    if (opened === undefined) return;
-    for (const message of messages) {
-      if (typeof message.content === "string") continue;
-      for (const part of message.content) {
-        if (part.type !== "tool-call") continue;
-        const artifact = part.artifact as AgentToolArtifact | undefined;
-        if (artifact?.children?.some((child) => child.id === opened) === true) {
-          runs.open(callMember(part.toolCallId ?? ""));
-        }
-      }
-    }
-  }, [messages, opened, runs]);
+    if (opened !== undefined) runs.openStarter(opened);
+  }, [opened, runs]);
   const reading = openedSubagents.length > 0;
   const topPage = openedSubagents.at(-1);
   // A missing-turns line between two turns ends a run of calls, as any other row does.

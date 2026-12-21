@@ -178,12 +178,21 @@ function SubagentTranscript({
     if (read.current === revision) return;
     read.current = revision;
     const reading = new AbortController();
+    const key = subagentPagesKey(sessionId, cursor);
     // A read that fails leaves the rows as they are drawn: the child's next change reads again.
     void readAgentHistoryPage(sessionId, cursor, reading.signal).then(
-      (newest) =>
-        queryClient.setQueryData<TranscriptPages>(subagentPagesKey(sessionId, cursor), (held) =>
-          held === undefined ? held : withNewest(held, newest)
-        ),
+      async (newest) => {
+        if (queryClient.getQueryData(key) === undefined) {
+          // No first page is held, and a first read still out was asked before this change: this
+          // read takes its place.
+          await queryClient.cancelQueries({ exact: true, queryKey: key });
+          queryClient.setQueryData<TranscriptPages>(key, { pageParams: [cursor], pages: [newest] });
+        } else {
+          queryClient.setQueryData<TranscriptPages>(key, (held) =>
+            held === undefined ? held : withNewest(held, newest)
+          );
+        }
+      },
       () => {}
     );
     return () => reading.abort();

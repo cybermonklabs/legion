@@ -921,10 +921,10 @@ test("a child the subagents frame no longer holds keeps the title and last state
 // Until a child of a subagent call is known, what it asked for draws as rows with no state of
 // their own: the call's own status says nothing of its children's, and on a server that relays no
 // `subagents` frame no child is ever known. A call that failed or ended incomplete starts none of
-// its tasks, though a child the frame names for it still draws. A call that only messages a child
-// carries no tasks and lists no child, as its publisher sends it: it stays a call of its own, in
-// no run, and a run's line counts only what its calls started or ask for.
-test("a subagent call's requested tasks are rows with no state while no child of it is known, with the tasks left out counted, and none where the call failed or ended incomplete, and a call that messages a child stays a call", async () => {
+// its tasks, though a child the frame names for it still draws. Only calls that started a child
+// fold into a run, whose line counts the children they started: a call that asks for tasks keeps
+// its own header beside the run.
+test("a subagent call's requested tasks are rows with no state while no child of it is known, with the tasks left out counted, and none where the call failed or ended incomplete, and a run folds only calls that started a child and counts their children", async () => {
   const user = userEvent.setup();
   const view = {
     kind: "subagent",
@@ -938,28 +938,30 @@ test("a subagent call's requested tasks are rows with no state while no child of
       messages={threadOf([
         turnFrame(1, "a10", 10, [
           call("ended", "create_thread"),
-          callPart("sent", { kind: "subagent", toolName: "send_message_to_thread" }),
           call("failed", "create_thread"),
           call("interrupted", "create_thread"),
           call("unanswered", "create_thread", "incomplete"),
           call("running", "create_thread", "in_progress"),
           call("named", "create_thread", "incomplete"),
+          call("started", "create_thread", "in_progress"),
         ]),
         resultFrame(2, "ended", "Spawned 2 agents"),
-        resultFrame(3, "sent", "Delivered"),
-        resultFrame(4, "failed", "No such model", { isError: true }),
-        resultFrame(5, "interrupted", "Interrupted", { status: "incomplete" }),
-        { kind: "subagents", seq: 6, subagents: [subagent("Child", "named")], v: 1 },
+        resultFrame(3, "failed", "No such model", { isError: true }),
+        resultFrame(4, "interrupted", "Interrupted", { status: "incomplete" }),
+        {
+          kind: "subagents",
+          seq: 5,
+          subagents: [subagent("Child", "named"), subagent("Other", "started")],
+          v: 1,
+        },
       ])}
     />
   );
-  expect(headerWords("sent")).toEqual(["Subagent", "send_message_to_thread"]);
-  expect(callOf("sent").closest("[hidden]")).toBeNull();
-  expect(within(callOf("sent")).queryByTestId("agent-subagent-row")).toBeNull();
-  // The one run is the call that asks for four subagents and the one that started a child.
   const run = screen.getByTestId("agent-tool-group-toggle");
-  expect(run).toHaveTextContent("Started 5 subagents");
+  expect(run).toHaveTextContent("Started 2 subagents");
   expect((run.getAttribute("aria-controls") ?? "").split(" ")).toHaveLength(2);
+  expect(callOf("named").closest("[hidden]")).not.toBeNull();
+  for (const id of ["ended", "running"]) expect(callOf(id).closest("[hidden]")).toBeNull();
   await user.click(run);
   for (const id of ["ended", "running"]) {
     const rows = within(callOf(id)).getAllByTestId("agent-subagent-row");
@@ -985,11 +987,13 @@ test("a subagent call's requested tasks are rows with no state while no child of
   expect(within(callOf("failed")).getByTestId("agent-tool-result")).toHaveTextContent(
     "No such model"
   );
-  expect(
-    within(callOf("named"))
-      .getAllByTestId("agent-subagent-row")
-      .map((row) => row.getAttribute("data-subagent-id"))
-  ).toEqual(["Child"]);
+  for (const [id, child] of Object.entries({ named: "Child", started: "Other" })) {
+    expect(
+      within(callOf(id))
+        .getAllByTestId("agent-subagent-row")
+        .map((row) => row.getAttribute("data-subagent-id"))
+    ).toEqual([child]);
+  }
 });
 
 // A session that sends no `subagents` frame, on a plugin that sends no `started`, never says how
@@ -1767,9 +1771,8 @@ test("a notice that follows a run of subagent starts at once and names a child o
 });
 
 // A row in the pins reaches the call that started its subagent: the run that call stands in
-// opens, so the way back from the subagent's page finds the call drawn. A later call that resumed
-// the child started nothing: it stays a call of its own, and draws no row of the child.
-test("a press on a subagent's row in the pins opens the run of the call that started it, and a call that resumed it stays a call", async () => {
+// opens, so the way back from the subagent's page finds the call drawn.
+test("a press on a subagent's row in the pins opens the run of the call that started it", async () => {
   const user = userEvent.setup();
   const read = spyOn(api, "getAgentStreamHistory").mockResolvedValue({
     frames: [],
@@ -1783,10 +1786,6 @@ test("a press on a subagent's row in the pins opens the run of the call that sta
         messages={threadOf([
           ...startedOne(1, "a10", 10, "t1", "HappyGopher"),
           ...startedOne(3, "a20", 20, "t2", "MinimumPuffin"),
-          turnFrame(5, "a30", 30, [
-            callPart("r1", { kind: "subagent", title: "Resuming", toolName: "SendMessage" }),
-          ]),
-          resultFrame(6, "r1", "Resumed"),
         ])}
         subagents={framed([
           subagent("HappyGopher", "t1", { transcript: "c:gopher" }),
@@ -1797,8 +1796,6 @@ test("a press on a subagent's row in the pins opens the run of the call that sta
     const toggle = screen.getByTestId("agent-tool-group-toggle");
     expect(toggle).toHaveTextContent("Started 2 subagents");
     expect(toggle).toHaveAttribute("aria-expanded", "false");
-    expect(headerWords("r1")).toEqual(["Subagent", "Resuming"]);
-    expect(within(callOf("r1")).queryByTestId("agent-subagent-row")).toBeNull();
     await user.click(within(screen.getByTestId("agent-subagents-pill")).getByRole("button"));
     const sheet = screen.getByRole("dialog", { name: "Subagents" });
     await user.click(within(sheet).getByRole("button", { name: /^The task of MinimumPuffin/ }));
@@ -1806,6 +1803,44 @@ test("a press on a subagent's row in the pins opens the run of the call that sta
     await user.click(within(page).getByRole("button", { name: "Back to Planner" }));
     expect(toggle).toHaveAttribute("aria-expanded", "true");
     expect(callOf("t2").closest("[hidden]")).toBeNull();
+  } finally {
+    read.mockRestore();
+  }
+});
+
+// The call that started a subagent can reach the thread after the subagent's page opened from the
+// pins, as an earlier page of turns brings it: its run opens once the thread holds it.
+test("a press on a subagent's row in the pins opens the run of the call that started it once the thread holds that call", async () => {
+  const user = userEvent.setup();
+  const read = spyOn(api, "getAgentStreamHistory").mockResolvedValue({
+    frames: [],
+    kind: "history",
+    session_id: SESSION,
+    v: 1,
+  } as never);
+  const subagents = framed([
+    subagent("HappyGopher", "t1", { transcript: "c:gopher" }),
+    subagent("MinimumPuffin", "t2", { transcript: "c:puffin" }),
+  ]);
+  const later = turnFrame(5, "a30", 30, [{ text: "Both of them run.", type: "text" }]);
+  try {
+    const view = render(<Harness messages={threadOf([later])} subagents={subagents} />);
+    await user.click(within(screen.getByTestId("agent-subagents-pill")).getByRole("button"));
+    const sheet = screen.getByRole("dialog", { name: "Subagents" });
+    await user.click(within(sheet).getByRole("button", { name: /^The task of MinimumPuffin/ }));
+    view.rerender(
+      <Harness
+        messages={threadOf([
+          ...startedOne(1, "a10", 10, "t1", "HappyGopher"),
+          ...startedOne(3, "a20", 20, "t2", "MinimumPuffin"),
+          later,
+        ])}
+        subagents={subagents}
+      />
+    );
+    const page = screen.getByTestId("agent-subagent-page");
+    await user.click(within(page).getByRole("button", { name: "Back to Planner" }));
+    expect(screen.getByTestId("agent-tool-group-toggle")).toHaveAttribute("aria-expanded", "true");
   } finally {
     read.mockRestore();
   }
@@ -2240,6 +2275,43 @@ test("a subagent's page reads its newest page again each time its entry in the s
       "child:older",
       "child:latest",
     ]);
+  } finally {
+    read.mockRestore();
+  }
+});
+
+// The child can change while its page's first read is out. The read the change starts then takes
+// the first read's place, whichever answers first, so the page draws the rows after the change.
+test("a subagent's page whose entry changes while its first read is out draws the later read's rows, though the first read answers after it", async () => {
+  const user = userEvent.setup();
+  const page = (frames: AgentStreamFrame[]) =>
+    ({ frames, kind: "history", session_id: SESSION, v: 1 }) as never;
+  const first = Promise.withResolvers<never>();
+  const read = spyOn(api, "getAgentStreamHistory").mockImplementation(async () =>
+    read.mock.calls.length === 1
+      ? first.promise
+      : page([childRow("c2", 2, "assistant", "Row 2."), childRow("c3", 3, "assistant", "Done.")])
+  );
+  const child = subagent("Child", "task", { activity: "Reading", transcript: "child:latest" });
+  const messages = startedChild(child);
+  try {
+    const view = render(<Harness messages={messages} subagents={framed([child])} />);
+    const opened = await openPage(user, "Child");
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+    view.rerender(
+      <Harness messages={messages} subagents={framed([{ ...child, state: "completed" }])} />
+    );
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+    await act(async () => {
+      await read.mock.results[1]?.value;
+    });
+    await act(async () => first.resolve(page([childRow("c2", 2, "assistant", "Row 2.")])));
+    expect(await within(opened).findByText("Row 2.")).toBeTruthy();
+    expect(
+      [...opened.querySelectorAll('[data-slot="task-transcript-message"]')].map(
+        (row) => row.textContent
+      )
+    ).toEqual(["agentRow 2.", "agentDone."]);
   } finally {
     read.mockRestore();
   }

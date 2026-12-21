@@ -26,7 +26,7 @@ import {
   UnreadableAnswerError,
   type UploadImplementation,
 } from "../api/client";
-import { dispatchClockRead } from "../api/dispatch-clock";
+import { dispatchNow } from "../api/dispatch-clock";
 import { QUERY_RETRY_DELAY_MS, queryRetryDelay } from "../api/query-client";
 import { FIRST_BACKOFF_MS, writeUnderKey } from "../features/writes/keyed-write";
 import { observedBetween } from "../lib/read-observation";
@@ -87,12 +87,15 @@ test("a session's stored read gives the page Dispatch's clock from its Date", as
   const dispatchAt = Date.parse("2030-01-01T00:00:00Z");
   const undated = stubFetch(() => Response.json([]));
   await createApiClient(undated.fetch).listAgentMessages("planner-session");
-  expect(dispatchClockRead()).toBeUndefined();
+  expect(dispatchNow()).toBeUndefined();
   const dated = stubFetch(() =>
     Response.json([], { headers: { Date: new Date(dispatchAt).toUTCString() } })
   );
+  const start = performance.now();
   await createApiClient(dated.fetch).listAgentMessages("planner-session");
-  expect(dispatchClockRead()).toBe(dispatchAt);
+  const read = dispatchNow() ?? Number.NaN;
+  expect(read - dispatchAt).toBeGreaterThan(-1);
+  expect(read - dispatchAt).toBeLessThan(performance.now() - start + 1);
 });
 
 /** Enforces Fetch's null-body-status constructor rule, which Bun does not. */
