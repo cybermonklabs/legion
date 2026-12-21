@@ -103,8 +103,8 @@ func (o *Owner) nonceFor(id string) (string, bool) {
 func (o *Owner) recordNonce(ctx context.Context, id, nonce string, source uint64) (string, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if o.stopped != nil {
-		return "", o.stopped
+	if stop := o.stopped.Load(); stop != nil {
+		return "", stop
 	}
 	if n, ok := o.nonces[id]; ok {
 		return n.nonce, nil

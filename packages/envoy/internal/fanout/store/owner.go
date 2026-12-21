@@ -24,8 +24,9 @@ import (
 
 // Owner is a partition's active owner: the term whose owner key is active with both of its
 // fences. Its writes are serialized: a state batch, a fence refresh and an acknowledgement never
-// overlap. A state batch the stream does not commit and a fence write it cannot make stop it for
-// good (StopError); a replica that is to own the partition again acquires it at a new term.
+// overlap. Its liveness renewal runs beside them and waits for none of them (Run). A state batch
+// the stream does not commit and a fence write it cannot make stop it for good (StopError); a
+// replica that is to own the partition again acquires it at a new term.
 type Owner struct {
 	cfg   Config
 	h     handles
@@ -40,7 +41,9 @@ type Owner struct {
 	// record and revision are the owner key's value and the revision it is stored at.
 	record   listenerwire.FanoutOwner
 	revision uint64
-	stopped  *StopError
+	// stopped is the owner's StopError once it stopped, nil before: set under mu (stopLocked), and
+	// read without it (Err), so a renewal and a reader learn of the stop while a write holds mu.
+	stopped atomic.Pointer[StopError]
 	// accepted is the source sequence of the last checkpoint a batch of this owner committed, 0
 	// before the first, and acceptedStream the identity of ENVOY_NOTIFICATIONS it is a sequence of.
 	accepted       uint64
@@ -134,14 +137,13 @@ func (o *Owner) Term() uint64 { return o.term }
 // it, so a stop ends every pull it has outstanding.
 func (o *Owner) Context() context.Context { return o.ctx }
 
-// Err is the owner's StopError once it stopped, and nil before.
+// Err is the owner's StopError once it stopped, and nil before. It takes no lock, so it never waits
+// for a write.
 func (o *Owner) Err() error {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	if o.stopped == nil {
-		return nil
+	if stop := o.stopped.Load(); stop != nil {
+		return stop
 	}
-	return o.stopped
+	return nil
 }
 
 // CopyFence is the owner's copy fence, which its control records name: each a retirement request,
@@ -169,13 +171,14 @@ func (o *Owner) MailboxFence() Fence {
 // hands back every delivery it holds (releaseLocked), acknowledging none, and ends its context. It
 // answers the owner's StopError.
 func (o *Owner) stopLocked(cause, err error) error {
-	if o.stopped == nil {
-		o.stopped = &StopError{Partition: o.cfg.Partition, Term: o.term, Cause: cause, Err: err}
+	if o.stopped.Load() == nil {
+		stop := &StopError{Partition: o.cfg.Partition, Term: o.term, Cause: cause, Err: err}
+		o.stopped.Store(stop)
 		o.pending = nil
 		o.releaseLocked()
-		o.cancel(o.stopped)
+		o.cancel(stop)
 	}
-	return o.stopped
+	return o.stopped.Load()
 }
 
 // Release hands back every delivery the owner holds, with no acknowledgement, so the partition's
@@ -227,8 +230,8 @@ const maxBatchMessages = 1000
 func (o *Owner) Advance(ctx context.Context, checkpoint listenerwire.FanoutCheckpoint, state map[string][]byte) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if o.stopped != nil {
-		return o.stopped
+	if stop := o.stopped.Load(); stop != nil {
+		return stop
 	}
 	floor, from := o.accepted, o.acceptedStream
 	if o.pending != nil {
@@ -312,8 +315,8 @@ func validKey(key string) bool {
 func (o *Owner) Hold(seq uint64, d Delivery) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if o.stopped != nil {
-		return o.stopped
+	if stop := o.stopped.Load(); stop != nil {
+		return stop
 	}
 	if len(o.held) == 0 && o.coversLocked(seq) {
 		return d.Ack()
@@ -369,8 +372,8 @@ func (o *Owner) Checkpoint(ctx context.Context) error {
 }
 
 func (o *Owner) commitLocked(ctx context.Context) error {
-	if o.stopped != nil {
-		return o.stopped
+	if stop := o.stopped.Load(); stop != nil {
+		return stop
 	}
 	if o.pending == nil {
 		return nil
@@ -533,8 +536,8 @@ func (o *Owner) RefreshFences(ctx context.Context) error {
 func (o *Owner) refreshStores(ctx context.Context) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if o.stopped != nil {
-		return o.stopped
+	if stop := o.stopped.Load(); stop != nil {
+		return stop
 	}
 	if err := o.cfg.ClockSkew.Held(); err != nil {
 		return err
@@ -555,8 +558,8 @@ func (o *Owner) refreshStores(ctx context.Context) error {
 		version := listenerwire.FanoutFence{Term: o.term, Holder: o.cfg.Holder, Phase: listenerwire.FanoutPhaseActive}
 		seq, replaced, err := o.installLocked(ctx, fence.f, version, &deletes)
 		switch {
-		case o.stopped != nil:
-			return o.stopped
+		case o.stopped.Load() != nil:
+			return o.stopped.Load()
 		case errors.Is(err, ErrRestored):
 			return o.stopLocked(ErrRestored, fmt.Errorf("refresh %s: %w", fence.f.Subject, err))
 		case err != nil:
@@ -623,8 +626,8 @@ func (o *Owner) installLocked(ctx context.Context, f Fence, version listenerwire
 		o.mu.Unlock()
 		slept := o.clock.Sleep(ctx, retryEvery)
 		o.mu.Lock()
-		if o.stopped != nil {
-			return 0, 0, o.stopped
+		if stop := o.stopped.Load(); stop != nil {
+			return 0, 0, stop
 		}
 		if slept != nil {
 			return 0, 0, slept
@@ -798,20 +801,92 @@ func (o *Owner) writeRecordLocked(ctx context.Context, record listenerwire.Fanou
 	return nil
 }
 
-// RenewLiveness writes the partition's liveness key: the owner's holder and term. A stopped owner
-// renews nothing and answers its stop.
-func (o *Owner) RenewLiveness(ctx context.Context) error {
+// renewLiveness writes the partition's liveness key, the owner's holder and term, by
+// compare-and-set on revision, the revision the owner's last renewal stored, and answers the
+// revision the key holds the owner's renewal at, revision where it stored none. So a renewal that
+// arrives late, held in the client while its connection was down or slow on its way, is refused
+// once anything else wrote the key, and never renews a partition another replica took over. The
+// first, at revision 0, takes the key over from whatever its stream's leader holds (takeLiveness).
+// A refusal, and a write with no answer within its wait, which may have stored, read the key at
+// its stream's leader (readLast): the owner's own holder and term there are its renewal, whose
+// revision it takes; anything else, or nothing, the key having aged out, stops the owner
+// (ErrLivenessLost), since another replica may be taking the partition over. Any other failure
+// renews nothing and answers its error. A stopped owner renews nothing and answers its stop.
+func (o *Owner) renewLiveness(ctx context.Context, revision uint64) (uint64, error) {
 	if err := o.Err(); err != nil {
-		return err
+		return revision, err
 	}
 	value, err := listenerwire.EncodeFanout(listenerwire.FanoutLiveness{Holder: o.cfg.Holder, Term: o.term})
 	if err != nil {
-		return err
+		return revision, err
 	}
-	if _, err := o.h.liveness.Put(ctx, LivenessKey(o.cfg.Partition), value); err != nil {
-		return fmt.Errorf("store: renew %s's liveness: %w", slotName(o.cfg.Partition), err)
+	if revision == 0 {
+		return o.takeLiveness(ctx, value)
 	}
-	return nil
+	key := LivenessKey(o.cfg.Partition)
+	stored, err := o.h.liveness.Update(ctx, key, value, revision)
+	switch {
+	case err == nil:
+		return stored, nil
+	case !errors.Is(err, jetstream.ErrKeyRevisionMismatch) && !timedOut(err):
+		return revision, fmt.Errorf("store: renew %s's liveness at revision %d: %w", slotName(o.cfg.Partition), revision, err)
+	}
+	msg, found, readErr := readLast(ctx, o.h, o.log, livenessStream, livenessSubject(key), key)
+	switch {
+	case readErr != nil:
+		return revision, fmt.Errorf("store: renew %s's liveness at revision %d: %w; its read at the leader: %w", slotName(o.cfg.Partition), revision, err, readErr)
+	case found && o.holdsLiveness(msg):
+		return msg.Sequence, nil
+	}
+	return revision, o.stop(ErrLivenessLost, fmt.Errorf("renew %s's liveness at revision %d: %w", slotName(o.cfg.Partition), revision, err))
+}
+
+// takeLiveness makes the owner's first renewal, value: it reads the key at its stream's leader
+// (readLast) and writes value by compare-and-set on the sequence of the message it found there, 0
+// for none, so it replaces a former owner's renewal, and that owner's next renewal is refused. A
+// refusal, or a write with no answer, reads again, and takes the owner's own value there as its
+// renewal, maxAttempts writes in all.
+func (o *Owner) takeLiveness(ctx context.Context, value []byte) (uint64, error) {
+	key := LivenessKey(o.cfg.Partition)
+	var moved error
+	for range maxAttempts {
+		msg, found, err := readLast(ctx, o.h, o.log, livenessStream, livenessSubject(key), key)
+		if err != nil {
+			return 0, fmt.Errorf("store: read %s's liveness before its first renewal: %w", slotName(o.cfg.Partition), err)
+		}
+		var last uint64
+		if found {
+			if o.holdsLiveness(msg) {
+				return msg.Sequence, nil
+			}
+			last = msg.Sequence
+		}
+		stored, err := o.h.liveness.Update(ctx, key, value, last)
+		switch {
+		case err == nil:
+			return stored, nil
+		case !errors.Is(err, jetstream.ErrKeyRevisionMismatch) && !timedOut(err):
+			return 0, fmt.Errorf("store: renew %s's liveness at revision %d: %w", slotName(o.cfg.Partition), last, err)
+		}
+		moved = err
+	}
+	return 0, fmt.Errorf("store: %s's liveness key moved before each of %d first renewals: %w", slotName(o.cfg.Partition), maxAttempts, moved)
+}
+
+// holdsLiveness reports whether msg, the liveness key's last message, is a renewal of the owner's:
+// its holder and term, and no delete or purge marker.
+func (o *Owner) holdsLiveness(msg bus.SubjectMessage) bool {
+	if nats.Header(msg.Header).Get(kvOperationHeader) != "" {
+		return false
+	}
+	held, err := listenerwire.DecodeFanout[listenerwire.FanoutLiveness](msg.Data)
+	return err == nil && held.Holder == o.cfg.Holder && held.Term == o.term
+}
+
+// timedOut reports whether err is a write's wait for its answer ending with none: its context's
+// deadline, or nats.go's own request timeout. The write may have been stored.
+func timedOut(err error) bool {
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, nats.ErrTimeout)
 }
 
 // ReadSkipped reads, from ENVOY_NOTIFICATIONS' leader, each source stored on filter after sequence
@@ -1037,26 +1112,31 @@ func subjectMatches(filter, subject string) bool {
 }
 
 // Run keeps the owner's intervals on its clock until ctx ends or the owner stops, and returns why:
-// ctx's error, or the owner's stop. It renews the partition's liveness as it starts and each
-// LivenessEvery after; commits the pending progress each CheckpointEvery; and refreshes both fences
-// each FenceRefreshEvery, beside its other ticks, so a refresh that waits for room, or for the
-// delete of a replaced version, holds back no renewal and no commit. Each next tick is armed once
-// the work of the one before is done (clock.Ticker), a refresh's once it has ended. A liveness
-// renewal that fails is reported and tried again at the next tick; a state batch or a fence write
-// that fails stops the owner. A batch or a refresh the replica's clock skew holds
-// (ErrClockSkewHold) stops nothing: the batch is committed at a later checkpoint tick, and the
-// refresh is made at the first checkpoint tick the hold no longer keeps it from. Nor does a batch
-// answered ErrWriteUnavailable, which is reported and committed at a later checkpoint tick.
+// ctx's error, or the owner's stop. It renews the partition's liveness on a goroutine of its own
+// (renew), whose cancellation it waits for before it returns; commits the pending progress each
+// CheckpointEvery; and refreshes both fences each FenceRefreshEvery, beside its other ticks, so a
+// refresh that waits for room, or for the delete of a replaced version, holds back no commit. Each
+// next tick is armed once the work of the one before is done (clock.Ticker), a refresh's once it
+// has ended. A state batch or a fence write that fails stops the owner. A batch or a refresh the
+// replica's clock skew holds (ErrClockSkewHold) stops nothing: the batch is committed at a later
+// checkpoint tick, and the refresh is made at the first checkpoint tick the hold no longer keeps it
+// from. Nor does a batch answered ErrWriteUnavailable, which is reported and committed at a later
+// checkpoint tick.
 func (o *Owner) Run(ctx context.Context) error {
 	checkpoints := clock.NewTicker(o.clock, cmp.Or(o.cfg.CheckpointEvery, CheckpointEvery), false)
 	defer checkpoints.Stop()
-	liveness := clock.NewTicker(o.clock, cmp.Or(o.cfg.LivenessEvery, LivenessEvery), true)
-	defer liveness.Stop()
 	refreshes := clock.NewTicker(o.clock, cmp.Or(o.cfg.FenceRefreshEvery, FenceRefreshEvery), false)
 	defer refreshes.Stop()
 	refreshCtx, cancelRefresh := context.WithCancel(ctx)
 	defer cancelRefresh()
 	defer context.AfterFunc(o.ctx, cancelRefresh)()
+	renewCtx, cancelRenewals := context.WithCancel(ctx)
+	defer context.AfterFunc(o.ctx, cancelRenewals)()
+	renewed := make(chan error, 1)
+	var renewals sync.WaitGroup
+	renewals.Go(func() { renewed <- o.renew(renewCtx) })
+	defer renewals.Wait()
+	defer cancelRenewals()
 	// refreshed answers the refresh under way, nil while none runs; ticked is whether a refresh tick
 	// began it, whose ticker is armed again once it ends; owed is whether the clock skew held the
 	// last one.
@@ -1073,6 +1153,8 @@ func (o *Owner) Run(ctx context.Context) error {
 			return ctx.Err()
 		case <-o.ctx.Done():
 			return o.Err()
+		case err := <-renewed:
+			return err
 		case <-checkpoints.C():
 			checkpoints.Took()
 			switch err := o.Checkpoint(ctx); {
@@ -1086,16 +1168,6 @@ func (o *Owner) Run(ctx context.Context) error {
 				refresh(false)
 			}
 			checkpoints.Next()
-		case <-liveness.C():
-			liveness.Took()
-			if err := o.RenewLiveness(ctx); err != nil {
-				if stop := o.Err(); stop != nil {
-					return stop
-				}
-				o.log.Warn("the owner's liveness renewal failed; it renews again at its next tick",
-					"partition", o.cfg.Partition, "term", o.term, "error", err)
-			}
-			liveness.Next()
 		case <-refreshes.C():
 			refreshes.Took()
 			if refreshed != nil {
@@ -1112,6 +1184,39 @@ func (o *Owner) Run(ctx context.Context) error {
 			if ticked {
 				refreshes.Next()
 			}
+		}
+	}
+}
+
+// renew renews the partition's liveness (renewLiveness) as it starts and each LivenessEvery after,
+// on its clock, until ctx ends or the owner stops, and answers why: the owner's stop, or ctx's
+// error. Its caller runs it beside the owner's writes: it reads the owner's stop without the owner's
+// lock, so no write that waits for its answer holds a renewal back. Each next tick is armed once the
+// renewal before it is done (clock.Ticker). A renewal that fails and stops nothing is reported and
+// made again at the next tick.
+func (o *Owner) renew(ctx context.Context) error {
+	ticks := clock.NewTicker(o.clock, cmp.Or(o.cfg.LivenessEvery, LivenessEvery), true)
+	defer ticks.Stop()
+	var revision uint64
+	for {
+		select {
+		case <-ctx.Done():
+			if stop := o.Err(); stop != nil {
+				return stop
+			}
+			return ctx.Err()
+		case <-ticks.C():
+			ticks.Took()
+			renewed, err := o.renewLiveness(ctx, revision)
+			if stop := o.Err(); stop != nil {
+				return stop
+			}
+			if err != nil {
+				o.log.Warn("the owner's liveness renewal failed; it renews again at its next tick",
+					"partition", o.cfg.Partition, "term", o.term, "error", err)
+			}
+			revision = renewed
+			ticks.Next()
 		}
 	}
 }

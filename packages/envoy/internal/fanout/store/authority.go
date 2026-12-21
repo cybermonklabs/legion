@@ -136,10 +136,12 @@ type AuthorityConfig struct {
 // A record, the index or a validation record the stream refuses, ENVOY_NOTIFICATIONS full among
 // the causes, discards the whole pass: it stores nothing further and no pass record, and the next
 // pass stores what is still owed; a refusal by the copy fence also stops the owner
-// (ErrFenceRefused), as a refused retirement request does. A write whose acknowledgement does not
-// come is read back: the writer reads its subject at the stream's leader, and takes the write as
-// stored only where the newest message there is that record under the same copy fence, newer than
-// the writer's own tip on the subject, or stores it again.
+// (ErrFenceRefused), as a refused retirement request does. A record or a validation record whose
+// wait for its acknowledgement runs out stops the owner (ErrUnanswered). A record whose
+// acknowledgement does not come for another cause, the connection's loss among them, is read back:
+// the writer reads its subject at the stream's leader, and takes the write as stored only where the
+// newest message there is that record under the same copy fence, newer than the writer's own tip on
+// the subject, or stores it again.
 //
 // A project's answer that names a repository no record can name is refused, as is one whose
 // authority state, one project's repositories and its last pass as a partition stores them under
@@ -811,8 +813,9 @@ var errValidationRefused = errors.New("store: the validation record's store prov
 // one listenerwire.CatchupAuthorityValidationHeader value is expected (native.FormatSequence),
 // conditional on the subject's own last sequence being expected and on no fence, and carrying no
 // Nats-Msg-Id. It answers the sequence the stream stored it at. A refused expectation and a
-// duplicate answer, which names no store of this publish, are errValidationRefused. A stopped owner
-// stores nothing and answers its stop.
+// duplicate answer, which names no store of this publish, are errValidationRefused. A publish with no
+// answer within its wait stops the owner (ErrUnanswered), as a control record's does
+// (fencedControl). A stopped owner stores nothing and answers its stop.
 func (o *Owner) storeValidation(ctx context.Context, subject string, expected uint64) (uint64, error) {
 	if err := o.Err(); err != nil {
 		return 0, err
@@ -827,6 +830,8 @@ func (o *Owner) storeValidation(ctx context.Context, subject string, expected ui
 	switch {
 	case errors.As(err, &refused) && (refused.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequence || refused.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequenceConstant):
 		return 0, fmt.Errorf("%w: %s's last sequence is no longer %d: %w", errValidationRefused, subject, expected, err)
+	case timedOut(err):
+		return 0, o.stop(ErrUnanswered, fmt.Errorf("store the validation record on %s: %w", subject, err))
 	case err != nil:
 		return 0, fmt.Errorf("store the validation record on %s: %w", subject, bus.Reconnecting(err))
 	case ack.Stream != bus.Stream:
@@ -840,9 +845,12 @@ func (o *Owner) storeValidation(ctx context.Context, subject string, expected ui
 // write stores body on subject in ENVOY_NOTIFICATIONS, a control record of the owner's under its
 // copy fence (fencedControl), and answers the sequence it is stored at, which becomes the subject's
 // tip. A write the stream refuses is its error, and a refusal by the copy fence stops the owner,
-// but for one fencedControl answers ErrWriteUnavailable, which is its error too. A write whose
-// answer does not come is read back (readBack): found, it is stored; not found, it is stored again,
-// maxAttempts times in all.
+// but for one fencedControl answers ErrWriteUnavailable, which is its error too. A write whose wait
+// for its answer runs out stops the owner (ErrUnanswered): partition 0 copies no source past a
+// pass that stored nothing, so a write that never answers would leave a live owner copying
+// nothing. A write whose answer did not come for another cause, the connection's loss among them,
+// is read back (readBack): found, it is stored; not found, it is stored again, maxAttempts times in
+// all.
 func (a *AuthorityWriter) write(ctx context.Context, subject string, body []byte) (uint64, error) {
 	var lost error
 	for range maxAttempts {
@@ -857,6 +865,8 @@ func (a *AuthorityWriter) write(ctx context.Context, subject string, body []byte
 			return seq, nil
 		case errors.Is(err, ErrWriteUnavailable):
 			return 0, fmt.Errorf("the record on %s under the copy fence at %d: %w", subject, fence.Seq, err)
+		case timedOut(err):
+			return 0, a.owner.stop(ErrUnanswered, fmt.Errorf("the record on %s under the copy fence at %d: %w", subject, fence.Seq, err))
 		case errors.As(err, &refusal):
 			return 0, fmt.Errorf("the record on %s under the copy fence at %d was refused: %w", subject, fence.Seq, err)
 		}
@@ -893,8 +903,8 @@ func (a *AuthorityWriter) write(ctx context.Context, subject string, body []byte
 func (o *Owner) fencedControl(ctx context.Context, subject string, body []byte) (Fence, bool, uint64, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if o.stopped != nil {
-		return Fence{}, false, 0, o.stopped
+	if stop := o.stopped.Load(); stop != nil {
+		return Fence{}, false, 0, stop
 	}
 	if err := o.cfg.ClockSkew.Held(); err != nil {
 		return Fence{}, false, 0, err

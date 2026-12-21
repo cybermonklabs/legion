@@ -18,7 +18,9 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // A replica that runs the router and the only partition crashes right after the partition's owner
@@ -361,6 +363,177 @@ func TestEveryPartitionResumesWithin120SecondsOfLosingAFenceStreamsLeader(t *tes
 		t.Fatalf("the partition resumed %v after the server that led ENVOY_MAILBOXES went silent, past %v", took, fanouttest.FenceStreamLossBound)
 	}
 	t.Logf("the partition resumed %v after the server that led ENVOY_MAILBOXES went silent", took)
+}
+
+// heldFor is how long a renewal test holds back the answers to an owner's writes: three times the
+// liveness key's age, so a renewal those writes held back would let the key age out within it.
+const heldFor = 30 * time.Second
+
+// livenessAge is how long after its last write the liveness bucket keeps a key.
+var livenessAge = topology.FanoutLivenessFixedSettings().Bucket.TTL
+
+// A live owner whose writes wait for their answers keeps its partition. Replica A runs the router
+// and partition 0, and its proxy holds back the answer to each of the partition owner's writes of
+// one kind for most of that write's wait, write after write, for heldFor, while replica B contends
+// beside it: its state batches, whose commit waits nats.go's five seconds (jetstream.JetStream's
+// DefaultTimeout), each answered 3.5 s late, or its pass records, control records under the copy
+// fence that wait bus.RequestTimeout, each answered 8 s late. So that kind of write goes unanswered
+// for longer than the liveness key's age. All the while the partition's liveness key is renewed
+// each store.LivenessEvery, as the liveness stream stores it, no read at the stream's leader finds
+// it gone, and B writes it never and takes nothing.
+func TestALiveOwnerRenewsItsLivenessWhileItsWritesWaitForTheirAnswers(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, subject, contains string
+		late                    time.Duration
+	}{
+		{"its state batches", fanouttest.StateSubject(store.CheckpointKey(0)), "Nats-Batch-Commit", 3500 * time.Millisecond},
+		{"its pass records", native.AuthorityPassSubject, "", 8 * time.Second},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			w := startWorld(t, 1, fanouttest.Options{})
+			armA, a := w.startArm(t, 0, w.config("replica-a"))
+			w.awaitAll(t, armA, "replica A to run the router and the partition")
+			fanouttest.AwaitPassRecord(t, w.ops)
+			armB, _ := w.startArm(t, 1, w.config("replica-b"))
+			renewals := fanouttest.WatchRenewals(t, w.ops, 0)
+			held := a.proxy.SlowAnswers(row.subject, row.contains, 1<<20, row.late)
+			from := time.Now()
+			testwait.Span(t, heldFor, "no state of either arm tells a renewal held back or a partition taken before it lands, and the claim is that neither happens for the whole span")
+			to := time.Now()
+			fanouttest.RequireRenewedEvery(t, renewals, "replica-a", from, to, store.LivenessEvery+fanouttest.RenewalSlack)
+			if n := held.Requests(); time.Duration(n)*row.late <= livenessAge {
+				t.Fatalf("replica A sent %d writes on %s in %v, each answered %v late: less than the liveness key's age of %v unanswered", n, row.subject, heldFor, row.late, livenessAge)
+			}
+			for _, write := range renewals.Writes(t) {
+				if write.Holder != "replica-a" {
+					t.Fatalf("partition 0's liveness key was written naming %q at %s while A's writes waited for their answers", write.Holder, write.At.Format(time.RFC3339Nano))
+				}
+			}
+			if owned := armB.Owned(); len(owned) != 0 || armB.Routing() {
+				t.Fatalf("replica B owns partitions %v and routes %t while A's writes waited for their answers, want neither", owned, armB.Routing())
+			}
+			t.Logf("replica A sent %d writes on %s in %v, each answered %v late", held.Requests(), row.subject, heldFor, row.late)
+		})
+	}
+}
+
+// A replica whose network drops its packets for longer than its liveness keys' age lands no
+// liveness write once another has taken its router and partition over. Replica A runs the router
+// and partition 0, and replica B contends beside it. A's connection is frozen: nothing A sends
+// reaches the server and nothing the server sends reaches A (testnats.Proxy.Freeze), while B's
+// works. B takes both over once A's keys have aged out and copies a direct message stored after the
+// freeze, within the keys' age and fanouttest.ReplicaLossBound of it. The network then heals, and
+// the proxy delivers what A sent while it was frozen, as TCP retransmits it. No write of either key
+// naming A is stored after B's first, as the liveness stream stores each.
+func TestAnOwnerSilencedPastItsKeysAgeLandsNoRenewalAfterTheTakeover(t *testing.T) {
+	t.Parallel()
+	w := startWorld(t, 1, fanouttest.Options{})
+	sid := w.sessionIn(t, "ses_cut", 0)
+	w.register(t, sid, ctxN(1), alpha)
+	armA, a := w.startArm(t, 0, w.config("replica-a"))
+	w.awaitAll(t, armA, "replica A to run the router and the partition")
+	w.awaitMarker(t, sid, ctxN(1))
+	armB, _ := w.startArm(t, 1, w.config("replica-b"))
+	slots := []uint32{0, store.RouterSlot}
+	renewals := make([]*fanouttest.Renewals, len(slots))
+	for i, slot := range slots {
+		renewals[i] = fanouttest.WatchRenewals(t, w.ops, slot)
+	}
+
+	a.proxy.Freeze()
+	frozen := time.Now()
+	src := w.directMail(t, sid)
+	w.awaitCopies(t, "after replica B's takeover", sid, ctxN(1), src)
+	took := fanouttest.CopiedAt(t, w.ops.Leader(native.MailboxStream), mailboxOf(t, sid, ctxN(1)), src).Sub(frozen)
+	if bound := livenessAge + fanouttest.ReplicaLossBound; took > bound {
+		t.Fatalf("replica B copied the message %v after A's connection froze, past %v", took, bound)
+	}
+	t.Logf("replica B copied the message %v after A's connection froze", took)
+	if owned := armB.Owned(); !slices.Equal(owned, []uint32{0}) || !armB.Routing() {
+		t.Fatalf("replica B owns partitions %v and routes %t once it copied, want [0] and the router", owned, armB.Routing())
+	}
+
+	a.proxy.Restore()
+	testwait.Span(t, store.LivenessEvery+fanouttest.RenewalSlack, "the proxy delivers what A sent while frozen once restored, and A renews within store.LivenessEvery after; nothing but the stored write itself shows either")
+	for i, slot := range slots {
+		t.Logf("the liveness key %s", store.LivenessKey(slot))
+		fanouttest.RequireNoWriteAfter(t, renewals[i].Writes(t), "replica-a", "replica-b")
+	}
+}
+
+// An owner whose control write is never answered stops, renews its liveness no more, and is taken
+// over. Replica A runs the router and partition 0 and contends only at its start, so once its
+// partition's owner stops the partition is replica B's to take; B contends beside it. A's proxy
+// holds back for good one publish of A's on the pass subject: its next pass record, a control
+// record that waits bus.RequestTimeout for its answer, or its first validation record there, which
+// waits nats.go's five seconds, held from A's start. The wait runs out and stops A's partition
+// owner (store.ErrUnanswered). No write of the partition's liveness key naming A is stored past
+// fanouttest.RenewalSlack after that stop, and B takes the partition over once the key has aged out
+// and copies a direct message stored after the publish was held back, within
+// fanouttest.ReplicaLossBound of the stop. The test logs the time from the held publish to B's copy.
+func TestAnOwnerWhoseControlWriteIsNeverAnsweredStopsRenewingAndIsTakenOver(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		// validation says the publish held back is A's first validation record on the pass
+		// subject, held from A's start, rather than its next pass record.
+		validation bool
+		wait       time.Duration
+	}{
+		{"its pass record", false, bus.RequestTimeout},
+		{"its first validation record", true, 5 * time.Second},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			w := startWorld(t, 1, fanouttest.Options{})
+			sid := w.sessionIn(t, "ses_unanswered", 0)
+			w.register(t, sid, ctxN(1), alpha)
+			cfg := w.config("replica-a")
+			cfg.ContendEvery = time.Hour
+			var logs logtest.Recorder
+			cfg.Logger = slog.New(&logs)
+			conn, proxy := w.rig.ConnectFanout(t, 0)
+			var held *testnats.Withheld
+			if row.validation {
+				held = proxy.Withhold(native.AuthorityPassSubject, listenerwire.CatchupAuthorityValidationHeader)
+			}
+			armA, _ := w.startArmOn(t, conn, proxy, cfg)
+			w.awaitAll(t, armA, "replica A to run the router and the partition")
+			if !row.validation {
+				fanouttest.AwaitPassRecord(t, w.ops)
+				held = proxy.Withhold(native.AuthorityPassSubject, "")
+			}
+			armB, _ := w.startArm(t, 1, w.config("replica-b"))
+			renewals := fanouttest.WatchRenewals(t, w.ops, 0)
+			testwait.Receive(t, "A's publish on the pass subject to be held back", held.Held())
+			heldAt := time.Now()
+			src := w.directMail(t, sid)
+
+			stopped := testwait.Until(t, "A's partition owner to stop at its unanswered publish", func() (time.Time, bool) {
+				at, err := fanouttest.LoggedAt(logs.Records(), store.ErrUnanswered)
+				return at, err != nil
+			})
+			if late := stopped.Sub(heldAt); late > row.wait+fanouttest.RenewalSlack {
+				t.Fatalf("A's partition owner stopped %v after its publish was held back, past its wait of %v", late, row.wait)
+			}
+			testwait.Until(t, "replica B's copy of the message", func() ([]uint64, bool) {
+				fanouttest.RequireNoRenewalAfter(t, renewals, "replica-a", stopped.Add(fanouttest.RenewalSlack))
+				copied := w.copiedSources(t, sid, ctxN(1))
+				return copied, slices.Contains(copied, src)
+			})
+			fanouttest.RequireNoRenewalAfter(t, renewals, "replica-a", stopped.Add(fanouttest.RenewalSlack))
+			copied := fanouttest.CopiedAt(t, w.ops.Leader(native.MailboxStream), mailboxOf(t, sid, ctxN(1)), src)
+			if took := copied.Sub(stopped); took > fanouttest.ReplicaLossBound {
+				t.Fatalf("replica B copied the message %v after A's partition owner stopped, past %v", took, fanouttest.ReplicaLossBound)
+			}
+			if owned := armB.Owned(); !slices.Equal(owned, []uint32{0}) {
+				t.Fatalf("replica B owns partitions %v once it copied, want [0]", owned)
+			}
+			t.Logf("A's partition owner stopped %v after its publish was held back; replica B copied the message %v after the publish was held back", stopped.Sub(heldAt), copied.Sub(heldAt))
+		})
+	}
 }
 
 // agedOutAge is how long ENVOY_NOTIFICATIONS keeps each message in an aged-out copy-fence case.
