@@ -1558,6 +1558,10 @@ func (e *Engine) judgeEachOnChecks(ctx context.Context, tx pgx.Tx, issues []reco
 	return nil
 }
 
+// tellEachStanding tells the owning architect of each live issue of the project in verifying, once
+// each UTC day at the first controller tick of the day, each term other than an agreed check with
+// no pass that holds its close (close-wait-standing): the controller reads that wait from
+// close_waits. An issue with no such term is not told, and a term that stands no more is not named.
 func (e *Engine) tellEachStanding(ctx context.Context, tx pgx.Tx, issues []record.Issue) error {
 	now := e.now()
 	for _, live := range issues {
@@ -1633,6 +1637,7 @@ func architectStandingTerms(stored record.StoredWait) []string {
 		terms = append(terms, fmt.Sprintf("Its pull request %s holds it (%s) since %s.", prName(held.Repo, held.Number), held.Hold, since(held.Since)))
 	}
 	for _, production := range stored.ProductionHolds() {
+		// After a not_run close, a result for the agreed check is the way out: the controller's wait.
 		if production.Outcome == record.CheckNotRun && len(stored.Checks) > 0 {
 			continue
 		}
