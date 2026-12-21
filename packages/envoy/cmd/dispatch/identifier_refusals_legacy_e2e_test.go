@@ -428,16 +428,36 @@ func famLegacyReads(t *testing.T, h *identifierRefusalsHarness, stack *identifie
 		return ans
 	}
 
+	// exactRead reads a legacy row by the lone-CR value it stores, whose side tokens are protected
+	// (sendBuiltWitnessed). The enforcement build's answer returns the value at returned, the read's
+	// own members, and its headers, the rest of its body and the lines it logged hold no token of it
+	// (identifierLeakScan); B is the unprotected baseline.
+	exactRead := func(t *testing.T, caseID, path string, tokens []identifierSideTokenPair, returned ...identifierReturnedMember) httpAnswer {
+		t.Helper()
+		ans, _, lines := stack.sendBuilt(t, identifierBuiltRequest{
+			Method:     http.MethodGet,
+			Path:       path,
+			Credential: credPersonalPerson,
+			UserAgent:  h.nextUserAgent("legacy-read"),
+			SideTokens: tokens,
+		})
+		if identifierEnforcingRole(stack.Input.Role) {
+			identifierLeakScan(t, "legacy/"+caseID, ans, lines, tokens, returned...)
+		}
+		return ans
+	}
+
 	t.Run("labels", func(t *testing.T) {
 		t.Run("exact-read", func(t *testing.T) {
-			for _, path := range []string{
-				"/api/v1/issues?" + url.Values{"project": {famLegacyProject}, "label": {famLegacyLabel}}.Encode(),
-				"/api/v2/issues?" + url.Values{"project": {famLegacyProject}, "label": {famLegacyLabel}}.Encode(),
-				"/api/v2/projects/" + famLegacyProject + "/issues?" + url.Values{"label": {famLegacyLabel}}.Encode(),
+			tokens := []identifierSideTokenPair{{FieldID: "?label", Left: famLegacyLabelL, Right: famLegacyLabelR}}
+			for _, read := range []struct{ name, path, member string }{
+				{"v1", "/api/v1/issues?" + url.Values{"project": {famLegacyProject}, "label": {famLegacyLabel}}.Encode(), "$[0].labels[0]"},
+				{"v2", "/api/v2/issues?" + url.Values{"project": {famLegacyProject}, "label": {famLegacyLabel}}.Encode(), "$.items[0].labels[0]"},
+				{"v2-project", "/api/v2/projects/" + famLegacyProject + "/issues?" + url.Values{"label": {famLegacyLabel}}.Encode(), "$.items[0].labels[0]"},
 			} {
-				ans := getJSON(t, path)
+				ans := exactRead(t, "labels/exact-read/"+read.name, read.path, tokens, identifierReturnedMember{Path: read.member, Value: famLegacyLabel})
 				if ans.status != http.StatusOK || !strings.Contains(string(ans.body), st.labelIssue) {
-					t.Fatalf("exact label read %s: status=%d missing %s", path, ans.status, st.labelIssue)
+					t.Fatalf("exact label read %s: status=%d missing %s", read.name, ans.status, st.labelIssue)
 				}
 			}
 		})
@@ -469,7 +489,9 @@ func famLegacyReads(t *testing.T, h *identifierRefusalsHarness, stack *identifie
 				t.Fatalf("v1 issue artifact name did not preserve exact CR bytes (err=%v)", err)
 			}
 
-			ansPath := getJSON(t, "/api/v1/issues/"+st.docIssue+"/artifacts/"+fieldRowPathEscape(famLegacyIssueDoc))
+			ansPath := exactRead(t, "artifacts/exact-read/by-name", "/api/v1/issues/"+st.docIssue+"/artifacts/"+fieldRowPathEscape(famLegacyIssueDoc),
+				[]identifierSideTokenPair{{FieldID: "path:slug", Left: famLegacyIssueDocL, Right: famLegacyIssueDocR}},
+				identifierReturnedMember{Path: "$.name", Value: famLegacyIssueDoc})
 			if ansPath.status != http.StatusOK {
 				t.Fatalf("GET v1 issue artifact by exact filename: status=%d", ansPath.status)
 			}

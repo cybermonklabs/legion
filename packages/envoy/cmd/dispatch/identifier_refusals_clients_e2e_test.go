@@ -71,6 +71,11 @@ type famClientAttemptRecord struct {
 	key              string
 }
 
+// answer is the answer the attempt's target gave, as the proxy recorded it.
+func (rec famClientAttemptRecord) answer() httpAnswer {
+	return httpAnswer{status: rec.Status, header: rec.Header, body: rec.Answer}
+}
+
 // famClientStep routes one upload attempt. A Gate holds the attempt until the test opens it and
 // sends it to the stack it opens with; an attempt its client gives up on first is recorded and
 // never forwarded. Detach forwards on a context of its own and hangs up on the client once Held
@@ -556,21 +561,26 @@ func famClientOutcome(t *testing.T, label string, run famClientCLIRun) (famClien
 // beforeLog, and the CLI's printed output for either side token.
 func famClientCheckNoLeak(t *testing.T, label string, stack *identifierRoleStack, beforeLog int, rec famClientAttemptRecord, run famClientCLIRun, tokens []identifierSideTokenPair) {
 	t.Helper()
-	var logLines []string
-	if out := stack.Process.Output.String(); beforeLog <= len(out) {
-		parsed, err := parseDispatchLogOutput([]byte(out[beforeLog:]))
-		if err != nil {
-			t.Fatalf("%s: parse %s logs: %v", label, stack.Role, err)
-		}
-		logLines = parsed.AllLines
-	}
-	if findings := scanIdentifierLeaks(rec.Answer, rec.Header, logLines, identifierLeakScanConfig{CaseID: label, Tokens: tokens}); len(findings) != 0 {
-		t.Errorf("%s: layered R4 scanner detected leak in %s's answer or logs: %s", label, stack.Role, formatLeakFindingsSummary(findings))
-	}
+	identifierLeakScan(t, label, rec.answer(), famClientLogLinesSince(t, label, stack, beforeLog), tokens)
 	printed := []string{string(run.Stdout), string(run.Stderr)}
 	if findings := scanIdentifierLeaks(nil, nil, printed, identifierLeakScanConfig{CaseID: label + "/cli", Tokens: tokens}); len(findings) != 0 {
 		t.Errorf("%s: CLI output leaked a lone-CR identifier side token: %s", label, formatLeakFindingsSummary(findings))
 	}
+}
+
+// famClientLogLinesSince is each Dispatch line stack logged after the first beforeLog bytes of its
+// output.
+func famClientLogLinesSince(t *testing.T, label string, stack *identifierRoleStack, beforeLog int) []string {
+	t.Helper()
+	out := stack.Process.Output.String()
+	if beforeLog > len(out) {
+		return nil
+	}
+	parsed, err := parseDispatchLogOutput([]byte(out[beforeLog:]))
+	if err != nil {
+		t.Fatalf("%s: parse %s logs: %v", label, stack.Role, err)
+	}
+	return parsed.AllLines
 }
 
 // famClientSDKDriverSource is a separately labelled SDK process, not the dispatch command: the
@@ -781,6 +791,9 @@ func famUploadRun(t *testing.T, h *identifierRefusalsHarness) {
 
 		const leftTok, rightTok = "UPCLIJSONL", "UPCLIJSONR"
 		loneName := leftTok + "\r" + rightTok + ".md"
+		tokens := []identifierSideTokenPair{{FieldID: "name", Left: leftTok, Right: rightTok}}
+		h.Rig.protectTokens(tokens...)
+		beforeLog := len(head.Process.Output.String())
 		before, res := famClientRunCLIHeld(t, label, upload, head, tables, cliPath, proxy.server.URL, head.Creds.PersonalPersonToken,
 			"artifact", "--issue", issueKey, "--name", loneName, "--content", "Synthetic CLI JSON document.\n", "--force")
 		after := captureEffectSnapshot(t, context.Background(), head.Pool, head.Probes, tables)
@@ -804,6 +817,7 @@ func famUploadRun(t *testing.T, h *identifierRefusalsHarness) {
 		} else if out, err := famClientParseOutcome(res.Stdout, res.Stderr, res.ExitCode); err != nil || out.Kind != "refusal" || out.Code != "INVALID_ARTIFACT" {
 			t.Errorf("cli-json-name: CLI outcome=%+v err=%v, want refusal INVALID_ARTIFACT", out, err)
 		}
+		famClientCheckNoLeak(t, label, head, beforeLog, attempts[0], res, tokens)
 		assertEffectSnapshotEqual(t, label, before, after)
 	})
 
@@ -1108,9 +1122,10 @@ func famUploadRun(t *testing.T, h *identifierRefusalsHarness) {
 			name   string
 			first  string
 			second string
+			tokens []identifierSideTokenPair
 		}{
-			{"clean-and-clean", "dup-a.md", "dup-b.md"},
-			{"lone-cr-and-clean", "V2DUPL\rV2DUPR.md", "dup-clean.md"},
+			{"clean-and-clean", "dup-a.md", "dup-b.md", nil},
+			{"lone-cr-and-clean", "V2DUPL\rV2DUPR.md", "dup-clean.md", []identifierSideTokenPair{{FieldID: "form:name", Left: "V2DUPL", Right: "V2DUPR"}}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				mp, ct := fieldRowBuildMultipart(t, []fieldRowMPPart{
@@ -1119,18 +1134,22 @@ func famUploadRun(t *testing.T, h *identifierRefusalsHarness) {
 					{Field: "actor", Body: []byte(`{"kind":"session","id":"` + idRefSharedAgentSess + `"}`)},
 					{Field: "file", Filename: "v2dup.md", ContentType: "text/markdown", Body: []byte("# V2\n")},
 				})
-				ans, _, _ := head.sendBuilt(t, identifierBuiltRequest{
+				ans, _, logLines := head.sendBuilt(t, identifierBuiltRequest{
 					Method:     http.MethodPost,
 					Path:       "/api/v2/issues/" + issueKey + "/artifacts",
 					Body:       string(mp),
 					Headers:    http.Header{"Content-Type": {ct}},
 					Credential: credPersonalPerson,
 					UserAgent:  h.nextUserAgent("upload-v2-dup-" + tc.name),
+					SideTokens: tc.tokens,
 				})
 				if ans.status != http.StatusBadRequest {
 					t.Fatalf("v2 duplicate name (%s): status=%d, want 400", tc.name, ans.status)
 				}
 				fieldRowRequireCode(t, ans, "INVALID_BODY")
+				if tc.tokens != nil {
+					identifierLeakScan(t, "upload-clients/v2-duplicate-fields-invalid-body/"+tc.name, ans, logLines, tc.tokens)
+				}
 			})
 		}
 
@@ -1375,6 +1394,9 @@ func famClientRun(t *testing.T, h *identifierRefusalsHarness) {
 		})
 
 		const leftTok, rightTok = "CLIROLLL", "CLIROLLR"
+		tokens := []identifierSideTokenPair{{FieldID: "name", Left: leftTok, Right: rightTok}}
+		h.Rig.protectTokens(tokens...)
+		beforeLog := len(head.Process.Output.String())
 		res := famClientRunCLI(t, cliPath, proxy.server.URL, head.Creds.PersonalPersonToken,
 			"artifact", "--issue", issueKey, "--name", leftTok+"\r"+rightTok+".md", "--content", "Retried on warning build.\n", "--force")
 		out, err := famClientOutcome(t, label, res)
@@ -1390,6 +1412,9 @@ func famClientRun(t *testing.T, h *identifierRefusalsHarness) {
 			t.Errorf("%s: attempt 1 role=%s status=%d code=%q keyEchoed=%v, want %s 400 INVALID_ARTIFACT keyEchoed=false",
 				label, attempts[0].TargetRole, attempts[0].Status, attempts[0].Code, attempts[0].KeyEchoed, head.Role)
 		}
+		// The CLI prints the answer of B, the unprotected baseline that stored the name, so only the
+		// head's answer and lines are held to the tokens.
+		identifierLeakScan(t, label, attempts[0].answer(), famClientLogLinesSince(t, label, head, beforeLog), tokens)
 		if attempts[1].TargetRole != sharedBase.Role || attempts[1].Status != http.StatusCreated || !attempts[1].KeyEchoed {
 			t.Errorf("%s: attempt 2 role=%s status=%d keyEchoed=%v, want %s 201 keyEchoed=true",
 				label, attempts[1].TargetRole, attempts[1].Status, attempts[1].KeyEchoed, sharedBase.Role)

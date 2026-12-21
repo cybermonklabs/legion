@@ -21,6 +21,8 @@ import (
 	"go/types"
 	"io"
 	"maps"
+	"mime"
+	"mime/multipart"
 	"net"
 	"net/http"
 	"net/http/cookiejar"
@@ -231,6 +233,10 @@ type identifierBuiltRequest struct {
 	// before the request's window, so its capture waits out no earlier introspection, and the
 	// window must hold the introspection of this token or the case fails (identifierFreshBrokerAnswer).
 	FreshBrokerToken string
+	// UnprotectedLoneCR is why a lone-CR value the request sends in an identifier carries no side
+	// token, with where its family proves that reason; the shared send path's check then leaves the
+	// request out (identifierSharedRig.noteLoneCRSend).
+	UnprotectedLoneCR string
 	// priorState, where set, receives the before snapshot of the request's inventory capture where
 	// the capture read one, which mixed-build holds to the other database's (famMiscPriorStateDiffs).
 	priorState *identifierEffectSnapshot
@@ -2200,6 +2206,13 @@ type identifierSharedRig struct {
 	// seedLines is each seeding write's access line the stop scan of the stack it ran on sets aside
 	// for the tokens of the id it seeded (setAsideSeedLine).
 	seedLines []identifierSeedLine
+	// loneCRSends is each request the shared send path sent with a lone CR in an identifier and no
+	// side token (noteLoneCRSend), which the run's check holds to a protected or scanned token
+	// (loneCRSendFindings).
+	loneCRSends []identifierLoneCRSend
+	// inventory is the identifier inventory's entries by ID, whose routes name the identifier slots
+	// of a sent request (identifierSentLoneCRValues).
+	inventory map[string]identifierInventoryEntry
 	// nextUserAgent is the harness's identifierRefusalsHarness.nextUserAgent, for a sender that
 	// holds a stack and not the harness (identifierRoleStack.nextUserAgent).
 	nextUserAgent func(prefix string) string
@@ -2947,6 +2960,312 @@ func identifierRequestHoldsLoneCR(req identifierBuiltRequest) bool {
 	}
 	contentType := req.Headers.Get("Content-Type")
 	return (contentType == "" || strings.Contains(contentType, "json")) && famReplayHoldsEscapedLoneCR(req.Body)
+}
+
+// identifierLoneCRSend is one request the shared send path sent with a lone CR in an identifier and
+// no side token: the test that sent it, the stack it went to, its method, a digest of its target, and
+// the identifier text on each side of each such lone CR (identifierLoneCRSides).
+type identifierLoneCRSend struct {
+	Test, Role, Method, TargetSHA256 string
+	Sides                            [][2]string
+}
+
+// noteLoneCRSend records req, which test sent to role's stack, where it sends a lone CR in an
+// identifier with identifier text beside it (identifierSentLoneCRValues), carries no side token,
+// and gives no reason it carries none (UnprotectedLoneCR). A request with side tokens is protected
+// as it is sent (protectSent); one this records must be held by a protected or scanned token by the
+// run's end (loneCRSendFindings).
+func (r *identifierSharedRig) noteLoneCRSend(test, role string, req identifierBuiltRequest) {
+	if req.UnprotectedLoneCR != "" || slices.ContainsFunc(req.SideTokens, func(tok identifierSideTokenPair) bool { return tok.Left != "" || tok.Right != "" }) {
+		return
+	}
+	var sides [][2]string
+	for _, value := range identifierSentLoneCRValues(req, r.inventory) {
+		sides = append(sides, identifierLoneCRSides(value)...)
+	}
+	if len(sides) == 0 {
+		return
+	}
+	r.protectedMu.Lock()
+	defer r.protectedMu.Unlock()
+	r.loneCRSends = append(r.loneCRSends, identifierLoneCRSend{Test: test, Role: role, Method: req.Method, TargetSHA256: sha256HexString(req.Path), Sides: sides})
+}
+
+// identifierSentLoneCRValues is each value req sends that holds a lone CR where its route reads an
+// identifier. Where the inventory names req's route, that is each value in one of the route's
+// identifier slots (identifierRequestLoneCRValues), so free text is in none. Where it names none, no
+// slot list says which values the route reads, so it is each path segment, query value, JSON string
+// and multipart field that is no file of the request, or its whole body where that is neither JSON
+// nor multipart, that holds one.
+func identifierSentLoneCRValues(req identifierBuiltRequest, entries map[string]identifierInventoryEntry) []string {
+	if route, _, _, ok := identifierRouteOf(req, entries); ok && len(route) > 0 {
+		return identifierRequestLoneCRValues(req, entries)
+	}
+	var out []string
+	add := func(value string) {
+		if r4StringHoldsLoneCR(value) {
+			out = append(out, value)
+		}
+	}
+	if target, err := url.Parse(req.Path); err == nil {
+		for _, segment := range strings.Split(target.EscapedPath(), "/") {
+			if value, err := url.PathUnescape(segment); err == nil {
+				add(value)
+			}
+		}
+		for _, values := range target.Query() {
+			for _, value := range values {
+				add(value)
+			}
+		}
+	} else if decoded, ok := percentDecodeAll(req.Path); ok {
+		add(decoded)
+	}
+	if _, params, err := mime.ParseMediaType(req.Headers.Get("Content-Type")); err == nil && params["boundary"] != "" {
+		reader := multipart.NewReader(strings.NewReader(req.Body), params["boundary"])
+		for {
+			part, err := reader.NextPart()
+			if err != nil {
+				return out
+			}
+			if part.FileName() == "" {
+				if value, err := io.ReadAll(part); err == nil {
+					add(string(value))
+				}
+			}
+		}
+	}
+	body, err := decodeStrictJSON([]byte(req.Body))
+	if err != nil {
+		add(req.Body)
+		if decoded, ok := unquoteJSONStringOrEmbedded(req.Body); ok {
+			add(decoded)
+		}
+		return out
+	}
+	var walk func(node any)
+	walk = func(node any) {
+		switch v := node.(type) {
+		case string:
+			add(v)
+		case []any:
+			for _, item := range v {
+				walk(item)
+			}
+		case map[string]any:
+			for _, item := range v {
+				walk(item)
+			}
+		}
+	}
+	walk(body)
+	return out
+}
+
+// identifierLoneCRSides is the identifier text on each side of each lone CR value holds: the bytes
+// up to the nearest control byte, space or double quote. A lone CR with no such text on either side,
+// as an "only" form sends, names no identifier and has none.
+func identifierLoneCRSides(value string) [][2]string {
+	text := func(b byte) bool { return b > ' ' && b != 0x7f && b != '"' }
+	var out [][2]string
+	for i := range len(value) {
+		if value[i] != '\r' || (i+1 < len(value) && value[i+1] == '\n') {
+			continue
+		}
+		start, end := i, i+1
+		for start > 0 && text(value[start-1]) {
+			start--
+		}
+		for end < len(value) && text(value[end]) {
+			end++
+		}
+		if start < i || end > i+1 {
+			out = append(out, [2]string{value[start:i], value[i+1 : end]})
+		}
+	}
+	return out
+}
+
+// identifierLoneCRSidesHeld reports whether tokens hold each lone CR of sides: a side of some token
+// is found in the text on one side of it.
+func identifierLoneCRSidesHeld(sides [][2]string, tokens []identifierSideTokenPair) bool {
+	for _, side := range sides {
+		held := slices.ContainsFunc(tokens, func(tok identifierSideTokenPair) bool {
+			for _, part := range []string{tok.Left, tok.Right} {
+				if part != "" && (strings.Contains(side[0], part) || strings.Contains(side[1], part)) {
+					return true
+				}
+			}
+			return false
+		})
+		if !held {
+			return false
+		}
+	}
+	return true
+}
+
+// loneCRSendFindings is how many sends noteLoneCRSend recorded, and one failure for each whose lone
+// CRs neither a protected token (protectTokens) nor a token some layered leak scan looked for
+// (identifierLeakScanned) holds, named by the family that sent it: the first element of its test's
+// name under the top-level test. No failure names a sent value.
+func (r *identifierSharedRig) loneCRSendFindings() (recorded int, findings []string) {
+	held := append(r.protectedTokens(), identifierLeakScanned.all()...)
+	r.protectedMu.Lock()
+	sends := slices.Clone(r.loneCRSends)
+	r.protectedMu.Unlock()
+	for _, send := range sends {
+		if identifierLoneCRSidesHeld(send.Sides, held) {
+			continue
+		}
+		family := send.Test
+		if parts := strings.Split(send.Test, "/"); len(parts) > 1 {
+			family = parts[1]
+		}
+		findings = append(findings, fmt.Sprintf("family %s sent a lone-CR value in an identifier that is neither a protected side token nor scanned by the layered leak scan: %s (target sha256=%s) to %s, case %s",
+			family, send.Method, send.TargetSHA256, send.Role, send.Test))
+	}
+	return len(sends), findings
+}
+
+// identifierReturnedMember is a member of an answer where an exact read returns the stored value it
+// looked up: the member's JSON path, as scanRefusalBody names it, and that value.
+type identifierReturnedMember struct {
+	Path, Value string
+}
+
+// identifierLeakScan runs the layered leak scan (scanIdentifierLeaks) for tokens over an enforcement
+// build's answer and the Dispatch lines it logged while it answered, logs the scan's counts as
+// leak-scan, and fails t on a finding. Each of returned is left out of the body's scan only where it
+// holds its stored value exactly (identifierStructuredException), and a path that names no member of
+// the answer fails t, so the stored value may stand only where the read returns it.
+func identifierLeakScan(t testing.TB, caseID string, ans httpAnswer, lines []string, tokens []identifierSideTokenPair, returned ...identifierReturnedMember) {
+	t.Helper()
+	cfg := identifierLeakScanConfig{CaseID: caseID, Tokens: tokens}
+	if len(returned) > 0 {
+		root, err := decodeStrictJSON(ans.body)
+		if err != nil {
+			t.Errorf("%s: the answer whose members return the stored value is no JSON: %v", caseID, err)
+		}
+		for _, member := range returned {
+			if _, ok := identifierJSONPathValue(root, member.Path); !ok {
+				t.Errorf("%s: the returned member %s names no member of the answer", caseID, member.Path)
+			}
+			cfg.StructuredExceptions = append(cfg.StructuredExceptions, identifierStructuredException{JSONPath: member.Path, CallerReadSHA: sha256HexString(member.Value)})
+		}
+	}
+	headerValues := 0
+	for _, values := range ans.header {
+		headerValues += len(values)
+	}
+	findings := scanIdentifierLeaks(ans.body, ans.header, lines, cfg)
+	t.Logf("leak-scan %s: body_bytes=%d header_values=%d log_lines=%d protected_token_pairs=%d returned_members=%d findings=%d",
+		caseID, len(ans.body), headerValues, len(lines), len(tokens), len(returned), len(findings))
+	if len(findings) != 0 {
+		t.Errorf("%s: the layered leak scan found a protected identifier: %s", caseID, formatLeakFindingsSummary(findings))
+	}
+}
+
+// TestIdentifierLoneCRSendsNeedAProtectedOrScannedToken is the control of the shared send path's
+// check (identifierSharedRig.noteLoneCRSend, loneCRSendFindings): a probe family that sends a lone-CR
+// identifier with no side token and neither protects nor scans it fails by its name, on a route the
+// inventory names and in the body, path or multipart field of routes it names none of; a send with
+// side tokens, one a token protected or scanned after it was sent holds, an "only" form, free text,
+// a lone CR in a file part and a send that gives its reason pass.
+func TestIdentifierLoneCRSendsNeedAProtectedOrScannedToken(t *testing.T) {
+	rig := &identifierSharedRig{inventory: map[string]identifierInventoryEntry{
+		"labels": {ID: "labels", Method: http.MethodPost, Pattern: "/api/v1/issues", Field: "labels[]"},
+	}}
+	issue := func(label, title string) identifierBuiltRequest {
+		raw, err := json.Marshal(map[string]any{"labels": []string{label}, "title": title})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return identifierBuiltRequest{Method: http.MethodPost, Path: "/api/v1/issues", Body: string(raw)}
+	}
+	send := func(family string, req identifierBuiltRequest) {
+		rig.noteLoneCRSend("TestIdentifierRefusalsLive/"+family+"/case", "H", req)
+	}
+	send("probe-unprotected", issue("LCPROBEA\rLCPROBEB", "Probe"))
+	send("probe-unrouted-body", identifierBuiltRequest{Method: http.MethodPost, Path: "/api/v2/projects/P/legion-outages",
+		Body: `{"actor":{"kind":"session","id":"LCOUTA\rLCOUTB"}}`})
+	send("probe-unrouted-path", identifierBuiltRequest{Method: http.MethodGet, Path: "/api/v1/agents/LCPATHA%0DLCPATHB/interrupts"})
+	multipartForm := func(field, file string) identifierBuiltRequest {
+		body := "--B\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\n" + field + "\r\n" +
+			"--B\r\nContent-Disposition: form-data; name=\"file\"; filename=\"f.png\"\r\nContent-Type: image/png\r\n\r\n" + file + "\r\n--B--\r\n"
+		return identifierBuiltRequest{Method: http.MethodPost, Path: "/api/v1/unrouted/uploads", Headers: http.Header{"Content-Type": {"multipart/form-data; boundary=B"}}, Body: body}
+	}
+	send("probe-unrouted-multipart", multipartForm("LCMPA\rLCMPB", "png"))
+	send("binary-file-part", multipartForm("clean", "\x89PNG\rBINARY\x1a"))
+	withTokens := issue("LCTOKA\rLCTOKB", "Probe")
+	withTokens.SideTokens = []identifierSideTokenPair{{FieldID: "labels[]", Left: "LCTOKA", Right: "LCTOKB"}}
+	send("side-tokens", withTokens)
+	send("protected-later", issue("LCPROTA\rLCPROTB", "Probe"))
+	rig.protectTokens(identifierSideTokenPair{FieldID: "labels[]", Left: "LCPROTA", Right: "LCPROTB"})
+	send("scanned-later", issue("\rLCSCANB", "Probe"))
+	scanIdentifierLeaks(nil, nil, nil, identifierLeakScanConfig{CaseID: "scanned-later", Tokens: []identifierSideTokenPair{{FieldID: "labels[]", Right: "LCSCANB"}}})
+	send("only", issue("\r", "Probe"))
+	send("free-text", issue("clean", "LCFREEA\rLCFREEB"))
+	declared := issue("LCOWNA\rLCOWNB", "Probe")
+	declared.UnprotectedLoneCR = "the probe's own reason"
+	send("declared", declared)
+
+	recorded, findings := rig.loneCRSendFindings()
+	if recorded != 6 {
+		t.Errorf("recorded %d sends, want the 6 with an identifier's lone CR and no side token or reason", recorded)
+	}
+	var named []string
+	for _, finding := range findings {
+		t.Logf("control finding: %s", finding)
+		for _, value := range []string{"LCPROBE", "LCOUT", "LCPATH", "LCMP"} {
+			if strings.Contains(finding, value) {
+				t.Errorf("finding %q names a sent value", finding)
+			}
+		}
+		named = append(named, strings.Fields(finding)[1])
+	}
+	if want := []string{"probe-unprotected", "probe-unrouted-body", "probe-unrouted-path", "probe-unrouted-multipart"}; !slices.Equal(named, want) {
+		t.Errorf("findings name families %q, want %q", named, want)
+	}
+}
+
+// TestIdentifierLeakScanLeavesOutOnlyTheReturnedMembers holds the leak scan of an exact read
+// (identifierLeakScan) to its returned members: the stored value passes at the member that returns
+// it, and fails anywhere else in the body, at that member holding another value, in a header and in
+// a log line, and a returned path that names no member of the answer fails.
+func TestIdentifierLeakScanLeavesOutOnlyTheReturnedMembers(t *testing.T) {
+	const stored = "LSRETA\rLSRETB"
+	tokens := []identifierSideTokenPair{{FieldID: "?label", Left: "LSRETA", Right: "LSRETB"}}
+	issues := func(label, title string) []byte {
+		raw, err := json.Marshal(map[string]any{"items": []any{map[string]any{"labels": []string{label}, "title": title}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	returned := []identifierReturnedMember{{Path: "$.items[0].labels[0]", Value: stored}}
+	for _, c := range []struct {
+		name    string
+		ans     httpAnswer
+		lines   []string
+		members []identifierReturnedMember
+		fails   bool
+	}{
+		{"the stored value where the read returns it", httpAnswer{status: http.StatusOK, body: issues(stored, "Clean")}, []string{`msg="dispatch: request" status=200`}, returned, false},
+		{"the stored value at another member too", httpAnswer{status: http.StatusOK, body: issues(stored, stored)}, nil, returned, true},
+		{"another value at the returned member", httpAnswer{status: http.StatusOK, body: issues("LSRETA-other", "Clean")}, nil, returned, true},
+		{"no member removed", httpAnswer{status: http.StatusOK, body: issues(stored, "Clean")}, nil, nil, true},
+		{"a returned path that names no member", httpAnswer{status: http.StatusOK, body: []byte(`{"items":[]}`)}, nil, returned, true},
+		{"the stored value in a header", httpAnswer{status: http.StatusOK, header: http.Header{"X-Probe": {"LSRETB"}}, body: issues(stored, "Clean")}, nil, returned, true},
+		{"the stored value in a log line", httpAnswer{status: http.StatusOK, body: issues(stored, "Clean")}, []string{`msg="dispatch: request" label="LSRETA\rLSRETB"`}, returned, true},
+	} {
+		failures := identifierRunSoftly(t, func(tb testing.TB) {
+			identifierLeakScan(tb, "probe/"+c.name, c.ans, c.lines, tokens, c.members...)
+		})
+		if (failures != 0) != c.fails {
+			t.Errorf("%s: %d failures, want failing=%t", c.name, failures, c.fails)
+		}
+	}
 }
 
 // TestIdentifierEnforcementStopScansWholeStderr holds the stop scan to stacks it builds without a
@@ -6708,6 +7027,7 @@ func (s *identifierRoleStack) sendBuiltWitnessed(t *testing.T, req identifierBui
 		identifierInventoryProtect(tok.Left, tok.Right)
 	}
 	s.Rig.protectSent(req)
+	s.Rig.noteLoneCRSend(t.Name(), s.Role, req)
 	if !s.githubWindowStart.IsZero() && time.Since(s.githubWindowStart) >= 10*time.Minute {
 		t.Fatalf("%s App entry group exceeded its 10m rate-reading window", s.Role)
 	}
@@ -8664,9 +8984,19 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 	dispatchSlots.reserve(t, slotsNeeded)
 
 	rig := newIdentifierSharedRig(t, inputs.IssuerBin)
+	rig.inventory = byID
 	// The union scans every shard's public evidence for each token any shard protected
 	// (identifierShardEvidenceLeaks), so the run keeps its own in a private file.
 	t.Cleanup(func() { writeIdentifierProtectedTokens(t, inputs.EvidenceDir, rig.protectedTokens()) })
+	// Registered before every stack's stop, so it runs once every request and scan of the run is
+	// done: a token a family protects or scans after it sent the value still holds that send.
+	t.Cleanup(func() {
+		recorded, findings := rig.loneCRSendFindings()
+		t.Logf("lone-CR sends: %d sent with no side token, %d held by neither a protected nor a scanned token", recorded, len(findings))
+		for _, finding := range findings {
+			t.Error(finding)
+		}
+	})
 	h := &identifierRefusalsHarness{
 		topT:       t,
 		Inputs:     inputs,

@@ -133,6 +133,7 @@ func famMiscSeedWarning(t *testing.T, w *identifierRoleStack) {
 			Body:       famKeyedJSON(t, map[string]any{"actor": map[string]string{"kind": "session", "id": s.ClaimLeft + "\r" + s.ClaimRight}}),
 			Credential: credSharedAgent,
 			UserAgent:  "fam-misc-seed-claim",
+			SideTokens: []identifierSideTokenPair{{FieldID: "actor.id", Left: s.ClaimLeft, Right: s.ClaimRight}},
 		})
 		if claimAns.status != http.StatusOK {
 			t.Fatalf("W seed legacy claim: status=%d code=%s", claimAns.status, claimAns.code())
@@ -147,6 +148,7 @@ func famMiscSeedWarning(t *testing.T, w *identifierRoleStack) {
 			Body:       famKeyedJSON(t, map[string]any{"dismissed": []string{s.StateLeft + "\r" + s.StateRight}, "seq": 1}),
 			Credential: credPersonCookie,
 			UserAgent:  "fam-misc-seed-state",
+			SideTokens: []identifierSideTokenPair{{FieldID: "dismissed[]", Left: s.StateLeft, Right: s.StateRight}},
 		})
 		if stateAns.status != http.StatusOK {
 			t.Fatalf("W seed legacy dismissed state: status=%d code=%s", stateAns.status, stateAns.code())
@@ -165,6 +167,7 @@ func famMiscSeedWarning(t *testing.T, w *identifierRoleStack) {
 			}),
 			Credential: credPersonalPerson,
 			UserAgent:  "fam-misc-seed-rename-doc",
+			SideTokens: []identifierSideTokenPair{{FieldID: "name", Left: s.RenameLeft, Right: s.RenameRight}},
 		})
 		if renAns.status != http.StatusCreated {
 			t.Fatalf("W seed legacy rename document: status=%d code=%s", renAns.status, renAns.code())
@@ -190,6 +193,7 @@ func famMiscSeedWarning(t *testing.T, w *identifierRoleStack) {
 			}),
 			Credential: credPersonalPerson,
 			UserAgent:  "fam-misc-seed-log-doc",
+			SideTokens: []identifierSideTokenPair{{FieldID: "name", Left: s.LogDocLeft, Right: s.LogDocRight}},
 		})
 		if logDocAns.status != http.StatusCreated {
 			t.Fatalf("W seed legacy log-path document: status=%d code=%s", logDocAns.status, logDocAns.code())

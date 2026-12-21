@@ -4149,11 +4149,44 @@ func sha256HexString(s string) string {
 }
 
 func scanIdentifierLeaks(body []byte, header http.Header, logLines []string, cfg identifierLeakScanConfig) []identifierLeakFinding {
+	identifierLeakScanned.add(cfg.Tokens)
 	var findings []identifierLeakFinding
 	findings = append(findings, scanRefusalBody(body, cfg)...)
 	findings = append(findings, scanRefusalHeaders(header, cfg)...)
 	findings = append(findings, scanDispatchLogLines(logLines, cfg)...)
 	return findings
+}
+
+// identifierScannedTokens is every side token pair a layered leak scan (scanIdentifierLeaks) has
+// looked for in this process, which the shared send path's check reads
+// (identifierSharedRig.loneCRSendFindings).
+type identifierScannedTokens struct {
+	mu   sync.Mutex
+	seen map[identifierSideTokenPair]bool
+	list []identifierSideTokenPair
+}
+
+var identifierLeakScanned identifierScannedTokens
+
+func (s *identifierScannedTokens) add(tokens []identifierSideTokenPair) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.seen == nil {
+		s.seen = map[identifierSideTokenPair]bool{}
+	}
+	for _, tok := range tokens {
+		if (tok.Left == "" && tok.Right == "") || s.seen[tok] {
+			continue
+		}
+		s.seen[tok] = true
+		s.list = append(s.list, tok)
+	}
+}
+
+func (s *identifierScannedTokens) all() []identifierSideTokenPair {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.list)
 }
 
 func scanRefusalBody(body []byte, cfg identifierLeakScanConfig) []identifierLeakFinding {
