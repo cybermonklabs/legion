@@ -2,6 +2,7 @@ package githubapp
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -92,5 +93,48 @@ func TestActionsJobOfCheckRunWithNoAppKey(t *testing.T) {
 	var client *Client
 	if _, err := client.ActionsJobOfCheckRun(context.Background(), "installation-token", "acme", "web", 97); !errors.Is(err, ErrNoAppKey) {
 		t.Fatalf("ActionsJobOfCheckRun on a nil client: %v, want ErrNoAppKey", err)
+	}
+}
+
+func TestActionsRunPullRequestHeadRefusesContradictoryAnswers(t *testing.T) {
+	const workflow = ".github/workflows/probe.yaml"
+	type answer struct {
+		ID         int64            `json:"id"`
+		Attempt    int64            `json:"run_attempt"`
+		Event      string           `json:"event"`
+		Path       string           `json:"path"`
+		Head       string           `json:"head_sha"`
+		Repository map[string]int64 `json:"head_repository"`
+	}
+	for _, row := range []struct {
+		name   string
+		change func(*answer)
+		want   error
+	}{
+		{"accepted", func(*answer) {}, nil},
+		{"run", func(a *answer) { a.ID++ }, ErrActionsIdentityMismatch},
+		{"attempt", func(a *answer) { a.Attempt++ }, ErrActionsIdentityMismatch},
+		{"event", func(a *answer) { a.Event = "push" }, ErrActionsEventMismatch},
+		{"workflow", func(a *answer) { a.Path = ".github/workflows/other.yaml" }, ErrActionsWorkflowMismatch},
+		{"commit", func(a *answer) { a.Head = "abc123" }, ErrActionsIdentityMismatch},
+		{"repository", func(a *answer) { a.Repository["id"] = 0 }, ErrActionsHeadRepositoryMissing},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			a := answer{ID: 501, Attempt: 2, Event: "pull_request", Path: workflow + "@refs/pull/35/merge",
+				Head: checkRunCommit, Repository: map[string]int64{"id": 42}}
+			row.change(&a)
+			client, _ := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
+				if err := json.NewEncoder(w).Encode(a); err != nil {
+					t.Error(err)
+				}
+			})
+			head, err := client.ActionsRunPullRequestHead(t.Context(), "installation-token", "acme", "web", workflow, 501, 2)
+			if !errors.Is(err, row.want) {
+				t.Fatalf("read attempt: %v, want %v", err, row.want)
+			}
+			if row.want == nil && head != (ActionsPullRequestHead{Commit: checkRunCommit, RepositoryID: 42}) {
+				t.Fatalf("read attempt head: %+v", head)
+			}
+		})
 	}
 }

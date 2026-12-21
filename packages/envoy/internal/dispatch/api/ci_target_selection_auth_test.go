@@ -323,3 +323,77 @@ func TestReportRoutesAcceptTheWritersShape(t *testing.T) {
 	snapshot["commit"], snapshot["tested_tree"], snapshot["base"] = actionsPullHead, actionsMergeCommit, actionsScheduleCommit
 	assertReportStored(t, agentRequest(t, rig.handler, http.MethodPost, selectionReportPath, snapshot, token))
 }
+
+func TestSelectionProducerCacheKeepsCheckRunsAndRepositoriesSeparate(t *testing.T) {
+	t.Parallel()
+	for _, newRepository := range []bool{false, true} {
+		scope := "check run"
+		if newRepository {
+			scope = "repository identity"
+		}
+		t.Run(scope, func(t *testing.T) {
+			rig := newActionsResultsRig(t)
+			token := relayToken(t, rig, "selection-report")
+			body := selectionReportBody(actionsPullHead, actionsMergeCommit, "")
+			assertReportStored(t, agentRequest(t, rig.handler, http.MethodPost, selectionReportPath, body, token))
+			id := reportTargetsCheckRun + 7
+			wantReads := 1
+			if newRepository {
+				id, wantReads = reportTargetsCheckRun, 2
+				newID := int64(specGitHubRepositoryID + 1)
+				if _, err := rig.database.Pool.Exec(t.Context(), `update project_default_repo_ids set repo_id=$1 where project=$2`, newID, actionsProject); err != nil {
+					t.Fatal(err)
+				}
+				token = rig.actionsToken(t, actionsProbeOwnClaims, workflowRefs(actionsCIWorkflowPath), func(claims map[string]any) {
+					claims["repository_id"] = strconv.FormatInt(newID, 10)
+					claims["check_run_id"] = strconv.FormatInt(reportRelayCheckRun, 10)
+				})
+				rig.github.mu.Lock()
+				rig.github.reportHeadRepositoryID = newID
+				rig.github.mu.Unlock()
+			}
+			rig.github.mu.Lock()
+			rig.github.reportJobs[id] = reportJobFixture{runID: reportProbeRunID + 1, attempt: 1, checkRun: id, name: "targets", head: actionsPullHead}
+			rig.github.mu.Unlock()
+			body["producer"].(map[string]any)["check_run_id"] = id
+			assertReportRefusal(t, agentRequest(t, rig.handler, http.MethodPost, selectionReportPath, body, token),
+				http.StatusForbidden, "CHECK_RUN_NOT_THE_RUNS")
+			requireReportReadCount(t, rig.github, "/repos/"+actionsRepository+"/actions/jobs/"+strconv.FormatInt(id, 10), wantReads)
+		})
+	}
+}
+
+func TestPullRequestReportCacheKeepsRunsSeparate(t *testing.T) {
+	t.Parallel()
+	rig := newActionsResultsRig(t)
+	assertReportStored(t, agentRequest(t, rig.handler, http.MethodPost, targetReportPath, targetReportBody(actionsPullHead), ownTargetToken(t, rig)))
+	const otherRun = reportProbeRunID + 1
+	const otherCheck = actionsOwnCheckRun + 7
+	rig.github.mu.Lock()
+	rig.github.reportOtherAttemptHeads = map[int64]string{otherRun: actionsOtherCommit}
+	rig.github.checkRuns[otherCheck] = specCheckRunAnswer{name: "go-checks", headSHA: actionsOtherCommit}
+	rig.github.mu.Unlock()
+	token := rig.actionsToken(t, actionsProbeOwnClaims, workflowRefs(actionsCIWorkflowPath), func(claims map[string]any) {
+		claims["run_id"] = strconv.FormatInt(otherRun, 10)
+		claims["check_run_id"] = strconv.FormatInt(otherCheck, 10)
+	})
+	assertReportStored(t, agentRequest(t, rig.handler, http.MethodPost, targetReportPath, targetReportBody(actionsOtherCommit), token))
+	for _, id := range []int64{reportProbeRunID, otherRun} {
+		requireReportReadCount(t, rig.github, "/repos/"+actionsRepository+"/actions/runs/"+strconv.FormatInt(id, 10)+"/attempts/1", 1)
+	}
+}
+
+func requireReportReadCount(t *testing.T, github *specGitHub, uri string, want int) {
+	t.Helper()
+	github.mu.Lock()
+	defer github.mu.Unlock()
+	n := 0
+	for _, request := range github.requestURIs {
+		if request == uri {
+			n++
+		}
+	}
+	if n != want {
+		t.Errorf("GitHub read %s %d times, want %d", uri, n, want)
+	}
+}

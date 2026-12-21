@@ -252,34 +252,35 @@ const (
 // tree and of a blob, so a test can see a cached read made once, and a read that never happened,
 // and keeps each workflow file asked for as "<commit> <path>".
 type specGitHub struct {
-	mu                     sync.Mutex
-	defaultBranch          string
-	repositoryID           int64
-	ownerID                int64
-	checkRuns              map[int64]specCheckRunAnswer
-	reportJobs             map[int64]reportJobFixture
-	reportHeadRepositoryID int64
-	reportAttemptHead      string
-	reportAttemptStatus    int
-	reportJobStatus        int
-	reportAttemptEvent     string
-	reportAttemptWorkflow  string
-	reportAttemptID        int64
-	reportJobID            int64
-	files                  map[string]map[string]string
-	workflows              map[string]map[string]string
-	repositoryStatus       int
-	checkRunStatus         int
-	filesStatus            int
-	workflowStatus         int
-	truncated              bool
-	padding                int
-	repositoryReads        int
-	checkRunReads          int
-	treeReads              int
-	blobReads              int
-	workflowsAsked         []string
-	requestURIs            []string
+	mu                      sync.Mutex
+	defaultBranch           string
+	repositoryID            int64
+	ownerID                 int64
+	checkRuns               map[int64]specCheckRunAnswer
+	reportJobs              map[int64]reportJobFixture
+	reportHeadRepositoryID  int64
+	reportAttemptHead       string
+	reportOtherAttemptHeads map[int64]string
+	reportAttemptStatus     int
+	reportJobStatus         int
+	reportAttemptEvent      string
+	reportAttemptWorkflow   string
+	reportAttemptID         int64
+	reportJobID             int64
+	files                   map[string]map[string]string
+	workflows               map[string]map[string]string
+	repositoryStatus        int
+	checkRunStatus          int
+	filesStatus             int
+	workflowStatus          int
+	truncated               bool
+	padding                 int
+	repositoryReads         int
+	checkRunReads           int
+	treeReads               int
+	blobReads               int
+	workflowsAsked          []string
+	requestURIs             []string
 }
 
 // specGitHubRefusal answers status, where it is set, as GitHub answers a read it refuses or fails,
@@ -360,7 +361,8 @@ func (g *specGitHub) serve(t *testing.T) string {
 		}
 		id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
 		attempt, _ := strconv.ParseInt(r.PathValue("attempt"), 10, 64)
-		if id != reportProbeRunID || attempt != 1 {
+		otherHead, known := g.reportOtherAttemptHeads[id]
+		if (id != reportProbeRunID && !known) || attempt != 1 {
 			http.NotFound(w, r)
 			return
 		}
@@ -371,6 +373,9 @@ func (g *specGitHub) serve(t *testing.T) string {
 		head := g.reportAttemptHead
 		if head == "" {
 			head = actionsPullHead
+		}
+		if known {
+			head = otherHead
 		}
 		event, workflow := g.reportAttemptEvent, g.reportAttemptWorkflow
 		if event == "" {
