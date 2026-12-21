@@ -895,14 +895,17 @@ func TestATimedOutPassThatLandedLeavesNoLead(t *testing.T) {
 // A pass whose own context ends while one of its writes waits for its answer: the write's outcome
 // is unknown, so the owner stops (store.ErrUnanswered), and the write lands once the proxy lets it
 // go. The next owner's takeover reads both stores: where the write was the pass's copy, it repairs
-// that copy into ENVOY_NOTIFICATIONS; where it was the index, its first pass stores an index of its
-// own, which its pass record names. ENVOY_CONTROL then leads by nothing, ENVOY_NOTIFICATIONS holds
-// each pass once, with no second copy, and the next owner goes on.
+// that copy into ENVOY_NOTIFICATIONS; where it was the pass record, which landed there, it finds a
+// lead of nothing and repairs nothing; where it was the index, its first pass stores an index of
+// its own, which its pass record names. After the takeover and again after the next owner's pass,
+// ENVOY_NOTIFICATIONS holds each pass once, with no second copy; ENVOY_CONTROL then leads by
+// nothing, and the next owner goes on.
 func TestAPassCutByItsOwnContextStopsTheOwnerOnTheUnknownOutcome(t *testing.T) {
 	for _, row := range []struct {
 		name, subject, contains string
 	}{
 		{"its copy", store.ControlPassSubject, `"projects"`},
+		{"its pass record", native.AuthorityPassSubject, `"projects"`},
 		{"its index", native.AuthorityIndexSubject, `"keys"`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -946,6 +949,7 @@ func TestAPassCutByItsOwnContextStopsTheOwnerOnTheUnknownOutcome(t *testing.T) {
 			if err := writer.TakeOver(testnats.Context(t)); err != nil {
 				t.Fatalf("the next owner's takeover: %v", err)
 			}
+			requireOneCopyEach(t, "after the next owner's takeover", fanouttest.CheckLead(t, w.ops, fanouttest.LeadOptions{}))
 			records := w.authorityRecords(t, after)
 			repaired := slices.ContainsFunc(records, func(rec authorityRecord) bool {
 				return rec.pass != nil && fanouttest.SameDecided(*rec.pass, copies[len(copies)-1].Record)
@@ -965,12 +969,20 @@ func TestAPassCutByItsOwnContextStopsTheOwnerOnTheUnknownOutcome(t *testing.T) {
 			if lead.Ahead != 0 || b.Err() != nil {
 				t.Fatalf("after the next owner's pass ENVOY_CONTROL leads by %d and the next owner's stop is %v, want a lead of nothing and the owner running", lead.Ahead, b.Err())
 			}
-			for _, c := range lead.Control.Passes() {
-				if n := lead.Notifications.Copies(c.Record); n != 1 {
-					t.Fatalf("after the next owner's pass ENVOY_NOTIFICATIONS holds %d copies of the pass whose copy is at %d in ENVOY_CONTROL, %+v; want one, no second copy", n, c.Seq, c.Record)
-				}
-			}
+			requireOneCopyEach(t, "after the next owner's pass", lead)
 		})
+	}
+}
+
+// requireOneCopyEach fails the test unless ENVOY_NOTIFICATIONS holds, as lead read it, exactly one
+// pass of the decided fields of each copy ENVOY_CONTROL holds: no copy lacks its pass, and no pass
+// is stored twice, as a repair of a pass that already landed would store it.
+func requireOneCopyEach(t *testing.T, when string, lead fanouttest.Lead) {
+	t.Helper()
+	for _, c := range lead.Control.Passes() {
+		if n := lead.Notifications.Copies(c.Record); n != 1 {
+			t.Fatalf("%s ENVOY_NOTIFICATIONS holds %d copies of the pass whose copy is at %d in ENVOY_CONTROL, %+v; want one, no second copy", when, n, c.Seq, c.Record)
+		}
 	}
 }
 

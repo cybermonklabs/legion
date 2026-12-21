@@ -17,17 +17,18 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// A replica told to stop while partition 0's pass waits for the answer of its copy: the arm's run
-// ends and starts no new pass, and its drain lets the pass under way end within the drain's bound
-// before it ends the owner, so it cuts no write of the pass. Where the copy is let go within the
-// bound, the pass is stored in both streams and no pass after it, the drain answers no failure,
-// the owner's liveness key is taken out, and the next replica takes the router and the partition
-// with no alert on that key. Where the hold outlasts the bound, the drain ends at its bound, which
-// cuts the copy's write: its outcome unknown, the owner stops (store.ErrUnanswered). The copy
-// lands once let go, and the next replica's takeover proves the chain and repairs the lead,
-// storing that pass once in ENVOY_NOTIFICATIONS, with no second copy.
+// A replica told to stop while partition 0's pass waits for the answer of one of its writes: the
+// arm's run ends and starts no new pass, and its drain lets the pass under way end within the
+// drain's bound before it ends the owner, so it cuts no write of the pass. Where the pass's copy
+// is held and let go within the bound, the pass is stored in both streams and no pass after it,
+// the drain answers no failure, the owner's liveness key is taken out, and the next replica takes
+// the router and the partition with no alert on that key. Where the pass record is held past the
+// bound, the drain ends at its bound, which cuts that write: its outcome unknown, the owner stops
+// (store.ErrUnanswered). The record lands once let go, and the next replica's takeover proves the
+// chain and finds a lead of nothing: ENVOY_NOTIFICATIONS holds that pass once, with no second copy.
 func TestADrainStartsNoNewPassAndLetsTheInFlightPassEnd(t *testing.T) {
 	t.Run("the pass ends within the bound", func(t *testing.T) {
 		w := startWorld(t, 1, fanouttest.Options{})
@@ -68,10 +69,10 @@ func TestADrainStartsNoNewPassAndLetsTheInFlightPassEnd(t *testing.T) {
 		const bound = 3 * time.Second
 		w := startWorld(t, 1, fanouttest.Options{})
 		conn, proxy := w.rig.ConnectFanout(t, 0)
-		held := proxy.Withhold(store.ControlPassSubject, `"projects"`)
+		held := proxy.Withhold(native.AuthorityPassSubject, `"projects"`)
 		armA, a := w.startArmOn(t, conn, proxy, w.config("replica-a"))
-		testwait.Receive(t, "A's first pass copy to be held back", held.Held())
-		copies := len(fanouttest.CheckLead(t, w.ops, fanouttest.LeadOptions{}).Control.Passes())
+		testwait.Receive(t, "A's first pass record to be held back", held.Held())
+		passes := len(fanouttest.CheckLead(t, w.ops, fanouttest.LeadOptions{}).Notifications.Passes())
 		a.once.Do(func() {
 			a.stop(t)
 			ctx, cancel := context.WithTimeout(testnats.Context(t), bound)
@@ -79,33 +80,36 @@ func TestADrainStartsNoNewPassAndLetsTheInFlightPassEnd(t *testing.T) {
 			start := time.Now()
 			err := armA.Drain(ctx)
 			if took := time.Since(start); !errors.Is(err, store.ErrUnanswered) || took < bound {
-				t.Fatalf("the drain whose bound the held copy outlasted answered %v after %s, want the owner's stop for %v at its bound of %s", err, took, store.ErrUnanswered, bound)
+				t.Fatalf("the drain whose bound the held pass record outlasted answered %v after %s, want the owner's stop for %v at its bound of %s", err, took, store.ErrUnanswered, bound)
 			}
 			held.Release()
-			testwait.Until(t, "the held copy to land in ENVOY_CONTROL", func() (int, bool) {
-				n := len(fanouttest.CheckLead(t, w.ops, fanouttest.LeadOptions{}).Control.Passes())
-				return n, n > copies
+			testwait.Until(t, "the held pass record to land in ENVOY_NOTIFICATIONS", func() (int, bool) {
+				n := len(fanouttest.CheckLead(t, w.ops, fanouttest.LeadOptions{}).Notifications.Passes())
+				return n, n > passes
 			})
 			a.conn.Close()
 		})
 		before := fanouttest.CheckLead(t, w.ops, fanouttest.LeadOptions{})
-		landed := before.Control.Passes()[len(before.Control.Passes())-1].Record
+		landed := before.Notifications.Passes()[len(before.Notifications.Passes())-1].Record
 		var boundary uint64
 		if n := len(before.Notifications.Links); n > 0 {
 			boundary = before.Notifications.Links[n-1].Seq
 		}
 		armB, b := w.startArm(t, 1, w.config("replica-b"))
 		w.awaitAll(t, armB, "replica B to take the router and the partition over")
-		testwait.Until(t, "B's takeover to store the cut pass and B's pass after it", func() (int, bool) {
-			passes := fanouttest.CheckLead(t, w.ops, fanouttest.LeadOptions{}).Notifications.Passes()
-			at := slices.IndexFunc(passes, func(p fanouttest.PassLink) bool { return fanouttest.SameDecided(p.Record, landed) })
-			return len(passes), at >= 0 && at < len(passes)-1
+		testwait.Until(t, "B's pass after the cut pass", func() (int, bool) {
+			stored := fanouttest.CheckLead(t, w.ops, fanouttest.LeadOptions{}).Notifications.Passes()
+			at := slices.IndexFunc(stored, func(p fanouttest.PassLink) bool { return fanouttest.SameDecided(p.Record, landed) })
+			return len(stored), at >= 0 && at < len(stored)-1
 		})
 		b.drained(t)
 		lead := fanouttest.CheckLead(t, w.ops, fanouttest.LeadOptions{})
+		if n := lead.Notifications.Copies(landed); n != 1 {
+			t.Fatalf("after B's takeover and its pass ENVOY_NOTIFICATIONS holds %d copies of the cut pass %+v, want one, no second copy", n, landed)
+		}
 		proved := slices.ContainsFunc(lead.Notifications.Links, func(l fanouttest.PassLink) bool { return l.Validation && l.Seq > boundary })
-		if !proved || lead.Ahead != 0 || lead.Notifications.Copies(landed) != 1 {
-			t.Fatalf("after B's takeover ENVOY_NOTIFICATIONS holds %d copies of the cut pass %+v, a validation record after %d: %t, and ENVOY_CONTROL leads by %d; want one copy, B's proof of the chain and a lead of nothing", lead.Notifications.Copies(landed), landed, boundary, proved, lead.Ahead)
+		if !proved || lead.Ahead != 0 {
+			t.Fatalf("after B's takeover ENVOY_NOTIFICATIONS holds a validation record after %d: %t, and ENVOY_CONTROL leads by %d; want B's proof of the chain and a lead of nothing", boundary, proved, lead.Ahead)
 		}
 	})
 }
