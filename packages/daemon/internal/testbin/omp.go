@@ -3,8 +3,6 @@ package testbin
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
-	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -54,35 +52,6 @@ func WriteOMPProfile(t *testing.T, home, models, config string) string {
 // exports nor any credential it carries reaches the measurement.
 func OMPEnviron(home string) []string {
 	return []string{"HOME=" + home, "OMP_PROFILE=legion", "PATH=/usr/local/bin:/usr/bin:/bin", "AWS_EC2_METADATA_DISABLED=true"}
-}
-
-// AnthropicAnswer writes one short streaming answer in the shape an `anthropic-messages` provider
-// gives: the model it answers as, and one text block.
-func AnthropicAnswer(w http.ResponseWriter, model, text string) {
-	w.Header().Set("content-type", "text/event-stream")
-	w.WriteHeader(http.StatusOK)
-	for _, event := range []map[string]any{
-		{"type": "message_start", "message": map[string]any{
-			"id": "msg_1", "type": "message", "role": "assistant", "model": model, "content": []any{},
-			"stop_reason": nil, "stop_sequence": nil,
-			"usage": map[string]any{"input_tokens": 1, "output_tokens": 1},
-		}},
-		{"type": "content_block_start", "index": 0, "content_block": map[string]any{"type": "text", "text": ""}},
-		{"type": "content_block_delta", "index": 0, "delta": map[string]any{"type": "text_delta", "text": text}},
-		{"type": "content_block_stop", "index": 0},
-		{"type": "message_delta", "delta": map[string]any{"stop_reason": "end_turn", "stop_sequence": nil},
-			"usage": map[string]any{"output_tokens": 1}},
-		{"type": "message_stop"},
-	} {
-		body, err := json.Marshal(event)
-		if err != nil {
-			panic(err)
-		}
-		fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event["type"], body)
-		if flusher, ok := w.(http.Flusher); ok {
-			flusher.Flush()
-		}
-	}
 }
 
 // StateModel is the model the answer to one `get_state` request names, as `<provider>/<id>`.
