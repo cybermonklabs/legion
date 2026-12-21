@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/sjawhar/envoy/commitid"
+
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
 
@@ -80,7 +82,7 @@ func (g *Guard) prefetch(ctx context.Context, req PushRequest, remotes []string,
 		return
 	}
 	ids := slices.Sorted(maps.Keys(wanted))
-	ids = slices.DeleteFunc(ids, func(id string) bool { return !isObjectID(id) })
+	ids = slices.DeleteFunc(ids, func(id string) bool { return !commitid.Valid(id) })
 	if len(ids) == 0 {
 		return
 	}
