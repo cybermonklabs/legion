@@ -578,7 +578,7 @@ The per-minute "delivered again" reading is `nak` plus `redelivered`.
 ### Relays, runs and passes
 
 A listener's relay of a session lasts from the run (`relayRun`, `cmd/listener/session_relay.go`) that takes the session until the session is no longer this listener's to relay: it moves to another listener, this process loses the machine's binding, the session is gone, or the listener stops.
-Those are the cancel causes `relayCancelNotOurs`, `relayCancelBindingLost`, `relayCancelSessionGone` and `relayCancelListenerStopping`, and the run's own `wanted` check when it answers one of them.
+Those are the cancel causes `relayCancelNotOurs`, `relayCancelBindingLost`, `relayCancelSessionGone` and `relayCancelListenerStopping`, and the run's own `wanted` check when it answers one of them and records the run's end first.
 Within a relay, a new run replaces the run only where `sessionRelays.apply` starts one: a registration of a new delivery epoch heard after the run last restarted (`relayRun.restartedBefore`), or a registration that resumes a run that ended or is returning on its own.
 A run that `restartFailed` ended, for a session with no consumer or a refused grant, ends no relay: the next registration's run replaces it.
 A reconnect, a receipt pause or a retry replaces no run: the same run starts a new pass (`relayNATS`), which restarts its pull and can recreate its consumer; a receipt pause first probes its oldest unanswered frame (`probeNATS`), and starts that pass once the probe rewinds.
@@ -947,7 +947,7 @@ So the records of sessions whose events interleave split by listener, process, r
 
 A reconnect's new pass writes no `relay_start` and no `run_replaced`: it writes the `consumer_recreated` of a recreation it makes, and the retirement of a pause's probe before it writes the `forget` of the probe's token where the session has not answered the probe `done` or `nak`.
 A run canceled before any successful start writes no start and no end, and counts no open receipt.
-A relay end's `cause` is the one that first decided the end of the relay's run: the run's own lookup of its session, or a stop of the run by the relay loop or by the listener's stop, whichever came first, so a stop that comes after that lookup does not change it.
+A relay end's `cause` is the one whose decision the run recorded first: the run's own lookup of its session, or a stop of the run by the relay loop or by the listener's stop, so a stop that comes after that decision records nothing and does not change it.
 A run that replaces one whose end was decided for a cause that ends its relay, as a registration of a new epoch heard after that decision does, starts a relay of its own, which writes `relay_start` rather than `run_replaced`.
 
 A bind's branch is `holder` where the bind's read found another process holding the binding, otherwise `same` where this process held the binding before, and otherwise `none`, a first bind that found no holder.

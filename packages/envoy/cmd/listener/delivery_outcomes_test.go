@@ -1449,10 +1449,11 @@ func (o *endOrder) requireLookup(t *testing.T, want relayCancelReason) {
 	}
 }
 
-// requireAnswer requires the run's own lookup to end it and the run to answer want.
+// requireAnswer requires the run's own lookup to answer want, which the run holds, unreturned,
+// until the row releases it (afterProbeLost).
 func (o *endOrder) requireAnswer(t *testing.T, want relayCancelReason) {
 	t.Helper()
-	if why := testwait.Receive(t, "the run's own lookup to end it", o.lost); why != want {
+	if why := testwait.Receive(t, "the run's own lookup to answer", o.lost); why != want {
 		t.Fatalf("the run answered %s, want %s", why, want)
 	}
 }
@@ -1470,20 +1471,21 @@ func (o *endOrder) stopListener(t *testing.T) {
 	testwait.Eventually(t, "the listener's stop to cancel its relays", func() bool { return context.Cause(o.rig.relays.ctx) != nil })
 }
 
-// A run's end is decided once, by the first of the run's own lookup of its session and a stop of
-// the run, and the run and its relay end for that cause, whatever cause the other finds after it.
-// Each lookup finds the session moved to another machine, not_ours, unless the binding is lost
-// by then. The loop, held where a row must keep it from hearing the move (loopGate), stops the run
-// for the cause its own pass finds. Where the loop stops first, for not_ours, the probe's lookup
-// then finds the binding lost. Where the probe's lookup or the settle's before a rewind comes
-// first, the loop then stops the run for the binding's loss while the run has not returned that
-// lookup's reason (afterProbeLost). Where the listener's stop comes first, it has cancelled every
+// A run's end is decided once, by whichever of the run's own lookup of its session and a stop of
+// the run records it first, for the cause it records: its own, or the listener's stop where the
+// run's context already carries that cancel. The run and its relay end for that cause, whatever the
+// other finds. Each lookup finds the session moved to another machine, not_ours, unless the binding
+// is lost by then. The loop, held where a row must keep it from hearing the move (loopGate), stops
+// the run for the cause its own pass finds. Where the loop stops first, for not_ours, the probe's
+// lookup then finds the binding lost. Where the probe's lookup or the settle's before a rewind
+// comes first, the loop then stops the run for the binding's loss while the run has not returned
+// that lookup's reason (afterProbeLost). Where the listener's stop comes first, it has cancelled every
 // run before its loop stops each (stopAll), and the probe's lookup made after that cancel finds
 // not_ours; where the probe's lookup comes first, the listener's stop then cancels the run before
 // it returns. Where the probe's lookup comes first and a registration of a new epoch then brings
 // the session back, the new epoch's run starts a relay of its own rather than joining the one that
 // lookup ended. In each row the relay ends once, its open receipt counted, with a relay_end record
-// that names the cause that came first.
+// that names the cause recorded first.
 func TestARunEndsForTheCauseThatDecidedItFirst(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

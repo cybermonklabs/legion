@@ -1020,9 +1020,9 @@ func (m *sessionRelays) logRefusedFrameEnd(sessionID string, key relayRefusal, r
 		slog.String("classes", relayRefusalClassNames(refused.classes)))
 }
 
-// relayCancelReason is why a run ends: the cause that first decided its end, a stop of the run by
-// the loop or the listener's stop, or the run's own lookup of its session (sessionRelays.wanted),
-// whichever came first (relayRun.decideEnd). A stop cancels the run's context with it
+// relayCancelReason is why a run ends: the cause whose decision the run recorded first, a stop of
+// the run by the loop or the listener's stop, or the run's own lookup of its session
+// (sessionRelays.wanted, relayRun.decideEnd). A stop cancels the run's context with it
 // (context.WithCancelCause), which sets it atomically with the cancellation and propagates the
 // set's own cause to every run under it, so the line the run writes on its way out names it
 // (relayRun.endCause), and a person reading that line needs no source to hand. It is an unsigned
@@ -1240,11 +1240,13 @@ type relayRun struct {
 	exiting bool
 }
 
-// decideEnd decides run's end for cause, unless a stop or the run's own lookup decided it first,
-// and answers the cause that decided. A cancel of ctx for a relay cause that the decision reads
-// came first too: the listener's stop cancels every run's context at once, before its loop stops
-// each run (stopAll), so a lookup or a stop that reads that cancel decides for the listener's
-// stop, and so does the run's own first look at it (endCause).
+// decideEnd decides run's end for cause, unless a stop, the run's own lookup or its first look at a
+// cancel (endCause) decided it first, and answers the cause that decided. Its compare-and-swap is
+// the decision: a lookup or a stop that read the session or the cancel earlier but whose swap comes
+// later decides nothing. A cancel of ctx for a relay cause that this call reads is the cause it
+// offers the swap: the listener's stop cancels every run's context at once, before its loop stops
+// each run (stopAll), so a lookup or a stop that reads that cancel, or the run's own first look at
+// it (endCause), records the listener's stop where its swap comes first.
 func (r *relayRun) decideEnd(ctx context.Context, cause relayCancelReason) relayCancelReason {
 	if cancelled := relayCancelledFor(ctx); cancelled != relayCancelUnknown {
 		cause = cancelled
@@ -1898,11 +1900,12 @@ func (m *sessionRelays) takeOwnershipState() (lost, owned bool, evidence *bindEv
 
 // wanted reports whether this listener relays sessionID: it holds its machine's durable binding,
 // and the session's entry records consumer delivery and names this machine. The reason it
-// answers beside that is why the relay of a session it does not want is cancelled, taken from
-// the very lookup that decided it rather than from a second one, which the session could have
-// changed under; it is relayCancelUnknown for a session this listener does relay. The revision is
-// that of the session's newest record the lookup read (session.SessionRegistry.GetRevision), 0
-// where it read none, as for a listener that does not hold the binding.
+// answers beside that is the cause its caller offers for the run's end (relayRun.decideEnd),
+// taken from the very lookup that judged the session rather than from a second one, which the
+// session could have changed under; it is relayCancelUnknown for a session this listener does
+// relay. The revision is that of the session's newest record the lookup read
+// (session.SessionRegistry.GetRevision), 0 where it read none, as for a listener that does not
+// hold the binding.
 func (m *sessionRelays) wanted(sessionID string) (bool, relayCancelReason, uint64) {
 	if !m.owned.Load() {
 		return false, relayCancelBindingLost, 0
@@ -2059,8 +2062,8 @@ func (m *sessionRelays) start(sessionID string, previous *relayRun, cause relayS
 func (m *sessionRelays) relay(ctx context.Context, run *relayRun) relayCancelReason {
 	// sessionLost is set, with the reason, once the run's own lookup finds its session no longer
 	// this listener's (wanted, below) and the cause that decided the run's end ends its relay
-	// (relayEndedBy): a new epoch that came first replaces the run, and the session stays. The
-	// deferred settle runs after the hand-over deferred below it.
+	// (relayEndedBy): a run whose end a new epoch's stop decided first is replaced, and the session
+	// stays. The deferred settle runs after the hand-over deferred below it.
 	sessionLost, sessionLostFor := false, relayCancelUnknown
 	defer func() { m.settleRefusals(ctx, run, sessionLost, sessionLostFor) }()
 	defer func() {
