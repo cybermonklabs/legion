@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The merger reports defects it finds and continues unless another cause requires a return. If the merger returns the task, it names the cause and the defects in the return reason instead of filing them separately.
+time: 2026-12-21T09:13:36Z
+custom:
+    Issue: forward-merger-defects
