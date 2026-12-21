@@ -83,7 +83,8 @@ const (
 	// for that Dispatch sign-in (ConsentableScopes). The exchange grants it to one other token: the
 	// named pod of the configured account (BROKER_EXCHANGE_ISSUE_CREATE_PODS), such as a project's
 	// controller. The pod must prove the key on its live registration and not ask for ScopeRead.
-	// The exchange client is not registered for this scope and refuses a request that names it.
+	// The exchange client is not registered for this scope, so the OAuth library refuses a
+	// request that names it.
 	ScopeIssueCreate = "issue-create"
 	// ScopeLegionStatus is the OAuth scope the exchange grants a Legion daemon's own token: the
 	// token of an account entry that names a project and fixes the session legion-daemon:<that

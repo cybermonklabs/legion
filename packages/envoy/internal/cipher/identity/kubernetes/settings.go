@@ -142,12 +142,11 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 	// exchange grants issue-create only when the trade proves the key bound to its live
 	// registration (oauth's registeredPodSession). A registration without a key can still trade
 	// but grants no issue-create. A pod with no live registration or that proves a different key
-	// from the one its registration names cannot trade. The grant reaches whoever can read that
-	// pod's token and key: exec into it, attach to it, an ephemeral container added to it, or
-	// its node; and no other pod of the account. The right to create a pod of that name with
-	// that account in that namespace, or a token of that account
-	// bound to that pod (serviceaccounts/token), gets as far as the registration. Every pod of the
-	// account shares any of these rights given to the account, so none of them may be given to it.
+	// from the one its registration names cannot trade. The name is interpreted in the account's
+	// namespace on each cluster whose issuer that account entry accepts. In each such cluster,
+	// the account must not let its other pods read the named pod's token or key, including by
+	// exec, attach, ephemeral containers, or access to its node. The account must not let them
+	// create a pod of that name as the account or mint a token bound to it (serviceaccounts/token).
 	// Each listed account must match an entry already in BROKER_EXCHANGE_ACCOUNTS that
 	// names one project and a person and fixes no session, so the pod keeps its own dynamic
 	// session across resume and fresh-session replacement while Dispatch holds its issue-create
