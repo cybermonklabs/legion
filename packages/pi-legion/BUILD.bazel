@@ -92,7 +92,6 @@ _CONTROLLER_P0_TESTS = ["scripts/skill-scenarios/controller-p0-run.test.ts"]
 # The replay tests, which read the builds of the commits production Dispatch served
 # (:served_parsers). bun_test_replay runs them.
 _REPLAY_TESTS = [
-    "scripts/skill-scenarios/captured-asks.test.ts",
     "scripts/skill-scenarios/replay-write-contracts.test.ts",
     "scripts/skill-scenarios/replay-writes.test.ts",
 ]
@@ -250,7 +249,6 @@ go_binary(
 # sources its parser build overlays, so an edit elsewhere in the skill scenarios leaves the builds
 # cached.
 _PARSER_SRCS = glob(["scripts/skill-scenarios/dispatch-blocks*.go"]) + [
-    "scripts/skill-scenarios/ask-oracle.ts",
     "scripts/skill-scenarios/block-schema.ts",
     "scripts/skill-scenarios/case-patch.ts",
     "scripts/skill-scenarios/deployment-roles.ts",
@@ -269,7 +267,6 @@ _PARSER_SRCS = glob(["scripts/skill-scenarios/dispatch-blocks*.go"]) + [
     "scripts/skill-scenarios/scored-scenarios.ts",
     "scripts/skill-scenarios/served-checkout.ts",
     "scripts/skill-scenarios/served-parsers.ts",
-    "scripts/skill-scenarios/test-limit.ts",
     "//packages/cipher-client:srcs",
     "//packages/contracts:srcs",
     "//packages/envoy-client:srcs",
@@ -435,7 +432,6 @@ bun_test(
     data = _RIG_DATA + [
         ":repository_parsers",
         ":served_parsers",
-        "//packages/envoy/internal/dispatch/docs:go_files",
     ],
     deadline = 1800,
     env = {

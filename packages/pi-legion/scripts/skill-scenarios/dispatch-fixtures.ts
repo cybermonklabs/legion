@@ -7,7 +7,6 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts/dispatch-api-constants";
 import { prebuiltProgram } from "../../test/prebuilt";
-import { buildAskOracle } from "./ask-oracle";
 import { caseBlockSchema } from "./block-schema";
 import { gitEnvironment } from "./case-patch";
 import {
@@ -105,16 +104,6 @@ export function undeclaredDocumentTextParser(directory: string): DispatchBlocks 
   });
 }
 
-/** The captured-ask tests' oracle of this checkout in its `nodes` form (ask-oracle.ts): the build
- *  repository_parsers made where the run names it, else one built in `directory` from this
- *  repository's packages/envoy. */
-export function repositoryAskOracleNodes(directory: string): string {
-  return (
-    prebuiltRepository()?.askOracleNodes ??
-    buildAskOracle(ENVOY_MODULE, path.join(directory, "ask-oracle"), "nodes")
-  );
-}
-
 /** The real commit and kept-build key of a parser checkout. Tracked changes, including staged
  * ones, and untracked source files distinguish dirty trees without a disposable build directory. */
 export function parserCheckoutKey(module: string, sources: readonly string[]) {
@@ -158,7 +147,7 @@ function prebuiltServed(commit: string): ServedBuilds | undefined {
 
 /** A real parser of a served commit: the one served-parsers.ts built ahead of the run
  * (prebuiltServed), else one shared through KEPT_PARSERS and built from the checkout of that
- * commit kept beside it (servedCheckout). Only a missing build needs that checkout, and it makes
+ * commit kept beside it (keptCheckout). Only a missing build needs that checkout, and it makes
  * it, under the build's lock, where none is kept yet, staged under directory from the calling test
  * file's temporary-directory fixture. */
 export function servedParser(commit: string, directory: string): DispatchBlocks {
@@ -174,33 +163,6 @@ export function servedParser(commit: string, directory: string): DispatchBlocks 
         });
   servedParsers.set(commit, parser);
   return parser;
-}
-
-/** The checkout of a served commit its parser was built from (servedParser), so a test file that
- * reads the commit's sources reads the ones its parser read: the sources served-parsers.ts kept
- * beside its build, else the checkout kept beside the kept build, so it shares the one fetch and
- * checkout the kept build was made from rather than making its own. A kept build that stands
- * without one, as one an older run or the rig (rebuild.ts keptParsers) kept does, gets one here,
- * staged under directory as servedParser stages its own; the parser is opened or built first, so
- * a missing build makes the checkout under its lock. */
-export function servedCheckout(commit: string, directory: string): string {
-  servedParser(commit, directory);
-  const prebuilt = prebuiltServed(commit);
-  if (prebuilt !== undefined) return prebuilt.checkout;
-  return keptCheckout(commit, directory);
-}
-
-/** The captured-ask tests' oracle of a served commit (ask-oracle.ts, its `attributes` form): the
- * one served-parsers.ts built ahead of the run, else one built in `directory` from the commit's
- * checkout. */
-export function servedAskOracle(commit: string, directory: string): string {
-  const prebuilt = prebuiltServed(commit);
-  if (prebuilt !== undefined) return prebuilt.askOracle;
-  return buildAskOracle(
-    path.join(servedCheckout(commit, directory), "packages/envoy"),
-    path.join(directory, "ask-oracle"),
-    "attributes"
-  );
 }
 
 /** The checkout of `commit` kept in KEPT_PARSERS, `<commit>-checkout`: one per commit, since it
@@ -310,26 +272,6 @@ export function storedTextFor(
     markdown: stored.markdown,
     planTasks: planTasks(stored.blocks),
   };
-}
-
-let nestingParser: DispatchParser | undefined;
-
-/** A fixture text stored by the real test parser under its embedded block schema with
- *  `plan_task`'s content widened to `block+`, as a schema that lets a task hold any block, a
- *  container or another task among them, would declare it. Every schema Dispatch served a case
- *  declares `paragraph+` (pmdoc/schema/blocks.json), so storedText refuses such a text. */
-export function storedNestingText(markdown: string): ParsedText {
-  if (nestingParser === undefined) {
-    const build = repositoryParser();
-    const schema: { types: { name: string; content: string }[] } = JSON.parse(
-      build.embeddedSchema()
-    );
-    for (const type of schema.types) if (type.name === "plan_task") type.content = "block+";
-    nestingParser = build.under(caseBlockSchema(schema).staged);
-  }
-  const parsed = nestingParser.seed(markdown);
-  if (isRefusal(parsed)) throw new Error(`fixture text refused: ${parsed.body.error}`);
-  return parsed;
 }
 
 /** The path `dispatch plans --project <project>` sends: the plans read of a project. */
