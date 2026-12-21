@@ -263,8 +263,8 @@ const (
 )
 
 // daemonClientWriteRoute is one write route the Legion daemon's client calls: the mounted route
-// that serves it, "<method> <pattern>", and how many concrete calls of the client's request,
-// requestKeyed, call or callKeyed methods name it.
+// that serves it, "<method> <pattern>", and how many concrete calls of the client's transport
+// methods (fencewrite.ReadClient) name it.
 type daemonClientWriteRoute struct {
 	Name  string
 	Calls int
@@ -306,7 +306,7 @@ func daemonClientWriteRoutes(t *testing.T, routes []apiRoute) []daemonClientWrit
 		written = append(written, daemonClientWriteRoute{Name: name, Calls: calls[name]})
 	}
 	if len(written) != daemonClientWriteRouteCount || total != daemonClientWriteCallCount {
-		t.Errorf("the daemon's client writes through %d routes at %d operation call sites (request/requestKeyed/call/callKeyed), want %d at %d: %v",
+		t.Errorf("the daemon's client writes through %d routes at %d operation call sites of its transports, want %d at %d: %v",
 			len(written), total, daemonClientWriteRouteCount, daemonClientWriteCallCount, written)
 	}
 	return written

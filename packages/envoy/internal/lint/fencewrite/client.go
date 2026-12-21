@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -27,16 +26,18 @@ import (
 const ClientDir = "packages/daemon/internal/dispatch"
 
 // clientTransports are the *HTTPClient methods through which the daemon's client sends a request,
-// whose bodies forward their callers' method and path.
-var clientTransports = []string{"request", "requestKeyed", "call", "callKeyed"}
+// whose bodies forward their callers' method and path, each with the index of its method argument,
+// which its path follows: requestThrough and callThrough take the *http.Client they send through
+// before the method.
+var clientTransports = map[string]int{"request": 1, "requestKeyed": 1, "call": 1, "callKeyed": 1, "requestThrough": 2, "callThrough": 2}
 
 // wildcard is one wildcard of a mux pattern: a route the client's paths name is matched with each
 // written `{}`.
 var wildcard = regexp.MustCompile(`\{[^}]*\}`)
 
 // ClientCall is one write call of the Legion daemon's client: the file of ClientDir that makes it,
-// relative to the repository root, and its line there; the transport method it calls (request,
-// requestKeyed, call or callKeyed); its HTTP method as net/http spells it, never GET; and the
+// relative to the repository root, and its line there; the transport method it calls, one of
+// clientTransports; its HTTP method as net/http spells it, never GET; and the
 // pattern its path builds, each wildcard written {} as Shape writes a route's.
 type ClientCall struct {
 	File      string
@@ -113,13 +114,14 @@ func repositoryRoot(pass *analysis.Pass) (string, bool) {
 // ReadClient is every write call the daemon's client makes, read from the source of each non-test
 // Go file of ClientDir under root, the repository root, in the order of their names: each call
 // <receiver>.<transport>(ctx, http.Method<X>, <path>, …) of a transport method (request,
-// requestKeyed, call or callKeyed), on any receiver, whose X is not Get, but in the bodies of those
-// four, which forward their callers' method and path; its pattern built from the path's string
-// literals, each other operand of the path standing for one wildcard, a query dropped. A path may
-// be a call of a function of the package (pathHelpers) that returns one such expression. A
-// transport call whose method is no http.Method* name or whose path it cannot read is a problem,
-// named by its file and line. It reads no route: a caller matches each call to the route whose
-// Shape is the call's method and pattern.
+// requestKeyed, call or callKeyed), or <receiver>.<transport>(ctx, <client>, http.Method<X>,
+// <path>, …) of requestThrough or callThrough, on any receiver, whose X is not Get, but in the
+// bodies of those six, which forward their callers' method and path; its pattern built from the
+// path's string literals, each other operand of the path standing for one wildcard, a query
+// dropped. A path may be a call of a function of the package (pathHelpers) that returns one such
+// expression. A transport call whose method is no http.Method* name or whose path it cannot read is
+// a problem, named by its file and line. It reads no route: a caller matches each call to the route
+// whose Shape is the call's method and pattern.
 func ReadClient(root string) ([]ClientCall, []string, error) {
 	dir := filepath.Join(root, filepath.FromSlash(ClientDir))
 	entries, err := os.ReadDir(dir)
@@ -179,24 +181,30 @@ func readClientFile(fset *token.FileSet, file *ast.File, source string, helpers 
 	var calls []ClientCall
 	var problems []string
 	ast.Inspect(file, func(node ast.Node) bool {
-		if function, ok := node.(*ast.FuncDecl); ok && function.Recv != nil && slices.Contains(clientTransports, function.Name.Name) {
-			return false
+		if function, ok := node.(*ast.FuncDecl); ok && function.Recv != nil {
+			if _, transport := clientTransports[function.Name.Name]; transport {
+				return false
+			}
 		}
 		call, ok := node.(*ast.CallExpr)
 		if !ok {
 			return true
 		}
 		selector, ok := call.Fun.(*ast.SelectorExpr)
-		if !ok || !slices.Contains(clientTransports, selector.Sel.Name) {
+		if !ok {
+			return true
+		}
+		at, ok := clientTransports[selector.Sel.Name]
+		if !ok {
 			return true
 		}
 		line := fset.Position(call.Pos()).Line
 		where := fmt.Sprintf("%s:%d: %s.%s", source, line, types.ExprString(selector.X), selector.Sel.Name)
-		if len(call.Args) < 3 {
-			problems = append(problems, fmt.Sprintf("%s with %d arguments, want ctx, a method and a path", where, len(call.Args)))
+		if len(call.Args) < at+2 {
+			problems = append(problems, fmt.Sprintf("%s with %d arguments, want a method at %d and a path after it", where, len(call.Args), at+1))
 			return true
 		}
-		method, ok := methodName(call.Args[1])
+		method, ok := methodName(call.Args[at])
 		if !ok {
 			problems = append(problems, where+"'s method is no http.Method* name")
 			return true
@@ -204,7 +212,7 @@ func readClientFile(fset *token.FileSet, file *ast.File, source string, helpers 
 		if method == http.MethodGet {
 			return true
 		}
-		expression, ok := pathExpression(file, call.Args[2])
+		expression, ok := pathExpression(file, call.Args[at+1])
 		if !ok {
 			problems = append(problems, fmt.Sprintf("%s's %s path is no local variable that one := with one value for each name declares and nothing assigns again", where, method))
 			return true

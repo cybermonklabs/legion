@@ -34,3 +34,24 @@ func (c *HTTPClient) Token(ctx context.Context) error {
 	path := "/api/v1/tokens"
 	return c.request(ctx, http.MethodPost, path, nil, nil)
 }
+
+func (c *HTTPClient) requestThrough(ctx context.Context, client *http.Client, method, path, key string, body, into any) error {
+	return nil
+}
+
+func (c *HTTPClient) callThrough(ctx context.Context, client *http.Client, method, path, key string, body any, decoded bool) ([]byte, error) {
+	return nil, nil
+}
+
+func (c *HTTPClient) RaiseThroughAClient(ctx context.Context, client *http.Client, project string) error {
+	return c.requestThrough(ctx, client, http.MethodPut, "/api/v2/projects/"+url.PathEscape(project)+"/legion/fence", "raise", nil, nil)
+}
+
+func (c *HTTPClient) TokenThroughAClient(ctx context.Context, client *http.Client) error {
+	_, err := c.callThrough(ctx, client, http.MethodPost, "/api/v1/tokens", "", nil, false)
+	return err
+}
+
+func (c *HTTPClient) CommentsThroughAClient(ctx context.Context, client *http.Client) error {
+	return c.requestThrough(ctx, client, http.MethodGet, "/api/v1/comments", "", nil, nil)
+}
