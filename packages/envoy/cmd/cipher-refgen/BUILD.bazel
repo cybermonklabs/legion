@@ -35,6 +35,7 @@ go_test(
         "routes_test.go",
     ],
     data = [
+        "//.github/scripts:ci_log_command",
         "//packages/envoy:tree",  # keep
     ],
     embed = [":cipher-refgen_lib"],

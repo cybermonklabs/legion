@@ -146,6 +146,7 @@ filegroup(
         ],
         data = [
             "REFERENCE.md",
+            "//.github/scripts:ci_log_command",
             "//packages/envoy/internal/eventstoreimage",
         ],
         env = {

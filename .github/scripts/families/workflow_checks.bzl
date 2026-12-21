@@ -45,6 +45,7 @@ def workflow_checks_targets():
         data = _WORKFLOW_CHECK_MODULES + [
             "check-workflow-files.sh",
             "test-lib.sh",
+            ":ci_log_command",
         ],
         tools = ["pyyaml"],
     )
@@ -58,6 +59,7 @@ def workflow_checks_targets():
         data = _WORKFLOW_CHECK_MODULES + [
             "check-workflow-files.sh",
             "test-lib.sh",
+            ":ci_log_command",
         ],
         tools = ["pyyaml"],
     )
@@ -70,6 +72,7 @@ def workflow_checks_targets():
         data = _WORKFLOW_CHECK_MODULES + [
             "check-workflow-files.sh",
             "test-lib.sh",
+            ":ci_log_command",
             "//.github/actions/bun-test-reports-upload:action.yml",
         ],
         tools = ["pyyaml"],
@@ -106,6 +109,7 @@ def workflow_checks_targets():
             "{{$$err.Filepath}}:{{$$err.Line}}:{{$$err.Column}}: {{$$err.Message}} [{{$$err.Kind}}]\\n{{end}}'",
         ],
         data = [
+            ":ci_log_command",
             "//:.github/actionlint.yaml",
             "//:github_workflows",
             "//.github/actions:tree",

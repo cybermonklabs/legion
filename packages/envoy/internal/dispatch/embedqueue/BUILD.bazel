@@ -82,6 +82,7 @@ go_test(
     ],  # keep
     data = glob(["testdata/**"]) + [
         "//:files_docs_all",  # keep
+        "//.github/scripts:ci_log_command",
         "//docs/site:all_files",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
         "//skills:tree",  # keep

@@ -57,7 +57,7 @@ bun_test(
         exclude = _LONG,
     ),
     before = _SAME_TEST_SCRIPT,
-    data = _TEST_DATA + _LONG,
+    data = _TEST_DATA + _LONG + ["//.github/scripts:ci_log_command"],
     env = {
         "LEGION_E2E": "1",
         "LEGION_TEST_NATS_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_10"],
@@ -195,6 +195,7 @@ bun_test(
     srcs = ["test/nats-wss.integration.ts"],
     bun_args = ["./test/nats-wss.integration.ts"],
     data = _TEST_DATA + [
+        "//.github/scripts:ci_log_command",
         "//packages/claude-envoy:channel_server",
         "//packages/pi-envoy:wss_test_support",
     ],

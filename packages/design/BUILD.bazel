@@ -41,6 +41,7 @@ sh_binary(
         # test-browser job runs around the target, as Dispatch's browser groups hold them, so a
         # change to the browsers or their runtime selects it.
         "//:dispatch_browser_runtime_inputs",
+        "//.github/scripts:ci_log_command",
     ],
     tags = ["manual"],
 )
@@ -61,6 +62,7 @@ with_tools_test(
         "--",
         "scripts/consumer-browser.sh",
     ],
+    data = ["//.github/scripts:ci_log_command"],
     env_inherit = [
         "LANG",
         "LC_ALL",

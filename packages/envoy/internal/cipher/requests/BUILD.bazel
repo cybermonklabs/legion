@@ -206,6 +206,7 @@ go_test(
     # After its tests pass, the database-skip count over this run's log.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = glob(["testdata/**"]) + [
+        "//.github/scripts:ci_log_command",
         # one_writer_test.go scans every non-test .go file and every .sh file of packages/envoy
         # for a write of the three record tables, and grant_end_fence_test.go parses this
         # package's own non-test .go files.

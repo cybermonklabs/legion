@@ -213,6 +213,7 @@ harness_test(
     args = ["tools"],
     data = [
         ":gofmt_files",
+        "//.github/scripts:ci_log_command",
         "//:go_work",
     ],
 )

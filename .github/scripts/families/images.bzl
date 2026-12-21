@@ -71,6 +71,7 @@ def images_targets():
             "check-bun-version.sh",
             "ci_images.py",
             "test-lib.sh",
+            ":ci_log_command",
         ],
         tools = _PYYAML,
     )
@@ -84,6 +85,7 @@ def images_targets():
             "check-playwright-version.sh",
             "ci_images.py",
             "test-lib.sh",
+            ":ci_log_command",
             "//:.github/ci-images.yaml",
             "//:.github/docker/browser.Dockerfile",
             "//:bun.lock",
@@ -98,6 +100,7 @@ def images_targets():
         data = [
             "check-bun-workspace-manifests.sh",
             "test-lib.sh",
+            ":ci_log_command",
         ],
     )
 
@@ -108,6 +111,7 @@ def images_targets():
         data = [
             "check-zod-version.sh",
             "test-lib.sh",
+            ":ci_log_command",
         ],
     )
 
@@ -118,6 +122,7 @@ def images_targets():
         data = [
             "check-gh-version.sh",
             "test-lib.sh",
+            ":ci_log_command",
         ],
     )
 
@@ -128,6 +133,7 @@ def images_targets():
         data = [
             "check-gitleaks-version.sh",
             "test-lib.sh",
+            ":ci_log_command",
         ],
     )
 
@@ -140,6 +146,7 @@ def images_targets():
             "check-image-trigger-paths.sh",
             "test-lib.sh",
             "workflow_paths.py",
+            ":ci_log_command",
             "//bazel:bazel_patterns.py",
             "//bazel:tree-aggregates.sh",
             "//bazel/go:defs.bzl",
@@ -157,6 +164,7 @@ def images_targets():
             "image_build_entries.py",
             "test-lib.sh",
             "workflow_paths.py",
+            ":ci_log_command",
         ],
         tools = [
             "bun",
@@ -176,6 +184,7 @@ def images_targets():
         data = [
             "check-ci-images.sh",
             "test-lib.sh",
+            ":ci_log_command",
         ] + _CI_IMAGES_PACKAGE_DATA,
         tools = _PYYAML,
     )
@@ -190,6 +199,7 @@ def images_targets():
             "check-ci-images.sh",
             "mirror-ci-images.sh",
             "test-lib.sh",
+            ":ci_log_command",
         ] + _CI_IMAGES_PACKAGE_DATA,
         tools = _PYYAML,
     )
@@ -202,6 +212,7 @@ def images_targets():
         data = [
             "ci-tools.sh",
             "test-lib.sh",
+            ":ci_log_command",
             "//:.github/ci-tools.yaml",
         ],
         tools = _PYYAML,
@@ -217,6 +228,7 @@ def images_targets():
             "ci-tools.sh",
             "fetch-ci-tool.sh",
             "test-lib.sh",
+            ":ci_log_command",
             "//:.github/ci-tools.yaml",
         ],
         tools = _PYYAML,
@@ -230,6 +242,7 @@ def images_targets():
             "ci-tools.sh",
             "mirror-ci-tools.sh",
             "test-lib.sh",
+            ":ci_log_command",
         ],
         tools = _PYYAML,
     )
@@ -244,6 +257,7 @@ def images_targets():
             "ci-tools.sh",
             "repo-paths.sh",
             "test-lib.sh",
+            ":ci_log_command",
             "//.github/actions/install-model-tools:install.sh",
         ],
         tools = _PYYAML,
@@ -257,6 +271,7 @@ def images_targets():
             "ci-tools.sh",
             "ci-tools-proof.sh",
             "test-lib.sh",
+            ":ci_log_command",
         ],
     )
 
@@ -268,6 +283,7 @@ def images_targets():
         data = [
             "check-action-pins.sh",
             "test-lib.sh",
+            ":ci_log_command",
         ],
         tools = _PYYAML,
     )
@@ -282,6 +298,7 @@ def images_targets():
         data = [
             "check-azure-cli-lock.sh",
             "test-lib.sh",
+            ":ci_log_command",
             "//packages/daemon:docker/azure-cli/requirements.in",
             "//packages/daemon:docker/azure-cli/requirements.txt",
         ],
@@ -304,6 +321,7 @@ def images_targets():
         data = [
             "test-lib.sh",
             "worker-image-keep-tag.sh",
+            ":ci_log_command",
         ],
     )
 
@@ -326,6 +344,7 @@ def images_targets():
             "testdata/gh-read/api-404.stderr",
             "testdata/gh-read/api-410.stderr",
             "testdata/gh-read/api-502.stderr",
+            ":ci_log_command",
             "//:github_workflows",
         ],
     )
@@ -340,6 +359,7 @@ def images_targets():
             "go_build_tags.py",
             "test-lib.sh",
             "testcontainers_links.py",
+            ":ci_log_command",
         ],
         tags = ["no-sandbox"],
     )
@@ -355,6 +375,7 @@ def images_targets():
             "shell_commands.py",
             "test-lib.sh",
             "workflow_paths.py",
+            ":ci_log_command",
             "//packages/daemon:go.mod",
         ],
         tools = _PYYAML,
@@ -381,6 +402,7 @@ def images_targets():
         data = [
             "shell_commands.py",
             "workflow_paths.py",
+            ":ci_log_command",
             "//:go_work",
             "//packages/daemon:docker/worker.Dockerfile",
             "//packages/daemon:tree",
@@ -409,7 +431,10 @@ def images_targets():
         name = "check_ci_images_package",
         src = "check-ci-images.sh",
         args = ["package"],
-        data = _CI_IMAGES_PACKAGE_DATA + ["@ci_images_base//:base"],
+        data = _CI_IMAGES_PACKAGE_DATA + [
+            ":ci_log_command",
+            "@ci_images_base//:base",
+        ],
         env = {"CI_IMAGES_BASE_STATE": "$(rlocationpath @ci_images_base//:base)"},
         tags = ["requires-network"],
         tools = _PYYAML,
@@ -425,6 +450,7 @@ def images_targets():
         checkout = True,
         data = [
             "go_build_tags.py",
+            ":ci_log_command",
             "//:go_work",
             "//packages/daemon:tree",
             "//packages/envoy:tree",
@@ -448,6 +474,7 @@ def images_targets():
         data = [
             "ci-fault-proxy.py",
             "proof-sdk-offline.sh",
+            ":ci_log_command",
             "//:bun_install_inputs",
         ],
         tags = [

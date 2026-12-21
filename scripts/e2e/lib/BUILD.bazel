@@ -29,6 +29,7 @@ bun_test(
         ["**"],
         exclude = ["**/*.test.ts"],
     ) + [
+        "//.github/scripts:ci_log_command",
         "//:reads_scripts_e2e_lib",
         # daemon-go-job-run.sh fetches the nats-server row with it, nats-server.sh's
         # fetch_nats_release that same row, and source-scan.ts the shfmt row.
@@ -104,6 +105,7 @@ bun_script_test(
     # completion-head.ts, issue-branch-after-merge.ts and dispatch-broker-clients.ts import
     # pi-legion's and pi-envoy's manifests.
     data = glob(["**"]) + [
+        "//.github/scripts:ci_log_command",
         "//packages/claude-envoy:reads_scripts_e2e_lib",
         "//packages/contracts:api_documents",
         "//packages/contracts:srcs",
@@ -131,7 +133,10 @@ harness_test(
     name = "gofmt",
     src = "//.github/scripts:gofmt-check.sh",
     args = ["scripts/e2e/lib"],
-    data = glob(["*.go"]) + ["//:go_work"],
+    data = glob(["*.go"]) + [
+        "//.github/scripts:ci_log_command",
+        "//:go_work",
+    ],
 )
 
 # The scripts the harness lane of //packages/dispatch runs (its replace-blocks acceptance script

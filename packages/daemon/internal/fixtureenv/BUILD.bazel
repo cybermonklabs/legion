@@ -20,6 +20,7 @@ go_test(
         "mustguard_internal_test.go",
     ],
     data = [
+        "//.github/scripts:ci_log_command",
         "//packages/daemon:tree",  # keep
     ],
     deadline = 900,  # keep

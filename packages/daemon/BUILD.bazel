@@ -94,6 +94,7 @@ step_test(
         # package.json, bun.lock, patches/, .bun-version, the proof SDK's tarball and every
         # workspace manifest the install stage copies.
         "//:bun_install_inputs",
+        "//.github/scripts:ci_log_command",
         "//:go.work",
         "//:go.work.sum",
         "//packages/cipher-client:tree",
@@ -221,6 +222,7 @@ step_test(
     ],
     data = [
         ":tree",
+        "//.github/scripts:ci_log_command",
         "//:go_work",
         "//packages/envoy:tree",
     ],
@@ -240,7 +242,10 @@ step_test(
 # keep
 go_vet_darwin(
     name = "go_vet_darwin",
-    data = ["//packages/envoy:tree"],
+    data = [
+        "//.github/scripts:ci_log_command",
+        "//packages/envoy:tree",
+    ],
     deadline = 1800,
     tags = ["exclusive"],
 )
@@ -266,6 +271,7 @@ harness_test(
     args = ["packages/daemon"],
     data = [
         ":gofmt_files",
+        "//.github/scripts:ci_log_command",
         "//:go_work",
     ],
 )

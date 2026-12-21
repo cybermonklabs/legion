@@ -371,6 +371,7 @@ def docker_contract():
         name = "docker_test",
         srcs = ["pipeline_test.go"],
         args = ["-test.run", "^TestDocker$$"],
+        data = ["//.github/scripts:ci_log_command"],
         env = {
             "WRAPPER_USER_ENV": "kept",
             "WRAPPER_DOCKER_IMAGE": IMAGE_TAGS[_DOCKER_IMAGE],

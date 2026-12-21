@@ -74,7 +74,10 @@ bun_script_test(
         "--max-diagnostics=none",
         "--config-path=biome.json",
     ],
-    data = _PACKAGE + ["//:biome_sleep_plugin"],
+    data = _PACKAGE + [
+        "//:biome_sleep_plugin",
+        "//.github/scripts:ci_log_command",
+    ],
 )
 
 # Job test-arm64: the typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc).
@@ -83,6 +86,7 @@ bun_script_test(
 bun_script_test(
     name = "typecheck",
     data = _TEST_DATA + glob(["**/*.test.ts"]) + [
+        "//.github/scripts:ci_log_command",
         "//packages/contracts:api_documents",
     ],
     tags = ["resources:memory:1200"],
@@ -95,7 +99,7 @@ bun_script_test(
 bun_script_test(
     name = "verify_build",
     bun_args = ["../../../claude-envoy-built.tar"],
-    data = _BUILD_DATA,
+    data = _BUILD_DATA + ["//.github/scripts:ci_log_command"],
     script = "verify-build",
 )
 
@@ -152,7 +156,10 @@ bun_test(
         "--path-ignore-patterns",
         _BUILD_INPUTS_TEST,
     ],
-    data = _TEST_DATA + _ALONE + _PACKS + [_BUILD_INPUTS_TEST],
+    data = _TEST_DATA + _ALONE + _PACKS + [
+        _BUILD_INPUTS_TEST,
+        "//.github/scripts:ci_log_command",
+    ],
     env = {"LEGION_E2E": "1"},
     script = "test:main",
     store_in_copy = True,
@@ -188,7 +195,7 @@ bun_test(
     timeout = "long",
     srcs = _ALONE,
     before = _SAME_TEST_SCRIPT,
-    data = _TEST_DATA,
+    data = _TEST_DATA + ["//.github/scripts:ci_log_command"],
     env_inherit = ["LEGION_TEST_NATS_URL"],
     script = "test:alone",
     tags = [
@@ -214,7 +221,10 @@ bun_test(
     name = "bun_test_build_inputs",
     srcs = [_BUILD_INPUTS_TEST],
     bun_args = [_BUILD_INPUTS_TEST],
-    data = _BUILD_DATA + _PACKS + ["//packages/test-fixtures:srcs"],
+    data = _BUILD_DATA + _PACKS + [
+        "//.github/scripts:ci_log_command",
+        "//packages/test-fixtures:srcs",
+    ],
     script = None,
     store_in_copy = True,
     tmpdir_left_empty = True,
@@ -233,6 +243,7 @@ bun_script_test(
     ],
     data = _BUILD_DATA + _PACKS + [
         "//.github/actions/private-names-packed-plugin:all_files",
+        "//.github/scripts:ci_log_command",
         "//.github/scripts:reads_claude_envoy",
         "//:reads_claude_envoy",
         "//scripts:daemon-contract.sh",
@@ -253,7 +264,10 @@ bun_script_test(
 bun_test(
     name = "bun_test_stall",
     srcs = ["tests/envoy-channel-stall.test.ts"],
-    data = _TEST_DATA + ["//packages/envoy:envoy_stack_binaries"],
+    data = _TEST_DATA + [
+        "//.github/scripts:ci_log_command",
+        "//packages/envoy:envoy_stack_binaries",
+    ],
     deadline = 900,
     env = {
         "BUN_RUNNER_RUNFILE_ONLY_ENVOY_STACK_BINARIES": "$(rlocationpath //packages/envoy:envoy_stack_binaries)",

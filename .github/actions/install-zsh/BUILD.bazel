@@ -9,6 +9,7 @@ harness_test(
         "install.sh",
         "packages.txt",
         "//.github/scripts:ci-tools.sh",
+        "//.github/scripts:ci_log_command",
         "//.github/scripts:test-lib.sh",
     ],
 )

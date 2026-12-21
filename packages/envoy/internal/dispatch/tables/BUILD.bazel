@@ -32,6 +32,7 @@ go_test(
         # through Set.Packages, reading packages/envoy/go.mod's ignore lines and each Go file's
         # name, build constraint and imports, and run go list there, in the root Go workspace.
         "//:dispatch_architecture",  # keep
+        "//.github/scripts:ci_log_command",
         "//:go_work",  # keep
         "//packages/envoy:tree",  # keep
     ],

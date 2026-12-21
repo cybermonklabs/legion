@@ -20,6 +20,7 @@ def browser_targets():
             "test-lib.sh",
             "testdata/gh-read/api-404.stderr",
             "testdata/gh-read/pages-json-404-slurp.stderr",
+            ":ci_log_command",
         ],
         tags = [
             "exclusive",
@@ -44,6 +45,7 @@ def browser_targets():
         data = [
             "dispatch-e2e-prepare.sh",
             "test-lib.sh",
+            ":ci_log_command",
         ],
     )
 
@@ -54,6 +56,7 @@ def browser_targets():
         data = [
             "dispatch-browser-latest-blobs.sh",
             "test-lib.sh",
+            ":ci_log_command",
         ],
     )
 
@@ -67,6 +70,7 @@ def browser_targets():
             "dispatch-browser-reading-leg-exits.test.sh",
             "dispatch-browser-reading-rows.sh",
             "test-lib.sh",
+            ":ci_log_command",
             "//:.github/workflows/dispatch-browser.yaml",
         ],
     )
@@ -78,6 +82,7 @@ def browser_targets():
         data = [
             "dispatch-browser-samples.sh",
             "test-lib.sh",
+            ":ci_log_command",
         ],
     )
 

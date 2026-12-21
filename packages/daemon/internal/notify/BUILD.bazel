@@ -33,6 +33,7 @@ go_test(
         "transport_test.go",
     ],
     data = glob(["testdata/**"]) + [
+        "//.github/scripts:ci_log_command",
         "//packages/contracts:fixtures/subject-project.json",  # keep
     ],
     deadline = 900,  # keep

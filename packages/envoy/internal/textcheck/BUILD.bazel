@@ -33,6 +33,7 @@ go_test(
         "^(TestEveryCallerOfAnUnreadableKeySetRouteIsAClientThatWaitsItOut|TestTestSupportStaysInTestsAndEachServerPackageIsInAProgram|TestTheAgentSecretsClientEnvironmentReadsAreListed|TestTheTestSupportRulesFindEachBreak)$$",
     ],  # keep
     data = [
+        "//.github/scripts:ci_log_command",
         "//packages/daemon:tree",  # keep
         "//packages/daemon/internal/prompts:files_all_any_md",  # keep
         "//packages/envoy:tree",  # keep

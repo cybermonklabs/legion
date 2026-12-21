@@ -343,7 +343,7 @@ bun_test(
     srcs = _PLUGIN_TESTS,
     before = _LANES_BEFORE + "\n",
     bun_args = ["--update-timings"],
-    data = _PLUGIN_DATA,
+    data = _PLUGIN_DATA + ["//.github/scripts:ci_log_command"],
     deadline = 1800,
     git_index = True,
     output_files = ["test-timings.json"],
@@ -381,7 +381,7 @@ bun_test(
     before = _LANES_BEFORE + "\n",
     bun_args = ["--update-timings"],
     check = "scripts/dispatch-stack-rows-check.py",
-    data = _GO_DATA + _ROW_PROGRAMS.values(),
+    data = _GO_DATA + _ROW_PROGRAMS.values() + ["//.github/scripts:ci_log_command"],
     deadline = 3600,
     env = dict(
         _ROW_PROGRAMS_ENV,
@@ -412,7 +412,7 @@ bun_test(
     srcs = _CONTROLLER_P0_TESTS,
     before = _LANES_BEFORE + "\n",
     bun_args = _CONTROLLER_P0_TESTS,
-    data = _GO_DATA + _RIG_BINARIES.values(),
+    data = _GO_DATA + _RIG_BINARIES.values() + ["//.github/scripts:ci_log_command"],
     deadline = 1200,
     env = _RIG_ENV,
     git_index = True,
@@ -439,6 +439,7 @@ bun_test(
     data = _RIG_DATA + [
         ":repository_parsers",
         ":served_parsers",
+        "//.github/scripts:ci_log_command",
         "//packages/envoy/internal/dispatch/docs:go_files",
     ],
     deadline = 1800,
@@ -465,7 +466,7 @@ bun_test(
     srcs = _EXTERNAL_TESTS,
     before = _LANES_BEFORE + "\n",
     bun_args = _EXTERNAL_TESTS,
-    data = _RIG_DATA,
+    data = _RIG_DATA + ["//.github/scripts:ci_log_command"],
     deadline = 1200,
     git_index = True,
     overlay = API_GENERATED,
@@ -487,7 +488,7 @@ bun_test(
     timeout = "eternal",
     srcs = ["scripts/skill-scenarios/score.test.ts"],
     before = _LANES_BEFORE,
-    data = _RIG_DATA,
+    data = _RIG_DATA + ["//.github/scripts:ci_log_command"],
     deadline = 3600,
     git_index = True,
     script = "test:score",
@@ -517,6 +518,7 @@ harness_test(
 bun_script_test(
     name = "typecheck",
     data = _PACK_DATA + _COMPILED + glob(["**/*.test.ts"]) + [
+        "//.github/scripts:ci_log_command",
         "//packages/contracts:api_documents",
         # replay-writes.test.ts imports this schema during the typecheck.
         "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
@@ -530,7 +532,7 @@ bun_test(
     name = "bun_test_skills_guard",
     srcs = _GUARD_TESTS,
     bun_args = _GUARD_TESTS,
-    data = _PACK_DATA + _GUARD_DATA,
+    data = _PACK_DATA + _GUARD_DATA + ["//.github/scripts:ci_log_command"],
     script = None,
 )
 
@@ -542,7 +544,7 @@ bun_script_test(
         "bash",
         "scripts/pack-check.sh",
     ],
-    data = _PACK_DATA + _PACKS,
+    data = _PACK_DATA + _PACKS + ["//.github/scripts:ci_log_command"],
 )
 
 # The sources pi-shared's daemon-client.test.ts walks, holding the daemon answer reads to the
@@ -638,7 +640,10 @@ harness_test(
     name = "gofmt_skill_scenarios",
     src = "//.github/scripts:gofmt-check.sh",
     args = ["packages/pi-legion/scripts/skill-scenarios"],
-    data = glob(["scripts/skill-scenarios/**/*.go"]) + ["//:go_work"],
+    data = glob(["scripts/skill-scenarios/**/*.go"]) + [
+        "//.github/scripts:ci_log_command",
+        "//:go_work",
+    ],
 )
 
 # This package's all_files, context_files and go_files (bazel/go/defs.bzl).

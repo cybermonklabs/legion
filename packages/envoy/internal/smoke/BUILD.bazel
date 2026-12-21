@@ -14,6 +14,7 @@ go_test(
     args = ["-test.v"],  # keep
     data = [
         ":commands_go_srcs",  # keep
+        "//.github/scripts:ci_log_command",
         "//packages/envoy:docker/rds-global-bundle.pem",  # keep
         # The image the tests run (ENVOY_SMOKE_IMAGE), which its target builds
         # (//packages/envoy:smoke_image): a change to an input of the image reaches these tests too.

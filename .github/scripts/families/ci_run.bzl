@@ -32,6 +32,7 @@ def ci_run_targets():
             "leg-evidence.sh",
             "leg-failed-targets.sh",
             "test-lib.sh",
+            ":ci_log_command",
             "//tools:bazelci_testdata_leg",
             "//tools/bazelci/cmd/bazel-cache",
             "//:.github/workflows/ci.yaml",
@@ -61,6 +62,7 @@ def ci_run_targets():
         data = [
             "leg-evidence.sh",
             "test-lib.sh",
+            ":ci_log_command",
             "//bazel/go:test2json",
             "//tools:bazelci_testdata_leg",
         ],
@@ -73,6 +75,7 @@ def ci_run_targets():
         data = [
             "daily-report.sh",
             "test-lib.sh",
+            ":ci_log_command",
             "//tools:bazelci_testdata_leg",
             "//tools/bazelci/cmd/bazel-cache",
         ],
@@ -115,6 +118,7 @@ def ci_run_targets():
             "fetch-main-history.sh",
             "postgres-service-settings.sh",
             "test-lib.sh",
+            ":ci_log_command",
         ],
     )
 
@@ -126,6 +130,7 @@ def ci_run_targets():
         data = [
             "pg-connection-ceiling.sh",
             "test-lib.sh",
+            ":ci_log_command",
         ],
     )
 
@@ -137,6 +142,7 @@ def ci_run_targets():
         data = [
             "select-e2e-proofs.sh",
             "test-lib.sh",
+            ":ci_log_command",
             "//:.github/e2e-scripts.json",
             "//scripts:e2e_proofs",
         ],
@@ -183,6 +189,7 @@ def ci_run_targets():
             "edited-migrations-base.sh",
             "fetch-main-history.sh",
             "test-lib.sh",
+            ":ci_log_command",
         ],
     )
 
@@ -195,6 +202,7 @@ def ci_run_targets():
         data = [
             "test-lib.sh",
             "with-legion-base.sh",
+            ":ci_log_command",
         ],
     )
 
@@ -207,6 +215,7 @@ def ci_run_targets():
         data = [
             "fetch-main-history.sh",
             "test-lib.sh",
+            ":ci_log_command",
         ],
     )
 
@@ -220,6 +229,7 @@ def ci_run_targets():
             "bun_test_reports.py",
             "bun_test_run.py",
             "test-lib.sh",
+            ":ci_log_command",
             "//:.bun-version",
         ],
     )
@@ -254,6 +264,7 @@ def ci_run_targets():
         data = [
             "go-cache-working-set.sh",
             "test-lib.sh",
+            ":ci_log_command",
             "//packages/daemon:go.mod",
             "//packages/envoy:go.mod",
         ],
@@ -271,6 +282,7 @@ def ci_run_targets():
             "edited-migrations-base.sh",
             "fetch-main-history.sh",
             "workflow_expressions.py",
+            ":ci_log_command",
             "//:.github/workflows/ci.yaml",
             "//packages/envoy/cmd/dispatch:testdata/merge-bot-runtime/jobs.json",
             "//packages/envoy/cmd/merge-bot-check:staging.go",
@@ -302,6 +314,7 @@ def ci_run_targets():
             "gh-read.sh",
             "leg_selection.py",
             "workflow_expressions.py",
+            ":ci_log_command",
             "//.github/actions:tree",
             "//:github_workflows",
             "//packages/envoy/internal/dispatch/mergebot:staging_recovery.go",
@@ -395,6 +408,7 @@ def ci_run_targets():
         data = [
             "ci-targets/impacted.sh",
             "ci-targets/targets.py",
+            ":ci_log_command",
             "//:.bazelrc",
             "//.github/actions/setup-bazel:home_rc",
         ],
@@ -414,6 +428,7 @@ def ci_run_targets():
             "ci-targets/gate.sh",
             "ci-targets/pr-state.sh",
             "gh-read.sh",
+            ":ci_log_command",
         ],
     )
 
@@ -427,6 +442,7 @@ def ci_run_targets():
         data = [
             "graph-checks.sh",
             "test-lib.sh",
+            ":ci_log_command",
         ],
     )
 
@@ -450,6 +466,7 @@ def ci_run_targets():
             "ci-targets/targets.py",
             "graph_inputs.py",
             "test-lib.sh",
+            ":ci_log_command",
             "//bazel:bazel_patterns.py",
             "//bazel:tree_aggregates.py",
         ],

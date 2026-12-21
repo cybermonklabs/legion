@@ -15,6 +15,7 @@ bun_script_test(
             "media/.work/**",
         ],
     ) + [
+        "//.github/scripts:ci_log_command",
         "//packages/contracts:api_documents",
         "//packages/contracts:srcs",
         "//packages/dispatch:e2e_files",
@@ -62,6 +63,7 @@ step_test(
         "//:bun_install_inputs",
         "//:deploy_kubernetes",
         "//.github/scripts:check-private-names.sh",
+        "//.github/scripts:ci_log_command",
         "//.github/scripts:repo-paths.sh",
         "//:go_work",
         "//packages/contracts:api_documents",

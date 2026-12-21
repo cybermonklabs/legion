@@ -93,7 +93,7 @@ bun_test(
         "--path-ignore-patterns",
         "web/src/app-sign-out.test.tsx",
     ],
-    data = _WEB_DATA,
+    data = _WEB_DATA + ["//.github/scripts:ci_log_command"],
     overlay = API_GENERATED,
     script = "test:web",
     tags = [
@@ -115,7 +115,7 @@ bun_test(
         "410000",
         "web/src/app-sign-out.test.tsx",
     ],
-    data = _WEB_DATA,
+    data = _WEB_DATA + ["//.github/scripts:ci_log_command"],
     overlay = API_GENERATED,
     script = "test:web",
 )
@@ -223,7 +223,7 @@ bun_test(
         "e2e/__tests__/outside-edge-refusals-blackhole.test.ts",
         "e2e/__tests__/outside-path-reach-blackhole.test.ts",
     ],
-    data = _LANE_DATA,
+    data = _LANE_DATA + ["//.github/scripts:ci_log_command"],
     env = {"DISPATCH_REQUIRE_BLACKHOLE": "1"},
     script = "test:harness",
     tags = ["requires-network"],
@@ -234,7 +234,7 @@ bun_test(
     srcs = _PREVIEW_POSTGRES_TESTS,
     before = _SAME_TEST_SCRIPT,
     bun_args = ["e2e/__tests__/preview-postgres.test.ts"],
-    data = _LANE_DATA,
+    data = _LANE_DATA + ["//.github/scripts:ci_log_command"],
     env = {"DISPATCH_REQUIRE_PREVIEW_POSTGRES": "1"},
     script = "test:harness",
     tools = ["postgresql_server"],
@@ -252,6 +252,7 @@ bun_test(
     bun_args = ["e2e/__tests__/population.test.ts"],
     data = _LANE_DATA + [
         ":e2e_population",
+        "//.github/scripts:ci_log_command",
         "//.github/scripts:dispatch-browser-shard-suite.sh",
     ],
     script = "test:harness",
@@ -350,7 +351,7 @@ bun_script_test(
         "web/tsconfig.app.json",
         "--noEmit",
     ],
-    data = _TYPECHECK_WEB_DATA,
+    data = _TYPECHECK_WEB_DATA + ["//.github/scripts:ci_log_command"],
     overlay = API_GENERATED,
     tags = ["resources:memory:2700"],
 )
@@ -388,6 +389,7 @@ bun_script_test(
     ) + [
         "e2e/tools/apply-planted-faults.sh",
         ":typecheck_web_files",
+        "//.github/scripts:ci_log_command",
         "//packages/envoy/internal/dispatch/docs:schema_admission.go",
     ],
     directory = ".",
@@ -409,7 +411,10 @@ bun_script_test(
         "web/tsconfig.scripts.json",
         "--noEmit",
     ],
-    data = _TYPECHECK_WEB_DATA + [":typecheck_declarations"],
+    data = _TYPECHECK_WEB_DATA + [
+        ":typecheck_declarations",
+        "//.github/scripts:ci_log_command",
+    ],
     overlay = API_GENERATED,
 )
 
@@ -428,7 +433,10 @@ bun_script_test(
         "web/tsconfig.test.json",
         "--noEmit",
     ],
-    data = _TYPECHECK_WEB_DATA + [":typecheck_declarations"],
+    data = _TYPECHECK_WEB_DATA + [
+        ":typecheck_declarations",
+        "//.github/scripts:ci_log_command",
+    ],
     overlay = API_GENERATED,
     tags = ["resources:memory:4400"],
 )
@@ -448,7 +456,10 @@ bun_script_test(
         "e2e/tsconfig.json",
         "--noEmit",
     ],
-    data = _TYPECHECK_DATA + [":typecheck_declarations"],
+    data = _TYPECHECK_DATA + [
+        ":typecheck_declarations",
+        "//.github/scripts:ci_log_command",
+    ],
     overlay = API_GENERATED,
     tags = ["resources:memory:3200"],
 )
@@ -466,7 +477,10 @@ bun_script_test(
     data = _LANE_DATA + glob([
         "**/*.test.ts",
         "**/*.test.tsx",
-    ]) + ["//packages/proof-editor:all_files"],
+    ]) + [
+        "//.github/scripts:ci_log_command",
+        "//packages/proof-editor:all_files",
+    ],
     git_index = True,
     script = "check:programs",
 )
@@ -553,7 +567,10 @@ bun_script_test(
         "bash",
         "scripts/check-clones-ci.sh",
     ],
-    data = _LANE_DATA + ["@dispatch_clone_base//:base"],
+    data = _LANE_DATA + [
+        "//.github/scripts:ci_log_command",
+        "@dispatch_clone_base//:base",
+    ],
     env = {"CHANGE_BASE_STATE": "$(rlocationpath @dispatch_clone_base//:base)"},
 )
 
@@ -583,7 +600,7 @@ bun_script_test(
         "bash",
         "scripts/build-checks.sh",
     ],
-    data = _BUILD_DATA,
+    data = _BUILD_DATA + ["//.github/scripts:ci_log_command"],
     tags = ["resources:memory:3400"],
 )
 
@@ -1073,6 +1090,7 @@ sh_binary(
         ":e2e_data",
         "//:bazel_pins",
         "//:dispatch_browser_runtime_inputs",
+        "//.github/scripts:ci_log_command",
         "//.github/scripts:dispatch-browser-samples.sh",
         "//.github/scripts:dispatch-browser-shard-by-name.sh",
         "//.github/scripts:dispatch-browser-shard-record.sh",
@@ -1128,7 +1146,10 @@ _WITNESS_SERVER_ENV = {"DISPATCH_TEST_PROCESS_HEARTBEAT": "1s"}
             group["split"],
         ] if group["split"] else []) + ["--"] + group["specs"]],
         cacheable = True,
-        data = [":e2e_%s_closure" % group["id"]] + (
+        data = [
+            ":e2e_%s_closure" % group["id"],
+            "//.github/scripts:ci_log_command",
+        ] + (
             glob(
                 [
                     "e2e/__recordings__/*/%s/**" % spec[4:-len(".stub.e2e.ts")]
@@ -1204,6 +1225,7 @@ test_suite(
         data = _BUILT_DATA + [
             _RUN_IDENTITY_DATA,
             ":e2e_harness_data",
+            "//.github/scripts:ci_log_command",
             "//.github/scripts:dispatch-browser-alone-record.sh",
             "//.github/scripts:dispatch-browser-alone-suite.sh",
             "//.github/scripts:dispatch-browser-samples.sh",
@@ -1257,6 +1279,7 @@ step_test(
     data = _BUILT_DATA + [
         _RUN_IDENTITY_DATA,
         ":e2e_harness_data",
+        "//.github/scripts:ci_log_command",
         "//packages/envoy/scripts:dispatch_build_prepare",
     ] + glob(
         ["e2e/**/*.multiprocess.e2e.ts"],
@@ -1320,6 +1343,7 @@ bun_script_test(
         "e2e/github-line-snippets.e2e.ts",
         "e2e/github-snippet-cache.multiprocess.e2e.ts",
         ":e2e_harness_data",
+        "//.github/scripts:ci_log_command",
     ],
     directory = "packages/dispatch",
     env_inherit = _CI_IDENTITY + [
@@ -1357,7 +1381,10 @@ bun_script_test(
             _RUN_IDENTITY_DATA,
             ":e2e_harness_data",
             "//packages/envoy/scripts:dispatch_build_prepare",
-        ] + ["e2e/cross-build.multiprocess.e2e.ts"],
+        ] + [
+            "e2e/cross-build.multiprocess.e2e.ts",
+            "//.github/scripts:ci_log_command",
+        ],
         deadline = 1800,
         directory = "packages/dispatch",
         env_inherit = _CI_IDENTITY + inherit + [
@@ -1417,6 +1444,7 @@ bun_script_test(
         _RUN_IDENTITY_DATA,
         "e2e/concurrent-witness.multiprocess.e2e.ts",
         ":e2e_harness_data",
+        "//.github/scripts:ci_log_command",
     ],
     directory = "packages/dispatch",
     env = _WITNESS_SERVER_ENV,
@@ -1449,6 +1477,7 @@ step_test(
         _RUN_IDENTITY_DATA,
         "e2e/search-tiers.e2e.ts",
         ":e2e_harness_data",
+        "//.github/scripts:ci_log_command",
     ],
     directory = "packages/dispatch",
     env_inherit = _CI_IDENTITY + [
@@ -1479,6 +1508,7 @@ step_test(
         _RUN_IDENTITY_DATA,
         "e2e/visual.e2e.ts",
         ":e2e_harness_data",
+        "//.github/scripts:ci_log_command",
         "//.github/scripts:dispatch-browser-visual-suite.sh",
     ],
     directory = "packages/dispatch",
@@ -1517,6 +1547,7 @@ step_test(
     data = _BUILT_DATA + [
         _RUN_IDENTITY_DATA,
         ":e2e_harness_data",
+        "//.github/scripts:ci_log_command",
         "//.github/scripts:dispatch-browser-alone-record.sh",
         "//.github/scripts:dispatch-browser-alone-suite.sh",
         "//.github/scripts:dispatch-browser-samples.sh",

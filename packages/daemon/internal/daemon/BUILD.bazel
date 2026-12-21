@@ -552,7 +552,7 @@ go_test_part(
         "-test.run",
         anchored(PLUGIN_PACK),
     ],
-    data = _PLUGIN_PACK_DATA,
+    data = _PLUGIN_PACK_DATA + ["//.github/scripts:ci_log_command"],
     deadline = 900,
     # Not daemon_test's env: the test binaries it names are no data of this part.
     env = {},
@@ -611,6 +611,7 @@ with_tools_test(
         ":daemon_step_models_chain_test_inner",
         ":test_files",
         "//:bazel_pins",
+        "//.github/scripts:ci_log_command",
         "//:go_work",
         "//packages/claude-envoy:tree",
         "//packages/daemon/cmd/legion",

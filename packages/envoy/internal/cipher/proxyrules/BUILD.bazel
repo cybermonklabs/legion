@@ -123,6 +123,7 @@ with_tools_test(
         "//:.github/ci-tools.yaml",
         "//.github/actions/install-model-tools:all_files",
         "//.github/scripts:ci-tools.sh",
+        "//.github/scripts:ci_log_command",
         "//:go_work",
         "//packages/envoy/cmd/dispatch:all_files",
         "//packages/envoy/cmd/listener:all_files",

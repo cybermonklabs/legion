@@ -55,6 +55,7 @@ go_test_part(
         anchored(_SOURCE_WALK),
     ],
     data = [
+        "//.github/scripts:ci_log_command",
         "//packages/daemon:tree",
         "//packages/envoy:go_tree",
     ],

@@ -451,6 +451,7 @@ go_test(
         anchored(PLAN_ROUTE_CENSUS),
     ],  # keep
     data = glob(["testdata/**"]) + [
+        "//.github/scripts:ci_log_command",
         "//packages/contracts:files_fixtures_daemon_api_all",  # keep
         "//packages/contracts:files_fixtures_daemon_api_any",  # keep
         "//packages/contracts:files_fixtures_dispatch_version_blocks_any",  # keep

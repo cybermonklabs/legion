@@ -58,6 +58,7 @@ go_test(
         # baseline.txt, internal/dispatch/tables/lint-packages.txt, .golangci-boundaries.yml and
         # each Go file's name, build constraint and imports.
         "//:dispatch_architecture",  # keep
+        "//.github/scripts:ci_log_command",
         "//packages/envoy:tree",  # keep
     ],
     embed = [":dispatch-modules_lib"],

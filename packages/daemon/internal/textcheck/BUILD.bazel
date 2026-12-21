@@ -33,6 +33,7 @@ go_test(
         anchored(_GO_LIST_TESTS + _REPOSITORY_WALK),
     ],  # keep
     data = [
+        "//.github/scripts:ci_log_command",
         "//packages/daemon:tree",  # keep
         "//packages/daemon/internal/classify:files_any_go_but_all_any_test_go",  # keep
     ],
@@ -70,6 +71,7 @@ go_test_part(
         anchored(_GO_LIST_TESTS),
     ],
     data = [
+        "//.github/scripts:ci_log_command",
         "//:go.work",
         "//:go.work.sum",
         "//packages/daemon:tree",

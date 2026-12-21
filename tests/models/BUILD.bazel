@@ -29,7 +29,7 @@ step_test(
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         "validate",
     ],
-    data = _MANIFEST_READS,
+    data = _MANIFEST_READS + ["//.github/scripts:ci_log_command"],
     tags = ["no-sandbox"],
 )
 
@@ -52,7 +52,10 @@ step_test(
         # //packages/envoy/internal/mergestate:formal_model_stall_notice_envoy_quint
         "stall-notice-envoy/quint",
     ],
-    data = _MANIFEST_READS + ["matrix-leg.sh"],
+    data = _MANIFEST_READS + [
+        "matrix-leg.sh",
+        "//.github/scripts:ci_log_command",
+    ],
     tags = ["no-sandbox"],
 )
 

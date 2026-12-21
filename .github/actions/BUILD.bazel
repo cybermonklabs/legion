@@ -49,6 +49,7 @@ harness_test(
     args = [".github/actions"],
     data = [
         ":tree",
+        "//.github/scripts:ci_log_command",
         "//:go_work",
     ],
 )

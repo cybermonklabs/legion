@@ -26,28 +26,38 @@ _FILE_CHECKS = {
     # "Check the browser image's Playwright is the one bun.lock resolves"
     "check_playwright_version": ("check-playwright-version.sh", [
         "ci_images.py",
+        ":ci_log_command",
         "//:.github/ci-images.yaml",
         "//:.github/docker/browser.Dockerfile",
         "//:bun.lock",
     ]),
     # "Check every manifest names the one exact zod": package.json and each workspace's manifest.
-    "check_zod_version": ("check-zod-version.sh", ["//:bun_install_inputs"]),
+    "check_zod_version": ("check-zod-version.sh", [
+        ":ci_log_command",
+        "//:bun_install_inputs",
+    ]),
     # "Check the saved gh help is the worker image's gh"
     "check_gh_version": ("check-gh-version.sh", [
+        ":ci_log_command",
         "//packages/daemon:docker/worker.Dockerfile",
         "//packages/daemon/cmd/legion:testdata/gh-help/VERSION",
     ]),
     # "Check the gitleaks the release lane fetches is the one the daemon links"
     "check_gitleaks_version": ("check-gitleaks-version.sh", [
         "release-push.sh",
+        ":ci_log_command",
         "//packages/daemon:go.mod",
     ]),
     # "Check every fireEvent call of the Dispatch suite carries its own reason": the web app's
     # TypeScript.
-    "check_fireevent_reasons": ("check-fireevent-reasons.sh", ["//packages/dispatch:reads_github_scripts"]),
+    "check_fireevent_reasons": ("check-fireevent-reasons.sh", [
+        ":ci_log_command",
+        "//packages/dispatch:reads_github_scripts",
+    ]),
     # "Check every reading of a reader's place and every scroll write goes through one module":
     # the web app's and the editor's TypeScript.
     "check_readers_place": ("check-readers-place.sh", [
+        ":ci_log_command",
         "//packages/dispatch:reads_github_scripts",
         "//packages/proof-editor:reads_github_scripts",
     ]),
@@ -58,6 +68,7 @@ _FILE_CHECKS = {
         "release-push.sh",
         "shell_commands.py",
         "workflow_conditions.py",
+        ":ci_log_command",
         "//:github_workflows",
         "//.github/actions/install-changie:all_files",
         "//.github/actions/install-pulumi:all_files",
@@ -78,7 +89,10 @@ _WALK_CHECKS = {
     # .github/ci-images.yaml, whose rows say which Bun a base image carries, and MODULE.bazel; and
     # ci_images.py, whose reference grammar it imports.
     "check_bun_version": {
-        "data": ["ci_images.py"],
+        "data": [
+            "ci_images.py",
+            ":ci_log_command",
+        ],
         "files": {
             "directories": [
                 ".config/mise",
@@ -109,7 +123,7 @@ _WALK_CHECKS = {
     # package.json and each workspace manifest it lists, which are package.json files too
     # (check-bun-workspace-manifests.sh).
     "check_bun_workspace_manifests": {
-        "data": [],
+        "data": [":ci_log_command"],
         "files": {
             "name_prefixes": ["Dockerfile."],
             "name_suffixes": [".Dockerfile"],
@@ -148,7 +162,7 @@ _WALK_CHECKS = {
     # go.dev, and every buildx step skips the builder's teardown": every workflow and every action
     # file (check-action-pins.sh, its walk()).
     "check_action_pins": {
-        "data": [],
+        "data": [":ci_log_command"],
         "files": {
             "directories": [".github/workflows"],
             "names": [
@@ -213,6 +227,7 @@ def tree_checks_targets():
             "merge-group-entries.sh",
             "pr-title-check.sh",
             "test-lib.sh",
+            ":ci_log_command",
         ],
     )
 
@@ -234,6 +249,7 @@ def tree_checks_targets():
             "gh-read.sh",
             "private-names-text-rules.sh",
             "test-lib.sh",
+            ":ci_log_command",
         ],
         directory = "",
     )
@@ -260,6 +276,7 @@ def tree_checks_targets():
         data = [
             "check-plugin-names.sh",
             "test-lib.sh",
+            ":ci_log_command",
         ],
     )
 
@@ -270,6 +287,7 @@ def tree_checks_targets():
         data = [
             "check-kept-for-one-release.sh",
             "test-lib.sh",
+            ":ci_log_command",
         ],
     )
 
@@ -281,6 +299,7 @@ def tree_checks_targets():
         data = [
             "check-fireevent-reasons.sh",
             "test-lib.sh",
+            ":ci_log_command",
             "//packages/dispatch:reads_github_scripts",
         ],
     )
@@ -293,6 +312,7 @@ def tree_checks_targets():
         data = [
             "check-readers-place.sh",
             "test-lib.sh",
+            ":ci_log_command",
             "//packages/dispatch:reads_github_scripts",
             "//packages/proof-editor:reads_github_scripts",
         ],
@@ -321,6 +341,7 @@ def tree_checks_targets():
             "check-biome-tree.sh",
             "check-biome-tree.test.sh",
             "test-lib.sh",
+            ":ci_log_command",
         ],
         directory = "",
     )
@@ -333,6 +354,7 @@ def tree_checks_targets():
             "check-daemon-api-contract.sh",
             "fetch-main-history.sh",
             "test-lib.sh",
+            ":ci_log_command",
         ],
     )
 
@@ -354,6 +376,7 @@ def tree_checks_targets():
         data = [
             "private-names-sweep.sh",
             "test-lib.sh",
+            ":ci_log_command",
         ],
     )
 
@@ -375,6 +398,7 @@ def tree_checks_targets():
         data = [
             "squawk-migrations.sh",
             "test-lib.sh",
+            ":ci_log_command",
         ],
     )
 
@@ -389,6 +413,7 @@ def tree_checks_targets():
             "fetch-main-history.sh",
             "test-lib.sh",
             "with-legion-base.sh",
+            ":ci_log_command",
         ],
     )
 
@@ -460,6 +485,7 @@ def tree_checks_targets():
         timeout = "short",
         src = "check-azure-cli-lock.sh",
         data = [
+            ":ci_log_command",
             "//packages/daemon:docker/azure-cli/requirements.in",
             "//packages/daemon:docker/azure-cli/requirements.txt",
         ],
@@ -555,6 +581,7 @@ def tree_checks_targets():
         ],
         data = [
             "check-bun-lock.sh",
+            ":ci_log_command",
             "//:bun_install_inputs",
         ],
         directory = "",
@@ -654,6 +681,7 @@ def tree_checks_targets():
         data = [
             "dispatch-boundary.sh",
             "dispatch-modules-mode.sh",
+            ":ci_log_command",
             # The module notes, which check and prove read and prove copies whole.
             "//:dispatch_architecture",
             # The workspace and module files the host go reads, packages/envoy/go.mod among them,

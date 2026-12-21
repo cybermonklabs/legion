@@ -15,6 +15,7 @@ def ci_size_targets():
         src = "ci-size-real-tree.test.sh",
         data = [
             "ci-targets/targets.py",
+            ":ci_log_command",
             "//:github_workflows",
             "//tools/bazelci/cmd/ci-size",
         ],

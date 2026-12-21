@@ -118,6 +118,7 @@ go_test(
     ],  # keep
     data = glob(["testdata/**"]) + [
         ":spec-check",  # keep
+        "//.github/scripts:ci_log_command",
         "//packages/envoy:.changes/unreleased/pr4183-Added-20261116-091606.yaml",  # keep
         "//packages/envoy/internal/dispatch/specgraph:files_testdata_all",  # keep
     ],
@@ -259,6 +260,7 @@ harness_test(
         ":spec-check",
         "//:dispatch_spec",
         "//.github/actions/spec-check:all_files",
+        "//.github/scripts:ci_log_command",
     ],
     tags = ["x86_64"],
 )

@@ -22,6 +22,7 @@ go_test(
         "image_test.go",
         "textsearch_test.go",
     ],
+    data = ["//.github/scripts:ci_log_command"],
     embed = [":testpg"],
     env = {"LEGION_TEST_PG_IMAGE": IMAGE_TAGS["//bazel/images:ci_pgvector_textsearch"]},
     images = ["//bazel/images:ci_pgvector_textsearch"],

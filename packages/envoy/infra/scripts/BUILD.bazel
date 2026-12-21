@@ -46,6 +46,7 @@ sh_binary(
     data = [
         ":gofmt_files",
         "//:bazel_pins",
+        "//.github/scripts:ci_log_command",
     ],
 )
 
@@ -55,6 +56,7 @@ sh_binary(
 with_tools_test(
     name = "gofmt",
     args = ["packages/envoy/infra"],
+    data = ["//.github/scripts:ci_log_command"],
     test = ":gofmt_command",
     tools = [
         "gofmt",

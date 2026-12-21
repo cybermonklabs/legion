@@ -36,6 +36,7 @@ harness_test(
     src = "airlock-check.test.sh",
     data = [
         ":files",
+        "//.github/scripts:ci_log_command",
         "//packages/envoy/internal/cipher/proxyrules:all_files",
         "//packages/envoy/internal/cipher/secrets:all_files",
     ],
@@ -64,7 +65,10 @@ harness_test(
 harness_test(
     name = "airlock_mutants_test",
     src = "airlock-mutants.test.sh",
-    data = [":files"],
+    data = [
+        ":files",
+        "//.github/scripts:ci_log_command",
+    ],
     deadline = 900,
     tags = ["x86_64"],
 )
@@ -77,6 +81,7 @@ harness_test(
     src = "approve-check.test.sh",
     data = [
         ":files",
+        "//.github/scripts:ci_log_command",
         "//packages/envoy/internal/cipher/oauth:all_files",
         "//packages/envoy/internal/cipher/proxy:all_files",
         "//packages/envoy/internal/dispatch/api:all_files",
@@ -93,6 +98,7 @@ harness_test(
     src = "backend-count.test.sh",
     data = [
         ":files",
+        "//.github/scripts:ci_log_command",
         "//packages/envoy/internal/cipher/secretstore/backends:all_files",
     ],
     deadline = 900,
@@ -104,7 +110,10 @@ harness_test(
 harness_test(
     name = "build_dispatch_build_test",
     src = "build-dispatch-build.test.sh",
-    data = [":files"],
+    data = [
+        ":files",
+        "//.github/scripts:ci_log_command",
+    ],
 )
 
 # Job test-arm64: dispatch-build-prepare.sh's ref check and release-base choice in fixture checkouts
@@ -112,14 +121,20 @@ harness_test(
 harness_test(
     name = "dispatch_build_prepare_test",
     src = "dispatch-build-prepare.test.sh",
-    data = [":files"],
+    data = [
+        ":files",
+        "//.github/scripts:ci_log_command",
+    ],
 )
 
 # Job test-x86_64: the verdict test for callout-check.sh (fakes natsprobe and curl; no stack).
 harness_test(
     name = "callout_check_test",
     src = "callout-check.test.sh",
-    data = [":files"],
+    data = [
+        ":files",
+        "//.github/scripts:ci_log_command",
+    ],
     deadline = 900,
     tags = ["x86_64"],
 )
@@ -132,6 +147,7 @@ harness_test(
     src = "card-questions.test.sh",
     data = [
         ":files",
+        "//.github/scripts:ci_log_command",
         "//scripts/e2e/lib:reads_envoy_scripts",
     ],
     deadline = 900,
@@ -143,7 +159,10 @@ harness_test(
 harness_test(
     name = "corpus_copy_test",
     src = "corpus-copy.test.sh",
-    data = [":files"],
+    data = [
+        ":files",
+        "//.github/scripts:ci_log_command",
+    ],
     deadline = 900,
     tags = ["x86_64"],
 )
@@ -155,7 +174,10 @@ harness_test(
 tool_harness_test(
     name = "daemon_release_gate_test",
     src = "daemon-release-gate.test.sh",
-    data = [":files"],
+    data = [
+        ":files",
+        "//.github/scripts:ci_log_command",
+    ],
     deadline = 900,
     parts = "--groups",
     shard_count = 2,
@@ -168,7 +190,10 @@ tool_harness_test(
 harness_test(
     name = "dev_airlock_test",
     src = "dev-airlock.test.sh",
-    data = [":files"],
+    data = [
+        ":files",
+        "//.github/scripts:ci_log_command",
+    ],
     deadline = 900,
     tags = ["x86_64"],
 )
@@ -178,7 +203,10 @@ harness_test(
 harness_test(
     name = "dev_broker_test",
     src = "dev-broker.test.sh",
-    data = [":files"],
+    data = [
+        ":files",
+        "//.github/scripts:ci_log_command",
+    ],
     deadline = 900,
     tags = ["x86_64"],
 )
@@ -191,6 +219,7 @@ harness_test(
     src = "dev-postgres.test.sh",
     data = [
         ":files",
+        "//.github/scripts:ci_log_command",
         "//bazel/postgres",
         "//bazel/postgres:bin_postgres",
     ],
@@ -206,6 +235,7 @@ harness_test(
     src = "dev-stack.test.sh",
     data = [
         ":files",
+        "//.github/scripts:ci_log_command",
         "//scripts/e2e/lib:reads_envoy_scripts",
     ],
     deadline = 900,
@@ -217,7 +247,10 @@ harness_test(
 harness_test(
     name = "dispatch_export_test",
     src = "dispatch-export.test.sh",
-    data = [":files"],
+    data = [
+        ":files",
+        "//.github/scripts:ci_log_command",
+    ],
     deadline = 900,
     tags = ["x86_64"],
 )
@@ -232,6 +265,7 @@ harness_test(
         "e2e-refill.sh",
         "lib/listener-rig.sh",
         "lib/nats-host.sh",
+        "//.github/scripts:ci_log_command",
     ],
     deadline = 900,
     tags = ["x86_64"],
@@ -245,6 +279,7 @@ harness_test(
     src = "judge-check.test.sh",
     data = [
         ":files",
+        "//.github/scripts:ci_log_command",
         "//packages/envoy/internal/cipher/policy:all_files",
     ],
     deadline = 900,
@@ -259,6 +294,7 @@ harness_test(
     src = "legacy-subjects-gate.test.sh",
     data = [
         ":files",
+        "//.github/scripts:ci_log_command",
         "//packages/envoy/infra/core:all_files",
     ],
     deadline = 900,
@@ -272,7 +308,10 @@ harness_test(
 harness_test(
     name = "legacy_subjects_purge_test",
     src = "legacy-subjects-purge.test.sh",
-    data = [":files"],
+    data = [
+        ":files",
+        "//.github/scripts:ci_log_command",
+    ],
     deadline = 900,
     tags = ["x86_64"],
 )
@@ -282,7 +321,10 @@ harness_test(
 harness_test(
     name = "listener_deploy_probe_test",
     src = "listener-deploy-probe.test.sh",
-    data = [":files"],
+    data = [
+        ":files",
+        "//.github/scripts:ci_log_command",
+    ],
     deadline = 900,
     tags = ["x86_64"],
 )
@@ -292,7 +334,10 @@ harness_test(
 harness_test(
     name = "project_secrets_check_test",
     src = "project-secrets-check.test.sh",
-    data = [":files"],
+    data = [
+        ":files",
+        "//.github/scripts:ci_log_command",
+    ],
     deadline = 900,
     tags = ["x86_64"],
 )
@@ -302,7 +347,10 @@ harness_test(
 harness_test(
     name = "proxy_chain_check_test",
     src = "proxy-chain-check.test.sh",
-    data = [":files"],
+    data = [
+        ":files",
+        "//.github/scripts:ci_log_command",
+    ],
     deadline = 900,
     tags = ["x86_64"],
 )
@@ -312,7 +360,10 @@ harness_test(
 harness_test(
     name = "restore_dispatch_dump_test",
     src = "restore-dispatch-dump.test.sh",
-    data = [":files"],
+    data = [
+        ":files",
+        "//.github/scripts:ci_log_command",
+    ],
     deadline = 900,
     tags = ["x86_64"],
 )
@@ -325,6 +376,7 @@ harness_test(
     src = "scrub-github-fixture.test.sh",
     data = [
         ":files",
+        "//.github/scripts:ci_log_command",
         "//packages/envoy/loadtest/cmd/webhook-corpus",
     ],
     env = {"WEBHOOK_CORPUS": "$(rootpath //packages/envoy/loadtest/cmd/webhook-corpus)"},
@@ -336,7 +388,10 @@ harness_test(
 harness_test(
     name = "store_live_check_test",
     src = "store-live-check.test.sh",
-    data = [":files"],
+    data = [
+        ":files",
+        "//.github/scripts:ci_log_command",
+    ],
     deadline = 900,
     tags = ["x86_64"],
 )
@@ -345,7 +400,10 @@ harness_test(
 harness_test(
     name = "telemetry_rig_test",
     src = "telemetry-rig.test.sh",
-    data = [":files"],
+    data = [
+        ":files",
+        "//.github/scripts:ci_log_command",
+    ],
 )
 
 # Job test-x86_64: the judge and argument test for clickhouse-identity-rig.sh (recorded publisher
@@ -353,7 +411,10 @@ harness_test(
 harness_test(
     name = "clickhouse_identity_rig_test",
     src = "clickhouse-identity-rig.test.sh",
-    data = [":files"],
+    data = [
+        ":files",
+        "//.github/scripts:ci_log_command",
+    ],
     deadline = 900,
     tags = ["x86_64"],
 )
@@ -407,6 +468,7 @@ harness_test(
     data = [
         ":files",
         ":forced_order_test_go_srcs",
+        "//.github/scripts:ci_log_command",
         "//:go_work",
         "//packages/envoy/internal/testnats:all_files",
     ],
@@ -448,6 +510,7 @@ with_tools_test(
         ":e2e_local_binaries",
         ":files_fixtures_github_any",
         "//:bazel_pins",
+        "//.github/scripts:ci_log_command",
         "//packages/envoy-client:srcs",
         "//scripts/e2e/lib:all_files",
     ],
@@ -490,6 +553,7 @@ harness_test(
         "lib/listener-rig.sh",
         "lib/nats-host.sh",
         ":e2e_refill_binaries",
+        "//.github/scripts:ci_log_command",
     ],
     deadline = 3600,
     shard_count = 2,
@@ -689,6 +753,7 @@ harness_test(
     data = [
         ":files",
         ":forced_order_go_srcs",
+        "//.github/scripts:ci_log_command",
         "//:go_work",
         "//packages/daemon/internal/testnats:all_files",
         "//packages/envoy/internal/testnats:all_files",
@@ -723,6 +788,7 @@ harness_test(
     data = [
         ":files",
         ":forced_order_intake_go_srcs",
+        "//.github/scripts:ci_log_command",
         "//:go_work",
         "//packages/daemon/internal/intake:all_files",
         "//packages/daemon/internal/testnats:all_files",
@@ -761,6 +827,7 @@ harness_test(
         ":files",
         ":forced_order_go_srcs",
         ":forced_order_linked_go_srcs",
+        "//.github/scripts:ci_log_command",
         "//:go_work",
         "//packages/envoy/cmd/listener:all_files",
         "//packages/envoy/consumernames:all_files",
@@ -803,6 +870,7 @@ harness_test(
     data = [
         ":files",
         ":forced_order_go_srcs",
+        "//.github/scripts:ci_log_command",
         "//:go_work",
         "//packages/envoy/consumernames:all_files",
         "//packages/envoy/internal/testnats:all_files",
@@ -865,6 +933,7 @@ harness_test(
     data = [
         ":callout_check_go_srcs",
         ":files",
+        "//.github/scripts:ci_log_command",
         "//:go_work",
         "//scripts/e2e/lib:all_files",
     ],
@@ -1032,7 +1101,10 @@ sh_binary(
             "builder",
             build,
         ],
-        data = [":dispatch_build_prepare"],
+        data = [
+            ":dispatch_build_prepare",
+            "//.github/scripts:ci_log_command",
+        ],
         deadline = 1800,
         env_inherit = inherit,
         tags = [

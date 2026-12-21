@@ -423,7 +423,10 @@ go_test_part(
         "-test.run",
         anchored(LEGION_BUILDS_CENSUS),
     ],
-    data = ["//packages/daemon:tree"],
+    data = [
+        "//.github/scripts:ci_log_command",
+        "//packages/daemon:tree",
+    ],
     tags = [],
     tools = ["source_tree"],
 )

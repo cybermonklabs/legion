@@ -95,6 +95,7 @@ def release_targets():
             "release-push.sh",
             "test-lib.sh",
             "workflow_conditions.py",
+            ":ci_log_command",
             "//:.github/ci-tools.yaml",
             "//:.github/private-names.toml",
             "//:.github/workflows/release.yaml",
@@ -141,6 +142,7 @@ def release_targets():
             "check-changelog-fragments.py",
             "edited-migrations-base.sh",
             "test-lib.sh",
+            ":ci_log_command",
         ],
         tools = ["pyyaml"],
     )
@@ -155,6 +157,7 @@ def release_targets():
             "shell_commands.py",
             "test-lib.sh",
             "workflow_conditions.py",
+            ":ci_log_command",
         ],
         tools = ["pyyaml"],
     )
@@ -173,6 +176,7 @@ def release_targets():
             "release-bump.sh",
             "release-push.sh",
             "test-lib.sh",
+            ":ci_log_command",
         ],
         tags = ["no-sandbox"],
         tools = ["pyyaml"],
@@ -189,6 +193,7 @@ def release_targets():
             "release-build-legion.sh",
             "release-push.sh",
             "test-lib.sh",
+            ":ci_log_command",
         ],
         tags = ["no-sandbox"],
     )
@@ -207,6 +212,7 @@ def release_targets():
         checkout = True,
         data = [
             "ci-tools.sh",
+            ":ci_log_command",
             "//:.github/changelog-packages",
             "//:.github/ci-tools.yaml",
             "//.github/actions/install-changie:all_files",
@@ -281,6 +287,7 @@ def release_targets():
         ],
         checkout = True,
         data = _RELEASE_PUSH + [
+            ":ci_log_command",
             ":go_release_notices_go_srcs",
             "//:.github/agent-secrets-client-targets.json",
             "//:.github/envoy-infra-targets.json",
@@ -314,6 +321,7 @@ def release_targets():
         src = "check-legion-release-paths.sh",
         checkout = True,
         data = _RELEASE_PUSH + [
+            ":ci_log_command",
             "//:.github/workflows/release.yaml",
             "//:go_work",
             "//packages/daemon:legion_go_srcs",

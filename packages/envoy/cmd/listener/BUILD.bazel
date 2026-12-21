@@ -744,7 +744,7 @@ go_test(
         "-test.skip",
         anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + EVENT_STORE),
     ],  # keep
-    data = _LISTENER_TEST_DATA,  # keep
+    data = _LISTENER_TEST_DATA + ["//.github/scripts:ci_log_command"],  # keep
     deadline = 1800,  # keep
     embed = [":listener_lib"],
     env = {"ENVOY_TEST_BINARIES": _ENVOY_TEST_BINARIES},  # keep
@@ -888,6 +888,7 @@ go_test_part(
         "-test.run",
         anchored(GROUPS[0]),
     ],
+    data = ["//.github/scripts:ci_log_command"],
     deadline = 1800,
     shared = True,
 )
@@ -900,6 +901,7 @@ go_test_part(
         "-test.run",
         anchored(GROUPS[1]),
     ],
+    data = ["//.github/scripts:ci_log_command"],
     deadline = 1800,
     shared = True,
 )
@@ -912,6 +914,7 @@ go_test_part(
         "-test.run",
         anchored(GROUPS[2]),
     ],
+    data = ["//.github/scripts:ci_log_command"],
     deadline = 1800,
     shared = True,
 )
@@ -924,6 +927,7 @@ go_test_part(
         "-test.run",
         anchored(GROUPS[3]),
     ],
+    data = ["//.github/scripts:ci_log_command"],
     deadline = 1800,
     shared = True,
 )
@@ -941,7 +945,10 @@ go_test_part(
         "-test.run",
         anchored(EVENT_STORE),
     ],
-    data = _LISTENER_TEST_DATA + ["//packages/envoy/internal/eventstoreimage"],
+    data = _LISTENER_TEST_DATA + [
+        "//.github/scripts:ci_log_command",
+        "//packages/envoy/internal/eventstoreimage",
+    ],
     deadline = 1800,
     env = {
         "ENVOY_TEST_BINARIES": _ENVOY_TEST_BINARIES,

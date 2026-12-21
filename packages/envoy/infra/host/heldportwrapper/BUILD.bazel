@@ -101,6 +101,7 @@ step_test(
     data = [
         "Dockerfile",
         "Dockerfile.dockerignore",
+        "//.github/scripts:ci_log_command",
         "//packages/envoy:smoke_image",
         "//packages/envoy:tree",
     ],

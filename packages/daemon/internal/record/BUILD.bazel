@@ -419,7 +419,10 @@ go_test_part(
         "-test.run",
         anchored(COPY_WRITERS),
     ],
-    data = ["//packages/daemon:tree"],
+    data = [
+        "//.github/scripts:ci_log_command",
+        "//packages/daemon:tree",
+    ],
     # The census reads files alone, and testpg.Main opens no database until a test clones one, so
     # it starts no Postgres.
     tags = [

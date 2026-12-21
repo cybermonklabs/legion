@@ -23,6 +23,7 @@ go_test(
     srcs = ["main_test.go"],
     data = [
         ":architecture-check",  # keep
+        "//.github/scripts:ci_log_command",
         "//packages/envoy/internal/dispatch/architecture/notes:files_testdata_all",  # keep
     ],
     deadline = 600,  # keep
@@ -62,6 +63,7 @@ harness_test(
         ":architecture-check",
         "//:dispatch_architecture",
         "//.github/actions/architecture-check:all_files",
+        "//.github/scripts:ci_log_command",
     ],
     tags = ["x86_64"],
 )

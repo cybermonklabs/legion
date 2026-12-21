@@ -1583,6 +1583,7 @@ go_test_part(
         ]),
     ],
     data = [
+        "//.github/scripts:ci_log_command",
         "//packages/contracts:testdata/approval-readers.json",
         "//packages/envoy:tree",
     ],

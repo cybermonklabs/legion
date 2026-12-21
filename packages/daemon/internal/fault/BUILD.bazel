@@ -50,6 +50,7 @@ go_test(
     # command reads the workspace and module files (//:go_work) and the trees of the modules the
     # daemon builds from.
     data = glob(["testdata/**"]) + [
+        "//.github/scripts:ci_log_command",
         "//:go_work",  # keep
         "//packages/daemon:tree",  # keep
         "//packages/envoy:tree",  # keep

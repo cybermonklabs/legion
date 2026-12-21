@@ -25,6 +25,7 @@ def github_targets():
             "gh-read.sh",
             "post-check-run.sh",
             "test-lib.sh",
+            ":ci_log_command",
         ],
         tags = [
             "exclusive",
@@ -40,6 +41,7 @@ def github_targets():
             "harness-pool.sh",
             "harness_line_times.py",
             "test-lib.sh",
+            ":ci_log_command",
         ],
     )
 
@@ -62,6 +64,7 @@ def github_targets():
             "ci-ok-browser-rows.sh",
             "gh-read.sh",
             "test-lib.sh",
+            ":ci_log_command",
         ],
     )
 
@@ -74,6 +77,7 @@ def github_targets():
             "ci-ok-untouched.sh",
             "gh-read.sh",
             "test-lib.sh",
+            ":ci_log_command",
         ],
     )
 
@@ -88,6 +92,7 @@ def github_targets():
             "post-check-run.sh",
             "quality-report-post.sh",
             "test-lib.sh",
+            ":ci_log_command",
         ],
     )
 
@@ -101,6 +106,7 @@ def github_targets():
             "post-check-run.sh",
             "test-lib.sh",
             "testdata/gh-read/check-run-post.stderr",
+            ":ci_log_command",
         ],
     )
 
@@ -118,6 +124,7 @@ def github_targets():
             "gh-read.sh",
             "merge-group-entries.sh",
             "test-lib.sh",
+            ":ci_log_command",
         ],
     )
 
@@ -129,6 +136,7 @@ def github_targets():
         data = [
             "merge-group-cancels.sh",
             "test-lib.sh",
+            ":ci_log_command",
             "//:.github/merge-group-cancels.cases.json",
         ],
     )
@@ -142,6 +150,7 @@ def github_targets():
         data = [
             "group-held.sh",
             "test-lib.sh",
+            ":ci_log_command",
             "//:github_workflows",
         ],
         tools = ["pyyaml"],
@@ -156,6 +165,7 @@ def github_targets():
             "gh-read.sh",
             "main-bypass-check.sh",
             "test-lib.sh",
+            ":ci_log_command",
             "//:.github/workflows/ci.yaml",
             "//:.github/workflows/main-bypass-check.yaml",
         ],
@@ -171,5 +181,6 @@ def github_targets():
             "cache-superseded.sh",
             "gh-read.sh",
             "test-lib.sh",
+            ":ci_log_command",
         ],
     )
