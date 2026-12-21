@@ -770,10 +770,10 @@ PINNED_IMAGE_GATES: list[tuple[str, str, str, str]] = [
         "worker_image_attest",
         "needs.worker_image.outputs.digest != ''",
         "the term reads the digest release.yaml's build-only call, worker_image, hands on; "
-        "the production build always publishes or keeps the pinned source's image and its "
-        "Record digest step fails on an empty digest. The attest-only call runs with that "
-        "digest and never builds again; the build-only call and CI's image target still "
-        "cover the image's inputs.",
+        "the production build publishes or keeps the pinned source's image and fails on an "
+        "empty digest. With a digest the attest-only call skips its build job; without one "
+        "it would repeat the build and default to publish true. The build-only call and CI's "
+        "image target cover the image's inputs.",
     ),
 ]
 gate_excusals: list[str] = []

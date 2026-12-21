@@ -1093,8 +1093,8 @@ latest_refused() {
   fi
   [[ ! -s "$root/latest.stderr" ]] ||
     fail "$case_name: unexpected stderr: $(<"$root/latest.stderr")"
-  [[ "$output" == *"$diagnostic"* ]] ||
-    fail "$case_name: missing '$diagnostic' on stdout"
+  [[ "${output#* }" == "$diagnostic" ]] ||
+    fail "$case_name: expected only '$diagnostic' on stdout"
   printf 'PASS: %s leaves the deployed tag unchanged and logs on stdout\n' "$case_name"
 }
 
@@ -1128,6 +1128,9 @@ if [[ "$output" == *"newer-image"* ]]; then
 fi
 printf 'PASS: %s\n' 'deployer did not consider the newer published commit'
 
+printf '%s\n' '{"annotations":{"org.opencontainers.image.revision":"off-main"}}' >"$manifests/latest"
+latest_refused 'revision outside the selected main history' 'latest image revision does not match any of the last 30 main commits'
+
 rm -f "$manifests/latest"
 latest_refused 'missing latest' 'could not read latest image'
 
@@ -1145,9 +1148,6 @@ latest_refused 'null revision' 'latest image has no readable revision annotation
 
 printf '%s\n' '{"annotations":{"org.opencontainers.image.revision":123}}' >"$manifests/latest"
 latest_refused 'non-string revision' 'could not read latest image'
-
-printf '%s\n' '{"annotations":{"org.opencontainers.image.revision":"off-main"}}' >"$manifests/latest"
-latest_refused 'revision outside the selected main history' 'no published image among the last 30 main commits'
 
 # Restore defaults.
 export AUTODEPLOY_TEST_MANIFESTS="$default_manifests"

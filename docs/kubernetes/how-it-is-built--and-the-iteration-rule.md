@@ -9,6 +9,7 @@ It runs in two ways:
 
 1. `release.yaml` builds the worker image only after verifying its main source, linking the plugin pair `legion_build` decides.
    When the build returns a digest, `release.yaml` calls the workflow again after `publish` to attest without building.
+
 2. `gh workflow run worker-image.yaml --ref <ref>` builds that ref's head, pushes its `sha-` tag
    and attests it when no tag exists, or keeps the image an existing tag names and attests nothing, including on `main`.
 
