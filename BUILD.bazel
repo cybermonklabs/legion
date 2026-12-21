@@ -881,6 +881,7 @@ filegroup(
         "//packages/envoy/internal/buildversion:all_files",
         "//packages/envoy/internal/bus:all_files",
         "//packages/envoy/internal/bus/bustest:all_files",
+        "//packages/envoy/internal/bus/holdsseedallocs:all_files",
         "//packages/envoy/internal/bus/kvrecords:all_files",
         "//packages/envoy/internal/bus/signedrecord:all_files",
         "//packages/envoy/internal/census:all_files",
