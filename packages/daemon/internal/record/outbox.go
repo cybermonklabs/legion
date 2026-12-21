@@ -697,7 +697,8 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 // refuseLink).
 //
 // `close-unmerged-task-head` tells the architect why a task's open pull request holds the close:
-// its exact head lacks proof on the default branch, or Legion could not confirm its close.
+// its exact head lacks proof on the default branch, or Legion could not confirm its close
+// (workflow's tellUnmergedTaskHeads).
 // Only one notice is queued for each issue, generation, task, repository, number and head.
 var validNoticeKinds = []NoticeKind{
 	"phase-finished", "worker-died", "worker-stalled", "worker-silent", WorkerBackgroundStalledNotice, "held",
