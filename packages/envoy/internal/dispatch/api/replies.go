@@ -33,12 +33,10 @@ import (
 // user_threads (migration 0095) keeps one row per person per thread, maintained by the triggers
 // 0095-0097 install, so the Reply reads touch only the person's own rows, each state through its
 // own partial index: user_threads_unread_covering for Unread, user_threads_inbox for Inbox,
-// and user_threads_dismissed_covering for Dismissed. An Agent row is a person's one-off message to an
-// agent session:
-// BTW, a broadcast's copy, or a Send or Aside the session did not take as a turn of its live
-// conversation - holding a reply from that session; its dismissal is a row of
-// user_agent_thread_dismissed (20261105093505), since an Agent row has no user_threads row to
-// carry one.
+// and user_threads_dismissed_covering for Dismissed. An Agent row is a person's direct message
+// to an agent session holding a reply from that session, excluding commands taken as turns.
+// Its dismissal is a row of user_agent_thread_dismissed (20261105093505), since an Agent row has
+// no user_threads row.
 //
 // Marking a thread read changes its unread state, not its Inbox membership, and so does the
 // person's own reply in it. Dismissing it removes it from the Inbox, whether the person presses
