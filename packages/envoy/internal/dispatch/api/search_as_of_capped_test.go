@@ -26,11 +26,13 @@ import (
 // A search at a past time whose exact statement runs past its bound answers the capped read's hits,
 // read in a transaction of its own begun after the exact one ended, with a total marked as a lower
 // bound, never 503 SEARCH_TIMEOUT (runKeywordSearch, runCappedAtACut). The test holds
-// search_text_versions, which both statements read, under an exact bound of 1 s, by keywords alone
-// and by words alone (documents and comments, whose statement inlines q): the exact statement waits
-// in its transaction until its bound ends it; the capped read then waits in a transaction whose
-// start is at least that bound after the exact one's; released, the search answers 200 with the
-// issue's comment, and the issue by keywords alone, counted as hits of the capped read and marked.
+// search_text_versions, which both statements read, under an exact bound of 1 s, by keywords alone,
+// by words alone (documents and comments, whose statement inlines q), and by issues, comments and
+// documents each alone, whose page statement reads the windows' matches of the kinds it ranks and
+// no other: the exact statement waits in its transaction until its bound ends it; the capped read
+// then waits in a transaction whose start is at least that bound after the exact one's; released,
+// the search answers 200 with each hit of the kinds it ranks, the issue, its comment and its spec,
+// counted as hits of the capped read and marked.
 func TestAPastTimeSearchWhoseExactStatementRunsOutAnswersTheCappedReadMarked(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "CAPAT", "Orrery calibration", "The orrery's gears and the orrery's case.")
@@ -38,13 +40,17 @@ func TestAPastTimeSearchWhoseExactStatementRunsOutAnswersTheCappedReadMarked(t *
 	cut := w.cut(t)
 	w.fill(t, cut)
 	w.served.searchExactRead = time.Second
+	hits := map[string]string{"issue": w.issue, "comment": comment, "document": w.spec}
 	for _, row := range []struct {
-		name      string
-		query     url.Values
-		wantIssue bool
+		name  string
+		query url.Values
+		want  []string
 	}{
-		{"keywords alone", url.Values{"q": {"orrery"}, "project": {"CAPAT"}, "keywords_only": {"true"}}, true},
-		{"words alone", url.Values{"q": {"orrery"}, "project": {"CAPAT"}, "kind": {"comment", "document"}}, false},
+		{"keywords alone", url.Values{"q": {"orrery"}, "project": {"CAPAT"}, "keywords_only": {"true"}}, []string{"issue", "comment"}},
+		{"words alone", url.Values{"q": {"orrery"}, "project": {"CAPAT"}, "kind": {"comment", "document"}}, []string{"comment"}},
+		{"issues alone", url.Values{"q": {"orrery"}, "project": {"CAPAT"}, "keywords_only": {"true"}, "kind": {"issue"}}, []string{"issue"}},
+		{"comments alone", url.Values{"q": {"orrery"}, "project": {"CAPAT"}, "kind": {"comment"}}, []string{"comment"}},
+		{"documents alone", url.Values{"q": {"orrery"}, "project": {"CAPAT"}, "kind": {"document"}}, []string{"document"}},
 	} {
 		release := holdLock(t, w.database, "lock table search_text_versions in access exclusive mode")
 		var began time.Time
@@ -62,9 +68,10 @@ func TestAPastTimeSearchWhoseExactStatementRunsOutAnswersTheCappedReadMarked(t *
 			t.Fatalf("%s: the search whose exact statement ran out answered %d %s, want 200 with the capped read's hits", row.name, response.Code, response.Body.String())
 		}
 		answer := decodeBody[displaymodel.SearchResponse](t, response)
-		if !answer.TotalCapped || answer.Total < len(answer.Results) || !answerHas(answer, "comment", comment) || answerHas(answer, "issue", w.issue) != row.wantIssue {
-			t.Errorf("%s: the search whose exact statement ran out answered %+v, want the comment %s (and the issue %s: %t) counted as a lower bound, marked",
-				row.name, answer, comment, w.issue, row.wantIssue)
+		missing := slices.DeleteFunc(slices.Clone(row.want), func(kind string) bool { return answerHas(answer, kind, hits[kind]) })
+		if !answer.TotalCapped || answer.Total < len(answer.Results) || len(missing) > 0 || answerHas(answer, "issue", w.issue) != slices.Contains(row.want, "issue") {
+			t.Errorf("%s: the search whose exact statement ran out answered %+v, want the hits of %q among %v and the issue %s only if wanted, counted as a lower bound, marked; missing %q",
+				row.name, answer, row.want, hits, w.issue, missing)
 		}
 		t.Logf("%s: the exact statement's transaction began at %s, the capped read's at %s, %s later", row.name, exact, capped, capped.Sub(exact))
 	}
