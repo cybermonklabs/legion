@@ -282,7 +282,7 @@ func TestATitleOutsideTheSlugRuleIsNeverServed(t *testing.T) {
 	for _, title := range []string{"Cipher-Deel-Api-Key", "cipher-Deel-Api-Key", "cipher-deel-api-key "} {
 		fake.Hold(onepassword.Item{Title: title, Credential: "v", Cipher: owned()})
 	}
-	loader := policy.Loader{Store: onepassword.New(fake, testVault, onepassword.Unlimited, nil), Prefix: testPrefix}
+	loader := policy.Loader{Store: onepassword.New(fake, testVault, onepassword.Unlimited, nil), Configuration: policy.Configuration{Prefix: testPrefix}}
 	ctx := context.Background()
 	set, err := loader.Load(ctx)
 	if err != nil {
@@ -341,7 +341,7 @@ func TestTheSourcesAreTheFormAGrantStores(t *testing.T) {
 	form := regexp.MustCompile(`^(mint:[a-z-]+:)?onepassword:[a-z0-9]{26}/[a-z0-9]{26}$`)
 	ctx := context.Background()
 	store := onepassword.New(fake, testVault, onepassword.Unlimited, nil)
-	loader := policy.Loader{Store: store, Prefix: testPrefix}
+	loader := policy.Loader{Store: store, Configuration: policy.Configuration{Prefix: testPrefix}}
 	listings, err := store.List(ctx, testPrefix, secretstore.ReadOptions{})
 	if err != nil {
 		t.Fatalf("List: %v", err)

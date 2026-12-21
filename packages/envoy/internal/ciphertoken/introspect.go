@@ -69,6 +69,7 @@ const (
 	// ProjectScopeConsented is a Dispatch sign-in token, whose scope words were approved for the
 	// token's person and which older verifiers refuse as an unknown project scope.
 	ProjectScopeConsented = oauthwire.ProjectScopeConsented
+	ProjectScopeDelegated = oauthwire.ProjectScopeDelegated
 )
 
 // ScopeRead is the one OAuth scope every read-only token holds, in the answer's space-separated
@@ -102,7 +103,8 @@ const ScopeApprove = oauthwire.ScopeApprove
 // included, is no session's credential (shapeOf).
 const ScopeLegionStatus = oauthwire.ScopeLegionStatus
 
-// ScopeIssueCreate is the OAuth scope the broker grants a marked project controller's own token,
+// ScopeIssueCreate is the OAuth scope the broker grants the token of the one pod
+// BROKER_EXCHANGE_ISSUE_CREATE_PODS names for its account, such as a project's controller pod,
 // in the answer's space-separated Scope: the broker's own wire name, carried here for the reason
 // ScopeRead is. callerOf reads it into Caller.IssueCreate for non-consented tokens (a Dispatch
 // sign-in's consented token carries its scopes in Caller.Consented). A named answer that names no
@@ -196,6 +198,9 @@ func callerOf(answer Introspection, shape tokenShape, run *oauthwire.Run, cut ti
 		CI:           run,
 		Cut:          cut,
 		Held:         answer.Held,
+	}
+	if shape == shapeDelegated {
+		caller.Delegated, caller.ActingSession = true, answer.Act.Subject
 	}
 	if answer.NotHeldUntil > 0 {
 		caller.NotHeldUntil = time.Unix(answer.NotHeldUntil, 0).UTC()
