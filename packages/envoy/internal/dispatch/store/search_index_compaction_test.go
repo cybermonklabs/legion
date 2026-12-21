@@ -10,8 +10,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // searchBM25Compaction reads each bm25 index of search_items by name with the compaction option its
@@ -303,7 +301,7 @@ func TestASecondProcessesStepFindsTheKeyHeldAndCompactsNothing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the second process's store: %v", err)
 	}
-	testcleanup.Add(t, func() { other.Pool.Close() })
+	t.Cleanup(func() { other.Pool.Close() })
 	spillSearchItems(t, ctx, s, 0, 9)
 	spillSearchItems(t, ctx, s, 9, 9)
 	var held error

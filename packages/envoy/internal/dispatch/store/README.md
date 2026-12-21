@@ -481,6 +481,7 @@ A pass holds `ROW EXCLUSIVE` on its index and the index's private maintenance lo
 Each step logs `dispatch: compacted a search index` with the index, its time and the level 0 count after it, and each pass `dispatch: search index compaction pass` with the largest level 0 before and after it, at DEBUG for a poll that found nothing owed.
 pg_textsearch's `background` mode would also move the pass out of the writer, but it needs `pg_durable` preloaded and installed in the database, which Cloud SQL does not offer.
 A level 0 that nothing compacts costs each search one more segment to read for each spill and never refuses a write: pg_textsearch 1.5.1 bounds level 0 at 65,535 segments.
+An index that a process of the release before this one builds during a roll, from its statement without the option, is built `inline`, and the builder of this release leaves a valid index as it is: its writers then compact inline as before, and the compactor compacts it too.
 After a rollback to a release without the compactor, run the migration's `.down.sql`, which puts the indexes back on `inline`; its header says why and how.
 
 ## Retired indexes
