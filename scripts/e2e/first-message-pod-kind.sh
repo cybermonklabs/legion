@@ -49,6 +49,9 @@ cleanup() {
   kind_broker_logs "$evidence/fake-broker.log"
   kind_sandbox_teardown "$status" "$evidence" || status=1
   if docker inspect "$pg" >/dev/null 2>&1; then
+    if [ "$status" -ne 0 ]; then
+      docker logs "$pg" >"$evidence/postgres.log" 2>&1 || echo "could not read PostgreSQL logs" >&2
+    fi
     docker rm -f "$pg" >/dev/null || status=1
   fi
   # The kind volume and Go module cache contain root-owned or read-only entries.
@@ -73,12 +76,14 @@ kind_broker_start "$root" "$work" "$image"
 docker run -d --init --name "$pg" --network kind -e POSTGRES_PASSWORD=pw \
   ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037 \
   postgres -c max_connections=400 >/dev/null
+# The entrypoint starts a socket-only server for initialization before the TCP server.
 for _ in {1..90}; do
-  if docker exec "$pg" pg_isready -U postgres >/dev/null 2>&1; then break; fi
+  if docker exec "$pg" pg_isready -h 127.0.0.1 -p 5432 -U postgres -d postgres >/dev/null 2>&1; then break; fi
   sleep 1
 done
-docker exec "$pg" pg_isready -U postgres >/dev/null
-pg_max=$(docker exec "$pg" psql -XAtq -v ON_ERROR_STOP=1 -U postgres -d postgres -c 'SHOW max_connections')
+docker exec "$pg" pg_isready -h 127.0.0.1 -p 5432 -U postgres -d postgres ||
+  fail "PostgreSQL did not accept TCP connections"
+pg_max=$(docker exec -e PGPASSWORD=pw "$pg" psql -XAtq -v ON_ERROR_STOP=1 -h 127.0.0.1 -U postgres -d postgres -c 'SHOW max_connections')
 [ "$pg_max" = 400 ] || { echo "PostgreSQL max_connections is $pg_max, want 400" >&2; exit 1; }
 printf 'POSTGRES-MAX-CONNECTIONS %s\n' "$pg_max"
 host=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$pg")
