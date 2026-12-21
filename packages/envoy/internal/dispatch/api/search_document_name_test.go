@@ -40,8 +40,9 @@ func TestADocumentIsFoundByItsOwnName(t *testing.T) {
 			"world-class-search.md": decision,
 			`"ports.md" twin`:       ports,
 		} {
-			if body := search(q, mode); !slices.Contains(searchResultIDs(body), id) || body.Query.Broadened {
-				t.Errorf("keywords_only=%s: q=%s answers %v, broadened %t; want %s, met as written", mode, q, searchResultIDs(body), body.Query.Broadened, id)
+			want := "document/" + id
+			if body := search(q, mode); !slices.Contains(searchResultIDs(body), want) || body.Query.Broadened {
+				t.Errorf("keywords_only=%s: q=%s answers %v, broadened %t; want %s, met as written", mode, q, searchResultIDs(body), body.Query.Broadened, want)
 			}
 		}
 		if body := search("world-class-search-two.md", mode); len(body.Results) != 0 {

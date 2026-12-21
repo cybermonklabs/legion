@@ -71,8 +71,9 @@ func TestAPartOfADottedIdentifierIsFoundByItsWords(t *testing.T) {
 			{`"slub-flushwq-fallible.1"`, "issue", f.record},
 			{`"49755476314"`, "comment", f.run},
 		} {
-			if body := f.search(t, row.q, row.kind, mode); !slices.Contains(searchResultIDs(body), row.id) || body.Query.Broadened {
-				t.Errorf("keywords_only=%s: q=%q kind=%s answers %v, broadened %t; want %s, met as the phrase", mode, row.q, row.kind, searchResultIDs(body), body.Query.Broadened, row.id)
+			want := row.kind + "/" + row.id
+			if body := f.search(t, row.q, row.kind, mode); !slices.Contains(searchResultIDs(body), want) || body.Query.Broadened {
+				t.Errorf("keywords_only=%s: q=%q answers %v, broadened %t; want %s, met as the phrase", mode, row.q, searchResultIDs(body), body.Query.Broadened, want)
 			}
 		}
 		for _, row := range []struct{ q, kind string }{
@@ -101,8 +102,9 @@ func TestADottedIdentifierAndAURLStillMatchWhole(t *testing.T) {
 			{"DS-wq-queue.slub", "issue", f.record},
 			{`"` + dottedWordsRunURL + `"`, "comment", f.run},
 		} {
-			if body := f.search(t, row.q, row.kind, mode); !slices.Contains(searchResultIDs(body), row.id) {
-				t.Errorf("keywords_only=%s: q=%q kind=%s answers %v; want %s", mode, row.q, row.kind, searchResultIDs(body), row.id)
+			want := row.kind + "/" + row.id
+			if body := f.search(t, row.q, row.kind, mode); !slices.Contains(searchResultIDs(body), want) {
+				t.Errorf("keywords_only=%s: q=%q answers %v; want %s", mode, row.q, searchResultIDs(body), want)
 			}
 		}
 	}
