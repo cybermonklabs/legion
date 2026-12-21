@@ -497,12 +497,13 @@ func (w *openStepWalk) quietUntil(name string, since time.Time, quiet time.Durat
 }
 
 // watch runs check for liveSettle: what a point must not see can land after the read that would
-// otherwise end it.
+// otherwise end it. check fails the point itself, so the condition never holds: Holds asks it at
+// each poll until liveSettle has passed, and once more after.
 func (w *openStepWalk) watch(check func()) {
-	for end := time.Now().Add(liveSettle); time.Now().Before(end); time.Sleep(200 * time.Millisecond) {
+	testwait.Holds(liveSettle, 200*time.Millisecond, func() bool {
 		check()
-	}
-	check()
+		return false
+	})
 }
 
 // stopsAndStarts is each call of methods the runtime recorded, after the first mark, of a claim of
