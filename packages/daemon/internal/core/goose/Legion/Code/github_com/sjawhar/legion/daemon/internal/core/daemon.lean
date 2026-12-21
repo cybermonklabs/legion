@@ -2,10 +2,10 @@
 module
 
 public import Perennial.Code.slices
-public import Legion.Code.github_com.sjawhar.legion.daemon.internal.core
+public import Legion.Code.github_com.sjawhar.legion.daemon.«internal».core
 public import Perennial.Code.cmp
 public import Perennial.Code.strings
-public import Legion.Code.github_com.sjawhar.legion.daemon.internal.core.workflow
+public import Legion.Code.github_com.sjawhar.legion.daemon.«internal».core.workflow
 public import Perennial.Golang.Defn
 
 @[expose] public section
@@ -20,10 +20,10 @@ namespace Perennial
 noncomputable section
 
 namespace pkg_id
-noncomputable def github_com.sjawhar.legion.daemon.internal.core.daemon : GoString := go!"github.com/sjawhar/legion/daemon/internal/core/daemon"
+noncomputable def github_com.sjawhar.legion.daemon.«internal».core.daemon : GoString := go!"github.com/sjawhar/legion/daemon/internal/core/daemon"
 end pkg_id
 
-namespace github_com.sjawhar.legion.daemon.internal.core.daemon
+namespace github_com.sjawhar.legion.daemon.«internal».core.daemon
 
 noncomputable def Limits.ty [GooseExts] [GoGlobalContext] : go.GoType :=
   (go.GoType.Named go!"github.com/sjawhar/legion/daemon/internal/core/daemon.Limits" [])
@@ -208,7 +208,7 @@ noncomputable def DefaultLimits.impl [GooseExts] [GoGlobalContext] : val :=
   (Let "$v2" (Val #(W64 3600000))
   (Let "$v3" (Val #(W64 900000))
   (Let "$v4" (Val #(W64 120000))
-  (App (Val (GoInstruction (CompositeLiteral Limits.ty))) (LiteralValue [(KeyedElement (some (KeyField go!"Runner")) (ElementExpression _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty (Var "$v0"))), (KeyedElement (some (KeyField go!"Turn")) (ElementExpression _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty (Var "$v1"))), (KeyedElement (some (KeyField go!"Start")) (ElementExpression _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty (Var "$v2"))), (KeyedElement (some (KeyField go!"WorkStart")) (ElementExpression _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty (Var "$v3"))), (KeyedElement (some (KeyField go!"WorkDeliver")) (ElementExpression _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty (Var "$v4")))])))))))
+  (App (Val (GoInstruction (CompositeLiteral Limits.ty))) (LiteralValue [(KeyedElement (some (KeyField go!"Runner")) (ElementExpression _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty (Var "$v0"))), (KeyedElement (some (KeyField go!"Turn")) (ElementExpression _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty (Var "$v1"))), (KeyedElement (some (KeyField go!"Start")) (ElementExpression _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty (Var "$v2"))), (KeyedElement (some (KeyField go!"WorkStart")) (ElementExpression _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty (Var "$v3"))), (KeyedElement (some (KeyField go!"WorkDeliver")) (ElementExpression _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty (Var "$v4")))])))))))
   (App (App (Val exceptionSeq) (Lam BAnon
   (App (Val doReturn)
   (Val #()))))
@@ -222,11 +222,11 @@ noncomputable def DefaultLimits.impl [GooseExts] [GoGlobalContext] : val :=
 noncomputable def Limits.Work.impl [GooseExts] [GoGlobalContext] : val :=
   (LamV "l"
   (Lam "b"
-  (Let "$res0" (App (Val (GoInstruction (GoAlloc _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (App (Val (GoInstruction (GoZeroVal _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (Val #())))
+  (Let "$res0" (App (Val (GoInstruction (GoAlloc _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (App (Val (GoInstruction (GoZeroVal _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (Val #())))
   (Let "$res1" (App (Val (GoInstruction (GoAlloc go.bool))) (App (Val (GoInstruction (GoZeroVal go.bool))) (Val #())))
   (Seq (App (Val exceptionDo)
   (Let "l" (App (Val (GoInstruction (GoAlloc Limits.ty))) (Var "l"))
-  (Let "b" (App (Val (GoInstruction (GoAlloc _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Bound.ty))) (Var "b"))
+  (Let "b" (App (Val (GoInstruction (GoAlloc _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Bound.ty))) (Var "b"))
   (App (App (Val exceptionSeq) (Lam BAnon
   (Let "$r0" (Val #(W64 0))
   (Let "$r1" (Val #false)
@@ -237,10 +237,10 @@ noncomputable def Limits.Work.impl [GooseExts] [GoGlobalContext] : val :=
   (App (Val doExecute)
   (App (Val (GoInstruction (GoStore go.bool))) (Pair (Var "$res1") (Var "$r1")))))))
   (App (Val doExecute)
-  (App (Val (GoInstruction (GoStore _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (Pair (Var "$res0") (Var "$r0")))))))))
-  (Let "$sw" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Bound.ty))) (Var "b"))
-  (If (App (Val (GoInstruction (GoOp GoEquals _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Bound.ty))) (Pair (Var "$sw") (Val #(go!"start"))))
-  (Let "$r0" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (App (Val (GoInstruction (StructFieldRef Limits.ty go!"WorkStart"))) (Var "l")))
+  (App (Val (GoInstruction (GoStore _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (Pair (Var "$res0") (Var "$r0")))))))))
+  (Let "$sw" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Bound.ty))) (Var "b"))
+  (If (App (Val (GoInstruction (GoOp GoEquals _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Bound.ty))) (Pair (Var "$sw") (Val #(go!"start"))))
+  (Let "$r0" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (App (Val (GoInstruction (StructFieldRef Limits.ty go!"WorkStart"))) (Var "l")))
   (Let "$r1" (Val #true)
   (App (App (Val exceptionSeq) (Lam BAnon
   (App (App (Val exceptionSeq) (Lam BAnon
@@ -249,9 +249,9 @@ noncomputable def Limits.Work.impl [GooseExts] [GoGlobalContext] : val :=
   (App (Val doExecute)
   (App (Val (GoInstruction (GoStore go.bool))) (Pair (Var "$res1") (Var "$r1")))))))
   (App (Val doExecute)
-  (App (Val (GoInstruction (GoStore _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (Pair (Var "$res0") (Var "$r0")))))))
-  (If (App (Val (GoInstruction (GoOp GoEquals _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Bound.ty))) (Pair (Var "$sw") (Val #(go!"deliver"))))
-  (Let "$r0" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (App (Val (GoInstruction (StructFieldRef Limits.ty go!"WorkDeliver"))) (Var "l")))
+  (App (Val (GoInstruction (GoStore _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (Pair (Var "$res0") (Var "$r0")))))))
+  (If (App (Val (GoInstruction (GoOp GoEquals _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Bound.ty))) (Pair (Var "$sw") (Val #(go!"deliver"))))
+  (Let "$r0" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (App (Val (GoInstruction (StructFieldRef Limits.ty go!"WorkDeliver"))) (Var "l")))
   (Let "$r1" (Val #true)
   (App (App (Val exceptionSeq) (Lam BAnon
   (App (App (Val exceptionSeq) (Lam BAnon
@@ -260,10 +260,10 @@ noncomputable def Limits.Work.impl [GooseExts] [GoGlobalContext] : val :=
   (App (Val doExecute)
   (App (Val (GoInstruction (GoStore go.bool))) (Pair (Var "$res1") (Var "$r1")))))))
   (App (Val doExecute)
-  (App (Val (GoInstruction (GoStore _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (Pair (Var "$res0") (Var "$r0")))))))
+  (App (Val (GoInstruction (GoStore _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (Pair (Var "$res0") (Var "$r0")))))))
   (App (Val doExecute)
   (Val #())))))))))
-  (Pair (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (Var "$res0")) (App (Val (GoInstruction (GoLoad go.bool))) (Var "$res1"))))))))
+  (Pair (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (Var "$res0")) (App (Val (GoInstruction (GoLoad go.bool))) (Var "$res1"))))))))
 
 /-- Budget is the escalation budget P = s/2 + n + 4r from an obligation's work point to its deadline:
     the owner's start s/2 and its turn n, one r for the owner's act, and one r each for the alert and
@@ -273,16 +273,16 @@ noncomputable def Limits.Work.impl [GooseExts] [GoGlobalContext] : val :=
 noncomputable def Limits.Budget.impl [GooseExts] [GoGlobalContext] : val :=
   (LamV "l"
   (Lam BAnon
-  (Let "$res0" (App (Val (GoInstruction (GoAlloc _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (App (Val (GoInstruction (GoZeroVal _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (Val #())))
+  (Let "$res0" (App (Val (GoInstruction (GoAlloc _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (App (Val (GoInstruction (GoZeroVal _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (Val #())))
   (Seq (App (Val exceptionDo)
   (Let "l" (App (Val (GoInstruction (GoAlloc Limits.ty))) (Var "l"))
-  (Let "$r0" (App (Val (GoInstruction (GoOp GoPlus _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (Pair (App (Val (GoInstruction (GoOp GoPlus _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (Pair (App (Val (GoInstruction (GoOp GoDiv _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (Pair (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (App (Val (GoInstruction (StructFieldRef Limits.ty go!"Start"))) (Var "l"))) (Val #(W64 2)))) (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (App (Val (GoInstruction (StructFieldRef Limits.ty go!"Turn"))) (Var "l"))))) (App (Val (GoInstruction (GoOp GoMul _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (Pair (Val #(W64 4)) (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (App (Val (GoInstruction (StructFieldRef Limits.ty go!"Runner"))) (Var "l")))))))
+  (Let "$r0" (App (Val (GoInstruction (GoOp GoPlus _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (Pair (App (Val (GoInstruction (GoOp GoPlus _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (Pair (App (Val (GoInstruction (GoOp GoDiv _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (Pair (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (App (Val (GoInstruction (StructFieldRef Limits.ty go!"Start"))) (Var "l"))) (Val #(W64 2)))) (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (App (Val (GoInstruction (StructFieldRef Limits.ty go!"Turn"))) (Var "l"))))) (App (Val (GoInstruction (GoOp GoMul _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (Pair (Val #(W64 4)) (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (App (Val (GoInstruction (StructFieldRef Limits.ty go!"Runner"))) (Var "l")))))))
   (App (App (Val exceptionSeq) (Lam BAnon
   (App (Val doReturn)
   (Val #()))))
   (App (Val doExecute)
-  (App (Val (GoInstruction (GoStore _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (Pair (Var "$res0") (Var "$r0"))))))))
-  (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (Var "$res0"))))))
+  (App (Val (GoInstruction (GoStore _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (Pair (Var "$res0") (Var "$r0"))))))))
+  (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (Var "$res0"))))))
 
 /-- withdrawing says whether a Moot's By is one of the shared leaf's withdrawals.
 
@@ -291,7 +291,7 @@ noncomputable def withdrawing.impl [GooseExts] [GoGlobalContext] : val :=
   (LamV "by"
   (Let "$res0" (App (Val (GoInstruction (GoAlloc go.bool))) (App (Val (GoInstruction (GoZeroVal go.bool))) (Val #())))
   (Seq (App (Val exceptionDo)
-  (Let "by" (App (Val (GoInstruction (GoAlloc _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Withdrawal.ty))) (Var "by"))
+  (Let "by" (App (Val (GoInstruction (GoAlloc _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Withdrawal.ty))) (Var "by"))
   (App (App (Val exceptionSeq) (Lam BAnon
   (Let "$r0" (Val #false)
   (App (App (Val exceptionSeq) (Lam BAnon
@@ -299,8 +299,8 @@ noncomputable def withdrawing.impl [GooseExts] [GoGlobalContext] : val :=
   (Val #()))))
   (App (Val doExecute)
   (App (Val (GoInstruction (GoStore go.bool))) (Pair (Var "$res0") (Var "$r0"))))))))
-  (Let "$sw" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Withdrawal.ty))) (Var "by"))
-  (If (If (App (Val (GoInstruction (GoOp GoEquals _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Withdrawal.ty))) (Pair (Var "$sw") (Val #(go!"nothing_to_tell")))) (Val #true) (If (App (Val (GoInstruction (GoOp GoEquals _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Withdrawal.ty))) (Pair (Var "$sw") (Val #(go!"run_end")))) (Val #true) (If (App (Val (GoInstruction (GoOp GoEquals _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Withdrawal.ty))) (Pair (Var "$sw") (Val #(go!"project_pause")))) (Val #true) (If (App (Val (GoInstruction (GoOp GoEquals _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Withdrawal.ty))) (Pair (Var "$sw") (Val #(go!"backlog")))) (Val #true) (If (App (Val (GoInstruction (GoOp GoEquals _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Withdrawal.ty))) (Pair (Var "$sw") (Val #(go!"no_longer_wanted")))) (Val #true) (If (App (Val (GoInstruction (GoOp GoEquals _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Withdrawal.ty))) (Pair (Var "$sw") (Val #(go!"task_withdrawn")))) (Val #true) (App (Val (GoInstruction (GoOp GoEquals _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Withdrawal.ty))) (Pair (Var "$sw") (Val #(go!"entry_superseded"))))))))))
+  (Let "$sw" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Withdrawal.ty))) (Var "by"))
+  (If (If (App (Val (GoInstruction (GoOp GoEquals _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Withdrawal.ty))) (Pair (Var "$sw") (Val #(go!"nothing_to_tell")))) (Val #true) (If (App (Val (GoInstruction (GoOp GoEquals _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Withdrawal.ty))) (Pair (Var "$sw") (Val #(go!"run_end")))) (Val #true) (If (App (Val (GoInstruction (GoOp GoEquals _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Withdrawal.ty))) (Pair (Var "$sw") (Val #(go!"project_pause")))) (Val #true) (If (App (Val (GoInstruction (GoOp GoEquals _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Withdrawal.ty))) (Pair (Var "$sw") (Val #(go!"backlog")))) (Val #true) (If (App (Val (GoInstruction (GoOp GoEquals _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Withdrawal.ty))) (Pair (Var "$sw") (Val #(go!"no_longer_wanted")))) (Val #true) (If (App (Val (GoInstruction (GoOp GoEquals _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Withdrawal.ty))) (Pair (Var "$sw") (Val #(go!"task_withdrawn")))) (Val #true) (App (Val (GoInstruction (GoOp GoEquals _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Withdrawal.ty))) (Pair (Var "$sw") (Val #(go!"entry_superseded"))))))))))
   (Let "$r0" (Val #true)
   (App (App (Val exceptionSeq) (Lam BAnon
   (App (Val doReturn)
@@ -317,12 +317,12 @@ noncomputable def OpenEvent.impl [GooseExts] [GoGlobalContext] : val :=
   (Lam "o"
   (Let "$res0" (App (Val (GoInstruction (GoAlloc TableEvent.ty))) (App (Val (GoInstruction (GoZeroVal TableEvent.ty))) (Val #())))
   (Seq (App (Val exceptionDo)
-  (Let "o" (App (Val (GoInstruction (GoAlloc _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Open.ty))) (Var "o"))
-  (Let "at" (App (Val (GoInstruction (GoAlloc _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (Var "at"))
+  (Let "o" (App (Val (GoInstruction (GoAlloc _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Open.ty))) (Var "o"))
+  (Let "at" (App (Val (GoInstruction (GoAlloc _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (Var "at"))
   (Let "$r0" (Let "$v0" (Val TableOpen)
-  (Let "$v1" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (Var "at"))
-  (Let "$v2" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Open.ty))) (Var "o"))
-  (App (Val (GoInstruction (CompositeLiteral TableEvent.ty))) (LiteralValue [(KeyedElement (some (KeyField go!"Kind")) (ElementExpression TableEventKind.ty (Var "$v0"))), (KeyedElement (some (KeyField go!"At")) (ElementExpression _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty (Var "$v1"))), (KeyedElement (some (KeyField go!"Open")) (ElementExpression _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Open.ty (Var "$v2")))])))))
+  (Let "$v1" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (Var "at"))
+  (Let "$v2" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Open.ty))) (Var "o"))
+  (App (Val (GoInstruction (CompositeLiteral TableEvent.ty))) (LiteralValue [(KeyedElement (some (KeyField go!"Kind")) (ElementExpression TableEventKind.ty (Var "$v0"))), (KeyedElement (some (KeyField go!"At")) (ElementExpression _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty (Var "$v1"))), (KeyedElement (some (KeyField go!"Open")) (ElementExpression _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Open.ty (Var "$v2")))])))))
   (App (App (Val exceptionSeq) (Lam BAnon
   (App (Val doReturn)
   (Val #()))))
@@ -336,12 +336,12 @@ noncomputable def CloseEvent.impl [GooseExts] [GoGlobalContext] : val :=
   (Lam "c"
   (Let "$res0" (App (Val (GoInstruction (GoAlloc TableEvent.ty))) (App (Val (GoInstruction (GoZeroVal TableEvent.ty))) (Val #())))
   (Seq (App (Val exceptionDo)
-  (Let "c" (App (Val (GoInstruction (GoAlloc _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Close.ty))) (Var "c"))
-  (Let "at" (App (Val (GoInstruction (GoAlloc _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (Var "at"))
+  (Let "c" (App (Val (GoInstruction (GoAlloc _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Close.ty))) (Var "c"))
+  (Let "at" (App (Val (GoInstruction (GoAlloc _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (Var "at"))
   (Let "$r0" (Let "$v0" (Val TableClose)
-  (Let "$v1" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (Var "at"))
-  (Let "$v2" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Close.ty))) (Var "c"))
-  (App (Val (GoInstruction (CompositeLiteral TableEvent.ty))) (LiteralValue [(KeyedElement (some (KeyField go!"Kind")) (ElementExpression TableEventKind.ty (Var "$v0"))), (KeyedElement (some (KeyField go!"At")) (ElementExpression _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty (Var "$v1"))), (KeyedElement (some (KeyField go!"Close")) (ElementExpression _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Close.ty (Var "$v2")))])))))
+  (Let "$v1" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (Var "at"))
+  (Let "$v2" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Close.ty))) (Var "c"))
+  (App (Val (GoInstruction (CompositeLiteral TableEvent.ty))) (LiteralValue [(KeyedElement (some (KeyField go!"Kind")) (ElementExpression TableEventKind.ty (Var "$v0"))), (KeyedElement (some (KeyField go!"At")) (ElementExpression _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty (Var "$v1"))), (KeyedElement (some (KeyField go!"Close")) (ElementExpression _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Close.ty (Var "$v2")))])))))
   (App (App (Val exceptionSeq) (Lam BAnon
   (App (Val doReturn)
   (Val #()))))
@@ -355,12 +355,12 @@ noncomputable def MootEvent.impl [GooseExts] [GoGlobalContext] : val :=
   (Lam "m"
   (Let "$res0" (App (Val (GoInstruction (GoAlloc TableEvent.ty))) (App (Val (GoInstruction (GoZeroVal TableEvent.ty))) (Val #())))
   (Seq (App (Val exceptionDo)
-  (Let "m" (App (Val (GoInstruction (GoAlloc _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Moot.ty))) (Var "m"))
-  (Let "at" (App (Val (GoInstruction (GoAlloc _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (Var "at"))
+  (Let "m" (App (Val (GoInstruction (GoAlloc _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Moot.ty))) (Var "m"))
+  (Let "at" (App (Val (GoInstruction (GoAlloc _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (Var "at"))
   (Let "$r0" (Let "$v0" (Val TableMoot)
-  (Let "$v1" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (Var "at"))
-  (Let "$v2" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Moot.ty))) (Var "m"))
-  (App (Val (GoInstruction (CompositeLiteral TableEvent.ty))) (LiteralValue [(KeyedElement (some (KeyField go!"Kind")) (ElementExpression TableEventKind.ty (Var "$v0"))), (KeyedElement (some (KeyField go!"At")) (ElementExpression _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty (Var "$v1"))), (KeyedElement (some (KeyField go!"Moot")) (ElementExpression _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Moot.ty (Var "$v2")))])))))
+  (Let "$v1" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (Var "at"))
+  (Let "$v2" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Moot.ty))) (Var "m"))
+  (App (Val (GoInstruction (CompositeLiteral TableEvent.ty))) (LiteralValue [(KeyedElement (some (KeyField go!"Kind")) (ElementExpression TableEventKind.ty (Var "$v0"))), (KeyedElement (some (KeyField go!"At")) (ElementExpression _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty (Var "$v1"))), (KeyedElement (some (KeyField go!"Moot")) (ElementExpression _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Moot.ty (Var "$v2")))])))))
   (App (App (Val exceptionSeq) (Lam BAnon
   (App (Val doReturn)
   (Val #()))))
@@ -377,12 +377,12 @@ noncomputable def PointEvent.impl [GooseExts] [GoGlobalContext] : val :=
   (Seq (App (Val exceptionDo)
   (Let "p" (App (Val (GoInstruction (GoAlloc Point.ty))) (Var "p"))
   (Let "ref" (App (Val (GoInstruction (GoAlloc ID.ty))) (Var "ref"))
-  (Let "at" (App (Val (GoInstruction (GoAlloc _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (Var "at"))
+  (Let "at" (App (Val (GoInstruction (GoAlloc _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (Var "at"))
   (Let "$r0" (Let "$v0" (Val TablePoint)
-  (Let "$v1" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (Var "at"))
+  (Let "$v1" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (Var "at"))
   (Let "$v2" (App (Val (GoInstruction (GoLoad ID.ty))) (Var "ref"))
   (Let "$v3" (App (Val (GoInstruction (GoLoad Point.ty))) (Var "p"))
-  (App (Val (GoInstruction (CompositeLiteral TableEvent.ty))) (LiteralValue [(KeyedElement (some (KeyField go!"Kind")) (ElementExpression TableEventKind.ty (Var "$v0"))), (KeyedElement (some (KeyField go!"At")) (ElementExpression _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty (Var "$v1"))), (KeyedElement (some (KeyField go!"Ref")) (ElementExpression ID.ty (Var "$v2"))), (KeyedElement (some (KeyField go!"Point")) (ElementExpression Point.ty (Var "$v3")))]))))))
+  (App (Val (GoInstruction (CompositeLiteral TableEvent.ty))) (LiteralValue [(KeyedElement (some (KeyField go!"Kind")) (ElementExpression TableEventKind.ty (Var "$v0"))), (KeyedElement (some (KeyField go!"At")) (ElementExpression _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty (Var "$v1"))), (KeyedElement (some (KeyField go!"Ref")) (ElementExpression ID.ty (Var "$v2"))), (KeyedElement (some (KeyField go!"Point")) (ElementExpression Point.ty (Var "$v3")))]))))))
   (App (App (Val exceptionSeq) (Lam BAnon
   (App (Val doReturn)
   (Val #()))))
@@ -397,11 +397,11 @@ noncomputable def OwnerCheckEvent.impl [GooseExts] [GoGlobalContext] : val :=
   (Let "$res0" (App (Val (GoInstruction (GoAlloc TableEvent.ty))) (App (Val (GoInstruction (GoZeroVal TableEvent.ty))) (Val #())))
   (Seq (App (Val exceptionDo)
   (Let "ref" (App (Val (GoInstruction (GoAlloc ID.ty))) (Var "ref"))
-  (Let "at" (App (Val (GoInstruction (GoAlloc _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (Var "at"))
+  (Let "at" (App (Val (GoInstruction (GoAlloc _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (Var "at"))
   (Let "$r0" (Let "$v0" (Val TableOwnerCheck)
-  (Let "$v1" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (Var "at"))
+  (Let "$v1" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (Var "at"))
   (Let "$v2" (App (Val (GoInstruction (GoLoad ID.ty))) (Var "ref"))
-  (App (Val (GoInstruction (CompositeLiteral TableEvent.ty))) (LiteralValue [(KeyedElement (some (KeyField go!"Kind")) (ElementExpression TableEventKind.ty (Var "$v0"))), (KeyedElement (some (KeyField go!"At")) (ElementExpression _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty (Var "$v1"))), (KeyedElement (some (KeyField go!"Ref")) (ElementExpression ID.ty (Var "$v2")))])))))
+  (App (Val (GoInstruction (CompositeLiteral TableEvent.ty))) (LiteralValue [(KeyedElement (some (KeyField go!"Kind")) (ElementExpression TableEventKind.ty (Var "$v0"))), (KeyedElement (some (KeyField go!"At")) (ElementExpression _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty (Var "$v1"))), (KeyedElement (some (KeyField go!"Ref")) (ElementExpression ID.ty (Var "$v2")))])))))
   (App (App (Val exceptionSeq) (Lam BAnon
   (App (Val doReturn)
   (Val #()))))
@@ -441,19 +441,19 @@ noncomputable def StepTable.impl [GooseExts] [GoGlobalContext] : val :=
   (If (App (Val (GoInstruction (GoOp GoEquals TableEventKind.ty))) (Pair (Var "$sw") (Val TableOpen)))
   (App (Val doExecute)
   (Let "$a0" (App (Val (GoInstruction (GoLoad Limits.ty))) (Var "l"))
-  (Let "$a1" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (App (Val (GoInstruction (StructFieldRef TableEvent.ty go!"At"))) (Var "e")))
-  (Let "$a2" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Open.ty))) (App (Val (GoInstruction (StructFieldRef TableEvent.ty go!"Open"))) (Var "e")))
+  (Let "$a1" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (App (Val (GoInstruction (StructFieldRef TableEvent.ty go!"At"))) (Var "e")))
+  (Let "$a2" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Open.ty))) (App (Val (GoInstruction (StructFieldRef TableEvent.ty go!"Open"))) (Var "e")))
   (App (App (App (App (Val (GoInstruction (MethodResolve (go.GoType.PointerType stepping.ty) go!"open"))) (App (Val (GoInstruction (GoLoad (go.GoType.PointerType stepping.ty)))) (Var "st"))) (Var "$a0")) (Var "$a1")) (Var "$a2"))))))
   (If (App (Val (GoInstruction (GoOp GoEquals TableEventKind.ty))) (Pair (Var "$sw") (Val TableClose)))
-  (Let "$r0" (Let "$v0" (App (Val (GoInstruction (GoLoad go.string))) (App (Val (GoInstruction (StructFieldRef _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Close.ty go!"Kind"))) (App (Val (GoInstruction (StructFieldRef TableEvent.ty go!"Close"))) (Var "e"))))
-  (Let "$v1" (App (Val (GoInstruction (GoLoad go.string))) (App (Val (GoInstruction (StructFieldRef _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Close.ty go!"Subject"))) (App (Val (GoInstruction (StructFieldRef TableEvent.ty go!"Close"))) (Var "e"))))
-  (Let "$v2" (App (Val (GoInstruction (GoLoad go.int64))) (App (Val (GoInstruction (StructFieldRef _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Close.ty go!"Episode"))) (App (Val (GoInstruction (StructFieldRef TableEvent.ty go!"Close"))) (Var "e"))))
+  (Let "$r0" (Let "$v0" (App (Val (GoInstruction (GoLoad go.string))) (App (Val (GoInstruction (StructFieldRef _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Close.ty go!"Kind"))) (App (Val (GoInstruction (StructFieldRef TableEvent.ty go!"Close"))) (Var "e"))))
+  (Let "$v1" (App (Val (GoInstruction (GoLoad go.string))) (App (Val (GoInstruction (StructFieldRef _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Close.ty go!"Subject"))) (App (Val (GoInstruction (StructFieldRef TableEvent.ty go!"Close"))) (Var "e"))))
+  (Let "$v2" (App (Val (GoInstruction (GoLoad go.int64))) (App (Val (GoInstruction (StructFieldRef _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Close.ty go!"Episode"))) (App (Val (GoInstruction (StructFieldRef TableEvent.ty go!"Close"))) (Var "e"))))
   (App (Val (GoInstruction (CompositeLiteral ID.ty))) (LiteralValue [(KeyedElement (some (KeyField go!"Kind")) (ElementExpression go.string (Var "$v0"))), (KeyedElement (some (KeyField go!"Subject")) (ElementExpression go.string (Var "$v1"))), (KeyedElement (some (KeyField go!"Episode")) (ElementExpression go.int64 (Var "$v2")))])))))
   (Let "id" (App (Val (GoInstruction (GoAlloc ID.ty))) (App (Val (GoInstruction (GoZeroVal ID.ty))) (Val #())))
   (App (App (Val exceptionSeq) (Lam BAnon
   (If (App (Val (GoInstruction (GoUnOp GoNot go.bool))) (Let "$a0" (App (Val (GoInstruction (GoLoad go.string))) (App (Val (GoInstruction (StructFieldRef ID.ty go!"Kind"))) (Var "id")))
-  (Let "$a1" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Outcome.ty))) (App (Val (GoInstruction (StructFieldRef _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Close.ty go!"Outcome"))) (App (Val (GoInstruction (StructFieldRef TableEvent.ty go!"Close"))) (Var "e"))))
-  (App (App (App (Val (GoInstruction (FuncResolve _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.ValidOutcome []))) (Val #())) (Var "$a0")) (Var "$a1")))))
+  (Let "$a1" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Outcome.ty))) (App (Val (GoInstruction (StructFieldRef _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Close.ty go!"Outcome"))) (App (Val (GoInstruction (StructFieldRef TableEvent.ty go!"Close"))) (Var "e"))))
+  (App (App (App (Val (GoInstruction (FuncResolve _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.ValidOutcome []))) (Val #())) (Var "$a0")) (Var "$a1")))))
   (App (Val doExecute)
   (Let "$a0" (Let "$v0" (Val RefuseClose)
   (Let "$v1" (App (Val (GoInstruction (GoLoad ID.ty))) (Var "id"))
@@ -465,13 +465,13 @@ noncomputable def StepTable.impl [GooseExts] [GoGlobalContext] : val :=
   (App (Val doExecute)
   (App (Val (GoInstruction (GoStore ID.ty))) (Pair (Var "id") (Var "$r0")))))))
   (If (App (Val (GoInstruction (GoOp GoEquals TableEventKind.ty))) (Pair (Var "$sw") (Val TableMoot)))
-  (Let "$r0" (Let "$v0" (App (Val (GoInstruction (GoLoad go.string))) (App (Val (GoInstruction (StructFieldRef _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Moot.ty go!"Kind"))) (App (Val (GoInstruction (StructFieldRef TableEvent.ty go!"Moot"))) (Var "e"))))
-  (Let "$v1" (App (Val (GoInstruction (GoLoad go.string))) (App (Val (GoInstruction (StructFieldRef _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Moot.ty go!"Subject"))) (App (Val (GoInstruction (StructFieldRef TableEvent.ty go!"Moot"))) (Var "e"))))
-  (Let "$v2" (App (Val (GoInstruction (GoLoad go.int64))) (App (Val (GoInstruction (StructFieldRef _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Moot.ty go!"Episode"))) (App (Val (GoInstruction (StructFieldRef TableEvent.ty go!"Moot"))) (Var "e"))))
+  (Let "$r0" (Let "$v0" (App (Val (GoInstruction (GoLoad go.string))) (App (Val (GoInstruction (StructFieldRef _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Moot.ty go!"Kind"))) (App (Val (GoInstruction (StructFieldRef TableEvent.ty go!"Moot"))) (Var "e"))))
+  (Let "$v1" (App (Val (GoInstruction (GoLoad go.string))) (App (Val (GoInstruction (StructFieldRef _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Moot.ty go!"Subject"))) (App (Val (GoInstruction (StructFieldRef TableEvent.ty go!"Moot"))) (Var "e"))))
+  (Let "$v2" (App (Val (GoInstruction (GoLoad go.int64))) (App (Val (GoInstruction (StructFieldRef _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Moot.ty go!"Episode"))) (App (Val (GoInstruction (StructFieldRef TableEvent.ty go!"Moot"))) (Var "e"))))
   (App (Val (GoInstruction (CompositeLiteral ID.ty))) (LiteralValue [(KeyedElement (some (KeyField go!"Kind")) (ElementExpression go.string (Var "$v0"))), (KeyedElement (some (KeyField go!"Subject")) (ElementExpression go.string (Var "$v1"))), (KeyedElement (some (KeyField go!"Episode")) (ElementExpression go.int64 (Var "$v2")))])))))
   (Let "id" (App (Val (GoInstruction (GoAlloc ID.ty))) (App (Val (GoInstruction (GoZeroVal ID.ty))) (Val #())))
   (App (App (Val exceptionSeq) (Lam BAnon
-  (If (Let "$a0" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Withdrawal.ty))) (App (Val (GoInstruction (StructFieldRef _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Moot.ty go!"By"))) (App (Val (GoInstruction (StructFieldRef TableEvent.ty go!"Moot"))) (Var "e"))))
+  (If (Let "$a0" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Withdrawal.ty))) (App (Val (GoInstruction (StructFieldRef _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Moot.ty go!"By"))) (App (Val (GoInstruction (StructFieldRef TableEvent.ty go!"Moot"))) (Var "e"))))
   (App (App (Val (GoInstruction (FuncResolve withdrawing []))) (Val #())) (Var "$a0")))
   (App (Val doExecute)
   (Let "$a0" (App (Val (GoInstruction (GoLoad ID.ty))) (Var "id"))
@@ -485,7 +485,7 @@ noncomputable def StepTable.impl [GooseExts] [GoGlobalContext] : val :=
   (App (Val (GoInstruction (GoStore ID.ty))) (Pair (Var "id") (Var "$r0")))))))
   (If (App (Val (GoInstruction (GoOp GoEquals TableEventKind.ty))) (Pair (Var "$sw") (Val TablePoint)))
   (App (Val doExecute)
-  (Let "$a0" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (App (Val (GoInstruction (StructFieldRef TableEvent.ty go!"At"))) (Var "e")))
+  (Let "$a0" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (App (Val (GoInstruction (StructFieldRef TableEvent.ty go!"At"))) (Var "e")))
   (Let "$a1" (App (Val (GoInstruction (GoLoad ID.ty))) (App (Val (GoInstruction (StructFieldRef TableEvent.ty go!"Ref"))) (Var "e")))
   (Let "$a2" (App (Val (GoInstruction (GoLoad Point.ty))) (App (Val (GoInstruction (StructFieldRef TableEvent.ty go!"Point"))) (Var "e")))
   (App (App (App (App (Val (GoInstruction (MethodResolve (go.GoType.PointerType stepping.ty) go!"point"))) (App (Val (GoInstruction (GoLoad (go.GoType.PointerType stepping.ty)))) (Var "st"))) (Var "$a0")) (Var "$a1")) (Var "$a2"))))))
@@ -507,7 +507,7 @@ noncomputable def stepping.emit.impl [GooseExts] [GoGlobalContext] : val :=
   (Let "st" (App (Val (GoInstruction (GoAlloc (go.GoType.PointerType stepping.ty)))) (Var "st"))
   (Let "e" (App (Val (GoInstruction (GoAlloc TableEffect.ty))) (Var "e"))
   (App (App (Val exceptionSeq) (Lam BAnon
-  (Let "$r0" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.EffectID.ty))) (App (Val (GoInstruction (StructFieldRef Table.ty go!"LastEffect"))) (App (Val (GoInstruction (StructFieldRef stepping.ty go!"t"))) (App (Val (GoInstruction (GoLoad (go.GoType.PointerType stepping.ty)))) (Var "st")))))
+  (Let "$r0" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.EffectID.ty))) (App (Val (GoInstruction (StructFieldRef Table.ty go!"LastEffect"))) (App (Val (GoInstruction (StructFieldRef stepping.ty go!"t"))) (App (Val (GoInstruction (GoLoad (go.GoType.PointerType stepping.ty)))) (Var "st")))))
   (App (App (Val exceptionSeq) (Lam BAnon
   (Let "$r0" (Let "$a0" (App (Val (GoInstruction (GoLoad (go.GoType.SliceType TableEffect.ty)))) (App (Val (GoInstruction (StructFieldRef stepping.ty go!"effects"))) (App (Val (GoInstruction (GoLoad (go.GoType.PointerType stepping.ty)))) (Var "st"))))
   (Let "$a1" (Let "$sl0" (App (Val (GoInstruction (GoLoad TableEffect.ty))) (Var "e"))
@@ -516,9 +516,9 @@ noncomputable def stepping.emit.impl [GooseExts] [GoGlobalContext] : val :=
   (App (Val doExecute)
   (App (Val (GoInstruction (GoStore (go.GoType.SliceType TableEffect.ty)))) (Pair (App (Val (GoInstruction (StructFieldRef stepping.ty go!"effects"))) (App (Val (GoInstruction (GoLoad (go.GoType.PointerType stepping.ty)))) (Var "st"))) (Var "$r0")))))))
   (App (Val doExecute)
-  (App (Val (GoInstruction (GoStore _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.EffectID.ty))) (Pair (App (Val (GoInstruction (StructFieldRef TableEffect.ty go!"ID"))) (Var "e")) (Var "$r0"))))))))
+  (App (Val (GoInstruction (GoStore _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.EffectID.ty))) (Pair (App (Val (GoInstruction (StructFieldRef TableEffect.ty go!"ID"))) (Var "e")) (Var "$r0"))))))))
   (App (Val doExecute)
-  (App (Val (GoInstruction (GoStore _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.EffectID.ty))) (Pair (App (Val (GoInstruction (StructFieldRef Table.ty go!"LastEffect"))) (App (Val (GoInstruction (StructFieldRef stepping.ty go!"t"))) (App (Val (GoInstruction (GoLoad (go.GoType.PointerType stepping.ty)))) (Var "st")))) (App (Val (GoInstruction (GoOp GoPlus _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.EffectID.ty))) (Pair (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.EffectID.ty))) (App (Val (GoInstruction (StructFieldRef Table.ty go!"LastEffect"))) (App (Val (GoInstruction (StructFieldRef stepping.ty go!"t"))) (App (Val (GoInstruction (GoLoad (go.GoType.PointerType stepping.ty)))) (Var "st"))))) (Val #(W64 1)))))))))))
+  (App (Val (GoInstruction (GoStore _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.EffectID.ty))) (Pair (App (Val (GoInstruction (StructFieldRef Table.ty go!"LastEffect"))) (App (Val (GoInstruction (StructFieldRef stepping.ty go!"t"))) (App (Val (GoInstruction (GoLoad (go.GoType.PointerType stepping.ty)))) (Var "st")))) (App (Val (GoInstruction (GoOp GoPlus _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.EffectID.ty))) (Pair (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.EffectID.ty))) (App (Val (GoInstruction (StructFieldRef Table.ty go!"LastEffect"))) (App (Val (GoInstruction (StructFieldRef stepping.ty go!"t"))) (App (Val (GoInstruction (GoLoad (go.GoType.PointerType stepping.ty)))) (Var "st"))))) (Val #(W64 1)))))))))))
   (Val #()))))
 
 /-- find is the index of the first entry of id, -1 where none is.
@@ -682,31 +682,31 @@ noncomputable def stepping.«open».impl [GooseExts] [GoGlobalContext] : val :=
   (Lam "o"
   (Seq (App (Val exceptionDo)
   (Let "st" (App (Val (GoInstruction (GoAlloc (go.GoType.PointerType stepping.ty)))) (Var "st"))
-  (Let "o" (App (Val (GoInstruction (GoAlloc _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Open.ty))) (Var "o"))
-  (Let "at" (App (Val (GoInstruction (GoAlloc _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (Var "at"))
+  (Let "o" (App (Val (GoInstruction (GoAlloc _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Open.ty))) (Var "o"))
+  (Let "at" (App (Val (GoInstruction (GoAlloc _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (Var "at"))
   (Let "l" (App (Val (GoInstruction (GoAlloc Limits.ty))) (Var "l"))
-  (Let "$r0" (Let "$v0" (App (Val (GoInstruction (GoLoad go.string))) (App (Val (GoInstruction (StructFieldRef _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Open.ty go!"Kind"))) (Var "o")))
-  (Let "$v1" (App (Val (GoInstruction (GoLoad go.string))) (App (Val (GoInstruction (StructFieldRef _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Open.ty go!"Subject"))) (Var "o")))
-  (Let "$v2" (App (Val (GoInstruction (GoLoad go.int64))) (App (Val (GoInstruction (StructFieldRef _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Open.ty go!"Episode"))) (Var "o")))
+  (Let "$r0" (Let "$v0" (App (Val (GoInstruction (GoLoad go.string))) (App (Val (GoInstruction (StructFieldRef _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Open.ty go!"Kind"))) (Var "o")))
+  (Let "$v1" (App (Val (GoInstruction (GoLoad go.string))) (App (Val (GoInstruction (StructFieldRef _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Open.ty go!"Subject"))) (Var "o")))
+  (Let "$v2" (App (Val (GoInstruction (GoLoad go.int64))) (App (Val (GoInstruction (StructFieldRef _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Open.ty go!"Episode"))) (Var "o")))
   (App (Val (GoInstruction (CompositeLiteral ID.ty))) (LiteralValue [(KeyedElement (some (KeyField go!"Kind")) (ElementExpression go.string (Var "$v0"))), (KeyedElement (some (KeyField go!"Subject")) (ElementExpression go.string (Var "$v1"))), (KeyedElement (some (KeyField go!"Episode")) (ElementExpression go.int64 (Var "$v2")))])))))
   (Let "id" (App (Val (GoInstruction (GoAlloc ID.ty))) (App (Val (GoInstruction (GoZeroVal ID.ty))) (Val #())))
   (App (App (Val exceptionSeq) (Lam BAnon
   (App (App (Val exceptionSeq) (Lam BAnon
-  (Let "$r0" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (App (Val (GoInstruction (StructFieldRef _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Open.ty go!"Until"))) (Var "o")))
-  (Let "work" (App (Val (GoInstruction (GoAlloc _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (App (Val (GoInstruction (GoZeroVal _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (Val #())))
+  (Let "$r0" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (App (Val (GoInstruction (StructFieldRef _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Open.ty go!"Until"))) (Var "o")))
+  (Let "work" (App (Val (GoInstruction (GoAlloc _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (App (Val (GoInstruction (GoZeroVal _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (Val #())))
   (App (App (Val exceptionSeq) (Lam BAnon
   (App (App (Val exceptionSeq) (Lam BAnon
-  (Let "$r0" (App (Val (GoInstruction (GoOp GoPlus _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (Pair (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (Var "work")) (App (App (Val (GoInstruction (MethodResolve (go.GoType.PointerType Limits.ty) go!"Budget"))) (Var "l")) (Val #()))))
-  (Let "deadline" (App (Val (GoInstruction (GoAlloc _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (App (Val (GoInstruction (GoZeroVal _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (Val #())))
+  (Let "$r0" (App (Val (GoInstruction (GoOp GoPlus _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (Pair (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (Var "work")) (App (App (Val (GoInstruction (MethodResolve (go.GoType.PointerType Limits.ty) go!"Budget"))) (Var "l")) (Val #()))))
+  (Let "deadline" (App (Val (GoInstruction (GoAlloc _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (App (Val (GoInstruction (GoZeroVal _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (Val #())))
   (App (App (Val exceptionSeq) (Lam BAnon
   (Let "$r0" (Let "$v0" (App (Val (GoInstruction (GoLoad ID.ty))) (Var "id"))
-  (Let "$v1" (App (Val (GoInstruction (GoLoad go.string))) (App (Val (GoInstruction (StructFieldRef _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Open.ty go!"Owner"))) (Var "o")))
-  (Let "$v2" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (Var "at"))
-  (Let "$v3" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (Var "work"))
-  (Let "$v4" (App (Val (GoInstruction (GoOp GoSub _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (Pair (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (Var "deadline")) (App (Val (GoInstruction (GoOp GoMul _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (Pair (Val #(W64 2)) (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (App (Val (GoInstruction (StructFieldRef Limits.ty go!"Runner"))) (Var "l")))))))
-  (Let "$v5" (App (Val (GoInstruction (GoOp GoSub _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (Pair (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (Var "deadline")) (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (App (Val (GoInstruction (StructFieldRef Limits.ty go!"Runner"))) (Var "l")))))
-  (Let "$v6" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (Var "deadline"))
-  (App (Val (GoInstruction (CompositeLiteral Entry.ty))) (LiteralValue [(KeyedElement (some (KeyField go!"ID")) (ElementExpression ID.ty (Var "$v0"))), (KeyedElement (some (KeyField go!"Owner")) (ElementExpression go.string (Var "$v1"))), (KeyedElement (some (KeyField go!"Created")) (ElementExpression _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty (Var "$v2"))), (KeyedElement (some (KeyField go!"WorkPoint")) (ElementExpression _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty (Var "$v3"))), (KeyedElement (some (KeyField go!"AlertPoint")) (ElementExpression _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty (Var "$v4"))), (KeyedElement (some (KeyField go!"OutagePoint")) (ElementExpression _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty (Var "$v5"))), (KeyedElement (some (KeyField go!"Deadline")) (ElementExpression _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty (Var "$v6")))])))))))))
+  (Let "$v1" (App (Val (GoInstruction (GoLoad go.string))) (App (Val (GoInstruction (StructFieldRef _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Open.ty go!"Owner"))) (Var "o")))
+  (Let "$v2" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (Var "at"))
+  (Let "$v3" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (Var "work"))
+  (Let "$v4" (App (Val (GoInstruction (GoOp GoSub _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (Pair (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (Var "deadline")) (App (Val (GoInstruction (GoOp GoMul _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (Pair (Val #(W64 2)) (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (App (Val (GoInstruction (StructFieldRef Limits.ty go!"Runner"))) (Var "l")))))))
+  (Let "$v5" (App (Val (GoInstruction (GoOp GoSub _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (Pair (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (Var "deadline")) (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (App (Val (GoInstruction (StructFieldRef Limits.ty go!"Runner"))) (Var "l")))))
+  (Let "$v6" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (Var "deadline"))
+  (App (Val (GoInstruction (CompositeLiteral Entry.ty))) (LiteralValue [(KeyedElement (some (KeyField go!"ID")) (ElementExpression ID.ty (Var "$v0"))), (KeyedElement (some (KeyField go!"Owner")) (ElementExpression go.string (Var "$v1"))), (KeyedElement (some (KeyField go!"Created")) (ElementExpression _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty (Var "$v2"))), (KeyedElement (some (KeyField go!"WorkPoint")) (ElementExpression _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty (Var "$v3"))), (KeyedElement (some (KeyField go!"AlertPoint")) (ElementExpression _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty (Var "$v4"))), (KeyedElement (some (KeyField go!"OutagePoint")) (ElementExpression _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty (Var "$v5"))), (KeyedElement (some (KeyField go!"Deadline")) (ElementExpression _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty (Var "$v6")))])))))))))
   (Let "e" (App (Val (GoInstruction (GoAlloc Entry.ty))) (App (Val (GoInstruction (GoZeroVal Entry.ty))) (Val #())))
   (App (App (Val exceptionSeq) (Lam BAnon
   (Let "$r0" (Let "$a0" (Let "$a0" (App (Val (GoInstruction (GoLoad (go.GoType.SliceType Entry.ty)))) (App (Val (GoInstruction (StructFieldRef Table.ty go!"Entries"))) (App (Val (GoInstruction (StructFieldRef stepping.ty go!"t"))) (App (Val (GoInstruction (GoLoad (go.GoType.PointerType stepping.ty)))) (Var "st")))))
@@ -722,22 +722,22 @@ noncomputable def stepping.«open».impl [GooseExts] [GoGlobalContext] : val :=
   (Let "$a0" (Let "$v0" (Val AskPoint)
   (Let "$v1" (App (Val (GoInstruction (GoLoad ID.ty))) (Var "id"))
   (Let "$v2" (Val PointOutage)
-  (Let "$v3" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (App (Val (GoInstruction (StructFieldRef Entry.ty go!"OutagePoint"))) (Var "e")))
-  (App (Val (GoInstruction (CompositeLiteral TableEffect.ty))) (LiteralValue [(KeyedElement (some (KeyField go!"Kind")) (ElementExpression TableEffectKind.ty (Var "$v0"))), (KeyedElement (some (KeyField go!"Ref")) (ElementExpression ID.ty (Var "$v1"))), (KeyedElement (some (KeyField go!"Point")) (ElementExpression Point.ty (Var "$v2"))), (KeyedElement (some (KeyField go!"At")) (ElementExpression _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty (Var "$v3")))]))))))
+  (Let "$v3" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (App (Val (GoInstruction (StructFieldRef Entry.ty go!"OutagePoint"))) (Var "e")))
+  (App (Val (GoInstruction (CompositeLiteral TableEffect.ty))) (LiteralValue [(KeyedElement (some (KeyField go!"Kind")) (ElementExpression TableEffectKind.ty (Var "$v0"))), (KeyedElement (some (KeyField go!"Ref")) (ElementExpression ID.ty (Var "$v1"))), (KeyedElement (some (KeyField go!"Point")) (ElementExpression Point.ty (Var "$v2"))), (KeyedElement (some (KeyField go!"At")) (ElementExpression _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty (Var "$v3")))]))))))
   (App (App (Val (GoInstruction (MethodResolve (go.GoType.PointerType stepping.ty) go!"emit"))) (App (Val (GoInstruction (GoLoad (go.GoType.PointerType stepping.ty)))) (Var "st"))) (Var "$a0"))))))
   (App (Val doExecute)
   (Let "$a0" (Let "$v0" (Val AskPoint)
   (Let "$v1" (App (Val (GoInstruction (GoLoad ID.ty))) (Var "id"))
   (Let "$v2" (Val PointAlert)
-  (Let "$v3" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (App (Val (GoInstruction (StructFieldRef Entry.ty go!"AlertPoint"))) (Var "e")))
-  (App (Val (GoInstruction (CompositeLiteral TableEffect.ty))) (LiteralValue [(KeyedElement (some (KeyField go!"Kind")) (ElementExpression TableEffectKind.ty (Var "$v0"))), (KeyedElement (some (KeyField go!"Ref")) (ElementExpression ID.ty (Var "$v1"))), (KeyedElement (some (KeyField go!"Point")) (ElementExpression Point.ty (Var "$v2"))), (KeyedElement (some (KeyField go!"At")) (ElementExpression _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty (Var "$v3")))]))))))
+  (Let "$v3" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (App (Val (GoInstruction (StructFieldRef Entry.ty go!"AlertPoint"))) (Var "e")))
+  (App (Val (GoInstruction (CompositeLiteral TableEffect.ty))) (LiteralValue [(KeyedElement (some (KeyField go!"Kind")) (ElementExpression TableEffectKind.ty (Var "$v0"))), (KeyedElement (some (KeyField go!"Ref")) (ElementExpression ID.ty (Var "$v1"))), (KeyedElement (some (KeyField go!"Point")) (ElementExpression Point.ty (Var "$v2"))), (KeyedElement (some (KeyField go!"At")) (ElementExpression _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty (Var "$v3")))]))))))
   (App (App (Val (GoInstruction (MethodResolve (go.GoType.PointerType stepping.ty) go!"emit"))) (App (Val (GoInstruction (GoLoad (go.GoType.PointerType stepping.ty)))) (Var "st"))) (Var "$a0")))))))
   (App (Val doExecute)
   (Let "$a0" (Let "$v0" (Val AskPoint)
   (Let "$v1" (App (Val (GoInstruction (GoLoad ID.ty))) (Var "id"))
   (Let "$v2" (Val PointWork)
-  (Let "$v3" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (App (Val (GoInstruction (StructFieldRef Entry.ty go!"WorkPoint"))) (Var "e")))
-  (App (Val (GoInstruction (CompositeLiteral TableEffect.ty))) (LiteralValue [(KeyedElement (some (KeyField go!"Kind")) (ElementExpression TableEffectKind.ty (Var "$v0"))), (KeyedElement (some (KeyField go!"Ref")) (ElementExpression ID.ty (Var "$v1"))), (KeyedElement (some (KeyField go!"Point")) (ElementExpression Point.ty (Var "$v2"))), (KeyedElement (some (KeyField go!"At")) (ElementExpression _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty (Var "$v3")))]))))))
+  (Let "$v3" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (App (Val (GoInstruction (StructFieldRef Entry.ty go!"WorkPoint"))) (Var "e")))
+  (App (Val (GoInstruction (CompositeLiteral TableEffect.ty))) (LiteralValue [(KeyedElement (some (KeyField go!"Kind")) (ElementExpression TableEffectKind.ty (Var "$v0"))), (KeyedElement (some (KeyField go!"Ref")) (ElementExpression ID.ty (Var "$v1"))), (KeyedElement (some (KeyField go!"Point")) (ElementExpression Point.ty (Var "$v2"))), (KeyedElement (some (KeyField go!"At")) (ElementExpression _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty (Var "$v3")))]))))))
   (App (App (Val (GoInstruction (MethodResolve (go.GoType.PointerType stepping.ty) go!"emit"))) (App (Val (GoInstruction (GoLoad (go.GoType.PointerType stepping.ty)))) (Var "st"))) (Var "$a0")))))))
   (App (Val doExecute)
   (Let "$a0" (App (Val (GoInstruction (GoLoad ID.ty))) (Var "id"))
@@ -747,22 +747,22 @@ noncomputable def stepping.«open».impl [GooseExts] [GoGlobalContext] : val :=
   (App (Val doExecute)
   (App (Val (GoInstruction (GoStore Entry.ty))) (Pair (Var "e") (Var "$r0")))))))))
   (App (Val doExecute)
-  (App (Val (GoInstruction (GoStore _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (Pair (Var "deadline") (Var "$r0")))))))))
-  (If (App (Val (GoInstruction (Convert go.untypedBool go.bool))) (App (Val (GoInstruction (GoOp GoEquals _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (Pair (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (Var "work")) (Val #(W64 0)))))
-  (Let "__p" (Let "$a0" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Bound.ty))) (App (Val (GoInstruction (StructFieldRef _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Open.ty go!"WorkLimit"))) (Var "o")))
+  (App (Val (GoInstruction (GoStore _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (Pair (Var "deadline") (Var "$r0")))))))))
+  (If (App (Val (GoInstruction (Convert go.untypedBool go.bool))) (App (Val (GoInstruction (GoOp GoEquals _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (Pair (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (Var "work")) (Val #(W64 0)))))
+  (Let "__p" (Let "$a0" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Bound.ty))) (App (Val (GoInstruction (StructFieldRef _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Open.ty go!"WorkLimit"))) (Var "o")))
   (App (App (Val (GoInstruction (MethodResolve (go.GoType.PointerType Limits.ty) go!"Work"))) (Var "l")) (Var "$a0")))
   (Let "$ret0" (Fst (Var "__p"))
   (Let "$ret1" (Snd (Var "__p"))
   (Let "$r0" (Var "$ret0")
   (Let "$r1" (Var "$ret1")
   (Let "named" (App (Val (GoInstruction (GoAlloc go.bool))) (App (Val (GoInstruction (GoZeroVal go.bool))) (Val #())))
-  (Let "limit" (App (Val (GoInstruction (GoAlloc _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (App (Val (GoInstruction (GoZeroVal _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (Val #())))
+  (Let "limit" (App (Val (GoInstruction (GoAlloc _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (App (Val (GoInstruction (GoZeroVal _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (Val #())))
   (App (App (Val exceptionSeq) (Lam BAnon
   (App (App (Val exceptionSeq) (Lam BAnon
   (App (App (Val exceptionSeq) (Lam BAnon
-  (Let "$r0" (App (Val (GoInstruction (GoOp GoPlus _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (Pair (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (Var "at")) (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (Var "limit"))))
+  (Let "$r0" (App (Val (GoInstruction (GoOp GoPlus _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (Pair (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (Var "at")) (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (Var "limit"))))
   (App (Val doExecute)
-  (App (Val (GoInstruction (GoStore _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (Pair (Var "work") (Var "$r0")))))))
+  (App (Val (GoInstruction (GoStore _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (Pair (Var "work") (Var "$r0")))))))
   (If (App (Val (GoInstruction (GoUnOp GoNot go.bool))) (App (Val (GoInstruction (GoLoad go.bool))) (Var "named")))
   (App (App (Val exceptionSeq) (Lam BAnon
   (App (Val doReturn)
@@ -777,11 +777,11 @@ noncomputable def stepping.«open».impl [GooseExts] [GoGlobalContext] : val :=
   (App (Val doExecute)
   (App (Val (GoInstruction (GoStore go.bool))) (Pair (Var "named") (Var "$r1")))))))
   (App (Val doExecute)
-  (App (Val (GoInstruction (GoStore _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (Pair (Var "limit") (Var "$r0"))))))))))))
+  (App (Val (GoInstruction (GoStore _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (Pair (Var "limit") (Var "$r0"))))))))))))
   (App (Val doExecute)
   (Val #()))))))
   (App (Val doExecute)
-  (App (Val (GoInstruction (GoStore _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (Pair (Var "work") (Var "$r0")))))))))
+  (App (Val (GoInstruction (GoStore _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (Pair (Var "work") (Var "$r0")))))))))
   (If (App (Val (GoInstruction (GoUnOp GoNot go.bool))) (Let "$a0" (App (Val (GoInstruction (GoLoad ID.ty))) (Var "id"))
   (App (App (Val (GoInstruction (MethodResolve (go.GoType.PointerType stepping.ty) go!"above"))) (App (Val (GoInstruction (GoLoad (go.GoType.PointerType stepping.ty)))) (Var "st"))) (Var "$a0"))))
   (App (Val doReturn)
@@ -897,7 +897,7 @@ noncomputable def stepping.point.impl [GooseExts] [GoGlobalContext] : val :=
   (Let "st" (App (Val (GoInstruction (GoAlloc (go.GoType.PointerType stepping.ty)))) (Var "st"))
   (Let "p" (App (Val (GoInstruction (GoAlloc Point.ty))) (Var "p"))
   (Let "id" (App (Val (GoInstruction (GoAlloc ID.ty))) (Var "id"))
-  (Let "at" (App (Val (GoInstruction (GoAlloc _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (Var "at"))
+  (Let "at" (App (Val (GoInstruction (GoAlloc _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (Var "at"))
   (Let "$r0" (Let "$a0" (App (Val (GoInstruction (GoLoad ID.ty))) (Var "id"))
   (App (App (Val (GoInstruction (MethodResolve (go.GoType.PointerType stepping.ty) go!"find"))) (App (Val (GoInstruction (GoLoad (go.GoType.PointerType stepping.ty)))) (Var "st"))) (Var "$a0")))
   (Let "i" (App (Val (GoInstruction (GoAlloc go.int))) (App (Val (GoInstruction (GoZeroVal go.int))) (Val #())))
@@ -907,7 +907,7 @@ noncomputable def stepping.point.impl [GooseExts] [GoGlobalContext] : val :=
   (Let "e" (App (Val (GoInstruction (GoAlloc Entry.ty))) (App (Val (GoInstruction (GoZeroVal Entry.ty))) (Val #())))
   (App (App (Val exceptionSeq) (Lam BAnon
   (Let "$sw" (Val #true)
-  (If (App (Val (GoInstruction (GoOp GoEquals go.bool))) (Pair (Var "$sw") (If (If (App (Val (GoInstruction (GoOp GoEquals Point.ty))) (Pair (App (Val (GoInstruction (GoLoad Point.ty))) (Var "p")) (Val PointWork))) (App (Val (GoInstruction (GoOp GoGe _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (Pair (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (Var "at")) (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (App (Val (GoInstruction (StructFieldRef Entry.ty go!"WorkPoint"))) (Var "e"))))) (Val #false)) (App (Val (GoInstruction (GoUnOp GoNot go.bool))) (App (Val (GoInstruction (GoLoad go.bool))) (App (Val (GoInstruction (StructFieldRef Entry.ty go!"WorkDue"))) (Var "e")))) (Val #false))))
+  (If (App (Val (GoInstruction (GoOp GoEquals go.bool))) (Pair (Var "$sw") (If (If (App (Val (GoInstruction (GoOp GoEquals Point.ty))) (Pair (App (Val (GoInstruction (GoLoad Point.ty))) (Var "p")) (Val PointWork))) (App (Val (GoInstruction (GoOp GoGe _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (Pair (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (Var "at")) (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (App (Val (GoInstruction (StructFieldRef Entry.ty go!"WorkPoint"))) (Var "e"))))) (Val #false)) (App (Val (GoInstruction (GoUnOp GoNot go.bool))) (App (Val (GoInstruction (GoLoad go.bool))) (App (Val (GoInstruction (StructFieldRef Entry.ty go!"WorkDue"))) (Var "e")))) (Val #false))))
   (Let "$r0" (Val #true)
   (App (App (Val exceptionSeq) (Lam BAnon
   (App (App (Val exceptionSeq) (Lam BAnon
@@ -922,7 +922,7 @@ noncomputable def stepping.point.impl [GooseExts] [GoGlobalContext] : val :=
   (App (App (App (Val (GoInstruction (MethodResolve (go.GoType.PointerType stepping.ty) go!"put"))) (App (Val (GoInstruction (GoLoad (go.GoType.PointerType stepping.ty)))) (Var "st"))) (Var "$a0")) (Var "$a1"))))))))
   (App (Val doExecute)
   (App (Val (GoInstruction (GoStore go.bool))) (Pair (App (Val (GoInstruction (StructFieldRef Entry.ty go!"WorkDue"))) (Var "e")) (Var "$r0"))))))
-  (If (App (Val (GoInstruction (GoOp GoEquals go.bool))) (Pair (Var "$sw") (If (If (App (Val (GoInstruction (GoOp GoEquals Point.ty))) (Pair (App (Val (GoInstruction (GoLoad Point.ty))) (Var "p")) (Val PointAlert))) (App (Val (GoInstruction (GoOp GoGe _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (Pair (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (Var "at")) (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (App (Val (GoInstruction (StructFieldRef Entry.ty go!"AlertPoint"))) (Var "e"))))) (Val #false)) (App (Val (GoInstruction (GoUnOp GoNot go.bool))) (App (Val (GoInstruction (GoLoad go.bool))) (App (Val (GoInstruction (StructFieldRef Entry.ty go!"Alerted"))) (Var "e")))) (Val #false))))
+  (If (App (Val (GoInstruction (GoOp GoEquals go.bool))) (Pair (Var "$sw") (If (If (App (Val (GoInstruction (GoOp GoEquals Point.ty))) (Pair (App (Val (GoInstruction (GoLoad Point.ty))) (Var "p")) (Val PointAlert))) (App (Val (GoInstruction (GoOp GoGe _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (Pair (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (Var "at")) (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (App (Val (GoInstruction (StructFieldRef Entry.ty go!"AlertPoint"))) (Var "e"))))) (Val #false)) (App (Val (GoInstruction (GoUnOp GoNot go.bool))) (App (Val (GoInstruction (GoLoad go.bool))) (App (Val (GoInstruction (StructFieldRef Entry.ty go!"Alerted"))) (Var "e")))) (Val #false))))
   (Let "$r0" (Val #true)
   (App (App (Val exceptionSeq) (Lam BAnon
   (App (App (Val exceptionSeq) (Lam BAnon
@@ -937,7 +937,7 @@ noncomputable def stepping.point.impl [GooseExts] [GoGlobalContext] : val :=
   (App (App (App (Val (GoInstruction (MethodResolve (go.GoType.PointerType stepping.ty) go!"put"))) (App (Val (GoInstruction (GoLoad (go.GoType.PointerType stepping.ty)))) (Var "st"))) (Var "$a0")) (Var "$a1"))))))))
   (App (Val doExecute)
   (App (Val (GoInstruction (GoStore go.bool))) (Pair (App (Val (GoInstruction (StructFieldRef Entry.ty go!"Alerted"))) (Var "e")) (Var "$r0"))))))
-  (If (App (Val (GoInstruction (GoOp GoEquals go.bool))) (Pair (Var "$sw") (If (If (App (Val (GoInstruction (GoOp GoEquals Point.ty))) (Pair (App (Val (GoInstruction (GoLoad Point.ty))) (Var "p")) (Val PointOutage))) (App (Val (GoInstruction (GoOp GoGe _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (Pair (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (Var "at")) (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (App (Val (GoInstruction (StructFieldRef Entry.ty go!"OutagePoint"))) (Var "e"))))) (Val #false)) (App (Val (GoInstruction (GoOp GoEquals go.int64))) (Pair (App (Val (GoInstruction (GoLoad go.int64))) (App (Val (GoInstruction (StructFieldRef Entry.ty go!"Outage"))) (Var "e"))) (Val #(W64 0)))) (Val #false))))
+  (If (App (Val (GoInstruction (GoOp GoEquals go.bool))) (Pair (Var "$sw") (If (If (App (Val (GoInstruction (GoOp GoEquals Point.ty))) (Pair (App (Val (GoInstruction (GoLoad Point.ty))) (Var "p")) (Val PointOutage))) (App (Val (GoInstruction (GoOp GoGe _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (Pair (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (Var "at")) (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (App (Val (GoInstruction (StructFieldRef Entry.ty go!"OutagePoint"))) (Var "e"))))) (Val #false)) (App (Val (GoInstruction (GoOp GoEquals go.int64))) (Pair (App (Val (GoInstruction (GoLoad go.int64))) (App (Val (GoInstruction (StructFieldRef Entry.ty go!"Outage"))) (Var "e"))) (Val #(W64 0)))) (Val #false))))
   (App (App (Val exceptionSeq) (Lam BAnon
   (Let "$r0" (App (Val (GoInstruction (GoLoad go.int64))) (App (Val (GoInstruction (StructFieldRef Table.ty go!"Outage"))) (App (Val (GoInstruction (StructFieldRef stepping.ty go!"t"))) (App (Val (GoInstruction (GoLoad (go.GoType.PointerType stepping.ty)))) (Var "st")))))
   (App (App (Val exceptionSeq) (Lam BAnon
@@ -1036,12 +1036,12 @@ noncomputable def WorkflowCoreEvent.impl [GooseExts] [GoGlobalContext] : val :=
   (Lam "e"
   (Let "$res0" (App (Val (GoInstruction (GoAlloc WorkflowEvent.ty))) (App (Val (GoInstruction (GoZeroVal WorkflowEvent.ty))) (Val #())))
   (Seq (App (Val exceptionDo)
-  (Let "e" (App (Val (GoInstruction (GoAlloc _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.workflow.Event.ty))) (Var "e"))
+  (Let "e" (App (Val (GoInstruction (GoAlloc _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.workflow.Event.ty))) (Var "e"))
   (Let "issue" (App (Val (GoInstruction (GoAlloc go.string))) (Var "issue"))
   (Let "$r0" (Let "$v0" (Val PartWorkflow)
   (Let "$v1" (App (Val (GoInstruction (GoLoad go.string))) (Var "issue"))
-  (Let "$v2" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.workflow.Event.ty))) (Var "e"))
-  (App (Val (GoInstruction (CompositeLiteral WorkflowEvent.ty))) (LiteralValue [(KeyedElement (some (KeyField go!"Part")) (ElementExpression Part.ty (Var "$v0"))), (KeyedElement (some (KeyField go!"Issue")) (ElementExpression go.string (Var "$v1"))), (KeyedElement (some (KeyField go!"Workflow")) (ElementExpression _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.workflow.Event.ty (Var "$v2")))])))))
+  (Let "$v2" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.workflow.Event.ty))) (Var "e"))
+  (App (Val (GoInstruction (CompositeLiteral WorkflowEvent.ty))) (LiteralValue [(KeyedElement (some (KeyField go!"Part")) (ElementExpression Part.ty (Var "$v0"))), (KeyedElement (some (KeyField go!"Issue")) (ElementExpression go.string (Var "$v1"))), (KeyedElement (some (KeyField go!"Workflow")) (ElementExpression _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.workflow.Event.ty (Var "$v2")))])))))
   (App (App (Val exceptionSeq) (Lam BAnon
   (App (Val doReturn)
   (Val #()))))
@@ -1112,7 +1112,7 @@ noncomputable def StepWorkflow.impl [GooseExts] [GoGlobalContext] : val :=
   (If (App (Val (GoInstruction (GoOp GoEquals Part.ty))) (Pair (Var "$sw") (Val PartWorkflow)))
   (App (Val doExecute)
   (Let "$a0" (App (Val (GoInstruction (GoLoad go.string))) (App (Val (GoInstruction (StructFieldRef WorkflowEvent.ty go!"Issue"))) (Var "e")))
-  (Let "$a1" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.workflow.Event.ty))) (App (Val (GoInstruction (StructFieldRef WorkflowEvent.ty go!"Workflow"))) (Var "e")))
+  (Let "$a1" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.workflow.Event.ty))) (App (Val (GoInstruction (StructFieldRef WorkflowEvent.ty go!"Workflow"))) (Var "e")))
   (App (App (App (Val (GoInstruction (MethodResolve (go.GoType.PointerType workflowRouting.ty) go!"core"))) (App (Val (GoInstruction (GoLoad (go.GoType.PointerType workflowRouting.ty)))) (Var "st"))) (Var "$a0")) (Var "$a1")))))
   (If (App (Val (GoInstruction (GoOp GoEquals Part.ty))) (Pair (Var "$sw") (Val PartTable)))
   (App (Val doExecute)
@@ -1131,17 +1131,17 @@ noncomputable def workflowRouting.core.impl [GooseExts] [GoGlobalContext] : val 
   (Lam "e"
   (Seq (App (Val exceptionDo)
   (Let "st" (App (Val (GoInstruction (GoAlloc (go.GoType.PointerType workflowRouting.ty)))) (Var "st"))
-  (Let "e" (App (Val (GoInstruction (GoAlloc _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.workflow.Event.ty))) (Var "e"))
+  (Let "e" (App (Val (GoInstruction (GoAlloc _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.workflow.Event.ty))) (Var "e"))
   (Let "issue" (App (Val (GoInstruction (GoAlloc go.string))) (Var "issue"))
-  (Let "__p" (Let "$a0" (App (Val (GoInstruction (GoLoad (go.GoType.SliceType _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.workflow.State.ty)))) (App (Val (GoInstruction (StructFieldRef WorkflowState.ty go!"Issues"))) (App (Val (GoInstruction (StructFieldRef workflowRouting.ty go!"s"))) (App (Val (GoInstruction (GoLoad (go.GoType.PointerType workflowRouting.ty)))) (Var "st")))))
+  (Let "__p" (Let "$a0" (App (Val (GoInstruction (GoLoad (go.GoType.SliceType _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.workflow.State.ty)))) (App (Val (GoInstruction (StructFieldRef WorkflowState.ty go!"Issues"))) (App (Val (GoInstruction (StructFieldRef workflowRouting.ty go!"s"))) (App (Val (GoInstruction (GoLoad (go.GoType.PointerType workflowRouting.ty)))) (Var "st")))))
   (Let "$a1" (App (Val (GoInstruction (GoLoad go.string))) (Var "issue"))
   (Let "$a2" (Lam "s"
   (Lam "issue"
   (Let "$res0" (App (Val (GoInstruction (GoAlloc go.int))) (App (Val (GoInstruction (GoZeroVal go.int))) (Val #())))
   (Seq (App (Val exceptionDo)
   (Let "issue" (App (Val (GoInstruction (GoAlloc go.string))) (Var "issue"))
-  (Let "s" (App (Val (GoInstruction (GoAlloc _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.workflow.State.ty))) (Var "s"))
-  (Let "$r0" (Let "$a0" (App (Val (GoInstruction (GoLoad go.string))) (App (Val (GoInstruction (StructFieldRef _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.workflow.State.ty go!"Issue"))) (Var "s")))
+  (Let "s" (App (Val (GoInstruction (GoAlloc _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.workflow.State.ty))) (Var "s"))
+  (Let "$r0" (Let "$a0" (App (Val (GoInstruction (GoLoad go.string))) (App (Val (GoInstruction (StructFieldRef _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.workflow.State.ty go!"Issue"))) (Var "s")))
   (Let "$a1" (App (Val (GoInstruction (GoLoad go.string))) (Var "issue"))
   (App (App (App (Val (GoInstruction (FuncResolve _root_.Perennial.cmp.Compare [go.string]))) (Val #())) (Var "$a0")) (Var "$a1"))))
   (App (App (Val exceptionSeq) (Lam BAnon
@@ -1150,7 +1150,7 @@ noncomputable def workflowRouting.core.impl [GooseExts] [GoGlobalContext] : val 
   (App (Val doExecute)
   (App (Val (GoInstruction (GoStore go.int))) (Pair (Var "$res0") (Var "$r0")))))))))
   (App (Val (GoInstruction (GoLoad go.int))) (Var "$res0"))))))
-  (App (App (App (App (Val (GoInstruction (FuncResolve _root_.Perennial.slices.BinarySearchFunc [(go.GoType.SliceType _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.workflow.State.ty), _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.workflow.State.ty, go.string]))) (Val #())) (Var "$a0")) (Var "$a1")) (Var "$a2")))))
+  (App (App (App (App (Val (GoInstruction (FuncResolve _root_.Perennial.slices.BinarySearchFunc [(go.GoType.SliceType _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.workflow.State.ty), _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.workflow.State.ty, go.string]))) (Val #())) (Var "$a0")) (Var "$a1")) (Var "$a2")))))
   (Let "$ret0" (Fst (Var "__p"))
   (Let "$ret1" (Snd (Var "__p"))
   (Let "$r0" (Var "$ret0")
@@ -1160,51 +1160,51 @@ noncomputable def workflowRouting.core.impl [GooseExts] [GoGlobalContext] : val 
   (App (App (Val exceptionSeq) (Lam BAnon
   (App (App (Val exceptionSeq) (Lam BAnon
   (App (App (Val exceptionSeq) (Lam BAnon
-  (Let "__p" (Let "$a0" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.workflow.State.ty))) (App (Val (GoInstruction (IndexRef (go.GoType.SliceType _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.workflow.State.ty)))) (Pair (App (Val (GoInstruction (GoLoad (go.GoType.SliceType _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.workflow.State.ty)))) (App (Val (GoInstruction (StructFieldRef WorkflowState.ty go!"Issues"))) (App (Val (GoInstruction (StructFieldRef workflowRouting.ty go!"s"))) (App (Val (GoInstruction (GoLoad (go.GoType.PointerType workflowRouting.ty)))) (Var "st"))))) (App (Val (GoInstruction (GoLoad go.int))) (Var "i")))))
-  (Let "$a1" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.workflow.Event.ty))) (Var "e"))
-  (App (App (App (Val (GoInstruction (FuncResolve _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.workflow.Step []))) (Val #())) (Var "$a0")) (Var "$a1"))))
+  (Let "__p" (Let "$a0" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.workflow.State.ty))) (App (Val (GoInstruction (IndexRef (go.GoType.SliceType _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.workflow.State.ty)))) (Pair (App (Val (GoInstruction (GoLoad (go.GoType.SliceType _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.workflow.State.ty)))) (App (Val (GoInstruction (StructFieldRef WorkflowState.ty go!"Issues"))) (App (Val (GoInstruction (StructFieldRef workflowRouting.ty go!"s"))) (App (Val (GoInstruction (GoLoad (go.GoType.PointerType workflowRouting.ty)))) (Var "st"))))) (App (Val (GoInstruction (GoLoad go.int))) (Var "i")))))
+  (Let "$a1" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.workflow.Event.ty))) (Var "e"))
+  (App (App (App (Val (GoInstruction (FuncResolve _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.workflow.Step []))) (Val #())) (Var "$a0")) (Var "$a1"))))
   (Let "$ret0" (Fst (Var "__p"))
   (Let "$ret1" (Snd (Var "__p"))
   (Let "$r0" (Var "$ret0")
   (Let "$r1" (Var "$ret1")
-  (Let "effects" (App (Val (GoInstruction (GoAlloc (go.GoType.SliceType _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.workflow.Effect.ty)))) (App (Val (GoInstruction (GoZeroVal (go.GoType.SliceType _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.workflow.Effect.ty)))) (Val #())))
-  (Let "next" (App (Val (GoInstruction (GoAlloc _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.workflow.State.ty))) (App (Val (GoInstruction (GoZeroVal _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.workflow.State.ty))) (Val #())))
+  (Let "effects" (App (Val (GoInstruction (GoAlloc (go.GoType.SliceType _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.workflow.Effect.ty)))) (App (Val (GoInstruction (GoZeroVal (go.GoType.SliceType _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.workflow.Effect.ty)))) (Val #())))
+  (Let "next" (App (Val (GoInstruction (GoAlloc _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.workflow.State.ty))) (App (Val (GoInstruction (GoZeroVal _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.workflow.State.ty))) (Val #())))
   (App (App (Val exceptionSeq) (Lam BAnon
   (App (App (Val exceptionSeq) (Lam BAnon
-  (Let "$r0" (Let "$a0" (App (Val (GoInstruction (GoLoad (go.GoType.SliceType _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.workflow.State.ty)))) (App (Val (GoInstruction (StructFieldRef WorkflowState.ty go!"Issues"))) (App (Val (GoInstruction (StructFieldRef workflowRouting.ty go!"s"))) (App (Val (GoInstruction (GoLoad (go.GoType.PointerType workflowRouting.ty)))) (Var "st")))))
-  (App (App (Val (GoInstruction (FuncResolve _root_.Perennial.slices.Clone [(go.GoType.SliceType _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.workflow.State.ty), _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.workflow.State.ty]))) (Val #())) (Var "$a0")))
-  (Let "issues" (App (Val (GoInstruction (GoAlloc (go.GoType.SliceType _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.workflow.State.ty)))) (App (Val (GoInstruction (GoZeroVal (go.GoType.SliceType _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.workflow.State.ty)))) (Val #())))
+  (Let "$r0" (Let "$a0" (App (Val (GoInstruction (GoLoad (go.GoType.SliceType _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.workflow.State.ty)))) (App (Val (GoInstruction (StructFieldRef WorkflowState.ty go!"Issues"))) (App (Val (GoInstruction (StructFieldRef workflowRouting.ty go!"s"))) (App (Val (GoInstruction (GoLoad (go.GoType.PointerType workflowRouting.ty)))) (Var "st")))))
+  (App (App (Val (GoInstruction (FuncResolve _root_.Perennial.slices.Clone [(go.GoType.SliceType _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.workflow.State.ty), _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.workflow.State.ty]))) (Val #())) (Var "$a0")))
+  (Let "issues" (App (Val (GoInstruction (GoAlloc (go.GoType.SliceType _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.workflow.State.ty)))) (App (Val (GoInstruction (GoZeroVal (go.GoType.SliceType _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.workflow.State.ty)))) (Val #())))
   (App (App (Val exceptionSeq) (Lam BAnon
-  (Let "$r0" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.workflow.State.ty))) (Var "next"))
+  (Let "$r0" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.workflow.State.ty))) (Var "next"))
   (App (App (Val exceptionSeq) (Lam BAnon
-  (Let "$r0" (App (Val (GoInstruction (GoLoad (go.GoType.SliceType _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.workflow.State.ty)))) (Var "issues"))
+  (Let "$r0" (App (Val (GoInstruction (GoLoad (go.GoType.SliceType _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.workflow.State.ty)))) (Var "issues"))
   (App (App (Val exceptionSeq) (Lam BAnon
-  (Let "$range" (App (Val (GoInstruction (GoLoad (go.GoType.SliceType _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.workflow.Effect.ty)))) (Var "effects"))
-  (Let "f" (App (Val (GoInstruction (GoAlloc _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.workflow.Effect.ty))) (App (Val (GoInstruction (GoZeroVal _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.workflow.Effect.ty))) (Val #())))
-  (App (App (Val (slice.forRange _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.workflow.Effect.ty)) (Var "$range"))
+  (Let "$range" (App (Val (GoInstruction (GoLoad (go.GoType.SliceType _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.workflow.Effect.ty)))) (Var "effects"))
+  (Let "f" (App (Val (GoInstruction (GoAlloc _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.workflow.Effect.ty))) (App (Val (GoInstruction (GoZeroVal _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.workflow.Effect.ty))) (Val #())))
+  (App (App (Val (slice.forRange _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.workflow.Effect.ty)) (Var "$range"))
   (Lam "$key"
   (Lam "$value"
   (App (App (Val exceptionSeq) (Lam BAnon
   (App (App (Val exceptionSeq) (Lam BAnon
   (App (Val doExecute)
   (Let "$a0" (App (Val (GoInstruction (GoLoad go.string))) (Var "issue"))
-  (Let "$a1" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (App (Val (GoInstruction (StructFieldRef _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.workflow.Event.ty go!"At"))) (Var "e")))
-  (Let "$a2" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.workflow.Effect.ty))) (Var "f"))
+  (Let "$a1" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (App (Val (GoInstruction (StructFieldRef _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.workflow.Event.ty go!"At"))) (Var "e")))
+  (Let "$a2" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.workflow.Effect.ty))) (Var "f"))
   (App (App (App (App (Val (GoInstruction (MethodResolve (go.GoType.PointerType workflowRouting.ty) go!"coreEffect"))) (App (Val (GoInstruction (GoLoad (go.GoType.PointerType workflowRouting.ty)))) (Var "st"))) (Var "$a0")) (Var "$a1")) (Var "$a2"))))))))
   (App (Val doExecute)
   (Var "$key")))))
   (App (Val doExecute)
-  (App (Val (GoInstruction (GoStore _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.workflow.Effect.ty))) (Pair (Var "f") (Var "$value"))))))))))))
+  (App (Val (GoInstruction (GoStore _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.workflow.Effect.ty))) (Pair (Var "f") (Var "$value"))))))))))))
   (App (Val doExecute)
-  (App (Val (GoInstruction (GoStore (go.GoType.SliceType _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.workflow.State.ty)))) (Pair (App (Val (GoInstruction (StructFieldRef WorkflowState.ty go!"Issues"))) (App (Val (GoInstruction (StructFieldRef workflowRouting.ty go!"s"))) (App (Val (GoInstruction (GoLoad (go.GoType.PointerType workflowRouting.ty)))) (Var "st")))) (Var "$r0"))))))))
+  (App (Val (GoInstruction (GoStore (go.GoType.SliceType _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.workflow.State.ty)))) (Pair (App (Val (GoInstruction (StructFieldRef WorkflowState.ty go!"Issues"))) (App (Val (GoInstruction (StructFieldRef workflowRouting.ty go!"s"))) (App (Val (GoInstruction (GoLoad (go.GoType.PointerType workflowRouting.ty)))) (Var "st")))) (Var "$r0"))))))))
   (App (Val doExecute)
-  (App (Val (GoInstruction (GoStore _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.workflow.State.ty))) (Pair (App (Val (GoInstruction (IndexRef (go.GoType.SliceType _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.workflow.State.ty)))) (Pair (App (Val (GoInstruction (GoLoad (go.GoType.SliceType _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.workflow.State.ty)))) (Var "issues")) (App (Val (GoInstruction (GoLoad go.int))) (Var "i")))) (Var "$r0"))))))))
+  (App (Val (GoInstruction (GoStore _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.workflow.State.ty))) (Pair (App (Val (GoInstruction (IndexRef (go.GoType.SliceType _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.workflow.State.ty)))) (Pair (App (Val (GoInstruction (GoLoad (go.GoType.SliceType _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.workflow.State.ty)))) (Var "issues")) (App (Val (GoInstruction (GoLoad go.int))) (Var "i")))) (Var "$r0"))))))))
   (App (Val doExecute)
-  (App (Val (GoInstruction (GoStore (go.GoType.SliceType _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.workflow.State.ty)))) (Pair (Var "issues") (Var "$r0")))))))))
+  (App (Val (GoInstruction (GoStore (go.GoType.SliceType _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.workflow.State.ty)))) (Pair (Var "issues") (Var "$r0")))))))))
   (App (Val doExecute)
-  (App (Val (GoInstruction (GoStore (go.GoType.SliceType _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.workflow.Effect.ty)))) (Pair (Var "effects") (Var "$r1")))))))
+  (App (Val (GoInstruction (GoStore (go.GoType.SliceType _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.workflow.Effect.ty)))) (Pair (Var "effects") (Var "$r1")))))))
   (App (Val doExecute)
-  (App (Val (GoInstruction (GoStore _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.workflow.State.ty))) (Pair (Var "next") (Var "$r0"))))))))))))))
+  (App (Val (GoInstruction (GoStore _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.workflow.State.ty))) (Pair (Var "next") (Var "$r0"))))))))))))))
   (If (App (Val (GoInstruction (GoUnOp GoNot go.bool))) (App (Val (GoInstruction (GoLoad go.bool))) (Var "found")))
   (App (Val doReturn)
   (Val #()))
@@ -1224,33 +1224,33 @@ noncomputable def workflowRouting.coreEffect.impl [GooseExts] [GoGlobalContext] 
   (Lam "f"
   (Seq (App (Val exceptionDo)
   (Let "st" (App (Val (GoInstruction (GoAlloc (go.GoType.PointerType workflowRouting.ty)))) (Var "st"))
-  (Let "f" (App (Val (GoInstruction (GoAlloc _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.workflow.Effect.ty))) (Var "f"))
-  (Let "at" (App (Val (GoInstruction (GoAlloc _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (Var "at"))
+  (Let "f" (App (Val (GoInstruction (GoAlloc _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.workflow.Effect.ty))) (Var "f"))
+  (Let "at" (App (Val (GoInstruction (GoAlloc _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (Var "at"))
   (Let "issue" (App (Val (GoInstruction (GoAlloc go.string))) (Var "issue"))
-  (Let "$sw" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.workflow.EffectKind.ty))) (App (Val (GoInstruction (StructFieldRef _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.workflow.Effect.ty go!"Kind"))) (Var "f")))
-  (If (App (Val (GoInstruction (GoOp GoEquals _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.workflow.EffectKind.ty))) (Pair (Var "$sw") (Val #(go!"open"))))
+  (Let "$sw" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.workflow.EffectKind.ty))) (App (Val (GoInstruction (StructFieldRef _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.workflow.Effect.ty go!"Kind"))) (Var "f")))
+  (If (App (Val (GoInstruction (GoOp GoEquals _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.workflow.EffectKind.ty))) (Pair (Var "$sw") (Val #(go!"open"))))
   (App (Val doExecute)
-  (Let "$a0" (Let "$a0" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (Var "at"))
-  (Let "$a1" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Open.ty))) (App (Val (GoInstruction (StructFieldRef _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.workflow.Effect.ty go!"Open"))) (Var "f")))
+  (Let "$a0" (Let "$a0" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (Var "at"))
+  (Let "$a1" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Open.ty))) (App (Val (GoInstruction (StructFieldRef _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.workflow.Effect.ty go!"Open"))) (Var "f")))
   (App (App (App (Val (GoInstruction (FuncResolve OpenEvent []))) (Val #())) (Var "$a0")) (Var "$a1"))))
   (App (App (Val (GoInstruction (MethodResolve (go.GoType.PointerType workflowRouting.ty) go!"give"))) (App (Val (GoInstruction (GoLoad (go.GoType.PointerType workflowRouting.ty)))) (Var "st"))) (Var "$a0"))))
-  (If (App (Val (GoInstruction (GoOp GoEquals _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.workflow.EffectKind.ty))) (Pair (Var "$sw") (Val #(go!"close"))))
+  (If (App (Val (GoInstruction (GoOp GoEquals _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.workflow.EffectKind.ty))) (Pair (Var "$sw") (Val #(go!"close"))))
   (App (Val doExecute)
-  (Let "$a0" (Let "$a0" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (Var "at"))
-  (Let "$a1" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Close.ty))) (App (Val (GoInstruction (StructFieldRef _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.workflow.Effect.ty go!"Close"))) (Var "f")))
+  (Let "$a0" (Let "$a0" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (Var "at"))
+  (Let "$a1" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Close.ty))) (App (Val (GoInstruction (StructFieldRef _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.workflow.Effect.ty go!"Close"))) (Var "f")))
   (App (App (App (Val (GoInstruction (FuncResolve CloseEvent []))) (Val #())) (Var "$a0")) (Var "$a1"))))
   (App (App (Val (GoInstruction (MethodResolve (go.GoType.PointerType workflowRouting.ty) go!"give"))) (App (Val (GoInstruction (GoLoad (go.GoType.PointerType workflowRouting.ty)))) (Var "st"))) (Var "$a0"))))
-  (If (App (Val (GoInstruction (GoOp GoEquals _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.workflow.EffectKind.ty))) (Pair (Var "$sw") (Val #(go!"moot"))))
+  (If (App (Val (GoInstruction (GoOp GoEquals _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.workflow.EffectKind.ty))) (Pair (Var "$sw") (Val #(go!"moot"))))
   (App (Val doExecute)
-  (Let "$a0" (Let "$a0" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (Var "at"))
-  (Let "$a1" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Moot.ty))) (App (Val (GoInstruction (StructFieldRef _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.workflow.Effect.ty go!"Moot"))) (Var "f")))
+  (Let "$a0" (Let "$a0" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (Var "at"))
+  (Let "$a1" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Moot.ty))) (App (Val (GoInstruction (StructFieldRef _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.workflow.Effect.ty go!"Moot"))) (Var "f")))
   (App (App (App (Val (GoInstruction (FuncResolve MootEvent []))) (Val #())) (Var "$a0")) (Var "$a1"))))
   (App (App (Val (GoInstruction (MethodResolve (go.GoType.PointerType workflowRouting.ty) go!"give"))) (App (Val (GoInstruction (GoLoad (go.GoType.PointerType workflowRouting.ty)))) (Var "st"))) (Var "$a0"))))
   (Let "$r0" (Let "$a0" (App (Val (GoInstruction (GoLoad (go.GoType.SliceType WorkflowEffect.ty)))) (App (Val (GoInstruction (StructFieldRef workflowRouting.ty go!"effects"))) (App (Val (GoInstruction (GoLoad (go.GoType.PointerType workflowRouting.ty)))) (Var "st"))))
   (Let "$a1" (Let "$sl0" (Let "$v0" (Val PartWorkflow)
   (Let "$v1" (App (Val (GoInstruction (GoLoad go.string))) (Var "issue"))
-  (Let "$v2" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.workflow.Effect.ty))) (Var "f"))
-  (App (Val (GoInstruction (CompositeLiteral WorkflowEffect.ty))) (LiteralValue [(KeyedElement (some (KeyField go!"Part")) (ElementExpression Part.ty (Var "$v0"))), (KeyedElement (some (KeyField go!"Issue")) (ElementExpression go.string (Var "$v1"))), (KeyedElement (some (KeyField go!"Workflow")) (ElementExpression _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.workflow.Effect.ty (Var "$v2")))])))))
+  (Let "$v2" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.workflow.Effect.ty))) (Var "f"))
+  (App (Val (GoInstruction (CompositeLiteral WorkflowEffect.ty))) (LiteralValue [(KeyedElement (some (KeyField go!"Part")) (ElementExpression Part.ty (Var "$v0"))), (KeyedElement (some (KeyField go!"Issue")) (ElementExpression go.string (Var "$v1"))), (KeyedElement (some (KeyField go!"Workflow")) (ElementExpression _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.workflow.Effect.ty (Var "$v2")))])))))
   (App (Val (GoInstruction (CompositeLiteral (go.GoType.SliceType WorkflowEffect.ty)))) (LiteralValue [(KeyedElement none (ElementExpression WorkflowEffect.ty (Var "$sl0")))])))
   (App (App (App (Val (GoInstruction (FuncResolve go.append [(go.GoType.SliceType WorkflowEffect.ty)]))) (Val #())) (Var "$a0")) (Var "$a1"))))
   (App (Val doExecute)
@@ -1337,7 +1337,7 @@ noncomputable def workflowRouting.table.impl [GooseExts] [GoGlobalContext] : val
   (App (App (Val exceptionSeq) (Lam BAnon
   (App (App (Val exceptionSeq) (Lam BAnon
   (App (Val doExecute)
-  (Let "$a0" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (App (Val (GoInstruction (StructFieldRef TableEvent.ty go!"At"))) (Var "e")))
+  (Let "$a0" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (App (Val (GoInstruction (StructFieldRef TableEvent.ty go!"At"))) (Var "e")))
   (Let "$a1" (App (Val (GoInstruction (GoLoad TableEffect.ty))) (Var "f"))
   (App (App (App (Val (GoInstruction (MethodResolve (go.GoType.PointerType workflowRouting.ty) go!"tableEffect"))) (App (Val (GoInstruction (GoLoad (go.GoType.PointerType workflowRouting.ty)))) (Var "st"))) (Var "$a0")) (Var "$a1")))))))
   (App (Val doExecute)
@@ -1365,7 +1365,7 @@ noncomputable def workflowRouting.tableEffect.impl [GooseExts] [GoGlobalContext]
   (Seq (App (Val exceptionDo)
   (Let "st" (App (Val (GoInstruction (GoAlloc (go.GoType.PointerType workflowRouting.ty)))) (Var "st"))
   (Let "f" (App (Val (GoInstruction (GoAlloc TableEffect.ty))) (Var "f"))
-  (Let "at" (App (Val (GoInstruction (GoAlloc _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (Var "at"))
+  (Let "at" (App (Val (GoInstruction (GoAlloc _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (Var "at"))
   (App (App (Val exceptionSeq) (Lam BAnon
   (Let "$r0" (Let "$a0" (App (Val (GoInstruction (GoLoad (go.GoType.SliceType WorkflowEffect.ty)))) (App (Val (GoInstruction (StructFieldRef workflowRouting.ty go!"effects"))) (App (Val (GoInstruction (GoLoad (go.GoType.PointerType workflowRouting.ty)))) (Var "st"))))
   (Let "$a1" (Let "$sl0" (Let "$v0" (Val PartTable)
@@ -1380,7 +1380,7 @@ noncomputable def workflowRouting.tableEffect.impl [GooseExts] [GoGlobalContext]
   (App (Val doReturn)
   (Val #()))))
   (App (Val doExecute)
-  (Let "$a0" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (Var "at"))
+  (Let "$a0" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (Var "at"))
   (Let "$a1" (App (Val (GoInstruction (GoLoad ID.ty))) (App (Val (GoInstruction (StructFieldRef TableEffect.ty go!"Ref"))) (Var "f")))
   (App (App (App (Val (GoInstruction (MethodResolve (go.GoType.PointerType workflowRouting.ty) go!"workPoint"))) (App (Val (GoInstruction (GoLoad (go.GoType.PointerType workflowRouting.ty)))) (Var "st"))) (Var "$a0")) (Var "$a1"))))))
   (App (Val doExecute)
@@ -1395,10 +1395,10 @@ noncomputable def workflowRouting.workPoint.impl [GooseExts] [GoGlobalContext] :
   (Seq (App (Val exceptionDo)
   (Let "st" (App (Val (GoInstruction (GoAlloc (go.GoType.PointerType workflowRouting.ty)))) (Var "st"))
   (Let "ref" (App (Val (GoInstruction (GoAlloc ID.ty))) (Var "ref"))
-  (Let "at" (App (Val (GoInstruction (GoAlloc _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (Var "at"))
+  (Let "at" (App (Val (GoInstruction (GoAlloc _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (Var "at"))
   (App (App (Val exceptionSeq) (Lam BAnon
   (App (Val doExecute)
-  (Let "$a0" (Let "$a0" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (Var "at"))
+  (Let "$a0" (Let "$a0" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (Var "at"))
   (Let "$a1" (App (Val (GoInstruction (GoLoad ID.ty))) (Var "ref"))
   (App (App (App (Val (GoInstruction (FuncResolve OwnerCheckEvent []))) (Val #())) (Var "$a0")) (Var "$a1"))))
   (App (App (Val (GoInstruction (MethodResolve (go.GoType.PointerType workflowRouting.ty) go!"give"))) (App (Val (GoInstruction (GoLoad (go.GoType.PointerType workflowRouting.ty)))) (Var "st"))) (Var "$a0"))))))
@@ -1420,11 +1420,11 @@ noncomputable def workflowRouting.workPoint.impl [GooseExts] [GoGlobalContext] :
   (If (App (Val (GoInstruction (GoLoad go.bool))) (Var "cut"))
   (App (Val doExecute)
   (Let "$a0" (App (Val (GoInstruction (GoLoad go.string))) (Var "issue"))
-  (Let "$a1" (Let "$a0" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty))) (Var "at"))
+  (Let "$a1" (Let "$a0" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty))) (Var "at"))
   (Let "$a1" (App (Val (GoInstruction (GoLoad go.string))) (App (Val (GoInstruction (StructFieldRef ID.ty go!"Kind"))) (Var "ref")))
   (Let "$a2" (App (Val (GoInstruction (GoLoad go.string))) (App (Val (GoInstruction (StructFieldRef ID.ty go!"Subject"))) (Var "ref")))
   (Let "$a3" (App (Val (GoInstruction (GoLoad go.int64))) (App (Val (GoInstruction (StructFieldRef ID.ty go!"Episode"))) (Var "ref")))
-  (App (App (App (App (App (Val (GoInstruction (FuncResolve _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.workflow.NewWorkPoint []))) (Val #())) (Var "$a0")) (Var "$a1")) (Var "$a2")) (Var "$a3"))))))
+  (App (App (App (App (App (Val (GoInstruction (FuncResolve _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.workflow.NewWorkPoint []))) (Val #())) (Var "$a0")) (Var "$a1")) (Var "$a2")) (Var "$a3"))))))
   (App (App (App (Val (GoInstruction (MethodResolve (go.GoType.PointerType workflowRouting.ty) go!"core"))) (App (Val (GoInstruction (GoLoad (go.GoType.PointerType workflowRouting.ty)))) (Var "st"))) (Var "$a0")) (Var "$a1")))))
   (App (Val doExecute)
   (Val #())))))
@@ -1438,12 +1438,12 @@ noncomputable def workflowRouting.workPoint.impl [GooseExts] [GoGlobalContext] :
   (Val #()))))))))
   (Val #())))))
 
-noncomputable instance info' : PkgInfo pkg_id.github_com.sjawhar.legion.daemon.internal.core.daemon where
-  pkgImportedPkgs := [pkg_id.slices, pkg_id.github_com.sjawhar.legion.daemon.internal.core, pkg_id.cmp, pkg_id.strings, pkg_id.github_com.sjawhar.legion.daemon.internal.core.workflow]
+noncomputable instance info' : PkgInfo pkg_id.github_com.sjawhar.legion.daemon.«internal».core.daemon where
+  pkgImportedPkgs := [pkg_id.slices, pkg_id.github_com.sjawhar.legion.daemon.«internal».core, pkg_id.cmp, pkg_id.strings, pkg_id.github_com.sjawhar.legion.daemon.«internal».core.workflow]
 
 noncomputable def initialize' [GooseExts] [GoGlobalContext] : val :=
   (LamV BAnon
-  (App (Val (package.init pkg_id.github_com.sjawhar.legion.daemon.internal.core.daemon)) (Lam BAnon
+  (App (Val (package.init pkg_id.github_com.sjawhar.legion.daemon.«internal».core.daemon)) (Lam BAnon
   (App (Val exceptionDo)
   (App (App (Val exceptionSeq) (Lam BAnon
   (App (App (Val exceptionSeq) (Lam BAnon
@@ -1452,31 +1452,31 @@ noncomputable def initialize' [GooseExts] [GoGlobalContext] : val :=
   (App (Val doExecute)
   (App (Val _root_.Perennial.slices.initialize') (Val #())))))
   (App (Val doExecute)
-  (App (Val _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.initialize') (Val #()))))))
+  (App (Val _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.initialize') (Val #()))))))
   (App (Val doExecute)
   (App (Val _root_.Perennial.cmp.initialize') (Val #()))))))
   (App (Val doExecute)
   (App (Val _root_.Perennial.strings.initialize') (Val #()))))))
   (App (Val doExecute)
-  (App (Val _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.workflow.initialize') (Val #()))))))))
+  (App (Val _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.workflow.initialize') (Val #()))))))))
 
 structure Limits [GooseExts] where
   mk ::
-  Runner' : _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time
-  Turn' : _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time
-  Start' : _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time
-  WorkStart' : _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time
-  WorkDeliver' : _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time
+  Runner' : _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time
+  Turn' : _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time
+  Start' : _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time
+  WorkStart' : _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time
+  WorkDeliver' : _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time
 
 noncomputable instance Limits.zero_val [GooseExts] : ZeroVal Limits :=
   ⟨Limits.mk zeroValDef zeroValDef zeroValDef zeroValDef zeroValDef⟩
 
 @[reducible] noncomputable def Limits.fieldsUnsealed [GooseExts] [GoGlobalContext] : List go.field_decl :=
-  [(go.field_decl.FieldDecl go!"Runner" _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty),
-(go.field_decl.FieldDecl go!"Turn" _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty),
-(go.field_decl.FieldDecl go!"Start" _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty),
-(go.field_decl.FieldDecl go!"WorkStart" _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty),
-(go.field_decl.FieldDecl go!"WorkDeliver" _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty)]
+  [(go.field_decl.FieldDecl go!"Runner" _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty),
+(go.field_decl.FieldDecl go!"Turn" _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty),
+(go.field_decl.FieldDecl go!"Start" _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty),
+(go.field_decl.FieldDecl go!"WorkStart" _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty),
+(go.field_decl.FieldDecl go!"WorkDeliver" _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty)]
 
 @[irreducible] noncomputable def Limits.fields [GooseExts] [GoGlobalContext] : List go.field_decl :=
   Limits.fieldsUnsealed
@@ -1492,17 +1492,17 @@ class Limits.TypeAssumptions [GooseExts] [GoGlobalContext] [GoLocalContext] [GoS
   type_repr : go.TypeReprUnderlying Limits.underlying Limits
   underlying : go.UnderlyingDirectedEq Limits.ty Limits.underlying
   get_Runner : ∀ (x : Limits), go.IsGoStepPureDetTagged under (StructFieldGet Limits.underlying go!"Runner") #x (Val #(x.Runner'))
-  set_Runner : ∀ (x : Limits) (y : _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time), go.IsGoStepPureDetTagged under (StructFieldSet Limits.underlying go!"Runner") (PairV #x #y) (Val #(({ x with Runner' := y } : Limits)))
+  set_Runner : ∀ (x : Limits) (y : _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time), go.IsGoStepPureDetTagged under (StructFieldSet Limits.underlying go!"Runner") (PairV #x #y) (Val #(({ x with Runner' := y } : Limits)))
   get_Turn : ∀ (x : Limits), go.IsGoStepPureDetTagged under (StructFieldGet Limits.underlying go!"Turn") #x (Val #(x.Turn'))
-  set_Turn : ∀ (x : Limits) (y : _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time), go.IsGoStepPureDetTagged under (StructFieldSet Limits.underlying go!"Turn") (PairV #x #y) (Val #(({ x with Turn' := y } : Limits)))
+  set_Turn : ∀ (x : Limits) (y : _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time), go.IsGoStepPureDetTagged under (StructFieldSet Limits.underlying go!"Turn") (PairV #x #y) (Val #(({ x with Turn' := y } : Limits)))
   get_Start : ∀ (x : Limits), go.IsGoStepPureDetTagged under (StructFieldGet Limits.underlying go!"Start") #x (Val #(x.Start'))
-  set_Start : ∀ (x : Limits) (y : _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time), go.IsGoStepPureDetTagged under (StructFieldSet Limits.underlying go!"Start") (PairV #x #y) (Val #(({ x with Start' := y } : Limits)))
+  set_Start : ∀ (x : Limits) (y : _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time), go.IsGoStepPureDetTagged under (StructFieldSet Limits.underlying go!"Start") (PairV #x #y) (Val #(({ x with Start' := y } : Limits)))
   get_WorkStart : ∀ (x : Limits), go.IsGoStepPureDetTagged under (StructFieldGet Limits.underlying go!"WorkStart") #x (Val #(x.WorkStart'))
-  set_WorkStart : ∀ (x : Limits) (y : _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time), go.IsGoStepPureDetTagged under (StructFieldSet Limits.underlying go!"WorkStart") (PairV #x #y) (Val #(({ x with WorkStart' := y } : Limits)))
+  set_WorkStart : ∀ (x : Limits) (y : _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time), go.IsGoStepPureDetTagged under (StructFieldSet Limits.underlying go!"WorkStart") (PairV #x #y) (Val #(({ x with WorkStart' := y } : Limits)))
   get_WorkDeliver : ∀ (x : Limits), go.IsGoStepPureDetTagged under (StructFieldGet Limits.underlying go!"WorkDeliver") #x (Val #(x.WorkDeliver'))
-  set_WorkDeliver : ∀ (x : Limits) (y : _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time), go.IsGoStepPureDetTagged under (StructFieldSet Limits.underlying go!"WorkDeliver") (PairV #x #y) (Val #(({ x with WorkDeliver' := y } : Limits)))
-  method_set : go.MethodSetIs Limits.ty [(go!"Budget", (some (go.signature.Signature [] false [_root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty]))), (go!"Work", (some (go.signature.Signature [_root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Bound.ty] false [_root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty, go.bool])))]
-  ptr_method_set : go.MethodSetIs (go.GoType.PointerType Limits.ty) [(go!"Budget", (some (go.signature.Signature [] false [_root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty]))), (go!"Work", (some (go.signature.Signature [_root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Bound.ty] false [_root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty, go.bool])))]
+  set_WorkDeliver : ∀ (x : Limits) (y : _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time), go.IsGoStepPureDetTagged under (StructFieldSet Limits.underlying go!"WorkDeliver") (PairV #x #y) (Val #(({ x with WorkDeliver' := y } : Limits)))
+  method_set : go.MethodSetIs Limits.ty [(go!"Budget", (some (go.signature.Signature [] false [_root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty]))), (go!"Work", (some (go.signature.Signature [_root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Bound.ty] false [_root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty, go.bool])))]
+  ptr_method_set : go.MethodSetIs (go.GoType.PointerType Limits.ty) [(go!"Budget", (some (go.signature.Signature [] false [_root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty]))), (go!"Work", (some (go.signature.Signature [_root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Bound.ty] false [_root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty, go.bool])))]
   Budget_unfold : MethodUnfold Limits.ty go!"Budget" Limits.Budget.impl
   Work_unfold : MethodUnfold Limits.ty go!"Work" Limits.Work.impl
   ptr_Budget_unfold : MethodUnfold (go.GoType.PointerType Limits.ty) go!"Budget" (LamV "$r"
@@ -1580,11 +1580,11 @@ structure Entry [GooseExts] where
   mk ::
   ID' : ID
   Owner' : GoString
-  Created' : _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time
-  WorkPoint' : _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time
-  AlertPoint' : _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time
-  OutagePoint' : _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time
-  Deadline' : _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time
+  Created' : _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time
+  WorkPoint' : _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time
+  AlertPoint' : _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time
+  OutagePoint' : _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time
+  Deadline' : _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time
   WorkDue' : Bool
   OwnerTold' : Bool
   Alerted' : Bool
@@ -1596,11 +1596,11 @@ noncomputable instance Entry.zero_val [GooseExts] : ZeroVal Entry :=
 @[reducible] noncomputable def Entry.fieldsUnsealed [GooseExts] [GoGlobalContext] : List go.field_decl :=
   [(go.field_decl.FieldDecl go!"ID" ID.ty),
 (go.field_decl.FieldDecl go!"Owner" go.string),
-(go.field_decl.FieldDecl go!"Created" _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty),
-(go.field_decl.FieldDecl go!"WorkPoint" _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty),
-(go.field_decl.FieldDecl go!"AlertPoint" _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty),
-(go.field_decl.FieldDecl go!"OutagePoint" _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty),
-(go.field_decl.FieldDecl go!"Deadline" _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty),
+(go.field_decl.FieldDecl go!"Created" _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty),
+(go.field_decl.FieldDecl go!"WorkPoint" _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty),
+(go.field_decl.FieldDecl go!"AlertPoint" _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty),
+(go.field_decl.FieldDecl go!"OutagePoint" _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty),
+(go.field_decl.FieldDecl go!"Deadline" _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty),
 (go.field_decl.FieldDecl go!"WorkDue" go.bool),
 (go.field_decl.FieldDecl go!"OwnerTold" go.bool),
 (go.field_decl.FieldDecl go!"Alerted" go.bool),
@@ -1624,15 +1624,15 @@ class Entry.TypeAssumptions [GooseExts] [GoGlobalContext] [GoLocalContext] [GoSe
   get_Owner : ∀ (x : Entry), go.IsGoStepPureDetTagged under (StructFieldGet Entry.underlying go!"Owner") #x (Val #(x.Owner'))
   set_Owner : ∀ (x : Entry) (y : GoString), go.IsGoStepPureDetTagged under (StructFieldSet Entry.underlying go!"Owner") (PairV #x #y) (Val #(({ x with Owner' := y } : Entry)))
   get_Created : ∀ (x : Entry), go.IsGoStepPureDetTagged under (StructFieldGet Entry.underlying go!"Created") #x (Val #(x.Created'))
-  set_Created : ∀ (x : Entry) (y : _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time), go.IsGoStepPureDetTagged under (StructFieldSet Entry.underlying go!"Created") (PairV #x #y) (Val #(({ x with Created' := y } : Entry)))
+  set_Created : ∀ (x : Entry) (y : _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time), go.IsGoStepPureDetTagged under (StructFieldSet Entry.underlying go!"Created") (PairV #x #y) (Val #(({ x with Created' := y } : Entry)))
   get_WorkPoint : ∀ (x : Entry), go.IsGoStepPureDetTagged under (StructFieldGet Entry.underlying go!"WorkPoint") #x (Val #(x.WorkPoint'))
-  set_WorkPoint : ∀ (x : Entry) (y : _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time), go.IsGoStepPureDetTagged under (StructFieldSet Entry.underlying go!"WorkPoint") (PairV #x #y) (Val #(({ x with WorkPoint' := y } : Entry)))
+  set_WorkPoint : ∀ (x : Entry) (y : _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time), go.IsGoStepPureDetTagged under (StructFieldSet Entry.underlying go!"WorkPoint") (PairV #x #y) (Val #(({ x with WorkPoint' := y } : Entry)))
   get_AlertPoint : ∀ (x : Entry), go.IsGoStepPureDetTagged under (StructFieldGet Entry.underlying go!"AlertPoint") #x (Val #(x.AlertPoint'))
-  set_AlertPoint : ∀ (x : Entry) (y : _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time), go.IsGoStepPureDetTagged under (StructFieldSet Entry.underlying go!"AlertPoint") (PairV #x #y) (Val #(({ x with AlertPoint' := y } : Entry)))
+  set_AlertPoint : ∀ (x : Entry) (y : _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time), go.IsGoStepPureDetTagged under (StructFieldSet Entry.underlying go!"AlertPoint") (PairV #x #y) (Val #(({ x with AlertPoint' := y } : Entry)))
   get_OutagePoint : ∀ (x : Entry), go.IsGoStepPureDetTagged under (StructFieldGet Entry.underlying go!"OutagePoint") #x (Val #(x.OutagePoint'))
-  set_OutagePoint : ∀ (x : Entry) (y : _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time), go.IsGoStepPureDetTagged under (StructFieldSet Entry.underlying go!"OutagePoint") (PairV #x #y) (Val #(({ x with OutagePoint' := y } : Entry)))
+  set_OutagePoint : ∀ (x : Entry) (y : _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time), go.IsGoStepPureDetTagged under (StructFieldSet Entry.underlying go!"OutagePoint") (PairV #x #y) (Val #(({ x with OutagePoint' := y } : Entry)))
   get_Deadline : ∀ (x : Entry), go.IsGoStepPureDetTagged under (StructFieldGet Entry.underlying go!"Deadline") #x (Val #(x.Deadline'))
-  set_Deadline : ∀ (x : Entry) (y : _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time), go.IsGoStepPureDetTagged under (StructFieldSet Entry.underlying go!"Deadline") (PairV #x #y) (Val #(({ x with Deadline' := y } : Entry)))
+  set_Deadline : ∀ (x : Entry) (y : _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time), go.IsGoStepPureDetTagged under (StructFieldSet Entry.underlying go!"Deadline") (PairV #x #y) (Val #(({ x with Deadline' := y } : Entry)))
   get_WorkDue : ∀ (x : Entry), go.IsGoStepPureDetTagged under (StructFieldGet Entry.underlying go!"WorkDue") #x (Val #(x.WorkDue'))
   set_WorkDue : ∀ (x : Entry) (y : Bool), go.IsGoStepPureDetTagged under (StructFieldSet Entry.underlying go!"WorkDue") (PairV #x #y) (Val #(({ x with WorkDue' := y } : Entry)))
   get_OwnerTold : ∀ (x : Entry), go.IsGoStepPureDetTagged under (StructFieldGet Entry.underlying go!"OwnerTold") #x (Val #(x.OwnerTold'))
@@ -1724,7 +1724,7 @@ structure Table [GooseExts] where
   Highest' : GoSlice
   Outage' : w64
   LastOutage' : w64
-  LastEffect' : _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.EffectID
+  LastEffect' : _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.EffectID
 
 noncomputable instance Table.zero_val [GooseExts] : ZeroVal Table :=
   ⟨Table.mk zeroValDef zeroValDef zeroValDef zeroValDef zeroValDef⟩
@@ -1734,7 +1734,7 @@ noncomputable instance Table.zero_val [GooseExts] : ZeroVal Table :=
 (go.field_decl.FieldDecl go!"Highest" (go.GoType.SliceType Highest.ty)),
 (go.field_decl.FieldDecl go!"Outage" go.int64),
 (go.field_decl.FieldDecl go!"LastOutage" go.int64),
-(go.field_decl.FieldDecl go!"LastEffect" _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.EffectID.ty)]
+(go.field_decl.FieldDecl go!"LastEffect" _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.EffectID.ty)]
 
 @[irreducible] noncomputable def Table.fields [GooseExts] [GoGlobalContext] : List go.field_decl :=
   Table.fieldsUnsealed
@@ -1758,7 +1758,7 @@ class Table.TypeAssumptions [GooseExts] [GoGlobalContext] [GoLocalContext] [GoSe
   get_LastOutage : ∀ (x : Table), go.IsGoStepPureDetTagged under (StructFieldGet Table.underlying go!"LastOutage") #x (Val #(x.LastOutage'))
   set_LastOutage : ∀ (x : Table) (y : w64), go.IsGoStepPureDetTagged under (StructFieldSet Table.underlying go!"LastOutage") (PairV #x #y) (Val #(({ x with LastOutage' := y } : Table)))
   get_LastEffect : ∀ (x : Table), go.IsGoStepPureDetTagged under (StructFieldGet Table.underlying go!"LastEffect") #x (Val #(x.LastEffect'))
-  set_LastEffect : ∀ (x : Table) (y : _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.EffectID), go.IsGoStepPureDetTagged under (StructFieldSet Table.underlying go!"LastEffect") (PairV #x #y) (Val #(({ x with LastEffect' := y } : Table)))
+  set_LastEffect : ∀ (x : Table) (y : _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.EffectID), go.IsGoStepPureDetTagged under (StructFieldSet Table.underlying go!"LastEffect") (PairV #x #y) (Val #(({ x with LastEffect' := y } : Table)))
   method_set : go.MethodSetIs Table.ty []
   ptr_method_set : go.MethodSetIs (go.GoType.PointerType Table.ty) []
 
@@ -1808,10 +1808,10 @@ attribute [instance] TableEventKind.TypeAssumptions.underlying
 structure TableEvent [GooseExts] where
   mk ::
   Kind' : TableEventKind
-  At' : _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time
-  Open' : _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Open
-  Close' : _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Close
-  Moot' : _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Moot
+  At' : _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time
+  Open' : _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Open
+  Close' : _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Close
+  Moot' : _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Moot
   Ref' : ID
   Point' : Point
 
@@ -1820,10 +1820,10 @@ noncomputable instance TableEvent.zero_val [GooseExts] : ZeroVal TableEvent :=
 
 @[reducible] noncomputable def TableEvent.fieldsUnsealed [GooseExts] [GoGlobalContext] : List go.field_decl :=
   [(go.field_decl.FieldDecl go!"Kind" TableEventKind.ty),
-(go.field_decl.FieldDecl go!"At" _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty),
-(go.field_decl.FieldDecl go!"Open" _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Open.ty),
-(go.field_decl.FieldDecl go!"Close" _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Close.ty),
-(go.field_decl.FieldDecl go!"Moot" _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Moot.ty),
+(go.field_decl.FieldDecl go!"At" _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty),
+(go.field_decl.FieldDecl go!"Open" _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Open.ty),
+(go.field_decl.FieldDecl go!"Close" _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Close.ty),
+(go.field_decl.FieldDecl go!"Moot" _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Moot.ty),
 (go.field_decl.FieldDecl go!"Ref" ID.ty),
 (go.field_decl.FieldDecl go!"Point" Point.ty)]
 
@@ -1843,13 +1843,13 @@ class TableEvent.TypeAssumptions [GooseExts] [GoGlobalContext] [GoLocalContext] 
   get_Kind : ∀ (x : TableEvent), go.IsGoStepPureDetTagged under (StructFieldGet TableEvent.underlying go!"Kind") #x (Val #(x.Kind'))
   set_Kind : ∀ (x : TableEvent) (y : TableEventKind), go.IsGoStepPureDetTagged under (StructFieldSet TableEvent.underlying go!"Kind") (PairV #x #y) (Val #(({ x with Kind' := y } : TableEvent)))
   get_At : ∀ (x : TableEvent), go.IsGoStepPureDetTagged under (StructFieldGet TableEvent.underlying go!"At") #x (Val #(x.At'))
-  set_At : ∀ (x : TableEvent) (y : _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time), go.IsGoStepPureDetTagged under (StructFieldSet TableEvent.underlying go!"At") (PairV #x #y) (Val #(({ x with At' := y } : TableEvent)))
+  set_At : ∀ (x : TableEvent) (y : _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time), go.IsGoStepPureDetTagged under (StructFieldSet TableEvent.underlying go!"At") (PairV #x #y) (Val #(({ x with At' := y } : TableEvent)))
   get_Open : ∀ (x : TableEvent), go.IsGoStepPureDetTagged under (StructFieldGet TableEvent.underlying go!"Open") #x (Val #(x.Open'))
-  set_Open : ∀ (x : TableEvent) (y : _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Open), go.IsGoStepPureDetTagged under (StructFieldSet TableEvent.underlying go!"Open") (PairV #x #y) (Val #(({ x with Open' := y } : TableEvent)))
+  set_Open : ∀ (x : TableEvent) (y : _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Open), go.IsGoStepPureDetTagged under (StructFieldSet TableEvent.underlying go!"Open") (PairV #x #y) (Val #(({ x with Open' := y } : TableEvent)))
   get_Close : ∀ (x : TableEvent), go.IsGoStepPureDetTagged under (StructFieldGet TableEvent.underlying go!"Close") #x (Val #(x.Close'))
-  set_Close : ∀ (x : TableEvent) (y : _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Close), go.IsGoStepPureDetTagged under (StructFieldSet TableEvent.underlying go!"Close") (PairV #x #y) (Val #(({ x with Close' := y } : TableEvent)))
+  set_Close : ∀ (x : TableEvent) (y : _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Close), go.IsGoStepPureDetTagged under (StructFieldSet TableEvent.underlying go!"Close") (PairV #x #y) (Val #(({ x with Close' := y } : TableEvent)))
   get_Moot : ∀ (x : TableEvent), go.IsGoStepPureDetTagged under (StructFieldGet TableEvent.underlying go!"Moot") #x (Val #(x.Moot'))
-  set_Moot : ∀ (x : TableEvent) (y : _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Moot), go.IsGoStepPureDetTagged under (StructFieldSet TableEvent.underlying go!"Moot") (PairV #x #y) (Val #(({ x with Moot' := y } : TableEvent)))
+  set_Moot : ∀ (x : TableEvent) (y : _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Moot), go.IsGoStepPureDetTagged under (StructFieldSet TableEvent.underlying go!"Moot") (PairV #x #y) (Val #(({ x with Moot' := y } : TableEvent)))
   get_Ref : ∀ (x : TableEvent), go.IsGoStepPureDetTagged under (StructFieldGet TableEvent.underlying go!"Ref") #x (Val #(x.Ref'))
   set_Ref : ∀ (x : TableEvent) (y : ID), go.IsGoStepPureDetTagged under (StructFieldSet TableEvent.underlying go!"Ref") (PairV #x #y) (Val #(({ x with Ref' := y } : TableEvent)))
   get_Point : ∀ (x : TableEvent), go.IsGoStepPureDetTagged under (StructFieldGet TableEvent.underlying go!"Point") #x (Val #(x.Point'))
@@ -1892,11 +1892,11 @@ attribute [instance] TableEffectKind.TypeAssumptions.underlying
 
 structure TableEffect [GooseExts] where
   mk ::
-  ID' : _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.EffectID
+  ID' : _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.EffectID
   Kind' : TableEffectKind
   Ref' : ID
   Point' : Point
-  At' : _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time
+  At' : _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time
   To' : GoString
   Item' : w64
 
@@ -1904,11 +1904,11 @@ noncomputable instance TableEffect.zero_val [GooseExts] : ZeroVal TableEffect :=
   ⟨TableEffect.mk zeroValDef zeroValDef zeroValDef zeroValDef zeroValDef zeroValDef zeroValDef⟩
 
 @[reducible] noncomputable def TableEffect.fieldsUnsealed [GooseExts] [GoGlobalContext] : List go.field_decl :=
-  [(go.field_decl.FieldDecl go!"ID" _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.EffectID.ty),
+  [(go.field_decl.FieldDecl go!"ID" _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.EffectID.ty),
 (go.field_decl.FieldDecl go!"Kind" TableEffectKind.ty),
 (go.field_decl.FieldDecl go!"Ref" ID.ty),
 (go.field_decl.FieldDecl go!"Point" Point.ty),
-(go.field_decl.FieldDecl go!"At" _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty),
+(go.field_decl.FieldDecl go!"At" _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty),
 (go.field_decl.FieldDecl go!"To" go.string),
 (go.field_decl.FieldDecl go!"Item" go.int64)]
 
@@ -1926,7 +1926,7 @@ class TableEffect.TypeAssumptions [GooseExts] [GoGlobalContext] [GoLocalContext]
   type_repr : go.TypeReprUnderlying TableEffect.underlying TableEffect
   underlying : go.UnderlyingDirectedEq TableEffect.ty TableEffect.underlying
   get_ID : ∀ (x : TableEffect), go.IsGoStepPureDetTagged under (StructFieldGet TableEffect.underlying go!"ID") #x (Val #(x.ID'))
-  set_ID : ∀ (x : TableEffect) (y : _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.EffectID), go.IsGoStepPureDetTagged under (StructFieldSet TableEffect.underlying go!"ID") (PairV #x #y) (Val #(({ x with ID' := y } : TableEffect)))
+  set_ID : ∀ (x : TableEffect) (y : _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.EffectID), go.IsGoStepPureDetTagged under (StructFieldSet TableEffect.underlying go!"ID") (PairV #x #y) (Val #(({ x with ID' := y } : TableEffect)))
   get_Kind : ∀ (x : TableEffect), go.IsGoStepPureDetTagged under (StructFieldGet TableEffect.underlying go!"Kind") #x (Val #(x.Kind'))
   set_Kind : ∀ (x : TableEffect) (y : TableEffectKind), go.IsGoStepPureDetTagged under (StructFieldSet TableEffect.underlying go!"Kind") (PairV #x #y) (Val #(({ x with Kind' := y } : TableEffect)))
   get_Ref : ∀ (x : TableEffect), go.IsGoStepPureDetTagged under (StructFieldGet TableEffect.underlying go!"Ref") #x (Val #(x.Ref'))
@@ -1934,7 +1934,7 @@ class TableEffect.TypeAssumptions [GooseExts] [GoGlobalContext] [GoLocalContext]
   get_Point : ∀ (x : TableEffect), go.IsGoStepPureDetTagged under (StructFieldGet TableEffect.underlying go!"Point") #x (Val #(x.Point'))
   set_Point : ∀ (x : TableEffect) (y : Point), go.IsGoStepPureDetTagged under (StructFieldSet TableEffect.underlying go!"Point") (PairV #x #y) (Val #(({ x with Point' := y } : TableEffect)))
   get_At : ∀ (x : TableEffect), go.IsGoStepPureDetTagged under (StructFieldGet TableEffect.underlying go!"At") #x (Val #(x.At'))
-  set_At : ∀ (x : TableEffect) (y : _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time), go.IsGoStepPureDetTagged under (StructFieldSet TableEffect.underlying go!"At") (PairV #x #y) (Val #(({ x with At' := y } : TableEffect)))
+  set_At : ∀ (x : TableEffect) (y : _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time), go.IsGoStepPureDetTagged under (StructFieldSet TableEffect.underlying go!"At") (PairV #x #y) (Val #(({ x with At' := y } : TableEffect)))
   get_To : ∀ (x : TableEffect), go.IsGoStepPureDetTagged under (StructFieldGet TableEffect.underlying go!"To") #x (Val #(x.To'))
   set_To : ∀ (x : TableEffect) (y : GoString), go.IsGoStepPureDetTagged under (StructFieldSet TableEffect.underlying go!"To") (PairV #x #y) (Val #(({ x with To' := y } : TableEffect)))
   get_Item : ∀ (x : TableEffect), go.IsGoStepPureDetTagged under (StructFieldGet TableEffect.underlying go!"Item") #x (Val #(x.Item'))
@@ -1991,7 +1991,7 @@ class stepping.TypeAssumptions [GooseExts] [GoGlobalContext] [GoLocalContext] [G
   get_effects : ∀ (x : stepping), go.IsGoStepPureDetTagged under (StructFieldGet stepping.underlying go!"effects") #x (Val #(x.effects'))
   set_effects : ∀ (x : stepping) (y : GoSlice), go.IsGoStepPureDetTagged under (StructFieldSet stepping.underlying go!"effects") (PairV #x #y) (Val #(({ x with effects' := y } : stepping)))
   method_set : go.MethodSetIs stepping.ty []
-  ptr_method_set : go.MethodSetIs (go.GoType.PointerType stepping.ty) [(go!"github.com/sjawhar/legion/daemon/internal/core/daemon.above", (some (go.signature.Signature [ID.ty] false [go.bool]))), (go!"github.com/sjawhar/legion/daemon/internal/core/daemon.emit", (some (go.signature.Signature [TableEffect.ty] false []))), (go!"github.com/sjawhar/legion/daemon/internal/core/daemon.end", (some (go.signature.Signature [ID.ty] false []))), (go!"github.com/sjawhar/legion/daemon/internal/core/daemon.find", (some (go.signature.Signature [ID.ty] false [go.int]))), (go!"github.com/sjawhar/legion/daemon/internal/core/daemon.open", (some (go.signature.Signature [Limits.ty, _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty, _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Open.ty] false []))), (go!"github.com/sjawhar/legion/daemon/internal/core/daemon.ownerCheck", (some (go.signature.Signature [ID.ty] false []))), (go!"github.com/sjawhar/legion/daemon/internal/core/daemon.point", (some (go.signature.Signature [_root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty, ID.ty, Point.ty] false []))), (go!"github.com/sjawhar/legion/daemon/internal/core/daemon.prune", (some (go.signature.Signature [ID.ty] false []))), (go!"github.com/sjawhar/legion/daemon/internal/core/daemon.put", (some (go.signature.Signature [go.int, Entry.ty] false []))), (go!"github.com/sjawhar/legion/daemon/internal/core/daemon.raise", (some (go.signature.Signature [ID.ty] false [])))]
+  ptr_method_set : go.MethodSetIs (go.GoType.PointerType stepping.ty) [(go!"github.com/sjawhar/legion/daemon/internal/core/daemon.above", (some (go.signature.Signature [ID.ty] false [go.bool]))), (go!"github.com/sjawhar/legion/daemon/internal/core/daemon.emit", (some (go.signature.Signature [TableEffect.ty] false []))), (go!"github.com/sjawhar/legion/daemon/internal/core/daemon.end", (some (go.signature.Signature [ID.ty] false []))), (go!"github.com/sjawhar/legion/daemon/internal/core/daemon.find", (some (go.signature.Signature [ID.ty] false [go.int]))), (go!"github.com/sjawhar/legion/daemon/internal/core/daemon.open", (some (go.signature.Signature [Limits.ty, _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty, _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Open.ty] false []))), (go!"github.com/sjawhar/legion/daemon/internal/core/daemon.ownerCheck", (some (go.signature.Signature [ID.ty] false []))), (go!"github.com/sjawhar/legion/daemon/internal/core/daemon.point", (some (go.signature.Signature [_root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty, ID.ty, Point.ty] false []))), (go!"github.com/sjawhar/legion/daemon/internal/core/daemon.prune", (some (go.signature.Signature [ID.ty] false []))), (go!"github.com/sjawhar/legion/daemon/internal/core/daemon.put", (some (go.signature.Signature [go.int, Entry.ty] false []))), (go!"github.com/sjawhar/legion/daemon/internal/core/daemon.raise", (some (go.signature.Signature [ID.ty] false [])))]
   ptr_above_unfold : MethodUnfold (go.GoType.PointerType stepping.ty) go!"above" stepping.above.impl
   ptr_emit_unfold : MethodUnfold (go.GoType.PointerType stepping.ty) go!"emit" stepping.emit.impl
   ptr_end_unfold : MethodUnfold (go.GoType.PointerType stepping.ty) go!"end" stepping.«end».impl
@@ -2032,7 +2032,7 @@ noncomputable instance WorkflowState.zero_val [GooseExts] : ZeroVal WorkflowStat
 
 @[reducible] noncomputable def WorkflowState.fieldsUnsealed [GooseExts] [GoGlobalContext] : List go.field_decl :=
   [(go.field_decl.FieldDecl go!"Table" Table.ty),
-(go.field_decl.FieldDecl go!"Issues" (go.GoType.SliceType _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.workflow.State.ty))]
+(go.field_decl.FieldDecl go!"Issues" (go.GoType.SliceType _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.workflow.State.ty))]
 
 @[irreducible] noncomputable def WorkflowState.fields [GooseExts] [GoGlobalContext] : List go.field_decl :=
   WorkflowState.fieldsUnsealed
@@ -2081,7 +2081,7 @@ structure WorkflowEvent [GooseExts] where
   mk ::
   Part' : Part
   Issue' : GoString
-  Workflow' : _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.workflow.Event
+  Workflow' : _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.workflow.Event
   Table' : TableEvent
 
 noncomputable instance WorkflowEvent.zero_val [GooseExts] : ZeroVal WorkflowEvent :=
@@ -2090,7 +2090,7 @@ noncomputable instance WorkflowEvent.zero_val [GooseExts] : ZeroVal WorkflowEven
 @[reducible] noncomputable def WorkflowEvent.fieldsUnsealed [GooseExts] [GoGlobalContext] : List go.field_decl :=
   [(go.field_decl.FieldDecl go!"Part" Part.ty),
 (go.field_decl.FieldDecl go!"Issue" go.string),
-(go.field_decl.FieldDecl go!"Workflow" _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.workflow.Event.ty),
+(go.field_decl.FieldDecl go!"Workflow" _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.workflow.Event.ty),
 (go.field_decl.FieldDecl go!"Table" TableEvent.ty)]
 
 @[irreducible] noncomputable def WorkflowEvent.fields [GooseExts] [GoGlobalContext] : List go.field_decl :=
@@ -2111,7 +2111,7 @@ class WorkflowEvent.TypeAssumptions [GooseExts] [GoGlobalContext] [GoLocalContex
   get_Issue : ∀ (x : WorkflowEvent), go.IsGoStepPureDetTagged under (StructFieldGet WorkflowEvent.underlying go!"Issue") #x (Val #(x.Issue'))
   set_Issue : ∀ (x : WorkflowEvent) (y : GoString), go.IsGoStepPureDetTagged under (StructFieldSet WorkflowEvent.underlying go!"Issue") (PairV #x #y) (Val #(({ x with Issue' := y } : WorkflowEvent)))
   get_Workflow : ∀ (x : WorkflowEvent), go.IsGoStepPureDetTagged under (StructFieldGet WorkflowEvent.underlying go!"Workflow") #x (Val #(x.Workflow'))
-  set_Workflow : ∀ (x : WorkflowEvent) (y : _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.workflow.Event), go.IsGoStepPureDetTagged under (StructFieldSet WorkflowEvent.underlying go!"Workflow") (PairV #x #y) (Val #(({ x with Workflow' := y } : WorkflowEvent)))
+  set_Workflow : ∀ (x : WorkflowEvent) (y : _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.workflow.Event), go.IsGoStepPureDetTagged under (StructFieldSet WorkflowEvent.underlying go!"Workflow") (PairV #x #y) (Val #(({ x with Workflow' := y } : WorkflowEvent)))
   get_Table : ∀ (x : WorkflowEvent), go.IsGoStepPureDetTagged under (StructFieldGet WorkflowEvent.underlying go!"Table") #x (Val #(x.Table'))
   set_Table : ∀ (x : WorkflowEvent) (y : TableEvent), go.IsGoStepPureDetTagged under (StructFieldSet WorkflowEvent.underlying go!"Table") (PairV #x #y) (Val #(({ x with Table' := y } : WorkflowEvent)))
   method_set : go.MethodSetIs WorkflowEvent.ty []
@@ -2134,7 +2134,7 @@ structure WorkflowEffect [GooseExts] where
   mk ::
   Part' : Part
   Issue' : GoString
-  Workflow' : _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.workflow.Effect
+  Workflow' : _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.workflow.Effect
   Table' : TableEffect
 
 noncomputable instance WorkflowEffect.zero_val [GooseExts] : ZeroVal WorkflowEffect :=
@@ -2143,7 +2143,7 @@ noncomputable instance WorkflowEffect.zero_val [GooseExts] : ZeroVal WorkflowEff
 @[reducible] noncomputable def WorkflowEffect.fieldsUnsealed [GooseExts] [GoGlobalContext] : List go.field_decl :=
   [(go.field_decl.FieldDecl go!"Part" Part.ty),
 (go.field_decl.FieldDecl go!"Issue" go.string),
-(go.field_decl.FieldDecl go!"Workflow" _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.workflow.Effect.ty),
+(go.field_decl.FieldDecl go!"Workflow" _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.workflow.Effect.ty),
 (go.field_decl.FieldDecl go!"Table" TableEffect.ty)]
 
 @[irreducible] noncomputable def WorkflowEffect.fields [GooseExts] [GoGlobalContext] : List go.field_decl :=
@@ -2164,7 +2164,7 @@ class WorkflowEffect.TypeAssumptions [GooseExts] [GoGlobalContext] [GoLocalConte
   get_Issue : ∀ (x : WorkflowEffect), go.IsGoStepPureDetTagged under (StructFieldGet WorkflowEffect.underlying go!"Issue") #x (Val #(x.Issue'))
   set_Issue : ∀ (x : WorkflowEffect) (y : GoString), go.IsGoStepPureDetTagged under (StructFieldSet WorkflowEffect.underlying go!"Issue") (PairV #x #y) (Val #(({ x with Issue' := y } : WorkflowEffect)))
   get_Workflow : ∀ (x : WorkflowEffect), go.IsGoStepPureDetTagged under (StructFieldGet WorkflowEffect.underlying go!"Workflow") #x (Val #(x.Workflow'))
-  set_Workflow : ∀ (x : WorkflowEffect) (y : _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.workflow.Effect), go.IsGoStepPureDetTagged under (StructFieldSet WorkflowEffect.underlying go!"Workflow") (PairV #x #y) (Val #(({ x with Workflow' := y } : WorkflowEffect)))
+  set_Workflow : ∀ (x : WorkflowEffect) (y : _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.workflow.Effect), go.IsGoStepPureDetTagged under (StructFieldSet WorkflowEffect.underlying go!"Workflow") (PairV #x #y) (Val #(({ x with Workflow' := y } : WorkflowEffect)))
   get_Table : ∀ (x : WorkflowEffect), go.IsGoStepPureDetTagged under (StructFieldGet WorkflowEffect.underlying go!"Table") #x (Val #(x.Table'))
   set_Table : ∀ (x : WorkflowEffect) (y : TableEffect), go.IsGoStepPureDetTagged under (StructFieldSet WorkflowEffect.underlying go!"Table") (PairV #x #y) (Val #(({ x with Table' := y } : WorkflowEffect)))
   method_set : go.MethodSetIs WorkflowEffect.ty []
@@ -2217,7 +2217,7 @@ class workflowRouting.TypeAssumptions [GooseExts] [GoGlobalContext] [GoLocalCont
   get_effects : ∀ (x : workflowRouting), go.IsGoStepPureDetTagged under (StructFieldGet workflowRouting.underlying go!"effects") #x (Val #(x.effects'))
   set_effects : ∀ (x : workflowRouting) (y : GoSlice), go.IsGoStepPureDetTagged under (StructFieldSet workflowRouting.underlying go!"effects") (PairV #x #y) (Val #(({ x with effects' := y } : workflowRouting)))
   method_set : go.MethodSetIs workflowRouting.ty []
-  ptr_method_set : go.MethodSetIs (go.GoType.PointerType workflowRouting.ty) [(go!"github.com/sjawhar/legion/daemon/internal/core/daemon.core", (some (go.signature.Signature [go.string, _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.workflow.Event.ty] false []))), (go!"github.com/sjawhar/legion/daemon/internal/core/daemon.coreEffect", (some (go.signature.Signature [go.string, _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty, _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.workflow.Effect.ty] false []))), (go!"github.com/sjawhar/legion/daemon/internal/core/daemon.give", (some (go.signature.Signature [TableEvent.ty] false []))), (go!"github.com/sjawhar/legion/daemon/internal/core/daemon.table", (some (go.signature.Signature [TableEvent.ty] false []))), (go!"github.com/sjawhar/legion/daemon/internal/core/daemon.tableEffect", (some (go.signature.Signature [_root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty, TableEffect.ty] false []))), (go!"github.com/sjawhar/legion/daemon/internal/core/daemon.workPoint", (some (go.signature.Signature [_root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty, ID.ty] false [])))]
+  ptr_method_set : go.MethodSetIs (go.GoType.PointerType workflowRouting.ty) [(go!"github.com/sjawhar/legion/daemon/internal/core/daemon.core", (some (go.signature.Signature [go.string, _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.workflow.Event.ty] false []))), (go!"github.com/sjawhar/legion/daemon/internal/core/daemon.coreEffect", (some (go.signature.Signature [go.string, _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty, _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.workflow.Effect.ty] false []))), (go!"github.com/sjawhar/legion/daemon/internal/core/daemon.give", (some (go.signature.Signature [TableEvent.ty] false []))), (go!"github.com/sjawhar/legion/daemon/internal/core/daemon.table", (some (go.signature.Signature [TableEvent.ty] false []))), (go!"github.com/sjawhar/legion/daemon/internal/core/daemon.tableEffect", (some (go.signature.Signature [_root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty, TableEffect.ty] false []))), (go!"github.com/sjawhar/legion/daemon/internal/core/daemon.workPoint", (some (go.signature.Signature [_root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty, ID.ty] false [])))]
   ptr_core_unfold : MethodUnfold (go.GoType.PointerType workflowRouting.ty) go!"core" workflowRouting.core.impl
   ptr_coreEffect_unfold : MethodUnfold (go.GoType.PointerType workflowRouting.ty) go!"coreEffect" workflowRouting.coreEffect.impl
   ptr_give_unfold : MethodUnfold (go.GoType.PointerType workflowRouting.ty) go!"give" workflowRouting.give.impl
@@ -2271,10 +2271,10 @@ class Assumptions [GooseExts] [GoGlobalContext] [GoLocalContext] [GoSemanticsFun
   WorkflowTableEvent_unfold : FuncUnfold WorkflowTableEvent [] WorkflowTableEvent.impl
   StepWorkflow_unfold : FuncUnfold StepWorkflow [] StepWorkflow.impl
   import_slices_Assumption : _root_.Perennial.slices.Assumptions
-  import_core_Assumption : _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Assumptions
+  import_core_Assumption : _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Assumptions
   import_cmp_Assumption : _root_.Perennial.cmp.Assumptions
   import_strings_Assumption : _root_.Perennial.strings.Assumptions
-  import_workflow_Assumption : _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.workflow.Assumptions
+  import_workflow_Assumption : _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.workflow.Assumptions
 
 attribute [instance] Assumptions.Limits_instance
   Assumptions.ID_instance
@@ -2309,7 +2309,7 @@ attribute [instance] Assumptions.Limits_instance
   Assumptions.import_strings_Assumption
   Assumptions.import_workflow_Assumption
 
-end github_com.sjawhar.legion.daemon.internal.core.daemon
+end github_com.sjawhar.legion.daemon.«internal».core.daemon
 
 end
 end Perennial

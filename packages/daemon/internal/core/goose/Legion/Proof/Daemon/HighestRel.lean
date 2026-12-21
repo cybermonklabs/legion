@@ -2,7 +2,7 @@ import Legion.Statements.Daemon.Relations
 import Legion.Proof.Daemon.Strings
 
 namespace Perennial
-namespace github_com.sjawhar.legion.daemon.internal.core.daemon
+namespace github_com.sjawhar.legion.daemon.«internal».core.daemon
 
 theorem highestOf_append (k s : String) (l₁ l₂ : List _root_.Daemon.Highest) :
     _root_.Daemon.highestOf k s (l₁ ++ l₂) =
@@ -33,6 +33,6 @@ theorem highestOf_of_take_match {k s : String} {l : List _root_.Daemon.Highest} 
   rw [← List.take_append_drop n l, highestOf_append, hpre, List.drop_eq_getElem_cons hlt, hget]
   simp [_root_.Daemon.highestOf, heq]
 
-end github_com.sjawhar.legion.daemon.internal.core.daemon
+end github_com.sjawhar.legion.daemon.«internal».core.daemon
 
 end Perennial

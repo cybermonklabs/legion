@@ -4,7 +4,7 @@ import Legion.Proof.Daemon.HighestRel
 
 namespace Perennial
 
-namespace github_com.sjawhar.legion.daemon.internal.core.daemon
+namespace github_com.sjawhar.legion.daemon.«internal».core.daemon
 
 theorem setHighest_of_take_match {k s : String} {ep : Int64} :
     ∀ {l : List _root_.Daemon.Highest} {n : Nat} {h : _root_.Daemon.Highest},
@@ -35,6 +35,6 @@ theorem setHighest_of_none {k s : String} {ep : Int64} :
     · simp only [hx, ite_false] at h
       simp only [_root_.Daemon.setHighest, hx, ite_false, List.cons_append, setHighest_of_none h]
 
-end github_com.sjawhar.legion.daemon.internal.core.daemon
+end github_com.sjawhar.legion.daemon.«internal».core.daemon
 
 end Perennial

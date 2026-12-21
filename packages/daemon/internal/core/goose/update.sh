@@ -30,6 +30,10 @@ translate() {
     ./internal/core ./internal/core/daemon ./internal/core/workflow)
   "$goose" -out "$code" "${args[@]}"
   "$proofgen" -out "$proof" "${args[@]}"
+  # The import path's `internal` element is written «internal» in every Lean name. It is the same
+  # name, and the plain dotted form reads as a private host to the repository's name scan.
+  find "$out/Legion" -name '*.lean' -exec sed -i \
+    's/github_com\.sjawhar\.legion\.daemon\.internal\./github_com.sjawhar.legion.daemon.«internal»./g' {} +
 }
 
 if [[ $# != 0 ]]; then

@@ -4,7 +4,7 @@ module
 public import Perennial.Code.cmp
 public import Perennial.Code.fmt
 public import Perennial.Code.slices
-public import Legion.Code.github_com.sjawhar.legion.daemon.internal.core
+public import Legion.Code.github_com.sjawhar.legion.daemon.«internal».core
 public import Perennial.Code.strings
 public import Perennial.Code.time
 public import Perennial.Golang.Defn
@@ -21,10 +21,10 @@ namespace Perennial
 noncomputable section
 
 namespace pkg_id
-noncomputable def github_com.sjawhar.legion.daemon.internal.core.workflow : GoString := go!"github.com/sjawhar/legion/daemon/internal/core/workflow"
+noncomputable def github_com.sjawhar.legion.daemon.«internal».core.workflow : GoString := go!"github.com/sjawhar/legion/daemon/internal/core/workflow"
 end pkg_id
 
-namespace github_com.sjawhar.legion.daemon.internal.core.workflow
+namespace github_com.sjawhar.legion.daemon.«internal».core.workflow
 
 noncomputable def agentIdentity.ty [GooseExts] [GoGlobalContext] : go.GoType :=
   (go.GoType.Named go!"github.com/sjawhar/legion/daemon/internal/core/workflow.agentIdentity" [])
@@ -150,6 +150,11 @@ noncomputable def stepping.ty [GooseExts] [GoGlobalContext] : go.GoType :=
   (go.GoType.Named go!"github.com/sjawhar/legion/daemon/internal/core/workflow.stepping" [])
 
 attribute [irreducible] stepping.ty
+
+noncomputable def ReportPlace.ty [GooseExts] [GoGlobalContext] : go.GoType :=
+  (go.GoType.Named go!"github.com/sjawhar/legion/daemon/internal/core/workflow.ReportPlace" [])
+
+attribute [irreducible] ReportPlace.ty
 
 noncomputable def ReportSite.ty [GooseExts] [GoGlobalContext] : go.GoType :=
   (go.GoType.Named go!"github.com/sjawhar/legion/daemon/internal/core/workflow.ReportSite" [])
@@ -332,6 +337,9 @@ attribute [irreducible] mergedForward.ty
 
 @[reducible] noncomputable def WaitAttestation [GooseExts] [GoGlobalContext] : val :=
   #(go!"attestation")
+
+@[reducible] noncomputable def WaitVerifying [GooseExts] [GoGlobalContext] : val :=
+  #(go!"verifying")
 
 @[reducible] noncomputable def EffectTell [GooseExts] [GoGlobalContext] : val :=
   #(go!"tell")
@@ -663,6 +671,9 @@ attribute [irreducible] mergedForward.ty
 @[reducible] noncomputable def RunSupersededInstruction [GooseExts] [GoGlobalContext] : val :=
   #(go!"end this turn without completing and tell the architect")
 
+@[reducible] noncomputable def NotCurrentStepInstruction [GooseExts] [GoGlobalContext] : val :=
+  #(go!"end this turn without completing; the daemon sends you any next task itself")
+
 @[reducible] noncomputable def failedTasksUnexpectedWords [GooseExts] [GoGlobalContext] : val :=
   #(go!"this completion attests no current inputs; nothing was recorded")
 
@@ -764,6 +775,9 @@ noncomputable def stepsPassed [GooseExts] [GoGlobalContext] : GoString :=
 
 noncomputable def isDone [GooseExts] [GoGlobalContext] : GoString :=
   go!"github.com/sjawhar/legion/daemon/internal/core/workflow.isDone"
+
+noncomputable def aTaskVerifies [GooseExts] [GoGlobalContext] : GoString :=
+  go!"github.com/sjawhar/legion/daemon/internal/core/workflow.aTaskVerifies"
 
 noncomputable def onMainByOwnPullRequest [GooseExts] [GoGlobalContext] : GoString :=
   go!"github.com/sjawhar/legion/daemon/internal/core/workflow.onMainByOwnPullRequest"
@@ -884,6 +898,9 @@ noncomputable def tasksWaitingOn [GooseExts] [GoGlobalContext] : GoString :=
 
 noncomputable def doneTasks [GooseExts] [GoGlobalContext] : GoString :=
   go!"github.com/sjawhar/legion/daemon/internal/core/workflow.doneTasks"
+
+noncomputable def verifyingWaits [GooseExts] [GoGlobalContext] : GoString :=
+  go!"github.com/sjawhar/legion/daemon/internal/core/workflow.verifyingWaits"
 
 noncomputable def firstAttesting [GooseExts] [GoGlobalContext] : GoString :=
   go!"github.com/sjawhar/legion/daemon/internal/core/workflow.firstAttesting"
@@ -1146,6 +1163,21 @@ noncomputable def reportedPhase [GooseExts] [GoGlobalContext] : GoString :=
 noncomputable def reportedRun [GooseExts] [GoGlobalContext] : GoString :=
   go!"github.com/sjawhar/legion/daemon/internal/core/workflow.reportedRun"
 
+noncomputable def ActivePlace [GooseExts] [GoGlobalContext] : GoString :=
+  go!"github.com/sjawhar/legion/daemon/internal/core/workflow.ActivePlace"
+
+noncomputable def ReportPlaced [GooseExts] [GoGlobalContext] : GoString :=
+  go!"github.com/sjawhar/legion/daemon/internal/core/workflow.ReportPlaced"
+
+noncomputable def Superseded [GooseExts] [GoGlobalContext] : GoString :=
+  go!"github.com/sjawhar/legion/daemon/internal/core/workflow.Superseded"
+
+noncomputable def StepStands [GooseExts] [GoGlobalContext] : GoString :=
+  go!"github.com/sjawhar/legion/daemon/internal/core/workflow.StepStands"
+
+noncomputable def reportPlaced [GooseExts] [GoGlobalContext] : GoString :=
+  go!"github.com/sjawhar/legion/daemon/internal/core/workflow.reportPlaced"
+
 noncomputable def ReportSiteOf [GooseExts] [GoGlobalContext] : GoString :=
   go!"github.com/sjawhar/legion/daemon/internal/core/workflow.ReportSiteOf"
 
@@ -1268,6 +1300,9 @@ noncomputable def notTheStepsWorkerWords [GooseExts] [GoGlobalContext] : GoStrin
 
 noncomputable def notCurrentPhaseWords [GooseExts] [GoGlobalContext] : GoString :=
   go!"github.com/sjawhar/legion/daemon/internal/core/workflow.notCurrentPhaseWords"
+
+noncomputable def notCurrentStepWords [GooseExts] [GoGlobalContext] : GoString :=
+  go!"github.com/sjawhar/legion/daemon/internal/core/workflow.notCurrentStepWords"
 
 noncomputable def unraisedEntryWords [GooseExts] [GoGlobalContext] : GoString :=
   go!"github.com/sjawhar/legion/daemon/internal/core/workflow.unraisedEntryWords"
@@ -1404,12 +1439,12 @@ noncomputable def startNamed [GooseExts] [GoGlobalContext] : GoString :=
 noncomputable def awaitingChildrenWords [GooseExts] [GoGlobalContext] : GoString :=
   go!"github.com/sjawhar/legion/daemon/internal/core/workflow.awaitingChildrenWords"
 
-noncomputable instance info' : PkgInfo pkg_id.github_com.sjawhar.legion.daemon.internal.core.workflow where
-  pkgImportedPkgs := [pkg_id.cmp, pkg_id.fmt, pkg_id.slices, pkg_id.github_com.sjawhar.legion.daemon.internal.core, pkg_id.strings, pkg_id.time]
+noncomputable instance info' : PkgInfo pkg_id.github_com.sjawhar.legion.daemon.«internal».core.workflow where
+  pkgImportedPkgs := [pkg_id.cmp, pkg_id.fmt, pkg_id.slices, pkg_id.github_com.sjawhar.legion.daemon.«internal».core, pkg_id.strings, pkg_id.time]
 
 noncomputable def initialize' [GooseExts] [GoGlobalContext] : val :=
   (LamV BAnon
-  (App (Val (package.init pkg_id.github_com.sjawhar.legion.daemon.internal.core.workflow)) (Lam BAnon
+  (App (Val (package.init pkg_id.github_com.sjawhar.legion.daemon.«internal».core.workflow)) (Lam BAnon
   (App (Val exceptionDo)
   (App (App (Val exceptionSeq) (Lam BAnon
   (App (App (Val exceptionSeq) (Lam BAnon
@@ -1430,7 +1465,7 @@ noncomputable def initialize' [GooseExts] [GoGlobalContext] : val :=
   (App (Val doExecute)
   (App (Val _root_.Perennial.slices.initialize') (Val #()))))))
   (App (Val doExecute)
-  (App (Val _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.initialize') (Val #()))))))
+  (App (Val _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.initialize') (Val #()))))))
   (App (Val doExecute)
   (App (Val _root_.Perennial.strings.initialize') (Val #()))))))
   (App (Val doExecute)
@@ -2100,9 +2135,9 @@ structure PullRequest [GooseExts] where
   ReviewRequests' : w64
   ReviewRequestsRead' : Bool
   NullMergeableReads' : w64
-  NullMergeableSince' : _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time
-  StateReadAt' : _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time
-  EvidenceReadAt' : _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time
+  NullMergeableSince' : _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time
+  StateReadAt' : _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time
+  EvidenceReadAt' : _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time
   ConflictRead' : GoString
   ConflictingHead' : GoString
   Decision' : ReviewDecision
@@ -2130,9 +2165,9 @@ noncomputable instance PullRequest.zero_val [GooseExts] : ZeroVal PullRequest :=
 (go.field_decl.FieldDecl go!"ReviewRequests" go.int64),
 (go.field_decl.FieldDecl go!"ReviewRequestsRead" go.bool),
 (go.field_decl.FieldDecl go!"NullMergeableReads" go.int64),
-(go.field_decl.FieldDecl go!"NullMergeableSince" _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty),
-(go.field_decl.FieldDecl go!"StateReadAt" _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty),
-(go.field_decl.FieldDecl go!"EvidenceReadAt" _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty),
+(go.field_decl.FieldDecl go!"NullMergeableSince" _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty),
+(go.field_decl.FieldDecl go!"StateReadAt" _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty),
+(go.field_decl.FieldDecl go!"EvidenceReadAt" _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty),
 (go.field_decl.FieldDecl go!"ConflictRead" go.string),
 (go.field_decl.FieldDecl go!"ConflictingHead" go.string),
 (go.field_decl.FieldDecl go!"Decision" ReviewDecision.ty),
@@ -2153,7 +2188,7 @@ structure ChildrenWait [GooseExts] where
   Owner' : GoString
   Start' : Phase
   Reason' : GoString
-  Since' : _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time
+  Since' : _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time
   Children' : GoSlice
 
 noncomputable instance ChildrenWait.zero_val [GooseExts] : ZeroVal ChildrenWait :=
@@ -2163,7 +2198,7 @@ noncomputable instance ChildrenWait.zero_val [GooseExts] : ZeroVal ChildrenWait 
   [(go.field_decl.FieldDecl go!"Owner" go.string),
 (go.field_decl.FieldDecl go!"Start" Phase.ty),
 (go.field_decl.FieldDecl go!"Reason" go.string),
-(go.field_decl.FieldDecl go!"Since" _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty),
+(go.field_decl.FieldDecl go!"Since" _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty),
 (go.field_decl.FieldDecl go!"Children" (go.GoType.SliceType go.string))]
 
 @[irreducible] noncomputable def ChildrenWait.fields [GooseExts] [GoGlobalContext] : List go.field_decl :=
@@ -2190,18 +2225,18 @@ structure State [GooseExts] where
   Told' : GoSlice
   PullRequest' : PullRequest
   Implementer' : GoString
-  MovedAt' : _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time
+  MovedAt' : _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time
   Tasks' : GoSlice
   Runs' : GoSlice
   Rows' : GoSlice
   Applied' : GoSlice
   Owed' : GoSlice
-  LastEffect' : _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.EffectID
+  LastEffect' : _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.EffectID
   PlanRoles' : GoSlice
   OutOfWorkflow' : Bool
   OwnArchitect' : GoString
   ChildrenWait' : ChildrenWait
-  ChildrenWaitedAt' : _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time
+  ChildrenWaitedAt' : _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time
   OpenChildren' : GoSlice
   Beneath' : GoSlice
   Resting' : GoSlice
@@ -2231,18 +2266,18 @@ noncomputable instance State.zero_val [GooseExts] : ZeroVal State :=
 (go.field_decl.FieldDecl go!"Told" (go.GoType.SliceType Told.ty)),
 (go.field_decl.FieldDecl go!"PullRequest" PullRequest.ty),
 (go.field_decl.FieldDecl go!"Implementer" go.string),
-(go.field_decl.FieldDecl go!"MovedAt" _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty),
+(go.field_decl.FieldDecl go!"MovedAt" _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty),
 (go.field_decl.FieldDecl go!"Tasks" (go.GoType.SliceType Task.ty)),
 (go.field_decl.FieldDecl go!"Runs" (go.GoType.SliceType Run.ty)),
 (go.field_decl.FieldDecl go!"Rows" (go.GoType.SliceType Row.ty)),
 (go.field_decl.FieldDecl go!"Applied" (go.GoType.SliceType Applied.ty)),
 (go.field_decl.FieldDecl go!"Owed" (go.GoType.SliceType Owed.ty)),
-(go.field_decl.FieldDecl go!"LastEffect" _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.EffectID.ty),
+(go.field_decl.FieldDecl go!"LastEffect" _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.EffectID.ty),
 (go.field_decl.FieldDecl go!"PlanRoles" (go.GoType.SliceType go.string)),
 (go.field_decl.FieldDecl go!"OutOfWorkflow" go.bool),
 (go.field_decl.FieldDecl go!"OwnArchitect" go.string),
 (go.field_decl.FieldDecl go!"ChildrenWait" ChildrenWait.ty),
-(go.field_decl.FieldDecl go!"ChildrenWaitedAt" _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty),
+(go.field_decl.FieldDecl go!"ChildrenWaitedAt" _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty),
 (go.field_decl.FieldDecl go!"OpenChildren" (go.GoType.SliceType OpenChild.ty)),
 (go.field_decl.FieldDecl go!"Beneath" (go.GoType.SliceType go.string)),
 (go.field_decl.FieldDecl go!"Resting" (go.GoType.SliceType RestingRoot.ty)),
@@ -2270,7 +2305,7 @@ structure stepping [GooseExts] where
   mk ::
   s' : State
   effects' : GoSlice
-  at' : _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time
+  at' : _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time
 
 noncomputable instance stepping.zero_val [GooseExts] : ZeroVal stepping :=
   ⟨stepping.mk zeroValDef zeroValDef zeroValDef⟩
@@ -2278,7 +2313,7 @@ noncomputable instance stepping.zero_val [GooseExts] : ZeroVal stepping :=
 @[reducible] noncomputable def stepping.fieldsUnsealed [GooseExts] [GoGlobalContext] : List go.field_decl :=
   [(go.field_decl.FieldDecl go!"s" State.ty),
 (go.field_decl.FieldDecl go!"effects" (go.GoType.SliceType Effect.ty)),
-(go.field_decl.FieldDecl go!"at" _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty)]
+(go.field_decl.FieldDecl go!"at" _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty)]
 
 @[irreducible] noncomputable def stepping.fields [GooseExts] [GoGlobalContext] : List go.field_decl :=
   stepping.fieldsUnsealed
@@ -2289,6 +2324,109 @@ noncomputable instance equals_unfold_stepping [GooseExts] [GoGlobalContext] :
 
 @[reducible] noncomputable def stepping.underlying [GooseExts] [GoGlobalContext] : go.GoType :=
   (go.GoType.StructType stepping.fields)
+
+abbrev TaskState [GooseExts] : Type := GoString
+
+@[reducible] noncomputable def TaskState.underlying [GooseExts] [GoGlobalContext] : go.GoType :=
+  go.string
+
+structure Task [GooseExts] where
+  mk ::
+  ID' : GoString
+  Line' : GoSlice
+  At' : w64
+  State' : TaskState
+  Pass' : w64
+  OwnersRetro' : Bool
+  RetroHeldTold' : GoSlice
+  Needs' : GoSlice
+  PassedHead' : GoString
+  JoinedHead' : GoString
+  JoinedInputs' : GoSlice
+  JoinAttempt' : w64
+  Wait' : GoString
+  JoinBlocked' : Bool
+  JoinUnqueued' : Bool
+  PullState' : GoString
+  PullHead' : GoString
+  PullMergeForward' : MergeForward
+  PullMergedIntoIssueBase' : Bool
+  AgentHeldByChildren' : Bool
+  PassedHeadOnMain' : Bool
+  ReadCompared' : GoSlice
+  ReadComparedKnown' : Bool
+  PullRepo' : GoString
+  PullNumber' : w64
+
+noncomputable instance Task.zero_val [GooseExts] : ZeroVal Task :=
+  ⟨Task.mk zeroValDef zeroValDef zeroValDef zeroValDef zeroValDef zeroValDef zeroValDef zeroValDef zeroValDef zeroValDef zeroValDef zeroValDef zeroValDef zeroValDef zeroValDef zeroValDef zeroValDef zeroValDef zeroValDef zeroValDef zeroValDef zeroValDef zeroValDef zeroValDef zeroValDef⟩
+
+@[reducible] noncomputable def Task.fieldsUnsealed [GooseExts] [GoGlobalContext] : List go.field_decl :=
+  [(go.field_decl.FieldDecl go!"ID" go.string),
+(go.field_decl.FieldDecl go!"Line" (go.GoType.SliceType LineStep.ty)),
+(go.field_decl.FieldDecl go!"At" go.int64),
+(go.field_decl.FieldDecl go!"State" TaskState.ty),
+(go.field_decl.FieldDecl go!"Pass" go.int64),
+(go.field_decl.FieldDecl go!"OwnersRetro" go.bool),
+(go.field_decl.FieldDecl go!"RetroHeldTold" (go.GoType.SliceType go.string)),
+(go.field_decl.FieldDecl go!"Needs" (go.GoType.SliceType go.string)),
+(go.field_decl.FieldDecl go!"PassedHead" go.string),
+(go.field_decl.FieldDecl go!"JoinedHead" go.string),
+(go.field_decl.FieldDecl go!"JoinedInputs" (go.GoType.SliceType Input.ty)),
+(go.field_decl.FieldDecl go!"JoinAttempt" go.int64),
+(go.field_decl.FieldDecl go!"Wait" go.string),
+(go.field_decl.FieldDecl go!"JoinBlocked" go.bool),
+(go.field_decl.FieldDecl go!"JoinUnqueued" go.bool),
+(go.field_decl.FieldDecl go!"PullState" go.string),
+(go.field_decl.FieldDecl go!"PullHead" go.string),
+(go.field_decl.FieldDecl go!"PullMergeForward" MergeForward.ty),
+(go.field_decl.FieldDecl go!"PullMergedIntoIssueBase" go.bool),
+(go.field_decl.FieldDecl go!"AgentHeldByChildren" go.bool),
+(go.field_decl.FieldDecl go!"PassedHeadOnMain" go.bool),
+(go.field_decl.FieldDecl go!"ReadCompared" (go.GoType.SliceType Input.ty)),
+(go.field_decl.FieldDecl go!"ReadComparedKnown" go.bool),
+(go.field_decl.FieldDecl go!"PullRepo" go.string),
+(go.field_decl.FieldDecl go!"PullNumber" go.int64)]
+
+@[irreducible] noncomputable def Task.fields [GooseExts] [GoGlobalContext] : List go.field_decl :=
+  Task.fieldsUnsealed
+
+noncomputable instance equals_unfold_Task [GooseExts] [GoGlobalContext] :
+    EqualsUnfold Task.fields Task.fieldsUnsealed :=
+  ⟨by unfold Task.fields; rfl⟩
+
+@[reducible] noncomputable def Task.underlying [GooseExts] [GoGlobalContext] : go.GoType :=
+  (go.GoType.StructType Task.fields)
+
+structure ReportPlace [GooseExts] where
+  mk ::
+  Task' : Task
+  Place' : w64
+  RunsStep' : Bool
+  Own' : Bool
+  RunTask' : GoString
+  RunPlace' : w64
+
+noncomputable instance ReportPlace.zero_val [GooseExts] : ZeroVal ReportPlace :=
+  ⟨ReportPlace.mk zeroValDef zeroValDef zeroValDef zeroValDef zeroValDef zeroValDef⟩
+
+@[reducible] noncomputable def ReportPlace.fieldsUnsealed [GooseExts] [GoGlobalContext] : List go.field_decl :=
+  [(go.field_decl.FieldDecl go!"Task" Task.ty),
+(go.field_decl.FieldDecl go!"Place" go.int64),
+(go.field_decl.FieldDecl go!"RunsStep" go.bool),
+(go.field_decl.FieldDecl go!"Own" go.bool),
+(go.field_decl.FieldDecl go!"RunTask" go.string),
+(go.field_decl.FieldDecl go!"RunPlace" go.int64)]
+
+@[irreducible] noncomputable def ReportPlace.fields [GooseExts] [GoGlobalContext] : List go.field_decl :=
+  ReportPlace.fieldsUnsealed
+
+noncomputable instance equals_unfold_ReportPlace [GooseExts] [GoGlobalContext] :
+    EqualsUnfold ReportPlace.fields ReportPlace.fieldsUnsealed :=
+  ⟨by unfold ReportPlace.fields; rfl⟩
+
+@[reducible] noncomputable def ReportPlace.underlying [GooseExts] [GoGlobalContext] : go.GoType :=
+  (go.GoType.StructType ReportPlace.fields)
 
 structure Row [GooseExts] where
   mk ::
@@ -2303,7 +2441,7 @@ structure Row [GooseExts] where
   Version' : w64
   Report' : GoString
   Session' : GoString
-  Completed' : _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time
+  Completed' : _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time
   FailedTasks' : GoSlice
   Decision' : ReviewDecision
   Rating' : w64
@@ -2326,7 +2464,7 @@ noncomputable instance Row.zero_val [GooseExts] : ZeroVal Row :=
 (go.field_decl.FieldDecl go!"Version" go.int64),
 (go.field_decl.FieldDecl go!"Report" go.string),
 (go.field_decl.FieldDecl go!"Session" go.string),
-(go.field_decl.FieldDecl go!"Completed" _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty),
+(go.field_decl.FieldDecl go!"Completed" _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty),
 (go.field_decl.FieldDecl go!"FailedTasks" (go.GoType.SliceType go.string)),
 (go.field_decl.FieldDecl go!"Decision" ReviewDecision.ty),
 (go.field_decl.FieldDecl go!"Rating" go.int64),
@@ -2484,11 +2622,6 @@ noncomputable instance equals_unfold_retroHold [GooseExts] [GoGlobalContext] :
 @[reducible] noncomputable def retroHold.underlying [GooseExts] [GoGlobalContext] : go.GoType :=
   (go.GoType.StructType retroHold.fields)
 
-abbrev TaskState [GooseExts] : Type := GoString
-
-@[reducible] noncomputable def TaskState.underlying [GooseExts] [GoGlobalContext] : go.GoType :=
-  go.string
-
 structure RoleEntry [GooseExts] where
   mk ::
   Role' : GoString
@@ -2510,74 +2643,6 @@ noncomputable instance equals_unfold_RoleEntry [GooseExts] [GoGlobalContext] :
 
 @[reducible] noncomputable def RoleEntry.underlying [GooseExts] [GoGlobalContext] : go.GoType :=
   (go.GoType.StructType RoleEntry.fields)
-
-structure Task [GooseExts] where
-  mk ::
-  ID' : GoString
-  Line' : GoSlice
-  At' : w64
-  State' : TaskState
-  Pass' : w64
-  OwnersRetro' : Bool
-  RetroHeldTold' : GoSlice
-  Needs' : GoSlice
-  PassedHead' : GoString
-  JoinedHead' : GoString
-  JoinedInputs' : GoSlice
-  JoinAttempt' : w64
-  Wait' : GoString
-  JoinBlocked' : Bool
-  JoinUnqueued' : Bool
-  PullState' : GoString
-  PullHead' : GoString
-  PullMergeForward' : MergeForward
-  PullMergedIntoIssueBase' : Bool
-  AgentHeldByChildren' : Bool
-  PassedHeadOnMain' : Bool
-  ReadCompared' : GoSlice
-  ReadComparedKnown' : Bool
-  PullRepo' : GoString
-  PullNumber' : w64
-
-noncomputable instance Task.zero_val [GooseExts] : ZeroVal Task :=
-  ⟨Task.mk zeroValDef zeroValDef zeroValDef zeroValDef zeroValDef zeroValDef zeroValDef zeroValDef zeroValDef zeroValDef zeroValDef zeroValDef zeroValDef zeroValDef zeroValDef zeroValDef zeroValDef zeroValDef zeroValDef zeroValDef zeroValDef zeroValDef zeroValDef zeroValDef zeroValDef⟩
-
-@[reducible] noncomputable def Task.fieldsUnsealed [GooseExts] [GoGlobalContext] : List go.field_decl :=
-  [(go.field_decl.FieldDecl go!"ID" go.string),
-(go.field_decl.FieldDecl go!"Line" (go.GoType.SliceType LineStep.ty)),
-(go.field_decl.FieldDecl go!"At" go.int64),
-(go.field_decl.FieldDecl go!"State" TaskState.ty),
-(go.field_decl.FieldDecl go!"Pass" go.int64),
-(go.field_decl.FieldDecl go!"OwnersRetro" go.bool),
-(go.field_decl.FieldDecl go!"RetroHeldTold" (go.GoType.SliceType go.string)),
-(go.field_decl.FieldDecl go!"Needs" (go.GoType.SliceType go.string)),
-(go.field_decl.FieldDecl go!"PassedHead" go.string),
-(go.field_decl.FieldDecl go!"JoinedHead" go.string),
-(go.field_decl.FieldDecl go!"JoinedInputs" (go.GoType.SliceType Input.ty)),
-(go.field_decl.FieldDecl go!"JoinAttempt" go.int64),
-(go.field_decl.FieldDecl go!"Wait" go.string),
-(go.field_decl.FieldDecl go!"JoinBlocked" go.bool),
-(go.field_decl.FieldDecl go!"JoinUnqueued" go.bool),
-(go.field_decl.FieldDecl go!"PullState" go.string),
-(go.field_decl.FieldDecl go!"PullHead" go.string),
-(go.field_decl.FieldDecl go!"PullMergeForward" MergeForward.ty),
-(go.field_decl.FieldDecl go!"PullMergedIntoIssueBase" go.bool),
-(go.field_decl.FieldDecl go!"AgentHeldByChildren" go.bool),
-(go.field_decl.FieldDecl go!"PassedHeadOnMain" go.bool),
-(go.field_decl.FieldDecl go!"ReadCompared" (go.GoType.SliceType Input.ty)),
-(go.field_decl.FieldDecl go!"ReadComparedKnown" go.bool),
-(go.field_decl.FieldDecl go!"PullRepo" go.string),
-(go.field_decl.FieldDecl go!"PullNumber" go.int64)]
-
-@[irreducible] noncomputable def Task.fields [GooseExts] [GoGlobalContext] : List go.field_decl :=
-  Task.fieldsUnsealed
-
-noncomputable instance equals_unfold_Task [GooseExts] [GoGlobalContext] :
-    EqualsUnfold Task.fields Task.fieldsUnsealed :=
-  ⟨by unfold Task.fields; rfl⟩
-
-@[reducible] noncomputable def Task.underlying [GooseExts] [GoGlobalContext] : go.GoType :=
-  (go.GoType.StructType Task.fields)
 
 structure LineStep [GooseExts] where
   mk ::
@@ -2639,7 +2704,7 @@ noncomputable instance equals_unfold_Applied [GooseExts] [GoGlobalContext] :
 
 structure Owed [GooseExts] where
   mk ::
-  Effect' : _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.EffectID
+  Effect' : _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.EffectID
   Claim' : GoString
   Task' : GoString
   Place' : w64
@@ -2650,7 +2715,7 @@ noncomputable instance Owed.zero_val [GooseExts] : ZeroVal Owed :=
   ⟨Owed.mk zeroValDef zeroValDef zeroValDef zeroValDef zeroValDef zeroValDef⟩
 
 @[reducible] noncomputable def Owed.fieldsUnsealed [GooseExts] [GoGlobalContext] : List go.field_decl :=
-  [(go.field_decl.FieldDecl go!"Effect" _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.EffectID.ty),
+  [(go.field_decl.FieldDecl go!"Effect" _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.EffectID.ty),
 (go.field_decl.FieldDecl go!"Claim" go.string),
 (go.field_decl.FieldDecl go!"Task" go.string),
 (go.field_decl.FieldDecl go!"Place" go.int64),
@@ -2746,8 +2811,8 @@ structure AgentWaiter [GooseExts] where
   Claim' : GoString
   Agent' : GoString
   ClaimAgent' : GoString
-  Since' : _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time
-  Episode' : _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.EffectID
+  Since' : _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time
+  Episode' : _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.EffectID
   ChildrenHeld' : Bool
   Start' : Owe
 
@@ -2762,8 +2827,8 @@ noncomputable instance AgentWaiter.zero_val [GooseExts] : ZeroVal AgentWaiter :=
 (go.field_decl.FieldDecl go!"Claim" go.string),
 (go.field_decl.FieldDecl go!"Agent" go.string),
 (go.field_decl.FieldDecl go!"ClaimAgent" go.string),
-(go.field_decl.FieldDecl go!"Since" _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty),
-(go.field_decl.FieldDecl go!"Episode" _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.EffectID.ty),
+(go.field_decl.FieldDecl go!"Since" _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty),
+(go.field_decl.FieldDecl go!"Episode" _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.EffectID.ty),
 (go.field_decl.FieldDecl go!"ChildrenHeld" go.bool),
 (go.field_decl.FieldDecl go!"Start" Owe.ty)]
 
@@ -2780,7 +2845,7 @@ noncomputable instance equals_unfold_AgentWaiter [GooseExts] [GoGlobalContext] :
 structure AgentWaitIdentity [GooseExts] where
   mk ::
   Generation' : w64
-  Since' : _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time
+  Since' : _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time
   Agent' : GoString
   ClaimAgent' : GoString
 
@@ -2789,7 +2854,7 @@ noncomputable instance AgentWaitIdentity.zero_val [GooseExts] : ZeroVal AgentWai
 
 @[reducible] noncomputable def AgentWaitIdentity.fieldsUnsealed [GooseExts] [GoGlobalContext] : List go.field_decl :=
   [(go.field_decl.FieldDecl go!"Generation" go.int64),
-(go.field_decl.FieldDecl go!"Since" _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty),
+(go.field_decl.FieldDecl go!"Since" _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty),
 (go.field_decl.FieldDecl go!"Agent" go.string),
 (go.field_decl.FieldDecl go!"ClaimAgent" go.string)]
 
@@ -2951,9 +3016,9 @@ noncomputable instance equals_unfold_StartPlace [GooseExts] [GoGlobalContext] :
 structure Event [GooseExts] where
   mk ::
   Kind' : EventKind
-  At' : _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time
+  At' : _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time
   Report' : Report
-  Effect' : _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.EffectID
+  Effect' : _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.EffectID
   Point' : WorkPoint
   PullRequest' : PullRequestEvent
   AgentGeneration' : w64
@@ -2965,9 +3030,9 @@ noncomputable instance Event.zero_val [GooseExts] : ZeroVal Event :=
 
 @[reducible] noncomputable def Event.fieldsUnsealed [GooseExts] [GoGlobalContext] : List go.field_decl :=
   [(go.field_decl.FieldDecl go!"Kind" EventKind.ty),
-(go.field_decl.FieldDecl go!"At" _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Time.ty),
+(go.field_decl.FieldDecl go!"At" _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Time.ty),
 (go.field_decl.FieldDecl go!"Report" Report.ty),
-(go.field_decl.FieldDecl go!"Effect" _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.EffectID.ty),
+(go.field_decl.FieldDecl go!"Effect" _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.EffectID.ty),
 (go.field_decl.FieldDecl go!"Point" WorkPoint.ty),
 (go.field_decl.FieldDecl go!"PullRequest" PullRequestEvent.ty),
 (go.field_decl.FieldDecl go!"AgentGeneration" go.int64),
@@ -3117,14 +3182,14 @@ noncomputable instance equals_unfold_StepRecord [GooseExts] [GoGlobalContext] :
 
 structure Effect [GooseExts] where
   mk ::
-  ID' : _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.EffectID
+  ID' : _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.EffectID
   Kind' : EffectKind
   Owe' : Owe
   Notice' : Notice
   Refuse' : Refusal
-  Open' : _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Open
-  Close' : _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Close
-  Moot' : _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Moot
+  Open' : _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Open
+  Close' : _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Close
+  Moot' : _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Moot
   Step' : StepRecord
   Read' : PullRequestKey
   Merge' : PullRequestKey
@@ -3139,14 +3204,14 @@ noncomputable instance Effect.zero_val [GooseExts] : ZeroVal Effect :=
   ⟨Effect.mk zeroValDef zeroValDef zeroValDef zeroValDef zeroValDef zeroValDef zeroValDef zeroValDef zeroValDef zeroValDef zeroValDef zeroValDef zeroValDef zeroValDef zeroValDef zeroValDef zeroValDef⟩
 
 @[reducible] noncomputable def Effect.fieldsUnsealed [GooseExts] [GoGlobalContext] : List go.field_decl :=
-  [(go.field_decl.FieldDecl go!"ID" _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.EffectID.ty),
+  [(go.field_decl.FieldDecl go!"ID" _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.EffectID.ty),
 (go.field_decl.FieldDecl go!"Kind" EffectKind.ty),
 (go.field_decl.FieldDecl go!"Owe" Owe.ty),
 (go.field_decl.FieldDecl go!"Notice" Notice.ty),
 (go.field_decl.FieldDecl go!"Refuse" Refusal.ty),
-(go.field_decl.FieldDecl go!"Open" _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Open.ty),
-(go.field_decl.FieldDecl go!"Close" _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Close.ty),
-(go.field_decl.FieldDecl go!"Moot" _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Moot.ty),
+(go.field_decl.FieldDecl go!"Open" _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Open.ty),
+(go.field_decl.FieldDecl go!"Close" _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Close.ty),
+(go.field_decl.FieldDecl go!"Moot" _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Moot.ty),
 (go.field_decl.FieldDecl go!"Step" StepRecord.ty),
 (go.field_decl.FieldDecl go!"Read" PullRequestKey.ty),
 (go.field_decl.FieldDecl go!"Merge" PullRequestKey.ty),
@@ -3207,7 +3272,7 @@ noncomputable instance equals_unfold_mergedForward [GooseExts] [GoGlobalContext]
 @[reducible] noncomputable def mergedForward.underlying [GooseExts] [GoGlobalContext] : go.GoType :=
   (go.GoType.StructType mergedForward.fields)
 
-end github_com.sjawhar.legion.daemon.internal.core.workflow
+end github_com.sjawhar.legion.daemon.«internal».core.workflow
 
 end
 end Perennial

@@ -6,7 +6,7 @@ namespace Perennial
 
 open Iris Iris.BI Iris.ProgramLogic Iris.Std
 
-namespace github_com.sjawhar.legion.daemon.internal.core.daemon
+namespace github_com.sjawhar.legion.daemon.«internal».core.daemon
 
 section
 variable [GooseExts] [GooseSemantics] [GooseInterp]
@@ -18,14 +18,14 @@ variable [sem : go.Semantics]
 /-- The signed 64-bit result of `Daemon.Limits.budget`. -/
 def _root_.Legion.Statements.Daemon.Budget [_packageSem : Assumptions]
     (g : Limits) (m : _root_.Daemon.Limits) (_hgm : LimitsHolds g m) : Prop :=
-    {{ isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.legion.daemon.internal.core.daemon }}
+    {{ isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.legion.daemon.«internal».core.daemon }}
       (App (Val (g @!! Limits.ty @!! go!"Budget")) (Val #()))
     {{ (r : w64), RET #r; ⌜r = (_root_.Daemon.Limits.budget m).toBitVec⌝ }}
 
 /-- The time and success flag from `Daemon.Limits.work`, including unrecognized bounds. -/
 def _root_.Legion.Statements.Daemon.Work [_packageSem : Assumptions]
     (g : Limits) (m : _root_.Daemon.Limits) (_hgm : LimitsHolds g m) (b : String) : Prop :=
-    {{ isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.legion.daemon.internal.core.daemon }}
+    {{ isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.legion.daemon.«internal».core.daemon }}
       (App (Val (g @!! Limits.ty @!! go!"Work")) (Val #(stringToGoString b)))
     {{ (r : w64) (ok : Bool), RET (PairV #r #ok);
         ⌜(r, ok) = ((m.work b).1.toBitVec, (m.work b).2)⌝ }}
@@ -34,7 +34,7 @@ def _root_.Legion.Statements.Daemon.Work [_packageSem : Assumptions]
 def _root_.Legion.Statements.Daemon.Above [_packageSem : Assumptions]
     (st : Loc) (sl : GoSlice) (dq : DFrac)
     (hs : List _root_.Daemon.Highest) (idm : _root_.Daemon.ID) (idg : ID) : Prop :=
-    {{ isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.legion.daemon.internal.core.daemon ∗
+    {{ isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.legion.daemon.«internal».core.daemon ∗
         ⌜idg = idToGo idm⌝ ∗
         st.[stepping, go!"t"].[Table, go!"Highest"] ↦{dq} sl ∗ sl ↦*{dq} (hs.map highestToGo) }}
       (App (Val (st @!! go.GoType.PointerType stepping.ty @!! go!"above")) (Val #idg))
@@ -45,7 +45,7 @@ def _root_.Legion.Statements.Daemon.Above [_packageSem : Assumptions]
 def _root_.Legion.Statements.Daemon.Raise [_packageSem : Assumptions]
     (st : Loc) (sl : GoSlice) (dq : DFrac)
     (hs : List _root_.Daemon.Highest) (idm : _root_.Daemon.ID) (idg : ID) : Prop :=
-    {{ isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.legion.daemon.internal.core.daemon ∗
+    {{ isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.legion.daemon.«internal».core.daemon ∗
         ⌜idg = idToGo idm⌝ ∗
         st.[stepping, go!"t"].[Table, go!"Highest"] ↦ sl ∗ sl ↦*{dq} (hs.map highestToGo) }}
       (App (Val (st @!! go.GoType.PointerType stepping.ty @!! go!"raise")) (Val #idg))
@@ -58,7 +58,7 @@ def _root_.Legion.Statements.Daemon.Raise [_packageSem : Assumptions]
 def _root_.Legion.Statements.Daemon.Emit [_packageSem : Assumptions]
     (st : Loc) (es : GoSlice) (t : _root_.Daemon.Table)
     (effs : List _root_.Daemon.TableEffect) (a : _root_.Daemon.TableEffect) (ag : TableEffect) : Prop :=
-    {{ isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.legion.daemon.internal.core.daemon ∗
+    {{ isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.legion.daemon.«internal».core.daemon ∗
         ⌜ag = effectToGo a⌝ ∗
         st.[stepping, go!"t"].[Table, go!"LastEffect"] ↦ t.lastEffect.toBitVec ∗
         st.[stepping, go!"effects"] ↦ es ∗ es ↦* (effs.map effectToGo) ∗
@@ -75,7 +75,7 @@ def _root_.Legion.Statements.Daemon.Open [_packageSem : Assumptions]
     (st : Loc) (esl hsl es : GoSlice) (t : _root_.Daemon.Table)
     (effs : List _root_.Daemon.TableEffect) (lm : _root_.Daemon.Limits) (at_ : Int64)
     (om : _root_.Core.Open) : Prop :=
-    {{ isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.legion.daemon.internal.core.daemon ∗
+    {{ isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.legion.daemon.«internal».core.daemon ∗
         st.[stepping, go!"t"].[Table, go!"Entries"] ↦ esl ∗ esl ↦* (t.entries.map entryToGo) ∗
         st.[stepping, go!"t"].[Table, go!"Highest"] ↦ hsl ∗ hsl ↦* (t.highest.map highestToGo) ∗
         st.[stepping, go!"t"].[Table, go!"LastEffect"] ↦ t.lastEffect.toBitVec ∗
@@ -96,6 +96,6 @@ def _root_.Legion.Statements.Daemon.Open [_packageSem : Assumptions]
 
 end
 
-end github_com.sjawhar.legion.daemon.internal.core.daemon
+end github_com.sjawhar.legion.daemon.«internal».core.daemon
 
 end Perennial

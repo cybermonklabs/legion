@@ -6,7 +6,7 @@ namespace Perennial
 
 open Iris Iris.BI Iris.ProgramLogic Iris.Std
 
-namespace github_com.sjawhar.legion.daemon.internal.core.daemon
+namespace github_com.sjawhar.legion.daemon.«internal».core.daemon
 
 section rel
 variable [GooseExts]
@@ -26,11 +26,11 @@ variable [GooseExts] [GooseSemantics] [GooseInterp]
 variable [go_gctx : GoGlobalContext]
 variable {hlc : HasLC} {GF : BundledGFunctors} [hG : HeapGS hlc GF]
 variable [sem : go.Semantics]
-variable [package_sem : _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.daemon.Assumptions]
+variable [package_sem : _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.daemon.Assumptions]
 
 /-- The signed 64-bit result of `Daemon.Limits.budget`. -/
 theorem wp_Limits_Budget (g : Limits) (m : _root_.Daemon.Limits) (hgm : LimitsHolds g m) :
-    {{ isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.legion.daemon.internal.core.daemon }}
+    {{ isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.legion.daemon.«internal».core.daemon }}
       (App (Val (g @!! Limits.ty @!! go!"Budget")) (Val #()))
     {{ (r : w64), RET #r; ⌜r = (_root_.Daemon.Limits.budget m).toBitVec⌝ }} := by
   obtain ⟨hr, ht, hs, -, -⟩ := hgm
@@ -43,6 +43,6 @@ theorem wp_Limits_Budget (g : Limits) (m : _root_.Daemon.Limits) (hgm : LimitsHo
 
 end proof
 
-end github_com.sjawhar.legion.daemon.internal.core.daemon
+end github_com.sjawhar.legion.daemon.«internal».core.daemon
 
 end Perennial

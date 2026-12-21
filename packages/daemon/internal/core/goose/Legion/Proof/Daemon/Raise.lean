@@ -8,19 +8,19 @@ namespace Perennial
 
 open Iris Iris.BI Iris.ProgramLogic Iris.Std
 
-namespace github_com.sjawhar.legion.daemon.internal.core.daemon
+namespace github_com.sjawhar.legion.daemon.«internal».core.daemon
 
 section proof
 variable [GooseExts] [GooseSemantics] [GooseInterp]
 variable [go_gctx : GoGlobalContext]
 variable {hlc : HasLC} {GF : BundledGFunctors} [hG : HeapGS hlc GF]
 variable [sem : go.Semantics]
-variable [package_sem : _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.daemon.Assumptions]
+variable [package_sem : _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.daemon.Assumptions]
 
 /-- The highest rows from `Daemon.setHighest`, preserving the old slice contents. -/
 theorem wp_stepping_raise (st : Loc) (sl : GoSlice) (dq : DFrac)
     (hs : List _root_.Daemon.Highest) (idm : _root_.Daemon.ID) (idg : ID) :
-    {{ isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.legion.daemon.internal.core.daemon ∗
+    {{ isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.legion.daemon.«internal».core.daemon ∗
         ⌜idg = idToGo idm⌝ ∗
         st.[stepping, go!"t"].[Table, go!"Highest"] ↦ sl ∗ sl ↦*{dq} (hs.map highestToGo) }}
       (App (Val (st @!! go.GoType.PointerType stepping.ty @!! go!"raise")) (Val #idg))
@@ -121,6 +121,6 @@ theorem wp_stepping_raise (st : Loc) (sl : GoSlice) (dq : DFrac)
 
 end proof
 
-end github_com.sjawhar.legion.daemon.internal.core.daemon
+end github_com.sjawhar.legion.daemon.«internal».core.daemon
 
 end Perennial

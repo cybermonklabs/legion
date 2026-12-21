@@ -2,25 +2,25 @@ import Legion.Statements.Workflow.PrName
 import Legion.Proof.Daemon.Lits
 import Legion.Proof.Workflow.Decimal
 import Legion.Proof.Workflow.SprintfPrName
-import Legion.GeneratedProof.github_com.sjawhar.legion.daemon.internal.core.workflow
+import Legion.GeneratedProof.github_com.sjawhar.legion.daemon.«internal».core.workflow
 import Perennial.Proof.fmt.Link
 import Perennial.Proof.fmt.PureArgs
 
 noncomputable section
 namespace Perennial
 open Iris Iris.BI Iris.ProgramLogic Iris.Std Iris.ProofMode
-namespace github_com.sjawhar.legion.daemon.internal.core.workflow
+namespace github_com.sjawhar.legion.daemon.«internal».core.workflow
 
 section proof
 variable [GooseExts] [GooseSemantics] [GooseInterp]
 variable [go_gctx : GoGlobalContext]
 variable {hlc : HasLC} {GF : BundledGFunctors} [hG : HeapGS hlc GF]
 variable [sem : go.Semantics]
-variable [package_sem : _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.workflow.Assumptions]
+variable [package_sem : _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.workflow.Assumptions]
 
 /-- The UTF-8 bytes of `Workflow.prName` for every Lean string and signed 64-bit integer. -/
 theorem wp_prName (repo : String) (number : Int64) :
-    {{ isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.legion.daemon.internal.core.workflow ∗
+    {{ isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.legion.daemon.«internal».core.workflow ∗
        isPkgInit (PROP := IProp GF) pkg_id.fmt }}
       (App (App (Val (@! prName)) (Val #(stringToGoString repo))) (Val #(number.toBitVec)))
     {{ (r : GoString), RET #r; ⌜r = stringToGoString (_root_.Workflow.prName repo number)⌝ }} := by
@@ -46,5 +46,5 @@ theorem wp_prName (repo : String) (number : Int64) :
   simp only [lit_hash, ← decimal_Int64, sint.Z, Int64.toInt]
 
 end proof
-end github_com.sjawhar.legion.daemon.internal.core.workflow
+end github_com.sjawhar.legion.daemon.«internal».core.workflow
 end Perennial

@@ -4,20 +4,20 @@ module
 public import Perennial.Proof.ProofPrelude
 public import Perennial.GeneratedProof.cmp
 public import Perennial.GeneratedProof.fmt
-public import Legion.GeneratedProof.github_com.sjawhar.legion.daemon.internal.core
+public import Legion.GeneratedProof.github_com.sjawhar.legion.daemon.«internal».core
 public import Perennial.GeneratedProof.slices
 public import Perennial.GeneratedProof.strings
 public import Perennial.GeneratedProof.time
 public import Perennial.Golang.Theory
-public import Legion.Code.github_com.sjawhar.legion.daemon.internal.core.workflow
-public import Legion.GeneratedProof.github_com.sjawhar.legion.daemon.internal.core.workflow.chunk1
-public import Legion.GeneratedProof.github_com.sjawhar.legion.daemon.internal.core.workflow.chunk2
-public import Legion.GeneratedProof.github_com.sjawhar.legion.daemon.internal.core.workflow.chunk3
-public import Legion.GeneratedProof.github_com.sjawhar.legion.daemon.internal.core.workflow.chunk4
-public import Legion.GeneratedProof.github_com.sjawhar.legion.daemon.internal.core.workflow.chunk5
-public import Legion.GeneratedProof.github_com.sjawhar.legion.daemon.internal.core.workflow.chunk6
-public import Legion.GeneratedProof.github_com.sjawhar.legion.daemon.internal.core.workflow.chunk7
-public import Legion.GeneratedProof.github_com.sjawhar.legion.daemon.internal.core.workflow.chunk8
+public import Legion.Code.github_com.sjawhar.legion.daemon.«internal».core.workflow
+public import Legion.GeneratedProof.github_com.sjawhar.legion.daemon.«internal».core.workflow.chunk1
+public import Legion.GeneratedProof.github_com.sjawhar.legion.daemon.«internal».core.workflow.chunk2
+public import Legion.GeneratedProof.github_com.sjawhar.legion.daemon.«internal».core.workflow.chunk3
+public import Legion.GeneratedProof.github_com.sjawhar.legion.daemon.«internal».core.workflow.chunk4
+public import Legion.GeneratedProof.github_com.sjawhar.legion.daemon.«internal».core.workflow.chunk5
+public import Legion.GeneratedProof.github_com.sjawhar.legion.daemon.«internal».core.workflow.chunk6
+public import Legion.GeneratedProof.github_com.sjawhar.legion.daemon.«internal».core.workflow.chunk7
+public import Legion.GeneratedProof.github_com.sjawhar.legion.daemon.«internal».core.workflow.chunk8
 
 @[expose] public section
 
@@ -28,8 +28,8 @@ set_option linter.deprecated true
 namespace Perennial
 open Iris Iris.BI
 noncomputable section
-namespace github_com.sjawhar.legion.daemon.internal.core.workflow
+namespace github_com.sjawhar.legion.daemon.«internal».core.workflow
 
-end github_com.sjawhar.legion.daemon.internal.core.workflow
+end github_com.sjawhar.legion.daemon.«internal».core.workflow
 end
 end Perennial

@@ -1,5 +1,5 @@
 import Legion.Statements.Workflow.Init
-import Legion.GeneratedProof.github_com.sjawhar.legion.daemon.internal.core.daemon
+import Legion.GeneratedProof.github_com.sjawhar.legion.daemon.«internal».core.daemon
 import Perennial.Proof.slices.Base
 import Cores.Daemon.Table
 
@@ -16,20 +16,20 @@ namespace Perennial
 open Iris Iris.BI Iris.ProgramLogic Iris.Std
 
 
-namespace github_com.sjawhar.legion.daemon.internal.core.daemon
+namespace github_com.sjawhar.legion.daemon.«internal».core.daemon
 
 section init
 variable [GooseExts] [GooseSemantics] [GooseInterp]
 variable [go_gctx : GoGlobalContext]
 variable {hlc : HasLC} {GF : BundledGFunctors} [hG : HeapGS hlc GF]
 variable [sem : go.Semantics]
-variable [package_sem : _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.daemon.Assumptions]
+variable [package_sem : _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.daemon.Assumptions]
 
 instance isPkgInit_inst :
-    IsPkgInit (IProp GF) pkg_id.github_com.sjawhar.legion.daemon.internal.core.daemon :=
+    IsPkgInit (IProp GF) pkg_id.github_com.sjawhar.legion.daemon.«internal».core.daemon :=
   define_is_pkg_init iprop(True)
 instance get_isPkgInit_wf_inst :
-    GetIsPkgInitWf (IProp GF) pkg_id.github_com.sjawhar.legion.daemon.internal.core.daemon :=
+    GetIsPkgInitWf (IProp GF) pkg_id.github_com.sjawhar.legion.daemon.«internal».core.daemon :=
   build_get_is_pkg_init_wf
 
 end init
@@ -45,6 +45,6 @@ def LimitsHolds (g : Limits) (m : _root_.Daemon.Limits) : Prop :=
 
 end rel
 
-end github_com.sjawhar.legion.daemon.internal.core.daemon
+end github_com.sjawhar.legion.daemon.«internal».core.daemon
 
 end Perennial

@@ -13,8 +13,11 @@ private structure Row where
   location : String
   proof : Option (Name × Name)
 
-private def dottedName (s : String) : Name :=
-  (s.splitOn ".").foldl Name.str .anonymous
+-- A name as Lean writes it, so an escaped part such as `«internal»` is the plain part.
+private def dottedName (s : String) : Except String Name :=
+  match Syntax.decodeNameLit ("`" ++ s) with
+  | some name => pure name
+  | none => throw s!"invalid Lean name {s}"
 
 private def parseRows (text : String) : Except String (Array Row) := do
   let first :: rest := text.splitOn "\n" | unreachable!
@@ -33,7 +36,10 @@ private def parseRows (text : String) : Except String (Array Row) := do
       | "proved" =>
         if [thm, stmt].any (fun field => field.isEmpty || field == "-") then
           throw s!"line {idx}: {pkg}.{fn} needs a theorem and a statement"
-        else pure (some (dottedName thm, dottedName stmt))
+        else do
+          let thmName ← dottedName thm
+          let stmtName ← dottedName stmt
+          pure (some (thmName, stmtName))
       | "not-yet" =>
         if thm == "-" && stmt == "-" then pure none
         else throw s!"line {idx}: not-yet function {pkg}.{fn} names a theorem or statement"
@@ -75,8 +81,8 @@ private def declModule (env : Environment) (decl : Name) : Name :=
   | some idx => env.header.moduleNames[idx.toNat]!
   | none => .anonymous
 
-private def codeRoot := `Legion.Code.github_com.sjawhar.legion.daemon.internal.core
-private def goNamespace := `Perennial.github_com.sjawhar.legion.daemon.internal.core
+private def codeRoot := `Legion.Code.github_com.sjawhar.legion.daemon.«internal».core
+private def goNamespace := `Perennial.github_com.sjawhar.legion.daemon.«internal».core
 
 private def packages : Array (String × Name × Name) := #[("workflow", codeRoot ++ `workflow, goNamespace ++ `workflow),
   ("daemon", codeRoot ++ `daemon, goNamespace ++ `daemon), ("core", codeRoot, goNamespace)]

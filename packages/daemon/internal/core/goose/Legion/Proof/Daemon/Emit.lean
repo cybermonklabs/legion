@@ -7,19 +7,19 @@ namespace Perennial
 
 open Iris Iris.BI Iris.ProgramLogic Iris.Std
 
-namespace github_com.sjawhar.legion.daemon.internal.core.daemon
+namespace github_com.sjawhar.legion.daemon.«internal».core.daemon
 
 section proof
 variable [GooseExts] [GooseSemantics] [GooseInterp]
 variable [go_gctx : GoGlobalContext]
 variable {hlc : HasLC} {GF : BundledGFunctors} [hG : HeapGS hlc GF]
 variable [sem : go.Semantics]
-variable [package_sem : _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.daemon.Assumptions]
+variable [package_sem : _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.daemon.Assumptions]
 
 /-- The effect counter and appended effects from `Daemon.emit`. -/
 theorem wp_stepping_emit (st : Loc) (es : GoSlice) (t : _root_.Daemon.Table)
     (effs : List _root_.Daemon.TableEffect) (a : _root_.Daemon.TableEffect) (ag : TableEffect) :
-    {{ isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.legion.daemon.internal.core.daemon ∗
+    {{ isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.legion.daemon.«internal».core.daemon ∗
         ⌜ag = effectToGo a⌝ ∗
         st.[stepping, go!"t"].[Table, go!"LastEffect"] ↦ t.lastEffect.toBitVec ∗
         st.[stepping, go!"effects"] ↦ es ∗ es ↦* (effs.map effectToGo) ∗
@@ -49,6 +49,6 @@ theorem wp_stepping_emit (st : Loc) (es : GoSlice) (t : _root_.Daemon.Table)
 
 end proof
 
-end github_com.sjawhar.legion.daemon.internal.core.daemon
+end github_com.sjawhar.legion.daemon.«internal».core.daemon
 
 end Perennial

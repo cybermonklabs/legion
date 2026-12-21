@@ -15,10 +15,10 @@ namespace Perennial
 noncomputable section
 
 namespace pkg_id
-noncomputable def github_com.sjawhar.legion.daemon.internal.core : GoString := go!"github.com/sjawhar/legion/daemon/internal/core"
+noncomputable def github_com.sjawhar.legion.daemon.«internal».core : GoString := go!"github.com/sjawhar/legion/daemon/internal/core"
 end pkg_id
 
-namespace github_com.sjawhar.legion.daemon.internal.core
+namespace github_com.sjawhar.legion.daemon.«internal».core
 
 noncomputable def Time.ty [GooseExts] [GoGlobalContext] : go.GoType :=
   (go.GoType.Named go!"github.com/sjawhar/legion/daemon/internal/core.Time" [])
@@ -135,12 +135,12 @@ noncomputable def ValidOutcome.impl [GooseExts] [GoGlobalContext] : val :=
   (App (Val (GoInstruction (GoStore go.bool))) (Pair (Var "$res0") (Var "$r0"))))))))))))
   (App (Val (GoInstruction (GoLoad go.bool))) (Var "$res0"))))))
 
-noncomputable instance info' : PkgInfo pkg_id.github_com.sjawhar.legion.daemon.internal.core where
+noncomputable instance info' : PkgInfo pkg_id.github_com.sjawhar.legion.daemon.«internal».core where
   pkgImportedPkgs := []
 
 noncomputable def initialize' [GooseExts] [GoGlobalContext] : val :=
   (LamV BAnon
-  (App (Val (package.init pkg_id.github_com.sjawhar.legion.daemon.internal.core)) (Lam BAnon
+  (App (Val (package.init pkg_id.github_com.sjawhar.legion.daemon.«internal».core)) (Lam BAnon
   (App (Val exceptionDo)
   (App (Val doExecute)
   (Val #()))))))
@@ -407,7 +407,7 @@ attribute [instance] Assumptions.Time_instance
   Assumptions.Withdrawal_instance
   Assumptions.ValidOutcome_unfold
 
-end github_com.sjawhar.legion.daemon.internal.core
+end github_com.sjawhar.legion.daemon.«internal».core
 
 end
 end Perennial

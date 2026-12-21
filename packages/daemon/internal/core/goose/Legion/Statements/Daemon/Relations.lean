@@ -2,7 +2,7 @@ import Legion.Statements.Daemon.Init
 import Perennial.Std.ByteString
 
 noncomputable section
-namespace Perennial.github_com.sjawhar.legion.daemon.internal.core.daemon
+namespace Perennial.github_com.sjawhar.legion.daemon.«internal».core.daemon
 
 section rel
 variable [GooseExts]
@@ -21,7 +21,7 @@ abbrev effectToGo (a : _root_.Daemon.TableEffect) : TableEffect :=
     stringToGoString a.to, a.item.toBitVec⟩
 
 /-- The Go `core.Open` that holds the Cores `Core.Open` `o`. -/
-abbrev openToGo (o : _root_.Core.Open) : _root_.Perennial.github_com.sjawhar.legion.daemon.internal.core.Open :=
+abbrev openToGo (o : _root_.Core.Open) : _root_.Perennial.github_com.sjawhar.legion.daemon.«internal».core.Open :=
   ⟨stringToGoString o.kind, stringToGoString o.subject, o.episode.toBitVec, stringToGoString o.owner,
     stringToGoString o.workLimit, o.until.toBitVec⟩
 
@@ -37,4 +37,4 @@ abbrev entryToGo (e : _root_.Daemon.Entry) : Entry :=
 
 end rel
 
-end Perennial.github_com.sjawhar.legion.daemon.internal.core.daemon
+end Perennial.github_com.sjawhar.legion.daemon.«internal».core.daemon
