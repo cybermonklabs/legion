@@ -1,4 +1,4 @@
--- 20261219182129_meaning_vectors_fill_progress_at.down.sql
+-- 20261221001222_meaning_vectors_fill_progress_at.down.sql
 --
 -- Drops the trigger, its function and meaning_vectors_fill.progress_at. The server's builds before
 -- and after the up file name no progress_at, so no image rollback is needed first; a reader of

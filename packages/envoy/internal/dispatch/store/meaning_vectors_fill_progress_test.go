@@ -224,9 +224,9 @@ func TestMeaningVectorFillProgressAtMovesWithEveryChangeOfTheFill(t *testing.T) 
 	})
 }
 
-const meaningVectorsFillProgressVersion = 20261219182129
+const meaningVectorsFillProgressVersion = 20261221001222
 
-// TestTheFillProgressMigrationLocksOneTable proves that 20261219182129 locks one existing table
+// TestTheFillProgressMigrationLocksOneTable proves that 20261221001222 locks one existing table
 // above ACCESS SHARE, meaning_vectors_fill, and waits for no reader of embeddings or
 // meaning_vectors, the tables the fill's batch reads and writes, by reading pg_locks while a reader
 // holds the two (requireMigrationsTakeNoAccessExclusiveLock says how). It holds the modes on
@@ -239,7 +239,7 @@ const meaningVectorsFillProgressVersion = 20261219182129
 func TestTheFillProgressMigrationLocksOneTable(t *testing.T) {
 	t.Parallel()
 	requireMigrationsTakeNoAccessExclusiveLock(t, meaningVectorsFillProgressVersion, []migrationLockSpec{{
-		"20261219182129_meaning_vectors_fill_progress_at.up.sql",
+		"20261221001222_meaning_vectors_fill_progress_at.up.sql",
 		map[string][]string{"meaning_vectors_fill": {"AccessExclusiveLock", "RowExclusiveLock", "ShareRowExclusiveLock"}},
 		[]string{"meaning_vectors_fill"},
 	}}, []string{"embeddings", "meaning_vectors"})
@@ -266,7 +266,7 @@ func TestTheFillProgressMigrationStampsTheRowNoEarlierThanAChangeItWaitedFor(t *
 	t.Parallel()
 	ctx := context.Background()
 	db := openMigratedTestStore(t, migrationBefore(t, meaningVectorsFillProgressVersion))
-	text, err := migrationFiles.ReadFile("migrations/20261219182129_meaning_vectors_fill_progress_at.up.sql")
+	text, err := migrationFiles.ReadFile("migrations/20261221001222_meaning_vectors_fill_progress_at.up.sql")
 	if err != nil {
 		t.Fatal(err)
 	}

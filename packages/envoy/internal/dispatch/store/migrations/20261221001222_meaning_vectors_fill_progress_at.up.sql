@@ -1,4 +1,4 @@
--- 20261219182129_meaning_vectors_fill_progress_at.up.sql
+-- 20261221001222_meaning_vectors_fill_progress_at.up.sql
 --
 -- meaning_vectors_fill.progress_at is the database's time of the meaning vector fill's last
 -- change: the last statement that moved its cursor (kind, id), finished it (done), or paused or
@@ -33,7 +33,7 @@
 -- reads the row into a %rowtype variable, which PL/pgSQL fits to the row type as it stands at each
 -- call, so that build rolls beside this one and its writes move progress_at too.
 --
--- Rollback: 20261219182129_meaning_vectors_fill_progress_at.down.sql drops the trigger, its
+-- Rollback: 20261221001222_meaning_vectors_fill_progress_at.down.sql drops the trigger, its
 -- function and the column.
 set local lock_timeout = '500ms';
 
