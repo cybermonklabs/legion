@@ -4220,21 +4220,26 @@ func unkeyedChildReads(t *testing.T, plan json.RawMessage, planned map[string]bo
 	return unkeyed
 }
 
-// TestAUnionThatKeepsEveryIssueAnswersAsNoFilter holds the two unions the list reads as no filter
-// (answerIssueListV2) to keeping every issue their reader may read, over AccessTree with one issue
-// that resolves no priority, for a reader who sees both projects (Member) and one who may not read
-// the private one (Outsider), on both routes: the lists of each value of the union, read alone,
-// hold each issue of the list with no filter exactly once and no other issue, so
-// advances=none&advances=any and priority= of every level with none keep them all; and the union
-// itself answers the list with no filter, the same keys in the same order and the same total,
-// without continuation=true and through every page of its continuation. It runs over a database
-// whose fills of priority_members and issue_resolved read done, so the lists of each value read the
-// stored membership, and over one whose fills do not, so they walk the parent chain. Its control
-// reads priority= of every level without none, which the list does not read as no filter, and
-// requires it to answer fewer issues, so the partition and the comparison can fail.
+// TestAUnionThatKeepsEveryIssueAnswersAsNoFilter holds the two unions that keep every issue their
+// reader may read (answerIssueListV2), over AccessTree with one issue that resolves no priority,
+// for a reader who sees both projects (Member) and one who may not read the private one
+// (Outsider), on both routes: the lists of each value of the union, read alone, hold each issue of
+// the list with no filter exactly once and no other issue, so advances=none&advances=any and
+// priority= of every level with none keep them all; the union read without continuation=true, which
+// tests each issue against the union's terms, answers the list with no filter, the same keys in the
+// same order and the same total; and the union with continuation=true, whose key statement reads it
+// as no filter, answers through every page of its continuation the keys and total of the same union
+// read without continuation=true. advances=none&advances=any&own=true, which keeps of the issues
+// that advance a priority only those whose own row names it, is no such union: it answers fewer
+// issues than the list with no filter, and with continuation=true the same keys and total as
+// without. It runs over a database whose fills of priority_members and issue_resolved read done, so
+// the lists of each value read the stored membership, and over one whose fills do not, so they walk
+// the parent chain. Its control reads priority= of every level without none, which keeps fewer
+// issues, so the partition and the comparison can fail.
 //
-// Base verdict: passes at the base commit, which tests each issue against each union's filter;
-// the base verdict of the union's index form is TestAPlainContinuedFirstPagePinsItsKeyStatementAlone's.
+// Base verdict: passes at the base commit, which tests each issue against each union's filter on
+// both paths; the base verdict of the continued union's index form is
+// TestAPlainContinuedFirstPagePinsItsKeyStatementAlone's.
 func TestAUnionThatKeepsEveryIssueAnswersAsNoFilter(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -4321,12 +4326,21 @@ func requireUnionsAnswerAsNoFilter(t *testing.T, rig *continuationRig, corpus is
 						t.Errorf("%s: the lists %v hold %d issues the list with no filter does not: %v", union.name, union.values, len(held), slices.Sorted(maps.Keys(held)))
 					}
 					query := strings.Join(union.values, "&")
-					if keys, got := read(t, reader, withQuery(path, query)); got != total || !slices.Equal(keys, every) {
-						t.Errorf("%s answers %d keys of total %d, want the %d of the list with no filter, in its order", query, len(keys), got, total)
+					plain, got := read(t, reader, withQuery(path, query))
+					if got != total || !slices.Equal(plain, every) {
+						t.Errorf("%s answers %d keys of total %d, want the %d of the list with no filter, in its order", query, len(plain), got, total)
 					}
-					if keys, got := readContinued(t, reader, withQuery(path, query)); got != total || !slices.Equal(keys, every) {
-						t.Errorf("%s with continuation=true answers %d keys of total %d through its pages, want the %d of the list with no filter, in its order", query, len(keys), got, total)
+					if keys, continued := readContinued(t, reader, withQuery(path, query)); continued != got || !slices.Equal(keys, plain) {
+						t.Errorf("%s with continuation=true answers %d keys of total %d through its pages, want the %d keys of total %d it answers without continuation=true, in their order", query, len(keys), continued, len(plain), got)
 					}
+				}
+				own := "advances=none&advances=any&own=true"
+				plain, got := read(t, reader, withQuery(path, own))
+				if got == 0 || got >= total {
+					t.Errorf("%s answers %d of the list's %d issues, want some and fewer: it keeps only the issues whose own row names a priority", own, got, total)
+				}
+				if keys, continued := readContinued(t, reader, withQuery(path, own)); continued != got || !slices.Equal(keys, plain) {
+					t.Errorf("%s with continuation=true answers %d keys of total %d through its pages, want the %d keys of total %d it answers without continuation=true, in their order", own, len(keys), continued, len(plain), got)
 				}
 				levels := "priority=0&priority=1&priority=2&priority=3"
 				if _, got := read(t, reader, withQuery(path, levels)); got >= total {
