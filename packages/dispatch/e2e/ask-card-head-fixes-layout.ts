@@ -613,18 +613,48 @@ export function cardHeadLayoutChecks() {
             1
           );
           await expect(h.locator("[data-ask-head-status]"), `${named}: one status`).toHaveCount(1);
-          const issueBox = await box(issue, `${named}: issue`);
-          const priorityBox = await box(
-            h.locator("[data-ask-head-priority]"),
-            `${named}: priority`
-          );
-          const urgencyBox = await box(h.locator("[data-ask-head-urgency]"), `${named}: urgency`);
-          const statusBox = await box(h.locator("[data-ask-head-status]"), `${named}: status`);
-          const kindBox = await box(h.locator("[data-ask-kind]"), `${named}: kind`);
-          const headBox = await box(h, `${named}: head`);
-          const padding = await h.evaluate(
-            (element) => Number.parseFloat(getComputedStyle(element).paddingRight) || 0
-          );
+          await expect(issue).toBeVisible();
+          await expect(
+            current.locator("[data-ask-body]"),
+            `${named}: one body inside new card`
+          ).toHaveCount(1);
+          for (const part of ["priority", "urgency", "status", "kind"]) {
+            const selector = part === "kind" ? "[data-ask-kind]" : `[data-ask-head-${part}]`;
+            await expect(h.locator(selector), `${named}: ${part} is visible`).toBeVisible();
+          }
+          // The decision editor can place its section while the card opens. Measure all the
+          // visible controls against the same head origin without yielding between boxes.
+          const { issueBox, priorityBox, urgencyBox, statusBox, kindBox, headBox, padding } =
+            await h.evaluate(
+              (element, { id, inStrip }) => {
+                if (element.closest("[data-ask-card]")?.getAttribute("data-ask-card") !== id) {
+                  throw new Error("the visible head is not the opened ask's own head");
+                }
+                const origin = element.getBoundingClientRect();
+                const read = (root: Element | null, selector: string) => {
+                  const parts = root?.querySelectorAll(selector);
+                  const part = parts?.item(0);
+                  if (parts?.length !== 1 || part == null) {
+                    throw new Error(`expected one ${selector}`);
+                  }
+                  const { x, y, width, height } = part.getBoundingClientRect();
+                  if (width === 0 || height === 0) throw new Error(`${selector} has no box`);
+                  return { x: x - origin.x, y: y - origin.y, width, height };
+                };
+                return {
+                  issueBox: inStrip
+                    ? read(element.closest("[data-inbox-reading-row]"), "[data-inbox-reading-title]")
+                    : read(element, "[data-ask-head-issue]"),
+                  priorityBox: read(element, "[data-ask-head-priority]"),
+                  urgencyBox: read(element, "[data-ask-head-urgency]"),
+                  statusBox: read(element, "[data-ask-head-status]"),
+                  kindBox: read(element, "[data-ask-kind]"),
+                  headBox: { x: 0, width: origin.width },
+                  padding: Number.parseFloat(getComputedStyle(element).paddingRight) || 0,
+                };
+              },
+              { id: seed.askId, inStrip: width === 390 }
+            );
           expect(
             Math.abs(kindBox.x + kindBox.width - headBox.x - headBox.width + padding),
             `${named}: kind at right edge`
@@ -641,10 +671,6 @@ export function cardHeadLayoutChecks() {
             isBefore(urgencyBox, statusBox),
             `${named}: urgency before status (${JSON.stringify({ urgencyBox, statusBox })})`
           ).toBe(true);
-          await expect(
-            current.locator("[data-ask-body]"),
-            `${named}: one body inside new card`
-          ).toHaveCount(1);
           const loose = await page
             .locator("[data-ask-body]")
             .filter({ visible: true })
