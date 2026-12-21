@@ -7,7 +7,8 @@ import {
   DISPATCH_TIMING_ID_HEADER,
 } from "@legion/contracts/dispatch-api-limits";
 import { act } from "@testing-library/react";
-import { createElement } from "react";
+import { createElement, Fragment } from "react";
+import { MemoryRouter } from "react-router-dom";
 
 import { quietConsoleError } from "../__tests__/act-warnings";
 import { displayTree } from "../__tests__/display-trees";
@@ -15,6 +16,9 @@ import { elementPaint, mockFirstScreen, spyOnTimingMarks } from "../__tests__/fi
 import { nextFrame } from "../__tests__/frames";
 import { renderWithQueries } from "../__tests__/query-provider";
 import { createApiClient } from "../api/client";
+import type { Ask } from "../api/types";
+import { InboxOpenTextBox } from "../components/InboxOpenTextBox";
+import { AskCompletionCard } from "../features/ask-body/AskCompletionCard";
 import { moveTheBox } from "../features/doc/readers-place";
 import { MarkdownBody } from "../features/refs/MarkdownBody";
 import * as markdownEngine from "../features/refs/markdown-engine";
@@ -5171,15 +5175,18 @@ test.each([
   }
 );
 
-/** Holds every body's call on the Markdown engine, as a page holds it while the engine still
- *  loads, until `load`: then each call is answered as the loaded engine answers it, and each
- *  later one at once. */
+/** The words of the text `withWaitingBody` draws, whose engine it holds. */
+const WAITING_WORDS = "Words the engine draws.";
+
+/** Holds each call on the Markdown engine for `WAITING_WORDS`, as a page holds every call while
+ *  the engine still loads, until `load`: then each held call is answered as the loaded engine
+ *  answers it, and each later one at once. Every other text is answered at once. */
 function holdTheEngine(): { readonly load: () => void; readonly restore: () => void } {
   const answer = markdownEngine.renderWithEngine;
   const waiting: (() => void)[] = [];
   let loaded = false;
   const held = spyOn(markdownEngine, "renderWithEngine").mockImplementation((...call) => {
-    if (loaded) return answer(...call);
+    if (loaded || call[0] !== WAITING_WORDS) return answer(...call);
     let cancel: (() => void) | undefined;
     let cancelled = false;
     waiting.push(() => {
@@ -5199,18 +5206,53 @@ function holdTheEngine(): { readonly load: () => void; readonly restore: () => v
   };
 }
 
-/** Draws in the open's result a Markdown body whose engine is held (`holdTheEngine`), laid out as
+/** A question a person asked and resolved, with `WAITING_WORDS` as the reason. */
+const RESOLVED_ASK: Ask = {
+  anchor: null,
+  answer: null,
+  artifact_id: null,
+  asked_of: null,
+  asked_of_at: null,
+  asked_of_by: null,
+  author: { id: "alice", kind: "user" },
+  block_id: null,
+  created_at: "2026-09-10T09:00:00Z",
+  edited_at: null,
+  id: "ask-1",
+  issue_key: "CORE-1",
+  kind: "question",
+  multiple: false,
+  opened_event_id: 1,
+  options: [],
+  question: "Should we ship the release behind a flag?",
+  resolution: {
+    actor: { id: "alice", kind: "user" },
+    at: "2026-09-10T11:00:00Z",
+    kind: "resolved",
+    reason: WAITING_WORDS,
+  },
+  state: "resolved",
+  urgency: "low",
+};
+
+/** Draws in the open's result a Markdown text whose engine is held (`holdTheEngine`), laid out as
  *  Chromium lays it out: the result's box has its size, and an element in it with no words in it
  *  yet, as the waiting body is, stands at no size where it is placed. Arms the open's watch and
- *  runs `body`, whose `load` lets the engine draw and `leave` hides the tab. */
+ *  runs `body`, whose `load` lets the engine draw and waits for that task's mutation records to
+ *  reach their observers, and `leave` hides the tab. A `block` body is the result's only body; an
+ *  `inline` one stands in no body, after other words in a tagged text box, beside the result's body
+ *  already drawn; a resolved ask's `reason` stands in its record, the result's only body, whose
+ *  question is drawn at once. */
 async function withWaitingBody(
   body: (page: {
-    readonly load: () => void;
+    readonly load: () => Promise<void>;
     readonly leave: () => void;
+    readonly result: HTMLElement;
     readonly screen: ReturnType<typeof mockFirstScreen>;
     readonly frame: (at: number) => void;
     readonly to: (at: number, reads?: number) => void;
-  }) => Promise<void>
+  }) => Promise<void>,
+  waiting: "block" | "inline" | "reason" = "block"
 ): Promise<void> {
   await markdownEngine.warmMarkdownRenderer();
   const engine = holdTheEngine();
@@ -5218,8 +5260,7 @@ async function withWaitingBody(
   try {
     await withNativeInboxOpen(async (page) => {
       const { timings, press, result, content, pane, screen, frame, to } = page;
-      // The result holds the waiting body alone.
-      pane.append(content);
+      if (waiting !== "inline") pane.append(content);
       layout.mockImplementation(function (this: Element) {
         if (!result.contains(this)) return new DOMRect(0, 0, 0, 0);
         return this === result || this.textContent !== ""
@@ -5228,17 +5269,35 @@ async function withWaitingBody(
       });
       const holder = document.createElement("div");
       result.append(holder);
-      const markdown = "Words the engine draws.";
+      const words = createElement(MarkdownBody, {
+        markdown: WAITING_WORDS,
+        taskComments: WHOLE_TEXT,
+        tree: displayTree(WAITING_WORDS),
+        variant: waiting === "block" ? "block" : "inline",
+      });
+      const drawn =
+        waiting === "block"
+          ? words
+          : waiting === "inline"
+            ? createElement(InboxOpenTextBox, {
+                children: createElement(Fragment, null, "Resolved by planner - ", words),
+                identifier: tag("reason"),
+              })
+            : createElement(
+                MemoryRouter,
+                null,
+                createElement(AskCompletionCard, {
+                  artifactSlug: undefined,
+                  ask: RESOLVED_ASK,
+                  edits: [],
+                })
+              );
       const view = renderWithQueries(
         createElement(
           InboxOpenGenerationContext,
           { value: "1" },
           createElement(InboxOpenPaintScope, {
-            children: createElement(MarkdownBody, {
-              markdown,
-              taskComments: WHOLE_TEXT,
-              tree: displayTree(markdown),
-            }),
+            children: drawn,
             threadId: "row-1",
           })
         ),
@@ -5252,8 +5311,13 @@ async function withWaitingBody(
             Object.defineProperty(document, "hidden", { configurable: true, value: true });
             document.dispatchEvent(new Event("visibilitychange"));
           },
-          load: () => act(() => engine.load()),
+          load: () =>
+            act(async () => {
+              engine.load();
+              await mutationsDelivered();
+            }),
           frame,
+          result,
           screen,
           to,
         });
@@ -5269,29 +5333,35 @@ async function withWaitingBody(
 
 // A body whose engine is still loading draws nothing of itself, so the hold on it kept that part
 // of the view from the reader, as a body still formatting does: an open left before its native
-// paint is bounded below by the moment that body drew.
-test("an Inbox open whose body waited for its engine, left before its native paint, is bounded below by that body's pending hold", async () => {
-  await withWaitingBody(async ({ load, leave, screen, frame, to }) => {
-    frame(216);
-    frame(232);
-    to(500);
-    load();
-    await mutationsDelivered();
-    frame(516);
-    frame(532);
-    to(800);
-    leave();
-    to(1_532);
-    expect(screen.mark).toHaveBeenCalledTimes(1);
-    expect(screen.mark.mock.calls[0]?.[1]).toMatchObject({
-      missed_paint: {
-        incomplete: "target_unpainted",
-        lower_bound: { hold: "pending_markdown", kept_view: true, ms: 416 },
-      },
-      render_source: "frame_bound",
-    });
-  });
-});
+// paint is bounded below by the moment that body drew. An inline body lies in no body, inside the
+// box that times its line's words, and holds the same where it is the only part still drawing.
+test.each([
+  { waiting: "block", what: "body" },
+  { waiting: "inline", what: "only waiting body, an inline one," },
+] as const)(
+  "an Inbox open whose $what waited for its engine, left before its native paint, is bounded below by that body's pending hold",
+  async ({ waiting }) => {
+    await withWaitingBody(async ({ load, leave, screen, frame, to }) => {
+      frame(216);
+      frame(232);
+      to(500);
+      await load();
+      frame(516);
+      frame(532);
+      to(800);
+      leave();
+      to(1_532);
+      expect(screen.mark).toHaveBeenCalledTimes(1);
+      expect(screen.mark.mock.calls[0]?.[1]).toMatchObject({
+        missed_paint: {
+          incomplete: "target_unpainted",
+          lower_bound: { hold: "pending_markdown", kept_view: true, ms: 416 },
+        },
+        render_source: "frame_bound",
+      });
+    }, waiting);
+  }
+);
 
 // While its engine is still loading, the body is an empty box at no size, and the result is still
 // drawing: an open the reader leaves then has taken no estimate, and sends no mark.
@@ -5304,6 +5374,41 @@ test("an Inbox open left while its body still waits for its engine takes no esti
     to(20_000);
     expect(screen.mark).not.toHaveBeenCalled();
   });
+});
+
+// A resolved ask's reason is drawn inline in its record's line, its words in a box of their own.
+// Waiting for its engine while the question is drawn, it holds the open; once drawn, its box is
+// built again around its words, and the open ends at that box's paint, not at the question's.
+test("an Inbox open whose resolved ask's reason waited for its engine ends no earlier than the paint of the reason's box after its words are drawn", async () => {
+  await withWaitingBody(async ({ load, result, screen, frame, to }) => {
+    const painted = new Set<Element>();
+    /** Chromium's paint at `at` of each element tagged with the open's identifier that holds
+     *  words and has not painted yet: an empty box paints nothing. */
+    const paint = (at: number) => {
+      const drawn = [...result.querySelectorAll(`[elementtiming^="${PREFIX}"]`)].filter(
+        (element) => element.textContent !== "" && !painted.has(element)
+      );
+      for (const element of drawn) painted.add(element);
+      screen.emit(drawn.map((element) => elementPaint(element, at)));
+    };
+    frame(216);
+    frame(232);
+    to(250);
+    paint(240);
+    to(500);
+    expect(screen.mark, "the open ended while the reason was still empty").not.toHaveBeenCalled();
+    await load();
+    frame(516);
+    frame(532);
+    to(560);
+    paint(550);
+    to(600);
+    expect(screen.mark).toHaveBeenCalledTimes(1);
+    expect(screen.mark.mock.calls[0]?.[1]).toMatchObject({
+      duration_ms: 450,
+      render_source: "element",
+    });
+  }, "reason");
 });
 
 // A part still formatting can stand empty, at no width, until its words are drawn, as an option

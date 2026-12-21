@@ -1583,8 +1583,8 @@ export interface ThreadView {
   /** The stand-ins for replies still to draw (`INBOX_OPEN_LATER_ATTRIBUTE`), and those in view. */
   readonly standIns: number;
   readonly standInsInView: number;
-  /** The result's bodies in view still waiting on their Markdown, and those drawn as raw
-   *  Markdown. */
+  /** The result's Markdown placed in view still waiting to be drawn, by the application's own
+   *  in-view rule (`inboxOpenInView`), and its bodies in view drawn as raw Markdown. */
   readonly pendingInView: number;
   readonly rawInView: number;
   /** Whether the view reaches below the last drawn reply, where an undrawn reply would stand. */
@@ -1687,8 +1687,14 @@ export function threadRowOf(body: unknown, threadId: string): ThreadRowSeen | nu
   };
 }
 
-/** Serialized into the page, so this reader must name nothing outside itself. */
-function drawnThread(result: Element, every: boolean, standIn: string): ThreadView | null {
+/** Serialized into the page, so this reader must name nothing outside itself: the shared in-view
+ *  rule comes in as `shown`. */
+function drawnThread(
+  result: Element,
+  every: boolean,
+  standIn: string,
+  shown: typeof inboxOpenInView
+): ThreadView | null {
   const ask = result.querySelector("[data-ask-thread]");
   const section =
     ask ??
@@ -1729,7 +1735,11 @@ function drawnThread(result: Element, every: boolean, standIn: string): ThreadVi
   return {
     drawn: replies.length,
     folds: folds.map(({ count, open }) => ({ count, open })),
-    pendingInView: [...result.querySelectorAll("[data-markdown-pending]")].filter(inView).length,
+    // A body waiting for its engine stands empty at no size, so it counts where it is placed, as
+    // the application's watch holds for it.
+    pendingInView: [...result.querySelectorAll("[data-markdown-pending]")].filter((pending) =>
+      shown(pending, "placed")
+    ).length,
     rawInView: [...result.querySelectorAll("[data-markdown-fallback]")].filter(inView).length,
     replies: replies.flatMap((reply, index) => {
       // The snapshot is of this one instant, the mark or the input, by design.
@@ -1761,11 +1771,11 @@ function drawnThread(result: Element, every: boolean, standIn: string): ThreadVi
 }
 
 /** The source text that installs `drawnThread` in a page as `window.__drawnThread(result, every)`,
- *  for an init script, which the page runs before its own scripts. */
+ *  with the shared in-view rule, for an init script, which the page runs before its own scripts. */
 export const DRAWN_THREAD_SCRIPT = `{
   const read = ${drawnThread.toString()};
   window.__drawnThread = (result, every) =>
-    read(result, every, ${JSON.stringify(`[${INBOX_OPEN_LATER_ATTRIBUTE}]`)});
+    read(result, every, ${JSON.stringify(`[${INBOX_OPEN_LATER_ATTRIBUTE}]`)}, ${inboxOpenInView.toString()});
 }`;
 
 /** A text's letters and digits alone, in lower case: a drawn reply and the read's words of it are

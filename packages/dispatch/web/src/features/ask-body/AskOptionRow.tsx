@@ -1,8 +1,7 @@
-import { type ReactNode, useCallback, useLayoutEffect, useRef, useState } from "react";
-import { flushSync } from "react-dom";
+import type { ReactNode } from "react";
 
 import type { AskOptionWithTrees } from "../../api/types";
-import { InboxOpenTextBox } from "../../components/InboxOpenTextBox";
+import { InboxOpenWordsBox } from "../../components/InboxOpenWordsBox";
 import { useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
 import { INBOX_OPEN_BODY_ATTRIBUTE } from "../../lib/timing-contract";
 import {
@@ -56,62 +55,12 @@ const TONES = {
   },
 } as const;
 
-/** Whether the words in `box` stand as they will be shown: some are drawn, none is still
- *  formatting, and none is the literal text a body shows while it parses (`data-markdown-source`),
- *  whose formatting replaces it before the body says it is no longer pending. */
-function wordsComplete(box: HTMLElement): boolean {
-  return (
-    box.textContent !== "" &&
-    box.querySelector("[data-markdown-pending], [data-markdown-source]") === null
-  );
-}
-
-/** An option's text box inside an Inbox result, one element for the words it was built with. Its
- *  words can come after it was drawn: a stored text's engine still loading draws nothing, and a
- *  long one shows its literal text while it parses. Once they stand complete, `onComplete` asks
- *  for a box of its own around them, so Chromium times the paint of the words as they stand. It
- *  is asked in a commit of its own in the mutation's microtask, so the new box stands before the
- *  browser paints, and no frame shows the complete words in the box drawn without them. */
-function OptionTextBox({
-  children,
-  identifier,
-  onComplete,
-}: {
-  children: ReactNode;
-  identifier: string;
-  onComplete: () => void;
-}): ReactNode {
-  const box = useRef<HTMLSpanElement>(null);
-  useLayoutEffect(() => {
-    const element = box.current;
-    if (element === null || wordsComplete(element)) return;
-    const watch = new MutationObserver(() => {
-      if (!wordsComplete(element)) return;
-      watch.disconnect();
-      flushSync(onComplete);
-    });
-    watch.observe(element, {
-      attributeFilter: ["data-markdown-pending"],
-      characterData: true,
-      childList: true,
-      subtree: true,
-    });
-    return () => watch.disconnect();
-  }, [onComplete]);
-  return (
-    <InboxOpenTextBox className="min-w-0" identifier={identifier} ref={box}>
-      {children}
-    </InboxOpenTextBox>
-  );
-}
-
 /** The label/description column is a flex item; `min-w-0` overrides its `min-width: auto` so it
  *  shrinks to the row and `MarkdownBody`'s own `break-words` folds a long word. The row's parent
  *  `<fieldset>` needs `min-w-0` too: its UA default `min-inline-size: min-content` would let the
  *  longest unbroken word widen the fieldset past a narrow card before anything here applies. The
  *  label and the description are drawn inline through the caller's renderer (R17). Inside an Inbox
- *  result the column is the box that holds the row's words (`OptionTextBox`), built again for each
- *  generation, each text, and once more where its words come after it was drawn; the row and its
+ *  result the column is the box that holds the row's words (`InboxOpenWordsBox`); the row and its
  *  input keep their elements. */
 function OptionText({
   option,
@@ -126,8 +75,6 @@ function OptionText({
 }): ReactNode {
   const tones = TONES[palette];
   const identifier = useInboxOpenElementTiming();
-  const [completed, setCompleted] = useState(0);
-  const complete = useCallback(() => setCompleted((count) => count + 1), []);
   const words = (
     <>
       <span className={`font-medium ${tones.label}`}>
@@ -155,13 +102,13 @@ function OptionText({
   return identifier === undefined ? (
     <span className="min-w-0">{words}</span>
   ) : (
-    <OptionTextBox
+    <InboxOpenWordsBox
+      className="min-w-0"
       identifier={identifier}
-      key={`${identifier}\0${option.label}\0${option.description ?? ""}\0${completed}`}
-      onComplete={complete}
+      shows={[option.label, option.description ?? ""]}
     >
       {words}
-    </OptionTextBox>
+    </InboxOpenWordsBox>
   );
 }
 

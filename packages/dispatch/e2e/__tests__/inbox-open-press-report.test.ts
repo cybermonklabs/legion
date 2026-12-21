@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { Window } from "happy-dom";
 import {
   compareJudgements,
   type Judgement,
@@ -15,6 +16,7 @@ import {
   type AskReplySeen,
   BOUND_MS,
   type BoundEvidence,
+  DRAWN_THREAD_SCRIPT,
   deferredResponseBody,
   type InsertionProbeRecord,
   LAYOUTS,
@@ -2350,6 +2352,66 @@ for (const [what, changes] of [
     expect(judgement.exitCode).toBe(1);
   });
 }
+
+/** What the recorder's page reader (`DRAWN_THREAD_SCRIPT`) reads of the issue-comment thread with
+ *  its three turns in view, laid out as Chromium lays it out: the last turn's body drawn, or still
+ *  waiting for its engine, which leaves it empty at no size where it is placed. */
+async function commentThreadRead(waiting: boolean): Promise<ThreadView> {
+  const page = new Window();
+  try {
+    const turns = commentTurns.map(
+      ({ id, words }) => `<article data-inbox-thread-turn="${id}"><div>${words}</div></article>`
+    );
+    page.document.body.innerHTML = `<section data-inbox-thread="${rows["issue-comment"].row}">${turns.join("")}</section>`;
+    const last = page.document.querySelector('[data-inbox-thread-turn="reply-2"] > div');
+    if (waiting) {
+      last?.replaceChildren();
+      last?.setAttribute("data-markdown-pending", "true");
+    }
+    for (const element of page.document.querySelectorAll("*")) {
+      const empty = element.textContent === "";
+      Object.defineProperty(element, "getBoundingClientRect", {
+        configurable: true,
+        value: () =>
+          empty
+            ? { bottom: 300, height: 0, left: 0, right: 0, top: 300, width: 0 }
+            : { bottom: 400, height: 400, left: 0, right: 600, top: 0, width: 600 },
+      });
+    }
+    new Function("window", "document", DRAWN_THREAD_SCRIPT)(page, page.document);
+    const read: unknown = Reflect.get(page, "__drawnThread");
+    if (typeof read !== "function") throw new Error("DRAWN_THREAD_SCRIPT installed no reader");
+    return Reflect.apply(read, page, [page.document.querySelector("[data-inbox-thread]"), true]);
+  } finally {
+    await page.happyDOM.abort();
+  }
+}
+
+test("an empty body still waiting for its engine in view counts as pending, and a mark taken over it is refused", async () => {
+  const judged = async (waiting: boolean) => {
+    const view = await commentThreadRead(waiting);
+    const entry = open("desktop", "issue-comment", "first", 0, native(120), {
+      atMark: {
+        at: 1_120,
+        folded: 0,
+        standIns: 0,
+        thread: view,
+        turns: ["root-1", "reply-1", "reply-2"],
+        visible: true,
+      },
+    });
+    const judgement = judge(replace(caseOf("desktop", "issue-comment"), entry));
+    return {
+      native: pressOf(judgement, "desktop", "issue-comment", "first", 0).native,
+      pendingInView: view.pendingInView,
+    };
+  };
+  expect(await judged(false)).toEqual({ native: "ready", pendingInView: 0 });
+  expect(await judged(true)).toEqual({
+    native: "mark before the complete result",
+    pendingInView: 1,
+  });
+});
 
 /** The run's head and shape as the script and the spec write them, with `pressure` read 60 s
  *  apart: the node's disk stalled 3 s (some) and 1.2 s (full), its processors 0.6 s, the run's own

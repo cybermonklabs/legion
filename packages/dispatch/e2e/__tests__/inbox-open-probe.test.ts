@@ -479,9 +479,10 @@ test("on the base, whose mark is sent at its decision moment, the probe asks for
 /**
  * Each part of a result, drawn as the frozen base, `main`, draws it, and the words it shows. A
  * React owner's part is drawn on `main` with no box of its own: an option's text in its row's
- * flex item, a failed picture's words in the Markdown block that holds its link, the deletion
- * line in its turn's body box, a byline's name in its host's box, Send and Approve in their
- * buttons. `#holder` is the element that holds the words.
+ * flex item, a resolved ask's reason in its record line's flex item, a failed picture's words in
+ * the Markdown block that holds its link, the deletion line in its turn's body box, a byline's
+ * name in its host's box, Send and Approve in their buttons. `#holder` is the element that holds
+ * the words.
  */
 const MAIN_MARKUP: Readonly<Record<string, { readonly html: string; readonly words: string }>> = {
   approval: {
@@ -512,6 +513,10 @@ const MAIN_MARKUP: Readonly<Record<string, { readonly html: string; readonly wor
     html: `<div class="dispatch-markdown"><p id="holder"><a data-dispatch-picture="dispatch://CORE-1/artifact/shot-png" data-picture-caption="shot.png" href="/issues/CORE-1/artifacts/shot-png"><span>shot.png</span></a></p></div>`,
     words: "shot.png",
   },
+  reason: {
+    html: `<article data-ask-record="ask-1"><div data-ask-body=""><div class="mt-2 flex items-start gap-x-1.5 text-xs" data-ask-record-row=""><span class="min-w-0" id="holder"><span class="inline-block rounded-full" data-ask-state-label="">Resolved</span>Asked <time>2 hours ago</time> · Resolved by alice - <span class="dispatch-markdown prose prose-sm break-words">No longer needed.</span></span><button aria-label="Copy reference" type="button">⧉</button></div></div></article>`,
+    words: "No longer needed.",
+  },
 };
 
 /** Each React owner's part as the candidate draws it with the application's `elementtiming`
@@ -523,6 +528,7 @@ const CANDIDATE_MARKUP: Readonly<Record<string, string>> = {
   deletion: `<div data-inbox-open-body=""><div class="italic" data-post-deleted="" data-inbox-open-text="">Deleted · <time>yesterday</time></div></div>`,
   option: `<label class="flex"><input name="ask-1" type="radio"><span class="min-w-0" data-inbox-open-text=""><span class="font-medium">Ship it</span></span></label>`,
   picture: `<p><a data-dispatch-picture="dispatch://CORE-1/artifact/shot-png"><span class="inline-block" data-inbox-open-text=""><span>shot.png</span></span></a></p>`,
+  reason: `<div data-ask-record-row=""><span class="min-w-0">Resolved by alice - <span class="relative" data-ask-resolution-reason="" data-inbox-open-text=""><span class="dispatch-markdown prose prose-sm break-words">No longer needed.</span></span></span></div>`,
 };
 
 /** What the probe tags of `html` put into the result of a page of the build `side`: each tagged

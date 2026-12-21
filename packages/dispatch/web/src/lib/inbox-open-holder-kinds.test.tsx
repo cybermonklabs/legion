@@ -364,6 +364,28 @@ for (const [state, ask] of [
   });
 }
 
+test("a resolved decision's card with its reason: the list names what the application tags", async () => {
+  registry();
+  const reason = "No longer needed after the rollback.";
+  const ask = answeredAsk({
+    answer: null,
+    resolution: {
+      actor: { id: "alice", kind: "user" },
+      at: "2026-10-08T02:00:00Z",
+      kind: "resolved",
+      reason,
+    },
+    state: "resolved",
+  });
+  await listsWhatTheApplicationTags(
+    client(),
+    <section data-inbox-thread={ask.id}>
+      <AskCard ask={ask} initialThread={thread(ask)} />
+    </section>,
+    (result) => expect(result.querySelector("[data-ask-record]")?.textContent).toContain(reason)
+  );
+});
+
 /** The decision block `ship_it` as its document holds it. */
 const SHIP_IT_BLOCK = ":::ask{#ship_it}\nShip behind a flag?\n\n- Ship: Release it\n- Hold\n:::\n";
 

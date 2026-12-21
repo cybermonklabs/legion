@@ -43,13 +43,14 @@ body: |-
   also sends its document's issue read and the block's readiness read at once.
   The `dispatch.inbox.open` mark now ends at Chromium's own paint (Element Timing) of the
   selected thread's completed result: the latest in-view paint of the elements in view at
-  completion that carry the open's identifier (bodies, bylines, option rows, the composer, an
-  approval's controls), with no part still attaching. An element Chromium painted out of view
-  that the page's own layout then moved into view ends at the paint of the frame that moved it,
-  and the mark names it in `moved_into_view` (with `moved_into_view_more`); a move a reader's
-  scroll or resize could have made is never credited. The mark carries `element_timing`
-  (`supported`, `unsupported` or `unknown`), the answering read's `request_start_ms`, and, where
-  a frame estimate came first, that estimate as `estimate_ms`. A browser without Element Timing,
+  completion that carry the open's identifier (bodies, bylines, option rows, a resolved decision's
+  reason, the composer, an approval's controls), with no part still attaching. An element Chromium
+  painted out of view that the page's own layout then moved into view ends at the paint of the
+  frame that moved it, and the mark names it in `moved_into_view` (with `moved_into_view_more`);
+  a move a reader's scroll or resize could have made is never credited. The mark carries
+  `element_timing` (`supported`, `unsupported` or `unknown`), the answering read's
+  `request_start_ms`, and, where a frame estimate came first, that estimate as `estimate_ms`.
+  A browser without Element Timing,
   or one that reports no such paint within a second of the estimate, sends the estimate as
   before, with `render_source: frame_bound`. Where Element Timing is supported or its support is
   unknown, that estimate also carries `missed_paint`: each element entry the page received from
