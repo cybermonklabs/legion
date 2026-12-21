@@ -49,6 +49,8 @@ A final refusal retires the reservation, and a recovery pass creates no card.
 
 On Codex CLI 0.154.0, the plugin's synchronous `UserPromptSubmit` hook runs before native input persistence and model sampling.
 It atomically claims the Dispatch message id in `codex-admission/<session id>.sqlite`, recording the actual native host's PID and process start identity, not the hook process.
+The hook needs SQLite's default `synchronous` setting to be FULL: on Linux Bun links its own SQLite, which the Bun this repository pins (`.bun-version`) builds with FULL, and on macOS it links Apple's system SQLite, which no pin here fixes.
+Where a connection opens otherwise, the hook stops each marked prompt and records no run of its own, so the server queues a Send only where Codex's `hooks/list` resolves the hook, and that Send's prompt then stops; the `PostToolUse` inbox take sets FULL on its own connection, so a Send it takes during a turn still reaches the session.
 A live claim or an existing marked native row blocks another admission.
 Only a dead claimant and no marked native row permit readmission.
 The `PostToolUse` inbox take uses the same claim, which also names the hook process and the inbox line it takes.

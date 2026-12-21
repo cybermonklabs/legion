@@ -464,8 +464,10 @@ export function admitPrompt(
       db.exec("PRAGMA busy_timeout=5000;")
       return db
         .transaction(() => {
-          // Setting `synchronous` reads the schema, a wait of its own on a busy store, so the
-          // hook commits under SQLite's default, which must sync each commit in full.
+          // The hook reads `synchronous` and never sets it: SQLite refuses to change it inside a
+          // transaction (pragma.c), and a change before BEGIN reads the schema, a second wait on a
+          // busy store. So the hook commits under the setting its connection opens with, which
+          // must sync each commit in full.
           const sync = db.query<{ synchronous: number }, []>("PRAGMA synchronous").get()
           if (sync?.synchronous !== 2) throw new Error("the claim store does not sync in full")
           makeTables(db)
