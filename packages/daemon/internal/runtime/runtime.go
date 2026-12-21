@@ -1050,11 +1050,11 @@ func (e *NoWorkspaceReaderError) Error() string {
 func (e *NoWorkspaceReaderError) Is(target error) bool { return target == ErrNoWorkspaceReader }
 
 // WorkspaceWork is what one read of an issue's workspace found (WorkspaceWorkReader,
-// PodWorkspaceReader). Work is a commit under a workspace's working copy or a local bookmark that
-// no branch or tag on origin holds, and that is none of the merged heads the read was given nor an
-// ancestor of one. A commit with no change and no description is no work, and
-// neither is a commit a fetch left visible or a side head that no working copy and no bookmark
-// reaches (workspace.WorkRevset says why).
+// PodWorkspaceReader). Work is a commit under a workspace's working copy, a local bookmark, a
+// local tag or a side head the clone made that no branch or tag on origin holds, and that is none
+// of the merged heads the read was given nor an ancestor of one. A commit with no change and no
+// description is no work. An otherwise-unreferenced side head origin held when it entered the clone
+// is not counted either (workspace.ReadWork).
 type WorkspaceWork struct {
 	// Head is the commit id of the working copy the read was made in.
 	Head string
@@ -1116,19 +1116,27 @@ type StartedAt struct {
 // not hold.
 func (w WorkspaceWork) HoldsWork() bool { return w.Changed || w.Count > 0 }
 
+// ErrWorkspaceSideHeadsNotRead means an older reader answered clean without affirming that its read
+// included side heads. Its answer cannot establish that the pod holds no work.
+var ErrWorkspaceSideHeadsNotRead = errors.New("workspace reader did not affirm that its read counted side heads")
+
 // WorkspaceWorkOf is the read that a reader's answer to a `workspace-work` request carries, for
 // each caller that asks one: internal/stream's Conn.WorkspaceWork, through a role's shim, and
 // internal/runtime/sandbox's read through a pod's launcher (R6 of #5285). An answer
 // the wire refuses (shimwire.WorkspaceWorkResult.Validate) is err; a reader's refusal is refused,
-// its reason, which the wire requires to be set; otherwise the answer is the work read. A refusal
-// is a read that could not be made, and never the empty read: the caller names it as an error. The
-// caller names the pod where it knows it (WorkspaceWork.PodUID).
+// its reason, which the wire requires to be set. A clean ordinary answer from a reader that did not
+// affirm side-head coverage is ErrWorkspaceSideHeadsNotRead, never an answer of no work. An older
+// reader's work-bearing answer is still work. The caller names the pod where it knows it
+// (WorkspaceWork.PodUID).
 func WorkspaceWorkOf(answer shimwire.WorkspaceWorkResult) (work WorkspaceWork, refused string, err error) {
 	if err := answer.Validate(); err != nil {
 		return WorkspaceWork{}, "", err
 	}
 	if !answer.OK {
 		return WorkspaceWork{}, answer.Error, nil
+	}
+	if !answer.SideHeads && !answer.AllHeads && !answer.Changed && answer.Count == 0 {
+		return WorkspaceWork{}, "", ErrWorkspaceSideHeadsNotRead
 	}
 	return WorkspaceWork{Head: answer.Head, Changed: answer.Changed, Commits: answer.Commits, Count: answer.Count}, "", nil
 }
