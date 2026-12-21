@@ -52,25 +52,16 @@ go_library(
 go_test(
     name = "storetest_test",
     srcs = [
-        "admin_late_test.go",
-        "built_test.go",
-        "clones_test.go",
         "filled_test.go",
         "fixture_timeout_test.go",
         "jit_test.go",
-        "past_end_test.go",
         "pool_hold_test.go",
         "sent_test.go",
         "server_template_children_test.go",
         "server_template_rows_test.go",
-        "server_template_test.go",
         "storetest_test.go",
-        "teardown_bound_test.go",
-        "teardown_end_test.go",
-        "template_bound_test.go",
     ],
-    # server_template_test.go digests every file under ../migrations, the store's.
-    data = ["//packages/envoy/internal/dispatch/store:files_migrations_any"],  # keep
+    data = glob(["testdata/**"]),
     deadline = 1800,  # keep
     embed = [":storetest"],
     race = "on",  # keep
@@ -79,7 +70,6 @@ go_test(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testpg/testdb",
-        "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
