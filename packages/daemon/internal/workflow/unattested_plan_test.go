@@ -163,6 +163,95 @@ func TestTheWorkflowRefusesNewInputNoStepAttestsAndWarnsOfAStoredTask(t *testing
 	}
 }
 
+// The workflow judges a version's attestation at the steps it will run (compareVersion): a step the
+// version keeps keeps the type stored with it, the type the engine judges it at
+// (record.AttestingStep), and only a step the version writes takes the type its role has now.
+// Version 1 of LEGION-208's plan was stored before the deployment changed the type of the role
+// checker: task a, and task b, `checker`, needing a, b's step stored at the type planning. The
+// engine's deployment now gives checker the type review. A later version that takes a's reviewer
+// off and leaves b as it was is refused naming a, since b's stored planning step attests nothing,
+// and stores nothing; a give again of version 1, a with the one step implementer, is taken with one
+// warning naming a. The controls are the same gives over a version 1 whose b was stored at the type
+// review, where b attests a: the later version and the give again are each taken with no line.
+func TestTheWorkflowJudgesTheStepsAVersionKeepsAtTheirStoredTypes(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		aSteps  []string  // the steps of task a in version 1
+		bType   plan.Type // the type b's step checker is stored at in version 1
+		version int
+		refused []plan.Refusal
+		warned  bool
+		rows    [3]int // issue_plans, plan_tasks and plan_steps after the give
+	}{
+		{name: "a later version that takes a's reviewer off, b stored at planning", aSteps: []string{"implementer", "reviewer"}, bType: plan.TypePlanning, version: 2,
+			refused: []plan.Refusal{unattestedReason("a")}, rows: [3]int{1, 2, 3}},
+		{name: "control: the later version, b stored at review", aSteps: []string{"implementer", "reviewer"}, bType: plan.TypeReview, version: 2,
+			rows: [3]int{2, 2, 2}},
+		{name: "a give again of version 1, b stored at planning", aSteps: []string{"implementer"}, bType: plan.TypePlanning, version: 1,
+			warned: true, rows: [3]int{1, 2, 2}},
+		{name: "control: the give again, b stored at review", aSteps: []string{"implementer"}, bType: plan.TypeReview, version: 1,
+			rows: [3]int{1, 2, 2}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			engine, logged := loggedEngine()
+			roles := plan.BuiltinRoles()
+			roles["checker"] = plan.RoleDef{Name: "checker", Type: plan.TypeReview}
+			engine.cfg.Deployment = plan.Deployment{Roles: roles}
+			recordedAt(t, pool, "LEGION-208", "LEGION-208")
+			var steps []record.PlanStep
+			for i, role := range tc.aSteps {
+				steps = append(steps, record.PlanStep{Issue: "LEGION-208", Generation: 1, Task: "a", Position: i + 1, Role: role, Type: roles[role].Type})
+			}
+			steps = append(steps, record.PlanStep{Issue: "LEGION-208", Generation: 1, Task: "b", Position: 1, Role: "checker", Type: tc.bType})
+			v := record.PlanVersion{Issue: "LEGION-208", Generation: 1, Version: 1, ArtifactID: planArtifact, Source: record.PlanSourceOwner,
+				GivenBy: architectOf(t), GivenAt: stepClock}
+			tasks := []record.PlanTask{
+				{Issue: "LEGION-208", Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: record.TaskWaiting},
+				{Issue: "LEGION-208", Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Check the widget.", Needs: []string{"a"}, State: record.TaskWaiting},
+			}
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				return record.NewStore().PutPlan(t.Context(), tx, v, tasks, record.NameAgents(nil, nil, nil, steps))
+			})
+			a := givenTask(t, "Build the widget.", tc.aSteps...)
+			if tc.version == 2 {
+				a = givenTask(t, "Build the widget.", "implementer")
+			}
+			a.ID = "a"
+			b := givenTask(t, "Check the widget.", "checker")
+			b.ID, b.Needs = "b", []string{"a"}
+			result := applyFacts(t, pool, engine)(planID("LEGION-208", 1, tc.version), ownersPlan(t, "LEGION-208", 1, tc.version, a, b))
+			lines := strings.Split(strings.TrimSpace(logged.String()), "\n")
+			refusedLines := slices.DeleteFunc(slices.Clone(lines), func(l string) bool { return !strings.Contains(l, "event="+unattestedRefusedEvent) })
+			warnedLines := slices.DeleteFunc(slices.Clone(lines), func(l string) bool { return !strings.Contains(l, "event="+unattestedEvent) })
+			switch {
+			case tc.refused != nil:
+				if result.Refusal == nil || result.Refusal.Code != "PLAN_REFUSED" || !reflect.DeepEqual(result.Refusal.Reasons, tc.refused) || !result.Unspent {
+					t.Fatalf("version %d = %+v (refusal %+v), want the unspent PLAN_REFUSED %+v", tc.version, result, result.Refusal, tc.refused)
+				}
+				if len(refusedLines) != 1 || len(warnedLines) != 0 {
+					t.Fatalf("the engine logged %q, want one %s line and no %s line", lines, unattestedRefusedEvent, unattestedEvent)
+				}
+			default:
+				mustTake(t, fmt.Sprintf("version %d", tc.version), result)
+				if len(refusedLines) != 0 {
+					t.Fatalf("the engine logged %q, want no %s line", refusedLines, unattestedRefusedEvent)
+				}
+				if want := unattestedReason("a").Reason; tc.warned && (len(warnedLines) != 1 || !strings.Contains(warnedLines[0], want)) {
+					t.Fatalf("the engine logged %q, want one %s line with the reason %q", lines, unattestedEvent, want)
+				}
+				if !tc.warned && len(warnedLines) != 0 {
+					t.Fatalf("the engine logged %q, want no %s line", warnedLines, unattestedEvent)
+				}
+			}
+			if got := planRowsOf(t, pool, "LEGION-208"); got != tc.rows {
+				t.Fatalf("the plan rows of LEGION-208 after version %d = %v, want %v: versions, tasks and steps", tc.version, got, tc.rows)
+			}
+		})
+	}
+}
+
 // A give whose plan in force the issue's first step passes over, one only earlier owners gave, is
 // judged as the run's first plan (compareVersion), whatever the route read before the fact: a task
 // no step attests in it is refused with the reason of attestation, stores nothing and logs no
