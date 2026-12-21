@@ -1,4 +1,5 @@
 import Cores.Workflow.C5Reach
+import Cores.Workflow.StaleGate
 
 /-!
 # A task never leaves its merge while a rerun is owed (INFRA-6532 S3)
@@ -26,6 +27,47 @@ def FreeOf (id : String) (u : Task) : Prop := u.id = id → u.reruns = []
 
 /-- No task of `l` with the id `id` owes a rerun. -/
 def NoReruns (id : String) (l : List Task) : Prop := ∀ T ∈ l, FreeOf id T
+
+/-- A newly owed rerun after entry can only be the selected reviewer at the merge. -/
+def ReviewRerunsOnly (id : String) (l : List Task) : Prop :=
+  ∀ t ∈ l, t.id = id →
+    t.reruns = [] ∨
+      standing t = Merging ∧ t.reruns = [rolePlace t Reviewer] ∧
+        (stepAt t (rolePlace t Reviewer)).1.role = Reviewer
+
+theorem NoReruns.reviewOnly {l : List Task} (h : NoReruns id l) : ReviewRerunsOnly id l :=
+  fun t ht hid => Or.inl (h t ht hid)
+
+theorem reviewOnly_afterEntry (st : Stepping) (t : Task) (step : LineStep) (id : String)
+    (bounded : ∀ u ∈ st.s.tasks, u.line.length < 2 ^ 62) (before : NoReruns id st.s.tasks) :
+    ReviewRerunsOnly id (afterEntry st t step).s.tasks := by
+  by_cases same : (afterEntry st t step).s.tasks = st.s.tasks
+  · rw [same]
+    exact before.reviewOnly
+  obtain ⟨merge, valid, earlier⟩ := Rows.afterEntry_changed_site st t step same
+  let ti := (taskIndex st.s.tasks t.id).1
+  let u := st.s.tasks.getD ti default
+  have hwrite := (Rows.afterEntry_tasks st t step).resolve_left same
+  change (afterEntry st t step).s.tasks =
+    putTask st.s.tasks ti { u with reruns := joinReruns u [rolePlace u Reviewer] } at hwrite
+  by_cases hi : ti < st.s.tasks.length
+  · have mem : u ∈ st.s.tasks := Rows.getD_mem hi
+    have length := bounded u mem
+    rw [hwrite]
+    intro out hm hid
+    rcases List.mem_or_eq_of_mem_set hm with hm | rfl
+    · exact Or.inl (before out hm hid)
+    · have empty : u.reruns = [] := before u mem hid
+      have ok : (stepAt u (rolePlace u Reviewer)).2 = true := by
+        have hvalid : isStepPlace u (rolePlace u Reviewer) = true := valid
+        simp only [isStepPlace, Bool.and_eq_true] at hvalid
+        exact hvalid.1.1
+      have only := StaleGate.joinReruns_singleton length empty ok
+      have role := CaseRules.rolePlace_selects_role length earlier valid
+      exact Or.inr ⟨merge, only, role⟩
+  · have keep : (afterEntry st t step).s.tasks = st.s.tasks := by
+      simpa only [putTask, List.set_eq_of_length_le (Nat.le_of_not_gt hi)] using hwrite
+    exact (same keep).elim
 
 theorem FreeOf.fields {id : String} {t u : Task} (h : FreeOf id t) (h1 : u.id = t.id) (h2 : u.reruns = t.reruns) :
     FreeOf id u := fun hu => h2.trans (h (h1.symm.trans hu))
@@ -98,25 +140,91 @@ theorem free_enterReady {x : Stepping} {t : Task} {step : LineStep} {claim reaso
     | exact h
     | exact free_takeMerge (by (try simp only [mootOwed_tasks, mootAgentTask_tasks']); exact h) ht
 
+private def LinesBounded (l : List Task) : Prop := ∀ u ∈ l, u.line.length < 2 ^ 62
+
+private theorem boundedSet {l : List Task} {i : Nat} {t : Task}
+    (h : LinesBounded l) (ht : t.line.length < 2 ^ 62) : LinesBounded (l.set i t) := by
+  intro u hu
+  rcases List.mem_or_eq_of_mem_set hu with hu | rfl
+  · exact h u hu
+  · exact ht
+
+private theorem boundedGetD {l : List Task} (h : LinesBounded l) (i : Nat) :
+    (l.getD i default).line.length < 2 ^ 62 := by
+  by_cases hi : i < l.length
+  · exact h _ (Rows.getD_mem hi)
+  · rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none (by omega)]
+    decide
+
+private theorem boundedFrame {a b : List Task} {i : Nat} (ha : LinesBounded a)
+    (hf : Rows.Frame i a b) : LinesBounded b := by
+  intro u hu
+  obtain ⟨j, hj, hget⟩ := List.getElem_of_mem hu
+  have hu' : b.getD j default = u := by simpa [List.getD_eq_getElem?_getD, hj] using hget
+  rw [← hu']
+  by_cases hji : j = i
+  · subst j
+    rw [show (b.getD i default).line = (a.getD i default).line from congrArg (fun k => k.2.2.2) hf.2.2]
+    exact boundedGetD ha i
+  · rw [hf.2.1 j hji]
+    exact boundedGetD ha j
+
+private theorem boundedHoldsStart (x : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice)
+    (hx : LinesBounded x.s.tasks) (ht : t.line.length < 2 ^ 62) :
+    LinesBounded (holdsStart x t mb c reason n).2.s.tasks := by
+  unfold holdsStart holdRetro awaitChildren
+  dsimp only [Id.run, pure, bind]
+  repeat' split
+  all_goals (simp only [emit_tasks, tellEnded_tasks, mootOwed_tasks, owe_tasks, forget_tasks, remember_tasks,
+    rememberHeld_tasks, mootAgentTask_tasks', putTask])
+  all_goals first | exact hx | exact boundedSet hx ht
+
+private theorem boundedEnterReady (x : Stepping) (t : Task) (step : LineStep) (claim reason : String)
+    (mb : Bool) (c : Handoff) (n : Notice) (failed : FailedInput)
+    (h : LinesBounded x.s.tasks) (ht : t.line.length < 2 ^ 62) :
+    LinesBounded (enterReady x t step claim mb c reason n false failed).s.tasks := by
+  unfold enterReady
+  dsimp only [Id.run, pure, bind]
+  repeat' split
+  all_goals (try simp only [emit_tasks, tellEnded_tasks, mootOwed_tasks, owe_tasks, remember_tasks,
+    mootAgentTask_tasks'])
+  all_goals first
+    | exact h
+    | (unfold takeMerge
+       simp only [emit_tasks, tellEnded_tasks, mootOwed_tasks, forget_tasks, mootAgentTask_tasks', putTask]
+       exact boundedSet h ht)
+
+/-- Off merge an entry leaves no reruns. At the merge it may queue exactly the selected reviewer's
+step when it discovers a saved approval with no completion behind it. The line bound is the
+representability clause of `Rows.Contract`; it prevents the `Int64` place counter from wrapping. -/
 theorem free_enter {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
-    (h : NoReruns id x.s.tasks) (ht : FreeOf id t) : NoReruns id (enter x t mb c reason n).s.tasks := by
+    (h : NoReruns id x.s.tasks) (ht : FreeOf id t)
+    (bounded : ∀ u ∈ x.s.tasks, u.line.length < 2 ^ 62) (boundedEntry : t.line.length < 2 ^ 62) :
+    ReviewRerunsOnly id (enter x t mb c reason n).s.tasks := by
   have h1 : NoReruns id (holdsStart (forgetRunningAgent x t.id) t mb c reason n).2.s.tasks :=
     free_holdsStart (by rw [forget_tasks]; exact h) ht
+  have hB : LinesBounded (holdsStart (forgetRunningAgent x t.id) t mb c reason n).2.s.tasks :=
+    boundedHoldsStart _ _ _ _ _ _ (by rw [forget_tasks]; exact bounded) boundedEntry
   unfold enter
   simp only []
-  generalize holdsStart (forgetRunningAgent x t.id) t mb c reason n = q at h1 ⊢
+  generalize holdsStart (forgetRunningAgent x t.id) t mb c reason n = q at h1 hB ⊢
   obtain ⟨b, st'⟩ := q
-  cases b <;> dsimp only [Id.run, pure, bind] at h1 ⊢
+  cases b <;> dsimp only [Id.run, pure, bind] at h1 hB ⊢
   · simp only [Bool.false_eq_true, ↓reduceIte]
     repeat' split
-    all_goals (try simp only [tellEnded_tasks, Rows.afterEntry_tasks])
+    all_goals (try simp only [tellEnded_tasks])
     all_goals first
-      | with_reducible exact h1
-      | with_reducible exact free_waitAgent (by (try simp only [mootOwed_tasks]); exact h1) (NoReruns.getD h1 _)
-      | with_reducible exact free_enterReady h1 (NoReruns.getD h1 _)
+      | with_reducible exact h1.reviewOnly
+      | with_reducible exact (free_waitAgent (by (try simp only [mootOwed_tasks]); exact h1)
+          (NoReruns.getD h1 _)).reviewOnly
+      | (apply reviewOnly_afterEntry
+         · apply boundedEnterReady
+           · exact hB
+           · exact boundedGetD hB _
+         · exact free_enterReady h1 (NoReruns.getD h1 _))
   · simp only [↓reduceIte]
     rw [rememberHeld_tasks]
-    exact h1
+    exact h1.reviewOnly
 
 theorem NoReruns.setAt {l : List Task} {i : Nat} {u : Task} (h : NoReruns id l) (hu : i < l.length → FreeOf id u) :
     NoReruns id (l.set i u) := by

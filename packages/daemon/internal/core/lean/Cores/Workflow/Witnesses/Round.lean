@@ -385,6 +385,52 @@ theorem passed_merge_outside_loader_contract :
     merges t = true ∧ t.state = TaskPassed ∧ ((tellMerger st 0).s.tasks.getD 0 default).reruns = [2] := by
   decide +kernel
 
+/-- The saved GitHub vote at the retro before merge. The Go control is
+`approval_materialized_test.go:53`, `entering_the_merge_step_with_the_saved_vote`. -/
+def beforeMergeWithSavedVote : State :=
+  let entryLine := [lineStep Planning Planner false false "", implementer, tester, reviewer,
+    lineStep Retro Implementer false false "", merger]
+  { issue [task "a" entryLine 5] [run "a" 4 Reviewer 1, run "a" 5 Implementer 2] with
+    pullRequest := { pull "h2" MergeStateClean with approval := { yes := true, head := "h2" },
+      resetWhy := "the head changed without a forward merge of main" },
+    rows := [{ reviewRow { state := DecisionApproved, head := "h2", review := 11, entry := 1 } with
+      place := 4, commit := "", record := "" }] }
+
+def retroEnteringMerge : Event :=
+  NewReport 400 { reportOf "retro" Implementer "a" 2 "" "retro" with
+    rating := 4, reason := "reviewed the plan", mustRate := true }
+
+def SavedVoteQueuesOnlyReviewer (next : State → Event → State × List Effect) : Prop :=
+  let t := (next beforeMergeWithSavedVote retroEnteringMerge).1.tasks.getD 0 default
+  standing t = Merging ∧ t.state = TaskRunning ∧ t.reruns = [rolePlace t Reviewer] ∧
+    (stepAt t (rolePlace t Reviewer)).1.role = Reviewer
+
+theorem saved_vote_queues_only_reviewer : SavedVoteQueuesOnlyReviewer step := by
+  unfold SavedVoteQueuesOnlyReviewer
+  decide +kernel
+
+theorem saved_vote_refutes_no_reruns :
+    ((step beforeMergeWithSavedVote retroEnteringMerge).1.tasks.getD 0 default).reruns ≠ [] := by
+  decide +kernel
+
+def queuesWrongReview (edit : Task → Task) (s : State) (e : Event) : State × List Effect :=
+  let out := step s e
+  ({ out.1 with tasks := putTask out.1.tasks 0 (edit (out.1.tasks.getD 0 default)) }, out.2)
+
+theorem wrong_review_role_refuted : ¬ SavedVoteQueuesOnlyReviewer (queuesWrongReview fun t => { t with reruns := [3] }) := by
+  unfold SavedVoteQueuesOnlyReviewer
+  decide +kernel
+
+theorem second_review_rerun_refuted :
+    ¬ SavedVoteQueuesOnlyReviewer (queuesWrongReview fun t => { t with reruns := [4, 4] }) := by
+  unfold SavedVoteQueuesOnlyReviewer
+  decide +kernel
+
+theorem review_rerun_off_merge_refuted :
+    ¬ SavedVoteQueuesOnlyReviewer (queuesWrongReview fun t => { t with «at» := 5 }) := by
+  unfold SavedVoteQueuesOnlyReviewer
+  decide +kernel
+
 theorem unbacked_approval_cleared : UnbackedApprovalCleared discardUnbackedApproval := by
   unfold UnbackedApprovalCleared
   decide +kernel

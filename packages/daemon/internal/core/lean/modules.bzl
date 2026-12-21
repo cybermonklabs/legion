@@ -777,6 +777,7 @@ MODULES = {
         "Cores.Workflow.C5Settle",
     ],
     "Cores.Workflow.CaseRules": [
+        "Cores.Workflow.Rows.Return",
         "Cores.Workflow.SupersedingRules",
     ],
     "Cores.Workflow.ClarifyFailure": [
@@ -1409,6 +1410,7 @@ MODULES = {
     ],
     "Cores.Workflow.MergeKept": [
         "Cores.Workflow.C5Reach",
+        "Cores.Workflow.StaleGate",
     ],
     "Cores.Workflow.MergeProgress": [
         "Cores.Workflow.MergeKept",

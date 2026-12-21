@@ -438,6 +438,70 @@ theorem discardUnbackedApproval_tasks (st : Stepping) (task : Task) :
   unfold discardUnbackedApproval
   split <;> rfl
 
+theorem carryLegacyApproval_changed_site (st : Stepping) (ti : Nat) (head : String) (discarded : Bool)
+    (changed : (carryLegacyApproval st ti head discarded).s.tasks ≠ st.s.tasks) :
+    let t := st.s.tasks.getD ti default
+    isStepPlace t (rolePlace t Reviewer) = true ∧ rolePlace t Reviewer < t.«at» := by
+  dsimp only
+  constructor
+  · cases hs : isStepPlace (st.s.tasks.getD ti default) (rolePlace (st.s.tasks.getD ti default) Reviewer)
+    · exfalso
+      exact changed (by simp [carryLegacyApproval, hs])
+    · rfl
+  · by_contra h
+    have hg : (st.s.tasks.getD ti default).«at» ≤ rolePlace (st.s.tasks.getD ti default) Reviewer :=
+      le_of_not_gt h
+    exact changed (by simp [carryLegacyApproval, hg])
+
+theorem checkMergerApproval_changed_site (st : Stepping) (ti : Nat)
+    (changed : (checkMergerApproval st ti).2.s.tasks ≠ st.s.tasks) :
+    let t := st.s.tasks.getD ti default
+    standing t = Merging ∧ isStepPlace t (rolePlace t Reviewer) = true ∧ rolePlace t Reviewer < t.«at» := by
+  dsimp only
+  unfold checkMergerApproval at changed
+  split at changed
+  · rename_i hmerge
+    have hphase := beq_iff_eq.mp (Bool.and_eq_true.mp hmerge).1
+    generalize hd : discardUnbackedApproval st (st.s.tasks.getD ti default) = d at changed
+    obtain ⟨discarded, x⟩ := d
+    have ht := discardUnbackedApproval_tasks st (st.s.tasks.getD ti default)
+    rw [hd] at ht
+    cases discarded
+    · exact (changed ht).elim
+    · have hx : (carryLegacyApproval x ti st.s.pullRequest.head true).s.tasks ≠ x.s.tasks :=
+        fun he => changed (he.trans ht)
+      have hp := carryLegacyApproval_changed_site x ti st.s.pullRequest.head true hx
+      dsimp only at hp
+      rw [ht] at hp
+      exact ⟨hphase, hp⟩
+  · exact (changed rfl).elim
+
+theorem tellMerger_changed_site (st : Stepping) (ti : Nat)
+    (changed : (tellMerger st ti).s.tasks ≠ st.s.tasks) :
+    let t := st.s.tasks.getD ti default
+    standing t = Merging ∧ isStepPlace t (rolePlace t Reviewer) = true ∧ rolePlace t Reviewer < t.«at» := by
+  unfold tellMerger at changed
+  rw [tellMergerApproval_tasks] at changed
+  exact checkMergerApproval_changed_site st ti changed
+
+theorem afterEntry_changed_site (st : Stepping) (t : Task) (step : LineStep)
+    (changed : (afterEntry st t step).s.tasks ≠ st.s.tasks) :
+    let u := st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default
+    standing u = Merging ∧ isStepPlace u (rolePlace u Reviewer) = true ∧ rolePlace u Reviewer < u.«at» := by
+  unfold afterEntry at changed
+  dsimp only at changed ⊢
+  split at changed
+  · exact (changed rfl).elim
+  · split at changed
+    · have hw : ∀ ti, (oweRerun st ti st.s.pullRequest.resetWhy).s.tasks = st.s.tasks := fun _ => oweRerun_tasks _ _ _
+      have hh := tellMerger_changed_site (oweRerun st _ st.s.pullRequest.resetWhy) _
+        (fun he => changed (he.trans (hw _)))
+      simpa only [hw] using hh
+    · split at changed
+      · rw [tellMergerApproval_tasks] at changed
+        exact checkMergerApproval_changed_site _ _ changed
+      · exact (changed rfl).elim
+
 /-- Entering a merge can queue its reviewer but does not change any other task field. -/
 theorem afterEntry_tasks (st : Stepping) (t : Task) (step : LineStep) :
     let ti := (taskIndex st.s.tasks t.id).1
