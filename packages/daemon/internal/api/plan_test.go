@@ -254,8 +254,7 @@ func deploymentWith(name string, typ plan.Type) plan.Deployment {
 // checker; and `reviewer implementer` is refused with the reason of a step that reads a pull
 // request before the implementer, whatever the deployment. A server given no deployment judges
 // against Legion's own roles alone, and answers as a server given them does: checker refused,
-// `reviewer implementer` refused, `implementer reviewer` taken. A role of the deployment can do
-// implementation after the built-in implementer.
+// `reviewer implementer` refused, `implementer reviewer` taken.
 func TestRegisterPlanTakesARoleTheDeploymentDefines(t *testing.T) {
 	readsBeforeTheImplementer := PlanReason{Task: "a", Reason: "step 1 of task a names reviewer, and no step before it names the role implementer, whose pull request reviewer reads; a role of this deployment that reports pass or fail needs none. This release of Legion does not carry it out yet."}
 	checkerUndefined := PlanReason{Task: "a", Reason: "step 2 of task a names the role checker, which neither the deployment nor the plan defines."}

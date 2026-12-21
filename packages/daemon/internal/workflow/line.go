@@ -730,8 +730,6 @@ func failsIn(p phase.Phase, trigger TriggerKind) bool {
 	return false
 }
 
-// returnTarget is the place the failed step of w's task standing at at returns the work to when
-// the completion names none. A missing implementation leaves no earlier step to return to.
 func (w Walk) returnTarget(at record.TaskPlace) (record.TaskPlace, bool) {
 	if at.Kind != record.PlaceStep || at.Position < 1 || at.Position > len(w.Steps) {
 		return record.TaskPlace{}, false

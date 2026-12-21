@@ -300,10 +300,7 @@ func PlaceRole(kind string, step PlanStep) claim.Role {
 	case PlaceMerge:
 		return claim.RoleMerger
 	case PlaceRetro:
-		if step.Role != "" {
-			return claim.Role(step.Role)
-		}
-		return claim.RoleImplementer
+		return cmp.Or(claim.Role(step.Role), claim.RoleImplementer)
 	case PlaceStep:
 		if step.PlanAgent().Owner() {
 			return claim.RoleArchitect

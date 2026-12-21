@@ -107,3 +107,37 @@ func TestEveryRecordTaskStateLoadsAsOneOfTheCoresFourOrAHold(t *testing.T) {
 		t.Fatalf("the plant that loads a left task as no state: faults %v, want %v", got, want)
 	}
 }
+
+func TestRetroLineLoadsLastImplementationRole(t *testing.T) {
+	t.Parallel()
+	l := line{
+		task:    record.PlanTask{Task: "a"},
+		planned: true,
+		steps: []record.PlanStep{
+			{Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
+			{Task: "a", Position: 2, Role: "coder", Type: "implementation"},
+			{Task: "a", Position: 3, Role: "tester", Type: "testing"},
+		},
+		phases: []phase.Phase{phase.Implementing, phase.Step, phase.Testing, phase.Retro, phase.Merging},
+	}
+	steps, err := l.lineSteps("legion", "LEGION-208")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const retro = 4
+	if got := steps[retro-1]; got.Phase != workflow.Retro || got.Role != "coder" || got.Claim != "legion-legion-legion-208-coder" {
+		t.Fatalf("core retro step = %+v, want the coder role and claim", got)
+	}
+	for _, tc := range []struct {
+		row  record.PhaseRow
+		want int64
+	}{
+		{row: record.PhaseRow{Role: "coder", StepTask: "a"}, want: retro},
+		{row: record.PhaseRow{Role: "coder", StepTask: "a", StepPlace: 2}, want: 2},
+		{row: record.PhaseRow{Role: "implementer", StepTask: "a"}, want: 0},
+	} {
+		if got := l.rowPlace(tc.row); got != tc.want {
+			t.Errorf("row for %s at plan place %d maps to %d, want %d", tc.row.Role, tc.row.StepPlace, got, tc.want)
+		}
+	}
+}

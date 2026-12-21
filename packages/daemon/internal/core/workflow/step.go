@@ -348,8 +348,6 @@ func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason s
 	st.emit(Effect{Kind: EffectEndStep, Step: worked})
 }
 
-// returnPlace is the requested earlier step, else the default implementation step, else the
-// reporting step itself.
 func returnPlace(t Task, returnTo int64) int64 {
 	if returnTo > 0 {
 		return returnTo
@@ -781,24 +779,33 @@ func reportedRun(s State, r Report) (Run, bool) {
 	if r.Claim == "" {
 		return Run{}, false
 	}
-	var found *Run
-	for i, run := range s.Runs {
-		if run.Claim == r.Claim && run.Role == r.Role && run.Entry == r.Entry && r.Entry > 0 {
-			found = &s.Runs[i]
-			break
-		}
+	if found := exactReportRun(s.Runs, r); found != nil {
+		return *found, true
 	}
-	if found == nil {
-		for i, run := range s.Runs {
-			if run.Claim == r.Claim && (found == nil || run.Entry > found.Entry) {
-				found = &s.Runs[i]
-			}
+	var found *Run
+	for i := range s.Runs {
+		run := &s.Runs[i]
+		if run.Claim == r.Claim && (found == nil || run.Entry > found.Entry) {
+			found = run
 		}
 	}
 	if found == nil {
 		return Run{}, false
 	}
 	return *found, true
+}
+
+func exactReportRun(runs []Run, r Report) *Run {
+	if r.Entry <= 0 || r.Claim == "" {
+		return nil
+	}
+	for i := range runs {
+		run := &runs[i]
+		if run.Claim == r.Claim && run.Role == r.Role && run.Entry == r.Entry {
+			return run
+		}
+	}
+	return nil
 }
 
 // ActivePlace says the place of task's line is one of t's active places, where t's current runs
@@ -872,8 +879,7 @@ type ReportSite struct {
 	Ran   bool
 }
 
-// ReportSiteOf reads the task and place of a report and the latest row and run there. A report
-// with an exact entry reads its own place, even if the same role works another step of the task.
+// ReportSiteOf reads the task and place of a report and the latest row and run there.
 // For a role its task gives no place, it reads the row and run of the role's highest entry.
 func ReportSiteOf(s State, r Report) (ReportSite, bool) {
 	ti, found := taskIndex(s.Tasks, scopeTask(s, r))
@@ -883,13 +889,10 @@ func ReportSiteOf(s State, r Report) (ReportSite, bool) {
 	t := s.Tasks[ti]
 	place := rolePlace(t, r.Role)
 	entry, ran := entryRun(s.Runs, t.ID, place, r.Role)
-	if r.Entry > 0 && r.Claim != "" && (entry.Entry != r.Entry || entry.Claim != r.Claim) {
-		run, found := reportedRun(s, r)
-		if found && run.Entry == r.Entry && run.Task == t.ID && run.Role == r.Role && run.Place != place {
-			if step, ok := stepAt(t, run.Place); ok && step.Role == run.Role {
-				place = run.Place
-				entry, ran = entryRun(s.Runs, t.ID, place, r.Role)
-			}
+	if entry.Entry != r.Entry || entry.Claim != r.Claim {
+		if exact := exactReportPlace(s.Runs, t, r); exact != 0 && exact != place {
+			place = exact
+			entry, ran = entryRun(s.Runs, t.ID, place, r.Role)
 		}
 	}
 	row := rowAt(s.Rows, t.ID, place, r.Role)
@@ -899,6 +902,18 @@ func ReportSiteOf(s State, r Report) (ReportSite, bool) {
 		}
 	}
 	return ReportSite{Task: ti, Place: place, Row: row, Entry: entry, Ran: ran}, true
+}
+
+func exactReportPlace(runs []Run, t Task, r Report) int64 {
+	run := exactReportRun(runs, r)
+	if run == nil || run.Task != t.ID {
+		return 0
+	}
+	step, found := stepAt(t, run.Place)
+	if !found || step.Role != run.Role {
+		return 0
+	}
+	return run.Place
 }
 
 func entryRun(runs []Run, task string, place int64, role string) (Run, bool) {

@@ -321,11 +321,10 @@ type RunStart struct {
 }
 
 // runRoleSQL is the role a run's step runs as, over row, the SQL name of its step_starts row: the
-// role the run stores (step_starts.role), which the statement that inserts the run writes from the
-// plan rows in force at its start and no write changes after (Postgres.StartRun, by the database
-// function step_run_role of store migration 20261207052831, the one statement of the rule
-// PlaceRole states): the merger for a merge, the implementer for a retro, the issue's own
-// architect for a step of the key owner (the owner's acceptance, OwnerClaim), the role of the
+// role the run stores (step_starts.role), which no write changes after the start: the merger
+// for a merge, the role named by the retro's step record (or implementer when the record
+// names none), the issue's own architect for a step of the key owner
+// (the owner's acceptance, OwnerClaim), the role of the
 // plan step at the run's place otherwise, and on the task default of a generation with no plan
 // rows the role of its place on today's line. A later version of the plan that puts another role
 // at the run's place, or takes its step off the line, so leaves the run the role it ran as: the
@@ -550,8 +549,7 @@ func startRefusal(task TaskID, place TaskPlace, start RunStart) error {
 // for that run (RunStart.Record) and the commit that record names (Run.StartCommit), with no end
 // commit, the version of the plan in force at that generation, the task's branch or the issue's,
 // the pull request start decided or, with no decision, the own pull request of that branch
-// (ownOnBranch), and the role the run's step runs as (Run.Role). A retro uses the role its start
-// wrote in the step record; step_run_role resolves other steps from the plan in force.
+// (ownOnBranch), and the role the run's step runs as (Run.Role).
 // It answers the run. A start that names no claim is refused before anything is written: every run
 // names the claim that runs it. The lock every fact applies under holds two starts of one place
 // apart, and the key, and the one open run of a place (step_starts_open_run), refuse a second
@@ -605,6 +603,10 @@ func insertRun(ctx context.Context, tx pgx.Tx, describe string, task TaskID, pla
 	if own != nil {
 		prRepo, prNumber = &own.Repo, &own.Number
 	}
+	retroRole := ""
+	if place.Kind == PlaceRetro {
+		retroRole = written.Role
+	}
 	// Clear the place's obligation in the same statement that opens its next run.
 	run, err := scanRun(tx.QueryRow(ctx, `with cleared_sign_off as (
 		delete from step_sign_offs where issue = $1 and task = $3 and kind = $4 and place = $5)
@@ -615,14 +617,14 @@ func insertRun(ctx context.Context, tx pgx.Tx, describe string, task TaskID, pla
 			$10::bigint, $11::text, $12::text, $13::text, $14::boolean,
 			coalesce(given.artifact_id, ''), coalesce(given.version, 0), $15::text, $16::text, $17::integer,
 			$18::text, '', $19::boolean, $20::text, $21::integer,
-			coalesce(case when $4 = 'retro' then nullif($22::text, '') end, step_run_role($1, $2, $3, $4, $5))
+			coalesce(nullif($22::text, ''), step_run_role($1, $2, $3, $4, $5))
 		from (select 1) one
 		left join lateral (select plan.artifact_id, plan.version from issue_plans plan
 			where plan.issue = $1 and plan.generation = $2 order by plan.version desc limit 1) given on true
 		returning `+string(runColumns),
 		task.issue, int64(task.generation), task.id, place.Kind, place.Position, starts, string(start.Claim), at, kept,
 		start.Entry.Entry, storetext.Text(start.Entry.Task), storetext.Text(start.Entry.Given), string(start.Entry.From), start.Entry.MovedBack,
-		branch, prRepo, prNumber, textOf(written.StartCommit), start.Entry.GivenPull.Known, start.Entry.GivenPull.Repo, start.Entry.GivenPull.Number, written.Role))
+		branch, prRepo, prNumber, textOf(written.StartCommit), start.Entry.GivenPull.Known, start.Entry.GivenPull.Repo, start.Entry.GivenPull.Number, retroRole))
 	if err != nil {
 		return Run{}, fmt.Errorf("%s: %w", describe, err)
 	}

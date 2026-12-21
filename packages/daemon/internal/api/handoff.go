@@ -381,11 +381,12 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	if (role == claim.RoleImplementer || role == claim.RoleMerger || deploymentRole) && !s.requireFailureFields(w, r, field{"commit", req.Commit}) {
 		return
 	}
-	if role == claim.RoleTester && req.Verdict != "pass" && req.Verdict != "fail" {
+	passOrFail := req.Verdict == "pass" || req.Verdict == "fail"
+	if role == claim.RoleTester && !passOrFail {
 		s.writeFailure(w, r, http.StatusBadRequest, "TESTER_VERDICT_REQUIRED", "tester verdict must be pass or fail")
 		return
 	}
-	if customStep && req.Verdict != "pass" && req.Verdict != "fail" {
+	if customStep && !passOrFail {
 		s.writeFailure(w, r, http.StatusBadRequest, "STEP_VERDICT_REQUIRED", fmt.Sprintf("a step of the role %s reports the verdict pass or fail; nothing was recorded", role))
 		return
 	}

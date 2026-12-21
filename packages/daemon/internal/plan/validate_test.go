@@ -665,8 +665,6 @@ func TestValidateRefusesWhatAnElementCannotBe(t *testing.T) {
 	}
 }
 
-// The planner stands at any place, and the tester, reviewer and owner's acceptance come after
-// the implementer in any order, with a role allowed at more than one step.
 func TestSupportedTakesStepsInAnyOrder(t *testing.T) {
 	for _, steps := range []string{"implementer reviewer tester", "implementer tester reviewer", "implementer acceptance:owner reviewer",
 		"implementer reviewer acceptance:owner tester", "implementer planner", "planner implementer reviewer", "implementer reviewer planner tester",
@@ -756,7 +754,6 @@ func stepsNeeding(id, steps string, needs ...string) Block {
 	return block
 }
 
-// A task that needs work may test or review it without a step of its own that implements.
 func TestATaskThatNeedsAnotherTaskMayHaveNoImplementer(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -897,11 +894,8 @@ func counting(count int) []shown { return []shown{{count: count}} }
 // One refusal of a plan (Refusals: Supported's reasons, then Validate's, as every caller reads
 // them) names the first MostReasons causes of each kind in the order the checks find them, and
 // right after the last of them one more reason, of the whole plan, counts the rest of that kind,
-// so the number of its reasons does not grow with the plan and no kind pushes another out. Each
-// check that finds a cause for each item of the plan is held to it: a `needs` word that names no
-// task, a role nobody defines, a step's key, and a step that reads a pull request with no
-// implementer before it. A kind with
-// MostReasons causes or fewer is named whole. Each kind has its own bound, so a cycle is named
+// so the number of its reasons does not grow with the plan and no kind pushes another out. A kind
+// with MostReasons causes or fewer is named whole. Each kind has its own bound, so a cycle is named
 // whatever else the plan has, and the reasons named keep the order the checks find them in, the
 // dropped ones left out. Each case holds the task and the word or step each reason names, and each
 // count, in order; none holds a sentence. The fault is a refusal that names every cause, or one
@@ -1021,10 +1015,9 @@ func TestARefusalNamesTheFirstReasonsOfEachKindAndCountsTheRest(t *testing.T) {
 
 // Every place that quotes a word of the plan quotes it to at most MostQuotedBytes, cut at the
 // start of a character and marked with the length of the word, and a word at the bound whole:
-// a need, a role nobody defines, a role block's id, a key acceptance does not take, a role at two
-// steps, a step that reads a pull request with no implementer before it and a role of the type
-// implementation after the implementer, each a reason whose task the case holds; one id on two
-// blocks and a step outside the grammar, each an error of the read. And FromBlocks takes a task id
+// a need, a role nobody defines, a role block's id, a key acceptance does not take, and a step
+// that reads a pull request with no implementer before it; one id on two blocks and a step
+// outside the grammar each give an error of the read. FromBlocks takes a task id
 // at steprecord.TaskIDMax and refuses one outside Dispatch's task form with one reason, which
 // states the form and quotes the id the same way. The fault is a reason that quotes a word whole;
 // the control is quoted with its cut taken out, under which each long word is quoted whole and the
@@ -1054,11 +1047,9 @@ func TestAReasonQuotesAWordOfThePlanWithinABound(t *testing.T) {
 		{"a key of 301 bytes", Supported(oneTask("a", "implementer acceptance:"+role), d), 0, "a", cut(role) + ".", 1},
 		{"a key of 301 bytes past an agent's name", Validate(oneTask("a", "implementer reviewer:"+role), d), 0, "a", cut(role) + ",", 1},
 		{"a role block's id of 301 bytes", Validate(Plan{Roles: []PlanRole{{Name: role}}, Tasks: []Task{{ID: "a", Steps: []Step{{Role: "implementer"}}}}}, d), 0, "", cut(role) + ",", 1},
-		{"a role of 301 bytes at two steps", Supported(oneTask("a", "implementer "+role+" "+role), d), 0, "a", cut(role) + " at steps 2 and 3.", 1},
 		// A key on a role but acceptance is taken, so the step's reason is the only one. stepReasons
 		// names the whole word `tester:<key>` twice, so its size includes two quotes.
 		{"a step of 308 bytes read before the implementer", Supported(oneTask("a", "tester:"+role+" implementer"), d), 0, "a", cut("tester:"+role) + ",", 2},
-		{"a role of 301 bytes of the type implementation after the implementer", Supported(oneTask("a", "implementer "+role), withRole(role, TypeImplementation)), 0, "a", cut(role) + " at step 2,", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if len(tc.got) <= tc.at {
@@ -1248,13 +1239,11 @@ func credentialIn(text string) string {
 // quotes the word, however long the word is: the word is read whole through the URL rule
 // (redact.URLCredentials) before it is cut to MostQuotedBytes, so the cut, and the length its mark
 // gives, are of what the rule left. Each place that quotes a word is given plantedURL: a need, a
-// role nobody defines, a role block's id, a key acceptance does not take (a step of another role
-// may name any key, and acceptance takes owner alone), a role at two steps, a step read before the
-// implementer and a role of the type implementation after the implementer, each a reason of its
-// task or of the whole plan, and one id on two blocks, a task id outside the form and a step
-// outside the grammar, each an error of the read, which the route answers as a reason of the whole
-// plan. Each case holds the reason's task, the quote of redactedURL cut and marked, and no run of
-// six bytes of plantedUser, and each error of the read names no length of plantedURL, which would
+// role nobody defines, a role block's id, a key that is not valid for its step, and a step read
+// before the implementer, each a reason of its task or of the whole plan. One id on two blocks,
+// a task id outside the form and a step outside the grammar each give an error of the read,
+// which the route answers as a reason of the whole plan. Each case expects the bounded quote
+// and no run of six bytes of plantedUser. No error names the raw word's length, which would
 // give away the length of its credential, where the rule leaves neither a part nor the length of
 // one (redact.URLCredentials). The fault is a cut made before the rule, which can end inside the
 // userinfo, before its "@", where the rule then finds no userinfo; the control is quoted cutting
@@ -1279,9 +1268,7 @@ func TestAReasonQuotesNoByteOfAURLsCredential(t *testing.T) {
 		{"a role block's id", Validate(Plan{Roles: []PlanRole{{Name: plantedURL}}, Tasks: []Task{{ID: "a", Steps: []Step{implementer}}}}, d), "", quote},
 		{"a key acceptance does not take", Supported(withSteps(implementer, Step{Role: "acceptance", Key: plantedURL}), d), "a", quote},
 		{"a key longer than an agent's name", Validate(withSteps(implementer, Step{Role: "reviewer", Key: plantedURL}), d), "a", quote},
-		{"a role at two steps", Supported(withSteps(implementer, Step{Role: plantedURL}, Step{Role: plantedURL}), d), "a", quote},
 		{"a step read before the implementer", Supported(withSteps(Step{Role: "tester", Key: plantedURL}, implementer), d), "a", cut("tester:" + redactedURL)},
-		{"a role of the type implementation after the implementer", Supported(withSteps(implementer, Step{Role: plantedURL}), withRole(plantedURL, TypeImplementation)), "a", quote},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if len(tc.got) == 0 || !slices.ContainsFunc(tc.got, func(r Refusal) bool { return r.Task == tc.task && strings.Contains(r.Reason, tc.quote) }) {

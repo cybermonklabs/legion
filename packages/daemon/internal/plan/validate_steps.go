@@ -44,14 +44,9 @@ func joinKeyReasons(t Task, found *reasons) {
 // has no pull request to read, and this release refuses it. A task that needs other tasks and has
 // no step of the type implementation gets its pull request from Legion (the daemon's
 // openTaskPullRequest), and its steps read that one: their work attests the work of the tasks it
-// needs. Without a literal implementer, a task must need other tasks and have no implementation
-// step. The reader is identified by its role, not its type.
+// needs.
 var readsPullRequest = map[string]bool{"tester": true, "reviewer": true, "acceptance": true}
 
-// stepReasons adds Supported's causes in the steps of t to found, in this order: each step that
-// names the key owner on a role but acceptance, or acceptance with a key but owner or with none,
-// in step order; no implementer in a task that needs no task or has an implementation step;
-// readers before the implementer; and joins.
 func stepReasons(t Task, defs map[string]RoleDef, found *reasons) {
 	implementerAt := 0
 	for i, step := range t.Steps {

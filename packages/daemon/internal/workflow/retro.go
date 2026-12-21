@@ -78,26 +78,27 @@ func LingerAfterRetrosEventID(root string, generation uint64, ended time.Time) s
 // its owner.
 func (e *Engine) retroAgent(ctx context.Context, tx pgx.Tx, s TaskScope) (claim.Role, claim.Token, error) {
 	w := retroWalk(s.walk)
-	step, planned := w.stepAt(w.Place)
-	role := record.PlaceRole(record.PlaceRetro, step)
 	if w.Stored {
 		run, ran, err := e.store.LatestRun(ctx, tx, s.issue.Key, record.TaskPlace{Kind: record.PlaceRetro}.StepPlace(w.Task))
 		if err != nil {
-			return role, "", err
+			return record.PlaceRoleAt(w.Steps, w.Place), "", err
 		}
 		if ran && run.Ref.Generation() == s.issue.Generation {
-			if run.Role != "" {
-				role = run.Role
+			role := run.Role
+			if role == "" {
+				role = record.PlaceRoleAt(w.Steps, w.Place)
 			}
 			agent, err := entryWorker(s, role, run)
 			return role, agent, err
 		}
 	}
+	step, planned := w.stepAt(w.Place)
+	role := record.PlaceRole(record.PlaceRetro, step)
 	if ownersRetro(w) {
 		agent, err := record.OwnerClaim(s.issue)
 		return role, agent, err
 	}
-	if !w.Stored || !planned {
+	if !planned {
 		agent, err := e.taskLastWorker(ctx, tx, s.issue, w.Task, role)
 		return role, agent, err
 	}
