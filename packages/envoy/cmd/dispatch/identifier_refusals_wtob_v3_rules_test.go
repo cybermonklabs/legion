@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 )
@@ -33,6 +34,7 @@ func TestIdentifierWToBListV3Entries(t *testing.T) {
 	t.Run("WB-39", wtobV3TestWB39)
 	t.Run("WB-40", wtobV3TestWB40)
 	t.Run("WB-41", wtobV3TestWB41)
+	t.Run("WB-42", wtobV3TestWB42)
 }
 
 func wtobV3TestWB9d(t *testing.T) {
@@ -975,4 +977,56 @@ func wtobV3TestWB41(t *testing.T) {
 	wtobV3ExpectNamed(t, "a histogram with no +Inf bucket", "has no +Inf bucket",
 		wtobFxR4(compareWToB, projects(func(s map[string]any) { delete(s, name+"_bucket{"+labels+`,le="+Inf"}`) }), wtobWB41Observation))
 	wtobFxExpect(t, "another series", false, wtobFxR4(compareWToB, with(map[string]any{"envoy_dispatch_http_requests_in_flight": "0"}), wtobWB41Observation))
+}
+
+func wtobV3TestWB42(t *testing.T) {
+	// The seed upload of r4/outputs/key-paths/control/ordinary as OutputsHarness's collect run at
+	// f553142d recorded it: each window adds the document's first version, and W's alone the
+	// version's display tree, keyed by the markdown's SHA-256 at W's parser version 8.
+	const markdown = "# D11 control\n"
+	const sum = `\xb6ea24a7a623cf6fa29ee829ec8996d38f4a7284bdb8db546e96ae16106a9efd`
+	const tree = `\x7b2274797065223a22646f63222c22636f6e74656e74223a5b7b2274797065223a2268656164696e67222c22636f6e74656e74223a5b7b2274797065223a2274657874222c2274657874223a2244313120636f6e74726f6c227d5d7d5d7d`
+	at := wtobFxLWin.Start.Add(170 * time.Millisecond).Format(time.RFC3339Nano)
+	version := func(text string) r4TableRow {
+		return wtobFxRow("id=v-1", "added", nil, map[string]any{"id": "v-1", "artifact_id": "d-1", "number": wtobFxNum(1), "markdown": text})
+	}
+	treeRow := func(sum string, mode, parser int64, at string) r4TableRow {
+		return wtobFxRow(fmt.Sprintf("sum=%s,mode=%d,version=%d", sum, mode, parser), "added", nil,
+			map[string]any{"sum": sum, "mode": wtobFxNum(mode), "version": wtobFxNum(parser), "tree": tree, "created_at": at})
+	}
+	build := func(wTrees, bTrees []r4TableRow, extra map[string][]r4TableRow) identifierWToBCase {
+		wTables := map[string][]r4TableRow{"artifact_versions": {version(markdown)}}
+		bTables := map[string][]r4TableRow{"artifact_versions": {version(markdown)}}
+		if wTrees != nil {
+			wTables["text_trees"] = wTrees
+		}
+		if bTrees != nil {
+			bTables["text_trees"] = bTrees
+		}
+		maps.Copy(wTables, extra)
+		return identifierWToBCase{Mode: compareWToB, CaseID: "r4/outputs/key-paths/control/ordinary", Answer: "setup:upload",
+			W: wtobFxAnswer(http.MethodPost, http.StatusCreated, "{}", nil, wtobFxDelta(wtobFxLWin, wTables, nil, nil), nil),
+			B: wtobFxAnswer(http.MethodPost, http.StatusCreated, "{}", nil, wtobFxDelta(wtobFxRWin, bTables, nil, nil), nil)}
+	}
+	own := []r4TableRow{treeRow(sum, 0, 8, at)}
+	recorded := build(own, nil, nil)
+	wtobFxExpect(t, "the version's tree on W alone", true, wtobFxEffects(compareWToB, recorded, wtobWB42Answer))
+	wtobFxExpect(t, "the same rules in B-to-H", false, wtobFxEffects(compareBToH, recorded, wtobWB42Answer))
+	wtobFxExpect(t, "no rule", false, wtobFxEffects(compareWToB, recorded))
+	wtobFxExpect(t, "another table", false, wtobFxEffects(compareWToB, build(own, nil,
+		map[string][]r4TableRow{"text_tree_rebuild": {wtobFxRow("version=8", "added", nil, map[string]any{"version": wtobFxNum(8), "done": false})}}), wtobWB42Answer))
+	wtobV3ExpectNamed(t, "a W row of another version", "is the tree of no version the write stored",
+		wtobFxEffects(compareWToB, build([]r4TableRow{treeRow(`\x`+strings.Repeat("ab", 32), 0, 8, at)}, nil, nil), wtobWB42Answer))
+	wtobV3ExpectNamed(t, "a B row", "where the entry permits B none",
+		wtobFxEffects(compareWToB, build(own, []r4TableRow{treeRow(sum, 0, 10, wtobFxRWin.Start.Add(time.Second).Format(time.RFC3339Nano))}, nil), wtobWB42Answer))
+	wtobV3ExpectNamed(t, "more than one W row for the version", "more than one row for one version's text",
+		wtobFxEffects(compareWToB, build([]r4TableRow{treeRow(sum, 0, 8, at), treeRow(sum, 1, 8, at)}, nil, nil), wtobWB42Answer))
+	wtobV3ExpectNamed(t, "a tree at another parser version", "is not the version's latest-mode tree at version 8",
+		wtobFxEffects(compareWToB, build([]r4TableRow{treeRow(sum, 0, 10, at)}, nil, nil), wtobWB42Answer))
+	wtobV3ExpectNamed(t, "a tree stored outside W's window", "outside W's window",
+		wtobFxEffects(compareWToB, build([]r4TableRow{treeRow(sum, 0, 8, wtobFxLWin.End.Add(time.Second).Format(time.RFC3339Nano))}, nil, nil), wtobWB42Answer))
+	noVersion := build(own, nil, nil)
+	delete(noVersion.W.RequestEffects.Tables, "artifact_versions")
+	delete(noVersion.B.RequestEffects.Tables, "artifact_versions")
+	wtobFxExpect(t, "a window that stored no version", false, wtobFxEffects(compareWToB, noVersion, wtobWB42Answer))
 }
