@@ -3128,22 +3128,25 @@ var wtobFxDeletedOnW = []string{
 	"reference_excerpt_freshness", "refs_grammar_owed", "search_items", "search_term_queue", "artifact_versions",
 }
 
-// wtobWB14cAnswer takes out what a document delete both builds accept leaves different: on W the
-// document's rows its removal deletes or rewrites (api/artifact_removal.go:118,238 at W), on B the
-// deletion mark it inserts in its own table and the question_document_revisions row the mark's
-// trigger writes (api/artifact_removal.go:114-116,219-223 at B). The mark's deleted_by is the actor
-// of the artifact.removed event the delete appends to its document's owner (wtobFxDocumentEvent),
-// whose issue B's closing artifacts row of the document names. Each build seeds a document of its
-// own, so W's rows are bound to the document W's own request deleted. B's revision row is B's alone
-// only where W's window added no question_document_revisions row of its document; otherwise the two
-// builds' revision folds are compared row for row.
+// wtobWB14cAnswer takes out what a document delete both builds accept leaves different where B's
+// delete marks the document: on W the document's rows its removal deletes or rewrites
+// (api/artifact_removal.go:118,238 at W), on B the deletion mark it inserts in its own table and the
+// question_document_revisions row the mark's trigger writes (api/artifact_removal.go:114-116,219-223
+// at b91375c6). The mark's deleted_by is the actor of the artifact.removed event the delete appends
+// to its document's owner (wtobFxDocumentEvent), whose issue B's closing artifacts row of the
+// document names. Each build seeds a document of its own, so W's rows are bound to the document W's
+// own request deleted. B's revision row is B's alone only where W's window added no
+// question_document_revisions row of its document; otherwise the two builds' revision folds are
+// compared row for row. A B whose window wrote no mark removed the document as W does
+// (removeArtifact, api/artifact_removal.go:226,343 at afce0e52, a1356b078d), so nothing is taken out
+// and both sides' deleted rows compare row for row.
 func wtobWB14cAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if !identifierWToBRoute(c, http.MethodDelete, "/api/v1/artifacts/{id}", "/api/v2/artifacts/{id}") || !wtobFxSucceeded(c.W) || !wtobFxSucceeded(c.B) {
 		return nil
 	}
 	w, b, ok := wtobFxObserved(c)
 	doc, _ := wtobFxParam(c.Request, "id")
-	if !ok || doc == "" {
+	if !ok || doc == "" || len(b.Tables["artifact_deletions"]) == 0 {
 		return nil
 	}
 	var wDoc string
