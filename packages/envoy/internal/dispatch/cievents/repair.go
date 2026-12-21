@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -24,7 +25,10 @@ import (
 const RepairCaller = "ci_repair"
 
 // CIRepairReadsPerPass is the most GitHub requests one pass of the repair step spends: one an
-// object, a listing one a page. An object the budget does not reach waits for the next pass.
+// object, a listing one a page. The pass chooses its reads by their estimate, and the GitHub client
+// refuses every request past the budget (githubreads.WithBudget), so a listing longer than its
+// stored count, a token mint or a redirect cannot carry the pass over it. An object the budget does
+// not reach, or whose read it cut, waits for the next pass.
 const CIRepairReadsPerPass = 100
 
 // maxListingPages is the most pages one listing of a suite's runs reads (the suite_runs reader),
@@ -140,6 +144,7 @@ func (s *RepairStep) Run(ctx context.Context, deadline time.Time) {
 	}
 	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
+	reads := githubreads.WithBudget(ctx, s.readsPerPass())
 	start := s.now()
 	if err := s.noteGaveUp(ctx, start); err != nil {
 		s.log().Error("dispatch ci repair: read the needs that gave up", "error", err)
@@ -166,7 +171,7 @@ func (s *RepairStep) Run(ctx context.Context, deadline time.Time) {
 		}
 		spent += n.requests
 		read++
-		s.read(ctx, n)
+		s.read(reads, n)
 	}
 	s.log().Info("dispatch ci repair: pass", "cutoff", cutoff, "due", len(chosen), "read", read, "requests", spent,
 		"left", len(chosen)-read)

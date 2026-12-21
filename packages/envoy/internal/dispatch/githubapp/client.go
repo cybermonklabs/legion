@@ -1618,6 +1618,9 @@ func (c *Client) send(ctx context.Context, scope, target, token string, body []b
 		noteFailure(ctx, held)
 		return nil, 0, nil, held
 	}
+	if err := githubreads.Spend(ctx); err != nil {
+		return nil, 0, nil, err
+	}
 	const method = http.MethodPost
 	bounded, cancel := c.requestDeadline.WithTimeout(clock.Real(), ctx, c.callTimeout())
 	defer cancel()
