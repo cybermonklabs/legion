@@ -622,7 +622,9 @@ func TestRestartAtFloorNeverDeliversWhatTheStreamHeldBeforeTheConsumer(t *testin
 	}); err != nil {
 		t.Fatalf("restart at floor: %v", err)
 	}
-	if start != (SessionConsumerStart{Name: fixedName(t, session), CreatedAt: info.Created, StartSeq: last + 1, StreamID: streamIDOf(t, consumers), AckFloor: last}) {
+	if start.Name != fixedName(t, session) || !start.CreatedAt.Equal(info.Created) ||
+		start.Created || start.Updated || start.StartSeq != last+1 || start.Gap || start.Clamped ||
+		start.StreamID != streamIDOf(t, consumers) || start.AckFloor != last {
 		t.Fatalf("RestartAtFloor of a consumer that delivered nothing = %+v, want it kept at %d with no gap", start, last+1)
 	}
 
@@ -806,7 +808,9 @@ func TestRestartAtFloorWithNothingAwaitingAnAckKeepsTheConsumer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("restart at floor: %v", err)
 	}
-	if start != (SessionConsumerStart{Name: fixedName(t, session), CreatedAt: before.Created, StartSeq: written + 1, StreamID: streamIDOf(t, consumers), AckFloor: written}) {
+	if start.Name != fixedName(t, session) || !start.CreatedAt.Equal(before.Created) ||
+		start.Created || start.Updated || start.StartSeq != written+1 || start.Gap || start.Clamped ||
+		start.StreamID != streamIDOf(t, consumers) || start.AckFloor != written {
 		t.Fatalf("RestartAtFloor with nothing awaiting an ack = %+v, want the consumer kept at %d", start, written+1)
 	}
 	var after *jetstream.ConsumerInfo
@@ -883,7 +887,9 @@ func TestRestartAtFloorWithAMessageAwaitingAnAckCreatesTheConsumerAgain(t *testi
 	}); err != nil {
 		t.Fatalf("restart at floor: %v", err)
 	}
-	if start != (SessionConsumerStart{Name: fixedName(t, session), CreatedAt: consumerCreatedAt(t, consumers, session), Created: true, StartSeq: held, StreamID: streamIDOf(t, consumers)}) {
+	if start.Name != fixedName(t, session) || !start.CreatedAt.Equal(consumerCreatedAt(t, consumers, session)) ||
+		!start.Created || start.Updated || start.StartSeq != held || start.Gap || start.Clamped ||
+		start.StreamID != streamIDOf(t, consumers) || start.AckFloor != held-1 {
 		t.Fatalf("RestartAtFloor with a message awaiting an ack = %+v, want the consumer created again at %d", start, held)
 	}
 	var after *jetstream.ConsumerInfo
@@ -1186,7 +1192,9 @@ func TestAStartBelowTheStreamsFirstSequenceIsAGap(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("restart at floor: %v", err)
 	}
-	if start != (SessionConsumerStart{Name: fixedName(t, session), CreatedAt: consumerCreatedAt(t, consumers, session), StartSeq: gone[0], Gap: true, StreamID: streamIDOf(t, consumers)}) {
+	if start.Name != fixedName(t, session) || !start.CreatedAt.Equal(consumerCreatedAt(t, consumers, session)) ||
+		start.Created || start.Updated || start.StartSeq != gone[0] || !start.Gap || start.Clamped ||
+		start.StreamID != streamIDOf(t, consumers) || start.AckFloor != gone[0]-1 {
 		t.Fatalf("RestartAtFloor below the stream's first sequence = %+v, want it kept at %d with a gap", start, gone[0])
 	}
 
@@ -1197,7 +1205,9 @@ func TestAStartBelowTheStreamsFirstSequenceIsAGap(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("ensure seeded: %v", err)
 	}
-	if seeded != (SessionConsumerStart{Name: fixedName(t, "ses_seeded"), CreatedAt: consumerCreatedAt(t, consumers, "ses_seeded"), Created: true, StartSeq: gone[0], Gap: true, StreamID: streamIDOf(t, consumers)}) {
+	if seeded.Name != fixedName(t, "ses_seeded") || !seeded.CreatedAt.Equal(consumerCreatedAt(t, consumers, "ses_seeded")) ||
+		!seeded.Created || seeded.Updated || seeded.StartSeq != gone[0] || !seeded.Gap || seeded.Clamped ||
+		seeded.StreamID != streamIDOf(t, consumers) || seeded.AckFloor != gone[0]-1 {
 		t.Fatalf("Ensure seeded below the stream's first sequence = %+v, want created at %d with a gap", seeded, gone[0])
 	}
 	var held SessionConsumerStart
@@ -1250,9 +1260,12 @@ func TestRestartsAtOnceReportEachGap(t *testing.T) {
 	}
 	wg.Wait()
 	for i := range ids {
-		want := SessionConsumerStart{Name: fixedName(t, ids[i]), CreatedAt: consumerCreatedAt(t, consumers, ids[i]), StartSeq: seqs[i], Gap: i < gone, StreamID: streamID, AckFloor: seqs[i] - 1}
-		if errs[i] != nil || starts[i] != want {
-			t.Errorf("RestartAtFloor of %s = %+v, %v; want %+v", ids[i], starts[i], errs[i], want)
+		start := starts[i]
+		if errs[i] != nil || start.Name != fixedName(t, ids[i]) ||
+			!start.CreatedAt.Equal(consumerCreatedAt(t, consumers, ids[i])) ||
+			start.Created || start.Updated || start.StartSeq != seqs[i] || start.Gap != (i < gone) || start.Clamped ||
+			start.StreamID != streamID || start.AckFloor != seqs[i]-1 {
+			t.Errorf("RestartAtFloor of %s = %+v, %v; want its consumer kept at %d with gap %t, stream %s and ack floor %d", ids[i], start, errs[i], seqs[i], i < gone, streamID, seqs[i]-1)
 		}
 	}
 }
@@ -2529,8 +2542,10 @@ func TestListedConsumersAreKeptWhenARestartWouldChangeNothing(t *testing.T) {
 		start, ok, err = consumers.KeepListed(ctx, kept, []string{contracts.LegacyAgentSubject(kept)}, listed[kept])
 		return err
 	})
-	if want := (SessionConsumerStart{Name: fixedName(t, kept), CreatedAt: listed[kept].Created, StartSeq: written + 1, StreamID: streamIDOf(t, consumers), AckFloor: written}); err != nil || !ok || start != want {
-		t.Fatalf("KeepListed of an acked consumer = %+v, %t, %v; want %+v kept, its AckFloor StartSeq-1", start, ok, err, want)
+	if err != nil || !ok || start.Name != fixedName(t, kept) || !start.CreatedAt.Equal(listed[kept].Created) ||
+		start.Created || start.Updated || start.StartSeq != written+1 || start.Gap || start.Clamped ||
+		start.StreamID != streamIDOf(t, consumers) || start.AckFloor != written {
+		t.Fatalf("KeepListed of an acked consumer = %+v, %t, %v; want its consumer kept at %d with no gap and ack floor %d", start, ok, err, written+1, written)
 	}
 	if err := madeAgainOnceBack(ctx, func() (err error) {
 		_, ok, err = consumers.KeepListed(ctx, held, []string{contracts.LegacyAgentSubject(held)}, listed[held])

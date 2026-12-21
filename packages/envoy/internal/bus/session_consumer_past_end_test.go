@@ -301,8 +301,13 @@ func TestASessionConsumerIsNeverCreatedPastTheStreamsEnd(t *testing.T) {
 			}); err != nil {
 				t.Fatalf("Ensure: %v", err)
 			}
-			if want := (SessionConsumerStart{Name: fixedName(t, tc.session), CreatedAt: consumerCreatedAt(t, consumers, tc.session), Created: true, StartSeq: first, Clamped: true, StreamID: id, AckFloor: first - 1}); start != want {
-				t.Errorf("Ensure asked for a start of %d, past the stream's last sequence %d = %+v; want %+v, the consumer created at the stream's first sequence", asked, lastSeq, start, want)
+			if start.Name != fixedName(t, tc.session) || !start.CreatedAt.Equal(consumerCreatedAt(t, consumers, tc.session)) ||
+				!start.Created || start.Updated || start.StartSeq != first || start.Gap || !start.Clamped ||
+				start.StreamID != id || start.AckFloor != first-1 {
+				t.Errorf("Ensure asked for a start of %d, past the stream's last sequence %d = %+v; want the consumer created at the stream's first sequence %d, clamped with no gap, stream %s and ack floor %d", asked, lastSeq, start, first, id, first-1)
+			}
+			if start.LastSeq != lastSeq {
+				t.Errorf("Ensure captured the stream tail at %d, want %d, before the next publish", start.LastSeq, lastSeq)
 			}
 			requireConsumerStart(t, consumers, tc.session, first, "the stream's first sequence")
 			requireOneLine(t, logs, "WARN", clampedStartLine, tc.session, map[string]any{
@@ -458,8 +463,13 @@ func TestAConsumerAnEarlierBuildLeftPastTheEndIsRestartedAtTheStreamsFirstSequen
 	// the floor the server reports, lastSeq + 2^20 - 1.
 	restarted := func(t *testing.T, session string, lastSeq uint64, start SessionConsumerStart) {
 		t.Helper()
-		if want := (SessionConsumerStart{Name: fixedName(t, session), CreatedAt: consumerCreatedAt(t, consumers, session), Created: true, StartSeq: first, Clamped: true, StreamID: id, AckFloor: first - 1}); start != want {
-			t.Errorf("RestartAtFloor of a consumer created at %d, past the stream's last sequence %d = %+v; want %+v, the consumer created again at the stream's first sequence", lastSeq+pastTheEnd, lastSeq+2, start, want)
+		if start.Name != fixedName(t, session) || !start.CreatedAt.Equal(consumerCreatedAt(t, consumers, session)) ||
+			!start.Created || start.Updated || start.StartSeq != first || start.Gap || !start.Clamped ||
+			start.StreamID != id || start.AckFloor != first-1 {
+			t.Errorf("RestartAtFloor of a consumer created at %d, past the stream's last sequence %d = %+v; want the consumer created again at the stream's first sequence %d, clamped with no gap, stream %s and ack floor %d", lastSeq+pastTheEnd, lastSeq+2, start, first, id, first-1)
+		}
+		if start.LastSeq != lastSeq+2 {
+			t.Errorf("RestartAtFloor captured the stream tail at %d, want %d, after both messages below the old start and before the next publish", start.LastSeq, lastSeq+2)
 		}
 		requireConsumerStart(t, consumers, session, first, "the stream's first sequence, where the restart created it again")
 		requireOneLine(t, logs, "WARN", clampedStartLine, session, map[string]any{
