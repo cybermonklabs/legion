@@ -57,7 +57,7 @@ func heldOperator(name string) bool {
 	return name == "Operator(held)" || strings.HasPrefix(name, "OperatorHeldIn(")
 }
 
-// Each row this change gives the held operator, both barriers, the agent-input cut and the
+// Each held row of the held operator, both barriers, the agent-input cut and the
 // notification stream's stored-message get, is the held phase's alone: Operator(held) publishes
 // it, and neither the released nor the prepare phase, nor a phase outside the three, does.
 func TestOnlyTheHeldPhaseHoldsTheNewRows(t *testing.T) {
@@ -146,7 +146,7 @@ func TestTheBarrierDenyRefusesNoLaneAClientPublishesToday(t *testing.T) {
 }
 
 // heldStreams is every stream and bucket stream an entry of Operator(held) names, written here
-// from the plan rather than read from the code.
+// from the approved spec's text rather than read from the code.
 var heldStreams = []string{
 	"ENVOY_NOTIFICATIONS", "ENVOY_MAILBOXES", "ENVOY_HOLD_BARRIER", "ENVOY_MEASURE",
 	"KV_envoy_session_consumers", "KV_envoy_interests", "KV_envoy_roles", "KV_envoy_sessions",
@@ -154,8 +154,8 @@ var heldStreams = []string{
 	"KV_envoy_webhook_redelivery", "KV_envoy_role_leases",
 }
 
-// operatorHeldShared is the plan's list of the held entries that name no stream, which every store
-// account's operator user keeps.
+// operatorHeldShared is the approved spec's list of the held entries that name no stream, which
+// every store account's operator user keeps.
 var operatorHeldShared = []string{
 	"$JS.API.INFO",
 	"$JS.API.STREAM.LIST",

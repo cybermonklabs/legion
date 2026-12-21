@@ -11,8 +11,8 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// listenerProcesses are the three programs v31 calls the listener processes: the NATS listener,
-// the webhook listener and the listener beside Dispatch.
+// listenerProcesses are the three programs the approved spec calls the listener processes: the
+// NATS listener, the webhook listener and the listener beside Dispatch.
 var listenerProcesses = []string{IdentityListener, IdentityWebhookListener, IdentityDispatchListener}
 
 func TestEachReviewedFileDecodesStrictly(t *testing.T) {

@@ -11,14 +11,14 @@
 //
 // The password reaches a peer the configuration does not name only once authorization applies:
 // an implicit route, which a server dials at an address another route's INFO names, carries the
-// cluster authorization's user and password (nats-server 2.15.1 server/route.go:1092-1094), which
+// cluster authorization's user and password (nats-server 2.15.4 server/route.go:1102-1104), which
 // are empty before. A reload closes only the routes a server accepted that fail the credential
-// check, never one it opened itself, so a process that joined as a route during env or routes
-// keeps the routes the hub's servers opened to it, and once authorization applies it can name an
-// address, which they then dial with the password (route.go:702-713). Check reads two records of
-// that: each server's routes now, and each server's log since the reload that loaded
-// authorization, which names the peer of every route connection the server made; a process that
-// read the password and left is in the second alone.
+// check, never one it opened itself (reload.go:3148-3157), so a process that joined as a route
+// during env or routes keeps the routes the hub's servers opened to it, and once authorization
+// applies it can name an address, which they then dial with the password (route.go:706-717).
+// Check reads two records of that: each server's routes now, and each server's log since the
+// reload that loaded authorization, which names the peer of every route connection the server
+// made; a process that read the password and left is in the second alone.
 package routes
 
 import (
@@ -672,7 +672,7 @@ func checkRoutePort(ctx context.Context, r *Report, src Source, pod string) auth
 
 // routePortAuthRequired reads the first line the pod's route port sends as its INFO, and returns
 // its auth_required, which a server sets exactly when its cluster authorization has a user
-// (reload.go:423). Its error says what it could not read.
+// (reload.go:475 at v2.15.4). Its error says what it could not read.
 func routePortAuthRequired(ctx context.Context, src Source, pod string) (bool, error) {
 	line, _, err := src.RouteExchange(ctx, pod, nil)
 	if err != nil {

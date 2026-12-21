@@ -8,8 +8,8 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 )
 
-// defaultRenderGolden is the text main's Render wrote for defaultRenderInput, written once before
-// any grant of this change moved and never rewritten: no -update flag reaches it.
+// defaultRenderGolden is the text main's Render writes for defaultRenderInput, rendered from main's
+// code and never from this tree's: no -update flag reaches it.
 const defaultRenderGolden = "default-render-main.golden"
 
 // defaultRenderInput is a hub-shaped authorization with a callout whose users take every

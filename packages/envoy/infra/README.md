@@ -5458,7 +5458,7 @@ Every static user refuses the role-lease keys $KV.envoy_role_leases.dropped.rebu
 ```
 
 Without the flag it holds no user to the keys and its output names none of them; the writer hold's command never passes it.
-The role-lease service's first-lease gate (dispatch://INFRA-7055) runs it with the flag, and with `--auth-floor` at the commit of `main` that dispatch://INFRA-9351 records as the first to carry these denies.
+The role-lease service's first-lease gate runs it with the flag, and with `--auth-floor` at the first commit of `main` that carries these denies.
 It proves rendered rules and the floor only.
 So a hand-written user that admits a key is fixed by an explicit deny of each key it admits, which changes the deny digest and rolls the hub's pods, never by a narrower allow alone, which only reloads.
 
@@ -6968,9 +6968,11 @@ operator connects with that inbox prefix, which sits under the one reply root `_
   bucket; every stream's and consumer's delete; the snapshot and restore of every other protected
   stream; and last the publishes of the two stream barriers, `notifications.envoy.hold.barrier`
   and `notifications.envoy.mailbox.hold.barrier`, and of the agent-input cut,
-  `notifications.envoy.agentinput.cut`, and the stored-message get of `ENVOY_NOTIFICATIONS`,
+  `notifications.envoy.agentinput.cut`, the stored-message get of `ENVOY_NOTIFICATIONS`,
   `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS`, with which the hold reads the last message of a
-  family it moves. Every snapshot, and so every backup of a copied bucket (`envoy-infra buckets
+  family it moves, and the put of the role-lease bucket's key
+  `$KV.envoy_role_leases.accounts.moved`, which records that a step's stores sit in their new
+  accounts. Every snapshot, and so every backup of a copied bucket (`envoy-infra buckets
   backup`), is taken under a hold.
 
 Every phase's grant also takes the flow-control deny and the role-lease deny every grant
@@ -6991,7 +6993,15 @@ of the streams its account stores: every `held` entry that names one of those st
 going with the stream that captures it (the notification stream's barrier and the agent-input cut
 with `ENVOY_NOTIFICATIONS`, the mailbox barrier with `ENVOY_MAILBOXES`), and the entries that name
 no stream, `$JS.API.INFO`, `STREAM.LIST`, `STREAM.NAMES`, `CONSUMER.LIST.*`, `STREAM.DELETE.*` and
-`CONSUMER.DELETE.*.*`, which reach that account's own store alone.
+`CONSUMER.DELETE.*.*`, which reach that account's own store alone. Each also holds its side of each
+of the step's moves, so a store's move rows sit only with the two accounts of its move: in the
+account a move takes a store out of, the store's snapshot `$JS.API.STREAM.SNAPSHOT.<store>`, the
+acknowledgements of its chunks `$JS.SNAPSHOT.ACK.<store>.>` and its delete
+(`natsgrant.MoveSourceRows`); in the account the move brings it into, its restore
+`$JS.API.STREAM.RESTORE.<store>`, the chunks `$JS.SNAPSHOT.RESTORE.<store>.*` and its delete
+(`natsgrant.MoveDestinationRows`). With no step tag, a row that reads `held` also gives `service`,
+which then sits in the global account, that account's side of every carried step's moves out of it,
+less what `held` already names (`natsgrant.GlobalSourceMoveRows`).
 
 No phase names a `$SYS` subject or the retired hold bucket `KV_envoy_maintenance`. The one grant
 that names a `$SYS` subject is the hold census's, `natsgrant.HoldCensus()`: publish

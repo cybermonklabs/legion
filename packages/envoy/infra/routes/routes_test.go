@@ -241,9 +241,9 @@ func logLineOf(pid, level, text string) string {
 }
 
 // removedRoute is the line a server logs for each route URL a rollback removes, with the route
-// password in it (reload.go:543). It builds the URL from its parts, and over two lines, so that
-// no line of this source holds a URL carrying a user and a password, which the repository's own
-// scan of what it pushes reads as a credential.
+// password in it (reload.go:595 at v2.15.4). It builds the URL from its parts, and over two lines,
+// so that no line of this source holds a URL carrying a user and a password, which the
+// repository's own scan of what it pushes reads as a credential.
 func removedRoute(password string) string {
 	url := "nats://" + "route" + ":" + password
 	return logLine("INF", "Removed route "+url+"@envoy-nats-2.envoy-nats-headless:6222")
@@ -426,9 +426,9 @@ func TestCheckJudgesEachRouteAndLog(t *testing.T) {
 			h.logs["envoy-nats-1"] += createdAs("10.9.9.7:50000", "24") + "\n"
 		}, routes.Unknown, "envoy-nats-1", `1 route connection(s) with "10.9.9.7" since it loaded authorization that were still open when the log was read`},
 		// nats-server logs the hangup, then publishes the new options, then logs "Reloaded: cluster"
-		// (signal.go:58-82, reload.go:1561, :470), and a route the hub dials after the publication
-		// carries the new password (route.go:1064, :1092-1093): every connection after the hangup is
-		// judged, however long the reload took to log its marker.
+		// (signal.go:58-86, reload.go:2163, :522 at v2.15.4), and a route the hub dials after the
+		// publication carries the new password (route.go:1074, :1102-1104): every connection after
+		// the hangup is judged, however long the reload took to log its marker.
 		{"a route connection between the authorization reload's hangup and its marker", func(h *fakeHub) {
 			h.inAuthorizationReload("envoy-nats-2", created("10.9.9.6:6222"))
 			h.logs["envoy-nats-2"] += formed("10.9.9.6:6222", "9") + "\n"

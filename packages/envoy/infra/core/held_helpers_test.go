@@ -23,8 +23,8 @@ func explicitDaemonGrant() natsgrant.Permissions {
 	return grant
 }
 
-// wildcardGrant publishes every subject but the four every static user of a hub is refused, as
-// nats-hub.md's example-operator does.
+// wildcardGrant publishes every subject but the four every static user of a hub is refused: the
+// least a hub renders for a user that publishes > (nats-hub.md's example-operator denies more).
 func wildcardGrant() natsgrant.Permissions {
 	return natsgrant.Permissions{
 		Publish: []string{">"}, PublishDeny: core.RequiredDenySubjects(),

@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-// The messages of a nats-server (v2.15.1) log the check reads. A rule reads only a line in the
+// The messages of a nats-server (v2.15.4) log the check reads. A rule reads only a line in the
 // logger's form that the server wrote (serversLines), at one level, and matches its message: whole
 // for the start line, the hangup, "Reloaded: cluster routes" and "Reloaded: cluster"; whole or by
 // the prefix that comes before a digest for "Reloaded server configuration"; and by prefix for a
@@ -18,28 +18,28 @@ import (
 // URL, each in the server's own
 // lines, or a connection's lines with their prefix, alone. Never does a rule match the end of a
 // line or text anywhere in it: a connection's lines carry text its peer chose, a client's -ERR
-// whole at the end of "Client Error" (client.go:2268), so such a rule could be met or tripped by
+// whole at the end of "Client Error" (client.go:2306), so such a rule could be met or tripped by
 // any client.
 const (
-	// startMessage is the first line of a log: Start logs it before anything else (server.go:2295).
+	// startMessage is the first line of a log: Start logs it before anything else (server.go:3034).
 	startMessage = "Starting nats-server"
 	// hangupMessage is the line nats-server logs when it traps the hangup the chart's config
 	// reloader sends it to reload (signal.go:58, `Trapped %q signal`; the reloader signals SIGHUP
 	// unless told otherwise, nack v0.24.0 cmd/nats-server-config-reloader/main.go:67, and the chart
-	// tells it nothing). It logs it before Reload reads the configuration (signal.go:80-82), so
-	// before the reload publishes the new options (reload.go:1561), which a route the hub dials then
-	// uses at once (route.go:1064, :1092-1093), and before it logs "Reloaded: cluster" (reload.go:470).
+	// tells it nothing). It logs it before Reload reads the configuration (signal.go:80-86), so
+	// before the reload publishes the new options (reload.go:2163), which a route the hub dials then
+	// uses at once (route.go:1074, :1102-1104), and before it logs "Reloaded: cluster" (reload.go:522).
 	hangupMessage = `Trapped "hangup" signal`
 	// routesReloadedMessage is the line a reload logs when it changed the routes alone
-	// (reload.go:553): the routes stage's reload, before the one that loads authorization.
+	// (reload.go:605): the routes stage's reload, before the one that loads authorization.
 	routesReloadedMessage = "Reloaded: cluster routes"
 	// clusterReloadedMessage is the line a reload logs when it applies a change to the cluster
-	// block's options, the authorization among them (reload.go:470).
+	// block's options, the authorization among them (reload.go:522).
 	clusterReloadedMessage = "Reloaded: cluster"
 	// reloadedMessage is the line a reload logs when it has finished, followed by the new
-	// configuration's digest in parentheses when it has one (reload.go:2128-2132).
+	// configuration's digest in parentheses when it has one (reload.go:2860-2864).
 	reloadedMessage = "Reloaded server configuration"
-	// failedReloadMessage begins the line a reload that failed logs, at ERR (signal.go:83). Its
+	// failedReloadMessage begins the line a reload that failed logs, at ERR (signal.go:86). Its
 	// error can hold the route password whole: a password outside the minter's rule is printed in
 	// it ("integer … is out of the range", or "error parsing route url" with the URL).
 	failedReloadMessage = "Failed to reload server configuration: "
@@ -140,7 +140,7 @@ var routeClosed = regexp.MustCompile(`^\S+ - rid:(\d+) - Router connection close
 const remoteTag = " - Remote: "
 
 // credentialedURL finds a URL that carries a user and a password: a route URL the server printed
-// whole, as "Removed route %v" does on a rollback (reload.go:543). It is read in INF lines alone:
+// whole, as "Removed route %v" does on a rollback (reload.go:595). It is read in INF lines alone:
 // the auth callout's WRN lines carry its service's error text (auth_callout.go:460).
 var credentialedURL = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^\s/@:]*:[^\s/@]*@`)
 
@@ -276,15 +276,15 @@ func ownLines(r *Report, pod string, lines []logLine) {
 
 // authorizationWindow returns the server's lines the route connection rule judges, and whether the
 // log shows the reload that loaded authorization, by its first "Reloaded: cluster" line
-// (reload.go:470). The window opens at the hangup that began that reload (hangupMessage): the
-// reload publishes the new options between the two (reload.go:1561), at a time no line shows, and a
-// route the hub dials from then on carries the password (route.go:1064, :1092-1093), so every line
+// (reload.go:522). The window opens at the hangup that began that reload (hangupMessage): the
+// reload publishes the new options between the two (reload.go:2163), at a time no line shows, and a
+// route the hub dials from then on carries the password (route.go:1074, :1102-1104), so every line
 // from the hangup on is judged, however long the reload took to log its marker. That hangup is the
-// first one after the routes stage's reload, "Reloaded: cluster routes" (reload.go:553), which
+// first one after the routes stage's reload, "Reloaded: cluster routes" (reload.go:605), which
 // itself began with a hangup: a peer can write any of these lines (serversLines), and taking the
 // first of each moves the window no later than the real hangup, only earlier. With no hangup
 // between the routes stage's reload and the marker, as when authorization was loaded otherwise
-// (events.go:3219-3227 reloads on a system request with no hangup) or the routes stage's reload is
+// (events.go:3340-3348 reloads on a system request with no hangup) or the routes stage's reload is
 // not in the log, no line can be placed after the password came into use: Unknown, and no window.
 // With no marker among the server's lines, the window is empty: when auth says authorization is not
 // in force, since no connection then carried the password beyond the pods; and otherwise as well,
@@ -325,7 +325,7 @@ func authorizationWindow(r *Report, s server, lines []logLine, auth authState) (
 	}
 	if hangup < 0 {
 		r.add(pod, Unknown, "its log, in the lines its server wrote, holds no %q after the routes stage's %q and before %q: the reload that loaded "+
-			"authorization publishes the new options after its hangup and before that line, at a time no line shows (reload.go:1561), so no "+
+			"authorization publishes the new options after its hangup and before that line, at a time no line shows (reload.go:2163), so no "+
 			"route connection can be placed after the password came into use", "[INF] "+hangupMessage, "[INF] "+routesReloadedMessage,
 			"[INF] "+clusterReloadedMessage)
 		return nil, true

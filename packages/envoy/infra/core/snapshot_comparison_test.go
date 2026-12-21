@@ -19,7 +19,7 @@ import (
 // allowed every subject with all four denies passes. unknown-nkey-refused: an auth.conf entry whose
 // nkey no input names is refused by its index, and an entry with no nkey is not.
 // built-user-judged-at-head: a dispatchMachineId user whose deployed entry lacks the barrier deny is
-// not refused, since it is judged as this merge's head renders it, while a hand-written user with
+// not refused, since it is judged as this tree renders it, while a hand-written user with
 // the same deployed entry is. hand-written-judged-as-deployed: a hand-written user whose input holds
 // all four denies, and whose deployed entry leaves the hold barrier's out, is refused.
 // role-lease-key-reported: the passing user admits the three role-lease keys, and so does a second

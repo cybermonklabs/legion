@@ -1804,13 +1804,13 @@ reads with `--timestamps`.
   `Route connection created` line (`server/route.go:2104`) names the connection's peer. The rule's
   window opens at the `Trapped "hangup" signal` line that began the reload that loaded
   authorization: nats-server logs it when it traps the reloader's hangup, before it reads the new
-  configuration (`server/signal.go:58-82`), then publishes the new options
-  (`server/reload.go:1561`), from which moment a route the hub dials carries the password
-  (`server/route.go:1064`, `:1092-1093`), and only then logs `Reloaded: cluster`
-  (`server/reload.go:470`), at a delay nothing bounds; the chart's config reloader sends that
+  configuration (nats-server 2.15.4 `server/signal.go:58-86`), then publishes the new options
+  (`server/reload.go:2163`), from which moment a route the hub dials carries the password
+  (`server/route.go:1074`, `:1102-1104`), and only then logs `Reloaded: cluster`
+  (`server/reload.go:522`), at a delay nothing bounds; the chart's config reloader sends that
   hangup (nats-server-config-reloader 0.24.0 signals SIGHUP unless told otherwise, and the chart
   tells it nothing). That hangup is the first one after the routes stage's reload,
-  `Reloaded: cluster routes` (`server/reload.go:553`), which began with a hangup of its own; a
+  `Reloaded: cluster routes` (`server/reload.go:605`), which began with a hangup of its own; a
   peer can write any of these lines, and taking the first of each moves the window only earlier.
   So the check needs the `routes` stage applied on its own, between `env` and `authorization`:
   a hub taken from `env` straight to `authorization` has no `Reloaded: cluster routes` in its logs

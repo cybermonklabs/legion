@@ -132,7 +132,7 @@ func (stack snapshotStack) inputs() []snapshotInput {
 	return inputs
 }
 
-// grant is the grant this merge's head renders for in, which judgeSnapshotStack starts its server
+// grant is the grant this tree renders for in, which judgeSnapshotStack starts its server
 // with: its explicit permissions, else its kind's builder's (core.KindGrant); false for a kind with
 // no builder.
 func (in snapshotInput) grant() (core.Permissions, bool) {
@@ -148,8 +148,8 @@ func (in snapshotInput) grant() (core.Permissions, bool) {
 // the callout's service user among them, its listener or its session user. No entry may admit one
 // of the four subjects every static user is refused (core.AdmittedRequiredDenySubjects, whose whole
 // answer it judges). An entry is judged as deployed, but a builder-key user's, the listener's and
-// the session user's, which are judged as this merge's head renders them (snapshotInput.grant):
-// their deployed entries admit the barriers until a release carrying this merge is pinned. Each
+// the session user's, which are judged as this tree renders them (snapshotInput.grant): their
+// deployed entries admit the barriers until a release carrying the barrier deny is pinned. Each
 // deployed entry that admits a role-lease key (natsgrant.RoleLeaseKeys, by core.AdmittedSubjects'
 // rule) is reported, by stack, user index and key, and refused not.
 func compareSnapshotStack(index int, stack snapshotStack) (refusals, reports []string) {
@@ -193,9 +193,9 @@ func compareSnapshotStack(index int, stack snapshotStack) (refusals, reports []s
 // step's delivery exports name.
 const stepEdgeMachine = "example-edge"
 
-// The context source's crossing rows as a fixture, in the shape INFRA-7052's rows take: an epoch
-// consumer's info and reset under the envoyctx alias, both flow-control forms under their own
-// names, and one source subject.
+// The context source's crossing rows as a fixture, in the shape topology.ContextSourceCrossing's
+// rows take: an epoch consumer's info and reset under the envoyctx alias, both flow-control forms
+// under their own names, and one source subject.
 var (
 	contextInfoRow = natslayout.ContextService{
 		Subject:  "$JS.API.CONSUMER.INFO.KV_envoy_context_records.ctx-epoch-1",

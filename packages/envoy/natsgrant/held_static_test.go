@@ -34,7 +34,8 @@ func explicitDaemon() natsgrant.Permissions {
 }
 
 // wildcardAllow is a grant that publishes every subject but the four every static user of a hub
-// is refused, as nats-hub.md's example-operator does.
+// is refused: the least a hub renders for a user that publishes > (nats-hub.md's example-operator
+// denies more).
 func wildcardAllow() natsgrant.Permissions {
 	return natsgrant.Permissions{
 		Publish:       []string{">"},

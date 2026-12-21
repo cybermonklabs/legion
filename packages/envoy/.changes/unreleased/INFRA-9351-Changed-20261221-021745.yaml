@@ -4,7 +4,9 @@ body: |-
   `WebhookListenerHost`, `Edge`, `Dispatch` and `Host`, and the hub's `ListenerPermissions` and the
   sets built on it) denies the two stream barriers, `notifications.envoy.hold.barrier` and
   `notifications.envoy.mailbox.hold.barrier`, which the held operator alone publishes; the held
-  operator gains them, the agent-input cut and `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS`. Every
+  operator gains them, the agent-input cut, `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS`, the put
+  of `$KV.envoy_role_leases.accounts.moved`, and each move's snapshot, restore and delete rows in
+  the two accounts of that move, `service` with no step holding the global account's side. Every
   grant `natsgrant` builds denies each flow-control form of the context records and each role-lease
   key its publish allow overlaps, but the held operator's own held rows on a key; at this release no
   built grant's allow overlaps either. `gcp:NatsHub` and `gcp:ClusteredNatsHub` refuse a static user

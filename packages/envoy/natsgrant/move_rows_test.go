@@ -12,9 +12,9 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// movedStores are stores the layout's steps move, written here from the plan rather than read from
-// the declaration: the notification and mailbox streams, the barrier stream, a copied bucket, the
-// role-lease bucket, the context records' bucket and the CI events stream.
+// movedStores are stores the layout's steps move, written here from the approved spec's text
+// rather than read from the declaration: the notification and mailbox streams, the barrier stream,
+// a copied bucket, the role-lease bucket, the context records' bucket and the CI events stream.
 var movedStores = []string{
 	"ENVOY_NOTIFICATIONS", "ENVOY_MAILBOXES", "ENVOY_HOLD_BARRIER", "KV_envoy_interests",
 	"KV_envoy_role_leases", "KV_envoy_context_records", "ENVOY_CI_EVENTS",

@@ -11,8 +11,8 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// The three role-lease keys, as the spec writes them, and a barrier key of another bucket, which
-// is INFRA-7057's and no role-lease key.
+// The three role-lease keys, as the spec writes them, and the roles bucket's barrier key, a key of
+// another bucket that no role-lease deny names.
 const (
 	droppedRebuilt = "$KV.envoy_role_leases.dropped.rebuilt.>"
 	leaseBarrier   = "$KV.envoy_role_leases.hold.barrier"

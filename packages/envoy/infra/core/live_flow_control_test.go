@@ -448,7 +448,7 @@ const (
 // its connection told of no permissions violation, and its reply to the flow control crosses into
 // the account that holds the bucket through CLIENTS' import; its grant holds neither context-bucket
 // deny. With the flag on, KVWrite's first-form allow misses the watcher's second-form reply, which
-// this merge does not change.
+// no deny here changes.
 func TestAnotherBucketsWatcherKeepsItsFlowControl(t *testing.T) {
 	t.Parallel()
 	h := newRigHub(t, natslayout.StepFirstHold)

@@ -46,7 +46,7 @@ func reviewedKindOf(kind core.UserKind, githubWebhook bool) string {
 // stack (compareSnapshotStack) runs before any server starts, so a stack left unread or a static
 // user that admits a protected subject is reported as an error even where no server could start,
 // and each deployed one that admits a role-lease key is logged and refused not; then, whatever the
-// comparison found, for each stack, a server started with this merge's grants for its users and
+// comparison found, for each stack, a server started with this tree's grants for its users and
 // kinds, its own listener and session user, and the callout kinds it lists, refuses both barriers
 // to every identity but the held operator, which stores them, and each identity's first reviewed
 // request is still answered.
@@ -84,7 +84,7 @@ func TestTheBarrierDenyHoldsOnASnapshot(t *testing.T) {
 	}
 }
 
-// snapshotIdentity is one static user a stack's server renders with this merge's grant, its seed,
+// snapshotIdentity is one static user a stack's server renders with this tree's grant, its seed,
 // and the reviewed kind whose operations it runs.
 type snapshotIdentity struct {
 	name, seed, reviewedKind string

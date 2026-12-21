@@ -239,8 +239,8 @@ func storeSides(t *testing.T, l natslayout.Layout, streams ...string) (map[strin
 	return byStream, added
 }
 
-// Decision d-booking on a real server: at each step, neither the role account's direct get of a
-// checkpoint key of fan-out's state nor the delete of a stored notification from the fan-out or
+// No booking import answers on a real server: at each step, neither the role account's direct get
+// of a checkpoint key of fan-out's state nor the delete of a stored notification from the fan-out or
 // the role account gets an answer, under the readiness-probe fixture grant that allows the whole
 // API, and the stored message stays; beside them the store-side connection's own get of the
 // checkpoint answers and the fan-out and role accounts' deletes of a mailbox message each succeed.
