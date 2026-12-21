@@ -403,8 +403,6 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 
 ## [lib/process-tree.sh](docs/lib/process-tree.md)
 
-## [lib/upgrade-row-case.sh and lib/upgrade-row-case.ts](docs/lib/upgrade-row-case.md)
-
 ## [lib/two-builds.sh](docs/lib/two-builds.md)
 
 ## [lib/hnsw-freeze.sh](docs/lib/hnsw-freeze.md)
