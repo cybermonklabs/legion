@@ -9,16 +9,19 @@ the role's highest-entry run, another task's, is an Accepting step on that task'
 right after the left-phase adjudication and before the lingering tree's refusal. Before the guard only the architect's
 role was refused.
 
-- `PlantA.step`: the role-only rule. `PlantA.report` is the copy's `report` with no `writesAcceptance` check.
-- `PlantB.step`: the guard read at the reporting task's own place. `PlantB.report` checks `(stepAt t place)`
-  (`writesAcceptanceAt`), not the resolved row. It misses a report that resolves through `roleEntryRun` to another
-  task's acceptance.
-- `PlantC.step`: the guard read at the reported phase alone. `PlantC.report` checks `reportedPhase s r stands ==
-  Accepting`, the phase the report reads, which on the fallback through the role's highest-entry run is that run's
-  recorded phase. It misses a report whose run records another phase while its row is an acceptance's (Go's rule 10a,
-  c96461d8, reads the resolved row's task and place).
-- Each plant copies `report` and `step`, the one function that calls it, word for word but for its guard. Every other
-  definition is the copy's.
+- `reportWith guard`: the copy's `report` (Step.lean) word for word, but for its rule-10a site, which reads
+  `guard s t place row reported`: the state, the reporting task, its own place (`rolePlace`), the row the report
+  resolved, and the phase it reads. The copy's guard (`realGuard`, `writesAcceptance s t row`) reads the state, the
+  task and the resolved row, plant B's reads the task and its place, and plant C's the reported phase, so the guard
+  carries all five. `stepWith guard` answers a report with `reportWith guard` and every other event with the copy's
+  `step`. `copy_is_real_guard`: `reportWith realGuard` is the copy's `report`, and `stepWith realGuard` its `step`, so
+  each plant differs from the copy at rule 10a alone.
+- `PlantA.step`: the role-only rule. Its guard is `false`: no `writesAcceptance` check.
+- `PlantB.step`: the guard read at the reporting task's own place, `(stepAt t place)`, not the resolved row. It misses
+  a report that resolves through `roleEntryRun` to another task's acceptance.
+- `PlantC.step`: the guard read at the reported phase alone, `reported == Accepting`, which on the fallback through the
+  role's highest-entry run is that run's recorded phase. It misses a report whose run records another phase while its
+  row is an acceptance's (Go's rule 10a, c96461d8, reads the resolved row's task and place).
 - `KeepsAcceptanceRows`: the rule. After the step, each row at an Accepting place of its task's line has the input's
   completion. A report never completes an acceptance's row.
 - `wa`: a non-owner Accepting step (role "acceptance") after the implementer. Task `a` stands at it with a run of that
@@ -43,591 +46,56 @@ role was refused.
 
 namespace Workflow.Faults.AcceptanceReport
 
-/-! ## Plant A: the role-only rule -/
+/-! ## The copy's report over a rule-10a guard, and the plants -/
 
-namespace PlantA
+/-- Run the same report dispatcher, including the late and standing member branches, with
+only the acceptance guard replaced. The exact equivalence below checks this dispatcher
+against the ordinary report. -/
+def reportWith (guard : State → Task → Int64 → Row → Phase → Bool) (s : State) («at» : Core.Time) (r : Report) :
+    State × List Effect :=
+  let m := reportMember s r
+  if m.2 == 0 then (reportOn { s, effects := [], «at» } r guard).out
+  else if !memberStanding (s.tasks.getD m.1 default) m.2 then lateMember { s, effects := [], «at» } r m.1 guard
+  else
+    let t := s.tasks.getD m.1 default
+    let view : State := { s with tasks := putTask s.tasks m.1 (memberView t m.2) }
+    (afterMemberReport (reportOn { s := view, effects := [], «at», group := some { place := m.2 } } r guard)
+      m.1 t.«at» s.agentWaiters).out
 
-/-- The copy's `report` with no `writesAcceptance` check: only the architect's role is refused as a sign-off. -/
-def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect := Id.run do
-  let mut st : Stepping := { s, effects := [], «at» }
-  if r.returnTo < 0 then
-    return refuse st 400 "INVALID_RETURN_TO" (invalidReturnToWords r.returnTo)
-  if r.serving == 0 then
-    let (ti, found) := taskIndex s.tasks r.task
-    if found then
-      return servesNoRun st (s.tasks.getD ti default) r
-  else if r.serving != s.generation || r.generation != s.generation then
-    let mut reported := r.serving
-    if reported == s.generation then
-      reported := r.generation
-    return refuseSpent st r "HANDOFF_STALE_GENERATION" (staleGenerationWords s.issue s.generation reported)
-  if r.role == Architect then
-    return refuseSpent st r "ACCEPTANCE_IS_SIGN_OFF" (signOffWords s.issue)
-  let (ti, found) := taskIndex s.tasks (scopeTask s r)
-  if !found then
-    return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (noStepOfPlanWords r.role s.issue)
-  let t := s.tasks.getD ti default
-  if t.state == TaskPassed then
-    return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (passedWords t.id s.issue)
-  let stands := standing t
-  let place := rolePlace t r.role
-  let mut row := rowAt s.rows t.id place r.role
-  let (entry, ran) := entryRun s.runs t.id place r.role
-  let (entry, ran) := if place == 0 then roleEntryRun s.runs r.role else (entry, ran)
-  if place == 0 && ran then
-    row := rowAt s.rows entry.task entry.place r.role
-  let mut worker := entry.claim
-  let (_, ok) := stepAt t place
-  if ok && !ran then
-    worker := claimOf s t place
-  if t.id != "" && worker != "" && r.claim != "" && r.claim != worker then
-    return refuse st 409 "HANDOFF_NOT_THE_STEPS_WORKER" (notTheStepsWorkerWords r.claim r.role s.issue worker)
-  -- LEGION 2026-12-19 04:37:14Z (#10082 design row 3): a report read against a run whose entry is below a start the
-  -- core owes the task at that place and role is of a superseded run (the owed start's run the record does not hold,
-  -- its role or model gone): refused, unspent, as main, whose stop ends that run, never takes it.
-  let superseding := supersedingEntry s.owed t.id place r.role entry.entry
-  if superseding > entry.entry then
-    return refuse st 409 "HANDOFF_RUN_SUPERSEDED" (runSupersededWords s.issue r.role stands entry.entry superseding)
-  if r.entry != 0 && entry.entry != 0 && r.entry != entry.entry then
-    if !runsAt s stands r.role then
-      return refuse st 409 "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
-    else if r.entry > entry.entry then
-      return refuse st 409 "HANDOFF_STALE_ENTRY" (unraisedEntryWords s.issue r.role stands entry.entry r.entry)
-    let (word, _) := handoffOf stands
-    let clause := behindClause (word != "") r.commit s.pullRequest.head entry.movedBack
-    if clause != "" then
-      let (step, _) := stepAt t entry.place
-      let owed : Owe := { (default : Owe) with
-        claim := r.claim, role := entry.role, task := entry.task, place := entry.place, phase := step.phase,
-        entry := entry.entry, movedBack := entry.movedBack }
-      if runsFreeAt s.tasks entry.task entry.place then
-        if owes s.owed r.claim entry then
-          st := (emit st { (default : Effect) with kind := EffectOweEntry, owe := { owed with resent := true } }).2
-        else
-          st := owe st EffectOweEntry owed
-      return refuse st 409 "HANDOFF_STALE_ENTRY" (staleEntryWords s.issue r.role stands entry.entry r.entry clause)
-  let reported := reportedPhase s r stands
-  -- Rule 9a: phase alone would also read as current a report of another place of `t` whose phase is `t`'s, or one
-  -- another task running `r.role` makes current, so past this rule a report of `t`'s phase is of `t`'s active place and
-  -- of `t`'s own current run there.
-  if reported == stands && !reportPlaced s t place r then
-    return refuse st 409 "HANDOFF_NOT_CURRENT_STEP" (notCurrentStepWords r.role t.id s.issue t.«at» stands)
-  let current := reported == stands
-  if !current && !leftItsPhase s t row entry r then
-    return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
-  if s.lingers then
-    return refuseSpent st r "TREE_LINGERING" (lingeringWords s.tree r.role reported s.issue)
-  if r.returnTo > 0 then
-    let mut site := stepOfRole t r.role
-    if current then
-      site := t.«at»
-    let words := returnRefusal s.issue t site reported r.returnTo
-    if words != "" then
-      return refuseSpent st r "RETURN_REFUSED" words
-  let (words, fenced) := mergedForwardRefusal s t r reported current
-  if fenced then
-    return refuseSpent st r "HANDOFF_HEAD_MERGED_FORWARD" words
-  let lateReview := current && lateReviewReport s t row entry r
-  let (kept, code, words) := attestationOf s t row entry r current lateReview
-  if code != "" then
-    return refuse st 409 code words
-  let (word, writer) := handoffOf reported
-  let mut word := word
-  let takes := word != "" && writer == r.role
-  if takes && r.body == "" then
-    return refuse st 400 "HANDOFF_REPORT_REQUIRED" (reportRequiredWords r.role reported s.issue word)
-  if !takes && r.body != "" then
-    return refuse st 400 "HANDOFF_REPORT_UNEXPECTED" (reportUnexpectedWords r.role reported s.issue)
-  let endsRetro := current && stands == Retro
-  if endsRetro && r.rating == 0 && r.mustRate then
-    return refuse st 400 "PLAN_RATING_REQUIRED" (ratingRequiredWords (completionOfWords reported s.issue))
-  if !endsRetro && r.rating != 0 then
-    return refuse st 400 "PLAN_RATING_UNEXPECTED" (ratingUnexpectedWords (completionOfWords reported s.issue))
+/-- The copy's `step` with its report read by `reportWith guard`; every other event is the copy's. -/
+def stepWith (guard : State → Task → Int64 → Row → Phase → Bool) (s : State) (e : Event) : State × List Effect :=
+  if e.kind == EventReport then reportWith guard s e.«at» e.report else Workflow.step s e
 
-  let before := reviewRound s t row «at»
-  row := { row with reviews := reviewHistory s t row r.role }
-  st := spend st r
-  row := { row with claim := r.claim, commit := r.commit, verdict := r.verdict, summary := r.summary }
-  row := { row with record := r.record, version := r.version, report := r.body, session := r.session }
-  row := { row with completed := «at», failedTasks := r.failedTasks }
-  if endsRetro then
-    row := { row with rating := r.rating, reason := r.reason }
-  let deferred := current && technicalReadOwed s t row
-  if deferred then
-    row := { row with decision.deferred := deferredStuck s.pullRequest row }
-  st := { st with s.rows := putRow st.s.rows row }
-  st := { st with s.movedAt := «at» }
-  st := closeOwed st (fun o => o.task == entry.task && o.place == entry.place && o.role == r.role &&
-    o.entry == entry.entry) Core.Advanced
-  if current && s.attests then
-    st := keepAttestations st ti r kept
-  if !current then
-    if r.role == Merger && stands == Verifying && s.mergerOwed then
-      st := { st with s.mergerOwed := false }
-      st := mergerCompleted st r entry
-    if row.record != "" then
-      st := (emit st { (default : Effect) with
-        kind := EffectReportStep
-        step := { (default : StepRecord) with
-          task := entry.task, place := entry.place, role := r.role, claim := row.claim, entry := entry.entry,
-          record := row.record } }).2
-    return settleStep st
-  if !takes then
-    word := ""
-  let carried : Handoff := { word, version := row.version, role := row.role, session := row.session,
-                             head := row.commit, verdict := row.verdict, summary := row.summary, body := row.report }
-  if lateReview then
-    let (run, _) := reportedRun s r
-    st := tellLateReview st ti run.entry carried row
-    if row.record != "" then
-      st := (emit st { (default : Effect) with
-        kind := EffectReportStep
-        step := { (default : StepRecord) with
-          task := entry.task, place := entry.place, role := r.role,
-          claim := row.claim, entry := entry.entry, record := row.record } }).2
-    return settleStep st
-  let (ended, worked) := endingOf s t stands row entry
-  let pr := s.pullRequest
-  if stands == Planning || stands == Retro then
-    st := moveOn st ti carried ended worked
-  else if stands == Implementing then
-    if r.gitHubUnread && pr.state == PullRequestOpen && pr.head != r.commit then
-      st := tellPullRequestAtAnotherHead st t r.commit pr
-    else if appliesImplementation pr then
-      st := moveOn st ti carried ended worked
-  else if stands == Testing || stands == StepPhase then
-    if stands == StepPhase then
-      st := { st with s.rows := putRow st.s.rows (reviewedHead s row entry r) }
-    if r.verdict == VerdictPass then
-      st := moveOn st ti carried ended worked
-    else if r.verdict == VerdictFail then
-      st := returnWork st ti r.returnTo carried "" ended worked
-  else if stands == Reviewing then
-    st := settleRound st ti row before «at» carried ended worked
-  if stands == Retro && r.rating != 0 then
-    st := (emit st { (default : Effect) with
-      kind := EffectRateRetro
-      step := { (default : StepRecord) with
-        task := t.id, place := t.«at», role := worked.role, claim := row.claim, entry := entry.entry, rating := r.rating,
-        reason := r.reason } }).2
-  if deferred then
-    st := (emit st { (default : Effect) with kind := EffectReadMergeState, read := { repo := pr.repo, number := pr.number } }).2
-  return settleStep st
-where
-  settleStep (st : Stepping) : State × List Effect :=
-    let st := settleAttestations st
-    (st.s, st.effects)
+/-- The copy's rule-10a guard: the row the report resolved, its task's and its place, is an Accepting step on that
+task's line (`writesAcceptance`). It reads the state, the reporting task and the resolved row. -/
+def realGuard (s : State) (t : Task) (_place : Int64) (row : Row) (_reported : Phase) : Bool :=
+  writesAcceptance s t row
 
-/-- **Plant A**: the copy's `step` over the report above. -/
-def step (s : State) (e : Event) : State × List Effect :=
-  if e.kind == EventReport then report s e.«at» e.report
-  else if e.kind == EventDelivered then
-    let st := closeOwed { s, effects := [], «at» := 0 } (fun o => o.effect == e.effect) Core.Delivered
-    (st.s, st.effects)
-  else if e.kind == EventPullRequest then pullRequestEvent s e.«at» e.pullRequest
-  else if e.kind == EventAgentAvailable then agentAvailable s e.«at» e.agentGeneration none
-  else if e.kind == EventAwaitAgent then awaitAgent s e.«at» e.agentStart
-  else if e.kind == EventSettle then settle s e.«at»
-  else if e.kind == EventSettleStart then settleStart s e.«at» e.starting
-  else if e.kind == EventWorkPoint && e.point.kind == "start" then agentAvailable s e.«at» s.generation (some e.point)
-  else if e.kind == EventSignOff then signOff s e.«at» e.signOffTask
-  else (s, [])
+/-- **Plant A**, the role-only rule: no rule-10a check. -/
+def PlantA.step : State → Event → State × List Effect :=
+  stepWith fun _ _ _ _ _ => false
 
-end PlantA
+/-- **Plant B**: the guard read at the reporting task's own place, `(stepAt t place)`, not at the resolved row. -/
+def PlantB.step : State → Event → State × List Effect :=
+  stepWith fun _ t place _ _ =>
+    let (step, ok) := stepAt t place
+    ok && step.phase == Accepting
 
-/-! ## Plant B: the guard read at the reporting task's own place -/
+/-- **Plant C**: the guard read at the reported phase alone (`reportedPhase s r stands`). -/
+def PlantC.step : State → Event → State × List Effect :=
+  stepWith fun _ _ _ _ reported => reported == Accepting
 
-namespace PlantB
-
-/-- Plant B's guard: the copy's `writesAcceptance` read at the reporting task `t`'s own place `place` (`rolePlace`),
-not at the row the report resolved. -/
-def writesAcceptanceAt (t : Task) (place : Int64) : Bool :=
-  let (step, ok) := stepAt t place
-  ok && step.phase == Accepting
-
-/-- The copy's `report` with its guard read at `(stepAt t place)` (`writesAcceptanceAt`). -/
-def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect := Id.run do
-  let mut st : Stepping := { s, effects := [], «at» }
-  if r.returnTo < 0 then
-    return refuse st 400 "INVALID_RETURN_TO" (invalidReturnToWords r.returnTo)
-  if r.serving == 0 then
-    let (ti, found) := taskIndex s.tasks r.task
-    if found then
-      return servesNoRun st (s.tasks.getD ti default) r
-  else if r.serving != s.generation || r.generation != s.generation then
-    let mut reported := r.serving
-    if reported == s.generation then
-      reported := r.generation
-    return refuseSpent st r "HANDOFF_STALE_GENERATION" (staleGenerationWords s.issue s.generation reported)
-  if r.role == Architect then
-    return refuseSpent st r "ACCEPTANCE_IS_SIGN_OFF" (signOffWords s.issue)
-  let (ti, found) := taskIndex s.tasks (scopeTask s r)
-  if !found then
-    return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (noStepOfPlanWords r.role s.issue)
-  let t := s.tasks.getD ti default
-  if t.state == TaskPassed then
-    return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (passedWords t.id s.issue)
-  let stands := standing t
-  let place := rolePlace t r.role
-  let mut row := rowAt s.rows t.id place r.role
-  let (entry, ran) := entryRun s.runs t.id place r.role
-  let (entry, ran) := if place == 0 then roleEntryRun s.runs r.role else (entry, ran)
-  if place == 0 && ran then
-    row := rowAt s.rows entry.task entry.place r.role
-  let mut worker := entry.claim
-  let (_, ok) := stepAt t place
-  if ok && !ran then
-    worker := claimOf s t place
-  if t.id != "" && worker != "" && r.claim != "" && r.claim != worker then
-    return refuse st 409 "HANDOFF_NOT_THE_STEPS_WORKER" (notTheStepsWorkerWords r.claim r.role s.issue worker)
-  -- LEGION 2026-12-19 04:37:14Z (#10082 design row 3): a report read against a run whose entry is below a start the
-  -- core owes the task at that place and role is of a superseded run (the owed start's run the record does not hold,
-  -- its role or model gone): refused, unspent, as main, whose stop ends that run, never takes it.
-  let superseding := supersedingEntry s.owed t.id place r.role entry.entry
-  if superseding > entry.entry then
-    return refuse st 409 "HANDOFF_RUN_SUPERSEDED" (runSupersededWords s.issue r.role stands entry.entry superseding)
-  if r.entry != 0 && entry.entry != 0 && r.entry != entry.entry then
-    if !runsAt s stands r.role then
-      return refuse st 409 "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
-    else if r.entry > entry.entry then
-      return refuse st 409 "HANDOFF_STALE_ENTRY" (unraisedEntryWords s.issue r.role stands entry.entry r.entry)
-    let (word, _) := handoffOf stands
-    let clause := behindClause (word != "") r.commit s.pullRequest.head entry.movedBack
-    if clause != "" then
-      let (step, _) := stepAt t entry.place
-      let owed : Owe := { (default : Owe) with
-        claim := r.claim, role := entry.role, task := entry.task, place := entry.place, phase := step.phase,
-        entry := entry.entry, movedBack := entry.movedBack }
-      if runsFreeAt s.tasks entry.task entry.place then
-        if owes s.owed r.claim entry then
-          st := (emit st { (default : Effect) with kind := EffectOweEntry, owe := { owed with resent := true } }).2
-        else
-          st := owe st EffectOweEntry owed
-      return refuse st 409 "HANDOFF_STALE_ENTRY" (staleEntryWords s.issue r.role stands entry.entry r.entry clause)
-  let reported := reportedPhase s r stands
-  -- Rule 9a: phase alone would also read as current a report of another place of `t` whose phase is `t`'s, or one
-  -- another task running `r.role` makes current, so past this rule a report of `t`'s phase is of `t`'s active place and
-  -- of `t`'s own current run there.
-  if reported == stands && !reportPlaced s t place r then
-    return refuse st 409 "HANDOFF_NOT_CURRENT_STEP" (notCurrentStepWords r.role t.id s.issue t.«at» stands)
-  let current := reported == stands
-  if !current && !leftItsPhase s t row entry r then
-    return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
-  if writesAcceptanceAt t place then
-    return refuseSpent st r "ACCEPTANCE_IS_SIGN_OFF" (signOffWords s.issue)
-  if s.lingers then
-    return refuseSpent st r "TREE_LINGERING" (lingeringWords s.tree r.role reported s.issue)
-  if r.returnTo > 0 then
-    let mut site := stepOfRole t r.role
-    if current then
-      site := t.«at»
-    let words := returnRefusal s.issue t site reported r.returnTo
-    if words != "" then
-      return refuseSpent st r "RETURN_REFUSED" words
-  let (words, fenced) := mergedForwardRefusal s t r reported current
-  if fenced then
-    return refuseSpent st r "HANDOFF_HEAD_MERGED_FORWARD" words
-  let lateReview := current && lateReviewReport s t row entry r
-  let (kept, code, words) := attestationOf s t row entry r current lateReview
-  if code != "" then
-    return refuse st 409 code words
-  let (word, writer) := handoffOf reported
-  let mut word := word
-  let takes := word != "" && writer == r.role
-  if takes && r.body == "" then
-    return refuse st 400 "HANDOFF_REPORT_REQUIRED" (reportRequiredWords r.role reported s.issue word)
-  if !takes && r.body != "" then
-    return refuse st 400 "HANDOFF_REPORT_UNEXPECTED" (reportUnexpectedWords r.role reported s.issue)
-  let endsRetro := current && stands == Retro
-  if endsRetro && r.rating == 0 && r.mustRate then
-    return refuse st 400 "PLAN_RATING_REQUIRED" (ratingRequiredWords (completionOfWords reported s.issue))
-  if !endsRetro && r.rating != 0 then
-    return refuse st 400 "PLAN_RATING_UNEXPECTED" (ratingUnexpectedWords (completionOfWords reported s.issue))
-
-  let before := reviewRound s t row «at»
-  row := { row with reviews := reviewHistory s t row r.role }
-  st := spend st r
-  row := { row with claim := r.claim, commit := r.commit, verdict := r.verdict, summary := r.summary }
-  row := { row with record := r.record, version := r.version, report := r.body, session := r.session }
-  row := { row with completed := «at», failedTasks := r.failedTasks }
-  if endsRetro then
-    row := { row with rating := r.rating, reason := r.reason }
-  let deferred := current && technicalReadOwed s t row
-  if deferred then
-    row := { row with decision.deferred := deferredStuck s.pullRequest row }
-  st := { st with s.rows := putRow st.s.rows row }
-  st := { st with s.movedAt := «at» }
-  st := closeOwed st (fun o => o.task == entry.task && o.place == entry.place && o.role == r.role &&
-    o.entry == entry.entry) Core.Advanced
-  if current && s.attests then
-    st := keepAttestations st ti r kept
-  if !current then
-    if r.role == Merger && stands == Verifying && s.mergerOwed then
-      st := { st with s.mergerOwed := false }
-      st := mergerCompleted st r entry
-    if row.record != "" then
-      st := (emit st { (default : Effect) with
-        kind := EffectReportStep
-        step := { (default : StepRecord) with
-          task := entry.task, place := entry.place, role := r.role, claim := row.claim, entry := entry.entry,
-          record := row.record } }).2
-    return settleStep st
-  if !takes then
-    word := ""
-  let carried : Handoff := { word, version := row.version, role := row.role, session := row.session,
-                             head := row.commit, verdict := row.verdict, summary := row.summary, body := row.report }
-  if lateReview then
-    let (run, _) := reportedRun s r
-    st := tellLateReview st ti run.entry carried row
-    if row.record != "" then
-      st := (emit st { (default : Effect) with
-        kind := EffectReportStep
-        step := { (default : StepRecord) with
-          task := entry.task, place := entry.place, role := r.role,
-          claim := row.claim, entry := entry.entry, record := row.record } }).2
-    return settleStep st
-  let (ended, worked) := endingOf s t stands row entry
-  let pr := s.pullRequest
-  if stands == Planning || stands == Retro then
-    st := moveOn st ti carried ended worked
-  else if stands == Implementing then
-    if r.gitHubUnread && pr.state == PullRequestOpen && pr.head != r.commit then
-      st := tellPullRequestAtAnotherHead st t r.commit pr
-    else if appliesImplementation pr then
-      st := moveOn st ti carried ended worked
-  else if stands == Testing || stands == StepPhase then
-    if stands == StepPhase then
-      st := { st with s.rows := putRow st.s.rows (reviewedHead s row entry r) }
-    if r.verdict == VerdictPass then
-      st := moveOn st ti carried ended worked
-    else if r.verdict == VerdictFail then
-      st := returnWork st ti r.returnTo carried "" ended worked
-  else if stands == Reviewing then
-    st := settleRound st ti row before «at» carried ended worked
-  if stands == Retro && r.rating != 0 then
-    st := (emit st { (default : Effect) with
-      kind := EffectRateRetro
-      step := { (default : StepRecord) with
-        task := t.id, place := t.«at», role := worked.role, claim := row.claim, entry := entry.entry, rating := r.rating,
-        reason := r.reason } }).2
-  if deferred then
-    st := (emit st { (default : Effect) with kind := EffectReadMergeState, read := { repo := pr.repo, number := pr.number } }).2
-  return settleStep st
-where
-  settleStep (st : Stepping) : State × List Effect :=
-    let st := settleAttestations st
-    (st.s, st.effects)
-
-/-- **Plant B**: the copy's `step` over the report above. -/
-def step (s : State) (e : Event) : State × List Effect :=
-  if e.kind == EventReport then report s e.«at» e.report
-  else if e.kind == EventDelivered then
-    let st := closeOwed { s, effects := [], «at» := 0 } (fun o => o.effect == e.effect) Core.Delivered
-    (st.s, st.effects)
-  else if e.kind == EventPullRequest then pullRequestEvent s e.«at» e.pullRequest
-  else if e.kind == EventAgentAvailable then agentAvailable s e.«at» e.agentGeneration none
-  else if e.kind == EventAwaitAgent then awaitAgent s e.«at» e.agentStart
-  else if e.kind == EventSettle then settle s e.«at»
-  else if e.kind == EventSettleStart then settleStart s e.«at» e.starting
-  else if e.kind == EventWorkPoint && e.point.kind == "start" then agentAvailable s e.«at» s.generation (some e.point)
-  else if e.kind == EventSignOff then signOff s e.«at» e.signOffTask
-  else (s, [])
-
-end PlantB
-
-/-! ## Plant C: the guard read at the reported phase alone -/
-
-namespace PlantC
-
-/-- The copy's `report` with its guard read at the reported phase (`reportedPhase s r stands == Accepting`). -/
-def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect := Id.run do
-  let mut st : Stepping := { s, effects := [], «at» }
-  if r.returnTo < 0 then
-    return refuse st 400 "INVALID_RETURN_TO" (invalidReturnToWords r.returnTo)
-  if r.serving == 0 then
-    let (ti, found) := taskIndex s.tasks r.task
-    if found then
-      return servesNoRun st (s.tasks.getD ti default) r
-  else if r.serving != s.generation || r.generation != s.generation then
-    let mut reported := r.serving
-    if reported == s.generation then
-      reported := r.generation
-    return refuseSpent st r "HANDOFF_STALE_GENERATION" (staleGenerationWords s.issue s.generation reported)
-  if r.role == Architect then
-    return refuseSpent st r "ACCEPTANCE_IS_SIGN_OFF" (signOffWords s.issue)
-  let (ti, found) := taskIndex s.tasks (scopeTask s r)
-  if !found then
-    return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (noStepOfPlanWords r.role s.issue)
-  let t := s.tasks.getD ti default
-  if t.state == TaskPassed then
-    return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (passedWords t.id s.issue)
-  let stands := standing t
-  let place := rolePlace t r.role
-  let mut row := rowAt s.rows t.id place r.role
-  let (entry, ran) := entryRun s.runs t.id place r.role
-  let (entry, ran) := if place == 0 then roleEntryRun s.runs r.role else (entry, ran)
-  if place == 0 && ran then
-    row := rowAt s.rows entry.task entry.place r.role
-  let mut worker := entry.claim
-  let (_, ok) := stepAt t place
-  if ok && !ran then
-    worker := claimOf s t place
-  if t.id != "" && worker != "" && r.claim != "" && r.claim != worker then
-    return refuse st 409 "HANDOFF_NOT_THE_STEPS_WORKER" (notTheStepsWorkerWords r.claim r.role s.issue worker)
-  -- LEGION 2026-12-19 04:37:14Z (#10082 design row 3): a report read against a run whose entry is below a start the
-  -- core owes the task at that place and role is of a superseded run (the owed start's run the record does not hold,
-  -- its role or model gone): refused, unspent, as main, whose stop ends that run, never takes it.
-  let superseding := supersedingEntry s.owed t.id place r.role entry.entry
-  if superseding > entry.entry then
-    return refuse st 409 "HANDOFF_RUN_SUPERSEDED" (runSupersededWords s.issue r.role stands entry.entry superseding)
-  if r.entry != 0 && entry.entry != 0 && r.entry != entry.entry then
-    if !runsAt s stands r.role then
-      return refuse st 409 "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
-    else if r.entry > entry.entry then
-      return refuse st 409 "HANDOFF_STALE_ENTRY" (unraisedEntryWords s.issue r.role stands entry.entry r.entry)
-    let (word, _) := handoffOf stands
-    let clause := behindClause (word != "") r.commit s.pullRequest.head entry.movedBack
-    if clause != "" then
-      let (step, _) := stepAt t entry.place
-      let owed : Owe := { (default : Owe) with
-        claim := r.claim, role := entry.role, task := entry.task, place := entry.place, phase := step.phase,
-        entry := entry.entry, movedBack := entry.movedBack }
-      if runsFreeAt s.tasks entry.task entry.place then
-        if owes s.owed r.claim entry then
-          st := (emit st { (default : Effect) with kind := EffectOweEntry, owe := { owed with resent := true } }).2
-        else
-          st := owe st EffectOweEntry owed
-      return refuse st 409 "HANDOFF_STALE_ENTRY" (staleEntryWords s.issue r.role stands entry.entry r.entry clause)
-  let reported := reportedPhase s r stands
-  -- Rule 9a: phase alone would also read as current a report of another place of `t` whose phase is `t`'s, or one
-  -- another task running `r.role` makes current, so past this rule a report of `t`'s phase is of `t`'s active place and
-  -- of `t`'s own current run there.
-  if reported == stands && !reportPlaced s t place r then
-    return refuse st 409 "HANDOFF_NOT_CURRENT_STEP" (notCurrentStepWords r.role t.id s.issue t.«at» stands)
-  let current := reported == stands
-  if !current && !leftItsPhase s t row entry r then
-    return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
-  if reportedPhase s r stands == Accepting then
-    return refuseSpent st r "ACCEPTANCE_IS_SIGN_OFF" (signOffWords s.issue)
-  if s.lingers then
-    return refuseSpent st r "TREE_LINGERING" (lingeringWords s.tree r.role reported s.issue)
-  if r.returnTo > 0 then
-    let mut site := stepOfRole t r.role
-    if current then
-      site := t.«at»
-    let words := returnRefusal s.issue t site reported r.returnTo
-    if words != "" then
-      return refuseSpent st r "RETURN_REFUSED" words
-  let (words, fenced) := mergedForwardRefusal s t r reported current
-  if fenced then
-    return refuseSpent st r "HANDOFF_HEAD_MERGED_FORWARD" words
-  let lateReview := current && lateReviewReport s t row entry r
-  let (kept, code, words) := attestationOf s t row entry r current lateReview
-  if code != "" then
-    return refuse st 409 code words
-  let (word, writer) := handoffOf reported
-  let mut word := word
-  let takes := word != "" && writer == r.role
-  if takes && r.body == "" then
-    return refuse st 400 "HANDOFF_REPORT_REQUIRED" (reportRequiredWords r.role reported s.issue word)
-  if !takes && r.body != "" then
-    return refuse st 400 "HANDOFF_REPORT_UNEXPECTED" (reportUnexpectedWords r.role reported s.issue)
-  let endsRetro := current && stands == Retro
-  if endsRetro && r.rating == 0 && r.mustRate then
-    return refuse st 400 "PLAN_RATING_REQUIRED" (ratingRequiredWords (completionOfWords reported s.issue))
-  if !endsRetro && r.rating != 0 then
-    return refuse st 400 "PLAN_RATING_UNEXPECTED" (ratingUnexpectedWords (completionOfWords reported s.issue))
-
-  let before := reviewRound s t row «at»
-  row := { row with reviews := reviewHistory s t row r.role }
-  st := spend st r
-  row := { row with claim := r.claim, commit := r.commit, verdict := r.verdict, summary := r.summary }
-  row := { row with record := r.record, version := r.version, report := r.body, session := r.session }
-  row := { row with completed := «at», failedTasks := r.failedTasks }
-  if endsRetro then
-    row := { row with rating := r.rating, reason := r.reason }
-  let deferred := current && technicalReadOwed s t row
-  if deferred then
-    row := { row with decision.deferred := deferredStuck s.pullRequest row }
-  st := { st with s.rows := putRow st.s.rows row }
-  st := { st with s.movedAt := «at» }
-  st := closeOwed st (fun o => o.task == entry.task && o.place == entry.place && o.role == r.role &&
-    o.entry == entry.entry) Core.Advanced
-  if current && s.attests then
-    st := keepAttestations st ti r kept
-  if !current then
-    if r.role == Merger && stands == Verifying && s.mergerOwed then
-      st := { st with s.mergerOwed := false }
-      st := mergerCompleted st r entry
-    if row.record != "" then
-      st := (emit st { (default : Effect) with
-        kind := EffectReportStep
-        step := { (default : StepRecord) with
-          task := entry.task, place := entry.place, role := r.role, claim := row.claim, entry := entry.entry,
-          record := row.record } }).2
-    return settleStep st
-  if !takes then
-    word := ""
-  let carried : Handoff := { word, version := row.version, role := row.role, session := row.session,
-                             head := row.commit, verdict := row.verdict, summary := row.summary, body := row.report }
-  if lateReview then
-    let (run, _) := reportedRun s r
-    st := tellLateReview st ti run.entry carried row
-    if row.record != "" then
-      st := (emit st { (default : Effect) with
-        kind := EffectReportStep
-        step := { (default : StepRecord) with
-          task := entry.task, place := entry.place, role := r.role,
-          claim := row.claim, entry := entry.entry, record := row.record } }).2
-    return settleStep st
-  let (ended, worked) := endingOf s t stands row entry
-  let pr := s.pullRequest
-  if stands == Planning || stands == Retro then
-    st := moveOn st ti carried ended worked
-  else if stands == Implementing then
-    if r.gitHubUnread && pr.state == PullRequestOpen && pr.head != r.commit then
-      st := tellPullRequestAtAnotherHead st t r.commit pr
-    else if appliesImplementation pr then
-      st := moveOn st ti carried ended worked
-  else if stands == Testing || stands == StepPhase then
-    if stands == StepPhase then
-      st := { st with s.rows := putRow st.s.rows (reviewedHead s row entry r) }
-    if r.verdict == VerdictPass then
-      st := moveOn st ti carried ended worked
-    else if r.verdict == VerdictFail then
-      st := returnWork st ti r.returnTo carried "" ended worked
-  else if stands == Reviewing then
-    st := settleRound st ti row before «at» carried ended worked
-  if stands == Retro && r.rating != 0 then
-    st := (emit st { (default : Effect) with
-      kind := EffectRateRetro
-      step := { (default : StepRecord) with
-        task := t.id, place := t.«at», role := worked.role, claim := row.claim, entry := entry.entry, rating := r.rating,
-        reason := r.reason } }).2
-  if deferred then
-    st := (emit st { (default : Effect) with kind := EffectReadMergeState, read := { repo := pr.repo, number := pr.number } }).2
-  return settleStep st
-where
-  settleStep (st : Stepping) : State × List Effect :=
-    let st := settleAttestations st
-    (st.s, st.effects)
-
-/-- **Plant C**: the copy's `step` over the report above. -/
-def step (s : State) (e : Event) : State × List Effect :=
-  if e.kind == EventReport then report s e.«at» e.report
-  else if e.kind == EventDelivered then
-    let st := closeOwed { s, effects := [], «at» := 0 } (fun o => o.effect == e.effect) Core.Delivered
-    (st.s, st.effects)
-  else if e.kind == EventPullRequest then pullRequestEvent s e.«at» e.pullRequest
-  else if e.kind == EventAgentAvailable then agentAvailable s e.«at» e.agentGeneration none
-  else if e.kind == EventAwaitAgent then awaitAgent s e.«at» e.agentStart
-  else if e.kind == EventSettle then settle s e.«at»
-  else if e.kind == EventSettleStart then settleStart s e.«at» e.starting
-  else if e.kind == EventWorkPoint && e.point.kind == "start" then agentAvailable s e.«at» s.generation (some e.point)
-  else if e.kind == EventSignOff then signOff s e.«at» e.signOffTask
-  else (s, [])
-
-end PlantC
+/-- **The scaffold with the copy's guard is the copy**: `reportWith realGuard` is the copy's `report` and `stepWith
+realGuard` its `step`, so each plant differs from the copy at the rule-10a guard alone. -/
+theorem copy_is_real_guard : reportWith realGuard = report ∧ stepWith realGuard = step := by
+  have hr : reportWith realGuard = report := rfl
+  refine ⟨hr, ?_⟩
+  funext s e
+  unfold stepWith
+  rw [hr]
+  by_cases h : e.kind == EventReport
+  · simp only [h, ↓reduceIte, step]
+  · simp only [h, Bool.false_eq_true, ↓reduceIte]
 
 /-! ## The rule -/
 
@@ -837,5 +305,9 @@ info: 'Workflow.Faults.AcceptanceReport.control_signOff' depends on axioms: [pro
 #guard_msgs in #print axioms differs_C
 /-- info: 'Workflow.Faults.AcceptanceReport.control_C' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms control_C
+/--
+info: 'Workflow.Faults.AcceptanceReport.copy_is_real_guard' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms copy_is_real_guard
 
 end Workflow.Faults.AcceptanceReport

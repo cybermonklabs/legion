@@ -1654,7 +1654,9 @@ both unreachable (LEGION, 2026-12-18 23:12Z, INFRA-6532 (a) and (b)), all cited 
 - The write: `ReportOf` sets `Write` to `WriteWritten` or leaves it `WriteNone` (`report.go:22-24`), so the
   refusals of `key_reused` and `failed` (`step.go:87-92`) are gone with those values, and with them every read of
   `Write`: the copy's `Report` holds no such field (`Types.lean`). -/
-def reportOn (st0 : Stepping) (r : Report) : Stepping := Id.run do
+def reportOn (st0 : Stepping) (r : Report)
+    (acceptanceGuard : State → Task → Int64 → Row → Phase → Bool :=
+      fun s t _ row _ => writesAcceptance s t row) : Stepping := Id.run do
   let s := st0.s
   let «at» := st0.«at»
   let mut st := st0
@@ -1723,7 +1725,7 @@ def reportOn (st0 : Stepping) (r : Report) : Stepping := Id.run do
   let current := reported == stands
   if !current && !leftItsPhase s t row entry r then
     return fin st (refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue))
-  if writesAcceptance s t row then
+  if acceptanceGuard s t place row reported then
     return fin st (refuseSpent st r "ACCEPTANCE_IS_SIGN_OFF" (signOffWords s.issue))
   if s.lingers then
     return fin st (refuseSpent st r "TREE_LINGERING" (lingeringWords s.tree r.role reported s.issue))
@@ -1838,15 +1840,17 @@ def lateMemberReview (s : State) (t : Task) (m : Int64) (r : Report) : Bool :=
     lateReviewReport s (memberView t m) (rowAt s.rows t.id m r.role) (entryRun s.runs t.id m r.role).1 r
 
 /-- The rejection already moved the inputs, but the reviewer's run can still supply its report. -/
-def lateMember (st : Stepping) (r : Report) (ti : Nat) : State × List Effect :=
+def lateMember (st : Stepping) (r : Report) (ti : Nat)
+    (acceptanceGuard : State → Task → Int64 → Row → Phase → Bool :=
+      fun s t _ row _ => writesAcceptance s t row) : State × List Effect :=
   if decide (r.returnTo < 0) || r.serving == 0 || r.serving != st.s.generation || r.generation != st.s.generation then
-    (reportOn st r).out
+    (reportOn st r acceptanceGuard).out
   else
     let t := st.s.tasks.getD ti default
     let m := groupMember t r.role
     if lateMemberReview st.s t m r then
       let member := { st with s.tasks := putTask st.s.tasks ti (memberView t m), group := some { place := m } }
-      (afterMemberReport (reportOn member r) ti t.«at» st.s.agentWaiters).out
+      (afterMemberReport (reportOn member r acceptanceGuard) ti t.«at» st.s.agentWaiters).out
     else
       refuse st 409 "HANDOFF_NO_RUN" (lateMemberRefusedWords st.s.issue t.id r.role)
 
