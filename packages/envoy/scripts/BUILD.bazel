@@ -288,11 +288,14 @@ harness_test(
 )
 
 # Job test-x86_64: the isolation test for project-secrets-check.sh (fakes the stack, curl,
-# agent-secrets, bun and psql).
+# agent-secrets, bun and psql), with the host-tools.sh the script sources.
 harness_test(
     name = "project_secrets_check_test",
     src = "project-secrets-check.test.sh",
-    data = [":files"],
+    data = [
+        ":files",
+        "//scripts/e2e/lib:reads_envoy_scripts",
+    ],
     deadline = 900,
     tags = ["x86_64"],
 )
