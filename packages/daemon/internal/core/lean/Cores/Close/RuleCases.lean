@@ -3,26 +3,22 @@ import Cores.Close.Faults.RuleFaults
 /-!
 # `Close.RuleCases`: the table the Go port of the five rules is held to
 
-Each case is a named fact with the answer of the judge before the rules, `closeWaitOf` of
-`copyFacts` (the facts as the engine gave them to it), and the ruled answer, each checked by
-`decide`. Where a rule changes the answer, the case shows both answers. Where it moves a rule
-without changing the answer (CL-24), the case shows that the two agree. Go's comparison
-(`internal/record/leancopy`, `closeCases`) judges the same facts with `record.CloseWaitOf` and the
-ruled judge, and `record`'s `TestTheCloseJudgeMeetsTheRuleCases` holds the Go to each ruled answer.
+Each case fixes an outcome of `Rules.closeWaitOf`. `Faults/RuleFaults` checks how a judge with a
+broken rule fares on the same inputs. The Go comparison and `TestTheCloseJudgeMeetsTheRuleCases`
+check the corresponding cases against `record.CloseWaitOf`.
 -/
 
 namespace Close.RuleCases
 
 open Close Close.Rules Close.Faults.RuleFaults
 
-/-- Nothing holds: the judge before the rules and the ruled judge both close. -/
-theorem case_clean : (Close.closeWaitOf clean.copyFacts).done = true ∧ (Rules.closeWaitOf clean).done = true := by
+/-- Nothing holds, so the judge closes. -/
+theorem case_clean : (Rules.closeWaitOf clean).done = true := by
   decide
 
-/-- CL-1: an approved check block the answer does not list. The judge before the rules closes; the ruled judge holds
-on `c1` and tells of it. -/
+/-- CL-1: the judge holds on the approved check `c1` that the answer does not list and tells of it. -/
 theorem case_unlisted :
-    (Close.closeWaitOf Unlisted.witness.copyFacts).done = true ∧
+    (Rules.closeWaitOf Unlisted.witness).done = false ∧
       (Rules.closeWaitOf Unlisted.witness).unlisted = ["c1"] ∧ (Rules.closeWaitOf Unlisted.witness).tell = ["c1"] := by
   decide
 
@@ -32,14 +28,14 @@ theorem case_unlisted_told :
       (Rules.closeWaitOf { Unlisted.witness with told := ["c1"] }).tell = [] := by
   decide
 
-/-- CL-5: a `null` answer. The judge before the rules closes; the ruled judge is unread. -/
+/-- CL-5: a `null` answer is unread. -/
 theorem case_null :
-    (Close.closeWaitOf Null.witness.copyFacts).done = true ∧ (Rules.closeWaitOf Null.witness).unread = true := by
+    (Rules.closeWaitOf Null.witness).unread = true ∧ (Rules.closeWaitOf Null.witness).done = false := by
   decide
 
-/-- CL-18/20: no entry, and a read of another generation. The judge before the rules closes; the ruled judge is unread. -/
+/-- CL-18/20: no entry and a read of another generation. The answer is unread. -/
 theorem case_time_only :
-    (Close.closeWaitOf TimeOnly.witness.copyFacts).done = true ∧ (Rules.closeWaitOf TimeOnly.witness).unread = true := by
+    (Rules.closeWaitOf TimeOnly.witness).unread = true ∧ (Rules.closeWaitOf TimeOnly.witness).done = false := by
   decide
 
 /-- CL-18/20's migration: an issue stored with no entry, whose read of its own generation began
@@ -50,34 +46,29 @@ theorem case_migrated :
     (Rules.closeWaitOf f).unread = true ∧ Migrated ⟨3, 0⟩ f g ∧ (Rules.closeWaitOf g).done = true := by
   decide
 
-/-- CL-24: an open result-triggered assessment that no corrective merge replaced holds in both. -/
+/-- CL-24: an open result-triggered assessment that no corrective merge replaced holds. -/
 theorem case_assessment_open :
-    (Close.closeWaitOf Prefiltered.witness.copyFacts).production = ProductionOpen ∧
-      (Rules.closeWaitOf Prefiltered.witness).production = ProductionOpen := by
+    (Rules.closeWaitOf Prefiltered.witness).production = ProductionOpen := by
   decide
 
-/-- CL-24: a replaced assessment (the next change followed pull request 1, and the generation then
-merged pull request 2) is left out in both: before the rules ahead of the judge, ruled inside it. -/
+/-- CL-24: the production term leaves out an assessment that a corrective merge replaced. -/
 theorem case_assessment_replaced :
     let f : Facts :=
       { clean with merge := ⟨2, "h2", "m2", "main", "o/r", Time.zero⟩, productionOn := true, followsNumber := 1,
                    followsRepo := "o/r",
                    production := [⟨"o/r", 2, "m2", some ⟨6, 0⟩, CheckRecorded, 2, 0⟩, ⟨"o/r", 1, "m1", none, "", 2, 1⟩] }
-    (Close.closeWaitOf f.copyFacts).production = "" ∧ (Rules.closeWaitOf f).production = "" := by
+    (Rules.closeWaitOf f).production = "" := by
   decide
 
-/-- CL-27: an open check row whose check the answer does not list. The judge before the rules closes; the ruled judge
-holds on the row. -/
+/-- CL-27: an open check row holds when its check is not listed in the answer. -/
 theorem case_check_reason :
-    (Close.closeWaitOf CheckReason.witness.copyFacts).done = true ∧
-      (Rules.closeWaitOf CheckReason.witness).defects = ["3"] := by
+    (Rules.closeWaitOf CheckReason.witness).defects = ["3"] := by
   decide
 
-/-- CL-27: an open production row while production checking is off. The judge before the rules closes; the ruled judge
-holds on the row. -/
+/-- CL-27: an open production row holds while production checking is off. -/
 theorem case_production_row_off :
     let f : Facts := { clean with defects := [⟨4, DefectKindProduction, "", none, none⟩] }
-    (Close.closeWaitOf f.copyFacts).done = true ∧ (Rules.closeWaitOf f).defects = ["4"] := by
+    (Rules.closeWaitOf f).defects = ["4"] := by
   decide
 
 /-- An answer that lists `c1`, an after_merge check of m1 that Dispatch answers yes for. -/

@@ -8,8 +8,7 @@ The copy of `internal/record/close_wait.go`'s check rules, which the close's jud
 `liveWaitsForResult`, `checkAtNewestMerge`, `mergeBranchBasis`, `AfterMergeBasis`'s answer,
 `checkAtMergeHead`, `subjectAtHead`, `productionTerm` (over the checks `Rules` assesses),
 `ProductionCheck.CountsFor`, `ProductionCheckState`, `UnapprovedChecks` and `sameCheckBlock`, each
-a definition of the same name. `closeWaitOf`, `freshAnswer` and `CloseWait.done` are the judge
-before the five rules, which `Close.RuleCases` and `Faults/RuleFaults` set beside the ruled one.
+a definition of the same name. `Rules.closeWaitOf` owns the close verdict.
 A Go loop that returns at its first match is a `find?`, and
 one that appends is a `filterMap`, in the order Go walks. `checkAtMergeHead` and
 `checkAtNewestMerge` are split in two: `readAtMergeHead` and `readAtNewestMerge` answer the block
@@ -79,13 +78,6 @@ def CheckWait.none : CheckWait := ⟨"", "", "", "", "", ""⟩
 namespace CloseFacts
 
 variable (f : CloseFacts)
-
-/-- `freshAnswer`: the newest read's answer where the read answered, began after the issue's newest
-entry into verifying, and its answer decodes. -/
-def freshAnswer : Option CheckReadAnswer :=
-  match f.read with
-  | none => none
-  | some r => if r.failure != "" || !r.readAt.after f.entered then none else r.answer
 
 /-- `mergeBranchBasis`: the first branch basis of the check's merge's repository, on the merge's
 base where `onBase`. -/
@@ -252,20 +244,6 @@ def unapprovedChecks : Option CheckApproval → List String
 /-- `unapprovedSince`. -/
 def unapprovedSince (approval : Option CheckApproval) : Bool := !(unapprovedChecks approval).isEmpty
 
-/-- The ids `CloseWaitOf` lists as defects: each open row that is no check's reason, no production
-check's reason and no request. -/
-def defectIds (defects : List Defect) : List String :=
-  defects.filterMap fun d =>
-    if !d.isOpen || d.kind == DefectKindCheck || d.kind == DefectKindProduction || d.kind == DefectKindRequest then none
-    else some (toString d.id.toInt)
-
-/-- The ids `CloseWaitOf` lists as requests: each open request. -/
-def requestIds (defects : List Defect) : List String :=
-  defects.filterMap fun d =>
-    if !d.isOpen || d.kind == DefectKindCheck || d.kind == DefectKindProduction then none
-    else if d.kind == DefectKindRequest then some (toString d.id.toInt)
-    else none
-
 /-- The checks of a fresh answer that count and do not pass, in the answer's order. -/
 def CloseFacts.waitingChecks (f : CloseFacts) (answer : CheckReadAnswer) : List CheckWait :=
   answer.results.filterMap fun check =>
@@ -275,23 +253,5 @@ def CloseFacts.waitingChecks (f : CloseFacts) (answer : CheckReadAnswer) : List 
 /-- Whether a check of a fresh answer does not count for the newest merge. -/
 def CloseFacts.unreadCheck (f : CloseFacts) (answer : CheckReadAnswer) : Bool :=
   answer.results.any fun check => !(f.checkAtNewestMerge check answer).2
-
-/-- `CloseWaitOf`: what the close waits for, from the facts the workflow read. -/
-def closeWaitOf (f : CloseFacts) : CloseWait :=
-  let wait : CloseWait :=
-    { beneath := f.beneath, openChildren := f.openChildren, pullRequests := f.pullRequests, checks := [],
-      unapproved := false, unread := false, production := productionTerm f, defects := defectIds f.defects,
-      requests := requestIds f.defects, openChange := f.openChange }
-  match f.freshAnswer with
-  | none => { wait with unread := true }
-  | some answer =>
-    { wait with checks := f.waitingChecks answer, unread := f.unreadCheck answer,
-                unapproved := unapprovedSince answer.approval }
-
-/-- `CloseWait.Done`: the close waits for nothing. -/
-def CloseWait.done (w : CloseWait) : Bool :=
-  w.beneath.isEmpty && w.openChildren.isEmpty && w.pullRequests.isEmpty && w.checks.isEmpty &&
-    !w.unapproved && !w.unread && w.production == "" && w.defects.isEmpty && w.requests.isEmpty &&
-    !w.openChange
 
 end Close
