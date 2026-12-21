@@ -154,6 +154,18 @@ func (g *countsGitHub) readsOf(path string) int {
 	return g.reads[path]
 }
 
+// sent is every path an installation token called, with its count, sorted, for a failure to name.
+func (g *countsGitHub) sent() string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	lines := make([]string, 0, len(g.reads))
+	for path, count := range g.reads {
+		lines = append(lines, fmt.Sprintf("%s=%d", path, count))
+	}
+	slices.Sort(lines)
+	return strings.Join(lines, " ")
+}
+
 // exec runs statement with args on the process's own database, which is how a test stores a row no
 // route writes: a pull request head, as an event or a reconcile stores one.
 func (s *e2eServer) exec(t *testing.T, what, statement string, args ...any) {
@@ -377,7 +389,7 @@ func TestGitHubCountsServerCountsResultsAndProxyCallsApart(t *testing.T) {
 			t.Errorf("GitHub was sent %d reads of %s, want none: the results read takes CI from Dispatch's record", reads, countsCheckRunsPath)
 		}
 		if github.readsOf(countsResultPullsPath) == 0 {
-			t.Errorf("GitHub was sent no read of %s, the pull requests of c2's commit", countsResultPullsPath)
+			t.Errorf("GitHub was sent no read of %s, the pull requests of c2's commit; it was sent %s", countsResultPullsPath, github.sent())
 		}
 	})
 
@@ -417,7 +429,7 @@ func TestGitHubCountsServerCountsResultsAndProxyCallsApart(t *testing.T) {
 			t.Logf("caller %s: GitHub was sent %d reads of %s under installation %s's token; envoy_dispatch_github_requests_total{caller=%q,installation=%q} sums %v, envoy_dispatch_github_request_seconds_count{caller=%q} %v",
 				caller.kind, sent, caller.path, countsInstallation, caller.kind, countsInstallation, requests, caller.kind, timed)
 			if sent == 0 || requests != float64(sent) {
-				t.Errorf("envoy_dispatch_github_requests_total counts %v calls of installation %s under caller %q, want the %d reads of %s GitHub was sent", requests, countsInstallation, caller.kind, sent, caller.path)
+				t.Errorf("envoy_dispatch_github_requests_total counts %v calls of installation %s under caller %q, want the %d reads of %s GitHub was sent; it was sent %s", requests, countsInstallation, caller.kind, sent, caller.path, github.sent())
 			}
 			if timed < max(requests, 1) {
 				t.Errorf("envoy_dispatch_github_request_seconds counts %v calls under caller %q, want at least one and no fewer than the %v of installation %s its requests count", timed, caller.kind, requests, countsInstallation)
