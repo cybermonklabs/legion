@@ -100,9 +100,9 @@
 # answering ENOSYS (openat2-enosys, a seccomp filter the tar stage compiles), and tar-options.sh's
 # fixed option-compatibility cases pass under ENOSYS. It prints the marker of the
 # tar-control stage, which runs the same checks on Debian's tar in the same build and shows that
-# they can fail, and whose bind mount is what makes BuildKit build that stage; the tar stage itself
-# runs GNU tar's test suite, the same checks and tar-stress.sh (2000 runs of extrac31's two-archive
-# case while 2 processes rename files) on the binary before the runtime stage copies it.
+# they can fail, and whose bind mount is what makes BuildKit build that stage. The tar stage runs
+# GNU tar's upstream suite; tar-checked checks the kernel and fallback paths, and tar-stressed runs
+# the rename stress check alongside runtime assembly.
 # The second checks every binary runs on the base, proves jj accepts the image's git with a
 # network-free `jj git clone` of a scratch repository, and links the CodeGraph plugin into the
 # profile, which extracts Oh My Pi's natives from its binary; the third runs every toolchain
@@ -1306,8 +1306,8 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
 # the RUN prints only the last lines of a failed step and the failed tests' part of
 # tests/testsuite.log, so the log holds the series with each header, the flags, the suite's
 # result and every check.
-# The stage runs tar-stress.sh on the binary it built: extrac31's two-archive case 2000 times while
-# 2 processes rename files, on the builder's kernel, which must answer openat2 (as for
+# The tar-stressed stage runs tar-stress.sh on this binary: extrac31's two-archive case 2000 times
+# while 2 processes rename files, on the builder's kernel, which must answer openat2 (as for
 # tar-check.sh's kernel run). It fails the build on any "Resource temporarily unavailable", any
 # member not refused, or a change to the victim folder, and exits 3 if openat2 does not answer, or
 # if every run passed but no rename ran or a renamer stopped early or wrote no count. The number of
@@ -1315,8 +1315,7 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
 # showed the race: in the stage's Alpine image on a GitHub-hosted runner, it printed "Resource
 # temporarily unavailable" 55 times in 2000 runs with 2 renamers, in about 9 seconds.
 # BuildKit keys the compile and upstream suite by the pinned builder, source pins, command,
-# patch script and patches. Main's CI cache exports just tar. The tar-checked stage below
-# still runs the kernel, ENOSYS and rename controls when the CI builder imports that cache.
+# patch script and patches. Main's CI cache exports just tar, not the downstream checks.
 # ghcr.io/cybermonklabs/legion/ci, the tar-build image (.github/tar-build/tar-build.Dockerfile,
 # built on alpine:3.24.4 with this stage's Alpine packages; .github/ci-images.yaml)
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:4766722817b3ff0481853feed2bfd20d4275cfd114313013105d6e54b26d7700 AS tar
@@ -1447,12 +1446,10 @@ FROM tar AS tar-checked
 RUN --mount=type=bind,source=packages/daemon/docker/tar/openat2-enosys.c,target=/tmp/tar/openat2-enosys.c \
     gcc -static -O2 -Wall -Wextra -Werror -o /out/openat2-enosys /tmp/tar/openat2-enosys.c
 RUN --mount=type=bind,source=packages/daemon/docker/tar/tar-check.sh,target=/tmp/tar/tar-check.sh \
-    --mount=type=bind,source=packages/daemon/docker/tar/tar-stress.sh,target=/tmp/tar/tar-stress.sh \
     set -eu; \
     export OPENAT2_ENOSYS=/out/openat2-enosys; \
     sh /tmp/tar/tar-check.sh --imports /out/tar; \
     sh /tmp/tar/tar-check.sh /out/tar kernel tar-stage-kernel; \
-    sh /tmp/tar/tar-stress.sh /out/tar 2000 2 tar-stage-stress; \
     /out/openat2-enosys run sh /tmp/tar/tar-check.sh /out/tar enosys tar-stage-enosys
 
 # ------------------------------------------------------------------------------------------------
@@ -1711,6 +1708,16 @@ RUN install -d -m 0755 /etc/apt/keyrings \
     && install -d -m 0755 -o root -g root /var/run/legion /var/run/legion/gh /var/run/legion/private \
       /var/run/legion/state /var/run/legion/agent-secrets \
     && install -d -m 0700 -o 1000 -g 1000 /var/run/legion/watchman
+
+# ------------------------------------------------------------------------------------------------
+# The bind mounts make the stress check wait for Debian's install and the Go compile without
+# making either wait for the other or holding up the early tar gate in runtime.
+FROM tar-checked AS tar-stressed
+RUN --mount=type=bind,from=runtime-base,source=/var/lib/dpkg/status,target=/tmp/debian-status \
+    --mount=type=bind,from=go,source=/out/legion-carry,target=/tmp/legion-carry \
+    --mount=type=bind,source=packages/daemon/docker/tar/tar-stress.sh,target=/tmp/tar/tar-stress.sh \
+    OPENAT2_ENOSYS=/out/openat2-enosys sh /tmp/tar/tar-stress.sh /out/tar 2000 2 tar-stage-stress \
+    && touch /out/stress-passed
 
 # ------------------------------------------------------------------------------------------------
 # debian-packages (build only): trixie's own dpkg-query over runtime-base's own database, one
@@ -2861,6 +2868,10 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
     agent-secrets --help >/dev/null; \
     rm -rf /home/legion/.omp/profiles/legion/logs /home/legion/.config/go; \
     test -s /home/legion/.omp/profiles/legion/agent/agent.db
+
+# Join the stress check late so it can run while the runtime layers are assembled.
+RUN --mount=type=bind,from=tar-stressed,source=/out/stress-passed,target=/tmp/tar-stress-passed \
+    test -f /tmp/tar-stress-passed
 #
 # Last publication gate: inspect the completed filesystem as root, so an unreadable root-owned
 # cache cannot hide a browser. Do not run the browser here. The pinned Linux Chrome ELF exports
