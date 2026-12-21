@@ -51,7 +51,7 @@ theorem id_notice_discharge : NoticeDischarge idStep := by
 theorem id_not_created : ¬ Created idStep := by
   rintro ⟨hmade, -⟩
   obtain ⟨x, hx, -⟩ := hmade defaultLimits Table.empty (openEvent 1000 (deliver task)) rfl
-    (by decide) (by simp only [OpenValid]; decide)
+    (by decide) (by simp only [OpenValid]; decide) (by decide)
   simp [idStep, Table.empty] at hx
 
 theorem id_not_kept : ¬ Kept idStep := by
@@ -69,7 +69,7 @@ theorem id_not_effects_emitted : ¬ EffectsEmitted idStep := by
   rintro ⟨hwork, -⟩
   have := hwork defaultLimits (stateAt stepTable defaultLimits [openEvent 1000 (deliver task)] 1)
     (pointEvent 121000 task pointWork) (newEntry defaultLimits 1000 121000 (deliver task))
-    rfl rfl (by decide) (by decide) (by decide)
+    rfl rfl (by decide) (by decide) (by decide) (by decide) (by decide)
   simp [idStep] at this
 
 /-- info: 'AcceptDaemon.DoNothing.id_deadline_met' depends on axioms: [propext] -/

@@ -465,8 +465,8 @@ def markStuckMergeState (st : Stepping) (row : Row) (r : Round) : Stepping × Bo
     let d := { d with toldHead := r.head, toldState := r.state, told := findings ++ [finding] }
     if r.other > 0 then
       let linked := st.s.linked
-      ({ st with s.linked := linked.set (r.other - 1)
-        { linked.getD (r.other - 1) default with decision := d } }, true)
+      let pr := { linked.getD (r.other - 1) default with decision := d }
+      ({ st with s.linked := linked.set (r.other - 1) pr }, true)
     else
       ({ st with s.rows := putRow st.s.rows { row with decision := d } }, true)
 
@@ -479,9 +479,9 @@ def tellStuckMergeState (st : Stepping) (t : Task) (row : Row) (r : Round) (by_ 
     st := (emit st { (default : Effect) with
       kind := EffectRoleMessage
       message := { «to» := reviewer, role := Reviewer, body := stuckRoleMessageWords r.reason } }).2
-  return (emit st { (default : Effect) with kind := EffectNotice, notice :=
-    { (default : Notice) with to := st.s.owner, kind := NoticeReviewStuck, task := t.id,
-      place := t.«at», summary := by_, why := r.reason } }).2
+  let notice : Notice := { (default : Notice) with
+    to := st.s.owner, kind := NoticeReviewStuck, task := t.id, place := t.«at», summary := by_, why := r.reason }
+  return (emit st { (default : Effect) with kind := EffectNotice, notice }).2
 
 /-! ## What a round attests -/
 
@@ -696,9 +696,10 @@ def openRound (st : Stepping) (ti : Nat) (_worked : StepRecord) : Stepping :=
   let t := st.s.tasks.getD ti default
   if roundDue st ti && roundStands t && !roundWaits st.s t then
     let id := st.s.lastEffect + 1
-    let (_, st) := emit st { (default : Effect) with kind := EffectOpen,
-      «open» := { kind := "round", subject := roundSubject st.s.issue t.id, episode := id,
-        owner := st.s.owner, workLimit := Core.StartBound, «until» := 0 } }
+    let obligation : Core.Open :=
+      { kind := "round", subject := roundSubject st.s.issue t.id, episode := id,
+        owner := st.s.owner, workLimit := Core.StartBound, «until» := 0 }
+    let (_, st) := emit st { (default : Effect) with kind := EffectOpen, «open» := obligation }
     { st with s.tasks := putTask st.s.tasks ti { t with round := id } }
   else st
 

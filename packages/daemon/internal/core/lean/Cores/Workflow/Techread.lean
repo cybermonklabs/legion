@@ -27,9 +27,10 @@ def technicalReadRef (issue : String) (row : Row) : WorkPoint :=
 def openTechnicalRead (st : Stepping) (row : Row) : Stepping × Row :=
   let row := { row with decision.deferred.episode := st.s.lastEffect + 1 }
   let ref := technicalReadRef st.s.issue row
-  ((emit st { (default : Effect) with kind := EffectOpen, «open» :=
+  let obligation : Core.Open :=
     { kind := ref.kind, subject := ref.subject, episode := ref.episode, owner := st.s.owner,
-      workLimit := Core.TechnicalReadBound, «until» := 0 } }).2, row)
+      workLimit := Core.TechnicalReadBound, «until» := 0 }
+  ((emit st { (default : Effect) with kind := EffectOpen, «open» := obligation }).2, row)
 
 def forgetTechnicalRead (st : Stepping) (ref : WorkPoint) : Stepping :=
   { st with s.technicalReads := st.s.technicalReads.erase ref }
@@ -38,8 +39,8 @@ def closeTechnicalRead (st : Stepping) (row : Row) : Stepping :=
   let ref := technicalReadRef st.s.issue row
   let st := { st with s.rows := putRow st.s.rows (withoutDeferred row) }
   if ref.episode == 0 then st else
-  (emit (forgetTechnicalRead st ref) { (default : Effect) with kind := EffectClose, close :=
-    { kind := ref.kind, subject := ref.subject, episode := ref.episode, outcome := Core.Answered } }).2
+    let close : Core.Close := { kind := ref.kind, subject := ref.subject, episode := ref.episode, outcome := Core.Answered }
+    (emit (forgetTechnicalRead st ref) { (default : Effect) with kind := EffectClose, close }).2
 
 def answerTechnicalRead (st : Stepping) (task : String) (observed : PullRequest) : Stepping :=
   if observed.mergeability != MergeabilityMergeable &&
@@ -50,8 +51,8 @@ def answerTechnicalRead (st : Stepping) (task : String) (observed : PullRequest)
         deferredFor row observed then closeTechnicalRead st row else st) st
 
 def mootTechnicalRead (st : Stepping) (ref : WorkPoint) : Stepping :=
-  (emit (forgetTechnicalRead st ref) { (default : Effect) with kind := EffectMoot, moot :=
-    { kind := ref.kind, subject := ref.subject, episode := ref.episode, by_ := Core.NoLongerWanted } }).2
+  let moot : Core.Moot := { kind := ref.kind, subject := ref.subject, episode := ref.episode, by_ := Core.NoLongerWanted }
+  (emit (forgetTechnicalRead st ref) { (default : Effect) with kind := EffectMoot, moot }).2
 
 def technicalReadRow (s : State) (ref : WorkPoint) : Option Row :=
   s.rows.find? fun row => row.role == Reviewer && row.decision.deferred.episode == ref.episode &&
