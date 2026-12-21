@@ -1,0 +1,39 @@
+{
+  "baseline": {
+    "askId": "f510e075-1748-41bb-8edc-9440e9cc1f0e",
+    "issueKey": "HEAD-1",
+    "title": "Head measurement issue"
+  },
+  "approval": {
+    "askId": "be02c0a2-6ab7-4bd6-809f-35d6ec726be2",
+    "issueKey": "LAYOUT-2",
+    "title": "Review the mirror plan"
+  },
+  "block": {
+    "askId": "d035411b-c95e-46f5-8c61-00c54ddec610",
+    "issueKey": "LAYOUT-1",
+    "title": "The mirror keeps its reading window"
+  },
+  "loaded": {
+    "askId": "29124d50-3d7f-4b94-baa0-3b70049f0b15",
+    "issueKey": "LAYOUT-1",
+    "title": "The mirror keeps its reading window"
+  },
+  "question": {
+    "askId": "181a0512-cd5e-472d-99fe-0888ada6c96f",
+    "issueKey": "LAYOUT-1",
+    "title": "The mirror keeps its reading window"
+  },
+  "titled": [
+    {
+      "askId": "be3a2463-319f-408e-925e-fb8abd6c64eb",
+      "issueKey": "LAYOUT-3",
+      "title": "Ledger cap"
+    },
+    {
+      "askId": "50217756-9346-44f1-a8b1-dcd07e9caec8",
+      "issueKey": "LAYOUT-4",
+      "title": "ledger ledger ledger ledger ledger ledger ledger ledger ledger ledger ledger ledger ledger ledger ledger ledger ledger ledger ledger ledger ledger ledger window"
+    }
+  ]
+}

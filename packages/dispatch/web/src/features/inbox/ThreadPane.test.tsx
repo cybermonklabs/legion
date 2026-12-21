@@ -351,7 +351,7 @@ test.each([
           // Both bodies already read their issue. Opening More and copying adds no read.
           await waitFor(() => expect(mocks.getIssue).toHaveBeenCalledTimes(1));
           const opened = within(view.container);
-          await user.click(opened.getByRole("button", { name: "More", exact: true }));
+          await user.click(opened.getByRole("button", { name: "More" }));
           await user.click(opened.getByRole("menuitem", { name: `Copy reference ${reference}` }));
           await waitFor(() => expect(write.mock.calls).toEqual([[reference]]));
           expect(mocks.getIssue).toHaveBeenCalledTimes(1);

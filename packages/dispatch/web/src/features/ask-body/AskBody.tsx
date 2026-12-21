@@ -273,7 +273,7 @@ function AskByline({
           {typeof name === "string" && name.includes("-")
             ? Array.from(name.matchAll(/\s+|\S+/gu), ({ 0: word, index }) =>
                 BYLINE_ISSUE_KEY.test(word) ? (
-                  <span className="inline-block max-w-full" key={index}>
+                  <span className="inline-block whitespace-pre" key={index}>
                     {word}
                   </span>
                 ) : (

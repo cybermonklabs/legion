@@ -598,9 +598,18 @@ export function registerCardHeadLayoutStub(): void {
             Math.abs(kindBox.x + kindBox.width - headBox.x - headBox.width + padding),
             `${named}: kind at right edge`
           ).toBeLessThanOrEqual(1);
-          expect(isBefore(issueBox, priorityBox), `${named}: issue before priority`).toBe(true);
-          expect(isBefore(priorityBox, urgencyBox), `${named}: priority before urgency`).toBe(true);
-          expect(isBefore(urgencyBox, statusBox), `${named}: urgency before status`).toBe(true);
+          expect(
+            isBefore(issueBox, priorityBox),
+            `${named}: issue before priority (${JSON.stringify({ issueBox, priorityBox })})`
+          ).toBe(true);
+          expect(
+            isBefore(priorityBox, urgencyBox),
+            `${named}: priority before urgency (${JSON.stringify({ priorityBox, urgencyBox })})`
+          ).toBe(true);
+          expect(
+            isBefore(urgencyBox, statusBox),
+            `${named}: urgency before status (${JSON.stringify({ urgencyBox, statusBox })})`
+          ).toBe(true);
           await expect(
             current.locator("[data-ask-body]"),
             `${named}: one body inside new card`

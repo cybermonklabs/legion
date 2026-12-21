@@ -444,7 +444,11 @@ export function AskCard({
             />
             <div
               className={`px-4 max-md:px-3 [--ask-card-pad:16px] max-md:[--ask-card-pad:12px] ${
-                dense ? "pt-2 pb-3" : variant === "compact" ? "pt-3 pb-3" : "pt-3 pb-4"
+                dense
+                  ? "pt-2 pb-3"
+                  : variant === "compact"
+                    ? "pt-3 pb-3"
+                    : "pt-3 pb-4 pointer-coarse:pt-2"
               }`}
             >
               {content}
