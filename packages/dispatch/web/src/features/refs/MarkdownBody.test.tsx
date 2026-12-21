@@ -1,4 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the `error` events below are a picture failing to load, which user-event has no form for.
 import { act, fireEvent, waitFor, within } from "@testing-library/react";
@@ -2071,6 +2073,35 @@ describe("A long body parsed in the worker", () => {
       expect(view.container.textContent).not.toContain("- x");
     } finally {
       view.unmount();
+    }
+  });
+
+  // Every surface's literal text carries the source mark, and only the live view's reasoning
+  // styles it (`ReasoningBody`): under the app's own stylesheet, a body elsewhere lays its text
+  // out as it would without the mark.
+  test("a body showing its own text carries the source mark, which the app's stylesheet leaves unstyled", async () => {
+    const sheet = document.createElement("style");
+    sheet.textContent = readFileSync(join(import.meta.dir, "..", "..", "styles.css"), "utf8")
+      // The package imports and plugins are Tailwind's build inputs, not rules of the page.
+      .replace(/^@(?:import|plugin)\b[^;]*;$/gm, "");
+    document.head.append(sheet);
+    installFakeParseWorker();
+    const view = render(
+      <MarkdownBody taskComments={WHOLE_TEXT} markdown={longBody("A comment's own text")} />
+    );
+
+    try {
+      await waitFor(() => expect(sourceMark(view.container)).toBe("true"));
+      const marked = markdownElement(view.container);
+      const unmarked = marked.cloneNode(false) as HTMLElement;
+      unmarked.removeAttribute("data-markdown-source");
+      marked.after(unmarked);
+      expect(getComputedStyle(marked).whiteSpace).toBe(getComputedStyle(unmarked).whiteSpace);
+      expect(getComputedStyle(marked).whiteSpace).not.toBe("pre-wrap");
+      unmarked.remove();
+    } finally {
+      view.unmount();
+      sheet.remove();
     }
   });
 
