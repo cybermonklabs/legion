@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -526,22 +527,34 @@ select count(*) from issue_rows`)
 }
 
 // beginRelatedWalkRead opens a read transaction on database as the check's meaning search opens
-// its own (searchScanSettings over searchMeaningScan), bounded, so its walks meet their gates, but
-// at a minute, past every gate, with every path but the index's ordered scan off, so a fixture of
-// a few rows walks embeddings_cosine_issue as the check walks it on production's corpus.
+// its own (searchScanSettings over searchMeaningScan at searchStatementBound), so its walks are
+// gated against the transaction_timeout that sets (meaningTransactionTimeout), with every path but
+// the index's ordered scan off, so a fixture of a few rows walks embeddings_cosine_issue as the
+// check walks it on production's corpus; settings follow those.
 func beginRelatedWalkRead(t *testing.T, ctx context.Context, database *store.Store, settings ...string) pgx.Tx {
 	t.Helper()
 	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		t.Fatalf("begin the walk's transaction: %v", err)
 	}
-	t.Cleanup(func() { _ = tx.Rollback(context.WithoutCancel(ctx)) })
-	for _, setting := range append(slices.Concat(searchScanSettings(searchMeaningScan, time.Minute), []string{`set local enable_seqscan = off`, `set local enable_sort = off`}), settings...) {
+	testcleanup.Add(t, func() { _ = tx.Rollback(context.WithoutCancel(ctx)) })
+	for _, setting := range append(slices.Concat(searchScanSettings(searchMeaningScan, searchStatementBound), []string{`set local enable_seqscan = off`, `set local enable_sort = off`}), settings...) {
 		if _, err := tx.Exec(ctx, setting); err != nil {
 			t.Fatalf("%s: %v", setting, err)
 		}
 	}
 	return tx
+}
+
+// meaningTransactionTimeout is the transaction_timeout of a meaning transaction on a server of
+// production's bound, a search's or the check's (searchScanSettings), and of beginRelatedWalkRead's.
+var meaningTransactionTimeout = store.StatementTimeout(searchStatementBound + searchTransactionMargin)
+
+// walkGate is how long after its transaction's start a walk may last start a call of its index,
+// where the transaction's deadline (searchWalkDeadline) is end past its start: the milliseconds
+// its gate names (searchWalkLeft).
+func walkGate(end time.Duration, call searchWalkCall) int64 {
+	return (end - searchWalkLeft(call)).Milliseconds()
 }
 
 // awaitTransactionAge waits on Postgres's clock until tx is at least ms old.
@@ -581,7 +594,7 @@ func runRelatedIssueWalk(t *testing.T, ctx context.Context, tx pgx.Tx, walks rel
 }
 
 // requireGateEnded fails the test unless err is the statement a walk's gate ended at ms into its
-// transaction (meaning_walk_within): SQLSTATE 57014, as its bound ends one.
+// transaction (meaning_walk_within, walkGate): SQLSTATE 57014, as its bound ends one.
 func requireGateEnded(t *testing.T, what string, err error, ms int64) {
 	t.Helper()
 	if !searchStatementEnded(err) || !strings.Contains(err.Error(), fmt.Sprintf("reached its gate %d ms", ms)) {
@@ -663,14 +676,16 @@ func (f relatedGateFixture) requireKeywordsOnlyPastTheGate(t *testing.T, suggest
 
 // A walk whose transaction has passed its first call's gate (searchMeaningWalkCalls) ends its
 // statement before the index's first call, as a statement timeout ends one, and the check answers
-// by keywords alone, marked as a meaning search that did not answer. The test's own transaction
-// waits on Postgres's clock past the issue walk's gate, and the index hands up no row; then a check
-// runs its walks once their transaction is past the gate.
+// by keywords alone, marked as a meaning search that did not answer. The transactions record no
+// deadline, so the gate is measured from their start plus the transaction_timeout the check's
+// meaning transaction sets (searchWalkDeadline). The test's own transaction waits on Postgres's
+// clock past the issue walk's gate, and the index hands up no row; then a check runs its walks once
+// their transaction is past the gate.
 func TestARelatedMeaningWalkPastItsFirstCallGateCallsNoIndexAndAnswersByKeywords(t *testing.T) {
 	t.Parallel()
 	fixture := newRelatedGateFixture(t)
 	ctx := context.Background()
-	first := searchWalkWithin(searchMeaningWalkCalls["meaning_issue"].first).Milliseconds()
+	first := walkGate(meaningTransactionTimeout, searchMeaningWalkCalls["meaning_issue"].first)
 	walks := relatedIssueWalk()
 
 	tx := beginRelatedWalkRead(t, ctx, fixture.database)
@@ -696,14 +711,44 @@ func TestARelatedMeaningWalkPastItsFirstCallGateCallsNoIndexAndAnswersByKeywords
 	fixture.requireKeywordsOnlyPastTheGate(t, fixture.checkPastAWalkGate(t, first), first)
 }
 
+// A walk whose transaction records no deadline and sets no transaction_timeout is gated at the
+// server's 5 s from its start (searchWalkDeadline), not let through: past its first call's gate the
+// index hands up no row and the walk ends its statement as a statement timeout ends one, and a check
+// whose meaning transaction sets no transaction_timeout answers by keywords alone, marked as a
+// meaning search that did not answer.
+func TestARelatedMeaningWalkWhoseTransactionSetsNoBoundIsGatedAtTheServersFiveSeconds(t *testing.T) {
+	// Not parallel: it writes the package variable searchMeaningScan.
+	fixture := newRelatedGateFixture(t)
+	ctx := context.Background()
+	const unbounded = `set local transaction_timeout = 0`
+	first := walkGate(searchTransactionEnd, searchMeaningWalkCalls["meaning_issue"].first)
+
+	tx := beginRelatedWalkRead(t, ctx, fixture.database, unbounded)
+	awaitTransactionAge(t, ctx, tx, first)
+	returned, walked := runRelatedIssueWalk(t, ctx, tx, relatedIssueWalk(), fixture.plain)
+	if returned != 0 {
+		t.Fatalf("the issue walk of a transaction with no transaction_timeout handed up %d rows past its first call's gate at %d ms; want none", returned, first)
+	}
+	requireGateEnded(t, "the issue walk of a transaction with no transaction_timeout", walked, first)
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatalf("end the walk's transaction: %v", err)
+	}
+
+	healthy := searchMeaningScan
+	searchMeaningScan = append(slices.Clip(healthy), unbounded)
+	testcleanup.Add(t, func() { searchMeaningScan = healthy })
+	fixture.requireKeywordsOnlyPastTheGate(t, fixture.checkPastAWalkGate(t, first), first)
+}
+
 // A walk whose transaction passes the gate of the call that would resume it
 // (searchMeaningWalkCalls) after its first call ends its statement on a row that call handed up, so
 // the index makes no second call, and the check answers by keywords alone, marked as a meaning
 // search that did not answer. The test's transaction reads the index ten rows a call
 // (hnsw.ef_search), past thirty issues of another project nearer the query than the one the walk
 // keeps, and waits on Postgres's clock past the issue walk's resume gate, which comes before its
-// first call's: a resumed call reads more of the graph than a first call. Then a check runs its
-// walks once their transaction is past the resume gate and short of the first call's.
+// first call's: a resumed call reads more of the graph than a first call. Both gates are measured
+// from the transaction's start plus the check's transaction_timeout. Then a check runs its walks
+// once their transaction is past the resume gate and short of the first call's.
 func TestARelatedMeaningWalkPastItsResumeGateMakesNoFurtherCallAndAnswersByKeywords(t *testing.T) {
 	t.Parallel()
 	fixture := newRelatedGateFixture(t)
@@ -717,7 +762,7 @@ func TestARelatedMeaningWalkPastItsResumeGateMakesNoFurtherCallAndAnswersByKeywo
 		}
 	}
 	calls := searchMeaningWalkCalls["meaning_issue"]
-	first, resumed := searchWalkWithin(calls.first).Milliseconds(), searchWalkWithin(calls.resumed).Milliseconds()
+	first, resumed := walkGate(meaningTransactionTimeout, calls.first), walkGate(meaningTransactionTimeout, calls.resumed)
 	if resumed >= first {
 		t.Fatalf("the issue walk's resume gate (%d ms) is not before its first call's (%d ms), so no transaction is between them", resumed, first)
 	}

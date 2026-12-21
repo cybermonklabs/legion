@@ -1,8 +1,10 @@
 kind: Fixed
 body: |-
   A search by meaning, and a related-item check's meaning search, start no read of a vector index
-  that could end past the 5 s within which the server ends each transaction. Postgres cannot
-  interrupt such a read once it starts, so a timeout or a cancel that lands in one waits for it.
-  Each read now starts only while the time left covers its bound, measured cold on a copy of
-  production and grown to production's index sizes. Past that point a search answers its keyword
-  hits, marked as after a meaning timeout, and a check answers by keywords only, with the reason.
+  that could end past their transaction's end, within the 5 s in which the server ends each
+  transaction. Postgres cannot interrupt such a read once it starts, so a timeout or a cancel that
+  lands in one waits for it. Each read now starts only while the time left to the transaction's
+  end covers its bound, measured cold on a copy of production and grown to production's index
+  sizes; a transaction that sets no end of its own is held to the server's 5 s. Past that point a
+  search answers its keyword hits, marked as after a meaning timeout, and a check answers by
+  keywords only, with the reason.

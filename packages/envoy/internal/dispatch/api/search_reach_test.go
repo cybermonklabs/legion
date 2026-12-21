@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -44,8 +45,11 @@ func TestPerKindMeaningWalksKeepExactSortReach(t *testing.T) {
 	exactSettings := append(append(searchScanSettings(searchMeaningScan, searchStatementBound), searchReferenceUnbounded...),
 		searchWithoutApproximateIndexes, "set local jit = off")
 	// exactPlanSettings turn every index and bitmap scan off instead: "short exact scope reads
-	// distance once" holds the plan of this build's statement read that way, not only its rows.
-	exactPlanSettings := append(append(searchScanSettings(searchMeaningScan, searchStatementBound), searchReferenceUnbounded...),
+	// distance once" holds the plan of this build's statement read that way, not only its rows. That
+	// statement's walks are gated against their transaction's deadline, which is 5 s from its start
+	// where it sets no transaction_timeout (searchWalkDeadline), so this read runs under a minute's
+	// bounds, past every gate, rather than none.
+	exactPlanSettings := append(searchScanSettings(searchMeaningScan, time.Minute),
 		"set local enable_indexscan = off", "set local enable_bitmapscan = off", "set local jit = off")
 	requireWalk := func(t *testing.T, statement string, arguments []any, indexName string) {
 		t.Helper()
