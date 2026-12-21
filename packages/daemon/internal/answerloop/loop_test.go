@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -186,6 +187,24 @@ func TestNoMoreConversationsAreAnsweredAtOnceThanTheBound(t *testing.T) {
 	for _, bound := range []int{1, 2} {
 		answersAtTheBound(t, bound)
 	}
+	t.Run("bound four releases the exact queued fifth delivery", func(t *testing.T) {
+		witness := observeFifthAnswerSlot(t)
+		if err := verifyFifthAnswerSlot(witness); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("fifth answer %+v started after %+v left, with three earlier answers still held", witness.fifth, witness.freed)
+		t.Run("dropped fifth delivery is rejected", func(t *testing.T) {
+			dropped := witness
+			dropped.started = maps.Clone(witness.started)
+			dropped.active = maps.Clone(witness.active)
+			delete(dropped.started, dropped.fifth)
+			delete(dropped.active, dropped.fifth)
+			if err := verifyFifthAnswerSlot(dropped); !errors.Is(err, errFifthAnswerMissing) {
+				t.Fatalf("the live verifier returned %v for the dropped delivery; want the missing fifth delivery error", err)
+			}
+			t.Logf("the live verifier rejected the dropped delivery: %+v", dropped.fifth)
+		})
+	})
 }
 
 // answersAtTheBound is that test at one bound.
@@ -250,6 +269,157 @@ func answersAtTheBound(t *testing.T, bound int) {
 		t.Fatalf("bound %d: %d answers in flight and %s; want %d in flight and a conversation left waiting", bound, seen, waiting, bound)
 	}
 	testwait.Eventually(t, "every question answered", func() bool { return r.answerCount() == questions })
+}
+
+type answerSlotInvocation struct {
+	question, session string
+}
+
+type fifthAnswerSlotWitness struct {
+	occupied, started, active map[answerSlotInvocation]int
+	freed, fifth              answerSlotInvocation
+	startedWhileFull          bool
+}
+
+var errFifthAnswerMissing = errors.New("the persisted fifth delivery did not start")
+
+// A free slot proves nothing unless the exact waiting question starts while the other three run.
+func verifyFifthAnswerSlot(w fifthAnswerSlotWitness) error {
+	if w.started[w.fifth] == 0 {
+		return fmt.Errorf("%w: %+v", errFifthAnswerMissing, w.fifth)
+	}
+	if w.startedWhileFull {
+		return fmt.Errorf("fifth delivery %+v started while all four earlier answers were still held", w.fifth)
+	}
+	want := maps.Clone(w.occupied)
+	want[w.fifth] = 1
+	if !reflect.DeepEqual(w.started, want) {
+		return fmt.Errorf("answers started = %v; want the original four and the fifth once each: %v", w.started, want)
+	}
+	delete(want, w.freed)
+	if !reflect.DeepEqual(w.active, want) {
+		return fmt.Errorf("active answers = %v; want only the fifth and the three unreleased answers: %v", w.active, want)
+	}
+	return nil
+}
+
+func observeFifthAnswerSlot(t *testing.T) fifthAnswerSlotWitness {
+	t.Helper()
+	r := newRig(t)
+	const bound = 4
+	const subject = "notifications.agent."
+	r.cfg.Answers.Bounds.Concurrent = bound
+	// Verify the wake from the freeing worker, not a later periodic sweep.
+	r.cfg.Sweep = time.Hour
+	r.restart()
+
+	sessions := [bound + 1]string{"ses_slot_a", "ses_slot_b", "ses_slot_c", "ses_slot_d", "ses_slot_fifth"}
+	release := make(map[string]chan struct{}, len(sessions))
+	occupied := make(map[answerSlotInvocation]int, bound)
+	var freed answerSlotInvocation
+	for i, session := range sessions {
+		r.conversation(session, testerToken, 0)
+		release[session] = make(chan struct{})
+		if i == bound {
+			break
+		}
+		h := envoyHandoff(subject+session, session, "event-"+session, "key-"+session, "Which answer?")
+		r.receive(h)
+		slot := answerSlotInvocation{
+			question: QuestionID(project, h.Envelope.DedupeKey, string(testerToken)),
+			session:  session,
+		}
+		occupied[slot] = 1
+		if i == 0 {
+			freed = slot
+		}
+	}
+
+	ctx, cancel := context.WithCancel(r.ctx)
+	var mu sync.Mutex
+	var waiting string
+	startedWhileFull := false
+	started := make(map[answerSlotInvocation]int, len(sessions))
+	active := make(map[answerSlotInvocation]int, bound)
+	r.loop.leftForSlot = func(session string) {
+		mu.Lock()
+		waiting = session
+		mu.Unlock()
+	}
+	r.answer = func(req answer.Request) (answer.Reply, error) {
+		slot := answerSlotInvocation{question: req.Question.ID, session: req.Agent.Session}
+		mu.Lock()
+		if slot.session == sessions[bound] && active[freed] != 0 {
+			startedWhileFull = true
+		}
+		started[slot]++
+		active[slot]++
+		mu.Unlock()
+		defer func() {
+			mu.Lock()
+			active[slot]--
+			if active[slot] == 0 {
+				delete(active, slot)
+			}
+			mu.Unlock()
+		}()
+		select {
+		case <-release[slot.session]:
+			return answered(req, "A."), nil
+		case <-ctx.Done():
+			return answer.Reply{}, ctx.Err()
+		}
+	}
+	done := make(chan struct{})
+	go func() { r.loop.Run(ctx); close(done) }()
+	defer func() { cancel(); <-done }()
+
+	testwait.Eventually(t, "four different conversations hold the four answer slots", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return reflect.DeepEqual(active, occupied)
+	})
+	session := sessions[bound]
+	fifth := envoyHandoff(subject+session, session, "event-"+session, "key-"+session, "Which answer should wait?")
+	r.receive(fifth)
+	testwait.Eventually(t, "the scheduler sees the fifth conversation while all slots are occupied", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return waiting != "" || len(started) > bound
+	})
+	mu.Lock()
+	left, beforeStarted, beforeActive := waiting, maps.Clone(started), maps.Clone(active)
+	mu.Unlock()
+	if left != session || !reflect.DeepEqual(beforeStarted, occupied) || !reflect.DeepEqual(beforeActive, occupied) {
+		t.Fatalf("before release: waiting=%q, starts=%v, active=%v; want %s waiting behind %v", left, beforeStarted, beforeActive, session, occupied)
+	}
+	id := QuestionID(project, fifth.Envelope.DedupeKey, string(testerToken))
+	queued, found, err := r.st.Question(r.ctx, id)
+	if err != nil || !found || queued.ID != id || queued.Session != session || queued.Identity != fifth.Envelope.DedupeKey ||
+		queued.Token != testerToken || queued.State != store.QuestionReceived {
+		t.Fatalf("fifth question %s before release = %+v, found %t, err %v; want the exact received row for %s", id, queued, found, err, session)
+	}
+	persisted, err := intake.DecodeHandoff(queued.Handoff)
+	if err != nil || persisted.TargetSession != session || persisted.Envelope.EventID != fifth.Envelope.EventID {
+		t.Fatalf("persisted fifth hand-off = %+v, err %v; want event %s for %s", persisted, err, fifth.Envelope.EventID, session)
+	}
+	witness := fifthAnswerSlotWitness{
+		occupied: occupied, freed: freed,
+		fifth: answerSlotInvocation{question: queued.ID, session: queued.Session},
+	}
+	close(release[freed.session])
+	// If the scheduler drops the delivery, give the observed absence to the same verifier
+	// exercised by the planted drop rather than failing in the wait.
+	testwait.Holds(testwait.Bounded(t, 5*time.Second, time.Second), testwait.Poll, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(started) > bound
+	})
+	mu.Lock()
+	witness.started, witness.active = maps.Clone(started), maps.Clone(active)
+	witness.startedWhileFull = startedWhileFull
+	mu.Unlock()
+	return witness
 }
 
 // Two conversations answered at once each reach the store on a hold mark of their own. The store's
