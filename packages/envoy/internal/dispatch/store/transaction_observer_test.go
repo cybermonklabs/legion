@@ -207,13 +207,19 @@ func TestAnUnreadResponseThatEndsBeforeTheLookBefore5sLogsNothing(t *testing.T) 
 // state_change the test read. The record is one the late-look allowance of a transaction that
 // ended before 5 s takes. A loaded runner can hold the end past 5 s, and then neither read proved a
 // side of 5 s: a correct watch leaves the transaction unresolved, in one record whose bounds
-// straddle 5 s.
+// straddle 5 s. A loaded runner can also make the first read come more than 5 s after the call
+// began, and the watch then writes an unseen record of the transaction it found before its end's
+// record: a transaction may have run and ended unseen before it (watchedConn.observed). The test
+// takes that one record first, and judges the rest.
 func TestAnUnreadResponseThatEndsWhileTheObserverIsHeldIsSettledByStateChange(t *testing.T) {
 	t.Parallel()
 	run := unreadResponse(t, true)
 	length := run.ended.Sub(run.xactStart)
 	t.Logf("the transaction ended on the server %s after its xact_start", length)
 	lines := run.lines
+	if len(lines) > 1 && lines[0].Kind == longtx.CoverageLine && lines[0].Reason == longtx.ReasonUnseen && lines[0].Tx == lines[1].Tx {
+		lines = lines[1:]
+	}
 	if length > longtx.After {
 		if len(lines) != 1 || !longtxtest.Straddles(lines[0]) {
 			t.Fatalf("a transaction that ended on the server %s after its xact_start: want one unresolved record whose bounds straddle 5 s, got %+v", length, lines)
