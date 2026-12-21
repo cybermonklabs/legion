@@ -18,6 +18,7 @@ import { ApiError, isNoRoute, isNotOfferedYet, notOfferedYetError } from "./clie
 import { GITHUB } from "./queries";
 import { replaceQueryData } from "./query-client";
 import {
+  fetchOrder,
   hearRefresh,
   MIN_REFETCH_INTERVAL_MS,
   owesRefresh,
@@ -1430,3 +1431,29 @@ for (const left of ["off screen", "unmounted"] as const) {
     }
   });
 }
+
+// A render reads the order of a query's fetches, so the read writes nothing: on a client whose
+// clock has not started, it dates no fetch, and no fetch begun after it is dated either. The
+// clock's start dates the fetch already out, before every fetch begun after it.
+test("a read of a fetch order starts no clock, and the clock's start dates a fetch already out before every later fetch", async () => {
+  const queryClient = new QueryClient();
+  const none = { answered: 0, refused: 0, started: 0 };
+  const reads = [servedQuery(queryClient, ["inbox"], 100)];
+  try {
+    expect(fetchOrder(queryClient, ["inbox"])).toEqual(none);
+    reads.push(servedQuery(queryClient, ["issue", "CORE-1"], 10));
+    await advance(20);
+    expect(queryOf(queryClient, ["issue", "CORE-1"]).state.status).toBe("success");
+    expect(fetchOrder(queryClient, ["issue", "CORE-1"])).toEqual(none);
+
+    trackQueryFetches(queryClient);
+    const out = fetchOrder(queryClient, ["inbox"]).started;
+    expect(out).toBeGreaterThan(0);
+    reads.push(servedQuery(queryClient, ["projects"], 10));
+    expect(fetchOrder(queryClient, ["projects"]).started).toBeGreaterThan(out);
+    await advance(100);
+    expect(fetchOrder(queryClient, ["inbox"])).toEqual({ answered: out, refused: 0, started: out });
+  } finally {
+    for (const read of reads) read.stop();
+  }
+});

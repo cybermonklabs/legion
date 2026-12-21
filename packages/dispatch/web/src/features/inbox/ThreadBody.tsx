@@ -43,7 +43,7 @@ import {
 
 import { isNotOfferedYet } from "../../api/client";
 import { agentConversationQuery, issueQuery } from "../../api/queries";
-import { fetchOrder } from "../../api/query-refresh";
+import { fetchOrder, trackQueryFetches } from "../../api/query-refresh";
 import type {
   Actor,
   CommentWithTrees,
@@ -976,6 +976,12 @@ function AgentThreadBody({
 }): ReactNode {
   const sessionId = thread.session.id;
   const client = useQueryClient();
+  // The render orders the list read and the read by root by their fetches, so the clock must run
+  // before either read starts: a query's fetch starts once its observer subscribes, after the
+  // layout effects.
+  useLayoutEffect(() => {
+    trackQueryFetches(client);
+  }, [client]);
   const options = inboxAgentQuery(sessionId);
   const focusedOptions = agentConversationQuery(sessionId, thread.thread_id);
   const listOrder = fetchOrder(client, options.queryKey).answered;
