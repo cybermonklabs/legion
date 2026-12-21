@@ -1,4 +1,4 @@
-load("//bazel/controls.bzl", "go_control_test")  # keep
+load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")
 
 # The long tests, each a part of its own with a deadline of its own.
