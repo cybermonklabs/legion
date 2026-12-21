@@ -365,17 +365,27 @@ func parentNotFound(parent string) error {
 // is the parent the lock's previous holder committed (store.LockOwnersAndRead): every writer of
 // parent_key holds the issue's lock.
 func lockIssueOwners(ctx context.Context, tx pgx.Tx, key string, others ...string) (*string, error) {
+	var parent *string
+	err := lockIssueOwnersAndRead(ctx, tx, key, others, parentKeyRead, &parent)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
+	}
+	return parent, nil
+}
+
+// parentKeyRead is the parent of the issue $1.
+const parentKeyRead = `select parent_key from issues where key = $1`
+
+// lockIssueOwnersAndRead takes the owner locks of key and of the issues in others, as
+// lockIssueOwners does, and scans into dest the one row of read, run with key in the statement
+// after the locks (store.LockOwnersAndRead).
+func lockIssueOwnersAndRead(ctx context.Context, tx pgx.Tx, key string, others []string, read string, dest ...any) error {
 	owners := make([]store.Owner, 0, len(others)+1)
 	owners = append(owners, store.IssueOwner(key))
 	for _, other := range others {
 		owners = append(owners, store.IssueOwner(other))
 	}
-	var parent *string
-	err := store.LockOwnersAndRead(ctx, tx, owners, `select parent_key from issues where key = $1`, []any{key}, &parent)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return nil, err
-	}
-	return parent, nil
+	return store.LockOwnersAndRead(ctx, tx, owners, read, []any{key}, dest...)
 }
 
 // parentLockAttempts bounds how many times lockPatchOwnersAndParent reads the issue's parent and
@@ -402,15 +412,15 @@ func lockPatchOwnersAndParent(ctx context.Context, tx pgx.Tx, key string, chainO
 	rows := make([]string, 0, len(named)+1)
 	for range parentLockAttempts {
 		var (
-			parent *string
-			closed bool
-			chain  []string
-			err    error
+			parent, lockedParent *string
+			closed, lockedClosed bool
+			chain, lockedChain   []string
+			err                  error
 		)
 		if chainOnReopen {
-			parent, closed, chain, err = readLockChain(ctx, tx, key)
+			err = tx.QueryRow(ctx, lockChainRead, key).Scan(&parent, &closed, &chain)
 		} else {
-			err = tx.QueryRow(ctx, `select parent_key from issues where key = $1`, key).Scan(&parent)
+			err = tx.QueryRow(ctx, parentKeyRead, key).Scan(&parent)
 		}
 		if err != nil {
 			return nil, err
@@ -426,11 +436,10 @@ func lockPatchOwnersAndParent(ctx context.Context, tx pgx.Tx, key string, chainO
 		if err != nil {
 			return nil, err
 		}
-		lockedParent, err := lockIssueOwners(ctx, attempt, key, rows...)
-		var lockedClosed bool
-		var lockedChain []string
-		if err == nil && chainOnReopen {
-			lockedParent, lockedClosed, lockedChain, err = readLockChain(ctx, attempt, key)
+		if chainOnReopen {
+			err = lockIssueOwnersAndRead(ctx, attempt, key, rows, lockChainRead, &lockedParent, &lockedClosed, &lockedChain)
+		} else {
+			lockedParent, err = lockIssueOwners(ctx, attempt, key, rows...)
 		}
 		if err != nil {
 			_ = attempt.Rollback(ctx)
@@ -452,20 +461,12 @@ func lockPatchOwnersAndParent(ctx context.Context, tx pgx.Tx, key string, chainO
 		key, parentLockAttempts)
 }
 
-// readLockChain reads the issue key's parent, whether it is closed, and, when it is, every issue
-// above it, parent first (refs.IssueAncestors). An issue no row has is pgx.ErrNoRows.
-func readLockChain(ctx context.Context, q queryer, key string) (*string, bool, []string, error) {
-	var parent *string
-	var closed bool
-	if err := q.QueryRow(ctx, `select parent_key, closed_at is not null from issues where key = $1`, key).Scan(&parent, &closed); err != nil {
-		return nil, false, nil, err
-	}
-	if !closed {
-		return parent, false, nil, nil
-	}
-	chain, err := refs.IssueAncestors(ctx, q, key)
-	return parent, true, chain, err
-}
+// lockChainRead is the issue $1's parent, whether it is closed, and, when it is, every issue above
+// it, parent first, in one statement (refs.IssueAncestorsTerm); null for an open issue. An issue
+// no row has is pgx.ErrNoRows.
+var lockChainRead = `select i.parent_key, i.closed_at is not null,
+	case when i.closed_at is not null then ` + refs.IssueAncestorsTerm("i.parent_key") + ` end
+	from issues i where i.key = $1`
 
 // validateIssueParent reads the ancestor chain while the dependency locks are held, and refuses a
 // parent that would make key its own ancestor or put key's subtree past parentDepthCap. The

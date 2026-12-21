@@ -153,6 +153,15 @@ func (rule ParentStatusRule) childReopenNeedsController(writer issueWriter, issu
 	})
 }
 
+// requireChildReopenAuthority refuses the reopen of issue, whose ancestors are above, by a writer
+// that childReopenNeedsController asks to be the project's controller and that is not.
+func (rule ParentStatusRule) requireChildReopenAuthority(ctx context.Context, q queryer, writer issueWriter, issue model.Issue, above []string) error {
+	if !rule.childReopenNeedsController(writer, issue, above) {
+		return nil
+	}
+	return requireChildReopenController(projectStatusControllerMatches(ctx, q, writer, issue.Project))
+}
+
 // requireChildReopenController preserves the closed-issue refusal for an unbound writer.
 func requireChildReopenController(matches bool, err error) error {
 	if err != nil {

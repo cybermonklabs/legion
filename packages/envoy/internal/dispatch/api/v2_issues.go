@@ -330,6 +330,9 @@ type patchIssueV2Input struct {
 	IncludeChildren *bool `json:"include_children,omitempty"`
 	UnlinkChildren  *bool `json:"unlink_children,omitempty"`
 	DryRun          *bool `json:"dry_run,omitempty"`
+	// IncludeParent is taken and ignored, as statusChangeInput.IncludeParent is: it selects no
+	// status-change form.
+	IncludeParent *bool `json:"include_parent,omitempty"`
 }
 
 func (body patchIssueV2Input) isStatusChange() bool {
@@ -879,7 +882,6 @@ func (s *server) patchIssueV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
-	// Older clients still send include_parent. The decoder treats the body as if it were absent.
 	body := v2Body[patchIssueV2Input](r)
 	if body.isStatusChange() {
 		input, err := body.statusChangeInput()
