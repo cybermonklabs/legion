@@ -497,7 +497,7 @@ func TestKeyedWriteRepresentationsSurviveTwoBuildsAndRollback(t *testing.T) {
 	if build.commit != retryRollbackCommit {
 		t.Fatalf("rollback build is %s, want %s", build.commit, retryRollbackCommit)
 	}
-	database := soloDatabase(t, "keyed rollback "+build.dir, build.executable())
+	database := soloDatabase(t, build.executable())
 	builds := &twoBuilds{dispatchPair: newPairOn(t, database), build: build, executable: currentTwoBuildExecutable(t)}
 	// The rollback build alone migrated the database (soloDatabase), which its boot recorded.
 	if steps := migrateRead[[]string](t, database, `select coalesce(array_agg(seq || ' ' || build_commit || ' ' || step order by seq), '{}')

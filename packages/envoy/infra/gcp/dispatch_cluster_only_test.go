@@ -176,6 +176,7 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"migrateDeadlineSeconds", func(a *gcp.DispatchArgs) { a.MigrateDeadlineSeconds = pulumi.IntRef(300) }},
 		{"parentStatusRule", func(a *gcp.DispatchArgs) { a.ParentStatusRule = true }},
 		{"issueCreateScope", func(a *gcp.DispatchArgs) { a.IssueCreateScope = true }},
+		{"nativeRemovalStep", func(a *gcp.DispatchArgs) { a.NativeRemovalStep = true }},
 		{"publicOrigin", func(a *gcp.DispatchArgs) { a.PublicOrigin = dispatchPublicOrigin }},
 		{"servedOrigins", func(a *gcp.DispatchArgs) { a.ServedOrigins = []string{dispatchServedOrigin} }},
 		{"formerOrigins", func(a *gcp.DispatchArgs) { a.FormerOrigins = []string{dispatchFormerOrigin} }},
@@ -192,6 +193,9 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"mergeBotModes", func(a *gcp.DispatchArgs) { a.MergeBotModes = map[string]string{"owner-a/repo-a": "print"} }},
 		{"mergeBotGroupSizes", func(a *gcp.DispatchArgs) { a.MergeBotGroupSizes = map[string]int{"owner-a/repo-a": 4} }},
 		{"mergeBotStacks", func(a *gcp.DispatchArgs) { a.MergeBotStacks = []string{"owner-a/repo-a"} }},
+		{"mergeBotRunnerGoogleServiceAccount", func(a *gcp.DispatchArgs) {
+			a.MergeBotRunnerGoogleServiceAccount = "runner@example.iam.gserviceaccount.com"
+		}},
 		{"natsUrl", func(a *gcp.DispatchArgs) { a.NatsUrl = pulumi.String("nats://example-hub.example-tailnet.ts.net:4222") }},
 		{"natsSeedSecret", func(a *gcp.DispatchArgs) {
 			a.NatsSeedSecret = pulumi.String("projects/example-project/secrets/example-nats-seed")

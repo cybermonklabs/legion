@@ -227,26 +227,24 @@ func newRankFirstBuilds(t *testing.T) *twoBuilds {
 }
 
 // newTwoBuildsOf's pair runs on the lane's database for build (laneDatabaseAfter), and fails the
-// test unless build booted on it first (requireEarlierBuildFirst). This tree's server carries the
-// commit of this tree's current side (twoBuildCurrentSource: the checkout's, or the one the Bazel
-// target declares) unless build is that commit, as in dispatch_twobuild_same_test: stamped, both
-// servers would register one commit, each would count the other as its own build (docs'
-// tick.AnotherBuild compares those commits), and the pair would run none of the paths only a roll
-// reaches. There it is the unstamped same-source control, whose empty commit keeps the two servers
-// two builds; its binary keeps its current-build receipt, and its records name the control.
+// test unless build booted on it first (requireEarlierBuildFirst).
 func newTwoBuildsOf(t *testing.T, build previousBuild) *twoBuilds {
 	t.Helper()
-	current := currentExecutableBeside(t, build)
-	b := &twoBuilds{dispatchPair: newPairOn(t, laneDatabaseAfter(t, build, current)), build: build,
-		executable: current}
+	current := twoBuildCurrentBeside(t, build)
+	b := &twoBuilds{
+		dispatchPair: newPairOn(t, laneDatabaseAfter(t, build, current)),
+		build:        build,
+		executable:   current,
+	}
 	requireEarlierBuildFirst(t, b.database, build.commit)
 	return b
 }
 
-// currentExecutableBeside is this tree's server beside build, as newTwoBuildsOf says: the stamped
-// ordinary build, or the unstamped same-source control where build is this tree's commit
-// (twoBuildCurrentSource).
-func currentExecutableBeside(t *testing.T, build previousBuild) twoBuildExecutable { //nolint:unused // used by the twobuild rows
+// twoBuildCurrentBeside keeps the current server unstamped beside the same-source build.
+// Otherwise the rolling index tick's AnotherBuild check sees the same registered commit and
+// bypasses the paths that a rolling release needs. The unstamped server still records its
+// current-build receipt and names the same-source control.
+func twoBuildCurrentBeside(t *testing.T, build previousBuild) twoBuildExecutable { //nolint:unused // used by the twobuild rows
 	t.Helper()
 	if _, commit := twoBuildCurrentSource(t); build.commit != commit {
 		return currentTwoBuildExecutable(t)
@@ -269,18 +267,18 @@ func laneDatabaseAfter(t *testing.T, build previousBuild, current twoBuildExecut
 // in the test binary, in production's order, over rows the earlier build wrote. The earlier build
 // migrates the empty database, as the release before this tree migrated production's, and writes
 // rows through its own API (seedThroughTheEarlierBuild); the later one then migrates it forward
-// over those rows, as a rollout does (migrateInOrderOverSeededRows), so the earlier build boots on
+// over those rows, as a rollout does (migrateLaneDatabase), so the earlier build boots on
 // what production would hold, and every row of the suite runs over the seeded rows. A database the
 // later build migrated from empty, as storetest.Open's is for this tree, records the later
 // build's text of every migration as applied, which an earlier build that judges the applied text
 // refuses wherever the later one edits a migration it holds: the lane would be red for every pull
 // request that edits a shipped migration, its replaces line in place
-// (TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration, which runs
-// this function with such a pair).
+// (TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration, which
+// migrates its own database in the same order).
 func laneDatabase(t *testing.T, key string, earlier, later twoBuildExecutable) *store.Store {
 	t.Helper()
 	return storetest.OpenFrom(t, key, func(url string) error {
-		migrateInOrderOverSeededRows(t, url, earlier, later)
+		migrateLaneDatabase(t, url, earlier, later)
 		return nil
 	})
 }
@@ -297,17 +295,17 @@ type laneStep struct { //nolint:unused // used by the twobuild and taskprogressr
 // preceding build boots even when it knows migrate: this is also the order when CI pairs the
 // candidate with itself. An unsupported binary may boot, but cannot leave a migrate witness. It
 // writes no row in the app's tables, so those hold only what the steps write; the lane's database
-// is migrateInOrderOverSeededRows', which carries the earlier build's seeded rows.
+// is migrateLaneDatabase's, which carries the earlier build's seeded rows.
 func migrateInOrder(t *testing.T, dsn string, steps ...laneStep) { //nolint:unused // used by the twobuild rows
 	t.Helper()
 	runLaneSteps(t, dsn, false, steps)
 }
 
-// migrateInOrderOverSeededRows is migrateInOrder of earlier's boot and then later's migrate step,
+// migrateLaneDatabase is migrateInOrder of earlier's boot and then later's migrate step,
 // with the earlier build writing rows through its own API before it stops
 // (seedThroughTheEarlierBuild): the later build's migrations then run over those rows, as a
 // rollout's run over what production holds.
-func migrateInOrderOverSeededRows(t *testing.T, dsn string, earlier, later twoBuildExecutable) { //nolint:unused // used by the twobuild and taskprogressroll rows
+func migrateLaneDatabase(t *testing.T, dsn string, earlier, later twoBuildExecutable) { //nolint:unused // used by the twobuild and taskprogressroll rows
 	t.Helper()
 	runLaneSteps(t, dsn, true, []laneStep{{earlier, "boot"}, {later, "migrate"}})
 }

@@ -356,7 +356,7 @@ function insideCluster(host: string, dispatchHost: string | undefined, fromUrl: 
  */
 export async function postSlackReply(
   reply: SlackReply,
-  options: { readonly env?: Record<string, string | undefined> } = {}
+  options: { readonly env?: Record<string, string | undefined>; readonly timeoutMs?: number } = {}
 ): Promise<SlackPosted> {
   const env = options.env ?? process.env;
   const internal = linkInsideCluster(reply.text, env);
@@ -398,7 +398,8 @@ export async function postSlackReply(
       stderr: "pipe",
     }
   );
-  const timer = setTimeout(() => child.kill("SIGKILL"), POST_TIMEOUT_MS);
+  const timeoutMs = options.timeoutMs ?? POST_TIMEOUT_MS;
+  const timer = setTimeout(() => child.kill("SIGKILL"), timeoutMs);
   const [stdout, stderr, code] = await Promise.all([
     new Response(child.stdout).text(),
     new Response(child.stderr).text(),
@@ -407,18 +408,22 @@ export async function postSlackReply(
   const stderrLines = stderr.trim().split("\n").filter(Boolean);
   const injectedAt = stderrLines.findIndex((line) => line.startsWith(AGENT_SECRETS_INJECTION));
   // Until the injection line, stderr belongs to agent-secrets and can explain an early refusal.
-  // Once that line appears agent-secrets has exec'd the poster, which owns every later byte: it
-  // might have delivered the reply before it died, and its stderr must never be quoted.
+  // The injection line marks the point after which the poster can run. It might have delivered
+  // the reply before it died, and its stderr must never be quoted.
   const beforeInjection =
     injectedAt < 0 ? stderrLines.join(" ") : stderrLines.slice(0, injectedAt).join(" ");
   const line = posterLine(stdout);
   if (line === undefined) {
+    const detail = beforeInjection === "" ? "" : ` (${beforeInjection})`;
     if (child.signalCode === "SIGKILL") {
-      throw new Error(
-        `slack_post got no answer within ${POST_TIMEOUT_MS / 1000} s: ${MAY_HAVE_POSTED}`
-      );
+      if (injectedAt < 0) {
+        throw new Error(
+          `the secrets broker did not release ${SLACK_BOT_TOKEN_SECRET} within ${timeoutMs / 1000} s${detail}; nothing was posted`
+        );
+      }
+      throw new Error(`slack_post got no answer within ${timeoutMs / 1000} s: ${MAY_HAVE_POSTED}`);
     }
-    if (injectedAt < 0 && beforeInjection.startsWith("agent-secrets:")) {
+    if (injectedAt < 0 && stderrLines.at(-1)?.startsWith("agent-secrets:") === true) {
       if (code === 75) {
         throw new Error(
           `the secrets broker has not granted ${SLACK_BOT_TOKEN_SECRET}: its request is waiting for approval (${beforeInjection}); nothing was posted`
@@ -436,7 +441,6 @@ export async function postSlackReply(
     // The poster prints a line whatever happens, so a poster with none died before it could.
     // A line before the injection is agent-secrets's alone; quote that diagnostic, never the
     // injection itself or the poster's later stderr.
-    const detail = beforeInjection === "" ? "" : ` (${beforeInjection})`;
     throw new Error(
       `slack_post's poster exited ${code} without an answer${detail}: ${MAY_HAVE_POSTED}`
     );
