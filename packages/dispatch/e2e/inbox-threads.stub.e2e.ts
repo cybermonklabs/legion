@@ -12,12 +12,12 @@
  *  Everything here is made up: this repository is public, so nothing names a real person, host or
  *  project.
  */
-import { expect, type Locator } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 
 import { setLiveSessions } from "./agents";
 import { createAsk, createComment, createIssue, createProject, deleteComment } from "./api";
 import { setPendingCredentialRequests } from "./fake-broker-helpers";
-import { controlRow } from "./filters";
+import { openFilterFields } from "./inbox-filter";
 import {
   agentRowId,
   asSession,
@@ -34,13 +34,24 @@ import {
 import { openField } from "./inbox-view";
 import { measureLayout } from "./layout-measure";
 import { stubbed } from "./stub/stub-test";
-import { chipsInLineAndPanel } from "./table-controls-real";
 
-/** The Type narrowings the bar of `row` stands for, sorted: each a chip, in the bar's line or,
- *  where the one-row head leaves the line no room for it, behind its `+N more`. */
-async function typeChips(row: Locator, count: number, where: string): Promise<string[]> {
-  const { line, panel } = await chipsInLineAndPanel(row, count, where);
-  return [...line, ...panel].sort();
+/** Both the Type field's summary and its options name the selections restored from the address. */
+async function expectTypeSelections(page: Page, values: readonly string[]): Promise<void> {
+  const panel = await openFilterFields(page);
+  const field = panel.getByRole("button", { exact: true, name: "Filter by type" });
+  await expect(field.getByTitle(values.join(", "), { exact: true })).toBeVisible();
+  const options = await openField(page, "type");
+  const selected = options.getByRole("option", { selected: true });
+  await expect(selected).toHaveCount(values.length);
+  for (const value of values) {
+    await expect(
+      options.getByRole("option", { name: new RegExp(`^${value}(?:,|$)`), selected: true })
+    ).toBeVisible();
+  }
+  await page.keyboard.press("Escape");
+  await expect(options).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(panel).toHaveCount(0);
 }
 
 // ---------------------------------------------------------------------------
@@ -95,18 +106,15 @@ repliesList(
     await holdReadMarks(page);
     await page.goto("/replies");
 
-    // The address is the Inbox narrowed to Comment and Message, and the filter says so in a chip
-    // for each. It is read parameter by parameter rather than whole: the reading pane writes its
+    // The address is the Inbox narrowed to Comment and Message, and the Type field says so.
+    // It is read parameter by parameter rather than whole: the reading pane writes its
     // own selection into the same address the moment it picks a row (`?item=reply:<thread id>`,
     // which A7 requires it to hold), so an assertion anchored at the end of the query string is a
     // race between the redirect and the pane.
     await expect(page).toHaveURL(
       (url) => url.pathname === "/" && url.searchParams.get("type") === "comment,message"
     );
-    expect(await typeChips(controlRow(page), 2, "the old Replies address")).toEqual([
-      "Remove Type: Comment filter",
-      "Remove Type: Message filter",
-    ]);
+    await expectTypeSelections(page, ["Comment", "Message"]);
     const rows = page.locator("[data-inbox-row]");
     await expect(rows).toHaveCount(2);
     await expect(page.locator(`[data-inbox-row="${replyRowId(scene.comment)}"]`)).toBeVisible();
@@ -153,15 +161,17 @@ test("the Type filter counts and narrows the one list of asks, approvals, replie
   // The Send the session took as a turn of its live conversation is no row of the Inbox.
   await expect(page.locator(`[data-inbox-row="${agentRowId(scene.accepted)}"]`)).toHaveCount(0);
 
-  // The Type field counts every type under the other four filters: the two question shapes add
+  // The Type field counts each kind under the other filters: the two question shapes add
   // to the three asks and the answered question's thread, and the other threads are counted as
   // the item each starts from.
+  const panel = await openFilterFields(page);
   const options = await openField(page, "type");
+  await expect(options.getByRole("option")).toHaveCount(6);
   const counted = async (name: string): Promise<number> => {
-    const label = await options
-      .getByRole("option", { name: new RegExp(`^${name}, `) })
-      .getAttribute("aria-label");
-    return Number((label ?? "").replace(`${name}, `, "").replace(" rows", ""));
+    const label = new RegExp(`^${name}, (\\d+) rows$`);
+    const option = options.getByRole("option", { name: label });
+    await expect(option).toHaveAttribute("aria-label", label);
+    return Number(label.exec((await option.getAttribute("aria-label")) ?? "")?.[1]);
   };
   expect((await counted("Question")) + (await counted("Decision"))).toBe(4);
   expect(await counted("Approval")).toBe(2);
@@ -169,15 +179,8 @@ test("the Type filter counts and narrows the one list of asks, approvals, replie
   expect(await counted("Message")).toBe(1);
   expect(await counted("Agent message")).toBe(3);
 
-  // The search box narrows the values the popover lists.
-  const search = page.getByRole("combobox", { name: "Search type" });
-  await search.fill("comm");
-  await expect(options.getByRole("option")).toHaveCount(1);
-  await expect(options.getByRole("option").first()).toHaveAttribute(
-    "aria-label",
-    "Comment, 2 rows"
-  );
-  await search.fill("");
+  // Type has a fixed vocabulary. Once its options are visible there is no search field to edit.
+  await expect(panel.getByRole("combobox")).toHaveCount(0);
 
   // Each value alone lists only its own rows.
   for (const [value, name, count] of [
@@ -186,10 +189,13 @@ test("the Type filter counts and narrows the one list of asks, approvals, replie
     ["message", "Message", 1],
     ["agent", "Agent message", 3],
   ] as const) {
-    await options.getByRole("option", { name: new RegExp(`^${name}, `) }).click();
+    const option = options.getByRole("option", { name: new RegExp(`^${name}, `) });
+    await option.click();
+    await expect(option).toHaveAttribute("aria-selected", "true");
     await expect(rows).toHaveCount(count);
     await expect(page.locator(`[data-inbox-row] [data-inbox-kind="${value}"]`)).toHaveCount(count);
-    await options.getByRole("option", { name: new RegExp(`^${name}, `) }).click();
+    await option.click();
+    await expect(option).toHaveAttribute("aria-selected", "false");
     await expect(rows).toHaveCount(scene.listed);
   }
 
@@ -200,10 +206,7 @@ test("the Type filter counts and narrows the one list of asks, approvals, replie
   await expect(page).toHaveURL(/type=approval%2Ccomment/);
   await page.reload();
   await expect(rows).toHaveCount(4);
-  expect(await typeChips(controlRow(page), 2, "the reloaded Type narrowing")).toEqual([
-    "Remove Type: Approval filter",
-    "Remove Type: Comment filter",
-  ]);
+  await expectTypeSelections(page, ["Approval", "Comment"]);
 });
 
 // ---------------------------------------------------------------------------

@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useId, useRef } from "react";
+import { lazy, type ReactNode, Suspense, useEffect, useId, useRef } from "react";
 
 import { inputMethodKey } from "../hooks/inputMethodKey";
 import { selectedCardBg, textMutedOnCanvas } from "../theme/classes";
@@ -9,6 +9,8 @@ import {
 } from "../theme/shell-classes";
 import { CONTROL, type ControlSize } from "./control-names";
 import { PanelTrigger, type PanelTriggerAppearance } from "./PanelTrigger";
+
+const DisplayFields = lazy(() => import("./DisplayMenuFields"));
 
 /** One of a section's mutually exclusive choices, as the menu names it. */
 export interface DisplayMenuOption {
@@ -28,6 +30,7 @@ export interface DisplayMenuSection {
   /** The section's heading; a section with none - a lone choice that stands for every other,
    *  as "All" does - draws no `legend`. */
   readonly label?: string;
+  readonly group?: string;
   readonly onChange: (value: string) => void;
   /** Told a press on the choice that is already taken, which changes nothing and so tells
    *  `onChange` nothing: a menu whose choices are places hears that the reader pressed the place
@@ -54,6 +57,7 @@ export interface DisplayMenuProps {
   /** The panel's name and the trigger's text where the trigger draws its label: **View** in the
    *  Inbox and **Group by** on the Issues tab. */
   readonly label: string;
+  readonly layout?: "fields" | "list";
   readonly onOpenChange: (open: boolean) => void;
   /** The host owns it, so a page keeps one panel open at a time. */
   readonly open: boolean;
@@ -184,6 +188,7 @@ export function DisplayMenu({
   appearance,
   closeOnChoice = false,
   label,
+  layout = "list",
   onOpenChange,
   open,
   openOnArrow,
@@ -200,9 +205,10 @@ export function DisplayMenu({
     (triggerClassName === undefined ? undefined : { className: triggerClassName, kind: "class" });
   return (
     <PanelTrigger
-      align={role === undefined ? "left" : "right"}
+      align={layout === "fields" || role !== undefined ? "right" : "left"}
       appearance={triggerAppearance}
       control={CONTROL.displayMenu}
+      fields={layout === "fields"}
       handOffOnPress={!closeOnChoice}
       label={trigger ?? label}
       onOpenChange={onOpenChange}
@@ -214,29 +220,35 @@ export function DisplayMenu({
       size={size}
     >
       {(close) =>
-        sections.map((section) => (
-          <fieldset className="py-1" key={section.id}>
-            {section.label === undefined ? null : (
-              <legend className={`px-2 pb-1 text-xs font-semibold ${textMutedOnCanvas}`}>
-                {section.label}
-              </legend>
-            )}
-            {section.options.map((option) => (
-              <Choice
-                chosen={option.value === section.value}
-                close={closeOnChoice ? close : undefined}
-                detail={option.detail}
-                group={`${id}-${section.id}`}
-                height={optionClassName}
-                key={option.value}
-                label={option.label}
-                onChoose={section.onChange}
-                onChosenPress={section.onChosenPress}
-                value={option.value}
-              />
-            ))}
-          </fieldset>
-        ))
+        layout === "fields" ? (
+          <Suspense fallback={null}>
+            <DisplayFields sections={sections} />
+          </Suspense>
+        ) : (
+          sections.map((section) => (
+            <fieldset className="py-1" key={section.id}>
+              {section.label === undefined ? null : (
+                <legend className={`px-2 pb-1 text-xs font-semibold ${textMutedOnCanvas}`}>
+                  {section.label}
+                </legend>
+              )}
+              {section.options.map((option) => (
+                <Choice
+                  chosen={option.value === section.value}
+                  close={closeOnChoice ? close : undefined}
+                  detail={option.detail}
+                  group={`${id}-${section.id}`}
+                  height={optionClassName}
+                  key={option.value}
+                  label={option.label}
+                  onChoose={section.onChange}
+                  onChosenPress={section.onChosenPress}
+                  value={option.value}
+                />
+              ))}
+            </fieldset>
+          ))
+        )
       }
     </PanelTrigger>
   );

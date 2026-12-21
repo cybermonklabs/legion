@@ -32,7 +32,7 @@ import {
   selectRow,
 } from "./inbox-pane";
 import { replyRowId, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
-import { drawnIds } from "./inbox-view";
+import { drawnIds, openField } from "./inbox-view";
 import { modKey } from "./keyboard-palette";
 import { keyboardFollowsFocus, PHONE_KEYBOARD } from "./phone-keyboard";
 import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
@@ -464,9 +464,9 @@ test("on a phone the navigation is one tap away while the Inbox loads and after 
   }
 });
 
-// An address-narrowed list counts the filters on Inbox options while it is closed. The chips
-// stand in Filter, not under the bar. Removing them there leaves the search text alone.
-test("on a phone a narrowed Inbox counts its filters on Inbox options and lists the chips in Filter @phone @phone-only", async ({
+// Both triggers count the narrowings. Filter shows them in their own fields, and the reader
+// can clear them there without losing their search.
+test("on a phone a narrowed Inbox counts its filters on Inbox options and shows the selections in Filter @phone @phone-only", async ({
   browser,
 }) => {
   const seed = await seedPhoneInbox();
@@ -486,21 +486,56 @@ test("on a phone a narrowed Inbox counts its filters on Inbox options and lists 
     const clear = page.getByRole("button", { exact: true, name: "Clear filters" });
     await expect(clear).toHaveCount(0);
     const panel = await openFilterFields(page);
-    const chips = panel.getByRole("button", { name: /^Remove .* filter$/ });
-    await expect(chips).toHaveCount(3);
-    await expect(clear).toHaveCount(0);
+    const filter = page
+      .getByRole("dialog", { exact: true, name: "Inbox options" })
+      .getByRole("button", { name: /^Filter(?: · \d+)?$/ });
+    await expect(filter).toHaveAccessibleName("Filter · 3");
+    await expect(control(page, CONTROL.chip)).toHaveCount(0);
+    await expect(panel.getByRole("button", { exact: true, name: "Clear filters" })).toBeVisible();
+    await expect(clear).toHaveCount(1);
 
-    // The agent's chip stands with the other two. Remove it last: its own press also clears Type.
-    for (const name of [
-      "Remove Type: Question filter",
-      "Remove Assignee: everyone filter",
-      /^Remove Asks from .* filter$/,
-    ]) {
-      const chip = panel.getByRole("button", { exact: true, name });
-      await expect(chip).toBeVisible();
-      await chip.click();
-      await expect(chip).toHaveCount(0);
-    }
+    const type = panel.getByRole("button", { exact: true, name: "Filter by type" });
+    const assignee = panel.getByRole("button", { exact: true, name: "Filter by assignee" });
+    const agent = panel.getByRole("button", { exact: true, name: "Remove agent filter" });
+    await expect(type).toContainText("Question");
+    await expect(assignee.getByText("Everyone", { exact: true })).toBeVisible();
+    await expect(agent.getByText("Agent", { exact: true })).toBeVisible();
+    await expect(
+      agent.getByText(session.actor.origin.session_title, { exact: true })
+    ).toBeVisible();
+
+    const types = await openField(page, "type");
+    const question = types.getByRole("option", { name: /^Question(?:,|$)/ });
+    await expect(question).toHaveAttribute("aria-selected", "true");
+    await panel.getByRole("button", { exact: true, name: "Clear type" }).click();
+    await expect(question).toHaveAttribute("aria-selected", "false");
+    await expect(type).toContainText("Any");
+    await expect(filter).toHaveAccessibleName("Filter · 2");
+    await question.click();
+    await expect(filter).toHaveAccessibleName("Filter · 3");
+    await page.keyboard.press("Escape");
+    await expect(types).toHaveCount(0);
+
+    // Removing the agent returns to the Inbox with the same assignee and search, but default Type.
+    await agent.click();
+    await expect(panel).toBeVisible();
+    await expect(agent).toHaveCount(0);
+    await expect(type).toContainText("Any");
+    await expect(filter).toHaveAccessibleName("Filter · 1");
+    await expect(page).toHaveURL(
+      (url) =>
+        url.pathname === "/" &&
+        url.searchParams.get("assignee") === "everyone" &&
+        url.searchParams.get("q") === "replay" &&
+        url.searchParams.size === 2
+    );
+    await expect(options).toHaveAccessibleDescription("1 active filter");
+
+    // Only the explicit Everyone override is left. Clear filters restores the default assignee.
+    await panel.getByRole("button", { exact: true, name: "Clear filters" }).click();
+    await expect(assignee).toContainText("You");
+    await expect(filter).toHaveAccessibleName("Filter");
+    await expect(clear).toHaveCount(0);
     await page.keyboard.press("Escape");
     await expect(panel).toHaveCount(0);
     await hidePhoneOptions(page);

@@ -18,6 +18,7 @@ import {
 import {
   control,
   controlRow,
+  listOf,
   openDisplayMenu,
   openFilterPanel,
   rowControls,
@@ -71,7 +72,7 @@ export const REAL_STACK_SURFACES: readonly SurfaceName[] = ["Agents page", "Deli
  * is drawn and that no other value of the vocabulary is.
  *
  * The Inbox's search box stands in its header line, beside the title, and the bar holds the
- * switch, **Filter**, the chips, **View**, **More** with **Mark all read**, and **New message**
+ * switch, **Filter** with its count, **View**, **More** with **Mark all read**, and **New message**
  * (a `bar-action`, drawn filled). The Inbox and its drawer draw an open question's card, whose
  * actions stand in its split button. An issue's Artifacts tab draws its actions as `bar-action`s
  * where its bar is 640 px wide or wider and as items of **More** below. The priorities page
@@ -90,7 +91,6 @@ export const SURFACE_CONTROLS: Record<SurfaceName, readonly ControlName[]> = {
     CONTROL.searchBox,
     CONTROL.segmentedControl,
     CONTROL.panelTrigger,
-    CONTROL.chip,
     CONTROL.displayMenu,
     CONTROL.moreMenu,
     CONTROL.barAction,
@@ -102,7 +102,6 @@ export const SURFACE_CONTROLS: Record<SurfaceName, readonly ControlName[]> = {
     CONTROL.searchBox,
     CONTROL.segmentedControl,
     CONTROL.panelTrigger,
-    CONTROL.chip,
     CONTROL.displayMenu,
     CONTROL.moreMenu,
     CONTROL.barAction,
@@ -755,12 +754,18 @@ export async function expectPhoneInboxBar(page: Page, scene: PhoneBarScene): Pro
   await expect(options.locator("span[aria-hidden=true]")).toHaveText("3");
   await expect(bar.getByRole("button", { name: "Clear filters" })).toHaveCount(0);
   await options.click();
+  await expect(panel.getByRole("button", { exact: true, name: "Filter · 3" })).toBeVisible();
+  await expect(panel.getByRole("button", { exact: true, name: "Clear filters" })).toHaveCount(0);
   const filter = await openFilterPanel(page);
-  const removes = filter.getByRole("button", { name: REMOVE_CHIP });
-  await expect(removes).toHaveCount(3);
-  for (const name of [/Priority.*P0/i, /Urgency.*High/i, /Type.*Question/i]) {
-    await expect(removes.filter({ hasText: name })).toBeVisible();
+  await expect(control(filter, CONTROL.chip)).toHaveCount(0);
+  for (const [field, value] of [
+    ["priority", "P0"],
+    ["urgency", "High"],
+    ["type", "Question"],
+  ]) {
+    await expect(inboxField(filter, field).getByText(value, { exact: true })).toBeVisible();
   }
+  await expect(filter.getByRole("button", { exact: true, name: "Clear filters" })).toBeVisible();
 }
 
 /** The `data-control` values `root` draws, each once and sorted: what a row compares against
@@ -840,6 +845,11 @@ export async function closeControlPanel(within: Locator | Page): Promise<void> {
   await setExpanded("the row's filter trigger", trigger, "shut");
 }
 
+/** The field row inside the Inbox's Filter dialog, whether its options are open or shut. */
+export function inboxField(panel: Locator, field: string): Locator {
+  return panel.getByRole("button", { exact: true, name: `Filter by ${field}` });
+}
+
 /** Ticks one value of one of the Inbox's four fields, from the panel its one trigger opens, and
  *  leaves neither the popover nor the panel open. `within` is the surface whose row holds the
  *  trigger: the page, or the drawer. */
@@ -864,8 +874,8 @@ async function pickInboxFields(
   within: Locator | Page = page
 ): Promise<void> {
   if (picks.length === 0) return;
-  await openFilterPanel(page, within);
-  const trigger = (field: string) => page.getByRole("button", { name: `Filter by ${field}` });
+  const panel = await openFilterPanel(page, within);
+  const trigger = (field: string) => inboxField(panel, field);
   let shown: string | undefined;
   for (const [field, option] of picks) {
     if (field !== shown) {
@@ -875,7 +885,7 @@ async function pickInboxFields(
       await setExpanded(`the ${field} filter`, trigger(field), "open");
       shown = field;
     }
-    await page.getByRole("option", { name: option }).first().click();
+    await listOf(trigger(field)).getByRole("option", { name: option }).click();
   }
   if (shown !== undefined) {
     await clickExpandedControl(`the ${shown} filter`, trigger(shown), "shut");
@@ -2162,7 +2172,7 @@ export function barDesign(name: SurfaceName, narrow: boolean, phone = false): st
 }
 
 /** A priority's page uses the project List bar, so it also offers **Clear filters**. */
-const CLEARS: readonly SurfaceName[] = ["Inbox", "project List", "priority page"];
+const CLEARS: readonly SurfaceName[] = ["project List", "priority page"];
 
 /** The Inbox's two bars, on the page and in the drawer. */
 export const INBOXES: readonly SurfaceName[] = ["Inbox", "Inbox drawer"];
@@ -2263,9 +2273,11 @@ async function expectInboxBar(
   await settledBar(page, name, bar, 1, `${where}, an agent narrowing on`, agent);
   const panel = await openFilterPanel(page, page.getByTestId("main-content"));
   await expect(
-    panel.getByRole("button", { name: /^Remove Asks from .+ filter$/ }),
+    panel.getByRole("button", { exact: true, name: "Remove agent filter" }),
     `${where}: the Filter panel does not list the agent narrowing`
   ).toHaveCount(1);
+  await expect(panel.getByText("Agent", { exact: true })).toBeVisible();
+  await expect(panel.getByRole("link", { name: /^Open live conversation with .+/ })).toBeVisible();
   agent?.ran("the Filter panel lists the agent narrowing");
   await closeControlPanel(page.getByTestId("main-content"));
 }
@@ -2413,6 +2425,55 @@ async function expectNarrowingsListed(
   spot?.ran("the panel lists every narrowing with its remove control");
   await closeControlPanel(root);
   await expect(control(bar, CONTROL.panelTrigger)).toHaveAttribute("aria-expanded", "false");
+  spot?.ran("the panel shuts");
+}
+
+/** Inbox filters are shown and removed through their own fields, never through chips. */
+async function expectInboxNarrowingsListed(
+  page: Page,
+  surface: Surface,
+  count: number,
+  at: string,
+  spot: CoverageSpot | undefined
+): Promise<void> {
+  const { row, root } = surface;
+  const many = await readBar(row);
+  const narrow = many.width < NARROW_BELOW;
+  spot?.ran(narrow ? "the bar takes the narrow layout" : "the bar takes the wide layout");
+  if (narrow) {
+    expect(
+      many.controls.find((each) => each.control === CONTROL.panelTrigger)?.words,
+      `${at}: ${saidOf(many)}, its trigger's badge`
+    ).toBe(String(count));
+    spot?.ran("the trigger's badge counts the narrowings");
+  }
+  await expect(control(row, CONTROL.chip), `${at}: the bar draws a chip`).toHaveCount(0);
+  spot?.ran("the line holds no chip");
+  await expect(row.getByRole("button", { exact: true, name: "Clear filters" })).toHaveCount(0);
+  spot?.ran("the line draws no Clear filters");
+
+  const panel = await openFilterPanel(page, root);
+  await expect(control(panel, CONTROL.chip), `${at}: the Filter panel draws a chip`).toHaveCount(0);
+  await expect(panel.getByRole("button", { exact: true, name: "Clear filters" })).toBeVisible();
+  const picks = INBOX_PICKS.slice(0, count);
+  for (const field of new Set(picks.map(([field]) => field))) {
+    const trigger = inboxField(panel, field);
+    await trigger.click();
+    const choices = listOf(trigger);
+    const selected = choices.getByRole("option", { selected: true });
+    const fieldPicks = picks.filter(([picked]) => picked === field);
+    await expect(selected, `${at}: the selected ${field} options`).toHaveCount(fieldPicks.length);
+    for (const [, name] of fieldPicks) {
+      await expect(selected.and(choices.getByRole("option", { name }))).toBeVisible();
+    }
+    await expect(
+      choices.getByRole("button", { exact: true, name: `Clear ${field}` })
+    ).toBeVisible();
+    await trigger.click();
+  }
+  spot?.ran("the panel lists every narrowing with its remove control");
+  await closeControlPanel(root);
+  await expect(control(row, CONTROL.panelTrigger)).toHaveAttribute("aria-expanded", "false");
   spot?.ran("the panel shuts");
 }
 
@@ -2613,8 +2674,9 @@ async function expectPageFitsAt(page: Page, at: string, spot?: CoverageSpot): Pr
 /** `k-bar` on the page `name` at `size`: its design's controls and no other in the layout its
  *  bar's width gives, each button quiet at rest, and each control at the pointer's drawn height
  *  with a 44×44 px target on a phone; and on a page with a trigger, **Filter**'s tint and count,
- *  **Clear filters** in its group where the page has one, and its chips in the line, behind
- *  `+N more` or - below 640 px - behind the trigger's badge, each listed at the top of its panel.
+ *  **Clear filters** and overflow chips on pages that still draw them. The Inbox and its drawer
+ *  keep their selected values and Clear filters in the Filter panel, without chips.
+ *
  *  On the priorities page the bar above
  *  each fault tab's issues table, which is the List's, is read as the List's is: under one flag
  *  and one column filter, which **Clear filters** takes off in the wide layout, and under six
@@ -2792,12 +2854,16 @@ export async function expectBarDesign(
   const at = `${where}, ${on}`;
   if (phone) await closeControlPanel(surface.root);
   expectControlSizes((await readBar(bar, phone)).controls, at, phone, spot?.under(on));
-  await expectNarrowingsListed(page, bar, surface.root, count, at, spot?.under(on));
+  if (INBOXES.includes(name)) {
+    await expectInboxNarrowingsListed(page, surface, count, at, spot?.under(on));
+  } else {
+    await expectNarrowingsListed(page, bar, surface.root, count, at, spot?.under(on));
+  }
 }
 
 /**
  * `k-no-growth` on the page `name` at `size`, in the layout its bar's width gives there: the top
- * of its first row, read before and after each act - one narrowing that draws a chip (one word
+ *  of its first row, read before and after each act - one narrowing (one word
  * on the Artifacts tab), the filter panel opened, the display menu opened, and a row selected
  * where the page allows it (on the Agents page one row's checkbox, then every matching row) -
  * holds within 1 px.

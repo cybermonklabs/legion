@@ -2559,11 +2559,13 @@ test("below the split width clearing the agent filter beside the column keeps a 
     await user.click(shortRow("ask-a"));
     await screen.findByTestId("inbox-reading-view");
 
-    // Widened, the header shows again with the filter's chip. Clearing it pushes an entry, as a
-    // link does, that is no row's opening.
+    // Widening brings the Inbox header back. Removing Agent in Filter pushes a history entry
+    // without opening a row.
     act(() => width.setWidth(1440));
     await screen.findByTestId("inbox-pane");
-    await user.click(screen.getByRole("button", { name: /^Remove Asks from .+ filter$/ }));
+    await user.click(screen.getByRole("button", { name: "Filter · 1" }));
+    const filter = within(screen.getByRole("dialog", { name: "Filter" }));
+    await user.click(await filter.findByRole("button", { name: "Remove agent filter" }));
     await waitFor(() => expect(params().get("agent")).toBeNull());
     expect(params().get("item")).toBe("ask-a");
 
