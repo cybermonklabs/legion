@@ -314,6 +314,16 @@ func TestACitationReachesNobody(t *testing.T) {
 	})
 	requireMentionPeople(t, response)
 	f.threadRowCount(t, mentionBob, decodeBody[model.Comment](t, response).ID, 0)
+
+	t.Run("image alt does not deliver but a nearby picker link does", func(t *testing.T) {
+		response := f.comment(t, mentionAlice, map[string]any{
+			"body": "![caption " + bobLink + "](image.png) Ask " + carolLink + ".",
+		})
+		written := decodeBody[model.Comment](t, response)
+		requireMentionPeople(t, response, mentionCarol)
+		f.threadRowCount(t, mentionBob, written.ID, 0)
+		f.threadRowCount(t, mentionCarol, written.ID, 1)
+	})
 }
 
 func TestAMentionInCodeReachesNobody(t *testing.T) {

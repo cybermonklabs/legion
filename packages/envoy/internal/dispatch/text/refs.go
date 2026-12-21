@@ -153,7 +153,7 @@ type Located struct {
 	// (api.commentPartiesOf), while the reference itself is read and indexed as every other
 	// one is.
 	InCode bool
-	// PersonMention marks a person's picker link outside code, not a citation or bare address.
+	// PersonMention marks a person's picker link outside code and image alt text, not a citation or bare address.
 	PersonMention bool
 }
 
@@ -245,11 +245,13 @@ func ExtractSpans(body string, origins Origins, spans [][]int, bounded bool) ([]
 		// Ask the code reader for bracket pairs only when there is a candidate. It already
 		// handles escaping, paragraph boundaries, code and inline HTML. Do not consume
 		// any link tails: this must still return exactly the reference reader's code ranges.
-		next, tailEnd := firstPicker, 0
+		next, tailStart, tailEnd := firstPicker, 0, 0
 		var firstPending [1]int
 		pending := firstPending[:0]
 		code = CodeRangesBesideLinks(body, func(opener, closer, end int) int {
-			if opener < tailEnd || closer+1 >= end || body[closer+1] != '(' {
+			// Ignore brackets opened in a destination or title, not an enclosing
+			// image label whose opener precedes that tail.
+			if opener >= tailStart && opener < tailEnd || closer+1 >= end || body[closer+1] != '(' {
 				return closer + 1
 			}
 			start := closer + 2
@@ -263,12 +265,12 @@ func ExtractSpans(body string, origins Origins, spans [][]int, bounded bool) ([]
 					!personPickerImage(body, opener) {
 					ref.PersonMention = true
 					pending = append(pending, next)
-					tailEnd = stop + 1
+					tailStart, tailEnd = closer+1, stop+1
 					return closer + 1
 				}
 			}
 			if stop := enclosingLinkTail(body[:end], start); stop != 0 {
-				tailEnd = stop
+				tailStart, tailEnd = closer+1, stop
 				// A link in an image label is rendered as alt text, not as a link.
 				if personPickerImage(body, opener) {
 					for len(pending) > 0 && refs[pending[len(pending)-1]].Offset > opener {
