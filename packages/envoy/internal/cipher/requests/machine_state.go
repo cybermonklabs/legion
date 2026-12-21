@@ -237,7 +237,7 @@ func (e *SessionRefusal) Unwrap() error { return ErrRequestPending }
 func (e *SessionRefusal) Words(title string) string {
 	words := fmt.Sprintf("%s: request %s is still pending", ErrRequestPending, e.RequestID)
 	if e.SessionID == "" {
-		return words + fmt.Sprintf("; it was made by a session that named no session id for %q: ask again once it is decided", e.Reason)
+		return words + fmt.Sprintf("; it is this session's request for %q: ask again once it is decided", e.Reason)
 	}
 	who := "session " + e.SessionID
 	if title != "" {
@@ -1391,7 +1391,7 @@ func (m *Machine) createDeciding(ctx context.Context, enr enrollmentRow, enrollm
 			existing.Coalesced = true
 			return existing, err
 		}
-		refused = &SessionRefusal{RequestID: kept.ID, SessionID: kept.SessionID, Reason: kept.Reason, ThisSession: kept.SessionID != ""}
+		refused = &SessionRefusal{RequestID: kept.ID, SessionID: kept.SessionID, Reason: kept.Reason, ThisSession: true}
 		referredTo = kept.ID
 	} else if e.state == "pending" {
 		if name, oldest := fullPendingName(pending, sorted); oldest != "" {

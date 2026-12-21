@@ -98,6 +98,24 @@ func TestRequestPendingNamesWhoseRequestIsWaiting(t *testing.T) {
 	}
 }
 
+func TestPendingOverlapOfAnUnnamedSessionIsItsOwn(t *testing.T) {
+	t.Parallel()
+	ts := newTestServer(t)
+	id, key := ts.newSessionEnrollment(t, t.Name(), testApprover)
+	caller := signInSession{enrolled: enrolled{id: id, key: key}}
+	status, body := ts.askFor(t, caller, 600, ownerProxyReason, "DEEL_API_KEY")
+	created := decode[wireCreateRequestResponse](t, body)
+	if status != http.StatusOK || created.State != "pending" || created.RecordID == nil {
+		t.Fatalf("first unnamed request = %d %s, want its own pending request", status, body)
+	}
+	status, body = ts.askFor(t, caller, 900, "read the invoices later", "DEEL_API_KEY")
+	refusal := decode[wireSessionRefusal](t, body)
+	if status != http.StatusConflict || refusal.Code != "REQUEST_PENDING" || refusal.RequestID != created.RequestID ||
+		!refusal.ThisSession || refusal.SessionID != nil || refusal.Reason != ownerProxyReason {
+		t.Fatalf("unnamed session's overlapping request = %d %s, want 409 naming its own unnamed request %s", status, body, created.RequestID)
+	}
+}
+
 // wireRequestRead is what GET /v1/requests/{id} answers of who made a request and for what.
 type wireRequestRead struct {
 	State     string  `json:"state"`
