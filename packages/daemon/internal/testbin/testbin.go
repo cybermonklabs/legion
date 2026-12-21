@@ -65,9 +65,7 @@ func RequireJJFilters(t *testing.T) {
 // Legion issue pod is a real one. Its environment is fixtureenv.Isolated's, which holds nothing
 // that could lead jj to another workspace, repository, remote or credential — the test process
 // holds the pod's own — and which supplies HOME, the XDG_CONFIG_HOME under it and a JJ_CONFIG
-// naming a file that does not exist, so the probe answers for the pinned jj's own defaults. The
-// command is built apart from the run so that TestTheJJProbeTakesNoVariableOfTheProcess reads what
-// RequireJJFilters starts, and starts no jj of its own.
+// naming a file that does not exist, so the probe answers for the pinned jj's own defaults.
 func probeCommand(ctx context.Context, home string) *exec.Cmd {
 	probe := exec.CommandContext(ctx, "jj", "config", "list", "--include-defaults", "git.filter.enabled")
 	probe.Dir = home
