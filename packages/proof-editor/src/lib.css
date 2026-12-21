@@ -199,12 +199,20 @@
 
 /* Empty editor placeholder */
 .milkdown .editor.ProseMirror > p.is-editor-empty:first-child::before {
-  content: attr(data-placeholder);
+  content: "Start writing. In a list, Tab indents an item.";
   float: left;
   color: #adb5bd;
   pointer-events: none;
   height: 0;
   font-style: italic;
+}
+
+.milkdown .editor.ProseMirror li > p:has(> br.ProseMirror-trailingBreak:only-child)::before {
+  content: "Tab indents this item";
+  float: left;
+  color: #adb5bd;
+  pointer-events: none;
+  height: 0;
 }
 
 .proof-task-checkbox {
