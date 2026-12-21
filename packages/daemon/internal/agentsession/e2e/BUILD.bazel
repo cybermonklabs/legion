@@ -209,7 +209,7 @@ go_control_run_test(
     message = "the peer must not read the owner's session",
     patch = "controls/authenticate-first-caller.patch",
     services = ["postgres"],
-    tags = ["x86_64"],
+    tags = ["nightly-harness-control", "x86_64"],
     test = ":e2e_test",
 )
 

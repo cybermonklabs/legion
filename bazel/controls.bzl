@@ -100,6 +100,30 @@ def go_control_test(name, library, patch, driver, **kwargs):
         **kwargs
     )
 
+def _data_control_test_impl(ctx):
+    source = ctx.file.source
+    patched = apply_control(ctx, ctx.file.patch, [source])[source]
+    script = ctx.actions.declare_file(ctx.label.name + ".sh")
+    ctx.actions.write(
+        script,
+        "#!/usr/bin/env bash\necho %s\n" % _quote("control %s applies to %s" % (ctx.file.patch.short_path, source.short_path)),
+        is_executable = True,
+    )
+    return [
+        DefaultInfo(executable = script, runfiles = ctx.runfiles(files = [patched] + ctx.files._pins)),
+        ControlPatchInfo(patch = ctx.file.patch),
+    ]
+
+data_control_test = rule(
+    implementation = _data_control_test_impl,
+    attrs = {
+        "patch": attr.label(mandatory = True, allow_single_file = [".patch"]),
+        "source": attr.label(mandatory = True, allow_single_file = True),
+        "_pins": attr.label(default = "//:bazel_pins"),
+    },
+    test = True,
+)
+
 def _control_patch_impl(ctx):
     return [DefaultInfo(files = depset([ctx.file.patch])), ControlPatchInfo(patch = ctx.file.patch)]
 
@@ -268,7 +292,7 @@ def _control_run_impl(ctx):
     info = test[DefaultInfo]
     invocation = test[_TestInvocationInfo]
     actual_env = test[RunEnvironmentInfo] if RunEnvironmentInfo in test else RunEnvironmentInfo(environment = {}, inherited_environment = [])
-    _compare(ctx, test, "tags", sorted([tag for tag in ctx.attr.tags if tag != "manual"]), sorted(invocation.tags))
+    _compare(ctx, test, "tags", sorted([tag for tag in ctx.attr.tags if tag not in ("manual", "nightly-harness-control")]), sorted(invocation.tags))
     _compare(ctx, test, "services", sorted(ctx.attr.service_labels), invocation.services)
     _compare(ctx, test, "env", ctx.attr.expected_env, {key: value for key, value in invocation.env.items() if key != "GO_TEST_RUN_FROM_BAZEL"})
     _compare(ctx, test, "env_inherit", sorted(ctx.attr.expected_env_inherit), sorted(actual_env.inherited_environment))

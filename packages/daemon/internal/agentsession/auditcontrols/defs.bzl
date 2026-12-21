@@ -1,6 +1,6 @@
-"""Keep the audit controls in the same test legs as the tests they run."""
+"""Route rebuilt end-to-end controls nightly and their compile checks through ordinary CI."""
 
-load("//bazel:controls.bzl", "control_inventory_test", "go_control_run_test")
+load("//bazel:controls.bzl", "control_inventory_test", "data_control_test", "go_control_run_test", "go_control_test")
 
 _HARNESS = "//packages/daemon/internal/agentsession/"
 _LEGION = "//packages/daemon/cmd/legion"
@@ -31,14 +31,36 @@ _TESTS = {
 
 def audit_control(name, library, test, filter, message, patch = None, **kwargs):
     target = _TESTS[test]
+    patch = patch or name.removeprefix("control_audit_").replace("_", "-") + ".patch"
+    attrs = target.attrs | kwargs
+    if test.startswith("e2e"):
+        attrs["tags"] = attrs["tags"] + ["nightly-harness-control"]
+        check = "check_" + patch.removesuffix(".patch").replace("-", "_")
+        if not native.existing_rule(check):
+            if library:
+                go_control_test(
+                    name = check,
+                    library = library,
+                    patch = patch,
+                    driver = "//bazel:control_run.sh",
+                    tags = ["x86_64"],
+                )
+            else:
+                data_control_test(
+                    name = check,
+                    patch = patch,
+                    source = attrs["data_override"],
+                    size = "small",
+                    tags = ["x86_64"],
+                )
     go_control_run_test(
         name = name,
         library = library,
-        patch = patch or name.removeprefix("control_audit_").replace("_", "-") + ".patch",
+        patch = patch,
         test = target.label,
         filter = filter,
         message = message,
-        **(target.attrs | kwargs)
+        **attrs
     )
 
 def audit_inventory():

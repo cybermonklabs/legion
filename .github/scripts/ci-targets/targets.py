@@ -361,6 +361,8 @@ def population(universe):
         return {}
     pattern = "//..." if universe is None else quoted_set(universe)
     held = "".join(f'except attr(tags, "\\b{tag}\\b", $t) ' for tag in HELD_TAGS)
+    # The E2E proofs workflow runs the expensive rebuilt binaries; CI keeps their compile controls.
+    held += 'except attr(tags, "\\bnightly-harness-control\\b", $t) '
     return query_xml(f'let t = tests({pattern}) in $t {held}'
                      'except attr(tags, "\\bci-step\\b", $t) '
                      f'except labels(binaries, kind("^{RIG_RULE} rule$", //...))')

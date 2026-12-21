@@ -12,7 +12,10 @@ exports_files(
 
 exports_files(
     ["control_run.sh"],
-    visibility = ["//bazel/controltest:__pkg__"],
+    visibility = [
+        "//bazel/controltest:__pkg__",
+        "//packages/daemon/internal/agentsession/auditcontrols:__pkg__",
+    ],
 )
 
 # The image-input check reads the context trees declared by this script.
