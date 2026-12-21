@@ -652,12 +652,12 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			// the issue it comes from (J1 of dispatch://INFRA-5793); an event of a Dispatch release
 			// before it carries neither, and its resolved priority reads as unknown
 			// (issueEventResolved). Changed is the event's list of the fields it changed.
-			ResolvedPriority json.RawMessage `json:"resolved_priority"`
-			PriorityFrom     *string         `json:"priority_from"`
-			Changed          []string        `json:"changed"`
-			Labels           []string        `json:"labels"`
-			AncestorInBacklog *bool         `json:"ancestor_in_backlog"`
-			ResolvedRepo     json.RawMessage `json:"resolved_repo"`
+			ResolvedPriority  json.RawMessage `json:"resolved_priority"`
+			PriorityFrom      *string         `json:"priority_from"`
+			Changed           []string        `json:"changed"`
+			Labels            []string        `json:"labels"`
+			AncestorInBacklog *bool           `json:"ancestor_in_backlog"`
+			ResolvedRepo      json.RawMessage `json:"resolved_repo"`
 			// An event retained from a Dispatch that did not yet send blocked_by decodes to no
 			// blockers, as an issue waiting on nothing does: unlike a missing repository, which the
 			// consumer fills, nothing reads an absence here.
@@ -715,7 +715,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			ActorSession: actorSession, DaemonActor: daemonActor, PersonActor: personActor, ResolvedRepo: deref(resolved),
 			ResolvedRepoMissing: missing, Blockers: issue.BlockedBy, ClaimedBy: claimedBy, ClaimKnown: claimKnown, Links: links, LinksKnown: linksKnown,
 			AncestorInBacklog: issue.AncestorInBacklog,
-			WriteID: issue.WriteID, WriteSeq: writeSeq, StatusChanged: statusChanged(event.Type, issue.Changed)}, nil
+			WriteID:           issue.WriteID, WriteSeq: writeSeq, StatusChanged: statusChanged(event.Type, issue.Changed)}, nil
 	}
 	switch event.Type {
 	case "artifact.approved", "artifact.changes_requested":

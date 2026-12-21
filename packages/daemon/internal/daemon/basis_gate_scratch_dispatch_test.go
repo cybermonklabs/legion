@@ -2117,10 +2117,10 @@ func testDispatchStopsTheLinkedTree(t *testing.T, removeLabel bool) {
 		t.Fatalf("register the plan before stopping %s: %d %s", root, code, body)
 	}
 	for _, tc := range []struct {
-		name string
+		name   string
 		writer scratchIdentity
-		body map[string]any
-		want int
+		body   map[string]any
+		want   int
 	}{
 		{"session backlog", asSession, map[string]any{"status": "backlog"}, http.StatusForbidden},
 		{"session label removal", asSession, map[string]any{"labels": []string{}}, http.StatusForbidden},

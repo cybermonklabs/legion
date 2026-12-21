@@ -551,9 +551,9 @@ func (c *HTTPClient) PutStopOnlyController(ctx context.Context, project string, 
 func (c *HTTPClient) putProjectController(ctx context.Context, project string, session any, revision int64) (ProjectControllerRecord, error) {
 	var stored ProjectControllerRecord
 	if err := c.request(ctx, http.MethodPut, "/api/v1/projects/"+url.PathEscape(project)+"/controller", struct {
-		Session  any    `json:"session"`
-		Revision int64   `json:"revision"`
-		Actor    actor   `json:"actor"`
+		Session  any   `json:"session"`
+		Revision int64 `json:"revision"`
+		Actor    actor `json:"actor"`
 	}{Session: session, Revision: revision, Actor: c.actor(project)}, &stored); err != nil {
 		return ProjectControllerRecord{}, err
 	}
