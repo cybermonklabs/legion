@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/audit"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
@@ -215,7 +216,7 @@ func staleEndRows() []staleEndRow {
 			retag(t, m, deelAsAdmin())
 			young := twoGenerations(t, m, plain, false, func() { local.Put(withoutTag(t, local, "DEEL_API_KEY", policy.TagAdmin)) })
 			req := pendingJudgeable(t, young, enr, key, "post the release notes", 600, "DEEL_API_KEY")
-			dec, err := young.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "grant"}, young.scopeForDecision(t.Context(), *req.RecordID))
+			dec, err := young.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, audit.Judged{Verdict: "grant"}, young.scopeForDecision(t.Context(), *req.RecordID))
 			if err != nil || dec.GrantID == "" {
 				t.Fatalf("the new process's judge approval = %+v, %v; want a grant", dec, err)
 			}
@@ -257,7 +258,7 @@ func staleEndRows() []staleEndRow {
 			policytest.JudgeTags(t, local, m.Policy, "DEEL_API_KEY", 300, "")
 			young := twoGenerations(t, m, plain, false, func() { local.Put(retagged(t, local, "DEEL_API_KEY", policy.TagJudge, "900")) })
 			req := pendingJudgeable(t, young, enr, key, "post the release notes", 600, "DEEL_API_KEY")
-			dec, err := young.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "grant"}, young.scopeForDecision(t.Context(), *req.RecordID))
+			dec, err := young.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, audit.Judged{Verdict: "grant"}, young.scopeForDecision(t.Context(), *req.RecordID))
 			if err != nil || dec.GrantID == "" {
 				t.Fatalf("the new process's judge approval = %+v, %v; want a grant", dec, err)
 			}

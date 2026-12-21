@@ -58,6 +58,7 @@ func baseEnv(t *testing.T) map[string]string {
 	}
 	return map[string]string{
 		"BROKER_DATABASE_URL":              "postgres://x",
+		"BROKER_DATABASE_SERVING_ROLE":     "cipher_serving",
 		"BROKER_PUBLIC_URL":                "https://secrets.internal.example",
 		"BROKER_MACHINE_LOGIN_URL":         "https://dispatch.internal.example/credentials/machine",
 		"BROKER_SECRETS_PREFIX":            "example/agent-secrets/",

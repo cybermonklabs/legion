@@ -1,0 +1,35 @@
+# check: c-reader-resources
+# must fail: native-piece-bound
+--- a/packages/envoy/internal/cipher/audit/spans.go
++++ b/packages/envoy/internal/cipher/audit/spans.go
+@@ -6,7 +6,7 @@
+ )
+ 
+ // MaxProjectionPayloadBytes bounds a native payload, not a scalar or a row.
+-const MaxProjectionPayloadBytes = 256 << 10
++const MaxProjectionPayloadBytes = 128 << 20
+ 
+ // ProjectionSegment identifies one immutable source column. The identity and UTC
+ // timestamp come from ProjectionIdentity; all variable-width columns use spans.
+--- a/packages/envoy/internal/cipher/store/audit_projection.go
++++ b/packages/envoy/internal/cipher/store/audit_projection.go
+@@ -49,7 +49,7 @@
+ 	// byte, length word, column count and every column's length word and value. A payload piece
+ 	// of audit.MaxProjectionPayloadBytes fits it in binary with room to spare; in text, as hex, it
+ 	// would not.
+-	maxAuditProjectionRowBytes = 512 << 10
++	maxAuditProjectionRowBytes = 256 << 20
+ 	// auditProjectionSegments is how many segments projection v1 has, audit.SegmentXactID through
+ 	// audit.SegmentFacts, each a count in the header row.
+ 	auditProjectionSegments = int(audit.SegmentFacts) + 1
+--- a/packages/envoy/internal/cipher/store/migrations/20261206230535_audit_projection_spans.up.sql
++++ b/packages/envoy/internal/cipher/store/migrations/20261206230535_audit_projection_spans.up.sql
+@@ -46,7 +46,7 @@
+   grant_id_spans bigint, actor_spans bigint, detail_spans bigint, facts_spans bigint
+ ) language plpgsql stable as $$
+ declare
+-  piece_size constant integer := 262144;
++  piece_size constant integer := 134217728;
+   counts bigint[] := array[0, 0, 0, 0, 0, 0, 0, 0];
+   next_ordinal bigint;
+   next_sequence bigint;

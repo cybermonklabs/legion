@@ -338,13 +338,14 @@ func keepHeld(t *testing.T, st *store.Store, person string, asOf time.Time) {
 // database that takes reads and no writes.
 func refuseWrites(t *testing.T, st *store.Store) {
 	t.Helper()
+	admin := storetest.AdminPool(t, st.Pool)
 	for _, statement := range []string{
 		`create or replace function refuse_person_standing_writes() returns trigger language plpgsql as $$
 			begin raise exception 'this test refuses every write to person_standing'; end $$`,
 		`create trigger person_standing_refused before insert or update on person_standing
 			for each row execute function refuse_person_standing_writes()`,
 	} {
-		if _, err := st.Pool.Exec(context.Background(), statement); err != nil {
+		if _, err := admin.Exec(context.Background(), statement); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -352,7 +353,7 @@ func refuseWrites(t *testing.T, st *store.Store) {
 
 func allowWrites(t *testing.T, st *store.Store) {
 	t.Helper()
-	if _, err := st.Pool.Exec(context.Background(), `drop trigger person_standing_refused on person_standing`); err != nil {
+	if _, err := storetest.AdminPool(t, st.Pool).Exec(context.Background(), `drop trigger person_standing_refused on person_standing`); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -77,6 +77,10 @@ var itemRowLockNoRow = map[string]map[string]string{
 		"PutRecord":    itemRowNoOwnerLock,
 		"Restore":      itemRowNoOwnerLock,
 	},
+	"internal/cipher/store/auditpartitiontest/keep.go": {
+		"mutationStatements":              itemRowNoOwnerLock,
+		"RunNoStatementRemovesAnAuditRow": itemRowNoOwnerLock,
+	},
 	"internal/pgmigrate/identity.go": {
 		"Record":     itemRowNoOwnerLock,
 		"writeFixes": itemRowNoOwnerLock,

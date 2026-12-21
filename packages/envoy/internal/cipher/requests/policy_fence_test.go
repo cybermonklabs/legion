@@ -20,6 +20,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/cipher/audit"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/policyrev"
@@ -347,7 +348,7 @@ func behindRows() []behindRow {
 			s.narrow = func(t *testing.T) { s.local.Put(retagged(t, s.local, "DEEL_API_KEY", policy.TagJudge, "300")) }
 			var dec Decision
 			s.act = func(t *testing.T) (err error) {
-				dec, err = m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "grant"}, m.scopeForDecision(t.Context(), *req.RecordID))
+				dec, err = m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, audit.Judged{Verdict: "grant"}, m.scopeForDecision(t.Context(), *req.RecordID))
 				return err
 			}
 			s.allowed = func(t *testing.T, head policyrev.Head, err error) {
@@ -371,7 +372,7 @@ func behindRows() []behindRow {
 			s.narrow = func(t *testing.T) { s.local.Delete(policytest.ID("DEEL_API_KEY")) }
 			var dec Decision
 			s.act = func(t *testing.T) (err error) {
-				dec, err = m.DenyJudged(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "deny"}, "the reason names no approved post", m.scopeForDecision(t.Context(), *req.RecordID), DeniedByVerdict)
+				dec, err = m.DenyJudged(t.Context(), *req.RecordID, judgeModel, audit.Judged{Verdict: "deny"}, "the reason names no approved post", m.scopeForDecision(t.Context(), *req.RecordID), DeniedByVerdict)
 				return err
 			}
 			s.allowed = func(t *testing.T, head policyrev.Head, err error) {
@@ -409,7 +410,7 @@ func behindRows() []behindRow {
 			}
 			var dec Decision
 			s.act = func(t *testing.T) (err error) {
-				dec, err = m.DenyJudged(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "deny"}, "the policy denies DEEL_API_KEY to this session now", shown, DeniedByCheck)
+				dec, err = m.DenyJudged(t.Context(), *req.RecordID, judgeModel, audit.Judged{Verdict: "deny"}, "the policy denies DEEL_API_KEY to this session now", shown, DeniedByCheck)
 				return err
 			}
 			s.allowed = func(t *testing.T, head policyrev.Head, err error) {
@@ -444,7 +445,7 @@ func behindRows() []behindRow {
 			s.narrow = func(t *testing.T) { s.local.Put(retagged(t, s.local, "DEEL_API_KEY", policy.TagJudge, "300")) }
 			var dec Decision
 			s.act = func(t *testing.T) (err error) {
-				dec, err = m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "grant"}, shown)
+				dec, err = m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, audit.Judged{Verdict: "grant"}, shown)
 				return err
 			}
 			s.allowed = func(t *testing.T, head policyrev.Head, err error) {
@@ -723,7 +724,7 @@ func TestAJudgeCheckDenialOfAWithheldNameLeavesTheRequestToItsPerson(t *testing.
 	head := moveHead(t, m, s.ahead, func() { unrelated(s.local, "ANOTHER_KEY") })
 	before := committedOf(t, m)
 	lists := s.view.ListCount.Load()
-	dec, err := m.DenyJudged(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "deny"}, "DEEL_API_KEY is withheld from this session", shown, DeniedByCheck)
+	dec, err := m.DenyJudged(t.Context(), *req.RecordID, judgeModel, audit.Judged{Verdict: "deny"}, "DEEL_API_KEY is withheld from this session", shown, DeniedByCheck)
 	if errors.Is(err, policy.ErrPolicyStale) || !errors.Is(err, record.ErrNotApprover) || dec.State != "" {
 		t.Fatalf("the judge's refusal of a withheld name = %+v, %v; want record.ErrNotApprover, no POLICY_STALE and nothing written", dec, err)
 	}
@@ -737,7 +738,7 @@ func TestAJudgeCheckDenialOfAWithheldNameLeavesTheRequestToItsPerson(t *testing.
 	if got := m.Policy.Get().Head.Revision; got != head.Revision {
 		t.Fatalf("the replica publishes revision %d after its catch-up; want the head's %d", got, head.Revision)
 	}
-	if _, err := m.LogJudged(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "deny", "not_applied": "withheld"}); err != nil {
+	if _, err := m.LogJudged(t.Context(), *req.RecordID, judgeModel, audit.Judged{Verdict: "deny", NotApplied: new("withheld")}); err != nil {
 		t.Fatalf("the run's hand-over to the request's person: %v", err)
 	}
 	if person, err := m.ApplyDecision(t.Context(), *req.RecordID, true, fixtureOperator); err != nil || person.State != "granted" || person.GrantID == "" {
@@ -899,7 +900,7 @@ func TestAJudgeCheckDenialCommitsAsEveryDenyOfTheFencedSet(t *testing.T) {
 				t.Fatalf("the broker publishes revision %d; want the head's %d, the one its run's check read", got, head.Revision)
 			}
 			before := committedOf(t, m)
-			dec, err := m.DenyJudged(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "deny"}, "the policy denies "+row.secret+" to this session now", shown, DeniedByCheck)
+			dec, err := m.DenyJudged(t.Context(), *req.RecordID, judgeModel, audit.Judged{Verdict: "deny"}, "the policy denies "+row.secret+" to this session now", shown, DeniedByCheck)
 			if row.want == "" {
 				// The group may list the session's person, which a fresh read would say: the
 				// refusal writes nothing, and the request waits for its person.
@@ -1059,7 +1060,7 @@ func TestThePolicyMovesBetweenTheChainCheckAndTheFence(t *testing.T) {
 			m, enr, key := newJudgeFixture(t)
 			s := newBehindScene(t, m, "")
 			req := pendingJudgeable(t, m, enr, key, "post the release notes", 600, "DEEL_API_KEY")
-			dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "grant"}, m.scopeForDecision(t.Context(), *req.RecordID))
+			dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, audit.Judged{Verdict: "grant"}, m.scopeForDecision(t.Context(), *req.RecordID))
 			if err != nil || dec.GrantID == "" {
 				t.Fatalf("the judge's approval = %+v, %v; want a grant", dec, err)
 			}
@@ -1122,7 +1123,7 @@ func TestAStaleJudgeTagTakesItsCatchUpBeforeItRefusesTheJudge(t *testing.T) {
 	}
 	shown := m.scopeForDecision(t.Context(), *req.RecordID)
 	lists := s.view.ListCount.Load()
-	dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "grant"}, shown)
+	dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, audit.Judged{Verdict: "grant"}, shown)
 	if err != nil || dec.State != "granted" || dec.GrantID == "" {
 		t.Fatalf("the judge's approval on the replica behind = %+v, %v; want one catch-up load and then the head's grant", dec, err)
 	}

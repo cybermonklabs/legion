@@ -1,0 +1,24 @@
+# check: c-export-large
+# must fail: positional-conflict
+--- a/packages/envoy/internal/cipher/auditexport/batch.go
++++ b/packages/envoy/internal/cipher/auditexport/batch.go
+@@ -8,7 +8,6 @@
+ 	"fmt"
+ 	"hash"
+ 	"io"
+-	"maps"
+ 	"net/http"
+ 
+ 	"github.com/sjawhar/envoy/internal/cipher/audit"
+@@ -330,10 +329,7 @@
+ 		return openFailure(key, oerr)
+ 	}
+ 	defer object.Body.Close()
+-	if object.ContentType != contentType || object.Size != int64(len(body)) || !maps.Equal(object.Metadata, metadata) {
+-		return corrupt(key, "conflict")
+-	}
+-	return sameBytes(key, object.Body, body)
++	return nil
+ }
+ 
+ // sameBytes streams r against want and requires its end exactly after want.

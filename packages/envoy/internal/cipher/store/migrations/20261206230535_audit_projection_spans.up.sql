@@ -1,0 +1,569 @@
+-- replaces: 20261206230535_audit_projection_spans.up.sql sha256:b0d4edef46cfe58bd17b644218b2fe77dd97ad937813790e570991f4035707ba
+-- replaces: 20261206230535_audit_projection_spans.up.sql sha256:382a0d805470114c9dc7352523d1b6d20d22ae59ffd54628216a32f9fd05ca40
+-- replaces: 20261206230535_audit_projection_spans.up.sql sha256:e3536c9a2ec01acdc0fc7692733af1a5467a939c3dab2f38cc78d8435fd37d44
+-- 20261206230535_audit_projection_spans.up.sql
+--
+-- audit_projection_spans_v1 is the native half of audit projection v1 (package audit's
+-- ProjectionSpan and the store's AuditProjection): given the already selected immutable columns of
+-- one audit row, it returns the row as bounded structural spans, the rows of one SCROLL cursor that
+-- a caller fill reads by position. It reads no table, audit included, and writes nothing: it is
+-- STABLE, not VOLATILE (convert_to, which it calls, is STABLE), so a backward FETCH of a cursor over
+-- it replays the same rows, and its answer depends on its arguments alone.
+--
+-- What it returns. One header row (record_kind 0) whose eight bigint columns are the exact count of
+-- span rows of each segment, in segment order, descriptors, payload pieces and the segment's end
+-- included; its span columns are NULL. Then the span rows (record_kind 1), every column fixed
+-- width but data: segment (0 xact_id, 1 kind, 2 enrollment_id, 3 request_id, 4 grant_id, 5 actor,
+-- 6 detail, 7 facts), ordinal (descriptors and payload pieces counted together from 0 within the
+-- segment), sequence (descriptors counted from 0 within the segment), piece (-1 for a descriptor),
+-- byte_offset, span_kind (0 object open, 1 object close, 2 array open, 3 array close, 4 key,
+-- 5 string, 6 number, 7 boolean, 8 JSON null, 9 SQL NULL, 10 the segment's end), scalar_length
+-- and piece_bytes (a key, string or number descriptor's byte length and piece width, 0 elsewhere),
+-- boolean_value, and data, a payload piece's bytes, NULL on a descriptor. These numbers are
+-- audit.ProjectionSegment's and audit.SpanKind's and part of projection v1. A caller orders by
+-- (record_kind, segment, ordinal), so the header is native row 1 and a segment's ordinal 0 is
+-- native row 2 plus the counts of the segments before it.
+--
+-- How it reads a value. A key, string or number is its decoded UTF-8 bytes: JSONB's own text of a
+-- number (numeric's, so no float conversion), a string's and a key's text unescaped, the text of an
+-- xid8 or a uuid column, a text column as stored. Its descriptor declares its length and the piece
+-- width, 262144 bytes, and its pieces follow: piece i holds bytes [i*262144, min((i+1)*262144,
+-- length)), so a piece's data is at most 256 KiB and an empty scalar has no piece. SQL NULL is
+-- span 9, distinct from JSON null, 8. A JSONB container is walked iteratively, never through its
+-- text: a stack of pending items holds the unvisited siblings of each open container, which are
+-- disjoint subtrees, so what it holds stays within the size of the value however deep it nests.
+-- An object's keys come in JSONB's storage order, length and then bytes, as jsonb_each gives them.
+--
+-- Rights. EXECUTE is revoked from PUBLIC, as for the expansion's helpers (20261206180444), and the
+-- role split grants it to the serving role; it runs under the search path 0047 gives its guards,
+-- pg_catalog, the broker's schema, pg_temp.
+
+create function audit_projection_spans_v1(
+  source_xact_id xid8, source_kind text, source_enrollment_id uuid, source_request_id uuid,
+  source_grant_id uuid, source_actor text, source_detail jsonb, source_facts jsonb
+) returns table (
+  record_kind smallint, segment smallint, ordinal bigint, sequence bigint, piece bigint,
+  byte_offset bigint, span_kind smallint, scalar_length bigint, piece_bytes integer,
+  boolean_value boolean, data bytea,
+  xact_id_spans bigint, kind_spans bigint, enrollment_id_spans bigint, request_id_spans bigint,
+  grant_id_spans bigint, actor_spans bigint, detail_spans bigint, facts_spans bigint
+) language plpgsql stable as $$
+declare
+  piece_size constant integer := 262144;
+  counts bigint[] := array[0, 0, 0, 0, 0, 0, 0, 0];
+  next_ordinal bigint;
+  next_sequence bigint;
+  -- The pending items: 0 a JSONB value (pending_value), 1 an object key (pending_text), 2 an
+  -- object's close, 3 an array's close, 4 a column's text (pending_text), 5 a SQL NULL column.
+  pending_kind smallint[] := '{}';
+  pending_value jsonb[] := '{}';
+  pending_text text[] := '{}';
+  top integer;
+  item_kind smallint;
+  item jsonb;
+  item_text text;
+  item_type text;
+  child_key text;
+  child jsonb;
+  descriptor_kind smallint;
+  descriptor_flag boolean;
+  scalar_kind smallint;
+  scalar_bytes bytea;
+  scalar_length_bytes bigint;
+  pieces integer;
+begin
+  for column_segment in 0..7 loop
+    next_ordinal := 0;
+    next_sequence := 0;
+    top := 1;
+    if column_segment < 6 then
+      pending_text[1] := case column_segment
+        when 0 then source_xact_id::text when 1 then source_kind when 2 then source_enrollment_id::text
+        when 3 then source_request_id::text when 4 then source_grant_id::text else source_actor end;
+      pending_kind[1] := case when pending_text[1] is null then 5 else 4 end;
+    else
+      pending_value[1] := case column_segment when 6 then source_detail else source_facts end;
+      pending_kind[1] := case when pending_value[1] is null then 5 else 0 end;
+    end if;
+    while top > 0 loop
+      item_kind := pending_kind[top];
+      item := pending_value[top];
+      item_text := pending_text[top];
+      pending_value[top] := null;
+      pending_text[top] := null;
+      top := top - 1;
+      descriptor_kind := null;
+      descriptor_flag := false;
+      scalar_kind := null;
+      if item_kind = 0 then
+        item_type := jsonb_typeof(item);
+        if item_type = 'object' then
+          descriptor_kind := 0;
+          top := top + 1;
+          pending_kind[top] := 2;
+          for child_key, child in
+            select e.k, e.v from jsonb_each(item) with ordinality as e(k, v, n) order by e.n desc
+          loop
+            top := top + 1;
+            pending_kind[top] := 0;
+            pending_value[top] := child;
+            top := top + 1;
+            pending_kind[top] := 1;
+            pending_text[top] := child_key;
+          end loop;
+        elsif item_type = 'array' then
+          descriptor_kind := 2;
+          top := top + 1;
+          pending_kind[top] := 3;
+          for child in
+            select e.v from jsonb_array_elements(item) with ordinality as e(v, n) order by e.n desc
+          loop
+            top := top + 1;
+            pending_kind[top] := 0;
+            pending_value[top] := child;
+          end loop;
+        elsif item_type = 'string' then
+          scalar_kind := 5;
+          item_text := item #>> '{}';
+        elsif item_type = 'number' then
+          scalar_kind := 6;
+          item_text := item #>> '{}';
+        elsif item_type = 'boolean' then
+          descriptor_kind := 7;
+          descriptor_flag := item::boolean;
+        else
+          descriptor_kind := 8;
+        end if;
+        item := null;
+        child := null;
+      elsif item_kind = 1 then
+        scalar_kind := 4;
+      elsif item_kind = 2 then
+        descriptor_kind := 1;
+      elsif item_kind = 3 then
+        descriptor_kind := 3;
+      elsif item_kind = 4 then
+        scalar_kind := 5;
+      else
+        descriptor_kind := 9;
+      end if;
+
+      record_kind := 1;
+      segment := column_segment;
+      ordinal := next_ordinal;
+      sequence := next_sequence;
+      piece := -1;
+      byte_offset := 0;
+      boolean_value := descriptor_flag;
+      data := null;
+      if scalar_kind is null then
+        span_kind := descriptor_kind;
+        scalar_length := 0;
+        piece_bytes := 0;
+        return next;
+        next_ordinal := next_ordinal + 1;
+      else
+        scalar_bytes := convert_to(item_text, 'UTF8');
+        item_text := null;
+        scalar_length_bytes := octet_length(scalar_bytes);
+        span_kind := scalar_kind;
+        scalar_length := scalar_length_bytes;
+        piece_bytes := piece_size;
+        return next;
+        next_ordinal := next_ordinal + 1;
+        scalar_length := 0;
+        piece_bytes := 0;
+        pieces := ((scalar_length_bytes + piece_size - 1) / piece_size)::integer;
+        for piece_index in 0..pieces - 1 loop
+          ordinal := next_ordinal;
+          piece := piece_index;
+          byte_offset := piece_index::bigint * piece_size;
+          data := substring(scalar_bytes from piece_index * piece_size + 1 for piece_size);
+          return next;
+          next_ordinal := next_ordinal + 1;
+        end loop;
+        data := null;
+        scalar_bytes := null;
+      end if;
+      next_sequence := next_sequence + 1;
+    end loop;
+
+    record_kind := 1;
+    segment := column_segment;
+    ordinal := next_ordinal;
+    sequence := next_sequence;
+    piece := -1;
+    byte_offset := 0;
+    span_kind := 10;
+    scalar_length := 0;
+    piece_bytes := 0;
+    boolean_value := false;
+    data := null;
+    return next;
+    counts[column_segment + 1] := next_ordinal + 1;
+  end loop;
+
+  record_kind := 0;
+  segment := null;
+  ordinal := null;
+  sequence := null;
+  piece := null;
+  byte_offset := null;
+  span_kind := null;
+  scalar_length := null;
+  piece_bytes := null;
+  boolean_value := null;
+  data := null;
+  xact_id_spans := counts[1];
+  kind_spans := counts[2];
+  enrollment_id_spans := counts[3];
+  request_id_spans := counts[4];
+  grant_id_spans := counts[5];
+  actor_spans := counts[6];
+  detail_spans := counts[7];
+  facts_spans := counts[8];
+  return next;
+end
+$$;
+
+revoke execute on function audit_projection_spans_v1(xid8, text, uuid, uuid, uuid, text, jsonb, jsonb) from public;
+
+do $$
+begin
+  execute format('alter function %I.audit_projection_spans_v1(xid8, text, uuid, uuid, uuid, text, jsonb, jsonb) set search_path = pg_catalog, %I, pg_temp', current_schema(), current_schema());
+end
+$$;
+
+-- BEGIN GENERATED CIPHER RIGHTS
+-- Generated from roles_policy.json by roles_generate.py. Do not edit this snapshot.
+-- Only these roots and their catalog-verified dependents receive ACL writes.
+-- The locked current-policy guard, not this historical snapshot, owns completeness.
+do $cipher_rights$
+declare
+  policy constant jsonb := $cipher_policy${"additional_application_objects":[],"catalog_classes":["pg_namespace","pg_class","pg_index","pg_constraint","pg_inherits","pg_partitioned_table","pg_trigger","pg_proc","pg_type","pg_operator","pg_opclass","pg_opfamily","pg_collation","pg_conversion","pg_ts_config","pg_ts_dict","pg_statistic_ext","pg_cast via pg_depend","pg_depend","pg_default_acl","pg_parameter_acl"],"compatibility_status":"unresolved: released no-boot-DDL deployed and rollback image digests and source commits have not been observed; current-source rights only, not release compatibility proof","compatible_image_record_fields":["purpose","image_digest","source_commit"],"compatible_images":[],"database":{"compatibility":["CONNECT"],"identity":"current_database()","migration":["CONNECT","CREATE"],"owner":"administrator","public":[],"serving":["CONNECT"]},"defaults":[{"compatibility":[],"kind":"function","owner":"cipher_migrate","public":[],"scope":"global","serving":[]},{"compatibility":[],"kind":"table","owner":"cipher_migrate","public":[],"scope":"global","serving":[]},{"compatibility":[],"kind":"sequence","owner":"cipher_migrate","public":[],"scope":"global","serving":[]},{"compatibility":[],"kind":"type","owner":"cipher_migrate","public":[],"scope":"global","serving":[]},{"compatibility":[],"kind":"function","owner":"cipher_migrate","public":[],"scope":"public","serving":[]},{"compatibility":[],"kind":"table","owner":"cipher_migrate","public":[],"scope":"public","serving":[]},{"compatibility":[],"kind":"sequence","owner":"cipher_migrate","public":[],"scope":"public","serving":[]},{"compatibility":[],"kind":"type","owner":"cipher_migrate","public":[],"scope":"public","serving":[]}],"dependent_objects":[{"catalog":"pg_index","dependency":"pg_depend directly or through pg_constraint.conindid/conrelid","kind":"index","owner":"cipher_migrate","parent":"indrelid","serving":[]},{"catalog":"pg_type","dependency":"pg_depend","kind":"row_type","owner":"cipher_migrate","parent":"typrelid","serving":[]},{"catalog":"pg_type","dependency":"pg_depend; effective USAGE follows element type, array ACL cannot be granted independently","kind":"array_type","owner":"cipher_migrate","parent":"typelem/typarray","serving":[]},{"catalog":"pg_class","dependency":"pg_depend internal dependency on application relation","kind":"toast","owner":"cipher_migrate","parent":"reltoastrelid","serving":[]}],"deployment_metadata":[{"objects":[{"acl":{"broker":["SELECT"]},"kind":"table","name":"record","owner":"cipher_migrate"}],"presence":"optional_schema_complete","schema":"database_switch","schema_acl":{"broker":["USAGE"]},"schema_owner":"cipher_migrate"},{"objects":[{"acl":{"cipher_drill_observer":["SELECT"]},"columns":["source_generation:uuid","id:bigint","xact_id:xid8"],"definition":"SELECT source_generation, id, xact_id FROM audit;","kind":"view","name":"cipher_drill_audit_ids","owner":"cipher_migrate"},{"acl":{"cipher_drill_observer":["SELECT"]},"columns":["active_generation:uuid"],"definition":"SELECT active AS active_generation FROM audit_generation_registry;","kind":"view","name":"cipher_drill_source_state","owner":"cipher_migrate"}],"presence":"optional_complete_group","schema":"__SCHEMA__","schema_acl":{"cipher_drill_observer":["USAGE"]},"schema_owner":"administrator"}],"format":"cipher-database-rights/1","migration_role":"cipher_migrate","objects":[{"arguments":"xid8, text, uuid, uuid, uuid, text, jsonb, jsonb","kind":"function","name":"audit_projection_spans_v1","routine":{"body_sha256":"02220f7478140fab5a4abd6622dc0f8c8b8d30593bfe819c53ab9e1406f3655c","language":"plpgsql","leakproof":false,"parallel":"u","returns":"TABLE(record_kind smallint, segment smallint, ordinal bigint, sequence bigint, piece bigint, byte_offset bigint, span_kind smallint, scalar_length bigint, piece_bytes integer, boolean_value boolean, data bytea, xact_id_spans bigint, kind_spans bigint, enrollment_id_spans bigint, request_id_spans bigint, grant_id_spans bigint, actor_spans bigint, detail_spans bigint, facts_spans bigint)","security_definer":false,"set_returning":true,"settings":["search_path=pg_catalog, __SCHEMA__, pg_temp"],"strict":false,"volatility":"s"},"serving":["EXECUTE"],"source":"store/audit_projection.go and audit_projection_run.go: argument-only invoker spans"}],"parameter_acl_rules":{"explicit_application_grants":[],"public_delegated_setting_grants":[]},"partitioned_audit":{"default_bound":"DEFAULT","history_bound_prefix":"FOR VALUES FROM (MINVALUE) TO (","minimum_month_partitions":3,"minimum_partitions":5,"objects":[{"arguments":"date","kind":"function","name":"partition_audit_by_month","routine":{"body_sha256":"9233646190c4ab70bd053c81270206b12f0f26bac9cb52b8e3fa7224e0a1111b","language":"plpgsql","leakproof":false,"parallel":"u","returns":"void","security_definer":false,"set_returning":false,"settings":["TimeZone=UTC","lock_timeout=5s","search_path=pg_catalog, __SCHEMA__, pg_temp"],"strict":false,"volatility":"v"},"serving":[],"source":"testdata/audit_partition_by_month.sql: migration-only future conversion fixture"},{"arguments":"date","kind":"function","name":"create_audit_month_partition","routine":{"body_sha256":"2deab346af4722833bf66b5a85a7effd895c1f1ae177942e6db2dcd1269bbd56","language":"plpgsql","leakproof":false,"parallel":"u","returns":"regclass","security_definer":false,"set_returning":false,"settings":["TimeZone=UTC","search_path=pg_catalog, __SCHEMA__, pg_temp"],"strict":false,"volatility":"v"},"serving":[],"source":"testdata/audit_partition_by_month.sql: migration-only later partition maintenance"},{"arguments":"regclass, regclass","kind":"function","name":"copy_audit_privileges","routine":{"body_sha256":"3f70cbad9ae811301bb25c1ba6b109c8f987bfc5abcd28d2c8b152973138e43a","language":"plpgsql","leakproof":false,"parallel":"u","returns":"void","security_definer":false,"set_returning":false,"settings":["search_path=pg_catalog, __SCHEMA__, pg_temp"],"strict":false,"volatility":"v"},"serving":[],"source":"testdata/audit_partition_by_month.sql: migration-only exact owner and ACL copying"},{"arguments":"regclass","kind":"function","name":"protect_audit_relation","routine":{"body_sha256":"2d81b9762e51947306c54266e5349d68ada626bef8b49e01d5435ce7885d489b","language":"plpgsql","leakproof":false,"parallel":"u","returns":"void","security_definer":false,"set_returning":false,"settings":["search_path=pg_catalog, __SCHEMA__, pg_temp"],"strict":false,"volatility":"v"},"serving":[],"source":"testdata/audit_partition_by_month.sql: migration-only statement refusal installation"}],"partition_key":"RANGE (at)","partition_kind":"table","partitioned_kind":"partitioned_table","refusal_triggers":[{"arguments":"","columns":"","constraint":false,"deferrable":false,"enabled":"O","function":"refuse_audit_change()","initially_deferred":false,"name":"audit_append_only","type":58,"when":false},{"arguments":"","columns":"","constraint":false,"deferrable":false,"enabled":"O","function":"refuse_audit_change()","initially_deferred":false,"name":"audit_append_only_rows","type":27,"when":false}],"rights_from":"audit","root":"audit","unpartitioned_kind":"table"},"roles":[{"bypassrls":false,"createdb":false,"createrole":false,"login":false,"memberships":[],"name":"cipher_migrate","replication":false,"superuser":false},{"bypassrls":false,"createdb":false,"createrole":false,"login":false,"memberships":[],"name":"cipher_serving","replication":false,"superuser":false}],"schema":{"compatibility":["USAGE"],"identity":"public","migration":["USAGE","CREATE"],"owner":"administrator","public":[],"serving":["USAGE"]},"schema_binding":{"allowed_fixture_targets":["broker_test"],"from":"public","other_substitutions":false},"security_definer_allowlist":["public.audit_source_generation()"],"serving_role":"cipher_serving","session_operations":["LISTEN/NOTIFY use database CONNECT and no additional object grant","request, work and listener pools use the same serving role"],"source_schema":"public"}$cipher_policy$::jsonb;
+  schema_name text := current_schema();
+  object jsonb;
+  catalog_snapshot jsonb;
+  actual jsonb;
+  scoped_objects jsonb;
+  form jsonb;
+  root jsonb;
+  root_rights jsonb;
+  expected_triggers jsonb;
+  partition_count integer;
+  history_count integer;
+  month_count integer;
+  default_count integer;
+  found_root boolean;
+  qualified text;
+  sql_kind text;
+  grants text;
+  entry record;
+  acl_entry record;
+  default_kind text;
+  default_scope text;
+begin
+  if schema_name not in ('public', 'broker_test') then
+    raise exception 'cipher rights: unsupported schema binding %', schema_name;
+  end if;
+  if current_user <> policy->>'migration_role' then
+    raise exception 'cipher migration bootstrap required: current role must be cipher_migrate';
+  end if;
+  for entry in select value from jsonb_array_elements(policy->'roles') loop
+    if not exists(select from pg_catalog.pg_roles where rolname=entry.value->>'name'
+      and not rolcanlogin and not rolsuper and not rolcreatedb and not rolcreaterole and not rolreplication and not rolbypassrls)
+      or exists(select from pg_catalog.pg_auth_members m join pg_catalog.pg_roles r on r.oid=m.member where r.rolname=entry.value->>'name') then
+      raise exception 'cipher migration bootstrap required: fixed NOLOGIN role % has missing or unsafe attributes/memberships',entry.value->>'name';
+    end if;
+  end loop;
+  -- Validate all scoped identities and dependents before the first ACL write.
+  select coalesce(jsonb_agg(catalog_object),'[]'::jsonb) into catalog_snapshot
+    from (with objects as (
+with ns as (select oid from pg_catalog.pg_namespace where nspname=schema_name), roots as (
+ select c.oid,c.reltoastrelid from pg_catalog.pg_class c join ns on ns.oid=c.relnamespace
+), relations as (
+ select oid from roots union select reltoastrelid from roots where reltoastrelid<>0
+ union select i.indexrelid from pg_catalog.pg_index i join roots r on r.reltoastrelid=i.indrelid
+)
+ select 'pg_catalog.pg_class'::regclass classid,c.oid,c.relname name,
+   case c.relkind when 'r' then 'table' when 'p' then 'partitioned_table' when 'v' then 'view'
+     when 'm' then 'materialized_view' when 'S' then 'sequence' when 'i' then 'index' when 'I' then 'index'
+     when 'f' then 'foreign_table' when 't' then 'toast' else 'relation:'||c.relkind::text end kind,
+   ''::text arguments,c.relowner owner,false security_definer,
+   coalesce((select parent.relname from pg_catalog.pg_index i join pg_catalog.pg_class parent on parent.oid=i.indrelid
+     where i.indexrelid=c.oid and (parent.relnamespace=c.relnamespace or parent.oid in(select reltoastrelid from roots)) and (
+       exists(select from pg_catalog.pg_depend d where d.classid='pg_catalog.pg_class'::regclass and d.objid=c.oid
+         and d.refclassid='pg_catalog.pg_class'::regclass and d.refobjid=parent.oid)
+       or exists(select from pg_catalog.pg_constraint con join pg_catalog.pg_depend d
+         on d.refclassid='pg_catalog.pg_constraint'::regclass and d.refobjid=con.oid
+         where con.conrelid=parent.oid and con.conindid=c.oid
+           and d.classid='pg_catalog.pg_class'::regclass and d.objid=c.oid and d.deptype='i'))),
+     (select parent.relname from pg_catalog.pg_class parent join roots r on r.oid=parent.oid
+       where parent.reltoastrelid=c.oid and exists(select from pg_catalog.pg_depend d
+         where d.classid='pg_catalog.pg_class'::regclass and d.objid=c.oid and d.refclassid='pg_catalog.pg_class'::regclass and d.refobjid=parent.oid and d.deptype='i')),
+     (select parent.relname from pg_catalog.pg_inherits i join pg_catalog.pg_class parent on parent.oid=i.inhparent
+       where c.relispartition and i.inhrelid=c.oid and not i.inhdetachpending
+         and parent.relnamespace=c.relnamespace and parent.relkind='p'), '') parent,
+   coalesce(c.relacl,pg_catalog.acldefault(case when c.relkind='S' then 's'::"char" else 'r'::"char" end,c.relowner)) acl,c.relacl raw_acl
+ from pg_catalog.pg_class c join relations r on r.oid=c.oid
+ union all
+ select 'pg_catalog.pg_proc'::regclass,p.oid,p.proname,
+   case p.prokind when 'p' then 'procedure' when 'a' then 'aggregate' when 'f' then 'function' else 'routine:'||p.prokind::text end,
+   pg_catalog.oidvectortypes(p.proargtypes),p.proowner,p.prosecdef,'',coalesce(p.proacl,pg_catalog.acldefault('f',p.proowner)),p.proacl
+ from pg_catalog.pg_proc p join ns on ns.oid=p.pronamespace
+ union all
+ select 'pg_catalog.pg_type'::regclass,t.oid,t.typname,
+   case when c.oid is not null then 'row_type' when element.oid is not null then 'array_type' else 'type' end,
+   '',t.typowner,false,coalesce(c.relname,element.typname,''),
+   case when element.oid is not null then coalesce(element.typacl,pg_catalog.acldefault('T',element.typowner))
+     else coalesce(t.typacl,pg_catalog.acldefault('T',t.typowner)) end,t.typacl
+ from pg_catalog.pg_type t join ns on ns.oid=t.typnamespace
+ left join pg_catalog.pg_class c on c.oid=t.typrelid and c.relnamespace=t.typnamespace and exists (
+   select from pg_catalog.pg_depend d where d.classid='pg_catalog.pg_type'::regclass and d.objid=t.oid
+     and d.refclassid='pg_catalog.pg_class'::regclass and d.refobjid=c.oid and d.deptype='i')
+ left join pg_catalog.pg_type element on element.oid=t.typelem and element.typarray=t.oid and element.typnamespace=t.typnamespace and exists (
+   select from pg_catalog.pg_depend d where d.classid='pg_catalog.pg_type'::regclass and d.objid=t.oid
+     and d.refclassid='pg_catalog.pg_type'::regclass and d.refobjid=element.oid and d.deptype in ('i','a'))
+ union all
+ select 'pg_catalog.pg_operator'::regclass,o.oid,o.oprname,'operator',
+   pg_catalog.format_type(o.oprleft,null)||', '||pg_catalog.format_type(o.oprright,null),o.oprowner,false,'',null::aclitem[],null::aclitem[]
+ from pg_catalog.pg_operator o join ns on ns.oid=o.oprnamespace
+ union all
+ select 'pg_catalog.pg_opclass'::regclass,o.oid,o.opcname,'operator_class',a.amname,o.opcowner,false,'',null::aclitem[],null::aclitem[]
+ from pg_catalog.pg_opclass o join ns on ns.oid=o.opcnamespace join pg_catalog.pg_am a on a.oid=o.opcmethod
+ union all
+ select 'pg_catalog.pg_opfamily'::regclass,o.oid,o.opfname,'operator_family',a.amname,o.opfowner,false,'',null::aclitem[],null::aclitem[]
+ from pg_catalog.pg_opfamily o join ns on ns.oid=o.opfnamespace join pg_catalog.pg_am a on a.oid=o.opfmethod
+ union all
+ select 'pg_catalog.pg_collation'::regclass,o.oid,o.collname,'collation','',o.collowner,false,'',null::aclitem[],null::aclitem[]
+ from pg_catalog.pg_collation o join ns on ns.oid=o.collnamespace
+ union all
+ select 'pg_catalog.pg_conversion'::regclass,o.oid,o.conname,'conversion','',o.conowner,false,'',null::aclitem[],null::aclitem[]
+ from pg_catalog.pg_conversion o join ns on ns.oid=o.connamespace
+ union all
+ select 'pg_catalog.pg_ts_config'::regclass,o.oid,o.cfgname,'text_search_configuration','',o.cfgowner,false,'',null::aclitem[],null::aclitem[]
+ from pg_catalog.pg_ts_config o join ns on ns.oid=o.cfgnamespace
+ union all
+ select 'pg_catalog.pg_ts_dict'::regclass,o.oid,o.dictname,'text_search_dictionary','',o.dictowner,false,'',null::aclitem[],null::aclitem[]
+ from pg_catalog.pg_ts_dict o join ns on ns.oid=o.dictnamespace
+ union all
+ select 'pg_catalog.pg_statistic_ext'::regclass,o.oid,o.stxname,'extended_statistics','',o.stxowner,false,'',null::aclitem[],null::aclitem[]
+ from pg_catalog.pg_statistic_ext o join ns on ns.oid=o.stxnamespace
+ union all
+ select distinct 'pg_catalog.pg_cast'::regclass,c.oid,c.oid::text,'cast','',0::oid,false,'',null::aclitem[],null::aclitem[]
+ from pg_catalog.pg_cast c join pg_catalog.pg_depend d on d.classid='pg_catalog.pg_cast'::regclass and d.objid=c.oid
+ where (d.refclassid='pg_catalog.pg_type'::regclass and exists(select from pg_catalog.pg_type t join ns on ns.oid=t.typnamespace where t.oid=d.refobjid))
+   or (d.refclassid='pg_catalog.pg_proc'::regclass and exists(select from pg_catalog.pg_proc p join ns on ns.oid=p.pronamespace where p.oid=d.refobjid))
+)
+select jsonb_build_object('kind',o.kind,'name',o.name,'arguments',o.arguments,
+ 'schema',identified.schema,'identity',identified.identity,
+ 'owner',pg_catalog.pg_get_userbyid(o.owner),'parent',o.parent,'security_definer',o.security_definer,
+ 'relation',case when c.oid is null then null else jsonb_build_object(
+   'is_partition',c.relispartition,
+   'parents',coalesce((select jsonb_agg(pg_catalog.format('%I.%I',n.nspname,parent.relname) order by i.inhseqno)
+     from pg_catalog.pg_inherits i join pg_catalog.pg_class parent on parent.oid=i.inhparent
+     join pg_catalog.pg_namespace n on n.oid=parent.relnamespace where i.inhrelid=c.oid),'[]'::jsonb),
+   'detaching',exists(select from pg_catalog.pg_inherits i where i.inhrelid=c.oid and i.inhdetachpending),
+   'partition_key',case when c.relkind='p' then pg_catalog.pg_get_partkeydef(c.oid) else '' end,
+   'bound',coalesce(pg_catalog.pg_get_expr(c.relpartbound,c.oid),''),
+   'partition_count',(select count(*) from pg_catalog.pg_inherits i where i.inhparent=c.oid),
+   'column_acl',exists(select from pg_catalog.pg_attribute a cross join lateral pg_catalog.aclexplode(a.attacl) acl
+     where a.attrelid=c.oid and acl.grantee<>c.relowner),
+   'triggers',coalesce((select jsonb_agg(jsonb_build_object(
+     'name',t.tgname,'function',pg_catalog.format('%I.%I(%s)',n.nspname,f.proname,pg_catalog.oidvectortypes(f.proargtypes)),
+     'type',t.tgtype,'enabled',t.tgenabled::text,'constraint',t.tgconstraint<>0,
+     'deferrable',t.tgdeferrable,'initially_deferred',t.tginitdeferred,
+     'arguments',pg_catalog.encode(t.tgargs,'hex'),'columns',t.tgattr::text,'when',t.tgqual is not null)
+     order by t.tgname) from pg_catalog.pg_trigger t join pg_catalog.pg_proc f on f.oid=t.tgfoid
+     join pg_catalog.pg_namespace n on n.oid=f.pronamespace where t.tgrelid=c.oid and not t.tgisinternal),'[]'::jsonb)) end,
+ 'extension',coalesce(e.extname,''),
+ 'extension_safe',coalesce(e.extname='btree_gist' and e.extnamespace=(select oid from pg_catalog.pg_namespace where nspname=schema_name)
+   and exists(select from pg_catalog.pg_available_extension_versions v where v.name=e.extname and v.version=e.extversion and v.trusted)
+   and (o.owner=(select oid from pg_catalog.pg_roles where rolname='cipher_migrate')
+     or exists(select from pg_catalog.pg_roles r where r.oid=o.owner and r.rolsuper))
+   and e.extowner<>(select oid from pg_catalog.pg_roles where rolname='cipher_serving'),false),
+ 'routine',case when p.oid is null then null else jsonb_build_object(
+   'returns',pg_catalog.pg_get_function_result(p.oid),'set_returning',p.proretset,
+   'language',(select lanname from pg_catalog.pg_language where oid=p.prolang),
+   'volatility',p.provolatile::text,'security_definer',p.prosecdef,'strict',p.proisstrict,
+   'leakproof',p.proleakproof,'parallel',p.proparallel::text,
+   'settings',coalesce(to_jsonb(p.proconfig),'[]'::jsonb),
+   'body_sha256',pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(p.prosrc,'UTF8')),'hex')) end,
+ 'acl',coalesce((select jsonb_agg(jsonb_build_object('role',case when a.grantee=0 then 'PUBLIC' else pg_catalog.pg_get_userbyid(a.grantee) end,
+   'privilege',a.privilege_type,'grant_option',a.is_grantable) order by a.grantee,a.privilege_type)
+   from pg_catalog.aclexplode(o.acl) a),'[]'::jsonb),
+ 'raw_acl',coalesce((select jsonb_agg(jsonb_build_object('role',case when a.grantee=0 then 'PUBLIC' else pg_catalog.pg_get_userbyid(a.grantee) end,
+   'privilege',a.privilege_type,'grant_option',a.is_grantable) order by a.grantee,a.privilege_type)
+   from pg_catalog.aclexplode(o.raw_acl) a),'[]'::jsonb))
+from objects o cross join lateral pg_catalog.pg_identify_object(o.classid,o.oid,0) identified
+left join pg_catalog.pg_proc p on o.classid='pg_catalog.pg_proc'::regclass and p.oid=o.oid
+left join pg_catalog.pg_class c on o.classid='pg_catalog.pg_class'::regclass and c.oid=o.oid
+left join pg_catalog.pg_depend extension_dependency on extension_dependency.classid=o.classid and extension_dependency.objid=o.oid
+ and extension_dependency.refclassid='pg_catalog.pg_extension'::regclass and extension_dependency.deptype='e'
+left join pg_catalog.pg_extension e on e.oid=extension_dependency.refobjid
+order by o.kind,o.name,o.arguments
+) catalog(catalog_object);
+  -- BEGIN CIPHER AUDIT FORM
+  -- The fixture census consumes this same form selection, never a second list
+  -- of partition/helper privileges. A snapshot without audit stays scoped.
+  scoped_objects := policy->'objects';
+  form := policy->'partitioned_audit';
+  if exists(select from jsonb_array_elements(scoped_objects) o where o->>'name'=form->>'root') then
+    select value into root from jsonb_array_elements(catalog_snapshot)
+      where value->>'name'=form->>'root' and value->'relation'<>'null'::jsonb;
+    if root is null or root->>'kind'=form->>'unpartitioned_kind' then
+      if exists(select from jsonb_array_elements(catalog_snapshot) a join jsonb_array_elements(form->'objects') h
+          on a->>'name'=h->>'name')
+        or (root is not null and (root->>'parent'<>'' or (root->'relation'->>'is_partition')::boolean
+          or jsonb_array_length(root->'relation'->'parents')<>0 or (root->'relation'->>'partition_count')::integer<>0)) then
+        raise exception 'cipher rights: incomplete or mixed audit application form';
+      end if;
+    else
+      if root->>'kind'<>form->>'partitioned_kind' or root->>'parent'<>''
+        or (root->'relation'->>'is_partition')::boolean or jsonb_array_length(root->'relation'->'parents')<>0
+        or root->'relation'->>'partition_key'<>form->>'partition_key' or (root->'relation'->>'column_acl')::boolean then
+        raise exception 'cipher rights: unsupported partitioned audit application form';
+      end if;
+      select value into strict root_rights from jsonb_array_elements(scoped_objects)
+        where value->>'name'=form->>'rights_from' and value->>'kind'=form->>'unpartitioned_kind';
+      if form->>'root'<>form->>'rights_from' then raise exception 'cipher rights: missing canonical audit rights'; end if;
+      select jsonb_agg(case when o->>'name'=form->>'root' then o||jsonb_build_object('kind',form->>'partitioned_kind') else o end)
+        into scoped_objects from jsonb_array_elements(scoped_objects) o;
+      scoped_objects := scoped_objects || (form->'objects');
+      for object in select value from jsonb_array_elements(form->'objects') loop
+        if not exists(select from jsonb_array_elements(catalog_snapshot) a where a->>'parent'=''
+          and a->>'kind'=object->>'kind' and a->>'name'=object->>'name'
+          and a->>'arguments'=object->>'arguments') then
+          raise exception 'cipher rights: incomplete partitioned audit form: missing helper %',object->>'name';
+        end if;
+      end loop;
+      select jsonb_agg(t||jsonb_build_object('function',format('%I.',schema_name)||(t->>'function')) order by t->>'name')
+        into expected_triggers from jsonb_array_elements(form->'refusal_triggers') t;
+      partition_count := 0; history_count := 0; month_count := 0; default_count := 0;
+      for actual in select value from jsonb_array_elements(catalog_snapshot)
+        where value->>'parent'=form->>'root' and (value->'relation'->>'is_partition')::boolean
+      loop
+        if actual->>'kind'<>form->>'partition_kind' or (actual->'relation'->>'detaching')::boolean
+          or actual->'relation'->'parents'<>jsonb_build_array(format('%I.%I',schema_name,form->>'root'))
+          or (actual->'relation'->>'partition_count')::integer<>0 or (actual->'relation'->>'column_acl')::boolean then
+          raise exception 'cipher rights: unsafe audit partition %',actual->>'identity';
+        end if;
+        if actual->'relation'->'triggers'<>expected_triggers then
+          raise exception 'cipher rights: unsafe audit refusal triggers on %',actual->>'identity';
+        end if;
+        partition_count := partition_count+1;
+        if actual->'relation'->>'bound'=form->>'default_bound' then default_count := default_count+1;
+        elsif starts_with(actual->'relation'->>'bound',form->>'history_bound_prefix') then history_count := history_count+1;
+        elsif starts_with(actual->'relation'->>'bound','FOR VALUES FROM (') then month_count := month_count+1;
+        else raise exception 'cipher rights: unsupported audit partition bound %',actual->>'identity';
+        end if;
+        scoped_objects := scoped_objects||jsonb_build_array(root_rights||jsonb_build_object(
+          'name',actual->>'name','kind',actual->>'kind'));
+      end loop;
+      if partition_count<>(root->'relation'->>'partition_count')::integer
+        or partition_count<(form->>'minimum_partitions')::integer or history_count<>1 or default_count<>1
+        or month_count<(form->>'minimum_month_partitions')::integer then
+        raise exception 'cipher rights: incomplete partitioned audit form: history/month/default coverage';
+      end if;
+      if root->'relation'->'triggers'<>expected_triggers then
+        raise exception 'cipher rights: unsafe audit refusal triggers on %',root->>'identity';
+      end if;
+    end if;
+  end if;
+  -- END CIPHER AUDIT FORM
+  for object in select value from jsonb_array_elements(scoped_objects) loop
+    found_root := false;
+    for actual in
+      select catalog_object from jsonb_array_elements(catalog_snapshot) catalog(catalog_object)
+      where (catalog_object->>'name'=object->>'name'
+        and catalog_object->>'arguments'=coalesce(object->>'arguments',''))
+        or catalog_object->>'parent'=object->>'name'
+        or catalog_object->>'parent' in (
+          select child->>'name' from jsonb_array_elements(catalog_snapshot) dependents(child)
+          where child->>'parent'=object->>'name')
+    loop
+      if actual->>'name'=object->>'name' and actual->>'arguments'=coalesce(object->>'arguments','')
+        and (actual->>'parent'='' or actual->>'kind'=form->>'partition_kind') then
+        if actual->>'kind'<>object->>'kind' then
+          raise exception 'cipher rights: wrong kind for %',actual->>'identity';
+        end if;
+        found_root := true;
+      elsif actual->>'kind' not in ('index','toast','row_type','array_type') and not exists(
+        select from jsonb_array_elements(scoped_objects) o where o->>'name'=actual->>'name' and o->>'kind'=actual->>'kind') then
+        raise exception 'cipher rights: unsafe dependent %',actual->>'identity';
+      end if;
+      if actual->>'owner'<>policy->>'migration_role' or actual->>'extension'<>'' then
+        raise exception 'cipher migration bootstrap required: % owner must be cipher_migrate and not an extension member',actual->>'identity';
+      end if;
+      if actual->>'name'=object->>'name' and actual->>'kind'=object->>'kind' and object ? 'routine' then
+        if actual->'routine' is distinct from replace((object->'routine')::text,'__SCHEMA__',schema_name)::jsonb then
+          raise exception 'cipher rights: unsafe helper definition %',actual->>'identity';
+        end if;
+      elsif (actual->>'security_definer')::boolean then
+        raise exception 'cipher rights: SECURITY DEFINER % is not allowlisted',actual->>'identity';
+      end if;
+    end loop;
+    if not found_root then
+      raise exception 'cipher rights: missing application object %.%(%)',schema_name,object->>'name',coalesce(object->>'arguments','');
+    end if;
+  end loop;
+  -- An IN SCHEMA revoke cannot remove the built-in global PUBLIC defaults.
+  for entry in select d.defaclnamespace,d.defaclobjtype,a.grantee
+    from pg_catalog.pg_default_acl d cross join lateral pg_catalog.aclexplode(d.defaclacl) a
+    where d.defaclrole=(select oid from pg_catalog.pg_roles where rolname=policy->>'migration_role')
+      and d.defaclnamespace in (0,(select oid from pg_catalog.pg_namespace where nspname=schema_name))
+      and a.grantee not in (0,d.defaclrole)
+  loop
+    default_kind := case entry.defaclobjtype when 'r' then 'tables' when 'S' then 'sequences' when 'f' then 'functions' when 'T' then 'types' when 'n' then 'schemas' end;
+    if default_kind is null then raise exception 'cipher rights: unknown default ACL kind %',entry.defaclobjtype; end if;
+    default_scope := case when entry.defaclnamespace=0 then '' else format(' in schema %I',schema_name) end;
+    execute format('alter default privileges for role %I%s revoke all on %s from %I',policy->>'migration_role',default_scope,default_kind,pg_catalog.pg_get_userbyid(entry.grantee));
+  end loop;
+  for entry in select value from jsonb_array_elements(policy->'defaults') loop
+    default_kind := case entry.value->>'kind' when 'function' then 'functions' when 'sequence' then 'sequences' when 'type' then 'types' else 'tables' end;
+    default_scope := case when entry.value->>'scope'='global' then '' else format(' in schema %I',schema_name) end;
+    execute format('alter default privileges for role %I%s revoke all on %s from public, %I',policy->>'migration_role',default_scope,default_kind,policy->>'serving_role');
+  end loop;
+  for object in select value from jsonb_array_elements(scoped_objects) loop
+    qualified := format('%I.%I',schema_name,object->>'name');
+    sql_kind := case object->>'kind' when 'sequence' then 'sequence' when 'function' then 'function' when 'procedure' then 'procedure' when 'aggregate' then 'function' when 'type' then 'type' else 'table' end;
+    if sql_kind in ('function','procedure') then qualified := qualified || '(' || coalesce(object->>'arguments','') || ')'; end if;
+    for acl_entry in
+      select distinct a.grantee from (
+        select p.proacl acl from pg_catalog.pg_proc p where p.oid=case when sql_kind in ('function','procedure') then qualified::regprocedure end
+        union all
+        select c.relacl from pg_catalog.pg_class c where c.oid=case when sql_kind in ('table','sequence') then to_regclass(qualified) end
+        union all
+        select t.typacl from pg_catalog.pg_type t where t.oid=case when sql_kind='type' then to_regtype(qualified) end
+      ) acl cross join lateral pg_catalog.aclexplode(acl.acl) a
+      where a.grantee not in (0,(select oid from pg_catalog.pg_roles where rolname=policy->>'migration_role'))
+    loop
+      execute format('revoke all on %s %s from %I cascade',sql_kind,qualified,pg_catalog.pg_get_userbyid(acl_entry.grantee));
+    end loop;
+    if sql_kind='table' then
+      for acl_entry in select a.attname,acl.grantee from pg_catalog.pg_attribute a cross join lateral pg_catalog.aclexplode(a.attacl) acl
+        where a.attrelid=to_regclass(qualified) and acl.grantee<>(select oid from pg_catalog.pg_roles where rolname=policy->>'migration_role')
+      loop
+        execute format('revoke all (%I) on table %s from %s cascade',acl_entry.attname,qualified,
+          case when acl_entry.grantee=0 then 'public' else quote_ident(pg_catalog.pg_get_userbyid(acl_entry.grantee)) end);
+      end loop;
+      -- Only the declared relation's dependent row type is writable here.
+      for entry in select t.oid,t.typname,t.typacl from pg_catalog.pg_type t
+        join pg_catalog.pg_depend d on d.classid='pg_catalog.pg_type'::regclass and d.objid=t.oid
+          and d.refclassid='pg_catalog.pg_class'::regclass and d.refobjid=to_regclass(qualified) and d.deptype='i'
+        where t.typrelid=to_regclass(qualified)
+      loop
+        for acl_entry in select distinct a.grantee from pg_catalog.aclexplode(entry.typacl) a
+          where a.grantee not in (0,(select oid from pg_catalog.pg_roles where rolname=policy->>'migration_role'))
+        loop
+          execute format('revoke all on type %I.%I from %I cascade',schema_name,entry.typname,pg_catalog.pg_get_userbyid(acl_entry.grantee));
+        end loop;
+        execute format('revoke all on type %I.%I from public, %I',schema_name,entry.typname,policy->>'serving_role');
+      end loop;
+    end if;
+    execute format('revoke all on %s %s from public, %I',sql_kind,qualified,policy->>'serving_role');
+    select string_agg(value, ', ' order by ordinality) into grants from jsonb_array_elements_text(object->'serving') with ordinality;
+    if grants is not null then execute format('grant %s on %s %s to %I',grants,sql_kind,qualified,policy->>'serving_role'); end if;
+  end loop;
+end
+$cipher_rights$;

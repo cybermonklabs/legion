@@ -46,14 +46,14 @@ var LimitBuckets = []float64{
 
 // Registry collects metrics and serves them in Prometheus text exposition format.
 type Registry struct {
-	mu          sync.RWMutex
-	counters    []*Counter
-	histograms  []*Histogram
-	gauges      []*Gauge
-	gaugeFuncs  []*GaugeFunc
-	floatFuncs  []*floatGaugeFunc
-	gaugeSets   []*gaugeSet
-	gaugeGroups []*gaugeGroup
+	mu              sync.RWMutex
+	counters        []*Counter
+	histograms      []*Histogram
+	gauges          []*Gauge
+	gaugeFuncs      []*GaugeFunc
+	floatGaugeFuncs []*floatGaugeFunc
+	gaugeSets       []*gaugeSet
+	gaugeGroups     []*gaugeGroup
 }
 
 // New creates an empty metrics registry.
@@ -295,21 +295,31 @@ func (r *Registry) NewOptionalGaugeFunc(name, help string, fn func() (int64, boo
 	r.mu.Unlock()
 }
 
-// floatGaugeFunc is a gauge whose float value fn computes at each scrape.
+// floatGaugeFunc is a gauge whose fractional value fn computes at scrape time, absent from a
+// scrape where fn reports false, as an optional GaugeFunc is.
 type floatGaugeFunc struct {
 	name string
 	help string
-	fn   func() float64
+	fn   func() (float64, bool)
 }
 
 // NewFloatGaugeFunc registers a gauge whose value is a float fn computes on each scrape, for a
 // value no int64 holds: a fraction, or a value that is not a number. It writes every value as the
 // text format writes a float (strconv.FormatFloat's shortest form), so not-a-number is `NaN` and
 // the infinities are `+Inf` and `-Inf`: a reader sees a value no number stands for, never a zero.
-// NewGaugeFunc's int64 gauges write their values as integers.
+// NewGaugeFunc's int64 gauges write their values as integers. It is NewOptionalFloatGaugeFunc
+// with a value on every scrape.
 func (r *Registry) NewFloatGaugeFunc(name, help string, fn func() float64) {
+	r.NewOptionalFloatGaugeFunc(name, help, func() (float64, bool) { return fn(), true })
+}
+
+// NewOptionalFloatGaugeFunc registers a gauge whose fractional value fn computes on each scrape,
+// such as a number of seconds, written in Go's shortest exact form ("NaN" and "±Inf" as the
+// text format spells them). Like NewOptionalGaugeFunc, it writes no sample on a scrape where fn
+// reports false: a reader sees the series as absent there.
+func (r *Registry) NewOptionalFloatGaugeFunc(name, help string, fn func() (float64, bool)) {
 	r.mu.Lock()
-	r.floatFuncs = append(r.floatFuncs, &floatGaugeFunc{name: name, help: help, fn: fn})
+	r.floatGaugeFuncs = append(r.floatGaugeFuncs, &floatGaugeFunc{name: name, help: help, fn: fn})
 	r.mu.Unlock()
 }
 
@@ -414,7 +424,7 @@ func (r *Registry) Text(names ...string) []byte {
 func (r *Registry) render(keep func(name string) bool) []byte {
 	r.mu.RLock()
 	counters, histograms, gauges := slices.Clone(r.counters), slices.Clone(r.histograms), slices.Clone(r.gauges)
-	gaugeFuncs, floatFuncs, gaugeSets, gaugeGroups := slices.Clone(r.gaugeFuncs), slices.Clone(r.floatFuncs), slices.Clone(r.gaugeSets), slices.Clone(r.gaugeGroups)
+	gaugeFuncs, floatGaugeFuncs, gaugeSets, gaugeGroups := slices.Clone(r.gaugeFuncs), slices.Clone(r.floatGaugeFuncs), slices.Clone(r.gaugeSets), slices.Clone(r.gaugeGroups)
 	r.mu.RUnlock()
 
 	var w bytes.Buffer
@@ -471,12 +481,14 @@ func (r *Registry) render(keep func(name string) bool) []byte {
 		}
 	}
 
-	for _, ff := range floatFuncs {
-		if !keep(ff.name) {
+	for _, gf := range floatGaugeFuncs {
+		if !keep(gf.name) {
 			continue
 		}
-		writeType(&w, ff.name, ff.help, "gauge")
-		w.WriteString(ff.name + " " + strconv.FormatFloat(ff.fn(), 'g', -1, 64) + "\n")
+		writeType(&w, gf.name, gf.help, "gauge")
+		if value, ok := gf.fn(); ok {
+			fmt.Fprintf(&w, "%s %s\n", gf.name, strconv.FormatFloat(value, 'g', -1, 64))
+		}
 	}
 
 	for _, gs := range gaugeSets {

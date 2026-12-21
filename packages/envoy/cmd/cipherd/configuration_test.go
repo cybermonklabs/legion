@@ -276,6 +276,7 @@ func TestTheBootServesUnderItsConfigurationsDigest(t *testing.T) {
 	t.Parallel()
 	settings := map[string]string{
 		"BROKER_DATABASE_URL":             "postgres://unused",
+		"BROKER_DATABASE_SERVING_ROLE":    "cipher_serving",
 		"BROKER_PUBLIC_URL":               "http://127.0.0.1:0",
 		"BROKER_SECRETS_STORE":            memory.Name,
 		"BROKER_SECRETS_PREFIX":           policytest.Prefix,

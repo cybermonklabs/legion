@@ -1,0 +1,26 @@
+# check: c-export-fence
+# must fail: page-bound-before-connection
+--- a/packages/envoy/internal/cipher/api/handlers_grantlog.go
++++ b/packages/envoy/internal/cipher/api/handlers_grantlog.go
+@@ -249,8 +249,21 @@
+ 	if limit == 0 || limit > grantLogLimit {
+ 		limit = grantLogLimit
+ 	}
++	// Fault: the page takes a work connection before its place and holds it while it waits for
++	// one, giving it back only once it has a place or none.
++	work, err := s.deps.Machine.Store.WorkPool(r.Context())
++	if err != nil {
++		writeInternal(w, "reach the work pool", err)
++		return
++	}
++	early, err := work.Acquire(r.Context())
++	if err != nil {
++		writeInternal(w, "take a work connection", err)
++		return
++	}
+ 	giveBack, ok := s.takeGrantLogPage(w, r)
++	early.Release()
+ 	if !ok {
+ 		return
+ 	}
+ 	defer giveBack()

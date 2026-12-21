@@ -42,7 +42,8 @@ func TestEachURLIsAMigratedDatabaseOfItsOwn(t *testing.T) {
 	}
 	var first string
 	t.Run("first", func(t *testing.T) {
-		conn := connect(t, URL(t))
+		dsn := URL(t)
+		conn := connect(t, dsn)
 		var recorded int
 		if err := conn.QueryRow(ctx, "select count(*) from broker_schema_migrations").Scan(&recorded); err != nil {
 			t.Fatalf("read the copy's applied migrations: %v", err)
@@ -53,7 +54,7 @@ func TestEachURLIsAMigratedDatabaseOfItsOwn(t *testing.T) {
 		if err := conn.QueryRow(ctx, "select current_database()").Scan(&first); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := conn.Exec(ctx, "create table storetest_probe (x int)"); err != nil {
+		if _, err := connect(t, AdminURL(t, dsn)).Exec(ctx, "create table storetest_probe (x int)"); err != nil {
 			t.Fatal(err)
 		}
 		other := connect(t, URL(t))

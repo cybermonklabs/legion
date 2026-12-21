@@ -67,10 +67,17 @@ func TestSignInRevokeUsesTokenLookupIndexes(t *testing.T) {
 		 select 'narrow-' || i, 'narrow-request-' || i, md5((i % 600 + 1)::text)::uuid, '{}'::jsonb,
 		 now() + interval '1 hour', case when i % 2 = 0 then 'signature-' || i else null end, 'holder-' || i
 		 from generate_series(1,6000) i`,
-		`analyze oauth_access_tokens`, `vacuum analyze launcher_credentials`, `analyze oauth_narrowed_access_tokens`,
 	}
 	for _, sql := range seed {
 		if _, err := st.Pool.Exec(ctx, sql); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+	}
+	// Analyzing and vacuuming are the tables' owner's: run as the serving LOGIN they would skip each
+	// table with a warning, and the plans would read no statistics.
+	admin := storetest.AdminPool(t, st.Pool)
+	for _, sql := range []string{`analyze oauth_access_tokens`, `vacuum analyze launcher_credentials`, `analyze oauth_narrowed_access_tokens`} {
+		if _, err := admin.Exec(ctx, sql); err != nil {
 			t.Fatalf("seed: %v", err)
 		}
 	}

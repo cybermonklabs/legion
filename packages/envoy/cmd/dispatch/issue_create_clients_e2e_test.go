@@ -99,7 +99,7 @@ func TestIssueCreateClientsLive(t *testing.T) {
 	brokerDatabase := cipherstoretest.URL(t)
 	brokerEnv := []string{
 		"PATH=" + os.Getenv("PATH"), "HOME=" + private, "TMPDIR=" + private,
-		"BROKER_DATABASE_URL=" + brokerDatabase,
+		"BROKER_DATABASE_URL=" + brokerDatabase, "BROKER_DATABASE_SERVING_ROLE=cipher_serving",
 		"BROKER_LISTEN_ADDR=127.0.0.1:0", "BROKER_PUBLIC_URL=" + brokerProxy.URL,
 		"BROKER_METRICS_LISTEN_ADDR=127.0.0.1:0", "BROKER_DRAIN_SECONDS=0",
 		"BROKER_SECRETS_STORE=memory", "BROKER_MEMORY_SECRETS_FILE=" + file("memory.json", `{"secrets":[]}`),

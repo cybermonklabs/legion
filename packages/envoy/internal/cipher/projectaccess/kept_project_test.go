@@ -536,13 +536,14 @@ func TestAPrivateAnswerNoWriteKeptEndsTheKeptPublic(t *testing.T) {
 // takes reads and no writes.
 func refuseProjectKeeps(t *testing.T, st *store.Store) {
 	t.Helper()
+	admin := storetest.AdminPool(t, st.Pool)
 	for _, statement := range []string{
 		`create or replace function refuse_project_standing_writes() returns trigger language plpgsql as $$
 			begin raise exception 'this test refuses every write to project_standing'; end $$`,
 		`create trigger project_standing_refused before insert or update on project_standing
 			for each row execute function refuse_project_standing_writes()`,
 	} {
-		if _, err := st.Pool.Exec(context.Background(), statement); err != nil {
+		if _, err := admin.Exec(context.Background(), statement); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -551,7 +552,7 @@ func refuseProjectKeeps(t *testing.T, st *store.Store) {
 // allowProjectKeeps undoes refuseProjectKeeps: project_standing takes writes again.
 func allowProjectKeeps(t *testing.T, st *store.Store) {
 	t.Helper()
-	if _, err := st.Pool.Exec(context.Background(), `drop trigger project_standing_refused on project_standing`); err != nil {
+	if _, err := storetest.AdminPool(t, st.Pool).Exec(context.Background(), `drop trigger project_standing_refused on project_standing`); err != nil {
 		t.Fatal(err)
 	}
 }

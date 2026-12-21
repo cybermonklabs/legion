@@ -55,7 +55,8 @@
       "403 ACCOUNT_NOT_LISTED",
       "429 RATE_LIMITED",
       "500 INTERNAL",
-      "503 ISSUER_UNAVAILABLE"
+      "503 ISSUER_UNAVAILABLE",
+      "503 REQUEST_ENDED"
     ],
     "GET /v1/grants": [
       "400 APPROVER_IS_GROUP",

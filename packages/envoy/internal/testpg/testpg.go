@@ -1,10 +1,12 @@
 // Package testpg gives a test that brings its own servers, as a natslive test does with testnats,
 // an empty Postgres database and the URL to hand a binary. The caller migrates it itself. URL is
 // the helper for a test that may have no server: it takes the one DISPATCH_TEST_DATABASE_URL
-// names, or starts a container when that variable is unset. A test that already holds the URL of
-// the server it runs on calls internal/testpg/testdb's DatabaseOn instead, which reads no variable,
-// starts nothing and links no testcontainers package. A test of Dispatch's store that wants a
-// migrated store rather than a URL calls internal/dispatch/store/storetest instead.
+// names, or starts a container when that variable is unset. ServerURL is the helper for a test
+// that needs a server of its own whatever the lane provides: it always starts the container. A test
+// that already holds the URL of the server it runs on calls internal/testpg/testdb's DatabaseOn
+// instead, which reads no variable, starts nothing and links no testcontainers package. A test of
+// Dispatch's store that wants a migrated store rather than a URL calls
+// internal/dispatch/store/storetest instead.
 package testpg
 
 import (
@@ -166,4 +168,22 @@ func containerURL(t testing.TB, command ...string) string {
 		}
 	})
 	return server.URL
+}
+
+// ServerURL starts a server of t's own (StartContainer), whatever DISPATCH_TEST_DATABASE_URL
+// names, and returns its postgres database's loopback connection URL, to hand testdb.DatabaseOn.
+// The container ends with t. An error says what did not start, so a caller that must not fail t,
+// such as a runtime proof that records a missing server as unknown, can report it.
+func ServerURL(t testing.TB, command ...string) (string, error) {
+	t.Helper()
+	server, err := StartContainer(context.Background(), image(t), command...)
+	if err != nil {
+		return "", err
+	}
+	t.Cleanup(func() {
+		if err := server.Remove(); err != nil {
+			t.Errorf("remove Postgres %s: %v", server.ID, err)
+		}
+	})
+	return server.URL, nil
 }

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/approval"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 )
 
@@ -233,7 +234,7 @@ func TestTheApproverApprovesWithOnePost(t *testing.T) {
 		b := r.browser(t)
 		b.SignIn(t, p.recordID, person(ada))
 		form := decisionForm(t, b.Page(t, p.recordID).Body, p.recordID)
-		if _, err := r.st.Pool.Exec(t.Context(), `update browser_sessions set expires_at = now() - interval '1 second'`); err != nil {
+		if _, err := storetest.AdminPool(t, r.st.Pool).Exec(t.Context(), `update browser_sessions set expires_at = now() - interval '1 second'`); err != nil {
 			t.Fatal(err)
 		}
 		requireSignInLink(t, b.FromPage(t, "/approve", decision(form, "approve")), p.recordID)

@@ -1,0 +1,7 @@
+{
+  "command": ["cp", "/proc/self/status", "resources-proc-status-gvisor.txt"],
+  "at": "2026-12-07T00:01:03Z",
+  "exit": 0,
+  "sha256": "7ecede04a0fc42727aaf6e4cf44dafca0fc75857064ceb64bd204324612f174b",
+  "file": "resources-proc-status-gvisor.txt"
+}

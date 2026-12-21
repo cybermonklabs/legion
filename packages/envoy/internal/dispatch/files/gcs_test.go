@@ -24,14 +24,15 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
+	"github.com/sjawhar/envoy/internal/gcstest"
 	"google.golang.org/api/option"
 )
 
 // gcsStore serves a fake bucket and opens the store over it with files.NewGCS, the constructor a
 // deployment runs, pointed at the fake.
-func gcsStore(t *testing.T, bucket string) (*files.GCS, *filestest.GCS) {
+func gcsStore(t *testing.T, bucket string) (*files.GCS, *gcstest.GCS) {
 	t.Helper()
-	fake := filestest.ServeGCS(t, testBucket)
+	fake := gcstest.ServeGCS(t, testBucket)
 	store, err := files.NewGCS(context.Background(), bucket, fake.ClientOptions()...)
 	if err != nil {
 		t.Fatalf("NewGCS: %v", err)
@@ -154,7 +155,7 @@ func TestGCSKeepsItsCredentialRule(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Setenv("STORAGE_EMULATOR_HOST", row.emulatorHost)
 			assertions := gcsTestCredentials(t)
-			fake := filestest.ServeGCS(t, testBucket)
+			fake := gcstest.ServeGCS(t, testBucket)
 			endpoint := option.WithEndpoint(fake.Endpoint())
 
 			store, err := files.NewGCS(t.Context(), testBucket, endpoint)
@@ -207,7 +208,7 @@ func TestNewGCSRefusesAMalformedEmulatorHost(t *testing.T) {
 	const malformedHost = "http://%"
 	t.Setenv("STORAGE_EMULATOR_HOST", malformedHost)
 	assertions := gcsTestCredentials(t)
-	fake := filestest.ServeGCS(t, testBucket)
+	fake := gcstest.ServeGCS(t, testBucket)
 
 	store, err := files.NewGCS(t.Context(), testBucket, option.WithEndpoint(fake.Endpoint()))
 	var parseErr *url.Error
@@ -291,15 +292,15 @@ func TestGCSRetriesATransientAnswerWithinItsBound(t *testing.T) {
 	sha := files.SHA256(body)
 	for _, row := range []struct {
 		name, bucket, wantError string
-		prepare                 func(*filestest.GCS)
+		prepare                 func(*gcstest.GCS)
 		reads, uploads          int
 	}{
-		{"503", testBucket, "", func(f *filestest.GCS) { f.FailNext(http.StatusServiceUnavailable) }, 2, 1},
+		{"503", testBucket, "", func(f *gcstest.GCS) { f.FailNext(http.StatusServiceUnavailable) }, 2, 1},
 		// A write of one request keeps no copy of its body, so the library cannot send it again.
-		{"503 on the upload", testBucket, "Service Unavailable", func(f *filestest.GCS) { f.FailNextUpload(http.StatusServiceUnavailable) }, 1, 1},
-		{"403", testBucket, "storage.objects.get", func(f *filestest.GCS) { f.Grant() }, 1, 0},
+		{"503 on the upload", testBucket, "internal error", func(f *gcstest.GCS) { f.FailNextUpload() }, 1, 1},
+		{"403", testBucket, "storage.objects.get", func(f *gcstest.GCS) { f.Grant() }, 1, 0},
 		{"missing bucket 404", "no-such-bucket", "bucket does not exist", nil, 1, 0},
-		{"412", testBucket, "", func(f *filestest.GCS) { f.RaceNextUpload("text/plain", []byte("other bytes")) }, 1, 1},
+		{"412", testBucket, "", func(f *gcstest.GCS) { f.RaceNextUpload("text/plain", []byte("other bytes")) }, 1, 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

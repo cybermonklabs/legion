@@ -1,0 +1,4 @@
+# check: c-reader-resources
+# must pass: deep-malformed-refused
+# must pass: seed-fault-observed
+# seed: resources-deep-malformed

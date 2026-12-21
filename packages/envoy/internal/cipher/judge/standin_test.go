@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -22,6 +21,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/internal/cipher/audit"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
@@ -503,7 +503,7 @@ type fakeRequests struct {
 	// applied, logged and denied are the rows of each write, in order (written), refusals the
 	// reason each denial gave its agent and denials what each rests on; given is every verdict
 	// the run itself gave a write, which the machine never takes.
-	applied, logged, denied []map[string]any
+	applied, logged, denied []audit.Judged
 	refusals                []string
 	denials                 []requests.JudgeDenial
 	given                   []string
@@ -512,19 +512,12 @@ type fakeRequests struct {
 // written is the row a write of this machine keeps: what the run gave it, with the verdict the
 // row's own transaction sets, as the machine's do (decider.judgedRow, LogJudged), and none where
 // that transaction wrote nothing. A verdict the run gave is recorded in given and not kept.
-func (f *fakeRequests) written(judged map[string]any, verdict string) map[string]any {
-	row := maps.Clone(judged)
-	if row == nil {
-		row = map[string]any{}
+func (f *fakeRequests) written(judged audit.Judged, verdict string) audit.Judged {
+	if judged.Verdict != "" {
+		f.given = append(f.given, judged.Verdict)
 	}
-	if given, ok := row["verdict"]; ok {
-		f.given = append(f.given, fmt.Sprint(given))
-		delete(row, "verdict")
-	}
-	if verdict != "" {
-		row["verdict"] = verdict
-	}
-	return row
+	judged.Verdict = verdict
+	return judged
 }
 
 // givenVerdicts is every verdict the run gave a write of this machine.
@@ -663,7 +656,7 @@ func (f *fakeRequests) transact(ctx context.Context) error {
 	return ctx.Err()
 }
 
-func (f *fakeRequests) ApplyJudgeDecision(ctx context.Context, recordID, modelID string, judged map[string]any, _ string) (requests.Decision, error) {
+func (f *fakeRequests) ApplyJudgeDecision(ctx context.Context, recordID, modelID string, judged audit.Judged, _ string) (requests.Decision, error) {
 	f.mu.Lock()
 	reads, commit, clk := f.applyTakes, f.commitTakes, f.clock
 	f.mu.Unlock()
@@ -700,19 +693,18 @@ func (f *fakeRequests) ApplyJudgeDecision(ctx context.Context, recordID, modelID
 // decision's own row is there (landed), so it writes nothing, or it is not, and the row says
 // applied false. The row's verdict is what the machine's is: applied unknown where wrote says so,
 // else handed to the person for a request still pending (state), else not pending.
-func (f *fakeRequests) LogJudged(ctx context.Context, _, _ string, judged map[string]any) (requests.JudgedLog, error) {
+func (f *fakeRequests) LogJudged(ctx context.Context, _, _ string, judged audit.Judged) (requests.JudgedLog, error) {
 	if err := f.transact(ctx); err != nil {
 		return requests.JudgedLog{}, err
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	wrote := cmp.Or(f.wrote, requests.JudgedWritten)
-	if f.wrote == "" && judged["applied"] == requests.AppliedUnknown {
+	if f.wrote == "" && judged.Applied == audit.AppliedUnknown {
 		if f.landed() {
 			wrote = requests.JudgedAlreadyApplied
 		} else {
-			judged = maps.Clone(judged)
-			judged["applied"] = false
+			judged.Applied = audit.AppliedFalse
 		}
 	}
 	if wrote == requests.JudgedAlreadyApplied {
@@ -733,9 +725,9 @@ func (f *fakeRequests) LogJudged(ctx context.Context, _, _ string, judged map[st
 // row carries the verdict that transaction set, and one that rolled back carries none. f.mu is
 // held.
 func (f *fakeRequests) landed() bool {
-	for _, rows := range [][]map[string]any{f.applied, f.denied} {
+	for _, rows := range [][]audit.Judged{f.applied, f.denied} {
 		for _, row := range rows {
-			if _, ok := row["verdict"]; ok {
+			if row.Verdict != "" {
 				return true
 			}
 		}
@@ -745,7 +737,7 @@ func (f *fakeRequests) landed() bool {
 
 // DenyJudged refuses the request, and a refusal that commits leaves it denied (state). One that
 // answers denyErr rolled back and wrote nothing, but where denyCommits says its COMMIT applied.
-func (f *fakeRequests) DenyJudged(ctx context.Context, recordID, modelID string, judged map[string]any, why, _ string, denial requests.JudgeDenial) (requests.Decision, error) {
+func (f *fakeRequests) DenyJudged(ctx context.Context, recordID, modelID string, judged audit.Judged, why, _ string, denial requests.JudgeDenial) (requests.Decision, error) {
 	if err := f.transact(ctx); err != nil {
 		return requests.Decision{}, err
 	}
@@ -765,17 +757,17 @@ func (f *fakeRequests) DenyJudged(ctx context.Context, recordID, modelID string,
 }
 
 // refused is what the judge refused: the verdict each denial carried and the reason it gave.
-func (f *fakeRequests) refused() (denied []map[string]any, refusals []string) {
+func (f *fakeRequests) refused() (denied []audit.Judged, refusals []string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return append([]map[string]any(nil), f.denied...), append([]string(nil), f.refusals...)
+	return append([]audit.Judged(nil), f.denied...), append([]string(nil), f.refusals...)
 }
 
 // rows is what the judge wrote: the details it approved with and the details it logged alone.
-func (f *fakeRequests) rows() (applied, logged []map[string]any) {
+func (f *fakeRequests) rows() (applied, logged []audit.Judged) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return append([]map[string]any(nil), f.applied...), append([]map[string]any(nil), f.logged...)
+	return append([]audit.Judged(nil), f.applied...), append([]audit.Judged(nil), f.logged...)
 }
 
 // boundedCall is one call of a method that reads Dispatch in the real machine, and whether it was
@@ -868,10 +860,10 @@ func armedAt(armed []time.Time, at time.Time) int {
 	return n
 }
 
-// theOneRow is the single detail object a run wrote through LogJudged — a run that decided
-// nothing, which hands the request to its person — and fails when the run wrote anything else, a
-// refusal included.
-func theOneRow(t *testing.T, f *fakeRequests) map[string]any {
+// theOneRow is the single detail a run wrote through LogJudged — a run that decided nothing,
+// which hands the request to its person — and fails when the run wrote anything else, a refusal
+// included.
+func theOneRow(t *testing.T, f *fakeRequests) audit.Judged {
 	t.Helper()
 	applied, logged := f.rows()
 	denied, _ := f.refused()
@@ -885,7 +877,7 @@ func theOneRow(t *testing.T, f *fakeRequests) map[string]any {
 // the verdict it carried and the reason it gave the agent, and fails when the run wrote anything
 // else, or named the refusal another kind than its row says it is: the model's verdict where the
 // model was asked, and else a final check of the run.
-func theOneRefusal(t *testing.T, f *fakeRequests) (map[string]any, string) {
+func theOneRefusal(t *testing.T, f *fakeRequests) (audit.Judged, string) {
 	t.Helper()
 	applied, logged := f.rows()
 	denied, refusals := f.refused()
@@ -893,7 +885,7 @@ func theOneRefusal(t *testing.T, f *fakeRequests) (map[string]any, string) {
 		t.Fatalf("the run applied %d decisions, logged %d rows and refused %d requests; want one refusal and nothing else", len(applied), len(logged), len(denied))
 	}
 	want := requests.DeniedByCheck
-	if asked, _ := denied[0]["asked"].(bool); asked {
+	if denied[0].Asked {
 		want = requests.DeniedByVerdict
 	}
 	f.mu.Lock()
@@ -901,39 +893,37 @@ func theOneRefusal(t *testing.T, f *fakeRequests) (map[string]any, string) {
 	f.mu.Unlock()
 	if got != want {
 		said := map[requests.JudgeDenial]string{requests.DeniedByVerdict: "the model's verdict", requests.DeniedByCheck: "a final check of the run"}
-		t.Fatalf("the run's refusal rests on %s; want %s, since the model was asked: %v", said[got], said[want], denied[0]["asked"])
+		t.Fatalf("the run's refusal rests on %s; want %s, since the model was asked: %v", said[got], said[want], denied[0].Asked)
 	}
 	return denied[0], refusals[0]
 }
 
-// failedCheck is the check a detail object reports as the one the run ended at (decidingFailure):
-// the first that failed for good, else the first that failed, and "" when every check it names
+// failedCheck is the check a detail reports as the one the run ended at (decidingFailure): the
+// first that failed for good, else the first that failed, and "" when every check it names
 // passed.
-func failedCheck(t *testing.T, detail map[string]any) string {
-	t.Helper()
-	checks, ok := detail["checks"].([]check)
-	if !ok {
-		t.Fatalf("the detail's checks are %T, want the judge's own checks", detail["checks"])
-	}
-	if c := decidingFailure(checks); c != nil {
+func failedCheck(detail audit.Judged) string {
+	if c := decidingFailure(detail.Checks); c != nil {
 		return c.Check
 	}
 	return ""
 }
 
-// failedDetail is what that same check of a detail object says it read, and "" when every check
-// passed. It is the sentence GET /v1/grant-log then serves a person, so a test that must tell two
+// failedDetail is what that same check of a detail says it read, and "" when every check passed.
+// It is the sentence GET /v1/grant-log then serves a person, so a test that must tell two
 // failures of one check apart reads it rather than the check's name.
-func failedDetail(t *testing.T, detail map[string]any) string {
-	t.Helper()
-	checks, ok := detail["checks"].([]check)
-	if !ok {
-		t.Fatalf("the detail's checks are %T, want the judge's own checks", detail["checks"])
-	}
-	if c := decidingFailure(checks); c != nil {
+func failedDetail(detail audit.Judged) string {
+	if c := decidingFailure(detail.Checks); c != nil {
 		return c.Detail
 	}
 	return ""
+}
+
+// orNone is the text of a key a row writes when present, s, and "" where the row leaves it out.
+func orNone(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
 }
 
 // testSpec is a spec document with both of the sections the extract reads.

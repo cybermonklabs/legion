@@ -321,9 +321,9 @@ func TestTheTimeNoBrokerServedIsGivenBackToTheLeasesItRanOut(t *testing.T) {
 
 // Two brokers beating at once after a gap give the time back once: both find the gap, the second
 // waits on the lock the first holds while it gives the gap back, then reads the row the first wrote
-// and finds no gap. The test holds servingLock, an advisory lock whose key is database-wide, until
-// both beats wait on it; its database is its own (newServingRig), so no other test's beat queues
-// behind the holder and counts as one of the two.
+// and finds no gap. The test independently holds the deployed serving key 8330019, which is
+// database-wide, until both beats wait on it; its database is its own (newServingRig), so no other
+// test's beat queues behind the holder and counts as one of the two.
 func TestTwoBeatsAtOnceGiveTheTimeBackOnce(t *testing.T) {
 	r := newServingRig(t)
 	ctx := context.Background()
@@ -343,7 +343,7 @@ func TestTwoBeatsAtOnceGiveTheTimeBackOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = holder.Rollback(ctx) })
-	if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock($1)`, servingLock); err != nil {
+	if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock($1)`, int64(8330019)); err != nil {
 		t.Fatal(err)
 	}
 	start := r.now(t)

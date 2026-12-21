@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
 
 // testProxyRoot is the one root approveSettings' proxy is trusted by.
@@ -326,9 +327,10 @@ func TestAnApproveGrantEndsAtItsEndOrWithItsSignIn(t *testing.T) {
 		}
 		return held, grant
 	}
+	admin := storetest.AdminPool(t, f.pool)
 	exec := func(statement, id string) {
 		t.Helper()
-		if _, err := f.pool.Exec(ctx, statement, id); err != nil {
+		if _, err := admin.Exec(ctx, statement, id); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -449,7 +451,7 @@ func TestTheSweepDeletesApproveGrantsThatHaveEnded(t *testing.T) {
 		return strings.TrimPrefix(id, "approve:")
 	}
 	ended, live := grantID("ada-box-swept"), grantID("ada-box-kept")
-	if _, err := f.pool.Exec(ctx, `update approve_grants set expires_at = now() - interval '1 second' where id = $1`, ended); err != nil {
+	if _, err := storetest.AdminPool(t, f.pool).Exec(ctx, `update approve_grants set expires_at = now() - interval '1 second' where id = $1`, ended); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.store.Sweep(ctx); err != nil {

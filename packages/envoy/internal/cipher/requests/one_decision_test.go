@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
 
 // TestFiftyConcurrentDecisionsOfOneRequestCommitOne sends 50 decisions of one pending request at
@@ -138,7 +139,8 @@ func TestAGuardedUpdateThatChangesNoRowRollsBack(t *testing.T) {
 // leaveRequestUnchanged adds a BEFORE UPDATE trigger on st's requests table that answers NULL for
 // request requestID's row, so an UPDATE of that row changes nothing and counts no row, while every
 // other row updates as ever. It lasts as long as the test's own database, and it checks itself
-// with an update of that row that must change none.
+// with an update of that row that must change none. The fixture's administrator creates the
+// trigger, since the serving login st holds owns no table; the check updates as st.
 func leaveRequestUnchanged(t *testing.T, st *store.Store, requestID string) {
 	t.Helper()
 	id, err := uuid.Parse(requestID)
@@ -146,12 +148,13 @@ func leaveRequestUnchanged(t *testing.T, st *store.Store, requestID string) {
 		t.Fatalf("request id %q: %v", requestID, err)
 	}
 	ctx := context.Background()
+	admin := storetest.AdminPool(t, st.Pool)
 	for _, statement := range []string{
 		`create function leave_request_unchanged() returns trigger language plpgsql as $$ begin return null; end $$`,
 		fmt.Sprintf(`create trigger leave_request_unchanged before update on requests
 			for each row when (old.id = '%s') execute function leave_request_unchanged()`, id),
 	} {
-		if _, err := st.Pool.Exec(ctx, statement); err != nil {
+		if _, err := admin.Exec(ctx, statement); err != nil {
 			t.Fatalf("leave request %s unchanged: %v", requestID, err)
 		}
 	}

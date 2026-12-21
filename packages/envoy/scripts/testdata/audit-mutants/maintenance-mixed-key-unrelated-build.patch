@@ -1,0 +1,7 @@
+# check: c-maintenance-prerequisite
+# must fail: old-boot-progress-unrelated-build
+--- a/packages/envoy/internal/cipher/store/migrate.go
++++ b/packages/envoy/internal/cipher/store/migrate.go
+@@ -296 +296 @@
+-	if shared[pending.Version] {
++	if shared[pending.Version] || pending.NonTransactional {

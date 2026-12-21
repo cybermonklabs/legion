@@ -3,6 +3,8 @@ package requests
 import (
 	"errors"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/cipher/audit"
 )
 
 // TestAJudgesRefusalWhoseCommitAnswerWasLostLeavesOneRow is the refusal's half of
@@ -23,7 +25,7 @@ func TestAJudgesRefusalWhoseCommitAnswerWasLostLeavesOneRow(t *testing.T) {
 	m, enr, key := newJudgeFixture(t)
 	req := pendingJudgeable(t, m, enr, key, reason, 600, "DEEL_API_KEY")
 	m.testCommitCut = func() error { return lost }
-	_, err := m.DenyJudged(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "deny"}, "the model denied it",
+	_, err := m.DenyJudged(t.Context(), *req.RecordID, judgeModel, audit.Judged{Verdict: "deny"}, "the model denied it",
 		m.scopeForDecision(t.Context(), *req.RecordID), DeniedByVerdict)
 	m.testCommitCut = nil
 	if !errors.Is(err, lost) || !errors.Is(err, ErrCommitUncertain) {
@@ -32,7 +34,7 @@ func TestAJudgesRefusalWhoseCommitAnswerWasLostLeavesOneRow(t *testing.T) {
 	if got := readDecided(t, m, *req.RecordID); got.state != "denied" {
 		t.Fatalf("the request after the cut = %+v; want denied: the COMMIT applied", got)
 	}
-	res, err := m.LogJudged(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "deny", "applied": AppliedUnknown, "not_applied": err.Error()})
+	res, err := m.LogJudged(t.Context(), *req.RecordID, judgeModel, audit.Judged{Verdict: "deny", Applied: audit.AppliedUnknown, NotApplied: new(err.Error())})
 	if err != nil || res.Write != JudgedAlreadyApplied {
 		t.Fatalf("LogJudged(applied unknown) after a refusal that applied = %q, %v; want %q and nothing written", res.Write, err, JudgedAlreadyApplied)
 	}

@@ -1,0 +1,10 @@
+# check: c-migration-runtime
+# must fail: previous-release-legacy-lifetime
+--- a/packages/envoy/internal/cipher/store/migrations/20261208000000_scratch_rewrite_legacy_lifetimes.up.sql
++++ b/packages/envoy/internal/cipher/store/migrations/20261208000000_scratch_rewrite_legacy_lifetimes.up.sql
+@@ -0,0 +1,5 @@
++-- Scratch causal control, never shipped: rewrite the stored lifetime of every request written
++-- before migration 0013 with that release's fixed 43200 seconds.
++update requests set lifetime_seconds = 3600
++where lifetime_seconds = 43200
++  and created_at < (select applied_at from broker_schema_migrations where version = 13);

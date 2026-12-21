@@ -45,11 +45,12 @@ harness_test(
 
 # Job test-x86_64: the apply test for airlock-mutants.sh's patches (git apply --check of each; no
 # database, model or Lean). Each mutant patch of proxyrules, proxy, policy and requests must apply
-# to the files it mutates.
+# to the files it mutates, audit's airlock call line among them (proxy-call-line-names-no-way).
 harness_test(
     name = "airlock_mutants_apply_test",
     src = "airlock-mutants-apply.test.sh",
     data = [
+        "//packages/envoy/internal/cipher/audit:all_files",
         "//packages/envoy/internal/cipher/policy:all_files",
         "//packages/envoy/internal/cipher/proxy:all_files",
         "//packages/envoy/internal/cipher/proxyrules:tree",
@@ -84,6 +85,14 @@ harness_test(
     ],
     deadline = 900,
     tags = ["x86_64"],
+)
+
+# Job test-arm64: the parser and verdict tests for audit-check.sh (captured test2json events; no
+# broker, database or build).
+harness_test(
+    name = "audit_check_test",
+    src = "audit-check.test.sh",
+    data = [":files"],
 )
 
 # Job test-x86_64: the count test for backend-count.sh (a stub go; no Go test runs). It reads the
@@ -168,7 +177,10 @@ tool_harness_test(
 harness_test(
     name = "dev_airlock_test",
     src = "dev-airlock.test.sh",
-    data = [":files"],
+    data = [
+        ":cipher_roles_bootstrap_files",
+        ":files",
+    ],
     deadline = 900,
     tags = ["x86_64"],
 )
@@ -178,7 +190,10 @@ harness_test(
 harness_test(
     name = "dev_broker_test",
     src = "dev-broker.test.sh",
-    data = [":files"],
+    data = [
+        ":cipher_roles_bootstrap_files",
+        ":files",
+    ],
     deadline = 900,
     tags = ["x86_64"],
 )
@@ -205,6 +220,7 @@ harness_test(
     name = "dev_stack_test",
     src = "dev-stack.test.sh",
     data = [
+        ":cipher_roles_bootstrap_files",
         ":files",
         "//scripts/e2e/lib:reads_envoy_scripts",
     ],
@@ -562,6 +578,33 @@ filegroup(
         "fixtures/pg-url.json",
     ],
     visibility = ["//scripts/search-measure:__pkg__"],
+)
+
+# The roles bootstrap with every file it sources and reads: lib/pg-url.sh, and the store's
+# roles_generate.py with the policy, SQL and migrations that generator reads. Dispatch's harness
+# lane copies them into a tree of its own (e2e/__tests__/psql-password.test.ts), and envoy-client's
+# CI results stack runs the script against its broker's database (test/ci-results-stack.ts).
+filegroup(
+    name = "cipher_roles_bootstrap_files",
+    srcs = [
+        "bootstrap-cipher-roles-fixture.sh",
+        "lib/pg-url.sh",
+        "//packages/envoy/internal/cipher/store:cipher_roles_policy_files",
+    ],
+    visibility = [
+        "//packages/dispatch:__pkg__",
+        "//packages/envoy-client:__pkg__",
+        "//packages/envoy/internal/cipher/store:__pkg__",
+    ],
+)
+
+# The GCS answers gcstest's own test holds its stand-in to: the captures audit-check.test.sh reads
+# too.
+filegroup(
+    name = "audit_check_gcs_captures",
+    testonly = True,
+    srcs = glob(["testdata/audit-check/gcs-*"]),
+    visibility = ["//packages/envoy/internal/gcstest:__pkg__"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

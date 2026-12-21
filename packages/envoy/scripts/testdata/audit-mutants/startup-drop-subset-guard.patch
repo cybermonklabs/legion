@@ -1,0 +1,16 @@
+# check: c-process-startup
+# must fail: serve-version-gate
+--- a/packages/envoy/internal/cipher/store/serving_gate.go
++++ b/packages/envoy/internal/cipher/store/serving_gate.go
+@@ -13,6 +13,11 @@
+ // serving accepts additional database versions and nameless legacy rows, without
+ // writing them. The explicit migration command alone applies files or fills identities.
+ func CheckServingVersions(check *pgmigrate.VersionCheck) error {
++	// Scratch causal control, never shipped: judge only the newest embedded version, as a
++	// max(version) comparison does, so an interior hole below a recorded newest id passes.
++	if migrations, err := builtMigrations(); err == nil && len(check.Pending) != 0 && check.Pending[len(check.Pending)-1] != migrations[len(migrations)-1].Name {
++		check.Pending = nil
++	}
+ 	if len(check.Pending) != 0 {
+ 		name := check.Pending[0]
+ 		id, _, _ := strings.Cut(name, "_")

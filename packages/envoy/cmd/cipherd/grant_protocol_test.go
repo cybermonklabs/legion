@@ -165,11 +165,24 @@ func protocolHoldClock(t *testing.T, rig grantProtocolRig) (time.Time, func(time
 	if err := rig.db.QueryRow(t.Context(), `select current_schema(), clock_timestamp()`).Scan(&schema, &fixed); err != nil {
 		t.Fatal(err)
 	}
+	// The serving LOGIN may create nothing in its schema, so the fixture's administrator makes the
+	// clock and lets cipher_serving, the role of the broker's LOGIN, run it: a grant to the LOGIN
+	// itself would outlive the LOGIN, which the fixture drops after revoking its database ACL alone.
+	admin, err := pgx.Connect(t.Context(), storetest.AdminURL(t, rig.db.Config().ConnString()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = admin.Close(context.Background()) })
+	clock := pgx.Identifier{schema}.Sanitize() + ".now()"
 	setClock := func(at time.Time) {
 		t.Helper()
-		statement := fmt.Sprintf(`create or replace function %s.now() returns timestamptz language sql stable as $$ select '%s'::timestamptz $$`, pgx.Identifier{schema}.Sanitize(), at.UTC().Format(time.RFC3339Nano))
-		if _, err := rig.db.Exec(t.Context(), statement); err != nil {
-			t.Fatal(err)
+		for _, statement := range []string{
+			fmt.Sprintf(`create or replace function %s returns timestamptz language sql stable as $$ select '%s'::timestamptz $$`, clock, at.UTC().Format(time.RFC3339Nano)),
+			fmt.Sprintf(`grant execute on function %s to cipher_serving`, clock),
+		} {
+			if _, err := admin.Exec(t.Context(), statement); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	setClock(fixed)

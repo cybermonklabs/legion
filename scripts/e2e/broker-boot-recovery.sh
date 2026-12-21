@@ -47,6 +47,7 @@ driver_files=(
   broker_boot_recovery_network_live_test.go
   broker_boot_recovery_observe_live_test.go
   broker_dispatch_setup_live_test.go
+  cipher_serving_database_live_test.go
 )
 adapter_file=broker_boot_recovery_adapter_live_test.go
 base_adapter=scripts/e2e/lib/broker-boot-recovery-base.go.txt
@@ -341,7 +342,7 @@ run_case() {
       BROKER_BOOT_RECOVERY_NGINX_CPU="$cpu" BROKER_BOOT_RECOVERY_NGINX_WORKERS="$workers" \
       BROKER_BOOT_RECOVERY_NGINX_IMAGE="$nginx_image" BROKER_BOOT_RECOVERY_CIPHERD_BIN="$work/bin/cipherd" \
       BROKER_BOOT_RECOVERY_DISPATCH_BIN="$work/bin/dispatch" BROKER_BOOT_RECOVERY_ISSUER_BIN="$work/bin/dev-oidc-issuer" \
-      LEGION_E2E_REPO_ROOT="$root" TMPDIR="$work/tmp/$name" \
+      LEGION_E2E_REPO_ROOT="$root" LEGION_E2E_CIPHER_SOURCE="$root" TMPDIR="$work/tmp/$name" \
       "$binary" -test.run '^TestBrokerBootRecoveryLive$' -test.v -test.count=1 -test.timeout "$timeout" 2>&1 |
       tee "$evidence/$name/go-test.log"
   )

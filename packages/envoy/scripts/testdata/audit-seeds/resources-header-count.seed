@@ -1,0 +1,4 @@
+# check: c-reader-resources
+# must fail: continuity-check
+# must pass: seed-fault-observed
+# seed: resources-header-count

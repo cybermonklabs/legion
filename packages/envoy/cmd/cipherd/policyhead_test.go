@@ -72,7 +72,7 @@ func seedHead(t *testing.T, first int64, candidates ...policyrev.Candidate) (str
 	databaseURL := storetest.URL(t)
 	st := openHeadStore(t, databaseURL)
 	if first != 1 {
-		if _, err := st.Pool.Exec(context.Background(), fmt.Sprintf(`alter table policy_revisions alter column revision restart with %d`, first)); err != nil {
+		if _, err := storetest.AdminPool(t, st.Pool).Exec(context.Background(), fmt.Sprintf(`alter table policy_revisions alter column revision restart with %d`, first)); err != nil {
 			t.Fatalf("number the revisions from %d: %v", first, err)
 		}
 	}
@@ -425,7 +425,10 @@ func TestPolicyHeadWritesNothing(t *testing.T) {
 		t.Fatalf("the head was %+v (validated at %s) before the runs and %+v (validated at %s) after; want it unchanged",
 			before, before.ValidatedAt, after, after.ValidatedAt)
 	}
-	if _, err := st.Pool.Exec(context.Background(), `
+	// The fixture's administrator installs the probe, since the serving login st holds owns no
+	// table, and lets the serving role read the view as it read the table the view replaces.
+	admin := storetest.AdminPool(t, st.Pool)
+	if _, err := admin.Exec(context.Background(), `
 		create table head_read_probe (wrote timestamptz not null);
 		create function head_read_probe() returns boolean language plpgsql volatile as $$
 		begin
@@ -433,7 +436,8 @@ func TestPolicyHeadWritesNothing(t *testing.T) {
 			return true;
 		end $$;
 		alter table policy_head rename to policy_head_row;
-		create view policy_head as select * from policy_head_row where head_read_probe();`); err != nil {
+		create view policy_head as select * from policy_head_row where head_read_probe();
+		grant select on policy_head to cipher_serving;`); err != nil {
 		t.Fatalf("install the write probe on the head read: %v", err)
 	}
 	code, stdout, stderr := headRun(t, binary, database)
@@ -441,7 +445,7 @@ func TestPolicyHeadWritesNothing(t *testing.T) {
 		t.Fatalf("policy-head over the write probe = exit %d, stdout %q, stderr %q; want exit %d and the read-only refusal, SQLSTATE 25006", code, stdout, stderr, exitUnknown)
 	}
 	var wrote int
-	if err := st.Pool.QueryRow(context.Background(), `select count(*) from head_read_probe`).Scan(&wrote); err != nil || wrote != 0 {
+	if err := admin.QueryRow(context.Background(), `select count(*) from head_read_probe`).Scan(&wrote); err != nil || wrote != 0 {
 		t.Fatalf("the probe wrote %d rows (%v) in the head read's transaction, want none", wrote, err)
 	}
 	if after := readHeadRow(t, st, "policy_head_row"); !after.ValidatedAt.Equal(*before.ValidatedAt) {

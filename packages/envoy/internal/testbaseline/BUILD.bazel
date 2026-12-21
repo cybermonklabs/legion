@@ -5,10 +5,15 @@ go_library(
     srcs = ["testbaseline.go"],
     importpath = "github.com/sjawhar/envoy/internal/testbaseline",
     visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/testcheckout"],
 )
 
 go_test(
     name = "testbaseline_test",
-    srcs = ["git_test.go"],
+    srcs = [
+        "git_test.go",
+        "testbaseline_test.go",
+    ],
     embed = [":testbaseline"],
+    deps = ["//packages/envoy/internal/fixtureenv"],
 )

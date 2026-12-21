@@ -5,12 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"path"
 	"slices"
 	"strconv"
 	"strings"
-
-	"github.com/sjawhar/envoy/migrationid"
 )
 
 // Migration is one forward migration, identified by the version its file name carries, with its
@@ -57,10 +56,9 @@ type Migration struct {
 // An entry is <version>_<name>.up.sql, a forward migration, or <version>_<name>.down.sql, a
 // rollback script an operator runs by hand and no runner applies, which Load reads onto its
 // forward migration (Migration.Down). <version> is decimal digits naming a positive number the
-// runners' bigint version column holds: a number throughout the broker's set; in Dispatch's set,
-// one of the numbers it grew up with or, for every migration added since its numbered series
-// closed, the UTC moment its author created it, 14 digits YYYYMMDDHHMMSS.
-// Load refuses the whole set, naming the files, when:
+// runners' bigint version column holds: one of the numbers a set grew up with or, for every
+// migration added since its numbered series closed, the UTC moment its author created it, 14
+// digits YYYYMMDDHHMMSS. Load refuses the whole set, naming the files, when:
 //
 //   - two forward migrations share a version: a runner records a migration by its version, so it
 //     would apply the first, pass over the rest as already applied, and report success;
@@ -83,8 +81,7 @@ type Migration struct {
 // after every number. Load judges no version past its digits; that a set's numbered versions run
 // 1 to the file its series closed at (recorded once in migrationid), each taken once,
 // and that every version above them is a real UTC instant is the repository's rule about handing
-// identifiers out, which migrationid.Check holds Dispatch's set to and
-// pgmigratetest.CheckNumberedOneToN the broker's, which is numbered throughout.
+// identifiers out, which migrationid.Check holds both runners' sets to.
 //
 // A runner reads its set with LoadBuilt rather than this, and reads a marked migration's
 // statement when it applies it with this package's own scanner (ExecNonTransactional,
@@ -115,7 +112,8 @@ func LoadBuilt(fsys fs.FS, dir string) ([]Migration, error) {
 	return load(fsys, dir, false)
 }
 
-// load is Load, and LoadBuilt where parse is false.
+// load is Load, and LoadBuilt where parse is false. A Load that returns a set logs the files it
+// parsed: the parse is the cost LoadBuilt exists to skip, so a runner's log shows which one it paid.
 func load(fsys fs.FS, dir string, parse bool) ([]Migration, error) {
 	entries, err := fs.ReadDir(fsys, dir)
 	if err != nil {
@@ -126,6 +124,7 @@ func load(fsys fs.FS, dir string, parse bool) ([]Migration, error) {
 		present[entry.Name()] = true
 	}
 	var problems []error
+	var parsed []string
 	migrations := make([]Migration, 0, len(entries))
 	// A rollback script can be listed before its migration, so its text is kept by stem and
 	// attached once every migration is read.
@@ -184,6 +183,7 @@ func load(fsys fs.FS, dir string, parse bool) ([]Migration, error) {
 				problems = append(problems, fmt.Errorf("migration %s: %w", name, err))
 				continue
 			}
+			parsed = append(parsed, name)
 		}
 		migrations = append(migrations, migration)
 	}
@@ -196,62 +196,25 @@ func load(fsys fs.FS, dir string, parse bool) ([]Migration, error) {
 	}
 	// Stable, so files that share a version stay in name order for the refusal that names them.
 	slices.SortStableFunc(migrations, func(a, b Migration) int { return cmp.Compare(a.Version, b.Version) })
-	var remedy string
 	for start := 0; start < len(migrations); {
 		end := start + 1
 		for end < len(migrations) && migrations[end].Version == migrations[start].Version {
 			end++
 		}
 		if end-start > 1 {
-			if remedy == "" {
-				remedy = collisionRemedy(migrations)
-			}
 			problems = append(problems, fmt.Errorf(
-				"migrations %s share version %d: a runner records a migration by its version, so it would apply the first and skip the rest as already applied; keep the version on the file that merged to main first, since a database may already have applied it, and give each of the rest %s",
-				joinNames(migrations[start:end]), migrations[start].Version, remedy))
+				"migrations %s share version %d: a runner records a migration by its version, so it would apply the first and skip the rest as already applied; keep the version on the file that merged to main first, since a database may already have applied it, and give each of the rest the UTC moment it was created, 14 digits YYYYMMDDHHMMSS (date -u +%%Y%%m%%d%%H%%M%%S)",
+				joinNames(migrations[start:end]), migrations[start].Version))
 		}
 		start = end
 	}
 	if len(problems) > 0 {
 		return nil, errors.Join(problems...)
 	}
+	if parse {
+		slog.Info("pgmigrate: parsed each non-transactional migration of the set", "dir", dir, "non_transactional", parsed)
+	}
 	return migrations, nil
-}
-
-// collisionRemedy reads the naming rule from the sorted set rather than a caller's directory or
-// a second list of runners. A recorded closing file is authoritative even before that set has a
-// timestamp; check each file alone so another name for its version cannot hide it. Otherwise a
-// timestamp identifies a mixed set, and consecutive numbers from 1 identify a numbered set. A gap
-// with neither kind of evidence leaves the rule uncertain, so name both guards instead of giving
-// advice that one of them refuses. This changes no caller and enforces neither guard in Load.
-// It runs only for a collision, once for the whole set.
-func collisionRemedy(migrations []Migration) string {
-	const timestamp = "the UTC moment it was created, 14 digits YYYYMMDDHHMMSS (date -u +%Y%m%d%H%M%S)"
-	// A timestamp has 14 digits, as migrationid's identifier rule requires
-	// (migrationid.NarrowerThanATimestamp is where that rule writes the threshold).
-	if migrations[len(migrations)-1].Version >= migrationid.NarrowerThanATimestamp {
-		return timestamp
-	}
-	version := make(map[int]string, 1)
-	previous, next := 0, 1
-	numbered := true
-	for _, migration := range migrations {
-		clear(version)
-		version[migration.Version] = migration.Name
-		if _, err := migrationid.ClosedAt(version); err == nil {
-			return timestamp
-		}
-		if migration.Version != previous {
-			if migration.Version != next {
-				numbered = false
-			}
-			previous, next = migration.Version, migration.Version+1
-		}
-	}
-	if numbered {
-		return fmt.Sprintf("the next number in this set, starting at %d, so the versions stay numbered 1 to N with no gap (pgmigratetest.CheckNumberedOneToN)", next)
-	}
-	return "a version under this set's naming guard: pgmigratetest.CheckNumberedOneToN requires the next free number on main, keeping 1 to N with no gap; migrationid.Check requires " + timestamp
 }
 
 // parseVersion reads the version a forward migration's stem begins with: a number, or a 14-digit

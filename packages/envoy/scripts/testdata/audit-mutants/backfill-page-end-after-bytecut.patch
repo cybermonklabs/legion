@@ -1,0 +1,14 @@
+# check: c-legacy-backfill
+# must fail: backfill-byte-cut-single-walk
+# Advance past unprocessed candidates and rely incorrectly on the final restart to repair them.
+--- a/packages/envoy/internal/cipher/store/audit_backfill.go
++++ b/packages/envoy/internal/cipher/store/audit_backfill.go
+@@ -299,7 +299,7 @@
+ 		first, end := frozen[0], frozen[len(frozen)-1]
+ 		cut := len(frozen) < len(candidates)
+ 		if cut {
+-			next = backfillCursor{id: end.ID, generation: end.Generation}
++			next = backfillCursor{id: last.ID, generation: last.Generation}
+ 		}
+ 		generations, ids, ats := make([]uuid.UUID, len(frozen)), make([]int64, len(frozen)), make([]time.Time, len(frozen))
+ 		for i, row := range frozen {

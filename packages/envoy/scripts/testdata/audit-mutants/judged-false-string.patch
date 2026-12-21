@@ -1,0 +1,10 @@
+# Keep the printed word false, but change its JSON type from boolean to string.
+# check: c-judged-type
+# must fail: judged-applied-types
+--- a/packages/envoy/internal/cipher/audit/judged.go
++++ b/packages/envoy/internal/cipher/audit/judged.go
+@@ -172,3 +172,3 @@
+ 	case appliedFalse:
+-		return jsonFalse, nil
++		return []byte(`"false"`), nil
+ 	case appliedTrue:

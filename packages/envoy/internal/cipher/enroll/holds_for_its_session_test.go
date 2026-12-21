@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -178,7 +179,7 @@ func TestHoldsForItsSessionReadsNoExpiredGrant(t *testing.T) {
 	insertProbeGrants(t, svc, caller, callerExpired, "expired")
 	insertProbeGrants(t, svc, caller, callerLiveRows, "live")
 	seedOthers(others/2, others)
-	if _, err := pool.Exec(ctx, `analyze grants, requests, enrollments`); err != nil {
+	if _, err := storetest.AdminPool(t, pool).Exec(ctx, `analyze grants, requests, enrollments`); err != nil {
 		t.Fatalf("analyze: %v", err)
 	}
 	if !probeHolds(t, svc, holdsProbe(holdsForItsSession), caller) {

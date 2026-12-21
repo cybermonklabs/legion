@@ -618,7 +618,7 @@ func newBootInfrastructure(t *testing.T, dir string, traffic *bootTraffic, diagn
 	b.dispatchToken = bootWriteFile(t, work, "dispatch-token", b.mint(t, bootDispatchAccount, bootBrokerAudience, "fixture-dispatch-pod"))
 	b.tls = bootTLS(t, work)
 	b.database = testdb.PlainDatabase(t, "broker_boot_recovery")
-	database, err := url.Parse(b.database)
+	database, err := url.Parse(cipherServingDatabase(t, b.binaries["cipherd"], b.database))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -643,6 +643,7 @@ func newBootInfrastructure(t *testing.T, dir string, traffic *bootTraffic, diagn
 	for i := range 2 {
 		broker := bootStartProcess(t, diagnostics, &i, dir, fmt.Sprintf("cipherd-%d", i), b.binaries["cipherd"], nil, []string{
 			"BROKER_DATABASE_URL=" + database.String(),
+			"BROKER_DATABASE_SERVING_ROLE=cipher_serving",
 			"BROKER_PUBLIC_URL=" + b.origin,
 			"BROKER_LISTEN_ADDR=127.0.0.1:0",
 			"BROKER_METRICS_LISTEN_ADDR=127.0.0.1:0",

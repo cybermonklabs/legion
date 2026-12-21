@@ -244,7 +244,7 @@ func TestAPendingListWhoseRequestEndedIsNoFailure(t *testing.T) {
 	}
 	release()
 
-	if _, err := ts.Store.Pool.Exec(t.Context(), "alter table credential_requests rename to credential_requests_gone"); err != nil {
+	if _, err := storetest.AdminPool(t, ts.Store.Pool).Exec(t.Context(), "alter table credential_requests rename to credential_requests_gone"); err != nil {
 		t.Fatalf("take the credential_requests table away: %v", err)
 	}
 	if status, body := ts.ui(t, http.MethodGet, path, nil); status != http.StatusInternalServerError || decode[wireError](t, body).Code != "INTERNAL" {

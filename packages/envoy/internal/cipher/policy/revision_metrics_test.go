@@ -6,13 +6,14 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 func TestThePolicyRevisionIsAnExactIntegerGauge(t *testing.T) {
 	t.Parallel()
 	r := newRevisionRig(t)
-	if _, err := r.st.Pool.Exec(t.Context(), `alter sequence policy_revisions_revision_seq restart with 9007199254740993`); err != nil {
+	if _, err := storetest.AdminPool(t, r.st.Pool).Exec(t.Context(), `alter sequence policy_revisions_revision_seq restart with 9007199254740993`); err != nil {
 		t.Fatal(err)
 	}
 	current := r.current()

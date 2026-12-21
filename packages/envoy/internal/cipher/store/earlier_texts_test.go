@@ -17,14 +17,11 @@ const broker0063FirstText = "a499b256c945f6414b8c4beb1d68945f1a515cb369639d45aa1
 // before #7055's comment edit of it boots on that database, and 0001's own text.
 func TestAFreshBrokerDatabaseRecordsTheFirstTextOf0063(t *testing.T) {
 	ctx := context.Background()
-	s, err := Open(ctx, testDatabaseURL(t))
-	if err != nil {
+	migration := preparedMigrationStore(t)
+	if err := migration.MigrateAll(ctx); err != nil {
 		t.Fatal(err)
 	}
-	defer s.Pool.Close()
-	if err := s.Migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
+	s := migration.store
 	set, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
 	if err != nil {
 		t.Fatal(err)

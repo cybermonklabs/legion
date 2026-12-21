@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -573,7 +574,7 @@ func TestEveryCoveringReuseRetainsTheExistingChecks(t *testing.T) {
 			set: func(t *testing.T) (*coverScene, func(*testing.T)) {
 				s := deelGrant(t, nine, false)
 				return s, func(t *testing.T) {
-					tag, err := s.m.Store.Pool.Exec(t.Context(), `update credential_request_events set login='mallory'
+					tag, err := storetest.AdminPool(t, s.m.Store.Pool).Exec(t.Context(), `update credential_request_events set login='mallory'
 						where event='approved' and record_id=(select record_id from requests where id=$1)`, s.request)
 					if err != nil || tag.RowsAffected() != 1 {
 						t.Fatalf("rewrite the approval to another login: %d rows, %v", tag.RowsAffected(), err)

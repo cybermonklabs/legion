@@ -1,0 +1,19 @@
+# check: c-export-fence
+# must fail: run-bytes-identical
+--- a/packages/envoy/internal/cipher/store/audit_projection_run.go
++++ b/packages/envoy/internal/cipher/store/audit_projection_run.go
+@@ -27,10 +27,13 @@
+ // materialized rows are ordered by their place in the arrays, so the outer sort only orders each
+ // row's own spans (an incremental sort on that place) and the helper runs for a row only as the
+ // cursor nears it.
++//
++// Fault: a run reads a row's SQL NULL facts as an empty object, so its bytes differ from the
++// per-row source's.
+ const auditProjectionRunSourceSQL = `WITH selected AS MATERIALIZED (
+   SELECT c.place, a.source_generation, a.at, a.id, a.xact_id, a.kind,
+          a.enrollment_id, a.request_id, a.grant_id, a.actor,
+-         a.detail, a.facts
++         a.detail, coalesce(a.facts, '{}'::jsonb) AS facts
+   FROM unnest($1::uuid[], $2::timestamptz[], $3::bigint[]) WITH ORDINALITY AS c(source_generation, at, id, place)
+   JOIN audit AS a ON a.source_generation = c.source_generation AND a.at = c.at AND a.id = c.id
+   ORDER BY c.place

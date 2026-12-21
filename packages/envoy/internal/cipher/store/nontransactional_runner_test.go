@@ -10,6 +10,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// The index fixtures take versions 61 and 62, the closed numbered set's concurrent versions
+// (closedConcurrentVersions), which an earlier release's serving boot also builds; the explicit
+// runner builds them, and every other concurrent file, while serving runs no migration.
 var concurrentRunnerFirst = &fstest.MapFile{Data: []byte(`create table concurrent_items (id integer not null);`)}
 var concurrentRunnerIndex = &fstest.MapFile{Data: []byte("-- pgmigrate:non-transactional\ncreate index concurrently if not exists concurrent_items_id on concurrent_items (id);")}
 
@@ -18,10 +21,10 @@ func TestBrokerMigratesTransactionalAndConcurrentStepsInOrder(t *testing.T) {
 	ctx := context.Background()
 	set := fstest.MapFS{
 		"migrations/0001_first.up.sql": concurrentRunnerFirst,
-		"migrations/0002_index.up.sql": concurrentRunnerIndex,
-		"migrations/0003_last.up.sql":  {Data: []byte(`insert into concurrent_items values (17);`)},
+		"migrations/0061_index.up.sql": concurrentRunnerIndex,
+		"migrations/0062_last.up.sql":  {Data: []byte(`insert into concurrent_items values (17);`)},
 	}
-	if err := s.migrate(ctx, set); err != nil {
+	if err := s.migrateAll(ctx, set); err != nil {
 		t.Fatalf("migrate ordered steps: %v", err)
 	}
 	var rows, versions int
@@ -39,10 +42,10 @@ func TestBrokerKeepsTheCommittedBatchWhenAConcurrentBuildFails(t *testing.T) {
 	ctx := context.Background()
 	set := fstest.MapFS{
 		"migrations/0001_first.up.sql": concurrentRunnerFirst,
-		"migrations/0002_index.up.sql": {Data: []byte("-- pgmigrate:non-transactional\ncreate index concurrently if not exists missing_column_index on concurrent_items (missing);")},
-		"migrations/0003_last.up.sql":  {Data: []byte(`insert into concurrent_items values (17);`)},
+		"migrations/0061_index.up.sql": {Data: []byte("-- pgmigrate:non-transactional\ncreate index concurrently if not exists missing_column_index on concurrent_items (missing);")},
+		"migrations/0062_last.up.sql":  {Data: []byte(`insert into concurrent_items values (17);`)},
 	}
-	if err := s.migrate(ctx, set); err == nil {
+	if err := s.migrateAll(ctx, set); err == nil {
 		t.Fatal("build on missing column succeeded")
 	}
 	var first, later bool
@@ -61,19 +64,19 @@ func TestBrokerRetriesConcurrentBuildAfterVersionRecordFails(t *testing.T) {
 	s := emptySchemaStore(t)
 	ctx := context.Background()
 	first := fstest.MapFS{"migrations/0001_first.up.sql": concurrentRunnerFirst}
-	if err := s.migrate(ctx, first); err != nil {
+	if err := s.migrateAll(ctx, first); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Pool.Exec(ctx, `create function refuse_index_version() returns trigger language plpgsql as $$ begin if new.version=2 then raise exception 'record refused'; end if; return new; end $$; create trigger refuse_index_version before insert on broker_schema_migrations for each row execute function refuse_index_version()`); err != nil {
+	if _, err := s.Pool.Exec(ctx, `create function refuse_index_version() returns trigger language plpgsql as $$ begin if new.version=61 then raise exception 'record refused'; end if; return new; end $$; create trigger refuse_index_version before insert on broker_schema_migrations for each row execute function refuse_index_version()`); err != nil {
 		t.Fatal(err)
 	}
-	set := fstest.MapFS{"migrations/0001_first.up.sql": concurrentRunnerFirst, "migrations/0002_index.up.sql": concurrentRunnerIndex}
-	if err := s.migrate(ctx, set); err == nil {
+	set := fstest.MapFS{"migrations/0001_first.up.sql": concurrentRunnerFirst, "migrations/0061_index.up.sql": concurrentRunnerIndex}
+	if err := s.migrateAll(ctx, set); err == nil {
 		t.Fatal("migration succeeded despite version insert being refused")
 	}
 	var before uint32
 	var valid, recorded bool
-	if err := s.Pool.QueryRow(ctx, `select c.oid, i.indisvalid, exists(select from broker_schema_migrations where version=2) from pg_class c join pg_index i on i.indexrelid=c.oid where c.oid=to_regclass('concurrent_items_id')`).Scan(&before, &valid, &recorded); err != nil {
+	if err := s.Pool.QueryRow(ctx, `select c.oid, i.indisvalid, exists(select from broker_schema_migrations where version=61) from pg_class c join pg_index i on i.indexrelid=c.oid where c.oid=to_regclass('concurrent_items_id')`).Scan(&before, &valid, &recorded); err != nil {
 		t.Fatalf("index after failed record: %v", err)
 	}
 	if !valid || recorded {
@@ -82,7 +85,7 @@ func TestBrokerRetriesConcurrentBuildAfterVersionRecordFails(t *testing.T) {
 	if _, err := s.Pool.Exec(ctx, `drop trigger refuse_index_version on broker_schema_migrations`); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.migrate(ctx, set); err != nil {
+	if err := s.migrateAll(ctx, set); err != nil {
 		t.Fatalf("retry: %v", err)
 	}
 	var after uint32
@@ -92,7 +95,7 @@ func TestBrokerRetriesConcurrentBuildAfterVersionRecordFails(t *testing.T) {
 	if before != after {
 		t.Fatalf("valid index rebuilt on retry: oid %d changed to %d", before, after)
 	}
-	if err := s.Pool.QueryRow(ctx, `select exists(select from broker_schema_migrations where version=2)`).Scan(&recorded); err != nil || !recorded {
+	if err := s.Pool.QueryRow(ctx, `select exists(select from broker_schema_migrations where version=61)`).Scan(&recorded); err != nil || !recorded {
 		t.Fatalf("version after retry: recorded=%t err=%v", recorded, err)
 	}
 }
@@ -101,7 +104,7 @@ func TestBrokerRebuildsInvalidConcurrentIndex(t *testing.T) {
 	s := emptySchemaStore(t)
 	ctx := context.Background()
 	first := fstest.MapFS{"migrations/0001_first.up.sql": concurrentRunnerFirst}
-	if err := s.migrate(ctx, first); err != nil {
+	if err := s.migrateAll(ctx, first); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Pool.Exec(ctx, `insert into concurrent_items values (1),(1)`); err != nil {
@@ -115,13 +118,13 @@ func TestBrokerRebuildsInvalidConcurrentIndex(t *testing.T) {
 	if err := s.Pool.QueryRow(ctx, `select c.oid, i.indisvalid from pg_class c join pg_index i on i.indexrelid=c.oid where c.oid=to_regclass('concurrent_items_id')`).Scan(&before, &valid); err != nil || valid {
 		t.Fatalf("control: failed build did not leave invalid index: valid=%t err=%v", valid, err)
 	}
-	set := fstest.MapFS{"migrations/0001_first.up.sql": concurrentRunnerFirst, "migrations/0002_index.up.sql": concurrentRunnerIndex}
-	if err := s.migrate(ctx, set); err != nil {
+	set := fstest.MapFS{"migrations/0001_first.up.sql": concurrentRunnerFirst, "migrations/0061_index.up.sql": concurrentRunnerIndex}
+	if err := s.migrateAll(ctx, set); err != nil {
 		t.Fatalf("retry over invalid index: %v", err)
 	}
 	var after uint32
 	var recorded bool
-	if err := s.Pool.QueryRow(ctx, `select c.oid, i.indisvalid, exists(select from broker_schema_migrations where version=2) from pg_class c join pg_index i on i.indexrelid=c.oid where c.oid=to_regclass('concurrent_items_id')`).Scan(&after, &valid, &recorded); err != nil {
+	if err := s.Pool.QueryRow(ctx, `select c.oid, i.indisvalid, exists(select from broker_schema_migrations where version=61) from pg_class c join pg_index i on i.indexrelid=c.oid where c.oid=to_regclass('concurrent_items_id')`).Scan(&after, &valid, &recorded); err != nil {
 		t.Fatal(err)
 	}
 	if after == before || !valid || !recorded {
@@ -134,7 +137,7 @@ func TestBrokerConcurrentIndexBuildDoesNotBlockTokenWrites(t *testing.T) {
 	ctx, stop := context.WithTimeout(context.Background(), 20*time.Second)
 	defer stop()
 	first := fstest.MapFS{"migrations/0001_first.up.sql": concurrentRunnerFirst}
-	if err := s.migrate(ctx, first); err != nil {
+	if err := s.migrateAll(ctx, first); err != nil {
 		t.Fatal(err)
 	}
 	holder, err := s.Pool.Begin(ctx)
@@ -149,9 +152,9 @@ func TestBrokerConcurrentIndexBuildDoesNotBlockTokenWrites(t *testing.T) {
 	if _, err := holder.Exec(ctx, `insert into concurrent_items values (1)`); err != nil {
 		t.Fatal(err)
 	}
-	set := fstest.MapFS{"migrations/0001_first.up.sql": concurrentRunnerFirst, "migrations/0002_index.up.sql": concurrentRunnerIndex}
+	set := fstest.MapFS{"migrations/0001_first.up.sql": concurrentRunnerFirst, "migrations/0061_index.up.sql": concurrentRunnerIndex}
 	done := make(chan error, 1)
-	go func() { done <- s.migrate(ctx, set) }()
+	go func() { done <- s.migrateAll(ctx, set) }()
 	testwait.Until(t, "the concurrent index to wait for the open writer", func() (bool, bool) {
 		var waiting bool
 		err := s.Pool.QueryRow(ctx, `select exists(select from pg_stat_activity where datname=current_database()
@@ -177,7 +180,7 @@ func TestBrokerConcurrentIndexBuildDoesNotBlockTokenWrites(t *testing.T) {
 	if err := old.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.migrate(ctx, first); err != nil {
+	if err := s.migrateAll(ctx, first); err != nil {
 		t.Fatalf("previous transactional migration set during the build: %v", err)
 	}
 	writeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -197,11 +200,11 @@ func TestBrokerConcurrentMigrationKeepsTheLockUntilVersionIsRecorded(t *testing.
 	s := emptySchemaStore(t, "pool_max_conns=6")
 	ctx := context.Background()
 	first := fstest.MapFS{"migrations/0001_first.up.sql": concurrentRunnerFirst}
-	if err := s.migrate(ctx, first); err != nil {
+	if err := s.migrateAll(ctx, first); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Pool.Exec(ctx, `create function wait_for_index_record() returns trigger language plpgsql as $$
-		begin if new.version=2 then perform pg_advisory_xact_lock(777); end if; return new; end $$;
+		begin if new.version=61 then perform pg_advisory_xact_lock(777); end if; return new; end $$;
 		create trigger wait_for_index_record before insert on broker_schema_migrations for each row execute function wait_for_index_record()`); err != nil {
 		t.Fatal(err)
 	}
@@ -213,9 +216,9 @@ func TestBrokerConcurrentMigrationKeepsTheLockUntilVersionIsRecorded(t *testing.
 	if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock(777)`); err != nil {
 		t.Fatal(err)
 	}
-	set := fstest.MapFS{"migrations/0001_first.up.sql": concurrentRunnerFirst, "migrations/0002_index.up.sql": concurrentRunnerIndex}
+	set := fstest.MapFS{"migrations/0001_first.up.sql": concurrentRunnerFirst, "migrations/0061_index.up.sql": concurrentRunnerIndex}
 	one, two := make(chan error, 1), make(chan error, 1)
-	go func() { one <- s.migrate(ctx, set) }()
+	go func() { one <- s.migrateAll(ctx, set) }()
 	testwait.Until(t, "the first runner to wait while recording its built index", func() (bool, bool) {
 		var waiting bool
 		err := s.Pool.QueryRow(ctx, `select exists(select from pg_locks where locktype='advisory' and database=(select oid from pg_database where datname=current_database()) and objid=777 and not granted)`).Scan(&waiting)
@@ -224,13 +227,17 @@ func TestBrokerConcurrentMigrationKeepsTheLockUntilVersionIsRecorded(t *testing.
 		}
 		return waiting, waiting
 	})
-	go func() { two <- s.migrate(ctx, set) }()
-	testwait.Until(t, "the second runner to wait on the broker migration lock", func() (bool, bool) {
+	go func() { two <- s.migrateAll(ctx, set) }()
+	// The first runner holds 8330002 and, in its record transaction, the boot transaction key, which
+	// the second runner's prefix waits for before it would try 8330002.
+	testwait.Until(t, "the second runner to wait while the first holds the broker migration locks", func() (bool, bool) {
 		var waiting bool
 		err := s.Pool.QueryRow(ctx, `select exists(select from pg_locks where locktype='advisory'
 			and database=(select oid from pg_database where datname=current_database()) and objid=8330002 and granted)
-			and exists(select from pg_stat_activity where datname=current_database() and pid <> pg_backend_pid()
-			and state='idle' and query like '%pg_try_advisory_lock%')`).Scan(&waiting)
+			and (exists(select from pg_locks where locktype='advisory'
+				and database=(select oid from pg_database where datname=current_database()) and objid=8330001 and not granted)
+			or exists(select from pg_stat_activity where datname=current_database() and pid <> pg_backend_pid()
+				and state='idle' and query like '%pg_try_advisory_lock%'))`).Scan(&waiting)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -265,7 +272,7 @@ func TestBrokerRechecksRecordedVersionsAfterConcurrentBuild(t *testing.T) {
 			ctx, stop := context.WithTimeout(context.Background(), 20*time.Second)
 			defer stop()
 			first := fstest.MapFS{"migrations/0001_first.up.sql": concurrentRunnerFirst}
-			if err := s.migrate(ctx, first); err != nil {
+			if err := s.migrateAll(ctx, first); err != nil {
 				t.Fatal(err)
 			}
 			holder, err := s.Pool.Begin(ctx)
@@ -282,11 +289,11 @@ func TestBrokerRechecksRecordedVersionsAfterConcurrentBuild(t *testing.T) {
 			}
 			set := fstest.MapFS{
 				"migrations/0001_first.up.sql": concurrentRunnerFirst,
-				"migrations/0002_index.up.sql": concurrentRunnerIndex,
-				"migrations/0003_last.up.sql":  {Data: []byte(`insert into concurrent_items values (17);`)},
+				"migrations/0061_index.up.sql": concurrentRunnerIndex,
+				"migrations/0062_last.up.sql":  {Data: []byte(`insert into concurrent_items values (17);`)},
 			}
 			done := make(chan error, 1)
-			go func() { done <- s.migrate(ctx, set) }()
+			go func() { done <- s.migrateAll(ctx, set) }()
 			testwait.Until(t, "the build to wait for the open writer", func() (bool, bool) {
 				var waiting bool
 				err := s.Pool.QueryRow(ctx, `select exists(select from pg_stat_activity where datname=current_database()
@@ -307,7 +314,7 @@ func TestBrokerRechecksRecordedVersionsAfterConcurrentBuild(t *testing.T) {
 			}
 			recordSet := set
 			if conflict {
-				recordSet = fstest.MapFS{"migrations/0003_other.up.sql": {Data: []byte(`insert into concurrent_items values (99);`)}}
+				recordSet = fstest.MapFS{"migrations/0062_other.up.sql": {Data: []byte(`insert into concurrent_items values (99);`)}}
 			}
 			migrations, err := pgmigrate.LoadBuilt(recordSet, "migrations")
 			if err != nil {
@@ -334,7 +341,7 @@ func TestBrokerRechecksRecordedVersionsAfterConcurrentBuild(t *testing.T) {
 				t.Fatalf("builder refused the matching recorded version: %v", err)
 			}
 			var recorded bool
-			if err := s.Pool.QueryRow(ctx, `select exists(select from broker_schema_migrations where version=2)`).Scan(&recorded); err != nil {
+			if err := s.Pool.QueryRow(ctx, `select exists(select from broker_schema_migrations where version=61)`).Scan(&recorded); err != nil {
 				t.Fatal(err)
 			}
 			if recorded == conflict {
@@ -349,7 +356,7 @@ func TestBrokerConcurrentBuildDoesNotDeadlockAnotherNewRunner(t *testing.T) {
 	ctx, stop := context.WithTimeout(context.Background(), 20*time.Second)
 	defer stop()
 	first := fstest.MapFS{"migrations/0001_first.up.sql": concurrentRunnerFirst}
-	if err := s.migrate(ctx, first); err != nil {
+	if err := s.migrateAll(ctx, first); err != nil {
 		t.Fatal(err)
 	}
 	holder, err := s.Pool.Begin(ctx)
@@ -364,9 +371,9 @@ func TestBrokerConcurrentBuildDoesNotDeadlockAnotherNewRunner(t *testing.T) {
 	if _, err := holder.Exec(ctx, `insert into concurrent_items values (1)`); err != nil {
 		t.Fatal(err)
 	}
-	set := fstest.MapFS{"migrations/0001_first.up.sql": concurrentRunnerFirst, "migrations/0002_index.up.sql": concurrentRunnerIndex}
+	set := fstest.MapFS{"migrations/0001_first.up.sql": concurrentRunnerFirst, "migrations/0061_index.up.sql": concurrentRunnerIndex}
 	one, two := make(chan error, 1), make(chan error, 1)
-	go func() { one <- s.migrate(ctx, set) }()
+	go func() { one <- s.migrateAll(ctx, set) }()
 	testwait.Until(t, "the build to wait for the open writer", func() (bool, bool) {
 		var waiting bool
 		err := s.Pool.QueryRow(ctx, `select exists(select from pg_stat_activity where datname=current_database()
@@ -377,7 +384,7 @@ func TestBrokerConcurrentBuildDoesNotDeadlockAnotherNewRunner(t *testing.T) {
 		}
 		return waiting, waiting
 	})
-	go func() { two <- s.migrate(ctx, set) }()
+	go func() { two <- s.migrateAll(ctx, set) }()
 	testwait.Until(t, "the second new runner to wait for the mixed-run key", func() (bool, bool) {
 		var waiting bool
 		err := s.Pool.QueryRow(ctx, `select
@@ -406,7 +413,7 @@ func TestBrokerPostBuildRecordWaitsForOlderRunnerBeyondMigrationTimeout(t *testi
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	first := fstest.MapFS{"migrations/0001_first.up.sql": concurrentRunnerFirst}
-	if err := s.migrate(ctx, first); err != nil {
+	if err := s.migrateAll(ctx, first); err != nil {
 		t.Fatal(err)
 	}
 	s.locking.Timeout = 100 * time.Millisecond
@@ -422,9 +429,9 @@ func TestBrokerPostBuildRecordWaitsForOlderRunnerBeyondMigrationTimeout(t *testi
 	if _, err := writer.Exec(ctx, `insert into concurrent_items values (1)`); err != nil {
 		t.Fatal(err)
 	}
-	set := fstest.MapFS{"migrations/0001_first.up.sql": concurrentRunnerFirst, "migrations/0002_index.up.sql": concurrentRunnerIndex}
+	set := fstest.MapFS{"migrations/0001_first.up.sql": concurrentRunnerFirst, "migrations/0061_index.up.sql": concurrentRunnerIndex}
 	done := make(chan error, 1)
-	go func() { done <- s.migrate(ctx, set) }()
+	go func() { done <- s.migrateAll(ctx, set) }()
 	builderPID := testwait.Until(t, "the concurrent build to wait behind the writer", func() (int32, bool) {
 		var pid int32
 		err := s.Pool.QueryRow(ctx, `select coalesce((select pid from pg_stat_activity
@@ -473,7 +480,7 @@ func TestBrokerPostBuildRecordWaitsForOlderRunnerBeyondMigrationTimeout(t *testi
 		t.Fatal(err)
 	}
 	var recorded bool
-	if err := s.Pool.QueryRow(ctx, `select exists(select from broker_schema_migrations where version=2)`).Scan(&recorded); err != nil || !recorded {
+	if err := s.Pool.QueryRow(ctx, `select exists(select from broker_schema_migrations where version=61)`).Scan(&recorded); err != nil || !recorded {
 		t.Fatalf("index version recorded=%t: %v", recorded, err)
 	}
 }

@@ -1,0 +1,10 @@
+# check: c-export-fence
+# must fail: once-across-histories
+--- a/packages/envoy/internal/cipher/store/audit_export.go
++++ b/packages/envoy/internal/cipher/store/audit_export.go
+@@ -216,1 +216,1 @@
+-		query = `select id, at from audit where source_generation = $1 and xact_id is null and id > $2::bigint`
++		query = `select id, at from audit where $1::uuid is not null and xact_id is null and id > $2::bigint`
+@@ -226,1 +226,1 @@
+-		query = `select xact_id::text, id, at from audit where source_generation = $1 and xact_id is not null
++		query = `select xact_id::text, id, at from audit where $1::uuid is not null and xact_id is not null

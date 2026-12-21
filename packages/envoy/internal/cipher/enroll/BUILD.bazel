@@ -14,6 +14,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/cipher/enroll",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/cipher/audit",
         "//packages/envoy/internal/cipher/exchange",
         "//packages/envoy/internal/cipher/identity",
         "//packages/envoy/internal/cipher/oauth",
@@ -24,6 +25,7 @@ go_library(
         "//packages/envoy/internal/cipher/proof",
         "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipher/store",
+        "//packages/envoy/internal/cipher/store/advisory",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/oidc",
         "@com_github_google_uuid//:uuid",
