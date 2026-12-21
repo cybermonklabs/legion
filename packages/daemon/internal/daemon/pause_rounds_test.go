@@ -861,9 +861,11 @@ func TestAReplacementPastItsBoundGivesUpForAPauseStopInFlight(t *testing.T) {
 		t.Errorf("the runtime was asked to replace the pod %+v, want no ask: the pause's stop of the implementer is in flight", asked)
 	}
 	const gaveUpLine = "supervise: a claim of this issue was in a decision of its machine while the project is paused, which can be the pause's stop with the pod's hold not written yet, now the sweep has reached this update round's replacement; nothing was replaced and the round stays open"
-	if gaveUp := loggedMessages(t, rig.logs.String(), gaveUpLine); len(gaveUp) != 1 || fmt.Sprint(gaveUp[0]["deciding"]) != fmt.Sprint([]string{string(stopped)}) {
-		t.Errorf("the replacement through a process logged %+v, want one line naming the deciding %s", gaveUp, stopped)
+	gaveUp := loggedMessages(t, rig.logs.String(), gaveUpLine)
+	if len(gaveUp) != 1 {
+		t.Fatalf("the replacement through a process logged %+v, want one line naming the deciding %s", gaveUp, stopped)
 	}
+	wantField(t, gaveUp[0], "deciding", stopped)
 
 	release()
 	if err := testwait.Receive(t, "the pause's stop of the implementer to end", decided); err != nil {

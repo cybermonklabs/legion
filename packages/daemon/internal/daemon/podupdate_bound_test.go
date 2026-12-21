@@ -95,7 +95,7 @@ func wantField(t *testing.T, line map[string]any, field string, want ...claim.Ro
 		issue = podUpdateIssue
 	}
 	for i, role := range want {
-		wantNames[i] = fmt.Sprintf("%s (%s)", mustClaimToken(t, issue, role), role)
+		wantNames[i] = string(role) + " " + string(mustClaimToken(t, issue, role))
 	}
 	if strings.Join(names, ",") != strings.Join(wantNames, ",") {
 		t.Errorf("the line's %s = %v, want %v: %+v", field, line[field], wantNames, line)
@@ -1253,9 +1253,10 @@ func TestPodUpdateReplacementReadsAgainOverAnAnsweredRoleWhoseMachineDecides(t *
 		t.Fatalf("the runtime refused %d replacements and replaced the pod of %s %d times, want neither: its read again must not ask the runtime while its architect's machine decides", refused, second, made)
 	}
 	lines := loggedLines(t, logs.String(), podUpdateRereadWaitsLine)
-	if len(lines) != 1 || lines[0]["issue"] != second || fmt.Sprint(lines[0]["waiting"]) != fmt.Sprintf("[%s (%s)]", mustClaimToken(t, second, claim.RoleArchitect), claim.RoleArchitect) {
+	if len(lines) != 1 || lines[0]["issue"] != second {
 		t.Fatalf("the read-again lines are %+v, want one of %s naming its architect alone, whose machine was deciding", lines, second)
 	}
+	wantField(t, lines[0], "waiting", claim.RoleArchitect)
 	rig.sweepUntilReplaced(second)
 }
 

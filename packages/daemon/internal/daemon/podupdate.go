@@ -2342,15 +2342,12 @@ func holdSentences(held []supervise.Claim) string {
 	return strings.Join(sentences, " ")
 }
 
-// holdNames names the suspension over each agent of held by its holder, for a log line or an
-// error — "an operator's suspension holds tester", "the controller's suspension holds
-// implementer" — in the order holdWords runs.
 func holdNames(held []supervise.Claim) []string {
 	var named []string
 	for _, holder := range holdWords {
 		for _, c := range held {
 			if c.Holder() == holder.by {
-				named = append(named, fmt.Sprintf("%s holds %s (%s)", holder.suspensionOf, c.Role, c.Token))
+				named = append(named, holder.suspensionOf+" holds "+roundClaimName(c.Role, c.Token))
 			}
 		}
 	}
@@ -2649,7 +2646,7 @@ func (s *supervision) holdRoundMembers(ctx context.Context, round, operation str
 		}
 		m, ok := s.supervisor.supervisedMachine(c.Token)
 		if !ok {
-			return fmt.Errorf("%w: the %s has no machine", errReplacementNotDue, roundClaimName(*c))
+			return fmt.Errorf("%w: the %s has no machine", errReplacementNotDue, roundClaimName(c.Role, c.Token))
 		}
 		var opened time.Time
 		if c.UpdateRound == round && c.UpdateOpenedAt != nil {
@@ -2657,7 +2654,7 @@ func (s *supervision) holdRoundMembers(ctx context.Context, round, operation str
 		}
 		attempted = i + 1
 		if err := m.HoldForPodReplacement(ctx, round, opened, c.Locator.Incarnation, operation); err != nil {
-			return fmt.Errorf("%w: the %s's process cannot be held for the replacement: %w", errReplacementNotDue, roundClaimName(*c), err)
+			return fmt.Errorf("%w: the %s's process cannot be held for the replacement: %w", errReplacementNotDue, roundClaimName(c.Role, c.Token), err)
 		}
 	}
 	return nil
@@ -2888,7 +2885,7 @@ func roundPodEnds(group []supervise.Claim, round string, clock roundClock) (bool
 func (s *supervision) issuePodKept(group []supervise.Claim, round string, clock roundClock) error {
 	for _, c := range group {
 		if m, ok := s.supervisor.Machine(c.Token); ok && m.Deciding() != nil {
-			return fmt.Errorf("%w: the machine of the %s is in a decision", errReplacementNotDue, roundClaimName(c))
+			return fmt.Errorf("%w: the machine of the %s is in a decision", errReplacementNotDue, roundClaimName(c.Role, c.Token))
 		}
 	}
 	if through, reached := podProcess(group, round); reached {
@@ -6005,9 +6002,10 @@ func unwaitedOnThePod(group []supervise.Claim, round string, earlierWork bool) [
 // workingClaims is every claim whose worker runs a turn now.
 func workingClaims(group []supervise.Claim) []string {
 	var working []string
-	for _, c := range group {
+	for i := range group {
+		c := &group[i]
 		if c.State == supervise.StateWorking {
-			working = append(working, roundClaimName(c))
+			working = append(working, roundClaimName(c.Role, c.Token))
 		}
 	}
 	return working
@@ -6040,11 +6038,11 @@ func (h backgroundHold) attributes() []any {
 // refusal names each holding claim and, for reported work, its kinds.
 func (h backgroundHold) refusal() string {
 	named := make([]string, 0, len(h.running)+len(h.unreported))
-	for _, role := range slices.Sorted(maps.Keys(h.running)) {
-		named = append(named, fmt.Sprintf("%s reports background work (%s)", role, strings.Join(h.running[role], ", ")))
+	for _, label := range slices.Sorted(maps.Keys(h.running)) {
+		named = append(named, fmt.Sprintf("%s reports background work (%s)", label, strings.Join(h.running[label], ", ")))
 	}
-	for _, role := range h.unreported {
-		named = append(named, role+" has sent no report since its last turn")
+	for _, label := range h.unreported {
+		named = append(named, label+" has sent no report since its last turn")
 	}
 	return strings.Join(named, "; ")
 }
@@ -6077,9 +6075,9 @@ func backgroundClaims(group []supervise.Claim, round string) backgroundHold {
 			if hold.running == nil {
 				hold.running = map[string][]string{}
 			}
-			hold.running[roundClaimName(c)] = c.ActivityKinds
+			hold.running[roundClaimName(c.Role, c.Token)] = c.ActivityKinds
 		case claim.WorkUnreported:
-			hold.unreported = append(hold.unreported, roundClaimName(c))
+			hold.unreported = append(hold.unreported, roundClaimName(c.Role, c.Token))
 		case claim.WorkSettled:
 			// A report read since the last turn started that names nothing running holds nothing.
 		}
@@ -6156,21 +6154,22 @@ func waitingOf(round string, claims []supervise.Claim) []record.UpdateWaiting {
 // namesOf is each claim's identity and role, for a log line.
 func namesOf(claims []supervise.Claim) []string {
 	names := make([]string, len(claims))
-	for i, c := range claims {
-		names[i] = roundClaimName(c)
+	for i := range claims {
+		c := &claims[i]
+		names[i] = roundClaimName(c.Role, c.Token)
 	}
 	return names
 }
 
-func roundClaimName(c supervise.Claim) string {
-	return fmt.Sprintf("%s (%s)", c.Token, c.Role)
+func roundClaimName(role claim.Role, token claim.Token) string {
+	return string(role) + " " + string(token)
 }
 
-// roleStates is each claim's identity, role and state as a message names it.
 func roleStates(claims []supervise.Claim) string {
 	named := make([]string, len(claims))
-	for i, c := range claims {
-		named[i] = fmt.Sprintf("%s %s (%s)", c.Token, c.Role, c.State)
+	for i := range claims {
+		c := &claims[i]
+		named[i] = roundClaimName(c.Role, c.Token) + " (" + string(c.State) + ")"
 	}
 	return strings.Join(named, ", ")
 }

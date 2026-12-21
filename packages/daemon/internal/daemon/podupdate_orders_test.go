@@ -436,7 +436,8 @@ func (k memberKind) woken() memberKind {
 // for none.
 func TestPodUpdateNamesWhatTheRoundsPodTookAtEachEndOfEachMember(t *testing.T) {
 	t.Parallel()
-	const launching, ready, suspended = "implementer (launching)", "implementer (ready)", "implementer (suspended)"
+	implementer := holdName(t, claim.RoleImplementer)
+	launching, ready, suspended := implementer+" (launching)", implementer+" (ready)", implementer+" (suspended)"
 	for _, row := range []struct {
 		end   roundPodEnd
 		kind  memberKind
@@ -913,7 +914,7 @@ func wantRoundEnd(t *testing.T, rig *podUpdateRig, end roundPodEnd, kind memberK
 			}
 			wantField(t, lost[0], "lost", implementer)
 			if len(messages) != 1 || !strings.Contains(messages[0], "The pod that ran this issue's roles is gone") ||
-				!strings.Contains(messages[0], "before the pod went: "+string(rig.tokens[implementer])+" "+named+".") {
+				!strings.Contains(messages[0], "before the pod went: "+named+".") {
 				t.Fatalf("the issue was written %q, want one message that its pod went and that %s lost what it had not pushed", messages, named)
 			}
 			wantKeptSaid(t, messages[0], kept, "The pod's disk is a kept volume, and the volume is still there.")

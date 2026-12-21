@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -120,7 +119,7 @@ func TestPodReplacementRefusalsNameTheClaim(t *testing.T) {
 		rig := newPodUpdateRig(t, readyWorker(claim.RoleTester))
 		missing := roundMember(t, claim.RoleImplementer, podUpdatePod)
 		err := rig.s.holdRoundMembers(rig.ctx, podUpdateRound, "replacement-1", []supervise.Claim{missing})
-		want := fmt.Sprintf("%s (%s)", missing.Token, missing.Role)
+		want := string(missing.Role) + " " + string(missing.Token)
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Fatalf("refusal = %v, want claim %s", err, want)
 		}
@@ -136,7 +135,7 @@ func TestPodReplacementRefusalsNameTheClaim(t *testing.T) {
 		rig.awaitRound(claim.RoleTester, podUpdateRound)
 		current := rig.claimOf(claim.RoleTester)
 		err := rig.s.holdRoundMembers(rig.ctx, podUpdateRound, "replacement-1", []supervise.Claim{current})
-		want := fmt.Sprintf("%s (%s)", current.Token, current.Role)
+		want := string(current.Role) + " " + string(current.Token)
 		if !errors.Is(err, errPreparationAck) || !strings.Contains(err.Error(), want) {
 			t.Fatalf("refusal = %v, want claim %s and the failed hold", err, want)
 		}
@@ -147,7 +146,7 @@ func TestPodReplacementRefusalsNameTheClaim(t *testing.T) {
 		release := rig.holdInDecision(claim.RoleTester)
 		defer release()
 		err := rig.s.issuePodKept([]supervise.Claim{current}, podUpdateRound, roundClock{now: podUpdateStart})
-		want := fmt.Sprintf("%s (%s)", current.Token, current.Role)
+		want := string(current.Role) + " " + string(current.Token)
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Fatalf("refusal = %v, want claim %s", err, want)
 		}

@@ -1,7 +1,7 @@
 kind: Fixed
 body: |-
-  Pod-update holds and the state command name each claim token beside its role. A controller
-  action without a claim or plan task returns `CLAIM_REQUIRED` when the role has multiple
-  non-retired claims. An ambiguous spawn names the `planTask` selector in its refusal, and a
-  stop answer names the claim stopped.
+  Pod-update and idle-release notices, logs, and the state command use `role token` to
+  identify claims. A controller action without a claim or plan task returns
+  `CLAIM_REQUIRED` when the role has multiple non-retired claims. An ambiguous spawn names
+  the `planTask` selector in its refusal, and a stop answer names the claim stopped.
 time: 2026-12-20T16:22:13Z

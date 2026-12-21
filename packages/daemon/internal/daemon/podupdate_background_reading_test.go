@@ -64,7 +64,7 @@ func reportedAt(c supervise.Claim, at time.Time) supervise.Claim {
 
 func holdName(t *testing.T, role claim.Role) string {
 	t.Helper()
-	return fmt.Sprintf("%s (%s)", mustClaimToken(t, podUpdateIssue, role), role)
+	return string(role) + " " + string(mustClaimToken(t, podUpdateIssue, role))
 }
 
 // Each row is one group of the round podUpdateRound and one moment. Every claim the round asks
@@ -263,8 +263,8 @@ func TestPodUpdateHoldNamesEveryClaimOfTheSameRole(t *testing.T) {
 				}
 				second.Token = token
 			}
-			firstName := fmt.Sprintf("%s (%s)", first.Token, first.Role)
-			secondName := fmt.Sprintf("%s (%s)", second.Token, second.Role)
+			firstName := string(first.Role) + " " + string(first.Token)
+			secondName := string(second.Role) + " " + string(second.Token)
 			wantRunning := map[string][]string{firstName: {"subagent"}}
 			wantUnreported := []string{secondName}
 			matches := func(hold backgroundHold) bool {
@@ -297,18 +297,14 @@ func TestPodUpdateRoundListsNameEveryClaim(t *testing.T) {
 	second := first
 	second.Token = claim.Token(string(first.Token) + "-2")
 	claims := []supervise.Claim{first, second}
-	wantNames := []string{
-		fmt.Sprintf("%s (%s)", first.Token, first.Role),
-		fmt.Sprintf("%s (%s)", second.Token, second.Role),
-	}
+	wantNames := []string{holdName(t, claim.RoleImplementer), holdName(t, claim.RoleImplementer) + "-2"}
 	if got := workingClaims(claims); !slices.Equal(got, wantNames) {
 		t.Errorf("working claims = %v, want %v", got, wantNames)
 	}
 	if got := namesOf(claims); !slices.Equal(got, wantNames) {
 		t.Errorf("claim names = %v, want %v", got, wantNames)
 	}
-	wantStates := fmt.Sprintf("%s %s (%s), %s %s (%s)",
-		first.Token, first.Role, first.State, second.Token, second.Role, second.State)
+	wantStates := fmt.Sprintf("%s (working), %s (working)", wantNames[0], wantNames[1])
 	if got := roleStates(claims); got != wantStates {
 		t.Errorf("claim states = %q, want %q", got, wantStates)
 	}

@@ -1231,8 +1231,9 @@ func TestPodUpdateNamesTheControllersHoldsInTheNotice(t *testing.T) {
 		t.Fatalf("the sweep wrote %d architect notices, want none: the controller alone is told of a held round", len(rows))
 	}
 	reason := notices[0].Reason
+	implementer, reviewer := holdName(t, claim.RoleImplementer), holdName(t, claim.RoleReviewer)
 	for _, want := range []string{
-		"The controller suspended " + string(mustClaimToken(t, podUpdateIssue, claim.RoleImplementer)) + " implementer (suspended), " + string(mustClaimToken(t, podUpdateIssue, claim.RoleReviewer)) + " reviewer (suspended). The controller can resume them.",
+		"The controller suspended " + implementer + " (suspended), " + reviewer + " (suspended). The controller can resume them.",
 		"The daemon does not replace the pod until a resume lifts each of these suspensions.",
 	} {
 		if !strings.Contains(reason, want) {
@@ -1250,7 +1251,7 @@ func TestPodUpdateNamesTheControllersHoldsInTheNotice(t *testing.T) {
 		t.Fatalf("the walk logged no line of the hold, want one naming each hold")
 	}
 	held, _ := lines[0]["held"].([]any)
-	if want := []any{"the controller's suspension holds implementer (" + string(mustClaimToken(t, podUpdateIssue, claim.RoleImplementer)) + ")", "the controller's suspension holds reviewer (" + string(mustClaimToken(t, podUpdateIssue, claim.RoleReviewer)) + ")"}; !slices.Equal(held, want) {
+	if want := []any{"the controller's suspension holds " + implementer, "the controller's suspension holds " + reviewer}; !slices.Equal(held, want) {
 		t.Errorf("the walk's line names the holds %v, want %v", held, want)
 	}
 }
@@ -1574,7 +1575,7 @@ func implementerLostWith(reasons, disk, pushed string) string {
 		"The reasons were: " + reasons + ". " +
 		"The pod went before the round was over.\n\n" +
 		"These roles did not answer the update round before the pod went: " +
-		"legion-legion-legion-484-implementer implementer (ready). " + disk +
+		"implementer legion-legion-legion-484-implementer (ready). " + disk +
 		"\n\nThe daemon starts each role again, in the same session, on a new pod. " + pushed
 }
 
