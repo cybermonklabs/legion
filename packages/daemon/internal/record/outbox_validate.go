@@ -677,11 +677,8 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if _, err := uuid.Parse(value.ID); err != nil {
 			return fmt.Errorf("a plan record names no uuid as its id; it names %q", value.ID)
 		}
-	// An attestation names its key and its whole fact on every write, as task_attestations holds
-	// them (PutAttestation refuses a row without its heads, step or verdict), and the id of the
-	// attesting run's step record, which Dispatch takes as a uuid, or "" where the store found no
-	// run (queueAttestationRecord), which its publication ends without a write. A row breaking
-	// either is a defect of the daemon, refused where it is queued. The rest Dispatch judges.
+	// Dispatch requires a step record UUID. queueAttestationRecords can have none
+	// for a legacy run; its publication ends without a write.
 	case AttestationRecord:
 		if value.Generation == 0 || value.Task == "" || value.Attester == "" || value.Place < 1 {
 			return fmt.Errorf("an attestation record names its generation, task, attester and place; it names %d, %q, %q and %d",

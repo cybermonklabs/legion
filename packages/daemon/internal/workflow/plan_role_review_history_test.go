@@ -328,10 +328,7 @@ func TestLegacyReviewHistoryWithoutHistoricalProvenanceIsUncredited(t *testing.T
 	})
 }
 
-// The unfolded row the engine's readers take (reviewHistoryRow) cannot supply the old head's owner
-// from the entering worker's run: the builtin reviewer's legacy head stays uncredited. The review
-// that follows is the workflow core's since INFRA-3570 S3, which records the reviewing claim's read
-// alone and reads no run's end record (decideEach), so the old run can credit nothing there either.
+// A run that enters at an old head is not evidence of who reviewed it before.
 func TestLegacyReviewHistoryDoesNotUseTheEnteringAgentsRun(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

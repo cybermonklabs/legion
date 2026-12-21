@@ -49,8 +49,6 @@ const (
 	callerMergeStateReads = "merge_state_reads"
 	// callerOutbox is every row the outbox runs (outbox.Run).
 	callerOutbox = "outbox"
-	// callerReviewPermission is the read of a review author's permission (readPermission).
-	callerReviewPermission = "review_permission"
 	// callerHeadCommits is the read of the commits a moved head of a pull request brought
 	// (readHeadCommits), which the approval of a task's own pull request reads (R13 v117).
 	callerHeadCommits = "head_commits"

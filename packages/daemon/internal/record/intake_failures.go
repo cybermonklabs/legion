@@ -53,10 +53,7 @@ const (
 	// GiveUpConsumerMovedPast is an open failure the consumer moved past without delivering it
 	// again, which the sweep finds.
 	GiveUpConsumerMovedPast IntakeGiveUpReason = "consumer moved past"
-	// GiveUpGone is a review kept for a pull request the daemon did not record yet whose body or
-	// author's permission GitHub answered 404 or 410 when the pull request's recording read it:
-	// the recording gives it up, holding the message the kept row held, and records the pull
-	// request (GiveUpGoneKeptReview).
+	// Keep this reason readable for stored give-ups.
 	GiveUpGone IntakeGiveUpReason = "gone"
 )
 
@@ -371,32 +368,12 @@ func (s *Postgres) NoteFailure(ctx context.Context, tx pgx.Tx, message IntakeMes
 		now, delivered, storetext.FarSideError(lastError), streamCreatedArg(message))...)
 }
 
-// LockHeldReview takes the kept review reviewID's row for key share, where it is still there,
-// before a write takes the row of a failure whose hold names that review: a held recorder's
-// failure write (intake's consumerRun.recordFailure) and the delete of a failure once its fact
-// commits (ClearIntakeFailure). A delete of the review takes the review's row and then, through
-// held_review_id's on delete set null, the failure's; the foreign key's check of
-// SetIntakeHeldReview asks for the review's row after the failure's, even for a marker that names
-// it already, since the transaction wrote the failure's row first, and a fact's transaction that
-// deletes the failure goes on to take that review at its recording. Taking the review's row first
-// puts each in the delete's order, so PostgreSQL never aborts either as a deadlock (40P01).
-func LockHeldReview(ctx context.Context, tx pgx.Tx, reviewID int64, project string) error {
+// Lock the kept review before clearing an old failure; expiry takes the review
+// before the foreign key's ON DELETE SET NULL takes the failure.
+func lockHeldReview(ctx context.Context, tx pgx.Tx, reviewID int64, project string) error {
 	if _, err := tx.Exec(ctx, `select 1 from kept_pull_request_facts where id = $1 and project = $2 and kind = 'review' for key share`,
 		reviewID, project); err != nil {
 		return fmt.Errorf("lock the kept review %d holding a recorder: %w", reviewID, err)
-	}
-	return nil
-}
-
-// SetIntakeHeldReview marks failure as waiting on the kept review, if that review is still present.
-// Deleting the review clears the marker through its foreign key. Its caller takes the review's row
-// first (LockHeldReview).
-func SetIntakeHeldReview(ctx context.Context, tx pgx.Tx, failureID, reviewID int64, project string) error {
-	_, err := tx.Exec(ctx, `update intake_failures set held_review_id =
-		(select id from kept_pull_request_facts where id = $2 and project = $3 and kind = 'review')
-		where id = $1 and project = $3 and given_up_at is null`, failureID, reviewID, project)
-	if err != nil {
-		return fmt.Errorf("mark intake failure %d held by review %d: %w", failureID, reviewID, err)
 	}
 	return nil
 }
@@ -464,51 +441,6 @@ func (s *Postgres) RecordUndecodable(ctx context.Context, tx pgx.Tx, message Int
 		return IntakeFailure{}, false, fmt.Errorf("record %s's undecodable message %d: %w", message.Consumer, message.StreamSeq, err)
 	}
 	given, err := s.countGiveUp(ctx, tx, message.Project, failure, now)
-	if err != nil {
-		return IntakeFailure{}, false, err
-	}
-	return given, true, nil
-}
-
-// GiveUpGoneKeptReview gives up the kept review id, a review of a pull request the daemon did not
-// record whose body or author's permission GitHub answered 404 or 410 when the recording read it,
-// in tx, the recorder's: it writes the message the kept row holds into a record given up at now as
-// GiveUpGone, with lastError as storetext.FarSideError keeps it, counts it in a notice as every
-// give-up is counted, and deletes the kept row. A record of the same message already in the table
-// (the give-up a replay kept the review from, closed as applied, or the open failure of a
-// redelivery) is given up again as gone and opened: its close and its claim are cleared, and its
-// first failure, deliveries and discard stay. It answers the record, without the message's bytes,
-// and true; and false, with nothing written, where no kept review id is left (the deletion of
-// expired kept facts took it). A record of the message that another project keeps refuses the
-// give-up, and the kept row stays.
-func (s *Postgres) GiveUpGoneKeptReview(ctx context.Context, tx pgx.Tx, id int64, lastError string, now time.Time) (IntakeFailure, bool, error) {
-	failure, err := scanIntakeFailure(tx.QueryRow(ctx, `insert into intake_failures (project, consumer, subject, stream_seq, stream_created,
-		stored_at, headers, payload, event_source, event_id, first_failed_at, updated_at, deliveries, ended_delivery, last_error,
-		given_up_at, give_up_reason)
-		select project, consumer, subject, stream_seq, stream_created, stored_at, headers, payload, source, event_id, $2, $2, 1, 0, $3, $2, $4
-		from kept_pull_request_facts where id = $1 and kind = 'review'
-		on conflict (consumer, stream_seq, stored_at) do update set given_up_at = excluded.given_up_at,
-			give_up_reason = excluded.give_up_reason, last_error = excluded.last_error, updated_at = excluded.updated_at,
-			stream_created = excluded.stream_created, replay_claimed_at = null, closed_at = null, closed_how = null, closed_by = null
-		where intake_failures.project = excluded.project
-		returning `+intakeGiveUpColumns, id, now, storetext.FarSideError(lastError), string(GiveUpGone)))
-	if errors.Is(err, pgx.ErrNoRows) {
-		var kept bool
-		if err := tx.QueryRow(ctx, `select exists (select 1 from kept_pull_request_facts where id = $1 and kind = 'review')`, id).Scan(&kept); err != nil {
-			return IntakeFailure{}, false, fmt.Errorf("read whether the kept review %d is left: %w", id, err)
-		}
-		if kept {
-			return IntakeFailure{}, false, fmt.Errorf("give up the gone kept review %d: another project's record holds its message's key", id)
-		}
-		return IntakeFailure{}, false, nil
-	}
-	if err != nil {
-		return IntakeFailure{}, false, fmt.Errorf("give up the gone kept review %d: %w", id, err)
-	}
-	if _, err := tx.Exec(ctx, `delete from kept_pull_request_facts where id = $1`, id); err != nil {
-		return IntakeFailure{}, false, fmt.Errorf("delete the gone kept review %d: %w", id, err)
-	}
-	given, err := s.countGiveUp(ctx, tx, failure.Project, failure, now)
 	if err != nil {
 		return IntakeFailure{}, false, err
 	}
@@ -601,9 +533,7 @@ func (s *Postgres) countIntakeGiveUp(ctx context.Context, tx pgx.Tx, project str
 }
 
 // ClearIntakeFailure deletes project's open failure of the message consumer delivered at
-// streamSeq, stored at storedAt, once a delivery of it succeeded, its hold with it. A record given
-// up stays. It answers whether it deleted one. It takes the row of the kept review the failure's
-// hold names first (LockHeldReview).
+// streamSeq, stored at storedAt. A record already given up stays.
 func (s *Postgres) ClearIntakeFailure(ctx context.Context, tx pgx.Tx, project, consumer string, streamSeq uint64, storedAt time.Time) (bool, error) {
 	storedAt = storedAt.Truncate(time.Microsecond)
 	var held *int64
@@ -614,7 +544,7 @@ func (s *Postgres) ClearIntakeFailure(ctx context.Context, tx pgx.Tx, project, c
 		return false, fmt.Errorf("read the hold of %s's message %d: %w", consumer, streamSeq, err)
 	}
 	if held != nil {
-		if err := LockHeldReview(ctx, tx, *held, project); err != nil {
+		if err := lockHeldReview(ctx, tx, *held, project); err != nil {
 			return false, err
 		}
 	}

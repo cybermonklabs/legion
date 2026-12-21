@@ -670,12 +670,6 @@ func (e *Engine) renderPullRequests(ctx context.Context, tx pgx.Tx, s TaskScope,
 }
 
 func attestationPullsAt(s TaskScope, own *record.PullRequest, linked []record.PullRequest) []record.AttestationPull {
-	task, _ := s.plan.TaskOf(s.walk.Task)
-	// The plan knows what the step reads before the pull request's synchronize fact arrives.
-	ownHead := task.JoinedHead
-	if ownHead == "" {
-		ownHead = task.PassedHead
-	}
 	pulls := []record.AttestationPull{}
 	add := func(pr *record.PullRequest, head string) {
 		repo := strings.ToLower(pr.Repo)
@@ -694,8 +688,16 @@ func attestationPullsAt(s TaskScope, own *record.PullRequest, linked []record.Pu
 		pulls = append(pulls, pull)
 	}
 	if own != nil {
-		if ownHead == "" {
-			ownHead = own.HeadSHA
+		task, _ := s.plan.TaskOf(s.walk.Task)
+		ownHead := own.HeadSHA
+		rerun := task.Place.Kind == record.PlaceMerge && len(task.Reruns) > 0 && task.Reruns[0] == int64(s.walk.Place.Position)
+		if !rerun {
+			// An ordinary start can precede the synchronize delivery for the head it reads.
+			if task.JoinedHead != "" {
+				ownHead = task.JoinedHead
+			} else if task.PassedHead != "" {
+				ownHead = task.PassedHead
+			}
 		}
 		add(own, ownHead)
 	}
@@ -971,12 +973,11 @@ func linkedClause(outside bool) string {
 	return "linked on the issue"
 }
 
-// approvalStands says whether the decision pr holds of its own (record.PullRequest.ReviewDecision,
-// dispatch://INFRA-5910 decision 7) approves the code at pr's head (classify.ApprovalStands): what
-// the merger is told before it merges a linked pull request (pullRequestPart).
+// A repository can still show an approval that never passed a Legion review.
 func approvalStands(pr record.PullRequest) bool {
 	d := pr.ReviewDecision
-	return d != nil && d.State == "approved" && classify.ApprovalStands(pr, d.Head)
+	return d != nil && d.State == "approved" && d.Entry > 0 && d.Review == 0 && !d.Person &&
+		classify.ApprovalStands(pr, d.Head)
 }
 
 // stepsLine is ` Steps: 1 <role>, 2 <role>, ….`: each step of a task by its place, words, the steps

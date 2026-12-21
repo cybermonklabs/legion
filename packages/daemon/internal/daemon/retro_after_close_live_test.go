@@ -1727,14 +1727,6 @@ func (r *retroLive) waitProcessedAny(eventID string) {
 
 // ---- the walk of an issue through its steps ------------------------------------------------------
 
-// walkTo plays key, an issue whose first phase started, through its steps up to the phase to: the
-// planner's plan, the implementer's push, the tester's pass, the reviewer's turn and its own
-// approval, and the architect's sign-off. Each role's process registers when the daemon launches
-// its claim and takes the task the daemon sends it. The reviewer ends its turn without completing
-// and approves the pull request with a review of its own: the review App's, whose Legion footer
-// names the session the reviewer's claim registered and the head (the workflow core's reviewOn). That
-// review ends the round with no completion, where a person's approval waits for one (workflow's
-// reviewRound).
 func (r *retroLive) walkTo(key string, to phase.Phase) {
 	r.t.Helper()
 	tree := r.treeOf(key)
