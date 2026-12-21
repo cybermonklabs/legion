@@ -2378,8 +2378,11 @@ private theorem roundsWritten_group : ∀ (fuel : Nat) (st : Stepping), (roundsW
     · exact roundWritten_group st
     · exact (roundsWritten_group fuel (roundWritten st)).trans (roundWritten_group st)
 
-private theorem finishAttested_group (st : Stepping) : (finishAttested st).group = st.group := by
+theorem finishAttested_group (st : Stepping) : (finishAttested st).group = st.group := by
   rw [finishAttested_eq, roundsWritten_group]
+
+/-- info: 'Workflow.SettleAttest.finishAttested_group' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms finishAttested_group
 
 private theorem waitAttestation_group (st : Stepping) (j : Nat) :
     (waitAttestation st j).group = st.group := by
@@ -2504,7 +2507,7 @@ theorem settleAt_no_take (st : Stepping) (j : Nat) (hg : st.group = none) :
   | nil => intro _ h; exact h
   | cons t ts ih => intro q h; exact ih _ (settleStep_no_take _ _ q h)
 
-private theorem settlePass_no_take (st : Stepping) (hg : st.group = none) : (settlePass st).group = none := by
+theorem settlePass_no_take (st : Stepping) (hg : st.group = none) : (settlePass st).group = none := by
   rw [settlePass_eq]
   split
   · exact hg
@@ -2512,6 +2515,9 @@ private theorem settlePass_no_take (st : Stepping) (hg : st.group = none) : (set
     intro t _ q hq
     rw [settleBody_yield]
     exact settleStep_no_take _ _ q hq
+
+/-- info: 'Workflow.SettleAttest.settlePass_no_take' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms settlePass_no_take
 
 /-- Full attestation settling preserves a serial stepping, including at a fixpoint. -/
 theorem settleAttestations_no_take (st : Stepping) (hg : st.group = none) :
