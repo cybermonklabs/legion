@@ -2,7 +2,9 @@ package mergebot_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -146,20 +148,35 @@ func TestMergeBotJustInTimeCheckResetsEachHeadItPostedAndDidNotMerge(t *testing.
 	})
 }
 
+// A stack merge call whose outcome GitHub leaves unknown, such as by its answer of a 5xx, leaves no
+// recorded request: the bot posts failure on each layer and stops the group. In each form GitHub's
+// text in the call's error takes, the landing's failure and the staging's discard store it with
+// each lone carriage return a line feed.
 func TestMergeBotJustInTimeCheckStopsWhenAStackOutcomeIsUnknown(t *testing.T) {
-	r, g := newLandingRig(t, 2, 3)
-	g.failStack = true
-	holdNewStagings(r)
-	r.step(t)
-	for _, head := range []string{"head-2", "head-3"} {
-		if c := g.check(head); c != "failure" {
-			t.Fatalf("after a stack merge of unknown outcome: layer %s merge-bot = %q calls=%v", head, c, g.calls)
-		}
-	}
-	r.step(t)
-	if landed(t, r) || landingFailure(t, r) == "" || !discarded(t, r) ||
-		!slices.Equal(g.merges(), []string{"merge #1 head-1", "merge-async #3 head-3"}) {
-		t.Fatalf("unknown stack outcome: merges=%v staging=%+v failure=%q", g.merges(), r.first(t), landingFailure(t, r))
+	for _, text := range gitHubTexts(http.StatusBadGateway) {
+		t.Run(text.name, func(t *testing.T) {
+			r, g := newLandingRig(t, 2, 3)
+			g.failStack = errors.New(text.text)
+			holdNewStagings(r)
+			r.step(t)
+			for _, head := range []string{"head-2", "head-3"} {
+				if c := g.check(head); c != "failure" {
+					t.Fatalf("after a stack merge of unknown outcome: layer %s merge-bot = %q calls=%v", head, c, g.calls)
+				}
+			}
+			r.step(t)
+			if landed(t, r) || landingFailure(t, r) == "" || !discarded(t, r) ||
+				!slices.Equal(g.merges(), []string{"merge #1 head-1", "merge-async #3 head-3"}) {
+				t.Fatalf("unknown stack outcome: merges=%v staging=%+v failure=%q", g.merges(), r.first(t), landingFailure(t, r))
+			}
+			failure := "the stack merge of #3 has no recorded request: " + text.stored
+			if got := landingFailure(t, r); got != failure {
+				t.Errorf("landing_failure = %q, want %q", got, failure)
+			}
+			if got := discardReason(t, r); got != failure {
+				t.Errorf("discard_reason = %q, want %q", got, failure)
+			}
+		})
 	}
 }
 
