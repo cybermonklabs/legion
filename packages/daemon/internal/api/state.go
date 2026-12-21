@@ -1174,6 +1174,11 @@ type Issue struct {
 	// off. The list stays, so the band of startWaitTokenContract, which rewrites it in the shape of the
 	// contracts between, finds the same list and writes its own line whichever of the two runs first.
 	startWaitsHidden bool
+	// lingerShown is set on the copy served a caller below treeClosesAfterRetrosContract, on a
+	// root that left the workflow (withLegacyLingerUntil): that reader's daemon served such a root
+	// `lingerUntil`, when its tree's linger ran out, and the records of its contract describe the
+	// key. No tree lingers since that entry, so MarshalJSON writes lingerRanOut, a moment long past.
+	lingerShown bool
 	// Tasks is the current plan's tasks in task ID order. An issue without plan rows omits it.
 	Tasks []TaskView `json:"tasks,omitempty"`
 	// PodReleaseRecords is the record of each pod of the issue that no path could read
@@ -1489,8 +1494,15 @@ func (p *PriorityView) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// MarshalJSON keeps `workers` an object on the wire for an issue that has no worker yet, and leaves
-// `startWaitsForPod` off the copy served a caller below startWaitsForPodContract (startWaitsHidden).
+// lingerRanOut is the `lingerUntil` withLegacyLingerUntil serves: a moment long past, so a reader
+// below treeClosesAfterRetrosContract reads the linger of every tree that left the workflow as run
+// out, which is what such a tree is since that entry: closed, or stopped and closed at the root's
+// leave.
+var lingerRanOut = time.Unix(0, 0).UTC()
+
+// MarshalJSON keeps `workers` an object on the wire for an issue that has no worker yet, leaves
+// `startWaitsForPod` off the copy served a caller below startWaitsForPodContract (startWaitsHidden),
+// and writes `lingerUntil` on the copy that carries its stand-in (lingerShown).
 func (i Issue) MarshalJSON() ([]byte, error) {
 	type wire Issue
 	out := wire(i)
@@ -1500,7 +1512,13 @@ func (i Issue) MarshalJSON() ([]byte, error) {
 	if i.startWaitsHidden {
 		out.StartWaitsForPod = nil
 	}
-	return json.Marshal(out)
+	if !i.lingerShown {
+		return json.Marshal(out)
+	}
+	return json.Marshal(struct {
+		wire
+		LingerUntil time.Time `json:"lingerUntil"`
+	}{out, lingerRanOut})
 }
 
 // ClaimView is one role claim as the record holds it: the session its agent registered as, where

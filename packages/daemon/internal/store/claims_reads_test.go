@@ -33,16 +33,17 @@ const claimsWithoutDeduplicationVersion = 20261212194018
 
 // beforeClaimsReadIndexes builds the schema before claims_reads, not the measurement's merge-base
 // schema: every embedded migration except claims_reads, the later shown-claims indexes
-// (shownClaimsVersion, whose claims_issue_lifecycle reads the retired column claims_reads adds) and
-// claims_without_deduplication, applied and recorded in version order, and a store on it. Those it
-// records include the migrations whose versions are above claims_reads', such as
-// 20261205154717_claim_starting_since, which adds the claims.starting_since that upsertClaim
+// (shownClaimsVersion, whose claims_issue_lifecycle reads the retired column claims_reads adds),
+// claims_without_deduplication and the linger removal (noLingerVersion, which drops the
+// issues.linger_until the shown-claims indexes read), applied and recorded in version order, and a
+// store on it. Those it records include the migrations whose versions are above claims_reads', such
+// as 20261205154717_claim_starting_since, which adds the claims.starting_since that upsertClaim
 // writes and internal/record's Postgres.HolderClaims reads. A migration's version is the time its
 // file was written, not the time it merged, so a database can record versions above one it has
 // not run, and Migrate applies each version a database has not recorded, wherever that version
 // stands in the order (Store.migrate): on such a database it applies claims_reads after them. A
 // database migrated only through the versions below claims_reads' would lack those migrations.
-// A test applies the three, and builds the online indexes, with migrateClaimsAtHead.
+// A test applies the four, and builds the online indexes, with migrateClaimsAtHead.
 func beforeClaimsReadIndexes(t *testing.T) (string, *Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -56,13 +57,14 @@ func beforeClaimsReadIndexes(t *testing.T) (string, *Store) {
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
-	for _, version := range []int{claimsReadsVersion, shownClaimsVersion, claimsWithoutDeduplicationVersion} {
+	withheld := []int{claimsReadsVersion, shownClaimsVersion, claimsWithoutDeduplicationVersion, noLingerVersion}
+	for _, version := range withheld {
 		if !slices.ContainsFunc(all, func(migration migrations.Migration) bool { return migration.Version == version }) {
 			t.Fatalf("no embedded migration has the version %d", version)
 		}
 	}
 	for _, migration := range all {
-		if migration.Version == claimsReadsVersion || migration.Version == shownClaimsVersion || migration.Version == claimsWithoutDeduplicationVersion {
+		if slices.Contains(withheld, migration.Version) {
 			continue
 		}
 		if _, err := st.apply(ctx, migration); err != nil {
@@ -74,7 +76,7 @@ func beforeClaimsReadIndexes(t *testing.T) (string, *Store) {
 
 // migrateClaimsAtHead builds the head's schema from beforeClaimsReadIndexes' schema or the merge
 // base's: it applies claims_reads and the shown-claims indexes where missing, then
-// claims_without_deduplication and the online indexes (Store.BuildClaimIndexes).
+// claims_without_deduplication, the linger removal and the online indexes (Store.BuildClaimIndexes).
 func migrateClaimsAtHead(t *testing.T, st *Store) {
 	t.Helper()
 	migrateThrough(t, st, shownClaimsVersion)
@@ -83,7 +85,7 @@ func migrateClaimsAtHead(t *testing.T, st *Store) {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
 	for _, migration := range all {
-		if migration.Version == claimsWithoutDeduplicationVersion {
+		if migration.Version == claimsWithoutDeduplicationVersion || migration.Version == noLingerVersion {
 			if _, err := st.apply(context.Background(), migration); err != nil {
 				t.Fatalf("apply %s: %v", migration.Name, err)
 			}

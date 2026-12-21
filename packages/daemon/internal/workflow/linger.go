@@ -138,7 +138,7 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 		return err
 	}
 	if claim.IsTreeRoot(issue.Key, issue.Tree) {
-		if issue.Phase == phase.Done {
+		if leftBefore(issue, status) {
 			// A root a park took out of the workflow leaves no second time, but a later done is its
 			// close, and owes its run's retro as any close does (retroAtClose): its claims stand as
 			// the park left them, and the retro's start resumes its agent.
@@ -393,6 +393,16 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 		return err
 	}
 	return e.openChecksIfMerged(ctx, tx, issue, merges, paths)
+}
+
+// leftBefore says whether root left the workflow at an earlier leave, so this one stops nothing
+// of its tree again: it stands at done, where a park or a close left it. The root's own close
+// stands at done too, since its merge (transition) and its close on its checks (closeOnChecks)
+// write it done, with the status done, before they call leave; that close is the one leave at
+// done that stops the tree. A later move of a closed root comes with another status, and a done
+// over a record that already holds done never reaches leave (dispatchIssue's status fence).
+func leftBefore(root record.Issue, status string) bool {
+	return root.Phase == phase.Done && (status != record.DoneStatus || root.Status != record.DoneStatus)
 }
 
 // leaveState is the state the task of w is in once its issue leaves the workflow at status: done

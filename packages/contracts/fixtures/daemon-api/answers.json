@@ -96,6 +96,7 @@
       "POST /legion/v1/gates/register",
       "POST /legion/v1/tasks/stop",
       "POST /legion/v1/phase/backward",
+      "POST /legion/v1/phase/retry",
       "POST /legion/v1/signoff",
       "POST /legion/v1/roots/close",
       "POST /legion/v1/children/rerun"

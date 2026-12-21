@@ -328,8 +328,9 @@ func TestAQueuedRootTheDerivationServesNoTaskRaisesNoArchitectEntry(t *testing.T
 	}
 }
 
-// A root parked at admitted while a child of its tree stood in planning, whose architect was given
-// its first task and never confirmed it, is a tree that ran at an earlier generation, though its
+// A root parked at admitted while a child of its tree stood in planning, which the park's leave
+// left at done, whose architect was given its first task and never confirmed it, is a tree that
+// ran at an earlier generation, though its
 // architect's claim served nothing: no run and no entry. A person hands it back, and the
 // re-admission's promotion gives its architect the earlier generation's shape — register the spec
 // again, decompose nothing anew — rather than the fresh tree's, which says nothing in the tree
@@ -341,7 +342,7 @@ func TestAReadmittedTreeWhoseMemberRunsGetsTheEarlierGenerationsShapeThoughItsAr
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, nil)
 	const root, child = "LEGION-841", "LEGION-842"
-	putIssue(t, pool, record.Issue{Key: root, Tree: root, Project: testProject, Title: "root", Phase: phase.Admitted,
+	putIssue(t, pool, record.Issue{Key: root, Tree: root, Project: testProject, Title: "root", Phase: phase.Done,
 		Generation: 1, Status: "backlog", Rank: "A", HandedOver: true,
 		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
 	token := putWorkerClaim(t, pool, root, root, claim.RoleArchitect, 1, supervise.StateSuspended, supervise.SuspendedByDaemon)

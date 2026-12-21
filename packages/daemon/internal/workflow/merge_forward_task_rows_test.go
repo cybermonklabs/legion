@@ -35,7 +35,8 @@ var (
 	taskRowsFirstRead = time.Date(2026, 10, 16, 11, 59, 0, 0, time.UTC)
 )
 
-// taskRowsIssue seeds a child under openTree's root, whose plan at generation 1 holds task c;
+// taskRowsIssue seeds a child under openTree's root, labelled as a root in the workflow is
+// (StoppedAncestor reads the label on the tree's root), whose plan at generation 1 holds task c;
 // task b, which needs c; and task a, which needs b, so a is the task that merges and b is not.
 // Each took its branch at its start, in that order: c the issue's own, b the b branch, a the a
 // branch; c and b are done, and a stands at its merge, so the issue stands in merging
@@ -45,6 +46,7 @@ func taskRowsIssue(t *testing.T, pool *pgxpool.Pool, a, b taskRow) {
 	t.Helper()
 	ctx := t.Context()
 	openTree(t, pool)
+	execSQL(t, pool, `update issues set handed_over = true where key = 'LEGION-208'`)
 	parent := "LEGION-208"
 	seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: parent,
 		Project: "LEGION", Title: "child", Parent: &parent, Phase: phase.Merging, Generation: 1, Status: "retro", Rank: "V", LastDispatchSeq: 1})

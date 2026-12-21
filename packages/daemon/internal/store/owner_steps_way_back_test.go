@@ -76,10 +76,13 @@ var (
 // release decodes a notice, a controller notice and a supervise row strictly (record's
 // DecodeOutboxPayload, DisallowUnknownFields), so it refuses a kind not on its list, a notice naming
 // the architect that stopped a task (stoppedBy, a field it does not hold) and an op not on its list,
-// and it is no permanent refusal of those kinds, so it fails such a row at every attempt.
+// and it is no permanent refusal of those kinds, so it fails such a row at every attempt. A notice
+// is read against that release's list rather than through this release's decode, which refuses a
+// kind it no longer writes, as the retro-held notice of a retro held for the issues beneath.
 func refusedBeforeOwnerSteps(t *testing.T, row record.OutboxRow) string {
 	t.Helper()
-	if row.Kind == record.OutboxKindControllerNotice {
+	switch row.Kind {
+	case record.OutboxKindControllerNotice:
 		// Use the historical kind list, not the current controller's class table.
 		var notice record.ControllerNotice
 		if err := json.Unmarshal(row.Payload, &notice); err != nil {
@@ -92,23 +95,25 @@ func refusedBeforeOwnerSteps(t *testing.T, row record.OutboxRow) string {
 			return `unknown field "stoppedBy"`
 		}
 		return ""
+	case record.OutboxKindNotice:
+		var notice record.Notice
+		if err := json.Unmarshal(row.Payload, &notice); err != nil {
+			t.Fatalf("decode notice %d: %v", row.ID, err)
+		}
+		if !slices.Contains(noticeKindsBeforeOwnerSteps, notice.Kind) {
+			return fmt.Sprintf("unknown notice kind %q", notice.Kind)
+		}
+		if notice.StoppedBy != "" {
+			return `unknown field "stoppedBy"`
+		}
+		return ""
 	}
 	payload, err := record.DecodeOutboxPayload(row)
 	if err != nil {
 		t.Fatalf("this release's decode of row %d: %v", row.ID, err)
 	}
-	switch value := payload.(type) {
-	case record.Notice:
-		if !slices.Contains(noticeKindsBeforeOwnerSteps, value.Kind) {
-			return fmt.Sprintf("unknown notice kind %q", value.Kind)
-		}
-		if value.StoppedBy != "" {
-			return `unknown field "stoppedBy"`
-		}
-	case record.SuperviseRequest:
-		if !slices.Contains(superviseOpsBeforeOwnerSteps, value.Op) {
-			return fmt.Sprintf("unknown supervise operation %q", value.Op)
-		}
+	if value, ok := payload.(record.SuperviseRequest); ok && !slices.Contains(superviseOpsBeforeOwnerSteps, value.Op) {
+		return fmt.Sprintf("unknown supervise operation %q", value.Op)
 	}
 	return ""
 }
