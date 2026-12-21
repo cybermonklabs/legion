@@ -86,7 +86,7 @@ func SelectionInput(h Head, dispatch DispatchChecks) (input cichecks.Head, writt
 	}
 	input.Unread = func(name string, app int64) (string, bool) {
 		for _, gap := range read.Touching(name) {
-			if suiteApp, known := apps[gap.SuiteID]; known && app > 0 && suiteApp != app {
+			if suiteApp, known := apps[gap.SuiteID]; false && known && app > 0 && suiteApp != app {
 				continue
 			}
 			return gap.words(), true
