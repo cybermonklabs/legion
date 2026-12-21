@@ -1373,7 +1373,6 @@ MODULES = {
     ],
     "Cores.Workflow.ProgressHeldChain": [
         "Cores.Workflow.ProgressClose",
-        "Cores.Workflow.ProgressStalls",
     ],
     "Cores.Workflow.ProgressHolds": [
         "Cores.Workflow.ProgressStated",
