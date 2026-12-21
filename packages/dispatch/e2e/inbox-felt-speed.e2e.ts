@@ -174,7 +174,8 @@ test("interleaved Inbox screens and thread opens", async ({ browser }, testInfo)
     for (let sample = 0; sample < config.opens; sample++) {
       for (const arm of orderedArms(config.origins, sample)) {
         const origin = config.origins[arm];
-        const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+        const width = measure === "cold-mention" || measure === "cold-agent" ? 1024 : 1280;
+        const context = await browser.newContext({ viewport: { width, height: 900 } });
         try {
           const page = await startPage(context, origin, measure !== "warm-comment");
           const kind = measure === "approval-j" ? "approval" : measure === "cold-agent" ? "agent" : "comment";
@@ -184,7 +185,8 @@ test("interleaved Inbox screens and thread opens", async ({ browser }, testInfo)
           const rows = byKind(page, kind);
           let opened: TimedOpen;
           if (measure === "warm-comment") {
-            const row = rows.nth(1);
+            const id = await rowId(rows.nth(1));
+            const row = page.locator(`${rowSelector}[data-inbox-row="${id}"]`);
             await openRow(page, row, "click");
             await openRow(page, rows.nth(2), "click");
             opened = await openRow(page, row, "click");
@@ -199,7 +201,7 @@ test("interleaved Inbox screens and thread opens", async ({ browser }, testInfo)
             const id = replyRowId(config.mention.id);
             opened = await openRow(page, page.locator(`${rowSelector}[data-inbox-row="${id}"]`), "click");
           } else {
-            opened = await openRow(page, rows.nth(1), "click");
+            opened = await openRow(page, rows.first(), "click");
           }
           record(file, { ...opened, arm, measure, sample });
         } finally {

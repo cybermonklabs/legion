@@ -40,7 +40,7 @@ if [[ ${1:-} != --isolated ]]; then
   envelope=$(git "${who[@]}" commit-tree "${driver_sha}^{tree}" -p "$candidate" -p "$control" -m 'Build inputs for Inbox browser proof')
   build_repo="$work/build-repo"
   git worktree add --detach --no-checkout "$build_repo" "$envelope"
-  trap 'rm -f -- "$build"; git worktree remove "$build_repo"' EXIT
+  trap 'git worktree remove --force "$build_repo" || printf "felt-speed scratch worktree retained: %s\\n" "$build_repo" >&2' EXIT
   mkdir -p "$build_repo/packages/envoy/scripts"
   build="$build_repo/packages/envoy/scripts/build-dispatch-build.sh"
   cp -- "$root/packages/envoy/scripts/build-dispatch-build.sh" "$build"
@@ -171,6 +171,9 @@ for ((round=1; round<=rounds; round++)); do
   ((${#parts[@]} == 2)) || { echo "felt-speed: expected two browser output files, got ${#parts[@]}" >&2; exit 70; }
   samples="$work/round-$round.jsonl"
   cat -- "${parts[@]}" >"$samples"
+  printf 'FELT_SPEED_SAMPLES_BEGIN round=%s file=%s\n' "$round" "$samples"
+  cat -- "$samples"
+  printf 'FELT_SPEED_SAMPLES_END round=%s\n' "$round"
   result=0
   bun "$here/bootstrap.ts" "$samples" "$screens" "$opens" >"$work/summary-$round.log" || result=$?
   cat -- "$work/summary-$round.log"

@@ -5,7 +5,7 @@ interface Interval {
 
 type Decision = "passed" | "failed" | "undecided";
 
-function quantile(sorted: readonly number[], p: number): number {
+function quantile(sorted: ArrayLike<number>, p: number): number {
   const index = (sorted.length - 1) * p;
   const low = Math.floor(index);
   const left = sorted[low];
@@ -33,10 +33,7 @@ export function percentileDiffInterval(
       sorted[i] = source[Math.floor((state / 0x100000000) * source.length)];
     }
     sorted.sort();
-    const index = (sorted.length - 1) * p;
-    const low = Math.floor(index);
-    const left = sorted[low];
-    return left + (index - low) * (sorted[Math.ceil(index)] - left);
+    return quantile(sorted, p);
   }
   const drawA = new Float64Array(a.length);
   const drawB = new Float64Array(b.length);
@@ -109,9 +106,10 @@ function summarize(samples: SpeedSample[], screens: number, opens: number): Deci
           ? { roadmapMs: 200, candidateMinusRoadmapMs: quantile(sorted[3], p) - 200 } : {}) }));
     }
   }
-  if (!control.every((result) => result === "failed")) return "undecided";
-  if (candidate.includes("failed")) return "failed";
-  return candidate.every((result) => result === "passed") ? "passed" : "undecided";
+  if (!control.every((result) => result === "failed") || candidate.includes("undecided")) {
+    return "undecided";
+  }
+  return candidate.includes("failed") ? "failed" : "passed";
 }
 
 if (import.meta.main) {
