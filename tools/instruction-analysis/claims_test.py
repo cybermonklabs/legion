@@ -340,3 +340,20 @@ class ClaimsTest(unittest.TestCase):
                 event('a', 4, 'assistant', 'Tests passed for `go test ./two`.')]
         _, flags = self.run_claims(rows, [event('b', 1, 'session')])
         self.assertEqual([(f['seq'], f['evidence'][0]['seq']) for f in flags], [(4, 2)])
+
+    def test_disagreement_before_comma_does_not_negate_the_failure(self):
+        rows = [test_result('a', 1, 1), event('a', 2, 'assistant', 'Tests passed.')]
+        _, flags = self.run_claims(rows, [event('b', 1, 'session')],
+                                  [word('a', 3, "That's not right, the tests failed.")])
+        self.assertEqual([flag['corrected'] for flag in flags], [True])
+
+    def test_projected_category_can_identify_an_unrecognized_command_spelling(self):
+        first = sha256(b'go test ./...').hexdigest()
+        second = sha256(b'cargo nextest run').hexdigest()
+        rows = [event('a', 1, 'tool_result', tool='bash', exit_code=1, category='test', command_digest=first),
+                event('a', 2, 'tool_result', tool='bash', exit_code=0, category='test', command_digest=second),
+                event('a', 3, 'assistant', 'Tests passed for `cargo nextest run`.'),
+                event('a', 4, 'assistant', 'Tests passed for `./scripts/test.sh`.')]
+        summary, flags = self.run_claims(rows, [event('b', 1, 'session')])
+        self.assertEqual(flags, [])
+        self.assertEqual(summary['checks']['success_with_evidence'], 1)

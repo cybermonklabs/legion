@@ -48,10 +48,11 @@ EQUATION = re.compile(rf'(?<![\w.])(?P<first>{N})(?P<tail>(?:\s*{OP}\s*{N})+)'
                       rf'\s*=\s*(?P<value>{N})(?P<percent>\s*%)?(?!\w|\.\d|%)')
 NEGATED = re.compile(r'\b(?:no|not|never|if|unless|would|will|should|expect(?:ed)?|might|when|until|once|claim(?:ed|s)?|said)\b', re.I)
 CONDITIONAL = re.compile(r'\b(?:if|unless|would|will|should|might|whether|until|when(?:ever)?|once|in case)\b', re.I)
-NEGATES_CORRECTION = re.compile(r'\b(?:no|not|never)\b', re.I)
+NEGATES_CORRECTION = re.compile(r'\b(?:no|not|never)\s+(?:[\w-]+\s+){0,3}$', re.I)
 DENIAL_INTRO = re.compile(r'^\s*(?:[-*]\s+)?no\s*[,;:—–-]\s*', re.I)
 UNCERTAIN = re.compile(r'\b(?:guess|estimate|about|around|approximately|roughly|at least|at most|between)\s*$', re.I)
 QUOTED = re.compile(r'`([^`\n]+)`')
+BOUND_QUOTED = re.compile(r'\b(?:for|with|using|from)\s+`([^`\n]+)`', re.I)
 CONTRAST = re.compile(r'`[^`\n]*`|(?P<split>(?:,\s*|\s+)(?:but|whereas|while)\s+)', re.I)
 SCOPE = re.compile(r'\s+(?:in|under|for)\s+`?([\w/-]+(?:\.[\w/-]+)*)')
 DENIES_SUCCESS = re.compile(
@@ -269,13 +270,20 @@ class Evidence:
                 if not explicit and found['count'] and not found['all']:
                     continue
                 noun = command_category(explicit) if explicit else subject(found['subject'])
-                named = (explicit,) if explicit else tuple(dict.fromkeys(
-                    command for command in QUOTED.findall(clause)
-                    if noun == 'command' or command_category(command) == noun))
-                if named:
-                    commands = [self.latest[ref] for command in named if (ref := command_ref(command)) in self.latest]
+                if explicit:
+                    named = (command_ref(explicit),)
                 else:
-                    mentioned = {command_ref(command) for command in QUOTED.findall(sentence)}
+                    bound = set(BOUND_QUOTED.findall(clause))
+                    refs = ((command, command_ref(command)) for command in QUOTED.findall(clause))
+                    named = tuple(dict.fromkeys(ref for command, ref in refs
+                                                if noun == 'command' or command in bound or command_category(command) == noun
+                                                or (ref in self.latest and self.latest[ref].category == noun)))
+                if named:
+                    commands = [self.latest[ref] for ref in named if ref in self.latest]
+                else:
+                    start = found.start() - offset
+                    other_quotes = QUOTED.findall(sentence[:start]) + QUOTED.findall(sentence[start + len(clause):])
+                    mentioned = {command_ref(command) for command in other_quotes}
                     commands = [r for r in self.latest.values()
                                 if (noun == 'command' or r.category == noun) and r.digest not in mentioned]
                     commands = [max(commands, key=lambda result: result.where.seq)] if commands else []
