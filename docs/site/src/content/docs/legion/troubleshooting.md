@@ -1774,6 +1774,8 @@ A claim's agent works in the copy of the last phase task whose prompt it took, a
 Its jobs stay in the copy where a turn started them, so the daemon counts the claim's background work in every copy whose phase task the agent took since its process started.
 Where the daemon does not know that copy, as for a claim that has taken no phase task since its process started, the claim's turns and background work hold every working copy of the issue.
 So the tasks of one plan, each in its own copy, run at the same time, and an issue of one task waits as before.
+If a turn starts before the daemon receives the phase prompt's acknowledgement, the daemon may not yet know its working copy.
+When the acknowledgement identifies the copy, the daemon checks waiting tasks again. The turn still holds adoption of that copy, but not adoption of other copies.
 
 When a turn or send hold reaches `worker_background_hours`, the daemon queues one `worker-background-stalled` notice for the issue's architect naming the current holder.
 The daemon counts that turn wait in memory from the delivery's first turn hold across repeated turns and changing holders.
