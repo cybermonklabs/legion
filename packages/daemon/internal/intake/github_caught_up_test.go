@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The daemon's start read waits for the GitHub consumer to apply every message the notification
@@ -32,7 +33,7 @@ import (
 // for, so the consumer is behind.
 func TestTheGitHubConsumerIsCaughtUpOnceItAcknowledgedWhatTheStreamHeld(t *testing.T) {
 	t.Parallel()
-	ctx := requestContext(t)
+	ctx := testwait.Context(t)
 	pool := testpg.ClonePool(t, "legion_intake_nul_test")
 	js := testnats.JetStream(t)
 	stream := testnats.CreateStream(t, js, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}})
