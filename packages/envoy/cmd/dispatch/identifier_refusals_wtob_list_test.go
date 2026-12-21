@@ -177,11 +177,12 @@ var identifierWToBList = []identifierWToBEntry{
 // recipients come from, the documents with the rows their approval state is derived from
 // (api/reviews.go applyApprovals: the newest review, the open approval asks, the newest version and
 // any retirement) and their deletions, the Inbox's threads, the messages a reply's thread root is
-// found through, the asks and projects an ask's asked-of person is read from, and a document's
-// question-map revisions, the rows a revision bump's fold keeps beside those it deletes. Only these
-// tables' rows outlive a comparison's delta (identifierRequestEffectDelta.AfterRows): an R4
-// window's snapshot reads every table of the schema, and keeping it whole for every answer would
-// multiply a shard's memory.
+// found through, the asks and projects an ask's asked-of person is read from, a document's
+// question-map revisions, the rows a revision bump's fold keeps beside those it deletes, and a
+// project's delivery-rank setting and revision, which WB-34 and WB-17 bind a project's rank_order
+// and rank_revision to. Only these tables' rows outlive a comparison's delta
+// (identifierRequestEffectDelta.AfterRows): an R4 window's snapshot reads every table of the
+// schema, and keeping it whole for every answer would multiply a shard's memory.
 var identifierWToBAfterTables = []string{
 	"artifact_deletions",
 	"artifact_retirements",
@@ -193,7 +194,9 @@ var identifierWToBAfterTables = []string{
 	"comment_deliveries",
 	"comment_mentions",
 	"comments",
+	"delivery_rank_project_revisions",
 	"messages",
+	"project_rank_orders",
 	"projects",
 	"question_document_revisions",
 	"user_threads",
