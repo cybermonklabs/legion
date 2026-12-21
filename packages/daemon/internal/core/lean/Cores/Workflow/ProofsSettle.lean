@@ -928,6 +928,23 @@ theorem rejoin_frame (st : Stepping) (j : Nat) :
         (j < st.s.tasks.length → ((rejoinAttester st j).s.tasks.getD j default).wait = WaitJoin) ∧
         ∃ l, (rejoinAttester st j).effects = st.effects ++ l ∧
           ∃ f ∈ l, f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id)) := by
+  have fromJoin (out : Stepping) (hv : aTaskVerifies st.s.tasks = false)
+      (leaf : Frame j st out ∧ (out = st ∨ implements (st.s.tasks.getD j default) = false ∧
+        ∃ l, out.effects = st.effects ++ l ∧
+          ∃ f ∈ l, f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id))
+      (hw : j < st.s.tasks.length → (out.s.tasks.getD j default).wait = WaitJoin) :
+      Frame j st out ∧
+      (out = st ∨
+        (aTaskVerifies st.s.tasks = true ∧ holdable (st.s.tasks.getD j default) = true ∧
+          (st.s.tasks.getD j default).wait ≠ WaitVerifying ∧ out = waitVerifying st j ∧
+          out.s.tasks.getD j default = { st.s.tasks.getD j default with wait := WaitVerifying }) ∨
+        (implements (st.s.tasks.getD j default) = false ∧ aTaskVerifies st.s.tasks = false ∧
+          (j < st.s.tasks.length → (out.s.tasks.getD j default).wait = WaitJoin) ∧
+          ∃ l, out.effects = st.effects ++ l ∧
+            ∃ f ∈ l, f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id)) := by
+    obtain ⟨frame, he | ⟨hi, hjoin⟩⟩ := leaf
+    · exact ⟨frame, Or.inl he⟩
+    · exact ⟨frame, Or.inr (Or.inr ⟨hi, hv, hw, hjoin⟩)⟩
   unfold rejoinAttester
   dsimp only [Id.run, pure, bind]
   split
@@ -953,14 +970,12 @@ theorem rejoin_frame (st : Stepping) (j : Nat) :
       revert hc
       cases implements (st.s.tasks.getD j default) <;> simp
     have hf : aTaskVerifies st.s.tasks = false := Bool.eq_false_iff.mpr hv
-    refine ⟨(rejoin_leaf st j _ _ _ _ _ _ rfl rfl rfl hi).1,
-      Or.imp id ?_ (rejoin_leaf st j _ _ _ _ _ _ rfl rfl rfl hi).2⟩
-    rintro ⟨-, hjoin⟩
-    refine Or.inr ⟨hi, hf, ?_, hjoin⟩
-    intro hj
-    rw [(same_emit _ _).1, (same_clearRejoinedRound _ _ _ _).1]
-    dsimp only
-    simp only [putTask, mootOwed_tasks, getD_set_self hj]
+    refine fromJoin _ hf ?_ ?_
+    · refine rejoin_leaf st j _ _ _ _ _ _ ?_ ?_ ?_ hi <;> rfl
+    · intro hj
+      rw [(same_emit _ _).1, (same_clearRejoinedRound _ _ _ _).1]
+      dsimp only
+      simp only [putTask, mootOwed_tasks, getD_set_self hj]
 
 /-- A frame preserves the verifier unless it replaces that task. The finish can only replace passed tasks. -/
 theorem verifies_frame {x y : Stepping} {n : Nat} (hF : Frame n x y) (hv : aTaskVerifies x.s.tasks = true)
@@ -1246,16 +1261,16 @@ private theorem MovedR.step {a b : Stepping} {m l : List Effect} {j n : Nat}
     · rwa [he] at hp
     · rw [he] at hp
       rcases hp with hw | hi
-      · exact absurd hw (by decide)
+      · exact absurd hw (by decide : ("" : String) ≠ WaitAttestation)
       · exact Or.inr hi
     · exact hpre
     · rcases hpre with hsame | ⟨hpre, -⟩
       · rw [he, hsame] at hp
         rcases hp with hw | hi
-        · exact absurd hw (by decide)
+        · exact absurd hw (by decide : WaitVerifying ≠ WaitAttestation)
         · exact Or.inr hi
       · exact hpre
-  rcases h2 with he | ⟨hp, he⟩ | ⟨hpre, hw | ⟨f, hf, hkind⟩⟩ | ⟨hh, hnw, hv, he⟩
+  rcases h2 with he | ⟨hp, he⟩ | ⟨hpre, hw | ⟨f, hf, hkind⟩⟩ | ⟨hh, hv, hnw, he⟩
   · rcases h1 with h | ⟨hp, h⟩ | ⟨hpre, hw | ⟨f, hf, hkind⟩⟩ | h
     · exact Or.inl (he.trans h)
     · exact Or.inr (Or.inl ⟨hp, he.trans h⟩)
@@ -1388,15 +1403,15 @@ def soloCase : Stepping :=
 
 /-- A rejected attester whose rejoin is held only when the other task verifies. -/
 private def rejoinHoldCase (other : TaskState) : Stepping :=
-  { dupCase with s.tasks :=
-      [{ dupTask with line := [{ (default : LineStep) with phase := Reviewing, role := Reviewer, attests := true }],
-          wait := WaitAttestation },
-       { (default : Task) with id := "other", state := other }],
-    s.rows := [{ (default : Row) with task := "x", place := 1, role := Reviewer, completed := 1, verdict := VerdictFail }] }
+  let review : LineStep := { (default : LineStep) with phase := Reviewing, role := Reviewer, attests := true }
+  let attester := { dupTask with line := [review], wait := WaitAttestation }
+  let otherTask : Task := { (default : Task) with id := "other", state := other }
+  let row : Row := { (default : Row) with task := "x", place := 1, role := Reviewer, completed := 1, verdict := VerdictFail }
+  { dupCase with s.tasks := [attester, otherTask], s.rows := [row] }
 
 /-- The repeating settle witnesses the exact hold on the first pass. -/
 example : RepeatedHold (rejoinHoldCase TaskVerifying) (settleAttestations (rejoinHoldCase TaskVerifying)).s.tasks 0 := by
-  refine ⟨2, by decide +kernel, 0, by decide, ?_⟩
+  refine ⟨2, by decide +kernel, 0, by decide, Or.inl rfl, ?_⟩
   decide +kernel
 
 /-- With no verifier the same rejoin emits a join and waits for it, rather than writing a verifying wait. -/
