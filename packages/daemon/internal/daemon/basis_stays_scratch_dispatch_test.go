@@ -376,10 +376,10 @@ func (r *personHandoverRig) ancestor(title string, fields map[string]any, ids ..
 	return issue, r.editDocument(issue.PrimaryArtifactID, insertAtEnd(requirementBlocks(ids...)))
 }
 
-// plainCall is a register_gate body of root's spec step at version with no basis: today's
-// registration, which waits for a person's approval of the root's own document.
+// plainCall is a register_gate body of root's spec step at version that names no basis: a
+// registration that waits for a person's approval of the root's own document.
 func plainCall(grant string, root scratchIssue, version int) map[string]any {
-	return with(with(with(basisCall(grant, root, version, "", 0, ""), "basisArtifactId", nil), "basisVersion", nil), "reason", nil)
+	return map[string]any{"grantId": grant, "issue": root.Key, "artifactId": root.PrimaryArtifactID, "version": version, "step": string(record.DesignStepSpec)}
 }
 
 // reopenedOnBasis is openedOnBasis for a run whose root a person's approval of its own document

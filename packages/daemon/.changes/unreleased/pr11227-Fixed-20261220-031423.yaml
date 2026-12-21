@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+    The workflow core's attestation settle reaches a fixpoint in at most one pass more than the plan has
+    tasks, and returns early when a pass emits no effect and makes no task done. One pass could end with
+    a task that its own moves made finishable, rejoinable or releasable still in place, and on a quiet
+    issue no later fact settled it, so the task had no next move. Such a task is now settled in the same
+    settle, which can add the ancestry read of a task the settle moved to passed in the same step. An
+    answered ancestry read now also stores the inputs it compared beside their digest
+    (`read:<task>.compared`), so the read stands for inputs that an earlier pass of the same settle made
+    current; a digest-only read stands for the inputs its answer found where their digest is the read's.
+    The digest is unchanged, so a daemon that reads only the digest reads the same record as before.
+time: 2026-12-20T03:14:23Z
+custom:
+    Issue: pr11227

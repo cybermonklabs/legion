@@ -47,16 +47,9 @@ open Workflow.C5Frames (eq_of_ids_nodup)
 
 /-! ## The stalls #10082's copy leaves
 
-Each predicate below is a configuration of the close's result (of the settle's stepping, for `SettleUnfixed`) where
-#10082's copy leaves an open task with no next move. Each but the gap's names a SHARED row: main has the same stall,
-and its fix lands after the cutover as its own pull request. -/
-
-/-- **SHARED stall (row "Settle fixpoint").** The settle of the attestations leaves a stepping `Z` whose tasks one
-more pass of it would change: a finish, a rejoin or a move it owes. #10082's `settleAttestations` (`Step.lean`) is one
-pass: it finishes (`finishAttested`), then reads each task once against the tasks the finish left, so a task the
-pass's own moves made finishable, rejoinable or movable stays as it is until the next fact settles. After-cutover PR:
-the settle fixpoint (`infra-6532/settle-fixpoint`: the pass again until it changes nothing). -/
-def SettleUnfixed (Z : Stepping) : Prop := (settleAttestations Z).s.tasks ≠ Z.s.tasks
+Each predicate below is a configuration of the close's result where the copy leaves an open task with no next
+move. Each but the gap's names a SHARED row: main has the same stall, and its fix lands after the cutover as its own
+pull request. -/
 
 /-- **SHARED stall (`classification-2026-12-18` row "Merger report with no pull request", added 2026-12-19: SHARED,
 after the cutover).** The task stands idle at its merge, the
