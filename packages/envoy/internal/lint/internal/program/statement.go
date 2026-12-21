@@ -50,9 +50,10 @@ type StatementPin struct {
 }
 
 // RowStatements is each statement of the body's QueryRows on a DatabaseReceivers type or a
-// pgx.BatchResults (rowRead) that a stop can pin, each once, in the body's order, but its function
-// literals': whether the body's own Scan reads the row or a function it hands the row to does,
-// the stop pins the statement in the function that runs it.
+// pgx.BatchResults (rowRead), and of its guarded reads (guardedStatement), that a stop can pin,
+// each once, in the body's order, but its function literals': whether the body's own Scan reads the
+// row or a function it hands the row to does, the stop pins the statement in the function that
+// runs it.
 func (s *Sink) RowStatements() []StatementPin {
 	var pins []StatementPin
 	ast.Inspect(s.body, func(visited ast.Node) bool {
@@ -60,7 +61,7 @@ func (s *Sink) RowStatements() []StatementPin {
 		case *ast.FuncLit:
 			return false
 		case *ast.CallExpr:
-			if !s.rowRead(x) {
+			if !s.rowRead(x) && !s.guardedStatement(x) {
 				return true
 			}
 			if one, pin := s.rowStatement(x); !one && pin.Hash != "" && !slices.ContainsFunc(pins, func(each StatementPin) bool { return each.Hash == pin.Hash }) {

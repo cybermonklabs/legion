@@ -1574,7 +1574,7 @@ func (s *server) readAskForTransition(ctx context.Context, q queryer, id string)
 	var block, approval askDocument
 	var scope *string
 	ask, err := scanAskRow(q.QueryRow(ctx, askForTransitionSelect+askForTransitionFrom, id),
-		append(askDocumentTargets(&block, &approval), &scope)...)
+		append(append(block.targets(), approval.targets()...), &scope)...)
 	if err != nil {
 		return model.Ask{}, nil, "", err
 	}
@@ -1586,7 +1586,7 @@ func (s *server) readAskForTransition(ctx context.Context, q queryer, id string)
 
 // askForTransitionSelect and askForTransitionFrom are readAskForTransition's statement either side
 // of where a caller adds a column of its own: the ask's row, the two documents a write of it could
-// write (its block's and its approval request's, each with its deleted mark, askDocumentTargets)
+// write (its block's and its approval request's, each with its deleted mark, askDocument.targets)
 // and its scope, $1 the ask's id.
 var (
 	askForTransitionSelect = `
@@ -1601,12 +1601,6 @@ var (
 		where a.id = $1
 	`
 )
-
-// askDocumentTargets are the scan destinations of askForTransitionSelect's two documents, block's
-// columns and then approval's.
-func askDocumentTargets(block, approval *askDocument) []any {
-	return append(block.targets(), approval.targets()...)
-}
 
 // documentOfAsk is the document a write of ask would write, of the two read beside it: its block's
 // document for a block ask, its approval request's document for one, and nil for an ask on no

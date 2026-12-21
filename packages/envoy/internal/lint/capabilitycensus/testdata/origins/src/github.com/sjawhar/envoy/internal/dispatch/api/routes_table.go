@@ -103,6 +103,26 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{Method: http.MethodPost, Pattern: "/origins/mixed-field", Handler: s.handleMixedField, Versions: onlyV2}
 })
 
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/origins/literal-local", Handler: s.handleLiteralLocal, Versions: onlyV2}
+})
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/origins/folded", Handler: s.handleFolded, Versions: onlyV2}
+})
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/origins/transacted", Handler: s.handleTransacted, Versions: onlyV2}
+})
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/origins/gated", Handler: s.handleGated, Versions: onlyV2}
+})
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/origins/hooked", Handler: s.handleHooked, Versions: onlyV2}
+})
+
 type goingToolRoute struct {
 	Method, Pattern string
 }
@@ -126,4 +146,9 @@ var goingToolRoutesV2 = map[string][]goingToolRoute{
 	"dispatch_origins_held_field":      {{Method: http.MethodPost, Pattern: "/api/v2/origins/held-field"}},
 	"dispatch_origins_free_field":      {{Method: http.MethodPost, Pattern: "/api/v2/origins/free-field"}},
 	"dispatch_origins_mixed_field":     {{Method: http.MethodPost, Pattern: "/api/v2/origins/mixed-field"}},
+	"dispatch_origins_literal_local":   {{Method: http.MethodPost, Pattern: "/api/v2/origins/literal-local"}},
+	"dispatch_origins_folded":          {{Method: http.MethodPost, Pattern: "/api/v2/origins/folded"}},
+	"dispatch_origins_transacted":      {{Method: http.MethodPost, Pattern: "/api/v2/origins/transacted"}},
+	"dispatch_origins_gated":           {{Method: http.MethodPost, Pattern: "/api/v2/origins/gated"}},
+	"dispatch_origins_hooked":          {{Method: http.MethodPost, Pattern: "/api/v2/origins/hooked"}},
 }

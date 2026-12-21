@@ -172,6 +172,14 @@ var _ = declareRow(func(s *server) routeRow {
 })
 
 var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/forwards/wrapped-row", Handler: s.handleWrappedRow, Versions: onlyV2}
+})
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/forwards/wrapped-noted", Handler: s.handleWrappedNoted, Versions: onlyV2}
+})
+
+var _ = declareRow(func(s *server) routeRow {
 	return routeRow{Method: http.MethodPost, Pattern: "/forwards/method-row", Handler: s.handleMethodRow, Versions: onlyV2}
 })
 
@@ -263,6 +271,8 @@ var goingToolRoutesV2 = map[string][]goingToolRoute{
 	"dispatch_forwards_handed_title":     {{Method: http.MethodPost, Pattern: "/api/v2/forwards/handed-title"}},
 	"dispatch_forwards_spread_row":       {{Method: http.MethodPost, Pattern: "/api/v2/forwards/spread-row"}},
 	"dispatch_forwards_spread_noted":     {{Method: http.MethodPost, Pattern: "/api/v2/forwards/spread-noted"}},
+	"dispatch_forwards_wrapped_row":      {{Method: http.MethodPost, Pattern: "/api/v2/forwards/wrapped-row"}},
+	"dispatch_forwards_wrapped_noted":    {{Method: http.MethodPost, Pattern: "/api/v2/forwards/wrapped-noted"}},
 	"dispatch_forwards_method_row":       {{Method: http.MethodPost, Pattern: "/api/v2/forwards/method-row"}},
 	"dispatch_forwards_two_paths":        {{Method: http.MethodPost, Pattern: "/api/v2/forwards/two-paths"}},
 	"dispatch_forwards_two_paths_pinned": {{Method: http.MethodPost, Pattern: "/api/v2/forwards/two-paths-pinned"}},

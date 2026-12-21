@@ -15,6 +15,7 @@ var _ = capabilityMatrixStates{
 	"api.lockedRow":       {noFixture: "a rule of the mappings module"},
 	"api.retiredRow":      {noFixture: "a rule of the mappings module"},
 	"api.aliasedRow":      {noFixture: "a rule of the mappings module"},
+	"api.guardedRow":      {noFixture: "a rule of the mappings module"},
 	"api.rowLease.refuse": {noFixture: "a rule of the mappings module"},
 	"store.Lookup":        {noFixture: "a rule of the mappings module"},
 	"store.Missing":       {noFixture: "a rule of the mappings module"},

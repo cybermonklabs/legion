@@ -139,6 +139,8 @@ func init() {
 	declareCapabilityJudge("POST /api/v2/forwards/handed-title", (*server).judgeHandedTitle)
 	declareCapabilityJudge("POST /api/v2/forwards/spread-row", (*server).judgeSpreadRow)
 	declareCapabilityJudge("POST /api/v2/forwards/spread-noted", (*server).judgeSpreadNoted)
+	declareCapabilityJudge("POST /api/v2/forwards/wrapped-row", (*server).judgeWrappedRow)
+	declareCapabilityJudge("POST /api/v2/forwards/wrapped-noted", (*server).judgeWrappedNoted)
 	declareCapabilityJudge("POST /api/v2/forwards/method-row", (*server).judgeMethodRow)
 	declareCapabilityJudge("POST /api/v2/forwards/two-paths", (*server).judgeTwoPaths)
 	declareCapabilityJudge("POST /api/v2/forwards/two-paths-pinned", (*server).judgeTwoPathsPinned)

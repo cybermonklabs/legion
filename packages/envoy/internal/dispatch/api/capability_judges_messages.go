@@ -61,8 +61,10 @@ func (s *server) judgeAgentMessage(ctx context.Context, q queryer, caller ruleCa
 // issueKey or none, in its order, reading on q with no lock what the write reads under the issue's
 // owner lock: the body where the check sends it (messageBody) and the routing
 // (validateMessageRouting), the message a reply names (loadMessageReplyParent), its delete and its
-// block, then the index the body is planned into, and last the send of a targeted message
-// (messageSendAtCall). The message's node refuses nothing a step can meet.
+// block, then the index the body is planned into, the issue the write locks and reads (lockIssue,
+// which the handler's requireIssueV2 found; issueHeld here, as readStepTargets reads it), and last
+// the send of a targeted message (messageSendAtCall). The message's node refuses nothing a step can
+// meet.
 func (s *server) judgeMessageCreate(ctx context.Context, q queryer, actor model.Actor, issueKey *string, input createMessageInput, bodySent bool) (*ruleAtCall, error) {
 	if bodySent {
 		body, err := messageBody(input.Body, apicode.InvalidMessage)
@@ -93,6 +95,15 @@ func (s *server) judgeMessageCreate(ctx context.Context, q queryer, actor model.
 			}
 		} else if err := messageIndexRefusal(input.Body, s.deps.Origins); err != nil {
 			return nil, err
+		}
+	}
+	if issueKey != nil {
+		held, err := issueHeld(ctx, q, *issueKey)
+		if err != nil {
+			return nil, err
+		}
+		if !held {
+			return nil, errStepTargetUnreadable
 		}
 	}
 	return messageSendAtCall(ctx, q, actor, input)
