@@ -367,6 +367,20 @@ func (l *incarnationReads) ExecutorIncarnations(ctx context.Context, ids []strin
 	return got, err
 }
 
+type observedRunReply struct {
+	executor.Commander
+	reply chan<- error
+}
+
+func (o observedRunReply) Run(ctx context.Context, run executor.Run) error {
+	err := o.Commander.Run(ctx, run)
+	select {
+	case o.reply <- err:
+	default:
+	}
+	return err
+}
+
 func startCallAcrossRenewals(t *testing.T, r *rig, reg sessionlog.Executor, endpoints func(*Config)) (*Driver, uuid.UUID, event.Event, *incarnationReads) {
 	t.Helper()
 	if reg.ID != "" {
@@ -380,14 +394,27 @@ func startCallAcrossRenewals(t *testing.T, r *rig, reg sessionlog.Executor, endp
 		return calls(toolCall{"call", "bash", `{"command":"sleep 300"}`}), nil
 	}
 	reads := &incarnationReads{Log: r.log}
+	runReply := make(chan error, 1)
 	d, _ := r.start("driver", func(c *Config) {
 		c.Renew = 100 * time.Millisecond
 		c.Log = reads
 		endpoints(c)
+		resolve := c.Executor
+		c.Executor = func(ctx context.Context, id string) (executor.Commander, error) {
+			ex, err := resolve(ctx, id)
+			if err != nil {
+				return nil, err
+			}
+			return observedRunReply{Commander: ex, reply: runReply}, nil
+		}
 	})
 	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
 	r.send(sid, "start", "go")
 	started := r.await(sid, "the tool to start", kind(event.KindToolStarted))
+	// The running record can reach disk before toolwrap acknowledges release to Run.
+	if err := testwait.Receive(t, "the executor's Run reply", runReply); err != nil {
+		t.Fatalf("the call must start before testing renewal recovery: %v", err)
+	}
 	call := decode[event.ToolStarted](t, started).CallID
 	path := filepath.Join(r.execDir, sid.String(), call+".json")
 	rec := testwait.Until(t, "the record to say running", func() (toolwrap.Record, bool) {

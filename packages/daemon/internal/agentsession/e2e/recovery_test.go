@@ -1,8 +1,14 @@
 package e2e
 
 import (
+	"bytes"
 	"errors"
+	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -104,14 +110,14 @@ func TestAnExecutorThatIsGoneEndsItsCalls(t *testing.T) {
 	}
 	for _, leg := range []struct {
 		name string
-		lose func(*rig, *client, uuid.UUID)
+		lose func(*rig, *client, uuid.UUID, func())
 	}{
-		{"restarted_without_records", func(r *rig, _ *client, _ uuid.UUID) {
+		{"restarted_without_records", func(r *rig, _ *client, _ uuid.UUID, restart func()) {
 			crash(r)
 			removeRecords(r)
-			r.start("executor")
+			restart()
 		}},
-		{"replaced_by_a_new_id", func(r *rig, c *client, sid uuid.UUID) {
+		{"replaced_by_a_new_id", func(r *rig, c *client, sid uuid.UUID, _ func()) {
 			const replacement = "e2e-exec-2"
 			work := r.startReplacementExecutor(replacement)
 			if _, err := c.conn.CallExtension(c.ctx, legionacp.MethodWorkspace, legionacp.WorkspaceParams{
@@ -125,7 +131,7 @@ func TestAnExecutorThatIsGoneEndsItsCalls(t *testing.T) {
 				r.t.Fatal(err)
 			}
 		}},
-		{"records_removed_while_running", func(r *rig, _ *client, _ uuid.UUID) {
+		{"records_removed_while_running", func(r *rig, _ *client, _ uuid.UUID, restart func()) {
 			ex := r.proc("executor")
 			removeRecords(r)
 			select {
@@ -133,12 +139,15 @@ func TestAnExecutorThatIsGoneEndsItsCalls(t *testing.T) {
 			case <-time.After(5 * time.Second):
 				r.t.Fatal("the executor kept running without its records")
 			}
-			r.start("executor")
+			restart()
 		}},
 	} {
 		t.Run(leg.name, func(t *testing.T) {
 			r := newRig(t, apart)
-			r.startAll()
+			startExecutor, runReply := r.executorWithRunReply()
+			startExecutor()
+			r.start("driver")
+			r.start("gateway")
 			c := r.dial()
 			sid := r.session(c)
 			c.prompt(sid, "e2e-lost: run the command.", "")
@@ -151,7 +160,8 @@ func TestAnExecutorThatIsGoneEndsItsCalls(t *testing.T) {
 			if leg.name == "records_removed_while_running" {
 				t.Cleanup(func() { killGroup(rec) })
 			}
-			leg.lose(r, c, sid)
+			testwait.Receive(t, "the executor's successful Run reply", runReply)
+			leg.lose(r, c, sid, startExecutor)
 			var evs []event.Event
 			if !testwait.Holds(10*time.Second, 25*time.Millisecond, func() bool {
 				evs = r.events(sid)
@@ -172,6 +182,37 @@ func TestAnExecutorThatIsGoneEndsItsCalls(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Buffer the Run reply before the crash so the driver can finish reading it after the executor
+// dies. The running record alone can appear before the executor has sent that reply.
+func (r *rig) executorWithRunReply() (start func(), replied <-chan struct{}) {
+	r.t.Helper()
+	runReply := make(chan struct{}, 1)
+	proxy := httputil.NewSingleHostReverseProxy(&url.URL{Scheme: "http", Host: r.executorAddr})
+	proxy.ModifyResponse = func(resp *http.Response) error {
+		if resp.Request.URL.Path != "/run" || resp.StatusCode != http.StatusOK {
+			return nil
+		}
+		body, err := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if err != nil {
+			return err
+		}
+		resp.Body = io.NopCloser(bytes.NewReader(body))
+		select {
+		case runReply <- struct{}{}:
+		default:
+		}
+		return nil
+	}
+	server := httptest.NewServer(proxy)
+	r.t.Cleanup(server.Close)
+	return func() {
+		args := append(r.args("executor"), "--executor-url", server.URL)
+		p := r.spawnCommand("executor", r.workDir, args)
+		r.waitListening(p, r.executorAddr)
+	}, runReply
 }
 
 func (r *rig) startReplacementExecutor(id string) string {
