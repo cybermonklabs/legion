@@ -21,10 +21,15 @@ func searchRowsOf(body displaymodel.SearchResponse) []string {
 }
 
 // searchStatementsSince is the SQL of every statement recorder saw after mark, which is a
-// len(recorder.Statements()) taken before the request under test: the statements that one
-// request made, with the seeding before it left out.
-func searchStatementsSince(recorder *storetest.StatementRecorder, mark int) []string {
-	return recorder.Statements()[mark:]
+// len(recorder.statements()) taken before the request under test: the statements that one
+// request made, a batch's one by one, with the seeding before it left out.
+func searchStatementsSince(recorder *backendStatements, mark int) []string {
+	seen := recorder.statements()[mark:]
+	statements := make([]string, len(seen))
+	for at, statement := range seen {
+		statements[at] = statement.sql
+	}
+	return statements
 }
 
 // searchStatementCount is how many of statements are sql exactly: a search of the present runs
@@ -59,7 +64,7 @@ func searchPlaceOf(body displaymodel.SearchResponse, kind, id string) int {
 func TestSearchRanksTheItemHoldingEveryWordAboveItemsHoldingSome(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	recorder := &storetest.StatementRecorder{}
+	recorder := &backendStatements{}
 	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, recorder, nil)}
 	// The caller's identity is resolved on the untraced pool, so what the recorder holds is the
 	// search's own statements and not the sign-in lookup every request makes.
@@ -80,7 +85,7 @@ func TestSearchRanksTheItemHoldingEveryWordAboveItemsHoldingSome(t *testing.T) {
 
 	const held = "lighthouse keeper logs the tide at dawn"
 	for _, q := range []string{held, held + " zzzabsent"} {
-		mark := len(recorder.Statements())
+		mark := len(recorder.statements())
 		page := searchResponse(t, handler, url.Values{"q": {q}, "keywords_only": {"true"}}.Encode())
 		statements := searchStatementsSince(recorder, mark)
 		lead := searchPlaceOf(page, "comment", answer)

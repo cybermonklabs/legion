@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -62,6 +64,24 @@ func TestNoItemAReaderMaySeeLiesInAProjectHeMayNotRead(t *testing.T) {
 	}
 }
 
+// searchStatementRecorder is statementRecorder that also keeps each statement of a batch the
+// request sent, as pgx sends the batch: a search sends its page statement in one (queryWithin).
+type searchStatementRecorder struct {
+	statementRecorder
+}
+
+func (r *searchStatementRecorder) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	for _, queued := range data.Batch.QueuedQueries {
+		r.TraceQueryStart(ctx, conn, pgx.TraceQueryStartData{SQL: queued.SQL, Args: queued.Arguments})
+	}
+	return ctx
+}
+
+func (r *searchStatementRecorder) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {
+}
+
+func (r *searchStatementRecorder) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
 // A search naming a project its reader may not read answers as one naming a project that does not
 // exist, with the same status, body and headers, and neither runs a search statement, so neither
 // the answer nor its speed tells the two apart; both answer the page of no hit that a search of a
@@ -70,7 +90,7 @@ func TestNoItemAReaderMaySeeLiesInAProjectHeMayNotRead(t *testing.T) {
 // HOME, by every search route, and with several projects named through the second version's.
 func TestASearchOfAProjectItsReaderMayNotReadAnswersAsOneOfAProjectThatDoesNotExist(t *testing.T) {
 	t.Parallel()
-	statements := &statementRecorder{}
+	statements := &searchStatementRecorder{}
 	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{tracer: statements})
 	createInteractionIssue(t, handler, "HOME", "Home notes", "Notes on the home.")
 	createInteractionIssue(t, handler, "OTHER", "Zebraquill other notes", "Notes on the other.")
