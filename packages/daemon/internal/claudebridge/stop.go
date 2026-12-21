@@ -645,10 +645,7 @@ func (b *bridge) cancelAnswered(id, subtype string, body json.RawMessage) {
 	}
 	delete(b.cancelling, id)
 	defer b.answerSettled(c.p)
-	var answer struct {
-		Cancelled bool `json:"cancelled"`
-	}
-	cancelled := subtype == "success" && json.Unmarshal(body, &answer) == nil && answer.Cancelled
+	cancelled := cancelledAnswer(subtype, body)
 	b.log.Printf("Claude Code answered %s of %s: %s, cancelled %t", id, c.uuid, subtype, cancelled)
 	h := b.handed[c.uuid]
 	if h == nil || h.stop != c.p {
@@ -661,6 +658,15 @@ func (b *bridge) cancelAnswered(id, subtype string, body json.RawMessage) {
 		return
 	}
 	b.resumeStop(c.p)
+}
+
+// cancelledAnswer is whether Claude Code's answer to a cancel_async_message, of subtype and with
+// the answer's own response object body, says it removed the frame from its queue unrun.
+func cancelledAnswer(subtype string, body json.RawMessage) bool {
+	var answer struct {
+		Cancelled bool `json:"cancelled"`
+	}
+	return subtype == "success" && json.Unmarshal(body, &answer) == nil && answer.Cancelled
 }
 
 // withdrawCancelled withdraws the deliveries of the frame uuid, which Claude Code dropped unrun at
@@ -722,26 +728,28 @@ func oncePerLine(ds []delivery) []delivery {
 	return kept
 }
 
-// endUnrunStep ends p's step where Claude Code dropped every frame of it at p's cancels and no
-// turn ran on the step (no init since the step's frame was written): no result will end it, so p
-// settles now, as at a result its interrupt aborted, and the turn ends. Where a turn of Claude
-// Code's own ran on the step, its result, which already showed its end, ends the step as at the
-// input's final row (inputEnded). A stop that pressed with its records pending and settled from
-// those drops while they were held (settleHeld) has its answer already: the step and the turn end,
-// and it is not settled again. Any other held stop leaves the step to its result or to its input's
-// final row.
+// endUnrunStep ends p's step where Claude Code dropped every frame of it at p's cancels, as the
+// step's rule for that drop says (unrunEnd): where no turn ran on the step (no init since the
+// step's frame was written), no result will end it, so p settles now, as at a result its
+// interrupt aborted, and the turn ends. Where a turn of Claude Code's own ran on the step, its
+// result, which already showed its end, ends the step as at the input's final row (inputEnded). A
+// stop that pressed with its records pending and settled from those drops while they were held
+// (settleHeld) has its answer already: the step and the turn end, and it is not settled again. Any
+// other held stop leaves the step to its result or to its input's final row.
 func (b *bridge) endUnrunStep(p *turnStop) {
-	if b.pendingStop != p || p.held && !p.pressedPending || !b.stepping() || b.input.initialized || len(b.taking) > 0 {
+	if b.pendingStop != p || p.held && !p.pressedPending || len(b.taking) > 0 {
 		return
 	}
-	if b.foreignTurn || b.input.hasDeferred {
+	switch b.unrunEnd() {
+	case unrunOpen:
+		return
+	case unrunAtResult:
 		b.inputEnded(b.reads)
 		return
 	}
 	b.log.Printf("stop %s ends its step: Claude Code dropped its frames unrun, and ran no turn on it", p.requests[0].id)
 	b.pendingStop = nil
 	b.clearStep()
-	b.foreignTurn = false
 	settle := p
 	if p.held {
 		settle = nil

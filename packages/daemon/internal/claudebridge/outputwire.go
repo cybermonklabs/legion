@@ -203,7 +203,7 @@ func (b *bridge) heldEnd(l *heldOutput) bool {
 			if held != l && !p.pressedPending || !(resultLine{terminalReason: head.TerminalReason}).interrupted() {
 				return false
 			}
-			return dropped || !b.anotherTurns(b.lineUUID(decoded[string](head.UserMessageUUID)), b.lineUUIDs(decoded[[]string](head.UserMessageUUIDs)))
+			return dropped || !b.anotherTurns(b.lineUUID(decoded[string](head.UserMessageUUID)), b.lineUUIDs(decoded[[]string](head.UserMessageUUIDs)), b.claudeVersion)
 		}
 	}
 	return dropped && !ran

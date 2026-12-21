@@ -37,6 +37,7 @@ go_library(
         "receipts.go",
         "recovery.go",
         "repair.go",
+        "stepstate.go",
         "stop.go",
         "takenreport.go",
         "turnoutcome.go",
