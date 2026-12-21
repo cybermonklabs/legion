@@ -734,9 +734,26 @@ func wtobThreadEvent(ev wtobEvent) bool {
 }
 
 // wtobDirectThreadEvent reports whether person-inbox read (2) covers ev: a session's message
-// created or answered on no issue, whose direct thread's root author it names (:642-657).
+// created or answered on no issue, whose direct thread's root author it names
+// (api/write_recipients.go:640-645 at 58d974a3).
 func wtobDirectThreadEvent(ev wtobEvent) bool {
 	return (ev.kind == "message.created" || ev.kind == "message.answered") && ev.issueKey == "" && ev.actor["kind"] == "session"
+}
+
+// wtobDirectRootPerson is read (2) of ev from the direct message the case sent
+// (identifierWToBFixture.DirectRoot), "" where it names none. Since 03c2c5a9f2 (#11330), B names
+// the root's author for a reply in its thread by any session, where the root targets a session,
+// unless the root's body starts with '/' or '!' and a delivery of it was accepted as a user turn
+// (myAgentRootFilter, api/replies_agent.go:118-131 at 58d974a3).
+func wtobDirectRootPerson(c *identifierWToBCase, ev wtobEvent) string {
+	root := c.Fixture.DirectRoot
+	if root == nil || !wtobDirectThreadEvent(ev) || !strings.HasPrefix(root.Target, "session:") {
+		return ""
+	}
+	if root.TakenAsTurn && (strings.HasPrefix(root.Body, "/") || strings.HasPrefix(root.Body, "!")) {
+		return ""
+	}
+	return strings.ToLower(root.Author)
 }
 
 // wtobAskedOfAsk is the ask whose asked-of person read (3) names for ev, "" where it names none:
@@ -802,8 +819,9 @@ func wtobEventWriter(ev wtobEvent) string {
 
 // wtobPersonInbox is the logins whose Inbox ev reaches, in B's order: read (1), read (2), then read
 // (3). Read (1) comes from B's after snapshot of user_threads (wtobThreadRepliers) and read (3) from
-// its after snapshot of asks (wtobAskedOfPerson), each where the snapshot read that table. The
-// fixture's entry for the event names read (2) and each read whose table the snapshot did not
+// its after snapshot of asks (wtobAskedOfPerson), each where the snapshot read that table. Read (2)
+// comes from the case's direct root (wtobDirectRootPerson). The fixture's entry for the event names
+// read (2) of a case that gives no direct root, and each read whose table the snapshot did not
 // read; an event such a read covers that the fixture leaves out is an error naming the table.
 func wtobPersonInbox(c *identifierWToBCase, ev wtobEvent) ([]string, error) {
 	fixed, named := c.Fixture.InboxPerson[ev.id]
@@ -827,6 +845,9 @@ func wtobPersonInbox(c *identifierWToBCase, ev wtobEvent) ([]string, error) {
 		logins = repliers
 	}
 	logins = append(logins, fixed...)
+	if person := wtobDirectRootPerson(c, ev); person != "" {
+		logins = append(logins, person)
+	}
 	if ask != "" && asksRead {
 		person, err := wtobAskedOfPerson(c, ev, ask)
 		if err != nil {
