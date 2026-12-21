@@ -1140,6 +1140,7 @@ sh_binary(
         "//packages/envoy/cmd/cipherd:__pkg__",
         "//packages/envoy/internal/cipher:__subpackages__",
         "//packages/envoy/internal/dispatch/api:__pkg__",
+        "//packages/envoy/internal/dispatch/inbox:__pkg__",
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub:__pkg__",
         "//packages/envoy/internal/holdrecord:__pkg__",
     ],
