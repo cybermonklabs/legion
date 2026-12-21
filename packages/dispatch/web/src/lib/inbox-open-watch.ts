@@ -387,6 +387,7 @@ function completeContent(
     if (isOwn(open.prefix, identifier)) witnesses.push(element);
     if (inboxOpenDemanded(element)) inView.push(element);
   }
+  inView.splice(1);
   // Words still formatting hold as a picture still loading does, where they are placed in view:
   // a body, a part of one, or an inline body, which lies in no body, inside the part that times
   // its words, stands empty at no size while it waits for its engine.
