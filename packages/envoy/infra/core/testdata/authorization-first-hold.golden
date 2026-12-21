@@ -26,7 +26,7 @@ accounts {
       {"accounts": ["CLIENTS"], "service": "notifications.envoy.kept.role.>"}
       {"accounts": ["CLIENTS"], "service": "notifications.envoy.kept.for.>"}
       {"accounts": ["CLIENTS"], "service": "notifications.envoy.kept.cursor.>"}
-      {"accounts": ["CLIENTS"], "service": "notifications.envoy.kept.expired.>"}
+      {"accounts": ["CLIENTS", "ROLE"], "service": "notifications.envoy.kept.expired.>"}
       {"accounts": ["CLIENTS"], "service": "notifications.envoy.resume.>"}
       {"accounts": ["CLIENTS"], "service": "notifications.envoy.takeover.>"}
       {"accounts": ["CLIENTS"], "service": "notifications.ci.>"}
@@ -43,6 +43,15 @@ accounts {
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_webhook_redelivery.>"}
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_session_consumers.>"}
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_consumer_repairs.>"}
+      {"accounts": ["FANOUT"], "service": "notifications.envoy.mailbox.session.>"}
+      {"accounts": ["FANOUT"], "service": "notifications.envoy.mailbox.fence.>"}
+      {"accounts": ["FANOUT"], "service": "notifications.envoy.fanout.>"}
+      {"accounts": ["FANOUT"], "service": "notifications.envoy.authority.>"}
+      {"accounts": ["FANOUT"], "service": "notifications.envoy.retire.>"}
+      {"accounts": ["ROLE"], "service": "notifications.envoy.mailbox.role.>"}
+      {"accounts": ["ROLE"], "service": "notifications.envoy.kept.session.>"}
+      {"accounts": ["ROLE"], "service": "notifications.envoy.kept.daemon.>"}
+      {"accounts": ["ROLE"], "service": "notifications.envoy.deadletter.r.*.*"}
       {"accounts": ["INTAKE"], "service": "envoy.intake.deliveries.github.>"}
       {"accounts": ["INTAKE"], "service": "envoy.intake.deliveries.slack.>"}
       {"accounts": ["INTAKE"], "service": "$JS.API.STREAM.INFO.ENVOY_INTAKE_DELIVERIES"}
@@ -153,6 +162,11 @@ accounts {
   ROLE {
     imports: [
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.INFO"}}
+      {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.mailbox.role.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.kept.session.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.kept.daemon.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.kept.expired.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.deadletter.r.*.*"}}
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.MSG.DELETE.ENVOY_MAILBOXES"}}
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.readiness"}}
     ]
@@ -161,6 +175,11 @@ accounts {
   FANOUT {
     imports: [
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.INFO"}}
+      {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.mailbox.session.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.mailbox.fence.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.fanout.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.authority.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.retire.>"}}
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.INFO.KV_envoy_presence"}}
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.INFO.KV_envoy_session_positions"}}
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_fanout_liveness"}}

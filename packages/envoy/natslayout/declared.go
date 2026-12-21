@@ -290,6 +290,12 @@ func declare(step Step, in Inputs) (Layout, error) {
 		}
 	}
 
+	// FANOUT and ROLE: each protected family their identity writes, a stored publish from the
+	// account that holds the family's stream, so its acknowledgement answers it.
+	for _, f := range writerFamilies() {
+		b.service(holder(f.stream), f.account, f.subject, Response{})
+	}
+
 	// INTAKE: each call of the intake receiver's grant (natsgrant.IntakeReceiver), from the account
 	// that holds the store it names: its stored publishes, each route's deliveries in place of the
 	// grant's whole deliveries prefix, so the deliveries' fence crosses from nowhere, and its object
@@ -470,6 +476,30 @@ func clientsFamilies() []string {
 		}
 	}
 	return families
+}
+
+// writerFamily is a protected family whose writer sits in FANOUT or ROLE: the writer's account,
+// the stream that captures the family, and its subject.
+type writerFamily struct{ account, stream, subject string }
+
+// writerFamilies are the protected families that fan-out and the role service's storage identity
+// write, each crossing into its writer's account: fan-out's session mailboxes and their fences, its
+// own lane, its authority records and its retirement records; the role service's role mailboxes,
+// its kept lanes of sessions and daemons, the kept lane's expiry notices, which CLIENTS' listeners
+// write too, and its dead letters.
+func writerFamilies() []writerFamily {
+	return []writerFamily{
+		{FanoutAccount, native.MailboxStream, native.SessionMailboxPrefix + ">"},
+		{FanoutAccount, native.MailboxStream, native.MailboxFencePrefix + ">"},
+		{FanoutAccount, bus.Stream, bus.FanoutTopicPrefix + ">"},
+		{FanoutAccount, bus.Stream, bus.AuthorityTopicPrefix + ">"},
+		{FanoutAccount, bus.Stream, native.RetirePrefix + ">"},
+		{RoleAccount, native.MailboxStream, native.RoleMailboxPrefix + ">"},
+		{RoleAccount, bus.Stream, bus.KeptSessionPrefix + ">"},
+		{RoleAccount, bus.Stream, bus.KeptDaemonPrefix + ">"},
+		{RoleAccount, bus.Stream, bus.KeptExpiredSubjectPrefix + ">"},
+		{RoleAccount, bus.Stream, bus.RoleDeadLetterSubjects},
+	}
 }
 
 // clientsKeyWrites are the buckets whose keys CLIENTS' grants write: the listener's buckets, the

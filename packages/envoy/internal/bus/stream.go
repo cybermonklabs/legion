@@ -296,6 +296,15 @@ const (
 	MailboxHoldBarrier       = NotificationTopicPrefix + "envoy.mailbox.hold.barrier"
 )
 
+// The protected families of fan-out and of the role service's storage identity in the notification
+// stream, each written by that identity alone: fan-out's own lane and its authority records, and
+// the role service's dead letters, whose r token sets them apart from catch-up's.
+const (
+	FanoutTopicPrefix      = NotificationTopicPrefix + "envoy.fanout."
+	AuthorityTopicPrefix   = NotificationTopicPrefix + "envoy.authority."
+	RoleDeadLetterSubjects = NotificationTopicPrefix + "envoy.deadletter.r.*.*"
+)
+
 // CatchupSessionSubjects are catch-up's subjects of every session, envoy.catchup.v1.<session
 // id>.session.>, which no client but a session's own native user publishes on, and that one only
 // for its own session.
@@ -645,6 +654,14 @@ func keptRoleForSubject(keepFor time.Duration, kind, role string) string {
 func KeptRoleForSubjects(role string) string {
 	return KeptRoleForPrefix + "*.role." + role
 }
+
+// KeptSessionPrefix and KeptDaemonPrefix begin the role service's kept lanes of a session and of a
+// daemon, under KeptTopicPrefix: the role service's storage identity alone writes them, never a
+// listener.
+const (
+	KeptSessionPrefix = KeptTopicPrefix + "session."
+	KeptDaemonPrefix  = KeptTopicPrefix + "daemon."
+)
 
 // ParseKeptRoleSubject reads the role and keep time of a stored role copy. The default lane
 // reports a zero keep time. Cursors, expiry notices and subjects that name no role lane return

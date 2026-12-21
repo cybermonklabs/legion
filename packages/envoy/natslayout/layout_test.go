@@ -838,6 +838,80 @@ func containmentHolderAt(step Step, stream string) string {
 	return containmentHolders[stream]
 }
 
+// writerFamilyRows are the protected families whose writers sit in FANOUT or ROLE, written by hand:
+// each family, the stream that captures it, and the accounts its stored publishes cross into,
+// CLIENTS beside ROLE for the kept lane's expiry notices, which the listeners write too.
+var writerFamilyRows = []struct {
+	family, stream string
+	writers        []string
+}{
+	{"notifications.envoy.mailbox.session.>", "ENVOY_MAILBOXES", []string{"FANOUT"}},
+	{"notifications.envoy.mailbox.fence.>", "ENVOY_MAILBOXES", []string{"FANOUT"}},
+	{"notifications.envoy.fanout.>", "ENVOY_NOTIFICATIONS", []string{"FANOUT"}},
+	{"notifications.envoy.authority.>", "ENVOY_NOTIFICATIONS", []string{"FANOUT"}},
+	{"notifications.envoy.retire.>", "ENVOY_NOTIFICATIONS", []string{"FANOUT"}},
+	{"notifications.envoy.mailbox.role.>", "ENVOY_MAILBOXES", []string{"ROLE"}},
+	{"notifications.envoy.kept.session.>", "ENVOY_NOTIFICATIONS", []string{"ROLE"}},
+	{"notifications.envoy.kept.daemon.>", "ENVOY_NOTIFICATIONS", []string{"ROLE"}},
+	{"notifications.envoy.deadletter.r.*.*", "ENVOY_NOTIFICATIONS", []string{"ROLE"}},
+	{"notifications.envoy.kept.expired.>", "ENVOY_NOTIFICATIONS", []string{"CLIENTS", "ROLE"}},
+}
+
+// Each protected family whose writer sits in FANOUT or ROLE crosses at each step from the account
+// that holds its stream into its writers' accounts alone, the expiry notices into CLIENTS and ROLE
+// both: the holder exports it once, as a same-name service whose one response carries the stored
+// publish's acknowledgement, to exactly those accounts; each of them imports it from the holder
+// under its own name; and no other import or export of any account carries a subject of it. Every
+// fixture input leaves the crossings as the bare declaration has them.
+func TestFanoutAndRoleFamiliesCrossIntoTheirWritersAlone(t *testing.T) {
+	t.Parallel()
+	fixtures, err := topologyInputs(nil, fixtureContextRows, []string{"m1"})
+	require.NoError(t, err)
+	catchup := fixtureCatchupInputs()
+	fixtures.FanoutReaders, fixtures.CatchupLiveSubjects = fixtureReaders, []string{"envoy.live.session.>"}
+	fixtures.CatchupStorageCalls, fixtures.CatchupStreamSubjects = catchup.CatchupStorageCalls, catchup.CatchupStreamSubjects
+	for _, step := range declaredSteps {
+		for name, in := range map[string]Inputs{"bare": {}, "fixtures": fixtures} {
+			t.Run(string(step)+"/"+name, func(t *testing.T) {
+				t.Parallel()
+				l := declared(t, step, in)
+				for _, row := range writerFamilyRows {
+					holder := containmentHolderAt(step, row.stream)
+					require.Equal(t, holder, holderOf(l, row.stream), "the account that holds %s", row.stream)
+					exports := 0
+					for _, a := range l.Accounts {
+						for _, i := range a.ServiceImports {
+							if natsgrant.SubjectsOverlap(i.Subject, row.family) {
+								require.Contains(t, row.writers, a.Name, "%s imports %s, which carries %s", a.Name, i.Subject, row.family)
+								require.Equal(t, ServiceImport{Subject: row.family, From: holder}, i, "%s's import that carries %s", a.Name, row.family)
+							}
+						}
+						for _, i := range a.StreamImports {
+							require.False(t, natsgrant.SubjectsOverlap(i.Subject, row.family) || natsgrant.SubjectsOverlap(i.LocalSubject(), row.family),
+								"%s imports the stream %s, which carries %s", a.Name, i.Subject, row.family)
+						}
+						for _, e := range a.ServiceExports {
+							if natsgrant.SubjectsOverlap(e.Subject, row.family) {
+								exports++
+								require.Equal(t, ServiceExport{Subject: row.family, To: e.To, Response: Response{}}, e, "%s's export that carries %s", a.Name, row.family)
+								require.Equal(t, holder, a.Name, "%s exports %s", a.Name, row.family)
+								require.ElementsMatch(t, row.writers, e.To, "the accounts %s's export of %s reaches", a.Name, row.family)
+							}
+						}
+						for _, e := range a.StreamExports {
+							require.False(t, natsgrant.SubjectsOverlap(e.Subject, row.family), "%s exports the stream %s, which carries %s", a.Name, e.Subject, row.family)
+						}
+					}
+					require.Equal(t, 1, exports, "the exports that carry %s", row.family)
+					for _, writer := range row.writers {
+						require.Contains(t, mustAccount(t, l, writer).ServiceImports, ServiceImport{Subject: row.family, From: holder}, "%s's imports", writer)
+					}
+				}
+			})
+		}
+	}
+}
+
 // fixtureCatchupRequests is a fixture subject of the catch-up requests stream, to which this
 // module gives no subjects.
 const fixtureCatchupRequests = "layout.catchup.requests.>"
