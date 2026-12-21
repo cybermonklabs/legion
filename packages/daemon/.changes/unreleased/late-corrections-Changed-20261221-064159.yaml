@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The shared role prompt still gives the code, command output and command help precedence.
+  Roles identify the wrong line when it affects current work. They send a correction only
+  when the recipient would otherwise decide or act wrongly now.
+time: 2026-12-21T06:41:59Z
+custom:
+  Issue: late-corrections
