@@ -202,7 +202,7 @@ test("a part folded before its body paints lets go of the line once", async () =
   }
 });
 
-test("a held part draws its words after the commit that mounts it, and a near one at once", async () => {
+test("a held part shows its words in the commit that mounts it, as a near one does", async () => {
   const worker = installFakeParseWorker();
   const { cards } = nearCards();
   firstDraw.length = 0;
@@ -210,12 +210,9 @@ test("a held part draws its words after the commit that mounts it, and a near on
 
   try {
     await act(() => worker.waitForRequests(1));
-    // The thread's first commit holds the held part's block with none of its words, so a page of
-    // earlier turns paints with no text of theirs to lay out, while the near part shows its own.
-    expect(firstDraw).toEqual([{ held: "", near: long("Newest.") }]);
-    await waitFor(() =>
-      expect(view.container.querySelector("[data-markdown-held]")?.textContent).toBe(long("Held."))
-    );
+    // No frame shows a held part's toggle over an empty block: the browser's skipped layout,
+    // not a later render, keeps a page of earlier turns from laying their words out.
+    expect(firstDraw).toEqual([{ held: long("Held."), near: long("Newest.") }]);
   } finally {
     view.unmount();
   }

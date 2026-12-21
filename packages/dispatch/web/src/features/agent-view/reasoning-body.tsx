@@ -3,7 +3,6 @@ import {
   type ReactNode,
   useCallback,
   useContext,
-  useDeferredValue,
   useLayoutEffect,
   useRef,
   useState,
@@ -62,13 +61,6 @@ export function heldLines(text: string): number {
   return count;
 }
 
-/** A held part's words, drawn in a render deferred after the commit that mounts them, so the
- *  commit that draws a page of earlier turns carries none of their text to lay out. A near part
- *  draws none of these, so its frames during a stream run no deferred render. */
-function DeferredWords({ text }: { text: string }): string {
-  return useDeferredValue(text, "");
-}
-
 /**
  * The words of an open reasoning part, which every reasoning element of the thread draws.
  *
@@ -76,14 +68,13 @@ function DeferredWords({ text }: { text: string }): string {
  * as plain text, line breaks kept, in a block that says its formatting is owed
  * (`data-markdown-pending`, `data-markdown-held`), until its turn comes near the reader
  * (`useCardNear`) or is one of the newest screenful, where the view places a reader who follows;
- * only then does it mount its Markdown body. A part that mounts held draws its words after its
- * mounting commit (`DeferredWords`), and the browser lays them out only as the block nears the
- * screen (`heldLines`): a held part on the screen at its first draw shows its toggle over an
- * empty block until that render commits, and the newest turns are never held. A landing
- * puts many held parts on screen at once, and their bodies grow or shrink as they format, so the
- * reader's place across that has one keeper: the part takes a hold on the reader's line as its
- * turn comes near (`useCardNear`'s `comingNear`), before the body replaces the text, and lets go
- * at the body's first formatted paint or as it leaves the page, a fold included
+ * only then does it mount its Markdown body. The browser lays a held block's words out only as
+ * it nears the screen (`content-visibility`, at `heldLines`' estimate until it has drawn it), so
+ * the commit that draws a page of earlier turns lays out none of their text. A landing puts many
+ * held parts on screen at once, and their bodies grow or shrink as they format, so the reader's
+ * place across that has one keeper: the part takes a hold on the reader's line as its turn comes
+ * near (`useCardNear`'s `comingNear`), before the body replaces the text, and lets go at the
+ * body's first formatted paint or as it leaves the page, a fold included
  * (`ReadersLine`). The follow hook keeps what is under the middle of the viewport where it stood
  * meanwhile, and a body that formats under the hold keeps no place of its own (`keepsPlace`).
  */
@@ -120,7 +111,7 @@ export function ReasoningBody({ text }: { text: string }): ReactNode {
           contentVisibility: "auto",
         }}
       >
-        <DeferredWords text={markdown} />
+        {markdown}
       </div>
     );
   }
