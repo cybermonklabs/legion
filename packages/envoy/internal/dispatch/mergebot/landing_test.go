@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/cireports"
+	"github.com/sjawhar/envoy/internal/dispatch/citarget"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -581,6 +583,174 @@ func TestMergeBotReadyStopsOnATitleEdit(t *testing.T) {
 	}
 	if landed(t, r) || !discarded || !strings.Contains(landingFailure(t, r), "pr-title") {
 		t.Fatalf("the group was not stopped: staging=%+v discarded=%t failure=%q", r.first(t), discarded, landingFailure(t, r))
+	}
+}
+
+type reviewRefusalGitHub struct {
+	*landingGitHub
+	decision string
+}
+
+func (g reviewRefusalGitHub) ReviewDecision(_ context.Context, _ string, number int, head string) (string, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.record("review decision #%d %s", number, head)
+	return g.decision, nil
+}
+
+func TestMergeBotLandsDirectExcludesOnlyAReviewRefusal(t *testing.T) {
+	for _, row := range []struct {
+		name, decision string
+		excluded       bool
+	}{
+		{"review_required", "REVIEW_REQUIRED", true},
+		{"changes_requested", "CHANGES_REQUESTED", true},
+		{"unrelated_refusal", "APPROVED", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r, g := newLandingRig(t)
+			r.b.StagingGitHub = reviewRefusalGitHub{landingGitHub: g, decision: row.decision}
+			g.refuse[1] = "The pull request is blocked by the repository rules."
+			r.step(t)
+			if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1"}) {
+				t.Fatalf("merges = %v, want the refused merge of #1 alone", got)
+			}
+			if !slices.Contains(g.calls, "review decision #1 head-1") {
+				t.Fatalf("no fresh review decision of the refused head: %v", g.calls)
+			}
+			m := r.group.Members[0]
+			heads, err := r.s.ExcludedHeads(t.Context(), stagingRepo, r.group.Members)
+			if err != nil || slices.Contains(heads[m.Number], m.Head) != row.excluded {
+				t.Fatalf("excluded heads = %v (%v), want #1 excluded=%t", heads, err, row.excluded)
+			}
+			if !row.excluded {
+				return
+			}
+			if _, err := r.p.Exec(t.Context(), `insert into merge_window_events
+				(repo,number,head,kind,source,source_id,event_at,recorded_at)
+				values($1,1,$2,'approved','github','after-refusal',clock_timestamp(),clock_timestamp())`,
+				stagingRepo, m.Head); err != nil {
+				t.Fatal(err)
+			}
+			heads, err = r.s.ExcludedHeads(t.Context(), stagingRepo, r.group.Members)
+			if err != nil || slices.Contains(heads[m.Number], m.Head) {
+				t.Fatalf("excluded heads after a new review = %v (%v), want #1 released", heads, err)
+			}
+		})
+	}
+}
+
+func TestMergeBotPostsOnlyWhereTheGroupProvesTheIssuesChecks(t *testing.T) {
+	const block, label = "check-group-2", "//pkg:proved"
+	for _, row := range []struct {
+		name, report string
+		reached      bool
+		wantMerge    bool
+	}{
+		{"reached_failed", "failed", true, false},
+		{"reached_missing", "missing", true, false},
+		{"wrong_member", "wrong_member", true, false},
+		{"wrong_head", "wrong_head", true, false},
+		{"agent_recorded_not_group", "member_head", true, false},
+		{"all_proved_pass", "passed", true, true},
+		{"not_selected", "wrong_member", false, true},
+		{"target_only_in_universe", "missing", false, true},
+		{"failed_member_excluded", "failed", true, false},
+		{"failure_comment", "failed", true, false},
+		{"other_members_restage", "failed", true, false},
+		{"checks_before_first_merge", "failed", true, false},
+		{"group_only_not_due_at_head", "passed", true, true},
+		{"wrong_staging_commit", "wrong_commit", true, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r, g := newLandingRig(t)
+			st := r.first(t)
+			push := st.Pushes[len(st.Pushes)-1]
+			r.readiness.Snapshot.RequiredChecks = append(slices.Clone(r.readiness.Snapshot.RequiredChecks), mergebot.LegionVerificationCheck)
+			for i := range r.readiness.Snapshot.PullRequests {
+				pr := &r.readiness.Snapshot.PullRequests[i]
+				pr.SuccessfulChecks = append(slices.Clone(pr.SuccessfulChecks), mergebot.LegionVerificationCheck)
+				if pr.Number == 2 {
+					pr.Rank.HasIssue, pr.Rank.IssueKey = true, "ACME-2"
+				}
+			}
+			r.b.Results = func(_ context.Context, issue, head, _, _ string, number int, _ mergebot.SnapshotChecks) (mergebot.IssueResults, error) {
+				if issue != "ACME-2" || number != 2 || head != "head-2" {
+					return mergebot.IssueResults{}, fmt.Errorf("wrong issue read: %s #%d at %s", issue, number, head)
+				}
+				return mergebot.IssueResults{Read: true, GroupChecks: []mergebot.GroupTargetCheck{{Block: block, Target: label}}}, nil
+			}
+			members := make([]citarget.GroupMember, 0, len(st.Members))
+			for _, m := range st.Members {
+				members = append(members, citarget.GroupMember{Number: m.Number, Head: m.Head})
+			}
+			header := citarget.Header{Repository: stagingRepo, Commit: st.SHA, EventName: "push", Ref: "refs/heads/" + push.Ref,
+				RunID: push.Run, RunAttempt: 1, CheckRunID: 9001, Job: "selection-report", Members: members}
+			selected := []citarget.SelectedTarget{{Label: label, Selected: row.reached, Tags: []string{}}}
+			if row.name == "not_selected" {
+				selected = selected[:0]
+			}
+			if _, err := cireports.AppendSelection(t.Context(), r.p, "ACME", header, st.BaseSHA, selected); err != nil {
+				t.Fatal(err)
+			}
+			if row.report != "missing" {
+				header.Job, header.CheckRunID, header.Unit, header.Invocation = "tests", 9002, "tests-1", "test"
+				switch row.report {
+				case "wrong_member":
+					header.Members = append(slices.Clone(members[:1]), members[2:]...)
+				case "wrong_head":
+					header.Members = slices.Clone(members)
+					header.Members[1].Head = "earlier-head-2"
+				case "member_head":
+					header.Commit, header.EventName, header.Members = "head-2", "pull_request", nil
+				case "wrong_commit":
+					header.Commit = "another-staging-commit"
+				}
+				status := "PASSED"
+				if row.report == "failed" {
+					status = "FAILED"
+				}
+				if _, err := cireports.AppendTarget(t.Context(), r.p, "ACME", citarget.Report{
+					Header: header,
+					Records: []citarget.Record{{
+						ID:     citarget.ResultID{Label: label, Configuration: citarget.ConfigurationID{ID: "config"}, Run: 1, Shard: 1, Attempt: 1},
+						Status: status, Execution: "executed",
+					}},
+					Summaries: []citarget.Summary{{Label: label, Configuration: "config", Status: status, Runs: 1, Shards: 1, Total: 1}},
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			holdNewStagings(r)
+			r.step(t)
+			if row.wantMerge {
+				if len(g.merges()) != 4 || g.check("head-2") != "success" || !landed(t, r) {
+					t.Fatalf("the group did not land: merges=%v checks=%v logs=%s", g.merges(), g.posts(), r.logs.String())
+				}
+				return
+			}
+			if len(g.merges()) != 0 || len(g.posts()) != 0 {
+				t.Fatalf("the group posted or merged before all reached issue checks passed: merges=%v posts=%v", g.merges(), g.posts())
+			}
+			if row.name == "failed_member_excluded" || row.name == "failure_comment" || row.name == "other_members_restage" {
+				left := recoveryLeft(t, r)
+				if len(left) != 1 || left[0].Number != 2 || !strings.Contains(left[0].Test, block) {
+					t.Fatalf("departures = %+v, want #2 alone and its check %s", left, block)
+				}
+				heads, err := r.s.ExcludedHeads(t.Context(), stagingRepo, r.group.Members)
+				if err != nil || len(heads) != 1 || !slices.Contains(heads[2], "head-2") {
+					t.Fatalf("excluded heads = %v (%v), want #2 at head-2 alone", heads, err)
+				}
+			}
+			if row.name == "other_members_restage" {
+				r.step(t)
+				stages := r.all(t)
+				if len(stages) != 2 || !slices.EqualFunc(stages[1].Members, append(slices.Clone(st.Members[:1]), st.Members[2:]...),
+					func(x, y mergebot.Member) bool { return x.Number == y.Number && x.Head == y.Head }) {
+					t.Fatalf("restaging = %+v, want the other three members once", stages)
+				}
+			}
+		})
 	}
 }
 

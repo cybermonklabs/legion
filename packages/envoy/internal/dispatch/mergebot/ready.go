@@ -49,6 +49,12 @@ type IssueResults struct {
 	NoBranchNoResult   []string
 	CIHeads            int
 	DesignGateNotOpen  bool
+	GroupChecks        []GroupTargetCheck
+}
+
+// GroupTargetCheck identifies one before-merge check and the exact Bazel result it needs.
+type GroupTargetCheck struct {
+	Block, Target, Test, Config string
 }
 
 // Readiness is Ready's answer: whether the bot takes the pull request into a group, and, where it
