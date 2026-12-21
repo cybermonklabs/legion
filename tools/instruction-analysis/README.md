@@ -50,7 +50,9 @@ The report refuses duplicate episode identifiers instead of silently combining c
 The sender check searches the first line of each typed message that has at least 16 characters.
 If there is no such line, the pull counts its authorship as unchecked and does not use it.
 The pull receipt also records typed rows that were their session's only prompt; that is not evidence that an agent wrote them.
-A transcript host whose last import predates the window end leaves coverage unknown, not clean.
+A transcript host whose last import predates the window end leaves coverage unknown.
+When the raw Legion journal is unavailable, the diagnosis uses normalized evidence where present
+and records the missing raw coverage separately.
 The report lists corrections that do not match a frozen kind apart from named kinds.
 Within a kind, one broadcast counts as one correction even when several sessions received it.
 Use `report-check.json` to see how many report rows and example links were checked against the saved labels and episodes.

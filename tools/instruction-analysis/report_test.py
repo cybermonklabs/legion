@@ -26,6 +26,43 @@ def label(e, kind):
 
 
 class ReportTest(unittest.TestCase):
+    def test_prepare_keeps_normalized_evidence_and_marks_raw_and_stale_sources_unknown(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import report
+        from pull import PullReceipt
+
+        cases = [dict(episode(i), source='transcript-store') for i in range(101)]
+        book = Codebook('fixture-book', (Kind('failed_check', 'Check failed', 'Error', 'Success', ()),))
+        args = SimpleNamespace(start=START, end=END, workers=1)
+
+        def pull(_, __, output):
+            write_rows(output / 'words.jsonl', [])
+            write_json(output / 'prior-dispatch.json', [])
+            write_json(output / 'direct-deliveries.json', {})
+            return PullReceipt({'dispatch': 'read', 'transcripts': 'read'}, {}, len(cases), {}, {})
+
+        def episodes(_, output, **kwargs):
+            write_rows(output / 'episodes.jsonl', cases)
+            write_json(output / 'episode-loads.json', {'legion-example': START})
+            return {'postgres_sessions_read': 0, 'postgres_sessions_missing': 3, 'stale_transcript_hosts': 1}
+
+        with (TemporaryDirectory() as d, patch.dict(os.environ, {'ANALYSIS_SOURCE_COMMIT': 'fixture'}),
+              patch.object(report, 'pull_words', pull), patch.object(report, 'build_episodes', episodes),
+              patch.object(report, 'freeze_codebook', return_value=book)):
+            path = Path(d)
+            gateway = SimpleNamespace(reader=lambda *_: None)
+            report._prepare(args, path, gateway, None)
+            self.assertEqual(len(json.loads((path / 'held-out.json').read_text())), 100)
+            inputs = json.loads((path / 'run-inputs.json').read_text())
+            self.assertEqual(inputs['source_coverage']['raw_legion_postgres'], 'UNKNOWN')
+            self.assertEqual(inputs['source_coverage']['stale_transcript_hosts'], {'legion-example': START})
+            write_rows(path / 'labels.jsonl', [label(case, 'no_failure') for case in cases])
+            text = report.render_report(path, book, {**inputs, 'wall_seconds': 1, 'models': ['fixture']},
+                                        inputs['exclusions'], [])
+            self.assertIn('Legion PostgreSQL raw journal: UNKNOWN', text)
+            self.assertIn('`legion-example`', text)
+
     def test_recount_refuses_duplicate_episode_identity(self):
         from report import verify_report
         with TemporaryDirectory() as d:

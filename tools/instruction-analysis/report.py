@@ -110,6 +110,19 @@ def render_report(out_dir, book, metadata, exclusions, audit, passages=None):
     if 'classifier' in metadata:
         text.insert(6, f'Classifier: {CLASSIFIERS[metadata["classifier"]]}.')
     text.extend(f'| {_cell(key.replace("_", " "))} | {value} |' for key, value in sorted(exclusions.items()))
+    if coverage := metadata.get('source_coverage'):
+        text += ['', '## Source coverage', '',
+                 f'Legion PostgreSQL raw journal: {coverage["raw_legion_postgres"]}.']
+        if hosts := coverage['normalized_legion_hosts']:
+            text.append('Used normalized session evidence where the raw journal was unavailable: '
+                        + ', '.join(f'`{_cell(host)}`' for host in hosts) + '.')
+        if stale := coverage['stale_transcript_hosts']:
+            text += ['Transcript coverage through the end of the window is UNKNOWN for these hosts:']
+            text.extend(f'- `{_cell(host)}`: last import `{_cell(stamp)}`.'
+                        if stamp else f'- `{_cell(host)}`: no observed import.'
+                        for host, stamp in sorted(stale.items()))
+        if coverage['raw_legion_postgres'] == 'UNKNOWN' or stale:
+            text.append('The report counts the evidence read. It does not establish the frequency of omitted cases.')
     header = ['', '| Kind | Corrections | Sessions | Examples | Evidence | Definition |',
               '| --- | ---: | ---: | --- | --- | --- |']
     text += ['', '## Recurring in three or more sessions'] + header
@@ -276,10 +289,16 @@ def _prepare(args, output, gateway, third):
                               start=args.start, end=args.end, prior_dispatch=prior, direct_deliveries=deliveries)
     records = list(episode_index(output).values())
     write_cases(output, records)
-    if episodes['postgres_sessions_read'] == 0:
-        raise SourceError('UNKNOWN: no linked episode was read from Legion Postgres')
-    if episodes.get('stale_transcript_hosts'):
-        raise SourceError('UNKNOWN: a transcript host last loaded before the window end; see episode-loads.json')
+    loads = json.loads((output / 'episode-loads.json').read_text())
+    end = instant(args.end)
+    missing = episodes['postgres_sessions_missing']
+    coverage = {
+        'raw_legion_postgres': 'read' if episodes['postgres_sessions_read'] and not missing else 'UNKNOWN',
+        'normalized_legion_hosts': sorted({record['host'] for record in records
+                                          if record.get('source') == 'transcript-store'
+                                          and record.get('host', '').startswith('legion-')}),
+        'stale_transcript_hosts': {host: stamp for host, stamp in loads.items() if not stamp or instant(stamp) < end},
+    }
     eligible = [e for e in records if e['status'] == 'linked']
     random.Random(AUDIT_SEED).shuffle(eligible)
     if len(eligible) < AUDIT_SIZE:
@@ -295,7 +314,7 @@ def _prepare(args, output, gateway, third):
                ({'key': jev_key(state := episode_state(e), questions), 'state': state, 'questions': questions}
                 for e in eligible))
     write_json(output / 'run-inputs.json', dict(start=args.start, end=args.end, started_at=started,
-               commit=commit, exclusions={**receipt.exclusions, **episodes}))
+               commit=commit, source_coverage=coverage, exclusions={**receipt.exclusions, **episodes}))
 
 
 def _finish(args, output, reader, third_version, audit_version, auditor, jev):
