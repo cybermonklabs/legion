@@ -188,6 +188,7 @@ func (l *Listener) notified(ctx context.Context, payload string) {
 	if note.Sender == l.Sender {
 		return
 	}
+	time.Sleep(time.Second) // DIAG (INFRA-6469, not for merge): a listener that lags its peer's 200 by a second.
 	refresh, cancel := context.WithTimeout(ctx, refreshTimeout)
 	defer cancel()
 	if err := l.Refresh(refresh, note.Name); err != nil {
