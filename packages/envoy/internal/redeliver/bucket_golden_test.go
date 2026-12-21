@@ -41,6 +41,7 @@ const (
 	goldenDeliveredGUID = "40000000-0000-4000-8000-000000000004"
 	goldenExpiredGUID   = "50000000-0000-4000-8000-000000000005"
 	goldenUndoneGUID    = "60000000-0000-4000-8000-000000000006"
+	goldenUnreadGUID    = "70000000-0000-4000-8000-000000000007"
 )
 
 // goldenStart is the moment the test's clock is set to before its first sweep. Every time the
@@ -72,17 +73,23 @@ var goldenStates = []goldenState{
 		lacks:           []string{"next_attempt_at", "last_attempt_at", "first_delivered_at", "in_flight", "claimed_at", "delivered", "expired"},
 		namesNoDelivery: true,
 	},
+	{
+		name: "awaiting its read-back", guid: goldenUnreadGUID,
+		holds: []string{"delivery", "awaiting", "unanswered", "next_attempt_at", "pending", "seen"},
+		lacks: []string{"in_flight", "delivered", "expired"},
+	},
 }
 
 // TestTheRedeliveryBucketKeepsItsFormat holds the bucket today's sweep writes to
 // testdata/bucket-golden.json: one record in each state (open and due with no next_attempt_at, in
-// backoff with a next_attempt_at, claimed in_flight, delivered, expired, and a first claim undone
-// at a rate limit), the index entry each record names, the open records' and the undone claim's,
-// the cursor marked indexed and measured with the attempt it judged, the back-fill marker, the
-// listing progress of a sweep a rate limit stopped, and the hold the rate limits struck. Each key
-// is compared exactly, and each value as JSON with its members in any order, so a change of a
-// member's name, type or default, or of the key layout, fails here until the same change rewrites
-// the golden: rewriteBucketGolden.
+// backoff with a next_attempt_at, claimed in_flight, delivered, expired, a first claim undone at a
+// rate limit, and awaiting its read-back, a request whose answer a read found none of before its
+// next request was due), the index entry each record names, the open records' and the undone
+// claim's, the cursor marked indexed and measured with the attempt it judged, the back-fill
+// marker, the listing progress of a sweep a rate limit stopped, the progress of the listing of OK
+// attempts, and the hold the rate limits struck. Each key is compared exactly, and each value as
+// JSON with its members in any order, so a change of a member's name, type or default, or of the
+// key layout, fails here until the same change rewrites the golden: rewriteBucketGolden.
 //
 // The sweep reaches every state itself, on the harness's GitHub and a clock set to goldenStart:
 // the open record is a claim a sweeper died under, claimed again once void and put back as it was
@@ -96,8 +103,11 @@ func TestTheRedeliveryBucketKeepsItsFormat(t *testing.T) {
 	h := newHarness(t)
 	h.clock.Set(goldenStart)
 	h.webhook.SetRedeliver(func(attempt githubtest.Attempt) int {
-		if attempt.GUID == goldenBackoffGUID {
+		switch attempt.GUID {
+		case goldenBackoffGUID:
 			return http.StatusServiceUnavailable
+		case goldenUnreadGUID:
+			return 0 // GitHub logs an attempt no listing returns
 		}
 		return http.StatusOK
 	})
@@ -107,10 +117,12 @@ func TestTheRedeliveryBucketKeepsItsFormat(t *testing.T) {
 	h.fail(goldenOpenGUID, http.StatusServiceUnavailable, time.Minute)
 	h.sweepAndDie(false)
 
-	// 10:00:40. A sweep asks for three more deliveries. GitHub answers the backoff delivery's
-	// request with another failed attempt, the delivered one's with an OK attempt, and the expired
-	// one's with a 404. The attempts are recorded oldest first, as GitHub lists them newest first.
+	// 10:00:40. A sweep asks for four more deliveries. GitHub answers the backoff delivery's
+	// request with another failed attempt, the delivered one's with an OK attempt, the expired
+	// one's with a 404, and the one awaiting its read-back with an attempt neither listing returns.
+	// The attempts are recorded oldest first, as GitHub lists them newest first.
 	h.clock.Set(goldenStart.Add(10 * time.Second))
+	h.fail(goldenUnreadGUID, http.StatusServiceUnavailable, time.Minute)
 	expired := h.fail(goldenExpiredGUID, http.StatusServiceUnavailable, time.Minute)
 	h.fail(goldenDeliveredGUID, http.StatusServiceUnavailable, time.Minute)
 	h.fail(goldenBackoffGUID, http.StatusServiceUnavailable, time.Minute)
@@ -120,6 +132,7 @@ func TestTheRedeliveryBucketKeepsItsFormat(t *testing.T) {
 		goldenBackoffGUID:   redeliver.Redelivered,
 		goldenDeliveredGUID: redeliver.Redelivered,
 		goldenExpiredGUID:   redeliver.Expired,
+		goldenUnreadGUID:    redeliver.Redelivered,
 	})
 
 	// 10:00:50. The claimed delivery's attempt is the newest listed, so it is the first request
@@ -129,7 +142,8 @@ func TestTheRedeliveryBucketKeepsItsFormat(t *testing.T) {
 	h.sweepAndDie(false)
 
 	// 10:01:00. A complete sweep closes the delivered record on GitHub's OK attempt and writes
-	// the cursor. Both claims still stand.
+	// the cursor. Both claims still stand. Its read of the OK attempts began 20 seconds after the
+	// request awaiting its read-back, which it holds.
 	h.clock.Set(goldenStart.Add(30 * time.Second))
 	report := h.sweep()
 	requireGoldenOutcomes(t, "the sweep at 10:01:00", report, map[string]redeliver.Outcome{
@@ -146,16 +160,20 @@ func TestTheRedeliveryBucketKeepsItsFormat(t *testing.T) {
 	// 10:01:40. The open delivery's claim, made at 10:00:30, is void; the claimed delivery's, made
 	// at 10:00:50, still stands. The listing ends 30 seconds below the claimed delivery's attempt,
 	// the newest the sweep at 10:01:00 judged, so the open delivery comes from its index entry, due
-	// at its void claim's end, after the listing. The sweep claims it again, GitHub rate-limits the
-	// request, and the sweep puts the record back as it was before this claim. It had finished its
-	// listing of the newest attempts, so it keeps that listing's progress, from its own start and
-	// with the newest attempt it judged, the claimed delivery's, and writes no cursor.
+	// at its void claim's end, after the listing, and so does the one awaiting its read-back. The
+	// sweep's read of the OK attempts, begun 60 seconds after that delivery's request, finds no
+	// answer to it, so it marks that record unanswered and moves its entry to its next request's
+	// time. The sweep claims the open delivery again, GitHub rate-limits the request, and the sweep
+	// puts the record back as it was before this claim. It had finished its listing of the newest
+	// attempts, so it keeps that listing's progress, from its own start and with the newest attempt
+	// it judged, the claimed delivery's, and writes no cursor.
 	h.clock.Set(goldenStart.Add(claimDeadline + 10*time.Second))
 	h.webhook.Limit(http.MethodPost, http.StatusTooManyRequests, http.Header{"Retry-After": {"60"}})
 	requireGoldenOutcomes(t, "the sweep at 10:01:40", h.sweep(), map[string]redeliver.Outcome{
 		goldenOpenGUID:    redeliver.RateLimited,
 		goldenBackoffGUID: redeliver.Waiting,
 		goldenClaimedGUID: redeliver.ClaimedElsewhere,
+		goldenUnreadGUID:  redeliver.Waiting,
 	})
 
 	// 10:02:40, when the hold the last sweep struck ends: the minute GitHub's Retry-After of 60

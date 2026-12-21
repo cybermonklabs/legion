@@ -49,10 +49,15 @@ type record struct {
 	// Awaiting is when the last request was made, while no sweep has read GitHub's answer to it.
 	// The answer is a new attempt of the delivery: a failed one is in the sweep's own listing of
 	// failed attempts, but an OK one only in GitHub's listing of OK attempts, which a sweep reads
-	// back to this moment for it (Sweep). Zero once a sweep has read the answer, or has read back
-	// past this moment and found none when the next request is due; a read that found none before
-	// then leaves it as it is (decide).
+	// for it (Sweep). Zero once a sweep has read the answer, or has read back past this moment
+	// once the next request is due and found none (decide).
 	Awaiting time.Time `json:"awaiting,omitzero"`
+	// Unanswered is when a sweep began the read of GitHub's OK attempts that found no answer to the
+	// request Awaiting names while the next request was not due. The record then needs no sweep
+	// before that request is due (attention), when a sweep reads back to Awaiting once more, and it
+	// is read for no more until then (awaited). Zero whenever Awaiting is, and in every claim, since
+	// a delivery is claimed only once no answer is awaited or its read-back found none (decide).
+	Unanswered time.Time `json:"unanswered,omitzero"`
 	// InFlight is a claim: a sweeper is asking GitHub for the delivery and has not recorded the
 	// answer. The claim is the only write before the request, so a sweeper that dies before its
 	// outcome write leaves the record as it was but for this, ClaimedAt and Delivery.
@@ -115,6 +120,10 @@ func (r record) awaitingSince(now time.Time) time.Time {
 	}
 	return time.Time{}
 }
+
+// unanswered reports that a read found no answer to the request the record awaits the answer to
+// (Unanswered), before its next request was due.
+func (r record) unanswered() bool { return !r.Unanswered.IsZero() }
 
 type cursorRecord struct {
 	At time.Time `json:"at"`
