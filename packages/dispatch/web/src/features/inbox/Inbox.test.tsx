@@ -10453,14 +10453,15 @@ test("pointer Dismiss writes the displayed thread while the next pane has not co
   const dismiss = answerInboxDismisses();
   const { unmount } = renderInbox("/?group=none&item=reply%3Ac1");
   try {
-    const pane = await screen.findByTestId("inbox-pane");
-    const button = within(pane).getByRole("button", { name: /^Dismiss:/ });
-    expect(button).toHaveAttribute("data-inbox-dismiss", "reply:c1");
+    const pane = within(await screen.findByTestId("inbox-pane"));
+    await pane.findByText("Could not load this thread.");
     act(() => {
       flushSync(() => fireEvent.keyDown(document.body, { key: "j" }));
       expect(selectedIds()).toEqual(["reply:c2"]);
+      const button = within(screen.getByTestId("inbox-pane")).getByRole("button", {
+        name: /^Dismiss:/,
+      });
       expect(button).toHaveAttribute("data-inbox-dismiss", "reply:c1");
-      expect(button).toBeInTheDocument();
       button.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
       button.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
     });
