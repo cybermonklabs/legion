@@ -60,6 +60,7 @@ go_library(
         "session_titles_fill.go",
         "sqlstate.go",
         "statement_timeout.go",
+        "storage_identity.go",
         "store.go",
         "testhooks.go",
         "text_versions.go",
