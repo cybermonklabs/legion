@@ -38,6 +38,11 @@ func (d *readCountingDocs) Blocks(ctx context.Context, artifactID string) ([]mod
 	return d.API.Blocks(ctx, artifactID)
 }
 
+func (d *readCountingDocs) BlocksOfEach(ctx context.Context, artifactIDs []string) ([][]model.ArtifactBlock, error) {
+	d.reads.Add(int64(len(artifactIDs)))
+	return d.API.BlocksOfEach(ctx, artifactIDs)
+}
+
 func (d *readCountingDocs) TextWithBlocks(ctx context.Context, artifactID string) (string, []model.ArtifactBlock, error) {
 	d.reads.Add(1)
 	return d.API.TextWithBlocks(ctx, artifactID)
