@@ -36,13 +36,14 @@ export type AskSnoozeState =
 
 const INBOX_KEY = inboxQuery().queryKey;
 
-/** The host's Inbox row or the thread read carries the snooze. A thread seeded from a list may
- *  lack the mark; watch the Inbox's cached row without asking for it or assuming it exists. */
+/** Use the live Inbox or thread mark first. The host's snapshot fills in a missing mark without
+ *  replacing a cached thread or starting a read. `null` means the ask is not snoozed. */
 export function useAskSnoozeState(
   askId: string,
   enabled: boolean,
   inboxUntil: string | null | undefined,
-  thread?: Pick<UseQueryResult<AskRead>, "data" | "isError" | "refetch">
+  thread?: Pick<UseQueryResult<AskRead>, "data" | "isError" | "refetch">,
+  hostUntil?: string | null
 ): AskSnoozeState {
   const client = useQueryClient();
   const readsCache = enabled && inboxUntil === undefined;
@@ -71,6 +72,7 @@ export function useAskSnoozeState(
   if (carried !== undefined) return { state: "ready", until: carried };
   const until = thread?.data?.mark?.snoozed_until;
   if (until !== undefined) return { state: "ready", until };
+  if (hostUntil !== undefined) return { state: "ready", until: hostUntil };
   if (thread?.isError) return { state: "error", retry: () => void thread.refetch() };
   return { state: "loading" };
 }
