@@ -52,8 +52,11 @@ func TestAReadKeepsAWriteThatLandedAfterItsConsumerWasMade(t *testing.T) {
 		// recreated is whether the read under test reads a bucket deleted and created again.
 		recreated bool
 		// handle is the handle the watcher starts on, whose watch held, when it holds one, is the
-		// read under test's.
-		handle func(kv bus.KeyValue, held *heldCreate) bus.KeyValue
+		// read under test's. A reconnect's and a resync's first watch holds every record after its
+		// scan's end (holdsAfter): that watcher runs until the read under test installs, and would
+		// otherwise hand the copy the window's records before that read begins, the delete of
+		// deletedFromTheBucket among them.
+		handle func(t *testing.T, kv bus.KeyValue, held *heldCreate) bus.KeyValue
 		// options are the watcher's options beyond the ones every path sets.
 		options []kvwatch.Option
 		// begin begins the read under test, whose watch holds in held once it made its consumer,
@@ -61,18 +64,24 @@ func TestAReadKeepsAWriteThatLandedAfterItsConsumerWasMade(t *testing.T) {
 		begin func(t *testing.T, w *kvwatch.Watcher, conn *natsgo.Conn, kv bus.KeyValue, held *heldCreate, timers *pending) func()
 	}{
 		{
-			name:   "the first read",
-			read:   1,
-			handle: func(kv bus.KeyValue, held *heldCreate) bus.KeyValue { return scripted(kv, held.step()).handle() },
+			name: "the first read",
+			read: 1,
+			handle: func(_ *testing.T, kv bus.KeyValue, held *heldCreate) bus.KeyValue {
+				return scripted(kv, held.step()).handle()
+			},
 			begin: func(_ *testing.T, w *kvwatch.Watcher, _ *natsgo.Conn, _ bus.KeyValue, _ *heldCreate, _ *pending) func() {
 				w.Start()
 				return func() {}
 			},
 		},
 		{
-			name:   "a reconnect's read",
-			read:   2,
-			handle: func(kv bus.KeyValue, _ *heldCreate) bus.KeyValue { return kv },
+			name: "a reconnect's read",
+			read: 2,
+			handle: func(t *testing.T, kv bus.KeyValue, _ *heldCreate) bus.KeyValue {
+				// The first read's scan is two entries: goneFromTheBucket and its nil.
+				_, gen1 := holdsAfter(t, 2)
+				return scripted(kv, gen1).handle()
+			},
 			begin: func(t *testing.T, w *kvwatch.Watcher, _ *natsgo.Conn, kv bus.KeyValue, held *heldCreate, _ *pending) func() {
 				w.Disconnected()
 				return watchOnInBackground(t, w, scripted(kv, held.step()).handle())
@@ -81,8 +90,9 @@ func TestAReadKeepsAWriteThatLandedAfterItsConsumerWasMade(t *testing.T) {
 		{
 			name: "a resync",
 			read: 2,
-			handle: func(kv bus.KeyValue, held *heldCreate) bus.KeyValue {
-				return scripted(kv, nil, held.step()).handle()
+			handle: func(t *testing.T, kv bus.KeyValue, held *heldCreate) bus.KeyValue {
+				_, gen1 := holdsAfter(t, 2)
+				return scripted(kv, gen1, held.step()).handle()
 			},
 			options: []kvwatch.Option{kvwatch.WithScheduledRead(scheduledEvery)},
 			begin: func(t *testing.T, _ *kvwatch.Watcher, _ *natsgo.Conn, _ bus.KeyValue, _ *heldCreate, timers *pending) func() {
@@ -102,7 +112,7 @@ func TestAReadKeepsAWriteThatLandedAfterItsConsumerWasMade(t *testing.T) {
 			name:      "a recreated bucket's read",
 			read:      2,
 			recreated: true,
-			handle:    func(kv bus.KeyValue, _ *heldCreate) bus.KeyValue { return kv },
+			handle:    func(_ *testing.T, kv bus.KeyValue, _ *heldCreate) bus.KeyValue { return kv },
 			begin: func(t *testing.T, w *kvwatch.Watcher, conn *natsgo.Conn, _ bus.KeyValue, held *heldCreate, _ *pending) func() {
 				js := jetStream(t, conn)
 				deleteTestBucket(t, js)
@@ -123,7 +133,7 @@ func TestAReadKeepsAWriteThatLandedAfterItsConsumerWasMade(t *testing.T) {
 			cache := newWindowCache(path.read)
 			timers := &pending{}
 			options := append([]kvwatch.Option{kvwatch.WithAfterFunc(timers.afterFunc()), kvwatch.WithStreamProbeInterval(0)}, path.options...)
-			w := kvwatch.New("test cache", path.handle(kv, held), cache, options...)
+			w := kvwatch.New("test cache", path.handle(t, kv, held), cache, options...)
 			t.Cleanup(w.Stop)
 			// Runs before Stop: a delivery held after the read under test completed holds the
 			// watcher's apply lock.
