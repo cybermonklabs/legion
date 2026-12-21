@@ -20,11 +20,27 @@ namespace AwaitAgentRepeat
 set_option linter.unusedSimpArgs false
 
 /-- The copy's guard of an `AwaitAgent` passes: `start`'s task, the first of its id, at index `ti`, runs at `start`'s
-place, whose step `step` is of `start`'s Role and Phase on its Claim. -/
+place, whose step `step` is of `start`'s Role and Phase on its Claim. The task is not waiting for its join. -/
 def Takes (s : State) (start : Owe) (ti : Nat) (step : LineStep) : Prop :=
   taskIndex s.tasks start.task = (ti, true) ∧ stepAt (s.tasks.getD ti default) start.place = (step, true) ∧
   (s.tasks.getD ti default).«at» = start.place ∧ (s.tasks.getD ti default).state = TaskRunning ∧
-  step.role = start.role ∧ step.phase = start.phase ∧ claimOf s (s.tasks.getD ti default) start.place = start.claim
+  step.role = start.role ∧ step.phase = start.phase ∧ claimOf s (s.tasks.getD ti default) start.place = start.claim ∧
+  (s.tasks.getD ti default).wait ≠ WaitJoin
+
+/-- A task waiting for its join cannot take a hand-off, whether it stands in a group or at a step of its own.
+`EngineWrite.joinAnswer` first clears the wait and records the joined inputs, then gives the start that this event
+can take (`workflow/task_copy.go`: `TaskJoined` checks the current attempt at :86, clears the wait at :123 and calls
+`startWaited` at :136; `workflow/effects_starts.go:152–153` hands off to `workflowcore/events.go:203`). -/
+theorem awaitAgent_refuses_join_wait (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat)
+    (hti : taskIndex s.tasks start.task = (ti, true)) (hw : (s.tasks.getD ti default).wait = WaitJoin) :
+    awaitAgent s at_ start = (s, []) := by
+  unfold awaitAgent
+  dsimp only [Id.run, pure, bind]
+  rw [hti]
+  dsimp only
+  cases hs : stepAt (s.tasks.getD ti default) start.place with
+  | mk line ok =>
+    simp only [hs, hw, beq_self_eq_true, Bool.or_true, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
 
 /-- The copy's path of an `AwaitAgent` that takes its start, waiting from `since`. -/
 def held (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step : LineStep) (since : Core.Time) : Stepping :=
@@ -126,7 +142,9 @@ theorem awaitAgent_owing (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) 
     (hn : ∀ w ∈ s.agentWaiters, w.generation = s.generation → w.task = start.task → w.place = start.place →
       w.episode ≠ 0 → invalidAgentWait s w ≠ "") :
     awaitAgent s at_ start = (s, []) := by
-  obtain ⟨hti, hst, hat, hrun, hrole, hph, hcl⟩ := hT
+  obtain ⟨hti, hst, hat, hrun, hrole, hph, hcl, hjoin⟩ := hT
+  have hj : ((s.tasks.getD ti default).wait == WaitJoin) = false :=
+    Bool.eq_false_iff.2 fun h => hjoin (beq_iff_eq.1 h)
   have hid : (s.tasks.getD ti default).id = start.task := by
     have h := SettleFrame.taskIndex_found (show (taskIndex s.tasks start.task).2 = true by rw [hti])
     rw [hti] at h
@@ -141,7 +159,7 @@ theorem awaitAgent_owing (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) 
   dsimp only
   split
   · rename_i hg
-    simp only [hat, hrun, hrole, hph, hcl, bne_self_eq_false, Bool.not_true, Bool.or_false, Bool.false_eq_true] at hg
+    simp only [hat, hrun, hrole, hph, hcl, hj, bne_self_eq_false, Bool.not_true, Bool.or_false, Bool.false_eq_true] at hg
   have hP := pass_none s (s.tasks.getD ti default) s.agentWaiters at_ (fun w hw hg ht hp he =>
     hn w hw hg (ht.trans hid) (hp.trans hat) he)
   generalize hL : (forIn s.agentWaiters ((none : Option (State × List Effect)), at_) _ :
@@ -188,7 +206,9 @@ theorem awaitAgent_group (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) 
     (hn : ∀ w ∈ s.agentWaiters, w.generation = s.generation → w.task = (s.tasks.getD ti default).id →
       w.place = (s.tasks.getD ti default).«at» → w.episode ≠ 0 → invalidAgentWait s w ≠ "") :
     awaitAgent s at_ start = (handGroup { s, effects := [], «at» := at_ } ti start).out := by
-  obtain ⟨hti, hst, hat, hrun, hrole, hph, hcl⟩ := hT
+  obtain ⟨hti, hst, hat, hrun, hrole, hph, hcl, hjoin⟩ := hT
+  have hj : ((s.tasks.getD ti default).wait == WaitJoin) = false :=
+    Bool.eq_false_iff.2 fun h => hjoin (beq_iff_eq.1 h)
   unfold awaitAgent
   dsimp only [Id.run, pure, bind]
   rw [hti]
@@ -199,7 +219,7 @@ theorem awaitAgent_group (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) 
   dsimp only
   split
   · rename_i h
-    simp only [hat, hrun, hrole, hph, hcl, bne_self_eq_false, Bool.not_true, Bool.or_false, Bool.false_eq_true] at h
+    simp only [hat, hrun, hrole, hph, hcl, hj, bne_self_eq_false, Bool.not_true, Bool.or_false, Bool.false_eq_true] at h
   have hp := pass_none s (s.tasks.getD ti default) s.agentWaiters at_ hn
   generalize hL : (forIn s.agentWaiters ((none : Option (State × List Effect)), at_) _ :
     Id (Option (State × List Effect) × Core.Time)) = L
@@ -244,11 +264,11 @@ theorem awaitAgent_cases (s : State) (at_ : Core.Time) (start : Owe) :
   split
   · exact Or.inl rfl
   rename_i hg
-  simp only [Bool.or_eq_true, bne_iff_ne, ne_eq, Bool.not_eq_true', not_or, Decidable.not_not] at hg
-  obtain ⟨⟨⟨⟨⟨hok2, hat⟩, hrun⟩, hrole⟩, hph⟩, hcl⟩ := hg
+  simp only [Bool.or_eq_true, bne_iff_ne, beq_iff_eq, ne_eq, Bool.not_eq_true', not_or, Decidable.not_not] at hg
+  obtain ⟨⟨⟨⟨⟨⟨hok2, hat⟩, hrun⟩, hrole⟩, hph⟩, hcl⟩, hjoin⟩ := hg
   have hok2' : ok2 = true := by simpa using hok2
   subst hok2'
-  have hT : Takes s start ti step := ⟨hti, hst, hat, hrun, hrole, hph, hcl⟩
+  have hT : Takes s start ti step := ⟨hti, hst, hat, hrun, hrole, hph, hcl, hjoin⟩
   have hP := pass_none_or s (s.tasks.getD ti default) s.agentWaiters at_
   generalize hL : (forIn s.agentWaiters ((none : Option (State × List Effect)), at_) _ :
     Id (Option (State × List Effect) × Core.Time)) = L
@@ -293,7 +313,9 @@ theorem awaitAgent_takes (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) 
   have hbusy : startBusy s (s.tasks.getD ti default) step start.claim = true := by
     unfold Free at hb
     exact Bool.not_eq_false _ |>.mp hb
-  obtain ⟨hti, hst, hat, hrun, hrole, hph, hcl⟩ := hT
+  obtain ⟨hti, hst, hat, hrun, hrole, hph, hcl, hjoin⟩ := hT
+  have hj : ((s.tasks.getD ti default).wait == WaitJoin) = false :=
+    Bool.eq_false_iff.2 fun h => hjoin (beq_iff_eq.1 h)
   have hid : (s.tasks.getD ti default).id = start.task := by
     have h := SettleFrame.taskIndex_found (show (taskIndex s.tasks start.task).2 = true by rw [hti])
     rw [hti] at h
@@ -308,7 +330,7 @@ theorem awaitAgent_takes (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) 
   dsimp only
   split
   · rename_i hg
-    simp only [hat, hrun, hrole, hph, hcl, bne_self_eq_false, Bool.not_true, Bool.or_false, Bool.false_eq_true] at hg
+    simp only [hat, hrun, hrole, hph, hcl, hj, bne_self_eq_false, Bool.not_true, Bool.or_false, Bool.false_eq_true] at hg
   have hP := pass_none s (s.tasks.getD ti default) s.agentWaiters at_ (fun w hw hg ht hp he =>
     hn w hw hg (ht.trans hid) (hp.trans hat) he)
   generalize hL : (forIn s.agentWaiters ((none : Option (State × List Effect)), at_) _ :
@@ -334,7 +356,9 @@ theorem awaitAgent_owes (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (
       o.place == (s.tasks.getD ti default).«at» && o.role == step.role && o.claim == start.claim) = false := by
     unfold Owing at ho
     exact Bool.not_eq_true _ |>.mp ho
-  obtain ⟨hti, hst, hat, hrun, hrole, hph, hcl⟩ := hT
+  obtain ⟨hti, hst, hat, hrun, hrole, hph, hcl, hjoin⟩ := hT
+  have hj : ((s.tasks.getD ti default).wait == WaitJoin) = false :=
+    Bool.eq_false_iff.2 fun h => hjoin (beq_iff_eq.1 h)
   have hid : (s.tasks.getD ti default).id = start.task := by
     have h := SettleFrame.taskIndex_found (show (taskIndex s.tasks start.task).2 = true by rw [hti])
     rw [hti] at h
@@ -349,7 +373,7 @@ theorem awaitAgent_owes (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (
   dsimp only
   split
   · rename_i hg
-    simp only [hat, hrun, hrole, hph, hcl, bne_self_eq_false, Bool.not_true, Bool.or_false, Bool.false_eq_true] at hg
+    simp only [hat, hrun, hrole, hph, hcl, hj, bne_self_eq_false, Bool.not_true, Bool.or_false, Bool.false_eq_true] at hg
   have hP := pass_none s (s.tasks.getD ti default) s.agentWaiters at_ (fun w hw hg ht hp he =>
     hn w hw hg (ht.trans hid) (hp.trans hat) he)
   generalize hL : (forIn s.agentWaiters ((none : Option (State × List Effect)), at_) _ :
@@ -440,7 +464,7 @@ theorem held_holds (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step 
       (∀ x ∈ (held s at_ start ti step since).s.agentWaiters, x.task = start.task → x = w) ∧
       (∃ n ≤ s.owed.length + s.agentWaiters.length, w.episode = s.lastEffect + Int64.ofNat n + 1) ∧
       Takes (held s at_ start ti step since).s start ti step := by
-  obtain ⟨hti, hst, hat, hrun, hrole, hph, hcl⟩ := hT
+  obtain ⟨hti, hst, hat, hrun, hrole, hph, hcl, -⟩ := hT
   have hlt : ti < s.tasks.length := by
     have h := SettleFrame.taskIndex_bound (show (taskIndex s.tasks start.task).2 = true by rw [hti])
     rw [hti] at h
@@ -489,7 +513,8 @@ theorem held_holds (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step 
     rw [harch]
     rfl
   refine ⟨newWait q t step start since, by rw [waitAgent_waiters]; exact mem_put_self _ _ _, ?_, hid, hat, ?_, ?_, ?_,
-    ?_, ?_, ⟨hti2, ?_, by rw [hget]; exact hat, by rw [hget]; exact hrun, hrole, hph, by rw [hget]; exact hcl2⟩⟩
+    ?_, ?_, ⟨hti2, ?_, by rw [hget]; exact hat, by rw [hget]; exact hrun, hrole, hph,
+      by rw [hget]; exact hcl2, by rw [hget]; exact (by decide : WaitAgent ≠ WaitJoin)⟩⟩
   · show q.s.generation = _
     rw [hgen, hqg]
   · have hti3 : taskIndex (waitAgent q t step start since).s.tasks t.id = (ti, true) := by rw [hid]; exact hti2
@@ -1885,6 +1910,68 @@ theorem ordered_control :
   decide +kernel
 
 end GroupAcceptanceReplay
+
+namespace JoinWaitHandoff
+
+def tester : LineStep := { (default : LineStep) with phase := Testing, role := Tester, claim := "t", agent := "tester" }
+def reviewer : LineStep :=
+  { (default : LineStep) with phase := Reviewing, role := Reviewer, claim := "r", agent := "reviewer", together := true }
+
+def task (isGroup : Bool) (wait : String) : Task :=
+  { (default : Task) with
+    id := "a", line := if isGroup then [tester, reviewer] else [tester],
+    «at» := 1, state := TaskRunning, wait := wait, joinAttempt := if wait == WaitJoin then 1 else 0 }
+
+def input (isGroup : Bool) (wait : String) (busy : Bool) : State :=
+  let agents : List AgentOccupant :=
+    if busy then [{ (default : AgentOccupant) with task := "other", place := 1, agent := "tester" }] else []
+  { (default : State) with
+    issue := "LEG-7", generation := 3, owner := "owner", tasks := [task isGroup wait],
+    runningAgentsKnown := true, runningAgents := agents }
+
+def event : Event := NewAwaitAgent 200
+  { (default : Owe) with task := "a", «place» := 1, phase := Testing, role := Tester, claim := "t" }
+
+/-- Match every field the start names, with no existing wait or owe that could cause a refusal. -/
+private def matchingStart (s : State) : Prop :=
+  let t := s.tasks.getD 0 default
+  taskIndex s.tasks event.agentStart.task = (0, true) ∧ stepAt t event.agentStart.place = (tester, true) ∧
+  t.«at» = event.agentStart.place ∧ t.state = TaskRunning ∧ tester.role = event.agentStart.role ∧
+  tester.phase = event.agentStart.phase ∧ claimOf s t event.agentStart.place = event.agentStart.claim ∧
+  (s.tasks.map (·.id)).Nodup ∧ s.agentWaiters = [] ∧ s.owed = [] ∧ tester.phase ≠ Merging
+
+private instance (s : State) : Decidable (matchingStart s) := by unfold matchingStart; infer_instance
+
+theorem group_refusal :
+    let s := input true WaitJoin false
+    matchingStart s ∧ grouped (s.tasks.getD 0 default) = true ∧
+      ((handGroup { s, effects := [], «at» := event.«at» } 0 event.agentStart).s.runningAgents.map (·.place)) = [1, 2] ∧
+      step s event = (s, []) := by decide +kernel
+
+theorem solo_refusal :
+    let free := input false WaitJoin false
+    let busy := input false WaitJoin true
+    matchingStart free ∧ matchingStart busy ∧ grouped (free.tasks.getD 0 default) = false ∧
+      grouped (busy.tasks.getD 0 default) = false ∧
+      startBusy free (free.tasks.getD 0 default) tester event.agentStart.claim = false ∧
+      startBusy busy (busy.tasks.getD 0 default) tester event.agentStart.claim = true ∧
+      step free event = (free, []) ∧ step busy event = (busy, []) := by decide +kernel
+
+theorem idle_control :
+    ((step (input true "" false) event).1.runningAgents.map (·.place)) = [1, 2] ∧
+    ((step (input false "" false) event).2.map (·.kind)) = [EffectOweTask, EffectOpen] ∧
+    ((step (input false "" true) event).2.map (·.kind)) = [EffectAwaitAgent, EffectOpen] := by decide +kernel
+
+end JoinWaitHandoff
+
+/-- info: 'Workflow.AwaitAgentRepeat.awaitAgent_refuses_join_wait' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms AwaitAgentRepeat.awaitAgent_refuses_join_wait
+/-- info: 'Workflow.JoinWaitHandoff.group_refusal' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms JoinWaitHandoff.group_refusal
+/-- info: 'Workflow.JoinWaitHandoff.solo_refusal' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms JoinWaitHandoff.solo_refusal
+/-- info: 'Workflow.JoinWaitHandoff.idle_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms JoinWaitHandoff.idle_control
 
 /-- info: 'Workflow.await_agent_again_changes_nothing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms await_agent_again_changes_nothing

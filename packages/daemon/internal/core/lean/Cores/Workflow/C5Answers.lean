@@ -88,6 +88,7 @@ has not started (`handGroup`), and `StartOneDecider`'s group rule (b') states it
 def AwaitAgentHoldsStart (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (e : Event), e.kind = EventAwaitAgent → C5Frames.DistinctTasks s →
     ∀ t ∈ s.tasks, t.id = e.agentStart.task → t.«at» = e.agentStart.place → t.state = TaskRunning →
+      t.wait ≠ WaitJoin →
       grouped t = false →
       (stepAt t t.«at»).2 = true → (stepAt t t.«at»).1.role = e.agentStart.role →
       (stepAt t t.«at»).1.phase = e.agentStart.phase → claimOf s t t.«at» = e.agentStart.claim →
@@ -130,6 +131,7 @@ it. -/
 def AwaitAgentOwesFreeStart (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (e : Event), e.kind = EventAwaitAgent → C5Frames.DistinctTasks s →
     ∀ t ∈ s.tasks, t.id = e.agentStart.task → t.«at» = e.agentStart.place → t.state = TaskRunning →
+      t.wait ≠ WaitJoin →
       grouped t = false →
       (stepAt t t.«at»).2 = true → (stepAt t t.«at»).1.role = e.agentStart.role →
       (stepAt t t.«at»).1.phase = e.agentStart.phase → claimOf s t t.«at» = e.agentStart.claim →
@@ -274,7 +276,8 @@ theorem foldl_sel {α β : Type} (p : α → Bool) (sel : α → β) : ∀ (l : 
         exact Or.inl ⟨a, List.mem_cons_self, hp, he⟩
 
 theorem await_agent_holds_start : AwaitAgentHoldsStart step := by
-  intro s e he hd t ht hid hat hrun hgt hok hrole hphase hclaim hfree hbusy
+  intro s e he hd t ht hid hat hrun hjoin hgt hok hrole hphase hclaim hfree hbusy
+  have hj : (t.wait == WaitJoin) = false := Bool.eq_false_iff.2 fun h => hjoin (beq_iff_eq.1 h)
   rw [step_awaitAgent_eq he]
   obtain ⟨n, hn, htn⟩ := List.getElem_of_mem ht
   have hgetD : s.tasks.getD n default = t := by
@@ -289,7 +292,7 @@ theorem await_agent_holds_start : AwaitAgentHoldsStart step := by
   rw [hti]
   dsimp only
   rw [hgetD, ← hat]
-  simp only [hok, hrun, hrole, hphase, hclaim, bne_self_eq_false, Bool.not_true, Bool.false_or, Bool.or_false,
+  simp only [hok, hrun, hrole, hphase, hclaim, hj, bne_self_eq_false, Bool.not_true, Bool.false_or, Bool.or_false,
     Bool.false_eq_true, ↓reduceIte]
   rw [forIn_none_foldl
     (fun w => w.generation == s.generation && w.task == t.id && w.place == t.«at» && w.episode == 0)
@@ -367,7 +370,7 @@ theorem await_agent_holds_start : AwaitAgentHoldsStart step := by
 `enterReady_agent_owe` names what that entry emits — the moots of the tasks owed at that place and role, then the
 `owe_task` of the start and its step obligation. -/
 theorem await_agent_owes_free_start : AwaitAgentOwesFreeStart step := by
-  intro s e he hd t ht hid hat hrun hgt hok hrole hphase hclaim hmerge hfree hbusy howed
+  intro s e he hd t ht hid hat hrun hjoin hgt hok hrole hphase hclaim hmerge hfree hbusy howed
   rw [step_awaitAgent_eq he]
   obtain ⟨n, hn, htn⟩ := List.getElem_of_mem ht
   have hgetD : s.tasks.getD n default = t := by
@@ -378,11 +381,12 @@ theorem await_agent_owes_free_start : AwaitAgentOwesFreeStart step := by
     rw [hgetD, hid] at hx
     exact hx
   have hT : AwaitAgentRepeat.Takes s e.agentStart n (stepAt t t.«at»).1 := by
-    refine ⟨hti, ?_, ?_, ?_, hrole, hphase, ?_⟩
+    refine ⟨hti, ?_, ?_, ?_, hrole, hphase, ?_, ?_⟩
     · rw [hgetD, ← hat, ← hok]
     · rw [hgetD]; exact hat
     · rw [hgetD]; exact hrun
     · rw [hgetD, ← hat]; exact hclaim
+    · rw [hgetD]; exact hjoin
   have hF : AwaitAgentRepeat.Free s e.agentStart n (stepAt t t.«at»).1 := by
     unfold AwaitAgentRepeat.Free
     rw [hgetD]

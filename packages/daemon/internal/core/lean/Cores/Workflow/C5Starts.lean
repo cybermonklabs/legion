@@ -1727,6 +1727,24 @@ theorem step_keeps_idsBelow (s : State) (e : Event)
 /-- info: 'Workflow.step_keeps_idsBelow' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms step_keeps_idsBelow
 
+/-- The loader's nonzero-episode clause (`HeldStartsOwned`) survives each step. Every output hold keeps an input
+episode or takes the id of an effect the step emitted. -/
+theorem step_keeps_nonzero_episodes (s : State) (e : Event)
+    (owned : ∀ w ∈ s.agentWaiters, w.episode ≠ 0) (positive : ∀ f ∈ (step s e).2, 0 < f.id) :
+    ∀ w ∈ (step s e).1.agentWaiters, w.episode ≠ 0 := by
+  intro w hw
+  rcases (step_keptBy s e).2.2.episodes w hw with ⟨old, ho, he⟩ | ⟨f, hf, he⟩
+  · rw [he]
+    exact owned old ho
+  · rw [← he]
+    intro hz
+    have hp := positive f hf
+    rw [hz] at hp
+    exact (by decide : ¬ ((0 : Int64) < 0)) hp
+
+/-- info: 'Workflow.step_keeps_nonzero_episodes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms step_keeps_nonzero_episodes
+
 /-- A step that, at one input, leaves the copy's state with `AgentWaiters` emptied and emits the copy's effects, none
 of which ends a held start of the input, breaks the rule: the shape of the acceptance worker's planted W-D4 steps. -/
 theorem not_heldStartsKept_of_empties {stepFn : State → Event → State × List Effect} {s : State} {e : Event}
