@@ -270,9 +270,9 @@ two_builds_build() {
     head_flags=(-ldflags "-X main.buildCommit=$head_source")
     [ "$head_source" != "$base_sha" ] || head_tree=$work/base
   fi
-  go -C "$work/base/packages/envoy" build "${base_flags[@]}" -o "$work/bin/dispatch-base" ./cmd/dispatch ||
+  go -C "$work/base/packages/envoy" build -tags testhooks "${base_flags[@]}" -o "$work/bin/dispatch-base" ./cmd/dispatch ||
     fail "the base build's ./cmd/dispatch did not build"
-  go -C "$head_tree/packages/envoy" build "${head_flags[@]}" -o "$work/bin/dispatch-head" ./cmd/dispatch ||
+  go -C "$head_tree/packages/envoy" build -tags testhooks "${head_flags[@]}" -o "$work/bin/dispatch-head" ./cmd/dispatch ||
     fail "the head build's ./cmd/dispatch, from $head_tree, did not build"
   note "built the base build from $base_sha and the head build from $head_tree${head_source:+, stamped $base_sha and $head_source}"
 }
