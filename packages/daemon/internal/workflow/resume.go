@@ -67,9 +67,11 @@ import (
 // already covers (StartFor) gets no second.
 //
 // The sweep first closes lingering trees. A task that still needs an unlisted model then stops
-// where it can (stopLostRoles). If the deployment lists a previously unavailable model, the
-// boot tries the refused start on its original obligation (handBackRefusedStarts). A task
-// already stopped is not restarted. The owners' read
+// where it can (stopLostRoles). The hold of each issue not at done whose plan of two or more
+// tasks records no needs follows (holdSinksAtBoot), so the resume starts no role of one either,
+// and its line counts it. If the deployment lists a previously unavailable model, the boot tries
+// the refused start on its original obligation (handBackRefusedStarts). A task already stopped
+// is not restarted. The owners' read
 // (suspendedPhaseOwners) comes next, and the status repair runs on the issues and running roots
 // that read holds, before any start. The read writes nothing, and the repair writes none of the
 // pull requests, claims and queued starts the read takes beside the issues, so the read answers
@@ -82,6 +84,9 @@ func (e *Engine) booted(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted
 		return intake.Result{}, err
 	}
 	if err := e.stopLostRoles(ctx, tx); err != nil {
+		return intake.Result{}, err
+	}
+	if err := e.holdSinksAtBoot(ctx, tx); err != nil {
 		return intake.Result{}, err
 	}
 	if err := e.handBackRefusedStarts(ctx, tx); err != nil {
