@@ -21,8 +21,7 @@ import (
 type DefectKind string
 
 const (
-	// DefectKindCheck is a check whose state Dispatch computes as a fail. Its check's state in the
-	// newest read answers it: it holds nothing once that check passes.
+	// DefectKindCheck records a failing check. A counted pass or an approved removal answers it.
 	DefectKindCheck DefectKind = "check"
 	// DefectKindProduction is a production check's fail. The production check of the newest merge
 	// answers it.
@@ -154,8 +153,8 @@ func (s *Postgres) OpenDefects(ctx context.Context, tx pgx.Tx, issue string) ([]
 		"select "+defectColumns+" from defects where issue = $1 and "+openDefect+" order by id", issue)
 }
 
-// CarriedUnmergedHeads is the work earlier changes carried but have not proved they contain.
-// Renew each commit at most once per read, retaining the oldest reason's task name.
+// CarriedUnmergedHeads lists the commits whose reasons a change marked merged. The close reader
+// checks whether a merge actually contains each distinct commit; the oldest reason names the task.
 func (s *Postgres) CarriedUnmergedHeads(ctx context.Context, tx pgx.Tx, issue string) ([]UnmergedHead, error) {
 	rows, err := tx.Query(ctx, `select distinct on (head) head, unmerged_task from defects
 		where issue = $1 and kind = 'unmerged_head' and merged_at is not null and withdrawn_at is null and head <> ''

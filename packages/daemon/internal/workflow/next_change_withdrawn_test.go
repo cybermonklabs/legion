@@ -3,6 +3,7 @@ package workflow
 import (
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -570,8 +571,12 @@ func TestAnApprovedVersionThatRemovesTheCarriedChecksEndsTheChange(t *testing.T)
 			if queuedStepStands(t, rig, queued) {
 				t.Fatalf("the implementer's queued task of the ended change still stands, want it gone")
 			}
+			rig.seedCheck(waitRoot, changeGeneration, waitRootMerge, record.CheckRecorded)
 			rig.now = rig.now.Add(time.Second)
 			rig.runQueuedRead(waitRoot, approved)
+			if got := rig.issue(waitRoot); got.Phase != phase.Done {
+				t.Fatalf("approved removal and production pass left %s in %s with wait %s", waitRoot, got.Phase, got.CloseWait)
+			}
 			closedOnChecks(t, rig, waitRoot)
 		})
 	}

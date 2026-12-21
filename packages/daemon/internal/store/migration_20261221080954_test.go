@@ -106,3 +106,37 @@ func TestTheUpgradeStampsTheEntryOfEachWaitingIssueWithNoneOfItsGeneration(t *te
 	}
 	wantStamped("LEGION-3", 2)
 }
+
+func TestTheCloseRollbackKeepsAnUnmergedTaskCommitAsAnOpenDefect(t *testing.T) {
+	t.Parallel()
+	st := emptyStore(t)
+	ctx := t.Context()
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Pool().Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		values ('LEGION-1', 'LEGION-1', 'LEGION', 'Keep the task commit', 'verifying', 2, 'testing', 'A', 1)`); err != nil {
+		t.Fatal(err)
+	}
+	const commit = "1111111111111111111111111111111111111111"
+	const description = "task t passed at " + commit
+	if _, err := st.Pool().Exec(ctx, `insert into defects (issue, generation, kind, text, head, reported_at)
+		values ('LEGION-1', 2, 'unmerged_head', $1, $2, now())`, description, commit); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Pool().Exec(ctx, wayBackOf(t, 20261221082430, "the release that records unmerged task commits")); err != nil {
+		t.Fatal(err)
+	}
+	var kind, head, text string
+	var open bool
+	if err := st.Pool().QueryRow(ctx, `select kind, head, text, merged_at is null and withdrawn_at is null
+		from defects where issue = 'LEGION-1'`).Scan(&kind, &head, &text, &open); err != nil {
+		t.Fatal(err)
+	}
+	if kind != "defect" || head != commit || text != description || !open {
+		t.Fatalf("rollback kept kind=%q head=%q text=%q open=%t; want an open reported defect for %s", kind, head, text, open, commit)
+	}
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+}

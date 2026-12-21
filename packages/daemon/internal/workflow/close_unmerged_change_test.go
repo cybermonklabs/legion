@@ -80,6 +80,24 @@ func TestTwoTasksAtOneUnmergedHeadCreateOneChangeReason(t *testing.T) {
 	}
 }
 
+func TestAWithdrawalCannotDiscardAnUnmergedTaskHead(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, "")
+	mergedRoot(t, rig)
+	answer := answerOf(waitRoot, nil, passing("c-after", waitRootMerge))
+	answer.Unmerged = []record.UnmergedHead{{Task: "t", Head: "h1"}}
+	rig.read(waitRoot, answer)
+	defects := rig.defectRows(waitRoot)
+	if len(defects) != 1 {
+		t.Fatalf("the unmerged head created %d reasons, want one", len(defects))
+	}
+	got := rig.fact(intake.DefectWithdrawal{Issue: waitRoot, Defect: defects[0].id, Reason: "Skip the commit", By: rig.rootArchitect()})
+	if got.Refusal == nil || got.Refusal.Code != "DEFECT_HEAD_NOT_MERGED" {
+		t.Fatalf("withdrawal of task t's unmerged head: %+v, want DEFECT_HEAD_NOT_MERGED", got.Refusal)
+	}
+	notClosedByItself(t, rig, waitRoot)
+}
+
 // The change an unmerged head starts waits for the issue's open runs, as every next change does
 // (Close.Unmerged.unmerged_waits_for_runs): LEGION-208 runs to merging and merges, its retro beside
 // the merge never reports, and a read past the hour names t passed at h1 unmerged. No change starts

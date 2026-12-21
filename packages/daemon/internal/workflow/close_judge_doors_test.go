@@ -558,40 +558,64 @@ func TestTheOnlyRowOutOfVerifyingIsTheCloseOnTheChecks(t *testing.T) {
 func TestTheLastNonMergingTaskCannotCloseAfterAnEarlierMerge(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
-	rig.seedRoot(phase.Merging, "retro")
+	// Seed the two task walks directly. seedRoot would add a third, default task at merging.
+	const status = "testing"
+	seedIssue(t, rig.pool, record.Issue{Key: waitRoot, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot,
+		Project: "LEGION", Title: "root", Generation: waitGeneration, Status: status, DispatchStatus: status, Rank: "U", LastDispatchSeq: 1})
+	seedTreeLifecycle(t, rig.pool, waitRoot)
+	mergePlace := record.TaskPlace{Kind: record.PlaceMerge}
+	testPlace := stepPlace(2)
 	seedTasks(t, rig.pool, waitRoot, waitGeneration,
-		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"},
-			needs: []string{"b"}, state: record.TaskDone, place: record.TaskPlace{Kind: record.PlaceMerge}},
-		planTask{id: "b", steps: []string{"tester"}, agents: []claim.Agent{"tester"},
-			state: record.TaskRunning, place: stepPlace(1)})
-	seedTaskBranch(t, rig.pool, waitRoot, "a", claim.IssueBranch(waitRoot))
-	seedTaskBranch(t, rig.pool, waitRoot, "b", claim.IssueBranch(waitRoot)+".b")
-	tester := wakeTokenOf(t, waitRoot, claim.RoleTester)
-	seedPhase(t, rig.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleTester, Claim: tester, StepTask: "b", StepPlace: 1})
-	seedRunAt(t, rig.pool, waitRoot, waitGeneration, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 1},
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"},
+			needs: []string{"b"}, state: record.TaskRunning, place: mergePlace},
+		planTask{id: "b", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer", "tester"},
+			state: record.TaskRunning, place: testPlace})
+	bBranch := claim.IssueBranch(waitRoot)
+	aBranch := claim.TaskBranchOfGive(waitRoot, "a", 1)
+	seedTaskBranch(t, rig.pool, waitRoot, "b", bBranch)
+	seedTaskBranch(t, rig.pool, waitRoot, "a", aBranch)
+	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: waitRoot, Repo: waitRepo, Number: waitRootNumber,
+		Branch: aBranch, Base: "main", HeadSHA: headOne, Failing: []string{}})
+	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: waitRoot, Repo: waitRepo, Number: waitChildNumber,
+		Branch: bBranch, Base: "main", HeadSHA: headTwo, Failing: []string{}})
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		return record.NewStore().MarkRunStarted(t.Context(), tx, waitRoot, waitGeneration, waitRoot, waitMergedAt.Add(-time.Hour), false)
+	})
+	merger, tester := wakeTokenOf(t, waitRoot, claim.RoleMerger), wakeTokenOf(t, waitRoot, claim.RoleTester)
+	seedPhase(t, rig.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleMerger, Claim: merger, StepTask: "a", HandoffCommit: headOne})
+	seedPhase(t, rig.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleTester, Claim: tester, StepTask: "b", StepPlace: testPlace.Position})
+	seedRunAt(t, rig.pool, waitRoot, waitGeneration, mergePlace.StepPlace("a"),
+		merger, record.RunEntry{Entry: 1, Task: "Merge a."}, waitMergedAt.Add(-time.Minute), true)
+	seedRunAt(t, rig.pool, waitRoot, waitGeneration, testPlace.StepPlace("b"),
 		tester, record.RunEntry{Entry: 1, Task: "Test b."}, waitMergedAt.Add(-time.Minute), true)
 
+	rig.mergeRoot()
+	rig.stands(waitRoot, phase.Testing, status)
+	if got := rig.issue(waitRoot).Merge; got.Number != waitRootNumber || got.SHA != waitRootMerge {
+		t.Fatalf("issue merge = %+v, want a's pull request #%d at %s", got, waitRootNumber, waitRootMerge)
+	}
+	if pr := pullRequestsOf(t, rig.pool, waitRoot)[waitRootNumber]; pr.Task != "a" || pr.State != record.PullRequestMerged || !pr.MergedAsOwn {
+		t.Fatalf("pull request #%d = %+v, want a's own recorded merge", waitRootNumber, pr)
+	}
 	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
-		ctx, records := t.Context(), record.NewStore()
-		pr, err := records.PullRequestOfTask(ctx, tx, storedTaskID(t, tx, records, waitRoot, waitGeneration, "a"))
+		stored, err := record.NewStore().Plan(t.Context(), tx, waitRoot, waitGeneration)
 		if err != nil {
 			return err
 		}
-		if pr == nil {
-			return fmt.Errorf("no pull request for the task that merged")
+		if stored == nil || stored.TaskAttestations || len(stored.Tasks) != 2 {
+			return fmt.Errorf("plan = %+v, want only two tasks with task attestations off", stored)
 		}
-		pr.State, pr.MergeSHA, pr.MergedAt, pr.MergedAsOwn = record.PullRequestMerged, waitRootMerge, waitMergedAt, true
-		if err := records.PutPullRequest(ctx, tx, *pr); err != nil {
-			return err
+		if merging, _ := stored.MergingTask(); merging != "a" || len(stored.Steps["b"]) != testPlace.Position {
+			return fmt.Errorf("merging task = %q, b's steps = %+v; want a merging and b ending at step %d", merging, stored.Steps["b"], testPlace.Position)
 		}
-		_, err = records.PutMergeSnapshot(ctx, tx, waitRoot, pr.MergeSnapshot())
-		return err
+		tasks := tasksIn(stored)
+		assertTask(t, tasks, "a", record.TaskDone, mergePlace)
+		assertTask(t, tasks, "b", record.TaskRunning, testPlace)
+		return nil
 	})
-	if got := rig.issue(waitRoot); got.Phase != phase.Testing || !got.Merge.Merged() {
-		t.Fatalf("after a merges with b running, issue = %s with merge %+v; want b still testing and a's merge recorded", got.Phase, got.Merge)
-	}
 	taskMovesRaw(t, rig.pool, rig.engine, waitRoot, "b", TriggerTesterPassed, "")
 	holdsItsWait(t, rig, waitRoot)
+	assertTask(t, tasksOf(t, rig.pool, rig.engine, waitRoot), "b", record.TaskDone, testPlace)
 	rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
 	closedOnChecks(t, rig, waitRoot)
 }

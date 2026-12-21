@@ -332,6 +332,9 @@ func (r *outbox) readUnmergedHeads(ctx context.Context, issue record.Issue, head
 	var reading context.Context
 	covered := make(map[string]bool, len(heads.candidates))
 	for _, candidate := range heads.candidates {
+		if !record.IsCommitID(candidate.Head) {
+			return nil, fmt.Errorf("compare the passed head of task %q of %s: the recorded head is not a GitHub commit ID", candidate.Task, issue.Key)
+		}
 		if slices.Contains(heads.mergedHeads, candidate.Head) {
 			continue
 		}
@@ -340,9 +343,6 @@ func (r *outbox) readUnmergedHeads(ctx context.Context, issue record.Issue, head
 				unmerged = append(unmerged, candidate)
 			}
 			continue
-		}
-		if len(candidate.Head) != 40 || !record.IsCommitID(candidate.Head) {
-			return nil, fmt.Errorf("compare the passed head of task %q of %s: the recorded head is not a GitHub commit ID", candidate.Task, issue.Key)
 		}
 		if reading == nil {
 			if r.tokens == nil {
@@ -362,7 +362,7 @@ func (r *outbox) readUnmergedHeads(ctx context.Context, issue record.Issue, head
 		}
 		held := false
 		for _, merged := range heads.mergedHeads {
-			if len(merged) != 40 || !record.IsCommitID(merged) {
+			if !record.IsCommitID(merged) {
 				return nil, fmt.Errorf("compare the merged head of %s: the recorded head is not a GitHub commit ID", issue.Key)
 			}
 			var err error
