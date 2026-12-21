@@ -355,8 +355,8 @@ func TestS7ChartCannotAppendAfterGrantRevocation(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			mux, db, _, served := newRegisteredTestServer(t, testServerOptions{})
 			createInteractionIssue(t, mux, "DEMO", s7IssueTitle, "")
-			second := createInteractionIssue(t, mux, "DEMO", "S7 second chart status", "")
-			written := dispatchRequest(t, mux, http.MethodPatch, "/api/v1/issues/"+second.Key,
+			second := createProjectIssue(t, mux, "DEMO", "S7 second chart status", "")
+			written := dispatchRequest(t, mux, http.MethodPatch, "/api/v1/issues/"+second,
 				map[string]any{"status": "in_progress"}, "alice")
 			if written.Code != http.StatusOK {
 				t.Fatalf("put the second issue in a different chart group: %d %s", written.Code, written.Body)
