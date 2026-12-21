@@ -89,7 +89,8 @@ It carries:
   Without that setting, the hook looks for `${XDG_CONFIG_HOME:-$HOME/.config}/gitleaks/private-names.toml`.
   The check reads added lines, commit messages, changed paths, pushed tag annotations, and ref names.
   A merge contributes only paths that differ from every parent; the hook compares those paths with the first parent.
-  With a named remote, a finding wholly inside a commit that the hook verifies is already on a live branch is reported without blocking. The hook refuses other findings, unreadable rules, or errors from Git or Gitleaks.
+  If the named remote fetches from the guarded repository, the hook reports a finding in a commit without blocking only when it verifies that a live branch there already contains the commit.
+  The hook refuses other findings, unreadable rules, or errors from Git or Gitleaks.
   After this check clears, or for any other push destination, the hook runs `legion leak-check pre-push` as described below.
 
 - what `legion leak-check pre-push` clears with no check, a push that can only write to a local path:
