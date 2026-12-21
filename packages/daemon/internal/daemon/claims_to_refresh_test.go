@@ -84,9 +84,13 @@ func TestTheStateCountsTheClaimsTheStalePluginLaneHasLeftToRefresh(t *testing.T)
 			}
 		}
 	}
+	marked := func(c *supervise.Claim) {
+		c.Pending = &supervise.Delivery{ID: "outbox:1", Task: "implement the plan", MinPluginContract: api.DaemonAPIVersion(),
+			Generation: c.Generation, QueuedAt: after}
+	}
 	confirmed := func(c *supervise.Claim) {
-		c.Pending = &supervise.Delivery{ID: "outbox:1", Task: "implement the plan", Generation: c.Generation,
-			QueuedAt: after, DeliveredAt: after, ConfirmedAt: after}
+		marked(c)
+		c.Pending.DeliveredAt, c.Pending.ConfirmedAt = after, after
 	}
 
 	type seeded struct {
@@ -105,23 +109,26 @@ func TestTheStateCountsTheClaimsTheStalePluginLaneHasLeftToRefresh(t *testing.T)
 			shape: and(inTurn(before), confirmed, func(c *supervise.Claim) { c.PluginContract = api.DaemonAPIVersion() })},
 		{issue: cfg.Project + "-6", role: claim.RoleImplementer, state: supervise.StateSuspended, shape: and(inTurn(before), confirmed)},
 		{issue: cfg.Project + "-7", role: claim.RoleImplementer, state: supervise.StateWorking, counted: true,
-			shape: and(inTurn(before), confirmed, func(c *supervise.Claim) {
+			shape: and(inTurn(before), marked, func(c *supervise.Claim) {
 				c.UpdateRound = supervise.PluginRoundPrefix + strconv.Itoa(api.DaemonAPIVersion())
 			})},
 		{issue: cfg.Project + "-8", role: claim.RoleImplementer, state: supervise.StateWorking,
-			shape: and(inTurn(before), confirmed, func(c *supervise.Claim) {
+			shape: and(inTurn(before), marked, func(c *supervise.Claim) {
 				c.UpdateRound = supervise.PodRound("6f1c0c2a-1d1e-4a44-9d2c-0b7c1f3a9e55")
 			})},
 		{issue: cfg.Project + "-9", role: claim.RoleReviewer, state: supervise.StateWorking, shape: and(inTurn(before), confirmed)},
 		{issue: cfg.Project + "-10", role: claim.RoleImplementer, state: supervise.StateWorking,
 			shape: and(inTurn(before), confirmed, func(c *supervise.Claim) { c.Session = "" })},
 		{issue: cfg.Project + "-11", role: claim.RoleImplementer, state: supervise.StateWorking, shape: inTurn(after)},
-		{issue: cfg.Project + "-12", role: claim.RoleImplementer, state: supervise.StateWorking, counted: true,
+		{issue: cfg.Project + "-12", role: claim.RoleImplementer, state: supervise.StateWorking,
 			shape: and(inTurn(after), confirmed)},
-		{issue: cfg.Project + "-13", role: claim.RoleImplementer, state: supervise.StateIdle, counted: true,
-			shape: func(c *supervise.Claim) {
-				c.Pending = &supervise.Delivery{ID: "outbox:13", Task: "review the result", Generation: c.Generation, QueuedAt: before}
-			}},
+		{issue: cfg.Project + "-13", role: claim.RoleImplementer, state: supervise.StateIdle, counted: true, shape: marked},
+		{issue: cfg.Project + "-14", role: claim.RoleImplementer, state: supervise.StateIdle, shape: and(marked,
+			func(c *supervise.Claim) { c.PluginContract = c.Pending.MinPluginContract })},
+		{issue: cfg.Project + "-15", role: claim.RoleImplementer, state: supervise.StateIdle, shape: and(marked,
+			func(c *supervise.Claim) { c.PluginContract = c.Pending.MinPluginContract + 1 })},
+		{issue: cfg.Project + "-16", role: claim.RoleImplementer, state: supervise.StateIdle, shape: and(marked,
+			func(c *supervise.Claim) { c.Pending.MinPluginContract = 0 })},
 	}
 
 	run := previousRun{}
@@ -199,7 +206,7 @@ func TestTheStateCountReadsAClaimsPlanThroughItsOwnSnapshot(t *testing.T) {
 	for _, issue := range []string{deployed, planned} {
 		c := previousClaim(t, cfg, issue, issue, "prober", supervise.StateWorking)
 		c.PluginContract, c.LastTurnStart = api.DaemonAPIVersion()-1, started.Add(-time.Hour)
-		c.Pending = &supervise.Delivery{ID: "outbox:1", Task: "probe the change", QueuedAt: c.LastTurnStart}
+		c.Pending = &supervise.Delivery{ID: "outbox:1", Task: "probe the change", MinPluginContract: api.DaemonAPIVersion(), QueuedAt: c.LastTurnStart}
 		claims = append(claims, c)
 	}
 	putPreviousRun(t, cfg, previousRun{
@@ -269,7 +276,7 @@ func TestAFailedPlanReadEndsTheStatesReadWithItsOwnError(t *testing.T) {
 	started := time.Now()
 	c := previousClaim(t, cfg, issue, issue, "prober", supervise.StateWorking)
 	c.PluginContract, c.LastTurnStart = api.DaemonAPIVersion()-1, started.Add(-time.Hour)
-	c.Pending = &supervise.Delivery{ID: "outbox:1", Task: "probe the change", QueuedAt: c.LastTurnStart}
+	c.Pending = &supervise.Delivery{ID: "outbox:1", Task: "probe the change", MinPluginContract: api.DaemonAPIVersion(), QueuedAt: c.LastTurnStart}
 	putPreviousRun(t, cfg, previousRun{issues: []record.Issue{runningRoot(issue, phase.Implementing)}, claims: []supervise.Claim{c}})
 
 	ctx := pg.Track(context.Background(), pg.ClassSupervise)
@@ -334,7 +341,7 @@ func TestTheStateCountsWhatADegradedDaemonCannotRefresh(t *testing.T) {
 	}
 	t.Cleanup(st.Close)
 	if err := st.PutDelivery(t.Context(), working, supervise.Delivery{
-		ID: "outbox:1", Task: "work left before refresh", QueuedAt: time.Now(),
+		ID: "outbox:1", Task: "work left before refresh", MinPluginContract: api.DaemonAPIVersion(), QueuedAt: time.Now(),
 	}); err != nil {
 		t.Fatalf("seed work the daemon cannot refresh: %v", err)
 	}
@@ -342,7 +349,7 @@ func TestTheStateCountsWhatADegradedDaemonCannotRefresh(t *testing.T) {
 	d := startDaemonLogging(t, cfg, o, jsonLogger(logs))
 
 	testwait.Eventually(t, "the lines naming the claims this daemon cannot refresh", func() bool {
-		return len(loggedLines(t, logs.String(), supervise.NoPluginSourceMessage)) == 2
+		return len(loggedLines(t, logs.String(), "supervise: the daemon cannot install a plugin that meets the claim's work")) == 1
 	})
 	state := bootState(t, d)
 	var count int
@@ -378,8 +385,13 @@ func TestThePassPostsOnlyStaleClaimsWithWork(t *testing.T) {
 		c.LastTurnStart = start
 		return c
 	}
+	marked := func(c supervise.Claim) supervise.Claim {
+		c.Pending = &supervise.Delivery{ID: "outbox:1", Task: "implement the plan", MinPluginContract: api.DaemonAPIVersion(), QueuedAt: after}
+		return c
+	}
 	confirmed := func(c supervise.Claim) supervise.Claim {
-		c.Pending = &supervise.Delivery{ID: "outbox:1", Task: "implement the plan", QueuedAt: after, DeliveredAt: after, ConfirmedAt: after}
+		c = marked(c)
+		c.Pending.DeliveredAt, c.Pending.ConfirmedAt = after, after
 		return c
 	}
 	for _, row := range []struct {
@@ -393,7 +405,7 @@ func TestThePassPostsOnlyStaleClaimsWithWork(t *testing.T) {
 			claim: inTurn(stale(worker, claim.RoleImplementer, "LEGION-1", supervise.StateWorking), before)},
 		{name: "a working claim in a turn begun after the start, with no confirmed task",
 			claim: inTurn(stale(worker, claim.RoleImplementer, "LEGION-1", supervise.StateWorking), after)},
-		{name: "a working claim carrying a confirmed pending delivery", posted: true,
+		{name: "a working claim carrying a confirmed pending delivery",
 			claim: confirmed(inTurn(stale(worker, claim.RoleImplementer, "LEGION-1", supervise.StateWorking), after))},
 		{name: "an idle claim whose times still show a turn begun before the start",
 			claim: inTurn(stale(worker, claim.RoleImplementer, "LEGION-1", supervise.StateIdle), before)},
@@ -406,7 +418,7 @@ func TestThePassPostsOnlyStaleClaimsWithWork(t *testing.T) {
 		{name: "the controller, working",
 			claim: inTurn(stale(controller, claim.RoleController, "", supervise.StateWorking), after)},
 		{name: "the controller holding a task", posted: true,
-			claim: confirmed(inTurn(stale(controller, claim.RoleController, "", supervise.StateWorking), after))},
+			claim: marked(inTurn(stale(controller, claim.RoleController, "", supervise.StateWorking), after))},
 		{name: "a claim no longer stale", claim: func() supervise.Claim {
 			c := confirmed(inTurn(stale(worker, claim.RoleImplementer, "LEGION-1", supervise.StateWorking), before))
 			c.PluginContract = api.DaemonAPIVersion()

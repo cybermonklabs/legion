@@ -1548,7 +1548,7 @@ func TestTheHeaderRefusesNoCallerAndMovesNoStaleRefusal(t *testing.T) {
 		h.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
 			ClaimToken: token, SessionID: session, Secret: current.Secret, Generation: current.Generation,
 		}, stated),
-		http.StatusConflict, claim.StalePluginContract(recorded, DaemonAPIVersion()).Message)
+		http.StatusConflict, claim.PluginWorkContract(recorded, DaemonAPIVersion()).Message)
 	refused(t, h.request(http.MethodPost, "/legion/v1/grants", GrantRequest{
 		SessionID: session, Secret: current.Secret, Tree: "LEGION-208", Issue: "LEGION-208",
 	}, stated), http.StatusConflict, "STALE_PLUGIN_CONTRACT")
@@ -1562,10 +1562,8 @@ func TestTheHeaderRefusesNoCallerAndMovesNoStaleRefusal(t *testing.T) {
 	}
 }
 
-// The exemptions staleClaim carries stand for a caller that states a contract as for one that
-// states none: a claim whose launch installs no plugin, a claim whose update round is open, a
-// claim stored ready, idle or working, and every claim of a daemon that can relaunch nothing is
-// served on the contract its registration recorded.
+// A header alone imposes no task requirement. Ordinary registration and calls
+// remain usable before ready, during a turn, and without an installer.
 func TestTheExemptionsFromTheStaleRefusalStandWithAHeader(t *testing.T) {
 	recorded := DaemonAPIVersion() - 1
 	stated := http.Header{pluginContractHeader: []string{strconv.Itoa(ServingFloor)}}
@@ -1620,7 +1618,7 @@ func TestTheExemptionsFromTheStaleRefusalStandWithAHeader(t *testing.T) {
 			token, boot := h.launch("LEGION-208", claim.RoleImplementer)
 			session := "ses_implementer"
 			current := h.registerContract(boot, session, DaemonAPIVersion(), relaunchable)
-			h.makeStaleReplacement(t, token, session, current.Secret, recorded)
+			h.makeStale(t, token, session, current.Secret, recorded)
 			if tc.seed != nil {
 				tc.seed(t, h, token)
 			}

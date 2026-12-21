@@ -963,71 +963,32 @@ func wantStaleRegistration(t *testing.T, status int, body []byte, plugin int) {
 	}
 }
 
-// A process that registers with a plugin contract the daemon does not speak is relaunched at once
-// onto the current one — uncharged, the claim's first relaunch for this daemon's contract — and
-// the refusal names the relaunch and says an idle stale session is served until its next task.
-// The fake runtime holds the stop until the test has read the refusal, proving the answer goes
-// out before the stop rather than when the machine's relaunch decision finishes.
-func TestAStaleRegistrationIsRelaunchedAtOnceChargingNothing(t *testing.T) {
+// A built-in worker's unmarked launch does not require this daemon's contract.
+func TestAnUnmarkedWorkerRegistersAnOlderPluginWithoutRelaunching(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
 	rt := fake.NewRuntime()
-	rt.RefuseRunningPrevious = true
 	d := startDaemon(t, cfg, fakeRuntime(rt, &built{}))
 	token := d.spawn(architect())
 	launch := lastLaunch(t, rt, token)
-	var registered runtime.Locator
-	testwait.Eventually(t, "the spawned process", func() bool {
-		loc := d.claim(token).Locator
-		if loc != nil {
-			registered = *loc
-		}
-		return loc != nil
-	})
-	answered := make(chan struct{})
-	var stoppedAfterAnswer atomic.Bool
-	rt.HoldSuspend(func(loc runtime.Locator) {
-		if loc.Claim != token {
-			return
-		}
-		select {
-		case <-answered:
-			stoppedAfterAnswer.Store(true)
-		case <-time.After(refusalWait):
-		}
+	var original api.OperatorClaim
+	testwait.Eventually(t, "the unmarked worker's launched process", func() bool {
+		original = d.claim(token)
+		return original.Locator != nil
 	})
 
 	status, body := d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: launch.BootToken, SessionID: "ses_architect", OmpSessionFile: "/sessions/architect.jsonl",
 		AgentID: "agent", PluginContract: 1,
 	}, false)
-	close(answered)
-
-	wantStaleRegistration(t, status, body, 1)
-	testwait.Eventually(t, "the uncharged relaunch", func() bool {
-		loc := d.claim(token).Locator
-		return loc != nil && loc.Incarnation != registered.Incarnation
-	})
-	if !stoppedAfterAnswer.Load() {
-		t.Fatal("the relaunch stopped the process that registered before the refusal reached it, want the refusal first")
+	c := d.claim(token)
+	if status != http.StatusOK || c.Generation != original.Generation || c.Locator == nil ||
+		original.Locator == nil || c.Locator.Incarnation != original.Locator.Incarnation || c.PluginContract != 1 ||
+		len(resumesOf(rt, token)) != 0 {
+		t.Fatalf("unmarked worker registration = %d %s, claim %+v; want the original process at contract 1", status, body, c)
 	}
-	if c := d.claim(token); c.Generation != 2 || c.State != string(supervise.StateLaunching) || c.Budgets.LaunchFailures != 0 {
-		t.Fatalf("the claim after the first stale registration is %s at generation %d with budgets %+v, want launching at generation 2, charged nothing",
-			c.State, c.Generation, c.Budgets)
-	}
-	if c := d.claim(token); c.PluginContract != 1 {
-		t.Fatalf("recorded pluginContract = %d, want 1", c.PluginContract)
-	}
-	if resumes := resumesOf(rt, token); len(resumes) != 1 {
-		t.Fatalf("resumed %+v, want one resume", resumes)
-	}
-	wantStoppedBeforeResumed(t, rt, registered)
 }
 
-// refusalWait is how long the stale registration's test holds the stop of the process that
-// registered for the refusal to reach it: a refusal that goes out first lets the stop go at once,
-// and one written only once the decision ended never comes while the stop is held.
-const refusalWait = 10 * time.Second
 
 // wantStoppedBeforeResumed fails the test unless rt was asked to Suspend stale before the first
 // Resume of stale's claim: the relaunch of a process that still runs stops it before its start.
@@ -1048,7 +1009,7 @@ func wantStoppedBeforeResumed(t *testing.T, rt *fake.Runtime, stale runtime.Loca
 }
 
 // The daemon-launched controller's registration is covered the same way as any other claim's.
-func TestAStaleControllerRegistrationIsRelaunchedAtOnce(t *testing.T) {
+func TestAnUnmarkedControllerRegistersAnOlderPluginWithoutRelaunching(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
 	cfg.ControllerLaunch = config.ControllerLaunchDaemon
@@ -1067,25 +1028,15 @@ func TestAStaleControllerRegistrationIsRelaunchedAtOnce(t *testing.T) {
 		AgentID: "ses_controller", PluginContract: 1,
 	}, false)
 
-	wantStaleRegistration(t, status, body, 1)
-	testwait.Eventually(t, "the controller's uncharged relaunch", func() bool {
-		c := d.claim(token)
-		return c.Generation == 2 && c.State == string(supervise.StateLaunching)
-	})
-	if c := d.claim(token); c.Budgets.LaunchFailures != 0 {
-		t.Fatalf("the controller's first stale registration was charged: %+v", c.Budgets)
+	c := d.claim(token)
+	if status != http.StatusOK || c.Generation != launch.Generation || c.PluginContract != 1 || len(resumesOf(rt, token)) != 0 {
+		t.Fatalf("unmarked controller registration = %d %s, claim %+v; want the original launch at contract 1", status, body, c)
 	}
 }
 
-// A relaunched process that registers still stale — its last relaunch was already made for this
-// daemon's contract, and it still did not land on it — is charged as any launch failure is, and
-// the claim fails once its launch budget runs out, ending in the worker-died notice the architect
-// hears of any failed claim's death. Driven directly over the supervisor and the workflow's own
-// terminal hook (outbox_test.go's newOutboxSupervisor and
-// TestAFinishedWorkerThatDiesIsRelaunchedAndItsFailureHoldsNothing's own rig), rather than through
-// the HTTP route the other registration tests use: the notice is the workflow's own reaction, which
-// needs its real store and handlers, not the fake-runtime daemon's.
-func TestARelaunchedProcessStillStaleIsChargedUntilWorkerDied(t *testing.T) {
+// The workflow hears the failure of the single incompatible attempt, just as
+// it hears the failure of any start. The marked work causes no retry loop.
+func TestAMarkedIncompatibleLaunchSendsOneWorkerDiedNotice(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
@@ -1116,7 +1067,7 @@ func TestARelaunchedProcessStillStaleIsChargedUntilWorkerDied(t *testing.T) {
 	}
 	conn := fake.NewConn()
 	sup.deps.Conns.(*fake.Conns).Register(planner, conn)
-	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: planner}); err != nil {
+	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: planner, Start: supervise.StartWork{MinPluginContract: 24}}); err != nil {
 		t.Fatalf("spawn the planner: %v", err)
 	}
 
@@ -1135,29 +1086,19 @@ func TestARelaunchedProcessStillStaleIsChargedUntilWorkerDied(t *testing.T) {
 	}
 
 	wantStale(register())
-	if got := machine.Claim().State; got != supervise.StateLaunching {
-		t.Fatalf("after the first stale registration the planner is %s, want launching", got)
-	}
-	wantStale(register())
-	if got := machine.Claim().Budgets.LaunchFailures; got != 1 {
-		t.Fatalf("launchFailures after the second stale registration = %d, want 1", got)
-	}
-	wantStale(register())
 	failed := machine.Claim()
 	if failed.State != supervise.StateFailed {
-		t.Fatalf("after its relaunches ran out the planner is %s, want failed", failed.State)
+		t.Fatalf("after its incompatible registration the planner is %s, want failed", failed.State)
 	}
-	if calls := rt.CallsOf("Resume"); len(calls) != 2 {
-		t.Fatalf("Resume calls = %d, want 2: the first stale registration's uncharged relaunch and the second's charged one; the third's charge ends the claim in failed instead", len(calls))
+	if calls := rt.CallsOf("Resume"); len(calls) != 0 {
+		t.Fatalf("Resume calls = %d, want none after the incompatible registration", len(calls))
 	}
 
-	// The notice names the failure as well as the death: stale_plugin, the sentence the
-	// supervisor wrote, and the launch failures at the limit they ran out at, which is what says
-	// this planner is not coming back of its own accord (record.NoticeFailure).
+	// The notice names the actual registration failure without a fabricated retry budget charge.
 	died := record.Notice{Kind: "worker-died", Role: claim.RolePlanner, Phase: phase.Implementing,
 		Reason: "the planner does not work LEGION-208's phase implementing; nothing is held",
 		Failure: &record.NoticeFailure{Cause: string(supervise.CauseStalePlugin), Detail: failed.Failure,
-			LaunchFailures: record.FailureBudget{Count: 2, Limit: 2}, Deaths: record.FailureBudget{Limit: 2},
+			LaunchFailures: record.FailureBudget{Limit: 2}, Deaths: record.FailureBudget{Limit: 2},
 			PromptFailures: record.FailureBudget{Limit: 2}, PromptRetires: record.FailureBudget{Limit: 2}}}
 	var notices []record.OutboxPayload
 	testwait.Eventually(t, "the architect to be told of the finished planner's failure", func() bool {

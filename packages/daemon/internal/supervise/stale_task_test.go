@@ -9,6 +9,7 @@ package supervise
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -66,7 +67,7 @@ func TestAStaleClaimInEveryStateAndEvent(t *testing.T) {
 				sent := len(h.prompts())
 				stale(h)
 
-				h.must(RequestDeliver{Claim: h.token, Task: next, ID: "outbox:42", Row: 42, Generation: 7})
+				h.must(RequestDeliver{Claim: h.token, Task: next, MinPluginContract: refreshContract, ID: "outbox:42", Row: 42, Generation: 7})
 
 				waiting := h.wantWaitingWake(WakeLaunch)
 				h.wantPrompts(sent)
@@ -145,7 +146,7 @@ func TestAStaleClaimInEveryStateAndEvent(t *testing.T) {
 				stale(h)
 				h.m.deps.StepStands = func(context.Context, Claim, Delivery) (bool, error) { return false, nil }
 
-				h.must(RequestDeliver{Claim: h.token, Task: next, Phase: phase.Implementing, Generation: 5})
+				h.must(RequestDeliver{Claim: h.token, Task: next, MinPluginContract: refreshContract, Phase: phase.Implementing, Generation: 5})
 
 				if p := h.claim().Pending; p != nil {
 					t.Fatalf("the claim holds %+v, want the task dropped and no delivery of a record", p)
@@ -171,7 +172,7 @@ func TestAStaleClaimInEveryStateAndEvent(t *testing.T) {
 				stale(h)
 				h.conns.Remove(h.token)
 
-				h.must(RequestDeliver{Claim: h.token, Task: next, ID: "outbox:42", Row: 42, Generation: 7})
+				h.must(RequestDeliver{Claim: h.token, Task: next, MinPluginContract: refreshContract, ID: "outbox:42", Row: 42, Generation: 7})
 
 				waiting := h.wantWaitingWake(WakeLaunch)
 				if lines := h.logs.lines(staleRelaunchLine); len(lines) != 1 || len(h.logs.lines(staleRelaunchLine, "trigger=task")) != 1 {
@@ -201,7 +202,7 @@ func TestAStaleClaimInEveryStateAndEvent(t *testing.T) {
 				h.m.deps.StepStands = func(context.Context, Claim, Delivery) (bool, error) { return false, nil }
 				h.conns.Remove(h.token)
 
-				h.must(RequestDeliver{Claim: h.token, Task: next, Phase: phase.Implementing, Generation: 5})
+				h.must(RequestDeliver{Claim: h.token, Task: next, MinPluginContract: refreshContract, Phase: phase.Implementing, Generation: 5})
 
 				if p := h.claim().Pending; p == nil || p.Task != next {
 					t.Fatalf("the claim holds %+v, want the task waiting for the hello", p)
@@ -231,7 +232,11 @@ func TestAStaleClaimInEveryStateAndEvent(t *testing.T) {
 				h.reach(StateIdle)
 				sent := len(h.prompts())
 				h.conns.Remove(h.token)
-				h.must(RequestDeliver{Claim: h.token, Task: next, ID: "outbox:42", Row: 42, Generation: 7})
+				if err := h.insideDecision(h.m, func() error {
+					return h.m.queue(h.ctx, RequestDeliver{Claim: h.token, Task: next, MinPluginContract: refreshContract, ID: "outbox:42", Row: 42, Generation: 7})
+				}); err != nil {
+					t.Fatal(err)
+				}
 				h.wantNoStaleRelaunch(0)
 				h.deps.PluginContract, h.deps.PluginRelaunchable = refreshContract, true
 				h.restart()
@@ -261,7 +266,7 @@ func TestAStaleClaimInEveryStateAndEvent(t *testing.T) {
 				recorded.set("head-2")
 				h.specs.setReviewHead("head-2")
 
-				h.must(RequestDeliver{Claim: h.token, Task: next, ID: "outbox:42", Row: 42, Generation: 7})
+				h.must(RequestDeliver{Claim: h.token, Task: next, MinPluginContract: refreshContract, ID: "outbox:42", Row: 42, Generation: 7})
 
 				h.wantState(StateLaunching)
 				h.wantNoStaleRelaunch(1)
@@ -300,8 +305,7 @@ func TestAStaleClaimInEveryStateAndEvent(t *testing.T) {
 			},
 		},
 		{
-			// Working, in a task's turn | the pass: the relaunch is held for the turn's end, and
-			// the turn runs on.
+			// A task already taken in the current turn cannot make the machine replace that process.
 			name: "working on a confirmed task, the pass",
 			drive: func(t *testing.T) {
 				h := newHarness(t)
@@ -311,11 +315,8 @@ func TestAStaleClaimInEveryStateAndEvent(t *testing.T) {
 				h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 
 				h.wantState(StateWorking)
-				if h.m.staleRelaunch == nil || *h.m.staleRelaunch != "sweep" {
-					t.Fatalf("the relaunch held for the turn is %v, want the sweep's", h.m.staleRelaunch)
-				}
-				if lines := h.logs.lines(staleHoldLine, "trigger=sweep"); len(lines) != 1 {
-					t.Fatalf("hold lines = %q, want one", lines)
+				if h.m.staleRelaunch != nil || len(h.logs.lines(staleHoldLine)) != 0 {
+					t.Fatalf("the sweep held a relaunch for work already taken: %v", h.m.staleRelaunch)
 				}
 				h.wantNoStaleRelaunch(0)
 			},
@@ -357,7 +358,7 @@ func TestAStaleClaimInEveryStateAndEvent(t *testing.T) {
 				h.mustQuiet(StreamTurnStart{Claim: h.token})
 				h.advance(time.Minute)
 				stale(h)
-				h.must(RequestDeliver{Claim: h.token, Task: next, ID: "outbox:42", Row: 42, Generation: 7})
+				h.must(RequestDeliver{Claim: h.token, Task: next, MinPluginContract: refreshContract, ID: "outbox:42", Row: 42, Generation: 7})
 				h.must(StalePlugin{Claim: h.token, Trigger: "boot"})
 				if h.m.staleRelaunch == nil {
 					t.Fatal("no relaunch waits for the task queued behind the turn")
@@ -417,7 +418,7 @@ func TestAStaleClaimInEveryStateAndEvent(t *testing.T) {
 				h.reach(StateIdle)
 				sent := len(h.prompts())
 				stale(h)
-				h.must(RequestDeliver{Claim: h.token, Task: next, ID: "outbox:42", Row: 42, Generation: 7})
+				h.must(RequestDeliver{Claim: h.token, Task: next, MinPluginContract: refreshContract, ID: "outbox:42", Row: 42, Generation: 7})
 				waiting := h.wantWaitingWake(WakeLaunch)
 				kept := h.locator()
 
@@ -500,9 +501,8 @@ func TestAStaleClaimInEveryStateAndEvent(t *testing.T) {
 			},
 		},
 		{
-			// Any, where the daemon installs no plugin (a Claude Code role in a pod) | a task: sent
-			// at once, since no relaunch can move that plugin.
-			name: "no plugin install, a task",
+			// A marked task cannot reach a below-floor plugin no installer can replace.
+			name: "no plugin install, a marked task",
 			drive: func(t *testing.T) {
 				h := newHarness(t)
 				h.reach(StateIdle)
@@ -517,13 +517,18 @@ func TestAStaleClaimInEveryStateAndEvent(t *testing.T) {
 					return true, nil
 				}
 
-				h.must(RequestDeliver{Claim: h.token, Task: next, ID: "outbox:42", Row: 42, Generation: 7})
+				err := h.handle(RequestDeliver{Claim: h.token, Task: next, MinPluginContract: refreshContract, ID: "outbox:42", Row: 42, Generation: 7})
+				var blocked *PluginContractUnavailable
+				if !errors.As(err, &blocked) || blocked.Required != refreshContract {
+					t.Fatalf("the marked task's refusal = %v, want required floor %d", err, refreshContract)
+				}
 				if read == nil || read.Err() != context.Canceled {
 					t.Fatalf("the task's install read kept its bound after returning: %v", read)
 				}
 
-				if got := h.wantPrompts(sent + 1)[sent]; got.Message != next {
-					t.Fatalf("the prompt is %+v, want the task %q at once", got, next)
+				h.wantPrompts(sent)
+				if p := h.pending(); p.Task != next || !p.ConfirmedAt.IsZero() {
+					t.Fatalf("the refused task is %+v, want it still owed", p)
 				}
 				h.wantNoStaleRelaunch(0)
 			},

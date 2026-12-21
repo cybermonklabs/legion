@@ -658,8 +658,21 @@ func (h *harness) seedStaleClaim(t *testing.T, token claim.Token, session, secre
 	c.CapabilityHash = secretHash(secret)
 	c.PluginContract = contract
 	c.PluginRelaunchFor = refreshFor
+	if c.State == supervise.StateLaunching || c.State == supervise.StateShimConnected || c.State == supervise.StateRegistered {
+		c.Start.MinPluginContract = refreshFor
+	}
 	if err := h.store.PutClaim(context.Background(), c); err != nil {
 		t.Fatalf("seed a stale claim for %s: %v", token, err)
+	}
+	h.supervisor.restart(t, token)
+}
+
+func (h *harness) requireLaunchFloor(t *testing.T, token claim.Token, floor int) {
+	t.Helper()
+	c := h.stored(token)
+	c.Start.MinPluginContract = floor
+	if err := h.store.PutClaim(t.Context(), c); err != nil {
+		t.Fatalf("mark the launch for work requiring contract %d: %v", floor, err)
 	}
 	h.supervisor.restart(t, token)
 }

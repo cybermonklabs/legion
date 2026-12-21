@@ -228,22 +228,9 @@ func (s *server) logRegistrationEnded(token claim.Token, answered, end error) {
 	s.logFailure("api: a registration answered before its decision ended ended in an error", "claim", token, "answered", answered, "error", end)
 }
 
-// refusedDeploymentRole answers the registration of c, the claim of launch, from a plugin of
-// contract pluginContract with a 409 that plugin reads, and reports true, where the plugin cannot
-// read c's role in the answer and no relaunch can move the process onto a plugin that can. A
-// plugin below deploymentRolesContract's entry reads a registration's `role` with an enumeration
-// of Legion's six (floorRole), so it refuses the whole answer for any role outside those six.
-// Such a registration is stale, and its machine refuses it itself and relaunches the process onto
-// the current plugin, which reads the role, unless no relaunch can move the process's plugin: a
-// claim whose launch installs no plugin, whose plugin is its pod image's own, and every claim of a
-// daemon that can relaunch onto no plugin (supervise's staleRegistration, which lets the
-// registration stand there). Those two are refused here, and the Warn line and the sentence name
-// the remedy: a newer pod image, or a plugin source in `runtime.kubernetes.plugins`. A read of
-// whether the claim's launch installs a plugin that fails (it can read the plan of the claim's
-// issue) decides nothing, as at the machine: one Warn line names its error, unless the caller hung
-// up, and the claim is judged as one whose launch installs a plugin. The plugin's own declaration
-// is read, not its header: a plugin states the same number in the header from
-// shapedAnswersContract on, and one below that states none.
+// An older plugin cannot decode a role outside the built-in enumeration.
+// Refuse before returning an unreadable registration, without raising a replacement.
+// Use the registration's declared contract, not its request header.
 func (s *server) refusedDeploymentRole(w http.ResponseWriter, r *http.Request, c supervise.Claim, launch BootToken,
 	pluginContract int) bool {
 	first := entryNumber(deploymentRolesContract)
@@ -252,7 +239,7 @@ func (s *server) refusedDeploymentRole(w http.ResponseWriter, r *http.Request, c
 	}
 	installs, err := supervise.InstallsPlugin(r.Context(), c, s.noPluginInstall)
 	if err != nil && r.Context().Err() == nil {
-		s.log.Warn("api: the read of whether this claim's launch installs a plugin failed, so its registration is not refused as one whose launch installs no plugin",
+		s.log.Warn("api: could not read how this claim installs a plugin",
 			"claim", c.Token, "role", c.Role, "pluginContract", pluginContract, "error", err)
 	}
 	noInstall := err == nil && !installs
@@ -263,7 +250,7 @@ func (s *server) refusedDeploymentRole(w http.ResponseWriter, r *http.Request, c
 	case !s.pluginRelaunchable:
 		remedy = "this daemon relaunches onto no plugin until runtime.kubernetes.plugins names one"
 	default:
-		return false
+		remedy = "this process must register with a plugin that reads that role"
 	}
 	s.log.Warn("api: refused the registration of a role outside Legion's six from a plugin below "+
 		"the contract that reads such a role", "claim", c.Token, "role", c.Role,
