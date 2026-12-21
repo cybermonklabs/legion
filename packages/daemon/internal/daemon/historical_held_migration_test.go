@@ -33,7 +33,7 @@ func TestMigratedLegacyNoticeDoesNotDescribeALaterStop(t *testing.T) {
 	}
 	widened := false
 	for _, migration := range all {
-		if migration.Version >= 20261219212515 {
+		if migration.Version >= 20261221061116 {
 			break
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {

@@ -61,17 +61,19 @@ func childHoldsClose(row DispatchIssueRow, child *Issue) bool {
 
 // ClosableRoots is the key of every tree root of issues whose close close_root judges over its
 // open Dispatch children (OpenChildren): one that has started no phase (phase.Admitted or
-// phase.AwaitingPerson) and that Dispatch still shows in the workflow, sorted. A child the
-// architect files under such a root reaches the mirror from a reading of
-// Dispatch alone, so these are the parents whose children the controller tick reads
-// (blockers.WaitedOn).
-func ClosableRoots(issues []Issue) []string {
+// phase.AwaitingPerson), that Dispatch still shows in the workflow, and whose tree runs (TreeRuns,
+// over the facts' lifecycles and gates), sorted. A child the architect files under such a root
+// reaches the mirror from a reading of Dispatch alone, so these are the parents whose children the
+// controller tick reads (blockers.WaitedOn). A root still waiting in the line has no architect to
+// file a child or to close it, so the tick reads nothing for it.
+func ClosableRoots(issues []Issue, facts LineFacts) []string {
 	var keys []string
 	for _, issue := range issues {
 		if !claim.IsTreeRoot(issue.Key, issue.Tree) || !InWorkflow(issue) {
 			continue
 		}
-		if issue.Phase == phase.Admitted || issue.Phase == phase.AwaitingPerson {
+		if (issue.Phase == phase.Admitted || issue.Phase == phase.AwaitingPerson) &&
+			TreeRuns(issue, facts.Lifecycles[issue.Key], facts.Gates[issue.Key]) {
 			keys = append(keys, issue.Key)
 		}
 	}

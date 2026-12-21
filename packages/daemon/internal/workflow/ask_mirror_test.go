@@ -26,18 +26,20 @@ var (
 
 func askSeq(seq int64) record.EventMark { return record.EventMark{Seq: seq} }
 
-// askRoot is LEGION-208, an admitted root whose architect's session holds a claim in its tree.
+// askRoot is LEGION-208, an admitted root whose architect's session holds a claim in its tree,
+// which runs: its lifecycle stands open under the workflow, as promotion leaves it (record.TreeLive).
 func askRoot() record.Issue {
 	return record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
 		Project: "LEGION", Title: "root", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}
 }
 
-// askRig is a migrated database holding askRoot and its architect's claim, and the facts applied
-// to it through the engine.
+// askRig is a migrated database holding askRoot, its tree's open lifecycle and its architect's
+// claim, and the facts applied to it through the engine.
 func askRig(t *testing.T) (*pgxpool.Pool, func(id string, fact intake.Fact)) {
 	t.Helper()
 	pool := migratedPool(t)
 	seedIssue(t, pool, askRoot())
+	seedTreeLifecycle(t, pool, "LEGION-208")
 	seedClaimSession(t, pool, "architect-claim", askArchitect.ID)
 	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
 	return pool, func(id string, fact intake.Fact) {

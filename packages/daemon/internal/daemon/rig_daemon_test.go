@@ -189,9 +189,11 @@ var rigDaemonSteps = []string{"implementer", "reviewer", "acceptance:owner"}
 
 // The stacked cases' issue is a child of rigStackedIssue, and the base of its pull request is
 // rigStackedBase: the branch of rigStackedIssue's open pull request #rigStackedPull into main at
-// rigStackedHead (newStackedRigDaemon).
+// rigStackedHead (newStackedRigDaemon). Its number is one Dispatch can give: the parent, a root at
+// work, is named in the delivery-rank read, and Dispatch refuses the whole read for a key it never
+// gives, such as ACME-0 (text.IsIssueKey), so the line would start nothing.
 const (
-	rigStackedIssue = "ACME-0"
+	rigStackedIssue = "ACME-90"
 	rigStackedBase  = "legion/" + rigStackedIssue
 	rigStackedPull  = 40
 	rigStackedHead  = "5ac4ed0000000000000000000000000000000000"

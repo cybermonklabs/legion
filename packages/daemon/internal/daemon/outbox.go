@@ -5017,6 +5017,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		}
 		// A close that reserved, or found reserved, its tree's cleanup ran through reservedTreeClose
 		// already; one reaching here closes its claim alone.
+		if err := holdCloseForTurn(ctx, machine, token); err != nil {
+			return fmt.Errorf("close the tree of claim %s: %w", token, err)
+		}
 		if err := machine.Handle(ctx, supervise.RequestTreeClose{Claim: token}); err != nil {
 			return fmt.Errorf("close the tree of claim %s: %w", token, err)
 		}
@@ -5046,6 +5049,21 @@ func claimToStop(machine *supervise.Machine) (supervise.Claim, bool) {
 		held = machine.Claim()
 	}
 	return held, !supervise.FailedOrRetired(held.State)
+}
+
+// holdCloseForTurn holds a tree's close of machine's claim while its agent is in a turn: it asks the
+// daemon's suspension, which the claim holds for the turn's end and answers with
+// supervise.ErrSuspendHeld, the wait every suspend row returns, so the close row is tried again and
+// closes the claim once the turn has ended and the suspension has landed. Retiring the claim at once
+// would cut a tool call off before Oh My Pi writes its result. A root's leave queues its tree's
+// suspend rows and, where nothing of the tree still runs, its close rows in one fact, so a close
+// can reach a claim before its suspension has.
+func holdCloseForTurn(ctx context.Context, machine *supervise.Machine, token claim.Token) error {
+	held, stoppable := claimToStop(machine)
+	if !stoppable || (held.State != supervise.StateWorking && !held.SuspensionHeld) {
+		return nil
+	}
+	return machine.Handle(ctx, supervise.RequestSuspend{Claim: token, Reason: "its tree closes", By: supervise.SuspendedByDaemon})
 }
 
 // keepsStartTask says whether held still holds a task of this start's phase and run that it will
@@ -5379,6 +5397,9 @@ func (r *outbox) reservedTreeClose(ctx context.Context, row record.OutboxRow, pa
 		return false, nil
 	}
 	if machine, found := r.supervisor.Machine(token); found {
+		if err := holdCloseForTurn(ctx, machine, token); err != nil {
+			return true, fmt.Errorf("close the tree of claim %s: %w", token, err)
+		}
 		if err := machine.Handle(ctx, supervise.RequestTreeClose{Claim: token}); err != nil {
 			return true, fmt.Errorf("close the tree of claim %s: %w", token, err)
 		}

@@ -383,7 +383,7 @@ func fakeMomentFile(name string) rigWorldFile {
 		file.Moment = "reviewing"
 	case "retro-closed", "retro-merged":
 		file.Moment = name
-		file.Parent = doneByChecksProject + "-0"
+		file.Parent = rigStackedIssue
 		if name == "retro-closed" {
 			file.RootIssue = doneByChecksProject + "-89"
 		}

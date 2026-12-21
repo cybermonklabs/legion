@@ -28,12 +28,15 @@ const ReadFanout = 25
 // the answer (Exempt), and the keys come out in that judgement's own order, by the issue waiting
 // on them.
 //
-// parents is every root whose close close_root judges over its open Dispatch children
-// (record.ClosableRoots), sorted. A child the architect filed and has not released has no event
-// the daemon consumes — it reaches the mirror from a reading of Dispatch alone — so without the
-// tick's read of these roots' children the mirror would not show it until the next boot, and its
-// move to icebox, to another parent or out from under its root would not reach the close's
-// judgement (ReadPlan).
+// parents is every root whose close close_root judges over its open Dispatch children: a root at
+// admitted or awaiting_person whose tree runs (record.ClosableRoots), sorted. A child the
+// architect filed and has not released has no event the daemon consumes — it reaches the mirror
+// from a reading of Dispatch alone — so without the tick's read of these roots' children the
+// mirror would not show it until the next boot (ReadPlan). Each child the mirror already holds
+// open under one of them (record.OpenChildren) is among the keys too, after the line's, in the
+// records' order and then the mirror's: a root's list of its children no longer names one moved
+// under another parent, so only a read of the child itself brings its move, its close or its move
+// to icebox to the close's judgement.
 //
 // It is the one selection of what a tick re-reads, which the daemon's tick (internal/daemon's
 // waitedOn) calls. The judgement drops the held rows, so now decides nothing here; it is the
@@ -41,7 +44,7 @@ const ReadFanout = 25
 func WaitedOn(ctx context.Context, tx pgx.Tx, store record.Store, project string, steps []record.DesignStep,
 	now time.Time,
 ) (keys, parents []string, err error) {
-	issues, rows, _, line, err := waitedOnJudgement(ctx, tx, store, project, steps, now)
+	issues, rows, facts, line, err := waitedOnJudgement(ctx, tx, store, project, steps, now)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -58,7 +61,20 @@ func WaitedOn(ctx context.Context, tx pgx.Tx, store record.Store, project string
 			add(blocker)
 		}
 	}
-	return keys, record.ClosableRoots(issues), nil
+	parents = record.ClosableRoots(issues, facts)
+	for _, issue := range issues {
+		if !slices.Contains(parents, issue.Key) {
+			continue
+		}
+		open, err := record.OpenChildren(ctx, tx, store, project, issue)
+		if err != nil {
+			return nil, nil, fmt.Errorf("read the open children of %s: %w", issue.Key, err)
+		}
+		for _, child := range open {
+			add(child.Key)
+		}
+	}
+	return keys, parents, nil
 }
 
 // waitedOnJudgement is the judgement WaitedOn reads its keys from: project's live records, read in

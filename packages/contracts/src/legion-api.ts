@@ -1329,6 +1329,12 @@ const legionIssue = z.object({
    * `withoutRecordFields`), so every reader takes it as optional. */
   holdReason: z.enum(["escalated", "task-stopped", "children"]).optional(),
   heldFrom: z.enum(LEGION_WORKFLOW_PHASES).optional(),
+  /** When a closed or parked root's linger ran out, which a daemon below the
+   * tree-closes-after-retros entry served on every root that left the workflow. No tree lingers
+   * since that entry: a caller below it is served the key on such a root as a moment long past
+   * (the daemon's stand-in `withLegacyLingerUntil`), and a caller at or above it is served none,
+   * as is a caller in a pod whose plugin declares a contract below 75 (`withoutRecordFields`). */
+  lingerUntil: timestamp.optional(),
   /** The keys of a labelled root's Dispatch parent chain, from its parent upward, absent for
    * every issue the record holds none for: a root that ran as a tree of its own, and every
    * member of a tree. A root under an unreleased child of a live tree waits for no slot while

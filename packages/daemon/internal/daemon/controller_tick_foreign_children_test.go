@@ -191,14 +191,15 @@ func TestControllerTickReadsChildrenOfAnotherProject(t *testing.T) {
 }
 
 // seedAcceptingParent records acceptingParent as a root of project LEGION at admitted, its design
-// gate never opened: its record, its mirror row and its tree lifecycle open under the workflow. No
-// child of it is in the copy.
+// gate never opened, that its promotion has started: in progress, its tree runs
+// (record.TreeRuns), so its architect can file a child and close it. Its record, its mirror row and
+// its tree lifecycle open under the workflow. No child of it is in the copy.
 func seedAcceptingParent(t *testing.T, pool *store.Pool) {
 	t.Helper()
 	seedTickIssue(t, pool, record.Issue{
 		Key: acceptingParent, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
-		Title: acceptingParent, Tree: acceptingParent, Phase: phase.Admitted, Generation: 1, Status: "todo",
-		DispatchStatus: "todo", Rank: "A", HandedOver: true, LastDispatchSeq: 1,
+		Title: acceptingParent, Tree: acceptingParent, Phase: phase.Admitted, Generation: 1, Status: "in_progress",
+		DispatchStatus: "in_progress", Rank: "A", HandedOver: true, LastDispatchSeq: 1,
 	})
 	ctx := context.Background()
 	token, err := claim.ProjectToken("LEGION")
@@ -208,7 +209,7 @@ func seedAcceptingParent(t *testing.T, pool *store.Pool) {
 	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 		records := record.NewStore()
 		if err := records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: acceptingParent, Project: "LEGION", Seq: 1,
-			Status: record.Carry("todo"), Parent: record.Carry(""), Blockers: record.Carry[[]string](nil)}); err != nil {
+			Status: record.Carry("in_progress"), Parent: record.Carry(""), Blockers: record.Carry[[]string](nil)}); err != nil {
 			return err
 		}
 		_, err := records.OpenTreeLifecycle(ctx, tx, token, acceptingParent, treelifecycle.AuthorityWorkflow)

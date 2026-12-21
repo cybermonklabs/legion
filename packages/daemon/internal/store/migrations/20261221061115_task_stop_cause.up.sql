@@ -1,4 +1,4 @@
--- 20261219212319_task_stop_cause.up.sql — why each stopped task stopped, and which stop it is.
+-- 20261221061115_task_stop_cause.up.sql — why each stopped task stopped, and which stop it is.
 --
 -- The workflow core holds a task for its owner's stop (workflow's taskStopped) or for the loss of
 -- its step's role or model (workflow's stopLostRole, keepLostStop and stopLostRoles); its loader
@@ -44,7 +44,7 @@
 -- alter table if exists plan_tasks drop column if exists stop_cause, drop column if exists stop_cause_stamp,
 --   drop column if exists stop_episode;
 -- drop sequence if exists plan_tasks_stop_episode_seq;
--- delete from schema_version where version = 20261219212319;
+-- delete from schema_version where version = 20261221061115;
 -- commit;
 create sequence plan_tasks_stop_episode_seq as bigint no cycle;
 

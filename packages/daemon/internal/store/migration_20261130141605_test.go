@@ -41,7 +41,7 @@ func runWayBack(t *testing.T, store *Store, sql string) error {
 // parent that waits on its open children stands across the migration, since
 // 20261114232555_awaiting_children wrote that phase into the check before this file: a phase list
 // that left it out would refuse the whole migration. The children holds' release
-// (20261219223719_children_holds), which the store migrates through after it, then takes that
+// (20261221061117_children_holds), which the store migrates through after it, then takes that
 // parent to the step its wait held, testing.
 //
 // The way back in the header refuses while a row of such a role or such an issue stands, since

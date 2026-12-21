@@ -248,14 +248,14 @@ const noRoundCountMigration = 20261217084908
 const generationBoundsMigration = 20261215102522
 
 // noLingerMigration is the version of the migration that drops issues.linger_until and the
-// handovers table (20261219224228_no_linger.up.sql), which the step records' roll forward and the
+// handovers table (20261221061118_no_linger.up.sql), which the step records' roll forward and the
 // step runs' witness read, so a rollback past it runs its way back first.
-const noLingerMigration = 20261219224228
+const noLingerMigration = 20261221061118
 
 // childrenHoldsMigration is the version of the migration that drops the columns of an issue's
-// wait on its open children (20261219223719_children_holds.up.sql), which the step runs read, so a
+// wait on its open children (20261221061117_children_holds.up.sql), which the step runs read, so a
 // rollback runs its way back before theirs, and the roll forward applies it again after them.
-const childrenHoldsMigration = 20261219223719
+const childrenHoldsMigration = 20261221061117
 
 // rollBackStepRecords runs the way back the roll forward's migration carries in its header
 // (migrations.WayBack), as an operator runs it with the daemon stopped. The linger removal's, the

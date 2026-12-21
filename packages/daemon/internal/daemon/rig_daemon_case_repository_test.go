@@ -85,11 +85,12 @@ func TestRigDaemonCaseRepository(t *testing.T) {
 func TestRigDaemonCaseStackedBase(t *testing.T) {
 	t.Parallel()
 	// The recorded base. Its head is a commit after the case's base commit: the case's pull request
-	// took its base commit before the base issue's branch moved on.
+	// took its base commit before the base issue's branch moved on. Its number is one Dispatch can
+	// give (rigStackedIssue says why).
 	const (
 		repository = "example-org/case-repo"
-		baseIssue  = "ACME-0"
-		baseBranch = "legion/ACME-0"
+		baseIssue  = rigStackedIssue
+		baseBranch = rigStackedBase
 		baseNumber = 40
 		baseHead   = "ba5e4ead00000000000000000000000000000000"
 	)
@@ -174,7 +175,7 @@ func TestRigDaemonCaseStackedSiblingBase(t *testing.T) {
 	t.Parallel()
 	const (
 		repository = "example-org/case-repo"
-		parent     = "ACME-0"
+		parent     = rigStackedIssue
 		baseIssue  = "ACME-2"
 		baseBranch = "legion/ACME-2"
 		baseNumber = 43
