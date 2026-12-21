@@ -691,7 +691,6 @@ go_test_part(
 # The first two groups of the package's tests (test_groups.bzl) under the race and cleanup
 # detectors, each with the Postgres server docs_test's services name; docs_test runs the rest but
 # _NORACE_TESTS, _SPELLING_NORACE_TESTS and _EDIT_REBUILD_TESTS, which have plain-build targets.
-# merge-group-placement: as before the port, a pull request runs docs_test's group alone.
 # keep
 go_test_part(
     name = "docs_group1_test",
@@ -703,7 +702,6 @@ go_test_part(
     race = "on",
     race_memory_limit_kb = 8388608,
     tags = [
-        "merge-group-placement",
         "resources:memory:3600",
     ],
 )
@@ -719,7 +717,6 @@ go_test_part(
     race = "on",
     race_memory_limit_kb = 8388608,
     tags = [
-        "merge-group-placement",
         "resources:memory:3700",
     ],
 )
