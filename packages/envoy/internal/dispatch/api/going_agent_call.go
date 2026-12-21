@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/url"
 	"runtime/debug"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -17,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest) (answer agentwire.CallAnswer, refusal *agentwire.Error) {
@@ -197,7 +197,7 @@ func (a *AgentListener) readPath(ctx context.Context, request agentwire.CallRequ
 			return "", goingWorkerError(agentwire.CallCall, request.Run, err)
 		}
 		switch {
-		case request.Tool == going.ReadProgress && issueKeyPattern.MatchString(args.Issue):
+		case request.Tool == going.ReadProgress && text.IsIssueKey(args.Issue):
 			path = "/api/v2/issues/" + url.PathEscape(args.Issue)
 		case args.Issue == "" && projectKeyPattern.MatchString(args.Project):
 			suffix := "/issues"
