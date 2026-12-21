@@ -37,6 +37,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 
 - An error class that a check in another module can meet is marked with `markClass` (`src/errors.ts`), so `instanceof` reads the class's mark rather than one copy's prototype.
   Oh My Pi's extension loader can load a module more than once in one process, and each copy defines its own class.
+  A check that can meet a dependency's class from another copy, such as a nats.js connection, reads the object's data, never `instanceof`.
 
 ## Decisions
 

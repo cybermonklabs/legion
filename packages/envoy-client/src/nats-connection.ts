@@ -1,10 +1,9 @@
 import { readFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { type ConnectionOptions, ErrorCode, type NatsConnection } from "nats";
-// Not part of nats.js's public surface; nats 2.29.x has them where its connection and server list
-// are. A move would fail the typecheck here, and the rows that dial real nats.js
-// (nats-connection-log and nats-handshake tests) would fail on a change of what they return.
-import { NatsConnectionImpl } from "nats/lib/nats-base-client/nats";
+// Not part of nats.js's public surface; nats 2.29.x has it where its server list is. A move would
+// fail the typecheck here, and the rows that dial real nats.js (nats-connection-log and
+// nats-handshake tests) would fail on a change of what it returns.
 import { hostPort } from "nats/lib/nats-base-client/servers";
 import { LoggableError, natsFailureReason } from "./errors";
 import { natsAuthOptions } from "./nats-auth";
@@ -623,15 +622,29 @@ export async function connectNats(
 
 /**
  * Gives a connection back the whole dial timeout for its reconnects. nats.js keeps the options a
- * connection opened with and reads their `timeout` again at every reconnect, so a connection that
- * a late dial opened would otherwise redial with that dial's short bound for its whole life. A
- * connection a test's stand-in made is no `NatsConnectionImpl` and reconnects through nothing.
+ * connection opened with, and its protocol handler reads their `timeout` again at every dial of a
+ * reconnect (`ProtocolHandler.dial`), so a connection that a late dial opened would otherwise redial
+ * with that dial's short bound for its whole life. The check reads that data, not the connection's
+ * class: Oh My Pi's extension loader can give the caller's `connect` another copy of nats.js than
+ * the one this module imports, whose connection is no instance of this copy's class. A connection
+ * whose handler holds no such options, as a test's stand-in, is left as it is.
  */
 function keepWholeTimeout(nc: NatsConnection, timeout: number): void {
-  if (!(nc instanceof NatsConnectionImpl)) return;
-  const opened: ConnectionOptions & AbandonOption = nc.options;
-  opened.timeout = timeout;
-  delete opened.abandonSignal;
+  const opened: unknown = Reflect.get(nc, "options");
+  const protocol: unknown = Reflect.get(nc, "protocol");
+  if (
+    typeof opened !== "object" ||
+    opened === null ||
+    typeof protocol !== "object" ||
+    protocol === null ||
+    Reflect.get(protocol, "options") !== opened ||
+    typeof Reflect.get(opened, "timeout") !== "number"
+  ) {
+    return;
+  }
+  const options: ConnectionOptions & AbandonOption = opened;
+  options.timeout = timeout;
+  delete options.abandonSignal;
 }
 
 /**
