@@ -11,6 +11,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/commitid"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
@@ -332,7 +334,7 @@ func (r *outbox) readUnmergedHeads(ctx context.Context, issue record.Issue, head
 	var reading context.Context
 	covered := make(map[string]bool, len(heads.candidates))
 	for _, candidate := range heads.candidates {
-		if !record.IsCommitID(candidate.Head) {
+		if !commitid.Valid(candidate.Head) {
 			return nil, fmt.Errorf("compare the passed head of task %q of %s: the recorded head is not a GitHub commit ID", candidate.Task, issue.Key)
 		}
 		if slices.Contains(heads.mergedHeads, candidate.Head) {
@@ -362,7 +364,7 @@ func (r *outbox) readUnmergedHeads(ctx context.Context, issue record.Issue, head
 		}
 		held := false
 		for _, merged := range heads.mergedHeads {
-			if !record.IsCommitID(merged) {
+			if !commitid.Valid(merged) {
 				return nil, fmt.Errorf("compare the merged head of %s: the recorded head is not a GitHub commit ID", issue.Key)
 			}
 			var err error
