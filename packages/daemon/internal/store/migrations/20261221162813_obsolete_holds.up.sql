@@ -1,6 +1,7 @@
--- Release obsolete holds without moving saved entries. Keep each opened step obligation with its
--- ordinary start when text survived; the ordinary entry repair reads the exact debt if the earlier
--- release kept no task text. The project table and point rows use the shapes in
+-- Release obsolete holds without moving saved entries. Keep their exact step obligations. The
+-- ordinary entry repair renders work without saved text and judges a saved review round before
+-- restarting its reviewer. Other entries with saved work get their ordinary start here.
+-- The project table and point rows use the shapes in
 -- 20261218200127_legacy_agent_waits, with DeliverBound for an entered step and StartBound only for
 -- an unentered agent wait. The ordinary child-input wait holds a terminal place that never entered.
 --
@@ -12,7 +13,7 @@
 -- again, roll-forward retires it without changing any normal pending start or other notice.
 --
 -- begin;
--- delete from schema_version where version = 20261221105045;
+-- delete from schema_version where version = 20261221162813;
 -- commit;
 
 create temporary table obsolete_hold_issues on commit drop as
@@ -81,6 +82,7 @@ declare
   v_episode bigint;
   v_open bigint;
   v_queue_phase text;
+  v_rejudge_review boolean;
   v_claim_state text;
   v_given bigint;
   v_delivered_rows bigint[];
@@ -167,6 +169,7 @@ begin
       if m.role = 'architect' or w.running_kind = 'step' and m.position = any(w.join_reported) then
         continue;
       end if;
+      v_rejudge_review := w.running_kind='step' and m.phase='reviewing' and m.role='reviewer';
       select * into r from step_starts s where (s.issue,s.generation,s.task,s.kind,s.place) =
         (w.issue,w.generation,w.task,w.running_kind,m.position) order by s.starts desc limit 1;
       v_has_run := found;
@@ -184,11 +187,12 @@ begin
         raise exception 'obsolete hold run does not match the current member: issue %, generation %, task %, place %, role % (run role %)',
           w.issue, w.generation, w.task, m.position, m.role, r.role;
       end if;
-      if (v_has_run or w.running_kind='step') and exists (
+      -- A technical handoff is not the review round's outcome. Only the ordinary round judge
+      -- can decide whether an open reviewer still has work; a joined report already taken is
+      -- excluded above by its member position.
+      if not v_rejudge_review and (v_has_run or w.running_kind='step') and exists (
         select 1 from phases p where (p.issue,p.step_task,p.step_place,p.role) = (w.issue,w.task,m.position,m.role)
-           and p.completed_at is not null
-           and (m.role <> 'reviewer' or p.handoff_commit <> '' or p.handoff_record <> ''
-             or (p.decision->>'state' = 'approved' and not coalesce((p.decision->>'person')::boolean, false)))) then
+          and p.completed_at is not null) then
         continue;
       end if;
 
@@ -322,7 +326,8 @@ begin
         raise exception 'obsolete hold obligation has no matching undelivered detail: issue %, generation %, subject %, episode %',
           w.issue,w.generation,v_subject,v_open;
       end if;
-      if v_kind='step' and v_keep_queue and v_open is null and coalesce((v_start.payload->>'owedEffect')::bigint,0)=0 then
+      if v_kind='step' and v_keep_queue and (v_open is null or v_rejudge_review)
+        and coalesce((v_start.payload->>'owedEffect')::bigint,0)=0 then
         continue;
       end if;
       if v_kind='step' and v_open is not null and (v_keep_queue or v_queue_delivered and v_pending.claim_token is not null
@@ -411,6 +416,10 @@ begin
       if v_kind='start' then
         update plan_tasks set step_wait='agent',step_wait_since=coalesce(w.step_wait_since,w.held_at,now()),agent_wait_effect=v_episode
           where issue=w.issue and generation=w.generation and task=w.task;
+        continue;
+      end if;
+      if v_rejudge_review then
+        -- Do not queue a new reviewer start ahead of the ordinary judgement of this round.
         continue;
       end if;
       if v_work is null then
