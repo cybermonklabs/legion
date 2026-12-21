@@ -56,10 +56,13 @@ const failureLogLimit = 500
 // detail of its TargetCompleted ("spawn.NON_ZERO_EXIT", or the category alone where the detail
 // names no code), and its log line, the first line that holds text of the stderr of the failing
 // action its event names as root cause, cut to failureLogLimit bytes, empty where there is none to
-// read. Bazel gives both; the class is no interpretation of the text.
+// read, and its exit, the failure detail's spawn exit code (128 plus a signal's number where a
+// signal ended the spawn), absent where the detail gives none. Bazel gives all three; the class is
+// no interpretation of the text.
 type nativeFailure struct {
 	Class string `json:"class"`
 	Log   string `json:"log"`
+	Exit  int32  `json:"exit,omitempty"`
 }
 
 type testWorkReport struct {
@@ -116,7 +119,7 @@ func newVerdict(stdout io.Writer) *cobra.Command {
 		Short: "Read native check verdicts for an explicit set of expanded target labels",
 		Long: "Read BEP without reports, an execution log or credentials. LABELS holds already-expanded labels exactly as the native events name them, one per line; blank lines and lines starting with # are ignored.\n" +
 			"Print one JSON object with the overall outcome, evidence completeness and each requested target/configuration's outcome and reasons. --command defaults to test, which requires test results for test targets. --command build accepts a successful compile-only build of a test target. A nonempty BuildStarted command must match --command. Any confirmed failed attempt remains FAIL after retries or missing evidence. A BuildFinished exit other than 0, 1 and 3 makes the verdict incomplete, also beside a failed target: Bazel ends with those three only where every target it asked for ran to a result.\n" +
-			"All reported outcomes (PASS, FAIL and INCOMPLETE) exit 0. Exit 1 is a command/output error and exit 2 is a usage error. With --follow --failure-marker FILE (Linux), stdin EOF signals producer completion; cancellation stops observation without JSON. Each first confirmed failed target/configuration is appended to the fresh marker before output. Exit 3 means a confirmed native failure could not be recorded; stderr identifies it. The test_work object reports uncached executed attempt seconds and their completeness, independently of the verdict. Each target's status names its native status (a summary's non-PASSED overall status, else FAILED_TO_BUILD, else PASSED), its failure names its own failed build's class (the failure detail's category and code) and log line (the first line that holds text of the stderr of the failed action its TargetCompleted names as root cause), and deleted_packages lists every --deleted_packages of the canonical command line, null without one; merge-bot-check failed-targets reads them. --action-logs DIR reads each stderr from DIR by its base name, where leg-evidence.sh keeps them, since the next Bazel command of the output base empties bazel-out/_tmp/actions; without it, and with --follow, each is read where the BEP names it. This reader does not establish selection completeness or declared-input semantics outside BEP.",
+			"All reported outcomes (PASS, FAIL and INCOMPLETE) exit 0. Exit 1 is a command/output error and exit 2 is a usage error. With --follow --failure-marker FILE (Linux), stdin EOF signals producer completion; cancellation stops observation without JSON. Each first confirmed failed target/configuration is appended to the fresh marker before output. Exit 3 means a confirmed native failure could not be recorded; stderr identifies it. The test_work object reports uncached executed attempt seconds and their completeness, independently of the verdict. Each target's status names its native status (a summary's non-PASSED overall status, else FAILED_TO_BUILD, else PASSED), its failure names its own failed build's class (the failure detail's category and code), log line (the first line that holds text of the stderr of the failed action its TargetCompleted names as root cause) and exit (the failure detail's spawn exit code, 128 plus the signal's number where a signal ended the spawn), and deleted_packages lists every --deleted_packages of the canonical command line, null without one; merge-bot-check failed-targets reads them. --action-logs DIR reads each stderr from DIR by its base name, where leg-evidence.sh keeps them, since the next Bazel command of the output base empties bazel-out/_tmp/actions; without it, and with --follow, each is read where the BEP names it. This reader does not establish selection completeness or declared-input semantics outside BEP.",
 		Args: usageArgs(cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if requested == "" {
@@ -364,6 +367,9 @@ func nativeFailedBuild(e *nativeTargetEvidence, readLog func(bep.File) string) *
 				continue
 			}
 			f := &nativeFailure{Class: failureClass(b.FailureDetail)}
+			if b.FailureDetail != nil {
+				f.Exit = b.FailureDetail.SpawnExitCode
+			}
 			if readLog != nil && b.Stderr != nil {
 				f.Log = readLog(*b.Stderr)
 			}
