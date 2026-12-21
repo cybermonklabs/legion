@@ -36,9 +36,9 @@ func readRanKeys(dirs []string) (ranKeys, error) {
 		}
 		for i := range a.Log.Spawns {
 			s := &a.Log.Spawns[i]
-			key, err := a.Log.InputKey(s)
+			key, err := spawnKey(a.Log, s)
 			if err != nil {
-				return nil, fmt.Errorf("%s: target %q spawn %q entry %d: %w", dir, s.TargetLabel, s.Mnemonic, s.Entry, err)
+				return nil, fmt.Errorf("%s: %w", dir, err)
 			}
 			id := ranSpawnID{s.TargetLabel, s.Mnemonic, ranJSON(s.Outputs)}
 			byKey := keys[id]
@@ -55,6 +55,15 @@ func readRanKeys(dirs []string) (ranKeys, error) {
 		}
 	}
 	return keys, nil
+}
+
+// spawnKey is the spawn's input key; its failure names the spawn's target.
+func spawnKey(log *execlog.Log, s *execlog.Spawn) (string, error) {
+	key, err := log.InputKey(s)
+	if err != nil {
+		return "", fmt.Errorf("target %q spawn %q entry %d: %w", s.TargetLabel, s.Mnemonic, s.Entry, err)
+	}
+	return key, nil
 }
 
 func diffRan(out io.Writer, baseline, current []string) error {

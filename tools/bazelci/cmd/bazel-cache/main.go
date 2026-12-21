@@ -8,7 +8,9 @@
 //   - verdict reads one native BEP file and an explicit requested-label file, retaining confirmed
 //     check failures even when later evidence is incomplete (verdict.go);
 //   - daily compares two distinct invocations' JSON-lines BEP files against an explicit target
-//     list, rejects reuse in the second invocation, and keeps each target's evidence pair (daily.go).
+//     list, rejects reuse in the second invocation, and keeps each target's evidence pair (daily.go);
+//   - test-keys reads one invocation directory and prints, for each test target, the input keys of
+//     its test spawns in the compact log and whether each of its results has one (test_keys.go).
 //
 // Exit codes: 0 done, 1 a failure (for ran --compare or ran --diff, a difference; for daily, a
 // difference, replayed invocation, reused fresh result or incomplete evidence), 2 a usage error. verdict reports
@@ -88,6 +90,6 @@ func newRoot(stdout, stderr io.Writer) *cobra.Command {
 	root.SetErr(stderr)
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usageError{err} })
 	root.CompletionOptions.DisableDefaultCmd = true
-	root.AddCommand(newRan(stdout), newVerdict(stdout), newDaily(stdout))
+	root.AddCommand(newRan(stdout), newVerdict(stdout), newDaily(stdout), newTestKeys(stdout))
 	return root
 }
