@@ -1,0 +1,10 @@
+# The parts of testdata/blocks.go. A spec the table does not name goes with the spec above it.
+model_asks.go ErrAskMissing
+model_tasks.go ErrTask
+model_notes.go ErrNoteEmpty
+- ErrUnknown
+model_asks.go ErrAskStale
+model_tasks.go TaskOpen
+model_notes.go NoteMax
+model_asks.go AskMax
+- Describe

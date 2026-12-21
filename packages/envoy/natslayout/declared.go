@@ -66,6 +66,7 @@ func stores() []store {
 	bucket(bus.DPoPProofBucket, LegacyAccount, true)
 	bucket(bus.RoleClaimBucket, RoleClaimsAccount, true)
 	bucket(bus.CIStateBucket, CIStateAccount, true)
+	bucket(bus.MergeStateBucket, CIStateAccount, true)
 	bucket(bus.RoleLeasesBucket, RoleLeasesAccount, false)
 	bucket(bus.RoleSuccessionBucket, RoleSuccessionAccount, false)
 	bucket(native.PresenceBucket, PresenceAccount, false)
@@ -120,7 +121,7 @@ var whys = map[string]string{
 	MailboxesAccount:      "The mailbox stream alone, so no consumer creator of another store can aim a delivery at a subject it captures.",
 	LegacyAccount:         "The interest, session, known-session, Legion agent and spent-proof buckets, whose consumer creators, the listeners, write every family they capture.",
 	RoleClaimsAccount:     "The role claims alone, which decide each role's holder, so no consumer creator of another store reaches a subject they capture.",
-	CIStateAccount:        "The CI state bucket alone, apart from the listeners' session stores, so a consumer created on either reaches no subject of the other.",
+	CIStateAccount:        "The CI state bucket and the merge-state bucket, which the webhook listener opens beside it, apart from the listeners' session stores, so a consumer created on a session store reaches no subject of either.",
 	RoleLeasesAccount:     "The role service's leases alone, which decide each role's holder and epoch, so no other store's consumer creator reaches them.",
 	RoleSuccessionAccount: "The role service's succession records alone, apart from its leases, so a consumer creator of one reaches no subject of the other.",
 	PresenceAccount:       "The sessions' presence alone, which fan-out reads through its provisioned readers and no other store's consumer creator reaches.",
@@ -347,8 +348,9 @@ type call struct {
 
 // clientsStreamCalls are the calls today's clients make on st's stream, each a crossing into
 // CLIENTS at the containment cut: its info, stored-message and direct gets, a named consumer's
-// create, info, delete and pull, its consumer list and names, its acknowledgements, and the purge
-// of the two buckets whose delete markers the listeners collect. No stream create or update
+// create, info, delete and pull, its consumer list and names, its acknowledgements, the purge of
+// the two buckets whose delete markers the listeners collect, and the purge of the merge-state
+// bucket, which retires a record's earlier generations. No stream create or update
 // crosses: the stream-configuration cut, before the containment cut, takes them from every client.
 // No consumer create crosses from STORE, where no ordinary principal creates a consumer: a push
 // consumer there could deliver onto any subject STORE's other streams capture, the context records'
@@ -371,7 +373,7 @@ func clientsStreamCalls(st store) []call {
 		call{jsAPI + "CONSUMER.NAMES." + stream, Response{}},
 		call{jsAck + stream + ".>", Response{}},
 	)
-	if stream == kvStream+bus.InterestBucket || stream == kvStream+bus.KnownSessionBucket {
+	if stream == kvStream+bus.InterestBucket || stream == kvStream+bus.KnownSessionBucket || stream == kvStream+bus.MergeStateBucket {
 		calls = append(calls, call{jsAPI + "STREAM.PURGE." + stream, Response{}})
 	}
 	return calls
@@ -466,9 +468,10 @@ func placements(step Step, storeAccounts []string) []Placement {
 		place(natsgrant.KindStepDown, natscred.StepDownUser, readers),
 	)
 	for _, kind := range []string{
-		natsgrant.KindDispatch, natsgrant.KindListener, natsgrant.KindWebhookListener, natsgrant.KindDaemon,
-		natsgrant.KindMeasure, natsgrant.KindProofFrontier, natsgrant.KindOSSVFind, natsgrant.KindOSSVFindConsumers,
-		natsgrant.KindTopology, natsgrant.KindEdgeListener, natsgrant.KindProbe, natsgrant.KindConsumerAge,
+		natsgrant.KindDispatch, natsgrant.KindListener, natsgrant.KindWebhookListener, natsgrant.KindIntakeReceiver,
+		natsgrant.KindDaemon, natsgrant.KindMeasure, natsgrant.KindProofFrontier, natsgrant.KindOSSVFind,
+		natsgrant.KindOSSVFindConsumers, natsgrant.KindTopology, natsgrant.KindEdgeListener, natsgrant.KindProbe,
+		natsgrant.KindConsumerAge,
 	} {
 		p = append(p, place(kind, natscred.ServiceUser, ClientsAccount))
 	}

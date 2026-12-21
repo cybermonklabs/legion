@@ -53,9 +53,11 @@ type NATSServiceKind string
 // account's operator user (Users). Each kind's string is natsgrant's name for it, which the account
 // layout places identities by, so a kind has one spelling.
 const (
-	NATSDispatch          NATSServiceKind = natsgrant.KindDispatch
-	NATSListener          NATSServiceKind = natsgrant.KindListener
-	NATSWebhookListener   NATSServiceKind = natsgrant.KindWebhookListener
+	NATSDispatch        NATSServiceKind = natsgrant.KindDispatch
+	NATSListener        NATSServiceKind = natsgrant.KindListener
+	NATSWebhookListener NATSServiceKind = natsgrant.KindWebhookListener
+	// NATSIntakeReceiver stores webhook deliveries under its private receiver grant.
+	NATSIntakeReceiver    NATSServiceKind = natsgrant.KindIntakeReceiver
 	NATSDaemon            NATSServiceKind = natsgrant.KindDaemon
 	NATSMeasure           NATSServiceKind = natsgrant.KindMeasure
 	NATSJSRead            NATSServiceKind = natsgrant.KindJSRead
@@ -231,7 +233,7 @@ func ParseNATSServices(raw string, identities boot.Settings) ([]NATSService, err
 
 func parseNATSService(text string, identities boot.Settings) (NATSService, error) {
 	form := func() error {
-		return fmt.Errorf("%s must be <kind>/<machine id or ->/<scope>=<account> entries, scope * or - where allowed, or <KEY>[,<KEY>…] for edge-listener and proof-frontier, the kind one of dispatch, listener, webhook-listener, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, ossv-find, ossv-find-consumers, topology, consumer-age, operator or probe and the account system:serviceaccount:<namespace>:<name> or google:<service account email>, got %q", NATSServicesVariable, text)
+		return fmt.Errorf("%s must be <kind>/<machine id or ->/<scope>=<account> entries, scope * or - where allowed, or <KEY>[,<KEY>…] for edge-listener and proof-frontier, the kind one of dispatch, listener, webhook-listener, intake-receiver, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, ossv-find, ossv-find-consumers, topology, consumer-age, operator or probe and the account system:serviceaccount:<namespace>:<name> or google:<service account email>, got %q", NATSServicesVariable, text)
 	}
 	withAccount, names, named := cutIssuerNames(text)
 	head, account, ok := strings.Cut(withAccount, "=")
@@ -256,7 +258,7 @@ func parseNATSService(text string, identities boot.Settings) (NATSService, error
 			return NATSService{}, fmt.Errorf("%s entry %q names a machine id that %w", NATSServicesVariable, text, err)
 		}
 		entry.MachineID = machineID
-	case NATSDaemon, NATSMeasure, NATSJSRead, NATSProofFrontier, NATSStepDown, NATSOSSVFind, NATSOSSVFindConsumers, NATSTopology, NATSConsumerAge, NATSOperator, NATSProbe:
+	case NATSDaemon, NATSMeasure, NATSJSRead, NATSProofFrontier, NATSStepDown, NATSOSSVFind, NATSOSSVFindConsumers, NATSTopology, NATSConsumerAge, NATSOperator, NATSProbe, NATSIntakeReceiver:
 		if machineID != noMachineID {
 			return NATSService{}, fmt.Errorf("%s entry %q names a machine id, which a %s's grant does not take; write -", NATSServicesVariable, text, entry.Kind)
 		}
@@ -276,6 +278,8 @@ func parseNATSService(text string, identities boot.Settings) (NATSService, error
 		entry.AllProjects = true
 	case scope == exchangeScope:
 		switch entry.Kind {
+		case NATSIntakeReceiver:
+			return NATSService{}, fmt.Errorf("%s entry %q scopes the receiver to exchange projects; its stores span all projects, so write *", NATSServicesVariable, text)
 		case NATSMeasure:
 			return NATSService{}, fmt.Errorf("%s entry %q holds the measurement job to its exchange projects, which its grant cannot be held to: it reads a KV bucket and no project's messages, so write *", NATSServicesVariable, text)
 		case NATSJSRead:

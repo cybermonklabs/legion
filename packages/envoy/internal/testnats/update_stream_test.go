@@ -104,14 +104,6 @@ func (d *droppedUpdates) UpdateStream(*natsgo.StreamConfig, ...natsgo.JSOpt) (*n
 	return nil, d.err
 }
 
-// deadlineRecorder is fatalRecorder with a test binary deadline of its own.
-type deadlineRecorder struct {
-	*fatalRecorder
-	deadline time.Time
-}
-
-func (d deadlineRecorder) Deadline() (time.Time, bool) { return d.deadline, true }
-
 // givingUpAt is a deadlineRecorder of t whose shared waits give up at end: its deadline is end and
 // the margin the shared wait leaves before a deadline, read from testwait.GiveUpAt, so this file
 // keeps no copy of that margin.
@@ -181,6 +173,87 @@ func TestAnUpdateThatNeverLandsFailsAtTheTestsDeadlineNamingTheStreamAndTheSetti
 	if dropped.sends != 1 {
 		t.Fatalf("the update that never lands sent %d updates, want one", dropped.sends)
 	}
+}
+
+// An unanswered read must stop at the caller's give-up, so the shared wait can fail naming the
+// stream and its last read. The guard releases a stuck read: a read detached from the caller's
+// context must fail this row rather than hang the suite.
+func TestAnUnansweredReadFailsAtGiveUpNamingTheStream(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		answerFirst bool
+		want        string
+	}{
+		{name: "before update", want: "before its update is sent"},
+		{name: "after update", answerFirst: true, want: "no read of the stream was answered"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testwait.Bubble(t, func(t testing.TB) {
+				const stream = "NEVER_ANSWERED"
+				recorder := givingUpAt(t, time.Now().Add(4*time.Second))
+				giveUp, _ := testwait.GiveUpAt(recorder)
+				read := &neverAnsweredStream{release: make(chan struct{}), answerFirst: tc.answerFirst}
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					UpdateStream(recorder, read, natsgo.StreamConfig{Name: stream, MaxAge: time.Hour})
+				}()
+				select {
+				case <-done:
+					close(read.release)
+				case <-time.After(time.Until(giveUp) + time.Second):
+					close(read.release)
+					<-done
+					t.Fatalf("the unanswered read of stream %s was still running a second after its give-up", stream)
+				}
+				if read.reads == 0 || read.stream != stream {
+					t.Fatalf("reads of stream %s: count %d, last name %q", stream, read.reads, read.stream)
+				}
+				if recorder.failedAt.Before(giveUp) || recorder.failedAt.After(giveUp.Add(10*time.Millisecond)) {
+					t.Fatalf("the unanswered read of stream %s failed %s", stream, againstGiveUp(recorder.failedAt, giveUp))
+				}
+				for _, want := range []string{"stream " + stream, tc.want, "context deadline exceeded"} {
+					if !strings.Contains(recorder.message, want) {
+						t.Fatalf("the unanswered read failed with %q, want it to name %q", recorder.message, want)
+					}
+				}
+			})
+		})
+	}
+}
+
+// neverAnsweredStream leaves every read unanswered, except an optional initial read of the old
+// configuration. Its update never answers, so only a later read could show that it landed.
+type neverAnsweredStream struct {
+	natsgo.JetStreamContext
+	release     chan struct{}
+	stream      string
+	reads       int
+	answerFirst bool
+}
+
+func (s *neverAnsweredStream) UpdateStream(*natsgo.StreamConfig, ...natsgo.JSOpt) (*natsgo.StreamInfo, error) {
+	return nil, natsgo.ErrTimeout
+}
+
+func (s *neverAnsweredStream) StreamInfo(stream string, opts ...natsgo.JSOpt) (*natsgo.StreamInfo, error) {
+	s.stream = stream
+	s.reads++
+	if s.answerFirst && s.reads == 1 {
+		return &natsgo.StreamInfo{Config: natsgo.StreamConfig{Name: stream}}, nil
+	}
+	for _, opt := range opts {
+		if ctx, ok := opt.(natsgo.ContextOpt); ok {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-s.release:
+				return nil, natsgo.ErrTimeout
+			}
+		}
+	}
+	panic("a stream read without a context")
 }
 
 // refusalWait is how long TestUpdateStreamReturnsTheAnswerAndFailsOnARefusal waits for its refusal:
@@ -327,21 +400,33 @@ func TestAnUpdateAnsweredWithAnother503IsARefusal(t *testing.T) {
 	}
 }
 
-// A read the server leaves unanswered, or answers with a 503, doubles the next read's wait, up to
-// jetStreamWait; a read it answers sets the next to three times that read's own time, never under
-// firstUpdateReadWait.
+// A read the server leaves unanswered, which waited its whole wait, doubles the next read's wait,
+// with no cap of its own; a lost read that came back sooner, as the leader-unknown 503 does at once,
+// grows it only to twice what that read waited, and never shrinks it; a read the server answers sets
+// the next to three times that read's own time, never under firstUpdateReadWait.
 func TestUpdateStreamsReadWaitDoublesAfterALostReadAndFollowsAnAnsweredOne(t *testing.T) {
 	t.Parallel()
 	limit := NewReadLimit()
-	limit.lost()
+	limit.lost(limit.limit)
 	if limit.limit != 2*firstUpdateReadWait {
-		t.Fatalf("after one lost read the next waits %s, want %s", limit.limit, 2*firstUpdateReadWait)
+		t.Fatalf("after one read lost at its whole wait the next waits %s, want %s", limit.limit, 2*firstUpdateReadWait)
 	}
 	for range 10 {
-		limit.lost()
+		limit.lost(limit.limit)
 	}
-	if limit.limit != jetStreamWait {
-		t.Fatalf("after eleven lost reads the next waits %s, want jetStreamWait %s", limit.limit, jetStreamWait)
+	if want := firstUpdateReadWait << 11; limit.limit != want {
+		t.Fatalf("after eleven reads lost at their whole wait the next waits %s, want %s", limit.limit, want)
+	}
+	before := limit.limit
+	for range 30 {
+		limit.lost(0)
+	}
+	if limit.limit != before {
+		t.Fatalf("after thirty 503s that came at once the next waits %s, want it unchanged at %s", limit.limit, before)
+	}
+	limit.lost(before)
+	if want := 2 * before; limit.limit != want {
+		t.Fatalf("after a read lost at its whole wait of %s the next waits %s, want %s", before, limit.limit, want)
 	}
 	limit.answered(100 * time.Millisecond)
 	if limit.limit != firstUpdateReadWait {
@@ -350,6 +435,10 @@ func TestUpdateStreamsReadWaitDoublesAfterALostReadAndFollowsAnAnsweredOne(t *te
 	limit.answered(time.Second)
 	if limit.limit != 3*time.Second {
 		t.Fatalf("after a read answered in 1s the next waits %s, want 3s", limit.limit)
+	}
+	limit.answered(jetStreamWait)
+	if want := 3 * jetStreamWait; limit.limit != want {
+		t.Fatalf("after a read answered in %s the next waits %s, want %s", jetStreamWait, limit.limit, want)
 	}
 	for _, lost := range []error{natsgo.ErrTimeout, context.DeadlineExceeded, &natsgo.APIError{Code: http.StatusServiceUnavailable, ErrorCode: 10008}} {
 		if !readLost(lost) {
@@ -361,6 +450,210 @@ func TestUpdateStreamsReadWaitDoublesAfterALostReadAndFollowsAnAnsweredOne(t *te
 			t.Fatalf("readLost(%v) = true, want an answer", answered)
 		}
 	}
+}
+
+// A read whose answer comes only after jetStreamWait, as a loaded member's can, is answered once
+// the run's wait has grown past that time: a lost read doubles the wait with no cap of its own, and
+// only the caller's context ends the run. The row runs in a testing/synctest bubble
+// (testwait.Bubble) on the bubble's clock, so its hour of context costs no real time.
+func TestReadAgainWaitsOutAnAnswerSlowerThanJetStreamWait(t *testing.T) {
+	t.Parallel()
+	testwait.Bubble(t, func(t testing.TB) {
+		const answerTakes = jetStreamWait + time.Second
+		ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+		defer cancel()
+		sends := 0
+		value, err := ReadAgain(ctx, NewReadLimit(), func(ctx context.Context) (string, error) {
+			sends++
+			answer := time.NewTimer(answerTakes)
+			defer answer.Stop()
+			select {
+			case <-ctx.Done():
+				return "", ctx.Err()
+			case <-answer.C:
+				return "answered", nil
+			}
+		})
+		if err != nil || value != "answered" {
+			t.Fatalf("ReadAgain of a read answered %s after its send returned %q, %v after %d sends, want its answer", answerTakes, value, err, sends)
+		}
+	})
+}
+
+// The leader-unknown 503 comes back at once, so a burst of them waits for nothing, and the wait of
+// the read after them must be no longer than the reads before it showed the server needs: here
+// firstUpdateReadWait, since none of them waited at all. UpdateStream's read-back meets such a burst
+// while the stream's group elects a leader, and the read sent into that moment can go unanswered.
+// A wait the burst doubled thirty times would hold that read for years of the bubble's clock, past
+// the shared wait's give-up. The row runs UpdateStream in a testing/synctest bubble
+// (testwait.Bubble) on a fake of js (electingStream) and joins it however the row ends.
+func TestAReadAfterABurstOf503sWaitsNoLongerThanTheReadsBeforeIt(t *testing.T) {
+	t.Parallel()
+	testwait.Bubble(t, func(t testing.TB) {
+		stored := natsgo.StreamConfig{Name: "ELECTING", Subjects: []string{"electing.>"}}
+		updated := stored
+		updated.MaxAge = time.Hour
+		electing := &electingStream{stored: stored, updated: updated, burst: 30}
+		recorder := &fatalRecorder{TB: t}
+		var info *natsgo.StreamInfo
+		returned := make(chan struct{})
+		go func() {
+			defer close(returned)
+			info = UpdateStream(recorder, electing, updated)
+		}()
+		testwait.Receive(t, "UpdateStream of stream ELECTING to find the update after the burst of 503s", returned)
+		if recorder.message != "" || info == nil || info.Config.MaxAge != time.Hour {
+			t.Fatalf("UpdateStream failed with %q and returned %+v, want the update found with age 1h0m0s", recorder.message, info)
+		}
+		if electing.unanswered > firstUpdateReadWait {
+			t.Fatalf("the read after %d 503s that came at once waited %s for its answer, want no more than firstUpdateReadWait %s: no read before it waited", electing.burst, electing.unanswered, firstUpdateReadWait)
+		}
+	})
+}
+
+// electingStream is a stream whose group elects a leader just after an update: it answers the
+// first read with stored, so UpdateStream sends the update and reads it back, and drops the
+// update's answer, as one applied while the group has no leader gets none. It answers the next
+// burst reads with the leader-unknown 503 at once, leaves the read after them unanswered until its
+// wait ends, recording how long it waited, and answers every later read with updated. Only
+// UpdateStream's goroutine reads, so the row reads the record only once it has joined UpdateStream.
+type electingStream struct {
+	natsgo.JetStreamContext
+	stored, updated natsgo.StreamConfig
+	burst, reads    int
+	unanswered      time.Duration
+}
+
+func (e *electingStream) UpdateStream(*natsgo.StreamConfig, ...natsgo.JSOpt) (*natsgo.StreamInfo, error) {
+	return nil, natsgo.ErrTimeout
+}
+
+func (e *electingStream) StreamInfo(_ string, opts ...natsgo.JSOpt) (*natsgo.StreamInfo, error) {
+	e.reads++
+	switch {
+	case e.reads == 1:
+		return &natsgo.StreamInfo{Config: e.stored}, nil
+	case e.reads <= 1+e.burst:
+		return nil, &natsgo.APIError{Code: http.StatusServiceUnavailable, ErrorCode: 10008}
+	case e.reads == 2+e.burst:
+		began := time.Now()
+		err := readWaitEnds(opts)
+		e.unanswered = time.Since(began)
+		return nil, err
+	}
+	return &natsgo.StreamInfo{Config: e.updated}, nil
+}
+
+// readWaitEnds blocks until the context a read's options give ends, as a read nats-server leaves
+// unanswered does, and returns the context's error, as nats.go does then.
+func readWaitEnds(opts []natsgo.JSOpt) error {
+	for _, opt := range opts {
+		if opt, ok := opt.(natsgo.ContextOpt); ok {
+			<-opt.Done()
+			return opt.Err()
+		}
+	}
+	panic("a read with no context")
+}
+
+// A caller that only reads again, as ReadAgain's do, has nothing else to do in its window, so its
+// sends wait the run's whole wait however little of the window is left, and an answer slower than
+// half of what is left is still found: here every send is answered part way through a short window,
+// as consumernames' read loop takes (protocolWindow). Sends cut at half the window left, as
+// ReadWithin's are, find no answer in it. The row runs in a testing/synctest bubble
+// (testwait.Bubble), so its window costs no real time.
+func TestReadAgainWaitsItsWholeWaitInAShortWindow(t *testing.T) {
+	t.Parallel()
+	testwait.Bubble(t, func(t testing.TB) {
+		const window, answerTakes = 8 * time.Second, 3 * time.Second
+		ctx, cancel := context.WithTimeout(context.Background(), window)
+		defer cancel()
+		sends := 0
+		value, err := ReadAgain(ctx, NewReadLimit(), func(ctx context.Context) (string, error) {
+			sends++
+			answer := time.NewTimer(answerTakes)
+			defer answer.Stop()
+			select {
+			case <-ctx.Done():
+				return "", ctx.Err()
+			case <-answer.C:
+				return "answered", nil
+			}
+		})
+		if err != nil || value != "answered" {
+			t.Fatalf("ReadAgain in a %s window, of a read answered %s after each send, returned %q, %v after %d sends, want its answer", window, answerTakes, value, err, sends)
+		}
+	})
+}
+
+// A caller that only reads again (ReadAgain) must still send again inside a fixed window after its
+// grown wait passes what the window has left, or one send run past the window's end leaves no room
+// for the retry that finds the answer. A lost read doubles the wait with no cap of its own, so in a
+// fixed window the wait soon outgrows the remainder; a send bounded to leave the window at least half
+// its remaining time (never under readAgainFloor, since this caller waits for an answer) sends again
+// and finds the answer, an unbounded one does not. Here every send started before the election ends
+// goes unanswered and every later send is answered at once, and a 30 s window holds that answer. The
+// row runs in a testing/synctest bubble (testwait.Bubble), so its window costs no real time.
+func TestReadAgainSendsAgainAfterItsWaitPassesTheWindowsRemainder(t *testing.T) {
+	t.Parallel()
+	testwait.Bubble(t, func(t testing.TB) {
+		const window, electionEnds = 30 * time.Second, 20 * time.Second
+		ctx, cancel := context.WithTimeout(context.Background(), window)
+		defer cancel()
+		start := time.Now()
+		sends := 0
+		value, err := ReadAgain(ctx, NewReadLimit(), func(ctx context.Context) (string, error) {
+			sends++
+			if time.Since(start) >= electionEnds {
+				return "answered", nil
+			}
+			<-ctx.Done()
+			return "", ctx.Err()
+		})
+		if err != nil || value != "answered" {
+			t.Fatalf("ReadAgain in a %s window, of a read unanswered until %s then answered at once, returned %q, %v after %d sends, want its answer: a send must leave the window room to send again past %s", window, electionEnds, value, err, sends, electionEnds)
+		}
+	})
+}
+
+// A read that goes unanswered returns while at least half of its caller's window is left, however
+// long the reads before it waited, so a caller with other work in the window, as internal/bus's
+// drained has its fetches, does that work rather than wait out the window on one read. Seven reads
+// in a row go unanswered, each at its whole wait, between fetches of a second each, and the eighth is
+// answered: the doubling waits would hold the seventh past the window's end. The row runs in a
+// testing/synctest bubble (testwait.Bubble), so its minute of window costs no real time.
+func TestALostReadLeavesHalfItsWindow(t *testing.T) {
+	t.Parallel()
+	testwait.Bubble(t, func(t testing.TB) {
+		const window, fetch, lost = time.Minute, time.Second, 7
+		ctx, cancel := context.WithTimeout(context.Background(), window)
+		defer cancel()
+		deadline, _ := ctx.Deadline()
+		reads := NewReadLimit()
+		sends := 0
+		for time.Now().Before(deadline) {
+			sent := time.Now()
+			value, err := ReadWithin(ctx, reads, func(ctx context.Context) (string, error) {
+				sends++
+				if sends > lost {
+					return "answered", nil
+				}
+				<-ctx.Done()
+				return "", ctx.Err()
+			})
+			if err == nil {
+				if value != "answered" {
+					t.Fatalf("read %d answered %q, want \"answered\"", sends, value)
+				}
+				return
+			}
+			if half := sent.Add(deadline.Sub(sent) / 2); time.Now().After(half) {
+				t.Fatalf("lost read %d, sent with %s of the window left, returned %s after it was sent, want within half of that, %s", sends, deadline.Sub(sent), time.Since(sent), deadline.Sub(sent)/2)
+			}
+			time.Sleep(fetch)
+		}
+		t.Fatalf("no read was answered within the %s window: %d sends", window, sends)
+	})
 }
 
 // answerLost sends each update and drops its answer, as an update applied whose answer never came.
@@ -512,7 +805,7 @@ func TestAReadDoesNotEndAnUpdateOfOnlyTheServersOwnMetadataBeforeItIsAnswered(t 
 			release()
 			<-returned
 		}()
-		testwait.Idle(t, jetStreamWait, "jetStreamWait outlasts UpdateStream's own timers: the shared wait's pace between its tries, and the read wait before it sends the update again after the leader-unknown 503, which ReadLimit keeps at or below jetStreamWait and which these rows' reads, each of which returns at once on the bubble's clock, leave at firstUpdateReadWait")
+		testwait.Idle(t, jetStreamWait, "jetStreamWait outlasts UpdateStream's own timers: the shared wait's pace between its tries, and the read wait before it sends the update again after the leader-unknown 503, which these rows' reads, each of which returns at once on the bubble's clock, leave at firstUpdateReadWait")
 		select {
 		case <-returned:
 			t.Fatalf("UpdateStream of stream %s returned while its update was held unanswered, failing with %q and returning %+v; want it to wait for the update's answer, since a read holds every setting it compares before the update lands", stream, recorder.message, info)

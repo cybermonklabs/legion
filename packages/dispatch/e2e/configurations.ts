@@ -214,9 +214,9 @@ export function duplicateRows<Row extends ListedRow>(
 }
 
 /** The projects of the stubbed layer, which run a real browser against a recording of the API
- *  (`e2e/stub/`). They are named here rather than in the config so that the config, a bun test
- *  and a tool all read one list: a project added to the layer and missed in the budget test
- *  would leave that test measuring a lane the shard job does not run. */
+ *  (`e2e/stub/`). They are named here rather than in the config so that the config, the harness
+ *  and a tool all read one list: a project added to the layer and missed in one of them would
+ *  leave that one reading a layer the config does not run. */
 export const stubProjectNames: readonly string[] = ["stub", "stub-phone", "stub-layout"];
 
 /** The project that takes the ask card's 25 pictures (`ask-card-pictures.e2e.ts`,
@@ -262,19 +262,9 @@ export const verifiedGithubSpecs = new RegExp(
   `/(${verifiedGithubSpecNames.map((name) => name.replaceAll(".", "\\.")).join("|")})\\.e2e\\.ts$`
 );
 
-/** The projects the pull-request lane runs, which is what
- *  `.github/workflows/dispatch-browser.yaml`'s shard job names for `lane: pull-request`. The
- *  lane is these five and the `@pr` tag; every other project, and every row without the tag,
- *  runs on the full lane at the merge queue and on the nightly. */
-export const pullRequestLaneProjects: readonly string[] = [
-  "chromium",
-  "iphone",
-  ...stubProjectNames,
-];
-
-/** A title tag as this suite selects one: `@phone`, `@webkit`, `@firefox`, `@pr`. The pattern is
+/** A title tag as this suite selects one: `@phone`, `@webkit`, `@firefox`. The pattern is
  *  anchored so a tag matches only as a whole whitespace-separated token, never inside a longer
- *  one such as `@phones`, `x@phone` or `@pr-only`. */
+ *  one such as `@phones`, `x@phone` or `@phone-only`. */
 export function tagged(tag: string): RegExp {
   return new RegExp(`(^|\\s)@${tag}(\\s|$)`);
 }
@@ -361,6 +351,7 @@ export const clockSpecNames: readonly string[] = [
   "nested-directive",
   "priority-page-lab",
   "selection-in-view-cost",
+  "textarea-list-newline-timing",
 ];
 
 /** The files the wall-clock projects select, which is `chromium-alone`'s `testMatch` in
@@ -369,13 +360,13 @@ export const clockSpecNames: readonly string[] = [
  *  `clockSpecNames` rather than written a second time, so the two cannot drift apart. The
  *  `.e2e.ts` suffix is part of it, since `heavy-bodies.ts` and `heavy-bodies-page.ts` are
  *  modules those specs import and no project may select them as test files. */
-export const clockSpecPattern = new RegExp(`(${clockSpecNames.join("|")})\\.e2e\\.ts`);
+export const clockSpecPattern = new RegExp(`(${clockSpecNames.join("|")})\\.e2e\\.ts$`);
 
 /** View-switch measurements run on demand, never in the CI wall-clock lane. */
 export const viewAckTimingProjectNames: readonly string[] = ["chromium-view-ack-timing"];
 export const viewAckTimingSpecNames: readonly string[] = ["issue-page-view-ack"];
 export const viewAckTimingSpecPattern = new RegExp(
-  `(${viewAckTimingSpecNames.join("|")})\\.e2e\\.ts`
+  `(${viewAckTimingSpecNames.join("|")})\\.e2e\\.ts$`
 );
 const viewAckTimingStemPattern = new RegExp(`(?:${viewAckTimingSpecNames.join("|")})(?=\\.|:|$)`);
 
@@ -419,7 +410,7 @@ const busSpecNames: readonly string[] = ["answer-parties.bus"];
  *  row of such a file on a stack with no bus reads the fake listener's 409 and fails, so a default
  *  project that took one would fail it rather than skip it. */
 export const busSpecPattern = new RegExp(
-  `(${busSpecNames.map((name) => name.replaceAll(".", "\\.")).join("|")})\\.e2e\\.ts`
+  `(${busSpecNames.map((name) => name.replaceAll(".", "\\.")).join("|")})\\.e2e\\.ts$`
 );
 
 /** The complete nesting-layout specs, which `chromium-layout` alone runs, in the full lane's

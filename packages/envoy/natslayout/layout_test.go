@@ -34,6 +34,7 @@ var containmentHolders = map[string]string{
 	"KV_envoy_dpop_proofs":        "LEGACY",
 	"KV_envoy_roles":              "ROLECLAIMS",
 	"KV_envoy_ci_state":           "CISTATE",
+	"KV_envoy_merge_state":        "CISTATE",
 	"KV_envoy_role_leases":        "ROLELEASES",
 	"KV_envoy_role_succession":    "ROLESUCCESSION",
 	"KV_envoy_presence":           "PRESENCE",

@@ -16,6 +16,7 @@ var natsgrantKinds = []string{
 	natsgrant.KindOSSVFind, natsgrant.KindOSSVFindConsumers, natsgrant.KindTopology, natsgrant.KindEdgeListener,
 	natsgrant.KindOperator, natsgrant.KindProbe, natsgrant.KindConsumerAge, natsgrant.KindClickHouse,
 	natsgrant.KindFanout, natsgrant.KindCatchupStore, natsgrant.KindCatchupAnswer, natsgrant.KindCatchupCensus,
+	natsgrant.KindIntakeReceiver,
 }
 
 // kindsOutsideNatsgrant are the members of kinds whose string is no kind name natsgrant owns.
@@ -33,7 +34,7 @@ func TestEveryConfigKindIsANatsgrantKind(t *testing.T) {
 	kinds := []NATSServiceKind{
 		NATSDispatch, NATSListener, NATSWebhookListener, NATSDaemon, NATSMeasure, NATSJSRead, NATSProofFrontier,
 		NATSStepDown, NATSOSSVFind, NATSOSSVFindConsumers, NATSOperator, NATSProbe, NATSEdgeListener, NATSTopology,
-		NATSConsumerAge,
+		NATSConsumerAge, NATSIntakeReceiver,
 	}
 	require.Empty(t, kindsOutsideNatsgrant(kinds))
 	require.Equal(t, []NATSServiceKind{"lsitener"}, kindsOutsideNatsgrant(append(kinds, "lsitener")))

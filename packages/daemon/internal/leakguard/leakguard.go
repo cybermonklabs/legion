@@ -164,8 +164,9 @@ type Options struct {
 	// response is curl's actual output: Exit -1 means curl never started, and Status 0 means it
 	// printed no HTTP answer. Nil changes nothing.
 	OnCurl func(path string, response CurlResponse)
-	// Stderr receives Guard.Push's diagnostics about a fork parent it could not read or a
-	// scratch repository it could not remove (Guard.parentLine). Nil means os.Stderr.
+	// Stderr receives Guard.Push's diagnostics about a fork parent it could not read, a scratch
+	// repository it could not remove, and the objects a partial clone lacks that it could not fetch
+	// together (Guard.noteLine). Nil means os.Stderr.
 	Stderr io.Writer
 	// RoleState is the role's own state volume base directory where private and internal
 	// repository visibility answers are kept for PrivateVisibilityBound. Empty takes

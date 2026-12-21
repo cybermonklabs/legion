@@ -13,6 +13,7 @@ const (
 	KindDispatch          = "dispatch"
 	KindListener          = "listener"
 	KindWebhookListener   = "webhook-listener"
+	KindIntakeReceiver    = "intake-receiver"
 	KindDaemon            = "daemon"
 	KindMeasure           = "measure"
 	KindJSRead            = "jsread"

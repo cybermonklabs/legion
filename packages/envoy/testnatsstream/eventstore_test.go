@@ -30,13 +30,14 @@ func startLargeFileStore(t *testing.T) string {
 
 // ProvisionNotifications makes the notification stream as Provision does and ProvisionCI the CI
 // stream on the CI lane alone, with the two ClickHouse durables as the listener's start declares
-// them, every setting it compares: the notification durable from bus (ClickHouseDurableConfig),
-// and the CI durable from the topology table's row (ClickHouseCIDurable). Carried is the filters
-// the notification stream captures, which a publish shows: a publish on a carried filter is
-// stored, and one on any other has no stream to take it. A second provisioning starts both streams
-// from empty, and SetAckWait changes one durable's acknowledgement wait. The control makes a
-// durable whose filters lack one of the declaration's, as a fixture that drifted from bus would,
-// and the same comparison names its filters.
+// them, every setting it compares: the notification durable from bus (ClickHouseDurableConfig)
+// with the GitHub rate lane the event store reads (notifications.envoy.github_rate.>), which the
+// stream carries too, and the CI durable from the topology table's row (ClickHouseCIDurable).
+// Carried is the filters the notification stream captures, which a publish shows: a publish on a
+// carried filter is stored, and one on any other has no stream to take it. A second provisioning
+// starts both streams from empty, and SetAckWait changes one durable's acknowledgement wait. The
+// control makes a durable whose filters lack one of the declaration's, as a fixture that drifted
+// from bus would, and the same comparison names its filters.
 func TestProvisionMakesTheStreamsAndTheClickHouseDurables(t *testing.T) {
 	t.Parallel()
 	url := startLargeFileStore(t)
@@ -69,22 +70,24 @@ func TestProvisionMakesTheStreamsAndTheClickHouseDurables(t *testing.T) {
 		stream string
 		want   natsgo.ConsumerConfig
 	}{
-		{testnatsstream.NotificationsStream, bus.ClickHouseDurableConfig()},
+		{testnatsstream.NotificationsStream, testnatsstream.NotificationsDurableConfig()},
 		{testnatsstream.CIStream, ciWant},
 	} {
 		info, err := js.ConsumerInfo(durable.stream, durable.want.Durable)
 		require.NoError(t, err, durable.want.Durable)
 		require.Empty(t, durableDifferences(info.Config, durable.want), "%s on %s differs from its declaration", durable.want.Durable, durable.stream)
 	}
-	require.Equal(t, bus.ClickHouseFilters(), testnatsstream.NotificationsFilters)
+	require.Subset(t, testnatsstream.NotificationsFilters, bus.ClickHouseFilters())
+	require.Contains(t, testnatsstream.NotificationsFilters, "notifications.envoy.github_rate.>", "the GitHub rate lane, which the event store reads")
+	require.Contains(t, store.Carried, "notifications.envoy.github_rate.>", "the stream carries the GitHub rate lane")
 
-	drifted := bus.ClickHouseDurableConfig()
+	drifted := testnatsstream.NotificationsDurableConfig()
 	drifted.Durable, drifted.FilterSubjects = "clickhouse-drifted", drifted.FilterSubjects[1:]
 	_, err = js.AddConsumer(testnatsstream.NotificationsStream, &drifted)
 	require.NoError(t, err)
 	info, err := js.ConsumerInfo(testnatsstream.NotificationsStream, drifted.Durable)
 	require.NoError(t, err)
-	want := bus.ClickHouseDurableConfig()
+	want := testnatsstream.NotificationsDurableConfig()
 	want.Durable = drifted.Durable
 	differences := durableDifferences(info.Config, want)
 	require.Equal(t, []string{"filters"}, differences, "control: a durable that lacks the filter %s", want.FilterSubjects[0])
@@ -165,6 +168,7 @@ func TestDurableOf(t *testing.T) {
 		{"notifications.legion.lg.state", testnatsstream.NotificationsStream, testnatsstream.NotificationsDurable, true},
 		{"notifications.agent.x", "", "", false},
 		{"notifications.envoy.refused_message_end.s", "", "", false},
+		{"notifications.envoy.github_rate.octo-org._", "", "", false},
 		{"notifications.legion.lg.worker", "", "", false},
 	} {
 		stream, durable, ok := testnatsstream.DurableOf(carried, row.subject)

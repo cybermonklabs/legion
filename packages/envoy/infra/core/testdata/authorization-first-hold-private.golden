@@ -36,6 +36,7 @@ accounts {
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_known_sessions.>"}
       {"accounts": ["CLIENTS"], "service": "$KV.legion_agents.>"}
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_ci_state.>"}
+      {"accounts": ["CLIENTS"], "service": "$KV.envoy_merge_state.>"}
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_dpop_proofs.>"}
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_listener.>"}
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_last_seen.>"}
@@ -95,6 +96,7 @@ accounts {
       {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_known_sessions.>"}}
       {"service": {"account": "JETSTREAM", "subject": "$KV.legion_agents.>"}}
       {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_ci_state.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_merge_state.>"}}
       {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_dpop_proofs.>"}}
       {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_listener.>"}}
       {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_last_seen.>"}}

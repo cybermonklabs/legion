@@ -3,12 +3,12 @@
 # must fail: TestEveryOtherGrantIsDeniedTheBarriers
 --- a/packages/envoy/natsgrant/natsgrant.go
 +++ b/packages/envoy/natsgrant/natsgrant.go
-@@ -144,7 +144,7 @@
+@@ -150,7 +150,7 @@
  			contracts.RoleTopicPrefix + "> " + bus.ListenerQueue(machineID),
  			contracts.RoleTopicPrefix + "> " + bus.RoleLaneQueue,
  		},
--		PublishDeny: []string{dispatchLane, githubLane, ciLane, bus.NotificationsHoldBarrier, bus.MailboxHoldBarrier},
-+		PublishDeny: []string{dispatchLane, githubLane, ciLane},
+-		PublishDeny:   []string{dispatchLane, githubLane, ciLane, bus.NotificationsHoldBarrier, bus.MailboxHoldBarrier},
++		PublishDeny:   []string{dispatchLane, githubLane, ciLane},
+ 		SubscribeDeny: []string{ciLane},
  	}
  }
- 

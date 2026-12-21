@@ -7,8 +7,8 @@ body: |-
   inputs changes; the document service's tests keep the race and cleanup detectors.
   A test whose subject is compiling, listing or vetting Go source runs the declared Go SDK
   in a tree of its declared files (the `source_tree` and `source_tree_git` tools), in the
-  sandbox. The parts that judge xid gaps alone run in the sandbox too; only storetest's
-  CPU-quota rows (`storetest_quota_test`) run outside it.
+  sandbox. The parts that judge xid gaps alone run in the sandbox too; only the xid window
+  rig's CPU-quota rows (`xidwindowtest_quota_test`) run outside it.
 time: 2026-12-15T20:13:00Z
 custom:
   Issue: INFRA-8754

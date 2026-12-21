@@ -292,6 +292,7 @@ func TestTheReviewedKindsAreNatsgrantKinds(t *testing.T) {
 		natsgrant.KindOSSVFind, natsgrant.KindOSSVFindConsumers, natsgrant.KindTopology, natsgrant.KindEdgeListener,
 		natsgrant.KindOperator, natsgrant.KindProbe, natsgrant.KindConsumerAge, natsgrant.KindClickHouse,
 		natsgrant.KindFanout, natsgrant.KindCatchupStore, natsgrant.KindCatchupAnswer, natsgrant.KindCatchupCensus,
+		natsgrant.KindIntakeReceiver,
 	}
 	placeable := append(slices.Clone(kinds), "session", "static")
 	for _, step := range steps {

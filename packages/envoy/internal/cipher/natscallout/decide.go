@@ -53,7 +53,8 @@ import (
 // Deps is what the service asks of the broker it runs in.
 type Deps struct {
 	// Introspect is what the broker knows of one of its access tokens: the provider's own
-	// introspection, in the broker's process.
+	// introspection, in the broker's process, as the NATS auth service's reader
+	// (cmd/cipherd's natsIntrospect), so it holds a token to its entry's binding.
 	Introspect func(ctx context.Context, token string) (oauthwire.Introspection, error)
 	// ServiceToken verifies a service's platform identity token for the NATS audiences
 	// (PlatformTokens, over the identity registry's NATS verifiers) and answers the caller it
@@ -251,6 +252,8 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return natsgrant.Listener(entry.MachineID)
 	case config.NATSWebhookListener:
 		return natsgrant.WebhookListener(entry.MachineID)
+	case config.NATSIntakeReceiver:
+		return natsgrant.IntakeReceiver()
 	case config.NATSEdgeListener:
 		grant, _ := natsgrant.Edge(entry.MachineID, entry.Projects)
 		return grant
