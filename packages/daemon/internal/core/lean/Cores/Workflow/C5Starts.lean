@@ -48,6 +48,8 @@ step that reverses the queue, which meets `HeldStartsKept`, `StartPointRule` and
 
 namespace Workflow
 
+open AwaitAgentRepeat (RunsOrdered putRun_ordered)
+
 set_option linter.unusedSimpArgs false
 
 /-- `f` ends the held start `w` of the issue `issue`: its `Moot`, or its `Close` `started`, as a start, of `w`'s
@@ -150,6 +152,16 @@ theorem IdSpent.congr {effs : List Effect} {x w : AgentWaiter} (he : x.episode =
   obtain ⟨f, hf, hi⟩ := h
   exact ⟨f, hf, hi.trans he⟩
 
+private structure StartFrame (a b : Stepping) : Prop where
+  runs : RunsOrdered a.s.runs → RunsOrdered b.s.runs
+  alloc : ∀ L, Al L a → Al L b
+  episodes : ∀ w ∈ b.s.agentWaiters,
+    (∃ u ∈ a.s.agentWaiters, w.episode = u.episode) ∨ IdSpent b.effects w
+
+private theorem StartFrame.of_sub {a b : Stepping} (hr : RunsOrdered a.s.runs → RunsOrdered b.s.runs)
+    (ha : ∀ L, Al L a → Al L b) (hw : ∀ w ∈ b.s.agentWaiters, w ∈ a.s.agentWaiters) : StartFrame a b :=
+  ⟨hr, ha, fun w hw' => Or.inl ⟨w, hw w hw', rfl⟩⟩
+
 /-- `b` keeps `a`'s held starts: each held start of `a` with an episode is held in `b` as it was, or `b`'s effects end
 it, or carry its episode as an id (`IdSpent`); `b` keeps `a`'s effects and the issue, and holds them in order where
 `a` holds them so. -/
@@ -157,13 +169,25 @@ def KeepsStarts (a b : Stepping) : Prop :=
   b.s.issue = a.s.issue ∧ (∀ f ∈ a.effects, ∃ g ∈ b.effects, strip g = strip f) ∧
   (∀ w ∈ a.s.agentWaiters, w.episode ≠ 0 → (∀ x ∈ b.s.agentWaiters, ¬ HeldAs b.effects x w) →
     StartEnded b.effects a.s.issue w ∨ IdSpent b.effects w) ∧
-  (WaitersOrdered a.s.agentWaiters → WaitersOrdered b.s.agentWaiters)
+  (WaitersOrdered a.s.agentWaiters → WaitersOrdered b.s.agentWaiters) ∧ StartFrame a b
 
 theorem KeepsStarts.refl (a : Stepping) : KeepsStarts a a :=
-  ⟨rfl, fun f hf => ⟨f, hf, rfl⟩, fun w hw _ hmiss => (hmiss w hw (HeldAs.refl _ w)).elim, id⟩
+  ⟨rfl, fun f hf => ⟨f, hf, rfl⟩, fun w hw _ hmiss => (hmiss w hw (HeldAs.refl _ w)).elim, id,
+    StartFrame.of_sub id (fun _ h => h) (fun _ h => h)⟩
 
 theorem KeepsStarts.trans {a b c : Stepping} (h1 : KeepsStarts a b) (h2 : KeepsStarts b c) : KeepsStarts a c := by
-  refine ⟨h2.1.trans h1.1, fun f hf => ?_, fun w hw hep hmiss => ?_, fun ho => h2.2.2.2 (h1.2.2.2 ho)⟩
+  have F : StartFrame a c := by
+    let ha := h1.2.2.2.2
+    let hb := h2.2.2.2.2
+    refine ⟨fun hr => hb.runs (ha.runs hr), fun L h => hb.alloc L (ha.alloc L h), ?_⟩
+    intro w hw
+    rcases hb.episodes w hw with ⟨y, hy, he⟩ | hf
+    · rcases ha.episodes y hy with ⟨u, hu, he'⟩ | hf
+      · exact Or.inl ⟨u, hu, he.trans he'⟩
+      · exact Or.inr ((hf.mono h2.2.1).congr he.symm)
+    · exact Or.inr hf
+  refine ⟨h2.1.trans h1.1, fun f hf => ?_, fun w hw hep hmiss => ?_,
+    fun ho => h2.2.2.2.1 (h1.2.2.2.1 ho), F⟩
   · obtain ⟨g, hg, hs⟩ := h1.2.1 f hf
     obtain ⟨g', hg', hs'⟩ := h2.2.1 g hg
     exact ⟨g', hg', hs'.trans hs⟩
@@ -182,37 +206,42 @@ theorem KeepsStarts.trans {a b c : Stepping} (h1 : KeepsStarts a b) (h2 : KeepsS
 /-- A stepping that keeps the issue, every held start and every effect of `x`, and the queue's order. -/
 theorem KeepsStarts.of_sub {x y : Stepping} (hi : y.s.issue = x.s.issue)
     (hw : ∀ w ∈ x.s.agentWaiters, w ∈ y.s.agentWaiters) (he : ∀ f ∈ x.effects, f ∈ y.effects)
-    (ho : WaitersOrdered x.s.agentWaiters → WaitersOrdered y.s.agentWaiters) : KeepsStarts x y :=
-  ⟨hi, fun f hf => ⟨f, he f hf, rfl⟩, fun w hww _ hmiss => (hmiss w (hw w hww) (HeldAs.refl _ w)).elim, ho⟩
+    (ho : WaitersOrdered x.s.agentWaiters → WaitersOrdered y.s.agentWaiters) (hF : StartFrame x y) : KeepsStarts x y :=
+  ⟨hi, fun f hf => ⟨f, he f hf, rfl⟩, fun w hww _ hmiss => (hmiss w (hw w hww) (HeldAs.refl _ w)).elim, ho, hF⟩
 
 theorem KeepsStarts.of_eq {x y : Stepping} (hi : y.s.issue = x.s.issue) (hw : y.s.agentWaiters = x.s.agentWaiters)
-    (he : ∃ l, y.effects = x.effects ++ l) : KeepsStarts x y := by
+    (he : ∃ l, y.effects = x.effects ++ l) (hr : RunsOrdered x.s.runs → RunsOrdered y.s.runs)
+    (ha : ∀ L, Al L x → Al L y) : KeepsStarts x y := by
   obtain ⟨l, hl⟩ := he
   exact KeepsStarts.of_sub hi (fun w h => by rw [hw]; exact h) (fun f hf => by rw [hl]; exact List.mem_append_left _ hf)
-    (fun h => by rw [hw]; exact h)
+    (fun h => by rw [hw]; exact h) (StartFrame.of_sub hr ha (fun w h => by rw [hw] at h; exact h))
 
 /-! ### The functions that keep `AgentWaiters` -/
 
 theorem KeepsStarts.emit {a x : Stepping} {f : Effect} (h : KeepsStarts a x) : KeepsStarts a (emit x f).2 :=
-  h.trans (KeepsStarts.of_eq (by rw [emit_eq]) (by rw [emit_eq]) ⟨_, by rw [emit_eq]⟩)
+  h.trans (KeepsStarts.of_eq (by rw [emit_eq]) (by rw [emit_eq]) ⟨_, by rw [emit_eq]⟩ id (fun _ h => al_emit h))
 
 /-- A record update that keeps the issue, the held starts and the effects. -/
 theorem KeepsStarts.mk {a x : Stepping} {S : State} {E : List Effect} {t : Core.Time} {g : Option GroupTake}
     {cy : List GroupReport} (h : KeepsStarts a x)
-    (he : E = x.effects) (hw : S.agentWaiters = x.s.agentWaiters) (hi : S.issue = x.s.issue) :
+    (he : E = x.effects) (hw : S.agentWaiters = x.s.agentWaiters) (hi : S.issue = x.s.issue)
+    (hr : RunsOrdered x.s.runs → RunsOrdered S.runs := by intro h; first | exact h | exact putRun_ordered h _)
+    (hl : S.lastEffect = x.s.lastEffect := by rfl) :
     KeepsStarts a { s := S, effects := E, «at» := t, group := g, carry := cy } :=
-  h.trans (KeepsStarts.of_eq hi hw ⟨[], by rw [he, List.append_nil]⟩)
+  h.trans (KeepsStarts.of_eq hi hw ⟨[], by rw [he, List.append_nil]⟩ hr
+    (fun L h => by simpa only [Al, he, hl] using h))
 
 theorem KeepsStarts.spend {a x : Stepping} {r : Report} (h : KeepsStarts a x) : KeepsStarts a (spend x r) :=
   KeepsStarts.mk h rfl rfl rfl
 
 theorem KeepsStarts.owe {a x : Stepping} {k : EffectKind} {o : Owe} (h : KeepsStarts a x) :
     KeepsStarts a (owe x k o) :=
-  h.trans (KeepsStarts.of_eq (by rw [owe_eq]) (by rw [owe_eq]) ⟨_, by rw [owe_eq]⟩)
+  h.trans (KeepsStarts.of_eq (by rw [owe_eq]) (by rw [owe_eq]) ⟨_, by rw [owe_eq]⟩ id (fun _ h => Al.owe h))
 
 theorem KeepsStarts.mootOwed {a x : Stepping} {m : Owed → Bool} {by_ : Core.Withdrawal} (h : KeepsStarts a x) :
     KeepsStarts a (mootOwed x m by_) :=
-  h.trans (KeepsStarts.of_eq (by rw [mootOwed_eq]) (by rw [mootOwed_eq]) ⟨_, by rw [mootOwed_eq]⟩)
+  h.trans (KeepsStarts.of_eq (by rw [mootOwed_eq]) (by rw [mootOwed_eq]) ⟨_, by rw [mootOwed_eq]⟩ id
+    (fun _ h => Al.mootOwed h))
 
 theorem KeepsStarts.leftFrom {a x : Stepping} {t : Task} {d : Int64} (h : KeepsStarts a x) :
     KeepsStarts a (leftFrom x t d) := by
@@ -223,7 +252,8 @@ theorem KeepsStarts.leftFrom {a x : Stepping} {t : Task} {d : Int64} (h : KeepsS
 
 theorem KeepsStarts.closeOwed {a x : Stepping} {m : Owed → Bool} {outcome : Core.Outcome} (h : KeepsStarts a x) :
     KeepsStarts a (closeOwed x m outcome) :=
-  h.trans (KeepsStarts.of_eq (by rw [closeOwed_eq]) (by rw [closeOwed_eq]) ⟨_, by rw [closeOwed_eq]⟩)
+  h.trans (KeepsStarts.of_eq (by rw [closeOwed_eq]) (by rw [closeOwed_eq]) ⟨_, by rw [closeOwed_eq]⟩ id
+    (fun _ h => Al.closeOwed h))
 
 theorem KeepsStarts.tellEnded {a x : Stepping} {n : Notice} (h : KeepsStarts a x) : KeepsStarts a (tellEnded x n) := by
   unfold Workflow.tellEnded
@@ -254,7 +284,7 @@ theorem KeepsStarts.oweFailedFrom {a x : Stepping} {«from» : Nat} {id : String
     (h : KeepsStarts a x) : KeepsStarts a { x with effects := oweFailedFrom x.effects «from» id place why } := by
   have hm := (oweFailedFrom_strip x.effects «from» id (place := place) why).symm
   exact h.trans ⟨rfl, fun f hf => mem_strip hm hf, fun w hw _ hmiss => (hmiss w hw (HeldAs.refl _ w)).elim,
-    fun ho => ho⟩
+    id, StartFrame.of_sub id (fun _ h => al_oweFailedFrom h) (fun _ h => h)⟩
 
 /-! ### The functions that write `AgentWaiters` -/
 
@@ -277,7 +307,8 @@ theorem mem_removeAt {l : List AgentWaiter} {w : AgentWaiter} (i : Nat) (hw : w 
 theorem KeepsStarts.endAt {a x : Stepping} {f : Effect} {i : Nat} (h : KeepsStarts a x)
     (hf : EndsStart f x.s.issue (x.s.agentWaiters.getD i default)) :
     KeepsStarts a (removeAgentWait (Workflow.emit x f).2 i) := by
-  refine h.trans ⟨rfl, fun g hg => ⟨g, ?_, rfl⟩, fun w hw hep hmiss => ?_, fun ho => ?_⟩
+  refine h.trans ⟨rfl, fun g hg => ⟨g, ?_, rfl⟩, fun w hw hep hmiss => ?_, fun ho => ?_,
+    StartFrame.of_sub id (fun _ h => Al.removeAgentWait (al_emit h)) ?_⟩
   · simp only [removeAgentWait, emit_eq]
     exact List.mem_append_left _ hg
   · rcases mem_removeAt i hw with hk | hk
@@ -290,6 +321,9 @@ theorem KeepsStarts.endAt {a x : Stepping} {f : Effect} {i : Nat} (h : KeepsStar
   · simp only [removeAgentWait, emit_eq]
     rw [← List.eraseIdx_eq_take_drop_succ]
     exact ho.sublist (List.eraseIdx_sublist _ _)
+  · intro w hw
+    simp only [removeAgentWait, emit_eq] at hw
+    exact (List.mem_append.1 hw).elim List.mem_of_mem_take List.mem_of_mem_drop
 
 theorem KeepsStarts.mootAgentWait {a x : Stepping} {i : Nat} {by_ : Core.Withdrawal} (h : KeepsStarts a x) :
     KeepsStarts a (mootAgentWait x i by_) := by
@@ -315,7 +349,8 @@ theorem startWithdrawals_ends {issue : String} {gen : Int64} {task : String} {by
 theorem KeepsStarts.mootAgentTask {a x : Stepping} {task : String} {by_ : Core.Withdrawal} (h : KeepsStarts a x) :
     KeepsStarts a (mootAgentTask x task by_) := by
   have hspec := mootAgentTask_spec x task by_
-  refine h.trans ⟨by rw [hspec], fun g hg => ⟨g, ?_, rfl⟩, fun w hw hep hmiss => ?_, fun ho => ?_⟩
+  refine h.trans ⟨by rw [hspec], fun g hg => ⟨g, ?_, rfl⟩, fun w hw hep hmiss => ?_, fun ho => ?_,
+    StartFrame.of_sub (by rw [hspec]; exact id) (fun _ h => Al.mootAgentTask h) ?_⟩
   · rw [hspec]
     exact List.mem_append_left _ hg
   · rw [hspec] at hmiss ⊢
@@ -326,6 +361,9 @@ theorem KeepsStarts.mootAgentTask {a x : Stepping} {task : String} {by_ : Core.W
     · exact (hmiss w (List.mem_filter.mpr ⟨hw, by simpa using ht⟩) (HeldAs.refl _ w)).elim
   · rw [hspec]
     exact List.Pairwise.filter _ ho
+  · intro w hw
+    rw [hspec] at hw
+    exact (List.mem_filter.1 hw).1
 
 /-- `waitAgent` withdraws the task's own held starts, which `mootAgentTask` ends, and adds one, keeping the rest. -/
 theorem KeepsStarts.waitAgent {a x : Stepping} {t : Task} {step : LineStep} {start : Owe} {since : Core.Time}
@@ -337,6 +375,7 @@ theorem KeepsStarts.waitAgent {a x : Stepping} {t : Task} {step : LineStep} {sta
   unfold Workflow.waitAgent
   simp only [Id.run_bind, Id.run_pure, hmid, emit_eq]
   refine KeepsStarts.of_sub rfl (fun y hy => ?_) (fun f hf => ?_) (fun ho => put_waitersOrdered ho _)
+    ⟨id, fun _ h => al_emit (al_emit h), ?_⟩
   · dsimp only
     refine mem_put_of_mem hy fun hcmp => ?_
     have hyt := waiterOrder_task hcmp
@@ -345,11 +384,16 @@ theorem KeepsStarts.waitAgent {a x : Stepping} {t : Task} {step : LineStep} {sta
   · dsimp only
     simp only [List.mem_append]
     exact Or.inl (Or.inl hf)
+  · intro w hw'
+    rcases (Rows.EnterExact.mem_put _ _ _).2 w hw' with hm | rfl
+    · exact Or.inl ⟨w, hm, rfl⟩
+    · exact Or.inr ⟨_, List.mem_append_left _ (List.mem_append_right _ (List.mem_singleton_self _)), rfl⟩
 
 /-- A wait of no episode leaves the queue with no end to emit: it holds no start. -/
 theorem KeepsStarts.removeAgentWait_zero {a x : Stepping} {i : Nat} (h : KeepsStarts a x)
     (hz : (x.s.agentWaiters.getD i default).episode = 0) : KeepsStarts a (removeAgentWait x i) := by
-  refine h.trans ⟨rfl, fun g hg => ⟨g, hg, rfl⟩, fun w hw hep hmiss => ?_, fun ho => ?_⟩
+  refine h.trans ⟨rfl, fun g hg => ⟨g, hg, rfl⟩, fun w hw hep hmiss => ?_, fun ho => ?_,
+    StartFrame.of_sub id (fun _ h => Al.removeAgentWait h) ?_⟩
   · rcases mem_removeAt i hw with hk | hk
     · exact (hmiss w (by simpa only [removeAgentWait] using hk) (HeldAs.refl _ w)).elim
     · rw [hk] at hep
@@ -357,6 +401,9 @@ theorem KeepsStarts.removeAgentWait_zero {a x : Stepping} {i : Nat} (h : KeepsSt
   · simp only [removeAgentWait]
     rw [← List.eraseIdx_eq_take_drop_succ]
     exact ho.sublist (List.eraseIdx_sublist _ _)
+  · intro w hw
+    change w ∈ x.s.agentWaiters.take i ++ x.s.agentWaiters.drop (i + 1) at hw
+    exact (List.mem_append.1 hw).elim List.mem_of_mem_take List.mem_of_mem_drop
 
 /-- The withdrawals of the held starts `of` names: each one leaves with its `Moot`, or holds no start. -/
 theorem KeepsStarts.mootAgentWaits {a x : Stepping} {of : AgentWaiter → Bool} {by_ : Core.Withdrawal}
@@ -393,14 +440,20 @@ theorem KeepsStarts.waitMember {a x : Stepping} {t : Task} {place : Int64} {step
   generalize Workflow.mootAgentMember x t.id place Core.EntrySuperseded = mid
   unfold Workflow.waitMember
   simp only [Id.run_bind, Id.run_pure, emit_eq]
-  refine ⟨rfl, fun f hf => ⟨f, ?_, rfl⟩, fun y hy _ hmiss => ?_, fun ho => put_waitersOrdered ho _⟩
+  refine ⟨rfl, fun f hf => ⟨f, ?_, rfl⟩, fun y hy _ hmiss => ?_, fun ho => put_waitersOrdered ho _,
+    ⟨id, fun _ h => al_emit (al_emit h), ?_⟩⟩
   · simp only [List.mem_append]
     exact Or.inl (Or.inl hf)
   · dsimp only at hmiss
-    by_contra hno
+    apply Classical.byContradiction
+    intro hno
     refine hmiss y (mem_put_of_mem hy fun hcmp => hno (Or.inr ?_)) (HeldAs.refl _ y)
     have he := waiterOrder_episode hcmp
     exact ⟨_, List.mem_append_left _ (List.mem_append_right _ (List.mem_singleton_self _)), by rw [he]; rfl⟩
+  · intro w hw
+    rcases (Rows.EnterExact.mem_put _ _ _).2 w hw with hm | rfl
+    · exact Or.inl ⟨w, hm, rfl⟩
+    · exact Or.inr ⟨_, List.mem_append_left _ (List.mem_append_right _ (List.mem_singleton_self _)), rfl⟩
 
 /-- A loop that may leave early, read at its place in the list: it leaves early with a value `Q` holds of, or runs
 to its end with one `P` holds of at the list's length. -/
@@ -486,7 +539,18 @@ theorem KeepsStarts.setAgentWaitFailure {a x : Stepping} {episode : Core.EffectI
   · rw [he]
     exact KeepsStarts.refl x
   · rw [he]
-    refine ⟨rfl, fun f hf => ⟨f, hf, rfl⟩, fun y hy _ hmiss => ?_, fun ho => ho.set_keys hj ⟨rfl, rfl, rfl⟩⟩
+    refine ⟨rfl, fun f hf => ⟨f, hf, rfl⟩, fun y hy _ hmiss => ?_, fun ho => ho.set_keys hj ⟨rfl, rfl, rfl⟩,
+      ⟨id, (fun _ h => h), ?_⟩⟩
+    swap
+    · intro y hy
+      obtain ⟨k, hk⟩ := List.mem_iff_getElem?.mp hy
+      by_cases hkj : k = j
+      · subst k
+        have hlt := (List.getElem?_eq_some_iff.mp hj).1
+        rw [List.getElem?_set_self hlt] at hk
+        exact Or.inl ⟨w, List.mem_iff_getElem?.2 ⟨j, hj⟩, by rw [← Option.some.inj hk]⟩
+      · rw [List.getElem?_set_ne (Ne.symm hkj)] at hk
+        exact Or.inl ⟨y, List.mem_iff_getElem?.2 ⟨k, hk⟩, rfl⟩
     obtain ⟨k, hk⟩ := List.mem_iff_getElem?.mp hy
     by_cases hkj : k = j
     · subst hkj
@@ -1065,6 +1129,181 @@ theorem KeepsStarts.settleRound {a x : Stepping} {ti : Nat} {row : Row} {before 
   ok_unfold [Workflow.settleRound]
   repeat' keeps_step
 
+private theorem KeepsStarts.startMemberWait {a x : Stepping} {ti i : Nat} (h : KeepsStarts a x) :
+    KeepsStarts a (startMemberWait x ti i) := by
+  ok_unfold [Workflow.startMemberWait]
+  repeat' keeps_step
+
+private theorem KeepsStarts.startWaitingMembers {a x : Stepping} {ti : Nat} (h : KeepsStarts a x) :
+    KeepsStarts a (startWaitingMembers x ti) := by
+  ok_unfold [Workflow.startWaitingMembers]
+  repeat' keeps_step
+
+private theorem KeepsStarts.handMembers {a : Stepping} {ti : Nat} {start : Owe} :
+    ∀ (places : List Int64) (x : Stepping), KeepsStarts a x → KeepsStarts a (handMembers ti start places x)
+  | [], _, h => h
+  | _ :: ps, x, h => by
+    simp only [Workflow.handMembers]
+    split
+    · exact KeepsStarts.handMembers ps x h
+    · exact KeepsStarts.handMembers ps _ (KeepsStarts.enterMember h)
+
+private theorem KeepsStarts.handGroup {a x : Stepping} {ti : Nat} {start : Owe} (h : KeepsStarts a x) :
+    KeepsStarts a (handGroup x ti start) := by
+  unfold Workflow.handGroup
+  exact KeepsStarts.mk (KeepsStarts.handMembers _ _ (KeepsStarts.mk h rfl rfl rfl)) rfl rfl rfl
+
+private theorem KeepsStarts.endRunStopped {a x : Stepping} {r : OpenRun} (h : KeepsStarts a x) :
+    KeepsStarts a (endRunStopped x r) := by
+  unfold Workflow.endRunStopped
+  exact KeepsStarts.emit (keeps_ite (KeepsStarts.mootOwed h) h)
+
+private theorem KeepsStarts.foldEndRunStopped {a : Stepping} :
+    ∀ (rs : List OpenRun) (x : Stepping), KeepsStarts a x → KeepsStarts a (rs.foldl endRunStopped x)
+  | [], _, h => h
+  | _ :: rs, _, h => KeepsStarts.foldEndRunStopped rs _ (KeepsStarts.endRunStopped h)
+
+private theorem KeepsStarts.endRerunRuns {a x : Stepping} {task : String} {rs : List (MemberReport × String)}
+    (h : KeepsStarts a x) : KeepsStarts a (endRerunRuns x task rs) := by
+  unfold Workflow.endRerunRuns
+  exact KeepsStarts.mk (KeepsStarts.foldEndRunStopped _ _ h) rfl rfl rfl
+
+private theorem KeepsStarts.rerunEach {a : Stepping} {ti : Nat} :
+    ∀ (rs : List (MemberReport × String)) (x : Stepping), KeepsStarts a x → KeepsStarts a (rerunEach x ti rs)
+  | [], _, h => h
+  | _ :: rs, _, h => by
+    simp only [Workflow.rerunEach]
+    exact KeepsStarts.rerunEach rs _ (KeepsStarts.enterMember h)
+
+private theorem KeepsStarts.rerunMembers {a x : Stepping} {ti : Nat} {reports stale : List MemberReport}
+    {head : String} (h : KeepsStarts a x) : KeepsStarts a (rerunMembers x ti reports stale head) := by
+  unfold Workflow.rerunMembers
+  exact KeepsStarts.rerunEach _ _ (KeepsStarts.endRerunRuns (KeepsStarts.mk h rfl rfl rfl))
+
+private theorem KeepsStarts.enterGroupAgain {a x : Stepping} {ti : Nat} {place : Int64} (h : KeepsStarts a x) :
+    KeepsStarts a (enterGroupAgain x ti place) := by
+  unfold Workflow.enterGroupAgain
+  exact KeepsStarts.enter (KeepsStarts.mk (KeepsStarts.mootOwed h) rfl rfl rfl)
+
+private theorem KeepsStarts.endGroupRunsLoop {a : Stepping} {t : Task} {carried : MemberReport} {target : Int64} :
+    ∀ (ms : List MemberReport) (acc : Stepping × Notice × StepRecord), KeepsStarts a acc.1 →
+      KeepsStarts a (endGroupRunsLoop t carried target ms acc).1
+  | [], _, h => h
+  | m :: ms, (x, ended, worked), h => by
+    have ht : ∀ n, KeepsStarts a (if ms.isEmpty then x else tellEnded x n) :=
+      fun _ => keeps_ite h (KeepsStarts.tellEnded h)
+    by_cases hp : (m.place == carried.place) = true
+    · simp only [Workflow.endGroupRunsLoop, hp, ↓reduceIte]
+      exact KeepsStarts.endGroupRunsLoop ms _ (ht _)
+    · simp only [Workflow.endGroupRunsLoop, hp, Bool.false_eq_true, ↓reduceIte]
+      exact KeepsStarts.endGroupRunsLoop ms _ (KeepsStarts.emit (ht _))
+
+private theorem KeepsStarts.endGroupRuns {a x : Stepping} {t : Task} {reports : List MemberReport}
+    {carried : MemberReport} {target : Int64} (h : KeepsStarts a x) :
+    KeepsStarts a (endGroupRuns x t reports carried target).1 :=
+  KeepsStarts.endGroupRunsLoop reports (x, default, default) h
+
+private theorem KeepsStarts.endMembersHeld {a : Stepping} {t : Task} :
+    ∀ (ms : List MemberReport) (x : Stepping), KeepsStarts a x → KeepsStarts a (endMembersHeld t ms x)
+  | [], _, h => h
+  | _ :: ms, _, h => by
+    simp only [Workflow.endMembersHeld]
+    exact KeepsStarts.endMembersHeld ms _ (KeepsStarts.emit h)
+
+private theorem KeepsStarts.holdAttestedAt {a x : Stepping} {ti : Nat} {place : Int64} (h : KeepsStarts a x) :
+    KeepsStarts a (holdAttestedAt x ti place).2.2.2 := by
+  unfold Workflow.holdAttestedAt
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
+  split
+  · exact h
+  · split
+    · exact h
+    · exact forIn_inv (KeepsStarts a) (KeepsStarts.waitAttestation h)
+        fun _ _ _ hy => KeepsStarts.tellInputHead hy
+
+private theorem KeepsStarts.holdMembersAttested {a : Stepping} {ti : Nat} :
+    ∀ (ms : List MemberReport) (acc : Stepping × Bool × List GroupFailure), KeepsStarts a acc.1 →
+      KeepsStarts a (holdMembersAttested ti ms acc).1
+  | [], _, h => h
+  | m :: ms, (x, held, failures), h => by
+    by_cases hp : m.passed = true
+    · simp only [Workflow.holdMembersAttested, hp, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+      exact KeepsStarts.holdMembersAttested ms _ h
+    · simp only [Workflow.holdMembersAttested, hp, Bool.not_false, ↓reduceIte, Bool.false_eq_true]
+      exact KeepsStarts.holdMembersAttested ms _ (KeepsStarts.holdAttestedAt h)
+
+private theorem KeepsStarts.returnFailedInput {a x : Stepping} {task : String} {f : GroupFailure} {c : Handoff}
+    (h : KeepsStarts a x) : KeepsStarts a (returnFailedInput x task f c) := by
+  unfold Workflow.returnFailedInput
+  dsimp only
+  split
+  · exact h
+  · unfold Workflow.returnInput
+    simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
+    exact KeepsStarts.markAgentWait (KeepsStarts.oweFailedFrom (KeepsStarts.enter
+      (KeepsStarts.mk (KeepsStarts.leftFrom h) rfl rfl rfl)))
+
+private theorem KeepsStarts.foldReturnFailedInput {a : Stepping} {task : String} {c : Handoff} :
+    ∀ (fs : List GroupFailure) (x : Stepping), KeepsStarts a x →
+      KeepsStarts a (fs.foldl (fun acc f => returnFailedInput acc task f c) x)
+  | [], _, h => h
+  | _ :: fs, _, h => KeepsStarts.foldReturnFailedInput fs _ (KeepsStarts.returnFailedInput h)
+
+private theorem KeepsStarts.returnGroupAttested {a x : Stepping} {ti : Nat} {reports : List MemberReport}
+    (h : KeepsStarts a x) : KeepsStarts a (returnGroupAttested x ti reports).2 := by
+  unfold Workflow.returnGroupAttested
+  dsimp only
+  split
+  · exact h
+  · split
+    · exact h
+    · exact KeepsStarts.endMembersHeld reports _ (KeepsStarts.mk
+        (KeepsStarts.foldReturnFailedInput _ _ (KeepsStarts.mk
+          (KeepsStarts.holdMembersAttested reports (x, false, []) h) rfl rfl rfl)) rfl rfl rfl)
+
+private theorem KeepsStarts.returnGroup {a x : Stepping} {ti : Nat} {reports : List MemberReport}
+    (h : KeepsStarts a x) : KeepsStarts a (returnGroup x ti reports) := by
+  unfold Workflow.returnGroup
+  dsimp only
+  split
+  · exact KeepsStarts.returnGroupAttested h
+  · exact KeepsStarts.returnWork (KeepsStarts.mk (KeepsStarts.endGroupRuns h) rfl rfl rfl)
+
+private theorem KeepsStarts.passGroup {a x : Stepping} {ti : Nat} {reports : List MemberReport}
+    (h : KeepsStarts a x) : KeepsStarts a (passGroup x ti reports) := by
+  unfold Workflow.passGroup
+  exact KeepsStarts.moveOn (KeepsStarts.mk (KeepsStarts.endGroupRuns h) rfl rfl rfl)
+
+private theorem KeepsStarts.settleGroup {a x : Stepping} {ti : Nat} (h : KeepsStarts a x) :
+    KeepsStarts a (settleGroup x ti) := by
+  unfold Workflow.settleGroup
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
+  repeat' first
+    | exact h
+    | exact KeepsStarts.startWaitingMembers h
+    | exact KeepsStarts.rerunMembers h
+    | exact KeepsStarts.enterGroupAgain h
+    | exact KeepsStarts.returnGroup h
+    | exact KeepsStarts.passGroup h
+    | split
+
+private theorem KeepsStarts.forgetMember {a x : Stepping} {task : String} {place : Int64} (h : KeepsStarts a x) :
+    KeepsStarts a (forgetMember x task place) := by
+  unfold Workflow.forgetMember
+  exact keeps_ite h (KeepsStarts.mk h rfl rfl rfl)
+
+private theorem KeepsStarts.afterMemberReport {a x : Stepping} {ti : Nat} {first : Int64}
+    (h : KeepsStarts a x) : KeepsStarts a (afterMemberReport x ti first) := by
+  unfold Workflow.afterMemberReport
+  dsimp only
+  repeat' first
+    | exact KeepsStarts.settleAttestations (KeepsStarts.settleGroup (KeepsStarts.forgetMember
+        (KeepsStarts.mk h rfl rfl rfl)))
+    | exact KeepsStarts.settleAttestations (KeepsStarts.mk h rfl rfl rfl)
+    | exact KeepsStarts.settleGroup (KeepsStarts.forgetMember (KeepsStarts.mk h rfl rfl rfl))
+    | exact KeepsStarts.mk h rfl rfl rfl
+    | split
+
 /-! ## The events -/
 
 /-- The held starts of `s` that `out` no longer holds as they were are ended among its effects, or one of its effects
@@ -1073,28 +1312,46 @@ starts in the queue's order where `s` holds them so. -/
 def KeptBy (s : State) (out : State × List Effect) : Prop :=
   (∀ w ∈ s.agentWaiters, w.episode ≠ 0 → (∀ x ∈ out.1.agentWaiters, ¬ HeldAs out.2 x w) →
     (∃ f ∈ out.2, EndsStart f s.issue w) ∨ IdSpent out.2 w) ∧
-  (WaitersOrdered s.agentWaiters → WaitersOrdered out.1.agentWaiters)
+  (WaitersOrdered s.agentWaiters → WaitersOrdered out.1.agentWaiters) ∧
+  StartFrame { s, effects := [], «at» := 0 } { s := out.1, effects := out.2, «at» := 0 }
 
-theorem keptBy_same {s S : State} (hw : S.agentWaiters = s.agentWaiters) : KeptBy s (S, []) :=
-  ⟨fun w hw' _ hmiss => (hmiss w (by rw [hw]; exact hw') (HeldAs.refl _ w)).elim, fun ho => by rw [hw]; exact ho⟩
+theorem keptBy_same {s S : State} (hw : S.agentWaiters = s.agentWaiters)
+    (hr : S.runs = s.runs := by rfl) (hl : S.lastEffect = s.lastEffect := by rfl) : KeptBy s (S, []) := by
+  refine ⟨fun w hw' _ hmiss => (hmiss w (by rw [hw]; exact hw') (HeldAs.refl _ w)).elim,
+    fun ho => by rw [hw]; exact ho, StartFrame.of_sub ?_ ?_ ?_⟩
+  · intro ho; simpa only [hr] using ho
+  · intro L h; simpa only [Al, hl] using h
+  · intro w h; rw [hw] at h; exact h
 
 theorem keptBy_of {s : State} {a X : Stepping} (h : KeepsStarts a X) (hw : a.s.agentWaiters = s.agentWaiters)
-    (hi : a.s.issue = s.issue := by rfl) : KeptBy s (X.s, X.effects) := by
-  refine ⟨fun w hw' hep hmiss => ?_, fun ho => h.2.2.2 (by rw [hw]; exact ho)⟩
-  have hc := h.2.2.1 w (by rw [hw]; exact hw') hep hmiss
-  rw [hi] at hc
-  exact hc
+    (hi : a.s.issue = s.issue := by rfl) (hr : a.s.runs = s.runs := by rfl)
+    (hl : a.s.lastEffect = s.lastEffect := by rfl) (he : a.effects = [] := by rfl) : KeptBy s (X.s, X.effects) := by
+  let F := h.2.2.2.2
+  refine ⟨fun w hw' hep hmiss => ?_, fun ho => h.2.2.2.1 (by rw [hw]; exact ho), ?_⟩
+  · have hc := h.2.2.1 w (by rw [hw]; exact hw') hep hmiss
+    rw [hi] at hc
+    exact hc
+  · refine ⟨fun ho => F.runs (by rw [hr]; exact ho), fun L ha => F.alloc L ?_, ?_⟩
+    · simpa only [Al, he, hl] using ha
+    · intro w hw'
+      rcases F.episodes w hw' with ⟨u, hu, hwu⟩ | hf
+      · exact Or.inl ⟨u, by rw [← hw]; exact hu, hwu⟩
+      · exact Or.inr hf
 
 theorem keptBy_refuse {s : State} {a X : Stepping} {status : Int64} {code w : String} (h : KeepsStarts a X)
-    (hw : a.s.agentWaiters = s.agentWaiters) (hi : a.s.issue = s.issue := by rfl) :
+    (hw : a.s.agentWaiters = s.agentWaiters) (hi : a.s.issue = s.issue := by rfl)
+    (hr : a.s.runs = s.runs := by rfl) (hl : a.s.lastEffect = s.lastEffect := by rfl)
+    (he : a.effects = [] := by rfl) :
     KeptBy s (refuse X status code w) :=
   keptBy_of (KeepsStarts.emit (f := { (default : Effect) with kind := EffectRefuse, refuse := { status, code, words := w } })
-    h) hw hi
+    h) hw hi hr hl he
 
 theorem keptBy_refuseSpent {s : State} {a X : Stepping} {r : Report} {code w : String} (h : KeepsStarts a X)
-    (hw : a.s.agentWaiters = s.agentWaiters) (hi : a.s.issue = s.issue := by rfl) :
+    (hw : a.s.agentWaiters = s.agentWaiters) (hi : a.s.issue = s.issue := by rfl)
+    (hr : a.s.runs = s.runs := by rfl) (hl : a.s.lastEffect = s.lastEffect := by rfl)
+    (he : a.effects = [] := by rfl) :
     KeptBy s (refuseSpent X r code w) :=
-  keptBy_refuse (KeepsStarts.spend h) hw hi
+  keptBy_refuse (KeepsStarts.spend h) hw hi hr hl he
 
 theorem pre_keepsStarts {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : C5Reach.Pre s t r st) :
     KeepsStarts { s, effects := [], «at» := t } st := by
@@ -1121,91 +1378,124 @@ theorem reachAt_keepsStarts {s : State} {t : Core.Time} {r : Report} {st : Stepp
   | plain f _ _ ih => exact KeepsStarts.emit ih
   | ite _ _ iha ihb => exact keeps_ite iha ihb
 
-theorem keptBy_report (s : State) (t : Core.Time) (r : Report) : KeptBy s (report s t r) := by
+private theorem keeps_of_out {a x y : Stepping} (e : x.out = y.out) (h : KeepsStarts a y) :
+    KeepsStarts a x := by
+  have hs : x.s = y.s := congrArg Prod.fst e
+  have he : x.effects = y.effects := congrArg Prod.snd e
+  cases x with
+  | mk xt ef at_ group carry =>
+    change xt = y.s at hs
+    change ef = y.effects at he
+    subst xt
+    subst ef
+    exact KeepsStarts.mk h rfl rfl rfl
+
+private theorem keeps_refuse_on {a x y : Stepping} {status : Int64} {code w : String}
+    (e : y.out = refuse x status code w) (h : KeepsStarts a x) : KeepsStarts a y :=
+  keeps_of_out e (KeepsStarts.emit
+    (f := { (default : Effect) with kind := EffectRefuse, refuse := { status, code, words := w } }) h)
+
+private theorem keeps_refuseSpent_on {a x y : Stepping} {r : Report} {code w : String}
+    (e : y.out = refuseSpent x r code w) (h : KeepsStarts a x) : KeepsStarts a y :=
+  keeps_refuse_on e (KeepsStarts.spend h)
+
+private theorem reportOn_keepsStarts (s : State) (t : Core.Time) (r : Report) (g : Option GroupTake) :
+    KeepsStarts { s, effects := [], «at» := t } (reportOn { s, effects := [], «at» := t, group := g } r) := by
+  have h0 : KeepsStarts { s, effects := [], «at» := t } { s, effects := [], «at» := t, group := g } :=
+    KeepsStarts.mk (KeepsStarts.refl _) rfl rfl rfl
   rcases report_cases s r with h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
-  · rw [report_invalidReturnTo h]
-    exact keptBy_refuse (KeepsStarts.refl _) rfl
-  · rw [report_noRun h]
-    obtain ⟨code, w, h1⟩ :=
-      servesNoRun_shape (s := s) (t := t) (T := s.tasks.getD (taskIndex s.tasks r.task).1 default) (r := r)
-    rw [h1]
-    exact keptBy_refuse (KeepsStarts.refl _) rfl
-  · obtain ⟨w, hw⟩ := report_stale (t := t) h
-    rw [hw]
-    exact keptBy_refuseSpent (KeepsStarts.refl _) rfl
-  · obtain ⟨code, w, hw⟩ := report_noTask (t := t) h
-    rw [hw]
-    exact keptBy_refuseSpent (KeepsStarts.refl _) rfl
-  · obtain ⟨w, hw⟩ := report_author (t := t) h
-    rw [hw]
-    exact keptBy_refuse (KeepsStarts.refl _) rfl
-  · obtain ⟨w, hw⟩ := report_superseded (t := t) h
-    rw [hw]
-    exact keptBy_refuse (KeepsStarts.refl _) rfl
-  · obtain ⟨code, w, hw⟩ := report_ahead (t := t) h
-    rw [hw]
-    exact keptBy_refuse (KeepsStarts.refl _) rfl
-  · obtain ⟨w, hw⟩ := report_behind (t := t) h
-    rw [hw]
-    exact keptBy_refuse (keeps_ite (keeps_ite (KeepsStarts.emit (KeepsStarts.refl _))
-      (KeepsStarts.owe (KeepsStarts.refl _))) (KeepsStarts.refl _)) rfl
-  · obtain ⟨w, hw⟩ := report_stalePlace (t := t) h
-    rw [hw]
-    exact keptBy_refuse (KeepsStarts.refl _) rfl
-  · rcases report_later (t := t) hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩
-    · rw [hw]
-      exact keptBy_refuseSpent (KeepsStarts.refl _) rfl
-    · rw [hw]
-      exact keptBy_refuse (KeepsStarts.refl _) rfl
-  · obtain ⟨st, hR, hout⟩ := C5Reach.report_takenAt (t := t) h
-    rw [hout]
-    exact keptBy_of (KeepsStarts.settleAttestations (reachAt_keepsStarts hR)) rfl
+  · exact keeps_refuse_on (reportOn_invalidReturnTo h) h0
+  · obtain ⟨code, w, hout⟩ :=
+      servesNoRun_shape_on (s := s) (t := t) (g := g) (T := s.tasks.getD (taskIndex s.tasks r.task).1 default) (r := r)
+    exact keeps_refuse_on ((reportOn_noRun h).trans hout) h0
+  · obtain ⟨w, hout⟩ := reportOn_stale (t := t) (g := g) h
+    exact keeps_refuseSpent_on hout h0
+  · obtain ⟨code, w, hout⟩ := reportOn_noTask (t := t) (g := g) h
+    exact keeps_refuseSpent_on hout h0
+  · obtain ⟨w, hout⟩ := reportOn_author (t := t) (g := g) h
+    exact keeps_refuse_on hout h0
+  · obtain ⟨w, hout⟩ := reportOn_superseded (t := t) (g := g) h
+    exact keeps_refuse_on hout h0
+  · obtain ⟨code, w, hout⟩ := reportOn_ahead (t := t) (g := g) h
+    exact keeps_refuse_on hout h0
+  · obtain ⟨w, hout⟩ := reportOn_behind (t := t) (g := g) h
+    exact keeps_refuse_on hout (keeps_ite (keeps_ite (KeepsStarts.emit h0) (KeepsStarts.owe h0)) h0)
+  · obtain ⟨w, hout⟩ := reportOn_stalePlace (t := t) (g := g) h
+    exact keeps_refuse_on hout h0
+  · rcases reportOn_later (t := t) (g := g) hJ hRL with ⟨code, w, hout⟩ | ⟨status, code, w, hout⟩
+    · exact keeps_refuseSpent_on hout h0
+    · exact keeps_refuse_on hout h0
+  · cases g with
+    | none =>
+      obtain ⟨st, hR, hout⟩ := C5Reach.reportOn_takenAt (t := t) h
+      exact keeps_of_out hout (KeepsStarts.settleAttestations (reachAt_keepsStarts hR))
+    | some g =>
+      obtain ⟨st, hR, hout⟩ := C5Reach.reportOn_takenAtUnder (t := t) g h
+      exact keeps_of_out hout (reachAt_keepsStarts hR)
+
+theorem keptBy_report (s : State) (t : Core.Time) (r : Report) : KeptBy s (report s t r) := by
+  rcases C5Frames.report_branches s t r with ⟨-, e⟩ | ⟨ti, m, -, -, -, e⟩ | ⟨ti, m, -, -, -, e⟩
+  · rw [e]
+    exact keptBy_of (reportOn_keepsStarts s t r none) rfl
+  · rw [e]
+    let read := (memberStart s t ti m).s
+    have hstart : KeepsStarts { s, effects := [], «at» := t } { s := read, effects := [], «at» := t } :=
+      KeepsStarts.mk (KeepsStarts.refl _) rfl rfl rfl
+    exact keptBy_of (KeepsStarts.afterMemberReport
+      (hstart.trans (reportOn_keepsStarts read t r (some { place := m })))) rfl
+  · rw [e]
+    unfold lateMember
+    split
+    · exact keptBy_of (reportOn_keepsStarts s t r none) rfl
+    · exact keptBy_refuse (KeepsStarts.refl _) rfl
 
 theorem keptBy_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEvent) :
     KeptBy s (pullRequestEvent s t p) := by
   unfold pullRequestEvent
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ↓pairMatch, ite_app, ite_app2, Id.run_pure,
-    Id.run_bind]
+    Id.run_bind, Stepping.out]
   repeat' split
   all_goals first
     | exact keptBy_same rfl
     | (refine keptBy_of (a := { s := { s with pullRequest := p.pullRequest }, effects := [], «at» := t }) ?_ rfl
        repeat' keeps_step)
 
+macro "keeps_available_pass" : tactic => `(tactic| (
+  intro _ _ x hx
+  repeat' split
+  all_goals dsimp only [Id.run, ForInStep.value]
+  all_goals repeat' keeps_step))
+
 theorem keptBy_agentAvailable (s : State) (at_ : Core.Time) (g : Int64) (point : Option WorkPoint) :
     KeptBy s (agentAvailable s at_ g point) := by
+  let a : Stepping := { s, effects := [], «at» := at_ }
+  have h0 : KeepsStarts a a := KeepsStarts.refl _
   unfold agentAvailable
   split
   · exact keptBy_same rfl
-  · simp only [Id.run_bind, id_bind, id_pure, id_run]
-    repeat' split
-    all_goals first
-      | exact keptBy_same rfl
-      | (refine keptBy_of (a := { s, effects := [], «at» := at_ }) ?_ rfl
-         repeat' keeps_step)
+  · simp only [id_bind, id_pure, id_run]
+    split
+    · split
+      · refine keptBy_of (a := a) (forIn_inv (fun b : Stepping × Nat => KeepsStarts a b.1) h0 ?_) rfl
+        keeps_available_pass
+      · refine keptBy_of (a := a) (forIn_inv (fun b : Stepping × Nat => KeepsStarts a b.1)
+          (forIn_inv (fun b : Stepping × Nat => KeepsStarts a b.1) h0 ?_) ?_) rfl
+        · keeps_available_pass
+        · keeps_available_pass
+    · split
+      · exact keptBy_of h0 rfl
+      · refine keptBy_of (a := a) (forIn_inv (fun b : Stepping × Nat => KeepsStarts a b.1) h0 ?_) rfl
+        keeps_available_pass
 
 theorem keptBy_awaitAgent (s : State) (t : Core.Time) (start : Owe) : KeptBy s (awaitAgent s t start) := by
-  have key : ∀ (f : AgentWaiter → Option (State × List Effect) × Core.Time →
-        Id (ForInStep (Option (State × List Effect) × Core.Time))) (r : State × List Effect),
-      (∀ a b, (Id.run (f a b)).value.1 = none ∨ (Id.run (f a b)).value.1 = some (s, [])) →
-      (Id.run (forIn s.agentWaiters ((none : Option (State × List Effect)), t) f)).1 = some r → r = (s, []) := by
-    intro f r hf hr
-    rcases forIn_none_or s.agentWaiters t (s, []) f hf with h0 | h0 <;> rw [hr] at h0 <;> cases h0 <;> rfl
-  unfold awaitAgent
-  dsimp only [Id.run, pure, bind]
-  repeat' split
-  all_goals first
-    | exact keptBy_same rfl
-    | (rename_i r hr
-       have hrs := key _ r (fun w b => by
-         dsimp only [Id.run, pure, bind]
-         repeat' split
-         all_goals dsimp only [ForInStep.value]
-         all_goals first | exact Or.inl rfl | exact Or.inr rfl) hr
-       subst hrs
-       exact keptBy_same rfl)
-    | (refine keptBy_of (a := { s, effects := [], «at» := t }) ?_ rfl
-       repeat' keeps_step)
+  have h0 := KeepsStarts.refl ({ s, effects := [], «at» := t } : Stepping)
+  rcases AwaitAgentRepeat.awaitAgent_cases s t start with h | ⟨ti, stp, -, -, -, -, h⟩ |
+      ⟨ti, stp, since, -, -, -, h⟩ | ⟨ti, stp, -, -, h⟩ <;> rw [h]
+  · exact keptBy_same rfl
+  · exact keptBy_of (KeepsStarts.enterReady
+      (KeepsStarts.mk h0 rfl rfl rfl : KeepsStarts _ { s, effects := [], «at» := t, carry := start.groupReports })) rfl
+  · exact keptBy_of (KeepsStarts.waitAgent (KeepsStarts.forgetRunningAgent (KeepsStarts.mootOwed h0))) rfl
+  · exact keptBy_of (KeepsStarts.handGroup h0) rfl
 
 /-- Every step of the copy keeps its input's held starts, or ends them. -/
 theorem step_keptBy (s : State) (e : Event) : KeptBy s (step s e) := by
@@ -1254,7 +1544,50 @@ theorem held_starts_kept : HeldStartsKept step := by
 
 /-- The queue's order (`doc.go:108-109`): every step of the copy leaves held starts it is given in order by (Since,
 Task, Episode) in that order. -/
-theorem waiters_keep_order : WaitersKeepOrder step := fun s e => (step_keptBy s e).2
+theorem waiters_keep_order : WaitersKeepOrder step := fun s e => (step_keptBy s e).2.1
+
+/-- Every event preserves the loader's order of runs. Only inserting a run can change the list. -/
+theorem step_keeps_runs_ordered (s : State) (e : Event) (h : RunsOrdered s.runs) :
+    RunsOrdered (step s e).1.runs :=
+  (step_keptBy s e).2.2.runs h
+
+private theorem chainOk_numbered :
+    ∀ (L : Int64) (es : List Effect) (last : Int64), chainOk L es last = true →
+      last = L + Int64.ofNat es.length ∧ Rows.EnterExact.Numbered L es
+  | L, [], last, h => by
+    simp only [chainOk, beq_iff_eq] at h
+    exact ⟨h.trans (Int64.add_zero L).symm, Rows.EnterExact.numbered_nil _⟩
+  | L, f :: fs, last, h => by
+    simp only [chainOk, Bool.and_eq_true, beq_iff_eq] at h
+    obtain ⟨hL, hN⟩ := chainOk_numbered (L + 1) fs last h.2
+    refine ⟨?_, Rows.EnterExact.numbered_append (Rows.EnterExact.numbered_singleton h.1) hN⟩
+    rw [hL, List.length_cons, ← Rows.EnterExact.ofNat_succ_add]
+    rw [Int64.add_assoc, Int64.add_comm 1, ← Int64.add_assoc]
+
+/-- If the effect counter starts nonnegative and does not wrap, every held start's episode remains at or below it. -/
+theorem step_keeps_idsBelow (s : State) (e : Event)
+    (h : ∀ w ∈ s.agentWaiters, w.episode ≤ s.lastEffect) (h0 : 0 ≤ s.lastEffect.toInt)
+    (hpos : ∀ f ∈ (step s e).2, 0 < f.id) :
+    ∀ w ∈ (step s e).1.agentWaiters, w.episode ≤ (step s e).1.lastEffect := by
+  let a : Stepping := { s, effects := [], «at» := 0 }
+  let b : Stepping := { s := (step s e).1, effects := (step s e).2, «at» := 0 }
+  have F : StartFrame a b := (step_keptBy s e).2.2
+  obtain ⟨hL, hN⟩ := chainOk_numbered s.lastEffect b.effects b.s.lastEffect
+    (F.alloc s.lastEffect (al_init s 0))
+  have hM : Rows.EnterExact.Mints a b := by
+    refine ⟨b.effects, rfl, hL, hN, ?_⟩
+    intro w hw
+    rcases F.episodes w hw with he | ⟨f, hf, hid⟩
+    · exact Or.inl he
+    · obtain ⟨k, hk, hle, hfi⟩ := hN.ids f hf
+      exact Or.inr ⟨k, hk, hle, hid.symm.trans hfi⟩
+  exact Rows.EnterExact.idsBelow_mints (a := a) (b := b) h hM h0
+    (hM.room h0 (by simpa only [a, b, List.length_nil, List.drop_zero] using hpos))
+
+/-- info: 'Workflow.step_keeps_runs_ordered' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms step_keeps_runs_ordered
+/-- info: 'Workflow.step_keeps_idsBelow' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms step_keeps_idsBelow
 
 /-- A step that, at one input, leaves the copy's state with `AgentWaiters` emptied and emits the copy's effects, none
 of which ends a held start of the input, breaks the rule: the shape of the acceptance worker's planted W-D4 steps. -/
