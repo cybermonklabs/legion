@@ -49,6 +49,18 @@ type AskBlockEdit struct {
 	// a picture or a link the question holds is refused (refuseDroppedInlines). Every other edit
 	// writes its question as the plain text a person or an agent sends.
 	QuestionMarkdown bool
+	// rowText is whether Question and Options are an ask row's plain reading written back into
+	// the block, as settlement restores a decided wording (writeDecidedWording): every backtick in
+	// them is text. Text a caller sends reads a code span as inline code (INFRA-4345 R4).
+	rowText bool
+}
+
+// lines is how edit writes its question's paragraphs and its options' lines (lineWriter).
+func (edit AskBlockEdit) lines() lineWriter {
+	if edit.rowText {
+		return inlineWithHardBreaks
+	}
+	return inlineWithCode
 }
 
 // ErrAskBlockUnrepresentable reports text the `:::ask` block cannot carry unchanged. The ask row
@@ -135,12 +147,16 @@ func (s *Service) SetAskBlockText(
 			want.Urgency = *edit.Urgency
 			patch.SetUrgency(pmdoc.AskUrgency(*edit.Urgency))
 		}
-		// A markdown question's plain reading is the written block's, taken once it is built.
-		if edit.Question != nil && !edit.QuestionMarkdown {
-			want.Question = normalizeAskQuestion(*edit.Question)
+		// The row reads each part the edit keeps as the block holds it - a backtick an older edit
+		// stored as text, bold, a link - and each part it writes as the block's text, in which a
+		// code span the edit sends is code without its backticks (codeText, optionsRead). A
+		// markdown question's plain reading is the written block's, taken once it is built.
+		written := withoutUnchanged(block, edit)
+		if written.Question != nil && !edit.QuestionMarkdown {
+			want.Question = normalizeAskQuestion(codeText(*edit.Question))
 		}
-		if edit.Options != nil {
-			want.Options = normalizeAskOptions(*edit.Options)
+		if written.Options != nil {
+			want.Options = optionsRead(optionListOf(askBlockLists(block.node)), normalizeAskOptions(*edit.Options))
 		}
 
 		wroteBody := askBlockBodyChanges(block, edit)
@@ -229,16 +245,31 @@ func withoutUnchanged(current askBlock, edit AskBlockEdit) AskBlockEdit {
 	return edit
 }
 
-// asksQuestion reports whether current already asks edit's question: its plain text, or, for a
-// markdown question, the markdown its paragraphs render to. A block whose paragraphs cannot be
-// rendered is taken as asking another.
+// asksQuestion reports whether current already asks edit's question: its plain text
+// (askBlock.asksPlainQuestion), or, for a markdown question, the markdown its paragraphs render to.
+// A block whose paragraphs cannot be rendered is taken as asking another.
 func asksQuestion(current askBlock, edit AskBlockEdit) bool {
 	question := normalizeAskQuestion(*edit.Question)
 	if !edit.QuestionMarkdown {
-		return question == current.question
+		return current.asksPlainQuestion(question, edit.lines())
 	}
 	markdown, err := questionMarkdownOf(current.node)
 	return err == nil && question == markdown
+}
+
+// asksPlainQuestion reports whether block already asks question, as an ask edit sends it as plain
+// text, normalized (normalizeAskQuestion): its text is the block's question, or the paragraphs an
+// edit writes it as (questionParagraphs, with lines) render to what the block's own do
+// (rendersTheSame). The block reads a code span as its code without the backticks, so a retry
+// sending a question back as it is stored, inline code included, matches it by its rendering
+// alone, as an option sent back as its stored line matches its item by that line
+// (heldOptionLines).
+func (block askBlock) asksPlainQuestion(question string, lines lineWriter) bool {
+	if question == block.question {
+		return true
+	}
+	content, _ := pmdoc.TypedContent(block.node)
+	return slices.EqualFunc(questionParagraphs(question, lines), askBlockParagraphs(content), rendersTheSame)
 }
 
 // askBlockChildren is the block's children after edit: the parts it names rebuilt, the parts it
@@ -267,18 +298,15 @@ func asksQuestion(current askBlock, edit AskBlockEdit) bool {
 // (pmdoc.TypedContent) are no part of the question or the options, and close it as they stand.
 func askBlockChildren(current askBlock, edit AskBlockEdit, budget *pmdoc.WriteBudget) ([]*pmdoc.Node, error) {
 	content, readings := pmdoc.TypedContent(current.node)
-	paragraphs := []*pmdoc.Node{}
-	for _, child := range content {
-		if child.Type != "bullet_list" {
-			paragraphs = append(paragraphs, child)
-		}
-	}
+	paragraphs := askBlockParagraphs(content)
 	lists := askBlockLists(current.node)
 
 	edit = withoutUnchanged(current, edit)
 
 	if edit.Question != nil {
-		build := questionBlocks
+		build := func(question string, budget *pmdoc.WriteBudget) ([]*pmdoc.Node, error) {
+			return questionBlocks(question, budget, edit.lines())
+		}
 		if edit.QuestionMarkdown {
 			build = questionMarkdownBlocks
 		}
@@ -295,7 +323,7 @@ func askBlockChildren(current askBlock, edit AskBlockEdit, budget *pmdoc.WriteBu
 				"bullet list, so an options edit cannot say which list an option is in; send the question alone, " +
 				"and edit the options once the decision reads as one"}
 		}
-		rebuilt, err := editedOptionList(optionListOf(lists), normalizeAskOptions(*edit.Options), budget)
+		rebuilt, err := editedOptionList(optionListOf(lists), normalizeAskOptions(*edit.Options), budget, edit.lines())
 		if err != nil {
 			return nil, err
 		}
@@ -308,6 +336,19 @@ func askBlockChildren(current askBlock, edit AskBlockEdit, budget *pmdoc.WriteBu
 	children := append([]*pmdoc.Node{}, paragraphs...)
 	children = append(children, lists...)
 	return append(children, readings...), nil
+}
+
+// askBlockParagraphs is every one of content, an ask block's children less the readings it closes
+// with (pmdoc.TypedContent), but its bullet lists, in document order: the paragraphs its question
+// is read from (parseAskBlockLeniently).
+func askBlockParagraphs(content []*pmdoc.Node) []*pmdoc.Node {
+	paragraphs := []*pmdoc.Node{}
+	for _, child := range content {
+		if child.Type != "bullet_list" {
+			paragraphs = append(paragraphs, child)
+		}
+	}
+	return paragraphs
 }
 
 // askBlockLists is every bullet list block holds, in document order.
@@ -328,16 +369,16 @@ func optionListOf(lists []*pmdoc.Node) *pmdoc.Node {
 	return lists[0]
 }
 
-// questionBlocks is the paragraphs an edit's question is written as: the text is weighed on
-// budget, the write's, and read back through the document's own markdown pipeline
-// (parsedBlockBody), so the question carries the attributes and block ids a parse gives rather
-// than the ones a hand-built node would invent. Text the pipeline reads as anything but
-// paragraphs, or as nothing at all, is no question, and is refused.
-func questionBlocks(question string, budget *pmdoc.WriteBudget) ([]*pmdoc.Node, error) {
+// questionBlocks is the paragraphs an edit's question is written as, each line written by lines
+// (lineWriter): the text is weighed on budget, the write's, and read back through the document's
+// own markdown pipeline (parsedBlockBody), so the question carries the attributes and block ids a
+// parse gives rather than the ones a hand-built node would invent. Text the pipeline reads as
+// anything but paragraphs, or as nothing at all, is no question, and is refused.
+func questionBlocks(question string, budget *pmdoc.WriteBudget, lines lineWriter) ([]*pmdoc.Node, error) {
 	if err := budget.RefusePlainText(question); err != nil {
 		return nil, err
 	}
-	rebuilt, refusal, err := parsedBlockBody(questionParagraphs(question), budget)
+	rebuilt, refusal, err := parsedBlockBody(questionParagraphs(question, lines), budget)
 	if err != nil {
 		return nil, err
 	}
@@ -417,13 +458,7 @@ func AskBlockWording(markdown, blockID string) (string, []model.AskOption, error
 // with (pmdoc.TypedContent), which are no part of its question, are left out.
 func questionMarkdownOf(block *pmdoc.Node) (string, error) {
 	content, _ := pmdoc.TypedContent(block)
-	paragraphs := []*pmdoc.Node{}
-	for _, child := range content {
-		if child.Type != "bullet_list" {
-			paragraphs = append(paragraphs, child)
-		}
-	}
-	markdown, err := renderTree(&pmdoc.Node{Type: "doc", Children: paragraphs})
+	markdown, err := renderTree(&pmdoc.Node{Type: "doc", Children: askBlockParagraphs(content)})
 	if err != nil {
 		return "", err
 	}
@@ -574,7 +609,7 @@ func writeDecidedWording(node *pmdoc.Node, ask model.Ask) (bool, error) {
 	if current.asks(decided) {
 		return false, nil
 	}
-	children, err := askBlockChildren(current, AskBlockEdit{Question: &decided.Question, Options: &decided.Options}, pmdoc.NewWriteBudget())
+	children, err := askBlockChildren(current, AskBlockEdit{Question: &decided.Question, Options: &decided.Options, rowText: true}, pmdoc.NewWriteBudget())
 	if err != nil {
 		return false, err
 	}
@@ -683,12 +718,13 @@ func askOptionsDifference(got, want []model.AskOption) string {
 }
 
 // questionParagraphs renders a question as the paragraphs parseAskBlock reads back: one per
-// blank-line-separated part, with a hard break for a single newline inside one.
-func questionParagraphs(question string) []*pmdoc.Node {
+// blank-line-separated part, each written by lines (lineWriter), which gives a single newline
+// inside one a hard break.
+func questionParagraphs(question string, lines lineWriter) []*pmdoc.Node {
 	parts := strings.Split(question, "\n\n")
 	paragraphs := make([]*pmdoc.Node, 0, len(parts))
 	for _, part := range parts {
-		paragraphs = append(paragraphs, &pmdoc.Node{Type: "paragraph", Children: inlineWithHardBreaks(part)})
+		paragraphs = append(paragraphs, &pmdoc.Node{Type: "paragraph", Children: lines(part)})
 	}
 	return paragraphs
 }

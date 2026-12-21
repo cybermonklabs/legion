@@ -125,6 +125,7 @@ function fakePostgres(bin: string): void {
   writeFileSync(
     join(bin, "psql"),
     `#!/bin/bash
+if [ -n "$PG_CALLS" ]; then printf 'psql %s\\n' "$*" >> "$PG_CALLS"; fi
 case "$*" in
   *rolsuper*) echo "\${PG_SUPER:-t}";;
   *max_connections*) echo "\${PG_CONNECTIONS:-${maxConnections}}";;
@@ -2026,6 +2027,53 @@ test("an invalid PostgreSQL role or limit cannot produce a verdict", () => {
     expect(result.stderr.toString()).toContain(expected);
     expect(() => readFileSync(join(remote, "verdict.tsv"))).toThrow();
   }
+});
+
+// CI's servers hold no vector in template1, so the Dispatch migration that makes vector makes it as
+// the test login. The runner drops legion-testpg's template1 copy as the superuser, after the
+// test login becomes one and before the server restarts. Catches: a runner without the drop, or
+// one that drops it once the server it ran on has stopped.
+test("the runner drops vector from template1 after the test login becomes a superuser and before the server restarts", () => {
+  const dir = scratch();
+  const bin = join(dir, "bin");
+  const remote = join(dir, "remote");
+  mkdirSync(bin);
+  mkdirSync(remote);
+  fakePostgres(bin);
+  const calls = join(dir, "pg-calls");
+  writeFileSync(
+    join(bin, "legion-testpg"),
+    `#!/bin/sh\nprintf 'legion-testpg %s\\n' "$*" >> "$PG_CALLS"\nexit 0\n`,
+    { mode: 0o755 }
+  );
+  writeFileSync(join(bin, "go"), "#!/bin/sh\necho '--- PASS: TestFake (0.00s)'\n", { mode: 0o755 });
+  writeFileSync(join(bin, "gcloud"), '#!/bin/bash\nshift 2; cp "$1" "$2"\n', { mode: 0o755 });
+  const config = join(dir, "run.json");
+  writeFileSync(
+    config,
+    JSON.stringify({
+      env: {},
+      nats: false,
+      race: false,
+      timeout: "60m",
+      steps: [{ dir: "packages/daemon", packages: ["./internal/intake"], tests: ["TestFake"] }],
+    })
+  );
+  Bun.spawnSync(["bash", runner, config, join(dir, "out"), remote, join(dir, "work")], {
+    cwd: root,
+    env: { ...process.env, PG_CALLS: calls, PATH: `${bin}:${process.env.PATH}` },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const made = readFileSync(calls, "utf8").trim().split("\n");
+  const superuser = made.findIndex((call) => call.includes("ALTER ROLE legion_test SUPERUSER"));
+  const drop = made.findIndex(
+    (call) => call.includes("-d template1") && call.includes("-c DROP EXTENSION vector")
+  );
+  const stop = made.findIndex((call) => call === "legion-testpg stop");
+  expect(superuser).toBeGreaterThanOrEqual(0);
+  expect(drop).toBeGreaterThan(superuser);
+  expect(stop).toBeGreaterThan(drop);
 });
 
 test("a failed log writer produces no verdict", () => {

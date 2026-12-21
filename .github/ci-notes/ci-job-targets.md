@@ -266,11 +266,12 @@ A local caller runs the same command with no list of its own.
 Both workflow placements read `ci-executed.json`, which `targets` wrote before its selection and keeps in the `ci-targets` artifact.
 `.github/scripts/ci-route.test.sh` reuses every route and refusal fixture and the shared workflow-expression evaluator to check job admission, actual matrix rows and exactly one invocation in the correct job and leg.
 Its controls remove or duplicate either placement, remove job and leg gates, omit merge-group admission, duplicate the `targets` gate only on release, and gate the checks on a leg a one-leg selection does not start; each changes the observed invocation list.
-The command runs four checks, each to its end and each under its own ceiling, and fails when any fails:
+The command runs five checks, each to its end and each under its own ceiling, and fails when any fails:
 
 - the image trigger check, `.github/scripts/check-image-trigger-paths.sh`, 600 seconds;
 - the test inventory, `bazel/test-inventory.sh`, 360 seconds: every test file in a target, each wrapper's inner, and the lock inputs of the Bun tests;
 - the graph-input audit, 600 seconds for `.github/scripts/graph_inputs.py` and then `.github/scripts/go_name_lists.py`;
+- the planted file modes, `.github/scripts/check-planted-modes.sh`, 60 seconds: every file the plant keeps under `tools/quality/internal/plant/testdata` is stored 100644 (`git ls-files -s`). The check reads git's index on the checkout, because a remote executor gives every input of a Bazel test mode 0555, so no Bazel test can read a stored mode. `//.github/scripts:check_planted_modes_test` tests the check on a scratch repository.
 - the remote configuration, 120 seconds: `bazel test --config=remote //bazel/remote:all_files`, with no operator file, takes each option of `.bazelrc`'s `remote` lines for the test command a runner runs and finds no test, which exits 4, so a pull request with an option this Bazel refuses (exit 2) fails here before a runner's staging does ([the remote configuration](../../bazel/remote/README.md)).
 
 `graph_inputs.py` reads what CI executes from `bazel run //tools/bazelci/cmd/ci-executed`, the same list the pull-request selection widens on, never from a catalog.

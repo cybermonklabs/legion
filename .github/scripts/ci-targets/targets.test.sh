@@ -232,9 +232,14 @@ GRAPH = {
                                          "data": [E2E_DATA]},
     E2E_DATA: {"kind": "filegroup", "data": ["//packages/dispatch:e2e_inputs"]},
     "//packages/dispatch:e2e_inputs": {"kind": "filegroup"},
-    # The two-build tests: the release route runs the two tagged release-comparison.
+    # The two-build tests: the release route runs the two tagged release-comparison. The cacheable
+    # previous scenario holds its pinned release; the newest-release scenario, which builds the
+    # release a release dispatch names, is the release comparison and leaves merge groups.
     "//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test": {
-        "kind": "sh_test", "tags": ["x86_64", "release-comparison"]},
+        "kind": "sh_test", "tags": ["x86_64"]},
+    "//packages/envoy/cmd/dispatch:dispatch_twobuild_newest_release_test": {
+        "kind": "sh_test",
+        "tags": ["x86_64", "merge-group-excluded", "release-comparison"]},
     "//packages/dispatch:e2e_cross_build_previous": {
         "kind": "sh_test",
         "tags": ["x86_64", "exclusive-if-local", "leg-prepare:dispatch-host", "release-comparison"],
@@ -260,8 +265,11 @@ GRAPH = {
 # The arm64 tests but //a:external_test, which a pull request leaves out and every other route adds.
 ARM = ["//.github/scripts:disk_watch_test", "//a:api_test", "//a:arm2_test", "//a:arm_test", "//b:wrapped_test"]
 X86 = ["//packages/dispatch:e2e_ask_card", "//packages/dispatch:e2e_cross_build_previous",
+       "//packages/envoy/cmd/dispatch:dispatch_twobuild_newest_release_test",
        "//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test",
        "//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test", "//x:smoke_name_test", "//x:x86_test"]
+# The x86_64 tests tagged merge-group-excluded, which a merge group and a manual full dispatch leave out.
+EXCLUDED = {"//packages/dispatch:e2e_ask_card", "//packages/envoy/cmd/dispatch:dispatch_twobuild_newest_release_test"}
 BROWSER = ["//packages/dispatch:e2e_chromium_bus", "//packages/dispatch:e2e_full_shard_1"]
 # The x86_64 tests that read the listener image, which test-x86_64's image leg, its last, alone runs.
 IMAGE = ["//packages/envoy/infra/host:host_pulumilive_test", "//packages/envoy/internal/smoke:smoke_test"]
@@ -576,7 +584,7 @@ class Routes(unittest.TestCase):
                            ("workflow_dispatch", "refs/heads/force-march/train")):
             graph = Graph()
             self.assertEqual(graph.select("group", impacted=EVERYTHING, event=event, ref=ref).returncode, 0, graph.stderr)
-            self.assertSelected(graph, ARM + ["//a:external_test"], [l for l in X86 if not l.endswith("e2e_ask_card")],
+            self.assertSelected(graph, ARM + ["//a:external_test"], [l for l in X86 if l not in EXCLUDED],
                                 BROWSER, IMAGE)
             self.assertEqual(graph.selection()["route"], "group")
 
@@ -600,7 +608,7 @@ class Routes(unittest.TestCase):
         graph = Graph()
         self.assertEqual(graph.select("full", event="workflow_dispatch", ref="refs/heads/main").returncode, 0,
                          graph.stderr)
-        self.assertSelected(graph, ARM + ["//a:external_test"], [l for l in X86 if not l.endswith("e2e_ask_card")],
+        self.assertSelected(graph, ARM + ["//a:external_test"], [l for l in X86 if l not in EXCLUDED],
                             BROWSER, IMAGE)
         self.assertEqual(graph.selection()["route"], "full")
 
@@ -680,7 +688,7 @@ class Routes(unittest.TestCase):
                 self.assertEqual(graph.select("group", impacted=impacted, event=event, ref=ref).returncode, 0, graph.stderr)
                 self.assertIn("tests(//...)", graph.queries()[0], (event, impacted))
                 self.assertSelected(graph, ARM + ["//a:external_test"],
-                                    [l for l in X86 if not l.endswith("e2e_ask_card")], BROWSER, IMAGE)
+                                    [l for l in X86 if l not in EXCLUDED], BROWSER, IMAGE)
 
     def test_a_change_to_what_the_run_executes_selects_every_test(self):
         # A change reaching only //a:arm_test through the graph selects every test the route can
@@ -765,7 +773,7 @@ class Routes(unittest.TestCase):
         graph = Graph()
         self.assertEqual(graph.select("release", event="workflow_dispatch", ref="refs/tags/v1").returncode, 0, graph.stderr)
         self.assertSelected(graph, [], ["//packages/dispatch:e2e_cross_build_previous",
-                                        "//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test"], [])
+                                        "//packages/envoy/cmd/dispatch:dispatch_twobuild_newest_release_test"], [])
         wrong = dict(GRAPH)
         wrong["//a:arm_test"] = {"kind": "go_test", "tags": ["release-comparison"]}
         refused = Graph(wrong)
@@ -1567,10 +1575,11 @@ class Legs(unittest.TestCase):
         cache = "DISPATCH_BUILD_CACHE"
         consumers = ["//packages/dispatch:e2e_multiprocess",
                      "//packages/dispatch:e2e_cross_build_previous",
-                     "//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test",
-                     "//packages/envoy/cmd/dispatch:dispatch_twobuild_first_rollout_gate_test"]
+                     "//packages/dispatch:e2e_cross_build_first_rollout",
+                     "//packages/envoy/cmd/dispatch:dispatch_twobuild_newest_release_test"]
         nonconsumers = ["//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test",
-                        "//packages/dispatch:e2e_ask_card"]
+                        "//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test",
+                        "//packages/envoy/cmd/dispatch:dispatch_twobuild_first_rollout_gate_test"]
         fixture = {label: {"kind": "sh_test", "tags": ["x86_64"], "env_inherit": [cache]}
                    for label in consumers}
         fixture.update({label: {"kind": "sh_test", "tags": ["x86_64"],
