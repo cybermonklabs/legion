@@ -347,8 +347,11 @@ func issueRelationPages(t *testing.T, database *store.Store) map[string]float64 
 // request names a project, nor how many keys the page's joins carry, so it reads the issues table
 // whole in the filtered term and in one or two of the page's joins (the walk up the page's chains,
 // subjects_chain, and the read of the components' owners), each scan run once: a sequential scan of
-// the heap, or before the noise a scan of its primary key with no index condition. Main's generic
-// plan makes those scans too, and one more for its grouped read. Over the world of
+// the heap, or a scan with no index condition of one of its indexes, which index being the
+// planner's choice from one run to the next (issues_pkey and issues_project_rank_order both
+// appear). It reads two smaller tables whole the same way, each once: asks, and after the noise
+// artifacts. Main's generic plan makes those scans too, and one more of the issues table for its
+// grouped read. Over the world of
 // writeListingPlanWorld, then ten times as many unrelated issues:
 //   - the page's generic plan runs no scan with no index condition more than once, before and
 //     after the noise (requireListingScans);
