@@ -34,7 +34,7 @@ def old : Review :=
                             byApp := true, claim := claim, entry := 1, submitted := 150 }
 
 def oldWebhook : Event :=
-  NewPullRequest 300 { task := "a", pullRequest := lib, cause := CauseReview, review := old }
+  NewPullRequest 300 { task := "a", tells := false, pullRequest := lib, cause := CauseReview, review := old }
 
 /-- Nothing changes when the old-head webhook reaches the workflow step. -/
 theorem keeps_marks : step st0.s oldWebhook = (st0.s, []) := by

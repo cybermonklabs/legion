@@ -266,6 +266,7 @@ theorem linked_decision_names_launch (row : Row) (entry : Run) (pr : PullRequest
       (linkedRoundDecision row entry pr).entry = entry.entry ∧
       ({ repo := pr.repo, number := pr.number, head := (linkedRoundDecision row entry pr).head } : PullRead) ∈ entry.linkedPulls := by
   unfold linkedRoundDecision at h
+  dsimp only at h
   split at h
   · rename_i ok
     simp only [linkedRoundDecision, ok, ↓reduceIte]
@@ -325,16 +326,24 @@ theorem judged_linked (t : Core.Time) (row : Row) (entry : Run) (links : List Pu
   | cons pr rest ih =>
     unfold linkedRounds linkedRules
     split
-    · have h := pullRound_rule t row (linkedRoundDecision row entry pr) (some pr) false
-      rw [← h]
-      let r := pullRound t row (linkedRoundDecision row entry pr) (some pr) false
-      by_cases hr : (r.outcome == .roundRejected) = true
-      · simp only [r, hr, ↓reduceIte] <;> rfl
-      · have hr' := Bool.eq_false_iff.mpr hr
-        simp only [r, hr', Bool.false_eq_true, ↓reduceIte]
-        rw [ih]
-        simp only [chooseLinkedRound, judged]
-        split <;> rfl
+    · let r := pullRound t row (linkedRoundDecision row entry pr) (some pr) false
+      let next := { r with other := index }
+      have projected : (r.outcome, r.cause) =
+          pullRule t row (linkedRoundDecision row entry pr) (some pr) false :=
+        pullRound_rule _ _ _ _ _
+      rw [← projected]
+      change judged (if next.outcome == .roundRejected then next
+        else linkedRounds t row entry rest (index + 1) (chooseLinkedRound current next)) =
+        (if next.outcome == .roundRejected then judged next else
+          linkedRules t row entry rest (index + 1)
+            (if next.outcome == .roundStuck && current.outcome != .roundStuck ||
+                next.outcome == .roundOpen && current.outcome == .roundApproved
+              then judged next else judged current))
+      split
+      · rfl
+      · rw [ih]
+        unfold chooseLinkedRound
+        split <;> rename_i h <;> simp only [h, ↓reduceIte] <;> rfl
     · exact ih _ _
 
 /-- Own and linked outcomes combine only after each decision has passed its provenance check. -/
@@ -357,10 +366,12 @@ theorem reviewRound_rule (s : State) (T : Task) (row : Row) (t : Core.Time) :
     have outcome : own.outcome = initial.1 := congrArg Prod.fst proj
     change judged (if own.outcome == .roundRejected || !worksLinks T then own else _) =
       (if initial.1 == .roundRejected || !worksLinks T then (initial.1, initial.2, 0) else _)
-    rw [← outcome]
-    split
-    · exact proj
-    · rw [judged_linked, proj]
+    by_cases left : (own.outcome == .roundRejected || !worksLinks T) = true
+    · have right : (initial.1 == .roundRejected || !worksLinks T) = true := outcome ▸ left
+      rw [if_pos left, if_pos right]
+      exact proj
+    · have right : ¬ (initial.1 == .roundRejected || !worksLinks T) = true := outcome ▸ left
+      rw [if_neg left, if_neg right, judged_linked, proj]
   · have h' : (!roundStands T || !reviewRerunDecisionCurrent s T row) = true := by
       cases ha : roundStands T <;> cases hb : reviewRerunDecisionCurrent s T row <;>
         simp_all

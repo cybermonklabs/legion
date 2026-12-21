@@ -147,22 +147,22 @@ theorem current_review_approval_fields (old : ReviewDecision) (entry : Run) (r :
     let d := reviewDecision old entry r
     (d.state, d.head, d.body, d.entry, d.person, d.review) =
       (DecisionApproved, r.commit, r.body, entry.entry, false, 0) := by
-  simp [reviewDecision, takenBack, h, VerdictPass, VerdictFail]
+  simp [reviewDecision, takenBack, h, VerdictPass, VerdictFail] <;> exact ⟨rfl, rfl⟩
 
 theorem current_review_changes_fields (old : ReviewDecision) (entry : Run) (r : Report)
     (h : r.verdict = VerdictFail) :
     let d := reviewDecision old entry r
     (d.state, d.head, d.body, d.entry, d.person, d.review) =
       (DecisionChangesRequested, r.commit, r.body, entry.entry, false, 0) := by
-  simp [reviewDecision, takenBack, h]
+  simp [reviewDecision, takenBack, h] <;> exact ⟨rfl, rfl⟩
 
 theorem deferred_approval_does_not_pass (now : Core.Time) (row : Row) (pr : PullRequest)
     (hd : completionDecided row row.decision = true) (hv : row.verdict = VerdictPass)
     (hs : row.decision.state = DecisionApproved) (ha : approvalStands pr true row.decision.head = true)
     (hp : pr.state = PullRequestOpen) (hwait : deferredFor row pr = true) :
     pullRound now row row.decision (some pr) true = default := by
-  simp [pullRound, hd, hv, hs, ha, hp, hwait, VerdictPass, VerdictFail, PullRequestOpen, PullRequestClosed,
-    PullRequestMerged, Id.run, pure]
+  simp [pullRound, hd, hs, ha, hp, hwait, DecisionApproved, DecisionChangesRequested, PullRequestOpen,
+    PullRequestClosed, PullRequestMerged, Id.run, pure]
 
 /-- A GitHub vote is not completion evidence for forward recovery.
 The loaded Go control is `TestALegacyMergeCarriesOnlyAnApprovalOfThePreMoveHead`. -/
@@ -174,7 +174,7 @@ def priorState (verdict : String) : State :=
   { atMerge default with rows := [priorReview verdict] }
 
 def forwardHead : Event :=
-  NewPullRequest 300 { task := "a", cause := "synchronize", pullRequest := pull "h3" MergeStateClean }
+  NewPullRequest 300 { task := "a", tells := false, cause := "synchronize", pullRequest := pull "h3" MergeStateClean }
 
 theorem forward_restores_completed_approval :
     (step (priorState VerdictPass) forwardHead).1.pullRequest.approval = { yes := true, head := "h2" } := by
@@ -391,8 +391,8 @@ def beforeMergeWithSavedVote : State :=
   let entryLine := [lineStep Planning Planner false false "", implementer, tester, reviewer,
     lineStep Retro Implementer false false "", merger]
   { issue [task "a" entryLine 5] [run "a" 4 Reviewer 1, run "a" 5 Implementer 2] with
-    pullRequest := { pull "h2" MergeStateClean with approval := { yes := true, head := "h2" },
-      resetWhy := "the head changed without a forward merge of main" },
+    pullRequest := { pull "h2" MergeStateClean with
+      approval := { yes := true, head := "h2" }, resetWhy := "the head changed without a forward merge of main" },
     rows := [{ reviewRow { state := DecisionApproved, head := "h2", review := 11, entry := 1 } with
       place := 4, commit := "", record := "" }] }
 
@@ -444,7 +444,8 @@ def reviewRerunReturn (withImplementation : Bool) : State :=
     rows := [row], linked := [{ pull "l1" MergeStateClean with repo := "acme/lib", number := 9 }] }
 
 def linkedObservationOfReturn : Event :=
-  NewPullRequest 400 { task := "a", cause := CauseMergeState,
+  NewPullRequest 400 {
+    task := "a", tells := false, cause := CauseMergeState,
     pullRequest := { pull "l1" MergeStateClean with repo := "acme/lib", number := 9 } }
 
 def ReturnQueuesOnlyAtMerge (next : State → Event → State × List Effect) : Prop :=
@@ -515,7 +516,8 @@ def failedReviewOnMainRow : Row :=
   { priorReview VerdictFail with decision.state := DecisionChangesRequested }
 
 def revokedBeforeMerge : Attestation :=
-  { task := "input", attester := "a", position := 2, entry := 1, attempt := 3, verdict := VerdictFail }
+  { (default : Attestation) with
+    task := "input", attester := "a", position := 2, entry := 1, attempt := 3, verdict := VerdictFail }
 
 def OnMainRejoinNeedsRevocation (rejects : List Attestation → Phase → Task → Row → Bool) : Prop :=
   rejects [] Reviewing reviewFailureOnMainTask failedReviewOnMainRow = false ∧
@@ -588,6 +590,31 @@ theorem rerun_records_evidence_at_review :
 
 theorem rerun_evidence_at_merge_refuted : ¬ RerunEvidencePosition attestationsKept := by
   unfold RerunEvidencePosition
+  decide +kernel
+
+def expiryFixture : State :=
+  let base := at_ 2 1 "behind"
+  { base with rows := [priorReview VerdictPass],
+    pullRequest := { base.pullRequest with checks := "build", approval := { yes := true, head := "h2" } } }
+
+def expiryNoticeOnly (next : State → Event → State × List Effect) : Prop :=
+  let fact : PullRequestEvent := {
+    task := "a", tells := false, cause := CauseDeferredReviewExpired,
+    pullRequest := { expiryFixture.pullRequest with head := "h3" } }
+  let out := next expiryFixture (NewPullRequest 300 fact)
+  let after := next out.1 (NewPullRequest 400 fact)
+  out.1.tasks = expiryFixture.tasks ∧ out.1.pullRequest = expiryFixture.pullRequest ∧
+    out.2.map (·.kind) = [EffectNotice] ∧ (out.2.getD 0 default).notice.topic ≠ "" ∧ after.2 = []
+
+theorem expiry_tells_without_settling : expiryNoticeOnly step := by
+  unfold expiryNoticeOnly
+  decide +kernel
+
+def appliesExpiredObservation (s : State) (e : Event) : State × List Effect :=
+  step s { e with pullRequest.cause := CauseMergeState }
+
+theorem expired_observation_plant_refuted : ¬ expiryNoticeOnly appliesExpiredObservation := by
+  unfold expiryNoticeOnly
   decide +kernel
 
 #print axioms github_review_inert
