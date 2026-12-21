@@ -424,6 +424,43 @@ func TestQueueCapDoesNotGiveBacklogOrOldApprovalPriority(t *testing.T) {
 	}
 }
 
+func TestIneligibleHolderKeepsTheRankOfItsOwnCheck(t *testing.T) {
+	t.Parallel()
+	olderApproval := func(p *mergewindow.PullRequest) { p.Approvals[0].Commit = "older" }
+	t.Run("shared head", func(t *testing.T) {
+		high := pull(1, issueAt("ACME", 10), olderApproval)
+		shared := pull(2, issueAt("ACME", 50), atHead(high.Head))
+		middle := pull(3, issueAt("ACME", 30))
+		got := evaluate(window(high, shared, middle), conflictEdges(high.Head, middle.Head)...).Heads
+		requireKind(t, got, 1, mergewindow.Free, "")
+		requireKind(t, got, 2, mergewindow.Free, "")
+		requireKind(t, got, 3, mergewindow.Free, "")
+	})
+	for _, bottomConflict := range []bool{false, true} {
+		name := "conflict with upper layer"
+		if bottomConflict {
+			name = "conflict with lower layer"
+		}
+		t.Run(name, func(t *testing.T) {
+			bottom := pull(1, issueAt("ACME", 90), layerOf(7, "main"))
+			top := pull(2, issueAt("ACME", 10), layerOf(7, "b1"), olderApproval)
+			middle := pull(3, issueAt("ACME", 30))
+			conflicted := top.Head
+			if bottomConflict {
+				conflicted = bottom.Head
+			}
+			s := window(bottom, top, middle)
+			got := evaluate(s, conflictEdges(conflicted, middle.Head)...).Heads
+			requireKind(t, got, 1, mergewindow.Free, "")
+			requireKind(t, got, 2, mergewindow.Free, "")
+			requireKind(t, got, 3, mergewindow.Free, "")
+			if lending := mergewindow.StackLendingOf(s); len(lending) != 0 {
+				t.Fatalf("the ineligible upper layer lent rank for holds: %+v", lending)
+			}
+		})
+	}
+}
+
 // Two ready pull requests at one head share its check, so the head takes a place for each, and
 // waits whole while fewer places are free; a lower-ranked head behind it waits too, though one
 // place is free.

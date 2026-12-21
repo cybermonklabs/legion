@@ -117,8 +117,8 @@ type DeliveryRank struct {
 // Approval is one reviewer's standing approval, at the commit it was given on, and when it was
 // given (At, GitHub's submission time; zero where no record holds it). ReviewID changes when the
 // reviewer approves the same commit again, making that a new input to the evaluator. GitHub's
-// review rules can count an earlier approval until GitHub dismisses it; for priority, the window
-// needs a review of the current head.
+// review rules can count an earlier approval until GitHub dismisses it. Priority also requires
+// the review's commit to be the current head or to reach it through verified default-branch merges.
 type Approval struct {
 	Reviewer, Commit string
 	ReviewID         int64

@@ -326,7 +326,8 @@ left out, it is now. Any signed-in person or agent token reads it.
 
 The merge window posts a `merge-window` check at the head of each open pull request it judges.
 A merge that would add a conflict to a ready pull request of higher delivery rank must wait.
-To count as ready for priority, a pull request outside the queue needs approval at its current head and must not belong to an issue in Backlog.
+For priority outside the queue, a pull request must not belong to an issue in Backlog.
+A standing review must approve its current head, or an earlier commit from which only verified merges of the default branch lead to the head.
 See [the merge-window check](/legion/dispatch/server/merge-window/#the-merge-window-check-run) for approved reviews, trusted approval checks, and queue protection.
 The window reads the same delivery-rank order as `POST /api/v2/delivery-rank` in the [HTTP API reference](/legion/dispatch/reference/api/).
 
@@ -349,11 +350,11 @@ A pass runs once at start, after each write of the window's facts, and after eac
 An issue status change can change whether a pull request has priority, even when its board rank stays the same.
 Two passes run two seconds apart at least, and one runs five minutes after the last at most.
 
-A shared head is judged at its pull requests of highest delivery rank that are ready for priority.
+A shared head is judged at its ready pull requests of highest delivery rank.
 If several share that rank, the head is held only when every one of them is held.
 
-For a stack, an upper layer ready for priority lends its delivery rank to each open lower layer it still needs.
-The lower layer counts at the higher of the borrowed rank and its own.
+The check of a lower layer also serves the whole stack, so it is judged at the higher of its own rank and the ranks of the ready layers above it.
+Only an eligible upper layer can give the lower layer priority to hold other work.
 Each completed pass stores the lending it computed in
 `merge_window_stack_lending`, in the same transaction that records the repository's completed
 input, replacing the repository's rows with every eligible ready upper layer that lends to each

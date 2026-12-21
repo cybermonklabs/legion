@@ -97,7 +97,7 @@ func (w *window) candidate(k int, h headJudgement) (capCandidate, bool) {
 		if c.ready && !ready {
 			continue
 		}
-		for _, s := range w.sources[i] {
+		for _, s := range w.sources[i].holds {
 			if !slices.Contains(c.sources, s) {
 				c.sources = append(c.sources, s)
 			}
