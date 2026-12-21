@@ -96,7 +96,13 @@ step_test(
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         "agentsession-fork",
     ],
-    data = _MANIFEST_READS + ["matrix-leg.sh"],
+    data = [
+        "matrix-leg.sh",
+        ":tree",
+        "//.github/actions/install-model-tools:all_files",
+        "//:go_work",
+        "//tools/models/cmd/models",
+    ],
     deadline = 1500,
     env_inherit = ["MODELS_TOOLS_DIR"],
     tags = [

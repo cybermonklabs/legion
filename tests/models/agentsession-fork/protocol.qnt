@@ -58,7 +58,6 @@ module protocol {
   var previousSeq: int -> int
   var listed: int -> int
   var lateInput: bool
-  var badCopies: bool
 
   var turns: int
   var turnStatus: int -> str
@@ -81,6 +80,8 @@ module protocol {
   var cutOpenTurn: int -> int
   var completed: Set[int]
   var rewritten: bool
+  var newestCleared: Set[int]
+  var newestCopies: Set[int]
   var lastRequest: int
   var newestTo: int
   var newestCoversTo: int
@@ -123,8 +124,7 @@ module protocol {
 
   def lineAt(s: int): Set[int] = historyAt(s, Set(), Set())
   def treeAt(s: int): Set[int] = historyAt(s, firstExtra, newestExtra)
-  val stoppedTurn = if (newestCutTurn == 0) Set()
-    else turnEventSeqs.get(newestCutTurn).intersect(interval(1, newestCut - 1))
+  val stoppedTurn = if (newestCutTurn == 0) Set() else turnEventSeqs.get(newestCutTurn)
 
   action init = all {
     pLog' = if (TRACE_PARENT) EMPTY_LOG.set(1, event("open")) else EMPTY_LOG,
@@ -136,13 +136,14 @@ module protocol {
     originals' = 0, lastOriginal' = 0, inputCount' = 0, pendingSlots' = Set(), activeSlots' = Set(),
     inputSeq' = INPUT_SLOTS.mapBy(_ => 0), sources' = INPUT_SLOTS.mapBy(_ => ""),
     originalSeq' = INPUT_SLOTS.mapBy(_ => 0), previousSeq' = INPUT_SLOTS.mapBy(_ => 0),
-    listed' = INPUT_SLOTS.mapBy(_ => 0), lateInput' = false, badCopies' = false,
+    listed' = INPUT_SLOTS.mapBy(_ => 0), lateInput' = false,
     turns' = 0, turnStatus' = TURNS.mapBy(_ => "none"), turnEventSeqs' = TURNS.mapBy(_ => Set()), running' = 0,
     replied' = false, stopping' = false, cancelled' = false, callTurn' = 0, callStatus' = "none",
     runEpoch' = 0, afterRequestStart' = false, afterCutTurn' = false, cutUnsafe' = false,
     requests' = 0, rewindQueue' = Set(), requestSeq' = REQUEST_SLOTS.mapBy(_ => 0),
     targets' = REQUEST_SLOTS.mapBy(_ => 0), cutOpenTurn' = REQUEST_SLOTS.mapBy(_ => 0),
     completed' = Set(), rewritten' = false, lastRequest' = 0, newestTo' = 0, newestCoversTo' = 0,
+    newestCleared' = Set(), newestCopies' = Set(),
     retryAfterCrash' = false, holder' = "", leaseEpoch' = 0, leaseLive' = false, crashes' = 0,
     forkedMidTurn' = false, rewoundWhileRunning' = false, rewoundInsideRunningTurn' = false,
     rewoundToAbandoned' = false, inputRefusedDuringRewind' = false,
@@ -163,7 +164,7 @@ module protocol {
     originals' = originals, lastOriginal' = lastOriginal, inputCount' = inputCount,
     inputSeq' = inputSeq, sources' = sources, originalSeq' = originalSeq, previousSeq' = previousSeq,
   }
-  action keepInputAudit = all { lateInput' = lateInput, badCopies' = badCopies }
+  action keepInputAudit = lateInput' = lateInput
   action keepInputs = all {
     keepInputRecords, keepInputAudit, pendingSlots' = pendingSlots, activeSlots' = activeSlots,
     listed' = listed,
@@ -181,6 +182,7 @@ module protocol {
     firstCut' = firstCut, firstTo' = firstTo, firstExtra' = firstExtra,
     newestCut' = newestCut, newestExtra' = newestExtra, newestCutTurn' = newestCutTurn,
     completed' = completed, rewritten' = rewritten, lastRequest' = lastRequest,
+    newestCleared' = newestCleared, newestCopies' = newestCopies,
     newestTo' = newestTo, newestCoversTo' = newestCoversTo,
   }
   action keepQueue = all {
@@ -380,7 +382,9 @@ module protocol {
   action startChild = all {
     lease, hasRoom, MAX_CHILDREN > 0, childParentSeq == 0,
     running != 0, not(stopping), pendingRewinds == Set(),
-    keepFork, keepInputs, keepTurn, keepCall, keepLease, keepRecovery,
+    keepFork, keepInputs, keepTurn, keepLease, keepRecovery,
+    callTurn' = callTurn, callStatus' = callStatus, runEpoch' = runEpoch,
+    afterRequestStart' = (afterRequestStart or pendingRewinds != Set()),
     extendLine("tool_started"), extendTurn(running),
     childParentSeq' = pHead + 1, kLog' = kLog.set(1, event("input")), childHead' = 1,
     childClosed' = childClosed, childEnded' = childEnded, childPublished' = childPublished,
@@ -418,8 +422,7 @@ module protocol {
     keepTurn, keepCall, keepLease, keepRecovery,
   }
 
-  // A transaction can append at most two replacements at this instance. Use the same
-  // two slots for the log, delivery provenance and both historical line indexes.
+  // At most two original deliveries can be outstanding when the checkpoint clears them.
   pure def putCopies(m, at, a, b, x, y) = {
     val first = if (a == 0) m else m.set(at + 1, x)
     if (b == 0) first else first.set(at + 2, y)
@@ -470,7 +473,7 @@ module protocol {
         originalSeq' = putCopies(originalSeq, inputCount, a, b, originalSeq.get(a), originalSeq.get(b)),
         listed' = putCopies(listInputs(cleared), inputCount, a, b, 0, 0),
         lateInput' = (lateInput or cleared.exists(i => originalSeq.get(i) >= request)),
-        badCopies' = (badCopies or copied != pendingSlots.filter(i => sources.get(i) != "prompt")),
+        newestCleared' = cleared, newestCopies' = newSlots,
         requests' = requests, requestSeq' = requestSeq, targets' = targets, cutOpenTurn' = cutOpenTurn,
         rewindQueue' = rewindQueue.exclude(Set(slot)),
         completed' = completed.union(Set(slot)), rewritten' = (rewritten or completed.contains(slot)),
@@ -514,13 +517,23 @@ module protocol {
   val LineMatchesTree = treeAt(pHead) == lineAt(pHead)
   val AbandonedTurnOffLine = all {
     not(cutUnsafe), not(afterCutTurn), not(afterRequestStart),
-    stoppedTurn.intersect(interval(newestTo, newestCut)).intersect(treeAt(pHead)) == Set(),
+    stoppedTurn.intersect(interval(newestTo, MAX_SEQ)).intersect(treeAt(pHead)) == Set(),
     stoppedTurn.intersect(lineAt(newestTo)).subseteq(treeAt(pHead)),
   }
-  val RewindStopsChildren = not(missedClose) and (childClosed implies kindOfChildClose)
+  val childOffLine = newestCut != 0 and childParentSeq != 0 and not(childEnded) and
+    not(lineAt(pHead).contains(childParentSeq))
+  val RewindStopsChildren = all {
+    not(missedClose), childClosed implies kindOfChildClose,
+    childOffLine and not(outbox) implies childClosed,
+  }
   val kindOfChildClose = kLog.get(2).kind == "close_requested"
+  val expectedCopies = newestCleared.filter(i => sources.get(i) != "prompt").map(i => inputSeq.get(i))
+  val copiesAgree = all {
+    newestCopies.map(i => previousSeq.get(i)) == expectedCopies,
+    newestCopies.size() == expectedCopies.size(),
+  }
   val InputsSurviveRewind = all {
-    not(lateInput), not(badCopies),
+    not(lateInput), copiesAgree,
     acknowledged.forall(i =>
       (pendingSlots.contains(i) or activeSlots.contains(i)) == (listed.get(i) == 0)),
     acknowledged.forall(i => listed.get(i) <= 1),
@@ -547,7 +560,7 @@ module protocol {
     pendingSlots.in(INPUT_SLOTS.powerset()), activeSlots.in(INPUT_SLOTS.powerset()),
     inputSeq.in(INPUT_SLOTS.setOfMaps(SEQS)), sources.in(INPUT_SLOTS.setOfMaps(SOURCES.union(Set("")))),
     originalSeq.in(INPUT_SLOTS.setOfMaps(SEQS)), previousSeq.in(INPUT_SLOTS.setOfMaps(SEQS)),
-    lateInput.in(Bool), badCopies.in(Bool),
+    lateInput.in(Bool), newestCleared.in(INPUT_SLOTS.powerset()), newestCopies.in(INPUT_SLOTS.powerset()),
     turns.in(TURNS), running.in(TURNS), turnStatus.in(TURNS.setOfMaps(Set("none", "open", "ended"))),
     turnEventSeqs.in(TURNS.setOfMaps(SEQS.powerset())), replied.in(Bool), stopping.in(Bool), cancelled.in(Bool),
     callTurn.in(TURNS), callStatus.in(Set("none", "planned", "running", "exited", "finished", "cancelled")),
@@ -563,12 +576,16 @@ module protocol {
   }
 
   val Bounds = all {
+    MAX_INPUTS <= 2, MAX_REWINDS <= 2,
     pHead > 0, forkSeq <= pHead, forkSeq < MAX_SEQ, childParentSeq <= pHead,
     childHead == (if (childParentSeq == 0) 0 else
       1 + (if (childClosed) 1 else 0) + (if (childEnded) 1 else 0)),
     childParentSeq == 0 implies not(childEnded or childClosed),
     closeOwed implies outbox and childParentSeq > 0,
     running <= turns,
+    running == 0 or running == turns,
+    Set("planned", "running", "exited").contains(callStatus) implies (callTurn == running and running != 0),
+    cutOpenTurn.keys().forall(i => cutOpenTurn.get(i) <= turns),
     running == 0 implies activeSlots == Set(),
     acknowledged.forall(i => inputSeq.get(i) > 0 and inputSeq.get(i) <= pHead),
     acknowledged.forall(i => i > 1 implies inputSeq.get(i - 1) < inputSeq.get(i)),
@@ -577,6 +594,7 @@ module protocol {
     pendingSlots.union(activeSlots).subseteq(acknowledged),
     pendingSlots.intersect(activeSlots) == Set(),
     pendingSlots.union(activeSlots).size() <= originals,
+    newestCleared.union(newestCopies).subseteq(acknowledged),
     rewindQueue.union(completed) == REQUEST_SLOTS.filter(i => i > 0 and i <= requests),
     rewindQueue.intersect(completed) == Set(),
     rewindQueue.union(completed).forall(i => requestSeq.get(i) > 0 and requestSeq.get(i) <= pHead),
@@ -596,12 +614,18 @@ module protocol {
 
   val InvTurnCut = all {
     not(afterRequestStart), not(cutUnsafe), not(afterCutTurn),
+    newestCutTurn <= turns, running == 0 or running > newestCutTurn,
+    stoppedTurn.forall(i => i < newestCut),
+    TURNS.forall(t => turnEventSeqs.get(t).forall(i => i <= pHead)),
   }
 
-  val InvOutbox = not(missedClose) and (childClosed implies kLog.get(2) == event("close_requested"))
+  val InvOutbox = all {
+    not(missedClose), childClosed implies kindOfChildClose,
+    childOffLine implies (childClosed or closeOwed),
+  }
 
   val InvInputs = all {
-    not(lateInput), not(badCopies),
+    not(lateInput), copiesAgree,
     listed == INPUT_SLOTS.mapBy(i =>
       if (acknowledged.contains(i) and not(pendingSlots.contains(i) or activeSlots.contains(i)))
         1 else 0),
