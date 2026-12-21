@@ -113,7 +113,7 @@ def postU : List Act := [.event settleA, .write y2]
 /-- The record's running step of `a`, under agent `x`, as the release puts it. -/
 def occA : AgentOccupant := { task := "a", place := 2, agent := "x", claimAgent := "i", childrenHeld := false }
 
-instance (s : State) (ra : List AgentOccupant) : Decidable (SnapshotOf s ra) := by unfold SnapshotOf; infer_instance
+private theorem snapshotU : SnapshotOf x1 [occU] := by decide +kernel
 
 /-- Each act of `midU` is one the close admits (`CloseAct`). -/
 theorem midU_acts : CloseActs step s1 midU := by
@@ -135,7 +135,7 @@ theorem closeU_ok : CloseOK step 300 midU postU s0 := by
     _, _, EngineWrite.engineMove s1 1 _ (by decide +kernel) rfl rfl
       (Or.inr ⟨by decide +kernel, by decide +kernel, by decide +kernel⟩),
     by contract_dec (fun _ => 0), by decide +kernel, by decide +kernel,
-    CloseAct.snapshot x1 [occU], [], [], EngineWrite.snapshot x1 [occU] (by decide +kernel),
+    CloseAct.snapshot x1 [occU], [], [], EngineWrite.snapshot x1 [occU] snapshotU,
     by contract_dec (fun _ => 0), by decide +kernel, by decide +kernel,
     CloseAct.settleStart x2 300 { task := "u", place := 1 }, by decide +kernel, by decide +kernel,
     CloseAct.handOff _ 300 startU, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
@@ -285,7 +285,7 @@ theorem regression_ok : CloseOKPreFix step 300 regressionMid regressionPost s0 :
     _, _, EngineWrite.engineMove s1 1 _ (by decide +kernel) rfl rfl
       (Or.inr ⟨by decide +kernel, by decide +kernel, by decide +kernel⟩),
     by contract_dec (fun _ => 0), by decide +kernel, by decide +kernel,
-    CloseAct.snapshot x1 [occU], [], [], EngineWrite.snapshot x1 [occU] (by decide +kernel),
+    CloseAct.snapshot x1 [occU], [], [], EngineWrite.snapshot x1 [occU] snapshotU,
     by contract_dec (fun _ => 0), by decide +kernel, by decide +kernel, by decide +kernel,
     CloseAct.settleStart r0 300 { task := "u", place := 1 }, by decide +kernel, by decide +kernel,
     CloseAct.handOff _ 300 startU, by decide +kernel, by decide +kernel, by decide +kernel, trivial⟩
