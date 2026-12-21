@@ -295,6 +295,12 @@ exports_files(
     ],
 )
 
+# keep
+exports_files(
+    [".github/workflows/e2e.yaml"],
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
 # The configuration //packages/envoy:squawk_migrations reads.
 # keep
 exports_files(
@@ -847,6 +853,7 @@ filegroup(
         "//packages/envoy/cmd/natsprobe:all_files",
         "//packages/envoy/cmd/natstail:all_files",
         "//packages/envoy/cmd/spec-check:all_files",
+        "//packages/envoy/commitid:all_files",
         "//packages/envoy/consumernames:all_files",
         "//packages/envoy/consumernames/pgstore:all_files",
         "//packages/envoy/deploy/scripts:all_files",

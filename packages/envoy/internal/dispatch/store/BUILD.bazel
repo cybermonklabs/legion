@@ -60,6 +60,7 @@ go_library(
         "session_titles_fill.go",
         "sqlstate.go",
         "statement_timeout.go",
+        "storage_identity.go",
         "store.go",
         "testhooks.go",
         "text_versions.go",
@@ -339,6 +340,7 @@ go_test(
     # the test server's major version.
     tools = ["postgresql"],  # keep
     deps = [
+        "//packages/envoy/commitid",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",

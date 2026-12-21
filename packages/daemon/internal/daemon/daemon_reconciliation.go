@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -428,7 +429,8 @@ func (s *supervision) reconcileBootOrphans(ctx context.Context) bool {
 }
 
 // reconcileOrphans starts a pass each sweep interval when the preceding pass has finished.
-// It reaps runtime orphans, releases each hold a pod replacement put on a claim's process whose
+// It reaps runtime orphans, sweeps the repository caches where the runtime keeps them
+// (sweepRepositoryCaches), releases each hold a pod replacement put on a claim's process whose
 // act the runtime reads as not made (reconcilePodReplacementHolds), re-posts StalePlugin to every
 // stale claim the lane relaunches without a task (refreshStalePlugins), backstops stalled turns
 // and tells the workflow of silent phase workers, over one list of claims. A slow step drops
@@ -438,6 +440,11 @@ func (s *supervision) reconcileBootOrphans(ctx context.Context) bool {
 func (s *supervision) reconcileOrphans(ctx context.Context) {
 	ticker := time.NewTicker(s.plan.orphanSweep)
 	defer ticker.Stop()
+	caches, hasCaches := s.runtime.(runtime.RepositoryCacheSweeper)
+	if hasCaches {
+		// Prime caches after boot reconciliation without waiting for the first tick.
+		s.sweepRepositoryCaches(ctx, caches)
+	}
 	for {
 		select {
 		case <-ctx.Done():
@@ -459,6 +466,11 @@ func (s *supervision) reconcileOrphans(ctx context.Context) {
 		}
 		orphans := time.Since(step).Seconds()
 		step = time.Now()
+		if hasCaches {
+			s.sweepRepositoryCaches(ctx, caches)
+		}
+		repositoryCaches := time.Since(step).Seconds()
+		step = time.Now()
 		s.reconcilePodReplacementHolds(ctx, claims)
 		holds := time.Since(step).Seconds()
 		step = time.Now()
@@ -475,8 +487,20 @@ func (s *supervision) reconcileOrphans(ctx context.Context) {
 		completed := time.Now()
 		s.log.Info("supervise: orphan sweep completed",
 			"startedAt", started.UTC(), "completedAt", completed.UTC(), "seconds", completed.Sub(started).Seconds(),
-			"claimsSeconds", claimsSeconds, "orphansSeconds", orphans, "replacementHoldsSeconds", holds,
-			"pluginRefreshSeconds", plugins, "backstopSeconds", backstop, "silentWorkersSeconds", completed.Sub(step).Seconds())
+			"claimsSeconds", claimsSeconds, "orphansSeconds", orphans, "repositoryCachesSeconds", repositoryCaches,
+			"replacementHoldsSeconds", holds, "pluginRefreshSeconds", plugins, "backstopSeconds", backstop,
+			"silentWorkersSeconds", completed.Sub(step).Seconds())
+	}
+}
+
+// The pass shares the orphan sweep's interval, so a cache cannot indefinitely hold up
+// the other work in that sweep. Shutdown is not a failure.
+func (s *supervision) sweepRepositoryCaches(ctx context.Context, caches runtime.RepositoryCacheSweeper) {
+	pass, cancel := context.WithTimeout(ctx, s.plan.orphanSweep)
+	defer cancel()
+	if err := caches.SweepRepositoryCaches(pass); err != nil && ctx.Err() == nil {
+		s.log.Error("reconcile orphans: the repository cache pass ran out of its bound",
+			"bound", s.plan.orphanSweep, "error", err)
 	}
 }
 
