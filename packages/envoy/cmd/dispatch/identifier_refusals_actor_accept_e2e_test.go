@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
@@ -291,9 +292,30 @@ func actorAcceptDrive(
 		if st.name == "first" {
 			actorAcceptAssertAccepted(t, stack, label, accepted, owner, st.key, st.want)
 		}
+		stepObs.predicted = actorAcceptPrediction(rt, st.name)
 		obs[st.name] = stepObs
 	}
 	return obs, outcomes
+}
+
+// actorAcceptPrediction is the write_recipients B answers the owner's step of rt with, from the
+// route's class, never from B's answer or rows; nil for a step that answers no write of its own:
+// v1's repeat, refused 409, and the replay, which answers the audience the first accept stored
+// (actorStoredAudience). At B e510ed74 the first accept appends one message.accepted
+// (acceptDeliveryAs, api/message_delivery.go:238 and :343), which names no attempt and is none of
+// the events the person-inbox reads take, on a direct message no outbox route reaches; v2's repeat
+// finds the attempt accepted and changes nothing (putDeliveryStateV2, api/v2_threads.go:836-846).
+func actorAcceptPrediction(rt actorAcceptRoute, step string) *identifierWToBPrediction {
+	var p identifierWToBPrediction
+	switch {
+	case step == "first":
+		p = wtobPredictEvents(wtobPredictedEventOf("message.accepted"))
+	case step == "repeat" && rt.state:
+		p = wtobPredictNoEvent()
+	default:
+		return nil
+	}
+	return &p
 }
 
 // actorAcceptLoneCR sends one nonblank lone-CR accept and judges it by its stack. On H every
@@ -591,4 +613,97 @@ func actorAcceptWarnings(t *testing.T, stack *identifierRoleStack, id, step stri
 		return
 	}
 	assertWarningLogCount(t, stack.Role, id, step, logs, req)
+}
+
+// TestActorAcceptStepsTakeTheRecipientsTheirRoutesPredict holds the owner's accept steps of each
+// delivery-acceptance row W-to-B to the write_recipients its route's class predicts
+// (actorAcceptPrediction), through the comparison the family makes of the step (actorCompareStep),
+// with the answers and window events B e510ed74 gives them: the first accept, which appends one
+// message.accepted and names nobody; v2's repeat, which changes nothing; and the replay, under the
+// audience the first accept's prediction gives. Each recorded step passes and each control fails by
+// name (actorTestHoldsPrediction), and so does a replay whose first accept predicts nothing. Only
+// the steps that answer a write of their own carry a prediction: v1's repeat is refused 409.
+func TestActorAcceptStepsTakeTheRecipientsTheirRoutesPredict(t *testing.T) {
+	t.Parallel()
+	const item, owner, accepted, extra = "0195d1a0-3242-7000-8000-0000000000a1", "ac-owner", int64(57), int64(58)
+	own := wtobTestEvent(accepted, "message.accepted", map[string]any{"message_id": item})
+	for _, rt := range actorAcceptRoutes {
+		method, body := http.MethodPost, `{"actor":{"kind":"session","id":"`+owner+`"}}`
+		if rt.state {
+			method, body = http.MethodPut, `{"actor":{"kind":"session","id":"`+owner+`"},"state":"accepted"}`
+		}
+		pattern := strings.Replace(rt.path("{id}"), "/deliveries/1/", "/deliveries/{attempt}/", 1)
+		key := func(step string) string { return "ar1-ac-" + rt.name + "-1-" + step }
+		// step is one side's observation of the owner's step under idempotencyKey: W's answer, and
+		// B's with recipients, each in a window that appended events.
+		step := func(side int, idempotencyKey, recipients string, headers map[string][]string, events ...r4TableRow) actorReplyObs {
+			answer := `{"message_id":"` + item + `","attempt":1,"delivery":"aside","session_id":"` + owner + `","state":"sent","accepted_as":"user_turn"`
+			if recipients != "" {
+				answer += `,"write_recipients":` + recipients
+			}
+			return actorTestStep(side, method, pattern, rt.path(item), body, idempotencyKey, http.StatusOK, answer+"}\n", headers, events...)
+		}
+		fresh := func(name string, written []r4TableRow) {
+			t.Run(rt.name+"/"+name, func(t *testing.T) {
+				predicted := actorAcceptPrediction(rt, name)
+				actorTestHoldsPrediction(t, "WB-1", false, len(written), func(t *testing.T, known bool, persons []string, more bool) identifierComparisonResult {
+					events := slices.Clone(written)
+					var ids []int64
+					if len(events) > 0 {
+						ids = []int64{accepted}
+					}
+					if more {
+						events, ids = append(events, actorTestExtraEvent(extra)), append(ids, extra)
+					}
+					w := step(0, key(name), "", wtobTestHeaders("Vary", wtobVaryLines), events...)
+					b := step(1, key(name), actorTestRecipients(known, persons, ids), wtobTestHeaders("Vary", wtobVaryMerged), events...)
+					b.predicted = predicted
+					return actorCompareStep(compareWToB, "delivery-acceptance-controls/"+rt.name+"/"+name, w, b, b.req, newIdentifierIDBinder(), identifierEffectConfig{}, nil)
+				})
+			})
+		}
+		fresh("first", []r4TableRow{own})
+		if rt.state {
+			fresh("repeat", nil)
+		}
+
+		t.Run(rt.name+"/replay", func(t *testing.T) {
+			first := func(events ...r4TableRow) actorReplyObs {
+				o := step(1, key("first"), actorTestRecipients(true, nil, []int64{accepted}), wtobTestHeaders("Vary", wtobVaryMerged), events...)
+				o.predicted = actorAcceptPrediction(rt, "first")
+				return o
+			}
+			replayed := func(vary []string) map[string][]string {
+				return wtobTestHeaders("Vary", vary, "Idempotency-Replayed", wtobReplayedLine)
+			}
+			compare := func(earlier actorReplyObs, known bool, persons []string, ids []int64) identifierComparisonResult {
+				w := step(0, key("first"), "", replayed(wtobVaryLines))
+				b := step(1, key("first"), actorTestRecipients(known, persons, ids), replayed(wtobVaryMerged))
+				b.predicted, b.repeats = actorAcceptPrediction(rt, "replay"), &earlier
+				return actorCompareStep(compareWToB, "delivery-acceptance-controls/"+rt.name+"/replay", w, b, b.req, newIdentifierIDBinder(), identifierEffectConfig{}, nil)
+			}
+			actorTestHoldsPrediction(t, "WB-5", false, 1, func(t *testing.T, known bool, persons []string, more bool) identifierComparisonResult {
+				if more {
+					return compare(first(own, actorTestExtraEvent(extra)), known, persons, []int64{accepted, extra})
+				}
+				return compare(first(own), known, persons, []int64{accepted})
+			})
+			t.Run("a-first-accept-its-route-predicts-nothing-for", func(t *testing.T) {
+				unpredicted := first(own)
+				unpredicted.predicted = nil
+				want := "compat list fixture: the audience B's write of the step whose key this step repeats stored: " + errWtobUnpredicted.Error()
+				if res := compare(unpredicted, true, nil, []int64{accepted}); res.Equal || !slices.Contains(res.Differences, want) {
+					t.Fatalf("the replay must fail with %q: %v", want, res.Differences)
+				}
+			})
+		})
+
+		t.Run(rt.name+"/every-write-step-carries-a-prediction", func(t *testing.T) {
+			for _, s := range []string{"lf", "crlf", "only-keyed", "only-unkeyed", "first", "replay", "repeat"} {
+				if got, want := actorAcceptPrediction(rt, s) != nil, s == "first" || s == "repeat" && rt.state; got != want {
+					t.Errorf("%s/%s: predicts recipients %t, want %t", rt.name, s, got, want)
+				}
+			}
+		})
+	}
 }

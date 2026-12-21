@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -110,25 +111,83 @@ var actorReplyRoutes = []actorReplyRoute{
 // actorReplySeed is a branch's seeded item and the session that may reply to it; envelope is the
 // envelope the item's attempt 1 went in, as that attempt's row holds it once settled, "" where it
 // holds none or the item has no delivery; writerAsk is, on the definition branch, the access line
-// of the ask whose writer that session is.
+// of the ask whose writer that session is; root is the item as the seed sent it, the zero value
+// on the definition branch, whose item is no post.
 type actorReplySeed struct {
 	itemID    string
 	replier   string
 	envelope  string
 	writerAsk identifierSeedLine
+	root      actorReplyRoot
+}
+
+// actorReplyRoot is a post a seed sent as the cookie's person: that person's login, the target it
+// went to or the mention it made, and whether it went on no issue, as a direct message.
+type actorReplyRoot struct {
+	author, target string
+	direct         bool
+}
+
+// actorReplyRootSent is the root a seed sends to target as the cookie's person, on no issue where
+// direct.
+func actorReplyRootSent(target string, direct bool) actorReplyRoot {
+	return actorReplyRoot{author: idRefPersonEmail, target: target, direct: direct}
+}
+
+// actorReplyPrediction is the write_recipients B answers step of a branch with, from what the
+// branch's seed sent (seed) and the route's class, never from B's answer or rows; nil for a step
+// that answers no write of its own: the LF and CRLF spellings, which name no session that may
+// reply (403 REPLY_FORBIDDEN), and the replay, which answers the audience the first write stored
+// (actorStoredAudience). At B e510ed74:
+//
+//   - A first reply appends one event: comment.answered (api/comment_delivery.go:2261-2263) or
+//     message.answered (insertSessionReply, api/message_delivery.go:1740). No session is routed or
+//     subscribed: a session's post takes no claimant, document-credit or author route (the
+//     outbox's takesClaimantRoute and takesPrimaryAuthors ask for a person's event), the seeded
+//     issue has no route, and the listener holds only the case's sessions, on no issue or project
+//     topic. The person inbox (api/write_recipients.go:585-664) is read (1), the author of a root
+//     in an issue's thread, whose user_threads row the reply moves, and read (2), the author of a
+//     direct root that targets the replying session itself; a direct thread holds no user_threads
+//     row, so a successor's reply to its predecessor's direct message names nobody.
+//   - A definition's answer writes no message and no event (answerDefinitionFrame,
+//     api/definitions.go:1130-1220).
+//   - A repeat under a key of its own finds the attempt answered and posts nothing: the stored
+//     reply (api/comment_delivery.go:2107-2123, api/message_delivery.go:1460-1497 and
+//     :1614-1616) or the definition's kept answer (api/definitions.go:1168-1170).
+func actorReplyPrediction(rt actorReplyRoute, branch, step string, seed actorReplySeed) *identifierWToBPrediction {
+	var p identifierWToBPrediction
+	switch {
+	case step == "repeat", step == "first" && branch == "definition":
+		p = wtobPredictNoEvent()
+	case step == "first":
+		kind := "message.answered"
+		if rt.comment {
+			kind = "comment.answered"
+		}
+		p = wtobPredictEvents(wtobPredictedEventOf(kind))
+		if !seed.root.direct || seed.root.target == "session:"+seed.replier {
+			p = p.Person(seed.root.author)
+		}
+	default:
+		return nil
+	}
+	return &p
 }
 
 // actorReplyObs is one compared step's request on one stack, what the stack answered and when, and
 // the observation a comparison of two builds takes of it (actorObserve). repeats is the same
 // stack's observation of the earlier step whose idempotency key the step sends again
 // (actorRepeatedStep), nil where the step's key is its own: the stack answers such a step from the
-// row it stored for that earlier step.
+// row it stored for that earlier step. predicted is the write_recipients the stack's own seeds
+// predict for the step's write (actorReplyPrediction, actorAcceptPrediction), nil for a step that
+// answers no write of its own.
 type actorReplyObs struct {
-	req      identifierBuiltRequest
-	ans      httpAnswer
-	win      identifierTimeWindow
-	observed identifierObservedAnswer
-	repeats  *actorReplyObs
+	req       identifierBuiltRequest
+	ans       httpAnswer
+	win       identifierTimeWindow
+	observed  identifierObservedAnswer
+	repeats   *actorReplyObs
+	predicted *identifierWToBPrediction
 }
 
 // actorSendObserved sends req, a step whose answers two builds are compared at, on stack in a
@@ -208,8 +267,9 @@ func actorCompareBuilds(t *testing.T, h *identifierRefusalsHarness, mode identif
 // form (identifierRefusalBuildBToH), under the request's R4 permissions and no compatibility rule,
 // and W-to-B under the compatibility list's entries for caseID, each answer with the request
 // effects its own request's capture collected. W-to-B compares a step under a key of its own as
-// refusal-build compares a form (identifierWarningComparison), and a step that sends again an
-// earlier step's key as a repeat of a key B created (actorCompareRepeat).
+// refusal-build compares a form (identifierWarningComparison), under the recipients right's seeds
+// predict for its write (actorReplyObs.predicted), and a step that sends again an earlier step's
+// key as a repeat of a key B created (actorCompareRepeat).
 func actorCompareStep(mode identifierComparisonMode, caseID string, lo, ro actorReplyObs, built identifierBuiltRequest, binder *identifierIDBinder, effects identifierEffectConfig, entries map[string]identifierInventoryEntry) identifierComparisonResult {
 	if mode == compareBToH {
 		return identifierRefusalBuildBToH(lo.observed, ro.observed, lo.req, built, binder, effects)
@@ -218,14 +278,24 @@ func actorCompareStep(mode identifierComparisonMode, caseID string, lo, ro actor
 	if ro.repeats != nil {
 		return actorCompareRepeat(mode, caseID, lo, ro, built, loneCR, binder, effects)
 	}
-	return identifierWarningComparison(mode, caseID, lo.observed, ro.observed, ro.req, built, loneCR, identifierWToBFixture{}, binder, nil, effects)
+	return identifierWarningComparison(mode, caseID, lo.observed, ro.observed, ro.req, built, loneCR, actorPredictedFixture(ro), binder, nil, effects)
+}
+
+// actorPredictedFixture is the fixture of a step whose seeds predict its write's recipients
+// (actorReplyObs.predicted), under the name of a case of one answer; empty where they predict none.
+func actorPredictedFixture(o actorReplyObs) identifierWToBFixture {
+	if o.predicted == nil {
+		return identifierWToBFixture{}
+	}
+	return identifierWToBFixture{Predicted: map[string]identifierWToBPrediction{"": *o.predicted}}
 }
 
 // actorCompareRepeat is the W-to-B comparison of ro, a step that sends again the key of the earlier
 // step ro.repeats, which each build answers from the row it stored for that step: the list reads
 // it as a repeat of a key B created, whose refreshed write_recipients follows the audience B's
 // write of the earlier step stored, as the case's fixture recipients, since the repeat's own window
-// appends no event. An audience that write's capture does not give fails the comparison, named.
+// appends no event. An audience the earlier step's prediction does not give fails the comparison,
+// named.
 func actorCompareRepeat(mode identifierComparisonMode, caseID string, lo, ro actorReplyObs, built identifierBuiltRequest, loneCR []string, binder *identifierIDBinder, effects identifierEffectConfig) identifierComparisonResult {
 	request := identifierRefusalBuildWToBRequest(ro.req, ro.observed.Sent, loneCR)
 	request.Replay, request.KeyOrigin = wtobReplayBCreated, wtobReplayBCreated
@@ -244,14 +314,13 @@ func actorCompareRepeat(mode identifierComparisonMode, caseID string, lo, ro act
 	return compareIdentifierAnswers(lo.observed, ro.observed, cfg)
 }
 
-// actorStoredAudience is the audience B's write of first stored: the write_recipients value of the
-// positive contract, which that write's own comparison reads from the rows its window appended and
-// B's after snapshot of that window (wtobContractWant), never from an answer.
+// actorStoredAudience is the audience B's write of first stored: the write_recipients first's
+// seeds predict (actorReplyObs.predicted), each predicted event bound to the id of the one row of
+// its kind first's own window appended (wtobPredictedWant), never read from an answer or from the
+// rows of kinds the prediction does not name.
 func actorStoredAudience(first actorReplyObs) (expectedWriteRecipients, error) {
-	c := identifierWToBCase{Mode: compareWToB, B: first.observed, RightAfter: identifierWToBAfterRows(first.observed),
-		Request: identifierRefusalBuildWToBRequest(first.req, first.observed.Sent, nil)}
-	want, _, err := wtobContractWant(&c, wtobCensus10Patterns)
-	return want, err
+	c := identifierWToBCase{B: first.observed, Fixture: actorPredictedFixture(first)}
+	return wtobPredictedWant(&c)
 }
 
 // actorRepeatedStep is the observation, among a stack's observations of the steps earlier, of the
@@ -315,17 +384,26 @@ func runIdentifierReplyControlsFamily(t *testing.T, h *identifierRefusalsHarness
 		if !ok {
 			t.Fatalf("inventory missing reply route %s", rt.entryID)
 		}
-		branches := []string{"owner", "role", "successor", "kept"}
-		if rt.name == "reply-message-v1" {
-			branches = append(branches, "definition")
-		}
-		for _, branch := range branches {
+		for _, branch := range actorReplyBranches(rt) {
 			t.Run(rt.name+"/"+branch, func(t *testing.T) {
 				runActorReplyBranch(t, h, ri+1, rt, entry, branch, wStack, bStack, hStack)
 			})
 		}
 	}
 }
+
+// actorReplyBranches is each admission branch the family seeds on rt, and on the v1 message reply
+// the definition writer too.
+func actorReplyBranches(rt actorReplyRoute) []string {
+	branches := []string{"owner", "role", "successor", "kept"}
+	if rt.name == "reply-message-v1" {
+		branches = append(branches, "definition")
+	}
+	return branches
+}
+
+// actorReplySteps are the steps a branch compares, in the order each stack sends them.
+var actorReplySteps = []string{"lf", "crlf", "first", "replay", "repeat"}
 
 func runActorReplyBranch(
 	t *testing.T,
@@ -511,6 +589,7 @@ func runActorReplyBranch(
 			} else if len(logs.Warnings) != 0 {
 				t.Errorf("%s %s/%s (%s) emitted %d warnings, want 0", stack.Role, rt.name, branch, st.name, len(logs.Warnings))
 			}
+			obs.predicted = actorReplyPrediction(rt, branch, st.name, answered)
 			stepObs[st.name] = obs
 		}
 		if branch == "kept" {
@@ -522,7 +601,7 @@ func runActorReplyBranch(
 	drive(t, bStack, false, false)
 	drive(t, hStack, false, true)
 
-	actorCompareSteps(t, h, "reply-controls/"+rt.name+"/"+branch, []string{"lf", "crlf", "first", "replay", "repeat"}, wStack, bStack, hStack, observed)
+	actorCompareSteps(t, h, "reply-controls/"+rt.name+"/"+branch, actorReplySteps, wStack, bStack, hStack, observed)
 }
 
 // seedActorReplyBranch seeds branch's item and the session that may reply to it. probe 0 is the
@@ -566,16 +645,16 @@ func seedActorReplyBranch(c *actorRowCase, routeIdx int, rt actorReplyRoute, bra
 		}
 		roleN = 10*routeIdx + probe
 	}
-	sendDirect := func(session string) string {
+	sendDirect := func(session string) (string, actorReplyRoot) {
 		ans := c.seedCall(http.MethodPost, "/api/v1/agents/"+url.PathEscape(session)+"/messages", map[string]any{
 			"body":     "Reply branch direct message.",
 			"delivery": "btw",
 		}, credPersonCookie, http.StatusCreated)
 		id := actorRowExtractID(c.t, ans.body)
 		c.recordSeed("messages.id", id)
-		return id
+		return id, actorReplyRootSent("session:"+session, true)
 	}
-	sendIssueTarget := func(issueKey, target string) string {
+	sendIssueTarget := func(issueKey, target string) (string, actorReplyRoot) {
 		if rt.comment {
 			ans := c.seedCall(http.MethodPost, "/api/v1/issues/"+issueKey+"/comments", map[string]any{
 				"body":     "Reply branch comment.",
@@ -584,7 +663,7 @@ func seedActorReplyBranch(c *actorRowCase, routeIdx int, rt actorReplyRoute, bra
 			}, credPersonCookie, http.StatusCreated)
 			id := actorRowExtractID(c.t, ans.body)
 			c.recordSeed("comments.id", id)
-			return id
+			return id, actorReplyRootSent(target, false)
 		}
 		ans := c.seedCall(http.MethodPost, "/api/v1/issues/"+issueKey+"/messages", map[string]any{
 			"body":     "Reply branch issue message.",
@@ -593,7 +672,7 @@ func seedActorReplyBranch(c *actorRowCase, routeIdx int, rt actorReplyRoute, bra
 		}, credPersonCookie, http.StatusCreated)
 		id := actorRowExtractID(c.t, ans.body)
 		c.recordSeed("messages.id", id)
-		return id
+		return id, actorReplyRootSent(target, false)
 	}
 
 	switch branch {
@@ -601,15 +680,16 @@ func seedActorReplyBranch(c *actorRowCase, routeIdx int, rt actorReplyRoute, bra
 		owner := sid("owner")
 		register(owner)
 		var itemID string
+		var root actorReplyRoot
 		// A direct message's path names its session, which every build logs, so a probe's owner
 		// is sent its message on an issue, where only the body names it.
 		if rt.comment || probe > 0 {
 			issue := c.seedIssue()
-			itemID = sendIssueTarget(issue.Key, "session:"+owner)
+			itemID, root = sendIssueTarget(issue.Key, "session:"+owner)
 		} else {
-			itemID = sendDirect(owner)
+			itemID, root = sendDirect(owner)
 		}
-		return actorReplySeed{itemID: itemID, replier: owner, envelope: awaitSettled(itemID)}
+		return actorReplySeed{itemID: itemID, replier: owner, envelope: awaitSettled(itemID), root: root}
 
 	case "role":
 		oldHolder, newHolder := sid("old"), sid("new")
@@ -618,10 +698,10 @@ func seedActorReplyBranch(c *actorRowCase, routeIdx int, rt actorReplyRoute, bra
 		register(newHolder)
 		setRole(oldHolder, role, "")
 		issue := c.seedIssue()
-		itemID := sendIssueTarget(issue.Key, "role:"+role)
+		itemID, root := sendIssueTarget(issue.Key, "role:"+role)
 		envelope := awaitSettled(itemID)
 		setRole(newHolder, role, "")
-		return actorReplySeed{itemID: itemID, replier: newHolder, envelope: envelope}
+		return actorReplySeed{itemID: itemID, replier: newHolder, envelope: envelope, root: root}
 
 	case "successor":
 		oldSess, newSess := sid("old"), sid("new")
@@ -629,15 +709,16 @@ func seedActorReplyBranch(c *actorRowCase, routeIdx int, rt actorReplyRoute, bra
 		register(oldSess)
 		register(newSess)
 		var itemID string
+		var root actorReplyRoot
 		if rt.comment {
 			issue := c.seedIssue()
-			itemID = sendIssueTarget(issue.Key, "session:"+oldSess)
+			itemID, root = sendIssueTarget(issue.Key, "session:"+oldSess)
 		} else {
-			itemID = sendDirect(oldSess)
+			itemID, root = sendDirect(oldSess)
 		}
 		envelope := awaitSettled(itemID)
 		setRole(newSess, role, oldSess)
-		return actorReplySeed{itemID: itemID, replier: newSess, envelope: envelope}
+		return actorReplySeed{itemID: itemID, replier: newSess, envelope: envelope, root: root}
 
 	case "kept":
 		newHolder := sid("new")
@@ -645,12 +726,12 @@ func seedActorReplyBranch(c *actorRowCase, routeIdx int, rt actorReplyRoute, bra
 		register(newHolder)
 		actorReplySetLegionProjectAnswering(c.t, c.stack, actorReplyLegionProject)
 		issue := c.seedIssue()
-		itemID := sendIssueTarget(issue.Key, "role:"+role)
+		itemID, root := sendIssueTarget(issue.Key, "role:"+role)
 		// Wait until the unheld mention or message attempt has settled (failed on W, queued on
 		// B/H) before the holder claims the role, or the claim takes the send as a live holder.
 		envelope := awaitSettled(itemID)
 		setRole(newHolder, role, "")
-		return actorReplySeed{itemID: itemID, replier: newHolder, envelope: envelope}
+		return actorReplySeed{itemID: itemID, replier: newHolder, envelope: envelope, root: root}
 
 	case "definition":
 		writer := sid("writer")
@@ -1201,10 +1282,10 @@ func TestActorFamiliesCompareEachStepsEffects(t *testing.T) {
 // sends again the key of an earlier step, which each build answers from the row it stored for that
 // step, as the delivery-acceptance family's replay of the owner's accept: the step is found as a
 // repeat of the earlier step, and W-to-B B's refreshed write_recipients passes against the audience
-// B's earlier write appended, read from that write's capture. A step under a key of its own is no
-// repeat, and an earlier write whose capture gives no audience fails the comparison, named. The
-// control is the repeat compared as a step under a key of its own, which WB-1 holds to the events
-// the repeat's own window appended, none.
+// the earlier step's seeds predict, its event bound to the row its own window appended. A step under
+// a key of its own is no repeat, and an earlier write whose capture binds no event, or whose seeds
+// predict nothing, fails the comparison, named. The control is the repeat compared as a step under
+// a key of its own, whose window appended no event the prediction names.
 func TestActorFamiliesCompareARepeatedKeyAsBsOwnRow(t *testing.T) {
 	t.Parallel()
 	const event = 57
@@ -1218,6 +1299,9 @@ func TestActorFamiliesCompareARepeatedKeyAsBsOwnRow(t *testing.T) {
 	first := b
 	first.RequestEffects = wtobTestDelta(1, map[string][]r4TableRow{"events": {wtobTestEvent(event, "message.accepted", map[string]any{"message_id": "m-1"})}}, nil)
 	observed := map[string]actorReplyObs{"first": step(r.key, first), "replay": step(r.key, b), "repeat": step(r.key+"-repeat", b)}
+	predicted := observed["first"]
+	predicted.predicted = actorAcceptPrediction(actorAcceptRoutes[0], "first")
+	observed["first"] = predicted
 	repeated := actorRepeatedStep(observed, []string{"first"}, observed["replay"])
 	if repeated == nil || repeated.observed.RequestEffects != first.RequestEffects {
 		t.Fatalf("the replay sends the first step's key, so it must be found as a repeat of that step (found a step: %t)", repeated != nil)
@@ -1231,19 +1315,233 @@ func TestActorFamiliesCompareARepeatedKeyAsBsOwnRow(t *testing.T) {
 	replay := observed["replay"]
 	replay.repeats = repeated
 	if res := compare(replay); !res.Equal {
-		t.Fatalf("a repeat of a key B created, under the audience its earlier write appended, must pass: %v", res.Differences)
+		t.Fatalf("a repeat of a key B created, under the audience its earlier write's seeds predict, must pass: %v", res.Differences)
 	}
-	uncaptured := *repeated
-	uncaptured.observed.RequestEffects = nil
-	replay.repeats = &uncaptured
-	const unread = "compat list fixture: the audience B's write of the step whose key this step repeats stored: B's request effects were not observed"
-	if res := compare(replay); res.Equal || !slices.Contains(res.Differences, unread) {
-		t.Fatalf("an earlier write whose capture gives no audience must fail with %q: %v", unread, res.Differences)
+	const stored = "compat list fixture: the audience B's write of the step whose key this step repeats stored: "
+	for _, c := range []struct {
+		name, want string
+		edit       func(*actorReplyObs)
+	}{
+		{"an-earlier-write-with-no-capture", stored + "B's request effects were not observed", func(o *actorReplyObs) { o.observed.RequestEffects = nil }},
+		{"an-earlier-write-its-seeds-predict-nothing-for", stored + errWtobUnpredicted.Error(), func(o *actorReplyObs) { o.predicted = nil }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			earlier := *repeated
+			c.edit(&earlier)
+			replay := observed["replay"]
+			replay.repeats = &earlier
+			if res := compare(replay); res.Equal || !slices.Contains(res.Differences, c.want) {
+				t.Fatalf("the comparison must fail with %q: %v", c.want, res.Differences)
+			}
+		})
 	}
-	const want = "WB-1 positive contract at $.write_recipients: event_ids len=1 want=0"
-	if res := compare(observed["replay"]); res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.Contains(d, want) }) {
+	fresh := observed["replay"]
+	fresh.predicted = predicted.predicted
+	const want = "compat rule WB-1: WB-1 positive contract: B's window appended 0 events of message.accepted, where the case predicts 1"
+	if res := compare(fresh); res.Equal || !slices.Contains(res.Differences, want) {
 		t.Fatalf("control: the repeat compared as a step under a key of its own must fail WB-1 with %q: %v", want, res.Differences)
 	}
+}
+
+// actorTestStep is one side's observation (0 W, 1 B) of a control family's step, sent under the
+// shared agent token as the families send theirs: method on path, which pattern names, with body
+// and key, answered status with answer and headers, in a window that appended events.
+func actorTestStep(side int, method, pattern, path, body, key string, status int, answer string, headers map[string][]string, events ...r4TableRow) actorReplyObs {
+	a := wtobTestAnswer(side, status, answer, headers)
+	a.Method = method
+	a.Sent = &identifierSentRequest{Method: method, Pattern: pattern, Path: path, ContentType: "application/json", Body: []byte(body), IdempotencyKey: key, Credential: credSharedAgent}
+	a.RequestEffects = wtobTestDelta(side, map[string][]r4TableRow{"events": events}, nil)
+	req := identifierBuiltRequest{Method: method, Path: path, Body: body, IdempotencyKey: key, Credential: credSharedAgent, inventoryEffects: a.RequestEffects}
+	return actorReplyObs{req: req, win: a.Window, observed: a}
+}
+
+// actorTestRecipients is a write_recipients value: known, its items as JSON, and its event ids.
+func actorTestRecipients(known bool, items []string, ids []int64) string {
+	events := make([]string, len(ids))
+	for i, id := range ids {
+		events[i] = strconv.FormatInt(id, 10)
+	}
+	return fmt.Sprintf(`{"known":%t,"items":[%s],"event_ids":[%s]}`, known, strings.Join(items, ","), strings.Join(events, ","))
+}
+
+// actorTestInbox is the person-inbox item of login in state.
+func actorTestInbox(login, state string) string {
+	return `{"kind":"person","id":"` + login + `","state":"` + state + `"}`
+}
+
+// actorTestExtraEvent is an event of a kind no prediction of the control families names, which a
+// control appends in a write's window beside the write's own events, on both sides.
+func actorTestExtraEvent(id int64) r4TableRow { return wtobTestEvent(id, "issue.updated", nil) }
+
+// actorTestHoldsPrediction holds compare, a step's W-to-B comparison under rule, to B's recorded
+// value: known, naming the cookie's person in its Inbox where person holds, and the write's own
+// events, of which there are events. Each control fails by name in rule's positive contract: an
+// unknown audience; an event of a kind no prediction names, appended in the write's window and
+// named in B's answer; and B naming the person in another state, or not at all, where the recorded
+// value names the person, and naming the person where it does not.
+func actorTestHoldsPrediction(t *testing.T, rule string, person bool, events int, compare func(t *testing.T, known bool, persons []string, extra bool) identifierComparisonResult) {
+	t.Helper()
+	inbox := actorTestInbox(idRefPersonEmail, "inbox")
+	var recorded []string
+	if person {
+		recorded = []string{inbox}
+	}
+	if res := compare(t, true, recorded, false); !res.Equal {
+		t.Fatalf("the recorded step must pass: %v", res.Differences)
+	}
+	type control struct {
+		name, want string
+		known      bool
+		persons    []string
+		extra      bool
+	}
+	controls := []control{
+		{"an-unknown-audience", "known=false want=true", false, recorded, false},
+		{"an-event-of-a-kind-no-prediction-names", fmt.Sprintf("event_ids len=%d want=%d", events+1, events), true, recorded, true},
+	}
+	if person {
+		controls = append(controls,
+			control{"the-person-in-another-state", fmt.Sprintf("items[0]={person,%s,subscribed} want={person,%s,inbox}", idRefPersonEmail, idRefPersonEmail),
+				true, []string{actorTestInbox(idRefPersonEmail, "subscribed")}, false},
+			control{"the-person-missing", "items len=0 want=1", true, nil, false})
+	} else {
+		controls = append(controls, control{"a-person-no-seed-predicts", "items len=1 want=0", true, []string{inbox}, false})
+	}
+	at := "compat rule " + rule + " body unwrap failed: " + rule + " positive contract at $.write_recipients: "
+	for _, c := range controls {
+		t.Run(c.name, func(t *testing.T) {
+			res := compare(t, c.known, c.persons, c.extra)
+			if res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.Contains(d, at+c.want) }) {
+				t.Fatalf("the control must fail with %q: %v", at+c.want, res.Differences)
+			}
+		})
+	}
+}
+
+// TestActorReplyStepsTakeTheRecipientsTheirSeedsPredict holds each kind of reply step W-to-B to the
+// write_recipients its stack's seeds predict (actorReplyPrediction), through the comparison the
+// family makes of the step (actorCompareStep), with the answers and window events B e510ed74 gives
+// it: a first reply in an issue's thread, to a comment or a message, which names the root's author;
+// a first reply to a direct message by the session it targets, which names its author, and by that
+// session's successor, which names nobody; a definition's answer and a repeat under a key of its
+// own, which append no event; and the replay, under the audience its first reply's seeds predict.
+// Each seed is the one seedActorReplyBranch gives its branch. Each recorded step passes and each
+// control fails by name (actorTestHoldsPrediction), and so does a replay whose first reply's seeds
+// predict nothing. Every step of every branch that answers a write of its own carries a
+// prediction, and no other step does.
+func TestActorReplyStepsTakeTheRecipientsTheirSeedsPredict(t *testing.T) {
+	t.Parallel()
+	const item, reply, answered, extra = "0195d1a0-3242-7000-8000-0000000000a1", "0195d1a0-3242-7000-8000-0000000000d1", int64(7), int64(8)
+	route := func(name string) actorReplyRoute {
+		return actorReplyRoutes[slices.IndexFunc(actorReplyRoutes, func(rt actorReplyRoute) bool { return rt.name == name })]
+	}
+	// step is one side's observation of replier's reply on rt under key: W's answer, and B's with
+	// recipients, each in a window that appended events.
+	step := func(side int, rt actorReplyRoute, replier, key string, status int, recipients string, headers map[string][]string, events ...r4TableRow) actorReplyObs {
+		body := `{"attempt":1,"body":"Authorized reply branch answer.","actor":{"kind":"session","id":"` + replier + `"}}`
+		answer := `{"id":"` + reply + `"}` + "\n"
+		if recipients != "" {
+			answer = `{"id":"` + reply + `","write_recipients":` + recipients + `}` + "\n"
+		}
+		return actorTestStep(side, http.MethodPost, rt.path("{id}"), rt.path(item), body, key, status, answer, headers, events...)
+	}
+	for _, p := range []struct {
+		route, branch string
+		seed          actorReplySeed
+		first, repeat int
+		person        bool
+	}{
+		{"reply-comment-v1", "owner", actorReplySeed{replier: "ar1-rp3-owner-owner", root: actorReplyRootSent("session:ar1-rp3-owner-owner", false)}, http.StatusCreated, http.StatusOK, true},
+		{"reply-comment-v2", "successor", actorReplySeed{replier: "ar1-rp4-successor-new", root: actorReplyRootSent("session:ar1-rp4-successor-old", false)}, http.StatusCreated, http.StatusOK, true},
+		{"reply-message-v1", "role", actorReplySeed{replier: "ar1-rp1-role-new", root: actorReplyRootSent("role:ar1rprole-1", false)}, http.StatusCreated, http.StatusOK, true},
+		{"reply-message-v2", "kept", actorReplySeed{replier: "ar1-rp2-kept-new", root: actorReplyRootSent("role:"+actorReplyKeptRoleBase+"2-planner", false)}, http.StatusCreated, http.StatusOK, true},
+		{"reply-message-v1", "owner", actorReplySeed{replier: "ar1-rp1-owner-owner", root: actorReplyRootSent("session:ar1-rp1-owner-owner", true)}, http.StatusCreated, http.StatusOK, true},
+		{"reply-message-v2", "successor", actorReplySeed{replier: "ar1-rp2-successor-new", root: actorReplyRootSent("session:ar1-rp2-successor-old", true)}, http.StatusCreated, http.StatusOK, false},
+		{"reply-message-v1", "definition", actorReplySeed{replier: "ar1-rp1-definition-writer"}, http.StatusAccepted, http.StatusAccepted, false},
+	} {
+		rt := route(p.route)
+		kind := "message.answered"
+		if rt.comment {
+			kind = "comment.answered"
+		}
+		var own []r4TableRow
+		if p.branch != "definition" {
+			own = []r4TableRow{wtobTestEvent(answered, kind, map[string]any{"id": reply})}
+		}
+		for _, s := range []struct {
+			name   string
+			status int
+			own    []r4TableRow
+			person bool
+		}{{"first", p.first, own, p.person}, {"repeat", p.repeat, nil, false}} {
+			caseID := "reply-controls/" + p.route + "/" + p.branch + "/" + s.name
+			t.Run(p.route+"/"+p.branch+"/"+s.name, func(t *testing.T) {
+				key := "ar1-rp-" + p.route + "-" + p.branch + "-1-" + s.name
+				predicted := actorReplyPrediction(rt, p.branch, s.name, p.seed)
+				actorTestHoldsPrediction(t, "WB-1", s.person, len(s.own), func(t *testing.T, known bool, persons []string, more bool) identifierComparisonResult {
+					events := slices.Clone(s.own)
+					var ids []int64
+					if len(events) > 0 {
+						ids = []int64{answered}
+					}
+					if more {
+						events, ids = append(events, actorTestExtraEvent(extra)), append(ids, extra)
+					}
+					w := step(0, rt, p.seed.replier, key, s.status, "", wtobTestHeaders("Vary", wtobVaryLines), events...)
+					b := step(1, rt, p.seed.replier, key, s.status, actorTestRecipients(known, persons, ids), wtobTestHeaders("Vary", wtobVaryMerged), events...)
+					b.predicted = predicted
+					return actorCompareStep(compareWToB, caseID, w, b, b.req, newIdentifierIDBinder(), identifierEffectConfig{}, nil)
+				})
+			})
+		}
+	}
+
+	t.Run("reply-message-v2/successor/replay", func(t *testing.T) {
+		rt := route("reply-message-v2")
+		seed := actorReplySeed{replier: "ar1-rp2-successor-new", root: actorReplyRootSent("session:ar1-rp2-successor-old", true)}
+		const key = "ar1-rp-reply-message-v2-successor-1-first"
+		own := wtobTestEvent(answered, "message.answered", map[string]any{"id": reply})
+		first := func(events ...r4TableRow) actorReplyObs {
+			o := step(1, rt, seed.replier, key, http.StatusCreated, actorTestRecipients(true, nil, []int64{answered}), wtobTestHeaders("Vary", wtobVaryMerged), events...)
+			o.predicted = actorReplyPrediction(rt, "successor", "first", seed)
+			return o
+		}
+		replayed := func(vary []string) map[string][]string {
+			return wtobTestHeaders("Vary", vary, "Idempotency-Replayed", wtobReplayedLine)
+		}
+		compare := func(earlier actorReplyObs, known bool, persons []string, ids []int64) identifierComparisonResult {
+			w := step(0, rt, seed.replier, key, http.StatusCreated, "", replayed(wtobVaryLines))
+			b := step(1, rt, seed.replier, key, http.StatusCreated, actorTestRecipients(known, persons, ids), replayed(wtobVaryMerged))
+			b.predicted, b.repeats = actorReplyPrediction(rt, "successor", "replay", seed), &earlier
+			return actorCompareStep(compareWToB, "reply-controls/reply-message-v2/successor/replay", w, b, b.req, newIdentifierIDBinder(), identifierEffectConfig{}, nil)
+		}
+		actorTestHoldsPrediction(t, "WB-5", false, 1, func(t *testing.T, known bool, persons []string, more bool) identifierComparisonResult {
+			if more {
+				return compare(first(own, actorTestExtraEvent(extra)), known, persons, []int64{answered, extra})
+			}
+			return compare(first(own), known, persons, []int64{answered})
+		})
+		t.Run("a-first-reply-its-seeds-predict-nothing-for", func(t *testing.T) {
+			unpredicted := first(own)
+			unpredicted.predicted = nil
+			want := "compat list fixture: the audience B's write of the step whose key this step repeats stored: " + errWtobUnpredicted.Error()
+			if res := compare(unpredicted, true, nil, []int64{answered}); res.Equal || !slices.Contains(res.Differences, want) {
+				t.Fatalf("the replay must fail with %q: %v", want, res.Differences)
+			}
+		})
+	})
+
+	t.Run("every-write-step-carries-a-prediction", func(t *testing.T) {
+		for _, rt := range actorReplyRoutes {
+			for _, branch := range actorReplyBranches(rt) {
+				for _, s := range actorReplySteps {
+					if got, want := actorReplyPrediction(rt, branch, s, actorReplySeed{}) != nil, s == "first" || s == "repeat"; got != want {
+						t.Errorf("%s/%s/%s: predicts recipients %t, want %t", rt.name, branch, s, got, want)
+					}
+				}
+			}
+		}
+	})
 }
 
 // TestActorReplyBindsEachStacksSeededEnvelope holds a reply case's B-to-H comparison of its first
