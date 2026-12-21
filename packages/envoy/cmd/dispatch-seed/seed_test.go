@@ -103,7 +103,7 @@ const oldSchemaScale = 0.001
 const dropBeforeSearchTable = `
 	drop function search_items_bm25_config cascade;
 	drop function search_items_queue_by_id, issues_search_items_queue, messages_search_items_queue,
-	              document_search_items_queue, issue_spec_search_queue, document_search_state_queue cascade;
+	              document_search_items_queue, document_search_state_queue cascade;
 	drop table search_items_queue, search_items, search_items_fill`
 
 // TestSeedAtASmallScale seeds two fresh databases and holds the pair, and then one of them, to
