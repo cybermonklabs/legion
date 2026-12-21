@@ -141,7 +141,7 @@ fixture() {
   fi
   mkdir -p "$root/.github/scripts" "$root/.github/workflows" "$root/.github/docker" \
     "$root/.github/actions/pull-test-images" \
-    "$root/.github/pgvector-textsearch" "$root/.github/tar-build" \
+    "$root/.github/pgvector-textsearch" "$root/.github/tar-build" "$root/.github/ci-tools" \
     "$root/packages/envoy/docker" "$root/packages/envoy/infra/host/heldportwrapper" \
     "$root/packages/daemon/docker" \
     "$root/packages/envoy/internal/testnats" "$root/packages/envoy/internal/testpg" \
@@ -221,6 +221,10 @@ YAML
   cat > "$root/.github/tar-build/tar-build.Dockerfile" <<YAML
 FROM $REGISTRY@$NATS
 RUN echo the tar builder packages
+YAML
+  cat > "$root/.github/ci-tools/ci-tools.Dockerfile" <<YAML
+FROM $REGISTRY@$NATS
+RUN echo the CI tools
 YAML
   cat > "$root/packages/envoy/docker/Dockerfile" <<YAML
 FROM $REGISTRY@$GOLANG AS build
@@ -1235,6 +1239,16 @@ run_check tree "$root"
 check "a FROM named by a tag alone fails" "$(is "$status" 1)"
 check "names the file and the line" \
   "$(contains "$out" "merge-window.Dockerfile:3: this FROM is $REGISTRY:nats-2.10-0a1b2c3d, which names tag")"
+
+echo "case: the CI tools image's Dockerfile is in CI's reach"
+# .github/workflows/ci-tools-image.yaml builds it on main and no row names the image it pushes,
+# but its FROM is held to a row like every other image a CI job fetches.
+root=$(fixture ci-tools-from-unknown)
+sed -i "s|FROM $REGISTRY@$NATS|FROM $REGISTRY@$UNKNOWN|" "$root/.github/ci-tools/ci-tools.Dockerfile"
+run_check tree "$root"
+check "a FROM on a digest no row holds fails" "$(is "$status" 1)"
+check "names the file and the line" \
+  "$(contains "$out" ".github/ci-tools/ci-tools.Dockerfile:1: this FROM names a digest no row of .github/ci-images.yaml holds")"
 
 echo "case: rule 7 — a FROM on a golang row at another version than ARG GO_VERSION"
 # A bump's first commit lands the next Go's row beside the pinned one, and rule 3 admits it. Its
