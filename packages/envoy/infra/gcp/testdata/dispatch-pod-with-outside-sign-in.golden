@@ -99,6 +99,10 @@
             "value": "0.0.0.0"
           },
           {
+            "name": "DISPATCH_NATIVE_REMOVAL_STEP",
+            "value": "off"
+          },
+          {
             "name": "NATS_URLS",
             "value": "nats://example-hub.example-tailnet.ts.net:4222"
           },

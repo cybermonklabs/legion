@@ -977,7 +977,13 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if s.issueCreateScope {
 		appEnv = append(appEnv, valueEnv("DISPATCH_ISSUE_CREATE_SCOPE", "on"))
 	}
-	appEnv = append(appEnv, valueEnv("DISPATCH_LISTEN_HOST", "0.0.0.0"),
+	// DISPATCH_NATIVE_REMOVAL_STEP renders in every mode, on or off but never absent, since a
+	// Dispatch build that reads it refuses to start without it.
+	nativeRemovalStep := "off"
+	if s.nativeRemovalStep {
+		nativeRemovalStep = "on"
+	}
+	appEnv = append(appEnv, valueEnv("DISPATCH_LISTEN_HOST", "0.0.0.0"), valueEnv("DISPATCH_NATIVE_REMOVAL_STEP", nativeRemovalStep),
 		corev1.EnvVarArgs{Name: pulumi.String("NATS_URLS"), Value: natsURL}, valueEnv("ENVOY_ALLOW_REMOTE_NATS", "1"), nats.env)
 	// The proxy renders only in the SOCKS5 mode. The replica count follows it, only when set.
 	// The stream's byte limit renders in the listener's environment alone (dispatchListenerEnv).

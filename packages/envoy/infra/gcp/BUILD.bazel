@@ -122,6 +122,7 @@ go_test(
         "dispatch_merge_bot_sizes_test.go",
         "dispatch_merge_group_cancel_test.go",
         "dispatch_merge_window_test.go",
+        "dispatch_native_removal_step_test.go",
         "dispatch_network_test.go",
         "dispatch_outside_test.go",
         "dispatch_parent_status_rule_test.go",
