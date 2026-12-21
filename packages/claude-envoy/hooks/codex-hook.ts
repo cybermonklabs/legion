@@ -174,7 +174,7 @@ async function sessionStart(raw: unknown): Promise<void> {
               pid,
               started,
               codexStandbyLogFile(servers),
-              pluginData,
+              { kind: "hook", stateDirectory: pluginData },
             )
             child.once("error", (error) => {
               process.stderr.write(

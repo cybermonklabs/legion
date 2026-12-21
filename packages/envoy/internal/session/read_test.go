@@ -12,8 +12,10 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // gate holds one hook of a read until the test opens it. reached closes once the hook is held;
@@ -112,33 +114,48 @@ func (c *holdingCache) holdCompletion(t *testing.T, afterSweep func()) *gate {
 }
 
 // holdingRegistry opens a registry on the test's own session bucket whose watcher feeds it
-// through a holdingCache, and waits for that watcher's first read to complete.
-func holdingRegistry(t *testing.T, client *bus.Client, options ...SessionRegistryOption) (*SessionRegistry, *holdingCache) {
+// through a holdingCache and reads watcherNow, as its stale bound's clock, and waits for that
+// watcher's first read to complete.
+func holdingRegistry(t *testing.T, client *bus.Client, watcherNow func() time.Time, options ...SessionRegistryOption) (*SessionRegistry, *holdingCache) {
 	t.Helper()
 	r, err := OpenSessionRegistry(t.Context(), client.Conn, append([]SessionRegistryOption{WithSessionReplicas(1), WithSessionTTL(time.Minute)}, options...)...)
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
 	}
-	waitFor(t, 5*time.Second, r.watcher.Following)
+	t.Cleanup(r.StopWatch)
+	testwait.Until(t, "the opened registry's first read to complete", func() (bool, bool) {
+		following := r.watcher.Following()
+		return following, following
+	})
 	// The bucket is empty, so once the first read has completed nothing more reaches the cache
 	// through the watcher replaced here.
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	r.watcher.End(ctx)
+	r.watcher.End(testwait.Context(t))
 	held := &holdingCache{Cache: sessionCache{r}}
-	r.watcher = kvwatch.New("session registry", r.watcher.KV(), held)
-	t.Cleanup(r.StopWatch)
+	r.watcher = kvwatch.New("session registry", r.watcher.KV(), held, kvwatch.WithNow(watcherNow))
 	r.watcher.Start()
-	waitFor(t, 5*time.Second, r.watcher.Following)
+	testwait.Until(t, "the first read through the holding cache to complete", func() (bool, bool) {
+		following := r.watcher.Following()
+		return following, following
+	})
 	return r, held
 }
 
-// listed is the ids of the sessions List answers.
-func listed(t *testing.T, r *SessionRegistry) []string {
+// listed is the ids of the sessions List answers under the options include.
+func listed(t *testing.T, r *SessionRegistry, include ...ListOption) []string {
 	t.Helper()
-	entries, err := r.List()
+	entries, err := r.List(include...)
 	if err != nil {
 		t.Fatalf("List: %v", err)
+	}
+	return idsOf(entries)
+}
+
+// listedByIDs is the ids of the named sessions ListByIDs answers under the options include.
+func listedByIDs(t *testing.T, r *SessionRegistry, ids []string, include ...ListOption) []string {
+	t.Helper()
+	entries, err := r.ListByIDs(ids, include...)
+	if err != nil {
+		t.Fatalf("ListByIDs(%v): %v", ids, err)
 	}
 	return idsOf(entries)
 }
@@ -186,7 +203,7 @@ func putRaw(t *testing.T, kv natsgo.KeyValue, sessionID string, entry SessionEnt
 func TestAHeartbeatNewerThanTheReadsValueWinsAndIsKept(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
-	r, held := holdingRegistry(t, client)
+	r, held := holdingRegistry(t, client, time.Now)
 	putRaw(t, r.watcher.KV().Legacy(), "ses_beat", SessionEntry{Port: 1, MachineID: "m1", Title: "scanned", UpdatedAt: time.Now().UnixMilli()})
 	// The current watcher has applied it, so the held apply below is the new read's.
 	waitFor(t, 5*time.Second, func() bool {
@@ -223,7 +240,7 @@ func TestAHeartbeatNewerThanTheReadsValueWinsAndIsKept(t *testing.T) {
 func TestASessionRegisteredDuringTheReadIsKeptThroughTheSweep(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
-	r, held := holdingRegistry(t, client)
+	r, held := holdingRegistry(t, client, time.Now)
 	if err := r.Put("ses_before", SessionEntry{Port: 1, MachineID: "m1"}); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
@@ -252,7 +269,7 @@ func TestASessionRegisteredDuringTheReadIsKeptThroughTheSweep(t *testing.T) {
 func TestASessionDeletedDuringTheReadStaysGone(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
-	r, held := holdingRegistry(t, client)
+	r, held := holdingRegistry(t, client, time.Now)
 	for _, sessionID := range []string{"ses_gone", "ses_kept"} {
 		if err := r.Put(sessionID, SessionEntry{Port: 1, MachineID: "m1"}); err != nil {
 			t.Fatalf("Put %s: %v", sessionID, err)
@@ -511,13 +528,13 @@ func TestARefreshTheFenceDropsAnswersTheBucketsEntry(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
 	}
+	t.Cleanup(r.StopWatch)
 	waitFor(t, 5*time.Second, r.watcher.Following)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	r.watcher.End(ctx)
 	// No probe, so nothing finds the recreate below while the test runs.
 	r.watcher = kvwatch.New("session registry", r.watcher.KV(), sessionCache{r}, kvwatch.WithStreamProbeInterval(0))
-	t.Cleanup(r.StopWatch)
 	r.watcher.Start()
 	waitFor(t, 5*time.Second, r.watcher.Following)
 
@@ -573,18 +590,31 @@ func (c *clock) advance(d time.Duration) {
 	c.offset += d
 }
 
-// A row's state is its own registration's age, while a read of the bucket is under way and after
-// it: the copy cannot see the heartbeats that renewed a session while it reads, and a session
-// that heartbeated nowhere since is unresponsive either way — left out of the default listing,
-// listed with its state when the unresponsive rows are asked for, and absent to the one-session
-// read that judges a row by its deadline. The sweep that completes the read keeps the row, since
-// the bucket still holds its key, and leaves every one of those answers as it found them: only
-// the row's own deadline, the bucket's backstop, takes the row away (expireDue).
-func TestARowPastItsLiveWindowReadsUnresponsiveThroughAReadAndItsSweep(t *testing.T) {
-	t.Parallel()
+// heldRead is a registry whose read of the bucket holdAReadPastTheLiveWindow holds, with the
+// clocks it moves and the record ses_old registered.
+type heldRead struct {
+	r                       *SessionRegistry
+	completion              *gate
+	registryNow, watcherNow *clocktest.Fake
+	heartbeat               SessionEntry
+	rows                    [2]string
+}
+
+// holdAReadPastTheLiveWindow opens a registry with a 1 m live window and a 1 m TTL, holds its next
+// read of the bucket once that read has delivered every record, and moves the registry's clock
+// past the live window and both rows' bucket deadlines, with the watcher's clock still at the
+// read's start, inside the stale bound: the copy is still servable, so GET /v1/sessions answers
+// from it. ses_old registers once, before the read; ses_stalled registered 90 s before the read and
+// already reads unresponsive when it begins. The registry and watcher clocks start together and
+// stay held until the test moves them, so setup time ages neither the registry's row view nor the
+// watcher's stale episode.
+func holdAReadPastTheLiveWindow(t *testing.T) heldRead {
+	t.Helper()
 	client := setupNATS(t)
-	now := &clock{}
-	r, held := holdingRegistry(t, client, WithSessionClock(now.Now), WithSessionLiveWindow(time.Minute))
+	start := time.Now()
+	h := heldRead{registryNow: clocktest.New(start), watcherNow: clocktest.New(start), rows: [...]string{"ses_old", "ses_stalled"}}
+	r, holding := holdingRegistry(t, client, h.watcherNow.Now, WithSessionClock(h.registryNow.Now), WithSessionLiveWindow(time.Minute))
+	h.r = r
 	if err := r.Put("ses_old", SessionEntry{Port: 1, MachineID: "m1"}); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
@@ -592,41 +622,319 @@ func TestARowPastItsLiveWindowReadsUnresponsiveThroughAReadAndItsSweep(t *testin
 	if err != nil {
 		t.Fatalf("Get: %v", err)
 	}
+	h.heartbeat = heartbeat
+	putRaw(t, r.watcher.KV().Legacy(), "ses_stalled", SessionEntry{Port: 2, MachineID: "m1", UpdatedAt: start.Add(-90 * time.Second).UnixMilli()})
+	testwait.Until(t, "ses_stalled to read unresponsive", func() (State, bool) {
+		_, state := r.Lookup("ses_stalled")
+		return state, state == Unresponsive
+	})
 
+	h.completion = holding.holdCompletion(t, nil)
+	if err := r.Rewatch(context.Background(), client.Conn); err != nil {
+		t.Fatalf("Rewatch: %v", err)
+	}
+	testwait.Receive(t, "the read to deliver every record", h.completion.reached)
+	// The stalled-row observation confirmed the original watch delivered both records, and the
+	// held read has delivered both too. Capture their KV deadlines together, then recover Created
+	// from each deadline minus the TTL so setup time cannot leave either deadline ahead.
+	var deadlines [len(h.rows)]time.Time
+	r.mu.RLock()
+	ttl := r.ttl
+	for i, id := range h.rows {
+		if cs, ok := r.cache.Get(id); ok {
+			deadlines[i] = cs.expiresAt
+		}
+	}
+	r.mu.RUnlock()
+	if ttl != time.Minute || deadlines[0].IsZero() || deadlines[1].IsZero() {
+		t.Fatalf("the held read left deadlines %v at a TTL of %s, want one for each of %v at 1m", deadlines, ttl, h.rows)
+	}
+	var created time.Time
+	for _, deadline := range deadlines {
+		if at := deadline.Add(-ttl); at.After(created) {
+			created = at
+		}
+	}
+	h.registryNow.Set(created)
+	h.registryNow.Advance(2 * time.Minute)
+	for i, deadline := range deadlines {
+		if !deadline.After(start) || !deadline.Before(h.registryNow.Now()) {
+			t.Fatalf("%s's deadline = %v, want it after the held episode's start %v and before the registry's clock %v", h.rows[i], deadline, start, h.registryNow.Now())
+		}
+	}
+	if err := r.Servable(); err != nil {
+		t.Fatalf("the copy is not servable during the read (%v): GET /v1/sessions would answer 503, not this List", err)
+	}
+	return h
+}
+
+// While a read of the bucket is under way, a listing and the live count with AtStaleEpisodeStart
+// drop no row for age: a row that read live when the
+// read began is still listed and counted live, with or without the ids filter, inside the stale
+// bound, since the copy cannot see the heartbeats that renewed its session meanwhile. A row that
+// already read unresponsive then still reads unresponsive: the read moves no row's state either
+// way. Once the watcher's clock passes the stale bound, half the 1 m TTL, with the read still
+// held, the copy is refused and the listing judges its rows at the registry's clock again: none
+// reads live. Once the read completes, every row is judged by its own registration's age again,
+// and the sweep removes what has lapsed.
+func TestAKeptRowReadsLiveThroughAReadAndByItsAgeAfterIt(t *testing.T) {
+	t.Parallel()
+	h := holdAReadPastTheLiveWindow(t)
+	r, rows, atStart := h.r, h.rows[:], AtStaleEpisodeStart()
+	if got := listed(t, r, atStart); !slices.Equal(got, []string{"ses_old"}) {
+		t.Fatalf("listed during the read = %v, want ses_old, which read live when the read began", got)
+	}
+	if got := listedByIDs(t, r, rows, atStart); !slices.Equal(got, []string{"ses_old"}) {
+		t.Fatalf("listed by ids during the read = %v, want ses_old, which read live when the read began", got)
+	}
+	all, err := r.List(IncludeUnresponsive(), atStart)
+	states := map[string]State{}
+	for _, entry := range all {
+		states[entry.SessionID] = entry.State
+	}
+	if err != nil || len(all) != 2 || states["ses_old"] != Live || states["ses_stalled"] != Unresponsive {
+		t.Fatalf("listed with the unresponsive rows during the read = %+v, %v; want ses_old live and ses_stalled unresponsive", all, err)
+	}
+	if byID, err := r.ListByIDs(rows, IncludeUnresponsive(), atStart); err != nil || !reflect.DeepEqual(byID, all) {
+		t.Fatalf("listed by ids with the unresponsive rows during the read = %+v, %v; want the rows List answers, %+v", byID, err, all)
+	}
+	if got := r.LiveCount(atStart); got != 1 {
+		t.Fatalf("LiveCount during the read = %d, want 1", got)
+	}
+
+	// Past the stale bound on the watcher's clock alone, the copy is refused, and the listing,
+	// which never refuses, judges the rows at the registry's clock again: neither reads live.
+	h.watcherNow.Advance(31 * time.Second)
+	if err := r.Servable(); !errors.Is(err, kvwatch.ErrRefilling) {
+		t.Fatalf("Servable 31s into the held read = %v, want %v: the stale bound is half the 1m TTL", err, kvwatch.ErrRefilling)
+	}
+	if got := listed(t, r, atStart); len(got) != 0 {
+		t.Fatalf("listed past the stale bound during the read = %v, want no live session: the rows are judged at the registry's clock again", got)
+	}
+	if got := listedByIDs(t, r, rows, atStart); len(got) != 0 {
+		t.Fatalf("listed by ids past the stale bound during the read = %v, want no live session", got)
+	}
+
+	h.completion.open()
+	testwait.Receive(t, "the read's sweep", h.completion.done)
+	testwait.Until(t, "the copy to follow its bucket again", func() (bool, bool) {
+		following := r.watcher.Following()
+		return following, following
+	})
+	// The expiry timer may already have removed the lapsed row once the copy followed again, so
+	// each answer here holds whether the row is still there, unresponsive, or already removed.
+	if got := listed(t, r, atStart); len(got) != 0 {
+		t.Fatalf("listed after the read = %v, want no live session: ses_old registered more than its 1m window before the registry's clock", got)
+	}
+	if got := listedByIDs(t, r, rows, atStart); len(got) != 0 {
+		t.Fatalf("listed by ids after the read = %v, want no live session", got)
+	}
+	if _, state := r.Lookup("ses_old"); state == Live {
+		t.Fatalf("Lookup(ses_old) after the read = %s, want it judged by its age again", state)
+	}
+	if _, err := r.Get("ses_old"); !errors.Is(err, natsgo.ErrKeyNotFound) {
+		t.Fatalf("Get(ses_old) after the read = %v, want not found past its deadline", err)
+	}
+	if got := r.LiveCount(atStart); got != 0 {
+		t.Fatalf("LiveCount after the read = %d, want 0", got)
+	}
+	r.PruneLapsed()
+	if all, err := r.List(IncludeUnresponsive(), atStart); err != nil || len(all) != 0 {
+		t.Fatalf("listed with the unresponsive rows after the sweep = %+v, %v; want none: the row lapsed", all, err)
+	}
+	if _, state := r.Lookup("ses_old"); state != Gone {
+		t.Fatalf("Lookup(ses_old) after the sweep = %s, want %s", state, Gone)
+	}
+	if got := r.LastSeen("ses_old"); got != h.heartbeat.UpdatedAt {
+		t.Fatalf("LastSeen(ses_old) after the sweep = %d, want its last heartbeat %d", got, h.heartbeat.UpdatedAt)
+	}
+}
+
+// During a stale episode only a listing or live count that asks for it (AtStaleEpisodeStart)
+// judges a row at the episode's start. The one-session reads (Lookup, Get, LastSeen), a listing and
+// the live count without the option judge each row at the current time, as they do while the copy
+// follows its bucket, so every decision that reads them acts on the session's state now: here
+// ses_old, which read live when the held read began and has not registered since, reads
+// unresponsive and past its deadline to them, while the listing with the option still lists it.
+func TestOneSessionReadsAndAPlainListingJudgeAtTheCurrentTimeDuringAStaleEpisode(t *testing.T) {
+	t.Parallel()
+	h := holdAReadPastTheLiveWindow(t)
+	r, rows := h.r, h.rows[:]
+	if got := listed(t, r, AtStaleEpisodeStart()); !slices.Equal(got, []string{"ses_old"}) {
+		t.Fatalf("listed with AtStaleEpisodeStart during the read = %v, want ses_old, which read live when the read began", got)
+	}
+	if got := listedByIDs(t, r, rows, AtStaleEpisodeStart()); !slices.Equal(got, []string{"ses_old"}) {
+		t.Fatalf("listed by ids with AtStaleEpisodeStart during the read = %v, want ses_old, which read live when the read began", got)
+	}
+	// Each check below reports with t.Errorf and one shared phrase, so a run that judges every
+	// read at the episode's start reports all six.
+	if _, state := r.Lookup("ses_old"); state != Unresponsive {
+		t.Errorf("Lookup(ses_old) during the read = %s, want %s: judged at the stale episode's start, not at the current time", state, Unresponsive)
+	}
+	if _, err := r.Get("ses_old"); !errors.Is(err, natsgo.ErrKeyNotFound) {
+		t.Errorf("Get(ses_old) during the read = %v, want %v past its deadline: judged at the stale episode's start, not at the current time", err, natsgo.ErrKeyNotFound)
+	}
+	if got := r.LastSeen("ses_old"); got != h.heartbeat.UpdatedAt {
+		t.Errorf("LastSeen(ses_old) during the read = %d, want its last heartbeat %d past its deadline: judged at the stale episode's start, not at the current time", got, h.heartbeat.UpdatedAt)
+	}
+	if got := listed(t, r); len(got) != 0 {
+		t.Errorf("listed without AtStaleEpisodeStart during the read = %v, want no live session: judged at the stale episode's start, not at the current time", got)
+	}
+	if got := listedByIDs(t, r, rows); len(got) != 0 {
+		t.Errorf("listed by ids without AtStaleEpisodeStart during the read = %v, want no live session: judged at the stale episode's start, not at the current time", got)
+	}
+	if got := r.LiveCount(); got != 0 {
+		t.Errorf("LiveCount without AtStaleEpisodeStart during the read = %d, want 0: judged at the stale episode's start, not at the current time", got)
+	}
+}
+
+// A disconnect stops the copy following its bucket before any read begins, and a listing with
+// AtStaleEpisodeStart drops no row for age from then either: a row live at the disconnect is still
+// listed live while the copy cannot see the bucket, inside the stale bound, and is judged by its
+// age again once the read after the reconnect completes. A one-session read judges it at the
+// current time throughout.
+func TestAKeptRowReadsLiveWhileTheCopyIsDisconnected(t *testing.T) {
+	t.Parallel()
+	client := setupNATS(t)
+	start := time.Now()
+	registryNow, watcherNow := clocktest.New(start), clocktest.New(start)
+	r, _ := holdingRegistry(t, client, watcherNow.Now, WithSessionClock(registryNow.Now), WithSessionLiveWindow(time.Minute), WithSessionTTL(time.Hour))
+	if err := r.Put("ses_held", SessionEntry{Port: 1, MachineID: "m1"}); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	r.Disconnected()
+	registryNow.Advance(2 * time.Minute)
+	if r.watcher.Following() || r.Servable() != nil {
+		t.Fatalf("after the disconnect: following %v, servable %v; want not following and servable", r.watcher.Following(), r.Servable())
+	}
+	atStart := AtStaleEpisodeStart()
+	if got := listed(t, r, atStart); !slices.Equal(got, []string{"ses_held"}) {
+		t.Fatalf("listed while disconnected = %v, want ses_held, live at the disconnect", got)
+	}
+	if got := listedByIDs(t, r, []string{"ses_held"}, atStart); !slices.Equal(got, []string{"ses_held"}) {
+		t.Fatalf("listed by ids while disconnected = %v, want ses_held, live at the disconnect", got)
+	}
+	if _, state := r.Lookup("ses_held"); state != Unresponsive {
+		t.Fatalf("Lookup(ses_held) while disconnected = %s, want %s: a one-session read judges at the current time", state, Unresponsive)
+	}
+
+	if err := r.Rewatch(context.Background(), client.Conn); err != nil {
+		t.Fatalf("Rewatch: %v", err)
+	}
+	testwait.Until(t, "the read after the reconnect to complete", func() (bool, bool) {
+		following := r.watcher.Following()
+		return following, following
+	})
+	if got := listed(t, r, atStart); len(got) != 0 {
+		t.Fatalf("listed after the read = %v, want none: ses_held registered 2m ago on a 1m window", got)
+	}
+	if got := listedByIDs(t, r, []string{"ses_held"}, atStart); len(got) != 0 {
+		t.Fatalf("listed by ids after the read = %v, want none: ses_held registered 2m ago on a 1m window", got)
+	}
+	if _, state := r.Lookup("ses_held"); state != Unresponsive {
+		t.Fatalf("Lookup(ses_held) after the read = %s, want %s", state, Unresponsive)
+	}
+}
+
+// A disconnect that lands while a read is completing - after the watcher has decided to hand the
+// read to the cache, before the cache's sweep returns - takes from that read the right to restore
+// following, so the copy goes on not following its bucket. Its stale episode runs on from the
+// read's start, and a listing and the live count with AtStaleEpisodeStart still drop no row for
+// age: a row live when the read began is still listed and counted live, inside the stale bound. A
+// one-session read judges it at the current time.
+func TestAKeptRowReadsLiveAfterADisconnectDuringTheReadsCompletion(t *testing.T) {
+	t.Parallel()
+	client := setupNATS(t)
+	start := time.Now()
+	registryNow, watcherNow := clocktest.New(start), clocktest.New(start)
+	r, held := holdingRegistry(t, client, watcherNow.Now, WithSessionClock(registryNow.Now), WithSessionLiveWindow(time.Minute), WithSessionTTL(time.Hour))
+	if err := r.Put("ses_old", SessionEntry{Port: 1, MachineID: "m1"}); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
 	completion := held.holdCompletion(t, nil)
 	if err := r.Rewatch(context.Background(), client.Conn); err != nil {
 		t.Fatalf("Rewatch: %v", err)
 	}
-	waitClosed(t, completion.reached, "the read to deliver every record")
-	now.advance(2 * time.Minute)
-	unresponsive := func(when string) {
-		t.Helper()
-		if got := listed(t, r); len(got) != 0 {
-			t.Fatalf("listed %s = %v, want no live session", when, got)
-		}
-		withUnresponsive, err := r.List(IncludeUnresponsive())
-		if err != nil {
-			t.Fatalf("List with the unresponsive rows %s: %v", when, err)
-		}
-		if len(withUnresponsive) != 1 || withUnresponsive[0].SessionID != "ses_old" || withUnresponsive[0].State != Unresponsive {
-			t.Fatalf("listed with the unresponsive rows %s = %+v, want ses_old unresponsive", when, withUnresponsive)
-		}
-		if entry, state := r.Lookup("ses_old"); state != Unresponsive || entry.UpdatedAt != heartbeat.UpdatedAt {
-			t.Fatalf("Lookup(ses_old) %s = %+v, %s; want its record and %s", when, entry, state, Unresponsive)
-		}
-		if _, err := r.Get("ses_old"); !errors.Is(err, natsgo.ErrKeyNotFound) {
-			t.Fatalf("Get(ses_old) %s = %v, want not found", when, err)
-		}
-		if got := r.LastSeen("ses_old"); got != heartbeat.UpdatedAt {
-			t.Fatalf("LastSeen(ses_old) %s = %d, want its last heartbeat %d", when, got, heartbeat.UpdatedAt)
-		}
-	}
-	unresponsive("during the read")
-
+	testwait.Receive(t, "the read to deliver every record", completion.reached)
+	r.Disconnected()
 	completion.open()
-	waitClosed(t, completion.done, "the read's sweep")
-	waitFor(t, 5*time.Second, r.watcher.Following)
-	unresponsive("after the read")
+	testwait.Receive(t, "the read's sweep", completion.done)
+	registryNow.Advance(2 * time.Minute)
+	if r.watcher.Following() || r.Servable() != nil {
+		t.Fatalf("after a disconnect during the completion: following %v, servable %v; want not following and servable", r.watcher.Following(), r.Servable())
+	}
+	atStart := AtStaleEpisodeStart()
+	if got := listed(t, r, atStart); !slices.Equal(got, []string{"ses_old"}) {
+		t.Fatalf("listed = %v, want ses_old, live when the read began", got)
+	}
+	if got := listedByIDs(t, r, []string{"ses_old"}, atStart); !slices.Equal(got, []string{"ses_old"}) {
+		t.Fatalf("listed by ids = %v, want ses_old, live when the read began", got)
+	}
+	if _, state := r.Lookup("ses_old"); state != Unresponsive {
+		t.Fatalf("Lookup(ses_old) = %s, want %s: a one-session read judges at the current time", state, Unresponsive)
+	}
+	if got := r.LiveCount(atStart); got != 1 {
+		t.Fatalf("LiveCount = %d, want 1", got)
+	}
+}
+
+// Past the stale bound the copy is refused (Servable), and a listing and the live count with
+// AtStaleEpisodeStart judge its rows at the time of the reading again, not at the moment it stopped
+// following: a session that has not registered for 3 hours, past the 1-hour gone horizon, is
+// neither listed nor counted, however long no read completes. Neither refuses, so this is what a
+// reader that does not ask Servable first reports. The watcher reads the registry's clock here, so
+// the bound is passed on it.
+func TestAKeptRowIsJudgedByItsAgePastTheStaleBound(t *testing.T) {
+	t.Parallel()
+	client := setupNATS(t)
+	start := time.Now()
+	now := clocktest.New(start)
+	r := registryWatchingOn(t, client, now.Now, WithSessionClock(now.Now), WithSessionLiveWindow(time.Minute), WithSessionTTL(10*time.Hour))
+	if err := r.Put("ses_gone", SessionEntry{Port: 1, MachineID: "m1"}); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	r.Disconnected()
+	now.Advance(3 * time.Hour)
+	if r.Servable() == nil {
+		t.Fatal("the copy is servable 3 hours after the disconnect with no read since, want it refused past the stale bound")
+	}
+	if _, state := r.Lookup("ses_gone"); state != Gone {
+		t.Fatalf("Lookup(ses_gone) past the stale bound = %s, want %s: its registration is 3 hours old", state, Gone)
+	}
+	atStart := AtStaleEpisodeStart()
+	if got := r.LiveCount(atStart); got != 0 {
+		t.Fatalf("LiveCount past the stale bound = %d, want 0", got)
+	}
+	if all, err := r.List(IncludeUnresponsive(), atStart); err != nil || len(all) != 0 {
+		t.Fatalf("listed with the unresponsive rows past the stale bound = %+v, %v; want none", all, err)
+	}
+	if byID, err := r.ListByIDs([]string{"ses_gone"}, IncludeUnresponsive(), atStart); err != nil || len(byID) != 0 {
+		t.Fatalf("listed by ids with the unresponsive rows past the stale bound = %+v, %v; want none", byID, err)
+	}
+}
+
+// registryWatchingOn opens a registry on the test's own session bucket whose watcher reads
+// watcherNow, as its stale bound's clock, with no stream probe, and waits for that watcher's
+// first read to complete.
+func registryWatchingOn(t *testing.T, client *bus.Client, watcherNow func() time.Time, options ...SessionRegistryOption) *SessionRegistry {
+	t.Helper()
+	r, err := OpenSessionRegistry(t.Context(), client.Conn, append([]SessionRegistryOption{WithSessionReplicas(1)}, options...)...)
+	if err != nil {
+		t.Fatalf("open session registry: %v", err)
+	}
+	t.Cleanup(r.StopWatch)
+	testwait.Until(t, "the registry's first read to complete", func() (bool, bool) {
+		following := r.watcher.Following()
+		return following, following
+	})
+	r.watcher.End(testwait.Context(t))
+	r.watcher = kvwatch.New("session registry", r.watcher.KV(), sessionCache{r}, kvwatch.WithNow(watcherNow), kvwatch.WithStreamProbeInterval(0))
+	r.watcher.Start()
+	testwait.Until(t, "the first read on the watcher's clock to complete", func() (bool, bool) {
+		following := r.watcher.Following()
+		return following, following
+	})
+	return r
 }
 
 // A session bucket recreated with another TTL expires its rows by its own: the read of the new
