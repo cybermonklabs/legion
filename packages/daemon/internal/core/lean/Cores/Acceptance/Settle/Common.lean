@@ -120,32 +120,46 @@ theorem patched_passes {bad out : Stepping} (hb : AttestationsRepeated bad out) 
     SettlePassesFor (settleWith (patchedSettle bad out)) :=
   settleWith_passes _ (patchedSettle_repeated hb)
 
-/-- At `bad` (an input with no effects yet and no task waiting for a verifying, which the release therefore leaves as
-it is), the `settle` with the settle of the attestations `p`, which gives `out` at `bad`, runs the copy's later passes
-on `out`. -/
+/-- At `bad`, with no effects yet and unchanged by the release of verifying waits, `settleWith` runs the later
+passes on `out` when `p bad = out`. -/
 theorem settleWith_at (p : Stepping → Stepping) (bad out : Stepping) (hp : p bad = out)
-    (hb : bad = { s := bad.s, effects := [], «at» := bad.«at» }) (hv : ∀ t ∈ bad.s.tasks, t.wait ≠ WaitVerifying) :
+    (hb : bad = { s := bad.s, effects := [], «at» := bad.«at» }) (hr : releaseVerifying bad = bad) :
     settleWith p bad.s bad.«at» =
       ((returnLacking (joinCarried (releaseHeldRetro (endOverRuns out none)))).s,
        (returnLacking (joinCarried (releaseHeldRetro (endOverRuns out none)))).effects) := by
   unfold settleWith
-  rw [← hb, releaseVerifying_of_none bad hv, hp]
+  rw [← hb, hr, hp]
 
 /-- At `bad`, the planted `settle` with the planted pass runs the copy's later passes on `out`. -/
 theorem settleWith_patched_at (bad out : Stepping) (hb : bad = { s := bad.s, effects := [], «at» := bad.«at» })
-    (hv : ∀ t ∈ bad.s.tasks, t.wait ≠ WaitVerifying) :
+    (hr : releaseVerifying bad = bad) :
     settleWith (patched bad out) bad.s bad.«at» =
       ((returnLacking (joinCarried (releaseHeldRetro (endOverRuns out none)))).s,
        (returnLacking (joinCarried (releaseHeldRetro (endOverRuns out none)))).effects) :=
-  settleWith_at _ bad out (patched_bad bad out) hb hv
+  settleWith_at _ bad out (patched_bad bad out) hb hr
 
 /-- At `bad`, the planted `settle` with the planted settle of the attestations runs the copy's later passes on `out`. -/
 theorem settleWith_patchedSettle_at (bad out : Stepping)
-    (hb : bad = { s := bad.s, effects := [], «at» := bad.«at» }) (hv : ∀ t ∈ bad.s.tasks, t.wait ≠ WaitVerifying) :
+    (hb : bad = { s := bad.s, effects := [], «at» := bad.«at» }) (hr : releaseVerifying bad = bad) :
     settleWith (patchedSettle bad out) bad.s bad.«at» =
       ((returnLacking (joinCarried (releaseHeldRetro (endOverRuns out none)))).s,
        (returnLacking (joinCarried (releaseHeldRetro (endOverRuns out none)))).effects) :=
-  settleWith_at _ bad out (patchedSettle_bad bad out) hb hv
+  settleWith_at _ bad out (patchedSettle_bad bad out) hb hr
+
+/-- Control: the planted settle can run with a verifier and an existing verifying wait. -/
+example (out : Stepping) :
+    let bad : Stepping :=
+      { s := { (default : State) with tasks := [
+          { (default : Task) with id := "v", state := TaskVerifying },
+          { (default : Task) with id := "w", state := TaskPassed, wait := WaitVerifying }] },
+        effects := [], «at» := 0 }
+    let later := returnLacking (joinCarried (releaseHeldRetro (endOverRuns out none)))
+    (bad.s.tasks.getD 1 default).wait = WaitVerifying ∧
+      settleWith (patchedSettle bad out) bad.s bad.«at» = (later.s, later.effects) := by
+  intro bad later
+  have hv : aTaskVerifies bad.s.tasks = true := by simp [bad, aTaskVerifies]
+  have hr : releaseVerifying bad = bad := by rw [releaseVerifying_eq, if_pos hv]
+  exact ⟨rfl, settleWith_patchedSettle_at bad out rfl hr⟩
 
 instance (T : Task) (m : List Effect) : Decidable (AsksJoin T m) := by
   unfold AsksJoin

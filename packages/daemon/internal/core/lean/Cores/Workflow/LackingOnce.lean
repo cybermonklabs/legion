@@ -519,7 +519,7 @@ def LowerLe (a b : List Task) : Prop :=
     b.getD i default = Waited (a.getD i default)
 
 theorem LowerLe.map {α : Type} {a b : List Task} (h : LowerLe a b) (f : Task → α)
-    (hf : ∀ X Y, Lowered X Y → f Y = f X) (hw : ∀ X, f (Waited X) = f X) : b.map f = a.map f := by
+    (hf : ∀ X Y, Lowered X Y → f Y = f X) : b.map f = a.map f := by
   apply List.ext_getElem (by simp [h.1])
   intro i h1 h2
   have hb : i < b.length := by simpa using h1
@@ -532,10 +532,18 @@ theorem LowerLe.map {α : Type} {a b : List Task} (h : LowerLe a b) (f : Task �
   rcases hi with hi | hi | hi
   · rw [hi]
   · exact hf _ _ hi
-  · rw [hi]; exact hw _
+  · rw [hi]
+    let X := a[i]
+    let Y : Task := { X with state := TaskRunning }
+    have hs : stepsPassed Y = false := by
+      change (TaskRunning == TaskPassed || TaskRunning == TaskVerifying || TaskRunning == TaskDone) = false
+      decide
+    have hX : Lowered X Y := ⟨rfl, rfl, rfl, rfl, hs⟩
+    have hW : Lowered (Waited X) Y := ⟨rfl, rfl, rfl, rfl, hs⟩
+    exact (hf (Waited X) Y hW).symm.trans (hf X Y hX)
 
 theorem LowerLe.ids {a b : List Task} (h : LowerLe a b) : b.map (·.id) = a.map (·.id) :=
-  h.map _ (fun _ _ hl => hl.1) fun _ => rfl
+  h.map _ (fun _ _ hl => hl.1)
 
 theorem LowerLe.taskOf {a b : List Task} (h : LowerLe a b) (id : String) :
     (Workflow.taskOf b id).2 = (Workflow.taskOf a id).2 ∧
@@ -593,7 +601,7 @@ theorem visitInputs_low {a b : List Task} (h : LowerLe a b) :
 theorem implementationInputs_low {a b : List Task} (h : LowerLe a b) (t : Task) :
     implementationInputs b t = implementationInputs a t := by
   have hneeds : b.map (fun u => u.needs.length) = a.map (fun u => u.needs.length) :=
-    h.map _ (fun _ _ hl => by rw [hl.2.1]) fun _ => rfl
+    h.map _ (fun _ _ hl => by rw [hl.2.1])
   have hfuel : needsFuel b t = needsFuel a t := by unfold needsFuel; rw [hneeds]
   unfold implementationInputs
   simp only [hfuel, visitInputs_low h]
@@ -665,7 +673,7 @@ theorem visitReads_low {a b : List Task} (h : LowerLe a b) (to : String) :
 
 theorem reads_low {a b : List Task} (h : LowerLe a b) (fr to : String) : reads b fr to = reads a fr to := by
   have hneeds : b.map (fun u => u.needs.length) = a.map (fun u => u.needs.length) :=
-    h.map _ (fun _ _ hl => by rw [hl.2.1]) fun _ => rfl
+    h.map _ (fun _ _ hl => by rw [hl.2.1])
   unfold reads
   rw [hneeds, visitReads_low h]
 

@@ -699,7 +699,7 @@ theorem forIn_congr_map {α β : Type} (g : Task → α) {a b : List Task} (h : 
 
 theorem RejoinI.needs {a b : List Task} (h : RejoinI a b) :
     b.map (fun u => (u.id, u.needs)) = a.map (fun u => (u.id, u.needs)) :=
-  h.le.map _ (fun _ => rfl) fun _ => rfl
+  h.le.map _ (fun _ => rfl)
 
 theorem needingPass_rej {a b : List Task} (h : RejoinI a b) (needing : List String) :
     needingPass b needing = needingPass a needing := by

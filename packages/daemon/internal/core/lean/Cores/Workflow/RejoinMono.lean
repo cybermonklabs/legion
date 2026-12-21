@@ -56,7 +56,7 @@ theorem RejoinLe.refl (a : List Task) : RejoinLe a a := ⟨rfl, fun _ => Or.inl 
 
 /-- A field a rejoin and a hold keep reads the same of both lists. -/
 theorem RejoinLe.map {α : Type} {a b : List Task} (h : RejoinLe a b) (f : Task → α)
-    (hf : ∀ t, f (Rejoined t) = f t) (hw : ∀ t, f (Waited t) = f t) : b.map f = a.map f := by
+    (hf : ∀ t, f (Rejoined t) = f t) : b.map f = a.map f := by
   apply List.ext_getElem (by simp [h.1])
   intro i h1 h2
   have hb : i < b.length := by simpa using h1
@@ -68,10 +68,14 @@ theorem RejoinLe.map {α : Type} {a b : List Task} (h : RejoinLe a b) (f : Task 
   rw [e1, e2] at hi
   rcases hi with hi | hi | hi <;> rw [hi]
   · exact hf _
-  · exact hw _
+  · let t := a[i]
+    calc
+      f (Waited t) = f (Rejoined (Waited t)) := (hf (Waited t)).symm
+      _ = f (Rejoined t) := rfl
+      _ = f t := hf t
 
 theorem RejoinLe.ids {a b : List Task} (h : RejoinLe a b) : b.map (·.id) = a.map (·.id) :=
-  h.map (·.id) (fun _ => rfl) fun _ => rfl
+  h.map (·.id) (fun _ => rfl)
 
 theorem RejoinLe.taskOf {a b : List Task} (h : RejoinLe a b) (id : String) :
     (Workflow.taskOf b id).2 = (Workflow.taskOf a id).2 ∧
@@ -208,7 +212,7 @@ theorem visitInputs_rej {a b : List Task} (h : RejoinLe a b) :
 theorem implementationInputs_rej {a b : List Task} (h : RejoinLe a b) (t : Task) :
     implementationInputs b t = implementationInputs a t := by
   have hneeds : b.map (fun u => u.needs.length) = a.map (fun u => u.needs.length) :=
-    h.map _ (fun _ => rfl) fun _ => rfl
+    h.map _ (fun _ => rfl)
   have hfuel : needsFuel b t = needsFuel a t := by unfold needsFuel; rw [hneeds]
   unfold implementationInputs
   simp only [hfuel, visitInputs_rej h]
@@ -434,7 +438,7 @@ theorem visitReads_rej {a b : List Task} (h : RejoinLe a b) (to : String) :
 
 theorem reads_rej {a b : List Task} (h : RejoinLe a b) (fr to : String) : reads b fr to = reads a fr to := by
   have hneeds : b.map (fun u => u.needs.length) = a.map (fun u => u.needs.length) :=
-    h.map _ (fun _ => rfl) fun _ => rfl
+    h.map _ (fun _ => rfl)
   unfold reads
   rw [hneeds, visitReads_rej h]
 

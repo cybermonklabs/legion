@@ -42,7 +42,7 @@ theorem keepOut_settle_differs :
     ((settleWith (patched rejoinOwedCase keepOut) rejoinOwedCase.s rejoinOwedCase.«at»).1.owed.filter
       (·.task == "a")).length = 1 ∧
     ((settle rejoinOwedCase.s rejoinOwedCase.«at»).1.owed.filter (·.task == "a")).length = 0 := by
-  rw [settleWith_patched_at _ _ rfl (by decide +kernel)]
+  rw [settleWith_patched_at rejoinOwedCase keepOut rfl (releaseVerifying_of_none _ (by decide +kernel))]
   decide +kernel
 
 /-- Along any chain of the pass's steps from `rejoinOwedCase`, `i` is left and `a` rejoins, so the pass ends with no
