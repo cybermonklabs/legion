@@ -8,8 +8,9 @@ package api
 // refuseIssueCreateWithoutScope is the check. With enforcement on, a credential that holds
 // person always passes. A credential that holds issue-create passes only when it names no project
 // (callerProject is empty) or names the project the create names: the broker grants issue-create
-// to a project controller's own token for its one project, so that token creates there and in no
-// other project, though access.CredentialCovers lets it write in another public project. Every
+// to the pod BROKER_EXCHANGE_ISSUE_CREATE_PODS names, such as a project's controller pod, for its
+// one project, so that token creates there and in no other project, though
+// access.CredentialCovers lets it write in another public project. Every
 // other credential is refused 403 ISSUE_CREATE_SCOPE_REQUIRED, whose challenge names
 // issue-create: one that holds neither scope, and one that holds issue-create and names another
 // project.
