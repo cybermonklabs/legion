@@ -118,7 +118,7 @@ func TestAReaperPassDeletesARecordPastTheHorizonAndKeepsOneRegisteredSince(t *te
 	// 10 s defaults.
 	client := setupNATS(t, bus.WithRequestWait(untilGiveUp(t)))
 	clock := &heldClock{now: time.Now()}
-	r := reapingRegistry(t, client, clock.Now, WithSessionRequestWait(untilGiveUp(t)))
+	r := reapingRegistry(t, client, clock.Now)
 	for _, id := range []string{"ses_gone", "ses_back"} {
 		if err := r.Put(id, SessionEntry{Port: 1, MachineID: "m1"}); err != nil {
 			t.Fatalf("register %s: %v", id, err)
