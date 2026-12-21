@@ -78,6 +78,7 @@
       "Cores.Workflow.Round",
       "Cores.Workflow.Witnesses.Round",
       "Cores.Workflow.Witnesses.TechnicalRead",
+      "Cores.Workflow.Witnesses.TechnicalDispatch",
       "Cores.Workflow.Witnesses.LinkedOldHead",
       "Cores.Workflow.Faults.RoundEarlierRun",
       "Cores.Workflow.Witnesses.UntimedReview",
@@ -225,6 +226,11 @@
       "name": "Workflow.Witnesses.TechnicalRead.cause_empty_reconciliation_plant",
       "module": "Cores.Workflow.Witnesses.TechnicalRead",
       "test": "TestLean_TechnicalReadWorkflow"
+    },
+    {
+      "name": "Workflow.Witnesses.TechnicalDispatch.checks_do_not_run_the_implementing_gate",
+      "module": "Cores.Workflow.Witnesses.TechnicalDispatch",
+      "test": "TestLean_TechnicalDispatch"
     },
     {
       "name": "Workflow.step_good",

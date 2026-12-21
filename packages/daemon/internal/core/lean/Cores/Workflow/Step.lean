@@ -1514,17 +1514,9 @@ private theorem finish_technical_reconciliation_keeps_pullRequest (st : Stepping
   unfold finishTechnicalReadReconciliation
   split <;> rfl
 
-/-- Reconciling deferred reads changes their rows and effects but not the implementing pull request. -/
-theorem reconcile_technical_reads_keeps_pullRequest (st : Stepping) (before : State) (e : Event) :
-    (reconcileTechnicalReads st before e).s.pullRequest = st.s.pullRequest := by
-  unfold reconcileTechnicalReads
-  dsimp only
-  rw [foldl_keeps_pullRequest (reconcileTechnicalReadOrphan before)
-    (fun st ref => by
-      unfold reconcileTechnicalReadOrphan
-      split <;> rfl)]
-  apply foldl_keeps_pullRequest
-  intro st old
+private theorem reconcile_technical_read_row_keeps_pullRequest (issue : String) (observed : Bool)
+    (pr : PullRequest) (st : Stepping) (old : Row) :
+    (reconcileTechnicalReadRow issue observed pr st old).s.pullRequest = st.s.pullRequest := by
   unfold reconcileTechnicalReadRow
   dsimp only
   split
@@ -1534,6 +1526,17 @@ theorem reconcile_technical_reads_keeps_pullRequest (st : Stepping) (before : St
       · rfl
       · exact finish_technical_reconciliation_keeps_pullRequest _ _
     · exact finish_technical_reconciliation_keeps_pullRequest _ _
+
+/-- Reconciling deferred reads changes their rows and effects but not the implementing pull request. -/
+theorem reconcile_technical_reads_keeps_pullRequest (st : Stepping) (before : State) (e : Event) :
+    (reconcileTechnicalReads st before e).s.pullRequest = st.s.pullRequest := by
+  unfold reconcileTechnicalReads
+  dsimp only
+  rw [foldl_keeps_pullRequest (reconcileTechnicalReadOrphan before)
+    (fun st ref => by
+      unfold reconcileTechnicalReadOrphan
+      split <;> rfl)]
+  exact foldl_keeps_pullRequest _ (reconcile_technical_read_row_keeps_pullRequest _ _ _) _ _
 
 /-- An effect withdraws exactly the kind, subject and episode of a selected technical wait. -/
 def TechnicalReadMootOf (f : Effect) (ref : WorkPoint) : Prop :=
@@ -2219,8 +2222,7 @@ def settleStart (s : State) (at_ : Core.Time) (starting : StartPlace) : State ×
   let st := endOverRuns { s, effects := [], «at» := at_ } (some starting)
   (st.s, st.effects)
 
-private def tellExpiredTechnicalRead (st : Stepping) (t : Task) (row : Row) : Stepping :=
-  let r := reviewRound st.s t row st.«at»
+private def tellExpiredTechnicalRound (st : Stepping) (t : Task) (row : Row) (r : Round) : Stepping :=
   if r.outcome != .roundStuck then st else
   let marked := if r.cause == .stuckMergeState then markStuckMergeState st row r
                 else markStuckRound st row r false
@@ -2230,6 +2232,9 @@ private def tellExpiredTechnicalRead (st : Stepping) (t : Task) (row : Row) : St
     phase := Reviewing, summary := "the wait for a merge-state answer expired",
     why := r.reason, topic := stuckReviewerTopic st.s t row.place }
   (emit marked.1 { (default : Effect) with kind := EffectNotice, notice }).2
+
+private def tellExpiredTechnicalRead (st : Stepping) (t : Task) (row : Row) : Stepping :=
+  tellExpiredTechnicalRound st t row (reviewRound st.s t row st.«at»)
 
 def technicalReadPoint (s : State) («at» : Core.Time) (ref : WorkPoint) : State × List Effect :=
   let start : Stepping := { s, effects := [], «at» }
@@ -2252,19 +2257,22 @@ def technicalReadPoint (s : State) («at» : Core.Time) (ref : WorkPoint) : Stat
       let st := if tells then tellExpiredTechnicalRead st t row else st
       (st.s, st.effects)
 
-private theorem tellExpiredTechnicalRead_keeps_pullRequest (st : Stepping) (t : Task) (row : Row) :
-    (tellExpiredTechnicalRead st t row).s.pullRequest = st.s.pullRequest := by
-  let r := reviewRound st.s t row st.«at»
+private theorem tellExpiredTechnicalRound_keeps_pullRequest (st : Stepping) (t : Task) (row : Row) (r : Round) :
+    (tellExpiredTechnicalRound st t row r).s.pullRequest = st.s.pullRequest := by
   have kept : (if r.cause == .stuckMergeState then markStuckMergeState st row r
                 else markStuckRound st row r false).1.s.pullRequest = st.s.pullRequest := by
     split
     · exact congrArg (fun x : Stepping => x.s.pullRequest) (markStuckMergeState_frame st row r)
     · exact congrArg (fun x : Stepping => x.s.pullRequest) (markStuckRound_frame st row r false)
-  unfold tellExpiredTechnicalRead
-  try dsimp only
+  unfold tellExpiredTechnicalRound
+  dsimp only
   split
   · rfl
   · split <;> exact kept
+
+private theorem tellExpiredTechnicalRead_keeps_pullRequest (st : Stepping) (t : Task) (row : Row) :
+    (tellExpiredTechnicalRead st t row).s.pullRequest = st.s.pullRequest :=
+  tellExpiredTechnicalRound_keeps_pullRequest st t row _
 
 /-- Expiring the technical read preserves the implementing pull request, including its approval. -/
 theorem technical_read_point_keeps_pullRequest (s : State) («at» : Core.Time) (ref : WorkPoint) :
@@ -2273,10 +2281,10 @@ theorem technical_read_point_keeps_pullRequest (s : State) («at» : Core.Time) 
   dsimp only
   split
   · split <;> rfl
-  · dsimp only
+  · try dsimp only
     split
     · rfl
-    · dsimp only
+    · try dsimp only
       split
       · exact tellExpiredTechnicalRead_keeps_pullRequest _ _ _
       · rfl
