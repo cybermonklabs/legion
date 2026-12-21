@@ -42,6 +42,17 @@ func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest)
 		return a.decisionCall(ctx, request, woken)
 	case agentwire.KindRoute:
 		answer, refusal = a.routeCall(ctx, request, caller)
+	case agentwire.KindReadType:
+		var err error
+		answer, err = a.s.goingReadType(ctx, caller.actor, request.Arguments)
+		if err != nil {
+			var invalid GoingArgumentError
+			if errors.As(err, &invalid) {
+				refusal = goingAgentRefusal(agentwire.CodeBadRequest, "%s", invalid.Error())
+			} else {
+				refusal = goingAgentFailed(agentwire.CallCall, err)
+			}
+		}
 	case agentwire.KindBlock:
 		answer, refusal = a.blockCall(ctx, request, caller)
 	default:

@@ -5,6 +5,7 @@ depends_on: [dispatch-issues, dispatch-documents, dispatch-search, dispatch-grap
 paths:
   - packages/envoy/going
   - packages/envoy/internal/dispatch/goingrun
+  - packages/envoy/internal/dispatch/goingtools
   - packages/envoy/internal/dispatch/toolspec
   - packages/envoy/dispatchwire/going
   - packages/envoy/dispatchwire/events/going.go

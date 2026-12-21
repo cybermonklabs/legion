@@ -161,7 +161,9 @@ linters:
             - pkg: github.com/sjawhar/envoy/going/chips$
             - pkg: github.com/sjawhar/envoy/going/goingtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/goingrun$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/goingtools$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/toolspec$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/goingplan$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench/cmd$
@@ -210,6 +212,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/goingplan$
             - pkg: github.com/sjawhar/envoy/loadtest$
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
             - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
@@ -230,6 +233,7 @@ linters:
             - '**/packages/envoy/cmd/dispatch-freeze-test/**.go'
             - '!$test'
           deny:
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/goingplan$
             - pkg: github.com/sjawhar/envoy/loadtest$
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
             - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
@@ -300,7 +304,9 @@ linters:
             - pkg: github.com/sjawhar/envoy/going/chips$
             - pkg: github.com/sjawhar/envoy/going/goingtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/goingrun$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/goingtools$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/toolspec$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/goingplan$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench/cmd$
@@ -386,7 +392,9 @@ linters:
             - pkg: github.com/sjawhar/envoy/going/chips$
             - pkg: github.com/sjawhar/envoy/going/goingtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/goingrun$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/goingtools$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/toolspec$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/goingplan$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench/cmd$
@@ -482,7 +490,9 @@ linters:
             - pkg: github.com/sjawhar/envoy/going/chips$
             - pkg: github.com/sjawhar/envoy/going/goingtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/goingrun$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/goingtools$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/toolspec$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/goingplan$
             - pkg: github.com/sjawhar/envoy/dispatchwire/live$
             - pkg: github.com/sjawhar/envoy/loadtest$
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
@@ -544,7 +554,9 @@ linters:
             - pkg: github.com/sjawhar/envoy/going/chips$
             - pkg: github.com/sjawhar/envoy/going/goingtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/goingrun$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/goingtools$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/toolspec$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/goingplan$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench/cmd$
@@ -635,7 +647,9 @@ linters:
             - pkg: github.com/sjawhar/envoy/going/chips$
             - pkg: github.com/sjawhar/envoy/going/goingtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/goingrun$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/goingtools$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/toolspec$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/goingplan$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench/cmd$
@@ -733,7 +747,9 @@ linters:
             - pkg: github.com/sjawhar/envoy/going/chips$
             - pkg: github.com/sjawhar/envoy/going/goingtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/goingrun$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/goingtools$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/toolspec$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/goingplan$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest$
@@ -787,9 +803,76 @@ linters:
           files:
             - '**/packages/envoy/going/**.go'
             - '**/packages/envoy/internal/dispatch/goingrun/**.go'
+            - '**/packages/envoy/internal/dispatch/goingtools/**.go'
             - '**/packages/envoy/internal/dispatch/toolspec/**.go'
             - '**/packages/envoy/dispatchwire/going/**.go'
             - '**/packages/envoy/dispatchwire/events/going.go'
+            - '!$test'
+          deny:
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/sessionanswers$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/agentstream$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/agentstream/agentstreamtest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/api$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/reviewer$
+            - pkg: github.com/sjawhar/envoy/cmd/dispatch$
+            - pkg: github.com/sjawhar/envoy/cmd/dispatch/nextrelease$
+            - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
+            - pkg: github.com/sjawhar/envoy/cmd/merge-bot-check$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/issuerecords$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
+            - pkg: github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/architecture$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/cireconcile$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/evals/independent$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/evals/independent/cmd$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/specresults$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/deliveryaudit$
+            - pkg: github.com/sjawhar/envoy/cmd/merge-window$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/citebody$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/distinct$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/linearhistory$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/measures$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/mergewindow$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts/conflictstest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/runner$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/prclose$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/goingplan$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/legion$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench/cmd$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legiontest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/metrics$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/statetoken$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/legionfacts$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/legionfacts/independent$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/legionfacts/independent/cmd$
+            - pkg: github.com/sjawhar/envoy/steprecord$
+            - pkg: github.com/sjawhar/envoy/dispatchwire/live$
+            - pkg: github.com/sjawhar/envoy/loadtest$
+            - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
+            - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
+            - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
+            - pkg: github.com/sjawhar/envoy/loadtest/natsmem$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/modeltest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/displaymodel$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/specsource$
+        dispatch-module-order-going-plan:
+          list-mode: lax
+          files:
+            - '**/packages/envoy/internal/dispatch/goingplan/**.go'
             - '!$test'
           deny:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/sessionanswers$
@@ -928,7 +1011,9 @@ linters:
             - pkg: github.com/sjawhar/envoy/going/chips$
             - pkg: github.com/sjawhar/envoy/going/goingtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/goingrun$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/goingtools$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/toolspec$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/goingplan$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/identity$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cipher$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/auth$
@@ -1038,7 +1123,9 @@ linters:
             - pkg: github.com/sjawhar/envoy/going/chips$
             - pkg: github.com/sjawhar/envoy/going/goingtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/goingrun$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/goingtools$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/toolspec$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/goingplan$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest$
@@ -1150,7 +1237,9 @@ linters:
             - pkg: github.com/sjawhar/envoy/going/chips$
             - pkg: github.com/sjawhar/envoy/going/goingtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/goingrun$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/goingtools$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/toolspec$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/goingplan$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench/cmd$
@@ -1248,7 +1337,9 @@ linters:
             - pkg: github.com/sjawhar/envoy/going/chips$
             - pkg: github.com/sjawhar/envoy/going/goingtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/goingrun$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/goingtools$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/toolspec$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/goingplan$
             - pkg: github.com/sjawhar/envoy/dispatchwire/live$
             - pkg: github.com/sjawhar/envoy/loadtest$
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
@@ -1371,7 +1462,9 @@ linters:
             - pkg: github.com/sjawhar/envoy/going/chips$
             - pkg: github.com/sjawhar/envoy/going/goingtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/goingrun$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/goingtools$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/toolspec$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/goingplan$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest$
@@ -1576,7 +1669,9 @@ linters:
             - github.com/sjawhar/envoy/going/chips$
             - github.com/sjawhar/envoy/going/goingtest$
             - github.com/sjawhar/envoy/internal/dispatch/goingrun$
+            - github.com/sjawhar/envoy/internal/dispatch/goingtools$
             - github.com/sjawhar/envoy/internal/dispatch/toolspec$
+            - github.com/sjawhar/envoy/internal/dispatch/goingplan$
             - github.com/sjawhar/envoy/internal/dispatch/graphstore$
             - github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest$
             - github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest$
@@ -1764,7 +1859,9 @@ linters:
             - pkg: github.com/sjawhar/envoy/going/chips$
             - pkg: github.com/sjawhar/envoy/going/goingtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/goingrun$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/goingtools$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/toolspec$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/goingplan$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest$
@@ -1931,7 +2028,9 @@ linters:
             - pkg: github.com/sjawhar/envoy/going/chips$
             - pkg: github.com/sjawhar/envoy/going/goingtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/goingrun$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/goingtools$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/toolspec$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/goingplan$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench/cmd$
@@ -2042,7 +2141,9 @@ linters:
             - pkg: github.com/sjawhar/envoy/going/chips$
             - pkg: github.com/sjawhar/envoy/going/goingtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/goingrun$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/goingtools$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/toolspec$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/goingplan$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest$
@@ -2247,7 +2348,9 @@ linters:
             - pkg: github.com/sjawhar/envoy/going/chips$
             - pkg: github.com/sjawhar/envoy/going/goingtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/goingrun$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/goingtools$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/toolspec$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/goingplan$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest$
@@ -2351,7 +2454,9 @@ linters:
             - pkg: github.com/sjawhar/envoy/going/chips$
             - pkg: github.com/sjawhar/envoy/going/goingtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/goingrun$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/goingtools$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/toolspec$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/goingplan$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench/cmd$
@@ -2451,7 +2556,9 @@ linters:
             - pkg: github.com/sjawhar/envoy/going/chips$
             - pkg: github.com/sjawhar/envoy/going/goingtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/goingrun$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/goingtools$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/toolspec$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/goingplan$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest$
@@ -2558,7 +2665,9 @@ linters:
             - pkg: github.com/sjawhar/envoy/going/chips$
             - pkg: github.com/sjawhar/envoy/going/goingtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/goingrun$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/goingtools$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/toolspec$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/goingplan$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench/cmd$
@@ -2688,9 +2797,11 @@ linters:
             - '**/packages/envoy/dispatchwire/events/github.go'
             - '**/packages/envoy/going/**.go'
             - '**/packages/envoy/internal/dispatch/goingrun/**.go'
+            - '**/packages/envoy/internal/dispatch/goingtools/**.go'
             - '**/packages/envoy/internal/dispatch/toolspec/**.go'
             - '**/packages/envoy/dispatchwire/going/**.go'
             - '**/packages/envoy/dispatchwire/events/going.go'
+            - '**/packages/envoy/internal/dispatch/goingplan/**.go'
             - '**/packages/envoy/internal/dispatch/graphstore/**.go'
             - '**/packages/envoy/internal/dispatch/graphcensus/**.go'
             - '**/packages/envoy/internal/dispatch/prioritystore/**.go'
@@ -2876,9 +2987,11 @@ linters:
             - '**/packages/envoy/dispatchwire/events/github.go'
             - '**/packages/envoy/going/**.go'
             - '**/packages/envoy/internal/dispatch/goingrun/**.go'
+            - '**/packages/envoy/internal/dispatch/goingtools/**.go'
             - '**/packages/envoy/internal/dispatch/toolspec/**.go'
             - '**/packages/envoy/dispatchwire/going/**.go'
             - '**/packages/envoy/dispatchwire/events/going.go'
+            - '**/packages/envoy/internal/dispatch/goingplan/**.go'
             - '**/packages/envoy/internal/dispatch/graphstore/**.go'
             - '**/packages/envoy/internal/dispatch/graphcensus/**.go'
             - '**/packages/envoy/internal/dispatch/prioritystore/**.go'
