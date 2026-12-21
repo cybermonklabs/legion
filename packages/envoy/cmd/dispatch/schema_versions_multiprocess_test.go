@@ -142,8 +142,14 @@ func schemaBeforeTaskMetadata(t *testing.T, database *store.Store) {
 		t.Fatal(err)
 	}
 	for _, writer := range []string{taskMetadataWriter, taskIssueWriter, checkBranchesWriter, sizeCreatableWriter, checkCITargetWriter} {
-		if _, err := tx.Exec(ctx, `delete from graph_tuples where who = $1::jsonb`, writer); err != nil {
+		deleted, err := tx.Exec(ctx, `delete from graph_tuples where who = $1::jsonb`, writer)
+		if err != nil {
 			t.Fatal(err)
+		}
+		// A rewind that finds none of the check CI target migration's tuples undoes nothing of it,
+		// so the store it leaves is no store of an earlier schema.
+		if writer == checkCITargetWriter && deleted.RowsAffected() == 0 {
+			t.Fatalf("the rewind found no tuple of the check CI target migration (%s)", writer)
 		}
 		if _, err := tx.Exec(ctx, `delete from graph_nodes where made_by = $1::jsonb`, writer); err != nil {
 			t.Fatal(err)

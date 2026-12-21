@@ -14,6 +14,10 @@
 # packages/dispatch's test:web preloads, which register the DOM the Verification tab renders into,
 # and packages/proof-editor's timeout. A cmd line reads RED for any failure, a file that does not
 # load at the base among them.
+# The stale-schema row is a cmd line because its file builds only with the tag multiprocess, which a
+# go line cannot pass. It reads DISPATCH_TEST_DATABASE_URL as the go lines do, and its rewind fails
+# at the base with "the rewind found no tuple of the check CI target migration", since the base has
+# no such migration.
 # The two browser rows this change adds or changes are cmd lines at the end, run as
 # packages/dispatch's e2e script runs them (bun run e2e), with one row's title as the grep: "target
 # checks show their current head and provenance" (packages/dispatch/e2e/verification.e2e.ts, with
@@ -119,6 +123,7 @@ go packages/envoy/internal/dispatch/api ^TestTheMergeBotGateReadsATargetCheckFro
 go packages/envoy/internal/dispatch/api ^TestTargetCheckStatesFollowStoredReports$ packages/envoy/internal/dispatch/api/check_states_targets_test.go packages/envoy/internal/dispatch/api/results_ci_target_test.go
 go packages/envoy/internal/dispatch/api ^TestATargetResultIDNamesTheRepositoryLowerCased$ packages/envoy/internal/dispatch/api/check_states_targets_test.go packages/envoy/internal/dispatch/api/results_ci_target_test.go
 go packages/envoy/cmd/dispatch ^TestAProcessCreatesAStagedElementOnlyWhenTold$ packages/envoy/cmd/dispatch/settings_test.go
+cmd packages/envoy/cmd/dispatch stale-schema-rewind-undoes-the-ci-target-migration packages/envoy/cmd/dispatch/schema_versions_multiprocess_test.go -- go test -tags multiprocess -count=1 -v -run ^TestTwoProcessesNeverAdmitAStaleSchemaWrite$ .
 bun packages/contracts target.configuration.words.trim.Go.space.and.retain.the.byte-order.mark packages/contracts/src/go-blank.test.ts
 bun packages/envoy-client a.target.s.derived.result.names.the.Bazel.target.and.its.evidence.in.place.of.a.CI.run packages/envoy-client/src/__tests__/results-ci-heads.test.ts
 bun packages/envoy-client a.target.the.pull.request.s.run.did.not.select.is.not.due.at.that.head,.never.a.pass.or.no.result packages/envoy-client/src/__tests__/results-ci-heads.test.ts
