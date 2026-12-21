@@ -69,8 +69,11 @@ body: |-
   the bus refused unsent logs the same warning as a lost read. A bucket
   keeper's probe no longer holds the bucket's probe slot while it waits for a reconnect, so a
   second probe of that bucket is not held behind it. A retired session consumer is deleted only
-  after a read reports no pull request waiting on it; a read that fails keeps it, counted
-  `kept`. A request whose connection was reconnecting when it was about to send sends nothing
+  after a read reports no pull request waiting on it; one a read reports a pull request waiting on
+  is kept, counted `kept`, and one whose read fails stays for a later cleanup, not counted `kept`.
+  A hand-over in the fresh naming mode pauses and resets only a consumer whose metadata names its
+  session, so a selection record that names another session's consumer gets nothing sent to it.
+  A request whose connection was reconnecting when it was about to send sends nothing
   and waits for the connection, then sends under a fresh watch. A registration whose store
   request, consumer call or consumer create NATS refused while reconnecting makes it once more
   after the reconnect, with the session's lock let go, or plans the pass again, rather than

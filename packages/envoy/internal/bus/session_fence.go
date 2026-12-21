@@ -146,8 +146,9 @@ func (s *SessionConsumers) Fence(ctx context.Context, sessionID string, listed *
 
 // fenceTarget is the consumer a fence call of sessionID reads, and its first read of it: listed
 // where it names that consumer, else a read of its own. In the fresh mode the consumer is the
-// session's current as its record names it, resolved with no consumer read (Names.Resolve). A
-// session with no consumer is ErrSessionConsumerNotFound.
+// session's current as its record names it, resolved with no consumer read (Names.Resolve), and a
+// current that is not the session's own is refused (fenceOwns). A session with no consumer is
+// ErrSessionConsumerNotFound.
 func (s *SessionConsumers) fenceTarget(ctx context.Context, sessionID string, listed *jetstream.ConsumerInfo) (string, *jetstream.ConsumerInfo, error) {
 	var name string
 	if s.fresh != nil {
@@ -169,10 +170,30 @@ func (s *SessionConsumers) fenceTarget(ctx context.Context, sessionID string, li
 		}
 	}
 	if listed != nil && listed.Name == name {
-		return name, listed, nil
+		return name, listed, s.fenceOwns(sessionID, listed)
 	}
 	info, err := s.info(ctx, name)
+	if err == nil {
+		err = s.fenceOwns(sessionID, info)
+	}
 	return name, info, err
+}
+
+// fenceOwns refuses, in the fresh mode, info, the consumer the session's record names, unless it
+// is the session's own (consumernames.OwnsFamily), and logs its name. The record is the only
+// source of that name, the record fence judges only its prefix, which every session shares, and
+// the grant reaches every consumer of the stream, so a record naming another session's consumer,
+// or one of no session's, would have the fence pause it and the hand-over reset it.
+func (s *SessionConsumers) fenceOwns(sessionID string, info *jetstream.ConsumerInfo) error {
+	if s.fresh == nil {
+		return nil
+	}
+	if err := consumernames.OwnsFamily(consumernames.SessionFamily, sessionID, info); err != nil {
+		s.logger.Warn("bus: the fence of a session refused a consumer its record names that is not the session's own; nothing is sent to it",
+			slog.String("session_id", sessionID), slog.String("consumer", info.Name), slog.String("error", err.Error()))
+		return err
+	}
+	return nil
 }
 
 // fenceStep is the fence step of Fence on fence's last read: the pause, its confirmation, the read

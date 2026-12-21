@@ -504,3 +504,74 @@ func TestAPullReportsAConnectionEventAfterItsRequestWasSent(t *testing.T) {
 		return event, event
 	})
 }
+
+// A hand-over of a session whose selection record names another session's live consumer sends that
+// consumer nothing: its fence call refuses the consumer (fenceOwns), so no PAUSE goes out, the
+// hand-over's RESET is not sent, and the consumer's delivered and ack-floor sequences stay as they
+// were. The other session's consumer holds a message awaiting an ack and a waiting pull request,
+// which a fence call pauses and a hand-over resets; a record naming it passes the record fence,
+// which judges only the session prefix every session shares.
+//
+// The control is the code of c18c3488, whose fence call read the consumer the record names with no
+// owner check: it pauses that consumer, and the hand-over resets it.
+func TestAHandOverWhoseRecordNamesAnotherSessionsConsumerSendsItNothing(t *testing.T) {
+	t.Parallel()
+	owner, consumers, store := freshSessionConsumersOnStream(t)
+	consumers.ackWait = pastTheDeadline(t)
+	ctx := testwait.Context(t)
+	const victim, tampered = "ses_fence_victim", "ses_fence_tampered"
+	victimAgent := contracts.LegacyAgentSubject(victim)
+	other, err := consumers.Ensure(ctx, victim, []string{victimAgent}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := consumers.Ensure(ctx, tampered, []string{contracts.LegacyAgentSubject(tampered)}, 0); err != nil {
+		t.Fatal(err)
+	}
+	old := sendOldRequest(t, testnats.URL(t), other.Name, consumers.pullExpires)
+	publishStored(t, owner, victimAgent, "held by the other session's pull")
+	testwait.Receive(t, "the other session's pull to be sent the stored message", old.got)
+	before := testwait.Until(t, "the other session's consumer to report a message awaiting its ack and a waiting pull request", func() (*jetstream.ConsumerInfo, bool) {
+		info, err := consumers.info(ctx, other.Name)
+		return info, err == nil && info.NumAckPending == 1 && info.NumWaiting == 1
+	})
+
+	record, revision, err := store.Read(ctx, tampered)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record.Current = other.Name
+	if _, err := store.Write(ctx, tampered, record, revision); err != nil {
+		t.Fatalf("write %s's record naming %s's consumer %s: %v", tampered, victim, other.Name, err)
+	}
+	observer := testnats.Connect(t, testnats.URL(t))
+	sent := make(chan *nats.Msg, 16)
+	for _, op := range []string{"PAUSE", "RESET"} {
+		if _, err := observer.ChanSubscribe(consumerAPI(op, other.Name), sent); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := observer.FlushWithContext(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	fence, fenceErr := consumers.Fence(ctx, tampered, nil, false, unbounded)
+	reset, resetErr := consumers.ResetHandedOver(ctx, fence)
+	if err := observer.FlushWithContext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(sent) != 0 || reset {
+		var subjects []string
+		for len(sent) > 0 {
+			subjects = append(subjects, (<-sent).Subject)
+		}
+		t.Fatalf("the hand-over of %s sent %v to %s's consumer %s (RESET sent: %t); want nothing sent to it", tampered, subjects, victim, other.Name, reset)
+	}
+	if !errors.Is(fenceErr, consumernames.ErrMalformedRecord) || resetErr != nil {
+		t.Fatalf("the fence call of %s answered %v and its RESET %v; want the fence refusing %s's consumer and no RESET", tampered, fenceErr, resetErr, victim)
+	}
+	after, err := consumers.info(ctx, other.Name)
+	if err != nil || after.Paused || after.Delivered.Stream != before.Delivered.Stream || after.AckFloor.Stream != before.AckFloor.Stream {
+		t.Fatalf("%s's consumer after the hand-over of %s: %+v, %v; want it unpaused at delivered %d and ack floor %d", victim, tampered, after, err, before.Delivered.Stream, before.AckFloor.Stream)
+	}
+}

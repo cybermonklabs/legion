@@ -488,17 +488,8 @@ func (d *heldDurable) stopDeliveringWithin(budget time.Duration) {
 // take-over that keeps the durable and loses its update with the connection ends with the lease
 // given up (keepDurable); attempt then waits for that connection holding no lease (reconnected),
 // and the moment it is back tries again from its lookup. It answers what takeHold answers while
-// this intake does not hold the hold, and zero once it does.
-//
-// The steps of a take-over that change only this intake run outside the lease. Before it takes the
-// lease, attempt mints the take-over's fresh deliver subject and subscribes to it (subscribe), a
-// try that takes no context and so has no bound of its own; the SUB still goes out on the client's
-// connection before the create's or the update's request (takeOver). Once the lease is given up, it
-// drops that subscription when the take-over did not adopt it, and stops delivering when a step
-// after the adoption failed (endTakeOver), before it waits for the connection and before the next
-// attempt. Nothing that deletes, creates or updates the durable, or writes the hold's token, runs
-// outside the lease: while this intake holds its hold, the one other taker of the lease is a
-// process of the build before holds (keepDurable).
+// this intake does not hold the hold, and zero once it does. Which of a take-over's steps run
+// outside the consumer lease, and why, endTakeOver says.
 func (d *heldDurable) attempt(ctx context.Context) (left time.Duration) {
 	if d.hold == nil {
 		if left = d.takeHold(ctx); d.hold == nil {
@@ -529,41 +520,12 @@ func (d *heldDurable) attempt(ctx context.Context) (left time.Duration) {
 	}
 }
 
-// takeOverEnd is how a take-over ended, which attempt acts on once the consumer lease is given up
-// (endTakeOver).
-type takeOverEnd struct {
-	// adopted is set once the take-over made its fresh subscription the intake's delivery (adopt),
-	// before it created or updated the durable to deliver there.
-	adopted bool
-	// failed is set when a step after the adoption failed, so the durable may deliver to the
-	// subscription while the hold does not record it.
-	failed bool
-	// lost is the loss of a keep's update with its connection (keepDurable).
-	lost error
-}
-
-// endTakeOver acts on end, a take-over's on fresh, outside the consumer lease: a subscription the
-// take-over did not adopt -- one that skipped, failed before it created or updated the durable, or
-// found the durable bound elsewhere -- is dropped (dropFresh), and one adopted by a take-over a
-// later step of which failed is stopped (stopDeliveringWithin), giving its handlers intakeHoldRenew
-// and handing back what they did not finish.
-func (d *heldDurable) endTakeOver(fresh *intakeDelivery, end takeOverEnd) {
-	switch {
-	case !end.adopted:
-		d.dropFresh(fresh)
-	case end.failed:
-		d.stopDeliveringWithin(intakeHoldRenew)
-	}
-}
-
 // lookupDurable reads the durable's state from the server, bounded by intakeHoldRenew and the current
 // hold's loss deadline on the hold's clock (holdClock), by ctx, and by the connection it goes out on
 // (onConnection).
 func (d *heldDurable) lookupDurable(ctx context.Context) (*natsgo.ConsumerInfo, error) {
-	bounded, cancel := d.withinHold(ctx, intakeHoldRenew)
+	lookup, cancel := d.withinHoldShown(ctx, intakeHoldRenew)
 	defer cancel()
-	// nats.go is shown a deadline it can read; the view arms no timer of its own.
-	lookup, _ := clock.WithShownDeadline(bounded)
 	return onConnection(lookup, d.nats, d.consumerInfo)
 }
 
@@ -578,6 +540,14 @@ func (d *heldDurable) withinHold(parent context.Context, within time.Duration) (
 		}
 	}
 	return d.holdClock.WithDeadline(parent, deadline)
+}
+
+// withinHoldShown is parent bounded as withinHold bounds it, shown to nats.go as a deadline it can
+// read; the view arms no timer of its own (clock.WithShownDeadline).
+func (d *heldDurable) withinHoldShown(parent context.Context, within time.Duration) (context.Context, context.CancelFunc) {
+	bounded, cancel := d.withinHold(parent, within)
+	shown, _ := clock.WithShownDeadline(bounded)
+	return shown, cancel
 }
 
 // heldElsewhere is the standby line of an intake whose durable's hold another process holds live.

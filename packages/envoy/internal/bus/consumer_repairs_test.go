@@ -74,7 +74,11 @@ func (rig *repairRig) pastEnd(t *testing.T, h *repairHolder) *jetstream.Consumer
 
 // restartCalls are the consumer calls a fixed-mode restart hands the repair of the rig's session
 // on h: the consumer's info with the past-end check the restart's read under the lock makes
-// (atFloor, pastStreamEnd), its delete by name, and its create at the stream's first sequence.
+// (atFloor), its delete by name, and its create at the stream's first sequence. The read decides
+// past-the-end from its one stream read, with none of pastStreamEnd's rereads: the rig's stream
+// has one copy and that read begins after the info read, so it cannot trail the consumer, and
+// pastStreamEnd's pauses would run on h's fake clock, which the test holds through the repair, and
+// never end.
 func (rig *repairRig) restartCalls(t *testing.T, h *repairHolder) consumerRepairCalls {
 	t.Helper()
 	s := h.consumers
@@ -92,8 +96,7 @@ func (rig *repairRig) restartCalls(t *testing.T, h *repairHolder) consumerRepair
 			if err != nil {
 				return nil, false, err
 			}
-			_, past, err := s.pastStreamEnd(ctx, rig.session, state, ackFloor(info)+1)
-			return info, past, err
+			return info, ackFloor(info)+1 > state.lastSeq+1, nil
 		},
 		delete: func(ctx context.Context) error { return s.delete(ctx, name) },
 		create: func(ctx context.Context) (SessionConsumerStart, error) {

@@ -106,7 +106,17 @@ func (l *headLockCut) leases(t *testing.T) (pass, probe duty.Leases) {
 // still down.
 func (l *headLockCut) endedInTheOutage(t *testing.T, passed <-chan struct{}, probe duty.Leases, lease string) {
 	t.Helper()
-	testwait.Receive(t, "the pass whose write met its connection down to end while the connection is down", passed)
+	// A minute from the cut rather than the test binary's give-up, which every row shares: a pass
+	// that does not end would otherwise hold its row to that give-up, and a row that -parallel
+	// started after it would meet the give-up in its set-up rather than here.
+	testwait.Eventually(t, "the pass whose write met its connection down to end while the connection is down", func() bool {
+		select {
+		case <-passed:
+			return true
+		default:
+			return false
+		}
+	})
 	if l.h.bus.Connection().IsConnected() {
 		t.Fatal("the connection was back before the pass ended; the row needs the pass's end inside the outage")
 	}
@@ -142,17 +152,19 @@ func (l *headLockCut) restore(t *testing.T) {
 
 // A pass under its lease whose record write under the lock of the pull request's head met its
 // connection down answers the loss and ends, which frees its lease (writeUnderHeadLock): the pass
-// ends while the connection is still down, another taker then takes the lease, and a write of the
-// pull request's head commits, all inside the outage. Once the connection is back the next pass
-// reads the head again: it writes nothing when the head moved, and writes the record when the head
-// stayed. The head's write in the outage gives the head a fresh event, which a pass takes up only
-// once it is UnreadGrace old (unreadHeadsQuery), so where the head stayed the row moves that event
-// back past the grace before the next pass rather than wait it out. The write meets the connection
-// down in two ways (connectionCuts): nats.go refuses it unsent, or the cut loses its reply.
+// ends while the connection is still down, with no failure counted against the head, another taker
+// then takes the lease, and a write of the pull request's head commits, all inside the outage. Once
+// the connection is back the next pass reads the head again: it writes nothing when the head moved,
+// and writes the record when the head stayed. The head's write in the outage gives the head a fresh
+// event, which a pass takes up only once it is UnreadGrace old (unreadHeadsQuery), so where the
+// head stayed the row moves that event back past the grace before the next pass rather than wait it
+// out. The write meets the connection down in two ways (connectionCuts): nats.go refuses it unsent,
+// or the cut loses its reply.
 //
 // The control is the code of c88e5ff8, where the pass let the head's lock go and waited for the
 // connection inside its lease (Writer.Reconnected): the pass does not end inside the outage, and
-// the row gives up at its wait for that end.
+// the row gives up at its wait for that end. A takeUpHead that takes the loss
+// (errWriteMetConnectionDown) for a write that failed fails it too, at the failure it counts.
 func TestARecordWriteThatMeetsItsConnectionDownEndsThePassAndFreesItsLease(t *testing.T) {
 	t.Parallel()
 	pull := head(46)
@@ -187,6 +199,11 @@ func TestARecordWriteThatMeetsItsConnectionDownEndsThePassAndFreesItsLease(t *te
 
 					l.cut(t)
 					l.endedInTheOutage(t, passed, probe, Lease)
+					for key, wait := range h.reconciler.headWaits {
+						if wait.failures != 0 {
+							t.Fatalf("the pass counted the write that met its connection down as %d failed reads of %v", wait.failures, key)
+						}
+					}
 					l.writeHeadInTheOutage(t, pull, row.before, row.after)
 					l.restore(t)
 					if !row.moved {
@@ -217,13 +234,15 @@ func TestARecordWriteThatMeetsItsConnectionDownEndsThePassAndFreesItsLease(t *te
 // The verify loop's answer to a verify request, written under the lock of the pull request's head
 // (readRequested) under the loop's lease, whose record write lost its connection, answers the loss
 // and ends the pass, as the reconcile pass does: the pass ends while the connection is still down,
-// another taker then takes the ci-verify lease, and a write of the pull request's head at the same
-// commit commits, all inside the outage. Once the connection is back the next verify pass finds the
-// request still there and writes both what GitHub answered and the answer (MarkVerified).
+// with no failure counted against the request's head, another taker then takes the ci-verify
+// lease, and a write of the pull request's head at the same commit commits, all inside the outage.
+// Once the connection is back the next verify pass finds the request still there and writes both
+// what GitHub answered and the answer (MarkVerified).
 //
 // The control is the code of c88e5ff8, where the verify pass waited for the connection inside its
 // lease (Writer.Reconnected): the pass does not end inside the outage, and the row gives up at its
-// wait for that end.
+// wait for that end. A readRequested that takes the loss (errWriteMetConnectionDown) for a write
+// that failed fails it too, at the failed answer it counts.
 func TestAVerifyAnswerWhoseRecordWriteLostItsConnectionEndsThePassAndFreesItsLease(t *testing.T) {
 	t.Parallel()
 	pull := head(52)
@@ -249,6 +268,9 @@ func TestAVerifyAnswerWhoseRecordWriteLostItsConnectionEndsThePassAndFreesItsLea
 
 	l.cut(t)
 	l.endedInTheOutage(t, verified, probe, VerifyLease)
+	if failed := h.reconciler.verifyFailed[verifyHeadKey(asked)]; failed.failures != 0 || h.logged("ci verify did not answer a verify request") {
+		t.Fatalf("the verify pass counted the write that met its connection down as %d failed answers", failed.failures)
+	}
 	l.writeHeadInTheOutage(t, pull, "", pull.sha)
 	l.restore(t)
 	h.reconciler.Verify(h.ctx)

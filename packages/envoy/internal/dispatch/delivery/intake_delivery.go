@@ -109,12 +109,13 @@ type intakeMessage struct {
 // (subscribeDurable), for a take-over that makes the durable deliver to it right after (attempt,
 // takeOver). The subscription's callback only routes each message (receive); its handler runs on
 // the goroutine of the message's key (keyedRunner) and acknowledges it there. The take-over adopts
-// the delivery subscribe answers before it creates or updates the durable (adopt), or drops it
-// (dropFresh). The owner's callback for a new subscription (subscribing) runs before the
-// subscription is sent, so before the server can deliver it any message. A subscribe that fails
-// gives up its handling and the registration the client kept of it (bus.Client.ReleaseFailed): a
-// reconnect would bind that registration otherwise, and its callback, its handling given up, would
-// hand back every message until the intake's next subscribe replaced it.
+// the delivery subscribe answers before it creates or updates the durable (adopt); endTakeOver says
+// when subscribe runs and what becomes of a delivery the take-over did not adopt. The owner's
+// callback for a new subscription (subscribing) runs before the subscription is sent, so before the
+// server can deliver it any message. A subscribe that fails gives up its handling and the
+// registration the client kept of it (bus.Client.ReleaseFailed): a reconnect would bind that
+// registration otherwise, and its callback, its handling given up, would hand back every message
+// until the intake's next subscribe replaced it.
 func (d *heldDurable) subscribe(deliverSubject string) (*intakeDelivery, error) {
 	handling, abandon := context.WithCancel(context.Background())
 	delivery := &intakeDelivery{
@@ -154,10 +155,9 @@ func (d *heldDurable) adopt(delivery *intakeDelivery) {
 	}
 }
 
-// dropFresh stops fresh, a subscription a take-over made before its consumer lease and did not
-// adopt, within intakeHoldRenew on the hold's clock as stopDeliveringWithin does. The durable never
-// delivered to it, so the stop hands nothing back, and the delivery StopDelivering stops is left as
-// it is.
+// dropFresh stops fresh, a subscription a take-over did not adopt (endTakeOver), within
+// intakeHoldRenew on the hold's clock as stopDeliveringWithin does. The durable never delivered to
+// it, so the stop hands nothing back, and the delivery StopDelivering stops is left as it is.
 func (d *heldDurable) dropFresh(fresh *intakeDelivery) {
 	ctx, cancel := d.holdClock.WithTimeout(context.Background(), intakeHoldRenew)
 	defer cancel()

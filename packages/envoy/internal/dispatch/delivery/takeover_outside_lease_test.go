@@ -10,11 +10,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
+	"github.com/jackc/pgx/v5/pgxpool"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -106,19 +111,23 @@ func TestATakeOverWhoseRecordFailsStopsDeliveringOutsideItsLease(t *testing.T) {
 }
 
 // A take-over that skips, its consumer lease held by another process, leaves no subscription to
-// the fresh deliver subject it subscribed to before the lease (attempt, endTakeOver): the server
-// lists no subscription on any deliver subject the intake minted, once the intake's connection has
-// made a round trip after the attempt.
+// the fresh deliver subject it subscribed to before the lease (attempt, endTakeOver): as its take
+// of the lease starts, the server lists that subscription (leaseTakes), and once the intake's
+// connection has made a round trip after the attempt, it lists no subscription on any deliver
+// subject the intake minted.
 //
 // The control is the same code without the drop of a subscription the take-over did not adopt
 // (endTakeOver): the fresh subscription stays, and the row fails at the server's list. The code of
-// c88e5ff8 cannot show it: it subscribed only under the lease, and minted no subject on a skip.
+// c88e5ff8, which minted its deliver subject and subscribed to it only under the lease, fails at
+// the take's view: as the take starts, the intake has subscribed to nothing.
 func TestATakeOverThatSkipsLeavesNoFreshSubscription(t *testing.T) {
 	t.Parallel()
-	r := newLeaseLossRig(t)
+	takes := &leaseTakes{}
+	r := newLeaseLossRigOn(t, takes.leases)
 	ctx := testwait.Context(t)
 	observer := testnats.Connect(t, testnats.URL(t))
 	minted := mintedSubjects(r.d)
+	takes.watch(t, ctx, r, observer, minted)
 	var lines lockedBuffer
 	held := duty.Exclusive(ctx, slog.New(slog.NewJSONHandler(&lines, nil)), r.other, consumerLease(r.d.name), time.Time{}, 0, func(context.Context) {
 		r.d.attempt(ctx)
@@ -129,7 +138,112 @@ func TestATakeOverThatSkipsLeavesNoFreshSubscription(t *testing.T) {
 	if _, err := r.d.nats.JS().ConsumerInfo(bus.Stream, r.d.name); !errors.Is(err, natsgo.ErrConsumerNotFound) {
 		t.Fatalf("control: the durable after the attempt answered %v, want it still missing: the take-over ran rather than skipped", err)
 	}
+	takes.requireSubscribedBeforeTheTake(t)
 	r.requireNoFreshSubscription(t, ctx, observer, minted())
+}
+
+// A take-over subscribes to the fresh deliver subject it binds before it takes its consumer lease
+// (endTakeOver): as its take of the lease starts, the server lists that subscription, once the
+// intake's connection has made a round trip (leaseTakes). The durable is missing, so the take-over
+// then creates it bound to that subject.
+//
+// The control is the code of c88e5ff8, where the take-over minted its deliver subject and
+// subscribed to it under the lease (finishTakeOver, subscribeHeld): as the take starts, the intake
+// has subscribed to nothing, and the row fails at the take's view.
+func TestATakeOverSubscribesItsFreshDeliverSubjectBeforeItTakesItsLease(t *testing.T) {
+	t.Parallel()
+	takes := &leaseTakes{}
+	r := newLeaseLossRigOn(t, takes.leases)
+	ctx := testwait.Context(t)
+	observer := testnats.Connect(t, testnats.URL(t))
+	minted := mintedSubjects(r.d)
+	takes.watch(t, ctx, r, observer, minted)
+	r.d.attempt(ctx)
+	subscribed := takes.requireSubscribedBeforeTheTake(t)
+	if r.d.subject == "" || !slices.Contains(subscribed, r.d.subject) {
+		t.Fatalf("the intake delivers at %q after the take-over, want the subject it subscribed to before the take, one of %v; its lines: %v", r.d.subject, subscribed, loggedMessages(r.logs()))
+	}
+}
+
+// leaseTakes notes, as each take of the intake's consumer lease starts, before its statement
+// reaches the database (pgx's TraceQueryStart), the deliver subjects the intake minted so far on
+// which the server lists a subscription once the intake's connection has made a round trip: the
+// subscriptions whose SUB reached the server before the take.
+type leaseTakes struct {
+	mu    sync.Mutex
+	note  func(pgx.TraceQueryStartData)
+	views []leaseTakeView
+}
+
+// leaseTakeView is what leaseTakes noted at one take: the deliver subjects minted, and those of
+// them the server listed a subscription on.
+type leaseTakeView struct {
+	minted, subscribed []string
+}
+
+// leases is deliveryTestLeases over a pool whose statements l traces.
+func (l *leaseTakes) leases(t *testing.T, pool *store.Pool) DurableLeases {
+	t.Helper()
+	traced := storetest.Reopened(t, &store.Store{Pool: pool}, func(config *pgxpool.Config) {
+		tracers := []pgx.QueryTracer{l}
+		if config.ConnConfig.Tracer != nil {
+			tracers = append(tracers, config.ConnConfig.Tracer)
+		}
+		config.ConnConfig.Tracer = multitracer.New(tracers...)
+	})
+	return deliveryTestLeases(t, traced.Pool)
+}
+
+// watch makes l note each take of r's consumer lease from now on, reading minted's subjects on
+// observer's server. A take runs on its attempt's goroutine, which is the test's in every row that
+// watches, so a note may fail t there.
+func (l *leaseTakes) watch(t *testing.T, ctx context.Context, r *leaseLossRig, observer *natsgo.Conn, minted func() []string) {
+	lease := consumerLease(r.d.name)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.note = func(data pgx.TraceQueryStartData) {
+		if !strings.Contains(data.SQL, "pg_try_advisory_lock") || len(data.Args) != 2 || data.Args[1] != lease {
+			return
+		}
+		view := leaseTakeView{minted: minted()}
+		if err := r.conn.FlushWithContext(ctx); err != nil {
+			t.Fatalf("flush the intake's connection as its take of the consumer lease starts: %v", err)
+		}
+		for _, subject := range view.minted {
+			if len(testnats.Subscriptions(t, observer, subject)) != 0 {
+				view.subscribed = append(view.subscribed, subject)
+			}
+		}
+		l.mu.Lock()
+		l.views = append(l.views, view)
+		l.mu.Unlock()
+	}
+}
+
+func (l *leaseTakes) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	l.mu.Lock()
+	note := l.note
+	l.mu.Unlock()
+	if note != nil {
+		note(data)
+	}
+	return ctx
+}
+
+func (*leaseTakes) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// requireSubscribedBeforeTheTake fails t unless the intake tried its consumer lease once and, as
+// that take started, the server listed a subscription on a deliver subject the intake minted. It
+// answers those subjects.
+func (l *leaseTakes) requireSubscribedBeforeTheTake(t *testing.T) []string {
+	t.Helper()
+	l.mu.Lock()
+	views := slices.Clone(l.views)
+	l.mu.Unlock()
+	if len(views) != 1 || len(views[0].subscribed) == 0 {
+		t.Fatalf("the takes of the consumer lease saw %+v (minted, and subscribed on the server); want one take, as which the server already listed the subscription to a fresh deliver subject: the take-over subscribes before it takes the lease", views)
+	}
+	return views[0].subscribed
 }
 
 // A take-over whose read under its consumer lease finds the durable bound to a subject no hold

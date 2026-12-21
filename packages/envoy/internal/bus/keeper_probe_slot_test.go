@@ -19,7 +19,8 @@ import (
 // sends the keeper's read through a relay that drops it (testnats.UnansweredRelay), then cuts the
 // connection and refuses every reconnect (testnats.Proxy.Cut), and once the keeper waits for the
 // connection (Client.reconnectWaits) probes the bucket a second time within lostRequestWait. That
-// probe answers before its own bound: nats.go refuses its read while the connection is down.
+// probe answers before its own bound: nats.go refuses its read while the connection is down. Once
+// the row restores the connection, the keeper makes its read again, which the relay counts.
 //
 // The control is the code of c88e5ff8, where the keeper's read waited for the reconnect inside
 // sentAgain (awaitReconnect), its slot held, for up to RequestTimeout: the second probe waits on
@@ -68,4 +69,8 @@ func TestASecondProbeOfABucketIsNotHeldWhileTheKeepersReadWaitsForTheConnection(
 	if probe.Err() != nil || errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("the second probe of %s answered %v after %s, at its own bound %s: it was held on the probe slot while the keeper's read waited for the connection", bucket, err, took, lostRequestWait)
 	}
+	proxy.Restore()
+	testwait.Until(t, "the keeper to read the bucket again once the connection was back (keepBuckets)", func() (int, bool) {
+		return relay.Sent(), relay.Sent() >= 2
+	})
 }

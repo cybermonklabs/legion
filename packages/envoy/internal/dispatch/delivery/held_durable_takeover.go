@@ -38,13 +38,11 @@ func (d *heldDurable) readDurable(ctx context.Context) (*natsgo.ConsumerInfo, er
 // no admission wait or retry (bus.RequestOnConnectionWithoutWait). A refusal or connection loss
 // ends the take-over, so attempt releases the lease before its next lookup waits for a reconnect.
 // It is bounded by takeOverCallTimeout and the hold's loss deadline on the hold's clock
-// (withinHold), as lookupDurable is by its own bound, so a read the server never answers holds the
-// lease no longer than that.
+// (withinHoldShown), as lookupDurable is by its own bound, so a read the server never answers holds
+// the lease no longer than that.
 func readHeld[T any](ctx context.Context, d *heldDurable, read func(context.Context) (T, error)) (T, error) {
-	bounded, cancel := d.withinHold(ctx, takeOverCallTimeout)
+	shown, cancel := d.withinHoldShown(ctx, takeOverCallTimeout)
 	defer cancel()
-	// nats.go is shown a deadline it can read; the view arms no timer of its own.
-	shown, _ := clock.WithShownDeadline(bounded)
 	return bus.RequestOnConnectionWithoutWait(shown, d.nats, read)
 }
 
@@ -142,6 +140,39 @@ func (d *heldDurable) takeOver(ctx context.Context, wanted natsgo.ConsumerConfig
 	return d.finishTakeOver(create, deleteFirst, plan.pastEnd, fresh)
 }
 
+// takeOverEnd is how a take-over ended, which attempt acts on once the consumer lease is given up
+// (endTakeOver).
+type takeOverEnd struct {
+	// adopted is set once the take-over made its fresh subscription the intake's delivery (adopt),
+	// before it created or updated the durable to deliver there.
+	adopted bool
+	// failed is set when a step after the adoption failed, so the durable may deliver to the
+	// subscription while the hold does not record it.
+	failed bool
+	// lost is the loss of a keep's update with its connection (keepDurable).
+	lost error
+}
+
+// endTakeOver acts on end, a take-over's on fresh, once attempt has given the consumer lease up.
+// The steps of a take-over that change only this intake run outside the lease: before it takes the
+// lease, attempt subscribes fresh to the take-over's deliver subject (subscribe), a try that takes
+// no context and so has no bound of its own, and endTakeOver runs after it, before attempt waits
+// for the connection and before the next attempt. A subscription the take-over did not adopt --
+// one that skipped, failed before it created or updated the durable, or found the durable bound
+// elsewhere -- is dropped (dropFresh), and one adopted by a take-over a later step of which failed
+// is stopped (stopDeliveringWithin), giving its handlers intakeHoldRenew and handing back what they
+// did not finish. Nothing that deletes, creates or updates the durable, or writes the hold's token,
+// runs outside the lease: while this intake holds its hold, the one other taker of the lease is a
+// process of the build before holds (keepDurable).
+func (d *heldDurable) endTakeOver(fresh *intakeDelivery, end takeOverEnd) {
+	switch {
+	case !end.adopted:
+		d.dropFresh(fresh)
+	case end.failed:
+		d.stopDeliveringWithin(intakeHoldRenew)
+	}
+}
+
 // runBeforeTakeOver runs the owner's step before a take-over changes the durable
 // (beforeTakeOver), when it names one, bounded by takeOverCallTimeout, and reports whether the
 // take-over may go on: it may not once the step fails.
@@ -174,9 +205,8 @@ func (d *heldDurable) runBeforeTakeOver(ctx context.Context) bool {
 // record of its subject (recordBound) among them: each runs under a statement_timeout of what is
 // left of it on that clock, and the write's context ends duty.SetTokenMargin past it, 4 s after
 // the write began, or at the hold's loss deadline, so a write the database does not answer gives
-// the consumer lease up and cannot land after it. The bind, which takes no context, runs before
-// the lease (attempt), and the stop of a take-over that failed after it bound runs after it
-// (endTakeOver).
+// the consumer lease up and cannot land after it. The steps with no such bound run outside the
+// lease (endTakeOver).
 //
 // takeOverFirstRetry and takeOverLastRetry are the waits between tries, on the hold's clock, that
 // retryHeld reads from takeOverBackoff, starting at the first and doubling up to the last.
@@ -303,12 +333,13 @@ func (d *heldDurable) finishTakeOver(create natsgo.ConsumerConfig, deleteFirst b
 // on a context marked as made under a lock (bus.WithLockHeld), so an update made while the
 // connection is down sends nothing and answers the loss at once (bus.RequestOnConnection), and a
 // loss ends the step at once (retryHeld). keepDurable then answers the loss, so attempt gives the
-// lease up, stops delivering, waits for the connection, and takes the durable over again from a
-// read of its own. A keep may give the lease up where finishTakeOver may not because it deletes
-// nothing: while this intake holds its hold, the one other taker of the lease is a process of the
-// build before holds (consumerLease), which then finds the durable present, as it may between any
-// two attempts. After finishTakeOver's delete, such a process would create the durable at its own
-// start (TestATakeOverWhoseCreateFailsCreatesTheDurableBeforeAPreviousBuildReconciles).
+// lease up, acts on the take-over's end outside it (endTakeOver), waits for the connection, and
+// takes the durable over again from a read of its own. A keep may give the lease up where
+// finishTakeOver may not because it deletes nothing: while this intake holds its hold, the one
+// other taker of the lease is a process of the build before holds (consumerLease), which then finds
+// the durable present, as it may between any two attempts. After finishTakeOver's delete, such a
+// process would create the durable at its own start
+// (TestATakeOverWhoseCreateFailsCreatesTheDurableBeforeAPreviousBuildReconciles).
 func (d *heldDurable) keepDurable(kept natsgo.ConsumerConfig, deployed *natsgo.ConsumerInfo, resumeAt uint64, fresh *intakeDelivery) takeOverEnd {
 	// nats.go is shown a deadline it can read: a fake's is its own (clock.WithShownTimeout).
 	finish, cancel := clock.WithShownTimeout(d.holdClock, bus.WithLockHeld(context.Background()), takeOverFinishWithin)

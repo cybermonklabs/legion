@@ -261,13 +261,7 @@ func (r *Reconciler) Verify(ctx context.Context) time.Time {
 	if len(requests) == 0 && len(reads) == 0 {
 		return next
 	}
-	// A write that meets its connection down ends the answers, which frees the lease
-	// (writeUnderHeadLock).
-	answer := func(ctx context.Context) {
-		ctx, release := leasedPass(ctx)
-		defer release()
-		r.answer(ctx, writer, requests, reads)
-	}
+	answer := func(ctx context.Context) { r.answer(ctx, writer, requests, reads) }
 	if r.VerifyLeases == nil {
 		answer(ctx)
 		return next
@@ -496,12 +490,13 @@ func verifyHeadKey(head contracts.CIHead) string {
 
 // requestedRead is what readRequested answers for the head a request names: what GitHub answered,
 // or, for a read that did not complete, what failed and its error, for the caller to back off or
-// give up on (verifyFailure). stopped says a rate limit or the pass's own end stopped the read,
-// which is no failure of the head's, and goOn then whether the pass goes on to the next request: a
-// limit on one installation's budget costs that installation's heads alone, and a limit on the
-// App's ends the pass. changed says the gate refused the writes (Verify), and standing is what the
-// rows said under the lock. pull is the head as a complete read reached it, with the token and
-// scope of its installation, for a named-pull read of its pull request (retireObsolete).
+// give up on (verifyFailure). stopped says a rate limit, the pass's own end or a write that met its
+// connection down (writeUnderHeadLock) stopped the read, which is no failure of the head's, and goOn
+// then whether the pass goes on to the next request: a limit on one installation's budget costs
+// that installation's heads alone, and a limit on the App's ends the pass. changed says the gate
+// refused the writes (Verify), and standing is what the rows said under the lock. pull is the head
+// as a complete read reached it, with the token and scope of its installation, for a named-pull
+// read of its pull request (retireObsolete).
 type requestedRead struct {
 	what     string
 	err      error
@@ -581,9 +576,8 @@ func (r *Reconciler) readRequested(ctx context.Context, writer Writer, head cont
 			}
 			return standing == *before, nil
 		}, write)
-		// A write that met its connection down ended the pass (writeUnderHeadLock): the request is
-		// left, with no failure counted against it, for the next pass to answer.
-		if errors.Is(context.Cause(ctx), errPassEndedAtLoss) {
+		// The request is left, with no failure counted against it, for the next pass to answer.
+		if errors.Is(err, errWriteMetConnectionDown) {
 			return requestedRead{stopped: true}
 		}
 		if err != nil {

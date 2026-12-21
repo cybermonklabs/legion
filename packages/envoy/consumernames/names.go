@@ -852,34 +852,46 @@ func (n *Names) publish(ctx context.Context, sel Selection, info *jetstream.Cons
 	return next, nil
 }
 
-// settleRetired is record, logical's, with each retired name the server does not hold dropped by
-// DropRetired's rule (an abandoned candidate read absent stays until its create can no longer
-// land, and this process's settle age after, the clock skew it allows), and, with deleteHeld, each
-// name the server holds deleted to free its slot and dropped once the server confirms the delete,
-// except one its read reports a pull request waiting on (Config.RequestWaiting), which is kept. A
-// name whose read fails, or that another key owns, stays for Cleanup. It reads each retired name
-// once, so its reads are as many as the names the record keeps.
+// settleRetired is record, logical's, with each retired name but the current settled by one read
+// of it (settleName), which deletes a name the server holds only with deleteHeld. A name whose read
+// fails, or that another key owns, stays for Cleanup. It reads each retired name once, so its reads
+// are as many as the names the record keeps.
 func (n *Names) settleRetired(ctx context.Context, logical string, record Record, deleteHeld bool) Record {
 	now := n.cfg.Now()
 	for _, name := range slices.Clone(record.Retired) {
 		if name == record.Current {
 			continue
 		}
-		info, err := n.info(ctx, logical, name)
-		switch {
-		case err == nil && deleteHeld && n.requestWaiting(info):
-			n.observe(OperationCleanup, OutcomeKept)
-		case err == nil && deleteHeld:
-			err := n.cfg.Server.Delete(ctx, name)
-			n.observeErr(OperationCleanup, err)
-			if err == nil {
-				record, _ = record.DropRetired(name, true, now)
-			}
-		case errors.Is(err, ErrNotFound):
-			record, _ = record.dropRetired(name, false, now, n.cfg.SettleAge)
-		}
+		record, _, _, _ = n.settleName(ctx, logical, name, record, now, deleteHeld)
 	}
 	return record
+}
+
+// settleName reads name, one of record's retired names, logical's, and settles it by that read: a
+// name the server holds is, with deleteHeld, kept, counted OutcomeKept, where the read reports a
+// pull request waiting on it (Config.RequestWaiting), and otherwise deleted to free its slot and
+// dropped once the server confirms the delete; a name the server does not hold is dropped by
+// DropRetired's rule (an abandoned candidate read absent stays until its create can no longer land,
+// and this process's settle age after, the clock skew it allows). A name whose read or delete fails
+// stays. It answers record with name dropped or not, whether it deleted name, whether it dropped
+// it, and the read's error, ErrMalformedRecord for a name another key owns.
+func (n *Names) settleName(ctx context.Context, logical, name string, record Record, now time.Time, deleteHeld bool) (settled Record, deleted, dropped bool, err error) {
+	info, err := n.info(ctx, logical, name)
+	switch {
+	case err == nil && deleteHeld && n.requestWaiting(info):
+		n.observe(OperationCleanup, OutcomeKept)
+	case err == nil && deleteHeld:
+		deleteErr := n.cfg.Server.Delete(ctx, name)
+		n.observeErr(OperationCleanup, deleteErr)
+		if deleteErr == nil {
+			settled, dropped = record.DropRetired(name, true, now)
+			return settled, true, dropped, nil
+		}
+	case errors.Is(err, ErrNotFound):
+		settled, dropped = record.dropRetired(name, false, now, n.cfg.SettleAge)
+		return settled, false, dropped, err
+	}
+	return record, false, false, err
 }
 
 // requestWaiting reports whether info, a successful read of a retired name, shows a pull request
@@ -1006,24 +1018,14 @@ func (n *Names) Cleanup(ctx context.Context, logical string) (int, error) {
 		if name == sel.Record.Current {
 			continue
 		}
-		info, err := n.info(ctx, logical, name)
-		var gone bool
-		switch {
-		case err == nil && n.requestWaiting(info):
-			n.observe(OperationCleanup, OutcomeKept)
-		case err == nil:
-			if err := n.cfg.Server.Delete(ctx, name); err != nil {
-				n.observe(OperationCleanup, OutcomeError)
-				continue
-			}
-			deleted++
-			n.observe(OperationCleanup, OutcomeOK)
-			record, gone = record.DropRetired(name, true, now)
-		case errors.Is(err, ErrMalformedRecord):
+		var deletedName, gone bool
+		record, deletedName, gone, err = n.settleName(ctx, logical, name, record, now, true)
+		if errors.Is(err, ErrMalformedRecord) {
 			n.observe(OperationCleanup, OutcomeRefused)
 			return deleted, err
-		case errors.Is(err, ErrNotFound):
-			record, gone = record.dropRetired(name, false, now, n.cfg.SettleAge)
+		}
+		if deletedName {
+			deleted++
 		}
 		dropped = dropped || gone
 	}

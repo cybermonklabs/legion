@@ -2,6 +2,7 @@ package mergestate
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -159,4 +160,110 @@ func requireLost(t *testing.T, what string, err error) {
 	if !errors.Is(err, bus.ErrRequestLostWithConnection) {
 		t.Fatalf("%s answered %v, want bus.ErrRequestLostWithConnection", what, err)
 	}
+}
+
+// Open's own calls of the merge-state bucket's stream, the read of its config and the update of
+// its age, each answer the loss of its reply with the drop of its connection
+// (bus.ErrRequestLostWithConnection) while the connection is still down, which fails the open; the
+// open made again once the connection is back reads the config again and leaves the stream with no
+// age, a lost update that landed being read back. Each row ages the stream from a connection of
+// its own so the open updates it. The read row arms the hold at Open's first use of its client
+// after the bucket's own open (bus.EnsureKeyValue), which reads the same stream itself and takes
+// the client's connection and JetStream context once each; the update row arms it right before the
+// update (armingJS).
+func TestAMergeStateOpenWhoseStreamReadOrUpdateTheDropLostAnswersTheLoss(t *testing.T) {
+	t.Parallel()
+	const stream = "KV_" + bus.MergeStateBucket
+	for _, row := range []struct {
+		name, prefix string
+		read         bool
+	}{
+		{name: "the read of the stream's config", prefix: "$JS.API.STREAM.INFO." + stream, read: true},
+		{name: "the update of the stream's age", prefix: "$JS.API.STREAM.UPDATE." + stream},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newMergeLossRig(t)
+			js, err := testnats.Connect(t, testnats.URL(t)).JetStream(testnats.MaxWait(t))
+			if err != nil {
+				t.Fatalf("open the test's own JetStream context: %v", err)
+			}
+			info, err := js.StreamInfo(stream)
+			if err != nil {
+				t.Fatalf("read the merge-state stream: %v", err)
+			}
+			aged := info.Config
+			aged.MaxAge = 7 * 24 * time.Hour
+			if _, err := js.UpdateStream(&aged); err != nil {
+				t.Fatalf("age the merge-state stream: %v", err)
+			}
+
+			armed := make(chan *testnats.HeldReplies, 1)
+			arm := func() { armed <- r.hold.Hold(row.prefix) }
+			client := &armedConnection{client: r.bound.Client, read: row.read, arm: arm,
+				js: armingJS{JetStreamContext: r.bound.Client.JS(), update: !row.read, arm: arm}}
+			answered := make(chan error, 1)
+			go func() { answered <- Open(testwait.Context(t), client, 1) }()
+			held := testwait.Receive(t, "Open to make its call on "+row.prefix, armed)
+			testwait.Receive(t, "the hold to withhold the reply of Open's call on "+row.prefix, held.Withheld())
+			r.hold.Cut()
+			err = testwait.Receive(t, "Open's answer once the drop lost its call's reply", answered)
+			requireLost(t, "Open's call on "+row.prefix, err)
+			if row.read && !strings.Contains(err.Error(), "read merge-state retention") {
+				t.Fatalf("the open answered %v, want the loss of its own read of the stream's config", err)
+			}
+			r.hold.Restore()
+			testwait.Until(t, "the client to reconnect once the hold was restored", func() (string, bool) {
+				return r.conn.Status().String(), r.conn.IsConnected()
+			})
+
+			if err := Open(testwait.Context(t), r.bound.Client, 1); err != nil {
+				t.Fatalf("the open made again once the connection was back: %v", err)
+			}
+			if info, err := js.StreamInfo(stream); err != nil || info.Config.MaxAge != 0 {
+				t.Fatalf("the merge-state stream after the open made again: %+v, %v; want no age", info, err)
+			}
+		})
+	}
+}
+
+// armedConnection is client with its JetStream context replaced by js. With read, it runs arm at
+// the third use of its connection or its JetStream context.
+type armedConnection struct {
+	client Connection
+	js     nats.JetStreamContext
+	read   bool
+	arm    func()
+	uses   int
+}
+
+func (c *armedConnection) Connection() *nats.Conn {
+	c.used()
+	return c.client.Connection()
+}
+
+func (c *armedConnection) JS() nats.JetStreamContext {
+	c.used()
+	return c.js
+}
+
+func (c *armedConnection) used() {
+	if c.uses++; c.read && c.uses == 3 {
+		c.arm()
+	}
+}
+
+// armingJS runs arm right before the update of a stream, with update, and makes every call as the
+// JetStream context it wraps does.
+type armingJS struct {
+	nats.JetStreamContext
+	update bool
+	arm    func()
+}
+
+func (j armingJS) UpdateStream(config *nats.StreamConfig, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
+	if j.update {
+		j.arm()
+	}
+	return j.JetStreamContext.UpdateStream(config, opts...)
 }

@@ -364,7 +364,8 @@ func TestEveryStartAndKeeperCallWhoseReplyTheDropLostRecovers(t *testing.T) {
 // connection lost answers the loss while the client is still disconnected, and the call made again
 // once the connection is back is answered: a fenced delete (KeyValue.DeleteAt), the delete of a
 // key the handle may not read (KeyValue.DeleteAtRead), a read of a revision from the leader
-// (KeyValue.GetRevisionFromLeader), the marker read of a key a get found none of (newestMessage,
+// (KeyValue.GetRevisionFromLeader), the leader's read of the newest record of a pattern of keys
+// (KeyValue.LastRevisionFromLeader), the marker read of a key a get found none of (newestMessage,
 // under KeyValue.GetLatest's newestMarker), the read of a key and its revision (KeyValue.GetLatest),
 // the read of what a bucket holds (KeyValue.HeldEntries), a stream message read of an edge
 // listener's handle, of a key's newest value and of a revision (streamMessageReads.read), the read
@@ -425,6 +426,16 @@ func TestEveryKeyValueAndStreamReadWhoseReplyTheDropLostAnswersTheLoss(t *testin
 			lostWhileCut(t, hold, client, "a leader read of a revision", heldNow(hold, leaderRead), noFlush, runHeld(read))
 			if err := read(); err != nil {
 				t.Fatalf("the read made again once the connection was back: %v", err)
+			}
+		}},
+		{"KeyValue.LastRevisionFromLeader", nil, func(t *testing.T, client *Client, hold *testnats.ReplyHold, kv KeyValue) {
+			revision := put(t, kv, "pattern.newest")
+			lostWhileCut(t, hold, client, "a leader read of a pattern of keys", heldNow(hold, leaderRead), noFlush, runHeld(func() error {
+				_, err := kv.LastRevisionFromLeader(testwait.Context(t), "pattern.*")
+				return err
+			}))
+			if newest, err := kv.LastRevisionFromLeader(testwait.Context(t), "pattern.*"); err != nil || newest != revision {
+				t.Fatalf("the read made again once the connection was back = %d (%v), want %d", newest, err, revision)
 			}
 		}},
 		{"KeyValue.newestMessage, under newestMarker", nil, func(t *testing.T, client *Client, hold *testnats.ReplyHold, kv KeyValue) {

@@ -19,7 +19,7 @@ import (
 
 // sweepCallBound is the bound cmd/listener's sweep gives each CleanRetired it makes
 // (sessionConsumerCallTimeout).
-const sweepCallBound = 5 * time.Second
+const sweepCallBound = SessionConsumerCallBound
 
 // retiredReadFailure is how a row fails a read of the retired predecessor: refused before it is
 // sent, or sent with its reply withheld by the proxy.
