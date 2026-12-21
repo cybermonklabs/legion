@@ -37,10 +37,6 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [dispatch-spec-job.sh](docs/dispatch-spec-job.md)
 
-## [structural-witness-job.sh](docs/structural-witness-job.md)
-
-## [structural-witness-production.sh](docs/structural-witness-production.md)
-
 ## [repository-cache-burst-job.sh](docs/repository-cache-burst-job.md)
 
 ## [claude-backend-tmux.sh](docs/claude-backend-tmux.md)
@@ -360,8 +356,6 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 ## [lib/built-from.sh](docs/lib/built-from.md)
 
 ## [lib/dispatch-driver.sh](docs/lib/dispatch-driver.md)
-
-## [lib/structural-witness-cache.sh](docs/lib/structural-witness-cache.md)
 
 ## [lib/witness-closure.ts](docs/lib/witness-closure.md)
 
