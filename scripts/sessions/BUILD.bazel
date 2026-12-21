@@ -67,13 +67,10 @@ bun_script_test(
     directory = "",
 )
 
-# The archive reader and the bucket stand-in imported by pi-legion's rebuild and its tests.
+# The archive reader imported by pi-legion's rebuild script.
 filegroup(
     name = "archive_reader",
-    srcs = [
-        "__tests__/archive-stand-in.ts",
-        "archive.ts",
-    ],
+    srcs = ["archive.ts"],
     visibility = ["//packages/pi-legion:__pkg__"],
 )
 
