@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -295,12 +296,15 @@ func identifierNamedPathValues(pattern string, values []string) map[string]strin
 	return out
 }
 
-// identifierRefusalBuildFixture is fixture with the prediction of B's answer to sent, the request
-// refusal-build sent B, in a W-to-B comparison: its route's class where the route has one, else
-// the builder's seeds (identifierSeededPrediction) where it filled them. Fixture unchanged in any
+// identifierRefusalBuildFixture is fixture with the prediction of right, B's answer to the request
+// refusal-build sent it, in a W-to-B comparison: its route's class where the route has one, else
+// the builder's seeds (identifierSeededPrediction) where it filled them, each delivery whose item
+// is "" taking the message the write minted (identifierMintedMessage). Fixture unchanged in any
 // other mode or with neither. An error names a route with both, seeds the selection predictor
-// cannot follow, or a seeded kind outside the route's reach in the census.
-func identifierRefusalBuildFixture(mode identifierComparisonMode, sent *identifierSentRequest, seeds *identifierRecipientSeeds, fixture identifierWToBFixture) (identifierWToBFixture, error) {
+// cannot follow, a seeded kind outside the route's reach in the census, or a minted message the
+// answer and the write's window do not agree on.
+func identifierRefusalBuildFixture(mode identifierComparisonMode, right identifierObservedAnswer, seeds *identifierRecipientSeeds, fixture identifierWToBFixture) (identifierWToBFixture, error) {
+	sent := right.Sent
 	if mode != compareWToB || sent == nil {
 		return fixture, nil
 	}
@@ -319,7 +323,20 @@ func identifierRefusalBuildFixture(mode identifierComparisonMode, sent *identifi
 				return fixture, fmt.Errorf("%s: the builder's seeds name %s, which its handler cannot reach", route, ev.Kind)
 			}
 		}
-		if p, err = identifierSeededPrediction(*seeds); err != nil {
+		resolved := *seeds
+		if seeds.MintedMessage != "" {
+			id, err := identifierMintedMessage(right, seeds.MintedMessage)
+			if err != nil {
+				return fixture, fmt.Errorf("%s: %w", route, err)
+			}
+			resolved.Deliveries = slices.Clone(seeds.Deliveries)
+			for i := range resolved.Deliveries {
+				if resolved.Deliveries[i].ItemID == "" {
+					resolved.Deliveries[i].ItemID = id
+				}
+			}
+		}
+		if p, err = identifierSeededPrediction(resolved); err != nil {
 			return fixture, fmt.Errorf("%s: %w", route, err)
 		}
 	case !classed:
@@ -327,6 +344,48 @@ func identifierRefusalBuildFixture(mode identifierComparisonMode, sent *identifi
 	}
 	fixture.Predicted = map[string]identifierWToBPrediction{"": p}
 	return fixture, nil
+}
+
+// identifierMintedMessage is the message right's write minted: the id at member of B's answer
+// (object keys and array indexes joined by "."), which must be the one messages row the write's
+// window added. An id is a value the case cannot know before the write, so it binds only to that
+// row of the request's own; any other answer is an error naming the id and the rows added.
+func identifierMintedMessage(right identifierObservedAnswer, member string) (string, error) {
+	var value any
+	if json.Unmarshal(right.Body, &value) != nil {
+		return "", fmt.Errorf("B's answer is no JSON, so it names no message at %s", member)
+	}
+	for _, key := range strings.Split(member, ".") {
+		switch node := value.(type) {
+		case map[string]any:
+			value = node[key]
+		case []any:
+			i, err := strconv.Atoi(key)
+			if err != nil || i < 0 || i >= len(node) {
+				return "", fmt.Errorf("B's answer names no message at %s", member)
+			}
+			value = node[i]
+		default:
+			return "", fmt.Errorf("B's answer names no message at %s", member)
+		}
+	}
+	id, _ := value.(string)
+	if id == "" {
+		return "", fmt.Errorf("B's answer names no message at %s", member)
+	}
+	var added []string
+	if right.RequestEffects != nil {
+		for _, row := range right.RequestEffects.Tables["messages"] {
+			after, _ := row.Columns["after"].(map[string]any)
+			if row.Columns["operation"] == "added" && after != nil {
+				added = append(added, fmt.Sprint(after["id"]))
+			}
+		}
+	}
+	if len(added) != 1 || added[0] != id {
+		return "", fmt.Errorf("B's answer names message %q, but the write created %v", id, added)
+	}
+	return id, nil
 }
 
 var identifierRouteReachOnce struct {
@@ -446,7 +505,10 @@ func TestIdentifierRefusalBuildClassesStayInTheCensus(t *testing.T) {
 // with no class takes the builder's seeds: an ask opened on an issue, asked of a person, compares
 // equal naming that person and fails without; seeds naming a kind the route cannot reach, seeds on
 // a route that has a class, and seeds the selection predictor cannot follow are errors naming the
-// route. B-to-H gets no prediction.
+// route. A delivery of the message the write minted takes the id B's answer names where the
+// request's window added that one messages row; an answer naming another message, a window that
+// added two, and an answer naming none are errors naming the route and the id. B-to-H gets no
+// prediction.
 func TestIdentifierRefusalBuildComparisonHoldsWB1ToTheClass(t *testing.T) {
 	t.Parallel()
 	const pattern = "/api/v1/issues/{key}/comments"
@@ -460,16 +522,16 @@ func TestIdentifierRefusalBuildComparisonHoldsWB1ToTheClass(t *testing.T) {
 		b.Sent = &identifierSentRequest{Method: http.MethodPost, Pattern: pattern, Path: req.Path, ContentType: "application/json", Body: []byte(req.Body)}
 		return b
 	}
-	fixtureOf := func(mode identifierComparisonMode, sent *identifierSentRequest, seeds *identifierRecipientSeeds) identifierWToBFixture {
+	fixtureOf := func(mode identifierComparisonMode, right identifierObservedAnswer, seeds *identifierRecipientSeeds) identifierWToBFixture {
 		t.Helper()
-		fixture, err := identifierRefusalBuildFixture(mode, sent, seeds, identifierWToBFixture{})
+		fixture, err := identifierRefusalBuildFixture(mode, right, seeds, identifierWToBFixture{})
 		if err != nil {
 			t.Fatal(err)
 		}
 		return fixture
 	}
 	compare := func(left, b identifierObservedAnswer, seeds *identifierRecipientSeeds) identifierComparisonResult {
-		return identifierWarningComparison(compareWToB, "refusal-build/case/ordinary", left, b, req, req, nil, fixtureOf(compareWToB, b.Sent, seeds), newIdentifierIDBinder(), nil, identifierEffectConfig{})
+		return identifierWarningComparison(compareWToB, "refusal-build/case/ordinary", left, b, req, req, nil, fixtureOf(compareWToB, b, seeds), newIdentifierIDBinder(), nil, identifierEffectConfig{})
 	}
 	if res := compare(w, answer(`{"known":true,"items":[],"event_ids":[7]}`, created), nil); !res.Equal {
 		t.Fatalf("B's answer naming the class's event and no recipient must compare equal: %v", res.Differences)
@@ -487,15 +549,15 @@ func TestIdentifierRefusalBuildComparisonHoldsWB1ToTheClass(t *testing.T) {
 		}
 	}
 	sent := answer("{}").Sent
-	if got := fixtureOf(compareWToB, sent, nil).Predicted; len(got) != 1 || len(got[""].Events) != 1 || got[""].Events[0].Kind != "comment.created" {
+	if got := fixtureOf(compareWToB, identifierObservedAnswer{Sent: sent}, nil).Predicted; len(got) != 1 || len(got[""].Events) != 1 || got[""].Events[0].Kind != "comment.created" {
 		t.Errorf("the comment create's class predicts %+v", got)
 	}
-	if got := fixtureOf(compareBToH, sent, nil).Predicted; got != nil {
+	if got := fixtureOf(compareBToH, identifierObservedAnswer{Sent: sent}, nil).Predicted; got != nil {
 		t.Errorf("B-to-H takes no prediction, got %+v", got)
 	}
 	asks := *sent
 	asks.Pattern, asks.Path = "/api/v1/issues/{key}/asks", "/api/v1/issues/K-1/asks"
-	if got := fixtureOf(compareWToB, &asks, nil).Predicted; got != nil {
+	if got := fixtureOf(compareWToB, identifierObservedAnswer{Sent: &asks}, nil).Predicted; got != nil {
 		t.Errorf("a route with no class and no seeds takes no prediction, got %+v", got)
 	}
 
@@ -529,7 +591,45 @@ func TestIdentifierRefusalBuildComparisonHoldsWB1ToTheClass(t *testing.T) {
 		"seeds-on-a-classed-route":          {sent, seeds, "POST /api/v1/issues/{key}/comments has a route class and the builder's recipient seeds"},
 		"seeds-the-predictor-cannot-follow": {&asks, &roleRoute, "POST /api/v1/issues/{key}/asks: the route \"role:reviewer\""},
 	} {
-		if _, err := identifierRefusalBuildFixture(compareWToB, c.sent, c.seeds, identifierWToBFixture{}); err == nil || !strings.Contains(err.Error(), c.names) {
+		if _, err := identifierRefusalBuildFixture(compareWToB, identifierObservedAnswer{Sent: c.sent}, c.seeds, identifierWToBFixture{}); err == nil || !strings.Contains(err.Error(), c.names) {
+			t.Errorf("%s: got %v, want an error naming %q", name, err, c.names)
+		}
+	}
+
+	// A message the write minted binds to the one messages row the request's own window added.
+	live := "ses-live"
+	sendSeeds := &identifierRecipientSeeds{Events: []identifierSelectEvent{{Kind: "message.created", Targeted: true}}, Actor: identifierSelectActor{Kind: "user", ID: "ada@example.test"},
+		Deliveries:    []expectedRecipientAttempt{{Target: "session:" + live, SessionID: &live, State: "pending", Delivery: "btw", Attempt: 1}},
+		MintedMessage: "recipients.0.message.id"}
+	broadcast := func(answered string, created ...string) identifierObservedAnswer {
+		var rows []r4TableRow
+		for _, id := range created {
+			rows = append(rows, r4TableRow{Key: "id=" + id, Columns: map[string]any{"operation": "added", "after": map[string]any{"id": id}}})
+		}
+		return identifierObservedAnswer{
+			Sent:           &identifierSentRequest{Method: http.MethodPost, Pattern: "/api/v2/broadcasts", Path: "/api/v2/broadcasts"},
+			Body:           []byte(`{"recipients":[{"session_id":"ses-live","message":{"id":"` + answered + `"}}]}`),
+			RequestEffects: wtobTestDelta(1, map[string][]r4TableRow{"messages": rows}, nil),
+		}
+	}
+	got := fixtureOf(compareWToB, broadcast("m-1", "m-1"), sendSeeds).Predicted[""]
+	if len(got.Items) != 1 || len(got.Items[0].Attempts) != 1 || got.Items[0].Attempts[0].ItemID != "m-1" {
+		t.Errorf("the delivery's item must be the message the write minted, got %+v", got.Items)
+	}
+	agentSeeds := *sendSeeds
+	agentSeeds.MintedMessage = "id"
+	agent := broadcast("m-1", "m-1")
+	agent.Body = []byte(`{"id":"m-2"}`)
+	for name, c := range map[string]struct {
+		right identifierObservedAnswer
+		seeds *identifierRecipientSeeds
+		names string
+	}{
+		"an-answer-naming-another-message": {agent, &agentSeeds, `POST /api/v2/broadcasts: B's answer names message "m-2", but the write created [m-1]`},
+		"a-window-that-added-two-messages": {broadcast("m-1", "m-1", "m-3"), sendSeeds, `B's answer names message "m-1", but the write created [m-1 m-3]`},
+		"an-answer-naming-no-message":      {broadcast("", "m-1"), sendSeeds, "B's answer names no message at recipients.0.message.id"},
+	} {
+		if _, err := identifierRefusalBuildFixture(compareWToB, c.right, c.seeds, identifierWToBFixture{}); err == nil || !strings.Contains(err.Error(), c.names) {
 			t.Errorf("%s: got %v, want an error naming %q", name, err, c.names)
 		}
 	}

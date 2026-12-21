@@ -13,14 +13,14 @@ type identifierSelectActor struct {
 }
 
 // sameSession reports whether a is the session id: model.Actor.SameAs of a and that session
-// (model/model.go:370-378 at e510ed74), which compares the kind and then the id.
+// (model/model.go:370-378 at 58d974a3), which compares the kind and then the id.
 func (a identifierSelectActor) sameSession(id string) bool {
 	return a.Kind == "session" && a.ID == id
 }
 
 // identifierSelectEvent is one event a write's answer names, as B's selection reads it: its type;
 // events.notify; whether it has an owner (an issue, document or project: a write event with none
-// gets no route, outbox/write_recipients.go:50-51,87-90 at e510ed74) and whether that owner is an
+// gets no route, outbox/write_recipients.go:50-51,87-90 at 58d974a3) and whether that owner is an
 // issue; a message.created or message.answered whose payload names a target (targeted); an
 // ask.edited or ask.resolved whose payload is quiet; and a comment event whose payload names an
 // ask_id (on an ask).
@@ -71,16 +71,27 @@ type identifierRecipientSeeds struct {
 	// Deliveries are the delivery attempts the comment or message's deliveries rows hold after the
 	// write, as an answer names them (Kept where the row is queued).
 	Deliveries []expectedRecipientAttempt
-	// Persons are the logins B's recorded rule names: the people who replied in the thread, and a
-	// person whose direct conversation a session's message answers.
-	Persons []string
+	// MintedMessage is the member of B's answer that names the message the write minted, as object
+	// keys and array indexes joined by "." ("id" for an agent's message, "recipients.0.message.id"
+	// for a broadcast to one session). A delivery whose ItemID is "" is that message's.
+	MintedMessage string
+	// ThreadRepliers are the logins of the people who replied in the event's thread and did not
+	// dismiss it (user_threads.replied_at set, dismissed_at null).
+	ThreadRepliers []string
+	// DirectRoot is the root of the conversation the event's message is in, where that root is a
+	// person's message to a session with no issue and nothing it replies to; nil otherwise.
+	DirectRoot *identifierDirectRoot
+	// AnswerUser is the login an ask.answered payload names as its answer's user, "" for none.
+	AnswerUser string
 	// AskPerson is the person the ask is asked of where the Inbox still lists the ask after the
 	// write, "" otherwise.
 	AskPerson string
 }
 
 // identifierSelectRecipients is the items of the write_recipients value B's answer carries for
-// seeds, predicted by B's selection rules as written at e510ed74, never by B's code. Per event, in
+// seeds, predicted by B's selection rules as written at 58d974a3, never by B's code. Each line
+// cited holds at e510ed74 too; only the direct conversation's person differs there
+// (identifierRecordedRecipients). Per event, in
 // the answer's order (api/write_recipients.go writeRecipients, :234-325): the routed sessions of
 // outbox/publisher.go selectEventDestinations (:1332-1371), a destination once per event
 // (:1180-1189); then subscribed sessions (:267-287); then the recorded recipients of
@@ -248,10 +259,23 @@ func identifierTakesFollowerRoute(ev identifierSelectEvent) bool {
 	return false
 }
 
+// identifierDirectRoot is a person's direct message to a session: its author's login, its body, and
+// whether a delivery of it was accepted as the session's user turn.
+type identifierDirectRoot struct {
+	Author      string
+	Body        string
+	TakenAsTurn bool
+}
+
 // identifierRecordedRecipients is addRecordedWriteRecipients for ev (api/write_recipients.go
 // :327-427): a comment's or message's delivery attempts as attempted sessions, Kept where queued
-// (:330-404); the persons of addHumanWriteRecipients (:585-664) for a new comment, answer or
-// message; and the person an ask is asked of while the Inbox lists it (:406-426).
+// (:330-404); then addHumanWriteRecipients (:585-664): for a new comment, answer or message, each
+// person who replied in its thread but the writer, by login (:597-638), and for a session's message
+// in no issue, the person whose direct message roots its conversation, unless that root is a '/'
+// or '!' command a delivery took as a user turn (:640-662; myAgentRootFilter,
+// api/replies_agent.go:118-131, at 58d974a3: whichever session writes the message, where e510ed74
+// named the person only for the session the root targets); then the person an ask is asked of
+// while the Inbox lists it (:406-426).
 func identifierRecordedRecipients(ev identifierSelectEvent, seeds identifierRecipientSeeds) []expectedRecipientItem {
 	var out []expectedRecipientItem
 	switch ev.Kind {
@@ -262,10 +286,25 @@ func identifierRecordedRecipients(ev identifierSelectEvent, seeds identifierReci
 			out = append(out, expectedRecipientItem{Kind: "session", ID: session, State: "attempted", Attempts: []expectedRecipientAttempt{attempt}})
 		}
 	}
-	switch ev.Kind {
-	case "comment.created", "comment.answered", "ask.answered", "message.created", "message.answered":
-		for _, login := range seeds.Persons {
-			out = append(out, expectedRecipientItem{Kind: "person", ID: login, State: "inbox"})
+	message := ev.Kind == "message.created" || ev.Kind == "message.answered"
+	if message || ev.Kind == "comment.created" || ev.Kind == "comment.answered" || ev.Kind == "ask.answered" {
+		writer := ""
+		if seeds.Actor.Kind == "user" {
+			writer = strings.ToLower(seeds.Actor.ID)
+		}
+		if ev.Kind == "ask.answered" && seeds.AnswerUser != "" {
+			writer = strings.ToLower(seeds.AnswerUser)
+		}
+		for _, login := range slices.Sorted(slices.Values(seeds.ThreadRepliers)) {
+			if login != writer {
+				out = append(out, expectedRecipientItem{Kind: "person", ID: login, State: "inbox"})
+			}
+		}
+	}
+	if root := seeds.DirectRoot; message && !ev.OnIssue && seeds.Actor.Kind == "session" && root != nil {
+		command := strings.HasPrefix(root.Body, "/") || strings.HasPrefix(root.Body, "!")
+		if !(command && root.TakenAsTurn) {
+			out = append(out, expectedRecipientItem{Kind: "person", ID: strings.ToLower(root.Author), State: "inbox"})
 		}
 	}
 	if seeds.AskPerson != "" && (strings.HasPrefix(ev.Kind, "ask.") || ev.OnAsk) {
@@ -315,7 +354,10 @@ func identifierSeededPrediction(seeds identifierRecipientSeeds) (identifierWToBP
 // and the actor alone, or a quiet edit); the author route (an added follower, and the actor adding
 // itself, or an event that does not notify); the claimant route (a person's event on a claimed
 // issue, and an agent's); the person an ask is asked of (a listed ask, and one the Inbox no longer
-// lists) and the people who replied; and the delivery attempts (a queued attempt, kept, and none).
+// lists), the people who replied (a replier on a new comment, and none on an edit or the writer
+// itself), and #11330's person of a direct conversation (its root's author for any session's reply,
+// and none for a '/' command taken as a turn or a message on an issue); and the delivery attempts
+// (a queued attempt, kept, and none).
 func TestIdentifierSelectRecipientsFollowsBsRules(t *testing.T) {
 	t.Parallel()
 	agent := identifierSelectActor{Kind: "session", ID: "ses-actor"}
@@ -340,6 +382,7 @@ func TestIdentifierSelectRecipientsFollowsBsRules(t *testing.T) {
 	quiet.Quiet = true
 	silent := issueEvent("ask.follower_added")
 	silent.Notify = false
+	direct := identifierSelectEvent{Kind: "message.answered"}
 	for _, c := range []struct {
 		name  string
 		seeds identifierRecipientSeeds
@@ -357,8 +400,13 @@ func TestIdentifierSelectRecipientsFollowsBsRules(t *testing.T) {
 		{"claimant/an-agent's-comment", identifierRecipientSeeds{Events: []identifierSelectEvent{issueEvent("comment.deleted")}, Actor: agent, Claimant: "ses-claim"}, routed()},
 		{"person/a-listed-ask", identifierRecipientSeeds{Events: []identifierSelectEvent{issueEvent("ask.opened")}, Actor: agent, AskPerson: "ada@example.test"}, []expectedRecipientItem{inbox("ada@example.test")}},
 		{"person/an-ask-no-longer-listed", identifierRecipientSeeds{Events: []identifierSelectEvent{issueEvent("ask.resolved")}, Actor: agent}, routed()},
-		{"person/a-thread-replier-on-a-new-comment", identifierRecipientSeeds{Events: []identifierSelectEvent{issueEvent("comment.created")}, Actor: agent, Persons: []string{"bo@example.test"}}, []expectedRecipientItem{inbox("bo@example.test")}},
-		{"person/a-replier-on-an-edit", identifierRecipientSeeds{Events: []identifierSelectEvent{issueEvent("comment.edited")}, Actor: agent, Persons: []string{"bo@example.test"}}, routed()},
+		{"person/a-thread-replier-on-a-new-comment", identifierRecipientSeeds{Events: []identifierSelectEvent{issueEvent("comment.created")}, Actor: agent, ThreadRepliers: []string{"bo@example.test"}}, []expectedRecipientItem{inbox("bo@example.test")}},
+		{"person/a-replier-on-an-edit", identifierRecipientSeeds{Events: []identifierSelectEvent{issueEvent("comment.edited")}, Actor: agent, ThreadRepliers: []string{"bo@example.test"}}, routed()},
+		{"person/the-writer-among-the-repliers", identifierRecipientSeeds{Events: []identifierSelectEvent{issueEvent("comment.created")}, Actor: person, ThreadRepliers: []string{"ada@example.test"}}, routed()},
+		{"person/a-direct-root's-author-for-any-session's-reply", identifierRecipientSeeds{Events: []identifierSelectEvent{direct}, Actor: agent, DirectRoot: &identifierDirectRoot{Author: "Ada@example.test", Body: "Please look."}},
+			[]expectedRecipientItem{inbox("ada@example.test")}},
+		{"person/a-direct-root-command-taken-as-a-turn", identifierRecipientSeeds{Events: []identifierSelectEvent{direct}, Actor: agent, DirectRoot: &identifierDirectRoot{Author: "ada@example.test", Body: "/status", TakenAsTurn: true}}, routed()},
+		{"person/a-direct-root-on-an-issue's-message", identifierRecipientSeeds{Events: []identifierSelectEvent{issueEvent("message.created")}, Actor: agent, DirectRoot: &identifierDirectRoot{Author: "ada@example.test", Body: "Please look."}}, routed()},
 		{"deliveries/a-queued-attempt-named-once-across-events", identifierRecipientSeeds{Events: []identifierSelectEvent{issueEvent("message.created"), issueEvent("message.delivery")}, Actor: agent, Deliveries: []expectedRecipientAttempt{attempt}},
 			[]expectedRecipientItem{{Kind: "session", ID: "ses-t", State: "attempted", Attempts: []expectedRecipientAttempt{kept}}}},
 		{"deliveries/none-on-an-edit", identifierRecipientSeeds{Events: []identifierSelectEvent{issueEvent("message.edited")}, Actor: agent, Deliveries: []expectedRecipientAttempt{attempt}}, routed()},
