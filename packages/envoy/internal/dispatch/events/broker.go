@@ -529,7 +529,7 @@ func Quiet(e model.Event) bool {
 		return true
 	}
 	switch e.Type {
-	case "goal.started", "goal.moved", "goal.ended", "goal.stopped":
+	case "goal.started", "goal.moved", "goal.ended", "goal.stopped", "goal.wake":
 		return true
 	}
 	if e.Type == "message.created" || e.Type == "message.answered" {

@@ -1,0 +1,38 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "block_id": {
+      "type": "string"
+    },
+    "changed_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "from_holder_session": {
+      "type": "string"
+    },
+    "issue": {
+      "type": "string"
+    },
+    "item_id": {
+      "type": "string"
+    },
+    "revision": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "to_holder_session": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "issue",
+    "item_id",
+    "block_id",
+    "revision",
+    "from_holder_session",
+    "to_holder_session",
+    "changed_at"
+  ],
+  "type": "object"
+}

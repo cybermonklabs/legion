@@ -315,6 +315,8 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return "Goal ended";
     case "goal.stopped":
       return "Goal stopped";
+    case "goal.wake":
+      return "Goal wake";
     case "ask.opened":
       return ["Ask opened: ", askQuestionProse(event)];
     case "ask.anchor_refreshed":

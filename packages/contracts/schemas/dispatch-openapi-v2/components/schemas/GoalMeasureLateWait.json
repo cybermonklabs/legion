@@ -1,0 +1,51 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "event_id": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "goal_id": {
+      "type": "string"
+    },
+    "holder_session": {
+      "type": "string"
+    },
+    "issue": {
+      "type": "string"
+    },
+    "item_id": {
+      "type": "string"
+    },
+    "reason": {
+      "enum": [
+        "check_due",
+        "check_repeat"
+      ],
+      "type": "string"
+    },
+    "revision": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "wake_id": {
+      "type": "string"
+    },
+    "woke_at": {
+      "format": "date-time",
+      "type": "string"
+    }
+  },
+  "required": [
+    "issue",
+    "goal_id",
+    "item_id",
+    "revision",
+    "wake_id",
+    "event_id",
+    "holder_session",
+    "reason",
+    "woke_at"
+  ],
+  "type": "object"
+}

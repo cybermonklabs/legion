@@ -492,6 +492,7 @@ var DispatchEventTypes = []string{
 	"goal.moved",
 	"goal.started",
 	"goal.stopped",
+	"goal.wake",
 	"handoff.recorded",
 	"issue.claimed",
 	"issue.closed",

@@ -837,6 +837,8 @@ var (
 	// DesignGateChangesDayInvalid is GET /api/v2/design-gate-changes's day that is missing or no
 	// UTC date, YYYY-MM-DD.
 	DesignGateChangesDayInvalid = Condition{"design gate changes day invalid"}
+	// GoalMeasuresWindowInvalid names a missing, malformed, non-UTC or non-increasing report window.
+	GoalMeasuresWindowInvalid = Condition{"goal measures window invalid"}
 )
 
 // The conditions of what the caller's credential covers.

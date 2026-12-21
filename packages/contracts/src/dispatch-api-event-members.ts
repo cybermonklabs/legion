@@ -65,6 +65,7 @@ export const EVENT_TYPE_MEMBERS: Record<EventType, true> = {
   "goal.moved": true,
   "goal.ended": true,
   "goal.stopped": true,
+  "goal.wake": true,
   "priority.updated": true,
   "project.access_changed": true,
   "project.controller_changed": true,

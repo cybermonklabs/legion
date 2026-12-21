@@ -1,9 +1,12 @@
 package outbox
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -32,6 +35,12 @@ type goalHolder struct {
 	kind, session string
 }
 
+const goalWakeEvent = "goal.wake"
+
+func privateGoalEvent(kind string) bool {
+	return kind == goalWakeEvent || goalLifecycleEvent(kind)
+}
+
 func goalLifecycleEvent(kind string) bool {
 	switch kind {
 	case "goal.started", "goal.moved", "goal.ended", "goal.stopped":
@@ -48,6 +57,72 @@ func payloadGoalHolder(payload map[string]any, field string) goalHolder {
 
 func goalArchitectRole(event model.Event) string {
 	return legionclaim.RoleToken(strings.ToLower(event.Project), *event.IssueKey, "architect")
+}
+
+type goalWakeRoute struct {
+	issued, architect bool
+	holder, pinned    string
+}
+
+func resolveGoalWake(ctx context.Context, deps Deps, item *batchEvent, publisher uuid.UUID) (*destinations, error) {
+	event, wake := item.event, item.routing.wake
+	d := &destinations{seen: map[string]struct{}{}, delivered: item.delivered}
+	if !wake.issued || event.IssueKey == nil || event.Project == "" {
+		return d, fmt.Errorf("goal wake %d has no issued route for its issue", event.ID)
+	}
+	const label = "publish goal wake to"
+	if wake.architect {
+		role := goalArchitectRole(event)
+		d.addRole(role, label, role)
+		return d, nil
+	}
+	if wake.pinned != "" {
+		d.addSession(wake.pinned, label, wake.pinned)
+		return d, nil
+	}
+	if !item.due {
+		return d, nil
+	}
+
+	var gone bool
+	if wake.holder != "" {
+		if deps.WakeSessionGone == nil {
+			return d, fmt.Errorf("resolve goal wake holder %q: no Envoy session lookup", wake.holder)
+		}
+		var err error
+		gone, err = deps.WakeSessionGone(ctx, wake.holder)
+		if err != nil {
+			return d, fmt.Errorf("resolve goal wake holder %q: %w", wake.holder, err)
+		}
+	}
+	// NATS can store the wake before Dispatch records the send. Pin the recipient first,
+	// including a fallback to the exact goal's holder read at that point.
+	var recipient *string
+	err := deps.lanes.statement(func() error {
+		return deps.Store.Pool.QueryRow(ctx, `
+			update plan_goal_wakes w
+			set delivery_session = coalesce(w.delivery_session, case
+				when $3 or w.holder_session = '' then (
+					select g.holder_session from dispatch_goals g
+					where g.goal_id = w.goal_id and g.issue_key = w.issue_key and g.holder_kind = 'session'
+				)
+				else w.holder_session
+			end)
+			where w.event_id = $1 and w.issue_key = $2 and not w.architect_route
+			  and exists (
+				select 1 from duty_holds where name = $4 and holder = $5 and expires_at > now()
+			  )
+			returning w.delivery_session
+		`, event.ID, *event.IssueKey, gone, publisherHold, publisher).Scan(&recipient)
+	})
+	if err != nil {
+		return d, fmt.Errorf("pin goal wake %d to a session: %w", event.ID, err)
+	}
+	if recipient == nil || *recipient == "" {
+		return d, fmt.Errorf("goal wake %d has no session-held goal", event.ID)
+	}
+	d.addSession(*recipient, label, *recipient)
+	return d, nil
 }
 
 func addGoalLifecycleRoutes(event model.Event, stored goalHolder, d *destinations) error {

@@ -36,3 +36,16 @@ export async function goalStopCommand(context: SessionContext): Promise<Dispatch
     { json: true }
   );
 }
+
+export async function goalMeasuresCommand(context: SessionContext): Promise<DispatchToolResult> {
+  const { args } = context;
+  const issue = optionalString(args, "issue");
+  const project = optionalString(args, "project");
+  const answer = await context.newClient().getGoalMeasures({
+    from: stringArg(args, "from"),
+    to: stringArg(args, "to"),
+    ...(issue === undefined ? {} : { issue }),
+    ...(project === undefined ? {} : { project }),
+  });
+  return { text: JSON.stringify(answer, null, 2), details: { answer } };
+}

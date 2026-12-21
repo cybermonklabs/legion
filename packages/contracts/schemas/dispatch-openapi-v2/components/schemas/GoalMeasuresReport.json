@@ -1,0 +1,50 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "early_local_ends": {
+      "items": {
+        "$ref": "#/components/schemas/GoalMeasureLocalEnd"
+      },
+      "type": "array"
+    },
+    "hand_offs": {
+      "items": {
+        "$ref": "#/components/schemas/GoalMeasureHandOff"
+      },
+      "type": "array"
+    },
+    "late_waits": {
+      "items": {
+        "$ref": "#/components/schemas/GoalMeasureLateWait"
+      },
+      "type": "array"
+    },
+    "open_at_end": {
+      "items": {
+        "$ref": "#/components/schemas/GoalMeasureOpenAtEnd"
+      },
+      "type": "array"
+    },
+    "removals": {
+      "items": {
+        "$ref": "#/components/schemas/GoalMeasureRemoval"
+      },
+      "type": "array"
+    },
+    "unconfirmed_drops": {
+      "items": {
+        "$ref": "#/components/schemas/GoalMeasureDrop"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "removals",
+    "late_waits",
+    "unconfirmed_drops",
+    "hand_offs",
+    "early_local_ends",
+    "open_at_end"
+  ],
+  "type": "object"
+}

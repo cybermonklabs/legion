@@ -1,0 +1,37 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "goal_id": {
+      "type": "string"
+    },
+    "host_goal_id": {
+      "type": "string"
+    },
+    "issue": {
+      "type": "string"
+    },
+    "kind": {
+      "enum": [
+        "complete",
+        "drop"
+      ],
+      "type": "string"
+    },
+    "recorded_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "session_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "goal_id",
+    "session_id",
+    "kind",
+    "host_goal_id",
+    "recorded_at",
+    "issue"
+  ],
+  "type": "object"
+}

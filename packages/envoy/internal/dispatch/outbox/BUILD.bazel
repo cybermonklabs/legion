@@ -108,6 +108,7 @@ go_test(
         "owed_keys_test.go",
         "owner_lane_test.go",
         "plan_self_hold_test.go",
+        "plan_wakes_test.go",
         "publisher_claimant_credits_test.go",
         "publisher_claimant_test.go",
         "publisher_comment_recipients_test.go",

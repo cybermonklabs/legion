@@ -163,6 +163,7 @@ const validCalls = {
   dispatch_goal_start: { issue: "DSP-1", session: "session-1" },
   dispatch_goal_stop: { issue: "DSP-1" },
   dispatch_goal_read: { issue: "DSP-1" },
+  dispatch_goal_measures: { from: "2026-01-01T00:00:00Z", to: "2026-01-02T00:00:00Z" },
   dispatch_spec_form: { issue: "DSP-1" },
   dispatch_request_approval: {
     issue: "DSP-1",
@@ -348,6 +349,23 @@ describe("goal arguments", () => {
     expect(schema.safeParse({ issue: "DSP-1", session: "" }).success).toBe(false);
     expect(schema.safeParse({ session: "session-1" }).success).toBe(false);
   });
+
+  test("measures require both window bounds and allow optional issue and project filters", () => {
+    const schema = schemaFor("dispatch_goal_measures");
+    const from = "2026-01-01T00:00:00Z";
+    const to = "2026-01-02T00:00:00Z";
+    expect(schema.parse({ from, to })).toEqual({ from, to });
+    expect(schema.parse({ from, to, issue: "DSP-1", project: "DSP" })).toEqual({
+      from,
+      to,
+      issue: "DSP-1",
+      project: "DSP",
+    });
+    expect(schema.safeParse({ from }).success).toBe(false);
+    expect(schema.safeParse({ to }).success).toBe(false);
+    expect(schema.safeParse({ from, to, issue: "" }).success).toBe(false);
+    expect(schema.safeParse({ from, to, since: from }).success).toBe(false);
+  });
 });
 
 describe("dispatchToolSpecs", () => {
@@ -384,6 +402,7 @@ describe("dispatchToolSpecs", () => {
       "dispatch_goal_start",
       "dispatch_goal_stop",
       "dispatch_goal_read",
+      "dispatch_goal_measures",
       "dispatch_spec_form",
       "dispatch_request_approval",
       "dispatch_plan_approve",

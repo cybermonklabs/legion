@@ -2052,6 +2052,7 @@ export type PlanUpdateResponse = WithWriteRecipients<{
 type IssueGoalRoute = PathsV2["/api/v2/issues/{key}/goal"];
 type SessionGoalRoute = PathsV2["/api/v2/sessions/{id}/goals"]["get"];
 type GoalLocalEndRoute = PathsV2["/api/v2/goals/{goal_id}/local-ends"]["post"];
+type GoalMeasuresRoute = PathsV2["/api/v2/goal-measures"]["get"];
 
 export type IssueGoal = IssueGoalRoute["get"]["responses"][200]["content"]["application/json"];
 export type Goal = NonNullable<IssueGoal["goal"]>;
@@ -2061,6 +2062,8 @@ export type GoalStartInput = NonNullable<
 >["content"]["application/json"];
 export type GoalLocalEndInput = GoalLocalEndRoute["requestBody"]["content"]["application/json"];
 export type GoalLocalEnd = GoalLocalEndRoute["responses"][200]["content"]["application/json"];
+export type GoalMeasuresQuery = NonNullable<GoalMeasuresRoute["parameters"]["query"]>;
+export type GoalMeasures = GoalMeasuresRoute["responses"][200]["content"]["application/json"];
 
 /**
  * JSON HTTP client for Dispatch's native-tool API. Reads, unkeyed PUTs and DELETEs, and
@@ -3675,6 +3678,10 @@ export class DispatchClient {
 
   async getIssueGoal(issue: string): Promise<IssueGoal> {
     return this.#json("GET", ["api", "v2", "issues", issue, "goal"]);
+  }
+
+  async getGoalMeasures(query: GoalMeasuresQuery): Promise<GoalMeasures> {
+    return this.#json("GET", ["api", "v2", "goal-measures"], undefined, query);
   }
 
   async getSessionGoals(sessionId: string): Promise<SessionGoals> {

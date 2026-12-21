@@ -1575,6 +1575,37 @@
       ]
     },
     {
+      "tool": "dispatch_goal_measures",
+      "call": "valid",
+      "args": {
+        "from": "<time>",
+        "to": "<time>"
+      },
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/api/v2/goal-measures?from=2026-01-01T00:00:00Z&to=2026-01-02T00:00:00Z",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "{",
+        "  \"removals\": [],",
+        "  \"late_waits\": [],",
+        "  \"unconfirmed_drops\": [],",
+        "  \"hand_offs\": [],",
+        "  \"early_local_ends\": [],",
+        "  \"open_at_end\": []",
+        "}"
+      ]
+    },
+    {
       "tool": "dispatch_goal_read",
       "call": "valid",
       "args": {

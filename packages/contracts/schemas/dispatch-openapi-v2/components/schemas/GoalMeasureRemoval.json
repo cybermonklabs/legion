@@ -1,0 +1,62 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "block_id": {
+      "type": "string"
+    },
+    "disposition": {
+      "enum": [
+        "done",
+        "dropped",
+        null
+      ],
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "disposition_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "holder_session": {
+      "type": "string"
+    },
+    "issue": {
+      "type": "string"
+    },
+    "item_id": {
+      "type": "string"
+    },
+    "removed_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "revision": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "state": {
+      "enum": [
+        "open",
+        "waiting"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "issue",
+    "item_id",
+    "block_id",
+    "revision",
+    "holder_session",
+    "state",
+    "removed_at",
+    "disposition",
+    "disposition_at"
+  ],
+  "type": "object"
+}

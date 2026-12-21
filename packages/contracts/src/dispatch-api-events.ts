@@ -275,6 +275,24 @@ export type DispatchEvent =
       };
     })
   | (DispatchEventBase & {
+      readonly type: "goal.wake";
+      readonly payload: {
+        readonly goal_id: string;
+        readonly issue: string;
+        readonly item_id: string;
+        readonly revision: number;
+        readonly wake_id: string;
+        readonly reason:
+          | "ask_answered"
+          | "ask_resolved"
+          | "issue_done"
+          | "pr_merged"
+          | "pr_closed"
+          | "check_due"
+          | "check_repeat";
+      };
+    })
+  | (DispatchEventBase & {
       readonly type: "plan.updated";
       readonly payload: {
         readonly note: string;

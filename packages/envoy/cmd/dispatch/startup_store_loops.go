@@ -222,6 +222,7 @@ func (startup *startupState) startStoreLoops() {
 	// earliest one.
 	// Woken loop.
 	go documentService.RunEditNotices(ctx, editNoticesLeases, editNoticesWake)
+	go documentService.RunGoalWakes(ctx, wakes.goalWakes)
 	// The block index: each document version no block-aware write indexed - every document at
 	// migration 0121, each version a build without the block index writes during a roll, and each
 	// rebuild-refs marks - and each comment, ask and issue message citing a block (`#b-`) that such

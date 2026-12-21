@@ -61,6 +61,7 @@ type routing struct {
 	route    *string
 	claimant string
 	goal     goalHolder
+	wake     goalWakeRoute
 }
 
 // readBatchSQL chooses a batch and reads it, writing nothing. It chooses owners that have a due
@@ -147,6 +148,8 @@ const readBatchSQL = `
 	       e.published_destinations, e.refused_destinations, coalesce(ar.slug, ''), coalesce(i.route, ai.route),
 	       ` + threadreach.IssueSessionClaimantSQL + `,
 	       coalesce(goal_holder.holder_kind, ''), coalesce(goal_holder.holder_session, ''),
+	       wake.event_id is not null, coalesce(wake.architect_route, false),
+	       coalesce(wake.holder_session, ''), coalesce(wake.delivery_session, ''),
 	       coalesce(e.issue_key, e.artifact_id::text, e.project_key), r.due, r.next_attempt_at, r.candidates,
 	       r.window_size
 	from ranked r
@@ -156,6 +159,12 @@ const readBatchSQL = `
 	left join issues ai on ai.key = ar.issue_key
 	left join projects p on p.key = e.project_key
 	` + goalHolderJoin + `
+	left join lateral (
+		select w.event_id, w.architect_route, w.holder_session, w.delivery_session
+		from plan_goal_wakes w
+		where e.type = 'goal.wake' and w.event_id = e.id and w.issue_key = e.issue_key
+		limit 1
+	) wake on true
 	where r.sendable - r.due::int < $1
 	order by r.first, r.id
 `
@@ -209,6 +218,10 @@ func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pend
 			&item.routing.claimant,
 			&item.routing.goal.kind,
 			&item.routing.goal.session,
+			&item.routing.wake.issued,
+			&item.routing.wake.architect,
+			&item.routing.wake.holder,
+			&item.routing.wake.pinned,
 			&owner,
 			&item.due,
 			&item.nextAttempt,

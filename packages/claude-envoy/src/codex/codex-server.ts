@@ -375,6 +375,7 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   "goal read": SESSION_COMMAND,
   "goal start": SESSION_COMMAND,
   "goal stop": SESSION_COMMAND,
+  "goal-measures": SESSION_COMMAND,
   "handoff-read": SESSION_COMMAND,
   "handoff-write": SESSION_COMMAND,
   inbox: SESSION_COMMAND,
