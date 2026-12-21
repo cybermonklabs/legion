@@ -65,6 +65,35 @@ daemon_go_nats_server() {
   printf '%s\n' "$said"
 }
 
+daemon_go_jj_matches() {
+  local file=$1 sha=$2 version=$3 reported
+  [ -f "$file" ] && [ -x "$file" ] || return 1
+  printf '%s  %s\n' "$sha" "$file" | sha256sum --check --status || return 1
+  reported=$(timeout 10s "$file" --version) || return 1
+  [ "$reported" != "jj $version" ] || return 0
+  [[ $reported = "jj $version-"* && ${reported#"jj $version-"} =~ ^[a-f0-9]{7,40}$ ]]
+}
+
+daemon_go_jj() {
+  local pin=$1 dest=$2 dir sha version
+  local -a path_dirs
+  sha=$(jq -er '.sha256' <<<"$pin") || return 1
+  version=$(jq -er '.version' <<<"$pin") || return 1
+  IFS=: read -r -a path_dirs <<< "$PATH"
+  for dir in "${path_dirs[@]}"; do
+    if [ -n "$dir" ] && daemon_go_jj_matches "$dir/jj" "$sha" "$version"; then
+      cp -- "$dir/jj" "$dest" || return 1
+      break
+    fi
+  done
+  if [ ! -f "$dest" ]; then
+    bash "$(dirname "$0")/daemon-go-job-shared.sh" "$(jq -er '.object' <<<"$pin")" \
+      "$(jq -er '.generation' <<<"$pin")" "$sha" "$dest" || return 1
+    chmod 0555 "$dest" || return 1
+  fi
+  daemon_go_jj_matches "$dest" "$sha" "$version"
+}
+
 daemon_go_module_downloads() {
   [ -d "$1" ] || return 0
   # Go writes lock files and checksums even when it uses only the tar's files.
@@ -100,6 +129,13 @@ daemon_go_main() {
     chmod 0555 "$scratch/bin/prepush-strace"
     export LEGION_PREPUSH_STRACE="$scratch/bin/prepush-strace"
   fi
+  local jj
+  jj=$(jq -c '.jj // empty' "$config")
+  if [ -n "$jj" ]; then
+    daemon_go_jj "$jj" "$scratch/bin/jj" ||
+      { echo "could not install the tested tree's CI-pinned Jujutsu executable" >&2; return 3; }
+    export PATH="$scratch/bin:$PATH"
+  fi
   legion-testpg ensure
   local pg_bin pg_user rolsuper max_connections max_prepared_transactions
   pg_bin=$(pg_config --bindir)
@@ -132,10 +168,16 @@ daemon_go_main() {
     return 3
   fi
   export CGO_ENABLED=1
-  local -a package_parallel=()
+  local -a package_parallel=() runfiles=()
   if [ "$(jq -r '.nats' "$config")" = true ]; then
     package_parallel=(-p 1)
     daemon_go_nats_server "$scratch/bin" "$config" || return 3
+    if [ -n "$jj" ]; then
+      # The build pod has no Docker socket; the helper serves the same protocol with the staged server.
+      install -m 0755 "$(dirname "$0")/daemon-go-nats-image.py" "$scratch/bin/natsimage" || return 3
+      export JOB_NATS_SERVER="$scratch/bin/nats-server"
+      runfiles=("RUNFILES_DIR=$scratch/bin" LEGION_TEST_NATS_IMAGE_HELPER=natsimage)
+    fi
     # The log exists before the start: the server's own redirect opens it in the background child,
     # which can run after the first grep below, and grep then says on stderr that it has no file.
     : >"$out/nats.log"
@@ -168,7 +210,7 @@ daemon_go_main() {
     [ "$(jq -r '.race' "$config")" != true ] || race=(-race)
     # A test can print a framing byte itself; the shared process identity remains trusted.
     set +e
-    env -u OUTPUT -u INPUT go -C "$dir" test -json -count=1 -timeout "$(jq -r '.timeout' "$config")" "${package_parallel[@]}" "${race[@]}" -run "^($pattern)\$" "${packages[@]}" 2>"$out/step-$n.stderr.log" | tee "$out/step-$n.log"
+    env -u OUTPUT -u INPUT "${runfiles[@]}" go -C "$dir" test -json -count=1 -timeout "$(jq -r '.timeout' "$config")" "${package_parallel[@]}" "${race[@]}" -run "^($pattern)\$" "${packages[@]}" 2>"$out/step-$n.stderr.log" | tee "$out/step-$n.log"
     local -a statuses=("${PIPESTATUS[@]}")
     set -e
     [ "${statuses[1]}" -eq 0 ] || { echo "step $n: could not write its log" >&2; return 3; }

@@ -84,6 +84,7 @@ case "$*" in
   "storage cp ${straceStore}/install-identity.json "*) ${straceIdentity}; exit 0;;
   "storage cp --if-generation-match=0 ${straceStore}/strace gs://"*) exit 0;;
   *"objects describe"*"/prepush-strace"*) echo 7; exit 0;;
+  *"objects describe"*"/jj/"*) object=$4; key=\${object%/jj}; printf '7\\t%s\\n' "\${key##*/}"; exit 0;;
   *"objects describe"*"value(generation,custom_fields.sha256)"*) printf '7\\t%s\\n' '${"d".repeat(64)}'; exit 0;;
 esac
 `;
@@ -103,6 +104,7 @@ function checkout(dir: string, machine: ClientMachine = "x86_64"): string {
     "lib/daemon-go-job-run.sh",
     "lib/daemon-go-job-checkout.sh",
     "lib/daemon-go-job-shared.sh",
+    "lib/daemon-go-nats-image.py",
     "lib/report-port.sh",
   ]) {
     copyFileSync(join(root, "scripts/e2e", file), join(e2e, file));
@@ -2470,7 +2472,7 @@ function natsManifest(dir: string, server: string, release: string, wrongDigest 
   return manifest;
 }
 
-function runWithNatsCopy(valid: boolean) {
+function runWithNatsCopy(valid: boolean, jjMode: "reuse" | "download" | "wrong" = "reuse") {
   const dir = scratch();
   const bin = join(dir, "bin");
   const remote = join(dir, "remote");
@@ -2485,6 +2487,9 @@ function runWithNatsCopy(valid: boolean) {
     join(bin, "go"),
     `#!/bin/bash
 if [[ "$*" == *"mod edit -json"* ]]; then echo '{"Module":{"Path":"example.test/daemon"}}'; exit 0; fi
+[ "$LEGION_TEST_NATS_IMAGE_HELPER" = natsimage ] && [ -x "$RUNFILES_DIR/$LEGION_TEST_NATS_IMAGE_HELPER" ] || exit 1
+[ "$JOB_NATS_SERVER" = "$RUNFILES_DIR/nats-server" ] || exit 1
+[ "$(jj --version)" = 'jj 0.46.0-0123456789abcdef' ] || exit 1
 echo ran > "$LEGION_GO_JOB_ARTIFACTS/go-ran.txt"
 echo '{"Action":"pass","Package":"example.test/daemon/internal/intake","Test":"TestFake"}'
 `,
@@ -2500,6 +2505,12 @@ exec sleep 30
   writeFileSync(binary, contents);
   const digest = new Bun.CryptoHasher("sha256").update(contents).digest("hex");
   const object = "gs://example/shared/nats-server";
+  const jjObject = object.replace(/nats-server$/, "jj");
+  const jjBinary = join(dir, "stored-jj");
+  const jjContents = "#!/bin/sh\necho 'jj 0.46.0-0123456789abcdef'\n";
+  const jjDigest = new Bun.CryptoHasher("sha256").update(jjContents).digest("hex");
+  writeFileSync(jjBinary, jjMode === "wrong" ? "#!/bin/sh\nexit 1\n" : jjContents);
+  if (jjMode === "reuse") writeFileSync(join(bin, "jj"), jjContents, { mode: 0o755 });
   writeFileSync(
     join(bin, "gcloud"),
     `#!/bin/bash
@@ -2507,6 +2518,9 @@ shift 2
 if [ "$1" = "${object}#42" ]; then
   echo "$1" > "$COPY_MARKER"
   cp "$NATS_COPY" "$2"
+elif [ "$1" = "${jjObject}#43" ]; then
+  touch "$JJ_MARKER"
+  cp "$JJ_COPY" "$2"
 elif [ "$1" = --recursive ]; then
   cp -R "$2" "$3"
 else
@@ -2525,6 +2539,7 @@ fi
       timeout: "60m",
       steps: [{ dir: "packages/daemon", packages: ["./internal/intake"], tests: ["TestFake"] }],
       nats_server: { object, generation: "42", sha256: valid ? digest : "e".repeat(64) },
+      jj: { object: jjObject, generation: "43", sha256: jjDigest, version: "0.46.0" },
     })
   );
   const staged = stagedRunner(dir);
@@ -2535,6 +2550,7 @@ fi
     { mode: 0o755 }
   );
   const copyMarker = join(dir, "copy-called");
+  const jjMarker = join(dir, "jj-copied");
   const result = Bun.spawnSync(["bash", staged, config, out, remote, work], {
     cwd: root,
     env: {
@@ -2542,27 +2558,46 @@ fi
       NATS_COPY: binary,
       COPY_MARKER: copyMarker,
       FETCH_MARKER: fetchMarker,
+      JJ_MARKER: jjMarker,
+      JJ_COPY: jjBinary,
       PATH: `${bin}:${process.env.PATH}`,
     },
     stdout: "pipe",
     stderr: "pipe",
   });
-  return { result, out, remote, work, fetchMarker, copyMarker, contents, object };
+  return { result, out, remote, work, fetchMarker, copyMarker, jjMarker, contents, object };
 }
 
 test("the runner uses the configured nats-server copy without running the fetch helper", () => {
-  const { result, remote, work, fetchMarker, copyMarker, contents, object } = runWithNatsCopy(true);
+  const { result, remote, work, fetchMarker, copyMarker, jjMarker, contents, object } =
+    runWithNatsCopy(true);
   expect({ code: result.exitCode, stderr: result.stderr.toString() }).toEqual({
     code: 0,
     stderr: "",
   });
   expect(readFileSync(copyMarker, "utf8")).toBe(`${object}#42\n`);
   expect(existsSync(fetchMarker)).toBe(false);
+  expect(existsSync(jjMarker)).toBe(false);
   expect(readFileSync(join(work, "bin/nats-server"), "utf8")).toBe(contents);
   expect(readFileSync(join(remote, "artifacts/go-ran.txt"), "utf8")).toBe("ran\n");
   expect(readFileSync(join(remote, "verdict.tsv"), "utf8")).toBe(
     "1\tTestFake\tPASS\t./internal/intake\n"
   );
+});
+
+test("the runner downloads pinned Jujutsu once when the image has no matching executable", () => {
+  const { result, jjMarker, remote } = runWithNatsCopy(true, "download");
+  expect(result.exitCode).toBe(0);
+  expect(existsSync(jjMarker)).toBe(true);
+  expect(readFileSync(join(remote, "verdict.tsv"), "utf8")).toContain("TestFake\tPASS");
+});
+
+test("the runner refuses a Jujutsu copy with the wrong checksum before starting tests", () => {
+  const { result, jjMarker, out } = runWithNatsCopy(true, "wrong");
+  expect(result.exitCode).toBe(3);
+  expect(existsSync(jjMarker)).toBe(true);
+  expect(result.stderr.toString()).toContain("could not install the tested tree's CI-pinned");
+  expect(existsSync(join(out, "step-1.log"))).toBe(false);
 });
 
 test("the runner refuses a configured nats-server copy with the wrong digest before any step", () => {
