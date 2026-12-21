@@ -134,8 +134,9 @@ def github_targets():
     )
 
     # Job test-arm64: the check that the merge queue still holds a run's group (a bare repository
-    # served through file://, a stand-in gh), and the steps of ci.yaml that run it.
-    harness_test(
+    # served through file://, a stand-in gh), and the steps of ci.yaml that run it, which it reads
+    # with the declared PyYAML.
+    tool_harness_test(
         name = "group_held_test",
         src = "group-held.test.sh",
         data = [
@@ -143,6 +144,7 @@ def github_targets():
             "test-lib.sh",
             "//:github_workflows",
         ],
+        tools = ["pyyaml"],
     )
 
     # Job test-arm64: the main bypass check's decision. Cases read the workflow and recorded

@@ -1,4 +1,4 @@
-import { expect, jest, test } from "bun:test";
+import { expect, jest, spyOn, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
 
 import { isText } from "../api/artifact-version";
@@ -28,6 +28,7 @@ import {
 } from "../api/client";
 import { QUERY_RETRY_DELAY_MS, queryRetryDelay } from "../api/query-client";
 import { FIRST_BACKOFF_MS, writeUnderKey } from "../features/writes/keyed-write";
+import { observedBetween } from "../lib/read-observation";
 import { onFakeClock, settle } from "./fake-clock";
 
 interface RecordedRequest {
@@ -1875,6 +1876,7 @@ test("listAgentStates against a Dispatch with no states route answers the same r
       last_activity: "2026-12-01T00:00:00Z",
       last_seen: 1_700_000_000_900,
       machine_id: "listener-r",
+      machine_label: "example-devpods",
       open_asks: 2,
       roles: ["legion-reviewer"],
       session_id: "reviewer-session",
@@ -1944,6 +1946,7 @@ test("listAgentStates against a Dispatch with no states route answers the same r
       host: "box-r",
       last_seen: 1_700_000_000_900,
       machine_id: "listener-r",
+      machine_label: "example-devpods",
       roles: ["legion-reviewer"],
       session_id: "reviewer-session",
       state: "unresponsive",
@@ -2284,7 +2287,10 @@ test("every write method of the client goes through the one keyed path", async (
           ? [prepared, anything]
           : name === "getAgentStreamHistory"
             ? [anything, anything, new AbortController().signal]
-            : Array.from({ length: Math.max(call.length, 4) }, () => anything);
+            : // The read modules' one read takes its route's pattern and that route's params.
+              name === "get"
+              ? ["/api/v1/issues/{key}", { key: "CORE-1" }]
+              : Array.from({ length: Math.max(call.length, 4) }, () => anything);
       await call.apply(api, args);
     } catch {
       // A read the census's answer does not fit; only the requests it made are judged.
@@ -2351,4 +2357,39 @@ test("API client exposes the current state with a stale state-write conflict", a
     );
 
   expect(error).toMatchObject({ code: "STATE_STALE", state: staleState, status: 409 });
+});
+
+test("each answer's decoded body is observed, a repeated path each time and a refusal too, and trees false sends no tree header", async () => {
+  const issue = JSON.stringify({ key: "CORE-1", title: "Review the spec" });
+  const refusal = JSON.stringify({ code: "NOT_FOUND", error: "no issue" });
+  const stub = stubFetch((request) =>
+    request.path.endsWith("/OBSERVED-404")
+      ? new Response(refusal, { headers: { "Content-Type": "application/json" }, status: 404 })
+      : new Response(issue, { headers: { "Content-Type": "application/json" } })
+  );
+  const api = createApiClient(stub.fetch);
+  // A time and paths no other case's reads use: a read another case left in flight can end while
+  // this case holds the clock, so the window is read for this case's own paths alone.
+  const mark = 9_000_000_000;
+  const now = spyOn(performance, "now").mockReturnValue(mark);
+  try {
+    await api.get("/api/v1/issues/{key}", { key: "OBSERVED-1" });
+    await api.get("/api/v1/issues/{key}", { key: "OBSERVED-1" }, undefined, { trees: false });
+    await api.get("/api/v1/issues/{key}", { key: "OBSERVED-404" }).catch(() => undefined);
+
+    const own = observedBetween(mark, Number.POSITIVE_INFINITY).reads.filter((read) =>
+      read.path.includes("/OBSERVED-")
+    );
+    expect(own.map((read) => [read.path, read.bytes])).toEqual([
+      ["/api/v1/issues/OBSERVED-1", issue.length],
+      ["/api/v1/issues/OBSERVED-1", issue.length],
+      ["/api/v1/issues/OBSERVED-404", refusal.length],
+    ]);
+    const trees = stub.requests.map((request) =>
+      new Headers(request.init?.headers).get("Dispatch-Trees")
+    );
+    expect(trees).toEqual(["1", null, "1"]);
+  } finally {
+    now.mockRestore();
+  }
 });

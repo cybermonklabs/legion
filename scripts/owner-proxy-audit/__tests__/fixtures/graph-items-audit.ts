@@ -49,8 +49,8 @@ export const S_B = "019a0000-0000-7000-8000-0000000000b1";
 export const PARENT = "019a0000-0000-7000-8000-0000000000d1";
 export const S1 = "019a0000-0000-7000-8000-0000000000c1";
 export const S2 = "019a0000-0000-7000-8000-0000000000c2";
-/** The session the shadow runner's Dispatch writes are made as, which its wakes name. */
-export const RUNNER_SESSION = "019a0000-0000-7000-8000-0000000000e1";
+/** The session a wake's Dispatch writes are made as, which its wake records name. */
+export const WAKE_SESSION = "019a0000-0000-7000-8000-0000000000e1";
 export const E_A = "019a0000-0000-7000-8000-000000000e0a";
 export const E_B = "019a0000-0000-7000-8000-000000000e0b";
 export const E1 = "019a0000-0000-7000-8000-000000000e01";
@@ -92,7 +92,7 @@ export function entry(
 ): GraphEntry {
   return parseGraphEntry({
     kind: "graph_items",
-    session: "graph-shadow-runner",
+    session: WAKE_SESSION,
     revision: sha256Hex(A0),
     roles: ["waiting_on"],
     mode: "shadow",
@@ -170,7 +170,7 @@ export const RUNS: Record<string, unknown> = {
   [`${E_B}-round-2.json`]: judgeRun("questions/b.md", 2, S_B),
 };
 
-/** A readable wake record of the shadow runner, naming the Dispatch actor it wrote as. */
+/** A readable wake record, naming the Dispatch actor the wake wrote as. */
 export function wake(at: string, over: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     at,
@@ -182,7 +182,7 @@ export function wake(at: string, over: Record<string, unknown> = {}): Record<str
     listed: ["questions/a.md", "questions/b.md"],
     running: 0,
     waiting: 0,
-    dispatch_actor: { kind: "session", id: RUNNER_SESSION },
+    dispatch_actor: { kind: "session", id: WAKE_SESSION },
     ...over,
   };
 }
@@ -376,9 +376,9 @@ export function auditHarness({ repository = true }: { repository?: boolean } = {
   });
 
   /**
-   * The shadow runner's state directory as the audit reads it: its judge runs, the entries.jsonl
+   * The state directory of the judge runs as the audit reads it: its judge runs, the entries.jsonl
    * that says which entry, and so which time, each run belongs to, and the wakes.jsonl whose
-   * records name the Dispatch actor it wrote as (a text is written as the line it is).
+   * records name the Dispatch actor each wake wrote as (a text is written as the line it is).
    */
   function writeRuns(
     runs: Record<string, unknown> = RUNS,

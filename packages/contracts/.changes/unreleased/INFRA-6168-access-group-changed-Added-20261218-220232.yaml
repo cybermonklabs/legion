@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `DispatchEvent` carries `access_group.changed` (`AccessGroupChangedEventPayload {name, change}`,
+  with `change` one of `created`, `updated` and `deleted`): one write of an access group, the
+  ownerless event Dispatch appends when a group is made, has its owner or members written, or is
+  deleted. `DISPATCH_EVENT_TYPES` lists it, and so does envoy's `DispatchEventTypes`.
+time: 2026-12-18T22:02:32.557245871Z
+custom:
+    Issue: INFRA-6168

@@ -1,0 +1,5 @@
+kind: Changed
+body: 'MergeBotGroupV2 adds judgement, required: the database-issued number Dispatch orders a day''s groups by. MergeBotLeftOutV2 adds rank (MergeBotRankV2), required, redacted as a member''s rank is.'
+time: 2026-12-19T09:31:42.896202303Z
+custom:
+    Issue: pr10810

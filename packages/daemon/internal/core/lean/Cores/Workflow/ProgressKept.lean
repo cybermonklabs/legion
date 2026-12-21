@@ -11,9 +11,8 @@ so a run that starts where it holds keeps it at every fact (`runFacts_kept`):
 - `passReadHead`: every pass in the evidence records a read head (`ProgressPassHead.lean`). With it, no attester's
   coverage fails on an empty read head alone (`not_noReadHead`, `coverBad_eq`).
 
-A write of #10082's engine review handler (`EngineWrite.reviewWrite`) and a write no constructor models
-(`EngineWrite.unlisted`) admit any state: `write_passReadHead`'s two cases for them are `sorry`s named by the stall row
-and the gap, so `factOf_kept` and `runFacts_kept` print `sorryAx`.
+A write no constructor models (`EngineWrite.unlisted`) admits any state: `write_passReadHead`'s case for it is a
+`sorry` named by the gap, so `factOf_kept` and `runFacts_kept` print `sorryAx`.
 
 The record starts with no evidence, where `Kept` holds (`kept_empty`), and only the core's events and the engine's
 writes change it (`Fact.lean`), so `Kept` of a loaded state is a fact of the record's history, as `Inv` is.
