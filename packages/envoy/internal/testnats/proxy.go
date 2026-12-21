@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"slices"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -43,6 +44,9 @@ type Proxy struct {
 	closing sync.Once
 	// rate is the bytes a second each direction of each connection reads at, 0 for no limit.
 	rate int
+	// smallClientWindow is set by ProxySmallClientWindow: the proxy's sockets from its clients
+	// receive into a buffer of smallBuffer bytes.
+	smallClientWindow bool
 
 	mu sync.Mutex
 	// delay is half the round trip ProxyLatency or SetLatency set: each chunk read is held for it
@@ -105,6 +109,18 @@ func ProxyRate(bytesPerSecond int) ProxyOption {
 	return func(p *Proxy) { p.rate = bytesPerSecond }
 }
 
+// ProxySmallClientWindow gives the proxy's sockets from its clients a receive buffer of smallBuffer
+// bytes, on the proxy's listener before any client dials and again on each socket the proxy
+// accepts. On Linux an accepted socket takes the listener's size, so the first window the proxy
+// offers a client is already that small (a TCP receiver does not take back a window it has
+// offered). gVisor gives an accepted socket its default size (1 MiB) whatever the listener's, so
+// there only the accept's setting holds, and the first window is the default's, about 64 KiB.
+// Once the proxy stops reading a client (Freeze), that client can put no more than the proxy's
+// receive buffer past the proxy's last read, besides what its own send buffer holds (FreezeWrite).
+func ProxySmallClientWindow() ProxyOption {
+	return func(p *Proxy) { p.smallClientWindow = true }
+}
+
 // StartProxy relays to the NATS server at target, a client URL such as Start returns, on a
 // loopback port and address of its own (testport.LoopbackIP), until the test ends. URL is the same
 // server through the proxy.
@@ -134,6 +150,12 @@ func StartProxy(t testing.TB, target string, options ...ProxyOption) *Proxy {
 	}
 	for _, option := range options {
 		option(p)
+	}
+	if p.smallClientWindow {
+		if err := setSmallBuffer(listener.(syscall.Conn), syscall.SO_RCVBUF); err != nil {
+			_ = listener.Close()
+			t.Fatalf("give the NATS proxy's listener a %d-byte receive buffer: %v", smallBuffer, err)
+		}
 	}
 	go p.serve()
 	t.Cleanup(p.close)
@@ -446,12 +468,20 @@ func (p *Proxy) recorded() {
 }
 
 // serve relays each connection the proxy accepts until it closes, and numbers them in the order it
-// accepts them, from 1 (PullRequest.Conn).
+// accepts them, from 1 (PullRequest.Conn). With ProxySmallClientWindow it gives each accepted socket
+// a receive buffer of smallBuffer bytes again, and closes one whose buffer it cannot set, so its
+// client sees the connection fail rather than a window larger than the option promises.
 func (p *Proxy) serve() {
 	for number := 1; ; number++ {
 		client, err := p.listener.Accept()
 		if err != nil {
 			return
+		}
+		if p.smallClientWindow {
+			if err := setSmallBuffer(client.(syscall.Conn), syscall.SO_RCVBUF); err != nil {
+				_ = client.Close()
+				continue
+			}
 		}
 		go p.join(client, number)
 	}
