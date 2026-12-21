@@ -134,10 +134,12 @@ test("one click marks six hundred and twenty-one threads read, leaves every row 
     held.release();
     await held.settled();
     await expect.poll(async () => unreadThreadRows()).toBe(0);
-    await expect.poll(async () => {
-      const state = (await getAgentStates())[THREAD_SESSION.session_id];
-      return state === undefined ? 0 : state.unread_replies;
-    }).toBe(0);
+    await expect
+      .poll(async () => {
+        const state = (await getAgentStates())[THREAD_SESSION.session_id];
+        return state === undefined ? 0 : state.unread_replies;
+      })
+      .toBe(0);
     await page.reload();
     await expect(rows).toHaveCount(GROUP_PAGE);
     await expect(unreadMarks).toHaveCount(0);
