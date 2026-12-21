@@ -90,7 +90,9 @@ func TestALoadOmitsTheTaskWhoseStartWaitsForChildren(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Implementing, nil)
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
-		if err := putContractPlan(ctx, tx, false, contractTask{id: "a", roles: []string{"tester"}}); err != nil {
+		if err := putContractPlan(ctx, tx, false,
+			contractTask{id: "a", roles: []string{"tester"}},
+			contractTask{id: "z", needs: []string{"a", "default"}, roles: []string{"planner"}}); err != nil {
 			return err
 		}
 		return standTask(ctx, tx, "a", contractStep(1), record.TaskRunning)
