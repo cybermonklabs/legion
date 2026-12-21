@@ -13,7 +13,7 @@ const REASONS = {
   1: "1. The card's reply always answers its own thread's root on its own issue, so no move of the host's changes its address, and it is never elsewhere.",
   2: "2. An inline reply is compact, so it draws no Close (asserted absent below).",
   3: "3. The issue picker is an Agents row's (`AgentMessageComposer`), and a thread card draws no Agents row's composer.",
-  4: "4. A card is drawn per item of the Conversation's list, keyed by it (`<HeldUntilNear key={item.id}>`, in `DrawnTurns`): the list's All, Open and Closed filter, and a thread the list no longer holds, unmount the card and its reply as Collapse thread does, and the card drawn when it is listed again opens on the same thread's send name.",
+  4: "4. Each card in the Conversation list keeps its composer with its item (`<ConversationTurn key={item.id}>` in `DrawnTurns`), even when other items move. The All, Open and Closed filter or removal of an item can unmount that card and its reply as Collapse thread does. When the card returns, its reply opens under the same thread's send name.",
   5: "5. The Conversation draws a loading line in place of the list until each of its reads has answered its first time (`loading`), which unmounts the reply as Collapse thread does; a read that fails takes no card down.",
   6: "6. Another issue's address draws the issue page afresh (`IssueDetail` keyed by `route.key`), unmounting the card and its reply as Collapse thread does, and another tab hides the Conversation's panel with the reply mounted (`draft-matrix.issue-page.test.tsx` makes both moves for the docked and phone thread composers).",
   7: "7. Which end of the thread the reply sits at (`composerFirst`, from `useThreadOrder`) is the reader's thread order, which a pick in the Inbox's display menu changes for every reader on the page at once, and another tab's pick for this tab's readers (`useUserPreference`). A pick moves the reply to the other end of an open card: the card draws the two ends in two places, so the reply's mount ends at one and starts at the other, at the same thread under the same send name, and the reply drawn there holds what the reply held, as the reply drawn when the card opens again after Collapse thread does.",
@@ -92,7 +92,7 @@ export const coverage: readonly CoverageEntry[] = [
     cells(`${HOST} · thread collapsed by the host, then opened`),
     { reason: REASONS[4] }
   ),
-  ...answers("DrawnTurns | ConversationTurn | key | <HeldUntilNear key={item.id}>", {
+  ...answers("DrawnTurns | ConversationTurn | key | <ConversationTurn key={item.id}>", {
     reason: REASONS[4],
   }),
   ...answers(
