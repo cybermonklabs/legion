@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -28,8 +29,12 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -45,10 +50,20 @@ const (
 	idRefRecoverySigningKeyEnv  = "IDENTIFIER_REFUSALS_RECOVERY_SIGNING_KEY"
 	idRefRecoveryAgentTokenEnv  = "IDENTIFIER_REFUSALS_RECOVERY_AGENT_TOKEN"
 	idRefRecoverySelectionEnv   = "IDENTIFIER_REFUSALS_RECOVERY_SELECTION_RECORD"
+	idRefRecoveryFillPassEnv    = "IDENTIFIER_REFUSALS_RECOVERY_FILL_PASS"
 
 	idRefRecoveryRoleRecovery  = "recovery"
 	idRefRecoveryRoleRehearsal = "rehearsal"
 	idRefRehearsalBanner       = "recovery route rehearsed, not actual future image proved"
+
+	// What the target's first pass of the display tree fill finds (recoveryRemoveFillPeriod):
+	// natural, where R's pass runs only where the clock has left H's last hour behind; forced, where
+	// the record of H's last hour is removed before R starts, so R's pass runs in any hour; and the
+	// negative control, where H leaves the fill owed and R's pass is forced, which must fail on the
+	// trees R adds and is never a proof.
+	idRefRecoveryFillNatural = "natural"
+	idRefRecoveryFillForced  = "forced"
+	idRefRecoveryFillControl = "negative-control"
 
 	idRefRecoveryPersonLogin = "recovery@example.test"
 	idRefRecoverySession     = "0195d1a0-3242-7000-8000-00000000c001"
@@ -75,6 +90,7 @@ type recoveryInputs struct {
 	WarningSHA  string
 	HeadBin     string
 	HeadSHA     string
+	FillPass    string
 
 	SelectionSHA256 string
 	Expectation     recoveryStartupExpectation
@@ -191,6 +207,8 @@ type recoveryEvidenceReport struct {
 	HealthzSchemaVersion    int64                   `json:"healthz_schema_version"`
 	SidecarStarts           int                     `json:"sidecar_starts"`
 	StartupStateSHA256      string                  `json:"startup_state_sha256"`
+	FillPass                string                  `json:"fill_pass"`
+	FillPassSHA256          string                  `json:"fill_pass_sha256"`
 	StartupUnchanged        bool                    `json:"startup_unchanged"`
 	StartupMigrations       []string                `json:"startup_migrations"`
 	RecoveryOnlyTables      []string                `json:"recovery_only_tables"`
@@ -1298,6 +1316,250 @@ func TestIdentifierRecoveryOraclesRejectCorruption(t *testing.T) {
 			t.Errorf("a row that last beat a live window ago was named live: %v", live)
 		}
 	})
+	t.Run("fill-period-rows", func(t *testing.T) {
+		boundary := time.Date(2026, time.December, 21, 7, 0, 0, 0, time.UTC)
+		hour := recoveryFillPeriod.Nanoseconds()
+		own := recoveryFillPassRow{Lease: recoveryFillLease, Boundary: boundary, PeriodNS: hour}
+		period := recoveryFillPassRow{Lease: recoveryFillPeriodKey, Boundary: boundary, PeriodNS: hour}
+		if err := recoveryFillRowsRefusal([]recoveryFillPassRow{own, period}, boundary); err != nil {
+			t.Fatalf("the two rows a pass of the fill records were refused: %v", err)
+		}
+		laterPeriod, minutePeriod := period, own
+		laterPeriod.Boundary = boundary.Add(time.Hour)
+		minutePeriod.PeriodNS = time.Minute.Nanoseconds()
+		another := recoveryFillPassRow{Lease: recoveryFillLease + "/60000000000", Boundary: boundary, PeriodNS: time.Minute.Nanoseconds()}
+		for name, c := range map[string]struct {
+			rows  []recoveryFillPassRow
+			named string
+		}{
+			"no row":             {nil, "row " + recoveryFillLease + " is missing"},
+			"the lease's row":    {[]recoveryFillPassRow{period}, "row " + recoveryFillLease + " is missing"},
+			"the period's row":   {[]recoveryFillPassRow{own}, "row " + recoveryFillPeriodKey + " is missing"},
+			"another hour":       {[]recoveryFillPassRow{own, laterPeriod}, "row " + recoveryFillPeriodKey + " holds boundary 2026-12-21T08:00:00Z, not 2026-12-21T07:00:00Z"},
+			"another period":     {[]recoveryFillPassRow{minutePeriod, period}, "row " + recoveryFillLease + " holds period_ns 60000000000, not 3600000000000"},
+			"a row of a minute":  {[]recoveryFillPassRow{own, period, another}, "row " + another.Lease + " records another period than the fill's"},
+			"one row of the two": {[]recoveryFillPassRow{own, own}, "row " + recoveryFillPeriodKey + " is missing"},
+		} {
+			if err := recoveryFillRowsRefusal(c.rows, boundary); err == nil || !strings.Contains(err.Error(), c.named) {
+				t.Errorf("%s: the fill's rows were not refused naming %q: %v", name, c.named, err)
+			}
+		}
+	})
+	t.Run("fill-pass-lines", func(t *testing.T) {
+		const logged = `time=2026-12-21T07:54:42.389Z level=INFO msg="dispatch: display tree fill" version=8 texts=66 batches=1 finished=true seconds=0.169826953
+time=2026-12-21T07:54:42.391Z level=INFO msg="dispatch duty: leased pass ran" lease=text-tree-fill due=2026-12-21T07:54:41.328785701Z period=2026-12-21T07:00:00Z
+time=2026-12-21T07:54:46.457Z level=INFO msg="dispatch duty: leased pass skipped" lease=text-tree-fill due=2026-12-21T07:54:45.482965416Z period=2026-12-21T07:00:00Z
+time=2026-12-21T07:55:00.002Z level=INFO msg="dispatch duty: leased pass ran" lease=refs-forms-result due=2026-12-21T07:55:00Z period=2026-12-21T07:55:00Z
+time=2026-12-21T08:01:02.004Z level=INFO msg="dispatch duty: leased pass skipped" lease=text-tree-fill
+time=2026-12-21T08:01:03.005Z level=INFO msg="dispatch duty: leased pass ran" lease=text-tree-fill due=2026-12-21T08:01:01.5Z period=2026-12-21T08:00:00Z`
+		lines, err := recoveryParseFillPassLines("bin-w-1.log", logged)
+		if err != nil || len(lines) != 2 || lines[0].Log != "bin-w-1.log" ||
+			!lines[0].Period.Equal(time.Date(2026, time.December, 21, 7, 0, 0, 0, time.UTC)) ||
+			!lines[1].Period.Equal(time.Date(2026, time.December, 21, 8, 0, 0, 0, time.UTC)) {
+			t.Fatalf("the two passes of the fill that ran were not read alone, with their periods: %v %+v", err, lines)
+		}
+		if period, passes, err := recoveryFillPassSince(lines, time.Time{}); err != nil || !period.Equal(lines[1].Period) || len(passes) != 2 {
+			t.Errorf("the period of the last pass was not read with every pass since the start: %v %v %d", err, period, len(passes))
+		}
+		if period, passes, err := recoveryFillPassSince(lines, lines[0].At); err != nil || !period.Equal(lines[1].Period) || len(passes) != 1 || passes[0].Line != lines[1].Line {
+			t.Errorf("the pass logged after a removal was not read alone: %v %v %+v", err, period, passes)
+		}
+		if _, _, err := recoveryFillPassSince(lines, lines[1].At); err == nil || !strings.Contains(err.Error(), "no W or H process logged a pass of "+recoveryFillLease+" after") {
+			t.Errorf("a removal with no pass logged since the last was not refused by name: %v", err)
+		}
+		if _, err := recoveryParseFillPassLines("bin-h-2.log", `time=later level=INFO msg="dispatch duty: leased pass ran" lease=text-tree-fill due=x period=2026-12-21T08:00:00Z`); err == nil ||
+			!strings.Contains(err.Error(), "bin-h-2.log") {
+			t.Errorf("a pass whose time does not parse was not refused naming its log: %v", err)
+		}
+	})
+	t.Run("fill-owed-work", func(t *testing.T) {
+		works := func(work []struct{ work, count string }) []string {
+			names := make([]string, len(work))
+			for i, entry := range work {
+				names[i] = entry.work
+			}
+			return names
+		}
+		all := works(recoveryOwedWork)
+		for _, work := range recoveryFillOwedWork {
+			if !slices.Contains(all, work) {
+				t.Errorf("the fill's %q is not owed work", work)
+			}
+		}
+		for _, fillPass := range []string{idRefRecoveryFillNatural, idRefRecoveryFillForced} {
+			if got := works(recoveryOwedWorkFor(fillPass)); !slices.Equal(got, all) {
+				t.Errorf("a %s run waits on %v, not every owed work", fillPass, got)
+			}
+		}
+		want := slices.DeleteFunc(slices.Clone(all), func(work string) bool { return slices.Contains(recoveryFillOwedWork, work) })
+		if got := works(recoveryOwedWorkFor(idRefRecoveryFillControl)); !slices.Equal(got, want) {
+			t.Errorf("the negative control waits on %v, not every owed work but the fill's", got)
+		}
+	})
+	t.Run("fill-control-finding", func(t *testing.T) {
+		table := func(primaryKey []string, rows ...string) recoveryStartupTable {
+			t.Helper()
+			built, err := recoveryStartupTableOf(primaryKey, rows, map[string]map[string]string{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return built
+		}
+		tree := []string{"sum", "mode", "version"}
+		snapshot := func(trees, cursors []string) recoveryStartupSnapshot {
+			return recoveryStartupSnapshot{Tables: map[string]recoveryStartupTable{
+				"text_trees": table(tree, trees...), "text_tree_rebuild": table([]string{"version"}, cursors...),
+			}}
+		}
+		wTree, wCursor := `{"sum":"\\x01","mode":0,"version":8}`, `{"version":8,"through":"2026-12-21T07:54:42Z","done":true}`
+		before := snapshot([]string{wTree}, []string{wCursor})
+		after := snapshot([]string{wTree, `{"sum":"\\x02","mode":0,"version":10}`, `{"sum":"\\x03","mode":2,"version":10}`},
+			[]string{wCursor, `{"version":10,"through":"2026-12-21T08:01:02Z","done":true}`})
+		if finding := recoveryFillControlFinding(before, after, 10); !strings.HasPrefix(finding, "added 2 display trees at version 10, the first text_trees row {sum=sha256=") ||
+			!strings.HasSuffix(finding, ", and the cursor of its fill, text_tree_rebuild row {version=10}") {
+			t.Errorf("the trees and cursor a startup added were not named: %q", finding)
+		}
+		if finding := recoveryFillControlFinding(before, before, 10); finding != "" {
+			t.Errorf("a startup that added nothing was named as adding %q", finding)
+		}
+		older := snapshot([]string{wTree, `{"sum":"\\x02","mode":0,"version":8}`}, []string{wCursor})
+		if finding := recoveryFillControlFinding(before, older, 10); finding != "" {
+			t.Errorf("a tree of another version was named as one of version 10: %q", finding)
+		}
+	})
+}
+
+// TestIdentifierRecoveryFillPassAgainstARealFill holds the recovery exercise's display tree fill
+// helpers to this build's own fill, which a Dispatch process of this build runs on a database of
+// its own. The fill is owed on a database no pass has filled (recoveryFillOwedWork) and owes nothing
+// once the process's first pass has run. The removal of the record of that pass's period
+// (recoveryRemoveFillPeriod) binds the rows to the pass's line, and afterwards refuses, removing
+// nothing, a removal no pass ran since and rows that differ from the pass's. The next process's
+// first tick runs a pass, which writes nothing in the fill. A process that starts while the lease is
+// held (recoveryHoldFill) skips its pass and records no period.
+func TestIdentifierRecoveryFillPassAgainstARealFill(t *testing.T) {
+	database := storetest.Open(t)
+	dbURL := database.Pool.Config().ConnString()
+	ctx := t.Context()
+	pool, err := pgxpool.New(ctx, dbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	fillWork := slices.DeleteFunc(slices.Clone(recoveryOwedWork), func(entry struct{ work, count string }) bool {
+		return !slices.Contains(recoveryFillOwedWork, entry.work)
+	})
+	owed := func() identifierOwed {
+		t.Helper()
+		read, err := identifierReadOwed(ctx, pool, fillWork)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return read
+	}
+	if fresh := owed(); fresh[recoveryFillOwedWork[0]] != 1 || fresh[recoveryFillOwedWork[1]] == 0 {
+		t.Fatalf("a database no pass of the fill has read was not named as owing the fill: %v", fresh)
+	}
+	digest := func() string {
+		t.Helper()
+		var sum string
+		if err := pool.QueryRow(ctx, `SELECT
+			coalesce((SELECT md5(string_agg(t::text, ',' ORDER BY t.sum, t.mode, t.version)) FROM text_trees t), '') || ' ' ||
+			coalesce((SELECT md5(string_agg(r::text, ',' ORDER BY r.version)) FROM text_tree_rebuild r), '')`).Scan(&sum); err != nil {
+			t.Fatal(err)
+		}
+		return sum
+	}
+	fillRows := func() int {
+		t.Helper()
+		var count int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM duty_passes WHERE lease = $1 OR starts_with(lease, $1 || '/')`, recoveryFillLease).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}
+	binary := cmdtest.Build(t, "envoy-dispatch")
+	in := recoveryInputs{EvidenceDir: t.TempDir(), WarningBin: binary, HeadBin: binary, FillPass: idRefRecoveryFillForced}
+	record, report := newRecoveryFillRecord(in), &recoveryEvidenceReport{}
+	runs := 0
+	run := func(label, line string) {
+		t.Helper()
+		proc := startDispatchProcessWith(t, dbURL, dispatchOptions{Binary: binary})
+		proc.waitHealthy(t)
+		testwait.Until(t, label, func() (string, bool) {
+			return "a line holding " + line, strings.Contains(proc.Output.String(), line)
+		})
+		proc.Terminate(t)
+		proc.WaitExit(t, "stop "+label)
+		runs++
+		if err := os.WriteFile(filepath.Join(in.EvidenceDir, fmt.Sprintf("%s-%d.log", filepath.Base(binary), runs)), []byte(proc.Output.String()), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const ran, held = `msg="dispatch duty: leased pass ran" lease=` + recoveryFillLease + ` `, `msg="dispatch duty: leased pass skipped" lease=` + recoveryFillLease + "\n"
+
+	run("the first pass of the fill", ran)
+	if after := owed(); len(after.names()) != 0 {
+		t.Fatalf("the fill was still named as owed once its pass had run: %v", after.names())
+	}
+	filled := digest()
+	removed := recoveryRemoveFillPeriod(t, pool, in, record, report, time.Time{}, "after the first process")
+	if step := record.Steps[0]; fillRows() != 0 || len(step.Rows) != 2 || len(step.PassLines) != 1 || !step.Rows[0].Boundary.Equal(*step.Boundary) {
+		t.Fatalf("the removal did not take the two rows its pass recorded, bound to that pass's line: %d rows left, %+v", fillRows(), step)
+	}
+	lines, err := recoveryFillPassLines(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := recoveryFillPassSince(lines, removed); err == nil {
+		t.Error("a removal with no pass since the last was not refused")
+	}
+	if _, _, err := recoveryDeleteFillPeriod(ctx, pool, *record.Steps[0].Boundary); err == nil || !strings.Contains(err.Error(), "row "+recoveryFillLease+" is missing") {
+		t.Errorf("a removal of rows already removed was not refused naming them: %v", err)
+	}
+
+	run("the forced pass of the fill", ran)
+	if after := digest(); after != filled {
+		t.Errorf("the forced pass wrote in the fill's tables: %s, then %s", filled, after)
+	}
+	if after := owed(); len(after.names()) != 0 || fillRows() != 2 {
+		t.Fatalf("the forced pass did not leave the fill done and its period recorded: %v, %d rows", after.names(), fillRows())
+	}
+	lines, err = recoveryFillPassLines(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	boundary, _, err := recoveryFillPassSince(lines, removed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE duty_passes SET boundary = boundary - interval '1 hour' WHERE lease = $1`, recoveryFillPeriodKey); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := recoveryDeleteFillPeriod(ctx, pool, boundary); err == nil || !strings.Contains(err.Error(), "row "+recoveryFillPeriodKey+" holds boundary") || fillRows() != 2 {
+		t.Errorf("a period row that differs from its pass's was not refused by name, with both rows kept: %v, %d rows", err, fillRows())
+	}
+	if _, err := pool.Exec(ctx, `UPDATE duty_passes SET boundary = boundary + interval '1 hour' WHERE lease = $1`, recoveryFillPeriodKey); err != nil {
+		t.Fatal(err)
+	}
+	removed = recoveryRemoveFillPeriod(t, pool, in, record, report, removed, "after the forced pass")
+
+	release := recoveryHoldFill(t, dbURL, in, record, report, "while a process starts")
+	run("the held lease of the fill", held)
+	release()
+	if lines, err = recoveryFillPassLines(in); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := recoveryFillPassSince(lines, removed); err == nil || fillRows() != 0 {
+		t.Errorf("a process that started while the fill's lease was held ran a pass or recorded a period: %v, %d rows", err, fillRows())
+	}
+	written, err := os.ReadFile(filepath.Join(in.EvidenceDir, "recovery-fill-pass.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if recoverySHA256Bytes(written) != report.FillPassSHA256 || len(record.Steps) != 3 || record.Steps[2].Action != "held" {
+		t.Errorf("the fill pass record does not hold its three steps under the digest the report binds: %+v", record.Steps)
+	}
 }
 
 type recoveryRecordingTransport struct {
@@ -2723,6 +2985,14 @@ func loadRecoveryInputs(t *testing.T) recoveryInputs {
 		WarningSHA:  requireCommit(idRefWarningCommitEnv),
 		HeadBin:     requireExecutableFile(t, idRefDispatchBinEnv, strings.TrimSpace(os.Getenv(idRefDispatchBinEnv))),
 		HeadSHA:     requireCommit(idRefDispatchCommitEnv),
+		FillPass:    strings.TrimSpace(os.Getenv(idRefRecoveryFillPassEnv)),
+	}
+	switch in.FillPass {
+	case "":
+		in.FillPass = idRefRecoveryFillNatural
+	case idRefRecoveryFillNatural, idRefRecoveryFillForced, idRefRecoveryFillControl:
+	default:
+		t.Fatalf("%s=%q invalid, want %q, %q or %q", idRefRecoveryFillPassEnv, in.FillPass, idRefRecoveryFillNatural, idRefRecoveryFillForced, idRefRecoveryFillControl)
 	}
 	recordPath := requireNonEmpty(idRefRecoverySelectionEnv)
 	record, err := os.ReadFile(recordPath)
@@ -4476,6 +4746,107 @@ const recoveryWindowSpan = time.Minute
 // (processes.go:833-870).
 const recoveryPruneInterval = time.Minute
 
+// recoveryFillLease is the display tree fill's lease and recoveryFillPeriod the period one pass of
+// it serves (texttreefill.go:67-70 at H and R). A pass records its period in two rows of
+// duty_passes, the period's own (recoveryFillPeriodKey) and the lease's name's, and a tick finds its
+// period served by either (duty/exclusive.go:172-188, readPeriod, recordPass and passKey, at W, H
+// and R).
+const (
+	recoveryFillLease  = "text-tree-fill"
+	recoveryFillPeriod = time.Hour
+)
+
+var recoveryFillPeriodKey = recoveryFillLease + "/" + strconv.FormatInt(recoveryFillPeriod.Nanoseconds(), 10)
+
+// recoveryFillSource is one kind of row that holds stored texts as the display tree fill walks it
+// (texttreefill.go treeSource, :183-202 at H and R): what a count of it reads from, its filter
+// under the pass's bound $1, and the rows past the key a pass stopped at, past $2 or, where pair is
+// set, past ($2, $3).
+type recoveryFillSource struct {
+	kind, from, filter, after string
+	pair                      bool
+}
+
+// recoveryFillSources are the fill's kinds in the order its pass walks them, each in texttreefill's
+// own text (treeSources, nodeSource, findingSource and textSource, :213-281 at H and R), so
+// recoveryFillOwedRows counts what its countFirstQuery and countAfterQuery count (:294-296).
+var recoveryFillSources = func() []recoveryFillSource {
+	text := func(kind, table, column string) recoveryFillSource {
+		return recoveryFillSource{kind: kind, from: table + ` stored`,
+			filter: `stored.` + column + ` <> '' and stored.created_at < $1`, after: `stored.id > $2::uuid`}
+	}
+	node := func(kind string, attributes ...string) recoveryFillSource {
+		quoted := make([]string, len(attributes))
+		for i, attribute := range attributes {
+			quoted[i] = "'" + attribute + "'"
+		}
+		texts := `array(select held.value from jsonb_each_text(stored.attributes) held where held.key = any(array[` +
+			strings.Join(quoted, ",") + `]::text[]) and held.value <> '')`
+		return recoveryFillSource{kind: kind, from: `graph_nodes stored`,
+			filter: `stored.kind = '` + kind + `' and stored.made_at < $1 and cardinality(` + texts + `) > 0`, after: `stored.id > $2::text`}
+	}
+	finding := `stored.kind = '` + refs.BlockNodeKind + `' and stored.id in (
+		select placed.from_id from graph_nodes lens
+		join graph_tuples placed on placed.to_kind = '` + graphstore.KindLens + `' and placed.to_id = lens.id
+		 and placed.kind = '` + graphstore.TuplePartOf + `' and placed.from_kind = '` + refs.BlockNodeKind + `'
+		 and placed.to_kind <> '` + graphstore.KindValue + `'
+		where lens.kind = '` + graphstore.KindLens + `'
+	) and ` + graphstore.FindingIDSQL("stored.id") + ` and ` + refs.FindingTextSQL("stored") + ` <> '' and stored.made_at < $1`
+	return []recoveryFillSource{
+		text("comment", "comments", "body"),
+		text("message", "messages", "body"),
+		text("broadcast", "broadcasts", "body"),
+		{kind: "ask", from: `asks stored`, filter: `stored.created_at < $1`, after: `stored.id > $2::uuid`},
+		text("version", "artifact_versions", "markdown"),
+		text("review", "artifact_reviews", "reason"),
+		text("result", "check_results", "observed"),
+		{kind: "component", from: `components stored join architecture_snapshots snapshot on snapshot.id = stored.snapshot_id`,
+			filter: `stored.prose <> '' and snapshot.imported_at < $1`, after: `(stored.project_key, stored.id) > ($2, $3)`, pair: true},
+		node(graphstore.KindRisk, graphstore.AttributeHeading, graphstore.AttributeEarlyWarning, graphstore.AttributePrevention),
+		node(graphstore.KindConstraint, graphstore.AttributeStandard, graphstore.AttributeReference, graphstore.AttributeMeasurement,
+			graphstore.AttributeValue, graphstore.AttributeTakenWhere),
+		node(graphstore.KindLens, graphstore.AttributeVerdict),
+		node(graphstore.KindInteraction, graphstore.AttributeWords),
+		node(graphstore.KindLensKind, graphstore.AttributeWords),
+		{kind: graphstore.KindLensBlock, from: `graph_nodes stored`, filter: finding, after: `stored.id > $2::text`},
+	}
+}()
+
+// recoveryFillOwedRows counts the rows holding a stored text that the display tree fill's pass of
+// version has yet to read, as rowsLeft counts them (texttreefill.go:611-633 at H and R): none once
+// that pass is done, since fillVersion returns at once for a done cursor (:467-469), and otherwise
+// each row under the pass's bound, the through of its row of text_tree_rebuild or, before it writes
+// that row, now() (openCursor, :595-609), past the kind and key its cursor stopped at.
+func recoveryFillOwedRows(version int) string {
+	at := make([]string, len(recoveryFillSources))
+	counts := make([]string, len(recoveryFillSources))
+	for i, source := range recoveryFillSources {
+		at[i] = fmt.Sprintf(`WHEN '%s' THEN %d`, source.kind, i)
+		args := strings.NewReplacer("$1", "pass.bound", "$2", "pass.id")
+		if source.pair {
+			args = strings.NewReplacer("$1", "pass.bound", "$2", "pass.owner", "$3", "pass.id")
+		}
+		count := `SELECT count(*) FROM ` + source.from + ` WHERE ` + args.Replace(source.filter)
+		counts[i] = fmt.Sprintf(`CASE WHEN pass.at > %[1]d THEN 0 WHEN pass.at = %[1]d AND pass.id <> '' THEN (%[2]s AND %[3]s) ELSE (%[2]s) END`,
+			i, count, args.Replace(source.after))
+	}
+	return fmt.Sprintf(`WITH pass AS (
+		SELECT coalesce(r.through, now()) AS bound, coalesce(r.done, false) AS done,
+		       CASE coalesce(r.kind, '') WHEN '' THEN 0 %s END AS at,
+		       coalesce(r.after_owner, '') AS owner, coalesce(r.after_id, '') AS id
+		  FROM (SELECT 1) one LEFT JOIN text_tree_rebuild r ON r.version = %d)
+		SELECT CASE WHEN pass.done THEN 0 ELSE %s END FROM pass`, strings.Join(at, " "), version, strings.Join(counts, " + "))
+}
+
+// recoveryFillOwedWork names the display tree fill's two entries of recoveryOwedWork: its pass of
+// H's display tree version unfinished, which a pass that reads no row also finishes by writing its
+// cursor (:580-582, :597), and the rows of texts that pass reads, every stored text that holds no
+// tree at that version (:62-64).
+var recoveryFillOwedWork = []string{
+	fmt.Sprintf("display tree fill of version %d unfinished", pmdoc.DisplayTreeVersion),
+	fmt.Sprintf("rows of texts without a tree at display tree version %d", pmdoc.DisplayTreeVersion),
+}
+
 // recoveryOwedWork is the work a loop of H or of the recovery target takes up later from rows
 // already written, each with the count of the rows it owes: the loops that run under no lease the
 // exercise holds and come due on a clock or on a later wake, so one of them could write inside a
@@ -4512,7 +4883,11 @@ const recoveryPruneInterval = time.Minute
 //   - the check states settler (startup_late_background.go:25, :28 at H), woken by each mark of
 //     check_states_owed and by each mark's due time, deletes each mark due, in passes at least a
 //     second apart (api/check_states.go:93-96, :161-178, :336-389 and :1197; :125-128, :242-259,
-//     :417-470 and :1330 at H; identifierCheckStatesOwedBusy).
+//     :417-470 and :1330 at H; identifierCheckStatesOwedBusy);
+//   - the display tree fill (texttreefill.go:382-388, the same at R and H), once each aligned hour
+//     under its lease, which the exercise holds only in its negative control, reads every stored
+//     text with no tree at its build's display tree version until its pass of that version is done
+//     (recoveryFillOwedRows): owed until H's pass finishes, since R's version is H's.
 var recoveryOwedWork = []struct{ work, count string }{
 	{"events past the suggestion outcome cursor", `SELECT count(*) FROM events WHERE id > coalesce((SELECT event_id FROM suggestion_outcome_cursor), 0)`},
 	{"write_suggestions not swept", `SELECT count(*) FROM write_suggestions WHERE NOT swept`},
@@ -4535,6 +4910,21 @@ var recoveryOwedWork = []struct{ work, count string }{
 	{"refs_store_forms_owed", `SELECT count(*) FROM refs_store_forms_owed`},
 	{"delivery_changes_pending", `SELECT count(*) FROM delivery_changes_pending`},
 	{"check_states_owed due", `SELECT count(*) FROM check_states_owed WHERE due_at <= now()`},
+	{recoveryFillOwedWork[0], fmt.Sprintf(`SELECT count(*) FROM (SELECT 1) one WHERE NOT EXISTS (SELECT FROM text_tree_rebuild WHERE version = %d AND done)`,
+		pmdoc.DisplayTreeVersion)},
+	{recoveryFillOwedWork[1], recoveryFillOwedRows(pmdoc.DisplayTreeVersion)},
+}
+
+// recoveryOwedWorkFor is the work recoveryAwaitNothingOwed waits on in a run of fillPass: all of
+// recoveryOwedWork, but the display tree fill's in the negative control, whose H must leave the
+// fill owed.
+func recoveryOwedWorkFor(fillPass string) []struct{ work, count string } {
+	if fillPass != idRefRecoveryFillControl {
+		return recoveryOwedWork
+	}
+	return slices.DeleteFunc(slices.Clone(recoveryOwedWork), func(entry struct{ work, count string }) bool {
+		return slices.Contains(recoveryFillOwedWork, entry.work)
+	})
 }
 
 // recoveryDrainBound is how long the loops may take to drain recoveryOwedWork: an edit notice goes
@@ -4553,23 +4943,24 @@ const recoveryDrainBound = 30*time.Second + identifierSuggestionSettle + identif
 // window, so its passes must be able to run between the windows.
 var recoveryDrivenDuties = []string{"refs-forms-result"}
 
-// recoveryAwaitNothingOwed waits, before label, until no timed loop owes work (recoveryOwedWork),
-// and fails the run naming what is still owed once recoveryDrainBound has passed.
-func recoveryAwaitNothingOwed(t *testing.T, pool *pgxpool.Pool, label string) {
+// recoveryAwaitNothingOwed waits, before label, until no timed loop owes any of work
+// (recoveryOwedWorkFor), and fails the run naming what is still owed once recoveryDrainBound has
+// passed.
+func recoveryAwaitNothingOwed(t *testing.T, pool *pgxpool.Pool, work []struct{ work, count string }, label string) {
 	t.Helper()
 	if _, _, err := identifierDrain(recoveryDrainBound, identifierRealDrainClock(t), func() (identifierOwed, error) {
-		return identifierReadOwed(context.Background(), pool, recoveryOwedWork)
+		return identifierReadOwed(context.Background(), pool, work)
 	}); err != nil {
 		t.Fatalf("before %s: %v", label, err)
 	}
 }
 
-// recoveryOpenWindow is a window's before capture: it first waits until no timed loop owes work
-// (recoveryAwaitNothingOwed), so none can write inside the window, and fails before the window's
-// request where one still does.
-func recoveryOpenWindow(t *testing.T, stack *identifierRoleStack, label string) recoveryEffects {
+// recoveryOpenWindow is a window's before capture: it first waits until no timed loop owes any of
+// work (recoveryAwaitNothingOwed), so none can write inside the window, and fails before the
+// window's request where one still does.
+func recoveryOpenWindow(t *testing.T, stack *identifierRoleStack, work []struct{ work, count string }, label string) recoveryEffects {
 	t.Helper()
-	recoveryAwaitNothingOwed(t, stack.Pool, label)
+	recoveryAwaitNothingOwed(t, stack.Pool, work, label)
 	return recoveryCaptureEffects(t, stack, label)
 }
 
@@ -4643,6 +5034,290 @@ func recoveryAwaitNoLiveRegistryRow(t *testing.T, pool *pgxpool.Pool) {
 	})
 }
 
+// recoveryFillPassLine is a line where a W or H process logged a pass of the display tree fill that
+// ran (duty/exclusive.go:431, the same line at W, H and R): the log that holds it, the line, when it
+// was logged, and the period the pass served, which its rows of duty_passes record.
+type recoveryFillPassLine struct {
+	Log    string    `json:"log"`
+	Line   string    `json:"line"`
+	At     time.Time `json:"at"`
+	Period time.Time `json:"period"`
+}
+
+var recoveryFillPassRan = regexp.MustCompile(`^time=(\S+) level=INFO msg="dispatch duty: leased pass ran" lease=` +
+	regexp.QuoteMeta(recoveryFillLease) + ` due=\S+ period=(\S+)$`)
+
+// recoveryParseFillPassLines answers each line of text, what a process logged to log, where a pass
+// of the display tree fill ran.
+func recoveryParseFillPassLines(log, text string) ([]recoveryFillPassLine, error) {
+	var lines []recoveryFillPassLine
+	for line := range strings.SplitSeq(text, "\n") {
+		match := recoveryFillPassRan.FindStringSubmatch(line)
+		if match == nil {
+			continue
+		}
+		at, err := time.Parse(time.RFC3339Nano, match[1])
+		if err != nil {
+			return nil, fmt.Errorf("%s: the time of a pass of %s: %w", log, recoveryFillLease, err)
+		}
+		period, err := time.Parse(time.RFC3339Nano, match[2])
+		if err != nil {
+			return nil, fmt.Errorf("%s: the period of a pass of %s: %w", log, recoveryFillLease, err)
+		}
+		lines = append(lines, recoveryFillPassLine{Log: log, Line: line, At: at, Period: period})
+	}
+	return lines, nil
+}
+
+// recoveryFillPassLines reads each pass of the display tree fill that ran from the log of every W
+// and H process the exercise has stopped, which recoveryStartLocalDispatch writes into the evidence
+// directory as the subtest that started it ends, in the order they were logged.
+func recoveryFillPassLines(in recoveryInputs) ([]recoveryFillPassLine, error) {
+	var logs []string
+	for _, binary := range []string{in.WarningBin, in.HeadBin} {
+		found, err := filepath.Glob(filepath.Join(in.EvidenceDir, filepath.Base(binary)+"-*.log"))
+		if err != nil {
+			return nil, err
+		}
+		logs = append(logs, found...)
+	}
+	slices.Sort(logs)
+	var lines []recoveryFillPassLine
+	for _, path := range slices.Compact(logs) {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return nil, err
+		}
+		found, err := recoveryParseFillPassLines(filepath.Base(path), string(raw))
+		if err != nil {
+			return nil, err
+		}
+		lines = append(lines, found...)
+	}
+	slices.SortStableFunc(lines, func(a, b recoveryFillPassLine) int { return a.At.Compare(b.At) })
+	return lines, nil
+}
+
+// recoveryFillPassSince is the period served by the last pass of the display tree fill that lines,
+// in the order they were logged, log after since, and the lines of every pass logged after since; an
+// error where none was.
+func recoveryFillPassSince(lines []recoveryFillPassLine, since time.Time) (time.Time, []recoveryFillPassLine, error) {
+	var after []recoveryFillPassLine
+	for _, line := range lines {
+		if line.At.After(since) {
+			after = append(after, line)
+		}
+	}
+	if len(after) == 0 {
+		return time.Time{}, nil, fmt.Errorf("no W or H process logged a pass of %s after %s", recoveryFillLease, since.UTC().Format(time.RFC3339Nano))
+	}
+	return after[len(after)-1].Period, after, nil
+}
+
+// recoveryFillPassRow is one row of duty_passes.
+type recoveryFillPassRow struct {
+	Lease    string    `json:"lease"`
+	Boundary time.Time `json:"boundary"`
+	PeriodNS int64     `json:"period_ns"`
+}
+
+// recoveryFillRowsRefusal answers why rows, each row of duty_passes keyed by the display tree fill's
+// lease or by one of its periods, are not exactly the two that a pass serving boundary records
+// (recoveryFillLease), naming each row that differs and each that is missing; nil where they are.
+func recoveryFillRowsRefusal(rows []recoveryFillPassRow, boundary time.Time) error {
+	var problems []string
+	held := map[string]bool{}
+	for _, row := range rows {
+		held[row.Lease] = true
+		switch {
+		case row.Lease != recoveryFillLease && row.Lease != recoveryFillPeriodKey:
+			problems = append(problems, fmt.Sprintf("row %s records another period than the fill's", row.Lease))
+		case row.PeriodNS != recoveryFillPeriod.Nanoseconds():
+			problems = append(problems, fmt.Sprintf("row %s holds period_ns %d, not %d", row.Lease, row.PeriodNS, recoveryFillPeriod.Nanoseconds()))
+		case !row.Boundary.Equal(boundary):
+			problems = append(problems, fmt.Sprintf("row %s holds boundary %s, not %s, the period of the pass that ran", row.Lease,
+				row.Boundary.UTC().Format(time.RFC3339Nano), boundary.UTC().Format(time.RFC3339Nano)))
+		}
+	}
+	for _, key := range []string{recoveryFillLease, recoveryFillPeriodKey} {
+		if !held[key] {
+			problems = append(problems, "row "+key+" is missing")
+		}
+	}
+	if len(problems) > 0 {
+		return errors.New(strings.Join(problems, "; "))
+	}
+	return nil
+}
+
+// recoveryFillStep is one thing the exercise did to the display tree fill: held its lease
+// (recoveryHoldFill), or removed the rows that record the period of its last pass
+// (recoveryRemoveFillPeriod), with that period, the lines of the passes it binds the rows to, and
+// the rows.
+type recoveryFillStep struct {
+	Label       string                 `json:"label"`
+	Action      string                 `json:"action"`
+	DatabaseNow time.Time              `json:"database_now"`
+	Boundary    *time.Time             `json:"boundary,omitempty"`
+	PassLines   []recoveryFillPassLine `json:"pass_lines,omitempty"`
+	Rows        []recoveryFillPassRow  `json:"rows,omitempty"`
+}
+
+// recoveryFillRecord is recovery-fill-pass.json: the run's fill pass, the commits and selection
+// record that bind it to the run, and its steps.
+type recoveryFillRecord struct {
+	FillPass           string             `json:"fill_pass"`
+	Lease              string             `json:"lease"`
+	PeriodNS           int64              `json:"period_ns"`
+	DisplayTreeVersion int                `json:"display_tree_version"`
+	WarningCommit      string             `json:"warning_commit"`
+	HeadCommit         string             `json:"head_commit"`
+	RecoveryCommit     string             `json:"recovery_commit"`
+	SelectionSHA256    string             `json:"selection_record_sha256"`
+	Steps              []recoveryFillStep `json:"steps"`
+}
+
+func newRecoveryFillRecord(in recoveryInputs) *recoveryFillRecord {
+	return &recoveryFillRecord{FillPass: in.FillPass, Lease: recoveryFillLease, PeriodNS: recoveryFillPeriod.Nanoseconds(),
+		DisplayTreeVersion: pmdoc.DisplayTreeVersion, WarningCommit: in.WarningSHA, HeadCommit: in.HeadSHA,
+		RecoveryCommit: in.Commit, SelectionSHA256: in.SelectionSHA256, Steps: []recoveryFillStep{}}
+}
+
+// add appends step and retains the record in dir as recovery-fill-pass.json, whose digest report
+// binds.
+func (r *recoveryFillRecord) add(t testing.TB, dir string, report *recoveryEvidenceReport, step recoveryFillStep) {
+	t.Helper()
+	r.Steps = append(r.Steps, step)
+	encoded, err := json.MarshalIndent(r, "", "  ")
+	if err != nil {
+		t.Fatalf("encode the fill pass record: %v", err)
+	}
+	encoded = append(encoded, '\n')
+	if err := os.WriteFile(filepath.Join(dir, "recovery-fill-pass.json"), encoded, 0o600); err != nil {
+		t.Fatalf("retain the fill pass record: %v", err)
+	}
+	report.FillPassSHA256 = recoverySHA256Bytes(encoded)
+}
+
+// recoveryDeleteFillPeriod deletes, in one transaction, the rows of duty_passes that record the
+// display tree fill's period boundary, once they are exactly the two a pass serving it records
+// (recoveryFillRowsRefusal); where they are not, it deletes nothing and answers why. It answers the
+// rows it deleted and the database's now() as it deleted them.
+func recoveryDeleteFillPeriod(ctx context.Context, pool *pgxpool.Pool, boundary time.Time) ([]recoveryFillPassRow, time.Time, error) {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	rows, err := tx.Query(ctx, `SELECT lease, boundary, period_ns FROM duty_passes
+		WHERE lease = $1 OR starts_with(lease, $1 || '/') ORDER BY lease FOR UPDATE`, recoveryFillLease)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	held, err := pgx.CollectRows(rows, pgx.RowToStructByPos[recoveryFillPassRow])
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	if err := recoveryFillRowsRefusal(held, boundary); err != nil {
+		return nil, time.Time{}, err
+	}
+	tag, err := tx.Exec(ctx, `DELETE FROM duty_passes WHERE lease = ANY($1) AND boundary = $2 AND period_ns = $3`,
+		[]string{recoveryFillLease, recoveryFillPeriodKey}, boundary, recoveryFillPeriod.Nanoseconds())
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	if tag.RowsAffected() != int64(len(held)) {
+		return nil, time.Time{}, fmt.Errorf("deleted %d rows of the %d read", tag.RowsAffected(), len(held))
+	}
+	var now time.Time
+	if err := tx.QueryRow(ctx, `SELECT now()`).Scan(&now); err != nil {
+		return nil, time.Time{}, err
+	}
+	return held, now, tx.Commit(ctx)
+}
+
+// recoveryRemoveFillPeriod removes the rows of duty_passes that record the period served by the last
+// pass of the display tree fill that a W or H process logged after since (recoveryFillPassSince), so
+// the first tick of the next process, which comes as it starts (texttreefill.go:385), runs a pass of
+// the fill in any hour. It fails the run, removing nothing, where no pass was logged after since or
+// the rows are not exactly those that pass recorded (recoveryDeleteFillPeriod). It adds the step,
+// labelled label, to record, and answers when it removed the rows, after which the next removal
+// reads its pass.
+func recoveryRemoveFillPeriod(t testing.TB, pool *pgxpool.Pool, in recoveryInputs, record *recoveryFillRecord, report *recoveryEvidenceReport, since time.Time, label string) time.Time {
+	t.Helper()
+	lines, err := recoveryFillPassLines(in)
+	if err != nil {
+		t.Fatalf("%s: read the passes of %s: %v", label, recoveryFillLease, err)
+	}
+	boundary, passes, err := recoveryFillPassSince(lines, since)
+	if err != nil {
+		t.Fatalf("%s: %v", label, err)
+	}
+	removed, now, err := recoveryDeleteFillPeriod(context.Background(), pool, boundary)
+	if err != nil {
+		t.Fatalf("%s: the rows of duty_passes of %s are not those its pass of %s recorded: %v", label, recoveryFillLease,
+			boundary.UTC().Format(time.RFC3339Nano), err)
+	}
+	at := time.Now()
+	record.add(t, in.EvidenceDir, report, recoveryFillStep{Label: label, Action: "removed", DatabaseNow: now, Boundary: &boundary, PassLines: passes, Rows: removed})
+	t.Logf("%s: removed the rows %s and %s of duty_passes, which record the period %s that the pass %s logged in %s served",
+		label, recoveryFillLease, recoveryFillPeriodKey, boundary.UTC().Format(time.RFC3339Nano), passes[len(passes)-1].At.UTC().Format(time.RFC3339Nano), passes[len(passes)-1].Log)
+	return at
+}
+
+// recoveryHoldFill holds the display tree fill's lease, on a connection of its own, while H runs in
+// the negative control, so each tick of H skips its pass whatever the hour (duty/exclusive.go:336,
+// a tick whose lease another session holds), and answers its release. The lease is the two-key
+// session lock duty.Exclusive takes (identifierRoleStack.holdIdleDuties).
+func recoveryHoldFill(t testing.TB, dbURL string, in recoveryInputs, record *recoveryFillRecord, report *recoveryEvidenceReport, label string) func() {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	conn, err := pgx.Connect(ctx, dbURL)
+	if err != nil {
+		t.Fatalf("%s: open the holder of %s: %v", label, recoveryFillLease, err)
+	}
+	release := func() { _ = conn.Close(context.Background()) }
+	t.Cleanup(release)
+	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock($1, hashtext($2))`, int32(0x4C4F4F50), recoveryFillLease); err != nil {
+		t.Fatalf("%s: hold %s: %v", label, recoveryFillLease, err)
+	}
+	var now time.Time
+	if err := conn.QueryRow(ctx, `SELECT now()`).Scan(&now); err != nil {
+		t.Fatalf("%s: read the database's clock: %v", label, err)
+	}
+	record.add(t, in.EvidenceDir, report, recoveryFillStep{Label: label, Action: "held", DatabaseNow: now})
+	t.Logf("%s: holding %s on backend %d", label, recoveryFillLease, conn.PgConn().PID())
+	return release
+}
+
+// recoveryFillControlFinding names the display trees at version that the target's startup added
+// from before to after, and the cursor of its fill of that version that it recorded, the work H
+// left owed in the negative control; "" where it added no tree at version.
+func recoveryFillControlFinding(before, after recoveryStartupSnapshot, version int) string {
+	at := strconv.Itoa(version)
+	addedAt := func(table string) (int, string) {
+		count, first := 0, ""
+		for _, d := range recoveryStartupDeltas(before.Tables[table], after.Tables[table]) {
+			if d.Before == nil && string(d.After["version"]) == at {
+				if count++; first == "" {
+					first = table + " " + recoveryStartupRowName(after.Tables[table], d)
+				}
+			}
+		}
+		return count, first
+	}
+	trees, firstTree := addedAt("text_trees")
+	if trees == 0 {
+		return ""
+	}
+	finding := fmt.Sprintf("added %d display trees at version %d, the first %s", trees, version, firstTree)
+	if cursors, cursor := addedAt("text_tree_rebuild"); cursors > 0 {
+		finding += ", and the cursor of its fill, " + cursor
+	}
+	return finding
+}
+
 func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 	in := loadRecoveryInputs(t)
 	if in.Banner != "" {
@@ -4684,8 +5359,11 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 		SelectionSHA256:     in.SelectionSHA256,
 		WarningCommit:       in.WarningSHA,
 		HeadCommit:          in.HeadSHA,
+		FillPass:            in.FillPass,
 		StorageDigests:      map[string]string{},
 	}
+	owed := recoveryOwedWorkFor(in.FillPass)
+	fill := newRecoveryFillRecord(in)
 	recordExchange := func(rec recoveryRequestRecord, reqHeaders http.Header, reqBody string, ans httpAnswer, win identifierTimeWindow) {
 		rec.TargetRole = in.targetLabel()
 		rec.RehearsalNotice = in.Banner
@@ -4958,6 +5636,19 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 		return
 	}
 
+	// W's pass of the display tree fill served the aligned hour it ran in, for H as well where H
+	// starts in that hour, and so left the fill of H's display tree version to the target. Removing
+	// W's record of that hour makes H's first tick, as it starts, run the pass a process of H runs
+	// by its next hour. The negative control holds the fill's lease while H runs instead, so H
+	// leaves the fill owed whatever the hour.
+	var fillRemoved time.Time
+	releaseFill := func() {}
+	if in.FillPass == idRefRecoveryFillControl {
+		releaseFill = recoveryHoldFill(t, dbURL, in, fill, &report, "while H runs")
+	} else {
+		fillRemoved = recoveryRemoveFillPeriod(t, pool, in, fill, &report, time.Time{}, "after W stops, before H starts")
+	}
+
 	if !t.Run("phase-2-migrate-and-seed-h", func(t *testing.T) {
 		recording.target("H", "seed-and-reference")
 		hProc := recoveryStartLocalDispatch(t, dbURL, in.HeadBin, in, false)
@@ -5204,7 +5895,7 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 		hFinPath := "/api/v1/issues/" + hFinParent + "/status-change"
 		hFinBody := recoveryJSON(t, map[string]any{"status": "in_progress", "include_children": true, "actor": map[string]string{"kind": "session", "id": idRefRecoverySession}})
 		hFinKey := "rec-h-status-change-finished"
-		beforeFinished := recoveryOpenWindow(t, dbStack, "before H finished status change")
+		beforeFinished := recoveryOpenWindow(t, dbStack, owed, "before H finished status change")
 		hFinStart := recoveryReadStatusStart(t, pool, hFinParent, hFinChild)
 		hFinGuard := beginTableGuard(t, pool, slices.Concat(recoveryStatusChangeTables, recoveryStatusChangeWrites)...)
 		hFinAns, hFinTE, hFinWin := recoverySend(t, client, hProc.url(""), http.MethodPost, hFinPath, hFinBody,
@@ -5262,7 +5953,7 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 				if !list[i].UseHReference {
 					continue
 				}
-				beforeRef := recoveryOpenWindow(t, dbStack, "before H reference "+list[i].ID)
+				beforeRef := recoveryOpenWindow(t, dbStack, owed, "before H reference "+list[i].ID)
 				refAns, refTE, refWindow := recoverySend(t, client, hProc.url(""), list[i].Method, list[i].Path, list[i].Body,
 					recoveryHeaders(in, list[i].UseAgentToken, list[i].Key, idRefRecoveryPreferNone, "rec-h-ref-"+list[i].ID))
 				if list[i].Stored.Status == nil || refAns.status != *list[i].Stored.Status {
@@ -5302,11 +5993,12 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 		// H's own loops finish the work its writes left (recoveryOwedWork, the coverage fold, the
 		// search index) while it still runs, so the startup snapshot holds what H left and none of
 		// that work falls to the recovery target's first passes.
-		recoveryAwaitNothingOwed(t, pool, "H stops")
+		recoveryAwaitNothingOwed(t, pool, owed, "H stops")
 		dbStack.quiesce(t, "before H stops")
 	}) {
 		return
 	}
+	releaseFill()
 
 	// No Dispatch process serves the database between H's stop and the recovery target's start, so
 	// the rows this plants, and rolls back, meet no other writer.
@@ -5318,6 +6010,11 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 	// counts no other build serving. Read once H has stopped and the plants above have rolled
 	// back: the database the recovery target's startup finds.
 	recoveryAwaitNoLiveRegistryRow(t, pool)
+	// The forced pass and the negative control remove the record of the fill's last hour, H's or, in
+	// the control, W's, so the target's first tick runs a pass of the fill whatever the hour.
+	if in.FillPass != idRefRecoveryFillNatural {
+		recoveryRemoveFillPeriod(t, pool, in, fill, &report, fillRemoved, "after H stops, before "+in.targetLabel()+" starts")
+	}
 	startupBefore := recoveryReadStartupSnapshot(t, pool, "before "+in.targetLabel()+" starts")
 
 	recording.target(in.targetLabel(), "recovery")
@@ -5336,7 +6033,18 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 	// The settle lets the target's first background passes run before the snapshot, so a write of
 	// theirs lands in this check rather than in a recovery window.
 	dbStack.quiesce(t, "after "+in.targetLabel()+" startup")
-	recoveryJudgeStartup(t, in, &report, startupBefore, recoveryReadStartupSnapshot(t, pool, "after "+in.targetLabel()+" startup"))
+	startupAfter := recoveryReadStartupSnapshot(t, pool, "after "+in.targetLabel()+" startup")
+	if in.FillPass == idRefRecoveryFillControl {
+		if finding := recoveryFillControlFinding(startupBefore, startupAfter, pmdoc.DisplayTreeVersion); finding != "" {
+			t.Errorf("negative control, never a proof: %s startup %s: the display tree fill H left owed", in.targetLabel(), finding)
+		} else {
+			t.Errorf("negative control, never a proof: %s startup added no display tree at version %d, so the control shows nothing", in.targetLabel(), pmdoc.DisplayTreeVersion)
+		}
+	}
+	recoveryJudgeStartup(t, in, &report, startupBefore, startupAfter)
+	if in.FillPass == idRefRecoveryFillControl {
+		return
+	}
 
 	var negSample struct {
 		ready  bool
@@ -5377,7 +6085,7 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 
 		for _, pref := range []string{idRefRecoveryPreferNone, idRefRecoveryPreferRecip, idRefRecoveryPreferMin} {
 			label := "fresh-object-replay/" + pref
-			rb := recoveryOpenWindow(t, dbStack, "before "+label)
+			rb := recoveryOpenWindow(t, dbStack, owed, "before "+label)
 			reqHdr := recoveryHeaders(in, false, freshObjKey, pref, "rec-r-fresh-obj-rep-"+pref)
 			ans, te, win := recoverySend(t, client, in.URL, http.MethodPost, "/api/v1/issues", freshObjBody, reqHdr)
 			ra := recoveryCaptureEffects(t, dbStack, "after "+label)
@@ -5466,7 +6174,7 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 			}
 			for _, retryPref := range []string{idRefRecoveryPreferNone, idRefRecoveryPreferMin, idRefRecoveryPreferRecip} {
 				label := "r-fresh-204/" + firstPref + "/retry-" + retryPref
-				rb := recoveryOpenWindow(t, dbStack, "before "+label)
+				rb := recoveryOpenWindow(t, dbStack, owed, "before "+label)
 				rHdr := recoveryHeaders(in, false, key, retryPref, "rec-r-fresh-204-rep-"+firstPref+"-"+retryPref)
 				rAns, rTE, rWin := recoverySend(t, client, in.URL, http.MethodDelete, path, "", rHdr)
 				ra := recoveryCaptureEffects(t, dbStack, "after "+label)
@@ -5527,7 +6235,7 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 			}
 			for _, retryPref := range []string{idRefRecoveryPreferNone, idRefRecoveryPreferMin, idRefRecoveryPreferRecip} {
 				label := "r-fresh-array/" + firstPref + "/retry-" + retryPref
-				rb := recoveryOpenWindow(t, dbStack, "before "+label)
+				rb := recoveryOpenWindow(t, dbStack, owed, "before "+label)
 				rHdr := recoveryHeaders(in, false, key, retryPref, "rec-r-fresh-arr-rep-"+firstPref+"-"+retryPref)
 				rAns, rTE, rWin := recoverySend(t, client, in.URL, http.MethodPost, arrPath, "", rHdr)
 				ra := recoveryCaptureEffects(t, dbStack, "after "+label)
@@ -5612,7 +6320,7 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 			seed := seed
 			t.Run(seed.ID, func(t *testing.T) {
 				if seed.ExpectStatusChange {
-					resumeBefore := recoveryOpenWindow(t, dbStack, "before "+seed.ID+"/resume")
+					resumeBefore := recoveryOpenWindow(t, dbStack, owed, "before "+seed.ID+"/resume")
 					bCnt := resumeBefore.Counts
 					resumeAfter := recoveryEventHead(t, pool)
 					resHdr := recoveryHeaders(in, seed.UseAgentToken, seed.Key, idRefRecoveryPreferNone, "rec-r-resume-"+seed.ID)
@@ -5682,7 +6390,7 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 					}
 					for _, pref := range []string{idRefRecoveryPreferNone, idRefRecoveryPreferRecip, idRefRecoveryPreferMin} {
 						label := seed.ID + "/post-resume-replay/" + pref
-						rb := recoveryOpenWindow(t, dbStack, "before "+label)
+						rb := recoveryOpenWindow(t, dbStack, owed, "before "+label)
 						repHdr := recoveryHeaders(in, seed.UseAgentToken, seed.Key, pref, "rec-r-resume-rep-"+seed.ID+"-"+pref)
 						repAns, repTE, repWin := recoverySend(t, client, in.URL, seed.Method, seed.Path, seed.Body, repHdr)
 						ra := recoveryCaptureEffects(t, dbStack, "after "+label)
@@ -5712,7 +6420,7 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 					_, logOffset := recoveryReadLogLines(t, rLogPath, 0)
 					ua := "rec-r-rep-" + seed.ID + "-" + pref
 					label := seed.ID + "/" + pref
-					rb := recoveryOpenWindow(t, dbStack, "before "+label)
+					rb := recoveryOpenWindow(t, dbStack, owed, "before "+label)
 					reqHdr := recoveryHeaders(in, seed.UseAgentToken, seed.Key, pref, ua)
 					ans, te, win := recoverySend(t, client, in.URL, seed.Method, seed.Path, seed.Body, reqHdr)
 					ra := recoveryCaptureEffects(t, dbStack, "after "+label)
