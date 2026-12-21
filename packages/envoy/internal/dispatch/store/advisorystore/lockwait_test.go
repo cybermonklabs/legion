@@ -3,8 +3,10 @@ package advisorystore
 import (
 	"context"
 	"errors"
+	"net"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -623,5 +625,63 @@ func TestATakeWhosePrepareQueuesBehindATableLockWaitsPastTheRolesDefault(t *test
 				t.Fatalf("statement_timeout = %s in the waiter's transaction after the wait, want the %s in force before it back", after, bound)
 			}
 		})
+	}
+}
+
+// writeCounter is a connection to the server that counts the writes made on it. pgconn writes each
+// round trip's messages in one write, so its count is the connection's round trips.
+type writeCounter struct {
+	net.Conn
+	writes *atomic.Int64
+}
+
+func (c writeCounter) Write(p []byte) (int, error) {
+	c.writes.Add(1)
+	return c.Conn.Write(p)
+}
+
+// A take that waits, on a connection that has prepared its wait's statements, sends its batch in
+// one round trip and opens no scope to prepare them in: the probe of which statements the
+// connection prepared (unprepared) answers from pgx's own map and sends nothing. The round trips are
+// counted at the socket, since the scope's statements go out past the tracer (prepareUnderLift);
+// the first take on the connection, which opens the scope, shows the count sees them.
+func TestATakeThatWaitsOnAConnectionThatPreparedItsStatementsSendsOneRoundTrip(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	base := testPool(t, true)
+	_, err := base.Exec(ctx, `create table prepare_blocker (one int); insert into prepare_blocker values (1)`)
+	must(t, err)
+	var writes atomic.Int64
+	config := base.Config()
+	dial := config.ConnConfig.DialFunc
+	config.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
+		conn, err := dial(ctx, network, address)
+		if err != nil {
+			return nil, err
+		}
+		return writeCounter{Conn: conn, writes: &writes}, nil
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, config)
+	must(t, err)
+	t.Cleanup(pool.Close)
+	conn, err := pool.Acquire(ctx)
+	must(t, err)
+	t.Cleanup(conn.Release)
+	lock := take(&prepareBlocked, Exclusive, Transaction, "7303", int64(7303))
+	wait := func() int64 {
+		tx, err := conn.Begin(ctx)
+		must(t, err)
+		before := writes.Load()
+		_, err = lock.Exec(ctx, tx)
+		must(t, err)
+		sent := writes.Load() - before
+		must(t, tx.Commit(ctx))
+		return sent
+	}
+	if cold := wait(); cold <= 1 {
+		t.Fatalf("the first take on the connection sent %d round trips, want its scope's and its prepares' before its batch", cold)
+	}
+	if warm := wait(); warm != 1 {
+		t.Fatalf("a take that waits sent %d round trips on a connection that had prepared its statements, want 1: its batch alone", warm)
 	}
 }
