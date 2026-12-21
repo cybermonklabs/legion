@@ -21,6 +21,7 @@ A function that moves a task calls into every group, so [Step.lean](Step.lean), 
 | `merger.go` (the merger's completion and its receipt) | [Merger.lean](Merger.lean) |
 | `held.go`, `words_held.go` (the held implementation's resume) | [Held.lean](Held.lean); `pullRequestEvent` in [Step.lean](Step.lean) |
 | `tree.go`, `words_tree.go` (children holds, the owner's retro) | [Tree.lean](Tree.lean); the three constants `standing` reads in [Stepping.lean](Stepping.lean) |
+| `acquire.go` (an architect's take-in; no event of the step, so `acquire_leancopy_test.go` compares it on its own, and `entries/models/acquire.json` builds its proofs) | [Acquire.lean](Acquire.lean), [Acquire/Link.lean](Acquire/Link.lean), [Faults/Acquire.lean](Faults/Acquire.lean) |
 
 [Codec.lean](Codec.lean) and Go's `leancopy/codec.go` encode every one of the 40 structures, every field in Go's order, so the comparison compares the whole state and every effect.
 [Link.lean](Link.lean) exports the load, the step, the round trip and the two planted comparison faults of [Faults/Compare.lean](Faults/Compare.lean).
