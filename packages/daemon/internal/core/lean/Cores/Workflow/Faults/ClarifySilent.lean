@@ -49,7 +49,7 @@ def tellSilent (st : Stepping) (t : Task) (row : Row) (other : Nat) (by_ : Strin
     if kind == ToldFailureClarification then
       if by_ != byCompletion then tellClarification st t row failed else st
     else
-      tellReviewerOnce st t row other kind (kind == ToldFailureOnMain && by_ != byCompletion) fun pull head =>
+      tellReviewerOnce st t row other kind fun pull head =>
         if kind == ToldLinkedUndecided then linkedUndecidedWords pull head t.id else failureOnMainWords pull head t.id failed
   | none => st
 

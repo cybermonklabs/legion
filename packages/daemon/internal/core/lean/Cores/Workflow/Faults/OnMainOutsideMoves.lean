@@ -48,7 +48,7 @@ def tellRejectionOld (st : Stepping) (t : Task) (row : Row) (other : Nat) (_by :
   | some (kind, failed) =>
     if kind == ToldFailureClarification then tellClarificationOld st t row failed
     else
-      tellReviewerOnce st t row other kind false fun pull head =>
+      tellReviewerOnce st t row other kind fun pull head =>
         if kind == ToldLinkedUndecided then linkedUndecidedWords pull head t.id else failureOnMainWords pull head t.id failed
   | none => st
 

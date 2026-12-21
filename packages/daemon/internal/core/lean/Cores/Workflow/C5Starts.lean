@@ -866,11 +866,10 @@ theorem KeepsStarts.tellStuckMergeState {a x : Stepping} {t : Task} {row : Row} 
   repeat' keeps_step
 
 theorem KeepsStarts.tellReviewerOnce {a x : Stepping} {t : Task} {row : Row} {other : Nat} {kind : String}
-    {prompt : Bool} {words : String → String → String} (h : KeepsStarts a x) :
-    KeepsStarts a (tellReviewerOnce x t row other kind prompt words) := by
-  by_cases hp : prompt = true
-  all_goals ok_unfold [Workflow.tellReviewerOnce, hp, eq_self_iff_true]
-  all_goals repeat' keeps_step
+    {words : String → String → String} (h : KeepsStarts a x) :
+    KeepsStarts a (tellReviewerOnce x t row other kind words) := by
+  ok_unfold [Workflow.tellReviewerOnce]
+  repeat' keeps_step
 
 theorem KeepsStarts.tellClarification {a x : Stepping} {t : Task} {row : Row} {inputs : List String}
     (h : KeepsStarts a x) : KeepsStarts a (tellClarification x t row inputs) := by

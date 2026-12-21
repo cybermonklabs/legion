@@ -116,20 +116,17 @@ theorem told_emit (X : Stepping) (f : Effect) : (emit X f).2.s.told = X.s.told :
 
 theorem mem_putTold_self (l : List Told) (v : Told) : v ∈ putTold l v := mem_put_self _ _ _
 
-theorem tellReviewerOnce_told (st : Stepping) (t : Task) (row : Row) (other : Nat) (kind : String) (prompt : Bool)
+theorem tellReviewerOnce_told (st : Stepping) (t : Task) (row : Row) (other : Nat) (kind : String)
     (words : String → String → String) :
-    ∃ m ∈ (tellReviewerOnce st t row other kind prompt words).s.told, m.kind = kind := by
+    ∃ m ∈ (tellReviewerOnce st t row other kind words).s.told, m.kind = kind := by
   unfold tellReviewerOnce
   dsimp only [Id.run, pure, bind]
   split
   · rename_i hc
     exact ⟨_, List.contains_iff_mem.mp hc, rfl⟩
   · split
-    · split
-      · rw [told_emit]
-        exact ⟨_, mem_putTold_self _ _, rfl⟩
-      · rw [told_emit]
-        exact ⟨_, mem_putTold_self _ _, rfl⟩
+    · rw [told_emit]
+      exact ⟨_, mem_putTold_self _ _, rfl⟩
     · exact ⟨_, mem_putTold_self _ _, rfl⟩
 
 theorem tellClarification_told (st : Stepping) (t : Task) (row : Row) (inputs : List String) :
@@ -156,7 +153,7 @@ theorem tellRejection_rule : TellRule tellRejection := by
     rw [if_pos hb]
     obtain ⟨m, hm, hmk⟩ := tellClarification_told st t row failed
     exact ⟨m, hm, hmk.trans hcl.symm⟩
-  · exact tellReviewerOnce_told _ _ _ _ _ _ _
+  · exact tellReviewerOnce_told _ _ _ _ _ _
 
 /-! ## 8594292a: a rejection of work on main outside the reviewer's completion -/
 
@@ -181,9 +178,9 @@ def CompletionAsksNoClarification (tell : Stepping → Task → Row → Nat → 
     m.kind = ToldFailureClarification → m ∈ st.s.told
 
 /-- `tellReviewerOnce` writes at most a told record of its kind. -/
-theorem tellReviewerOnce_told_mem (st : Stepping) (t : Task) (row : Row) (other : Nat) (kind : String) (prompt : Bool)
+theorem tellReviewerOnce_told_mem (st : Stepping) (t : Task) (row : Row) (other : Nat) (kind : String)
     (words : String → String → String) {m : Told}
-    (hm : m ∈ (tellReviewerOnce st t row other kind prompt words).s.told) : m ∈ st.s.told ∨ m.kind = kind := by
+    (hm : m ∈ (tellReviewerOnce st t row other kind words).s.told) : m ∈ st.s.told ∨ m.kind = kind := by
   unfold tellReviewerOnce at hm
   dsimp only [Id.run, pure, bind] at hm
   split at hm
@@ -191,11 +188,8 @@ theorem tellReviewerOnce_told_mem (st : Stepping) (t : Task) (row : Row) (other 
   · have hput : ∀ {v : Told}, v.kind = kind → m ∈ putTold st.s.told v → m ∈ st.s.told ∨ m.kind = kind :=
       fun hv hp => (mem_put_cases hp).elim (fun e => Or.inr (by rw [e]; exact hv)) Or.inl
     split at hm
-    · split at hm
-      · rw [told_emit] at hm
-        exact hput rfl hm
-      · rw [told_emit] at hm
-        exact hput rfl hm
+    · rw [told_emit] at hm
+      exact hput rfl hm
     · exact hput rfl hm
 
 theorem tellRejection_completion_asks_no_clarification : CompletionAsksNoClarification tellRejection := by
@@ -207,7 +201,7 @@ theorem tellRejection_completion_asks_no_clarification : CompletionAsksNoClarifi
     · simp only [bne_self_eq_false, Bool.false_eq_true, ↓reduceIte] at hm
       exact hm
     · rename_i hkc
-      rcases tellReviewerOnce_told_mem _ _ _ _ _ _ _ hm with h | h
+      rcases tellReviewerOnce_told_mem _ _ _ _ _ _ hm with h | h
       · exact h
       · exact absurd (h.symm.trans hk) (fun e => hkc (beq_iff_eq.mpr e))
   · exact hm

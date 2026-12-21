@@ -1387,8 +1387,8 @@ theorem Adds.moveOn {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : 
   frame_unfold [Workflow.moveOn]
   repeat' frame_step
 
-theorem Adds.tellReviewerOnce {a x : Stepping} {t : Task} {row : Row} {other : Nat} {kind : String} {prompt : Bool}
-    {words : String → String → String} (h : Adds a x) : Adds a (tellReviewerOnce x t row other kind prompt words) := by
+theorem Adds.tellReviewerOnce {a x : Stepping} {t : Task} {row : Row} {other : Nat} {kind : String}
+    {words : String → String → String} (h : Adds a x) : Adds a (tellReviewerOnce x t row other kind words) := by
   frame_unfold [Workflow.tellReviewerOnce]
   repeat' frame_step
 
@@ -1613,8 +1613,8 @@ theorem Keys.passAttested {a x : Stepping} {ti : Nat} (h : Keys a x) : OnP (Keys
     · exact h.trans (KeysKept.put hk)
     · exact h
 
-theorem Keys.tellReviewerOnce {a x : Stepping} {t : Task} {row : Row} {other : Nat} {kind : String} {prompt : Bool}
-    {words : String → String → String} (h : Keys a x) : Keys a (tellReviewerOnce x t row other kind prompt words) := by
+theorem Keys.tellReviewerOnce {a x : Stepping} {t : Task} {row : Row} {other : Nat} {kind : String}
+    {words : String → String → String} (h : Keys a x) : Keys a (tellReviewerOnce x t row other kind words) := by
   frame_unfold [Workflow.tellReviewerOnce]
   repeat' frame_step
 
@@ -1659,12 +1659,11 @@ theorem NoRound.tellStuckMergeState {a x : Stepping} {t : Task} {row : Row} {r :
   frame_unfold [Workflow.tellStuckMergeState]
   repeat' frame_step
 
-theorem NoRound.tellReviewerOnce {a x : Stepping} {t : Task} {row : Row} {other : Nat} {kind : String} {prompt : Bool}
+theorem NoRound.tellReviewerOnce {a x : Stepping} {t : Task} {row : Row} {other : Nat} {kind : String}
     {words : String → String → String} (h : NoRound a x) :
-    NoRound a (tellReviewerOnce x t row other kind prompt words) := by
-  cases prompt
-  all_goals frame_unfold [Workflow.tellReviewerOnce, Bool.false_eq_true, eq_self_iff_true, ite_true, ite_false]
-  all_goals repeat' frame_step
+    NoRound a (tellReviewerOnce x t row other kind words) := by
+  frame_unfold [Workflow.tellReviewerOnce]
+  repeat' frame_step
 
 theorem NoRound.tellClarification {a x : Stepping} {t : Task} {row : Row} {inputs : List String}
     (h : NoRound a x) : NoRound a (tellClarification x t row inputs) := by
