@@ -995,6 +995,21 @@ So the scan also reads every line logged after a request's own log slice ends, s
 The one access line of a lone-CR probe's own seeding write that names the probe's replier as its caller, the reply family's definition writer's ask, is set aside for that probe's tokens on the stack the write ran on, by its method, path and User-Agent and logged before the probe; any other line holding them, and a CR spelling of them in that line, raw or escaped, still fails (`identifierStderrLeaks`, `TestIdentifierStopScanSetsAsideOnlyTheSeedingWritesLine`).
 Each run keeps every pair it recorded in `private-protected-tokens.json` beside its record, mode `0600`, and the union scans every file of every shard's evidence directory but the `private-` ones for the pairs of every shard, since a shard's `go-test.log` and record are whole only after its run.
 
+The layered leak scan (`scanIdentifierLeaks`) reads an enforcement build's answer body, its headers and the Dispatch lines its request logged for a case's side tokens, at every layer of raw, percent, JSON and Go-quoted spelling; `B`, the unprotected baseline, keeps only the scan of its warning line (`assertWarningLogCount`).
+A case that runs it through `identifierLeakScan` logs `leak-scan <case>: body_bytes=<n> header_values=<n> log_lines=<n> protected_token_pairs=<n> returned_members=<n> findings=<n>` and fails on a finding.
+An exact read of a stored legacy value, which the enforcement build answers with that value, names each member of its answer that returns the value by its JSON path and the value (`identifierReturnedMember`).
+The scan leaves out such a member only where it holds that value exactly, a path that names no member of the answer fails, and the value anywhere else in the body, in a header or in a line fails.
+Every request `sendBuiltWitnessed` sends with a lone CR in an identifier and no side token is recorded (`identifierSharedRig.noteLoneCRSend`).
+On a route the inventory names, that is a value in one of the route's identifier slots (`identifierRequestLoneCRValues`), so free text is in none; on a route it names none, it is any path segment, query value, JSON string or multipart field other than a file that holds one.
+A lone CR with no identifier text beside it, as an `only` form sends, is not recorded.
+Once every request and scan of the run is done, `TestIdentifierRefusalsLive` logs `lone-CR sends: <n> sent with no side token, <m> held by neither a protected nor a scanned token`.
+It fails each recorded send that no protected pair and no pair a layered leak scan looked for holds, naming the family that sent it, its method, stack and case and a digest of its target, never the value (`identifierSharedRig.loneCRSendFindings`).
+A pair holds a send where one of its sides is found in the text beside each lone CR the send holds.
+A request whose lone-CR value can carry no protected token states why in `UnprotectedLoneCR`, with where its family proves it, and is not recorded.
+The broker-own-session leading and trailing forms state that their value is the caller's own session id, which every build logs as the request's caller, and `actRowOwnSessionLoneCR` checks that the value with its CR removed is the session the credential proves.
+`TestIdentifierLoneCRSendsNeedAProtectedOrScannedToken` is the check's control: a probe family that sends an unprotected, unscanned lone-CR identifier fails by its name.
+`TestIdentifierLeakScanLeavesOutOnlyTheReturnedMembers` holds the returned members to their rule.
+
 Each run writes `manifest.json` holding:
 
 - `mode`, `non_proof_dev_selector`, `base_equals_head_dev_mode`, `w_to_b_compatibility_list`
