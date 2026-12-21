@@ -213,3 +213,45 @@ func TestADeferredApprovalEndsOnThePullRequestItReviewed(t *testing.T) {
 		t.Fatalf("the reviewer's end names %q at %q, want %s#42 at %s", got, commit, repo, headOne)
 	}
 }
+
+func TestAReviewReturnedToItsOwnPlaceKeepsTheDecisionPullRequest(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	const repo = "sjawhar/legion"
+	root := stepRoot(t, pool, phase.Reviewing)
+	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "a", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer"}, needs: []string{"b"}, state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskDone, place: stepPlace(1)})
+	branch := claim.IssueBranch(root.Key)
+	seedTaskBranch(t, pool, root.Key, "a", branch)
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: repo, Number: 42,
+		Branch: branch, HeadSHA: headOne, Failing: []string{}, Cancelled: []string{}})
+	place := record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 1}
+	run := seedRunAt(t, pool, root.Key, root.Generation, place, reviewClaim, record.RunEntry{Entry: 1, Task: "Review #42."}, stepClock, true)
+	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, StepTask: "a", StepPlace: 1, Role: claim.RoleReviewer, Claim: reviewClaim,
+		Decision: &record.ReviewDecision{State: "changes_requested", Head: headOne,
+			PullRequest: &record.StepPullRequest{Repo: repo, Number: 42}}})
+
+	applyRefusingNothing(t, pool, engine,
+		intake.PullRequestClosed{Repo: repo, Number: 42, HeadSHA: headOne},
+		intake.PullRequestOpened{Repo: repo, Number: 43, Branch: branch, Base: "main", HeadSHA: headTwo})
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		current, found, err := record.NewStore().Run(t.Context(), tx, run.Ref)
+		if err != nil || !found || !current.PullRequest.Names(repo, 43) {
+			return fmt.Errorf("the reviewer's open run names %+v, want #43 (found=%t, err=%v)", current.PullRequest, found, err)
+		}
+		return nil
+	})
+
+	completion := reviewerCompletesAt(headOne)
+	completion.Task, completion.Verdict = "a", "fail"
+	applyRefusingNothing(t, pool, engine, completion)
+	_, end := runRecords(t, pool, 1, run.Ref.Starts())
+	if end == nil || end.ReturnedTo == nil || *end.ReturnedTo != 1 {
+		t.Fatalf("the reviewer's end = %+v, want a return to its own place", end)
+	}
+	if got, commit := pullRequestOfWrite(end), commitOf(end.EndCommit); got != repo+"#42" || commit != headOne {
+		t.Fatalf("the reviewer's end names %q at %q, want %s#42 at %s", got, commit, repo, headOne)
+	}
+}

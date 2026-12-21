@@ -706,8 +706,7 @@ func (e *Engine) startNamedStep(ctx context.Context, tx pgx.Tx, s TaskScope, ste
 				return err
 			}
 		}
-		head := headOf(row)
-		return e.recordMadeMerge(ctx, tx, s.issue, step, latest, ran, head, head, row)
+		return e.recordMadeMerge(ctx, tx, s.issue, step, latest, ran, headOf(row), row)
 	}
 	if step.at == phase.Accepting {
 		place := step.place.TaskPlace()
@@ -721,8 +720,9 @@ func (e *Engine) startNamedStep(ctx context.Context, tx pgx.Tx, s TaskScope, ste
 // recordMadeMerge writes the record of step, the merge of issue that GitHub made before any merger
 // started (startAgent's ""), whole: its start and its end at once, role merger, no agent, passed,
 // the end with the start's id and moment, as an end of a run carries them (endRun), the start at
-// startCommit and the end at endCommit, each none where "". No agent runs that merge, so the store
-// keeps no run of it (record.Store.StartRun refuses a run with no claim) and nothing ends it later;
+// startCommit and the end at the merged pull request's head, each omitted if empty. No agent runs
+// that merge, so the store keeps no run of it (record.Store.StartRun refuses a run with no claim)
+// and nothing ends it later.
 // Dispatch's record is what a person reads as the step. Its count is the one the place's next
 // start would take: one past latest, the place's latest run (record.Store.LatestRun), where ran,
 // else 1. The move into merging writes it (startNamedStep), at the head of the task's own pull
@@ -731,7 +731,7 @@ func (e *Engine) startNamedStep(ctx context.Context, tx pgx.Tx, s TaskScope, ste
 // merging (recordUpgradedMerge), whose start, as each run the boot opens, names no commit.
 // Only the end names the pull request, from the same row as its commit.
 func (e *Engine) recordMadeMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, step standing, latest record.Run, ran bool,
-	startCommit, endCommit string, merged *record.PullRequest,
+	startCommit string, merged *record.PullRequest,
 ) error {
 	starts := int64(1)
 	if ran {
@@ -751,7 +751,7 @@ func (e *Engine) recordMadeMerge(ctx context.Context, tx pgx.Tx, issue record.Is
 	if startCommit != "" {
 		start.StartCommit = new(startCommit)
 	}
-	if endCommit != "" {
+	if endCommit := headOf(merged); endCommit != "" {
 		end.EndCommit = new(endCommit)
 	}
 	if err := e.enqueue(ctx, tx, issue.Key, start); err != nil {
@@ -782,7 +782,7 @@ func (e *Engine) recordUpgradedMerge(ctx context.Context, tx pgx.Tx, issue recor
 	if err != nil {
 		return err
 	}
-	return e.recordMadeMerge(ctx, tx, issue, step, latest, ran, "", headOf(row), row)
+	return e.recordMadeMerge(ctx, tx, issue, step, latest, ran, "", row)
 }
 
 // stepClaim is the claim token of role on key, in issue's project.

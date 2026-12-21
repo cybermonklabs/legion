@@ -148,7 +148,8 @@ func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []lin
 		decision := decisionTo(row.Decision)
 		if prior := written.Decision; prior != nil && decision != nil && prior.State == decision.State &&
 			prior.Head == decision.Head && prior.Body == decision.Body && prior.Person == decision.Person {
-			// Completion can change the phase row without changing the decision's source.
+			// Only the engine's review handler creates deciding decisions. The core can
+			// carry a decision forward, mark it, or clear it.
 			decision.PullRequest = prior.PullRequest
 		}
 		written.Decision, written.ReviewedHead, written.Reviews = decision, row.ReviewedHead, reviewsTo(row.Reviews)
