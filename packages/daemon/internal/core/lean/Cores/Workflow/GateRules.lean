@@ -209,9 +209,10 @@ def settleBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Step
   let (word, writer) := handoffOf step.phase
   let word := if writer != row.role then "" else word
   let (ended, worked) := endingOf st.s t step.phase row entry
-  return .yield (moveOn st ti { word, version := row.version, role := row.role, session := row.session,
-                                head := row.commit, verdict := row.verdict, summary := row.summary,
-                                body := row.report } ended worked)
+  return .yield (moveOnWithApproval st ti
+    { word, version := row.version, role := row.role, session := row.session, head := row.commit,
+      verdict := row.verdict, summary := row.summary, body := row.report } ended worked
+    (settledApprovalHead (reviewAttestationApproved step.phase row entry ran) row entry) entry.pullRequest)
 
 /-- The stepping one pass of the loop leaves. -/
 def settleStep (settled : State) (t : Task) (st : Stepping) : Stepping :=

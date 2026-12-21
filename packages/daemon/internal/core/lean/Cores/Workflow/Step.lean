@@ -691,7 +691,7 @@ def settleRound (st : Stepping) (ti : Nat) (row : Row) (by_ : String) («at» : 
     st := st'
     if !approves then
       return roundOpens st ti by_ worked
-    return moveOn st ti carried ended worked
+    return moveOnWithApproval st ti carried ended worked row.decision.head st.s.pullRequest.number
   else if r.outcome == .roundStuck then
     if r.cause == .stuckMergeState then
       return roundOpens (tellStuckMergeState st t row r by_) ti by_ worked
@@ -786,8 +786,10 @@ def settlePass (st : Stepping) : Stepping := Id.run do
     let (word, writer) := handoffOf step.phase
     let word := if writer != row.role then "" else word
     let (ended, worked) := endingOf st.s t step.phase row entry
-    st := moveOn st ti { word, version := row.version, role := row.role, session := row.session, head := row.commit,
-                         verdict := row.verdict, summary := row.summary, body := row.report } ended worked
+    st := moveOnWithApproval st ti
+      { word, version := row.version, role := row.role, session := row.session, head := row.commit,
+        verdict := row.verdict, summary := row.summary, body := row.report } ended worked
+      (settledApprovalHead approved row entry) entry.pullRequest
   return st
 
 /-- Go's loop in `settleAttestations`: the whole pass again, at most `fuel` passes, returning early when a pass changes

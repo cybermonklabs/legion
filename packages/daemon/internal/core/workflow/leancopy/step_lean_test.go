@@ -3042,7 +3042,7 @@ func caseVerifying() workflow.State {
 	s.Runs[4].Entry = 2
 	s.Rows = append(s.Rows, workflow.Row{Task: "a", Place: 4, Role: workflow.Reviewer, Claim: genClaim(workflow.Reviewer), Commit: "h2",
 		Summary: "reviewed", Record: "rec-review", Version: 1, Report: caseReviewBody, Session: "s-reviewer", Completed: 160,
-		Decision: workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "h2"}})
+		Verdict: workflow.VerdictPass, Decision: workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "h2", Entry: 1}})
 	s.Owed = []workflow.Owed{{Effect: 1, Claim: genClaim(workflow.Merger), Task: "a", Place: 6, Role: workflow.Merger, Entry: 1}}
 	s.LastEffect = 1
 	return s
@@ -3110,8 +3110,9 @@ func rerunAtMerge(change func(*workflow.State)) workflow.State {
 	s := caseAt(6, false)
 	s.Rows = append(s.Rows, workflow.Row{Task: "a", Place: 4, Role: workflow.Reviewer, Claim: genClaim(workflow.Reviewer),
 		Commit: "h2", Summary: "reviewed", Record: "rec-review", Version: 1, Report: caseReviewBody, Session: "s-reviewer",
-		Completed: 160, Decision: workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "h2"}})
-	s.PullRequest.ResetWhy = "a new commit that is no merge of main: a change of the task's work, a rebase or a force-push"
+		Completed: 160, Verdict: workflow.VerdictPass,
+		Decision: workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "h2", Entry: 1}})
+	s.PullRequest.ResetWhy = "the head changed without a forward merge of main"
 	s.PullRequest.MergerTold = "hold@h2"
 	s.Tasks[0].Reruns = []int64{3}
 	s.Runs = append(s.Runs, caseRun("a", 3, workflow.Tester, 2))
@@ -3320,8 +3321,10 @@ func stepCases() []stepCase {
 		// and takes nothing; with the reviewer's step still stale it owes that start and takes nothing. Go's rerun is
 		// S3's: these fail against a Go before 1d26d7c0 and run on the branch that pairs S3's Go with the copy.
 		{
-			name:   "last_rerun_open_tells_merger",
-			start:  rerunAtMerge(func(s *workflow.State) { s.PullRequest.Approval.Yes = true }),
+			name: "last_rerun_open_tells_merger",
+			start: rerunAtMerge(func(s *workflow.State) {
+				s.PullRequest.Approval = workflow.Approval{Yes: true, Head: "h2"}
+			}),
 			events: []workflow.Event{workflow.NewReport(400, caseReport("tester-rerun", workflow.Tester, 2, workflow.VerdictPass, "tests pass", caseTestBody))},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
 				rerunTakeCheck(t, states[0], effects[0], true, 0)
@@ -5250,6 +5253,7 @@ func TestReviewCompletionAgreesWithLean(t *testing.T) {
 		{name: "missing head", start: start, events: []workflow.Event{workflow.NewReport(200, noHead)}, check: refuse(start, "VERDICT_COMMIT_REQUIRED")},
 		{name: "missing verdict", start: start, events: []workflow.Event{workflow.NewReport(200, noVerdict)}, check: refuse(start, "REVIEWER_VERDICT_REQUIRED")},
 		{name: "different head", start: start, events: []workflow.Event{workflow.NewReport(200, wrongHead)}, check: refuse(start, "REVIEW_HEAD_MOVED")},
+		{name: "different pull request at the same head", start: boundToOtherPull, events: []workflow.Event{workflow.NewReport(200, approve)}, check: refuse(boundToOtherPull, "REVIEW_PULL_REQUEST_MOVED")},
 		{name: "different pull request takes precedence over wrong head", start: boundToOtherPull, events: []workflow.Event{workflow.NewReport(200, wrongHead)}, check: refuse(boundToOtherPull, "REVIEW_PULL_REQUEST_MOVED")},
 		{name: "pending push fences even the standing head", start: awaitingHead, events: []workflow.Event{workflow.NewReport(200, approve)}, check: refuse(awaitingHead, "REVIEW_HEAD_MOVED")},
 		{name: "configured review records at its place", start: custom, events: []workflow.Event{workflow.NewReport(200, audit)}, check: decision(audit, 3, 4, workflow.DecisionApproved)},
