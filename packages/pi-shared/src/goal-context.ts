@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { DISPATCH_KEY_PATTERN } from "@legion/contracts";
 import {
   DispatchGoalHolderSchema,
   DispatchGoalObjectiveSchema,
@@ -18,7 +19,7 @@ const ITEM_LIMIT = 200;
 
 const Goal = z.object({
   goal_id: z.string().min(1),
-  issue: z.string().min(1),
+  issue: z.string().regex(DISPATCH_KEY_PATTERN),
   holder: DispatchGoalHolderSchema,
   ended_at: z.string().nullish(),
   objective: DispatchGoalObjectiveSchema,
@@ -53,6 +54,7 @@ const Items = z.object({
   closed: z.object({ done: z.int().nonnegative(), dropped: z.int().nonnegative() }),
 });
 const GoalAnswer = z.object({ goal: Goal.nullable() });
+const IssueItems = Items.extend({ goal: Goal.nullable() });
 const StoredGoal = z.object({ goal: Goal, data: Items, read_at: z.string() });
 const GoalCache = z.array(StoredGoal);
 type StoredGoal = z.infer<typeof StoredGoal>;
@@ -79,7 +81,7 @@ function itemLine(item: z.infer<typeof Item>, issue: string | undefined): string
   const block = cut(oneLine(item.block_id || item.item_id), 48);
   const from = issue === undefined ? "" : ` (${cut(oneLine(issue), 20)})`;
   const start = `- ${block}${from}: `;
-  const state = cut(oneLine(item.state || item.task_state || "open"), 19);
+  const state = cut(oneLine(item.state || item.task_state || "state not reported"), 19);
   const holder = cut(oneLine(item.holder_session || "unassigned"), 38);
   const wait =
     item.waits_on === null || item.waits_on === undefined
@@ -108,7 +110,9 @@ function render(
   for (const { goal, data, read_at } of snapshots) {
     if (read_at < readAt) readAt = read_at;
     const { title, spec, plan_link } = goal.objective;
-    const heading = `${oneLine(goal.issue)}: ${cut(oneLine(title), 350)}\nSpec: ${cut(oneLine(spec.link), 300)}\nPlan: ${cut(oneLine(plan_link), 300)}`;
+    const read =
+      snapshots.length > 1 ? `\nItems: \`dispatch goal read --issue ${goal.issue}\`` : "";
+    const heading = `${goal.issue}: ${cut(oneLine(title), 350)}\nSpec: ${cut(oneLine(spec.link), 300)}\nPlan: ${cut(oneLine(plan_link), 300)}${read}`;
     if (objectiveLength + heading.length + 2 <= 4000) {
       objectives.push(heading);
       objectiveLength += heading.length + 2;
@@ -136,7 +140,8 @@ function render(
   if (omittedGoals) header.push(`${omittedGoals} more goals.`);
   if (failure !== undefined)
     header.push(`Dispatch goal read failed: ${cut(oneLine(failure), 300)}`);
-  const ending = `; ${done} done, ${dropped} dropped. Run \`dispatch goal read\` for the full list.`;
+  const command = snapshots.length === 1 ? first.goal.issue : "ISSUE";
+  const ending = `; ${done} done, ${dropped} dropped. Run \`dispatch goal read --issue ${command}\` for ${snapshots.length === 1 ? "the full list" : "each issue's full list"}.`;
   const total = own.length + others.length;
   const lines = [header.join("\n")];
   let length = lines[0]?.length ?? 0;
@@ -312,8 +317,10 @@ export async function goalContext(input: {
   for (const read of await Promise.all(
     [...goals.values()].map(async (goal) => {
       try {
-        const data = Items.parse(await client.getIssueItems(goal.issue));
-        return { snapshot: { goal, data, read_at: new Date().toISOString() } };
+        const { goal: current, ...data } = IssueItems.parse(await client.getIssueItems(goal.issue));
+        if (current?.goal_id !== goal.goal_id || current.issue !== goal.issue || current.ended_at)
+          return {};
+        return { snapshot: { goal: current, data, read_at: new Date().toISOString() } };
       } catch (error) {
         if (isAbsent(error) || isDenied(error)) return {};
         return {

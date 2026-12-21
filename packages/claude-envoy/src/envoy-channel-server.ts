@@ -1316,8 +1316,7 @@ export function createChannelDelivery(input: {
         if (goal !== undefined) {
           const issue = input.architectIssue?.(recipient)
           // An architect acts on a Dispatch wake, not on a goal lifecycle announcement.
-          if (issue !== undefined && (goal.type === "goal.ended" || goal.type === "goal.stopped"))
-            return "passed over"
+          if (issue !== undefined && goal.type !== "goal.wake") return "passed over"
           if (goal.type === "goal.wake" && input.readGoalContext !== undefined) {
             checkRecipient()
             const signal = lifetime.signal

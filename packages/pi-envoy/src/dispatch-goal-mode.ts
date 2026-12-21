@@ -149,6 +149,15 @@ export class DispatchGoalMode {
     );
   }
 
+  async #drop(host: GoalHost, native: string): Promise<Transition> {
+    this.#dropping = { sessionId: host.sessionId, native };
+    try {
+      return await this.#set(host, { mode: "goal", action: "drop" });
+    } finally {
+      this.#dropping = undefined;
+    }
+  }
+
   async #restoreMode(host: GoalHost, startup: boolean): Promise<Transition> {
     if (!host.current() || (!startup && host.modes.getState().goal.status === "active")) {
       return false;
@@ -175,7 +184,19 @@ export class DispatchGoalMode {
       if (goal?.id !== id || !host.current()) return false;
       const held = binding(host, hostGoalId(host));
       if (held?.id === id) return this.#resume(host, id, held.native);
-      if (host.modes.getState().goal.status !== "inactive" || suppressed(host, id)) return false;
+      if (host.modes.getState().goal.status !== "inactive") {
+        if (held === undefined) return false;
+        // Dispatch now holds a different goal for this session. Its start can arrive before the
+        // old goal's stop; only replace a mode this plugin previously bound to Dispatch.
+        const stopped = await this.#drop(host, held.native);
+        if (stopped !== true) return stopped;
+      }
+      if (
+        !host.current() ||
+        suppressed(host, id) ||
+        host.modes.getState().goal.status !== "inactive"
+      )
+        return false;
       const started = await this.#set(host, {
         mode: "goal",
         action: "enter",
@@ -199,12 +220,7 @@ export class DispatchGoalMode {
       // Redelivery can put the old move-away after the goal has already moved back.
       if (movedAway && (await this.#deps.openGoal(host, id)) !== undefined) return false;
       if (!host.current() || hostGoalId(host) !== held.native) return false;
-      this.#dropping = { sessionId: host.sessionId, native: held.native };
-      try {
-        return await this.#set(host, { mode: "goal", action: "drop" });
-      } finally {
-        this.#dropping = undefined;
-      }
+      return this.#drop(host, held.native);
     });
   }
 

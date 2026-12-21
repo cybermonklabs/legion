@@ -113,7 +113,7 @@ test("renders the holder's waiting and removed item before 199 longer items and 
   expect(snapshot?.text.length).toBeLessThanOrEqual(10_000);
   expect(snapshot?.text).toContain(`${200 - rows.length} more`);
   expect(snapshot?.text).toContain("2 done, 1 dropped");
-  expect(snapshot?.text).toContain("dispatch goal read");
+  expect(snapshot?.text).toContain("`dispatch goal read --issue INFRA-10`");
 });
 
 test("shows removed items with their last state even when it was terminal", async () => {
@@ -292,4 +292,39 @@ test("an ingress 404 is an unanswered read, not a confirmed absence of a goal", 
   const stale = await read();
   expect(stale?.stale).toBe(true);
   expect(stale?.text).toContain("block-3");
+});
+
+test.each([null, { ...goal, goal_id: "replacement" }])(
+  "does not attach items to a goal that changed between discovery and the items read (%p)",
+  async (current) => {
+    const dispatch = fixture();
+    const cacheDir = await scratch();
+    const read = () => goalContext({ client: dispatch.client(), issue, sessionId, cacheDir });
+    dispatch.serve([item(5)]);
+    expect((await read())?.text).toContain("block-5");
+    dispatch.setAnswer((path) => {
+      if (path === dispatch.issuePath) return Response.json({ goal });
+      if (path === dispatch.sessionPath) return Response.json({ goals: [] });
+      if (path === dispatch.itemsPath)
+        return Response.json({ goal: current, items: [item(9)], closed: { done: 0, dropped: 0 } });
+      throw new Error(`Unexpected read: ${path}`);
+    });
+    expect(await read()).toBeUndefined();
+    dispatch.setAnswer(() => {
+      throw new Error("Dispatch is unavailable");
+    });
+    expect(await read()).toBeUndefined();
+  }
+);
+
+test("does not call a Legion task open when Dispatch has not reported its state", async () => {
+  const dispatch = fixture();
+  dispatch.serve([item(1, { kind: "legion", state: null })]);
+  const snapshot = await goalContext({
+    client: dispatch.client(),
+    issue,
+    sessionId,
+    cacheDir: await scratch(),
+  });
+  expect(snapshot?.text).toMatch(/block-1.*state not reported/);
 });

@@ -81,7 +81,7 @@ test("only a Claude SessionStart reads and returns the current goal", async () =
       if (pathname === `/api/v2/sessions/${session}/goals`)
         return Response.json({ goals: [{ goal, relation: "holder", item_ids: [] }] })
       if (pathname === `/api/v2/issues/${issue}/items`)
-        return Response.json({ items: [], closed: { done: 0, dropped: 0 } })
+        return Response.json({ goal, items: [], closed: { done: 0, dropped: 0 } })
       return new Response(null, { status: 404 })
     },
   })
@@ -180,11 +180,22 @@ test("a newer Claude hook rejects a detached result whose goal read began earlie
   }
 })
 
-test("an architect's first model prompt picks up a goal that did not exist at SessionStart", async () => {
+test("an architect retries a missing startup goal on real prompts until it can read it", async () => {
   const root = scratch()
   const boot = join(root, "boot")
   await writeFile(boot, `${fixtureSecret("boot")}\n`, { mode: 0o600 })
   let ready = false
+  const goal = {
+    goal_id: "new-architect-goal",
+    issue,
+    holder: { kind: "architect_role", session_id: session },
+    ended_at: null,
+    objective: {
+      title: "Goal created after registration",
+      spec: { link: "/spec", version: 1 },
+      plan_link: "/plan",
+    },
+  }
   const requests: string[] = []
   const server = Bun.serve({
     port: 0,
@@ -194,23 +205,9 @@ test("an architect's first model prompt picks up a goal that did not exist at Se
       requests.push(path)
       if (path === `/api/v2/sessions/${session}/goals`) return Response.json({ goals: [] })
       if (path === `/api/v2/issues/${issue}/goal`)
-        return Response.json({
-          goal: ready
-            ? {
-                goal_id: "new-architect-goal",
-                issue,
-                holder: { kind: "architect_role", session_id: session },
-                ended_at: null,
-                objective: {
-                  title: "Goal created after registration",
-                  spec: { link: "/spec", version: 1 },
-                  plan_link: "/plan",
-                },
-              }
-            : null,
-        })
+        return Response.json({ goal: ready ? goal : null })
       if (path === `/api/v2/issues/${issue}/items`)
-        return Response.json({ items: [], closed: { done: 0, dropped: 0 } })
+        return Response.json({ goal, items: [], closed: { done: 0, dropped: 0 } })
       return new Response(null, { status: 404 })
     },
   })
@@ -239,6 +236,8 @@ test("an architect's first model prompt picks up a goal that did not exist at Se
     const beforeSeed = requests.length
     expect(await prompt(`/rename Legion architect · ${issue}`)).toBe("")
     expect(requests).toHaveLength(beforeSeed)
+    expect(await prompt("Work starts before the goal is available.")).toBe("")
+    expect(requests.length).toBeGreaterThan(beforeSeed)
     ready = true
     const first = await prompt("Work on the registered claim.")
     expect(first).toContain("Goal created after registration")

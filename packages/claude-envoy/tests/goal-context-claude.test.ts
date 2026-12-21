@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { randomUUID } from "node:crypto"
-import { goalHarness, OBJECTIVE, ownerItem, pinnedClaude } from "./goal-claude-harness"
+import { goalHarness, ISSUE, OBJECTIVE, ownerItem, pinnedClaude } from "./goal-claude-harness"
 
 const claude = pinnedClaude()
 const setup = goalHarness(claude)
@@ -9,7 +9,7 @@ function newestGoal(turn: string[] | undefined) {
   const text = turn?.filter((part) => part.includes(HEADER)).at(-1)
   if (text === undefined) throw new Error("No goal context in the actual Messages request")
   const start = text.lastIndexOf(HEADER)
-  const footer = "`dispatch goal read` for the full list."
+  const footer = `\`dispatch goal read --issue ${ISSUE}\` for the full list.`
   const end = text.indexOf(footer, start)
   if (end === -1) throw new Error("Goal context in the Messages request is missing its footer")
   return text.slice(start, end + footer.length)
@@ -34,7 +34,7 @@ test.skipIf(claude === undefined)(
     expect(lines.length).toBeLessThan(200)
     expect(startup.length).toBeLessThanOrEqual(10_000)
     expect(startup).toContain(`${200 - lines.length} more;`)
-    expect(startup).toContain("`dispatch goal read`")
+    expect(startup).toContain(`\`dispatch goal read --issue ${ISSUE}\``)
 
     f.data.items = [ownerItem("after-compact", f.session, { state: "waiting" })]
     await original.prompt("/compact")

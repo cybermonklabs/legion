@@ -477,7 +477,7 @@ async function readHookGoal(
   session: string,
   cwd: string | undefined,
   issue: string | undefined,
-): Promise<string | undefined> {
+): Promise<{ readonly text: string; readonly stale: boolean } | undefined> {
   const directory = claudeProjectDirectory(
     { CLAUDE_PROJECT_DIR: process.env["CLAUDE_PROJECT_DIR"] },
     cwd ?? process.cwd(),
@@ -490,7 +490,7 @@ async function readHookGoal(
     session,
   })
   if (dispatch.enabled && !leavesReadToReader(dispatch)) {
-    return (await readClaudeGoal(dispatch, session, HOOKS_USER_AGENT, issue))?.text
+    return readClaudeGoal(dispatch, session, HOOKS_USER_AGENT, issue)
   }
   // The reader, not a cancellable hook, may refresh the device login.
   const url = dispatch.enabled
@@ -512,7 +512,9 @@ async function readHookGoal(
     goalDeadline: deadline,
   })
   const failure = "reason" in waited ? waited.reason : (waited.outcome.reason ?? undefined)
-  if (failure === undefined && "outcome" in waited) return waited.outcome.text ?? undefined
+  if (failure === undefined && "outcome" in waited && waited.outcome.text !== null) {
+    return { text: waited.outcome.text, stale: waited.outcome.goal_stale ?? false }
+  }
   if (failure === undefined) return undefined
   const context = cachedGoalContext({
     server: url,
@@ -521,7 +523,7 @@ async function readHookGoal(
     failure,
   })
   if (context === undefined) warnOnStderr(failure)
-  return context?.text
+  return context
 }
 
 async function addGoalContext(text: string): Promise<void> {
@@ -533,19 +535,19 @@ async function addGoalContext(text: string): Promise<void> {
     const issue = await launchedArchitectIssue(process.env, session)
     if (event === "UserPromptSubmit" && issue === undefined) return
     const context = await readHookGoal(session, cwd, issue)
-    if (event === "SessionStart" && issue !== undefined) {
+    if (issue !== undefined) {
       const marker = goalPromptMarker(session)
-      if (context === undefined) {
+      if (context?.stale === false) {
+        rmSync(marker, { force: true })
+      } else if (event === "SessionStart") {
         mkdirSync(dirname(marker), { recursive: true, mode: 0o700 })
         writeFileSync(marker, "", { mode: 0o600 })
-      } else {
-        rmSync(marker, { force: true })
       }
     }
     if (context !== undefined) {
       process.stdout.write(
         JSON.stringify({
-          hookSpecificOutput: { hookEventName: event, additionalContext: context },
+          hookSpecificOutput: { hookEventName: event, additionalContext: context.text },
         }),
       )
     }
@@ -935,6 +937,7 @@ async function refreshSessionContext(
               ? dispatch.url
               : ((await configuredDispatchUrl(process.env, config)) ?? null),
             text: context?.text ?? null,
+            goal_stale: context?.stale,
             reason,
           }
           writeAtomically(join(directory, GOAL_READER_OUTCOME), JSON.stringify(outcome))

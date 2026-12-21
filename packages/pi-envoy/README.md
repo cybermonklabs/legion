@@ -423,7 +423,8 @@ When this session holds a Dispatch goal or an item on one, its first model reque
 compaction or session change reads Dispatch for the objective and the open, waiting and removed
 items. A goal wake starts a turn through one Envoy card and refreshes that read. If Dispatch
 does not answer, the request uses the last successful copy and labels it stale. If the server
-does not have the goal routes, the plugin adds nothing. Run `dispatch goal read` for the full list.
+does not have the goal routes, the plugin adds nothing. Run `dispatch goal read --issue ISSUE`
+for an issue's full list.
 
 In the interactive terminal, a goal started or moved to the session enters Oh My Pi's goal
 mode before the card starts a turn, without replacing an unrelated native goal. If the terminal

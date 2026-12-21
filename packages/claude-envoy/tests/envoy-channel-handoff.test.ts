@@ -609,6 +609,10 @@ test("closing the old relay aborts a pending goal read and lets the new session 
     await writeSessionHandoff(handoff, "ses_new")
     await waitFor(async () => identity.id === "ses_new", "the Claude session handoff")
     expect(reads[0]?.signal?.aborted).toBe(true)
+    await waitFor(
+      async () => nats.subscriptions.has("notifications.envoy.deliver.ses_new"),
+      "the new relay subscription while the old Dispatch read remains held",
+    )
     nats.emitRelay("ses_new", {
       subject: "notifications.agent.ses_new",
       seq: 2,
@@ -625,6 +629,70 @@ test("closing the old relay aborts a pending goal read and lets the new session 
     await channel.shutdown()
   }
 })
+
+test.each([true, false])(
+  "a direct lifecycle event does not prompt a Claude architect (%p)",
+  async (architect) => {
+    const directory = scratchState()
+    const recipient = "ses_goal"
+    const identity = new SessionIdentity(recipient, "/tmp")
+    const subject = `notifications.agent.${recipient}`
+    const nats = new FakeNats()
+    const notifier = new FakeNotifier()
+    const channel = await startChannelSession(
+      sessionOptions(identity, directory, {
+        connection: nats,
+        notifier,
+        architectIssue: () => (architect ? "GOAL-42" : undefined),
+      }),
+    )
+    try {
+      const holder = { kind: "session", session_id: recipient }
+      for (const [sequence, type, fields] of [
+        [
+          1,
+          "goal.started",
+          {
+            holder,
+            objective: {
+              title: "Another goal",
+              spec: { link: "dispatch://GOAL-43/spec", version: 1 },
+              plan_link: "dispatch://GOAL-43/artifact/plan-md",
+            },
+          },
+        ],
+        [2, "goal.moved", { from: { kind: "session", session_id: "former" }, to: holder }],
+      ] as const) {
+        const reply = `_INBOX.lifecycle-${sequence}`
+        nats.emitRelay(recipient, {
+          subject,
+          reply,
+          seq: sequence,
+          raw: JSON.stringify({
+            source: "dispatch",
+            event_id: `dispatch-${sequence}`,
+            topic: subject,
+            payload: JSON.stringify({
+              actor: { kind: "user", id: "owner@example.test" },
+              issue_key: "GOAL-43",
+              type,
+              payload: {
+                goal_id: "other-goal",
+                issue: "GOAL-43",
+                at: new Date().toISOString(),
+                ...fields,
+              },
+            }),
+          }),
+        })
+        await waitFor(async () => nats.repliesOn(reply).includes("done"), `${type} settles`)
+      }
+      expect(notifier.notifications).toHaveLength(architect ? 0 : 2)
+    } finally {
+      await channel.shutdown()
+    }
+  },
+)
 
 test("a handoff whose first registration under the new id fails takes the role back on a later heartbeat", async () => {
   const stateDirectory = scratchState()

@@ -1,9 +1,9 @@
 // Keep the Dispatch client out of the prompt's usual path. Only an architect whose startup
 // did not find a goal needs the heavier context hook before its first model request.
-import { unlinkSync } from "node:fs"
+import { existsSync } from "node:fs"
 import { extname, join } from "node:path"
 import { scrubProcessStreams } from "@legion/contracts/held-secrets"
-import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
+import { messageFor } from "@legion/envoy-client/errors"
 import { recordChosenTitle } from "../src/session-state"
 import { goalPromptMarker } from "./goal-prompt"
 
@@ -38,23 +38,15 @@ try {
   if (
     process.env["LEGION_ROLE"] === "architect" &&
     typeof prompt === "string" &&
-    !/^\/rename(?:\s|$)/.test(prompt)
+    !/^\/rename(?:\s|$)/.test(prompt) &&
+    existsSync(goalPromptMarker(sessionId))
   ) {
-    let pending = false
-    try {
-      unlinkSync(goalPromptMarker(sessionId))
-      pending = true
-    } catch (error) {
-      if (!hasErrnoCode(error, "ENOENT")) throw error
-    }
-    if (pending) {
-      const entry = join(import.meta.dir, `session-hook${extname(Bun.main)}`)
-      await Bun.spawn([process.execPath, entry, "goal-context"], {
-        stdin: Buffer.from(text),
-        stdout: "inherit",
-        stderr: "inherit",
-      }).exited
-    }
+    const entry = join(import.meta.dir, `session-hook${extname(Bun.main)}`)
+    await Bun.spawn([process.execPath, entry, "goal-context"], {
+      stdin: Buffer.from(text),
+      stdout: "inherit",
+      stderr: "inherit",
+    }).exited
   }
 } catch (error) {
   process.stderr.write(`envoy: could not record the session title — ${messageFor(error)}\n`)

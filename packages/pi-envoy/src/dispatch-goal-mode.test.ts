@@ -204,6 +204,28 @@ test("a late move-away does not drop a goal Dispatch moved back to this session"
   expect(test.requests.map(({ action }) => action)).toEqual(["enter"]);
 });
 
+test("a new Dispatch goal supersedes the old managed mode before its delayed stop arrives", async () => {
+  const next = { id: "dispatch-b", objective: "Next Dispatch goal" };
+  let current = goal;
+  const test = rig(async () => current);
+  const mode = test.create();
+  await mode.start(test.host, goal.id);
+  let localEnd: Promise<void> | undefined;
+  test.onDrop(() => {
+    localEnd = mode.updated(test.host, { id: "native-1", status: "dropped" });
+  });
+  current = next;
+  expect(await mode.start(test.host, next.id)).toBe(true);
+  await localEnd;
+  expect(await mode.end(test.host, goal.id)).toBe(false);
+  expect(test.reported).toEqual([]);
+  expect(test.requests).toEqual([
+    { mode: "goal", action: "enter", objective: goal.objective },
+    { mode: "goal", action: "drop" },
+    { mode: "goal", action: "enter", objective: next.objective },
+  ]);
+});
+
 test("a wake restores the same paused goal when Dispatch answers after restart", async () => {
   let outage = false;
   const test = rig(async () => {

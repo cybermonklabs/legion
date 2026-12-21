@@ -76,6 +76,7 @@ export const ReaderOutcome = z.object({
    *  started: an older snapshot could name an ask a person has since answered. */
   open_asks: OpenAsksOutcome.nullable().optional(),
   goal_started_at: z.number().optional(),
+  goal_stale: z.boolean().optional(),
 })
 export type ReaderOutcome = z.infer<typeof ReaderOutcome>
 
