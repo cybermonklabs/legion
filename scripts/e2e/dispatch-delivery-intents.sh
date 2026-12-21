@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The live proof that every mention, direct message and broadcast Dispatch commits is delivered
+# The live proof that every mention, direct post and broadcast Dispatch commits is delivered
 # exactly once, from the delivery intent its own write committed, however the server dies around
 # it (dispatch://INFRA-7343). It runs the real stack in the pod: a NATS server of the run's own
 # (packages/envoy/internal/testnats/cmd/natsd), provisioned with the buckets a listener copies
@@ -24,15 +24,15 @@
 #   mention-role               a comment mentioning the role: one copy for its holder
 #   mention-role-moved         the same, the claim moved to the other session while the server is
 #                              down: the holder at delivery gets it, the holder at the write none
-#   message-direct             a direct message to a running session, whose create answers the
-#                              attempt sent (R5): one copy
-#   message-direct-during-registration
-#                              a message queued before a restart and one created while the new
+#   direct-post                a direct post to a running session (POST /agents/{s}/comments),
+#                              whose create answers the attempt sent (R5): one copy
+#   direct-post-during-registration
+#                              a post queued before a restart and one created while the new
 #                              process waits on the registry lock: each sent once, after
 #                              registration, and the log the new process wrote while the lock held
 #                              its registration holds no line of the outbox taking its publisher
 #                              hold
-#   message-direct-killed      the same as message-direct with the server SIGKILLed on its answer:
+#   direct-post-killed         the same as direct-post with the server SIGKILLed on its answer:
 #                              still one copy
 #   broadcast                  a broadcast to both sessions: one copy each
 #   broadcast-killed           the same with the server SIGKILLed on its answer
@@ -42,11 +42,11 @@
 #                              (DISPATCH_TEST_DELIVERY_COMMIT=hold) with the server SIGKILLed once
 #                              it logs the hold: no copy, and no delivery intent
 #
-# --timing runs no case: it sends 200 direct messages to a running session and prints p50, p95 and
+# --timing runs no case: it sends 200 direct posts to a running session and prints p50, p95 and
 # p99 of the server's own time of each create, read from the server's own access lines
 # (`msg="dispatch: request"`, elapsed_ms). At this checkout's build it holds them to R5's bounds,
 # p95 at most 500 ms and p99 at most 2 s. It then sends a burst of 10 and a burst of 40 direct
-# messages at once to that session, each on a server started just before it (SIGTERM to the one
+# posts at once to that session, each on a server started just before it (SIGTERM to the one
 # before, which hands the outbox's publisher hold back, and the new one's /healthz reporting
 # outbox_publisher), and prints each pool's open and idle connections before the burst (`pools:`,
 # from pg_stat_activity), then what the creates answered and p50, p95 and p99 of their server
@@ -56,10 +56,11 @@
 # relay nor pending, or when a copy does not reach the session exactly once.
 # --build-from <commit> runs the timing against an envoy-dispatch built from that commit instead
 # of this checkout's, for the numbers to read beside this build's; those numbers are judged by
-# nothing here. It takes a `git worktree` of that commit under TMPDIR, and so needs a repository
-# that holds the commit: this checkout's, or the one DELIVERY_INTENTS_E2E_BASE_REPO names, for a
-# tree extracted without its history. It is given with --timing alone: the cases of a build before
-# this change fail by design, and this script claims no negative control.
+# nothing here. The commit's server must serve POST /agents/{s}/comments, which a build before
+# direct posts answers 404. It takes a `git worktree` of that commit under TMPDIR, and so needs a
+# repository that holds the commit: this checkout's, or the one DELIVERY_INTENTS_E2E_BASE_REPO
+# names, for a tree extracted without its history. It is given with --timing alone: the cases of a
+# build before this change fail by design, and this script claims no negative control.
 #
 # Inputs, each with its default:
 #   LEGION_TEST_PG_DSN                 required: a loopback PostgreSQL with pgvector. The run

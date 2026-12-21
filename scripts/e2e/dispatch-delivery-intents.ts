@@ -91,8 +91,8 @@ const healthyWaitMs = 120_000;
 /** How long a process has to exit once it is sent SIGTERM: an idle server's shutdown hands its
  *  outbox hold back and closes its pools within seconds. */
 const stopWaitMs = 60_000;
-/** How long a request may take: a message create waits a second for the relay's outcome, and this
- *  is that and the margin a loaded machine needs. */
+/** How long a request may take: a direct post's create waits a second for the relay's outcome,
+ *  and this is that and the margin a loaded machine needs. */
 const requestTimeoutMs = 30_000;
 
 /** The line every served request writes (accesslog.Message), as a reader of the log matches it. */
@@ -103,9 +103,9 @@ const holdLine = "test hold: delivery write held before commit";
 /** The line an outbox writes once it takes the publisher hold (outbox/lease.go), the first thing
  *  it does after the server is admitted, before it sends anything (cmd/dispatch/startup_outbox.go). */
 const outboxHoldLine = "dispatch outbox: took the publisher hold";
-/** The route of a person's send to one session, as its access line names it. */
-const agentMessageRoute = "/api/v1/agents/{session_id}/messages";
-/** What R5 holds the server's own time of a message create to (plan v9, c-answers-keep). */
+/** The route of a person's direct post to one session, as its access line names it. */
+const directPostRoute = "/api/v1/agents/{session_id}/comments";
+/** What R5 holds the server's own time of a direct post's create to (plan v9, c-answers-keep). */
 const p95BoundMs = 500;
 const p99BoundMs = 2_000;
 /** How many creates --timing measures one after another. */
@@ -114,8 +114,8 @@ const timingCreates = 200;
  *  (c-answers-keep). The relay sends one session's intents one at a time (R2), so a burst's later
  *  answers wait for the earlier sends, and past the wait's bound they read pending. */
 const burstSizes = [10, 40];
-/** What a create's attempt may answer: an outcome the relay settles a message's attempt with, or
- *  pending (R5). */
+/** What a create's attempt may answer: an outcome the relay settles a direct post's attempt with,
+ *  or pending (R5). */
 const answeredStates: Record<string, true> = {
   pending: true,
   sent: true,
@@ -634,11 +634,11 @@ function comment(key: string, target: string, marker: string): Promise<unknown> 
   });
 }
 
-/** The person's send to one session, answered with the attempt as the relay settled it, or
+/** The person's direct post to one session, answered with its attempt as the relay settled it, or
  *  pending (R5). */
-function agentMessage(session: string, marker: string): Promise<unknown> {
-  return asPerson("POST", `/api/v1/agents/${encodeURIComponent(session)}/messages`, {
-    body: `${marker} - a direct message.`,
+function directPost(session: string, marker: string): Promise<unknown> {
+  return asPerson("POST", `/api/v1/agents/${encodeURIComponent(session)}/comments`, {
+    body: `${marker} - a direct post.`,
     delivery: "aside",
   });
 }
@@ -652,7 +652,7 @@ function broadcast(marker: string): Promise<unknown> {
   });
 }
 
-/** The state the first delivery attempt of a message's answer carries. */
+/** The state the first delivery attempt of a post's answer carries. */
 function deliveryState(answer: unknown): string {
   const deliveries = ((answer as Json | undefined)?.deliveries ?? []) as Json[];
   return String(deliveries[0]?.state ?? "(no attempt)");
@@ -702,8 +702,8 @@ if (mode === "timing") {
   const marker = markerFor("timing");
   const started = Date.now();
   for (let index = 0; index < timingCreates; index++) {
-    await agentMessage(sessionA, `${marker}-${index}`).catch((error: unknown) =>
-      setupFailed(`the direct message ${index + 1} of ${timingCreates}`, error)
+    await directPost(sessionA, `${marker}-${index}`).catch((error: unknown) =>
+      setupFailed(`the direct post ${index + 1} of ${timingCreates}`, error)
     );
   }
   const wall = Date.now() - started;
@@ -712,7 +712,7 @@ if (mode === "timing") {
   const serverTimes = (from: number): number[] => {
     const times: number[] = [];
     for (const line of readFileSync(dispatchLogFile).subarray(from).toString("utf8").split("\n")) {
-      if (!line.includes(requestLine) || !line.includes(`route=${agentMessageRoute}`)) continue;
+      if (!line.includes(requestLine) || !line.includes(`route=${directPostRoute}`)) continue;
       const elapsed = /\belapsed_ms=(\d+)\b/.exec(line);
       if (elapsed !== null) times.push(Number(elapsed[1]));
     }
@@ -728,14 +728,14 @@ if (mode === "timing") {
   if (times.length !== timingCreates) {
     setupFailed(
       "the access lines",
-      `the log holds ${times.length} lines of ${agentMessageRoute}, not the ${timingCreates} creates this run made`
+      `the log holds ${times.length} lines of ${directPostRoute}, not the ${timingCreates} creates this run made`
     );
   }
   const p50 = percentileOf(times, 0.5);
   const p95 = percentileOf(times, 0.95);
   const p99 = percentileOf(times, 0.99);
   console.log(
-    `timing: ${timingCreates} direct messages to ${sessionA} in ${(wall / 1000).toFixed(1)}s; the server's own time of each create: p50 ${p50}ms p95 ${p95}ms p99 ${p99}ms (min ${times[0]}ms, max ${times[times.length - 1]}ms)`
+    `timing: ${timingCreates} direct posts to ${sessionA} in ${(wall / 1000).toFixed(1)}s; the server's own time of each create: p50 ${p50}ms p95 ${p95}ms p99 ${p99}ms (min ${times[0]}ms, max ${times[times.length - 1]}ms)`
   );
   note(
     `${countOf(sessionA, marker)} of the ${timingCreates} copies reached ${sessionA}'s consumer`
@@ -761,7 +761,7 @@ if (mode === "timing") {
     console.log(`pools: before the burst of ${size}, on a server just started: ${poolCounts()}`);
     const from = Bun.file(dispatchLogFile).size;
     const answers = (await Promise.all(
-      Array.from({ length: size }, (_, index) => agentMessage(sessionA, burstMarker(index)))
+      Array.from({ length: size }, (_, index) => directPost(sessionA, burstMarker(index)))
     ).catch((error: unknown) => setupFailed(`the burst of ${size}`, error))) as Json[];
     const states = new Map<string, number>();
     for (const answer of answers) {
@@ -773,7 +773,7 @@ if (mode === "timing") {
     await settledWithin(() => counts().every((count) => count >= 1), repeatWaitMs);
     const burstTimes = serverTimes(from);
     console.log(
-      `burst: ${size} direct messages at once to ${sessionA}; answers ${[...states].map(([state, count]) => `${state} x${count}`).join(", ")}; the server's own time of each create: p50 ${percentileOf(burstTimes, 0.5)}ms p95 ${percentileOf(burstTimes, 0.95)}ms p99 ${percentileOf(burstTimes, 0.99)}ms (max ${burstTimes[burstTimes.length - 1]}ms)`
+      `burst: ${size} direct posts at once to ${sessionA}; answers ${[...states].map(([state, count]) => `${state} x${count}`).join(", ")}; the server's own time of each create: p50 ${percentileOf(burstTimes, 0.5)}ms p95 ${percentileOf(burstTimes, 0.95)}ms p99 ${percentileOf(burstTimes, 0.99)}ms (max ${burstTimes[burstTimes.length - 1]}ms)`
     );
     if (burstTimes.length !== size) {
       burstFaults.push(`the burst of ${size} left ${burstTimes.length} access lines, not ${size}`);
@@ -884,12 +884,12 @@ await runCase("mention-role-moved", async () => {
   return copiesDiffer(marker, { [sessionA]: 0, [sessionB]: 1 });
 });
 
-// A direct message to a running session: its create answers the attempt as the relay settled it,
+// A direct post to a running session: its create answers the attempt as the relay settled it,
 // which is sent (R5).
-await runCase("message-direct", async () => {
-  const marker = markerFor("message-direct");
-  const state = deliveryState(await agentMessage(sessionA, marker));
-  note(`the person sent a message to ${sessionA}; its create answered the attempt ${state}`);
+await runCase("direct-post", async () => {
+  const marker = markerFor("direct-post");
+  const state = deliveryState(await directPost(sessionA, marker));
+  note(`the person posted to ${sessionA}; its create answered the attempt ${state}`);
   await settledCopies(marker, { [sessionA]: 1, [sessionB]: 0 });
   note(countsLine(marker));
   if (state !== "sent") return `expected the create to answer the attempt sent, read ${state}`;
@@ -897,17 +897,17 @@ await runCase("message-direct", async () => {
 });
 
 // The first create is queued on the retained socket while the restarted process is waiting to
-// register. A message from before the restart gives the outbox work at boot. Sending it before
+// register. A post from before the restart gives the outbox work at boot. Sending it before
 // admission, or backing it off when the relay is not ready, both violate the startup order. Since
 // the outbox takes its publisher hold only once the server is admitted, the log the new process
 // writes while the registry lock holds its registration holds no line of that hold.
-await runCase("message-direct-during-registration", async () => {
-  const pending = markerFor("message-before-registration");
-  const marker = markerFor("message-direct-during-registration");
+await runCase("direct-post-during-registration", async () => {
+  const pending = markerFor("post-before-registration");
+  const marker = markerFor("direct-post-during-registration");
   takeOutboxHold();
   try {
     await awaitPublisher(false);
-    const state = deliveryState(await agentMessage(sessionA, pending));
+    const state = deliveryState(await directPost(sessionA, pending));
     if (state !== "pending") return `expected the held create to answer pending, read ${state}`;
     await killDispatch();
   } finally {
@@ -930,7 +930,7 @@ await runCase("message-direct-during-registration", async () => {
     await awaitRegistryLock(true);
     spawnDispatch({});
     await awaitRegistryLock(false);
-    create = Promise.allSettled([agentMessage(sessionA, marker)]);
+    create = Promise.allSettled([directPost(sessionA, marker)]);
     // Give the pre-registration relay time for its first retry. The registry lock, not this
     // observation window, keeps the new process from registering.
     const deadline = Date.now() + 2_000;
@@ -972,13 +972,13 @@ await runCase("message-direct-during-registration", async () => {
   );
 });
 
-// The same send with the process SIGKILLed on its answer: the copy it relayed is not sent again.
-await runCase("message-direct-killed", async () => {
-  const marker = markerFor("message-direct-killed");
-  const state = deliveryState(await agentMessage(sessionA, marker));
+// The same post with the process SIGKILLed on its answer: the copy it relayed is not sent again.
+await runCase("direct-post-killed", async () => {
+  const marker = markerFor("direct-post-killed");
+  const state = deliveryState(await directPost(sessionA, marker));
   await killDispatch();
   note(
-    `the person sent a message to ${sessionA}, answered ${state}; envoy-dispatch was SIGKILLed on its answer`
+    `the person posted to ${sessionA}, answered ${state}; envoy-dispatch was SIGKILLed on its answer`
   );
   await startDispatch();
   await settledCopies(marker, { [sessionA]: 1, [sessionB]: 0 });
@@ -1012,22 +1012,22 @@ await runCase("broadcast-killed", async () => {
 });
 
 // The bursts that read the stream's order (R2; dispatch://INFRA-7343, comment a8124559): a burst
-// of direct messages to one session, each sent once the one before it has answered, so the run
+// of direct posts to one session, each sent once the one before it has answered, so the run
 // knows the order they committed in. The session's stream must hold each once, in that order:
-// each message's Envoy-Stream-Seq is higher than the one before it, so no message is stored
+// each post's Envoy-Stream-Seq is higher than the one before it, so no post is stored
 // before an earlier one. The plain burst runs with the server relaying as it writes.
 const orderBurstSize = 10;
 const orderBurst = async (name: string): Promise<string[]> => {
   const markers = Array.from({ length: orderBurstSize }, (_, index) =>
     markerFor(`${name}-${String(index).padStart(2, "0")}`)
   );
-  for (const marker of markers) await agentMessage(sessionA, marker);
+  for (const marker of markers) await directPost(sessionA, marker);
   return markers;
 };
 
 await runCase("order-burst", async () => {
   const markers = await orderBurst("order-burst");
-  note(`the person sent ${markers.length} direct messages to ${sessionA}, one after another`);
+  note(`the person sent ${markers.length} direct posts to ${sessionA}, one after another`);
   await settledWithin(
     () => markers.every((marker) => countOf(sessionA, marker) >= 1),
     repeatWaitMs
@@ -1059,7 +1059,7 @@ await runCase("order-burst-killed", async () => {
     markers = await orderBurst("order-burst-killed");
     await killDispatch();
     note(
-      `the person sent ${markers.length} direct messages to ${sessionA}, one after another; envoy-dispatch was SIGKILLed on the last answer`
+      `the person sent ${markers.length} direct posts to ${sessionA}, one after another; envoy-dispatch was SIGKILLed on the last answer`
     );
   } finally {
     releaseOutboxHold();

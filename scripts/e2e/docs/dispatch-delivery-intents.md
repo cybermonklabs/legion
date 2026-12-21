@@ -8,7 +8,7 @@ LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
 
 Runs on any Linux host with `go`, `bun`, `curl`, `psql` and `python3` (for [`lib/held-port.py`](lib/held-port.md) and [`lib/loopback-dsn.py`](lib/loopback-dsn.md)) — no Docker.
 It is the live proof of dispatch://INFRA-7343:
-every mention, direct message and broadcast Dispatch commits is delivered exactly once, from the delivery intent its own write committed, however the server dies around it.
+every mention, direct post and broadcast Dispatch commits is delivered exactly once, from the delivery intent its own write committed, however the server dies around it.
 Nothing here is a stand-in for Envoy:
 the listener is the real one, built from the checkout (`packages/envoy/cmd/listener`), and the two sessions hold the consumers it relays to.
 
@@ -68,17 +68,17 @@ Each item below names a case and how it is driven, then what each session's cons
   the write wakes the first process's outbox at its commit, and that outbox would resolve the role and send while the write's answer was still in flight.
   The case takes the hold through `psql` and waits for the server to report `outbox_publisher` false (`/healthz`) before it writes, so the only relay of the intent is the restarted server's, after the claim has moved
 
-- `message-direct` — the person sends a direct message to `dintents-a` (`POST /api/v1/agents/{session_id}/messages`)
+- `direct-post` — the person posts to `dintents-a` directly (`POST /api/v1/agents/{session_id}/comments`)
 
   one copy for `dintents-a`, none for `dintents-b`, and the create answers its attempt `sent` rather than `pending` (R5)
 
-- `message-direct-during-registration` — the driver leaves a direct message pending, restarts Dispatch with PostgreSQL holding its admission lock, then sends a second direct message to the retained listening socket before releasing the lock
+- `direct-post-during-registration` — the driver leaves a direct post pending, restarts Dispatch with PostgreSQL holding its admission lock, then sends a second direct post to the retained listening socket before releasing the lock
 
-  no send before admission, then one copy of each message for `dintents-a`, none for `dintents-b`, and the second create answers `sent` within its normal wait.
+  no send before admission, then one copy of each post for `dintents-a`, none for `dintents-b`, and the second create answers `sent` within its normal wait.
   The driver also reads the log the new server wrote while the lock held its registration, up to just before the lock's release:
   an outbox takes its publisher hold only once its server is admitted, so a line `dispatch outbox: took the publisher hold` there fails the case with `the outbox tried to send before registration`, and the case notes the line it found, or that it found none, before it judges the create's answer
 
-- `message-direct-killed` — the person sends a direct message to `dintents-a`; the driver kills and restarts the server after the create answers
+- `direct-post-killed` — the person posts to `dintents-a` directly; the driver kills and restarts the server after the create answers
 
   one copy for `dintents-a`:
   the copy the killed process relayed is not sent a second time
@@ -115,24 +115,25 @@ Every process the run started is stopped on any exit, the server the driver owns
 
 **The timing run.**
 `--timing` runs no case.
-It sends 200 direct messages to a running session and prints p50, p95 and p99 of the server's own time of each create, read from the server's own access lines (`msg="dispatch: request"`, `elapsed_ms`), which is what R5 of dispatch://INFRA-7343 bounds:
+It sends 200 direct posts to a running session and prints p50, p95 and p99 of the server's own time of each create, read from the server's own access lines (`msg="dispatch: request"`, `elapsed_ms`), which is what R5 of dispatch://INFRA-7343 bounds:
 at this checkout's build the run holds p95 to 500 ms and p99 to 2 s and fails when either is over.
-It then sends a burst of 10 and a burst of 40 direct messages at once to that same session, each on a server started just before it: the server before it gets `SIGTERM`, which hands the outbox's publisher hold back, and the burst waits for the new server's `/healthz` to report `outbox_publisher`, so its relay runs from the burst's first create.
+It then sends a burst of 10 and a burst of 40 direct posts at once to that same session, each on a server started just before it: the server before it gets `SIGTERM`, which hands the outbox's publisher hold back, and the burst waits for the new server's `/healthz` to report `outbox_publisher`, so its relay runs from the burst's first create.
 Before each burst it prints a `pools:` line, each pool's open and idle connections to the run's database from `pg_stat_activity` (a separate pool names itself by its `application_name`, such as `dispatch-relay`; `(no name)` is the shared pool with any other pool that names none), and after it a `burst:` line: what its creates answered, counted by state, and p50, p95 and p99 of the server's own time of those creates alone, read from the access lines the burst itself left.
 Those are the numbers `c-answers-keep` reads beside the same burst at the base, the head's p99 at most the base's plus the 1 s a create waits for the relay, each build's burst starting from a server with its pools at their boot size.
 A burst also fails the run at any build, this one or a base one, when the creates left fewer access lines than the burst sent, when an answer is neither an outcome of the relay nor pending, or when a copy does not reach the session exactly once.
 `--build-from <commit>` builds `envoy-dispatch` from that commit instead, in a `git worktree` under `TMPDIR`, for the numbers to read beside this build's;
-those numbers are judged by nothing here, since the bound is this change's to meet, and a base build's bursts are still held to those three faults.
+that commit's server must serve `POST /api/v1/agents/{session_id}/comments`, which a build before direct posts answers 404.
+Those numbers are judged by nothing here, since the bound is this change's to meet, and a base build's bursts are still held to those three faults.
 It is given with `--timing` alone:
 the cases of a build before this change fail by design, and this script claims no negative control.
 
 ```sh
 LEGION_TEST_PG_DSN=… bash scripts/e2e/dispatch-delivery-intents.sh --timing
-# → timing: 200 direct messages to dintents-a in <n>s; the server's own time of each create:
+# → timing: 200 direct posts to dintents-a in <n>s; the server's own time of each create:
 #   p50 <n>ms p95 <n>ms p99 <n>ms (min <n>ms, max <n>ms)
 # → pools: before the burst of 10, on a server just started: (no name) <n> open, <n> idle; …
-# → burst: 10 direct messages at once to dintents-a; answers sent x<n>, pending x<n>; the server's
+# → burst: 10 direct posts at once to dintents-a; answers sent x<n>, pending x<n>; the server's
 #   own time of each create: p50 <n>ms p95 <n>ms p99 <n>ms (max <n>ms)
 LEGION_TEST_PG_DSN=… bash scripts/e2e/dispatch-delivery-intents.sh --timing \
-  --build-from "$(git merge-base HEAD main)"   # the commit this change forks from
+  --build-from <commit>   # a commit whose server serves direct posts
 ```
