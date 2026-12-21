@@ -150,4 +150,3 @@ export function SelectGroupLabel({ className, ...props }: SelectGroupLabelProps)
     />
   );
 }
-EOF

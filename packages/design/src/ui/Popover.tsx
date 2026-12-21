@@ -135,4 +135,3 @@ export function PopoverClose({ className, render, ...props }: PopoverCloseProps)
     />
   );
 }
-EOF
