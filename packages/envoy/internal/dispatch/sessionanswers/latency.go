@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-// SlowRead and SlowWithin are the threshold of the fills' pause (Pause): a fill pauses while
+// SlowRead and SlowWithin are the threshold of a fill's pause (Pause): a fill pauses while
 // Dispatch takes more than SlowRead, 800 ms, to answer an agent's answers read (GET
 // /api/v1/agents/{session_id}/answers, or GET /api/v2/agents/{session_id}/answers), and continues
 // once no read has taken that long, or run that long, for SlowWithin.
@@ -14,11 +14,11 @@ const (
 	SlowWithin = 10 * time.Second
 )
 
-// Latency times the answers reads one process serves, for the fills' pause (Pause): the reads
+// Latency times the answers reads one process serves, for a fill's pause (Pause): the reads
 // running, each with the time it began, and the end of the latest read that took longer than
 // SlowRead, all under one mutex. Each answers route, of either version, records each read from the
 // moment it enters the route's handler chain, as the access-log line times it (Begin, Read.End),
-// and each fill's pause asks Slow before each batch. It is safe for many goroutines at once.
+// and a fill's pause asks Slow before each batch. It is safe for many goroutines at once.
 type Latency struct {
 	now func() time.Time
 

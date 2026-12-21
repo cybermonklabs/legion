@@ -76,8 +76,9 @@ var hnswBuildSettings = []string{
 // seed's last step, vacuum (analyze) of the whole database (seedRun.vacuum, settle.go), does that
 // work.
 // session_replication_role = replica would turn off every ordinary trigger of every table
-// instead, among them the statement trigger of embeddings that the seed's writes need,
-// search_coverage_embeddings_update, which counts the coverage.
+// instead, among them the statement triggers of embeddings that the seed's writes need to keep the
+// coverage counts: search_coverage_embeddings_update while the kept triggers stand, and the search
+// upkeep marks (search_upkeep_embeddings_insert, search_upkeep_embeddings_update) after their drop.
 func (r *seedRun) writeEmbeddings(ctx context.Context) error {
 	copies, err := r.perRowCopyStands(ctx)
 	if err != nil {

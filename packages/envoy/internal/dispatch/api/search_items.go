@@ -130,8 +130,8 @@ func answersPause(c clock.Clock, latency *sessionanswers.Latency, lines sessiona
 	return sessionanswers.Pause(latency, c.Now, c.Sleep, slog.Default(), lines)
 }
 
-// searchItemsRefreshPauseLines are the search items refresh's own words for the pause it shares
-// with the keyword fill (sessionanswers.Pause).
+// searchItemsRefreshPauseLines are the search items refresh's own words for its pause on the
+// answers reads (sessionanswers.Pause).
 var searchItemsRefreshPauseLines = sessionanswers.PauseLines{
 	Paused:    "dispatch: the search items refresh paused for slow answers reads",
 	Continues: "dispatch: the search items refresh continues",
