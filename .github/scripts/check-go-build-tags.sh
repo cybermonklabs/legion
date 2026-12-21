@@ -11,11 +11,11 @@
 # Go files a `# gazelle:exclude` pattern covers are left out, since Gazelle never reads them.
 # UNDECLARED names the tags that stay undeclared on purpose, each with its reason.
 #
-# It also refuses a file other than a `_test.go` file whose //go:build line names a tag of
-# TEST_ONLY, negated or not: the two-build scenarios build this tree's servers and broker under
-# those tags (packages/envoy/cmd/dispatch/BUILD.bazel, gotags), so that the binaries share the
-# compiles of their inner test, and such a binary is the one production runs only while every file
-# it compiles is a file a build without the tag compiles.
+# It also refuses a file other than a `_test.go` file whose //go:build line, or legacy // +build
+# line, names a tag of TEST_ONLY, negated or not: the two-build scenarios build this tree's servers
+# and broker under those tags (packages/envoy/cmd/dispatch/BUILD.bazel, gotags), so that the
+# binaries share the compiles of their inner test, and such a binary is the one production runs
+# only while every file it compiles is a file a build without the tag compiles.
 #
 # Run from anywhere: .github/scripts/check-go-build-tags.sh
 # CI runs it as //.github/scripts:check_go_build_tags, and its tests as
@@ -149,17 +149,22 @@ for path in sorted(go_files):
             line = line.strip()
             if line.startswith("package "):
                 break
-            if not line.startswith("//go:build"):
+            directive = next((d for d in ("//go:build", "// +build") if line.startswith(d)), None)
+            if directive is None:
                 continue
-            expression = line[len("//go:build"):]
+            expression = line[len(directive):]
             if not path.endswith("_test.go"):
                 for tag in TEST_ONLY:
                     if tag in re.findall(r"[A-Za-z0-9_.]+", expression):
                         problems.append(
-                            f"::error file={path}::{path}: its //go:build line names {tag}, which only "
+                            f"::error file={path}::{path}: its {directive} line names {tag}, which only "
                             f"test files may name: the two-build scenarios build the servers and the broker "
                             f"under {tag} (packages/envoy/cmd/dispatch/BUILD.bazel), and a file that is no "
                             f"test and names it makes them differ from the binaries production runs")
+            # needed_tags reads the //go:build grammar, and gofmt writes that line beside each
+            # // +build line, so the declared-tag rule reads the //go:build line alone.
+            if directive != "//go:build":
+                continue
             tags = needed_tags(expression)
             tagged += bool(tags)
             for tag in tags:

@@ -140,8 +140,9 @@
 #             this checkout, the commit TWO_BUILDS_PREVIOUS names or else the newest
 #             legion-envoy-v* tag in the history of the merge base of HEAD and origin/main, a
 #             failure, an answer other than a full sha, or a commit outside the history of
-#             origin/main (which validate made the change base) failing the leg by name, written
-#             to runtime.bazelrc.d/newest-release.bazelrc as
+#             origin/main (which validate made the change base; dispatch_release_source fetches
+#             only a release of main) failing the leg by name, written to
+#             runtime.bazelrc.d/newest-release.bazelrc as
 #             `test:ci --repo_env=DISPATCH_NEWEST_RELEASE_COMMIT=<sha>`, which the service step adds
 #             to runtime.bazelrc, so @dispatch_build_pins gives that commit to
 #             //packages/envoy/scripts:dispatch_newest_release, whose source and build actions fetch
@@ -757,15 +758,8 @@ prepare_omp() {
   echo "ci-leg: $job leg $leg: LEGION_TEST_OMP=$dir/bin/omp, the archive of sha256 $digest"
 }
 
-# newest_release <labels, one a line>: the newest release the labels run beside, resolved in this
-# checkout by dispatch-build-prepare.sh resolve previous (the commit TWO_BUILDS_PREVIOUS names, or
-# else the newest legion-envoy-v* tag in the history of the merge base of HEAD and origin/main, from
-# the history the leg's step "Fetch HEAD's and main's history, without their files" fetched). It
-# fails the leg by name when the script fails, answers anything but a full sha, or answers a commit
-# outside the history of origin/main, which validate made the change base:
-# dispatch_release_source fetches only a release of main. It writes
-# runtime.bazelrc.d/newest-release.bazelrc, which the service step adds to runtime.bazelrc, and
-# records the variable in leg/newest-release (prepared). Both routes reach @dispatch_build_pins,
+# newest_release <labels, one a line>: resolves the newest release the labels run beside and readies
+# it by both routes the header gives, the rc line and the record. Both reach @dispatch_build_pins,
 # which reads the client environment too (bazel/dispatch_pins.bzl): the rc line puts the commit
 # Bazel fetched with into the frozen runtime.bazelrc and each command's options in the BEP, and the
 # export is what the newest-release target's commit check compares its build with

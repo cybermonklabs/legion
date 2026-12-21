@@ -9,7 +9,7 @@ directory), which the test reads from its runfiles. Four scenarios ran on one go
 flag sets in CI's dispatch-two-builds job, which one target cannot carry; each is a target of this
 macro, and several share one inner test.
 
-The public test runs packages/envoy/scripts/dispatch-build-test.sh, which names each held build by
+The scenario runs packages/envoy/scripts/dispatch-build-test.sh, which names each held build by
 its runfiles path, checks the COMMIT of each build commits names, then runs the inner test binary
 through //bazel/go:wrapper.sh, the runner of every tagged or checked Go wrapper: over the tag's
 tests (wrapper.sh --tagged), or over one named test, which require-one-go-test-pass.sh then
@@ -21,9 +21,12 @@ runner runs under a rules_itest service_test that starts the target's servers fi
 owner's is (service_runner_test, //bazel/sh:defs.bzl). With a deadline the whole run, the servers'
 start included, runs under //bazel/sh:deadline.sh, and the test is tagged deadline:<seconds>.
 
-Everything of the target is on the public test: its tags (the class tag among them), its env,
-env_inherit, data, size, timeout and deadline. No test depends on another having run, and no two
-write one directory, so the scenarios run in any order and at once.
+The public test carries the target's tags (the class tag among them), data, size, timeout and
+deadline, and the runner's arguments. The servers' URLs, the target's env and its env_inherit are
+on the service_test: with a deadline, the manual `<name>_service` test, which the public timed test
+runs and whose environment it passes on through RunEnvironmentInfo; without one, the public test
+itself. No test depends on another having run, and no two write one directory, so the scenarios
+run in any order and at once.
 
 dispatch_release_source: one commit of this repository, fetched for an offline build: a tar of the
 commit's tree (git archive), a tar of its install (bun install --frozen-lockfile, every
@@ -120,23 +123,23 @@ def dispatch_build_test(
         //tools/bazelci/cmd/tagged-tests prints at test time.
       test: run the one top-level test of this name, and fail unless it passed, alone, in the
         run's own events. Exactly one of tag and test.
-      deadline: seconds the whole test, the servers' start included, may take (deadline_test);
-        the inner's Go timeout is what is left of it when the inner starts, which
-        bazel/go/wrapper.sh gives the inner as TEST_TIMEOUT.
+      deadline: seconds the whole test, the servers' start included, may take
+        (service_runner_test); the inner's Go timeout is what is left of it when the inner starts,
+        which bazel/go/wrapper.sh gives the inner as TEST_TIMEOUT.
       data: files the tests read beyond the inner test's own data.
       declare: each variable the tests read a file of the target's from, mapped to the file: a
         label, or a pair of a label of a directory and a path in it. The runner exports each as
         its absolute path in the runfiles.
       args: the inner's arguments after the filter.
-      services: the servers the target starts before the tests (bazel/go/services.bzl), at least
-        one: every scenario boots Dispatch on a Postgres server of its own.
+      services: the servers the target starts before the tests (bazel/go/services.bzl), postgres
+        among them: every scenario boots Dispatch on a Postgres server of its own.
       tags: the target's tags.
-      **kwargs: passed to sh_test (timeout, size and env among them).
+      **kwargs: passed to service_runner_test (env, timeout and size among them).
     """
     if (tag == None) == (test == None):
         fail("%s: give tag (the tag's tests) or test (one named test), exactly one" % name)
-    if not services:
-        fail("%s: name the servers the target starts (services), at least postgres" % name)
+    if "postgres" not in services:
+        fail("%s: name the servers the target starts (services), postgres among them: every scenario boots Dispatch on a Postgres server of its own, not %r" % (name, services))
     if not builds and not base:
         fail("%s: a two-build scenario runs at least one earlier build (builds, base)" % name)
     if base != None and not _is_label(base):

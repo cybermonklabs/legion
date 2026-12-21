@@ -57,16 +57,18 @@ service_graph() {
 }
 
 # A head whose test targets are wrapped as bazel/go/defs.bzl, bazel/sh/defs.bzl and
-# packages/envoy/scripts/defs.bzl write them, each public test an sh_test: race_test, a Go test
-# given a deadline (deadline.sh runs its inner, a race build); smoke_test, a tagged Go wrapper
-# given a deadline (deadline.sh runs wrapper.sh, which runs its inner, built with the smoke tag);
-# scenario_test, a two-build scenario (deadline.sh runs dispatch-build-test.sh, which runs one
-# test of its inner, built with the twobuild tag); checked_test, a checked Go wrapper with no
-# deadline (wrapper.sh is its src and runs its inner, a plain build); walk_test, a harness given a
-# deadline; and, unwrapped, plain_test, a go_test, and e2e_test, a step_test tagged browser and
-# x86_64; tools_test, a with_tools_test with no deadline (with-tools.sh runs its inner, a plain
-# build with the pulumilive tag), and tools_deadline_test, one given a deadline (deadline.sh runs with-tools.sh, which runs
-# its inner, a race build), each naming its inner in its env's LEGION_WRAPPED_TEST; and six
+# packages/envoy/scripts/defs.bzl write them, each public test an sh_test but the scenario's:
+# race_test, a Go test given a deadline (deadline.sh runs its inner, a race build); smoke_test, a
+# tagged Go wrapper given a deadline (deadline.sh runs wrapper.sh, which runs its inner, built with
+# the smoke tag); scenario_test, a two-build scenario, a timed_service_test whose manual
+# service_test runs dispatch-build-test.sh, which runs one test of its inner, built with the
+# twobuild tag, and whose args name that inner (service_runner_test); checked_test, a checked Go
+# wrapper with no deadline (wrapper.sh is its src and runs its inner, a plain build); walk_test, a
+# harness given a deadline; and, unwrapped, plain_test, a go_test, and e2e_test, a step_test tagged
+# browser and x86_64; tools_test, a with_tools_test with no deadline (with-tools.sh runs its inner,
+# a plain build with the pulumilive tag), and tools_deadline_test, one given a deadline (deadline.sh
+# runs with-tools.sh, which runs its inner, a race build), each naming its inner in its env's
+# LEGION_WRAPPED_TEST; and six
 # with_tools_tests whose env names a runner, not an inner: tools_harness_test (with-tools.sh runs
 # harness.sh on pkg/tools.test.sh), tools_bun_test, given a deadline (deadline.sh runs
 # with-tools.sh, which runs the Bun runner's `bun test`), docker_bun_test, a requires-docker
@@ -109,11 +111,18 @@ wrap_graph() {
     300 '$(rootpath //bazel/go:wrapper.sh)' --tagged '$(rootpath //tools/bazelci/cmd/tagged-tests)' smoke pkg \
     '$(rootpath :smoke_test_inner)'
   rule //pkg:smoke_test_inner go_test ci-inner,manual //pkg:plain_test.go //pkg:all_files auto smoke
-  rule //pkg:scenario_test sh_test x86_64,deadline:1800 //bazel/sh:deadline.sh \
-    //packages/envoy/scripts:dispatch-build-test.sh,//bazel/go:wrapper.sh,//pkg:scenario_inner,//packages/envoy/scripts:dispatch_previous_release - - \
-    1800 '$(rootpath //packages/envoy/scripts:dispatch-build-test.sh)' --declare 'DISPATCH_PREVIOUS_BUILD=$(rlocationpath //packages/envoy/scripts:dispatch_previous_release)' \
+  rule //pkg:scenario_test timed_service_test x86_64,block-network,deadline:1800 - \
+    //pkg:scenario_test_service,//packages/envoy/scripts:dispatch-build-test.sh,//bazel/go:wrapper.sh,//pkg:scenario_inner,//packages/envoy/scripts:dispatch_previous_release - - \
+    1800 '$(rootpath :scenario_test_service)' --declare 'DISPATCH_PREVIOUS_BUILD=$(rlocationpath //packages/envoy/scripts:dispatch_previous_release)' \
     --wrapper '$(rootpath //bazel/go:wrapper.sh)' --check '$(rootpath //packages/envoy/scripts:require_one_go_test_pass)' \
     --test TestOne '$(rootpath :scenario_inner)' -test.v=test2json
+  rule //pkg:scenario_test_service service_test manual,ci-service-inner - \
+    //pkg:scenario_test_inner,//packages/envoy/scripts:dispatch-build-test.sh,//bazel/go:wrapper.sh,//pkg:scenario_inner,//packages/envoy/scripts:dispatch_previous_release - - \
+    --declare 'DISPATCH_PREVIOUS_BUILD=$(rlocationpath //packages/envoy/scripts:dispatch_previous_release)' \
+    --wrapper '$(rootpath //bazel/go:wrapper.sh)' --check '$(rootpath //packages/envoy/scripts:require_one_go_test_pass)' \
+    --test TestOne '$(rootpath :scenario_inner)' -test.v=test2json
+  rule //pkg:scenario_test_inner sh_test manual,ci-service-inner //packages/envoy/scripts:dispatch-build-test.sh \
+    //bazel/go:wrapper.sh,//pkg:scenario_inner,//packages/envoy/scripts:dispatch_previous_release - -
   rule //pkg:scenario_inner go_test ci-inner,manual //pkg:plain_test.go //pkg:all_files auto twobuild
   rule //pkg:checked_test sh_test x86_64 //bazel/go:wrapper.sh //pkg:checked_test_inner,//pkg:check.sh - - \
     --check '$(rootpath :check.sh)' '$(rootpath :checked_test_inner)'

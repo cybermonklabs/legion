@@ -1065,15 +1065,18 @@ sh_binary(
     ]
 ]
 
-# The releases the cacheable two-build targets of //packages/envoy/cmd/dispatch hold, each the
-# directory build-dispatch-build.sh writes for the commit dispatch-build-pins.txt pins: the previous
-# release, which release-envoy-listener.yaml's release_publish moves on the branch release-pin, the
-# first-rollout release, the keyed-write rollback build, the rank-first build and the base release.
+# The releases the two-build targets of //packages/envoy/cmd/dispatch hold, each the directory
+# build-dispatch-build.sh writes for the commit @dispatch_build_pins gives (bazel/dispatch_pins.bzl):
+# the previous release, which release-envoy-listener.yaml's release_publish moves on the branch
+# release-pin, the first-rollout release, the keyed-write rollback build, the rank-first build and
+# the base release, which dispatch-build-pins.txt pins, and the newest release
+# (NEWEST_RELEASE_COMMIT: the newest release in main's history or the one a release dispatch names,
+# which a CI leg passes in --repo_env).
 # Each commit is fetched first, with its install and its Go modules (dispatch_release_source, the
 # one action that reads the network), and refused there unless it is a commit of main at or after
 # the floor release (FLOOR_COMMIT), then built from that alone with no network
 # (dispatch_release_build). The remote cache keeps both, so a run fetches and builds one only when
-# its pin moves or the script or the pinned Go and Bun change.
+# its commit moves or the script or the pinned Go and Bun change.
 # Both are manual, so `bazel build //...` on a machine with no warm cache runs no fetch; the tests
 # that hold them build them all the same.
 [
@@ -1086,48 +1089,33 @@ sh_binary(
             tags = ["manual"],
         ),
         dispatch_release_build(
-            name = "dispatch_%s_release" % build,
+            name = release,
             source = ":dispatch_%s_release_source" % build,
             tags = ["manual"],
             visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
         ),
     ]
-    for build, pin in [
-        ("base", "BASE_COMMIT"),
-        ("first_rollout", "FIRST_ROLLOUT_COMMIT"),
-        ("previous", "PREVIOUS_RELEASE_COMMIT"),
-        ("rank_first", "RANK_FIRST_COMMIT"),
-        ("retry_rollback", "RETRY_ROLLBACK_COMMIT"),
+    for build, pin, release in [
+        ("base", "BASE_COMMIT", "dispatch_base_release"),
+        ("first_rollout", "FIRST_ROLLOUT_COMMIT", "dispatch_first_rollout_release"),
+        ("previous", "PREVIOUS_RELEASE_COMMIT", "dispatch_previous_release"),
+        ("rank_first", "RANK_FIRST_COMMIT", "dispatch_rank_first_release"),
+        ("retry_rollback", "RETRY_ROLLBACK_COMMIT", "dispatch_retry_rollback_release"),
+        # Its target's name leaves dispatch_newest_release to the alias below.
+        ("newest", "NEWEST_RELEASE_COMMIT", "dispatch_newest_release_build"),
     ]
 ]
 
 # The newest release, which //packages/envoy/cmd/dispatch:dispatch_twobuild_newest_release_test runs
-# beside: NEWEST_RELEASE_COMMIT of @dispatch_build_pins, the newest release in main's history or the
-# one a release dispatch names, which a CI leg passes in --repo_env (bazel/dispatch_pins.bzl). It is
-# fetched and built as the pinned releases are. Where it is the pinned previous release, as it is
-# once the release-pin pull request has moved the pin to it, dispatch_newest_release is that
-# release's target, so both scenarios read one cache entry: each action's key holds its output's
-# path, which names its target, so a second target of the same commit would be built and cached
-# again.
+# beside. Where it is the pinned previous release, as it is once the release-pin pull request has
+# moved the pin to it, dispatch_newest_release is that release's target, so both scenarios read one
+# cache entry: each action's key holds its output's path, which names its target, so a second
+# target of the same commit would be built and cached again.
 alias(
     name = "dispatch_newest_release",
     actual = ":dispatch_previous_release" if PINS["NEWEST_RELEASE_COMMIT"] == PINS["PREVIOUS_RELEASE_COMMIT"] else ":dispatch_newest_release_build",
     tags = ["manual"],
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
-)
-
-dispatch_release_source(
-    name = "dispatch_newest_release_source",
-    commit = PINS["NEWEST_RELEASE_COMMIT"],
-    floor = PINS["FLOOR_COMMIT"],
-    remote = "https://github.com/cybermonklabs/legion.git",
-    tags = ["manual"],
-)
-
-dispatch_release_build(
-    name = "dispatch_newest_release_build",
-    source = ":dispatch_newest_release_source",
-    tags = ["manual"],
 )
 
 # The checks Go targets of packages/envoy run after their tests pass (their `check`,

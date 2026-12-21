@@ -2376,16 +2376,17 @@ edits written by `//packages/envoy/cmd/dispatch/nextrelease`.
 tags, on the branch `release-pin` (`release-push.sh push-pin`, with the deploy key, in the step that
 pushes the tag); INFRA's controller opens or updates the one pull request from that branch.
 
-`dispatch_build_test` (`defs.bzl`) makes one scenario a test of its own: an `sh_test` that runs
-`dispatch-build-test.sh`, which names each held build by its runfiles path, checks the `COMMIT` of
+`dispatch_build_test` (`defs.bzl`) makes one scenario a test of its own, composed as every shell
+service owner's is (`service_runner_test`, `bazel/sh/defs.bzl`), whose runner,
+`dispatch-build-test.sh`, names each held build by its runfiles path, checks the `COMMIT` of
 each build `commits` names (`--commit`), then runs the scenario's inner test binary (the package's
 `go_test` compiled with the scenario's build tag) through `bazel/go/wrapper.sh`: over the tag's
 tests, or over one named test, which `require-one-go-test-pass.sh` (the target
 `:require_one_go_test_pass`, which holds the Go SDK's `test2json`, `//bazel/go:test2json`) then
 requires to have passed alone, from the test2json events it writes to
-`$TEST_UNDECLARED_OUTPUTS_DIR/go-test-events.jsonl`. The target starts its own servers first, at
-least a Postgres server (`services`, `bazel/go/services.bzl`); the macro refuses a scenario that
-names none.
+`$TEST_UNDECLARED_OUTPUTS_DIR/go-test-events.jsonl`. The target starts its own servers first, a
+Postgres server among them (`services`, `bazel/go/services.bzl`); the macro refuses a scenario
+whose `services` lacks `postgres`.
 
 `//packages/envoy/cmd/dispatch` holds five. `dispatch_twobuild_previous_test` (this tree beside the
 pinned previous release), `dispatch_twobuild_same_test` (this tree beside its own build),

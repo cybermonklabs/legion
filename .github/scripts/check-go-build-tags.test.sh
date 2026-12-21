@@ -137,6 +137,19 @@ check "names the file a basebuild build leaves out" \
   "$(contains "$out" '^::error file=packages/a/plain.go::packages/a/plain.go: its //go:build line names basebuild')"
 check "names no test file" "$(is "$(contains "$out" '_test.go::')" false)"
 
+echo "case: a file that is no test names a two-build tag on a legacy // +build line"
+root=$(fixture test-only-legacy)
+printf '# gazelle:build_tags basebuild,twobuild\n' >> "$root/packages/a/BUILD.bazel"
+go_file "$root" packages/a/rows_test.go '// +build twobuild'
+run_check "$root"
+check "exits 0 for a test file" "$(is "$status" 0)"
+go_file "$root" packages/a/hooks.go '// +build linux,!basebuild'
+run_check "$root"
+check "exits 1 for a file that is no test" "$(is "$status" 1)"
+check "names the file and its // +build line" \
+  "$(contains "$out" '^::error file=packages/a/hooks.go::packages/a/hooks.go: its // +build line names basebuild, which only test files may name')"
+check "names no test file" "$(is "$(contains "$out" '_test.go::')" false)"
+
 echo "case: no Go file to read"
 root=$(fixture empty)
 rm "$root/packages/a/a.go"
