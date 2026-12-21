@@ -127,6 +127,7 @@ func botReadiness(issue, head string, number int, results mergebot.IssueResults)
 // owner's interim, dispatch://INFRA-7964/ask/391ff4e2-f5a7-436a-9c24-4e4908ffad5d), and the gate
 // still fails it. A fail of such a check at the head, a pass and a fail of it there, a run of it
 // there that has not finished, a head whose CI record the gate cannot decide (record_undecided), a
+// name with no run in the head's whole record (absent, but no ci-ok run that proves nothing), a
 // head the gate reads no run at (not_derived_at, after a push; no_head, an issue with no pull
 // request head) and a read of it there that failed still leave the pull request out, as does a fail of
 // another check beside it, and so does no result once a check of the issue names branches: at the
@@ -205,6 +206,14 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 				r.github.set("acme/widgets", headCommit, pendingRun(81, "go-checks", "in_progress"))
 				r.github.deliver(t, "acme/widgets", 70, headCommit)
 			}},
+		// The record of #70's head is whole and holds no go-checks run, only a lint run, so c1's ci
+		// case is absent there. Only a ci-ok run that proves no check is a known no result.
+		{name: "a check CI proves that names no branch, whose name has no run in the head's whole record", verification: ciEachHeadVerification, head: headCommit,
+			want: resultsNotPassed, failing: []string{"c1"},
+			arrange: func(t *testing.T, r gateRig) {
+				r.github.set("acme/widgets", headCommit, completedRun(82, "lint", "success"))
+				r.github.deliver(t, "acme/widgets", 70, headCommit)
+			}},
 		// The listener's record holds nothing of #70's head, so the gate cannot decide c1 there
 		// (record_undecided).
 		{name: "a check CI proves that names no branch, at a head whose CI record the gate cannot decide", verification: ciEachHeadVerification, head: headCommit,
@@ -264,11 +273,10 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 			t.Fatalf("the gate answers %+v and the bot reads %+v; want k1 failing, the results not read, and %+v", results, readiness, want)
 		}
 	})
-	// The gate's read answers a check CI proves absent where the listener's record of the head is
-	// whole and holds no run of its name that counts, a ci-ok run that proves no check among them.
-	// This case gives gateResultsOf that answer at the head for a check whose ci_check names ci-ok,
-	// which a document written before docs' ciCheckRuleCIOK holds (results_ci_ok_test.go), and Ready
-	// its results.
+	// A check whose ci_check names ci-ok reads absent at a head whose runs of ci-ok's all prove no
+	// check (cichecks). A Verification document takes no new check naming ci-ok (docs'
+	// ciCheckRuleCIOK), as results_ci_ok_test.go says, so this case gives gateResultsOf that answer
+	// at the head, a check that a document written before that rule holds, and Ready its results.
 	t.Run("a check CI proves that names no branch, whose run at the head is absent", func(t *testing.T) {
 		t.Parallel()
 		check := displaymodel.CheckBlock{BlockID: "c1", When: docs.CheckWhenBeforeMerge, CICheck: mergebot.CIOKCheck,
