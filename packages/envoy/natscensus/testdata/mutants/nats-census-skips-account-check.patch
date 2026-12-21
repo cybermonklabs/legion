@@ -1,6 +1,7 @@
 # nats-census-skips-account-check: a listed account that is not declared is read as any other.
 # package: ./natscensus/
 # must fail: TestAnUndeclaredAccountRefuses
+# must fail: TestAnExtraAccountOnOneServerRefuses
 --- a/packages/envoy/natscensus/census.go
 +++ b/packages/envoy/natscensus/census.go
 @@ -324,7 +324,7 @@

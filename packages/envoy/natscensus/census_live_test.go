@@ -735,6 +735,47 @@ func TestAnUndeclaredAccountRefuses(t *testing.T) {
 	requirePartial(t, err, beta)
 }
 
+// n-10 alone runs GAMMA, an account the declaration does not name, which imports BETA's stream: the
+// census of ALPHA and BETA refuses, naming n-10 and GAMMA. Declaring GAMMA too, the same cluster's
+// census completes and holds GAMMA's graph, with that import, on n-10 alone.
+func TestAnExtraAccountOnOneServerRefuses(t *testing.T) {
+	t.Parallel()
+	const live, gamma = "n-10", "GAMMA"
+	c := startCensusCluster(t, func(name string) string {
+		if name != live {
+			return censusConfig("", "")
+		}
+		return censusConfig("", fmt.Sprintf(`
+  %s {
+    imports = [ { stream: { account: %s, subject: "events.beta.>" } } ]
+  }`, gamma, beta))
+	})
+	_, err := natscensus.Read(testwait.Context(t), c.census, c.options())
+	requirePartial(t, err, live, gamma)
+
+	o := c.options()
+	o.Accounts = append(o.Accounts, gamma)
+	census, err := natscensus.Read(testwait.Context(t), c.census, o)
+	require.NoError(t, err)
+	var graphs []natscensus.AccountGraph
+	for _, graph := range census.Accounts {
+		if graph.Account == gamma {
+			graphs = append(graphs, graph)
+		}
+	}
+	require.Len(t, graphs, 1, "GAMMA's graphs")
+	require.Equal(t, live, graphs[0].Server)
+	var fromBeta []string
+	for _, raw := range graphs[0].Imports {
+		var imported struct{ Account, Subject, Type string }
+		require.NoError(t, json.Unmarshal(raw, &imported))
+		if imported.Account == beta {
+			fromBeta = append(fromBeta, imported.Type+" "+imported.Subject)
+		}
+	}
+	require.Equal(t, []string{"stream events.beta.>"}, fromBeta, "GAMMA's imports from BETA on %s", live)
+}
+
 // The census reads the graph of each declared account, and of $SYS and $G, on every server.
 func TestTheCensusOmitsNoDeclaredAccount(t *testing.T) {
 	t.Parallel()

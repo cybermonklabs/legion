@@ -17,7 +17,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
@@ -396,14 +398,22 @@ func TestTheStoreAccountsOperatorUserIsAdmittedOnlyWhileHeld(t *testing.T) {
 // kickSubject is a KICK request to one server, which natsgrant.HoldCensusKick matches.
 const kickSubject = "$SYS.REQ.SERVER.NSERVER.KICK"
 
+// holdCensusGrant is the hold census user's grant, written by hand apart from natsgrant.HoldCensus,
+// which Decide answers with, so the test holds that builder to it.
+var holdCensusGrant = natsgrant.Permissions{
+	Publish:   []string{"$SYS.REQ.SERVER.PING.CONNZ", "$SYS.REQ.SERVER.PING.ACCOUNTZ", "$SYS.REQ.SERVER.*.KICK"},
+	Subscribe: []string{"_INBOX_envoy._hold_census.>"},
+}
+
 // The hold's census user is admitted only while the hold row reads held, with no step tag and at
 // each step alike, into the system account alone, with exactly the census's grant
-// (natsgrant.HoldCensus): CONNZ and ACCOUNTZ of every server, the KICK of a connection, and its own
+// (holdCensusGrant): CONNZ and ACCOUNTZ of every server, the KICK of a connection, and its own
 // inbox, under the operator entry's one name. While the row reads released or prepare, or cannot be
 // read, the census user is refused operator_user_not_held, and no answer to the operator entry
 // holds the census's KICK (kick-outside-hold). On a server, the census user so admitted sits in
 // $SYS, asks CONNZ and is answered, may send a KICK, is refused an LDM, which its grant does not
-// name, and is refused once the row reads released (live).
+// name, and once the row reads released its connect gets an authorization violation that the auth
+// service counts as operator_user_not_held (live).
 func TestTheHoldCensusUserIsAdmittedOnlyWhileHeldInSYS(t *testing.T) {
 	t.Parallel()
 	tagged := [][]string{nil, {firstHoldTag}, {containmentTag}, {natsgrant.PrivateProjectsServerTag}}
@@ -415,7 +425,7 @@ func TestTheHoldCensusUserIsAdmittedOnlyWhileHeldInSYS(t *testing.T) {
 			decision, user, refused := r.placed(t, holdCensus, tags...)
 			require.Nil(t, refused, "the census user from a server tagged %q", tags)
 			require.Equal(t, "$SYS", user.Audience, "the census user from a server tagged %q", tags)
-			require.Equal(t, natsgrant.HoldCensus(), decision.Grant)
+			require.Equal(t, holdCensusGrant, decision.Grant, "the census user from a server tagged %q", tags)
 			require.Equal(t, r.services[0].Name(), decision.Name)
 		}
 	})
@@ -444,7 +454,10 @@ func TestTheHoldCensusUserIsAdmittedOnlyWhileHeldInSYS(t *testing.T) {
 		r.setPhase(t, natsgrant.OperatorPhaseHeld)
 		settings := serviceSettings(t, url, keys)
 		settings.Services = r.services
-		startServiceWith(t, settings, r.deps, Decide)
+		registry := metrics.New()
+		deps := r.deps
+		deps.Metrics = NewMetrics(registry)
+		startServiceWith(t, settings, deps, Decide)
 		token := string(config.NATSOperator) + "-token"
 		errs := make(chan error, 8)
 		census, err := nats.Connect(url, nats.UserInfo(natscred.HoldCensusUser, token), nats.CustomInboxPrefix(natsgrant.HoldCensusInbox),
@@ -478,7 +491,12 @@ func TestTheHoldCensusUserIsAdmittedOnlyWhileHeldInSYS(t *testing.T) {
 		if err == nil {
 			again.Close()
 		}
-		require.Error(t, err, "the census user was admitted while the row reads released")
+		require.ErrorIs(t, err, nats.ErrAuthorization, "the census user was admitted while the row reads released")
+		// The replica sends its answer before it counts it, so the count can come after the refused
+		// connect has returned.
+		testwait.WithinPolling(t, 5*time.Second, 20*time.Millisecond, "the census user's refusal counted "+labelOperatorNotHeld, func() bool {
+			return refusedFor(t, registry, labelOperatorNotHeld) == 1
+		})
 	})
 }
 

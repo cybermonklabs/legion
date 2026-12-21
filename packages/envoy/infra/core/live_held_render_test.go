@@ -1,12 +1,10 @@
 package core_test
 
 import (
-	"errors"
 	"fmt"
 	"testing"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
@@ -78,12 +76,7 @@ func ackPending(t *testing.T, consumer jetstream.Consumer) int {
 // hasConsumer reports whether the stream holds a consumer named name.
 func (s *heldStore) hasConsumer(t *testing.T, name string) bool {
 	t.Helper()
-	_, err := s.stream.Consumer(rigContext(t), name)
-	if errors.Is(err, jetstream.ErrConsumerNotFound) {
-		return false
-	}
-	require.NoError(t, err)
-	return true
+	return consumerExists(t, s.stream, name)
 }
 
 // consumerCreate is the body of a request that creates the durable pull consumer durable of the
@@ -119,14 +112,12 @@ func TestTheHeldRenderRefusesEachHeldWritersRequests(t *testing.T) {
 
 	refusedRequest := func(t *testing.T, c *rigClient, subject string, body []byte) {
 		t.Helper()
-		require.Empty(t, answers(t, c.Conn, subject, body), "the held render answered %s", subject)
-		c.errs.requireViolation(t, "Publish", subject)
+		requireRefusedPublish(t, c, subject, c.NewInbox(), body)
 	}
 	refusedAck := func(t *testing.T, c *rigClient, durable string) {
 		t.Helper()
 		consumer, ack := held.pending(t, durable)
-		require.NoError(t, c.Publish(ack, []byte("+ACK")))
-		c.errs.requireViolation(t, "Publish", ack)
+		requireRefusedPublish(t, c, ack, "", []byte("+ACK"))
 		require.Equal(t, 1, ackPending(t, consumer), "the held render took an acknowledgement")
 	}
 
@@ -143,11 +134,11 @@ func TestTheHeldRenderRefusesEachHeldWritersRequests(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, store.Flush())
 		session := mustConnect(t, s.url, rigSessions)
-		require.NoError(t, session.Publish("_INBOX.held-session.reply", []byte("reply")))
-		require.NoError(t, session.Flush())
-		_, err = inbox.NextMsg(noAnswer)
-		require.ErrorIs(t, err, natsgo.ErrTimeout, "the held session's inbox publish was delivered")
-		session.errs.requireViolation(t, "Publish", "_INBOX.held-session.reply")
+		requireRefusedPublish(t, session, "_INBOX.held-session.reply", "", []byte("reply"))
+		require.NoError(t, store.Flush())
+		pending, _, err := inbox.Pending()
+		require.NoError(t, err)
+		require.Zero(t, pending, "the held session's inbox publish was delivered")
 	})
 	t.Run("explicit-daemon", func(t *testing.T) {
 		t.Parallel()
@@ -186,8 +177,7 @@ func TestTheReleaseRenderRestoresEveryHeldGrant(t *testing.T) {
 	store := static(t, s.url, admin.name, admin.seed)
 	released := newHeldStore(t, store)
 	daemon := static(t, s.url, rigDaemon, h.seeds[rigDaemon])
-	require.Empty(t, answers(t, daemon.Conn, heldStreamInfo, nil), "the held render answered the daemon")
-	daemon.errs.requireViolation(t, "Publish", heldStreamInfo)
+	requireRefusedPublish(t, daemon, heldStreamInfo, daemon.NewInbox(), nil)
 	s.reload(t, releaseText)
 
 	acked := func(t *testing.T, c *rigClient, durable string) {

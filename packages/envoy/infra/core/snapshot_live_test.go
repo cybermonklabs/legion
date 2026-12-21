@@ -126,15 +126,18 @@ func judgeSnapshotStack(t *testing.T, stack snapshotStack) {
 	refusedBoth := func(t *testing.T, c *rigClient) {
 		t.Helper()
 		for _, barrier := range barriers {
-			require.NoError(t, c.Publish(barrier, []byte("not a barrier")))
-			c.errs.requireViolation(t, "Publish", barrier)
+			before := streamMsgs(t, stream)
+			requireRefusedPublish(t, c, barrier, "", []byte("not a barrier"))
+			require.Equal(t, before, streamMsgs(t, stream), "a refused publish of %s was stored", barrier)
 		}
 	}
 	for _, id := range identities {
 		t.Run(id.name, func(t *testing.T) {
-			c := static(t, s.url, id.name, id.seed)
+			var c *rigClient
 			if id.name == "snapshot-sessions" {
 				c = mustConnect(t, s.url, id.name)
+			} else {
+				c = static(t, s.url, id.name, id.seed)
 			}
 			refusedBoth(t, c)
 			if id.reviewedKind != "" {

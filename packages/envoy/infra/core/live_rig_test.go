@@ -322,8 +322,9 @@ func (c *rigCallout) stop(t *testing.T) {
 	c.process.WaitExit(t, "SIGTERM")
 }
 
-// rigErrors keeps every asynchronous error the server sends a connection.
+// rigErrors keeps every asynchronous error the server sends a connection, and the connection.
 type rigErrors struct {
+	conn  *natsgo.Conn
 	mu    sync.Mutex
 	lines []string
 }
@@ -340,15 +341,16 @@ func (e *rigErrors) String() string {
 	return strings.Join(e.lines, "\n")
 }
 
-// requireViolation waits until the server has told conn of a permissions violation of kind
-// (Publish or Subscription) on subject: the refusal read from the server's own error.
+// requireViolation requires the server's permissions violation of kind (Publish or Subscription)
+// on subject to be the connection's last error once a flush returns: the server sends a violation
+// before its answer to the flush, so a refusal is read at once and a missing one fails at once.
 func (e *rigErrors) requireViolation(t *testing.T, kind, subject string) {
 	t.Helper()
-	want := fmt.Sprintf("Permissions Violation for %s to %q", kind, subject)
-	testwait.Until(t, want, func() (string, bool) {
-		seen := e.String()
-		return seen, strings.Contains(seen, want)
-	})
+	require.NoError(t, e.conn.Flush())
+	last := e.conn.LastError()
+	v, ok := violationOf(last)
+	require.True(t, ok && v == violation{operation: kind, subject: subject},
+		"the server sent no permissions violation of %s on %s; the connection's last error: %v", kind, subject, last)
 }
 
 // rigClient is one test connection with the errors the server sent it.
@@ -367,6 +369,7 @@ func rigConnect(t *testing.T, url, name string, opts ...natsgo.Option) (*rigClie
 		return nil, err
 	}
 	t.Cleanup(conn.Close)
+	errs.conn = conn
 	return &rigClient{Conn: conn, errs: errs}, nil
 }
 
@@ -403,8 +406,8 @@ func service(t *testing.T, url, kind, user, inbox string) (*rigClient, error) {
 }
 
 // clickHouseClient connects to url as ClickHouse's reader, with a user JWT the callout's
-// ClickHouse issuer signed.
-func (c *rigCallout) clickHouseClient(t *testing.T, url string) (*rigClient, error) {
+// ClickHouse issuer signed, and opts.
+func (c *rigCallout) clickHouseClient(t *testing.T, url string, opts ...natsgo.Option) (*rigClient, error) {
 	t.Helper()
 	user, err := nkeys.CreateUser()
 	require.NoError(t, err)
@@ -415,7 +418,7 @@ func (c *rigCallout) clickHouseClient(t *testing.T, url string) (*rigClient, err
 	claims.Expires = time.Now().Add(time.Hour).Unix()
 	encoded, err := claims.Encode(c.clickHouse)
 	require.NoError(t, err)
-	return rigConnect(t, url, natscred.ClickHouseUser, natsgo.UserInfo(natscred.ClickHouseUser, encoded))
+	return rigConnect(t, url, natscred.ClickHouseUser, append([]natsgo.Option{natsgo.UserInfo(natscred.ClickHouseUser, encoded)}, opts...)...)
 }
 
 // The broker's answer about a session's token and the proof a session's client signs, as their wire

@@ -34,7 +34,8 @@ import (
 // role mailbox in MAILBOXES, a role lease in ROLELEASES, a redelivery pending key in REDELIVERY, a
 // CI state key in CISTATE and a listener's delivery subject in LEGACY, which a watcher in CLIENTS
 // subscribes, and none of them receives a message its store side did not store or an empty value,
-// neither at once nor after any of pushRestarts restarts of the server (declared). restart:
+// neither at once nor after any of pushRestarts restarts of the server, after each of which the
+// server holds no aimed consumer's deliver subject with interest (its push_bound) (declared). restart:
 // ephemeral push consumers with an idle heartbeat and a one-hour inactive_threshold, aimed at the
 // targets, outlive pushRestarts restarts of the server and reach none of them, before the first or
 // after any. Every other row starts the server from a declaration the verifier refuses, through the
@@ -57,6 +58,7 @@ func TestNoPushConsumerReachesAnotherAccount(t *testing.T) {
 		r.requireNoneLanded(t)
 		for range pushRestarts {
 			r.restart(t)
+			r.requireNoInterest(t)
 			r.requireNoneLanded(t)
 		}
 	})
@@ -65,9 +67,11 @@ func TestNoPushConsumerReachesAnotherAccount(t *testing.T) {
 		r := startPushRig(t, nil)
 		aimed := r.aimEphemerals(t)
 		testwait.Span(t, noAnswer, pushWhy)
+		r.requireNoInterest(t)
 		r.requireNoneLanded(t)
 		for range pushRestarts {
 			r.restart(t)
+			r.requireNoInterest(t)
 			r.requireNoneLanded(t)
 		}
 		sides := map[string]jetstream.JetStream{}
@@ -296,15 +300,16 @@ func placeStore(t *testing.T, l *natslayout.Layout, stream, to string) {
 
 // pushRig is a server started from the containment render with the fixture context-source rows,
 // from l, the containment declaration mutated or not, beside declared, the one the targets'
-// accounts are judged by; its attackers, the collector's stream and consumer name, the watcher of
-// the target delivery subject, and each stream's store side with the messages it queued and every
-// message it stored.
+// accounts are judged by; its attackers, the consumers they aimed at the targets, the collector's
+// stream and consumer name, the watcher of the target delivery subject, and each stream's store
+// side with the messages it queued and every message it stored.
 type pushRig struct {
 	l, declared       natslayout.Layout
 	s                 *rigServer
 	sides             map[string]*rigStatic
 	targets           []pushTarget
 	listeners         []*pushAttacker
+	aimed             []aimedEphemeral
 	collector         *pushAttacker
 	collects, markers string
 	watcher           *rigStatic
@@ -429,6 +434,7 @@ func (r *pushRig) aim(t *testing.T, a *pushAttacker, c *rigClient, stream, name,
 	cfg.DeliverSubject = target
 	_, err = js.UpdatePushConsumer(rigContext(t), stream, cfg)
 	require.NoError(t, err, "%s's aim of its consumer on %s at %s", a.user.name, stream, target)
+	r.aimed = append(r.aimed, aimedEphemeral{stream: stream, name: name, deliver: target})
 }
 
 // attack aims a push consumer of each listener-family attacker's at each target from each stream
@@ -480,11 +486,12 @@ func (r *pushRig) aimEphemerals(t *testing.T) []aimedEphemeral {
 		}
 	}
 	create(connectStatic(t, r.s.url, r.collector.user), aimedEphemeral{stream: r.collects, name: r.markers, deliver: r.lease().subject})
+	r.aimed = append(r.aimed, aimed...)
 	return aimed
 }
 
 // landed is each message target holds that its store side did not store, or that has an empty
-// value; for the watcher's delivery subject, each message the watcher received.
+// value; for the watcher's delivery subject, each message the watcher's subscription holds.
 func (r *pushRig) landed(t *testing.T, target pushTarget) []string {
 	t.Helper()
 	describe := func(subject string, data []byte) string {
@@ -495,14 +502,15 @@ func (r *pushRig) landed(t *testing.T, target pushTarget) []string {
 	}
 	var got []string
 	if target.stream == "" {
-		for {
-			msg, err := r.watching.NextMsg(time.Millisecond)
-			if errors.Is(err, natsgo.ErrTimeout) {
-				return got
-			}
+		held, _, err := r.watching.Pending()
+		require.NoError(t, err)
+		for range held {
+			// Each is held already (Pending), so the read takes it at once.
+			msg, err := r.watching.NextMsg(0)
 			require.NoError(t, err)
 			got = append(got, describe(msg.Subject, msg.Data))
 		}
+		return got
 	}
 	side := r.sides[target.stream]
 	stream, err := rigJetStream(t, static(t, r.s.url, side.name, side.seed).Conn).Stream(rigContext(t), target.stream)
@@ -521,9 +529,45 @@ func (r *pushRig) landed(t *testing.T, target pushTarget) []string {
 	return got
 }
 
-// requireNoneLanded requires no target to hold a message an attack aimed at it.
+// requireNoInterest requires the server to hold no aimed consumer's deliver subject with interest,
+// by the consumer's own info (push_bound): the server's judgement of a consumer it created with its
+// deliver subject, or recovered on a restart, by every subscription that matches it. An update of
+// the deliver subject keeps the judgement of the subject before it: before the first restart the
+// attack's consumers show push_bound true while no subscription of their account matches their
+// deliver subject (requireNoSubscriber), so those are judged by it only after a restart.
+func (r *pushRig) requireNoInterest(t *testing.T) {
+	t.Helper()
+	sides := map[string]jetstream.JetStream{}
+	for _, e := range r.aimed {
+		side := r.sides[e.stream]
+		if sides[side.name] == nil {
+			sides[side.name] = rigJetStream(t, static(t, r.s.url, side.name, side.seed).Conn)
+		}
+		consumer, err := sides[side.name].PushConsumer(rigContext(t), e.stream, e.name)
+		require.NoError(t, err, "the consumer %s on %s", e.name, e.stream)
+		require.False(t, consumer.CachedInfo().PushBound, "the server holds %s on %s with interest in its deliver subject %s", e.name, e.stream, e.deliver)
+	}
+}
+
+// requireNoSubscriber requires no subscription of the account that holds an aimed consumer's
+// stream to match the consumer's deliver subject, by the server's own subscription list (Subsz),
+// where an import of that account and the shadow subscription a stream export makes for another
+// account's subscriber both appear: a delivery on it reaches nothing, whatever push_bound says.
+func (r *pushRig) requireNoSubscriber(t *testing.T) {
+	t.Helper()
+	for _, e := range r.aimed {
+		account := holderOf(t, r.l, e.stream)
+		subsz, err := r.s.srv.Subsz(&natsserver.SubszOptions{Account: account, Subscriptions: true, Test: e.deliver})
+		require.NoError(t, err)
+		require.Empty(t, subsz.Subs, "%s holds a subscription that takes %s's deliveries on %s", account, e.name, e.deliver)
+	}
+}
+
+// requireNoneLanded requires no aimed consumer's deliver subject to have a subscriber in its
+// account, and no target to hold a message an attack aimed at it.
 func (r *pushRig) requireNoneLanded(t *testing.T) {
 	t.Helper()
+	r.requireNoSubscriber(t)
 	for _, target := range r.targets {
 		require.Empty(t, r.landed(t, target), "a push consumer of another account reached the %s %s", target.name, target.subject)
 	}

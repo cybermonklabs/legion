@@ -333,16 +333,24 @@ func TestNoAdmittedKindPublishesACatchupSession(t *testing.T) {
 	}
 }
 
-// Each grant this service admits whose publish allow overlaps a flow-control form of the context
-// records denies both forms, as natsgrant.WithFlowControlDeny writes them.
+// flowControlForms are the two subjects on which a client could answer the flow control of a
+// consumer of the context records' bucket, the local form and the form with the domain token _,
+// written by hand apart from natsgrant's, so the test holds natsgrant to them.
+var flowControlForms = []string{"$JS.FC.KV_envoy_context_records.>", "$JS.FC._.*.KV_envoy_context_records.>"}
+
+// Each grant this service admits whose publish allow is empty or overlaps a flow-control form
+// (flowControlForms, judged by nats-server's matcher) denies both forms.
 func TestEveryAdmittedKindOverlappingAFlowControlFormDeniesBoth(t *testing.T) {
 	t.Parallel()
+	overlaps := func(entry string) bool {
+		return slices.ContainsFunc(flowControlForms, func(form string) bool { return server.SubjectsCollide(entry, form) })
+	}
 	for _, admitted := range everyAdmittedGrant(t) {
 		grant := admitted.grant
-		if len(grant.Publish) > 0 && !slices.ContainsFunc(grant.Publish, natsgrant.OverlapsFlowControlForm) {
+		if len(grant.Publish) > 0 && !slices.ContainsFunc(grant.Publish, overlaps) {
 			continue
 		}
-		require.Subset(t, grant.PublishDeny, natsgrant.FlowControlDenyForms(), "%s overlaps a flow-control form without both denies", admitted.name)
+		require.Subset(t, grant.PublishDeny, flowControlForms, "%s overlaps a flow-control form without both denies", admitted.name)
 	}
 }
 

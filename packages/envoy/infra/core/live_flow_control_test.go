@@ -2,7 +2,6 @@ package core_test
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -276,8 +275,9 @@ func TestAClientFlowControlPublishMovesNoSourceFloor(t *testing.T) {
 // sources the context records through the epoch consumer, and every reply its flow control carries
 // sequences on reaches STORE once, on a subject of the form the listed pair names for the flag
 // (flag-off the first, flag-on the second), until both floors reach the last record. A client of
-// Notifications whose deny is the pair's publishes on either form and is refused, and nothing it
-// publishes reaches STORE.
+// Notifications whose deny is the pair's publishes on either form and the server refuses it with a
+// permissions violation; the test's own connection of Notifications then makes the same publish,
+// which reaches STORE, and nothing the client published came before it.
 func TestAServerFlowControlReplyCrossesOnce(t *testing.T) {
 	t.Parallel()
 	pairs := declaredStep(t, natslayout.StepContainment, contextInputs()).Disjoint
@@ -298,7 +298,8 @@ func TestAServerFlowControlReplyCrossesOnce(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, watching.Flush())
 			kv, consumer := createEpoch(t, static(t, s.url, store.name, store.seed).Conn)
-			sourced := sourceEpoch(t, static(t, s.url, twin.name, twin.seed).Conn)
+			twinSide := static(t, s.url, twin.name, twin.seed)
+			sourced := sourceEpoch(t, twinSide.Conn)
 			last := putRecords(t, kv, 1, 3*epochPending)
 			testwait.Until(t, "the server's replies move the epoch consumer's floors to the last record", func() (natsgo.SequencePair, bool) {
 				got := floors(t, consumer)
@@ -310,12 +311,7 @@ func TestAServerFlowControlReplyCrossesOnce(t *testing.T) {
 				form = pair.SecondForm
 			}
 			seen := map[string]int{}
-			for {
-				msg, err := replies.NextMsg(noAnswer)
-				if errors.Is(err, natsgo.ErrTimeout) {
-					break
-				}
-				require.NoError(t, err)
+			for _, msg := range untilFence(t, replies, twinSide, fenceSubject, "fence of the server's replies") {
 				// A reply the stream sends again for a heartbeat that reports it stalled carries no
 				// sequences, and is a second reply rather than a second crossing of one.
 				if msg.Header.Get(lastStreamHeader) == "" {
@@ -330,14 +326,38 @@ func TestAServerFlowControlReplyCrossesOnce(t *testing.T) {
 				require.Equal(t, 1, n, "the server's flow-control reply %s reached STORE %d times", subject, n)
 			}
 			c := static(t, s.url, client.name, client.seed)
-			for _, subject := range []string{"$JS.FC.KV_envoy_context_records." + epochConsumer + ".zzzz", "$JS.FC._.Hh1.KV_envoy_context_records." + epochConsumer + ".zzzz"} {
-				require.NoError(t, c.Publish(subject, nil))
-				require.NoError(t, c.Flush())
-				c.errs.requireViolation(t, "Publish", subject)
+			for _, subject := range []string{fenceSubject, "$JS.FC._.Hh1.KV_envoy_context_records." + epochConsumer + ".zzzz"} {
+				requireRefusedPublish(t, c, subject, "", []byte("client"))
+				for _, msg := range untilFence(t, replies, twinSide, subject, "twin of "+subject) {
+					require.NotEqual(t, "client", string(msg.Data), "a client's flow-control publish reached STORE on %s", msg.Subject)
+				}
 			}
-			msg, err := replies.NextMsg(noAnswer)
-			require.ErrorIs(t, err, natsgo.ErrTimeout, "a client's flow-control publish reached STORE: %+v", msg)
 		})
+	}
+}
+
+// fenceSubject is a flow-control subject of the epoch consumer that the crossing carries into STORE
+// and that no flow control of the consumer has outstanding.
+var fenceSubject = "$JS.FC.KV_envoy_context_records." + epochConsumer + ".zzzz"
+
+// untilFence publishes body, which names it, on subject from twin, the test's own connection of
+// Notifications, whose publish there crosses into STORE, and returns every message replies, a
+// subscription in STORE, receives before it. The server takes each publish, and runs each crossing
+// of it, before it answers the publisher's flush, and hands one subscription what it delivers in
+// the order it took it, so whatever crossed before twin's publish is among them, with no wait on a
+// clock.
+func untilFence(t *testing.T, replies *natsgo.Subscription, twin *rigClient, subject, body string) []*natsgo.Msg {
+	t.Helper()
+	require.NoError(t, twin.Publish(subject, []byte(body)))
+	require.NoError(t, twin.Flush())
+	var before []*natsgo.Msg
+	for {
+		msg, err := replies.NextMsg(testwait.UntilGiveUp(t))
+		require.NoError(t, err, "the test's own publish on %s did not reach STORE", subject)
+		if string(msg.Data) == body {
+			return before
+		}
+		before = append(before, msg)
 	}
 }
 
