@@ -127,4 +127,4 @@ The client prints the failed Job's reason and message.
 It exits 3 unless the Job meets the cache-miss replay conditions above.
 The client checks the artifact archive's stored size before download and its local size before extraction.
 It refuses an archive larger than 1 GiB.
-The client exits 0 for a passing verdict, 1 for a failed verdict, 2 for invalid input or an input it refuses before it creates the first Job, 3 when it cannot obtain evidence (also for a failed upload, render or admission before the first Job), and 4 for a skip verdict.
+The client exits 0 for a passing verdict, 1 for a failed verdict, 2 for invalid input or an input it refuses before it creates the first Job, 3 when it cannot obtain evidence, which includes a failed upload of the run's own pack, patch, tools or configuration and a failed render or server check of the first Job, and 4 for a skip verdict.
