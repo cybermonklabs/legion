@@ -698,11 +698,12 @@ func startOnDescriptor(t *testing.T, config string, descriptor *os.File) (int, s
 		_ = command.Wait()
 		close(exited)
 	}()
-	// The exit is waited for with testwait.Remaining: a loaded machine's slow start passes, and one
-	// that never exits is killed and fails by name.
+	// The exit is waited for with testwait.Context: a loaded machine's slow start passes, and one
+	// that never exits, or that starts with the binary's margin already spent, is killed and fails
+	// by name.
 	select {
 	case <-exited:
-	case <-time.After(testwait.Remaining(t)):
+	case <-testwait.Context(t).Done():
 		_ = command.Process.Kill()
 		<-exited
 		t.Fatalf("legion start did not exit before its testwait bound expired; stderr = %q", stderr.String())
