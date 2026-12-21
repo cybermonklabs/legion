@@ -34,6 +34,7 @@ type UnansweredRelay struct {
 	subject  string
 	url      string
 	listener net.Listener
+	rewrite  func([]byte) ([]byte, bool) // Set before serve starts.
 	mu       sync.Mutex
 	pass     int
 	drops    int
@@ -67,6 +68,25 @@ type UnansweredRelay struct {
 // armed.
 func StartUnansweredRelayOn(t testing.TB, target, subject string) *UnansweredRelay {
 	t.Helper()
+	return startUnansweredRelayOn(t, target, subject, nil)
+}
+
+// StartPublishRewriteRelayOn keeps the publisher's connection, subject, reply and headers.
+// Only the data of publishes to subject is rewritten. Errors fail the test and close the link.
+func StartPublishRewriteRelayOn(t testing.TB, target, subject string, rewrite func([]byte) ([]byte, error)) *UnansweredRelay {
+	t.Helper()
+	return startUnansweredRelayOn(t, target, subject, func(data []byte) ([]byte, bool) {
+		out, err := rewrite(data)
+		if err != nil {
+			t.Errorf("rewrite NATS publish to %s: %v", subject, err)
+			return nil, false
+		}
+		return out, true
+	})
+}
+
+func startUnansweredRelayOn(t testing.TB, target, subject string, rewrite func([]byte) ([]byte, bool)) *UnansweredRelay {
+	t.Helper()
 	server, err := url.Parse(target)
 	if err != nil || server.Host == "" {
 		t.Fatalf("read the NATS URL %q the relay relays to: %v", target, err)
@@ -81,6 +101,7 @@ func StartUnansweredRelayOn(t testing.TB, target, subject string) *UnansweredRel
 		subject:  subject,
 		url:      relayed.String(),
 		listener: listener,
+		rewrite:  rewrite,
 	}
 	t.Cleanup(func() { _ = listener.Close() })
 	go relay.serve(server.Host)
@@ -249,8 +270,8 @@ func (r *UnansweredRelay) serve(target string) {
 	}
 }
 
-// filter relays what the client sends to the server. It can drop or redirect selected publishes,
-// or hold one until released. It passes every other message unchanged.
+// filter relays what the client sends to the server. It can drop, redirect, or rewrite selected
+// publishes, or hold one until released. It passes every other message unchanged.
 func (r *UnansweredRelay) filter(server, client net.Conn) {
 	defer func() {
 		_ = client.Close()
@@ -288,6 +309,22 @@ func (r *UnansweredRelay) filter(server, client net.Conn) {
 		dropped, to, release := r.send(fields[1])
 		if dropped {
 			continue
+		}
+		if r.rewrite != nil && fields[1] == r.subject {
+			var headerSize int
+			if strings.EqualFold(fields[0], "HPUB") {
+				headerSize, err = strconv.Atoi(fields[len(fields)-2])
+				if err != nil || headerSize < 0 || headerSize > size {
+					return
+				}
+			}
+			data, ok := r.rewrite(payload[headerSize:size])
+			if !ok {
+				return
+			}
+			payload = append(append(payload[:headerSize], data...), '\r', '\n')
+			fields[len(fields)-1] = strconv.Itoa(headerSize + len(data))
+			line = strings.Join(fields, " ") + "\r\n"
 		}
 		if to != "" {
 			fields[1] = to
