@@ -608,17 +608,18 @@ func wtobGapRoute(c *identifierWToBCase, ev wtobEvent, session string) (bool, er
 	return slices.ContainsFunc(followers, func(row map[string]any) bool { return row["session_id"] == session }), nil
 }
 
-// wtobRoutedSessions is the session of each agent subject the outbox selects for ev, in its order
-// (outbox/write_recipients.go:95-103): those its published_destinations record, then, for a
-// subscription.removed or follower event, the payload's session_id where the publisher refused
-// that session's subject. B takes that route from payload.session_id (outbox/publisher.go:1884-1890
-// at B) inside addAuthorRoutes, which selectEventDestinations calls only for an event with Notify
-// true and whose recipient filter drops the actor's own session; it is the last route these event
-// types take, as they take no follower route, answer party or previous claimant. writeRecipients
-// names it from the selection, but a session id holding whitespace or an empty token makes an
-// agent subject NATS does not accept, which the publisher refuses before sending and so never
-// records. A refused subject of any other event's route stays unbound, so its routed item fails.
-func wtobRoutedSessions(ev wtobEvent) []string {
+// wtobRoutedSessions is the session of each agent subject the outbox selects for ev
+// (outbox/write_recipients.go:95-103): those its published_destinations record, in their order,
+// then each whose subject the publisher refused before sending (wtobRefusedSubject) and so never
+// recorded, where WB-1 binds that session to a value of its own. For a subscription.removed or
+// follower event, that is the payload's session_id: B takes that route from payload.session_id
+// (outbox/publisher.go:1884-1890 at B) inside addAuthorRoutes, which selectEventDestinations calls
+// only for an event with Notify true and whose recipient filter drops the actor's own session; it
+// is the last route these event types take, as they take no follower route, answer party or
+// previous claimant. For an ask.answered, list v3's amendment, pending its approval, binds each
+// refused follower to its row (wtobRefusedFollowers). A refused subject of any other event's route
+// stays unbound, so its routed item fails.
+func wtobRoutedSessions(c *identifierWToBCase, ev wtobEvent) ([]string, error) {
 	var sessions []string
 	for _, subject := range ev.destinations {
 		if session, ok := strings.CutPrefix(subject, contracts.AgentTopicPrefix); ok {
@@ -627,24 +628,94 @@ func wtobRoutedSessions(ev wtobEvent) []string {
 	}
 	switch ev.kind {
 	case "subscription.removed", "ask.follower_added", "ask.follower_removed", "thread.follower_added", "thread.follower_removed":
-	default:
-		return sessions
+		session, _ := ev.payload["session_id"].(string)
+		if ev.notify && session != "" && (ev.actor["kind"] != "session" || ev.actor["id"] != session) && wtobRefusedSubject(contracts.LegacyAgentSubject(session)) {
+			sessions = append(sessions, session)
+		}
+	case "ask.answered":
+		refused, err := wtobRefusedFollowers(c, ev)
+		if err != nil {
+			return nil, err
+		}
+		sessions = append(sessions, refused...)
 	}
-	session, _ := ev.payload["session_id"].(string)
-	if !ev.notify || session == "" || ev.actor["kind"] == "session" && ev.actor["id"] == session {
-		return sessions
-	}
-	if !wtobNATSSubject(contracts.LegacyAgentSubject(session)) {
-		sessions = append(sessions, session)
-	}
-	return sessions
+	return sessions, nil
 }
 
-// wtobNATSSubject reports whether NATS accepts subject: no whitespace and no empty token
-// (validSubject, internal/bus/nats.go:3715-3718).
-func wtobNATSSubject(subject string) bool {
-	return subject != "" && subject[0] != '.' && subject[len(subject)-1] != '.' &&
-		!strings.Contains(subject, "..") && !strings.ContainsAny(subject, " \t\r\n")
+// wtobRefusedFollowers is each follower of the ask an ask.answered answers whose agent subject the
+// publisher refused, in the order B reads them (loadFollowers, outbox/lookups.go:435-439 at B: by
+// since, then session_id): the ask_followers rows of payload.id in B's snapshot before the window,
+// less the actor's own session, which addFollowerRoutes leaves out (outbox/publisher.go:1498-1517
+// at B). Each row gives one session, so a row binds one item at most, and a row the window added
+// binds none.
+func wtobRefusedFollowers(c *identifierWToBCase, ev wtobEvent) ([]string, error) {
+	rows, err := wtobBeforeRows(c, "ask_followers")
+	if err != nil {
+		return nil, fmt.Errorf("event %d takes follower routes: %w", ev.id, err)
+	}
+	type follower struct {
+		since   time.Time
+		session string
+	}
+	var followers []follower
+	askID, _ := ev.payload["id"].(string)
+	for _, row := range rows {
+		session, _ := row["session_id"].(string)
+		if askID == "" || row["ask_id"] != askID || session == "" || ev.actor["kind"] == "session" && ev.actor["id"] == session ||
+			!wtobRefusedSubject(contracts.LegacyAgentSubject(session)) {
+			continue
+		}
+		text, _ := row["since"].(string)
+		since, err := time.Parse(time.RFC3339Nano, text)
+		if err != nil {
+			return nil, fmt.Errorf("event %d takes follower routes: ask_followers row of ask %s holds since %q: %w", ev.id, askID, text, err)
+		}
+		followers = append(followers, follower{since: since, session: session})
+	}
+	slices.SortFunc(followers, func(a, b follower) int {
+		return cmp.Or(a.since.Compare(b.since), cmp.Compare(a.session, b.session))
+	})
+	sessions := make([]string, len(followers))
+	for i, f := range followers {
+		sessions[i] = f.session
+	}
+	return sessions, nil
+}
+
+// wtobBeforeRows is each row of table as B's snapshot before the window read it: the after
+// snapshot's rows with the window's own changes to table undone. The table guard holds a table
+// outside the window's compared set unchanged across it, so its delta names no change.
+func wtobBeforeRows(c *identifierWToBCase, table string) ([]map[string]any, error) {
+	rows, err := wtobAfterRows(c, table)
+	if err != nil {
+		return nil, err
+	}
+	for _, change := range c.B.RequestEffects.Tables[table] {
+		if after, ok := change.Columns["after"].(map[string]any); ok {
+			at := slices.IndexFunc(rows, func(row map[string]any) bool { return jsonEqualExact(row, after) })
+			if at < 0 {
+				return nil, fmt.Errorf("B's after snapshot holds no %s row %s as its window left it", table, change.Key)
+			}
+			rows = slices.Delete(rows, at, at+1)
+		}
+		if before, ok := change.Columns["before"].(map[string]any); ok {
+			rows = append(rows, before)
+		}
+	}
+	return rows, nil
+}
+
+// wtobMaxSubjectBytes bounds a subject the bus publishes on (maxSubjectBytes,
+// internal/bus/nats.go:3699 at B).
+const wtobMaxSubjectBytes = 4<<10 - 64
+
+// wtobRefusedSubject reports whether the bus refuses subject before sending it (checkSubject,
+// internal/bus/nats.go:3703-3711 at B): one past wtobMaxSubjectBytes (ErrTooLarge, :3608-3613),
+// and one NATS does not accept, empty or holding whitespace or an empty token (validSubject,
+// :3715-3718).
+func wtobRefusedSubject(subject string) bool {
+	return len(subject) > wtobMaxSubjectBytes || subject == "" || subject[0] == '.' || subject[len(subject)-1] == '.' ||
+		strings.Contains(subject, "..") || strings.ContainsAny(subject, " \t\r\n")
 }
 
 // wtobThreadEvent reports whether person-inbox read (1) covers ev: the repliers of its thread
@@ -1100,7 +1171,11 @@ func wtobContractWant(c *identifierWToBCase, admits wtobPatterns) (expectedWrite
 				return want, "", fmt.Errorf("the case's claim of role %s is %q, a state the contract does not cover", r.Role, r.Claim)
 			}
 		}
-		for _, session := range wtobRoutedSessions(ev) {
+		sessions, err := wtobRoutedSessions(c, ev)
+		if err != nil {
+			return want, "", err
+		}
+		for _, session := range sessions {
 			gap, err := wtobGapRoute(c, ev, session)
 			if err != nil {
 				return want, "", err
