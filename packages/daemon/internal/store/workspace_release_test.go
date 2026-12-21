@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // noReaderDecline is a decline of rootIssue's pod pod that no path can read, read at at through
@@ -163,7 +164,7 @@ func TestNoReaderObservationQueuesEachRecipientAtomically(t *testing.T) {
 		})
 	}
 	close(start)
-	wg.Wait()
+	testwait.Returns(t, "the four concurrent declines to end", wg.Wait)
 	if err := errors.Join(errs...); err != nil {
 		t.Fatalf("the concurrent reads of pod-c: %v", err)
 	}

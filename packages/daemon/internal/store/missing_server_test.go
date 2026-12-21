@@ -5,6 +5,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // verdictTB is a testing.TB that records the verdict a helper reaches, a failure or a skip, and
@@ -52,7 +54,7 @@ func TestTestDSNFailsInCIWhenItsPostgresIsMissing(t *testing.T) {
 				defer close(done)
 				testDSN(&tb)
 			}()
-			<-done
+			testwait.Receive(t, "testDSN's verdict", done)
 			if !strings.HasPrefix(tb.verdict, row.want) || !strings.Contains(tb.verdict, "LEGION_TEST_PG_DSN is unset") {
 				t.Errorf("testDSN with no LEGION_TEST_PG_DSN: %q, want a verdict that opens with %q and names the variable", tb.verdict, row.want)
 			}

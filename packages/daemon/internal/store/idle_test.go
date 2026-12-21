@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -728,7 +729,7 @@ func TestACancelRacingAParkLeavesNoResumeAboveTheClose(t *testing.T) {
 		t.Fatalf("commit the park: %v", err)
 	}
 	if !finished {
-		got = <-done
+		got = testwait.Receive(t, "the cancel to answer once the park committed", done)
 	}
 	if got.err != nil {
 		t.Fatalf("carry the cancel out: %v", got.err)
