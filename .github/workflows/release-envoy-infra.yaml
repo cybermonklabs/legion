@@ -193,7 +193,7 @@ jobs:
             --patch-path tools/pinned/go-licenses/go.sum --patch-path .github/envoy-infra-targets.json \
             --patch-path "$infra/aws-provider/pins.json" -- "${paths[@]}" >> "$GITHUB_OUTPUT"
       # The module's vet, both live-test tags included, and its unit tests, before anything is
-      # built: ci.yaml's test legs run them as Bazel targets on a pull request only when its change
+      # built: ci.yaml's test legs run them as Bazel targets in a merge group only when its change
       # reaches them, so the release checks the behaviour it publishes itself, as
       # release-envoy-listener.yaml runs its container smoke test in its docker job before
       # release_publish publishes. Vet compiles the live tests without running them; the unit tests

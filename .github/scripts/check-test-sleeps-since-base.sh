@@ -2,9 +2,8 @@
 # Refuses new time.Sleep uses in in-scope Envoy test files and test files neither tag set loads.
 # Its Bazel target, //.github/scripts:check_test_sleeps (families/tree_checks.bzl), runs it in a
 # test leg of ci.yaml through with-legion-base.sh, which sets BASE to the run's change base: on a
-# pull request the first parent of its merge commit, on a merge group main's commit under the
-# group, on a dispatch its migration base or its merge base with main. A run with no base fails
-# here, so missing history never narrows the diff.
+# merge group main's commit under the group, on a dispatch its migration base or its merge base
+# with main. A run with no base fails here, so missing history never narrows the diff.
 # The shared testsleep analyzer's widening change removes matching coverage here in that change.
 #
 # Run in the checkout: BASE=<commit> .github/scripts/check-test-sleeps-since-base.sh
