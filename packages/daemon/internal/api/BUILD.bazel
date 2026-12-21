@@ -575,6 +575,18 @@ go_test_part(
     x_defs = {"github.com/sjawhar/legion/daemon/internal/api.contractOrder": "{STABLE_DAEMON_CONTRACT_ORDER}"},
 )
 
+# What the census's go list reads: the sources of api, intake and workflow and of every package of
+# this repository they import, with the files they embed (bazel/go/srcs.bzl).
+# keep
+go_srcs(
+    name = "api_census_go_srcs",
+    deps = [
+        ":api",
+        "//packages/daemon/internal/intake",
+        "//packages/daemon/internal/workflow",
+    ],
+)
+
 # The census type-checks api, intake and workflow, so it needs their Go and embed inputs, their
 # imports, the workspace, and every go.mod and go.work under packages/: a new go.mod moves the
 # packages below it out of their module, and a new go.work replaces the root workspace. The local
@@ -598,16 +610,6 @@ go_test_part(
     tags = [
         "no-sandbox",
         "requires-network",
-    ],
-)
-
-# keep
-go_srcs(
-    name = "api_census_go_srcs",
-    deps = [
-        ":api",
-        "//packages/daemon/internal/intake",
-        "//packages/daemon/internal/workflow",
     ],
 )
 
