@@ -315,7 +315,6 @@ import { scrubbedHost, scrubbedLogger } from "../src/scrubbed-host";
 import { ServerClock } from "../src/server-clock";
 import {
   ANSWERS_SENT_ENTRY,
-  type AnswersWithdrawals,
   answersTakesReducer,
   type CarriedAnswers,
   carriedAnswers,
@@ -323,6 +322,7 @@ import {
   LEGACY_OMISSIONS,
   LeftSessionRead,
   type TranscriptReader,
+  withoutSessionAnswers,
   withSessionAnswers,
 } from "../src/session-answers-context";
 import { type SessionInbound, sessionInbound } from "../src/session-inbound";
@@ -342,7 +342,7 @@ import { sideTurn } from "../src/side-turn";
 import { registerStaleAsksStop } from "../src/stale-asks-stop";
 import { followBoundMs, startTradeBoundMs } from "../src/start-bound";
 import { gatedLogger } from "../src/stop-gates";
-import { STOP_WITHDRAWN_ENTRY, type StopWithdrawn, withdrawnMessages } from "../src/stop-withdrawn";
+import { STOP_WITHDRAWN_ENTRY, type StopWithdrawn } from "../src/stop-withdrawn";
 import { stepWasRefused, taskWasAbandoned } from "../src/task-queue";
 import {
   AGENT_STREAM_BRANCH_ENTRY,
@@ -8033,15 +8033,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     registerEnvoyWhoamiCommand(pi, replyAddress);
   }
 
-  // What people wrote to the session in the last 72 hours, as the list of
-  // `@legion/envoy-client/session-answers` renders it: the session `replyAddress` names, which is
-  // the top-level session's own and for a `task` subagent its parent's, the session it writes to
-  // Dispatch as (`DISPATCH_SESSION_ID`). Dispatch is resolved with `commands: "kept"`, so no `!`
-  // token command runs on the request path, and the read waits at most
-  // `SESSION_ANSWERS_DEADLINE_MS` before the last list read stands in. A subagent this process
-  // cannot place carries no list rather than another session's. A Dispatch with no answers route
-  // carries nothing to the model; the read's `notice`, which it gives once per session and
-  // Dispatch URL, goes to the log instead.
+  // Read only the answers addressed to this session. Task subagents share its reply address,
+  // but their conversations are not the session those answers address.
   const sessionAnswersText = async (session: string): Promise<CarriedAnswers | undefined> => {
     if (session === "") return undefined;
     try {
@@ -8072,13 +8065,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
   };
 
-  // Read the owning session's file-scoped take reducer, not getEntries on each request.
+  // Read the session's file-scoped take reducer, not getEntries on each request.
   // A dropped identity lifts that manager's history fence; unreadable files prove no take.
   const takesUnread = new Set<string>();
   const answersTakes = (
     session: string,
-    own: SessionContext["sessionManager"],
-    ownID: string,
+    manager: SessionContext["sessionManager"],
     ids: readonly string[],
     messages: readonly unknown[],
     left: LeftSessionRead
@@ -8095,15 +8087,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       return NO_TAKES;
     };
     try {
-      const manager = session === ownID ? own : liveAgentSession(session)?.sessionManager;
-      if (manager === undefined) return failed("no live session in this process holds its file");
       const reading = readHistory(
         manager,
         () => {
           if (manager.getSessionId() !== session) {
             const moved = "the host moved to another session while the request waited on the read";
-            // Only the request's own session has a stored-transcript read (`LeftSessionRead`).
-            const takes = session === ownID ? left.takes({ session, ids, messages }) : undefined;
+            const takes = left.takes({ session, ids, messages });
             return takes instanceof Promise
               ? takes.then((read) => read ?? failed(moved))
               : (takes ?? failed(moved));
@@ -8138,14 +8127,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // Every card in a request says when this session got it, beside when it was sent
     // (`../src/card-age`), so a reader whose inbox ran behind does not take a late card's stamp
     // for the present time. Every session that reaches Dispatch, Legion panes and `task` subagents
-    // included, also carries the dispatch-first skill on every request at the head, where its
-    // bytes never change, and on every request of its main loop what people wrote to it: every
-    // answers message an earlier request sent, which the session records and each request
-    // rebuilds at its old place with its old bytes, and a new one after the last message when the
-    // read shows a change (`withSessionAnswers`). The host runs this handler on its side turns,
-    // its handoff prompt and a remote compaction's conversions too. A side turn and the handoff
-    // repeat the answers messages the main loop's last request sent, so they read its cache, and
-    // read no list and record nothing; a compaction's conversion carries none. Oh My Pi hands this handler no abort
+    // included, carries the dispatch-first skill. Side turns and handoffs replay the main loop's
+    // safe answers messages without reading or recording them again, so the provider can reuse
+    // its cached prefix. Oh My Pi hands this handler no abort
     // signal: it races the handler against the run's own and drops what an aborted handler
     // returns, and the handler goes on to its read, which it shares and which goes on to fill the
     // cache, and to its decision and its record, which come after those of every earlier request
@@ -8171,64 +8155,26 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       const withSkill = withDispatchFirst(aged ?? event.messages, DISPATCH_FIRST_CONTEXT);
       if (mainContext && withSkill !== undefined) recordStreamDispatchFirst(id, context);
       const queryMessages = withSkill ?? aged ?? event.messages;
-      // The Stop withdrawals a `task` subagent's inherited list follows: those of its parent, the
-      // session whose list it reads (`replyAddress`), read through the parent's answers reducer as
-      // this request reads its own branch, so a parent resumed from its newest compaction is not
-      // made to load its older entries, and read again as the request decides, since the parent
-      // can Stop while the read waits. A parent this process does not list has none. Undefined for
-      // a session that reads its own list, whose request takes them from its own branch read.
-      const withdrawalsOf = (
-        session: string
-      ): (() => AnswersWithdrawals | Promise<AnswersWithdrawals>) | undefined => {
-        if (session === "" || session === id) return undefined;
-        const manager = liveAgentSession(session)?.sessionManager;
-        if (manager === undefined) return () => new Set<string>();
-        let last: AnswersWithdrawals | undefined;
-        return () =>
-          readHistory(
-            manager,
-            () => {
-              if (manager.getSessionId() !== session) {
-                return (
-                  last ?? {
-                    unavailable:
-                      "The answers parent left its session before its Stop state was read",
-                  }
-                );
-              }
-              // The local SessionManager exposes the optional reducer/history APIs. Older hosts
-              // have no partial history; their full branch uses the same Stop entry reader.
-              if (manager.readReducer !== undefined) {
-                last = readReducer(manager, SESSION_REDUCERS.answers, {
-                  messages: [],
+      if (await isSubagent(context)) {
+        // A subagent carries no answers. It still takes off a list an older handler placed, at an
+        // anchor its own answers reducer records.
+        const manager = context.sessionManager;
+        const reading = readHistory(
+          manager,
+          () =>
+            manager.getSessionId() !== id
+              ? undefined
+              : readReducer(manager, SESSION_REDUCERS.answers, {
+                  messages: queryMessages,
                   position: false,
-                }).withdrawn;
-              } else {
-                last =
-                  manager.getBranch === undefined
-                    ? { unavailable: "The live answers parent exposes no Stop-state reader" }
-                    : withdrawnMessages(manager.getBranch());
-              }
-              return last;
-            },
-            "pi-envoy inherited Stop withdrawals"
-          );
-      };
-      const knownAnswersSession =
-        sessionID === "" ? resolveEnvoySession(context.sessionManager.getSessionFile()) : id;
-      let answersWithdrawals = withdrawalsOf(knownAnswersSession);
-      let answersSession = knownAnswersSession;
-      const resolveAnswersSession = async (): Promise<string> => {
-        const session = await replyAddress(context, id);
-        answersSession = session;
-        if (session !== knownAnswersSession) {
-          answersWithdrawals = withdrawalsOf(session);
-          // Preserve a newly resolved parent's last complete Stop state across the Dispatch wait.
-          const initial = answersWithdrawals?.();
-          if (initial instanceof Promise) await initial;
-        }
-        return session;
-      };
+                }),
+          "pi-envoy answer anchors"
+        );
+        const onBranch = reading instanceof Promise ? await reading : reading;
+        const clean = withoutSessionAnswers(queryMessages, onBranch?.records ?? []);
+        const result = clean ?? withSkill ?? aged;
+        return result === undefined ? undefined : { messages: result };
+      }
       // Once the host serves another session, the request reads the stored transcript of the one
       // it was built from, at most once.
       const left = new LeftSessionRead({
@@ -8263,16 +8209,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         // compaction may have started while Dispatch or a history load waited, and the host
         // may now serve another session. A session absent from the registry is not compacting.
         compacting: () => liveSessionCompacting(id),
-        read: async () => sessionAnswersText(await resolveAnswersSession()),
-        withdrawals: () => answersWithdrawals?.(),
-        takes: (ids, messages) =>
-          answersTakes(answersSession, context.sessionManager, id, ids, messages, left),
+        read: async () => sessionAnswersText(id),
+        takes: (ids, messages) => answersTakes(id, context.sessionManager, ids, messages, left),
         legacySnapshot: async (text, reason) => {
-          await resolveAnswersSession();
           const url = await sessionDispatchUrl(CONFIG_FILE, process.env, { cwd: process.cwd() });
-          if (url === undefined || answersSession === "") return undefined;
+          if (url === undefined || id === "") return undefined;
           return recoverSessionAnswersSnapshot(text, {
-            session: answersSession,
+            session: id,
             url,
             env: process.env,
             reason,

@@ -39,9 +39,9 @@ const (
 	// credential that holds it and not ScopePerson and names one project creates in that project
 	// alone (api's refuseIssueCreateWithoutScope). A Dispatch sign-in holds it where its person
 	// approved it, and the personal token APIs mint or edit a token to hold it only where the
-	// request names it. Of the secrets broker's other tokens, it grants it to a project
-	// controller's own token alone (BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS), and Dispatch reads it
-	// from the broker's answer (brokerTokenActor).
+	// request names it. Of the secrets broker's other tokens, it grants it only to the token of the
+	// pod BROKER_EXCHANGE_ISSUE_CREATE_PODS names for its account, such as a project's controller
+	// pod, and Dispatch reads it from the broker's answer (brokerTokenActor).
 	ScopeIssueCreate = oauthwire.ScopeIssueCreate
 )
 
@@ -1230,9 +1230,13 @@ type SearchIssue struct {
 // wrote none. A caller showing a person what was done with their words reads it rather than
 // parsing them again. Mirrors contracts' SearchQueryReading.
 //
-// Broadened is false in every answer: search runs no second, broadened statement. The answer
-// still carries it because a client that requires it can still be running when the server deploys
-// (api's TestAClientBuiltBeforeTheRecordReadsTheAnswer holds it).
+// Broadened is whether the answer came from the query's words read with no condition: a search of
+// the present whose query writes an operator (a phrase, an OR, an exclusion), and whose conditions
+// no item the search keeps meets, drops those conditions and reads the query's words as plain
+// words, ranked as a query of those words ranks them, where any item holds one (api.readBM25). Its
+// keyword hits each hold one of the words, and its meaning hits are held to no word. It is false
+// for every other answer: one whose words no item holds either, one whose second read ran out of
+// its bound, and a search at a past time's, which runs no such read.
 type SearchQueryReading struct {
 	Operators []string `json:"operators"`
 	Broadened bool     `json:"broadened"`

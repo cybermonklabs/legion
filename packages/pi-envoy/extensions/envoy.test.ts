@@ -25087,8 +25087,7 @@ describe("envoy OMP extension", () => {
       expect(await request([prompt, ...round1])).toEqual([skill, prompt, placed, ...round1]);
       expect(answersSent(fixture.entries)).toEqual(recorded);
 
-      // The person edits the answer, and the host moves to another session while the read waits:
-      // the request carries the new list after its last message, and the session gains no record.
+      // The host move must not record the update in the other session.
       text = "Go the third way.";
       moveTo = "ses_answers_moved";
       const edited = renderSessionAnswers([{ ...item, text }], { now: Date.now() }).text;
@@ -25102,7 +25101,7 @@ describe("envoy OMP extension", () => {
           role: "user",
           content: [
             { type: "text", text: edited },
-            { type: "text", text: REPLACES },
+            { type: "text", text: expect.stringContaining("other earlier items remain current") },
           ],
           timestamp: 0,
         },
@@ -25117,7 +25116,7 @@ describe("envoy OMP extension", () => {
     }
   });
 
-  test("a task subagent's context handler reads its parent's list", async () => {
+  test("a task subagent with a parent transcript neither reads nor carries the parent's list", async () => {
     const fixture = transcriptFixture();
     try {
       const { reads } = answeringDispatch("Go the parent's way.");
@@ -25136,134 +25135,14 @@ describe("envoy OMP extension", () => {
         await child.handlers.get("context")?.({ messages: [prompt] }, child.context)
       );
 
-      expect(reads).toEqual(["/api/v1/agents/ses_answers_parent/answers"]);
-      expect(messages.slice(1, -1)).toEqual([prompt]);
-      expect(JSON.stringify(messages.at(-1))).toContain("Go the parent's way.");
+      expect(reads).toEqual([]);
+      expect(messages.slice(1)).toEqual([prompt]);
     } finally {
       fixture.remove();
     }
   });
 
-  test("a parent switching during a newly resolved inherited read keeps its captured Stop state", async () => {
-    const fixture = transcriptFixture();
-    const reading = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
-    const warnings: string[] = [];
-    const stopSink = logger.registerLogSink((entry) => {
-      if (entry.level === "warn" && entry.message.includes("people's answers")) {
-        warnings.push(entry.message);
-      }
-    });
-    try {
-      const { item } = answeringDispatch("Keep the parent's answer after its session switches.");
-      const queued: SessionAnswer = {
-        ...item,
-        kind: "message",
-        relation: "sent_you_a_message",
-        id: "parent-switched-withdrawal",
-        text: "Do not restore this parent's stopped Send.",
-        ask: undefined,
-      };
-      const parentID = "ses_answers_parent_switch";
-      const answering = rowFetch();
-      let networkReads = 0;
-      globalThis.fetch = standInFetch(async (input, init) => {
-        if (new URL(input.toString()).pathname !== `/api/v1/agents/${parentID}/answers`) {
-          return answering(input, init);
-        }
-        networkReads++;
-        reading.resolve();
-        await release.promise;
-        return Response.json({ session_id: parentID, total: 2, items: [queued, item] });
-      });
-      const host = await subagentProcess(
-        "session-answers-parent-switch",
-        parentID,
-        fixture.transcript
-      );
-      host.parent.pi.appendEntry(STOP_WITHDRAWN_ENTRY, {
-        turnId: "before-parent-switch",
-        messageIds: [queued.id],
-        at: Date.now(),
-      });
-      let live = parentID;
-      let parentReads = 0;
-      const manager = {
-        getSessionId: () => live,
-        getBranch: () => {
-          parentReads++;
-          if (live !== parentID) throw new Error("The switched manager holds another branch");
-          return host.parent.entries;
-        },
-      };
-      testAgentRoster().push({
-        id: "answers-switching-parent",
-        kind: "main",
-        session: { sessionManager: manager },
-        sessionFile: host.parentFile,
-      });
-      const childFile = fixture.transcript(`2026-09-23T00-00-00-000Z_${parentID}/Scout.jsonl`);
-      const child = await host.boot("ses_answers_child_switch", childFile);
-      let published = false;
-      const context = {
-        ...child.context,
-        sessionManager: {
-          ...child.context.sessionManager,
-          getBranch: () => child.entries,
-          // The transcript becomes available between the initial lookup and replyAddress.
-          // Its parent's reader is therefore created inside read(), not the first branch pass.
-          getSessionFile: () => {
-            if (published) return childFile;
-            published = true;
-            return undefined;
-          },
-        },
-      };
-      const prompt = { role: "user", content: [{ type: "text", text: "Look." }], timestamp: 1 };
-      const pending = child.handlers.get("context")?.({ messages: [prompt] }, context);
-      await settled("the newly resolved parent's inherited answers read", reading.promise);
-      live = "ses_answers_parent_after_switch";
-      release.resolve();
-      const messages = contextMessages(await pending);
-      const list = renderSessionAnswers([item], { now: Date.now() }).text;
-      expect(JSON.stringify(messages[0])).toContain("<dispatch-first-skill>");
-      expect(messages.slice(1, -1)).toEqual([prompt]);
-      expect(messages.at(-1)).toEqual({
-        role: "user",
-        content: [
-          { type: "text", text: list },
-          { type: "text", text: REPLACES },
-        ],
-        timestamp: 0,
-      });
-      expect(JSON.stringify(messages)).not.toContain(queued.text);
-      expect([parentReads, networkReads]).toEqual([1, 1]);
-      expect(structuredClone(answersSent(child.entries))).toEqual([
-        {
-          type: "custom",
-          customType: ANSWERS_SENT,
-          data: {
-            after: "user@1",
-            blocks: [list, REPLACES],
-            words: [expect.any(String)],
-            snapshot: {
-              items: [item],
-              options: { now: expect.any(Number), total: 1, asOf: undefined },
-              shown: [{ kind: "answer", id: "ask_1" }],
-            },
-            taken_rule: true,
-          },
-        },
-      ]);
-      expect(warnings).toEqual([]);
-    } finally {
-      release.resolve();
-      stopSink();
-      fixture.remove();
-    }
-  });
-
-  test("a nonlocal parent's unavailable Stop reader keeps skill and card annotations and fails answers closed once", async () => {
+  test("a task subagent keeps skill and card annotations, takes off an older handler's list at its own record's anchor, and reads no answers", async () => {
     const fixture = transcriptFixture();
     const warnings: string[] = [];
     const stopSink = logger.registerLogSink((entry) => {
@@ -25272,7 +25151,7 @@ describe("envoy OMP extension", () => {
       }
     });
     try {
-      const { item, reads } = answeringDispatch("An unchecked inherited list must not be shown.");
+      const { item, reads } = answeringDispatch("No subagent carries this answer.");
       const parentID = "ses_answers_nonlocal_parent";
       const host = await subagentProcess(
         "session-answers-nonlocal-parent",
@@ -25321,12 +25200,6 @@ describe("envoy OMP extension", () => {
         at: Date.parse(delivered),
       });
       const prompt = { role: "user", content: [{ type: "text", text: "Look." }], timestamp: 1 };
-      const reason = "The live answers parent exposes no Stop-state reader";
-      const failure = {
-        role: "user",
-        content: [{ type: "text", text: sessionAnswersFailureLine(reason) }],
-        timestamp: 0,
-      };
       const request = async (messages: readonly unknown[]) =>
         contextMessages(await child.handlers.get("context")?.({ messages }, context));
       const first = await request([card, prompt, old]);
@@ -25337,40 +25210,26 @@ describe("envoy OMP extension", () => {
         content: expect.stringContaining(`\n  delivered: "${delivered}"\n`),
       });
       expect(JSON.stringify(annotated)).toContain("Keep this card.");
-      expect(first).toEqual([skill, annotated, prompt, failure]);
+      expect(first).toEqual([skill, annotated, prompt]);
       expect(JSON.stringify(first)).not.toContain(item.text);
       const round = toolRound(1);
-      expect(await request([card, prompt, ...round])).toEqual([
+      expect(await request([card, prompt, old, ...round])).toEqual([
         skill,
         annotated,
         prompt,
-        failure,
         ...round,
       ]);
-      expect(structuredClone(answersSent(child.entries).slice(1))).toEqual([
-        {
-          type: "custom",
-          customType: ANSWERS_SENT,
-          data: { after: "user@1", blocks: [sessionAnswersFailureLine(reason)], taken_rule: true },
-        },
-      ]);
-      expect(answersSent(child.entries)).toHaveLength(2);
-      expect(warnings).toEqual([
-        `envoy: people's answers could not be read (${reason}); the request tells the model after its last message`,
-      ]);
-      expect(reads).toEqual([
-        `/api/v1/agents/${parentID}/answers`,
-        `/api/v1/agents/${parentID}/answers`,
-      ]);
+      expect(answersSent(child.entries)).toHaveLength(1);
+      expect(warnings).toEqual([]);
+      expect(reads).toEqual([]);
     } finally {
       stopSink();
       fixture.remove();
     }
   });
 
-  test("a subagent filters its parent's withdrawn ids, including a Stop while its inherited answers read waits", async () => {
+  test("a task subagent with a parent on the host roster neither reads nor carries the parent's list after Stop", async () => {
     const fixture = transcriptFixture();
-    const release = Promise.withResolvers<void>();
     try {
       const { item } = answeringDispatch("Keep the parent's unrelated answer.");
       const queued: SessionAnswer = {
@@ -25381,16 +25240,14 @@ describe("envoy OMP extension", () => {
         text: "Never deliver this parent's queued Send.",
         ask: undefined,
       };
-      const reading = Promise.withResolvers<void>();
+      const reads: string[] = [];
       const answering = rowFetch();
       globalThis.fetch = standInFetch(async (input, init) => {
-        if (
-          new URL(input.toString()).pathname !== "/api/v1/agents/ses_answers_parent_stop/answers"
-        ) {
+        const url = new URL(input.toString());
+        if (url.host !== "dispatch.test" || !url.pathname.endsWith("/answers")) {
           return answering(input, init);
         }
-        reading.resolve();
-        await release.promise;
+        reads.push(url.pathname);
         return Response.json({
           session_id: "ses_answers_parent_stop",
           total: 2,
@@ -25417,141 +25274,103 @@ describe("envoy OMP extension", () => {
         fixture.transcript("2026-09-23T00-00-00-000Z_ses_answers_parent_stop/Scout.jsonl")
       );
       const prompt = { role: "user", content: [{ type: "text", text: "Look." }], timestamp: 1 };
-      const pending = child.handlers.get("context")?.({ messages: [prompt] }, child.context);
-      await settled("the child's inherited answers read", reading.promise);
       host.parent.entries.push({
         type: "custom",
         customType: STOP_WITHDRAWN_ENTRY,
         data: { turnId: "parent-stop", messageIds: [queued.id], at: Date.now() },
       });
-      release.resolve();
-      const messages = contextMessages(await pending);
-      expect(JSON.stringify(messages)).not.toContain(queued.text);
-      expect(JSON.stringify(messages)).toContain(item.text);
-      expect(JSON.stringify(messages)).not.toContain("envoy-stop-withdrawn");
+      const messages = contextMessages(
+        await child.handlers.get("context")?.({ messages: [prompt] }, child.context)
+      );
+      expect(reads).toEqual([]);
+      expect(messages.slice(1)).toEqual([prompt]);
     } finally {
-      release.resolve();
       fixture.remove();
     }
   });
 
-  test.each(["before", "after", "own"] as const)(
-    "a subagent lifts the %s history fence on the right manager and records its filtered list once",
-    async (fenceAt) => {
-      const fixture = transcriptFixture();
-      const release = Promise.withResolvers<void>();
-      try {
-        const { item } = answeringDispatch("Keep the parent's answer through the history load.");
-        const queued: SessionAnswer = {
-          ...item,
-          kind: "message",
-          relation: "sent_you_a_message",
-          id: `parent-fenced-message-${fenceAt}`,
-          text: "Never restore this parent's queued Send.",
-          ask: undefined,
-        };
-        const reading = Promise.withResolvers<void>();
-        const answering = rowFetch();
-        let networkReads = 0;
-        globalThis.fetch = standInFetch(async (input, init) => {
-          if (
-            new URL(input.toString()).pathname !== "/api/v1/agents/ses_answers_parent_fence/answers"
-          ) {
-            return answering(input, init);
-          }
-          networkReads++;
-          reading.resolve();
-          await release.promise;
-          return Response.json({
-            session_id: "ses_answers_parent_fence",
-            total: 2,
-            items: [queued, item],
-          });
-        });
-        const host = await subagentProcess(
-          `session-answers-parent-fence-${fenceAt}`,
-          "ses_answers_parent_fence",
-          fixture.transcript
-        );
-        let loaded = fenceAt !== "before";
-        let ownLoaded = true;
-        let parentLoads = 0;
-        let childLoads = 0;
-        let rawBranchReads = 0;
-        const manager = {
-          getSessionId: () => "ses_answers_parent_fence",
-          getBranch: () => {
-            rawBranchReads++;
-            throw new Error("A reducer-capable parent's Stop reader must not walk its branch");
-          },
-          isHistoryLoaded: () => loaded,
+  test("a task subagent lifts its own answers reducer's history fence once to take off an older handler's list, and reads nothing of its parent", async () => {
+    const fixture = transcriptFixture();
+    try {
+      const { item, reads } = answeringDispatch("No subagent carries this answer.");
+      const host = await subagentProcess(
+        "session-answers-subagent-fence",
+        "ses_answers_parent_fence",
+        fixture.transcript
+      );
+      let parentReads = 0;
+      const manager = {
+        getSessionId: () => "ses_answers_parent_fence",
+        getBranch: () => {
+          parentReads++;
+          throw new Error("A subagent must not read its parent's branch");
+        },
+        readReducer: () => {
+          parentReads++;
+          throw new Error("A subagent must not read its parent's reducers");
+        },
+      };
+      testAgentRoster().push({
+        id: "answers-fenced-parent",
+        kind: "main",
+        session: { sessionManager: manager },
+        sessionFile: host.parentFile,
+      });
+      const child = await host.boot(
+        "ses_answers_child_fence",
+        fixture.transcript("2026-09-23T00-00-00-000Z_ses_answers_parent_fence/Scout.jsonl")
+      );
+      const now = Date.now();
+      const list = renderSessionAnswers([item], { now });
+      if (list.text === undefined) throw new Error("The subagent fixture rendered no list");
+      child.pi.appendEntry(ANSWERS_SENT, {
+        after: "user@1",
+        blocks: [list.text, REPLACES],
+        snapshot: { items: [item], options: { now }, shown: list.shown },
+      });
+      let ownLoaded = false;
+      let childLoads = 0;
+      const context = {
+        ...child.context,
+        sessionManager: {
+          ...child.context.sessionManager,
+          isHistoryLoaded: () => ownLoaded,
           loadHistory: async () => {
-            parentLoads++;
-            loaded = true;
+            childLoads++;
+            ownLoaded = true;
           },
           readReducer<State, Answer, Query>(
             reducer: SessionReducer<State, Answer, Query>,
             query: Query
           ): Answer {
-            if (!loaded) throw new TestSessionHistoryNotLoadedError("read parent Stop state");
-            return fullAnswer(reducer, host.parent.entries, host.parent.entries, Date.now(), query);
+            if (!ownLoaded && reducer.id === "pi-envoy.answers") {
+              throw new TestSessionHistoryNotLoadedError("read child answers");
+            }
+            return fullAnswer(reducer, child.entries, child.entries, Date.now(), query);
           },
-        };
-        testAgentRoster().push({
-          id: "answers-fenced-parent",
-          kind: "main",
-          session: { sessionManager: manager },
-          sessionFile: host.parentFile,
-        });
-        const child = await host.boot(
-          "ses_answers_child_fence",
-          fixture.transcript("2026-09-23T00-00-00-000Z_ses_answers_parent_fence/Scout.jsonl")
-        );
-        const context = {
-          ...child.context,
-          sessionManager: {
-            ...child.context.sessionManager,
-            isHistoryLoaded: () => ownLoaded,
-            loadHistory: async () => {
-              childLoads++;
-              ownLoaded = true;
-            },
-            readReducer<State, Answer, Query>(
-              reducer: SessionReducer<State, Answer, Query>,
-              query: Query
-            ): Answer {
-              if (!ownLoaded) throw new TestSessionHistoryNotLoadedError("read child answers");
-              return fullAnswer(reducer, child.entries, child.entries, Date.now(), query);
-            },
-          },
-        };
-        const prompt = { role: "user", content: [{ type: "text", text: "Look." }], timestamp: 1 };
-        const pending = child.handlers.get("context")?.({ messages: [prompt] }, context);
-        await settled("the child's read after parent admission", reading.promise);
-        if (fenceAt === "after") loaded = false;
-        if (fenceAt === "own") ownLoaded = false;
-        host.parent.entries.push({
-          type: "custom",
-          customType: STOP_WITHDRAWN_ENTRY,
-          data: { turnId: "parent-fenced-stop", messageIds: [queued.id], at: Date.now() },
-        });
-        release.resolve();
-        const messages = contextMessages(await pending);
-        expect(JSON.stringify(messages)).not.toContain(queued.text);
-        expect(JSON.stringify(messages)).toContain(item.text);
-        expect(JSON.stringify(messages)).not.toContain(STOP_WITHDRAWN_ENTRY);
-        expect([parentLoads, childLoads, rawBranchReads, networkReads]).toEqual(
-          fenceAt === "own" ? [0, 1, 0, 1] : [1, 0, 0, 1]
-        );
-        const records = answersSent(child.entries);
-        expect(records).toHaveLength(1);
-        expect(JSON.stringify(records)).not.toContain(queued.text);
-      } finally {
-        release.resolve();
-        fixture.remove();
-      }
+        },
+      };
+      const prompt = { role: "user", content: [{ type: "text", text: "Look." }], timestamp: 1 };
+      const placed = {
+        role: "user",
+        content: [
+          { type: "text", text: list.text },
+          { type: "text", text: REPLACES },
+        ],
+        timestamp: 0,
+      };
+      const round = toolRound(1);
+      const messages = contextMessages(
+        await child.handlers.get("context")?.({ messages: [prompt, placed, ...round] }, context)
+      );
+      expect(JSON.stringify(messages[0])).toContain("<dispatch-first-skill>");
+      expect(messages.slice(1)).toEqual([prompt, ...round]);
+      expect([childLoads, parentReads, reads.length]).toEqual([1, 0, 0]);
+      expect(answersSent(child.entries)).toHaveLength(1);
+    } finally {
+      fixture.remove();
     }
-  );
+  });
 
   test("a subagent of a subagent names the process's top-level session", async () => {
     const fixture = transcriptFixture();
