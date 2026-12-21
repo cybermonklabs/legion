@@ -295,7 +295,9 @@ var reviewHandler = leanlink.NewTheorems("../../lean", "Cores.Workflow.ReviewHan
 	"Workflow.ReviewHandler.handler_base_case", "Workflow.ReviewHandler.handler_approval_on_main",
 	"Workflow.ReviewHandler.handler_approval_off_main", "Workflow.ReviewHandler.handler_inputs_on_main",
 	"Workflow.ReviewHandler.handler_inputs_off_main", "Workflow.ReviewHandler.handler_join_on_main",
-	"Workflow.ReviewHandler.handler_join_off_main", "Workflow.ReviewHandler.handler_join_core")
+	"Workflow.ReviewHandler.handler_join_off_main", "Workflow.ReviewHandler.handler_join_core",
+	"Workflow.ReviewHandler.handler_join_fail_on_main", "Workflow.ReviewHandler.handler_join_fail_off_main",
+	"Workflow.ReviewHandler.handler_pass_head_on_main", "Workflow.ReviewHandler.handler_pass_head_off_main")
 
 func TestLean_ReviewHandler_handler_leaves_unstood(t *testing.T) {
 	reviewHandler.Check(t, "Workflow.ReviewHandler.handler_leaves_unstood")
@@ -326,6 +328,18 @@ func TestLean_ReviewHandler_handler_join_off_main(t *testing.T) {
 }
 func TestLean_ReviewHandler_handler_join_core(t *testing.T) {
 	reviewHandler.Check(t, "Workflow.ReviewHandler.handler_join_core")
+}
+func TestLean_ReviewHandler_handler_join_fail_on_main(t *testing.T) {
+	reviewHandler.Check(t, "Workflow.ReviewHandler.handler_join_fail_on_main")
+}
+func TestLean_ReviewHandler_handler_join_fail_off_main(t *testing.T) {
+	reviewHandler.Check(t, "Workflow.ReviewHandler.handler_join_fail_off_main")
+}
+func TestLean_ReviewHandler_handler_pass_head_on_main(t *testing.T) {
+	reviewHandler.Check(t, "Workflow.ReviewHandler.handler_pass_head_on_main")
+}
+func TestLean_ReviewHandler_handler_pass_head_off_main(t *testing.T) {
+	reviewHandler.Check(t, "Workflow.ReviewHandler.handler_pass_head_off_main")
 }
 
 func TestLean_start_point_coverage(t *testing.T) { proofs.Check(t, "Workflow.start_point_coverage") }

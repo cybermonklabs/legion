@@ -834,6 +834,12 @@ def engineJoinedReviewer (s : State) (t : Task) (row : Row) (r : JoinReadings) :
       waiting := waiting
       onItsWay := r.codeOnItsWay }
 
+/-- `settleJoin`'s reading of the failed steps of a join (`join.go` at the phase-2 base 22b71388): whether the join goes
+on as after a pass. Each failed step is its place, the entry of its role's run and whether its report decides it (a
+tester's, or a reviewer's GitHub does not decide). Any failed step returns the join (`returnJoin`). -/
+def engineJoinGoesOn (s : State) (t : Task) (failed : List (Int64 × Int64 × Bool)) : Bool :=
+  failed.isEmpty
+
 namespace ReviewHandler
 
 open SettleAttest
@@ -1340,6 +1346,51 @@ theorem handler_join_off_main :
 
 /-- info: 'Workflow.ReviewHandler.handler_join_off_main' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms handler_join_off_main
+
+/-! ## A fail at a join of work on main, and the head a review of work on main passes at (INFRA-6532 t-g1-wom, phase 2)
+
+Go's `TestAJoinOfWorkOnMainReadsTheReviewersReportNotGitHubsRound` as a6b810db restates it (the merged arm moves on to
+accepting), and `work_on_main_passed_head_test.go` (51181cf8). -/
+
+/-- **The case of a fail at a join** (a6b810db; LEGION's ruling of 2026-12-21 11:46:41Z). A failed step whose report
+decides it and fails only work already on main returns nothing: the join goes on as after a pass. `m`'s own pull request
+merged: its reviewer's fail of `m` goes on. `a`, the one input `m`'s step attests, on main: a fail of `a` goes on. Before
+a6b810db every failed step returned the join. The control is `handler_join_fail_off_main`. -/
+theorem handler_join_fail_on_main :
+    engineJoinGoesOn joinOnMain { reviewer with pullState := PullRequestMerged } [(1, 1, true)] = true ∧
+    engineJoinGoesOn inputOnBase reviewerOffBase [(1, 1, true)] = true := by
+  decide +kernel
+
+/-- **The control.** A reviewer's fail GitHub decides returns the join; so does a fail of work not on main, and a fail
+of a step attesting two inputs that names neither. A join with no failed step goes on. -/
+theorem handler_join_fail_off_main :
+    engineJoinGoesOn joinOnMain { reviewer with pullState := PullRequestMerged } [(1, 1, false)] = false ∧
+    engineJoinGoesOn { joinOnMain with tasks := [inputA, reviewer] } reviewer [(1, 1, true)] = false ∧
+    engineJoinGoesOn inputsOnBase inputsReviewer [(1, 1, true)] = false ∧
+    engineJoinGoesOn joinOnMain { reviewer with pullState := PullRequestMerged } [] = true := by
+  decide +kernel
+
+/-- `approvalOnBase` after a completion of `m`'s reviewer at `m2`, the approval standing at `m1`, its pull request's
+head. -/
+def reportedAtOther : State := { approvalOnBase with rows := [{ reportedRow with commit := "m2" }] }
+
+/-- **The case of the head a review passes at** (51181cf8, Go `transitionReporting`'s pass of `TriggerReviewApproved`).
+`m`'s own work on main and its reviewer completed at `m2`: GitHub does not decide `m`'s step, so the approval of `m1`
+passes it at the head the report decides at, `m2` (`engineReportedReviewHead`, the core's `passedReviewHead`), not at
+the approval's head. Before 51181cf8 it passed at `m1`. The control is `handler_pass_head_off_main`. -/
+theorem handler_pass_head_on_main :
+    ((reviewHandler reportedAtOther 200 approves).1.tasks.getD 1 default).joinedHead = "m2" ∧
+    ((reviewHandler reportedAtOther 200 approves).1.tasks.getD 1 default).passedHead = "m2" := by
+  decide +kernel
+
+/-- **The control.** `m`'s work not on main: GitHub decides its step, and the approval passes it at the approval's
+head, `m1`, whatever head the report named. -/
+theorem handler_pass_head_off_main :
+    ((reviewHandler { reportedAtOther with tasks := [inputA, reviewerOffBase] } 200 approves).1.tasks.getD 1
+      default).joinedHead = "m1" ∧
+    ((reviewHandler { reportedAtOther with tasks := [inputA, reviewerOffBase] } 200 approves).1.tasks.getD 1
+      default).passedHead = "m1" := by
+  decide +kernel
 
 /-- **The join reads a step GitHub does not decide as the core reads a review step's report.** Wherever GitHub does not
 decide the reviewer's step (`engineGithubDecides` false), `settleJoin`'s reading of it holds the join until the
