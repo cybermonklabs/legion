@@ -685,47 +685,122 @@ func isKeyStatementName(name string) bool {
 	return strings.HasSuffix(name, "_continued") && name != "route_status_continued"
 }
 
-// keyStatementTerms are the terms of the priority= and advances= filters a key statement may hold,
-// each with whether the key statement name names holds it (dispatch://INFRA-7641/spec, "The first
-// page's statements"): over the plain list the priority filter's priority_inherited, the advances
-// filter's advances_relations and, by own=, advancing or advances_originating; over a set with
-// ancestor= or key=, filter_priority and filter_advances, each with filter_chain, and none of the
-// plain list's; and in the stored form the stored texts' terms (issueChainFilterTermsV2Stored),
-// the list's own read of the stored membership: priority_keys, or priority_drop in its drops text
-// (prioritySideDrops), beside the advances filter's three, and no priority_inherited, since it
-// walks no chain for a reader who sees every project.
-func keyStatementTerms(name string) map[string]bool {
-	priority, advances, own := strings.Contains(name, "_priority"), strings.Contains(name, "_advances"), strings.Contains(name, "_own")
-	plain := strings.HasPrefix(name, "plain")
-	if strings.Contains(name, "_stored_") {
-		drops := strings.Contains(name, "_stored_drops_")
-		return map[string]bool{
-			"priority_keys": !drops, "priority_drop": drops, "priority_inherited": false, "advances_relations": false,
-			"advancing": true, "advances_originating": true, "filter_chain": false, "filter_priority": false, "filter_advances": false,
+// readKeyStatementPlan reads, on database, what the plan of the key statement text reads: the
+// relations it scans and the terms it plans apart, by name, each a walk (a recursive union) or a
+// term the statement reads more than once. The plan is the generic plan, EXPLAIN (GENERIC_PLAN)
+// sent as a simple query so that no value is bound, so no arm of a filter the text holds is folded
+// away for a request's values and every read the text can make is in it.
+func readKeyStatementPlan(t testing.TB, database *store.Store, text string) map[string]bool {
+	t.Helper()
+	connection, err := database.Pool.Acquire(t.Context())
+	if err != nil {
+		t.Fatalf("take a connection to explain a key statement: %v", err)
+	}
+	defer connection.Release()
+	results, err := connection.Conn().PgConn().Exec(t.Context(), "explain (generic_plan, format json) "+text).ReadAll()
+	if err != nil || len(results) != 1 || len(results[0].Rows) != 1 || len(results[0].Rows[0]) != 1 {
+		t.Fatalf("explain the generic plan of the key statement: %d results, %v: %s", len(results), err, abbreviatedStatement(text))
+	}
+	reads := map[string]bool{}
+	for _, node := range explaintest.Nodes(t, explaintest.OnePlan(t, results[0].Rows[0][0])) {
+		if node.Relation != "" {
+			reads[node.Relation] = true
+		}
+		if term, ok := strings.CutPrefix(node.SubplanName, "CTE "); ok {
+			reads[term] = true
 		}
 	}
-	return map[string]bool{
-		"priority_keys":        false,
-		"priority_drop":        false,
-		"priority_inherited":   plain && priority,
-		"advances_relations":   plain && advances,
-		"advancing":            plain && advances && !own,
-		"advances_originating": plain && own,
-		"filter_chain":         !plain && (priority || advances),
-		"filter_priority":      !plain && priority,
-		"filter_advances":      !plain && advances,
+	return reads
+}
+
+// keyStatementFilterReads are the reads of the priority= and advances= filters that a key
+// statement's plan holds where its form needs them (requireKeyStatementReads): the relations the
+// stored form and the walking form's advances= scan, and the walking form's walks and the term of
+// the priorities its filter chain resolves.
+var keyStatementFilterReads = []string{
+	"issue_resolved", "priority_members", "priority_tuples",
+	"advances_above", "advances_spread", "filter_chain", "filter_priority", "priority_descent",
+}
+
+// filterReadsOf are the members of keyStatementFilterReads that reads (readKeyStatementPlan) holds.
+func filterReadsOf(reads map[string]bool) []string {
+	var held []string
+	for _, read := range keyStatementFilterReads {
+		if reads[read] {
+			held = append(held, read)
+		}
+	}
+	return held
+}
+
+// requireKeyStatementReads holds reads, what the plan of the key statement name names reads
+// (readKeyStatementPlan), to reading each filter of priority= and advances= its form needs from the
+// source the list read without continuation=true reads for the same request, and nothing of a
+// filter its form leaves out (dispatch://INFRA-7641/spec, "The first page's statements"). Over the
+// plain list the walking form's priority= walks down from the issues of the levels named
+// (priority_descent), and its advances= reads the relations the issues state (priority_tuples) and
+// walks down from the stating issues (advances_spread), or under own=true up from them
+// (advances_above). Over a set with ancestor= or key= either filter climbs the filter chain
+// (filter_chain), priority= reads the priority each chain resolves (filter_priority), and
+// advances= reads the relations stated. The stored form, the list's own read of the stored
+// membership, reads issue_resolved and priority_members, both filters' terms each gated by its
+// parameters, and none of the walking form's walks and relations. Which side of the stored rows
+// its priority= hashes is requireStoredPrioritySide's.
+func requireKeyStatementReads(t testing.TB, name string, reads map[string]bool) {
+	t.Helper()
+	priority, advances, own := strings.Contains(name, "_priority"), strings.Contains(name, "_advances"), strings.Contains(name, "_own")
+	plain, stored := strings.HasPrefix(name, "plain"), strings.Contains(name, "_stored_")
+	needs := map[string]bool{
+		"issue_resolved":   stored,
+		"priority_members": stored,
+		"priority_tuples":  !stored && advances,
+		"advances_above":   !stored && plain && own,
+		"advances_spread":  !stored && plain && advances && !own,
+		"filter_chain":     !plain && (priority || advances),
+		"filter_priority":  !plain && priority,
+		"priority_descent": !stored && plain && priority,
+	}
+	var want []string
+	for _, read := range keyStatementFilterReads {
+		if needs[read] {
+			want = append(want, read)
+		}
+	}
+	if held := filterReadsOf(reads); !slices.Equal(held, want) {
+		t.Errorf("the key statement %s plans the filters' reads %v, want %v (its plan reads %v)", name, held, want, slices.Sorted(maps.Keys(reads)))
 	}
 }
 
-// requireKeyStatementTerms fails unless text, the key statement name names, holds each term
-// keyStatementTerms says it holds, and none it says it leaves out, each read as a whole word.
-func requireKeyStatementTerms(t testing.TB, name, text string) {
+// requireStoredPrioritySide holds the stored key statement name names, run as its first page sent
+// it (statement) for a reader who sees every project, to hashing the side of the stored rows its
+// read of priority=level tests (prioritySideDrops): every row of issue_resolved whose priority is
+// level (priority_keys), or under drops every other row (priority_drop). Those are the rows of
+// issue_resolved its plan, run and measured, answers: for such a reader the arm of the side that
+// cuts no chain reads them, and the arms and walks of a reader whom a project's issues cut never
+// run. The run binds a fresh continuation id in place of the first page's, whose row stands, and
+// is rolled back.
+func requireStoredPrioritySide(t testing.TB, database *store.Store, name string, statement speedStatement, level int16, drops bool) {
 	t.Helper()
-	for _, term := range slices.Sorted(maps.Keys(keyStatementTerms(name))) {
-		held := keyStatementTerms(name)[term]
-		if got := regexp.MustCompile(`\b` + term + `\b`).MatchString(text); got != held {
-			t.Errorf("the key statement %s names the term %s: %v, want %v", name, term, got, held)
+	arguments := slices.Clone(statement.arguments)
+	arguments[len(arguments)-len(issueContinuationRow{}.arguments())] = uuid.NewString()
+	plan := explaintest.AnalyzedPlanUnder(t, t.Context(), database.Pool, statement.sql, nil, arguments...)
+	read := 0.0
+	for _, scan := range explaintest.Scans(t, plan) {
+		if scan.Relation == "issue_resolved" {
+			read += scan.Loops * scan.Rows
 		}
+	}
+	var asked, every int
+	if err := database.Pool.QueryRow(t.Context(), `select count(*) filter (where priority = $1), count(*) from issue_resolved`, level).Scan(&asked, &every); err != nil {
+		t.Fatalf("count the stored rows of priority %d: %v", level, err)
+	}
+	want, side := asked, "priority_keys, its rows of priority"
+	if drops {
+		want, side = every-asked, "priority_drop, its rows of a priority other than"
+	}
+	if read != float64(want) {
+		t.Errorf("the key statement %s answers %.0f rows of issue_resolved, want the %d of %s %d (of %d rows)\n%s",
+			name, read, want, side, level, every, explaintest.Outline(t, plan))
 	}
 }
 
@@ -736,16 +811,16 @@ func requireKeyStatementTerms(t testing.TB, name, text string) {
 const transactionSettingsText = `select set_config('synchronous_commit', 'off', true), set_config('plan_cache_mode', 'force_custom_plan', true)`
 
 // aroundKeyStatement is the key statement named name between the settings a first page sends it
-// under (keyStatementSettings): the plan pins around the index form, the planner's settings around
-// any other key statement of the plain list, and none under ancestor= or key=.
+// under (settingsAroundKeyStatement): the plan pins around the index form, the planner's settings
+// around any other key statement of the plain list, and none under ancestor= or key=.
 func aroundKeyStatement(texts map[string]string, name string) []string {
 	switch {
 	case !strings.HasPrefix(name, "plain"):
 		return []string{texts[name]}
 	case strings.Contains(name, "_index_"):
-		return []string{issueKeyStatementPinsStatement, texts[name], issueKeyStatementPinsRestoreStatement}
+		return []string{issueKeyStatementPins.set, texts[name], issueKeyStatementPins.restore}
 	default:
-		return []string{issueKeyStatementPlannerStatement, texts[name], issueKeyStatementPlannerRestoreStatement}
+		return []string{issueKeyStatementPlanner.set, texts[name], issueKeyStatementPlanner.restore}
 	}
 }
 
@@ -812,10 +887,13 @@ func requireOneRead(t testing.TB, label string, statements []speedStatement, wan
 // (requireOneRead): between its BEGIN and its COMMIT it sends the key statement of its form, under
 // route_status the statement that keeps the kept keys, and the read by key, and no other, so no
 // statement is the page statement of the list without continuation=true, and under route_status it
-// reads the roster once, before its BEGIN. The key statement holds the terms its form names and no
-// other (requireKeyStatementTerms), and no statement reads a summary of a key past the page: no
-// statement but the read by key names a summary term, and the read by key's own rows read through
-// issues_pkey (issueScanReport's page_item scans) are at most the page's length.
+// reads the roster once, before its BEGIN. The key statement's plan reads each filter its form
+// needs from the source the list without continuation=true reads, and nothing of a filter its form
+// leaves out (requireKeyStatementReads); a stored row's key statement that reads priority= hashes
+// the side of the stored rows its row's side names (requireStoredPrioritySide). No statement reads a
+// summary of a key past the page: no statement but the read by key names a summary term, and the
+// read by key's own rows read through issues_pkey (issueScanReport's page_item scans) are at most
+// the page's length.
 //
 // Base verdict: fails at the base commit (continuation=true keeps nothing: no Link rel="next", no
 // row, and the builder writes no key statement).
@@ -1232,7 +1310,14 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 			}
 			inTransaction = append(inTransaction, byKeyText)
 			requireOneRead(t, "continuation=true", answer.statements, inTransaction, r.routeStatus)
-			requireKeyStatementTerms(t, r.name, texts[r.name])
+			requireKeyStatementReads(t, r.name, readKeyStatementPlan(t, database, texts[r.name]))
+			if r.stored && r.query.Has("priority") {
+				sent := slices.IndexFunc(answer.statements, func(s speedStatement) bool { return s.sent == texts[r.name] })
+				if sent < 0 {
+					t.Fatalf("the first page sent no key statement %s", r.name)
+				}
+				requireStoredPrioritySide(t, database, r.name, answer.statements[sent], corpus.level, r.drops)
+			}
 
 			// The read by key is the one statement of the page that reads summaries: the key statement
 			// and the statement that keeps the kept keys name no summary term, and the read by key's own
@@ -1385,12 +1470,13 @@ func keyStatementTexts(texts map[string]string) map[string]bool {
 // over an empty list, over a key= set that matches nothing and with own=true alone, and holds each
 // to the same items and total as without continuation, no rel="next" and no row in either table,
 // having read the list once (requireOneRead): the key statement, or under route_status its routes
-// form, and the read by key where it answered keys. Its lean-terms row holds each of the builder's
-// key statements without the priority or the advances terms to naming none of them, and requires
-// that a request with no priority=, advances= or own= filter runs one that names neither. Its
-// negative control lets a scratch hook (continuationTrace) run the key statement on the connection
-// of a request without continuation, an ancestor= page's read of its candidates' routes, and
-// requires requireNothingKept to fail, naming the statement.
+// form, and the read by key where it answered keys. Its lean-terms row holds the plan of each of the
+// builder's key statements to reading each filter its form needs and nothing of the others
+// (requireKeyStatementReads), and requires that a request with no priority=, advances= or own=
+// filter runs one whose plan reads neither filter. Its negative control lets a scratch hook
+// (continuationTrace) run the key statement on the connection of a request without continuation,
+// an ancestor= page's read of its candidates' routes, and requires requireNothingKept to fail,
+// naming the statement.
 //
 // Base verdict: fails at the base commit (the builder writes no ancestor_continued text, the key
 // statement the negative control runs, and a first page with continuation=true opens no
@@ -1478,29 +1564,14 @@ func TestAFirstPageThatNeedsNoContinuationKeepsNothingAndSendsNoMoreStatements(t
 		}
 	}
 
-	t.Run("the key statements without a filter's terms name none of them", func(t *testing.T) {
+	t.Run("the key statements without a filter's terms plan none of its reads", func(t *testing.T) {
 		lean := 0
 		for _, name := range slices.Sorted(maps.Keys(texts)) {
 			if !isKeyStatementName(name) {
 				continue
 			}
-			requireKeyStatementTerms(t, name, texts[name])
-			if strings.Contains(name, "_stored_") {
-				// The stored form is the list's own read of the stored membership, whose text holds
-				// both filters' terms, each gated by its parameters (keyStatementTerms).
-				continue
-			}
-			for _, term := range []string{"priority_candidates", "priority_inherited", "filter_priority"} {
-				if !strings.Contains(name, "_priority") && regexp.MustCompile(`\b`+term+`\b`).MatchString(texts[name]) {
-					t.Errorf("the key statement %s holds no priority filter's terms, yet names %s", name, term)
-				}
-			}
-			for _, term := range []string{"advances_relations", "advances_stated", "advancing", "advances_originating", "filter_advances"} {
-				if !strings.Contains(name, "_advances") && regexp.MustCompile(`\b`+term+`\b`).MatchString(texts[name]) {
-					t.Errorf("the key statement %s holds no advances filter's terms, yet names %s", name, term)
-				}
-			}
-			if !strings.Contains(name, "_priority") && !strings.Contains(name, "_advances") {
+			requireKeyStatementReads(t, name, readKeyStatementPlan(t, database, texts[name]))
+			if !strings.Contains(name, "_priority") && !strings.Contains(name, "_advances") && !strings.Contains(name, "_stored_") {
 				lean++
 			}
 		}
@@ -1519,8 +1590,11 @@ func TestAFirstPageThatNeedsNoContinuationKeepsNothingAndSendsNoMoreStatements(t
 				}
 			}
 		}
-		if ran == "" || strings.Contains(ran, "_priority") || strings.Contains(ran, "_advances") {
-			t.Errorf("a first page with no priority=, advances= or own= filter ran the key statement %q, want one without their terms", ran)
+		if ran == "" {
+			t.Fatalf("a first page with continuation=true ran no key statement")
+		}
+		if held := filterReadsOf(readKeyStatementPlan(t, database, texts[ran])); len(held) > 0 {
+			t.Errorf("a first page with no priority=, advances= or own= filter ran the key statement %s, whose plan reads %v, want none of their reads", ran, held)
 		}
 		if _, err := database.Pool.Exec(ctx, `delete from issue_continuations`); err != nil {
 			t.Fatalf("delete the row's continuation: %v", err)
@@ -3495,7 +3569,7 @@ func TestAContinuedFirstPageKeepsItsTransactionSettingsInsideItsTransaction(t *t
 }
 
 // planSettings are the settings a continued first page sets for its key statement alone
-// (keyStatementSettings): the three planner settings the plan pins turn off, work_mem and
+// (settingsAroundKeyStatement): the three planner settings the plan pins turn off, work_mem and
 // random_page_cost.
 type planSettings struct {
 	seqScan        string
@@ -3530,13 +3604,14 @@ func readPlanSettings(t testing.TB, ctx context.Context, connection *pgx.Conn) p
 // requirePlanPins holds a continued first page to its key statement's settings
 // (dispatch://INFRA-7641/spec, "The first page's statements"): the statements it sent (sent, in
 // order) hold keyText in one batch after the transaction's settings (transactionSettingsText) and
-// set, and before restore, the statements keyStatementSettings answers for it, where "" is none and
-// no other statement of the request calls set_config; and every statement observed, which the trace
-// probed before it was sent, or before its batch, ran with baseline, the settings the connection
-// held before the transaction, so the read by key, the first statement after the batch, ran with
-// the values the restore put back. That set changes the settings it names and restore puts back
-// the earlier values is TestTheKeyStatementSettingsPutBackTheirEarlierValues's. It reports through
-// Errorf alone so a negative control can hold it to failing and naming the statement.
+// set, and before restore, the statements of settingsAroundKeyStatement's answer for it, where ""
+// is none and no other statement of the request calls set_config; and every statement observed,
+// which the trace probed before it was sent, or before its batch, ran with baseline, the settings
+// the connection held before the transaction, so the read by key, the first statement after the
+// batch, ran with the values the restore put back. That set changes the settings it names and
+// restore puts back the earlier values is TestTheKeyStatementSettingsPutBackTheirEarlierValues's.
+// It reports through Errorf alone so a negative control can hold it to failing and naming the
+// statement.
 func requirePlanPins(t testing.TB, label string, observed []observedPlanSettings, sent []speedStatement, keyText, set, restore string, baseline planSettings) {
 	t.Helper()
 	texts := make([]string, len(sent))
@@ -3629,8 +3704,8 @@ func TestAPlainContinuedFirstPagePinsItsKeyStatementAlone(t *testing.T) {
 	}
 
 	const window = "&updated_from=2000-01-01T00:00:00Z"
-	pins := [2]string{issueKeyStatementPinsStatement, issueKeyStatementPinsRestoreStatement}
-	planner := [2]string{issueKeyStatementPlannerStatement, issueKeyStatementPlannerRestoreStatement}
+	pins := [2]string{issueKeyStatementPins.set, issueKeyStatementPins.restore}
+	planner := [2]string{issueKeyStatementPlanner.set, issueKeyStatementPlanner.restore}
 	project := "/api/v2/projects/" + corpus.PublicProject + "/issues"
 	for _, row := range []struct {
 		name, target, keyName string
@@ -3710,13 +3785,13 @@ func requireSettingsPutBack(t testing.TB, ctx context.Context, connection *pgx.C
 	}
 }
 
-// TestTheKeyStatementSettingsPutBackTheirEarlierValues runs each pair of keyStatementSettings's
-// statements, the plan pins and the planner's settings, in a transaction on a connection whose
-// session holds values other than the defaults (enable_seqscan off, work_mem 5MB and
-// random_page_cost 2): after the set the key
-// statement's settings hold, and after the restore, which takes the earlier values from the
-// placeholder settings the set wrote, every setting holds the session's value again. Its negative
-// control restores with a statement that sets nothing and requires the check to fail.
+// TestTheKeyStatementSettingsPutBackTheirEarlierValues runs the set and the restore of each of the
+// key statement's settings (keyStatementSettings), the plan pins and the planner's settings, in a
+// transaction on a connection whose session holds values other than the defaults (enable_seqscan
+// off, work_mem 5MB and random_page_cost 2): after the set the key statement's settings hold, and
+// after the restore, which takes the earlier values from the placeholder settings the set wrote,
+// every setting holds the session's value again. Its negative control restores with a statement
+// that sets nothing and requires the check to fail.
 //
 // Base verdict: fails at the base commit (no key statement setting writes a placeholder to restore
 // from).
@@ -3738,11 +3813,11 @@ func TestTheKeyStatementSettingsPutBackTheirEarlierValues(t *testing.T) {
 	session := planSettings{seqScan: "off", bitmapScan: "on", sort: "on", workMem: "5MB", randomPageCost: "2"}
 	pinned := planSettings{seqScan: "off", bitmapScan: "off", sort: "off", workMem: "5MB", randomPageCost: "2"}
 	planner := planSettings{seqScan: "off", bitmapScan: "on", sort: "on", workMem: issueKeyStatementWorkMem, randomPageCost: issueKeyStatementRandomPageCost}
-	requireSettingsPutBack(t, ctx, connection.Conn(), "the plan pins", issueKeyStatementPinsStatement, issueKeyStatementPinsRestoreStatement, session, pinned)
-	requireSettingsPutBack(t, ctx, connection.Conn(), "the planner's settings", issueKeyStatementPlannerStatement, issueKeyStatementPlannerRestoreStatement, session, planner)
+	requireSettingsPutBack(t, ctx, connection.Conn(), "the plan pins", issueKeyStatementPins.set, issueKeyStatementPins.restore, session, pinned)
+	requireSettingsPutBack(t, ctx, connection.Conn(), "the planner's settings", issueKeyStatementPlanner.set, issueKeyStatementPlanner.restore, session, planner)
 
 	failures := &collectedFailures{TB: t}
-	requireSettingsPutBack(failures, ctx, connection.Conn(), "the control", issueKeyStatementPinsStatement, `select 1`, session, pinned)
+	requireSettingsPutBack(failures, ctx, connection.Conn(), "the control", issueKeyStatementPins.set, `select 1`, session, pinned)
 	if len(failures.failures) == 0 {
 		t.Errorf("requireSettingsPutBack passed a restore that sets nothing")
 	}

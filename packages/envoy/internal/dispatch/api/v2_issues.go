@@ -879,20 +879,9 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	namesPriority := len(priorities) > 0 || unsetPriority
 	index := !filters.Pinned && !open && parent == "" && len(labels) == 0 && !namesPriority && !namesAdvances &&
 		filters.UpdatedFrom == nil && filters.UpdatedTo == nil && filters.ClosedFrom == nil && filters.ClosedTo == nil
-	// A read of the plain list, unpinned and without route_status, reads priority= and advances=
-	// from priority_members and issue_resolved once the fill of each filter it names reads done
-	// (issueChainFilterTermsV2Stored), as GET /api/v1/issues reads the stored membership
-	// (listingSource), and tests priority= against the smaller side of the stored rows
-	// (prioritySideDrops): its page, and its first page's key statement with continuation=true,
-	// whose filter terms are the list's own (dispatch://INFRA-7641/spec, "The first page's
-	// statements").
 	plainPage := !filters.Pinned && routeStatus == ""
-	stored := plainPage && (namesAdvances || namesPriority) &&
-		(!namesAdvances || s.priorityMembersFilled(r.Context())) && (!namesPriority || s.issueResolvedFilled(r.Context()))
-	drops := stored && namesPriority && s.prioritySideDrops(r.Context(), priorities, unsetPriority)
 	read := v2IssueListRead{
-		filters: filterSet, order: order, terms: v2IssueFilterTermsOf(filterSet.hasFilter(), namesPriority, namesAdvances, filters.Own),
-		common: common,
+		filters: filterSet, order: order, common: common,
 		anchor: anchor, keys: keySet, projects: projects, statuses: statuses, viewer: viewerArg,
 		moved: filters.Moved, pinned: filters.Pinned, login: login,
 		routeStatus: routeStatus, page: filters.pageQuery, noProjectSeen: noProjectSeen,
@@ -902,16 +891,30 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		s.answerChangedAfterIssueListV2(w, r, read, *filters.ChangedAfter)
 		return
 	case filters.Continuation:
+		read.continued = v2IssueListTextKey{
+			filters: filterSet, order: order, pinned: filters.Pinned, routes: routeStatus != "", continued: true,
+			terms: v2IssueFilterTermsOf(filterSet.hasFilter(), namesPriority, namesAdvances, filters.Own),
+		}
 		if !filterSet.hasFilter() {
-			read.filters.ProjectScan = len(projects) == 1
-			read.index = index && routeStatus == ""
-			read.stored, read.drops = stored, drops
+			read.continued.filters.ProjectScan = len(projects) == 1
+			switch {
+			case index:
+				read.continued = v2IssueListTextKey{filters: read.continued.filters, order: order, continued: true, index: true}
+			case plainPage:
+				if stored, drops := s.plainListStored(r.Context(), priorities, unsetPriority, namesAdvances); stored {
+					read.continued = v2IssueListTextKey{filters: read.continued.filters, order: order, continued: true, stored: true, drops: drops}
+				}
+			}
 		}
 		s.answerContinuedIssueListV2(w, r, read, owner)
 		return
 	case filterSet.hasFilter():
 		s.answerFilteredIssueListV2(w, r, read)
 		return
+	}
+	var stored, drops bool
+	if plainPage {
+		stored, drops = s.plainListStored(r.Context(), priorities, unsetPriority, namesAdvances)
 	}
 	// A plain read that names no project, by a reader who sees one project alone, names that project
 	// (viewer.Sees): its equality reads issues_project_list_order, or issues_project_rank_order, as
@@ -959,6 +962,22 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		}
 	}
 	s.answerPlainIssueListV2(w, r, plain)
+}
+
+// plainListStored answers whether a read of the plain list, unpinned and without route_status,
+// whose priority= names priorities and, where unsetPriority, none, and that names advances= where
+// namesAdvances, reads priority= and advances= from priority_members and issue_resolved (stored):
+// it does once the fill of each filter it names reads done (issueChainFilterTermsV2Stored), as
+// GET /api/v1/issues reads the stored membership (listingSource). drops is whether it then tests
+// priority= against the smaller side of the stored rows, priority_drop (prioritySideDrops). Its
+// page reads so, and so does its first page's key statement with continuation=true, whose filter
+// terms are the list's own (dispatch://INFRA-7641/spec, "The first page's statements"). The fill
+// checks and prioritySideDrops read the database, so only a read of the plain list calls it.
+func (s *server) plainListStored(ctx context.Context, priorities []int16, unsetPriority, namesAdvances bool) (stored, drops bool) {
+	namesPriority := len(priorities) > 0 || unsetPriority
+	stored = (namesAdvances || namesPriority) &&
+		(!namesAdvances || s.priorityMembersFilled(ctx)) && (!namesPriority || s.issueResolvedFilled(ctx))
+	return stored, stored && namesPriority && s.prioritySideDrops(ctx, priorities, unsetPriority)
 }
 
 // createIssueV2 answers POST /api/v2/issues: the create POST /api/v1/issues makes

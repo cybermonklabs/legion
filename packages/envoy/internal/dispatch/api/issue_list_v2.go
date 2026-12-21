@@ -761,16 +761,12 @@ func issuePlainListingV2Query(k v2IssueListTextKey) string {
 
 // issuePlainIndexFiltersV2 is the where clause shared by the plain /api/v2 index texts
 // (issuePlainIndexListingV2Query) and the index form of a first page's key statement
-// (issuePlainIndexContinuedV2Query), over `issues i`: the project arm (issuePlainOneProjectFilterV2
-// over one project, issueListProjectFilterV2 across every project), the status filter ($2,
-// issueListStatusFilter) and the reader's access over $3 (access.ProjectClause). Every column it
-// reads — project_key and status — is held by issues_list_order and issues_project_list_order.
+// (issuePlainIndexContinuedV2Query), over `issues i`: the project arm (issuePlainProjectFilterV2),
+// the status filter ($2, issueListStatusFilter) and the reader's access over $3
+// (access.ProjectClause). Every column it reads — project_key and status — is held by
+// issues_list_order and issues_project_list_order.
 func issuePlainIndexFiltersV2(oneProject bool) string {
-	project := issueListProjectFilterV2
-	if oneProject {
-		project = issuePlainOneProjectFilterV2
-	}
-	return `where ` + project + `
+	return `where ` + issuePlainProjectFilterV2(oneProject) + `
 	  and ` + issueListStatusFilter + `
 	  and ` + access.ProjectClause("i.project_key", "$3")
 }
@@ -1241,19 +1237,14 @@ func issueFilteredRowFilter(routes bool) string {
 	return issueFilteredRowFilterOver(false, routes, issueListWindowsOnRow)
 }
 
-// issueFilteredRowFilterOver is issueFilteredRowFilter over one project (issuePlainOneProjectFilterV2
-// when oneProject is true, so the generic plan of a plain one-project key statement can read
-// issues_project_list_order) or across projects (issueListProjectFilterV2), with windows' arms.
+// issueFilteredRowFilterOver is issueFilteredRowFilter with a plain text's project arm
+// (issuePlainProjectFilterV2) and windows' arms.
 func issueFilteredRowFilterOver(oneProject, routes bool, windows issueListWindows) string {
-	project := issueListProjectFilterV2
-	if oneProject {
-		project = issuePlainOneProjectFilterV2
-	}
 	movedTypeGuard := ""
 	if routes {
 		movedTypeGuard = issueMovedTypeGuard
 	}
-	return project + `
+	return issuePlainProjectFilterV2(oneProject) + `
 		  and ` + issueListAccessFilterV2 + `
 		  and ` + issueListStatusFilter + `
 		  and ` + issueListParentFilterV2 + `
@@ -1921,14 +1912,14 @@ func (s *server) enrichIssueListV2(w http.ResponseWriter, r *http.Request, items
 // filters its texts are built for, the order it reads (a changed_after read's is always the status
 // order, its texts' own being last_event_id's), the parameters $1 to $19 every such text but an
 // index key statement binds first (common, issueFilteredListingV2Query's), and what the texts bind
-// after or in place of them (projects and statuses for the index key statement when index is
-// true); and terms, the form of key statement its filters need where it is a first page with
-// continuation=true (v2IssueFilterTermsOf).
+// after or in place of them (projects and statuses for the index key statement).
 type v2IssueListRead struct {
-	filters     v2IssueFilterSet
-	order       v2Order
-	terms       v2IssueFilterTerms
-	index       bool
+	filters v2IssueFilterSet
+	order   v2Order
+	// continued is the key of the key statement's text of a first page with continuation=true
+	// (answerIssueListV2): the index form, the stored form, or the form of the filter terms its
+	// filters need (v2IssueFilterTermsOf), or that form's routes form under route_status.
+	continued   v2IssueListTextKey
 	common      []any
 	anchor      string
 	keys        []string
@@ -1943,11 +1934,6 @@ type v2IssueListRead struct {
 	// noProjectSeen is a changed_after read whose project= names only projects its reader may
 	// not see (answerIssueListV2), which answers as a read of a project with no change.
 	noProjectSeen bool
-	// stored is a first page of the plain list with continuation=true whose key statement reads
-	// priority= and advances= from the stored membership, as the same list read without
-	// continuation=true does (issueStoredContinuedV2Query), and drops tests priority= against
-	// priority_drop where that list does (prioritySideDrops).
-	stored, drops bool
 }
 
 // text is the builder's text of read's filters, pinned or not, paged or routes, in its order.

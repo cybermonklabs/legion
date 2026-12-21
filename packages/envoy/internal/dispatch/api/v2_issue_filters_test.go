@@ -2345,8 +2345,8 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 	// the most issues resolve to (oracleResolvedPriority), each issue's priority as the credential
 	// reads it (oracleReadablePriority), advances=any of the relations the issues state as the
 	// credential reads them (oracleReadableAdvances), and own=true beside it, which a set with
-	// ancestor= or key= reads in its advances form. Each key statement's text holds the terms its
-	// form names and no other (requireKeyStatementTerms).
+	// ancestor= or key= reads in its advances form. Each key statement's plan reads each filter its
+	// form needs and nothing of the others (requireKeyStatementReads).
 	levels := map[int16]int{}
 	var keptLevel int16
 	for key := range issues {
@@ -2519,7 +2519,7 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 			sawExpectedSQL := false
 			wantSQL := builtTexts[row.name]
 			if row.continued && isKeyStatementName(row.name) {
-				requireKeyStatementTerms(t, row.name, wantSQL)
+				requireKeyStatementReads(t, row.name, readKeyStatementPlan(t, database, wantSQL))
 			}
 			rowCreds := creds
 			if row.ordered || row.refused {
@@ -4348,5 +4348,83 @@ func requireUnionsAnswerAsNoFilter(t *testing.T, rig *continuationRig, corpus is
 				}
 			})
 		}
+	}
+}
+
+// TestOnlyAReadOfThePlainListAsksWhichMembershipItReads holds the reads that decide whether a read
+// of the plain list takes priority= and advances= from the stored membership (plainListStored):
+// whether each fill reads done (priorityMembersFilled, issueResolvedFilled) and the planner's
+// statistics of issue_resolved's priorities (prioritySideDrops). On a held clock each reads once on
+// a server and then answers what it read, so each read below runs on a server of its own.
+// A read with changed_after=, ancestor= or key=, and a first page of such a set with
+// continuation=true, reads its own filter terms whatever the fills say, so none of them sends those
+// statements, over AccessTree with both fills done and priority= and advances= named; the same
+// filters over the plain list send them. The statements the checks send are those each check sends
+// when it runs alone on a server of its own over the same database.
+//
+// Control: answerIssueListV2 that asks plainListStored before it tells the reads apart sends the
+// checks' statements on each of those reads, and the test fails naming each.
+func TestOnlyAReadOfThePlainListAsksWhichMembershipItReads(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	listenerURL := newFakeListenerServer(t, &fakeRoster{})
+	database := storetest.Open(t)
+	corpus, err := issuelistseed.Seed(ctx, database.Pool, issuelistseed.AccessTree)
+	if err != nil {
+		t.Fatalf("seed AccessTree: %v", err)
+	}
+	recordV2ChainFills(t, database, true)
+
+	checked := newContinuationRig(t, database, listenerURL)
+	counted := context.WithValue(ctx, countedRead{}, true)
+	checks := map[string]bool{}
+	for _, check := range []struct {
+		name string
+		run  func() bool
+	}{
+		{"priorityMembersFilled", func() bool { return checked.served.priorityMembersFilled(counted) }},
+		{"issueResolvedFilled", func() bool { return checked.served.issueResolvedFilled(counted) }},
+		{"prioritySideDrops", func() bool { checked.served.prioritySideDrops(counted, []int16{2}, false); return true }},
+	} {
+		checked.trace.take()
+		if !check.run() {
+			t.Fatalf("%s answers false over fills recorded done", check.name)
+		}
+		statements, _ := checked.trace.take()
+		if len(statements) == 0 {
+			t.Fatalf("%s sent no statement on a server that had not run it", check.name)
+		}
+		for _, statement := range statements {
+			checks[statement.sent] = true
+		}
+	}
+
+	sentChecks := func(target string) []string {
+		t.Helper()
+		answer := newContinuationRig(t, database, listenerURL).get(t, corpus.Member, target)
+		if answer.resp.Code != http.StatusOK {
+			t.Fatalf("GET %s: status=%d body=%s", target, answer.resp.Code, answer.resp.Body.String())
+		}
+		var sent []string
+		for _, statement := range answer.statements {
+			if checks[statement.sent] {
+				sent = append(sent, abbreviatedStatement(statement.sent))
+			}
+		}
+		return sent
+	}
+	filters := "/api/v2/issues?priority=2&advances=" + corpus.Priorities[0].ID
+	for _, target := range []string{
+		filters + "&changed_after=0",
+		filters + "&ancestor=" + corpus.Root,
+		filters + "&key=" + corpus.Root,
+		filters + "&ancestor=" + corpus.Root + "&continuation=true",
+	} {
+		if sent := sentChecks(target); len(sent) > 0 {
+			t.Errorf("GET %s sent the stored membership's checks, want none of them:\n  %s", target, strings.Join(sent, "\n  "))
+		}
+	}
+	if sent := sentChecks(filters); len(sent) == 0 {
+		t.Errorf("GET %s sent none of the stored membership's checks, so the reads above could not have shown them", filters)
 	}
 }
