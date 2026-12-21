@@ -14,7 +14,7 @@ import {
   GOING_SELECTED_ISSUES_MAX,
   GOING_SELECTION_RUNE_MAX,
   type GoingPageContext,
-} from "@legion/contracts/going";
+} from "@legion/contracts";
 import { cutText } from "@legion/contracts/text-cut";
 
 import type { PageAddress } from "../../lib/page-address";

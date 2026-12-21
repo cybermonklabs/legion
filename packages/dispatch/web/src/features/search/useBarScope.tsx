@@ -1,4 +1,4 @@
-import type { GoingPageContext } from "@legion/contracts/going";
+import type { GoingPageContext } from "@legion/contracts";
 import { type KeyboardEvent, type ReactNode, useState } from "react";
 
 import { usePageAddress } from "../../lib/page-address";

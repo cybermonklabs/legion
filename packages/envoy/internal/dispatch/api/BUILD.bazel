@@ -117,6 +117,7 @@ go_library(
         "github_test_hooks.go",
         "going.go",
         "going_catalogue.go",
+        "going_context.go",
         "going_frozen_search.go",
         "going_grant.go",
         "going_items.go",
