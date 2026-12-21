@@ -316,6 +316,7 @@ go_test(
         "late_report_test.go",
         "late_synchronize_test.go",
         "left_pull_request_scope_test.go",
+        "left_reads_test.go",
         "left_tree_stops_test.go",
         "line_test.go",
         "linger_member_pod_test.go",
