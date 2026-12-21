@@ -37,14 +37,15 @@ var backlogVersionOne = tasksPlan{order: []string{"a", "z"}, needs: map[string][
 var backlogVersionTwo = tasksPlan{order: []string{"a", "b", "z"}, needs: map[string][]string{"z": {"a", "b"}},
 	steps: map[string]string{"a": "implementer reviewer", "b": "implementer:b", "z": "reviewer"}}
 
-// The primary case. A root runs task r, and its architect, the owner of the tree, gives a child
-// version 1 of its plan and releases it. The child's task a runs its implementer. A person moves the
-// child to Dispatch backlog. Its implementer's session ends and it gives its slot back, while the
-// root and its architect run on. The root's architect then gives the child version 2 through
-// register_plan: Legion takes it and starts nothing of it while the child is in backlog. The
-// person's todo resumes a's implementer once and starts b's first step once, with one start row of
-// entry 1, one launch and one delivery, and the return queues the plan node of version 2 once. A
-// later Dispatch event of the child starts nothing more.
+// The primary case. A root's gate opens and its task r starts. Its architect, the owner of the
+// tree, gives a child version 1 of its plan and releases it; the root then waits on its open child
+// (awaiting_children) while its architect stays live. The child's task a runs its implementer. A
+// person moves the child to Dispatch backlog. Its implementer's session ends and it gives its slot
+// back, while the root's architect runs on. The root's architect then gives the child version 2
+// through register_plan: Legion takes it and starts nothing of it while the child is in backlog. The
+// person's todo resumes a's implementer once and starts b's first step once, with one start row
+// that raises the role's next entry, one launch and one delivery, and the return queues the plan
+// node of version 2 once. A later Dispatch event of the child starts nothing more.
 //
 // Controls (agents-b-red-plan-revision-*.patch beside the report of this test): without the
 // backlog return in workflow's afterVersion, version 2 starts b while the child is in backlog, and
@@ -132,11 +133,11 @@ func testABacklogVersionStartsOnceAtTodo(t *testing.T, ofChild bool) {
 		t.Fatalf("the owner's replacement of %s's plan.md stored %+v, want version 2 of %s", key, given, artifact)
 	}
 	running := r.registeredRunningOf(key, artifact, 2)
+	r.standsInBacklog(key, artifact, backlogged, aStands, aStarts, ofChild, "when version 2 was taken")
 	if want := []runningAct{{Kind: "step", Place: 1, Role: string(claim.RoleImplementer)}}; !slices.Equal(running["a"], want) ||
 		len(running["b"]) != 0 || len(running["z"]) != 0 {
 		t.Fatalf("register_plan of version 2 of %s's plan names the running steps %+v, want a at %+v, and b and z waiting", key, running, want)
 	}
-	r.standsInBacklog(key, artifact, backlogged, aStands, aStarts, ofChild, "when version 2 was taken")
 	if !ofChild {
 		r.heldOutbox.release(key)
 		r.backlogStopped(key, implementer)
@@ -149,6 +150,8 @@ func testABacklogVersionStartsOnceAtTodo(t *testing.T, ofChild bool) {
 	// The return queues the plan node the version taken in backlog did not publish; the test holds it
 	// in the outbox to count it, and lets it go once counted.
 	r.heldOutbox.hold(key, record.OutboxKindPlanRecord)
+	// Entries count by role: b's first start raises the implementer's next entry after a's.
+	entered := r.roleEntryOf(key, claim.RoleImplementer)
 	returned := len(r.rt.Calls())
 	r.personWrites(key, map[string]any{"status": "todo"})
 	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "a's implementer "+string(implementer.token)+" to come back after "+key+" returned to todo", func() bool {
@@ -162,8 +165,8 @@ func testABacklogVersionStartsOnceAtTodo(t *testing.T, ofChild bool) {
 		})
 	b := r.takeStarts("b")["b"].agent
 	bStarts := r.taskStartsOf(key, "b")
-	if want := fmt.Sprintf("step 1 starts 1 run %s claim %s entry 1", record.RunOpen, b.token); len(bStarts) != 1 || bStarts[0] != want {
-		t.Fatalf("task b of %s has the starts %v after the todo, want one: %s", key, bStarts, want)
+	if want := fmt.Sprintf("step 1 starts 1 run %s claim %s entry %d", record.RunOpen, b.token, entered+1); len(bStarts) != 1 || bStarts[0] != want {
+		t.Fatalf("task b of %s has the starts %v after the todo, want one, raising the implementer's next entry after %d: %s", key, bStarts, entered, want)
 	}
 	if launches := launchesSince(r.rt, b.token, returned); len(launches) != 1 || launches[0].Method != "Spawn" {
 		t.Fatalf("b's agent %s was launched %d times after the todo (%v), want one Spawn", b.token, len(launches), launchMethods(launches))
@@ -322,6 +325,18 @@ func (r *tasksRig) outboxRowsOf(key string, kind record.OutboxKind) int {
 		r.t.Fatalf("count the %s rows of %s: %v", kind, key, err)
 	}
 	return count
+}
+
+// roleEntryOf is the highest entry a start of role's steps of key has raised (step_starts.entry),
+// 0 for none: entries count by role, so the next start of any step of role raises one more.
+func (r *tasksRig) roleEntryOf(key string, role claim.Role) int64 {
+	r.t.Helper()
+	var entry int64
+	if err := r.st.Pool().QueryRow(context.Background(), `select coalesce(max(entry), 0) from step_starts where issue = $1 and role = $2`,
+		key, string(role)).Scan(&entry); err != nil {
+		r.t.Fatalf("read the entries of %s's %s: %v", key, role, err)
+	}
+	return entry
 }
 
 // planNodesOf is how many plan nodes of key the daemon's outbox holds (record.PlanRecord) that name
