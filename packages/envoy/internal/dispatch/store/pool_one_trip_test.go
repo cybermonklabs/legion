@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -201,12 +202,11 @@ func TestSendBatchInOneTripSendsOneExchange(t *testing.T) {
 		})
 		results := pool.SendBatchInOneTrip(ctx, &batch)
 		err := results.Close()
-		var pgErr *pgconn.PgError
-		if !errors.As(err, &pgErr) || pgErr.Code != "22012" || results.Close() != err {
-			t.Fatalf("Close = %v, want stable SQLSTATE 22012", err)
+		if !store.ReadSQLState(err).Is(pgerrcode.DivisionByZero) || results.Close() != err {
+			t.Fatalf("Close = %v, want stable SQLSTATE %s", err, pgerrcode.DivisionByZero)
 		}
 		trip := checkTrips(t, before, []string{first, fail})[0]
-		if !trip.Statements[1].Failed || trip.Statements[1].Code != pgErr.Code {
+		if !trip.Statements[1].Failed || !store.SQLStateOf(trip.Statements[1].Code).Is(pgerrcode.DivisionByZero) {
 			t.Fatalf("recorder did not see the failure: %+v", trip.Statements[1])
 		}
 		if len(recorder.queries) != 2 || recorder.queries[1].SQL != fail || !errors.Is(recorder.queries[1].Err, err) || len(recorder.ends) != 1 || !errors.Is(recorder.ends[0], err) {
@@ -226,9 +226,8 @@ func TestSendBatchInOneTripSendsOneExchange(t *testing.T) {
 		if _, err := results.Query(); err != nil {
 			t.Fatal(err)
 		}
-		var pgErr *pgconn.PgError
-		if err := results.Close(); !errors.As(err, &pgErr) || pgErr.Code != "22012" {
-			t.Fatalf("Close = %v, want SQLSTATE 22012", err)
+		if err := results.Close(); !store.ReadSQLState(err).Is(pgerrcode.DivisionByZero) {
+			t.Fatalf("Close = %v, want SQLSTATE %s", err, pgerrcode.DivisionByZero)
 		}
 	})
 	t.Run("batch holds the tracked connection through callbacks", func(t *testing.T) {

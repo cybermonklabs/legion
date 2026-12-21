@@ -702,23 +702,15 @@ func (s *server) listArtifactAsksV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	id, err := parseArtifactID(r.PathValue("id"))
+	var b pgx.Batch
+	id, err := queueDocumentAskOwner(&b, r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	query := v2Query[artifactAsksV2Query](r)
-	// A hidden document answers as a missing one where its owner read would refuse it: before the
-	// person a mark requires, and else before the batch that holds the read.
-	hidden := hidesDocument(ctx, id)
-	var b pgx.Batch
-	queueDocumentAskOwner(&b, r, id)
 	// Validate the document owner before checking for the person a mark requires.
 	if slices.Contains(query.Include, "mark") {
-		if hidden {
-			s.writeHandlerError(w, r, artifactNotFound())
-			return
-		}
 		if err := s.deps.Store.Pool.SendBatchInOneTrip(ctx, &b).Close(); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -727,10 +719,6 @@ func (s *server) listArtifactAsksV2(w http.ResponseWriter, r *http.Request) {
 	}
 	include, ok := s.askIncludeOf(w, r, query.Include)
 	if !ok {
-		return
-	}
-	if hidden {
-		s.writeHandlerError(w, r, artifactNotFound())
 		return
 	}
 	read := askV2Read{order: "a.created_at, a.id", markOf: include.markOf}

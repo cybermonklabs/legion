@@ -3269,14 +3269,12 @@ func loadArtifactRowByID(ctx context.Context, q queryer, id string) (model.Artif
 // loadArtifactRowByIDWith is loadArtifactRowByID for a read that takes more of the artifact in the
 // same statement: columns, a list of SQL expressions over the artifacts row (none where empty),
 // is selected after the row's own columns and scanned into targets, in order. It holds the same
-// id and hidden-document rules, so no route that takes more than the row reads around them.
+// id and hidden-document rules (seenArtifactID), so no route that takes more than the row reads
+// around them.
 func loadArtifactRowByIDWith(ctx context.Context, q queryer, id, columns string, targets ...any) (model.Artifact, error) {
-	parsed, err := parseArtifactID(id)
+	parsed, err := seenArtifactID(ctx, id)
 	if err != nil {
 		return model.Artifact{}, err
-	}
-	if hidesDocument(ctx, parsed) {
-		return model.Artifact{}, artifactNotFound()
 	}
 	if columns == "" {
 		return scanArtifactOrNotFound(q.QueryRow(ctx, artifactByIDStatement, parsed))
@@ -3285,6 +3283,21 @@ func loadArtifactRowByIDWith(ctx context.Context, q queryer, id, columns string,
 		select `+docs.ArtifactColumns+`, `+columns+`
 		from artifacts`+docs.ArtifactDeletionJoin+` where id = $1
 	`, parsed), targets...)
+}
+
+// seenArtifactID is id in canonical form for a read of the artifact it names by its id, or the 404
+// of an id no artifact has: for anything that is no uuid (parseArtifactID) and for the document ctx
+// marks as one its request's caller does not read (hidesDocument). Each such read starts with it,
+// before it sends or queues anything naming the id, so a hidden document's row is never read.
+func seenArtifactID(ctx context.Context, id string) (string, error) {
+	parsed, err := parseArtifactID(id)
+	if err != nil {
+		return "", err
+	}
+	if hidesDocument(ctx, parsed) {
+		return "", artifactNotFound()
+	}
+	return parsed, nil
 }
 
 // artifactByIDStatement reads one artifact's own row, $1 its id, with its deleted mark.

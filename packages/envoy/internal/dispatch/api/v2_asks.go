@@ -1137,7 +1137,7 @@ func (s *server) listIssueAsksV2(w http.ResponseWriter, r *http.Request) {
 	}
 	var b pgx.Batch
 	if !heldChecked {
-		queueHeldV2(&b, key, "issue", issueHeldV2Query, issueNotFoundV2(key))
+		queueIssueHeldV2(&b, key)
 	}
 	var total int
 	b.Queue(read.ownerCountQuery(), read.arguments...).QueryRow(func(row pgx.Row) error {

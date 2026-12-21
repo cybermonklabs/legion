@@ -482,6 +482,7 @@ func (s *server) readCommentThread(ctx context.Context, who model.Actor, id stri
 			}
 			return reply(index - 1)
 		}, opts.trees)
+		blockRead.queueEmbedding(&second)
 		return send(&second).Close()
 	}
 	pool := s.deps.Store.Pool

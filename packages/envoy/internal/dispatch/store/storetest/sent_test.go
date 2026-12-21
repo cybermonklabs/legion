@@ -3,7 +3,6 @@ package storetest
 import (
 	"context"
 	"encoding/binary"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -11,7 +10,6 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -444,8 +442,7 @@ func TestSentStatementsEndsARoundTripAtEachSync(t *testing.T) {
 		batch.Queue(queries[1], middle)
 		batch.Queue(queries[2], 3)
 		err := conn.SendBatch(ctx, &batch).Close()
-		var pgErr *pgconn.PgError
-		if (code == "" && err != nil) || (code != "" && (!errors.As(err, &pgErr) || pgErr.Code != code)) {
+		if (code == "" && err != nil) || (code != "" && !store.ReadSQLState(err).Is(code)) {
 			t.Fatalf("send batch %q: got %v, want SQLSTATE %q (empty means success)", queries, err, code)
 		}
 	}
@@ -467,7 +464,7 @@ func TestSentStatementsEndsARoundTripAtEachSync(t *testing.T) {
 	simpleRead := wantTrip{kind: RoundTripSimple, executed: []string{"select 1"}}
 	badBind := []string{batchFirst, bindRefused, batchSkipped}
 	badExecute := []string{batchFirst, executeFails, batchSkipped}
-	bindFailure := wantTrip{kind: RoundTripSync, executed: []string{batchFirst}, refused: []RefusedStatement{{SQL: bindRefused, Phase: RefusalBind, Code: "22012"}}}
+	bindFailure := wantTrip{kind: RoundTripSync, executed: []string{batchFirst}, refused: []RefusedStatement{{SQL: bindRefused, Phase: RefusalBind, Code: pgerrcode.DivisionByZero}}}
 	for _, tc := range []struct {
 		name       string
 		ping       bool
@@ -521,11 +518,11 @@ func TestSentStatementsEndsARoundTripAtEachSync(t *testing.T) {
 				}
 				drain(t, frontend, false)
 			}},
-		{name: "refused Bind", want: []wantTrip{{kind: RoundTripSync, prepared: badBind}, bindFailure}, run: send(badBind, 0, "22012")},
+		{name: "refused Bind", want: []wantTrip{{kind: RoundTripSync, prepared: badBind}, bindFailure}, run: send(badBind, 0, pgerrcode.DivisionByZero)},
 		{name: "failed Execute", want: []wantTrip{
 			{kind: RoundTripSync, prepared: badExecute},
-			{kind: RoundTripSync, executed: []string{batchFirst, executeFails}, codes: []string{"", "22012"}},
-		}, run: send(badExecute, 3, "22012")},
+			{kind: RoundTripSync, executed: []string{batchFirst, executeFails}, codes: []string{"", pgerrcode.DivisionByZero}},
+		}, run: send(badExecute, 3, pgerrcode.DivisionByZero)},
 		{name: "interleaved connections", want: []wantTrip{
 			{kind: RoundTripStartup}, simpleRead, {kind: RoundTripSync, prepared: []string{batchFirst}, executed: []string{batchFirst}}, simpleRead,
 		}, run: func(t *testing.T, conn *pgxpool.Conn, pool *store.Pool, sent *SentStatements) {
@@ -582,7 +579,7 @@ func TestSentStatementsEndsARoundTripAtEachSync(t *testing.T) {
 			}},
 		{name: "close after failed batch", want: []wantTrip{
 			{kind: RoundTripSync, closes: 3}, {kind: RoundTripSync, prepared: badBind}, bindFailure,
-		}, setup: send(badBind, 0, "22012"), run: send(badBind, 0, "22012")},
+		}, setup: send(badBind, 0, pgerrcode.DivisionByZero), run: send(badBind, 0, pgerrcode.DivisionByZero)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sent := &SentStatements{}

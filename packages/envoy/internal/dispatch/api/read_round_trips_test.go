@@ -107,7 +107,7 @@ var (
 	readReplySides         = readStage{"commentSideTablesQuery", "refs.ReplyBlocksQuery(ask)", "refs.ReplyBlocksQuery(comment)"}
 	readDocumentStage      = readStage{"artifactByIDStatement"}
 	readCommentStage       = readStage{"commentRowQuery", "commentThreadRepliesQuery"}
-	readCommentBlocksStage = readStage{"itemBlockRowsQueries(comment)", "refs.loadCommentNodes", "refs.BlockEmbeddingStatesQuery"}
+	readCommentBlocksStage = readStage{"itemBlockRowsQueries(comment)", "refs.loadCommentNodes"}
 	commentAbsenceStage    = readStage{"asof.CommentAnchorsOrphanedNotGivenStatement", "asof.CommentAnchorBlocksNotGivenStatement", "asof.CommentBodiesNotGivenStatement"}
 )
 
@@ -138,7 +138,7 @@ var roundTripRoutes = []roundTripRoute{
 	{http.MethodGet, inboxRoute, "project=RINB", true, inboxStages()},
 	{http.MethodGet, v1CommentRoute, "", true, []readStage{readCommentStage, readReplySides}},
 	{http.MethodGet, v2CommentRoute, "", true, []readStage{readCommentStage, readReplySides}},
-	{http.MethodGet, v2CommentRoute, "include=blocks", true, []readStage{{beginSnapshot}, slices.Concat(readCommentStage, readCommentBlocksStage), readReplySides, {commitRead}}},
+	{http.MethodGet, v2CommentRoute, "include=blocks", true, []readStage{{beginSnapshot}, slices.Concat(readCommentStage, readCommentBlocksStage), slices.Concat(readReplySides, readStage{"refs.BlockEmbeddingStatesQuery"}), {commitRead}}},
 }
 
 func myRepliesStages(count, agent bool) []readStage {
