@@ -760,6 +760,21 @@ PINNED_IMAGE_GATES: list[tuple[str, str, str, str]] = [
         "that moves off the change base's digest must carry this tree's recipe.",
     ),
     (
+        ".github/workflows/image-publish.yaml",
+        "nats-hub-image",
+        "github.ref == 'refs/heads/main'",
+        "the term reads the ref the run is for, as tar-build-image's does. The one trigger of this "
+        "workflow this check reads is its push to main, where the ref is refs/heads/main on every "
+        "run, so the term is false on no run of it and narrows no change that reaches the build. "
+        "It is false only on a dispatch of another ref, which this check reads as no trigger, and "
+        "there .github/scripts/ci_images.py's build_outputs, which the called workflow's prepare "
+        "job runs, refuses the nats-hub image anyway, because only main builds and attests it "
+        "(ci_images.BUILT_IMAGES' source_ref). The term only keeps such a dispatch, which "
+        "builds the browser and pgvector-textsearch images, from ending in that refusal. "
+        "Rule 10 of .github/scripts/check-ci-images.sh is the gate behind it: a nats-hub row "
+        "that moves off the change base's digest must carry this tree's recipe.",
+    ),
+    (
         ".github/workflows/worker-image.yaml",
         "build",
         "steps.kept.outputs.digest == ''",

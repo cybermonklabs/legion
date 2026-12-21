@@ -57,15 +57,16 @@
 # registered platform's recipe label and runs `gh attestation verify` on the digest the build
 # printed, refuses a digest of another recipe, another image, or another signer than this
 # repository's ci-image-build.yaml on a GitHub-hosted runner, at any ref for the browser and
-# pgvector-textsearch rows and at main for the tar-build row, and only then moves the row's
-# `digest:` and `tag:` and every tracked file that pins the old ones, leaving testdata
+# pgvector-textsearch rows and at main for the nats-hub and tar-build rows, and only then moves
+# the row's `digest:` and `tag:` and every tracked file that pins the old ones, leaving testdata
 # snapshots and history as they were. A pin that names neither, such as one written as another
 # digest, moves by hand in that push or stays where it is. A browser or pgvector-textsearch pin's
-# provenance names the ref and commit that built it, which need not be on main. The tar-build row
-# is built on main alone, so a change to its recipe keeps the row's digest, which rule 10 admits
-# at the digest the change base pins; after that change merges, a change of its own runs pin-built
-# on the digest the push to main printed. A dispatch of image-publish.yaml on main publishes the
-# tar-build image even with its recipe unchanged, for a pin that main did not build.
+# provenance names the ref and commit that built it, which need not be on main. The nats-hub and
+# tar-build rows are built on main alone, so a change to either recipe keeps the row's digest,
+# which rule 10 admits at the digest the change base pins; after that change merges, a change of
+# its own runs pin-built on the digest the push to main printed. A dispatch of image-publish.yaml
+# on main publishes the nats-hub and tar-build images even with their recipes unchanged, for a pin
+# that main did not build.
 # A row whose image a loader of //bazel/images loads also keeps its oci.pull in MODULE.bazel,
 # its tag in bazel/images/tags.bzl and the test constant its test holds that tag to
 # (testpg.go's Image, nats-server.ts's NATS_IMAGE_DIGEST) together in that push, because
@@ -146,22 +147,18 @@ images:
     tag: nats-2.10-5498ba57
     digest: sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f
 
-  # NATS 2.15.4, the stock release, as the scratch image: packages/envoy's testnats.Image, the
-  # stock half of the natslive tests' two-image matrix.
+  # NATS 2.15.4, the release packages/envoy/go.mod links and the clustered hub runs, as the scratch
+  # image: the `services:` NATS of ci.yaml's test-x86_64 legs, and packages/envoy's testnats.Image.
   - upstream: docker.io/library/nats:2.15.4@sha256:a12897667ebef56d372cf2d3cc18bdea3491c1af362e641e28668f71e83fe23d
     tag: nats-2.15.4-a1289766
     digest: sha256:a12897667ebef56d372cf2d3cc18bdea3491c1af362e641e28668f71e83fe23d
 
-  # The NATS the clustered hub is to run, an index for linux/amd64 and linux/arm64: nats-server
-  # 2.15.4 with the interest-retention fixes of the fork's release release/v2.15/2026-12-21.1, laid
-  # out as nats:2.15.4-alpine. image-publish.yaml's nats-hub-image job calls
-  # .github/workflows/ci-image-build.yaml to build and push it; nothing copies it. testnats.HubImage,
-  # which the natslive tests run Envoy on, the `services:` NATS of ci.yaml's test-x86_64 legs, and
-  # the NATS server of the event store's container tests
+  # The NATS the clustered hub runs, nats-server 2.15.4: testnats.HubImage, which the natslive
+  # tests run Envoy on, and the NATS server of the event store's container tests
   # (//packages/envoy/internal/dispatch/telemetry:telemetry_containers_test), which load it.
-  - built: .github/nats-hub/nats-hub.Dockerfile
-    tag: nats-hub-f8b781d5
-    digest: sha256:f8b781d5a751ac3b1e357576508aee4aa4f245b6a036439c2ad4f7a78bf5c138
+  - upstream: docker.io/library/nats:2.15.4-alpine@sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523
+    tag: nats-2.15.4-alpine-fa092d22
+    digest: sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523
 
   # ClickHouse 26.8.34.13, the release the transcript store runs, an index for linux/amd64 and
   # linux/arm64: the Image of the event store's image helper (packages/envoy/internal/eventstoreimage),

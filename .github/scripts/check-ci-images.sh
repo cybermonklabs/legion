@@ -190,12 +190,13 @@
 #      pin-built proves that before it writes: it runs `gh attestation verify` with
 #      ci_images.attestation_verify_args, which accepts only an attestation of the digest that
 #      this repository's registered signer workflow made on a GitHub-hosted runner, at the
-#      row's source ref when ci_images.BUILT_IMAGES names one (main, for the tar-build row),
-#      and refuses another workflow, another repository, a self-hosted runner and a
-#      digest with no attestation. A row moved by hand instead is held by this rule to its label
-#      alone.
-#      A row whose BuiltImage names a source ref (the tar-build row, main) is admitted at a
-#      digest the row pins at the change base, whatever recipe its image's label carries:
+#      row's source ref when ci_images.BUILT_IMAGES names one (main, for the nats-hub and
+#      tar-build rows), and refuses another workflow, another repository, a self-hosted runner
+#      and a digest with no attestation. A row moved by hand instead is held by this rule to its
+#      label alone.
+#      A row whose BuiltImage names a source ref (the nats-hub and tar-build rows, main) is
+#      admitted at a digest the row pins at the change base, whatever recipe its image's label
+#      carries:
 #      ci_images.py refuses to build that row's image on any other ref, so a change that moves
 #      its recipe cannot publish the image it makes, and the row keeps the base's digest until
 #      the push to main has published the new recipe and a change of its own moves the row onto
@@ -205,8 +206,8 @@
 #      CI_IMAGES_BASE_STATE; a run with none admits no row at a base digest.
 #  12. a `tar` stage of packages/daemon/docker/worker.Dockerfile whose FROM names any image but
 #      the digest of the row built from .github/tar-build/tar-build.Dockerfile. Production's
-#      worker image copies its /usr/bin/tar from that stage, and that row alone is built and
-#      attested on main alone; rule 6 accepts a FROM on any row's digest, so without this rule a
+#      worker image copies its /usr/bin/tar from that stage, and that row is built and attested
+#      on main alone; rule 6 accepts a FROM on any row's digest, so without this rule a
 #      change that added a row could point the stage at it. While that row exists, a worker
 #      Dockerfile with no stage named `tar` is refused too, so renaming the stage does not take
 #      the copy past this rule.
@@ -595,6 +596,7 @@ EXCEPTIONS = {
     "docs/solutions/github/an-image-pull-that-fails-in-ci-is-this-repositorys-own-package-read-the-failure-do-not-re-run-pr2512.md": NO_CI_JOB,
     "docs/site/media/walkthroughs/legion-operator/record-casts.sh": NO_CI_JOB,
     "docs/solutions/testing/a-docker-run-line-is-proven-from-a-pod-with-no-container-runtime-as-a-two-container-job-whose-client-ships-in-the-image-pr2498.md": NO_CI_JOB,
+    "packages/envoy/deploy/compose/single-node.compose.yml": NO_CI_JOB,
     "scripts/e2e/burstable-kind.sh": NO_CI_JOB,
     "scripts/e2e/controller-sweep-kind.sh": NO_CI_JOB,
     "scripts/e2e/share-volumes-kind.sh": NO_CI_JOB,

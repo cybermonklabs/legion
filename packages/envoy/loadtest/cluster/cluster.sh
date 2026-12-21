@@ -413,9 +413,6 @@ LEGION_REPO=cybermonklabs/legion
 ENVOY_IMAGE_REPO=ghcr.io/cybermonklabs/legion/envoy
 # PostgreSQL 18 with pgvector and pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml).
 PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
-# The nats-server the clustered hub is to run, the nats-hub image (.github/ci-images.yaml): 2.15.4 with
-# the nats-server fork's interest-retention fixes. render-nats.sh pins the copy's NATS to it.
-NATS_SERVER_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:f8b781d5a751ac3b1e357576508aee4aa4f245b6a036439c2ad4f7a78bf5c138
 SOCAT_IMAGE=mirror.gcr.io/alpine/socat:1.8.0.3
 RUNNER_IMAGE=mirror.gcr.io/library/debian:bookworm-slim
 # Dispatch's identity token at the copy's listener (mint_identity): its audience, the listener's
@@ -4760,7 +4757,7 @@ up_run() {
 # as a JSON object.
 nats_manifest_images() {
   local nats reloader box ref
-  nats=$(grep -oE "image: ${NATS_SERVER_IMAGE//./\\.}" "$MANIFESTS/nats.yaml" | head -n1)
+  nats=$(grep -oE 'image: [^ ]+/library/nats@sha256:[0-9a-f]{64}' "$MANIFESTS/nats.yaml" | head -n1)
   reloader=$(grep -oE 'image: [^ ]+/nats-server-config-reloader@sha256:[0-9a-f]{64}' "$MANIFESTS/nats.yaml" | head -n1)
   box=$(grep -oE 'image: [^ ]+/nats-box@sha256:[0-9a-f]{64}' "$MANIFESTS/nats.yaml" | head -n1)
   for ref in "$nats" "$reloader" "$box"; do

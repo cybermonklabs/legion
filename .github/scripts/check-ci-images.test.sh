@@ -459,7 +459,7 @@ browser_job() {
 YAML
 }
 
-# tar_row <root> <digest>: appends the tar-build row at that digest, the one row only main builds.
+# tar_row <root> <digest>: appends the tar-build row at that digest, a row only main builds.
 tar_row() {
   cat >> "$1/.github/ci-images.yaml" <<YAML
   - built: $TAR_DOCKERFILE
@@ -918,7 +918,7 @@ check "with the branch dispatch as their remedy" \
 
 echo "case: rule 12 — the worker's tar stage builds on the tar-build row alone"
 # Rule 6 accepts a FROM on any row's digest, so the tree mode passes a tar stage on another
-# row. The package mode holds that stage to the tar-build row, whose image alone main builds.
+# row. The package mode holds that stage to the tar-build row, whose image only main builds.
 root=$(fixture tar-stage-other-row)
 tar_row "$root" "$TAR_BUILD"
 browser_row "$root"
