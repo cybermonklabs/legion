@@ -219,15 +219,23 @@ func seedSecondTask(t *testing.T, pool *pgxpool.Pool, key string, generation uin
 // working copy at, beside the issue's, in the start of its step, in a resume of its worker and in
 // the retro of the task, which b reaches by its implementer's pass on b's own pull request on its
 // branch (the pull request of the task that merges, record.Store.MergePullRequest), and its review.
-// A send to a process of another repository writes that line again for the task's working copy on
-// that repository, never the issue's (Engine.WorkingCopyAtSend).
+// The line after it offers `legion working-copy --branch legion/LEGION-208.b`, since the daemon
+// makes no working copy at the task's send: the worker makes it in its own turn where it is not
+// there yet (workingCopyOffer). A send to a process of another repository writes the first line
+// again for the task's working copy on that repository, never the issue's, and leaves the offer as
+// it was composed (Engine.WorkingCopyAtSend).
+//
+// The fault it catches is a task on its own branch that names no way to make its working copy, as
+// main's text did while its delivery adopted that working copy: every hasPrefix below fails there.
 func TestAStepOfASecondTaskNamesItsOwnWorkingCopy(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := textEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedSecondTask(t, pool, root.Key, root.Generation)
-	const working = "Working copy: branch legion/LEGION-208.b, directory /work/LEGION-208.b.\nContinue root. Issue: LEGION-208. Phase: "
+	const working = "Working copy: branch legion/LEGION-208.b, directory /work/LEGION-208.b.\n" +
+		"`legion working-copy --branch legion/LEGION-208.b` makes this task's working copy where it is not there yet and prints its directory; jj can make it too.\n" +
+		"Continue root. Issue: LEGION-208. Phase: "
 
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	joinsEnd(t, pool, engine, root.Key)

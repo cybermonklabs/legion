@@ -39,7 +39,11 @@ import (
 // package outside this one gets a value of it from WorkingCopy alone.
 type Standing struct {
 	workingCopy, lines, owners string
-	phase                      phase.Phase
+	// offer is the line a task on a branch of its own carries right after its working copy line
+	// (taskOpening, workingCopyOffer), with its own workingCopyEnd, and "" for a task on the issue's
+	// own branch, whose working copy is the issue's workspace.
+	offer string
+	phase phase.Phase
 	// pull is the line that names the pull requests of the worker's task, its own and, for the task
 	// that works the issue's links, each it links (pullRequestPart), which a resume names. own is
 	// that line of its own pull request alone, pullNotes what a start is told of that pull request
@@ -78,9 +82,11 @@ func WorkingCopy(issue record.Issue, dir WorkspaceDir) Standing {
 }
 
 // taskWorkingCopy is the standing of a start of issue's task on branch (Walk.Branch) for the
-// worker of phase at, its working copy line alone: WorkingCopy's line for "" and for the issue's
-// own branch, and for a task's own branch the line of that task's working copy beside the issue's,
-// for every role, the reviewer included. A branch of another issue, or of no task, is refused.
+// worker of phase at, its working copy line and, for a task's own branch, the offer after it:
+// WorkingCopy's line for "" and for the issue's own branch, and for a task's own branch the line of
+// that task's working copy beside the issue's, for every role, the reviewer included, and the
+// offer of the command that makes that working copy (workingCopyOffer). A branch of another issue,
+// or of no task, is refused.
 func taskWorkingCopy(issue record.Issue, at phase.Phase, branch string, dir WorkspaceDir) (Standing, error) {
 	if branch == "" {
 		return workingCopyOf(issue, at, issue.Key, dir), nil
@@ -89,7 +95,22 @@ func taskWorkingCopy(issue record.Issue, at phase.Phase, branch string, dir Work
 	if !ok {
 		return Standing{}, fmt.Errorf("its branch %q is of no task of %s", branch, issue.Key)
 	}
-	return workingCopyOf(issue, at, name, dir), nil
+	standing := workingCopyOf(issue, at, name, dir)
+	if name != issue.Key {
+		standing.offer = workingCopyOffer(claim.IssueBranch(name))
+	}
+	return standing, nil
+}
+
+// workingCopyOffer is the line that offers a task's worker on branch, a branch of the task's own,
+// the command that makes the task's working copy: the daemon makes no working copy at a task's
+// send, so the worker makes it in its own turn where it is not there yet, with `legion
+// working-copy`, which prints its directory, or with jj. It is offered and not required: a worker
+// whose image holds a `legion` without that command uses jj. The line ends with workingCopyEnd, so
+// the working copy line before it stays the task's first line (workingCopyLine), and a send writes
+// that line again and leaves this one as it was composed.
+func workingCopyOffer(branch string) string {
+	return "`legion working-copy --branch " + branch + "` makes this task's working copy where it is not there yet and prints its directory; jj can make it too." + workingCopyEnd
 }
 
 // issueWorkingCopyArg is the issue's own working copy as a jj command the daemon tells a worker
