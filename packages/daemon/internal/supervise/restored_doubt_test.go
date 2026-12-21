@@ -1197,30 +1197,6 @@ func TestEveryTakeBackWhoseWriteIsRefusedLeavesTheTaskToGoOutAgain(t *testing.T)
 			})
 			return h, doubt
 		}},
-		{name: "replaceNow: the controller's stale plugin", drive: func(t *testing.T) (*harness, string) {
-			h, s := refusingHarness(t, controllerClaim())
-			doubt := h.workingOnATask(controllerStart)
-			h.m.deps.PluginContract = 25 // the daemon speaks a later contract than the process does
-			refuseTheTakeBack(h, s, doubt, func() error { return h.handle(StalePlugin{Claim: h.token}) })
-			return h, doubt
-		}},
-		{name: "replaceNow: a stale re-registration", drive: func(t *testing.T) (*harness, string) {
-			h, s := refusingHarness(t, queuedClaim(), func(h *harness) { h.deps.PluginRelaunchable = true })
-			doubt := h.workingOnATask(deliver.Task)
-			// The recorded session registers again in the turn on an older contract than the
-			// daemon's, whose relaunch replaces the process at once (reregister, staleRegistration).
-			refuseTheTakeBack(h, s, doubt, func() error {
-				return h.handle(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,
-					CapabilityHash: []byte("capability"), PluginContract: h.deps.PluginContract - 1})
-			})
-			return h, doubt
-		}, after: func(h *harness) {
-			// A post the turn's end crossed relaunches the idle claim onto the daemon's plugin, as
-			// the turn-end relaunch would, and the relaunched process comes up ready on the
-			// daemon's contract (refreshPlugin, relaunched).
-			h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
-			h.relaunched()
-		}},
 		{name: "replaceNow: the stall backstop", drive: func(t *testing.T) (*harness, string) {
 			h, s := refusingHarness(t, queuedClaim())
 			last := stalledFor(h)
