@@ -164,7 +164,7 @@ func currentQuery(commandOutcomes bool) string {
 	return `
 	with reached_by_destination as (
 		` + destinationColumns + destinationPredicate("$2", "$3") + `
-	), ` + itemSources(presentAnswerEvents, commandOutcomes, sourceFilter{}) + itemRows("$4") + itemOrder
+	), ` + itemSources(presentAnswerEvents, commandOutcomes, sourceFilter{}) + itemRows("$4", false) + itemOrder
 }
 
 // A delivery of a readable item can leave the list unknown at a cut: once the outbox adds a
@@ -182,17 +182,16 @@ var cutPublicationQuery = `
 		  and (published_at <= $3::timestamptz) is not true
 		  and (` + access.ViewerFlag("$4", "all") + ` or case
 		    when x.type in ('ask.answered', 'ask.resolved') then exists (
-		      select 1 from asks a` + askOwnerJoins + `
-		      where a.id::text = x.id and ` + readablePost("$4") + `
+		      select 1 from asks a` + postOwnerJoins("a", true) + `
+		      where a.id::text = x.id and ` + readablePost("$4", true) + `
 		    )
 		    when x.type = 'comment.created' then exists (
-		      select 1 from comments c` + commentOwnerJoins + `
-		      where c.id::text = x.id and ` + readablePost("$4") + `
+		      select 1 from comments c` + postOwnerJoins("c", true) + `
+		      where c.id::text = x.id and ` + readablePost("$4", true) + `
 		    )
 		    when x.type in ('message.created', 'message.answered') then exists (
-		      select 1 from messages m
-		      left join issues i on i.key = m.issue_key
-		      where m.id::text = x.id and ` + readableMessage("$4") + `
+		      select 1 from messages m` + issueOwnerJoin("m", true) + `
+		      where m.id::text = x.id and ` + readableMessage("$4", true) + `
 		    )
 		    else false end)
 	)`
@@ -212,7 +211,7 @@ func queryAtCut(commandOutcomes bool) string {
 	with reached_by_destination as (
 		` + destinationColumns + destinationPredicate("$2", "$3") + `
 		  and e.published_at <= $4::timestamptz
-	), ` + itemSources(cutAnswerEvents, commandOutcomes, sourceFilter{}) + itemRows("$5") + itemOrder
+	), ` + itemSources(cutAnswerEvents, commandOutcomes, sourceFilter{}) + itemRows("$5", true) + itemOrder
 }
 
 // presentAnswerEvents is the from item and the where clause of answer_events at the present: the
@@ -305,28 +304,45 @@ const directCommandThread = `exists (
 		where in_reply_to is null and target = 'session:' || $1 and broadcast_id is null
 	)`
 
-const askOwnerJoins = `
-	left join issues i on i.key = a.issue_key
-	left join artifacts ar on ar.id = a.artifact_id`
+func issueOwnerJoin(post string, atCut bool) string {
+	key := post + ".issue_key"
+	join := "\n\tleft join issues i on i.key = " + key
+	if atCut {
+		// The issue's project does not change. If no state event supplies an issue at the cut,
+		// read only its project from the current row, not the issue's present title.
+		join += `
+	left join lateral (
+		select project_key from public.issues where i.key is null and key = ` + key + ` offset 0
+	) current_issue on true`
+	}
+	return join
+}
 
-const commentOwnerJoins = `
-	left join issues i on i.key = c.issue_key
-	left join artifacts ar on ar.id = c.artifact_id`
+func postOwnerJoins(post string, atCut bool) string {
+	return issueOwnerJoin(post, atCut) + "\n\tleft join artifacts ar on ar.id = " + post + ".artifact_id"
+}
 
-func readablePost(viewer string) string {
-	const project = "coalesce(i.project_key, ar.project_key)"
+func readablePost(viewer string, atCut bool) string {
+	project := "coalesce(i.project_key, ar.project_key)"
+	if atCut {
+		project = "coalesce(i.project_key, ar.project_key, current_issue.project_key)"
+	}
 	return `(case when ` + project + ` is null then ar.session_id is not null
 		else ` + access.ProjectClause(project, viewer) + ` end)`
 }
 
-func readableMessage(viewer string) string {
-	return `(m.issue_key is null or ` + access.ProjectClause("i.project_key", viewer) + `)`
+func readableMessage(viewer string, atCut bool) string {
+	project := "i.project_key"
+	if atCut {
+		project = "coalesce(i.project_key, current_issue.project_key)"
+	}
+	return `(m.issue_key is null or ` + access.ProjectClause(project, viewer) + `)`
 }
 
 // itemRows reads each item that itemSources lists at its current words, an ask's answer as its
 // node holds it (asks.NodeAnswerJSONOf). At a cut the asks shadow names no node, so that read takes
 // the answer that the ask's newest state event at the cut carries.
-func itemRows(viewer string) string {
+func itemRows(viewer string, atCut bool) string {
 	return `
 	select 'answer' as kind, a.id::text as id, (n.answer->>'at')::timestamptz as at,
 	       null::timestamptz as edited_at, null::timestamptz as deleted_at, null::jsonb as deleted_by,
@@ -342,9 +358,9 @@ func itemRows(viewer string) string {
 	       false as targeted
 	from answer_ids x
 	join asks a on a.id::text = x.id
-	cross join lateral (select ` + asks.NodeAnswerJSONOf("a") + ` as answer) n` + askOwnerJoins + `
+	cross join lateral (select ` + asks.NodeAnswerJSONOf("a") + ` as answer) n` + postOwnerJoins("a", atCut) + `
 	where n.answer is not null and (n.answer->>'at')::timestamptz >= $2
-	  and ` + readablePost(viewer) + `
+	  and ` + readablePost(viewer, atCut) + `
 	union all
 	select 'comment', c.id::text, c.created_at, c.edited_at, c.deleted_at, c.deleted_by, c.author, c.body, null, null, null, false,
 	       a.id::text, a.question,
@@ -358,9 +374,9 @@ func itemRows(viewer string) string {
 	       false
 	from comment_ids x
 	join comments c on c.id::text = x.id
-	left join asks a on a.id = c.ask_id` + commentOwnerJoins + `
+	left join asks a on a.id = c.ask_id` + postOwnerJoins("c", atCut) + `
 	where c.author->>'kind' = 'user' and c.created_at >= $2
-	  and ` + readablePost(viewer) + `
+	  and ` + readablePost(viewer, atCut) + `
 	union all
 	select 'message', m.id::text, m.created_at, m.edited_at, m.deleted_at, m.deleted_by, m.author, m.body, null, null, null, false,
 	       null, null,
@@ -379,8 +395,7 @@ func itemRows(viewer string) string {
 	       m.target is not null
 	from message_ids x
 	full join failed_receipt_ids s on s.id = x.id
-	join messages m on m.id::text = coalesce(x.id, s.id)
-	left join issues i on i.key = m.issue_key
+	join messages m on m.id::text = coalesce(x.id, s.id)` + issueOwnerJoin("m", atCut) + `
 	cross join lateral (
 		select case when m.issue_key is null and m.broadcast_id is null
 			and m.target = 'session:' || $1 and not (m.author ? 'act')
@@ -436,7 +451,7 @@ func itemRows(viewer string) string {
 	where m.author->>'kind' = 'user' and m.created_at >= $2
 	  and (x.id is not null or (accepted.session_id = $1
 		and accepted.state = 'failed' and (accepted.command_outcome is not null or accepted.stopped)))
-	  and ` + readableMessage(viewer) + `
+	  and ` + readableMessage(viewer, atCut) + `
 	union all
 	-- A decline has no answer to take a time from, so it sits at the resolution's own time, and
 	-- that time, not the event's, is what the window holds it to: the event is written moments
@@ -452,9 +467,9 @@ func itemRows(viewer string) string {
 	       '',
 	       false
 	from decline_ids x
-	join asks a on a.id::text = x.id` + askOwnerJoins + `
+	join asks a on a.id::text = x.id` + postOwnerJoins("a", atCut) + `
 	where (x.resolution->>'at')::timestamptz >= $2
-	  and ` + readablePost(viewer)
+	  and ` + readablePost(viewer, atCut)
 }
 
 const itemOrder = ` order by at desc, id desc`

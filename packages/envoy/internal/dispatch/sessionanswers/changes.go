@@ -293,7 +293,7 @@ func touchedSources(commandOutcomes bool) string {
 // renderStatement renders the touched items the session's list holds, as query renders its
 // window: every row query would read for a touched item, and no other.
 func renderStatement(commandOutcomes bool) string {
-	return touchedSources(commandOutcomes) + itemRows("$9") + itemOrder
+	return touchedSources(commandOutcomes) + itemRows("$9", false) + itemOrder
 }
 
 // reachStatement lists the touched items the session reached, by kind and id: each its sources
@@ -308,11 +308,11 @@ func reachStatement(commandOutcomes bool) string {
 		select 'answer' as kind, id from answer_ids
 		union all
 		select 'declined', id from decline_ids
-	) x join asks a on a.id::text = x.id` + askOwnerJoins + `
-	where ` + readablePost("$9") + `
+	) x join asks a on a.id::text = x.id` + postOwnerJoins("a", false) + `
+	where ` + readablePost("$9", false) + `
 	union all
-	select 'comment', x.id from comment_ids x join comments c on c.id::text = x.id` + commentOwnerJoins + `
-	where c.author->>'kind' = 'user' and ` + readablePost("$9") + `
+	select 'comment', x.id from comment_ids x join comments c on c.id::text = x.id` + postOwnerJoins("c", false) + `
+	where c.author->>'kind' = 'user' and ` + readablePost("$9", false) + `
 	union all
 	select 'message', x.id
 	from (
@@ -321,7 +321,7 @@ func reachStatement(commandOutcomes bool) string {
 		select id from failed_receipt_ids
 	) x join messages m on m.id::text = x.id
 	left join issues i on i.key = m.issue_key
-	where m.author->>'kind' = 'user' and ` + readableMessage("$9")
+	where m.author->>'kind' = 'user' and ` + readableMessage("$9", false)
 }
 
 var (
