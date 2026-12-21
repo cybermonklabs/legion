@@ -1513,6 +1513,11 @@ const POINTER_FROM_RULE =
 
 const REQUEST_KEY_RULE = `An idempotency key takes 1 to ${IDEMPOTENCY_KEY_MAX} ASCII letters, digits, dots, underscores, colons or hyphens.`;
 
+function validOptionalRequestKey(value: unknown): boolean {
+  const { idempotency_key } = value as { idempotency_key?: string };
+  return idempotency_key === undefined || IDEMPOTENCY_KEY_PATTERN.test(idempotency_key);
+}
+
 export const dispatchToolSpecs = [
   {
     name: "dispatch_issue",
@@ -2858,10 +2863,7 @@ export const dispatchToolSpecs = [
       };
     },
     validation: {
-      check: (value) => {
-        const { idempotency_key } = value as { idempotency_key?: string };
-        return idempotency_key === undefined || IDEMPOTENCY_KEY_PATTERN.test(idempotency_key);
-      },
+      check: validOptionalRequestKey,
       message: REQUEST_KEY_RULE,
     },
     strict: true,
@@ -2890,10 +2892,7 @@ export const dispatchToolSpecs = [
         .optional(),
     }),
     validation: {
-      check: (value) => {
-        const { idempotency_key } = value as { idempotency_key?: string };
-        return idempotency_key === undefined || IDEMPOTENCY_KEY_PATTERN.test(idempotency_key);
-      },
+      check: validOptionalRequestKey,
       message: REQUEST_KEY_RULE,
     },
     strict: true,

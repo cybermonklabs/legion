@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach"
 )
 
 // SelectWriteDestinations reads stored events against current routing. It shares selection with
@@ -20,7 +21,7 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 		       coalesce(e.project_key, i.project_key, ar.project_key, ''),
 		       e.seq, e.type, e.actor, e.notify, e.created_at, e.payload,
 		       coalesce(ar.slug, ''), coalesce(i.route, ai.route),
-		       coalesce(case when i.claimed_by->>'kind' = 'session' then i.claimed_by->>'id' end, ''),
+		       `+threadreach.IssueSessionClaimantSQL+`,
 		       coalesce(goal_holder.holder_kind, ''), coalesce(goal_holder.holder_session, '')
 		from events e
 		left join issues i on i.key = e.issue_key

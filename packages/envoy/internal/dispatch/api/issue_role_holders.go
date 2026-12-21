@@ -744,10 +744,10 @@ func putIssueRoleHoldersFrom[A any](
 		changed = append(changed, event)
 	}
 	if hasArchitect {
-		started, err := s.prepareArchitectGoal(r.Context(), tx, issue, writer.actor, false)
-		if err == nil && started != nil {
+		goalEvent, err := s.prepareArchitectGoal(r.Context(), tx, issue, writer.actor, false)
+		if err == nil && goalEvent != nil {
 			var appended model.Event
-			appended, err = s.appendEvent(r.Context(), tx, *started)
+			appended, err = s.appendEvent(r.Context(), tx, *goalEvent)
 			changed = append(changed, appended)
 		}
 		if err != nil {
