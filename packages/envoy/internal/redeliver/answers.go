@@ -40,36 +40,28 @@ type answersProgress struct {
 }
 
 // answersStretch is a stretch of GitHub's listing of OK attempts still unread: from the page Next
-// names down to the first attempt older than Bound. Upper is the delivered_at of the oldest attempt
-// read above Next, so no unread attempt of the stretch is newer than it.
+// names, the newest page when empty, down to the first attempt older than Bound.
 type answersStretch struct {
 	Next  string    `json:"next"`
-	Upper time.Time `json:"upper"`
 	Bound time.Time `json:"bound"`
 }
 
 func (p answersProgress) held() bool { return len(p.Owed) > 0 }
 
 // answerWindow is what this sweep's listing of OK attempts read for the answers to its requests:
-// newest reports that it read its newest OK attempts to their end, and unread holds the Upper of
-// each stretch still owed after it, none of which it read.
+// newest reports that it read its newest OK attempts to their end, which it reads only after every
+// stretch it owed (readAnswers).
 type answerWindow struct {
 	newest bool
-	unread []time.Time
 }
 
-// covers reports whether the sweep read every OK attempt that could answer a request awaited since
-// since, the request itself made at requested: the request is listingLookback or more before now,
-// the sweep's start, by when GitHub has logged its attempt; the sweep read its newest OK attempts to
-// their end; and no stretch still owed reaches above since less listingLookback. since is later
-// than requested once a read found no answer (decide), and a read seconds after that one counts.
-func (w answerWindow) covers(since, requested, now time.Time) bool {
-	if !w.newest || requested.After(now.Add(-listingLookback)) {
-		return false
-	}
-	from := since.Add(-listingLookback)
-	return !slices.ContainsFunc(w.unread, func(upper time.Time) bool { return !upper.Before(from) })
-}
+// covers reports whether the sweep read every OK attempt that could answer a request awaiting its
+// answer: every stretch it owed and its newest OK attempts, which together reach down to the oldest
+// such request less listingLookback (readAnswers). A request awaits from no earlier than its claim,
+// and GitHub's attempt for it comes after that, so an answer GitHub logs up to listingLookback late
+// is read by the sweep after the one it missed, which reads down to that one's start less
+// listingLookback (decide).
+func (w answerWindow) covers() bool { return w.newest }
 
 // awaited is each due delivery this sweep has not decided whose request's answer no sweep has read
 // (record.awaitingSince), by GUID, with the time of that request.
@@ -108,7 +100,7 @@ func (r *sweepRun) readAnswers(awaiting map[string]time.Time, held answersProgre
 	}
 	floor := r.now.Add(-retention)
 	owed := slices.Clone(held.Owed)
-	newest := answersStretch{Upper: r.now, Bound: oldest.Add(-listingLookback)}
+	newest := answersStretch{Bound: oldest.Add(-listingLookback)}
 	if held.held() {
 		newest.Bound = held.Top.Add(-listingLookback)
 		lowest := slices.IndexFunc(owed, func(s answersStretch) bool {
@@ -118,7 +110,6 @@ func (r *sweepRun) readAnswers(awaiting map[string]time.Time, held answersProgre
 	}
 	stretches := append(owed, newest)
 	for i, stretch := range stretches {
-		r.answersUpper = stretch.Upper
 		limited, err := r.read(segment{from: stretch.Next, bound: later(stretch.Bound, floor), answers: true})
 		if i == len(stretches)-1 {
 			r.answers.newest = r.answersRead
@@ -134,10 +125,7 @@ func (r *sweepRun) readAnswers(awaiting map[string]time.Time, held answersProgre
 			r.report.Complete = false
 			return false, nil
 		}
-		left := append([]answersStretch{{Next: r.answersStop, Upper: r.answersUpper, Bound: stretch.Bound}}, stretches[i+1:]...)
-		for _, unread := range left {
-			r.answers.unread = append(r.answers.unread, unread.Upper)
-		}
+		left := append([]answersStretch{{Next: r.answersStop, Bound: stretch.Bound}}, stretches[i+1:]...)
 		r.saveAnswers(answersProgress{Top: r.now, Owed: left})
 		return limited, err
 	}

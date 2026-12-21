@@ -162,15 +162,13 @@ type sweepRun struct {
 	// awaiting the deliveries whose answers it read for, with the time of each one's request.
 	// answersRead is the last stretch of OK attempts this sweep read ending clear, every page of it
 	// finished; answersStop is the link of the first page of it the sweep did not finish when it
-	// did not end clear, empty when that is the newest page; and answersUpper is the delivered_at of
-	// the oldest attempt on the last page it finished, above answersStop. answersHeld is the bucket
-	// holding stretches of OK attempts still owed (answersProgress).
-	answers      answerWindow
-	awaiting     map[string]time.Time
-	answersRead  bool
-	answersStop  string
-	answersUpper time.Time
-	answersHeld  bool
+	// did not end clear, empty when that is the newest page. answersHeld is the bucket holding
+	// stretches of OK attempts still owed (answersProgress).
+	answers     answerWindow
+	awaiting    map[string]time.Time
+	answersRead bool
+	answersStop string
+	answersHeld bool
 }
 
 // newRun starts a sweep. Its context observes every request the sweep's GitHub client sends
@@ -392,9 +390,6 @@ func (r *sweepRun) read(seg segment) (limited bool, err error) {
 			unfinished = unfinished || !finished
 			if !unfinished {
 				r.answersStop = page.Next
-				if len(page.Attempts) > 0 {
-					r.answersUpper = page.Attempts[len(page.Attempts)-1].DeliveredAt
-				}
 			}
 			if ended {
 				r.answersRead = !unfinished

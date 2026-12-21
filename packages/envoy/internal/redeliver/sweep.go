@@ -643,7 +643,7 @@ func (s *Sweeper) decide(ctx context.Context, guid string, attempts []githubapp.
 		case decision.unseen && newest.ID > current.Delivery.ID:
 			// GitHub logged a failed attempt after the one the last request named: the answer.
 			current.Awaiting = time.Time{}
-		case !answers.covers(since, current.LastAttemptAt, now):
+		case !answers.covers():
 			decision.held = true
 			return decision, false, nil
 		case now.Before(current.NextAttemptAt):

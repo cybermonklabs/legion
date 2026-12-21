@@ -197,9 +197,9 @@
 //     the last of those. A sweep that finishes clear of it deletes it.
 //   - answers (answersKey): what a cap, a rate limit or a failure left unread of the OK attempts
 //     read for answers (answersProgress): top, the start of the last sweep that read them; and
-//     owed, newest first, each unread stretch's next (the link of its first unread page), upper
-//     (the delivered_at of the oldest attempt read above it) and bound (the time it ends at). A
-//     sweep that reads every stretch, or that no request still needs it for, deletes it.
+//     owed, in the order the sweeps read them, each unread stretch's next (the link of its first
+//     unread page, empty for the newest page) and bound (the time it ends at). A sweep that reads
+//     every stretch, or that no request still needs it for, deletes it.
 //   - since: the progress older builds kept for the operator's sweeps given a window of their own,
 //     which a bucket may still hold until its TTL; no sweep reads or writes it.
 //
