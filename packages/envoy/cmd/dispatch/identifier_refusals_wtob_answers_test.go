@@ -647,8 +647,12 @@ func wtobRoutedSessions(c *identifierWToBCase, ev wtobEvent) ([]string, error) {
 // since, then session_id): the ask_followers rows of payload.id in B's snapshot before the window,
 // less the actor's own session, which addFollowerRoutes leaves out (outbox/publisher.go:1498-1517
 // at B). Each row gives one session, so a row binds one item at most, and a row the window added
-// binds none.
+// binds none. A snapshot that read no ask_followers holds no row to bind one to, so B's item of a
+// refused follower stays unbound there and fails.
 func wtobRefusedFollowers(c *identifierWToBCase, ev wtobEvent) ([]string, error) {
+	if _, read := c.RightAfter["ask_followers"]; !read {
+		return nil, nil
+	}
 	rows, err := wtobBeforeRows(c, "ask_followers")
 	if err != nil {
 		return nil, fmt.Errorf("event %d takes follower routes: %w", ev.id, err)
