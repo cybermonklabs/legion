@@ -70,6 +70,8 @@ type run struct {
 	readFirst map[string]string
 	// unread is what the walks find of the calls they cannot follow (unread.go).
 	unread *unreading
+	// carry is the carry rule's state (carry.go).
+	carry *carrying
 }
 
 // beneathRead is the makers beneath an entry for the walks that admit, of the types its calls of
@@ -112,6 +114,12 @@ type walk struct {
 	// values is each function the walk did not run as a whole whose field write's value it ran
 	// (enterValue), with those values: its refusals inside them are all the walk counts of it.
 	values map[*node][]fieldValue
+	// origins are the functions the walk starts from; reach is what it reaches along edges that
+	// carry, once read (carried), and cut marks a walk whose origin is reached through an edge
+	// that does not carry, which reaches nothing (judgeStep's call of its judge).
+	origins []*node
+	reach   *carryReach
+	cut     bool
 }
 
 type edge struct {
@@ -131,7 +139,7 @@ type atCall struct {
 
 func (r *run) walkFrom(route string, origins ...*node) *walk {
 	w := &walk{run: r, route: route, visited: map[*node]bool{}, dropped: map[*node]bool{}, typeGate: newTypeGate[edge](r),
-		values: map[*node][]fieldValue{}}
+		values: map[*node][]fieldValue{}, origins: origins}
 	for _, origin := range origins {
 		w.walk(origin)
 	}
@@ -412,30 +420,16 @@ func (r *run) atCallOf(in *node, expr *ast.CallExpr) atCall {
 	return at
 }
 
-// reached is every function the walk ran and every rule it named at-call.
+// reached is every function the walk reaches along edges that carry, and every rule it names in an
+// at-call whose result it carries (carry.go).
 func (w *walk) reached() map[string]bool {
-	reached := map[string]bool{}
-	for n := range w.visited {
-		reached[n.name] = true
-	}
-	for _, at := range w.atCalls {
-		for _, named := range at.rules {
-			reached[named.name] = true
-		}
-	}
-	return reached
+	return w.carried().names
 }
 
+// atCallCodes is every rule the walk names in an at-call it reaches and whose result it carries,
+// with each code the at-calls give it (carry.go).
 func (w *walk) atCallCodes() map[string][]code {
-	codes := map[string][]code{}
-	for _, at := range w.atCalls {
-		for _, named := range at.rules {
-			if !slices.Contains(codes[named.name], at.code) {
-				codes[named.name] = append(codes[named.name], at.code)
-			}
-		}
-	}
-	return codes
+	return w.carried().atCalls
 }
 
 // rules is every rule the walk reached: each function of package api it ran that makes a refusal
@@ -886,12 +880,14 @@ func (r *run) judgeReach(judges map[string]judge, judgeStep *node) (map[string]r
 	var faults []finding
 	reaches := map[string]reach{}
 	step := r.judgeWalkFrom(judgeStep)
+	cut := !r.stepCarries(step)
 	layers := step.reached()
 	reaches[""] = reach{layers: layers, atCall: step.atCallCodes()}
 	faults = append(faults, r.atCallFaults(step)...)
 	r.atCalled(step)
 	for _, route := range slices.Sorted(maps.Keys(judges)) {
 		w := r.judgeWalkFrom(judges[route].node)
+		w.cut = cut
 		reaches[route] = reach{judge: w.reached(), layers: layers, atCall: w.atCallCodes()}
 		faults = append(faults, r.atCallFaults(w)...)
 		r.atCalled(w)

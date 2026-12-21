@@ -74,7 +74,21 @@ func (table corpusTable) census(pins string) Census {
 	for _, mapping := range table.mappings {
 		census.Mappings = append(census.Mappings, Mapping{In: mapping.in, Err: mapping.err, Constraint: mapping.constraint, Code: mapping.code, Reason: mapping.reason})
 	}
+	census.CarryHelpers = table.carryHelpers
+	census.Translations = siteKeys(table.translations)
+	census.Joins = siteKeys(table.joins)
+	census.Results = siteKeys(table.results)
+	census.Contexts = table.contexts
 	return census
+}
+
+// siteKeys is sites keyed as Census keys a site.
+func siteKeys(sites map[corpusSite]string) map[SiteKey]string {
+	keyed := make(map[SiteKey]string, len(sites))
+	for site, reason := range sites {
+		keyed[SiteKey{Function: site.function, Form: site.form, Ordinal: site.ordinal}] = reason
+	}
+	return keyed
 }
 
 // statusReaderOf reads how, a corpus table's word for how a function reads its status: "argument

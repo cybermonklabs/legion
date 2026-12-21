@@ -481,8 +481,9 @@ func checkIssueProject(ctx context.Context, q queryer, caller, checkIssue string
 // projectVisibility reads whether the project key is private, and whether any project has that
 // key: the one-statement read of a write whose project its body names (createIssue,
 // createGoingRequest).
-func projectVisibility(ctx context.Context, q queryer, key string) (private, found bool, err error) {
-	err = q.QueryRow(ctx, `select visibility = 'private' from projects where key = $1`, key).Scan(&private)
+func projectVisibility(ctx context.Context, q queryer, key string) (bool, bool, error) {
+	var private bool
+	err := q.QueryRow(ctx, `select visibility = 'private' from projects where key = $1`, key).Scan(&private)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, false, nil
 	}

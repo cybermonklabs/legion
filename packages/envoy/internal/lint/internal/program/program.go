@@ -394,6 +394,11 @@ type Function struct {
 	// calls or is handed, each call that function runs, itself or further down; for the capability
 	// census's walk of the capability route's writes, which reads no body the summary does not keep.
 	Outside []OutsideCall
+	// Rewrites is each place a result of the function can change after a return statement, and
+	// Derives each call that derives the context.Context it returns with a cause or a value: what
+	// the capability census's carry rule reads of a function on a judge's walk (kept.go).
+	Rewrites []Rewrite
+	Derives  []Selector
 }
 
 // CensusSite is one place of a function's own body the capability census reads.
@@ -557,6 +562,9 @@ type Call struct {
 	// Through is where the func value a call runs through comes from (Sink.FuncOrigins), for a
 	// call of no function or method: the capability census walks into each function it can be.
 	Through []Read
+	// Kept is how the calling function keeps each result of the call that can hold a refusal, for
+	// the capability census's carry rule (kept.go); none where no result can.
+	Kept []Kept
 }
 
 // ArgFrom is an argument of a call, by its index, and where it comes from.
@@ -605,6 +613,9 @@ type ParameterUse struct {
 	// Followed is whether those are the parameter's every use in the body: one stored, returned,
 	// or read in a function literal is none of them.
 	Followed bool
+	// Answers is whether a result of the parameter's function type can hold an error
+	// (HoldsError), so the function a caller passes there can answer a refusal.
+	Answers bool
 }
 
 // Hand is a call of a function's Calls, by its index, and the argument, by its index, that hands

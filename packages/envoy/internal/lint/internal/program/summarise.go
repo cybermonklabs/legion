@@ -156,9 +156,11 @@ type node struct {
 	returns     []Returns
 	funcReturns []Returns
 	// sink is the body as Sink reads it (readStatus), and assigns the package-level variables the
-	// body changes (Function.Assigns).
+	// body changes (Function.Assigns); keeping is the body as the carry rule reads it, for a body
+	// the summary keeps (kept.go).
 	sink    *Sink
 	assigns []*types.Var
+	keeping *Keeping
 	// effects is whether the body holds an effect a rule reads, changes a package-level variable,
 	// or returns an error or a code the capability census follows (an origin other than nil and
 	// unread); handler and check whether it serves a route or is one of the checks a rule names;
@@ -928,7 +930,15 @@ func (b *builder) record() {
 		if n.unwraps != "" {
 			fn.Unwraps = b.str(n.unwraps) + 1
 		}
+		owner, outer := b.keptOwner(n)
+		n.keeping = ReadKeeping(b.pass.TypesInfo, n.body, n.sig, owner, outer)
 		fn.Calls = b.recordCalls(n, kept[n])
+		for _, each := range n.keeping.Rewrites {
+			fn.Rewrites = append(fn.Rewrites, Rewrite{At: b.pos(each.At), How: each.How, Name: each.Name, Defer: each.Defer, Ordinal: each.Ordinal})
+		}
+		for _, each := range n.keeping.Derives {
+			fn.Derives = append(fn.Derives, Selector{At: b.pos(each.At), Name: each.Name})
+		}
 		fn.Census, fn.Returns = b.recordStatus(n, fn.Census)
 		for _, each := range n.funcReturns {
 			fn.FuncReturns = append(fn.FuncReturns, Returned{Result: each.Result, From: b.reads(n, each.From)})
@@ -1027,7 +1037,7 @@ func (b *builder) recordCalls(n *node, kept []*call) []Call {
 	}
 	calls := make([]Call, len(kept))
 	for index, c := range kept {
-		record := Call{At: b.pos(c.expr.Pos()), Flags: c.flags, Arity: len(c.expr.Args)}
+		record := Call{At: b.pos(c.expr.Pos()), Flags: c.flags, Arity: len(c.expr.Args), Kept: b.kept(n.keeping.Calls[c.expr])}
 		if c.first < 0 {
 			record.Flags |= Unordered
 		}

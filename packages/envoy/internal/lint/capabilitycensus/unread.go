@@ -124,7 +124,7 @@ type argued struct {
 // judgeWalkFrom is the walk of a judge from origins (walk.judging).
 func (r *run) judgeWalkFrom(origins ...*node) *walk {
 	w := r.walkFrom("")
-	w.judging = true
+	w.judging, w.origins = true, origins
 	for _, origin := range origins {
 		w.walk(origin)
 	}

@@ -130,7 +130,10 @@ type bareMention struct {
 // `#id`s the text writes bare, in body order: every candidate, the distinct keys among them, which
 // is what Resolver.Issues is asked for, and whether any `#id` is among them, which is what asks
 // for the question map.
-func bareCandidates(body string, spans [][]int) (candidates []bareMention, keys []string, hasID bool) {
+func bareCandidates(body string, spans [][]int) ([]bareMention, []string, bool) {
+	var candidates []bareMention
+	var keys []string
+	hasID := false
 	seen := map[string]struct{}{}
 	scan := func(from, to int) {
 		for i := from; i < to; i++ {

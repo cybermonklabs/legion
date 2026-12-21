@@ -199,6 +199,37 @@ type Census struct {
 	// its function, of the code the writers answer pgx.ErrNoRows with. An entry whose function
 	// makes no such use is a fault.
 	NotFoundReads map[string]string
+	// CarryHelpers are the carry helpers of the judges' walks (carry.go), each with its reason: a
+	// function, or "<function>.<local>" for a local of a declared function of package api bound
+	// once to a function literal, that a judge hands an error or an at-call to and whose result
+	// it carries, as it would carry the error. Each return statement of a helper's own body
+	// answers the parameter itself in its error position, or a ruleAtCallOf(...), deniedStep(...),
+	// inputRefusedStep(...), atCallStep(...) or unreadableTargetStep() in its first, or is a
+	// clause Translations names; any other is a fault.
+	CarryHelpers map[string]string
+	// Translations are the clauses of a function on a judge's walk that test an error or an
+	// at-call and answer something else for it, which a judge carries as that answer (judgeStep's
+	// errStepTargetUnreadable to unreadableTargetStep()): by site, the form the clause's
+	// condition as the source writes it ("else" and "default" for those), the ordinal among the
+	// function's clauses of that condition; and the calls whose result no form carries that the
+	// judge keeps so on purpose (a held at-call a closure returns later), by the call's site, the
+	// form the function the call names; each with its reason.
+	Translations map[SiteKey]string
+	// Joins are the errors.Join calls a judge's walk carries an error through, by site (the form
+	// "errors.Join"), each with why a join of two refusals cannot answer the other's code there.
+	Joins map[SiteKey]string
+	// Results are the calls on a judge's walk whose result reaches an error, an error type,
+	// apicode.Code or *ruleAtCall through a part of it, or is an interface other than error that
+	// an error can be the value of (any), by site (the form the function the call names, or its
+	// function expression), each with how the judge carries that part.
+	Results map[SiteKey]string
+	// Contexts are the functions on a judge's walk that return a context.Context they derive with
+	// a cause or a value, each with why that context carries no refusal.
+	Contexts map[string]string
+	// Rewrites are the defer statements on a judge's walk that change a result after a return
+	// statement and change no answer, by site (the form of the deferred call, as Results names
+	// one, and its ordinal among the function's defer statements of that form), each with why.
+	Rewrites map[SiteKey]string
 }
 
 // Mapping is a named mapping (Census.Mappings): In, the function whose branch maps, by the
@@ -394,6 +425,10 @@ var Stops = Census{
 	Seams:         testSeams,
 	NotFoundReads: notFoundReads,
 	Mappings:      mappings,
+	CarryHelpers:  carryHelpers,
+	Translations:  carryTranslations,
+	Results:       carryResults,
+	Rewrites:      carryRewrites,
 }
 
 // testSeams are the server closure's test seams (Census.Seams): each func-typed variable or field

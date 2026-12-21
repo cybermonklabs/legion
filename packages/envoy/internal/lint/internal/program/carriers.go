@@ -15,6 +15,7 @@ type parameterUse struct {
 	calls    []*call
 	hands    []handOn
 	followed bool
+	answers  bool
 }
 
 // handOn is a call handed a parameter, and the argument that hands it.
@@ -159,15 +160,15 @@ func (b *builder) parameterUses(n *node) []parameterUse {
 	var uses []parameterUse
 	for index := range signature.Params().Len() {
 		parameter := signature.Params().At(index)
-		if _, isFunction := parameter.Type().Underlying().(*types.Signature); !isFunction ||
-			signature.Variadic() && index == signature.Params().Len()-1 {
+		function, isFunction := parameter.Type().Underlying().(*types.Signature)
+		if !isFunction || signature.Variadic() && index == signature.Params().Len()-1 {
 			continue
 		}
 		names := func(expression ast.Expr) bool {
 			ident, ok := ast.Unparen(expression).(*ast.Ident)
 			return ok && b.pass.TypesInfo.Uses[ident] == parameter
 		}
-		use := parameterUse{param: index}
+		use := parameterUse{param: index, answers: slices.ContainsFunc(slices.Collect(function.Results().Variables()), func(result *types.Var) bool { return HoldsError(result.Type()) })}
 		all := 0
 		ast.Inspect(n.body, func(visited ast.Node) bool {
 			if ident, ok := visited.(*ast.Ident); ok && b.pass.TypesInfo.Uses[ident] == parameter {
@@ -274,7 +275,7 @@ func (b *builder) moduleInterface(t target) bool {
 func recordUses(uses []parameterUse) []ParameterUse {
 	var recorded []ParameterUse
 	for _, use := range uses {
-		entry := ParameterUse{Param: use.param, Followed: use.followed}
+		entry := ParameterUse{Param: use.param, Followed: use.followed, Answers: use.answers}
 		for _, c := range use.calls {
 			if c.index < 0 {
 				entry.Followed = false

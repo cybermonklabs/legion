@@ -806,8 +806,8 @@ func (t flattenedText) throughEndSpace(matches []quoteMatch) []quoteMatch {
 // regrowth, and one that comes out high leaves capacity unused. Low is possible for a text holding
 // invalid UTF-8, where len counts a stray byte once and the build writes the U+FFFD that ranging
 // over it yields, three bytes.
-func flattenedTextSize(doc *Node) (units, bytes int) {
-	texts := 0
+func flattenedTextSize(doc *Node) (int, int) {
+	units, bytes, texts := 0, 0, 0
 	Walk(doc, func(node *Node) bool {
 		if node.Type != "text" {
 			return true

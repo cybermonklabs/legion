@@ -523,11 +523,11 @@ func TestOnceEachJudgeReachesWhatAJudgeMayOnlyTheWrongOnesAreReported(t *testing
 		fallbacks[0], persisting[0], persisting[1], persisting[2], persisting[3], persisting[4], persisting[5], persisting[6],
 		reported(census, 6, "matrix", states, noMatrix),
 		fallbacks[1],
-		reported(judges, 55, "atcall", "api.server.judgeA", "names at-call api.writeRefusalDirectly, which takes an http.ResponseWriter"),
-		reported(judges, 56, "atcall", "api.server.judgeA", "names at-call api.noRefusal, a function of package api that makes no refusal"),
-		reported(judges, 57, "atcall", "api.server.judgeA", "names at-call plantstore.Store.Quiet, an entry of another package whose walk reaches no rule"),
-		reported(judges, 58, "atcall", "api.server.judgeA", "names at-call plantstore.checker.Check, an unexported function of another package"),
-		reported(judges, 59, "atcall", "api.server.judgeA", "names at-call api.refuseClosedIssue with 410 ARTIFACT_DELETED, which the census finds nowhere beneath it"),
+		reported(judges, 83, "atcall", "api.server.judgeA", "names at-call api.writeRefusalDirectly, which takes an http.ResponseWriter"),
+		reported(judges, 84, "atcall", "api.server.judgeA", "names at-call api.noRefusal, a function of package api that makes no refusal"),
+		reported(judges, 85, "atcall", "api.server.judgeA", "names at-call plantstore.Store.Quiet, an entry of another package whose walk reaches no rule"),
+		reported(judges, 86, "atcall", "api.server.judgeA", "names at-call plantstore.checker.Check, an unexported function of another package"),
+		reported(judges, 87, "atcall", "api.server.judgeA", "names at-call api.refuseClosedIssue with 410 ARTIFACT_DELETED, which the census finds nowhere beneath it"),
 	)
 }
 
@@ -605,11 +605,11 @@ func TestAStaleStopIsReported(t *testing.T) {
 		reported(census, 6, "stop", "api.renamedAway", "the walk stop names no function"),
 		reported(census, 6, "stop", "api.server.renamedAway", "the site stop names no function"),
 		fallbacks[1],
-		reported(judges, 55, "atcall", "api.server.judgeA", "names at-call api.writeRefusalDirectly"),
-		reported(judges, 56, "atcall", "api.server.judgeA", "names at-call api.noRefusal"),
-		reported(judges, 57, "atcall", "api.server.judgeA", "names at-call plantstore.Store.Quiet"),
-		reported(judges, 58, "atcall", "api.server.judgeA", "names at-call plantstore.checker.Check"),
-		reported(judges, 59, "atcall", "api.server.judgeA", "names at-call api.refuseClosedIssue"),
+		reported(judges, 83, "atcall", "api.server.judgeA", "names at-call api.writeRefusalDirectly"),
+		reported(judges, 84, "atcall", "api.server.judgeA", "names at-call api.noRefusal"),
+		reported(judges, 85, "atcall", "api.server.judgeA", "names at-call plantstore.Store.Quiet"),
+		reported(judges, 86, "atcall", "api.server.judgeA", "names at-call plantstore.checker.Check"),
+		reported(judges, 87, "atcall", "api.server.judgeA", "names at-call api.refuseClosedIssue"),
 		reported(plantstore, 5, "stop", "plantstore.Store.Renamed", "the walk stop names no function"),
 	)
 }
@@ -731,7 +731,7 @@ func TestEachRuleWithNoStateInTheVerdictMatrixIsReported(t *testing.T) {
 		reported(matrix, 30, "matrix", "api.refuseOne", "the state of api.refuseOne names dispatch_a/ghost, which no capabilityMatrixCase literal declares"),
 		reported(matrix, 33, "matrix", "api.refuseFour", "POST /api/v2/m/b: the states of api.refuseFour (dispatch_a/one) ask no tool bound to this route"),
 		reported(matrix, 35, "matrix", states, "a capabilityMatrixStates entry whose rule or state is not written"),
-		reported(census, 149, "matrix", "api.refuseTwo", "POST /api/v2/m/a: api.refuseTwo has no state in a capabilityMatrixStates literal"),
+		reported(census, 157, "matrix", "api.refuseTwo", "POST /api/v2/m/a: api.refuseTwo has no state in a capabilityMatrixStates literal"),
 		reported(census, 50, "rule", "api.server.writeHandlerError", "its fallback answers 409 ISSUE_CLOSED to an error none of its branches maps"),
 	)
 }

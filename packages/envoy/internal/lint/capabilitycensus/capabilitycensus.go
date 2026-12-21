@@ -133,6 +133,7 @@ const (
 	checkInput  = "input"
 	checkUnread = "unread"
 	checkMap    = "mapping"
+	checkCarry  = "carry"
 )
 
 func judgePass(pass *analysis.Pass, table Census) error {
@@ -191,7 +192,8 @@ func (c *checker) judge(table Census) ([]finding, holdings) {
 	judges, faults := c.judges()
 	findings = append(findings, faults...)
 	findings = append(findings, c.readAtCalls(table.AtCalls)...)
-	r := &run{c: c, stops: resolved, beneath: map[*node][]beneathRead{}, walks: map[string]*walk{}, convertedStops: map[*node][]string{}}
+	r := &run{c: c, stops: resolved, beneath: map[*node][]beneathRead{}, walks: map[string]*walk{}, convertedStops: map[*node][]string{},
+		carry: newCarrying(table)}
 	r.readUnread(table)
 	if table.RowIndependent != nil {
 		found, faults := c.readFirst(table.RowIndependent)
@@ -221,6 +223,7 @@ func (c *checker) judge(table Census) ([]finding, holdings) {
 	findings = append(findings, r.drops(table)...)
 	findings = append(findings, r.census(rows, inventory, reaches, judges)...)
 	findings = append(findings, r.layerFaults(reaches[""].layers)...)
+	findings = append(findings, r.carryFaults()...)
 	findings = append(findings, c.matrix(inventory, reaches)...)
 	findings = append(findings, c.writes(r, table, judges)...)
 	findings = append(findings, r.unreadFaults()...)

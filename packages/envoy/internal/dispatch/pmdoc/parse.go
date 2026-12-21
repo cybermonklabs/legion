@@ -1536,7 +1536,9 @@ func parseInline(parent ast.Node, source []byte, initial []Mark, footnotes map[i
 // opened it, whose own close would have ended it. So `*x *y* z*` is `x y` in emphasis and ` z`
 // without, and `****a****` is strong once. ended is the marks of initial such a close inside parent
 // ended, which the text after parent does not carry either.
-func parseInlineMarks(parent ast.Node, source []byte, initial []Mark, footnotes map[int]string) (children []*Node, ended []Mark, err error) {
+func parseInlineMarks(parent ast.Node, source []byte, initial []Mark, footnotes map[int]string) ([]*Node, []Mark, error) {
+	var children []*Node
+	var ended []Mark
 	trimLineSuffixes(parent, source)
 	active := append([]Mark(nil), initial...)
 	within := func(node ast.Node, marks ...Mark) ([]*Node, error) {

@@ -207,7 +207,7 @@ func (s *server) resolveShortIDs(
 		if entry.WithinIssue {
 			scope.IssueKey = path.PathValue("key")
 		}
-		if missing, err := s.resolvePathValue(ctx, q, set, "id", entry.Kind, scope, id, who, viewer, itemNotFound(entry, id)); missing != nil || err != nil {
+		if missing, err := s.resolvePathValue(ctx, q, set, "id", entry.Kind, scope, id, who, viewer, itemNotFound(entry, id)); err != nil || missing != nil {
 			return missing, err
 		}
 	}

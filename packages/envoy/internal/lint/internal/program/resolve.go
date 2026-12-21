@@ -545,8 +545,8 @@ func appendNew(list []*Func, more ...*Func) []*Func {
 // literal named "<declaring name>.func@<line>", and "in <holder>" and "goes" first where its holder
 // is another literal and where a go statement holds it; a statement sent through an interface is
 // "iface <interface>.<method>", "recv <parameter>" where it is sent on one, and its SQL; "assigns
-// <parameters>" and "uses <parameter>" with "calls <calls>", "hands <call>:<argument>" and
-// "unfollowed" are its parameters (Function.Assigned, Function.Uses); "renders", "takes writer",
+// <parameters>" and "uses <parameter>" with "calls <calls>", "hands <call>:<argument>",
+// "unfollowed" and "answers" are its parameters (Function.Assigned, Function.Uses); "renders", "takes writer",
 // "takes code" and "unwraps <type>" its shape, and each census site "refusal literal", "refusal
 // conversion", "refusal var", "tests type", "tests var", "code", "reads", "access", "matches var",
 // "matches type" or "matches unread" with what it
@@ -715,6 +715,9 @@ func (p *Program) render(fn *Func) string {
 		}
 		if !use.Followed {
 			item += " unfollowed"
+		}
+		if use.Answers {
+			item += " answers"
 		}
 		items = append(items, item)
 	}
