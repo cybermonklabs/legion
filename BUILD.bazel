@@ -635,6 +635,7 @@ filegroup(
         "//packages/daemon/internal/agenthistory:all_files",
         "//packages/daemon/internal/agentsession/access:all_files",
         "//packages/daemon/internal/agentsession/agentdef:all_files",
+        "//packages/daemon/internal/agentsession/compact:all_files",
         "//packages/daemon/internal/agentsession/driver:all_files",
         "//packages/daemon/internal/agentsession/e2e:all_files",
         "//packages/daemon/internal/agentsession/e2e/historyfixture:all_files",
