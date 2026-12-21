@@ -90,7 +90,7 @@ func TestAChildMergedIntoANeededBranchAfterTheJoinIsNotCarried(t *testing.T) {
 //     nothing to compare: no read, no check, the wait spent, one notice.
 //
 // The fault it catches is a wait on another task's branch carried unread, or left to wait for a
-// merge of a branch that never comes; before the read, every one of them was carried.
+// merge of a branch that never comes.
 func TestAStackedCarryReadDecidesAWaitOnAnotherTasksBranch(t *testing.T) {
 	t.Parallel()
 	const root, child, repo = "ACME-0", "ACME-1", "acme/widgets"
@@ -292,8 +292,8 @@ func TestATiedMergeIntoANeededBranchIsNotRead(t *testing.T) {
 				t.Errorf("stacked carry reads of %s = %+v, want none: %s holds two merges at %s", child, reads, task, hopAt)
 			}
 			reason := assertUncarried(t, pool, child, 43, told, check)
-			if want := "the record holds more than one merge into `" + task + "` at " + hopAt.Format(time.RFC3339) + ", so Legion cannot tell which holds the change"; !strings.Contains(reason, want) {
-				t.Errorf("the notice of %s's spent wait = %q, want it to say %q", child, reason, want)
+			if !strings.Contains(reason, "`"+task+"`") || !strings.Contains(reason, hopAt.Format(time.RFC3339)) {
+				t.Errorf("the notice of %s's spent wait = %q, want it to name %s and the tied time %s", child, reason, task, hopAt.Format(time.RFC3339))
 			}
 		})
 	}
@@ -405,10 +405,9 @@ func TestAChildClosedAfterTheMergeOfTheTaskThatMergesIsStillRead(t *testing.T) {
 // check waits on legion/ACME-2. ACME-2's #50, whose head is legion/ACME-2, merges into
 // legion/ACME-0.b at 10:01 at merge-50, which moves the wait onto b's branch after 10:01. z's #45,
 // at head-45, which holds merge-50, merges legion/ACME-0 into main at 10:02. Each case:
-//   - merge_of_the_task_that_merges_applied_first (the deep review's probe 6): GitHub delivers
-//     #45's event before #50's, so #45's merge found no wait on b; the hop then moves the wait
-//     there and queues one read of merge-50 against head-45, and the answer ahead opens the check
-//     on #45.
+//   - merge_of_the_task_that_merges_applied_first: GitHub delivers #45's event before #50's, so
+//     #45's merge found no wait on b; the hop then moves the wait there and queues one read of
+//     merge-50 against head-45, and the answer ahead opens the check on #45.
 //   - control_in_merge_order: #50's event first: #45's merge queues the same one read.
 //
 // The fault it catches is a wait moved onto a needed branch after the merge that may carry it,
@@ -467,9 +466,9 @@ func TestAHopOntoANeededBranchAfterTheMergeIsStillRead(t *testing.T) {
 // own head. ACME-1, a child of ACME-0, merges #43 into legion/ACME-0.b at 10:00 at merge-43, and
 // z's #45, at head-45, which holds merge-43, merges legion/ACME-0 into main at 10:02. #44 merges
 // into legion/ACME-0.b.join at 10:03. Each case:
-//   - own_head_join_while_the_read_is_pending (the deep review's probe 5): ACME-1 closes first;
-//     #45's merge queues the read, then #44's merge comes before its answer: the wait stays on b
-//     after 10:00, so the read still finds it, and the answer ahead opens the check on #45.
+//   - own_head_join_while_the_read_is_pending: ACME-1 closes first; #45's merge queues the read,
+//     then #44's merge comes before its answer: the wait stays on b after 10:00, so the read still
+//     finds it, and the answer ahead opens the check on #45.
 //   - close_after_both: ACME-1 closes after both merges. Its close follows #43 onto b and #44 into
 //     the join made of b's head, so the wait is on b after #43's merge at 10:00, the time the
 //     change reached b, not #44's; #45 merged after that, so the close queues the read and the

@@ -210,8 +210,8 @@ func TestAChildsCheckWaitsThroughItsParentsMergeIntoItsOwnJoinBranch(t *testing.
 // branch holds merge-43, and z's own #45, at head-45, merges legion/ACME-0 into main at merge-45.
 // #45's merge asks GitHub whether head-45 holds merge-43, the waiting change's own merge
 // (waitingMergeCommit), and the answer ahead opens ACME-1's check on #45, whether #44 merged
-// before #45 or a minute after it with its event first (own_head_join_applied_before_the_merge:
-// the join no longer moves the wait's time past #45's merge). The control: a wait on another
+// before #45 or a minute after it with its event first (own_head_join_applied_before_the_merge):
+// the join leaves the wait's time at #43's merge, before #45's. The control: a wait on another
 // issue's branch (legion/ACME-7) is not carried: no read is asked for, no check opens and the
 // wait stands.
 //
