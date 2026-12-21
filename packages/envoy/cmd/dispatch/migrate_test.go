@@ -145,7 +145,7 @@ func TestMigrateAppliesEveryEmbeddedMigrationAndEveryPassThenExitsZero(t *testin
 	// Not parallel: this process test uses the shared database connection budget.
 	dsn := storetest.Empty(t)
 	env := migrateEnv(t, dsn)
-	id, err := hashReleaseExecutable(cmdtest.Build(t, "envoy-dispatch"))
+	id, err := hashReleaseExecutable(cmdtest.Build(t, "envoy-dispatch", serverTag))
 	if err != nil {
 		t.Fatal(err)
 	}

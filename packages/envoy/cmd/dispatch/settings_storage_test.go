@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -22,6 +23,25 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			if got := resolveWith(t, row.env).MigrateStep; got != row.want {
 				t.Errorf("%v: MigrateStep = %t, want %t", row.env, got, row.want)
 			}
+		}
+	},
+	"DISPATCH_NATIVE_REMOVAL_STEP": func(t *testing.T) {
+		// No reader takes the setting: with either value gcp:Dispatch renders, the boot resolves
+		// exactly what it resolves without it.
+		without := resolveWith(t, nil)
+		for _, value := range []string{"on", "off"} {
+			if with := resolveWith(t, map[string]string{"DISPATCH_NATIVE_REMOVAL_STEP": value}); !reflect.DeepEqual(with, without) {
+				t.Errorf("DISPATCH_NATIVE_REMOVAL_STEP=%s changed the boot configuration:\n%+v\nwant\n%+v", value, with, without)
+			}
+		}
+		// config check and migrate refuse a DISPATCH_ variable the table does not list, and take
+		// this one: config check passes, and migrate, whose same check runs before it opens the
+		// database, refuses only a setting planted to stop it there.
+		env := map[string]string{"DISPATCH_NATIVE_REMOVAL_STEP": "on"}
+		requireConfigCheck(t, env, 0, "config check: OK")
+		env["DISPATCH_PARENT_STATUS_RULE"] = "invalid-secret"
+		if out := releaseResult(t, env, 1, "DISPATCH_PARENT_STATUS_RULE: invalid", "migrate"); strings.Contains(out, "DISPATCH_NATIVE_REMOVAL_STEP") {
+			t.Errorf("migrate refused DISPATCH_NATIVE_REMOVAL_STEP:\n%s", out)
 		}
 	},
 	"DATABASE_URL": func(t *testing.T) {

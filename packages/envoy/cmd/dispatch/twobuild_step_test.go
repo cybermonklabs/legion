@@ -141,7 +141,7 @@ func readLaneProjects(p *dispatchProcess, want string) (int, error) {
 
 func TestTheHarnessSendsMigrateOnlyToABuildThatHasIt(t *testing.T) {
 	dsn := storetest.Empty(t)
-	binary := cmdtest.Build(t, "envoy-dispatch")
+	binary := cmdtest.Build(t, "envoy-dispatch", serverTag)
 	dir := t.TempDir()
 	shim, recorded := filepath.Join(dir, "historical-dispatch"), filepath.Join(dir, "argv")
 	// The shim records the exact argument boundaries, rejects every migrate invocation, and
@@ -188,7 +188,7 @@ func TestAPlantedMigrationThePreviousBuildCannotReadFailsThePair(t *testing.T) {
 func TestTheLaneRecordsThePreviousBuildThenTheCandidatesStep(t *testing.T) {
 	// The exact same binary, including its migrations and commit, stands on both sides.
 	_, commit := twoBuildCurrentSource(t)
-	binary := cmdtest.BuildStamped(t, "envoy-dispatch", commit)
+	binary := cmdtest.BuildStamped(t, "envoy-dispatch", commit, serverTag)
 	standIn := twoBuildExecutable{path: binary}
 	boot, step := laneStep{standIn, "boot"}, laneStep{standIn, "migrate"}
 	for _, row := range []struct {
@@ -261,6 +261,6 @@ func candidateWithLaneMigration(t *testing.T, name, sql string) twoBuildExecutab
 	if err := os.WriteFile(overlay, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	candidate.path = cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-dispatch", Flags: []string{"-overlay", overlay}})
+	candidate.path = cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-dispatch", Flags: []string{"-tags", serverTag, "-overlay", overlay}})
 	return candidate
 }

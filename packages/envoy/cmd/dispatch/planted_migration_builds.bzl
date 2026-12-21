@@ -5,8 +5,8 @@ twobuild_step_test.go), made by an action Bazel caches rather than in the test.
 For each planted file the action copies this command's go_source_tree, adds the file to the store's
 migrations and runs the declared go with the workspace's modules (@go_module_proxy), as
 dispatch_next_release_build (packages/envoy/scripts/defs.bzl) builds release N+1, so the test gets
-the binaries and compiles nothing. Each build is unstamped, as the row's go build -overlay of the
-same file is."""
+the binaries and compiles nothing. Each build is unstamped and built with testhooks, as the row's
+go build -overlay of the same file is."""
 
 _COMMAND = """
 set -euo pipefail
@@ -37,7 +37,7 @@ while [ "$#" -gt 0 ]; do
   printf '%s\\n' "$sql" > "$out/$name/$name"
   cp -- "$out/$name/$name" "$work/src/$migrations/$name"
   (cd "$work/src/packages/envoy" &&
-    "$go" build -trimpath -buildvcs=false -o "$out/$name/envoy-dispatch" ./cmd/dispatch)
+    "$go" build -tags testhooks -trimpath -buildvcs=false -o "$out/$name/envoy-dispatch" ./cmd/dispatch)
 done
 """
 
