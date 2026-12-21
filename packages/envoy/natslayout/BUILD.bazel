@@ -1,6 +1,4 @@
-load("//bazel/go:defs.bzl", "all_files", "go_library", "go_test")  # keep
-
-all_files()
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "natslayout",
