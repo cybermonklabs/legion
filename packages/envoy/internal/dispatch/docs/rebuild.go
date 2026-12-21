@@ -307,7 +307,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		return RebuildReport{}, VersionResult{}, err
 	}
 	report.SourceVersion = written.version.Number
-	return report, VersionResult{Version: written.version, Wrote: true, Changes: written.changes, Blocks: written.blocks}, nil
+	return report, VersionResult{Version: written.version, Wrote: true, Changes: written.changes, Blocks: written.blocks, BlockCounts: written.blockCounts}, nil
 }
 
 // holdRoomForRebuild marks artifactID as rebuilding for the transaction ctx joined, so every load

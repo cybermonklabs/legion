@@ -43,7 +43,7 @@ func TestACreatedDocumentsEventNamesItAndCausesItsNodeAndBlocks(t *testing.T) {
 		if err := ledgerFrom(ctx).Queue(func(b *store.WriteBatch) error {
 			return f.service.events.QueueAppend(b, model.Event{
 				ArtifactID: &artifact.ID, Type: "artifact.created", Actor: row.CreatedBy,
-				Payload: ArtifactCreatedEventPayload(artifact, written.Changes),
+				Payload: ArtifactCreatedEventPayload(artifact, written.Changes, &written.BlockCounts),
 			}, func(event model.Event) { eventID = event.ID })
 		}); err != nil {
 			return err

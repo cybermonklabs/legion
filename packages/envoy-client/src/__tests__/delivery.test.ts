@@ -357,6 +357,46 @@ describe("renderInbound dispatch events", () => {
     }
   });
 
+  // The fields Dispatch adds for the event store's signals ride the event to every follower; the
+  // card leaves them out, so a handoff's body or a result's observed text never reaches a
+  // follower's card, and a message's body, which no signal adds, still does.
+  test("a card leaves out the text Dispatch adds for the event store's signals", () => {
+    const text = "the body the signals read, cut at the event body cap";
+    const counts = { requirement: 3, check: 2, plan_task: 0, decision: 0, ask: 0 };
+    const cases: readonly {
+      type: string;
+      payload: Record<string, unknown>;
+      added: Record<string, unknown>;
+    }[] = [
+      {
+        type: "handoff.recorded",
+        payload: { handoff_id: "h-1", phase: "test", version: 2 },
+        added: { body: text, body_truncated: true },
+      },
+      {
+        type: "result.recorded",
+        payload: { result_id: "r-1", issue: "LEGION-1", check_block_id: "k-1", verdict: "pass" },
+        added: { observed: text, observed_truncated: true },
+      },
+      {
+        type: "artifact.version",
+        payload: { artifact_id: "a-1", name: "spec.md", version: { number: 4 } },
+        added: { blocks: counts },
+      },
+    ];
+    for (const c of cases) {
+      const withFields = renderInbound(dispatchEvent(c.type, { ...c.payload, ...c.added }), reader);
+      const without = renderInbound(dispatchEvent(c.type, c.payload), reader);
+      expect(withFields.content, c.type).toBe(without.content);
+      expect(withFields.content, `${c.type} leaves out the signals' text`).not.toContain(text);
+    }
+    const message = renderInbound(
+      dispatchEvent("message.created", { id: "m-1", body: text, kind: "message" }),
+      reader
+    );
+    expect(message.content, "a message's body stays on its card").toContain(text);
+  });
+
   // The card of a party an answer named gives the command that replies in the ask's thread, on a
   // project document's ask as on an issue's. The frame below is the frame that the server
   // publishes to the named session for an answer to a project document's ask, with this file's

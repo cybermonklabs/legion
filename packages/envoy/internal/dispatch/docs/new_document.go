@@ -221,12 +221,15 @@ func stringOf(value *string) string {
 // schedules once the transaction has committed (Service.ScheduleSettlement). Every write does but
 // the seed of a document CreateDocument creates whose tree a settlement has nothing to write into
 // (seedOwesSettlement), which records nothing owed (SeedText).
+//
+// BlockCounts is the version's typed blocks (BlockCounts), which its event carries.
 type WrittenText struct {
 	Markdown       string
 	Version        model.Version
 	ReadBack       *pmdoc.Node
 	Changes        model.ReferenceChanges
 	Blocks         graphstore.Uncaused
+	BlockCounts    model.BlockCounts
 	Node           graphstore.Uncaused
 	OwesSettlement bool
 }
@@ -280,8 +283,14 @@ func WriteDocumentText(ctx context.Context, documents API, artifactID, markdown 
 	if err != nil {
 		return WrittenText{}, err
 	}
+	var counts model.BlockCounts
+	if readBack != nil {
+		counts = BlockCounts(readBack)
+	} else if counts, err = VersionBlockCounts(stored); err != nil {
+		return WrittenText{}, err
+	}
 	owes := !created || ledger.seedOwes(artifactID)
-	return WrittenText{Markdown: stored, Version: version, ReadBack: readBack, Changes: changes, Blocks: blocks, OwesSettlement: owes}, nil
+	return WrittenText{Markdown: stored, Version: version, ReadBack: readBack, Changes: changes, Blocks: blocks, BlockCounts: counts, OwesSettlement: owes}, nil
 }
 
 // CreateDocument creates a markdown document with no request behind it: it queues row's insert
@@ -371,9 +380,13 @@ func RecordWrittenTaskProgress(ctx context.Context, tx pgx.Tx, artifactID string
 // ArtifactCreatedEventPayload is the payload of an `artifact.created` event. A version event is
 // built by ArtifactVersionEventPayload wherever it is appended; a document's creation is the one
 // other artifact payload, and it states what the write moved through the same helper, so both
-// shapes spell the reference keys once.
-func ArtifactCreatedEventPayload(artifact model.Artifact, changes model.ReferenceChanges) map[string]any {
+// shapes spell the reference keys once. blocks is the first version's typed-block counts
+// (BlockCounts), nil for a version that stores no markdown.
+func ArtifactCreatedEventPayload(artifact model.Artifact, changes model.ReferenceChanges, blocks *model.BlockCounts) map[string]any {
 	payload := map[string]any{"artifact": artifact}
+	if blocks != nil {
+		payload["blocks"] = *blocks
+	}
 	model.NameReferenceChanges(payload, changes)
 	return payload
 }

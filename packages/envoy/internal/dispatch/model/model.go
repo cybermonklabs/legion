@@ -2242,18 +2242,22 @@ type CheckCI struct {
 
 // CheckResultEventPayload is the payload of result.recorded, appended on the check's issue: the
 // result, the issue it was recorded on (Issue, which is the check's issue only when the result
-// was recorded there) and the check it proves.
+// was recorded there) and the check it proves. Observed is the result's observed text, cut as an
+// event body is (EventBody), with ObservedTruncated where it was cut; a reader that needs the rest
+// reads the result. An event a Dispatch before RecordEventFields named it wrote has no observed.
 type CheckResultEventPayload struct {
-	ResultID        string `json:"result_id"`
-	Issue           string `json:"issue"`
-	CheckIssue      string `json:"check_issue"`
-	CheckArtifactID string `json:"check_artifact_id"`
-	CheckBlockID    string `json:"check_block_id"`
-	CheckVersion    int    `json:"check_version"`
-	When            string `json:"when"`
-	Verdict         string `json:"verdict"`
-	Role            string `json:"role"`
-	CommitSHA       string `json:"commit_sha"`
+	ResultID          string `json:"result_id"`
+	Issue             string `json:"issue"`
+	CheckIssue        string `json:"check_issue"`
+	CheckArtifactID   string `json:"check_artifact_id"`
+	CheckBlockID      string `json:"check_block_id"`
+	CheckVersion      int    `json:"check_version"`
+	When              string `json:"when"`
+	Verdict           string `json:"verdict"`
+	Role              string `json:"role"`
+	CommitSHA         string `json:"commit_sha"`
+	Observed          string `json:"observed"`
+	ObservedTruncated bool   `json:"observed_truncated,omitempty"`
 }
 
 // CheckResultRetractedEventPayload is the payload of result.retracted, appended on the check's
@@ -2416,6 +2420,18 @@ type ArtifactBlock struct {
 	Table         *BlockTable           `json:"table,omitempty"`
 	Embedding     string                `json:"embedding,omitempty"`
 	DescendantIDs []string              `json:"-"`
+}
+
+// BlockCounts is how many typed blocks of each kind the alert signals read one document version
+// holds: the `blocks` of an artifact.version and an artifact.created event, absent for a version
+// that stores no markdown. A block inside another block counts, as `dispatch doc-read --blocks`
+// lists it.
+type BlockCounts struct {
+	Requirement int `json:"requirement"`
+	Check       int `json:"check"`
+	PlanTask    int `json:"plan_task"`
+	Decision    int `json:"decision"`
+	Ask         int `json:"ask"`
 }
 
 // TextAsk is one entry of the asks member the text routes answer (GET
@@ -4691,11 +4707,15 @@ type Handoff struct {
 }
 
 // HandoffRecordedEventPayload is `handoff.recorded`: a session recorded Version of the issue's
-// Phase handoff, the record HandoffID. It never carries the body; a reader fetches the record.
+// Phase handoff, the record HandoffID. Body is the handoff's text cut as an event body is
+// (EventBody), with BodyTruncated where it was cut; a reader that needs the rest fetches the
+// record. An event a Dispatch before RecordEventFields named it wrote has no body.
 type HandoffRecordedEventPayload struct {
-	HandoffID string `json:"handoff_id"`
-	Phase     string `json:"phase"`
-	Version   int    `json:"version"`
+	HandoffID     string `json:"handoff_id"`
+	Phase         string `json:"phase"`
+	Version       int    `json:"version"`
+	Body          string `json:"body"`
+	BodyTruncated bool   `json:"body_truncated,omitempty"`
 }
 
 // StepRecord is one run of one step of an issue's workflow, as the Legion daemon wrote it at the
@@ -4784,9 +4804,11 @@ var RecordEventTypes = []string{StepRecordedEventType, PlanRecordedEventType}
 
 // RecordEventFields is the fields this build adds to events that existed before it, each
 // `<event type>:<field>`, which a server.started announcement carries as emits_fields and stores
-// in its row. This build adds none, and says so with an empty list rather than none, so a reader
-// tells it from a build of an earlier release.
-var RecordEventFields = []string{}
+// in its row: a result's observed text (CheckResultEventPayload.Observed), a handoff's body
+// (HandoffRecordedEventPayload.Body) and a document version's typed-block counts (BlockCounts).
+var RecordEventFields = []string{
+	"result.recorded:observed", "handoff.recorded:body", "artifact.version:blocks", "artifact.created:blocks",
+}
 
 // StepRecordedEventPayload is `step.recorded`: one write of one run of one step of an issue's
 // workflow. It carries the record as the read of the issue's steps answers it (StepRecord), but for

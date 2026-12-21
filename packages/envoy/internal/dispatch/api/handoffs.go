@@ -195,8 +195,9 @@ func (s *server) recordHandoff(ctx context.Context, issueKey, phase, body string
 	if err != nil {
 		return model.HandoffSummary{}, err
 	}
+	recorded, cut := model.EventBody(body)
 	event, err := s.appendEvent(ctx, tx, issueOwner(issueKey).event("handoff.recorded", actor, model.HandoffRecordedEventPayload{
-		HandoffID: handoff.ID, Phase: handoff.Phase, Version: handoff.Version,
+		HandoffID: handoff.ID, Phase: handoff.Phase, Version: handoff.Version, Body: recorded, BodyTruncated: cut,
 	}))
 	if err != nil {
 		return model.HandoffSummary{}, err

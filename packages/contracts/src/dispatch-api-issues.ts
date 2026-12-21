@@ -409,7 +409,9 @@ export const ChildEventPayloadSchema = z.strictObject({ child_key: z.string() })
 export type ChildEventPayload = z.output<typeof ChildEventPayloadSchema>;
 
 /** `result.recorded`: one result recorded against a check, appended on the **check's** issue and
- *  naming in `issue` the issue it was recorded on. */
+ *  naming in `issue` the issue it was recorded on. `observed` is the result's observed text, cut
+ *  as an event body is to `DISPATCH_EVENT_BODY_MAX` UTF-16 units, with `observed_truncated` true
+ *  where it was cut; an event a Dispatch before `observed` wrote has neither. */
 export const CheckResultEventPayloadSchema = z
   .strictObject({
     result_id: z.string(),
@@ -422,6 +424,8 @@ export const CheckResultEventPayloadSchema = z
     verdict: z.enum(["pass", "fail"]),
     role: z.string(),
     commit_sha: z.string(),
+    observed: z.string().optional(),
+    observed_truncated: z.literal(true).optional(),
   })
   .readonly();
 

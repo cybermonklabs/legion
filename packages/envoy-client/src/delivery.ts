@@ -546,9 +546,9 @@ function wholeItemRoute(item: CarriedItem): string {
 
 /** The note a reader is given when an event carries less than the item's body - its first part,
  *  or nothing of it - naming the route that answers the item whole. Undefined when the event
- *  carries the body whole. */
+ *  carries the body whole, and for a body the card leaves out (`isSignalField`). */
 function carriedBodyNote(event: DispatchEvent): string | undefined {
-  if (!bodyWasCut(event.payload)) return undefined;
+  if (!bodyWasCut(event.payload) || isSignalField(event.type, "body")) return undefined;
   const what = payloadWasOmitted(event.payload)
     ? "this event carries no body: it was too large for the bus"
     : "the body is its first part only";
@@ -1037,6 +1037,26 @@ const DISPATCH_BOOKKEEPING: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * The fields Dispatch adds to an event for the event store's alert signals, by event type
+ * (`model.RecordEventFields` in packages/envoy), with the flags that say a text was cut. A card
+ * leaves them out (`dispatchPayloadForReader`).
+ */
+const DISPATCH_SIGNAL_FIELDS: Readonly<Record<string, ReadonlySet<string>>> = {
+  "handoff.recorded": new Set(["body", "body_truncated"]),
+  "result.recorded": new Set(["observed", "observed_truncated"]),
+  "artifact.version": new Set(["blocks"]),
+  "artifact.created": new Set(["blocks"]),
+};
+
+/** Whether `key` of an event of `type` is one `DISPATCH_SIGNAL_FIELDS` names. `Object.hasOwn`:
+ *  the map inherits `Object.prototype`, so a frame typed `constructor` would read a function. */
+function isSignalField(type: string, key: string): boolean {
+  return (
+    Object.hasOwn(DISPATCH_SIGNAL_FIELDS, type) && DISPATCH_SIGNAL_FIELDS[type]?.has(key) === true
+  );
+}
+
+/**
  * The payload a Dispatch card prints: the event's payload with no field that states nothing, none
  * that repeats the card, and none of Dispatch's bookkeeping (`DISPATCH_BOOKKEEPING`). `issuedAt`
  * is when Envoy issued the envelope, which the card's `at` gives to the second.
@@ -1068,6 +1088,11 @@ const DISPATCH_BOOKKEEPING: ReadonlySet<string> = new Set([
  * checks, which the Legion daemon keeps each head's set from: printed, it repeats every check name
  * of the issue on the card of each one check's state. The set form names no check, and its
  * `checks` is all it says, so it keeps them.
+ *
+ * The fields Dispatch adds for the event store's signals (`DISPATCH_SIGNAL_FIELDS`: a handoff's
+ * `body`, a result's `observed` text, a document version's `blocks`) are left out: the card names
+ * the handoff, the result or the version, and a reader that needs its text reads it, so a follower
+ * is not handed up to an event body's cap of text on every handoff and result.
  */
 function dispatchPayloadForReader(
   event: DispatchEvent,
@@ -1111,7 +1136,7 @@ function dispatchPayloadForReader(
       case "checks":
         return event.type === "check.state_changed" && typeof check === "string";
       default:
-        return DISPATCH_BOOKKEEPING.has(key);
+        return DISPATCH_BOOKKEEPING.has(key) || isSignalField(event.type, key);
     }
   };
   const shown: Record<string, unknown> = {};

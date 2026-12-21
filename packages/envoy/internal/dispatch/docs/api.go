@@ -90,12 +90,16 @@ type API interface {
 // holds the live document (snapshotVersion), the rendering of the live document it compared, and
 // the zero value otherwise: the decisions step's restore indexes the latest version from it
 // (issueRestore.indexHeldVersion).
+//
+// BlockCounts is the written version's typed blocks (BlockCounts), which its artifact.version
+// event carries; the zero value where no version was written.
 type VersionResult struct {
-	Version model.Version
-	Wrote   bool
-	Changes model.ReferenceChanges
-	Blocks  graphstore.Uncaused
-	held    renderedTree // kept for one release: decisions-step
+	Version     model.Version
+	Wrote       bool
+	Changes     model.ReferenceChanges
+	Blocks      graphstore.Uncaused
+	BlockCounts model.BlockCounts
+	held        renderedTree // kept for one release: decisions-step
 }
 
 // EditOutcome is what one batch of document edit operations did. Changed compares the document's

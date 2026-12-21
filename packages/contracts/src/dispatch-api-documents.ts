@@ -149,8 +149,24 @@ export const artifactFields = {
 
 export const ArtifactSchema = z.strictObject(artifactFields).readonly();
 
+/** A document version's typed-block counts by type, the `blocks` of `artifact.created` and
+ *  `artifact.version` (`model.BlockCounts`): a block inside another counts, as
+ *  `dispatch doc-read --blocks` lists it. Absent for a version that stores no markdown, and on an
+ *  event a Dispatch before `blocks` wrote. */
+export const BlockCountsSchema = z.strictObject({
+  requirement: z.number().int().nonnegative(),
+  check: z.number().int().nonnegative(),
+  plan_task: z.number().int().nonnegative(),
+  decision: z.number().int().nonnegative(),
+  ask: z.number().int().nonnegative(),
+});
+
 export const WrittenArtifactCreatedEventPayloadSchema = z
-  .strictObject({ artifact: ArtifactSchema, ...referenceChangesFields })
+  .strictObject({
+    artifact: ArtifactSchema,
+    blocks: BlockCountsSchema.optional(),
+    ...referenceChangesFields,
+  })
   .readonly();
 
 export type ArtifactCreatedEventPayload = z.output<typeof WrittenArtifactCreatedEventPayloadSchema>;
@@ -215,6 +231,7 @@ export const artifactVersionEventPayloadFields = {
   name: z.string(),
   version: VersionSchema,
   diff: z.string().optional(),
+  blocks: BlockCountsSchema.optional(),
 };
 
 export const WrittenArtifactVersionEventPayloadSchema = z

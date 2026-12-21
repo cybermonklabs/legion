@@ -2068,8 +2068,8 @@ func payloadSummary(event model.Event, slug string) string {
 		// "claimed", "takeover", "forced", "released", or "closed": why the holder changed.
 		detail = payloadString(event.Payload, "reason")
 	case event.Type == "handoff.recorded":
-		// The phase and version (a JSON number decodes to float64, which %v prints as 2), never a
-		// body: the event carries none.
+		// The phase and version (a JSON number decodes to float64, which %v prints as 2), never the
+		// body the payload carries: a summary names the handoff, and its reader fetches the text.
 		values, _ := event.Payload.(map[string]any)
 		detail = fmt.Sprintf("%v version %v", values["phase"], values["version"])
 	case event.Type == "step.recorded":

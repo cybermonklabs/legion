@@ -2096,16 +2096,21 @@ func (s *Service) retrySettleLocked(room string, state *roomState, generation ui
 
 // ArtifactVersionEventPayload is the one shape an `artifact.version` event is built from,
 // wherever it is appended, and it takes what the write moved in the reference graph, so no
-// producer can stay silent about the batched backlink counts it changed.
+// producer can stay silent about the batched backlink counts it changed. blocks is the version's
+// typed-block counts (BlockCounts), nil for a version that stores no markdown.
 func ArtifactVersionEventPayload(
 	artifactID, name string,
 	version model.Version,
 	diff *string,
 	changes model.ReferenceChanges,
+	blocks *model.BlockCounts,
 ) map[string]any {
 	payload := map[string]any{"artifact_id": artifactID, "name": name, "version": version}
 	if diff != nil {
 		payload["diff"] = *diff
+	}
+	if blocks != nil {
+		payload["blocks"] = *blocks
 	}
 	model.NameReferenceChanges(payload, changes)
 	return payload

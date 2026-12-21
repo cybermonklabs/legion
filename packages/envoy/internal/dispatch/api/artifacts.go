@@ -1084,6 +1084,9 @@ func (s *server) storeArtifact(
 	// the event this upload queues below: that event is the cause every node and tuple of the
 	// pass carries, and no tuple may be updated once appended.
 	var indexedBlocks graphstore.Uncaused
+	// documentBlockCounts is the document version's typed blocks, which its event carries; nil for
+	// a file's or an image's version, which stores no markdown.
+	var documentBlockCounts *model.BlockCounts
 	// A first upload under a name the owner holds nothing under replaces nothing, so a token names
 	// a version that is not there: the caller read something this owner does not hold, or another
 	// writer has taken the name since. The caller believed its write was conditional, so it is
@@ -1112,6 +1115,7 @@ func (s *server) storeArtifact(
 			return
 		}
 		documentMarkdown, version, documentReadBack, documentChanges, indexedBlocks = written.Markdown, written.Version, written.ReadBack, written.Changes, written.Blocks
+		documentBlockCounts = &written.BlockCounts
 	} else {
 		// An upload over a file or an image that already exists names the token of the version
 		// it is replacing, as a document's does, checked here under the owner's lock against the
@@ -1174,11 +1178,11 @@ func (s *server) storeArtifact(
 	// An uploaded document's body cites nodes whose rows carry a backlink count, exactly as a
 	// message or comment body does, so both payload shapes name what the upload moved.
 	eventType := "artifact.version"
-	payload := docs.ArtifactVersionEventPayload(artifact.ID, artifact.Name, version, diff, documentChanges)
+	payload := docs.ArtifactVersionEventPayload(artifact.ID, artifact.Name, version, diff, documentChanges, documentBlockCounts)
 	if created {
 		eventType = "artifact.created"
 		artifact.Versions = []model.Version{version}
-		payload = docs.ArtifactCreatedEventPayload(artifact, documentChanges)
+		payload = docs.ArtifactCreatedEventPayload(artifact, documentChanges, documentBlockCounts)
 	}
 	var published []*model.Event
 	// The cause the block index's facts carry: the event this upload queues, named as the id
@@ -2138,7 +2142,7 @@ func (s *server) commitArtifactVersionEvent(
 	event, err := s.queueStampedEvent(ledger, eventOwner.event(
 		"artifact.version",
 		actor,
-		docs.ArtifactVersionEventPayload(artifactID, name, written.Version, diff, written.Changes),
+		docs.ArtifactVersionEventPayload(artifactID, name, written.Version, diff, written.Changes, &written.BlockCounts),
 	), "artifact", artifactID)
 	if err != nil {
 		return nil, err

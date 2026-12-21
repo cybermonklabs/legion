@@ -1985,6 +1985,16 @@ var versionBlockIDNamespace = uuid.MustParse("3bd9c1cc-463e-4926-b80f-547a645608
 // build does not know is a NewerContentError, any other refusal an OutsideSchemaError
 // (documentSchemaError).
 func VersionRenderingBlocks(stored string) (string, []model.ArtifactBlock, error) {
+	tree, err := parseStoredVersion(stored)
+	if err != nil {
+		return "", nil, err
+	}
+	return documentBlocks(tree)
+}
+
+// parseStoredVersion is a stored document version parsed as VersionRenderingBlocks parses it, with
+// its block-id mint.
+func parseStoredVersion(stored string) (*pmdoc.Node, error) {
 	sum := sha256.Sum256([]byte(stored))
 	const prefix = 2*sha256.Size + 1
 	name := make([]byte, prefix, prefix+20)
@@ -1998,9 +2008,44 @@ func VersionRenderingBlocks(stored string) (string, []model.ArtifactBlock, error
 	}
 	tree, err := pmdoc.ParseRenderingWithBlockIDs(pmdoc.LineFeeds(stored), mint)
 	if err != nil {
-		return "", nil, documentSchemaError(err)
+		return nil, documentSchemaError(err)
 	}
-	return documentBlocks(tree)
+	return tree, nil
+}
+
+// BlockCounts counts tree's typed blocks of each kind model.BlockCounts names, a block inside
+// another among them, as the blocks route lists them (documentBlocks). A version write counts the
+// tree it writes; a reader of a stored version counts it through VersionBlockCounts, so both count
+// by this one walk.
+func BlockCounts(tree *pmdoc.Node) model.BlockCounts {
+	var counts model.BlockCounts
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		switch node.Type {
+		case "requirement":
+			counts.Requirement++
+		case "check":
+			counts.Check++
+		case "plan_task":
+			counts.PlanTask++
+		case "decision":
+			counts.Decision++
+		case "ask":
+			counts.Ask++
+		}
+		return true
+	})
+	return counts
+}
+
+// VersionBlockCounts is BlockCounts of a stored document version's markdown, parsed as the blocks
+// route parses a version at a cut (VersionRenderingBlocks). The history load's completion counts
+// the versions written before artifact.version carried blocks through it.
+func VersionBlockCounts(stored string) (model.BlockCounts, error) {
+	tree, err := parseStoredVersion(stored)
+	if err != nil {
+		return model.BlockCounts{}, err
+	}
+	return BlockCounts(tree), nil
 }
 
 // VersionBlocks is the typed blocks of a stored document version (VersionRenderingBlocks), with
@@ -2316,7 +2361,7 @@ func (s *Service) snapshotVersion(ctx context.Context, artifactID string, actor 
 	if err := s.settledEditNotice(ctx, tx, artifactID, closedIssue, result.version.Number, actorSlice(capture.authors), capture.latest); err != nil {
 		return VersionResult{}, err
 	}
-	return VersionResult{Version: result.version, Wrote: true, Changes: result.changes, Blocks: result.blocks}, nil
+	return VersionResult{Version: result.version, Wrote: true, Changes: result.changes, Blocks: result.blocks, BlockCounts: result.blockCounts}, nil
 }
 
 // readsAs reports whether stored, a version's markdown that any build may have rendered, reads as
@@ -2971,7 +3016,7 @@ func (s *Service) NamedVersion(ctx context.Context, artifactID, summary string, 
 	if err := s.recordEditNotice(ctx, tx, artifactID, result.version.Number, actorSlice(capture.authors), capture.latest); err != nil {
 		return VersionResult{}, err
 	}
-	return VersionResult{Version: result.version, Wrote: true, Changes: result.changes, Blocks: result.blocks}, nil
+	return VersionResult{Version: result.version, Wrote: true, Changes: result.changes, Blocks: result.blocks, BlockCounts: result.blockCounts}, nil
 }
 
 // serviceTransact wraps Server.Apply's transact so the room's update observer can tell the
@@ -3455,11 +3500,13 @@ func contentChangedSinceVersion(ctx context.Context, tx pgx.Tx, artifactID strin
 // moved: the caller that appends the version event names them, so a reader holding those
 // nodes' batched backlink counts refreshes exactly their rows. blocks is what the version's
 // block index stated in the node and tuple store, which that same caller appends under the
-// event it appends (graphstore.Caused).
+// event it appends (graphstore.Caused). blockCounts is the version's typed blocks counted from the
+// tree it was rendered from (BlockCounts), which its event carries.
 type versionWriteResult struct {
-	version model.Version
-	changes model.ReferenceChanges
-	blocks  graphstore.Uncaused
+	version     model.Version
+	changes     model.ReferenceChanges
+	blocks      graphstore.Uncaused
+	blockCounts model.BlockCounts
 }
 
 // renderedTree is a document tree with its canonical markdown and each identified block's byte
@@ -3568,7 +3615,7 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 			ledger.recordVersion(artifactID, version, *spec.capture)
 		}
 	}
-	return versionWriteResult{version: version, changes: changes, blocks: blocks}, nil
+	return versionWriteResult{version: version, changes: changes, blocks: blocks, blockCounts: BlockCounts(tree)}, nil
 }
 
 // queueVersionInsert is how every document version is written: it numbers and dates the next

@@ -683,10 +683,12 @@ func (s *server) recordResultUnderOwnerLocks(
 		Verdict: input.Verdict, Screenshots: nonNilStrings(input.Screenshots),
 		Session: sessionOf(actor), Actor: actor,
 	}
+	observed, observedCut := model.EventBody(result.Observed)
 	event, err := s.appendEvent(ctx, tx, issueOwner(check.IssueKey).event("result.recorded", actor, model.CheckResultEventPayload{
 		ResultID: result.ID, Issue: issueKey, CheckIssue: check.IssueKey,
 		CheckArtifactID: check.ArtifactID, CheckBlockID: check.BlockID, CheckVersion: resolved.Version,
 		When: resolved.Attributes.When, Verdict: result.Verdict, Role: result.Role, CommitSHA: result.CommitSHA,
+		Observed: observed, ObservedTruncated: observedCut,
 	}))
 	if err != nil {
 		return recordedCheckResult{}, indexedCheck{}, err
