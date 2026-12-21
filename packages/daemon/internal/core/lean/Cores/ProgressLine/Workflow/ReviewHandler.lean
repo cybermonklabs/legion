@@ -956,7 +956,6 @@ theorem route_rejoins :
     (afterPass.tasks.getD 1 default).«at» = 1 ∧ (afterPass.tasks.getD 1 default).joinAttempt = 2 ∧
     ((step (inputPassesAgain afterReview) (NewSettle 300)).2.any
       (fun f => f.kind == EffectJoin && f.join.task == "m")) = true := by
-  unfold afterPass _root_.Workflow.step _root_.Workflow.settle
   decide +kernel
 
 /-! ## The sheet's state (`WorkNotStanding`, `progress-open-exclusions.md`) -/
@@ -979,7 +978,9 @@ def unstoodWait : Task :=
 def workUnstood : State :=
   { (default : State) with attests := true, tasks := [doneImpl, unstoodWait], runningAgentsKnown := true }
 
-example : ((step workUnstood (NewSettle 300)).1.tasks.getD 1 default).wait = WaitAttestation := by
+/-- Main still leaves the sheet's unstood task waiting; the line's unstood rejoin is not on main. -/
+theorem main_unstood_still_waits :
+    ((step workUnstood (NewSettle 300)).1.tasks.getD 1 default).wait = WaitAttestation := by
   unfold workUnstood unstoodWait doneImpl _root_.Workflow.step _root_.Workflow.settle
   decide +kernel
 
@@ -990,8 +991,10 @@ theorem sheet_state_moves :
     ((step workUnstood (NewSettle 300)).1.tasks.getD 1 default).wait = WaitJoin ∧
     ((step workUnstood (NewSettle 300)).1.tasks.getD 1 default).state = TaskRunning ∧
     ((step workUnstood (NewSettle 300)).2.any (fun f => f.kind == EffectJoin && f.join.task == "w")) = true := by
-  unfold workUnstood unstoodWait _root_.Workflow.step _root_.Workflow.settle
   decide +kernel
+
+/-- info: 'ProgressLine.Workflow.ReviewHandler.main_unstood_still_waits' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms main_unstood_still_waits
 
 /-- info: 'ProgressLine.Workflow.ReviewHandler.route_rejoins' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms route_rejoins
