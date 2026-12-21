@@ -360,14 +360,17 @@ func TestAVersionThatChangesTheStoppedTaskStartsItAgain(t *testing.T) {
 
 // A version that moves the merge away from a running task is taken, and leaves that task as it
 // stood: of tasks a, done, and c, which needs a and so is the task that merges, running at its
-// implementer's step, a version that adds d, which needs c, makes d the task that merges. It is
-// taken as version 2, c stands as it stood, and d waits for c. The same holds while c is held at
-// its step, which is read as a running task. The twin: while a runs and c waits, the same version
-// is taken, and d waits for c.
+// implementer's step on its own pull request onto main, a version that adds d, which needs c,
+// makes d the task that merges. It is taken as version 2, c stands as it stood, its pull request
+// keeps the base it records, main, though c merges no more, and d waits for c. The same holds
+// while c is held at its step, which is read as a running task. The twin: while a runs and c
+// waits, the same version is taken, and d waits for c.
 //
 // The fault it catches is a refusal of a version because it changes whether a running or held
-// task merges (its control: compareVersion appending mergeMovedFromRunning's reason, under which
-// both rows are refused), and a taken version that moves c from where it stood.
+// task merges (its controls: compareVersion appending mergeMovedFromRunning's reason, and
+// startedTasksMoved comparing the base c would be computed on now, a's branch, with main, under
+// either of which both rows are refused), and a taken version that moves c from where it stood or
+// moves its pull request's base.
 func TestAVersionThatMovesTheMergeAwayFromARunningTaskIsTaken(t *testing.T) {
 	t.Parallel()
 	blocks := []plan.Task{keyed(t, "a", "", []string{"implementer:a"}), keyed(t, "c", "", []string{"implementer:c"}, "a"),
@@ -386,6 +389,15 @@ func TestAVersionThatMovesTheMergeAwayFromARunningTaskIsTaken(t *testing.T) {
 					return records.HoldTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "c"), "")
 				})
 			}
+			var branch string
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				records := record.NewStore()
+				var err error
+				branch, err = records.AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "c"))
+				return err
+			})
+			seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 44,
+				Branch: branch, Base: "main", HeadSHA: "head-c", Failing: []string{}})
 			c := tasksOf(t, pool, engine, root.Key)["c"]
 
 			mustTake(t, "the version that adds d, needing c", applyFacts(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2, blocks...)))
@@ -400,6 +412,15 @@ func TestAVersionThatMovesTheMergeAwayFromARunningTaskIsTaken(t *testing.T) {
 			after.PlanVersion = c.PlanVersion
 			if !reflect.DeepEqual(after, c) {
 				t.Fatalf("task c after version 2 is %+v, want it as it stood, %+v", after, c)
+			}
+			var pr *record.PullRequest
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				var err error
+				pr, err = record.NewStore().PullRequestByNumber(t.Context(), tx, "sjawhar/legion", 44)
+				return err
+			})
+			if pr == nil || pr.State != record.PullRequestOpen || pr.Base != "main" || pr.Branch != branch {
+				t.Fatalf("c's pull request after version 2 is %+v, want it open on %s onto main, the base it recorded", pr, branch)
 			}
 		})
 	}
