@@ -217,6 +217,67 @@ func TestA2PreChangeAnswerRequiresTitleDiscoveryButIndexedAnswersDoNot(t *testin
 	}
 }
 
+func TestA3DispatchReplyKeepsItsRouteAndAuthorWhenGivenTheWrongSavedConversation(t *testing.T) {
+	const tester, other = "ses_current", "ses_old"
+	const wantedFact, otherFact = "The rerun marker is VIOLET-OTTER-88.", "Three runs shared one temporary directory."
+	for _, route := range []string{"closed issue mention", "conversation page"} {
+		for _, useOther := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/wrong source=%t", route, useOther), func(t *testing.T) {
+				r := newRig(t)
+				for _, fixture := range []struct {
+					session string
+					fact    string
+					minute  int
+				}{{other, otherFact, 0}, {tester, wantedFact, 10}} {
+					path := r.conversation(fixture.session, testerToken, fixture.minute)
+					content, err := os.ReadFile(path)
+					if err != nil {
+						t.Fatal(err)
+					}
+					writeTestFile(t, path, strings.Replace(string(content), "Tested: plum.", fixture.fact, 1))
+				}
+				r.answer = func(req answer.Request) (answer.Reply, error) {
+					source := req.Agent.Session
+					if useOther {
+						source = other
+					}
+					content, err := os.ReadFile(filepath.Join(req.Store.SessionDir, source+".jsonl"))
+					if err != nil {
+						return answer.Reply{}, err
+					}
+					for _, fact := range []string{wantedFact, otherFact} {
+						if strings.Contains(string(content), fact) {
+							return answered(req, fact), nil
+						}
+					}
+					return answer.Reply{}, fmt.Errorf("session %s has neither planted fact", source)
+				}
+
+				path := "/api/v1/messages/m-a3/reply"
+				if route == "closed issue mention" {
+					path = "/api/v1/comments/c-a3/reply"
+					r.receive(dispatchHandoff(tester, frame("comment.created", person, new("LEGION-9"),
+						map[string]any{"id": "c-a3", "issue_key": "LEGION-9", "body": "@tester what was the rerun marker?"},
+						map[string]any{"attempt": 2, "mode": "btw", "comment_id": "c-a3", "target": "role:" + string(testerToken)})))
+				} else {
+					r.receive(dispatchHandoff(tester, frame("message.created", person, nil,
+						map[string]any{"id": "m-a3", "issue_key": nil, "body": "What was the rerun marker?", "target": "session:" + tester},
+						map[string]any{"attempt": 3, "mode": "btw"})))
+				}
+				r.drain()
+				posts := r.dispatch.posts()
+				if len(posts) != 1 || posts[0].Path != path || !reflect.DeepEqual(posts[0].Body["actor"], map[string]any{"kind": "session", "id": tester}) {
+					t.Fatalf("wrong source must not change the independently asserted author or destination: %+v", posts)
+				}
+				body := fmt.Sprint(posts[0].Body["body"])
+				if strings.Contains(body, wantedFact) == useOther || strings.Contains(body, otherFact) != useOther {
+					t.Fatalf("the answer body %q does not distinguish the intended conversation from the swapped one (wrong source: %t)", body, useOther)
+				}
+			})
+		}
+	}
+}
+
 // Two questions to one conversation are answered one after the other, in the order they were
 // received, each on the agent's own session in its files store's session directory, and each is
 // posted once.
