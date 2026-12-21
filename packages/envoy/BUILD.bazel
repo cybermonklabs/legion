@@ -1723,7 +1723,6 @@ sh_binary(
 with_tools_test(
     name = "gofmt",
     args = ["packages/envoy"],
-    tags = ["x86_64"],
     test = ":gofmt_command",
     tools = [
         "gofmt",
