@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
 // stepRenderConf is an auth.conf in the shape a step's render writes, by hand, since the step
@@ -155,10 +156,12 @@ func withDeny(a core.Authorization, name, entry string) core.Authorization {
 }
 
 // The deny digest changes exactly when a render adds or drops a deny of a user (also one whose
-// string another user already holds), renames a user with a deny, changes step, or enters or
-// leaves the held render; an allow-only change, a custom static allow narrowed or widened across a
-// flow-control form among them, and a user added with no deny leave it as it was.
-func TestTheDenyDigestChangesExactlyWithADenyAStepOrTheHeldRender(t *testing.T) {
+// string another user already holds), renames a user with a deny, or gives an explicit permissions
+// writer that publishes under the JetStream API its held grant, which adds the denies of $JS.API.>
+// and $JS.ACK.>; a step, the held render's marker alone, a user moved into an account, an
+// allow-only change, a custom static allow narrowed or widened across a flow-control form among
+// them, and a user added with no deny leave it as it was.
+func TestTheDenyDigestChangesExactlyWithADeny(t *testing.T) {
 	t.Parallel()
 	render := func(t *testing.T, a core.Authorization) string {
 		t.Helper()
@@ -175,7 +178,7 @@ func TestTheDenyDigestChangesExactlyWithADenyAStepOrTheHeldRender(t *testing.T) 
 	}
 	custom := func(allow string) core.User {
 		return core.User{
-			Name: "example-custom", NKey: "UCNPQVMRWOOJWCD7XDVLH6MEOVFBMTV4LAQSKZYROSETYJVFAWDMNKVA",
+			Name: "example-custom", NKey: "UCNPQVMRWOOJWCD7XDVLH6MEOVFBMTV4LAQSKZYROSETYJVFAWDMNKVA", Kind: core.KindPermissions,
 			Publish:   &core.Rules{Allow: []string{allow}, Deny: core.RequiredDenySubjects()},
 			Subscribe: &core.Rules{Allow: []string{"_INBOX.>"}}, HasSeed: true,
 		}
@@ -208,18 +211,37 @@ func TestTheDenyDigestChangesExactlyWithADenyAStepOrTheHeldRender(t *testing.T) 
 	droppedPublish := *base.Users[0].Publish
 	droppedPublish.Deny = droppedPublish.Deny[1:]
 	dropped.Users[0].Publish = &droppedPublish
+	// example-custom, the last user and one with denies, moved from the top-level users into an
+	// account's, which ConfUsers reads after them, so the users keep their order.
+	lines := strings.Split(baseText, "\n")
+	at := slices.Index(lines, "    # example-custom")
+	require.Positive(t, at, "the render writes no example-custom")
+	accountMoved := strings.Join(slices.Concat(lines[:at], lines[at+2:]), "\n") +
+		"accounts {\n  CLIENTS {\n    users: [\n  " + lines[at] + "\n  " + lines[at+1] + "\n    ]\n  }\n}\n"
+	// The held render of base, whose explicit permissions writers example-custom, which publishes >,
+	// and example-edge take HeldAPI's denies.
+	heldWriter := base
+	heldWriter.Users = slices.Clone(base.Users)
+	for i, u := range heldWriter.Users {
+		if u.Kind == "" {
+			heldWriter.Users[i].Kind = renderKinds[u.Name]
+		}
+	}
+	heldWriter.Held = true
 
 	for _, row := range []struct {
 		name    string
 		text    string
 		changes bool
 	}{
-		{"deny-added", render(t, withDeny(base, "example-daemon", "notifications.envoy.writer.>")), true},
+		{"deny-added", render(t, withDeny(base, "example-daemon", "notifications.envoy.example.>")), true},
 		{"deny-dropped", render(t, dropped), true},
 		{"shared-deny-string", render(t, withDeny(base, "example-daemon", "notifications.ci.>")), true},
 		{"deny-user-renamed", render(t, renamed), true},
-		{"step-entered", baseText + "server_tags: [\"envoy-layout-first-hold\"]\n", true},
-		{"held-render-entered", baseText + core.HeldRenderMarker + "\n", true},
+		{"held-api-writer", render(t, heldWriter), true},
+		{"step-entered", baseText + "server_tags: [\"envoy-layout-first-hold\"]\n", false},
+		{"held-render-entered", baseText + core.HeldRenderMarker + "\n", false},
+		{"account-moved", accountMoved, false},
 		{"grant-only", render(t, allowOnly), false},
 		{"custom-allow-narrowed", render(t, narrowed), false},
 		{"custom-allow-widened", render(t, widened), false},
@@ -234,15 +256,18 @@ func TestTheDenyDigestChangesExactlyWithADenyAStepOrTheHeldRender(t *testing.T) 
 	}
 	t.Run("step-changed", func(t *testing.T) {
 		t.Parallel()
-		first := digest(t, baseText+"server_tags: [\"envoy-private-projects\", \"envoy-layout-first-hold\"]\n")
-		containment := digest(t, baseText+"server_tags: [\"envoy-private-projects\", \"envoy-layout-containment\"]\n")
-		require.NotEqual(t, first, containment)
-		require.Equal(t, before, digest(t, baseText+"server_tags: [\"envoy-private-projects\"]\n"), "a tag that names no step is no step")
+		for _, tags := range []string{
+			`["envoy-private-projects", "envoy-layout-first-hold"]`,
+			`["envoy-private-projects", "envoy-layout-containment"]`,
+			`["envoy-private-projects"]`,
+		} {
+			require.Equal(t, before, digest(t, baseText+"server_tags: "+tags+"\n"), "server_tags %s", tags)
+		}
 	})
 	t.Run("held-render-left", func(t *testing.T) {
 		t.Parallel()
 		held := baseText + core.HeldRenderMarker + "\n"
-		require.NotEqual(t, digest(t, held), digest(t, baseText))
+		require.Equal(t, digest(t, held), digest(t, baseText))
 	})
 	t.Run("step-render-clients-deny", func(t *testing.T) {
 		t.Parallel()
@@ -250,11 +275,40 @@ func TestTheDenyDigestChangesExactlyWithADenyAStepOrTheHeldRender(t *testing.T) 
 		require.NotEqual(t, stepRenderConf, changed)
 		require.NotEqual(t, digest(t, stepRenderConf), digest(t, changed))
 	})
-	t.Run("unknown-step", func(t *testing.T) {
-		t.Parallel()
-		_, err := core.DenyRenderDigestOf([]byte(baseText + "server_tags: [\"envoy-layout-serving\"]\n"))
-		require.ErrorContains(t, err, "envoy-layout-serving")
-	})
+}
+
+// A step and the held render each roll the pods through an annotation of their own and keep the
+// deny-render annotation: defaultRenderInput's render at no step and at each layout step carries a
+// callout annotation of its own and one deny-render annotation; a release render and its held
+// render carry one callout annotation, and HeldRenderAnnotation on the held render alone.
+func TestEachRenderStateRollsThroughItsOwnAnnotation(t *testing.T) {
+	t.Parallel()
+	require.Equal(t, "envoy-infra.sjawhar.dev/held-render", core.HeldRenderAnnotation)
+	annotations := func(t *testing.T, a core.Authorization) map[string]string {
+		t.Helper()
+		got, err := core.PodTemplateAnnotations(a)
+		require.NoError(t, err)
+		return got
+	}
+	release := annotations(t, defaultRenderInput(t))
+	callouts := map[string]natslayout.Step{release[core.AuthCalloutAnnotation]: natslayout.StepNone}
+	for _, step := range layoutSteps {
+		a := defaultRenderInput(t)
+		a.Layout = step
+		got := annotations(t, a)
+		require.NotContains(t, callouts, got[core.AuthCalloutAnnotation], "%s and %q carry one callout annotation", step, callouts[got[core.AuthCalloutAnnotation]])
+		callouts[got[core.AuthCalloutAnnotation]] = step
+		require.Equal(t, release[core.DenyRenderAnnotation], got[core.DenyRenderAnnotation], "%s carries a deny-render annotation of its own", step)
+		require.NotContains(t, got, core.HeldRenderAnnotation, "%s, no held render, carries the held render's annotation", step)
+	}
+
+	a := kindedRenderInput(t)
+	unheld := annotations(t, a)
+	a.Held = true
+	held := annotations(t, a)
+	require.NotContains(t, unheld, core.HeldRenderAnnotation, "the release render carries the held render's annotation")
+	require.NotEmpty(t, held[core.HeldRenderAnnotation], "the held render carries no annotation of its own")
+	require.Equal(t, unheld[core.AuthCalloutAnnotation], held[core.AuthCalloutAnnotation], "the held render changes the callout annotation")
 }
 
 // The default render's pod-template annotations are the session user's key, the callout lines'

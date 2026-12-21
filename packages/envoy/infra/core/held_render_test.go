@@ -174,24 +174,45 @@ func TestWithoutHeldTheRenderIsUnchanged(t *testing.T) {
 	}
 }
 
-// The held render's deny-render annotation names its own text's deny digest, which holds
-// HeldRenderMarker, and differs from the release render's, so applying the held render rolls the
-// pods and applying the release render after it rolls them back; the other annotations stay the
-// same. It holds at no step and at each step, and for a hub whose held grants change no deny of any
-// user (marker-alone), where only the marker tells the two renders apart.
+// The held render's pod-template annotations are the release render's with HeldRenderAnnotation
+// added, so applying the held render rolls the pods and applying the release render after it rolls
+// them back. Its deny-render annotation is its own text's deny digest: it differs from the release
+// render's on default, whose explicit permissions writers take HeldAPI's denies, and equals it on
+// marker-alone, a hub with no such writer, and on that hub at each step, where the held grants
+// change no deny.
 func TestTheHeldRenderRollsThePods(t *testing.T) {
 	t.Parallel()
-	markerAlone := kindedRenderInput(t)
-	markerAlone.Users = slices.DeleteFunc(slices.Clone(markerAlone.Users), func(u core.User) bool { return u.Name == "example-edge" })
-	rows := map[string]core.Authorization{"default": heldRenderInput(t), "marker-alone": markerAlone}
-	for _, step := range layoutSteps {
+	markerAlone := func(t *testing.T) core.Authorization {
+		t.Helper()
 		a := kindedRenderInput(t)
-		a.Layout, a.EdgeMachines = step, []string{stepEdgeMachine}
-		rows[string(step)] = a
+		a.Users = slices.DeleteFunc(slices.Clone(a.Users), func(u core.User) bool { return u.Name == "example-edge" })
+		return a
 	}
-	for name, a := range rows {
+	type row struct {
+		a core.Authorization
+		// denyChanges is whether the held grants add a deny.
+		denyChanges bool
+	}
+	rows := map[string]row{"default": {heldRenderInput(t), true}, "marker-alone": {markerAlone(t), false}}
+	for _, step := range layoutSteps {
+		a := markerAlone(t)
+		a.Layout, a.EdgeMachines = step, []string{stepEdgeMachine}
+		rows[string(step)] = row{a, false}
+	}
+	denies := func(t *testing.T, text string) map[string][2][]string {
+		t.Helper()
+		users, err := core.ConfUsers([]byte(text))
+		require.NoError(t, err)
+		out := map[string][2][]string{}
+		for _, u := range users {
+			out[u.Name] = [2][]string{u.Publish.Deny, u.Subscribe.Deny}
+		}
+		return out
+	}
+	for name, r := range rows {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
+			a := r.a
 			release, err := core.PodTemplateAnnotations(a)
 			require.NoError(t, err)
 			releaseText, err := a.Render(nil)
@@ -203,25 +224,22 @@ func TestTheHeldRenderRollsThePods(t *testing.T) {
 			require.NoError(t, err)
 			require.Contains(t, strings.Split(heldText, "\n"), core.HeldRenderMarker, "the held render writes no marker")
 			require.NotContains(t, strings.Split(releaseText, "\n"), core.HeldRenderMarker, "the release render writes the marker")
+			require.Equal(t, r.denyChanges, !maps.EqualFunc(denies(t, releaseText), denies(t, heldText), func(x, y [2][]string) bool {
+				return slices.Equal(x[0], y[0]) && slices.Equal(x[1], y[1])
+			}), "whether the held grants change a deny")
+
 			digest, err := core.DenyRenderDigestOf([]byte(heldText))
 			require.NoError(t, err)
 			require.Equal(t, digest, held[core.DenyRenderAnnotation], "the held render's annotation names another text's deny digest")
-			require.NotEqual(t, release[core.DenyRenderAnnotation], held[core.DenyRenderAnnotation], "the held render carries the release render's annotation, so its apply rolls no pod")
-			if name == "marker-alone" {
-				denies := func(text string) map[string][2][]string {
-					users, err := core.ConfUsers([]byte(text))
-					require.NoError(t, err)
-					out := map[string][2][]string{}
-					for _, u := range users {
-						out[u.Name] = [2][]string{u.Publish.Deny, u.Subscribe.Deny}
-					}
-					return out
-				}
-				require.Equal(t, denies(releaseText), denies(heldText), "the held grants change a deny")
+			require.NotContains(t, release, core.HeldRenderAnnotation, "the release render carries the held render's annotation")
+			require.NotEmpty(t, held[core.HeldRenderAnnotation], "the held render carries no annotation of its own, so its apply rolls no pod")
+			want := maps.Clone(release)
+			want[core.HeldRenderAnnotation] = held[core.HeldRenderAnnotation]
+			if r.denyChanges {
+				require.NotEqual(t, release[core.DenyRenderAnnotation], held[core.DenyRenderAnnotation], "the held grants add a deny and the deny digest stays")
+				want[core.DenyRenderAnnotation] = held[core.DenyRenderAnnotation]
 			}
-			delete(release, core.DenyRenderAnnotation)
-			delete(held, core.DenyRenderAnnotation)
-			require.Equal(t, release, held, "the held render changes another annotation")
+			require.Equal(t, want, held, "the held render's annotations are not the release render's with its own")
 		})
 	}
 }

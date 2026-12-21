@@ -91,7 +91,8 @@ The three share one module, which pins their dependency versions, and one image;
 - `core` imports `natslayout` and its verifier, since a layout ships at the envoy-infra pin that applies it.
   The verifier brings `nats-server/v2/server` (`SubjectMatchesFilter` and `NewSubjectTransformStrict`) into the plugin and `envoy-infra` alone, and `natslayout` brings `listenerwire/native` into the plugin's build.
 
-- `core` also imports nats-server's `conf` to parse the one input of the deny digest, a hub's `auth.conf`, of which the digest takes only the deny entries, the step and the held render's marker.
+- `core` also imports nats-server's `conf` to parse the one input of the deny digest, a hub's `auth.conf`.
+  The digest holds each static user's name and nonempty deny set alone, the held marker riding its own pod-template annotation and the step the callout annotation, so a step or the held marker alone leaves it unchanged.
   Custom static grants stay supported: a user passes with denies that cover what its allow admits.
   The proof of effective flow-control protection after an apply is the writer hold's, never the pre-apply reads' or their digest's.
 

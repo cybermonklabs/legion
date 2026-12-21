@@ -10,8 +10,6 @@ import (
 	"strings"
 
 	"github.com/nats-io/nats-server/v2/conf"
-
-	"github.com/sjawhar/envoy/natslayout"
 )
 
 // The pod-template annotations a component that reloads its servers takes from a render
@@ -19,17 +17,21 @@ import (
 // the render is one nats-server will not take by a reload, or one that a reload does not prove
 // each server took: the fallback user's key (nats-server refuses a reload that changes
 // no_auth_user), the callout lines' digest (it refuses a reload that changes its callout,
-// CalloutLines), and the deny digest (DenyRenderDigestOf), since a reload proves neither that each
-// server took a new deny nor that each callout connection took a new grant.
+// CalloutLines, whose lines hold the step's tag), the deny digest (DenyRenderDigestOf), since a
+// reload proves neither that each server took a new deny nor that each callout connection took a
+// new grant, and the held render's annotation, which only a text holding HeldRenderMarker carries,
+// since a reload proves neither that each server took the held grants nor that it gave them back.
 const (
 	NoAuthUserAnnotation  = "envoy-infra.sjawhar.dev/no-auth-user"
 	AuthCalloutAnnotation = "envoy-infra.sjawhar.dev/auth-callout"
 	DenyRenderAnnotation  = "envoy-infra.sjawhar.dev/deny-render"
+	HeldRenderAnnotation  = "envoy-infra.sjawhar.dev/held-render"
 )
 
 // HeldRenderMarker is the comment line only the held render writes, which replaces the grants of
-// the static writers with no stop path while a hold stands. It enters the deny digest, so entering
-// the held render and leaving it each roll the pods.
+// the static writers with no stop path while a hold stands. A text that holds it as a line carries
+// HeldRenderAnnotation, so entering the held render and leaving it each roll the pods, also where
+// the held grants change no deny.
 const HeldRenderMarker = "# envoy-infra held render: each static writer holds its held grant until the release render"
 
 // ConfUser is one user of an auth.conf as nats-server reads it: the account whose users list holds
@@ -212,42 +214,26 @@ func plain(value any) any {
 }
 
 // DenyRenderDigestOf is the hex SHA-256 the deny-render annotation holds for authConf: of each
-// user, in ConfUsers' order, whose publish or subscribe deny is not empty, with its account, its
-// name and those entries; then the step its server_tags name (natslayout.StepFromTags); then
-// whether the text holds HeldRenderMarker as a line. So it changes exactly when a render adds or
-// drops a deny of a user, also one whose entry another user holds, renames a user with a deny,
-// changes step, or enters or leaves the held render; a user added with no deny, and any change of
-// an allow alone, leave it as it was, and so only reload. The renderer calls it on its own text and
-// the reads on the text a hub's ConfigMap holds.
+// user, in ConfUsers' order, whose publish or subscribe deny is not empty, with its name and those
+// entries, and nothing else: not its account, the step its server_tags name, or HeldRenderMarker.
+// So it changes exactly when a render adds or drops a deny of a user, also one whose entry another
+// user holds, or renames a user with a deny, a held grant that adds a deny among them; a step's
+// render, which moves the users into accounts, the held render's marker alone, a user added with
+// no deny, and any change of an allow alone leave it as it was, and the step and the marker roll
+// the pods through annotations of their own. The renderer calls it on its own text and the reads
+// on the text a hub's ConfigMap holds.
 func DenyRenderDigestOf(authConf []byte) (string, error) {
-	parsed, err := conf.ParseWithChecks(string(authConf))
-	if err != nil {
-		return "", fmt.Errorf("auth.conf: %w", err)
-	}
-	lines := strings.Split(string(authConf), "\n")
-	users, err := confUsers(parsed, lines)
+	users, err := ConfUsers(authConf)
 	if err != nil {
 		return "", err
-	}
-	tags, err := confSubjects(confValue(parsed, "server_tags"), "server_tags")
-	if err != nil {
-		return "", err
-	}
-	step, err := natslayout.StepFromTags(tags)
-	if err != nil {
-		return "", fmt.Errorf("auth.conf: %w", err)
 	}
 	type deniedUser struct {
-		Account, Name              string
+		Name                       string
 		PublishDeny, SubscribeDeny []string
 	}
-	digest := struct {
-		Users []deniedUser
-		Step  natslayout.Step
-		Held  bool
-	}{Step: step, Held: slices.ContainsFunc(lines, func(line string) bool { return strings.TrimSpace(line) == HeldRenderMarker })}
+	var digest []deniedUser
 	for _, u := range users {
-		denied := deniedUser{Account: u.Account, Name: u.Name}
+		denied := deniedUser{Name: u.Name}
 		if u.Publish != nil {
 			denied.PublishDeny = u.Publish.Deny
 		}
@@ -255,7 +241,7 @@ func DenyRenderDigestOf(authConf []byte) (string, error) {
 			denied.SubscribeDeny = u.Subscribe.Deny
 		}
 		if len(denied.PublishDeny) > 0 || len(denied.SubscribeDeny) > 0 {
-			digest.Users = append(digest.Users, denied)
+			digest = append(digest, denied)
 		}
 	}
 	encoded, err := json.Marshal(digest)
@@ -268,9 +254,10 @@ func DenyRenderDigestOf(authConf []byte) (string, error) {
 
 // PodTemplateAnnotations are the pod-template annotations a's render calls for: the fallback
 // user's key (NoAuthUserAnnotation) with a noAuthUser, the callout lines' digest
-// (AuthCalloutAnnotation) with a callout, and always the deny digest of its text
-// (DenyRenderAnnotation). It refuses an authorization Validate refuses. A component adds the
-// annotations of its own values beside them.
+// (AuthCalloutAnnotation) with a callout, HeldRenderAnnotation when its text holds
+// HeldRenderMarker as a line, and always the deny digest of its text (DenyRenderAnnotation). It
+// refuses an authorization Validate refuses. A component adds the annotations of its own values
+// beside them.
 func PodTemplateAnnotations(a Authorization) (map[string]string, error) {
 	text, err := a.Render(nil)
 	if err != nil {
@@ -288,6 +275,9 @@ func PodTemplateAnnotations(a Authorization) (map[string]string, error) {
 	if lines := a.CalloutLines(); lines != "" {
 		sum := sha256.Sum256([]byte(lines))
 		annotations[AuthCalloutAnnotation] = hex.EncodeToString(sum[:])
+	}
+	if slices.Contains(strings.Split(text, "\n"), HeldRenderMarker) {
+		annotations[HeldRenderAnnotation] = "true"
 	}
 	return annotations, nil
 }

@@ -194,8 +194,8 @@ type ClusteredNatsHubArgs struct {
 	// The held render (core.Authorization.Held): the static writers with no stop path, the session
 	// user, each daemon user and each permissions user whose publish allow overlaps the JetStream
 	// API or the acknowledgements, hold their held grants for a hold's length. Unset or false, the
-	// release render, which gives each such grant back. Either change rolls the pods, since the
-	// held render's marker enters the deny digest the pod template's annotation holds.
+	// release render, which gives each such grant back. Either change rolls the pods, since only
+	// the held render's pod template carries core.HeldRenderAnnotation.
 	HeldRender bool `pulumi:"heldRender,optional"`
 	// The credential the hub's servers present to one another on their routes, from a Kubernetes
 	// Secret the component names by reference and never reads, and how far the hub requires it

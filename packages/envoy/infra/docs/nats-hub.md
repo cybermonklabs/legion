@@ -1436,18 +1436,26 @@ always arrives with a roll.
 
 The deny digest is the fourth exception. The hub writes into the hub pods' annotation
 `envoy-infra.sjawhar.dev/deny-render` the SHA-256 of what `auth.conf` denies
-(`core.DenyRenderDigestOf`): each user with a publish or subscribe deny, by its account, its name
-and those entries, then the layout step its `server_tags` name, then whether the text is the held
-render ([The held render](#the-held-render)). nats-server would reload each of these, but a reload
+(`core.DenyRenderDigestOf`): each static user's name and nonempty deny set alone, in the order
+`core.ConfUsers` reads the users. nats-server would reload each of these, but a reload
 proves neither that every server took a new deny, since a refused reload leaves a server on the old
 file while the ConfigMap holds the new one, nor that a callout connection took a new grant, since
-it keeps the grant it was given (above). So a render that adds or drops a deny of any user,
-renames a user that has one, changes the layout step, or enters or leaves the held render rolls the
-pods, by the same depends-on order, and each pod restarts on that render, its callout clients
-reconnecting through the auth service. `envoy-infra barrier-read` holds every pod to the template
+it keeps the grant it was given (above). So a render that adds or drops a deny of any user, or
+renames a user that has one, rolls the pods, by the same depends-on order, and each pod restarts on
+that render, its callout clients reconnecting through the auth service. The digest holds no
+account, no step and no held marker: the step rides the callout annotation (above) and the held
+marker its own (below), so a step's render, which moves the users into accounts, or the held marker
+alone leaves it unchanged. `envoy-infra barrier-read` holds every pod to the template
 of the StatefulSet's update revision, and that template to this digest of the `auth.conf` the
 ConfigMap holds (the module README's
 [`envoy-infra barrier-read` and `step-read`](../README.md#envoy-infra-barrier-read-and-step-read)).
+
+The held render is the fifth exception. The hub writes the annotation
+`envoy-infra.sjawhar.dev/held-render` only on a render whose `auth.conf` holds the held render's
+marker line ([The held render](#the-held-render)), so applying the held render and applying the
+release render after it each roll the pods, by the same depends-on order, also where the held
+grants change no deny: a reload proves neither that every server took the held grants nor that it
+gave them back.
 
 A change of a user's allow alone, or of the name of a user with no deny, leaves the lines, the
 digest and the pods as they were, and the reloader applies it. A
@@ -1474,7 +1482,7 @@ It is refused without `accountLayout`.
 
 Before it writes a step's text, the renderer runs the layout's verifier (`packages/envoy/natslayout/verify`) on that step's declaration with the grants of the hub's static users, and then its own check of the service imports the text holds, read back with nats-server's parser; a refusal of either names `accountLayout` with each rule and subject it refuses, and the hub renders nothing.
 At the containment step the verifier judges `natslayout/reviewed`'s cut writer sets, the grants each cut leaves its writers, not the rendered listener grants, which hold more.
-The step's tag is one of the callout's lines and the step enters the deny digest, so a change of `accountLayout` rolls the pods ([A reload, not a replacement](#a-reload-not-a-replacement)).
+The step's tag is one of the callout's lines, so a change of `accountLayout` rolls the pods through the callout annotation and leaves the deny digest unchanged ([A reload, not a replacement](#a-reload-not-a-replacement)).
 `envoy-infra step-read` runs first in each step's apply (the module README's [`envoy-infra barrier-read` and `step-read`](../README.md#envoy-infra-barrier-read-and-step-read)).
 A `gcp:NatsHub` has no `accountLayout`: no layout step and no barrier capture runs on a VM hub.
 
@@ -1491,7 +1499,8 @@ A `gcp:NatsHub` has no `accountLayout`: no layout step and no barrier capture ru
 
 - A `listener`, `machineId`, `listenerMachineId` or `dispatchMachineId` user keeps its grant, since the hold stops those clients another way, and so does a `permissions` user whose allow overlaps neither prefix.
 
-The held render writes one comment line after the header, `# envoy-infra held render: each static writer holds its held grant until the release render`, which enters the deny digest, so applying the held render and applying the release render, `heldRender` unset or `false`, each roll the pods; the release render gives every held grant back.
+The held render writes one comment line after the header, `# envoy-infra held render: each static writer holds its held grant until the release render`, and only a text with that line carries the pod annotation `envoy-infra.sjawhar.dev/held-render`, so applying the held render and applying the release render, `heldRender` unset or `false`, each roll the pods; the release render gives every held grant back.
+The deny digest changes with it only where a held grant adds a deny, as `natsgrant.HeldAPI`'s `$JS.API.>` and `$JS.ACK.>` do.
 Without `heldRender` the hub writes the release render: no marker line, and every user keeps its own grant.
 It refuses a user whose kind it does not know, naming `heldRender` and the user, since it cannot tell whether that user has a stop path; every user the hub builds carries its kind.
 With a layout step, the verifier judges the held grants.

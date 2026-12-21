@@ -116,8 +116,8 @@ type Authorization struct {
 	// exports name, refused without Layout.
 	EdgeMachines []string `json:"-"`
 	// Held renders the held render, which gives each static writer with no stop path its held
-	// grant for a hold's length (User.heldGrant) and writes HeldRenderMarker, so its deny digest
-	// differs from the release render's. No aws:Authorization input and no start script sets it.
+	// grant for a hold's length (User.heldGrant) and writes HeldRenderMarker, so its pod template
+	// carries HeldRenderAnnotation. No aws:Authorization input and no start script sets it.
 	Held bool `json:"-"`
 }
 

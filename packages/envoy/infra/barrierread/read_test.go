@@ -31,17 +31,23 @@ func TestTheReadsReturnPrerequisitesOnly(t *testing.T) {
 }
 
 // The barrier read passes on a stack whose pods rolled onto the render its ConfigMap holds: the
-// release render, a step's render after its roll, and the held render after its roll. Each
-// refuses while the update revision's template still carries the render before it, since no pod
-// has rolled onto it; the refusal names a rollout restart of the hub's pods.
+// release render, a step's render after its roll, and the held render after its roll. The release
+// render and the held render, whose explicit permissions writers take HeldAPI's denies, each
+// refuse while the update revision's template still carries the render before it, since no pod
+// has rolled onto its denies; the refusal names a rollout restart of the hub's pods. A step's
+// render keeps the release render's deny digest and rolls the pods through the callout
+// annotation, which the read does not read, so the read passes on it before that roll too.
 func TestTheReadPassesOnADeniedStack(t *testing.T) {
 	for _, row := range []struct {
 		name            string
 		render, earlier func(*testing.T) string
+		// denies is whether render holds denies earlier does not, so the read refuses until the pods
+		// roll onto it.
+		denies bool
 	}{
-		{"release-render", func(t *testing.T) string { return releaseRender(t) }, mainRender},
-		{"step-render", func(t *testing.T) string { return stepRender(t) }, func(t *testing.T) string { return releaseRender(t) }},
-		{"held-render", heldRender, func(t *testing.T) string { return stepRender(t) }},
+		{"release-render", func(t *testing.T) string { return releaseRender(t) }, mainRender, true},
+		{"step-render", func(t *testing.T) string { return stepRender(t) }, func(t *testing.T) string { return releaseRender(t) }, false},
+		{"held-render", heldRender, func(t *testing.T) string { return stepRender(t) }, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			s := newStack(t, row.render(t), row.earlier(t))
@@ -50,6 +56,10 @@ func TestTheReadPassesOnADeniedStack(t *testing.T) {
 
 			unrolled := newRolledStack(t, row.render(t), row.earlier(t), row.earlier(t))
 			result, err = unrolled.read()
+			if !row.denies {
+				requirePassed(t, result, err)
+				return
+			}
 			requireRefused(t, result, err, Refusal{Rule: RuleRevisionWithoutDenyRender, Object: updateRev, Remedy: RemedyRestartHubPods})
 		})
 	}

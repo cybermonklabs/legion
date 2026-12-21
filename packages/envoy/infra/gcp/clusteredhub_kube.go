@@ -47,10 +47,12 @@ const (
 	// (nats-server refuses a reload that changes no_auth_user), the SHA-256 of auth.conf's callout
 	// lines with authCallout (it refuses a reload that changes the callout, CalloutLines; a user
 	// added or removed changes auth_users among them, and clusteredhub_callout_live_test.go measures
-	// the refused reload), and the deny digest, which changes when a render adds or drops a deny,
-	// changes step, or enters or leaves the held render, since a reload proves neither that each
-	// server took the deny nor that each callout connection took the new grant. A change of an allow
-	// alone leaves every annotation as it was, and only reloads.
+	// the refused reload), the deny digest, which holds each static user's name and nonempty deny
+	// set alone, so it changes when a render adds or drops a deny or renames a user with one, since
+	// a reload proves neither that each server took the deny nor that each callout connection took
+	// the new grant, and the held render's annotation, which only a render holding
+	// core.HeldRenderMarker carries. A change of an allow alone leaves every annotation as it was,
+	// and only reloads.
 	clusteredHubMaxFileStoreAnnotation = "envoy-infra.sjawhar.dev/max-file-store"
 	// nats-server refuses to reload a changed websocket block, so the SHA-256 of the rendered
 	// block rolls the pods; the static users' connection types arrive with the same roll.
@@ -445,10 +447,11 @@ func clusteredHubChartValues(s clusteredHubSettings) pulumi.Map {
 		// auth.conf, is. The pod annotations roll the pods for a value nats-server cannot reload
 		// or that a reload does not prove taken: no-auth-user for a new no_auth_user in auth.conf,
 		// max-file-store for a lower max_file_store in nats.conf, auth-callout for a changed
-		// auth_callout block in auth.conf, deny-render for a changed deny and websocket for a
-		// changed websocket block in nats.conf. Each pod they roll
-		// must start on the new ConfigMap: a pod restarted on the old files keeps the old value, the
-		// reload that later brings the new one is refused, and so is every reload after it.
+		// auth_callout block in auth.conf, deny-render for a changed deny, held-render for entering
+		// or leaving the held render and websocket for a changed websocket block in nats.conf. Each
+		// pod they roll must start on the new ConfigMap: a pod restarted on the old files keeps the
+		// old value, the reload that later brings the new one is refused, and so is every reload
+		// after it.
 		// Applied in parallel, a pod could restart on the old files, and a failed ConfigMap update
 		// could leave the pods rolled on the old values with nothing left to roll them again. So
 		// the order holds always, with or without a session user or a callout.

@@ -2,10 +2,10 @@
 # package: ./infra/barrierread/
 # must fail: TestTheStepReadChecksTheExpectedRender/clients-user-missing-deny
 # package: ./infra/core/
-# must fail: TestTheDenyDigestChangesExactlyWithADenyAStepOrTheHeldRender/step-render-clients-deny
+# must fail: TestTheDenyDigestChangesExactlyWithADeny/step-render-clients-deny
 --- a/packages/envoy/infra/core/deny_render.go
 +++ b/packages/envoy/infra/core/deny_render.go
-@@ -57,6 +57,9 @@
+@@ -61,6 +61,9 @@
  // confUsers is ConfUsers over the parsed text and its lines.
  func confUsers(parsed map[string]any, lines []string) ([]ConfUser, error) {
  	users, err := confUserList(confValue(parsed, "authorization"), "", "authorization", lines)
