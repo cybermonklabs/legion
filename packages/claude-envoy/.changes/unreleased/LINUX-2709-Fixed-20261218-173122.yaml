@@ -1,0 +1,18 @@
+kind: Fixed
+body: |-
+  No hook process trades this machine's device login any more, so no host that ends a hook can cut
+  a refresh of it. Such a refresh spends the login's refresh token, and an end before it saved the
+  new one ended the login at the next refresh made more than five minutes later. The answers,
+  open-asks and turn-end hooks and Codex's session-start hook hand every read with the device login
+  to one detached process per session, started so that it is no process of the hook's tree, group
+  or session, and wait on its result within their own bounds. That process exits only once the
+  login's lock is let go, a failed write of its result included. The hooks keep their timeouts.
+  On a machine with a device login, each such hook now starts two more Bun processes (a starter
+  and the process it starts) and reads Dispatch through them: the first answers hook of a new
+  session shows the line that says the list could not be read whenever that process takes longer
+  than about 800 ms to start, trade and read; with no result within the read's 3 s, the open-asks
+  hook says the summary is unavailable, and the turn-end hook sends no reminder at that turn's end
+  and reads again at the next; and each turn's end also reads the answers list.
+time: 2026-12-18T17:31:22Z
+custom:
+  Issue: LINUX-2709

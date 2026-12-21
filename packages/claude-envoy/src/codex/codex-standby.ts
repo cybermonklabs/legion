@@ -12,6 +12,7 @@ import {
 } from "node:fs"
 import { dirname, join } from "node:path"
 import { mcpServers } from "../../codex/.codex-plugin/plugin.json" with { type: "json" }
+import { configuredValue } from "../claude-session"
 
 /** The most a running standby's log keeps. */
 const STANDBY_LOG_LIMIT_BYTES = 1024 * 1024
@@ -129,6 +130,23 @@ export function installCodexStandbyLog(): void {
   }
 }
 
+/** Who starts a standby, when that is not a plugin server running its build where Codex installed
+ *  it. */
+export type CodexStandbyStarter =
+  /** The SessionStart hook, with the state directory Codex handed it. */
+  | { readonly kind: "hook"; readonly stateDirectory: string }
+  /** A plugin server running a copy of its build (`./codex-runtime`), with where Codex installed
+   *  the build and the plugin's state directory. */
+  | { readonly kind: "copy"; readonly installRoot: string; readonly stateDirectory: string }
+
+/** Where Codex installed the build a standby runs a copy of, as the plugin server that started it
+ *  names it (`spawnCodexEnvoyStandby`), else undefined. */
+export function codexStandbyInstallRoot(
+  env: Readonly<Record<string, string | undefined>>,
+): string | undefined {
+  return configuredValue(env["PLUGIN_ROOT"])
+}
+
 /** Start the same owner code outside the process group Codex may stop with its MCP child. Its
  *  stderr goes to `logFile` (`codexStandbyLogFile`). */
 export function spawnCodexEnvoyStandby(
@@ -136,15 +154,15 @@ export function spawnCodexEnvoyStandby(
   codexPid: number,
   appServerStart: string,
   logFile: string,
-  hookStateDirectory?: string,
+  starter?: CodexStandbyStarter,
 ): ChildProcess {
   const args = [bundlePath, "--codex-standby", String(codexPid), appServerStart]
   let env: NodeJS.ProcessEnv | undefined
-  if (hookStateDirectory !== undefined) {
+  if (starter?.kind === "hook") {
     args.push("--from-hook")
     // A hook inherits more than an MCP server. Give its child only the plugin's MCP environment,
     // the usual process-launch variables, and the private state directory Codex gave the hook.
-    env = { PLUGIN_DATA: hookStateDirectory }
+    env = { PLUGIN_DATA: starter.stateDirectory }
     for (const name of [
       "HOME",
       "PATH",
@@ -159,6 +177,10 @@ export function spawnCodexEnvoyStandby(
       const value = process.env[name]
       if (value !== undefined) env[name] = value
     }
+  } else if (starter?.kind === "copy") {
+    // The standby cannot tell these from its working directory, the copy: it is handed them under
+    // the names Codex hands a hook (`codexStandbyInstallRoot`, `pluginDataDirectory`).
+    env = { ...process.env, PLUGIN_DATA: starter.stateDirectory, PLUGIN_ROOT: starter.installRoot }
   }
   const log = openStandbyLog(logFile)
   try {
