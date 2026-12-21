@@ -416,7 +416,7 @@ theorem enterMember_tasks (st : Stepping) (t : Task) (p : Int64) (mb : Bool) (c 
   unfold enterMember
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
   split
-  · simp only [tellEnded_tasks]
+  · split <;> simp only [emit_tasks, tellEnded_tasks] <;> rfl
   · split
     · tasks_kept
     · exact enterReady_tasks_eq _ _ _ _ _ _ _ _ _ _ hm

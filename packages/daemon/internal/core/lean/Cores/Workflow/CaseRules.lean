@@ -358,9 +358,9 @@ def phaseOf (t : Task) : Phase :=
     match stepOf t t.«at» with
     | some step => step.phase
     | none => Admitted
+  else if t.state = TaskStopped then Held
   else if t.state = TaskAwaitingChildren then AwaitingChildren
   else if t.state = TaskVerifying then Verifying
-  else if t.state = TaskStopped then Held
   else Done
 
 theorem standing_rule (t : Task) : standing t = phaseOf t := by
@@ -1428,7 +1428,8 @@ example : scopeOf Demo.s Demo.rI = some "x" ∧
     scopeOf { Demo.s with tasks := [{ (default : Task) with id := "" }] } Demo.rT = some "" := by
   decide +kernel
 example : RanUnreported (default : Row) Demo.r1 "i" ∧ ¬ RanUnreported Demo.row3 Demo.r4 "t" := by decide +kernel
-example : WorksAt Demo.s.tasks Testing Tester ∧ WorksAt Demo.s.tasks Retro Implementer ∧
+example : WorksAt Demo.s.tasks Testing Tester ∧ ¬ WorksAt Demo.s.tasks Retro Implementer ∧
+    WorksAt [Demo.x, { Demo.y with state := TaskRunning }] Retro Implementer ∧
     SomeWorks Demo.s.tasks Testing ∧ ¬ SomeWorks Demo.s.tasks Merging := by
   decide +kernel
 example : LeftItsPhase Demo.s Demo.x (default : Row) Demo.r1 Demo.rI ∧
