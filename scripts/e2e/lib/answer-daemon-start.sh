@@ -17,3 +17,17 @@ answer_daemon_start() {
   done
   [ "$(proc_start "$daemon_pid")" = "${started_at[$daemon_pid]:-}" ]
 }
+
+# Exec the daemon on daemon_keeper's socket, with only the caller's daemon_env settings.
+# Every step execs in place, so the recorded daemon_pid also owns the listening descriptor.
+answer_daemon_exec_kept() {
+  local python setting
+  local -a passed=()
+  read_exec_env
+  python=$(python3 -I -c 'import sys; print(sys.executable)') || return
+  for setting in "${daemon_env[@]}"; do
+    passed+=(--pass "${setting%%=*}")
+  done
+  exec_with_env "${daemon_env[@]}" -- "$python" "$root/scripts/e2e/lib/held-port.py" exec \
+    --from "${rig_keeper_socket[daemon_keeper]}" --fd-env LEGION_LISTEN_FD "${passed[@]}" -- "$@"
+}

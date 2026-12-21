@@ -1377,8 +1377,7 @@ start_daemon() {
   # member of this shell's own group would have the kernel hang up this shell too.
   note "waiting up to 300s for ${daemon_bin##*/} ($daemon_config) to answer /healthz"
   answer_daemon_start "$daemon_log" "http://127.0.0.1:$port_daemon/healthz" \
-    python3 "$root/scripts/e2e/lib/held-port.py" exec --from "$work/daemon_keeper.sock" --fd-env LEGION_LISTEN_FD -- \
-      env -i "${daemon_env[@]}" LEGION_LISTEN_FD=3 "$daemon_bin" start --config "$daemon_config" ||
+    answer_daemon_exec_kept "$daemon_bin" start --config "$daemon_config" ||
     fail "the daemon did not start; its log $daemon_log says: $(tail -c +$((boot_offset + 1)) "$daemon_log" | grep -v '^{' | tail -3 | tr '\n' ' ')"
 }
 # config_check_tools CONFIG prints the line the branch's `legion config check --config CONFIG`

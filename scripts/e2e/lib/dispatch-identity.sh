@@ -31,10 +31,14 @@ dispatch_identity_issuer_pid=
 
 dispatch_identity_start() {
   local token_file="$work/dispatch-listener-token" log="$evidence/logs/dispatch_identity_issuer.log" url
-  mkdir -p "$work/bin"
-  go -C "$root/packages/envoy" build -o "$work/bin/dev-oidc-issuer" ./cmd/dev-oidc-issuer ||
-    fail "./cmd/dev-oidc-issuer did not build"
-  start_process dispatch_identity_issuer "$work/bin/dev-oidc-issuer" \
+  local issuer=${1:-$work/bin/dev-oidc-issuer}
+  if [ "$#" = 0 ]; then
+    mkdir -p "$work/bin"
+    go -C "$root/packages/envoy" build -o "$issuer" ./cmd/dev-oidc-issuer ||
+      fail "./cmd/dev-oidc-issuer did not build"
+  fi
+  [ -x "$issuer" ] || fail "dev-oidc-issuer is not executable: $issuer"
+  start_process dispatch_identity_issuer "$issuer" \
     --token "$dispatch_identity_audience=$dispatch_identity_principal=$token_file"
   await_start dispatch_identity_issuer "$dispatch_identity_issuer_pid" 60 "dev-oidc-issuer to report its URL" \
     grep -q 'issuer listening url=' "$log"
