@@ -107,6 +107,12 @@ func (c composedCore) Load(ctx context.Context, tx pgx.Tx, subject string, event
 		return composed.WorkflowState{}, err
 	}
 	state, err := c.readProject(ctx, tx, project)
+	if errors.Is(err, pgx.ErrNoRows) {
+		// A project with no obligation table is one no apply has locked yet (LockComposition
+		// creates it first): only a read before its first apply finds it so (corerun.Runner.Load),
+		// and it reads as an empty table, which no issue's state reads.
+		state, err = composed.WorkflowState{}, nil
+	}
 	if err != nil {
 		return composed.WorkflowState{}, err
 	}

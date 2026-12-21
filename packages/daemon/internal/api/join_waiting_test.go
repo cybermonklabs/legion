@@ -693,16 +693,14 @@ func TestAJoinWaitThatChangesAfterTheRoutesReadIsJudgedBeforeTheRecord(t *testin
 //   - The plan that does not attest, no pull request open: the read would refuse
 //     HANDOFF_NO_PULL_REQUEST; the route asks the core's condition again before it answers, finds
 //     it holds, and gives the completion to the core instead.
-//   - The plan that attests, c's pull request open: the route's read of c's input against the
-//     commit (the stand-in answers no comparison) would refuse ATTESTATION_READ_FAILED; the same
-//     second ask gives the completion to the core.
+//   - The plan that attests, c's pull request open: its implementation step's first read of GitHub
+//     is the same list of pull requests, and the opened that read found runs through the same gate.
 //
 // In each the core refuses the completion 409 HANDOFF_JOIN_WAITING; Dispatch takes no request;
-// no fact of GitHub is applied and the key stays unspent (no processed_events row is left).
-// The controls are the same completions with no wait begun: the open pull request on the plan
-// that does not attest is taken, with exactly one handoff write; with no pull request the answer
-// is HANDOFF_NO_PULL_REQUEST; on the plan that attests it is ATTESTATION_READ_FAILED. Each case
-// checks that the stand-in served a request.
+// no fact of GitHub is applied and the key stays unspent (no processed_events and no core_events
+// row is left). The controls are the same completions with no wait begun: an open pull request is
+// taken, on either plan, with exactly one handoff write; with no pull request the answer is
+// HANDOFF_NO_PULL_REQUEST. Each case checks that the stand-in served a request.
 func TestAJoinWaitThatBeginsDuringTheImplementersGitHubReadWritesNothing(t *testing.T) {
 	const key = "LEGION-208"
 	for _, tc := range []struct {
@@ -717,7 +715,7 @@ func TestAJoinWaitThatBeginsDuringTheImplementersGitHubReadWritesNothing(t *test
 		{"a plan that attests, its pull request open, a wait begun during the read", true, true, true, "HANDOFF_JOIN_WAITING"},
 		{"control: a plan that does not attest, its pull request open, no wait", false, true, false, ""},
 		{"control: a plan that does not attest, no pull request, no wait", false, false, false, "HANDOFF_NO_PULL_REQUEST"},
-		{"control: a plan that attests, its pull request open, no wait", true, true, false, "ATTESTATION_READ_FAILED"},
+		{"control: a plan that attests, its pull request open, no wait", true, true, false, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := joinWaitingFixtureOn(t, key, true, tc.attests, false, joinWaitingImplementer)
