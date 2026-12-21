@@ -139,10 +139,10 @@ type kitOnce struct {
 	kit  *prepushKit
 }
 
-// The four kits the harness shares: the step as the head builds it, the same on the scaled bound,
-// the same with the step taken out of the hook, and the step on the scaled bound with gitKit's git
-// first on its PATH.
-var sharedKits struct{ step, bound, stepless, git kitOnce }
+// The five kits the harness shares: the step as the head builds it, the same on the scaled bound,
+// the same with the step taken out of the hook, and the step with gitKit's git first on its PATH,
+// on the scaled bound and on the production bound.
+var sharedKits struct{ step, bound, stepless, git, gitProduction kitOnce }
 
 // get is the kit, built in sub of leakguard.PrepushHarnessDir as how says on the first call.
 func (k *kitOnce) get(t *testing.T, sub string, how func(t *testing.T, dir string) kitBuild) *prepushKit {
@@ -209,10 +209,24 @@ func steplessKit(t *testing.T) *prepushKit {
 // script after it, so the hook is as the pod's in all but that it outlives git to say how it ended.
 func gitKit(t *testing.T) *prepushKit {
 	t.Helper()
-	return sharedKits.git.get(t, "git-stand-in", func(t *testing.T, dir string) kitBuild {
+	return sharedKits.git.get(t, "git-stand-in", gitKitBuild(prepushScaledBound))
+}
+
+// gitProductionKit is gitKit on the production bound, the kit of a case that needs gitKit's hook
+// but waits for no bound: on the scaled bound's 10 s of work, a loaded machine can start the
+// stand-in only after the work's SIGTERM, and the case then reaches nothing it was written for
+// (TestPushStepLeavesNoProcessWhenStopped, INFRA-7852).
+func gitProductionKit(t *testing.T) *prepushKit {
+	t.Helper()
+	return sharedKits.gitProduction.get(t, "git-stand-in-production", gitKitBuild(prepushProductionBound))
+}
+
+// gitKitBuild is the build of gitKit's hook and git on bound.
+func gitKitBuild(bound prepushBound) func(t *testing.T, dir string) kitBuild {
+	return func(t *testing.T, dir string) kitBuild {
 		bin := standInBin(t, filepath.Join(dir, "stand-in"), map[string]func(string) string{"git": gitStandIn})
 		legion := shellprefix.Literal(filepath.Join(dir, "legion"))
-		return kitBuild{bound: prepushScaledBound, prefix: "PATH=" + shellprefix.Literal(bin) + ":$PATH\n" +
+		return kitBuild{bound: bound, prefix: "PATH=" + shellprefix.Literal(bin) + ":$PATH\n" +
 			"if [ -n \"${" + prepushHarnessHookStatus + ":-}\" ]; then\n" +
 			"  trap : INT TERM HUP\n" +
 			"  " + legion + " leak-check pre-push \"$@\"\n" +
@@ -220,7 +234,7 @@ func gitKit(t *testing.T) *prepushKit {
 			"  echo \"$status\" >\"$" + prepushHarnessHookStatus + "\"\n" +
 			"  exit \"$status\"\n" +
 			"fi"}
-	})
+	}
 }
 
 // gitStandIn is gitKit's git, first on the PATH of the leak check, the step and the bazel/prepush.sh

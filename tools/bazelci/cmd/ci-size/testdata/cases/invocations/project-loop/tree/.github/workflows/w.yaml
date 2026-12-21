@@ -1,0 +1,9 @@
+on: pull_request
+jobs:
+  browser:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        lane: [pull-request, full]
+    steps:
+      - run: .github/scripts/shard.sh "${{ matrix.lane }}" stub

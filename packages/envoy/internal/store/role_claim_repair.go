@@ -49,6 +49,10 @@ type roleClaimRepair struct {
 	// is false between a completed read and the next begin, so a record the watcher delivers
 	// while following counts nothing.
 	repairing bool
+	// scanned says the read under way has delivered its scan (endScan): a record it delivers
+	// after that, while it waits for its consumer to deliver the newest record of the bucket
+	// (kvwatch's completeRead), is a claim written during the read and counts nothing.
+	scanned bool
 	// sweeping is on only while sweep runs the copy's sweep at the read's completion
 	// (roleCache.CompleteRead), the one time an entry the copy removes is counted taken out by
 	// swept. The copy hands swept every entry a delivered record or an Evict removes too:
@@ -75,12 +79,22 @@ type roleClaimRepair struct {
 // from the last completed read's, which only complete moves.
 func (repair *roleClaimRepair) begin(read kvwatch.Read) {
 	repair.repairing = repair.completed > 0 && repair.completedEpoch == read.Epoch && !read.Recreated
+	repair.scanned = false
 	repair.read = roleClaimRepairCounts{}
 }
 
-// delivered counts what one record a repairing read delivered (roleCache.Apply, which calls it
-// only while the read under way repairs) did to role's entry: held and before are the entry before
-// the record, holds and after the entry after it. A holder stored where the copy held none or held
+// endScan records that the read under way has delivered its scan (roleCache.EndScan): the records
+// it delivers from here until it completes were written during the read, so delivered is no longer
+// handed them. The sweep at its completion still counts what it removes (swept).
+func (repair *roleClaimRepair) endScan() { repair.scanned = true }
+
+// counting reports whether a record delivered now is one a repairing read's scan found, which
+// delivered counts.
+func (repair *roleClaimRepair) counting() bool { return repair.repairing && !repair.scanned }
+
+// delivered counts what one record a repairing read's scan delivered (roleCache.Apply, which
+// calls it only while counting) did to role's entry: held and before are the entry before the
+// record, holds and after the entry after it. A holder stored where the copy held none or held
 // another is put back, and an entry the record removed - a delete marker, or a claim this build
 // cannot read - is taken out.
 func (repair *roleClaimRepair) delivered(role, before string, held bool, after string, holds bool) {
@@ -157,7 +171,9 @@ type RoleClaimRepairReport struct {
 	// a claim it delivered that this build cannot read, which gives its role to nobody, or by the
 	// sweep at its completion. Both are zero for the first read of an epoch, the start's or a
 	// recreated bucket's, which fills the copy rather than repairing it. A claim another listener
-	// wrote while the read ran can count as put back: the count does not tell that from drift.
+	// wrote while the read's scan ran can count as put back: the count does not tell that from
+	// drift. One written after the scan ended, while the read waited for its consumer to deliver
+	// the bucket's newest record, counts nothing (roleCache.EndScan).
 	PutBack int
 	TookOut int
 	// Completed is how many whole reads of the bucket have completed since Open.

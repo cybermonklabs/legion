@@ -99,6 +99,7 @@ func daemonEnviron(t *testing.T, extra ...string) []string {
 // (MachineLeakCheck), there is none, and every call is refused with the setup failure naming it,
 // gh never started.
 func TestACallRunsUnderTheCheckAKubernetesDaemonInstalled(t *testing.T) {
+	t.Parallel()
 	const tag = "leak-check-v18"
 	runs, record := filepath.Join(t.TempDir(), "help-runs"), filepath.Join(t.TempDir(), "leak-check-record")
 	source := servedSource(t, servedCheck(runs, record))
@@ -173,6 +174,7 @@ func TestAFailedInstallIsItsCauseSentenceAndAFailedReadIsTheReadsOwn(t *testing.
 // the guard's own refusals are. The first call after a try lands, in the same answer, runs under
 // the check that try installed.
 func TestACallBeforeTheInstallLandsIsRefusedAndTheNextAfterItRuns(t *testing.T) {
+	t.Parallel()
 	const tag = "leak-check-v18"
 	f := newFixture(t, implementer, behaviour{Stdout: "posted\n"})
 	source := servedSource(t, servedCheck(filepath.Join(t.TempDir(), "help-runs"), f.record))
@@ -295,6 +297,7 @@ func TestACallWhoseHostAnswersAnEmptyCheckIsRefusedBeforeTheGuardRuns(t *testing
 // republished elsewhere runs the new copy, and a call made while the machine carries none is
 // refused with the setup failure naming the missing check, gh never run.
 func TestEachCallRunsTheMachinesCheckAsItIsWhenTheCallIsMade(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, implementer, behaviour{Stdout: "posted\n"})
 	configHome := t.TempDir()
 	pointer := filepath.Join(configHome, "public-leak-check", "path")
@@ -350,6 +353,7 @@ func TestEachCallRunsTheMachinesCheckAsItIsWhenTheCallIsMade(t *testing.T) {
 // environment, on no PATH entry, is the one the guard runs, and a public-leak-check.sh in gh's
 // directory, on the guard's PATH alone, is never run.
 func TestTheMachinesCheckIsResolvedInTheDaemonsEnvironmentAndNotTheGuards(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, implementer, behaviour{Stdout: "posted\n"})
 	namedRecord, onGuardPathRecord := filepath.Join(t.TempDir(), "named"), filepath.Join(t.TempDir(), "on-guard-path")
 	named := leakguardtest.Write(t, t.TempDir(), recordsIn(namedRecord, checkPasses))
@@ -416,6 +420,7 @@ func TestAnInstallAtANewPinReplacesTheOneBefore(t *testing.T) {
 // setup failure naming the digest told and the check's own, where the same call runs under the
 // check's own digest and under none.
 func TestTheGuardIsHeldToTheDeploymentsDigestOnlyWhereItNamesOne(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, implementer, behaviour{Stdout: "posted\n"})
 	// The fixture's check with the three other files of its manifest beside it, so it has one.
 	leakguardtest.Companions(t, f.check, leakguardtest.Program)
@@ -473,6 +478,7 @@ func TestTheGuardIsHeldToTheDeploymentsDigestOnlyWhereItNamesOne(t *testing.T) {
 // made. The fixture's check records the directory it ran from, and the copy is gone once the call
 // answers.
 func TestACallUnderTheDigestRunsTheCheckFromACopyUnderTheStateDirectory(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, implementer, behaviour{Stdout: "posted\n"})
 	ran := filepath.Join(t.TempDir(), "ran-from")
 	f.leakCheck("echo \"$(dirname \"$(readlink -f \"$0\")\")\" >>'" + ran + "'\n" + checkPasses)
@@ -549,6 +555,7 @@ func (w installLogWriter) Write(p []byte) (int, error) { return w(p) }
 // after the rename and the guard of every call. The replacement log is the existing synchronous
 // boundary between rename and Installed, so no timing condition or production hook is needed.
 func TestAnInstalledBytecodePairIsHeldThroughValidationAndEveryCall(t *testing.T) {
+	t.Parallel()
 	const tag = "leak-check-v18"
 	argv := []string{"pr", "comment", "5", "-R", "acme/widgets", "--body", "Done."}
 	install := func(t *testing.T) (*fixture, *standInSource, *LeakCheck, string, string) {

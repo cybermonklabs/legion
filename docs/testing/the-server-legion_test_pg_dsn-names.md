@@ -10,7 +10,7 @@ The rows of `daemon_nats_grant_servers_test` and the session-database rows of `t
 On GitHub Actions (`GITHUB_ACTIONS=true`) a daemon test that would skip with the skip message fails with it instead (`testdb.ServerDSN`):
 every CI target that runs it starts its server, so a skip there would be a pass that tested nothing, and the remote cache would keep it.
 
-In a Legion pod with a test database, `LEGION_TEST_PG_DSN` names the pod's own PostgreSQL 18 with `pgvector` and `pg_textsearch` 1.5.1
+In a Legion pod with a test database, `LEGION_TEST_PG_DSN` names the pod's own PostgreSQL 18 with `pgvector` 0.8.7 and `pg_textsearch` 1.5.1
 ([A test database in the pod](../kubernetes.md#a-test-database-in-the-pod)).
 The launcher preloads `pg_textsearch` and installs both extensions in `template1`, so new test databases already have them.
 

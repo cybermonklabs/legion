@@ -1,0 +1,96 @@
+# The preview's serving pod (README.md, "Serve"): it restores the tree one build-job.yaml run
+# archived, checks the archive's SHA-256, and runs packages/dispatch/e2e/preview/serve-pod.sh from it.
+# It installs and builds nothing. serve.sh fills each name between at signs, dry-runs it on the
+# server and creates it on the MultiKueue manager. The pod runs as builds/dispatch-preview-serve,
+# which theorem-labs/agent-infra's cluster-grants admits only on a Job named
+# dispatch-preview-serve-<suffix> that a Legion worker's account or a box account creates, with one
+# projected token of audience theorem.dev/tailnet/dispatch-preview-serve. tailnet-join.sh gives
+# that token to Tailscale with the client id of the worker's issuer (CLIENT_ID_DISPATCH or
+# CLIENT_ID_CENTRAL, root/'s outputs; a client id is not a credential), and the node joins as
+# tag:dispatch-preview. The account acts as builds-jobs@, so the pod reads the archive as a pod of
+# the namespace's default would.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  generateName: dispatch-preview-serve-
+  namespace: builds
+  labels:
+    owner: infra-6968-preview
+    project: infra
+    theorem.dev/omp-session: '@SESSION@'
+  annotations:
+    theorem.dev/omp-session-title: '@TITLE@'
+    preview.theorem.dev/commit: '@COMMIT@'
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 3600
+  activeDeadlineSeconds: 21600
+  template:
+    metadata:
+      labels:
+        theorem.dev/kind: dispatch-preview
+        theorem.dev/omp-session: '@SESSION@'
+        owner: infra-6968-preview
+        project: infra
+      annotations:
+        theorem.dev/omp-session-title: '@TITLE@'
+        size.theorem.dev/source: placeholder
+    spec:
+      restartPolicy: Never
+      serviceAccountName: dispatch-preview-serve
+      automountServiceAccountToken: false
+      activeDeadlineSeconds: 21600
+      terminationGracePeriodSeconds: 30
+      securityContext: {runAsNonRoot: true, runAsUser: 1001, runAsGroup: 1001, fsGroup: 1001, seccompProfile: {type: RuntimeDefault}}
+      # On demand: a person reviews on this pod for hours, and a Spot reclaim would end the review.
+      nodeSelector:
+        cloud.google.com/compute-class: build-nosandbox
+      volumes:
+      - name: work
+        ephemeral:
+          volumeClaimTemplate:
+            spec:
+              accessModes: [ReadWriteOnce]
+              storageClassName: build-scratch
+              resources: {requests: {storage: 30Gi}}
+      - name: tailnet-token
+        projected:
+          sources:
+          - serviceAccountToken: {audience: theorem.dev/tailnet/dispatch-preview-serve, path: token}
+      containers:
+      - name: serve
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:00afad01cb4d021602e558d1bc83bdfd3565a2289014e4adbb01333df01a67e4
+        env:
+        - {name: COMMIT, value: '@COMMIT@'}
+        - {name: ARCHIVE_OBJECT, value: '@ARCHIVE_OBJECT@'}
+        - {name: ARCHIVE_GENERATION, value: '@ARCHIVE_GENERATION@'}
+        - {name: ARCHIVE_SHA256, value: '@ARCHIVE_SHA256@'}
+        - {name: PREVIEW_HOSTNAME, value: '@HOSTNAME@'}
+        - {name: PREVIEW_TAILNET_TOKEN, value: /var/run/secrets/tailnet/token}
+        - {name: PREVIEW_TAILSCALE_CLIENT_ID_DISPATCH, value: '@CLIENT_ID_DISPATCH@'}
+        - {name: PREVIEW_TAILSCALE_CLIENT_ID_CENTRAL, value: '@CLIENT_ID_CENTRAL@'}
+        - {name: HOME, value: /work/home}
+        command: [/bin/bash, -c]
+        args:
+        - |
+          set -euo pipefail
+          mkdir -p "$HOME"
+          object=${ARCHIVE_OBJECT#gs://theorem-build-io/}
+          token=$(curl -fsS -H 'Metadata-Flavor: Google' \
+            http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token | jq -r .access_token)
+          curl -fsS --retry 3 -H @/dev/fd/3 -o /work/runtime.tar.zst \
+            "https://storage.googleapis.com/storage/v1/b/theorem-build-io/o/${object//\//%2F}?alt=media&generation=$ARCHIVE_GENERATION" \
+            3<<< "Authorization: Bearer $token"
+          unset token
+          echo "$ARCHIVE_SHA256  /work/runtime.tar.zst" | sha256sum --check --strict
+          tar -C /work --zstd -xf /work/runtime.tar.zst
+          rm /work/runtime.tar.zst
+          echo "PREVIEW-RESTORED commit=$COMMIT object=$ARCHIVE_OBJECT generation=$ARCHIVE_GENERATION at=$(date -u +%FT%TZ)"
+          exec bash /work/legion/packages/dispatch/e2e/preview/serve-pod.sh
+        volumeMounts:
+        - {name: work, mountPath: /work}
+        - {name: tailnet-token, mountPath: /var/run/secrets/tailnet, readOnly: true}
+        securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+        resources:
+          requests: {cpu: "2", memory: 4Gi, ephemeral-storage: 2Gi}
+          limits: {cpu: "2", memory: 4Gi, ephemeral-storage: 2Gi}

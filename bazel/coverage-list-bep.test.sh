@@ -329,7 +329,8 @@ check "lists the started job's tests, exits 0 and says nothing on stderr" \
 
 echo "case: a started leg is owed its invocation, or, where it ran no test, its empty-part record"
 mkdir -p "$work/bep-owed"
-cp -r "$data/bep/bazel-bep-test-arm64-1" "$data/bep/bazel-bep-test-x86_64-1" "$work/bep-owed/"
+cp -r "$data/bep/bazel-bep-test-arm64-1" "$data/bep/bazel-bep-test-x86_64-1" "$work/bep-owed/" &&
+  chmod -R u+w "$work/bep-owed/bazel-bep-test-x86_64-1" || exit 1
 selected "$work/bep-owed"
 rm "$work/bep-owed/bazel-bep-test-x86_64-1/ordinary/bep.json"
 printf '%064d\n' 0 > "$work/bep-owed/bazel-bep-test-x86_64-1/empty-part"
@@ -349,7 +350,8 @@ check "with that leg's empty-part record, the list is complete and exits 0" "$(i
 
 echo "case: every label of a started leg has a test result in its ordinary/bep.json, or the list is refused"
 mkdir -p "$work/bep-unreported"
-cp -r "$data/bep/bazel-bep-test-arm64-1" "$data/bep/bazel-bep-test-x86_64-1" "$work/bep-unreported/"
+cp -r "$data/bep/bazel-bep-test-arm64-1" "$data/bep/bazel-bep-test-x86_64-1" "$work/bep-unreported/" &&
+  chmod -R u+w "$work/bep-unreported/bazel-bep-test-x86_64-1" || exit 1
 selected "$work/bep-unreported"
 manifest="$work/bep-unreported/ci-targets/selection.json"
 jq '.legs["test-x86_64"]["1"].labels += ["//never/reported:x_test"]' "$manifest" > "$manifest.tmp" && mv "$manifest.tmp" "$manifest"
@@ -363,7 +365,8 @@ check "exits 2 naming the leg and the label, read from ordinary/bep.json alone" 
 
 echo "case: a cut build-event file of a started leg is refused, naming it, not raised"
 mkdir -p "$work/bep-cut"
-cp -r "$data/bep/bazel-bep-test-arm64-1" "$data/bep/bazel-bep-test-x86_64-1" "$work/bep-cut/"
+cp -r "$data/bep/bazel-bep-test-arm64-1" "$data/bep/bazel-bep-test-x86_64-1" "$work/bep-cut/" &&
+  chmod -R u+w "$work/bep-cut/bazel-bep-test-x86_64-1" || exit 1
 selected "$work/bep-cut"
 printf '{"id":{"testResult":{"label":"//pac' >> "$work/bep-cut/bazel-bep-test-x86_64-1/ordinary/bep.json"
 from_bep "$work/bep-cut" 1 cut

@@ -1635,12 +1635,6 @@ filegroup(
     visibility = ["//packages/envoy/internal/dispatch/pmdoc:__pkg__"],
 )
 
-# keep
-exports_files(
-    ["testdata/asof_corpus_derive.test.sql"],
-    visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
-)
-
 # The frozen list app_test holds v1legacy's routes to.
 # keep
 exports_files(

@@ -1,0 +1,5 @@
+kind: Added
+body: 'The listener grant (`natsgrant.Listener`, and with it `ListenerHost`, `WebhookListener`, `WebhookListenerHost` and `Edge`) holds the consumer PAUSE and RESET calls on `ENVOY_NOTIFICATIONS.*`, and the calls of the repair claims store on its own bucket `envoy_consumer_repairs`: stream info and create with no update, `STREAM.MSG.GET`, and publish on `$KV.envoy_consumer_repairs.>`; `Edge` holds them all but the bucket''s create. No listener of this release sends any of them. Rollout order: deploy the broker''s NATS auth callout and render every hub (agent-infra''s `envoy-cluster` through its `envoy-infra` pin) on a build that holds this change before any listener that sends these calls rolls out, since a listener keeps the grant it connected with until it reconnects.'
+time: 2026-12-19T03:07:12.516155262Z
+custom:
+    Issue: pr10707

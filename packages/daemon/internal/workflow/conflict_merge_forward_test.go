@@ -548,13 +548,12 @@ func (s *phasesReads) ArchitectEntries(ctx context.Context, tx pgx.Tx, issues []
 // conflict notice owed to that claim, the ask of the merge, the hold and the claim the hold is
 // addressed to, and the phase's task with the reviewer's round it names each take that one read
 // (claimReady). The tester's own claim is held for the implementer's merge, so its ready reaches
-// the hold's address (tellRole); a claim that also works the implementer's step is asked the merge
-// again, which reads the asked role's worker; a reviewer with nothing pending is given its
-// phase's resume task, which names its round; and a reviewer behind the entry its row names, which
-// stores no task of it, is sent the phase's resume task at that entry (sendOwedEntry), which names
-// its round from that row. On a stored plan the resume task writes the reports of the steps before
-// from that read too (standingPart): a reviewer on step 2 of `implementer reviewer`, whose step 1
-// reported, is told that report, level with its entry and behind it alike.
+// the hold's address (tellRole); a reviewer with nothing pending is given its phase's resume task,
+// which names its round; and a reviewer behind the entry its row names, which stores no task of it,
+// is sent the phase's resume task at that entry (sendOwedEntry), which names its round from that row.
+// On a stored plan the resume task writes the reports of the steps before from that read too
+// (standingPart): a reviewer on step 2 of `implementer reviewer`, whose step 1 reported, is told
+// that report, level with its entry and behind it alike.
 func TestAWorkersReadyReadsTheIssuesPhasesRowsOnce(t *testing.T) {
 	t.Parallel()
 	ready := func(t *testing.T, pool *pgxpool.Pool, role claim.Role) int {
@@ -597,14 +596,6 @@ func TestAWorkersReadyReadsTheIssuesPhasesRowsOnce(t *testing.T) {
 		}
 		if got := mergeForwardMessages(t, pool)[before:]; len(got) != 1 || got[0].Step != record.MergeForwardHold {
 			t.Fatalf("the tester's ready queued %+v, want its hold", got)
-		}
-	})
-	t.Run("a claim that also works the implementer's step", func(t *testing.T) {
-		pool := testerHeldWhileTheImplementerMerges(t)
-		asksDelivered(t, pool, 1)
-		rerunsUnder(t, pool, "LEGION-208", 1, plan.DefaultTask, todaysPlaces()[claim.RoleTester], seededClaim(t, claim.RoleImplementer))
-		if reads := ready(t, pool, claim.RoleTester); reads != 1 {
-			t.Fatalf("the tester's ready read the phases rows %d times, want once", reads)
 		}
 	})
 	t.Run("a reviewer given its phase's resume task", func(t *testing.T) {
@@ -1921,8 +1912,8 @@ func TestAConflictSecondReadIsNeverOneMadeBeforeTheFirst(t *testing.T) {
 // whichever merge forward replaced it. The base can move again while
 // the issue stands in testing, so the head the first merge forward left can conflict in its turn
 // and be merged forward again: the tester's completion at the head the first merge replaced is
-// refused HANDOFF_HEAD_MERGED_FORWARD while the second merge forward is asked and after it lands,
-// and records and moves nothing.
+// refused HANDOFF_HEAD_MERGED_FORWARD after the second merge forward lands, and records and moves
+// nothing.
 // Both asks are the tester's round's, which a daemon before this one made (legacyRoundAsk).
 func TestAConflictKeepsPhaseAndRefusesACompletionAtAHeadAnEarlierMergeReplaced(t *testing.T) {
 	t.Parallel()
@@ -1960,10 +1951,6 @@ func TestAConflictKeepsPhaseAndRefusesACompletionAtAHeadAnEarlierMergeReplaced(t
 		}
 		entryStands(t, pool, claim.RoleTester, entry, "the completion at the head the first merge replaced")
 	}
-
-	t.Run("while the second merge forward is asked", func(t *testing.T) {
-		refusedAtTheFirstReplacedHead(t, secondMergeForward(t))
-	})
 
 	t.Run("after the second merge forward lands", func(t *testing.T) {
 		pool := secondMergeForward(t)

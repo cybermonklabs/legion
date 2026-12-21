@@ -967,6 +967,9 @@ MODULES = {
     "Cores.Workflow.Faults.OpenTwice": [
         "Cores.Workflow.C5Answers",
     ],
+    "Cores.Workflow.Faults.OtherPlaceReport": [
+        "Cores.Workflow.Proofs",
+    ],
     "Cores.Workflow.Faults.OweAgain": [
         "Cores.Workflow.C5",
     ],
@@ -1820,6 +1823,7 @@ ENTRIES = {
             "Cores.Workflow.Faults.MergedSentBack",
             "Cores.Workflow.Faults.OnMainStaleJoinSkips",
             "Cores.Workflow.Faults.OnMainWaitingPasses",
+            "Cores.Workflow.Faults.OtherPlaceReport",
             "Cores.Workflow.Faults.OweLeavesPlace",
             "Cores.Workflow.Faults.ProgressAttesterUnreadWaits",
             "Cores.Workflow.Faults.ProgressGateUnreadWaits",

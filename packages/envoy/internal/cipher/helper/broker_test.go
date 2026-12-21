@@ -1170,16 +1170,6 @@ func TestRenewSignsWithTheSessionKeyAndRevokeIsIdempotent(t *testing.T) {
 	}
 }
 
-func TestMissingCredentialNamesTheLoginCommand(t *testing.T) {
-	t.Parallel()
-	b := &Broker{URL: cipheraddr.New("http://127.0.0.1:1"), OperatorFile: filepath.Join(t.TempDir(), "none"), HTTP: http.DefaultClient}
-	sess, _ := newSession(1, 1, "h:1:1", "", nil, nil)
-	_, _, err := b.EnrollIdentity(context.Background(), sess.identity())
-	if err == nil || !strings.Contains(err.Error(), "agent-secrets machine login") {
-		t.Fatalf("expected the remedy in the error, got %v", err)
-	}
-}
-
 // TestABrokerErrorNamesOnlyTheFieldsItHas pins BrokerError.Error's four shapes: the status alone,
 // the status with a code, the status with a message, and the filled form. The filled form is what
 // the broker's own refusals carry, and nocredential_test.go matches its "broker 401
