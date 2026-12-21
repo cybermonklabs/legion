@@ -754,8 +754,8 @@ The legs restore those entries; a target with no matching entry builds the reque
 saves nothing. ci-caches.yaml's dispatch-builds job fills the entries in main's scope, which every
 merge group and train reads. The cacheable two-build targets hold their releases as Bazel
 outputs (`//packages/envoy/scripts:dispatch_*_release`) and read none of these entries, so the base
-release, the keyed-write rollback build, the rank-first build and the pre-step build, which only
-those targets read, have no entry here.
+release, the keyed-write rollback build and the rank-first build, which only those targets read,
+have no entry here.
 
 The deleted dispatch-two-builds job saved them in its run's own ref before the fill took over.
 A merge group's entry reached no later run and a pull request's only that pull request: on
