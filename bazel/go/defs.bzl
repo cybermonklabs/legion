@@ -730,20 +730,34 @@ def go_tagged_test(name, of, tag, deadline = None, check = None, tools = [], cac
         tags = without_docker(tags)
     _go_test_or_wrapper(name = name, data = data, tags = tags, deadline = deadline, check = check, tagged = tag, tools = tools, cacheable = cacheable, services = given_services, images = given_images, job_services = (of_job_services if job_services == None else job_services) if given_services else (job_services or []), inherited = inherited, attrs = attrs)
 
-def go_tagged_inner(name, of, tag):
+def go_tagged_inner(name, of, tag, data = None):
     """Only the inner test of a tagged wrapper, for a wrapper macro of its own: the go_test name
     (`<its public test>_inner`), `of`'s sources, dependencies, embedded library, data, x_defs,
     gc_goopts and target_compatible_with (its inner's, for a wrapper) compiled with
     gotags = [tag], tagged ci-inner and manual. The public test holds it in its data and carries
-    every attribute of the run (bazel/test-inventory.sh names one left on the inner alone)."""
+    every attribute of the run (bazel/test-inventory.sh names one left on the inner alone).
+
+    Args:
+      name: the inner go_test's name.
+      of: the go_test whose package's tests it compiles.
+      tag: the build tag.
+      data: the files the tag's tests read, in place of `of`'s data, with the package's all_files
+        and //:bazel_pins added, as go_tagged_test adds them: `of`'s data serves every tag's tests
+        and makes a test that reads less rerun on a change to what only the others read.
+    """
     _, build = _of(name, of)
+    if data == None:
+        data = build["data"]
+    else:
+        all_files()
+        data = data + [":all_files", "//:bazel_pins"]
     _go_test(
         name = name,
         srcs = build["srcs"],
         embed = build.get("embed", []),
         embedsrcs = build.get("embedsrcs", []),
         deps = build.get("deps", []),
-        data = build["data"],
+        data = data,
         x_defs = build.get("x_defs", {}),
         gc_goopts = build.get("gc_goopts", []),
         gotags = [tag],
