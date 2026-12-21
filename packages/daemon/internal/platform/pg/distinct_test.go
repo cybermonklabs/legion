@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -28,7 +29,7 @@ func keyCollisions(t *testing.T, ctx context.Context, conn *pgx.Conn, keys []Key
 		}
 		if key.id == 0 || key.name == "" || key.label == "" ||
 			(key.scope != transaction && key.scope != session) ||
-			(key.mode != exclusive && key.mode != sharedAndExclusive) {
+			(key.mode != exclusive && key.mode != sharedAndExclusive && key.mode != shared) {
 			problems = append(problems, fmt.Sprintf("key %q has incomplete metadata", key.name))
 			continue
 		}
@@ -42,6 +43,9 @@ func keyCollisions(t *testing.T, ctx context.Context, conn *pgx.Conn, keys []Key
 		ids[key.id] = true
 		if key.name == "leader" && key.namespace != strconv.FormatInt(int64(NamespaceLeader), 10) {
 			problems = append(problems, "leader namespace differs from NamespaceLeader")
+		}
+		if key.name == "agentsession.rewind_answer" && key.namespace != strconv.FormatInt(int64(NamespaceRewindAnswer), 10) {
+			problems = append(problems, "rewind answer namespace differs from NamespaceRewindAnswer")
 		}
 		switch key.form {
 		case oneFixed:
@@ -72,8 +76,12 @@ func keyCollisions(t *testing.T, ctx context.Context, conn *pgx.Conn, keys []Key
 			}
 			texts = append(texts, key.namespace)
 		case twoKey:
-			if !strings.HasPrefix(key.sql, "select pg_advisory_xact_lock("+key.namespace+",") {
-				problems = append(problems, key.name+" namespace differs from its SQL")
+			prefix := "select pg_advisory_xact_lock("
+			if key.mode == shared {
+				prefix = "select pg_advisory_xact_lock_shared("
+			}
+			if !strings.HasPrefix(key.sql, prefix+key.namespace+",") {
+				problems = append(problems, key.name+" namespace or lock mode differs from its SQL")
 				continue
 			}
 			var namespace int64
@@ -84,11 +92,6 @@ func keyCollisions(t *testing.T, ctx context.Context, conn *pgx.Conn, keys []Key
 				problems = append(problems, fmt.Sprintf("%s and %s share namespace %d", other, key.name, namespace))
 			}
 			namespaces[namespace] = key.name
-		case oneInt64:
-			if key.scope != transaction || key.mode != sharedAndExclusive || key.namespace != "" ||
-				key.sql != "select pg_advisory_xact_lock_shared($1::bigint)" {
-				problems = append(problems, key.name+" does not take a shared transaction lock on a bound bigint")
-			}
 		default:
 			problems = append(problems, fmt.Sprintf("key %q has unknown form", key.name))
 		}
@@ -119,6 +122,14 @@ func TestEveryAdvisoryLockKeyIsDistinct(t *testing.T) {
 	problems := keyCollisions(t, ctx, conn, append(keys, engine))
 	if len(problems) != 1 || !strings.Contains(problems[0], "leader and engine share namespace 1208002") {
 		t.Fatalf("duplicate namespace control: %v", problems)
+	}
+	rewind := *KeyAgentSessionRewindAnswer.keyData
+	rewind.sql = strings.Replace(rewind.sql, "pg_advisory_xact_lock_shared(", "pg_advisory_xact_lock(", 1)
+	wrongMode := Keys()
+	wrongMode[slices.Index(wrongMode, KeyAgentSessionRewindAnswer)] = Key{&rewind}
+	if problems := keyCollisions(t, ctx, conn, wrongMode); len(problems) != 1 ||
+		!strings.Contains(problems[0], "agentsession.rewind_answer namespace or lock mode differs from its SQL") {
+		t.Fatalf("rewind lock mode control accepted an exclusive statement: %v", problems)
 	}
 	for _, mutate := range []func(*keyData){
 		func(k *keyData) { k.id = 0 },

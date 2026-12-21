@@ -279,10 +279,11 @@ func (l *PG) OpenChildren(ctx context.Context, parent uuid.UUID) ([]ChildRef, er
 
 func (l *PG) ConfirmRewound(ctx context.Context, sid uuid.UUID, requestSeq int64) (int64, error) {
 	var seq int64
+	_, key := RewindAnswerKey(sid, requestSeq)
 	err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
 		// The lock is normally uncontended. A test can hold it exclusively across the commit
 		// to interrupt the gateway before it answers an already committed request.
-		if _, err := tx.Exec(ctx, pg.Lock(pg.KeyAgentSessionRewindAnswer, RewindAnswerKey(sid, requestSeq))); err != nil {
+		if _, err := tx.Exec(ctx, pg.Lock(pg.KeyAgentSessionRewindAnswer, key)); err != nil {
 			return err
 		}
 		seq = 0

@@ -8,7 +8,6 @@ const (
 	oneFixed keyForm = iota + 1
 	oneText
 	twoKey
-	oneInt64
 )
 
 type keyScope uint8
@@ -23,6 +22,7 @@ type keyMode uint8
 const (
 	exclusive keyMode = iota + 1
 	sharedAndExclusive
+	shared
 )
 
 // Key identifies one registered advisory lock. Its metadata describes the SQL
@@ -41,6 +41,9 @@ type keyData struct {
 
 // NamespaceLeader is the first half of the leader epoch's two-key lock.
 const NamespaceLeader int32 = 1208002
+
+// NamespaceRewindAnswer isolates rewind confirmations from the single-key lock space.
+const NamespaceRewindAnswer int32 = 1208003
 
 // keyTable is the complete inventory. Two-key locks reserve a namespace here.
 var keyTable = []Key{
@@ -61,7 +64,7 @@ var keyTable = []Key{
 	// hashtext gives, and distinct from the migration lock.
 	{&keyData{id: 11, name: "claim_index_build", label: "claim_index_build", form: oneFixed, namespace: "4849322681856246872", scope: session, mode: exclusive, sql: tryClaimIndexBuild}},
 	{&keyData{id: 12, name: "agentsession.workspace", label: "agentsession_workspace", form: twoKey, namespace: `hashtext('legion.agentsession.workspace')`, scope: transaction, mode: exclusive, sql: takeAgentSessionWorkspace}},
-	{&keyData{id: 13, name: "agentsession.rewind_answer", label: "agentsession_rewind_answer", form: oneInt64, scope: transaction, mode: sharedAndExclusive, sql: takeAgentSessionRewindAnswer}},
+	{&keyData{id: 13, name: "agentsession.rewind_answer", label: "agentsession_rewind_answer", form: twoKey, namespace: "1208003", scope: transaction, mode: shared, sql: takeAgentSessionRewindAnswer}},
 }
 
 var (

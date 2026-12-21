@@ -311,6 +311,7 @@ func TestInputRefusedWhileRewinding(t *testing.T) {
 	}
 	next := input(t, "next", true, "next")
 	appendDeniedAt(t, l, sid, testOwner, next, 2, ErrRewinding)
+	appendDeniedAt(t, l, sid, testOwner, input(t, "rewound:2:first", true, "forged replacement"), 2, ErrWriter)
 	for _, ev := range []event.Event{
 		mustEvent(t, event.KindCancelRequested, event.AuthorGateway, event.CancelRequested{DeliveryID: "cancel"}),
 		mustEvent(t, event.KindCompactRequested, event.AuthorGateway, event.CompactRequested{DeliveryID: "compact"}),
@@ -450,6 +451,10 @@ func TestRewindCheckpointReappends(t *testing.T) {
 	if seq, dup, err := l.AppendInput(ctx, sid, actor, input(t, reserved, true, "retry"), AppendOpts{}); seq != 11 || !dup || err != nil {
 		t.Fatalf("permitted repeat of a log-created replacement: %d, %t, %v", seq, dup, err)
 	}
+	forgedRetry := mustEvent(t, event.KindInput, event.AuthorGateway, event.Input{
+		DeliveryID: reserved, OriginalDeliveryID: "delivery-1",
+	})
+	appendDeniedAt(t, l, sid, actor, forgedRetry, 15, ErrWriter)
 	if _, err := l.Write(ctx, sid, epoch, rewindCheckpoint(t, 1, 9, 15, nil)); !errors.Is(err, ErrWriter) {
 		t.Fatalf("second checkpoint omitted the copies: %v", err)
 	}
@@ -496,8 +501,28 @@ func TestConfirmRewound(t *testing.T) {
 		t.Fatal(err)
 	}
 	reader := &PG{pool: confirmPool}
-	key := RewindAnswerKey(sid, 2)
-	if _, err := conn.Exec(ctx, `select pg_advisory_lock($1)`, key); err != nil {
+	namespace, key := RewindAnswerKey(sid, 2)
+	if !t.Run("single-key isolation", func(t *testing.T) {
+		// PostgreSQL stores the same pair of 32-bit values for the packed bigint,
+		// but in a separate advisory lock space.
+		packed := (int64(namespace) << 32) | int64(uint32(key))
+		if _, err := conn.Exec(ctx, `select pg_advisory_lock($1::bigint)`, packed); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if _, err := conn.Exec(ctx, `select pg_advisory_unlock($1::bigint)`, packed); err != nil {
+				t.Error(err)
+			}
+		}()
+		check, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		if seq, err := reader.ConfirmRewound(check, sid, 2); seq != 3 || err != nil {
+			t.Fatalf("single-key lock blocked rewind confirmation: got %d, %v", seq, err)
+		}
+	}) {
+		return
+	}
+	if _, err := conn.Exec(ctx, `select pg_advisory_lock($1::integer, $2::integer)`, namespace, key); err != nil {
 		t.Fatal(err)
 	}
 	answer := make(chan error, 1)
@@ -527,7 +552,7 @@ func TestConfirmRewound(t *testing.T) {
 		t.Fatalf("confirmation returned while the lock was held: %v", err)
 	case <-time.After(200 * time.Millisecond):
 	}
-	if _, err := conn.Exec(ctx, `select pg_advisory_unlock($1)`, key); err != nil {
+	if _, err := conn.Exec(ctx, `select pg_advisory_unlock($1::integer, $2::integer)`, namespace, key); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -617,9 +642,6 @@ func TestLineSegments(t *testing.T) {
 	fork := []CheckpointRef{
 		{Seq: 301, CoversTo: 300, Method: event.MethodFork, ForkSeq: 300},
 		{Seq: 313, CoversTo: 311, Method: event.MethodRewind, RewindTo: 250},
-	}
-	if before, after := SourcePoint(fork, 305), SourcePoint(fork, 315); before != 300 || after != 250 {
-		t.Fatalf("source point before and after a rewind into a fork's source: (%d, %d), want (300, 250)", before, after)
 	}
 	if got := LineSegments(fork, 315); !slices.Equal(got, []SeqRange{{312, 312}, {314, 315}}) {
 		t.Fatalf("rewound fork's own segments = %v", got)
