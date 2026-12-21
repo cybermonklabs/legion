@@ -703,6 +703,43 @@ func wtobWB35Observation(c *identifierWToBObservationCase, out *identifierWToBRu
 	return wtobFxProjectVisibility.observation(c, out)
 }
 
+// ---- WB-37: B's held-delivery warning names the role the send was kept for ----
+
+// wtobWB37HeldWarning is the message of the one WARN a comment mention's send held behind an
+// earlier event of its owner logs (warnHeld, api/comment_mention_held.go:23-28 at B, :21-25 at W).
+const wtobWB37HeldWarning = "dispatch: a comment mention's send waits behind an earlier event of its owner"
+
+// wtobWB37Observation takes out the kept_role attribute B's held-delivery warning adds after its
+// session (f1a4fdbcbe, #6218) from each such line of every log stream whose W line, at the same
+// place, lacks it. B's value must be "", the role a send to a session is kept for: none.
+func wtobWB37Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
+	for _, stream := range sortedMapKeys(c.W.Logs, c.B.Logs) {
+		w, b := c.W.Logs[stream], c.B.Logs[stream]
+		if len(w) != len(b) {
+			continue
+		}
+		var lines []int
+		for i := range b {
+			value, bHas := b[i].Attrs["kept_role"]
+			_, wHas := w[i].Attrs["kept_role"]
+			if !bHas || wHas || !wtobFxLine(b[i], "WARN", wtobWB37HeldWarning) || !wtobFxLine(w[i], "WARN", wtobWB37HeldWarning) {
+				continue
+			}
+			if value != "" {
+				return fmt.Errorf("log:%s line %d: B's held-delivery warning names kept_role=%v, where the entry permits only the empty role", stream, i, value)
+			}
+			lines = append(lines, i)
+		}
+		if len(lines) > 0 {
+			out.TakeOuts = append(out.TakeOuts, identifierWToBTakeOut{Entry: "WB-37", Source: "the held-delivery warning's kept role", Side: 1,
+				Stream: stream, Lines: lines, Attrs: []string{"kept_role"}})
+		}
+	}
+	return nil
+}
+
+func wtobWB37Answer(*identifierWToBCase, *identifierWToBRules) error { return nil }
+
 // identifierRedactedKey is key as a failure names it: a key holding a CR by its length alone.
 func identifierRedactedKey(key string) string {
 	if strings.ContainsRune(key, '\r') {
