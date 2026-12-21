@@ -55,6 +55,7 @@ test("issue ask cards use their list without reading each ask", async ({ page })
     agent
   );
   const ids = new Set([seed.askId, another.id]);
+  const listPath = `/api/v1/issues/${seed.issueKey}/asks`;
   const lists: string[] = [];
   const individual: string[] = [];
   page.on("request", (request) => {
@@ -62,8 +63,8 @@ test("issue ask cards use their list without reading each ask", async ({ page })
     const { pathname, searchParams } = new URL(request.url());
     const match = /^\/api\/v1\/asks\/([^/]+)$/.exec(pathname);
     if (match?.[1] && ids.has(match[1])) individual.push(pathname);
-    if (pathname === `/api/v1/issues/${seed.issueKey}/asks` && searchParams.get("thread") === "1") {
-      lists.push(pathname);
+    if (pathname === listPath && searchParams.get("state") === "all") {
+      lists.push(searchParams.get("thread") ?? "bare");
     }
   });
 
@@ -78,15 +79,23 @@ test("issue ask cards use their list without reading each ask", async ({ page })
       await expect(card.getByRole("button", { name: /^Snooze / })).toBeEnabled();
     }
     expect(individual, route).toEqual([]);
-    expect(lists, route).toEqual([`/api/v1/issues/${seed.issueKey}/asks`]);
+    expect(lists.filter((shape) => shape === "1"), route).toEqual(["1"]);
+    if (route.startsWith("dashboard")) expect(lists, route).toContain("bare");
   }
 });
 
 test("issue thread lists show the viewer's saved snooze", async ({ page }) => {
   await seedProject();
   const seed = await seedSurface("reading pane", { title: "A saved snooze on an issue thread" });
+  await snoozeAsk(seed.askId, "9999-12-31T00:00:00Z", { login: "alice" });
+  const individual: string[] = [];
+  page.on("request", (request) => {
+    const { pathname } = new URL(request.url());
+    if (request.method() === "GET" && pathname === `/api/v1/asks/${seed.askId}`) {
+      individual.push(pathname);
+    }
+  });
   for (const surface of ["conversation", "threads"] as const) {
-    await snoozeAsk(seed.askId, "9999-12-31T00:00:00Z", { login: "alice" });
     const card = await openCardHead(
       page,
       { block: seed, margin: seed, question: seed },
@@ -94,6 +103,8 @@ test("issue thread lists show the viewer's saved snooze", async ({ page }) => {
       1440
     );
     await expect(card.locator("[data-ask-snoozed]")).toHaveText("Snoozed until you clear it");
+    await expect(card.getByRole("button", { name: /^Un-snooze / })).toBeEnabled();
+    expect(individual, surface).toEqual([]);
   }
 });
 

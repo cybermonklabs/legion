@@ -4,6 +4,7 @@ import { type ReactNode, useMemo, useState } from "react";
 import { legionIssueQuery } from "../../api/legion-issue";
 import {
   handoffsQuery,
+  issueAsksQuery,
   issueCoverageQuery,
   issueQuery,
   issueResultsQuery,
@@ -23,7 +24,7 @@ import { PhaseTrack } from "./PhaseTrack";
 import { Tiles } from "./ProgressTiles";
 import { threadQuery } from "./ThreadItem";
 import { useDashboardNames } from "./useDashboardNames";
-import { openAsksQuery, useWaitingItems } from "./useWaitingItems";
+import { useWaitingItems } from "./useWaitingItems";
 import { type DashboardPage, WAITING_STEP, WaitingList } from "./WaitingList";
 
 export interface DashboardTabProps {
@@ -64,7 +65,7 @@ export default function DashboardTab({ issueKey, page }: DashboardTabProps): Rea
   const legion = useQuery(legionIssueQuery(issueKey)).data;
   const handoffs = useQuery({ ...handoffsQuery(issueKey), ...EVENT_FRESH }).data;
   const viewer = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH });
-  const asks = useQuery({ ...openAsksQuery(issueKey), ...EVENT_FRESH });
+  const asks = useQuery({ ...issueAsksQuery(issueKey), ...EVENT_FRESH });
   const results = useQuery({ ...issueResultsQuery(issueKey), ...EVENT_FRESH });
   const coverage = useQuery({ ...issueCoverageQuery(issueKey), ...EVENT_FRESH });
   // The list counts and draws once each read its items come from has answered (`loaded`), so no
