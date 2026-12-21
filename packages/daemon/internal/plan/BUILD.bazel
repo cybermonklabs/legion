@@ -10,6 +10,7 @@ go_library(
         "slug.go",
         "validate.go",
         "validate_steps.go",
+        "waits.go",
         "words.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/plan",
@@ -38,6 +39,7 @@ go_test(
         "slug_test.go",
         "staged_join_test.go",
         "validate_test.go",
+        "waits_test.go",
         "words_test.go",
     ],
     data = ["//packages/contracts:fixtures/whole-plan-refusals.json"],  # keep
