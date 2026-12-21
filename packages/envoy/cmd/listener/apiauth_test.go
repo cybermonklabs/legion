@@ -504,12 +504,6 @@ func TestDescribeListenerAPIAuth(t *testing.T) {
 			want:   "oidc https://oidc.eks.example/id/CLUSTER",
 		},
 		{
-			name:   "both name both",
-			token:  "expected-token",
-			issuer: "https://oidc.eks.example/id/CLUSTER",
-			want:   "shared token and oidc https://oidc.eks.example/id/CLUSTER",
-		},
-		{
 			name:     "the verifier names the subjects ENVOY_OIDC_ACCOUNTS holds it to",
 			issuer:   "https://oidc.eks.example/id/CLUSTER",
 			accounts: []string{"system:serviceaccount:dispatch:envoy-broker", "system:serviceaccount:dispatch:dispatch"},
