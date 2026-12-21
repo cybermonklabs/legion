@@ -5341,7 +5341,6 @@ func TestStepAgreesWithLean_StepOrder(t *testing.T) {
 	noCustomPull.PullRequest = workflow.PullRequest{}
 	stale := ordered(1)
 	stale.PullRequest = workflow.PullRequest{State: workflow.PullRequestOpen, Head: "another-head", Repo: "o/r", Number: 7}
-	stale.Tasks[0].PullRequest = stale.PullRequest
 	stale.Linked = []workflow.PullRequest{{State: workflow.PullRequestOpen, Head: "h2", Repo: "o/r", Number: 9}}
 	useDefault := func(target int64) goCore {
 		return func(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {

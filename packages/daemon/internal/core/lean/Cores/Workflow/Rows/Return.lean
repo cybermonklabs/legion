@@ -116,7 +116,8 @@ theorem implementationBefore_spec (t : Task) (last : Bool) (hN : t.line.length <
         change (tail = none → _) at ihNone
         let good := (t.line.getD k default).implements && isStepPlace t (Int64.ofNat (k + 1))
         have hg : good = true ↔ ImplBefore t k := by
-          simp [good, ImplBefore, hk, hlt, isStepPlace, stepAt_place t hk hN]
+          simp only [good, ImplBefore, hk, hlt, isStepPlace, stepAt_place t hk hN,
+            Bool.and_eq_true, Bool.true_and, bne_iff_ne, ne_eq, true_and, and_assoc]
         have hsel :
             implementationBefore t last (t.line.getD k default :: t.line.drop (k + 1)) (Int64.ofNat (k + 1)) =
               if last then tail.or (if good then some (Int64.ofNat (k + 1)) else none)
@@ -169,13 +170,13 @@ theorem implementationBefore_spec (t : Task) (last : Bool) (hN : t.line.length <
             · exact ⟨fun q hq => takeHead hg' (Or.inr ht) q (by simpa [ht, hg'] using hq),
                 fun h => by simp [ht, hg'] at h⟩
       · simp only [implementationBefore, hP, ↓reduceIte]
-        refine ⟨fun _ h => by cases h, fun _ j hj hb => ?_⟩
+        refine ⟨(fun _ h => by cases h), fun _ j hj hb => ?_⟩
         apply hP
         rw [Int64.lt_iff_toInt_lt, hp]
         have := hb.2.1
         omega
     · rw [List.drop_eq_nil_of_le (show t.line.length ≤ k by omega)]
-      refine ⟨fun _ h => by cases h, fun _ j hj hb => ?_⟩
+      refine ⟨(fun _ h => by cases h), fun _ j hj hb => ?_⟩
       have := hb.1
       omega
 
