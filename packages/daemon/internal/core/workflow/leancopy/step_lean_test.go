@@ -90,6 +90,18 @@ func compareWithLean(lean leanlink.Module, core goCore, start workflow.State, ev
 				return nil, fmt.Errorf("events[%d] (%s): %w", i, e.Kind, err)
 			}
 			d.event, d.kind = i, e.Kind
+			leanState, leanEffects, err := leancopy.DecodeStep(got)
+			if err != nil {
+				return nil, err
+			}
+			fmt.Printf("scope-probe event=%d kind=%s report=%+v\n", i, e.Kind, e.Report)
+			for n, before := range s.Tasks {
+				goTask, leanTask := next.Tasks[n], leanState.Tasks[n]
+				fmt.Printf("scope-probe task=%s needs=%q line=%+v pull=%s prior=%s/%d/%s/head=%q go=%s/%d/%s lean=%s/%d/%s\n",
+					before.ID, before.Needs, before.Line, before.PullState, before.State, before.At, before.Wait,
+					before.PassedHead, goTask.State, goTask.At, goTask.Wait, leanTask.State, leanTask.At, leanTask.Wait)
+			}
+			fmt.Printf("scope-probe go-effects=%+v lean-effects=%+v\n", effects, leanEffects)
 			return &d, nil
 		}
 		if answered != nil {
