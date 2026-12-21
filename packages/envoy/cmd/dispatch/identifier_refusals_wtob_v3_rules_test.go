@@ -46,6 +46,7 @@ func TestIdentifierWToBListV3Entries(t *testing.T) {
 	t.Run("WB-41", wtobV3TestWB41)
 	t.Run("WB-42", wtobV3TestWB42)
 	t.Run("WB-43", wtobV3TestWB43)
+	t.Run("WB-44", wtobV3TestWB44)
 	t.Run("WB-45", wtobV3TestWB45)
 	t.Run("WB-48", wtobV3TestWB48)
 	t.Run("WB-49", wtobV3TestWB49)
@@ -2154,4 +2155,77 @@ func wtobV3TestWB48(t *testing.T) {
 		wtobV3ExpectNamed(t, name, "compat rule WB-48", res)
 		wtobV3ExpectNamed(t, name, tc.want, res)
 	}
+}
+
+func wtobV3TestWB44(t *testing.T) {
+	// The plan write of r01-put-api-v2-issues-key-plans-id-actor-id/ordinary as run
+	// 20261221T075957Z-eeb922d96daf-21a1 at B afce0e52 recorded it: B's one task carries attesters
+	// null, W's none.
+	const key, plan = "ARBA36AAEA-1", "66dd0332-589c-4ca4-b92e-dfe893a3dfb6"
+	write := wtobTestUnkeyed(http.MethodPut, "/api/v2/issues/{key}/plans/{id}", "/api/v2/issues/"+key+"/plans/"+plan).with(func(r *wtobTestRequest) {
+		r.cred, r.body = credSharedAgent, `{"generation":1,"source":"default","tasks":[{"id":"t1","steps":["implement"]}],"actor":{"kind":"session","id":"legion-daemon:ARBA36AAEA"}}`
+	})
+	record := func(tasks ...string) string {
+		return `{"id":"` + plan + `","issue":"` + key + `","generation":1,"source":"default","artifact_id":null,"version":null,"tasks":[` + strings.Join(tasks, ",") + "]}\n"
+	}
+	const (
+		wTask     = `{"id":"t1","steps":["implement"],"needs":null}`
+		bTask     = `{"id":"t1","steps":["implement"],"needs":null,"attesters":null}`
+		wSecond   = `{"id":"t2","steps":["review"],"needs":["t1"]}`
+		bSecond   = `{"id":"t2","steps":["review"],"needs":["t1"],"attesters":null}`
+		bAttested = `{"id":"t1","steps":["implement"],"needs":null,"attesters":[{"task":"t2","place":1}]}`
+		bOther    = `{"id":"t1","steps":["review"],"needs":null,"attesters":null}`
+	)
+	written := func(r wtobTestRequest, wBody, bBody string) identifierWToBCase {
+		w, b := wtobTestAnswer(0, http.StatusOK, wBody, nil), wtobTestAnswer(1, http.StatusOK, bBody, nil)
+		w.RequestEffects, b.RequestEffects = wtobTestDelta(0, nil, nil), wtobTestDelta(1, nil, nil)
+		return wtobTestCase(r, w, b, identifierWToBFixture{})
+	}
+	steps := write.with(func(r *wtobTestRequest) {
+		r.pattern, r.path = "/api/v2/issues/{key}/steps/{id}", "/api/v2/issues/"+key+"/steps/"+plan
+	})
+	wtobTestRunAnswers(t, []wtobTestAnswerCase{
+		{"the-recorded-null-attesters", written(write, record(wTask), record(bTask)), wtobShapeObject, wtobWB44Answer, wtobTestPasses},
+		{"each-task's-null-attesters", written(write, record(wTask, wSecond), record(bTask, bSecond)), wtobShapeObject, wtobWB44Answer, wtobTestPasses},
+		{"a-named-attester", written(write, record(wTask), record(bAttested)), wtobShapeObject, wtobWB44Answer, wtobTestFails},
+		{"attesters-on-w", written(write, record(bTask), record(bTask)), wtobShapeObject, wtobWB44Answer, wtobTestFails},
+		{"another-member", written(write, record(wTask), record(bOther)), wtobShapeObject, wtobWB44Answer, wtobTestFails},
+		{"a-task-w-lacks", written(write, record(wTask), record(bTask, bSecond)), wtobShapeObject, wtobWB44Answer, wtobTestFails},
+		{"another-route", written(steps, record(wTask), record(bTask)), wtobShapeObject, wtobWB44Answer, wtobTestNoRule},
+	})
+	t.Run("a-named-attester-fails-by-name", func(t *testing.T) {
+		c := written(write, record(wTask), record(bAttested))
+		res := wtobTestCompare(c.W, c.B, wtobTestBuild(t, c, wtobShapeObject, wtobWB44Answer), compareWToB)
+		if res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool {
+			return strings.Contains(d, "compat rule WB-44") && strings.Contains(d, "a plan that names an attester is outside the entry")
+		}) {
+			t.Fatalf("a task that names an attester must fail naming WB-44's scope: %v", res.Differences)
+		}
+	})
+	t.Run("kept-answer", func(t *testing.T) {
+		keyed := write.with(func(r *wtobTestRequest) { r.key, r.replay = "k-p", wtobReplayFresh })
+		stored := func(body string) map[string]any {
+			return map[string]any{"status": json.Number("200"), "response": identifierEffectPayload([]byte(body))}
+		}
+		for _, tc := range []struct {
+			name, bBody string
+			pass        bool
+		}{
+			{"null-attesters", record(bTask), true},
+			{"a-named-attester", record(bAttested), false},
+			{"another-member", record(bOther), false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				c := written(keyed, record(wTask), tc.bBody)
+				c.W.RequestEffects.Tables["request_keys"] = []r4TableRow{wtobTestKeyRow("k-p", stored(record(wTask)))}
+				c.B.RequestEffects.Tables["request_keys"] = []r4TableRow{wtobTestKeyRow("k-p", stored(tc.bBody))}
+				rules := wtobTestBuild(t, c, wtobShapeObject, wtobWB44Answer)
+				at := wtobKeyPath("login=alice,idempotency_key=k-p", "response")
+				equal, err := wtobTestApplyPaths(t, rules, at, identifierEffectPayload([]byte(record(wTask))), identifierEffectPayload([]byte(tc.bBody)))
+				if (err == nil && equal) != tc.pass {
+					t.Fatalf("kept answer equal=%v err=%v, want pass %v", equal, err, tc.pass)
+				}
+			})
+		}
+	})
 }
