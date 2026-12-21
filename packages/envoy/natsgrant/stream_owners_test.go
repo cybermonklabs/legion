@@ -637,7 +637,7 @@ func TestDirectSendHandlingTrustsTheRelayNotAHostOrAServerCopiedReply(t *testing
 	const token = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 	pub := bus.DirectSendPublication{
 		StreamID: "stream-a", Sequence: 17, EventID: "event-a",
-		Epoch: "receipt-v1-26e7bc18-8092-4c8f-aec8-25f9528cbe7e",
+		Epoch: "receipt-v1-26e7bc18-8092-4c8f-aec8-25f9528cbe7e.09cfdc3a-615f-4751-b4b8-0a4a6ac331c8",
 	}
 	at := time.Now().UTC()
 	ctx := testwait.Context(t)
@@ -668,7 +668,7 @@ func TestDirectSendHandlingTrustsTheRelayNotAHostOrAServerCopiedReply(t *testing
 			continue
 		}
 		for _, writer := range []struct {
-			conn *natsgo.Conn
+			conn     *natsgo.Conn
 			refusals <-chan error
 		}{{host, hostRefusals}, {dispatch, dispatchRefusals}} {
 			require.NoError(t, writer.conn.PublishMsg(claim))

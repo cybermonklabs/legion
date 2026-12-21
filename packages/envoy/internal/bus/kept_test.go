@@ -194,7 +194,7 @@ func TestDirectSendProofKeepsItsFirstHandlingWhenTheWriteAnswerIsLost(t *testing
 	t.Cleanup(writer.Close)
 	const session = "ses_proof"
 	const message = "6f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4a"
-	const epoch = "receipt-v1-26e7bc18-8092-4c8f-aec8-25f9528cbe7e"
+	const epoch = "receipt-v1-26e7bc18-8092-4c8f-aec8-25f9528cbe7e.09cfdc3a-615f-4751-b4b8-0a4a6ac331c8"
 	const key = "09cfdc3a-615f-4751-b4b8-0a4a6ac331c8"
 	const token = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 	item := contracts.AgentSendEnvelope(session, message+":steer", contracts.Message{Source: "dispatch", Text: "A person's Send."})

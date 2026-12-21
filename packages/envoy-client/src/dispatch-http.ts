@@ -3421,9 +3421,7 @@ export class DispatchClient {
     }
   ): Promise<AcceptedMessageDelivery> {
     const proof = input.firstHandling;
-    const body = proof === undefined
-      ? input
-      : { actor: input.actor, first_handling: proof.token };
+    const body = proof === undefined ? input : { actor: input.actor, first_handling: proof.token };
     return this.#write(
       "POST",
       ["api", "v1", "messages", id, "deliveries", String(attempt), "accept"],

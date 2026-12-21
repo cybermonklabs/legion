@@ -831,7 +831,9 @@ async function lateDirectSend({ main, page, S, services }: Context): Promise<voi
           !userMessages(file).some((entry) => entry.message?.tag === sent.message.id),
           "the session wrote the delayed Send before it resumed"
         );
-        note(`held the session for ${Date.now() - storedAt} ms after Dispatch stored ${sent.message.id}`);
+        note(
+          `held the session for ${Date.now() - storedAt} ms after Dispatch stored ${sent.message.id}`
+        );
       }
     } finally {
       if (delayed) main.signal("SIGCONT");
@@ -845,7 +847,10 @@ async function lateDirectSend({ main, page, S, services }: Context): Promise<voi
     const delivered = (await services.thread(S)).find((read) => read.message.id === id);
     const accepted = delivered?.message.deliveries.filter((row) => row.accepted_as === "user_turn");
     const turns = userMessages(file).filter((entry) => entry.message?.tag === id);
-    expect(accepted?.length === 1, `Dispatch recorded ${accepted?.length ?? 0} acceptances for ${id}`);
+    expect(
+      accepted?.length === 1,
+      `Dispatch recorded ${accepted?.length ?? 0} acceptances for ${id}`
+    );
     expect(
       turns.length === 1 && text(turns[0]?.message?.content).trim() === body,
       `the session recorded ${turns.length} user turns for ${id}, want its stored body once`

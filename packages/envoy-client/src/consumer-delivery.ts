@@ -116,11 +116,6 @@ export const FOLLOW_CLOCK_ALLOWANCE_MS = 2_000;
  */
 const RELAY_ATTEMPTS_BEFORE_FAILED = 3;
 
-/** A random string per plugin NATS connection: the registration's `delivery.epoch`. */
-function newEpoch(): string {
-  return `receipt-v1-${crypto.randomUUID()}`;
-}
-
 /** One NATS connection's epoch: its id, and when it began on the host's clock. */
 export interface ConsumerEpoch {
   readonly id: string;
@@ -392,7 +387,9 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
   const ownSubject = legacyAgentSubject(sessionID);
   const ownsSubject = (subject: string): boolean => topicForms(subject).includes(ownSubject);
 
-  let currentEpoch: ConsumerEpoch = { id: newEpoch(), startedAt: now() };
+  // Keep the receiver prefix across reconnections without inheriting it on restart.
+  const receiver = `receipt-v1-${crypto.randomUUID()}.`;
+  let currentEpoch: ConsumerEpoch = { id: receiver + crypto.randomUUID(), startedAt: now() };
   // When each followed topic was first followed, on the host's clock.
   let follows = new Map<string, number>();
   // The resume point's stream, the frames of it received and not yet written, and the highest
@@ -675,11 +672,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       release: () => release(entry),
       claimFirstHandling: () => {
         const reply = entry.firstPending;
-        if (
-          entry.settled ||
-          reply === undefined ||
-          entry.frame.firstHandlingEpoch !== currentEpoch.id
-        ) {
+        if (entry.settled || reply === undefined) {
           return undefined;
         }
         entry.firstPending = undefined;
@@ -756,7 +749,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       return;
     }
     const firstHandling =
-      frame.firstHandlingEpoch === currentEpoch.id &&
+      frame.firstHandlingEpoch?.startsWith(receiver) === true &&
       ownsSubject(frame.subject) &&
       /^[A-Z2-7]{26}$/.test(frame.reply.slice(frame.reply.lastIndexOf(".") + 1));
     if (!firstHandling) send(frame.reply, "received");
@@ -803,7 +796,6 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
 
     const firstPending =
       firstHandling &&
-      frame.delivered === 1 &&
       held.get(frame.streamSeq) !== frame.storedAt &&
       !troubled.has(key) &&
       (written === undefined || frame.streamSeq > written)
@@ -886,7 +878,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     receive,
     epoch: () => currentEpoch,
     beginEpoch() {
-      currentEpoch = { id: newEpoch(), startedAt: now() };
+      currentEpoch = { id: receiver + crypto.randomUUID(), startedAt: now() };
       return currentEpoch;
     },
     registration() {

@@ -229,8 +229,10 @@ test("the reserved frame claims first handling before any plain receipt", () => 
     frame.done();
   };
   delivery.receive(relay({ seq: 1, reply, firstHandlingEpoch: delivery.epoch().id }));
-  expect(replies.map(([, body]) => body.startsWith("first:v1:") ? "first" : body))
-    .toEqual(["first", "done"]);
+  expect(replies.map(([, body]) => (body.startsWith("first:v1:") ? "first" : body))).toEqual([
+    "first",
+    "done",
+  ]);
 });
 
 test("an unhandled queued frame claims the relay's replacement reply token", async () => {
@@ -280,7 +282,7 @@ test("a live host can claim its unhandled Send after reconnecting", () => {
   expect(repliesTo(replies, reply)).toEqual([expect.stringMatching(/^first:v1:/), "done"]);
 });
 
-test("a legacy frame, an earlier epoch and a card replay cannot claim first handling", () => {
+test("a legacy frame and the replay of its card cannot claim first handling", () => {
   const { delivery, replies, state } = setup();
   const token = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
   state.deliver = (frame) => {
@@ -291,11 +293,24 @@ test("a legacy frame, an earlier epoch and a card replay cannot claim first hand
   const epoch = delivery.epoch().id;
   delivery.receive(relay({ seq: 1, reply: `_INBOX.first.${token}` }));
   delivery.receive(relay({ seq: 1, reply: `_INBOX.replay.${token}`, firstHandlingEpoch: epoch }));
-  delivery.beginEpoch();
-  delivery.receive(relay({ seq: 2, reply: `_INBOX.prior-epoch.${token}`, firstHandlingEpoch: epoch }));
   expect(replies.map(([, body]) => body)).toEqual([
-    "received", "done", "received", "done", "received", "done",
+    "received",
+    "done",
+    "received",
+    "done",
   ]);
+});
+
+test("a new host for the same session cannot claim the old host's enrolled Send", () => {
+  const old = setup().delivery;
+  const { delivery, replies, state } = setup();
+  const reply = "_INBOX.previous-host.ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+  state.deliver = (frame) => {
+    expect(frame.claimFirstHandling?.()).toBeUndefined();
+    frame.done();
+  };
+  delivery.receive(relay({ seq: 1, reply, firstHandlingEpoch: old.epoch().id }));
+  expect(repliesTo(replies, reply)).toEqual(["received", "done"]);
 });
 
 describe("relay frames", () => {
