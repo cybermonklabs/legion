@@ -1,6 +1,10 @@
 package api
 
-import "net/http"
+import (
+	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+)
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
@@ -22,5 +26,9 @@ var _ = declareRow(func(s *server) routeRow {
 		Query:      legionObservationsQuery{},
 		Shape:      routeShape{Status: http.StatusOK, Response: page[legionObservationItem]{}},
 		OfINFRA979: true,
+		Refusals: []apicode.Refusal{
+			pathProjectMalformedRefusal, projectMissingRefusal, limitRefusal, offsetRefusal,
+			{Condition: apicode.LegionObservationWindowInvalid, Code: apicode.InvalidQuery},
+		},
 	}
 })

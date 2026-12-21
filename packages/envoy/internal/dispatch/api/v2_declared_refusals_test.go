@@ -78,9 +78,9 @@ func TestEveryV2RowsHandlerIsHeldToItsRefusals(t *testing.T) {
 	served := &server{deps: Deps{TestHooksEnabled: true}}
 
 	// What each INFRA-979 row's handler writes of its own, read from the handler (delivery.go,
-	// delivery_measures.go, delivery_pipeline.go, legion_board.go, settings_legion.go and
-	// settings_delivery.go) and declared by the row: a row of that tree not named here has not had
-	// its handler read, and fails.
+	// delivery_measures.go, delivery_pipeline.go, legion_board.go, legion_observations.go,
+	// settings_legion.go and settings_delivery.go) and declared by the row: a row of that tree not
+	// named here has not had its handler read, and fails.
 	jsonBody := []apicode.Code{apicode.JSONContentType, apicode.InvalidJSON, apicode.RequestTooLarge, apicode.NULCharacter}
 	infra979 := map[string][]apicode.Code{
 		"GET /api/v2/delivery/measures": {apicode.InvalidQuery, apicode.DeliveryNotConfigured},
@@ -93,6 +93,9 @@ func TestEveryV2RowsHandlerIsHeldToItsRefusals(t *testing.T) {
 			apicode.InvalidProject, apicode.ProjectNotFound, apicode.NotFound, apicode.ActorKind,
 		},
 		"GET /api/v2/projects/{key}/legion/daemon": {apicode.InvalidProject, apicode.ProjectNotFound},
+		"GET /api/v2/projects/{key}/legion/observations": {
+			apicode.InvalidProject, apicode.ProjectNotFound, apicode.InvalidQuery, apicode.InvalidLimit, apicode.InvalidOffset,
+		},
 		"PUT /api/v2/projects/{key}/legion/daemon": append([]apicode.Code{
 			apicode.InvalidProject, apicode.ProjectNotFound, apicode.LegionSettingInput,
 		}, jsonBody...),
