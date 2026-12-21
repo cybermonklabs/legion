@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
@@ -44,7 +45,15 @@ type Config struct {
 	// AfterOwnerKey, which only a test sets, runs right after the contender's write of the owner
 	// key, with its partition, before any read the takeover makes after that write.
 	AfterOwnerKey func(ctx context.Context, partition uint32) error
+	// Unreadable counts each subject the reads of the expect-empty guard (bus.ReadSubjectMessage)
+	// find listed and unreadable, under writer guardWriter: the replica's
+	// envoy_unreadable_subject_total (bus.RegisterUnreadableSubjects). nil counts nothing.
+	Unreadable *metrics.Counter
 }
+
+// guardWriter is the writer every read of the expect-empty guard fan-out makes is counted under
+// (bus.ReadSubjectMessage, bus.CreateIfAbsent).
+const guardWriter = "fanout"
 
 // maxAttempts is how often a contender writes a key or a fence version again after the stream
 // refused it because the key or subject moved since the contender's read, each time reading
@@ -59,17 +68,21 @@ func stateSubject(key string) string { return "$KV." + topology.FanoutStateBucke
 
 // handles are the JetStream of a storage connection, a client on that same connection for the
 // leader-answered reads and the fenced writes of single subjects (bus.Client.LastBySubject,
-// NextBySubject, PublishIfLastSubjectSequence), the buckets an owner writes, and the replica's
-// ClockSkew, which takes a reading from each STREAM.INFO read through status.
+// NextBySubject, PublishIfLastSubjectSequence), the expect-empty guard's reach on that same
+// connection (bus.ReadSubjectMessage, bus.CreateIfAbsent), the buckets an owner writes, and the
+// replica's ClockSkew, which takes a reading from each STREAM.INFO read through status.
 type handles struct {
 	js       jetstream.JetStream
 	client   *bus.Client
+	api      bus.JetStreamAPI
 	state    jetstream.KeyValue
 	liveness jetstream.KeyValue
 	skew     *ClockSkew
 }
 
-func open(ctx context.Context, conn *nats.Conn, skew *ClockSkew) (handles, error) {
+// open opens the handles on conn, and exports the guard's series of each stream fan-out writes at
+// 0 (bus.JetStreamAPI.RegisterUnreadableSeries).
+func open(ctx context.Context, conn *nats.Conn, skew *ClockSkew, unreadable *metrics.Counter) (handles, error) {
 	js, err := jetstream.New(conn)
 	if err != nil {
 		return handles{}, fmt.Errorf("store: open JetStream: %w", err)
@@ -86,7 +99,11 @@ func open(ctx context.Context, conn *nats.Conn, skew *ClockSkew) (handles, error
 	if livenessErr != nil {
 		return handles{}, fmt.Errorf("store: open %s: %w", topology.FanoutLivenessBucket, livenessErr)
 	}
-	return handles{js: js, client: &bus.Client{Conn: conn}, state: state, liveness: liveness, skew: skew}, nil
+	api := bus.JetStreamAPI{Requests: conn, Unreadable: unreadable}
+	for _, stream := range []string{stateStream, bus.Stream, native.MailboxStream} {
+		api.RegisterUnreadableSeries(stream, guardWriter)
+	}
+	return handles{js: js, client: &bus.Client{Conn: conn}, api: api, state: state, liveness: liveness, skew: skew}, nil
 }
 
 // status is stream's state at its leader under filter (bus.Client.StreamStatus), a reading of the
@@ -150,7 +167,7 @@ func NewContender(ctx context.Context, conn *nats.Conn, cfg Config) (*Contender,
 	if cfg.ClockSkew == nil {
 		cfg.ClockSkew = NewClockSkew(logger(cfg))
 	}
-	h, err := open(ctx, conn, cfg.ClockSkew)
+	h, err := open(ctx, conn, cfg.ClockSkew, cfg.Unreadable)
 	if err != nil {
 		return nil, err
 	}
@@ -201,7 +218,9 @@ func (c *Contender) Term() uint64 { return c.record.Term }
 // would stay unowned. A bucket read may be answered by a copy behind the key's last write, whose
 // revision the write then names wrongly, and another contender may write the key between the read
 // and the write: either refuses the write, and TakeOwnerKey reads and writes again, maxAttempts
-// times in all, each time at a term it reads again.
+// times in all, each time at a term it reads again. A create over a record of the key that
+// envoy_fanout's leader lists and cannot read writes nothing and answers ErrKeyUnavailable, which
+// leaves the partition to a later attempt and loses nothing.
 func (c *Contender) TakeOwnerKey(ctx context.Context) error { return c.takeOwnerKey(ctx, false) }
 
 // TakeOwnerKeyIfFree is TakeOwnerKey for a replica that read the partition's liveness key with no
@@ -287,7 +306,10 @@ func (c *Contender) takeOwnerKey(ctx context.Context, ifFree bool) error {
 			written, err = c.h.state.Update(ctx, key, value, revision)
 		}
 		var refused *jetstream.APIError
-		if errors.Is(err, jetstream.ErrKeyRevisionMismatch) || revision == 0 && errors.As(err, &refused) {
+		switch {
+		case errors.Is(err, bus.ErrUnreadableSubject):
+			return keyUnavailable(logger(c.cfg), stateStream, key, err)
+		case errors.Is(err, jetstream.ErrKeyRevisionMismatch), revision == 0 && (errors.Is(err, bus.ErrSubjectExists) || errors.As(err, &refused)):
 			moved = err
 			continue
 		}
@@ -318,8 +340,12 @@ func (c *Contender) takeOwnerKey(ctx context.Context, ifFree bool) error {
 // key writes no checkpoint. Where a read at envoy_fanout's leader finds no checkpoint (readKey),
 // the batch writes the initial one, the floor: before the first source ENVOY_NOTIFICATIONS holds,
 // under its identity and ENVOY_MAILBOXES', each read at its stream's leader; where it finds one, a
-// key's owner lost to a restore of envoy_fanout, the batch writes it again unchanged. A stale read
-// is refused by the batch's conditions, and the caller reads and writes again.
+// key's owner lost to a restore of envoy_fanout, the batch writes it again unchanged. The batch is
+// made through the expect-empty guard (bus.CreateIfAbsent): the owner key's message expects the
+// last sequence envoy_fanout's leader holds on the key, 0 or a delete or purge marker's, and over a
+// value (bus.ErrSubjectExists) or a record the leader lists and cannot read
+// (bus.ErrUnreadableSubject) nothing is written. A stale read is refused by the batch's
+// conditions, and the caller reads and writes again.
 func (c *Contender) createKey(ctx context.Context, key string, value []byte) (uint64, error) {
 	read := c.openingCheckpoint
 	var err error
@@ -335,7 +361,9 @@ func (c *Contender) createKey(ctx context.Context, key string, value []byte) (ui
 			return 0, err
 		}
 	}
-	return createOwnerKey(ctx, c.h.js, key, value, CheckpointKey(c.cfg.Partition), read.data, read.seq)
+	return bus.CreateIfAbsent(ctx, c.h.api, stateStream, stateSubject(key), guardWriter, func(ctx context.Context, ownerLast uint64) (uint64, error) {
+		return createOwnerKey(ctx, c.h.js, key, value, ownerLast, CheckpointKey(c.cfg.Partition), read.data, read.seq)
+	})
 }
 
 // InstallCopyFence is the first half of step 2: it installs this term's copy fence,
@@ -379,7 +407,7 @@ func (c *Contender) install(ctx context.Context, f Fence) (uint64, uint64, error
 	}
 	version := listenerwire.FanoutFence{Term: c.record.Term, Holder: c.cfg.Holder, Phase: listenerwire.FanoutPhaseAcquiring}
 	for refused := false; ; refused = true {
-		seq, replaced, err := install(ctx, c.h, f, c.openingMailboxes.ID, version, &c.deletes)
+		seq, replaced, err := install(ctx, c.h, logger(c.cfg), f, c.openingMailboxes.ID, version, &c.deletes)
 		if refusedForRoom(err) {
 			if !refused {
 				logger(c.cfg).Warn("a fence install was refused for room; the contender stores it again each retry interval and activates once both fences are installed",

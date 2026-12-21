@@ -525,6 +525,97 @@ func TestASettledNonceKeysPurgeMarkerLeavesAfterItsTTL(t *testing.T) {
 	}
 }
 
+// A nonce purge's state batch that the stream answers as a wrong last sequence, 10071 and then
+// 10164, decides nothing by itself: the owner reads the owner key at envoy_fanout's leader before it
+// acts. While the key holds the owner's revision, the owner sends the purge again, five batches in
+// all, each after its read, and then leaves the nonce key for a later commit: it reports the purge
+// unavailable (store.ErrWriteUnavailable) and does not stop, the checkpoint that settled the key
+// stands, and its next commit purges the key. Once another term holds the owner key, which the
+// test makes so while the proxy holds the purge back, the purge's read finds it and the owner stops
+// (store.ErrStateWriteRefused).
+func TestANoncePurgeRefusedAsAWrongLastSequenceReadsTheOwnerKeyFirst(t *testing.T) {
+	w := startWorld(t)
+	ctx := testnats.Context(t)
+	for _, row := range []struct {
+		name  string
+		moved bool
+	}{
+		{"the owner key still the owner's", false},
+		{"the owner key moved", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			p := uint32(0)
+			if row.moved {
+				p = 1
+			}
+			logs := &logtest.Recorder{}
+			cfg := config(p, holderA)
+			cfg.Logger = slog.New(logs)
+			conn, _, proxy := w.fanout(t, 0)
+			a, err := store.Acquire(ctx, conn, cfg)
+			if err != nil {
+				t.Fatalf("acquire partition %d: %v", p, err)
+			}
+			cw := writerOf(t, a, 0)
+			src := w.storedSource(t, w.source(t, p))
+			w.advanceTo(t, a, src.Seq-1)
+			write := copyTo(src, sid(p), ctxN(1))
+			copyID := copyIDOf(t, digestOf(t, "", native.PositionPublicationID(src.StreamID, src.Seq), src.Subject), write.Mailbox)
+			w.roleCopy(t, w.roleService(t, 1), native.FanoutMsgIDPrefix+copyID)
+			storeOne(t, cw, write, src)
+			key := stateSubject(store.NonceKey(p, copyID))
+			if err := a.Advance(ctx, w.checkpointAt(t, src.Seq), nil); err != nil {
+				t.Fatalf("A's progress through %d: %v", src.Seq, err)
+			}
+			reads := proxy.RecordAnswers(fanouttest.StreamInfo(stateStream), filterOf(stateSubject(store.OwnerKey(p))))
+
+			if row.moved {
+				held := proxy.Withhold(key, "PURGE")
+				done := make(chan error, 1)
+				go func() { done <- a.Checkpoint(ctx) }()
+				testwait.Receive(t, "A's purge of the settled nonce key", held.Held())
+				b, _, _ := w.contender(t, 1, config(p, holderB))
+				defer b.Close()
+				takeKey(t, b)
+				held.Release()
+				requireStop(t, "A's purge once B took the owner key", testwait.Receive(t, "A's checkpoint", done), store.ErrStateWriteRefused)
+				if read := len(reads.Answers()); read != 1 {
+					t.Fatalf("A read the owner key %d times before it stopped, want 1", read)
+				}
+				return
+			}
+
+			refused := refuseWrites(proxy, key, "PURGE")
+			err = a.Checkpoint(ctx)
+			refused.release()
+			if err != nil || a.Err() != nil {
+				t.Fatalf("a checkpoint whose purge the stream answered as a wrong last sequence under the owner's revision answered %v with the owner's stop %v, want its checkpoint committed and no stop", err, a.Err())
+			}
+			w.awaitCheckpoint(t, p, src.Seq)
+			if sent, read := refused.sent(), len(reads.Answers()); sent != 5 || read != 5 {
+				t.Fatalf("A sent the purge %d times and read the owner key %d times, want 5 purges, each answered by a read", sent, read)
+			}
+			if !slices.ContainsFunc(logs.Records(), func(r slog.Record) bool {
+				unavailable := false
+				r.Attrs(func(attr slog.Attr) bool {
+					err, ok := attr.Value.Any().(error)
+					unavailable = unavailable || ok && errors.Is(err, store.ErrWriteUnavailable)
+					return true
+				})
+				return r.Level == slog.LevelWarn && unavailable
+			}) {
+				t.Fatal("A reported no unavailable purge")
+			}
+			later := w.source(t, p)
+			purges := proxy.RecordAnswers(key, "PURGE")
+			w.advanceTo(t, a, later)
+			if purged := len(purges.Answers()); purged != 1 {
+				t.Fatalf("A's next commit sent %d purges of the nonce key, want 1", purged)
+			}
+		})
+	}
+}
+
 // A source with no Nats-Msg-Id takes its stream position as a publication id of its own kind. A
 // test session publishes, with the stated sender and destination subject of a later source that
 // carries no Nats-Msg-Id, a message whose Nats-Msg-Id is the text of that later source's stream

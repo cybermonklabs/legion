@@ -118,15 +118,16 @@ func commitBatchSequence(ctx context.Context, js jetstream.JetStream, ownerSubje
 }
 
 // createOwnerKey writes owner, a new owner key's value, to key's subject in envoy_fanout's stream,
-// conditional on the subject holding no message, in one NATS atomic batch after checkpoint, the
-// partition's checkpoint as the key's first owner takes it, written to its key's subject
-// conditional on that subject's last sequence being checkpointLast: 0 where the partition has no
-// checkpoint, or the sequence a read found one at, which the batch writes again unchanged. Each
-// message carries its own condition, on its own subject, so the stream stores both or neither: an
-// owner key is never found with no checkpoint beside it, which a later term would read as a
-// checkpoint read that decides nothing for ever. It answers the owner key's revision, the
-// sequence the stream stored it at, which the batch's commit acknowledgement names.
-func createOwnerKey(ctx context.Context, js jetstream.JetStream, key string, owner []byte, checkpointKey string, checkpoint []byte, checkpointLast uint64) (uint64, error) {
+// conditional on that subject's last sequence being ownerLast, 0 where it holds no message or a
+// delete or purge marker's sequence, in one NATS atomic batch after checkpoint, the partition's
+// checkpoint as the key's first owner takes it, written to its key's subject conditional on that
+// subject's last sequence being checkpointLast: 0 where the partition has no checkpoint, or the
+// sequence a read found one at, which the batch writes again unchanged. Each message carries its
+// own condition, on its own subject, so the stream stores both or neither: an owner key is never
+// found with no checkpoint beside it, which a later term would read as a checkpoint read that
+// decides nothing for ever. It answers the owner key's revision, the sequence the stream stored it
+// at, which the batch's commit acknowledgement names.
+func createOwnerKey(ctx context.Context, js jetstream.JetStream, key string, owner []byte, ownerLast uint64, checkpointKey string, checkpoint []byte, checkpointLast uint64) (uint64, error) {
 	ctx, cancel := bounded(ctx, js)
 	defer cancel()
 	batch := id.New()
@@ -135,7 +136,7 @@ func createOwnerKey(ctx context.Context, js jetstream.JetStream, key string, own
 		key   string
 		value []byte
 		last  uint64
-	}{{checkpointKey, checkpoint, checkpointLast}, {key, owner, 0}}
+	}{{checkpointKey, checkpoint, checkpointLast}, {key, owner, ownerLast}}
 	for i, entry := range entries {
 		header := nats.Header{}
 		header.Set(batchIDHeader, batch)

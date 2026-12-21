@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -553,6 +554,89 @@ func TestExpectEmptyGuardReadsAgainWhenTheLeaderFindsNoMessage(t *testing.T) {
 			}
 			if err != nil || got != row.want || count != 0 {
 				t.Fatalf("ReadSubject = %+v, %v with %d counted; want %+v, uncounted", got, err, count, row.want)
+			}
+		})
+	}
+}
+
+// ReadSubjectMessage answers, beside what ReadSubject answers, the message the get that answered
+// returned, its subject, headers, data, sequence and stored time, and the stream's last sequence in
+// the filtered STREAM.INFO that decided the answer: the first's where the subject is not listed or
+// its message is read at once, the second's where the leader first found no message. Each path
+// sends exactly its requests, and only the unreadable one counts.
+func TestReadSubjectMessageCarriesTheAnsweringGetsValueAndTheDecidingLastSequence(t *testing.T) {
+	t.Parallel()
+	const stream, subject = "GUARD_MESSAGE", "guard.message.k1"
+	const (
+		info = "$JS.API.STREAM.INFO." + stream
+		get  = "$JS.API.STREAM.MSG.GET." + stream
+
+		noMessage = `{"error":{"code":404,"err_code":10037,"description":"no message found"}}`
+		deleted   = "NATS/1.0\r\nKV-Operation: DEL\r\n\r\n"
+		named     = "NATS/1.0\r\nEnvoy-Origin-Project: INFRA\r\n\r\n"
+	)
+	stored := time.Date(2026, 12, 21, 1, 2, 3, 4, time.UTC)
+	index := func(listed bool, last uint64) string {
+		subjects := ""
+		if listed {
+			subjects = fmt.Sprintf(`,"subjects":{%q:1}`, subject)
+		}
+		return fmt.Sprintf(`{"total":1,"state":{"messages":1,"last_seq":%d%s},"cluster":{"leader":"n1"}}`, last, subjects)
+	}
+	message := func(seq uint64, header, data string) string {
+		held := map[string]any{"subject": subject, "seq": seq, "hdrs": []byte(header), "time": stored}
+		if data != "" {
+			// nats-server leaves an empty body out of its answer (StoredMsg's data is omitempty).
+			held["data"] = []byte(data)
+		}
+		answer, err := json.Marshal(map[string]any{"message": held})
+		if err != nil {
+			t.Fatalf("encode a message answer: %v", err)
+		}
+		return string(answer)
+	}
+	for _, row := range []struct {
+		name    string
+		answers []string
+		sent    []string
+		want    SubjectMessageRead
+		// unreadable is an answer of ErrUnreadableSubject, counted once.
+		unreadable bool
+	}{
+		{"a subject not listed", []string{index(false, 5)}, []string{info},
+			SubjectMessageRead{LastSeq: 5}, false},
+		{"a value", []string{index(true, 12), message(9, "", "v1")}, []string{info, get},
+			SubjectMessageRead{Read: SubjectRead{Listed: true, Seq: 9}, Message: SubjectMessage{Subject: subject, Data: []byte("v1"), Sequence: 9, Time: stored}, LastSeq: 12}, false},
+		{"a value with headers", []string{index(true, 12), message(9, named, "v1")}, []string{info, get},
+			SubjectMessageRead{Read: SubjectRead{Listed: true, Seq: 9}, Message: SubjectMessage{Subject: subject, Header: map[string][]string{"Envoy-Origin-Project": {"INFRA"}}, Data: []byte("v1"), Sequence: 9, Time: stored}, LastSeq: 12}, false},
+		{"a delete marker", []string{index(true, 12), message(9, deleted, "")}, []string{info, get},
+			SubjectMessageRead{Read: SubjectRead{Listed: true, Seq: 9, Marker: true}, Message: SubjectMessage{Subject: subject, Header: map[string][]string{"KV-Operation": {"DEL"}}, Sequence: 9, Time: stored}, LastSeq: 12}, false},
+		{"a subject no longer listed left between the reads", []string{index(true, 9), noMessage, index(false, 10)}, []string{info, get, info},
+			SubjectMessageRead{LastSeq: 10}, false},
+		{"a value a racing write stored after the read", []string{index(true, 9), noMessage, index(true, 11), message(11, "", "v2")}, []string{info, get, info, get},
+			SubjectMessageRead{Read: SubjectRead{Listed: true, Seq: 11}, Message: SubjectMessage{Subject: subject, Data: []byte("v2"), Sequence: 11, Time: stored}, LastSeq: 11}, false},
+		{"a subject still listed whose message is still not found is unreadable", []string{index(true, 9), noMessage, index(true, 9), noMessage}, []string{info, get, info, get},
+			SubjectMessageRead{}, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			registry := metrics.New()
+			requests := &scriptedRequests{answers: row.answers}
+			api := JetStreamAPI{Requests: requests, Unreadable: RegisterUnreadableSubjects(registry)}
+			got, err := ReadSubjectMessage(testwait.Context(t), api, stream, subject, guardWriter)
+			if !slices.Equal(requests.sent, row.sent) {
+				t.Fatalf("ReadSubjectMessage sent %v, want %v", requests.sent, row.sent)
+			}
+			count := unreadableCount(t, registry, stream, guardWriter)
+			if row.unreadable {
+				if !errors.Is(err, ErrUnreadableSubject) || count != 1 {
+					t.Fatalf("ReadSubjectMessage = %+v, %v with %d counted; want ErrUnreadableSubject counted once", got, err, count)
+				}
+				return
+			}
+			at := got.Message.Time
+			got.Message.Time = row.want.Message.Time
+			if err != nil || !reflect.DeepEqual(got, row.want) || !at.Equal(row.want.Message.Time) || count != 0 {
+				t.Fatalf("ReadSubjectMessage = %+v stored at %v, %v with %d counted; want %+v, uncounted", got, at, err, count, row.want)
 			}
 		})
 	}

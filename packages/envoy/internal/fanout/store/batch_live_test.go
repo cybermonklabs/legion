@@ -5,10 +5,13 @@ package store_test
 import (
 	"bytes"
 	"context"
+	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -214,5 +217,67 @@ func TestNoAcknowledgementPassesTheAcceptedCheckpoint(t *testing.T) {
 	}
 	if len(skipped) != 1 || skipped[0].Sequence != s2 || through != s3-1 {
 		t.Fatalf("B read %d skipped sources (%+v) through %d, want the one at %d through %d", len(skipped), skipped, through, s2, s3-1)
+	}
+}
+
+// A checkpoint's state batch that the stream answers as a wrong last sequence, 10071 and then
+// 10164, decides nothing by itself: the owner reads the owner key at envoy_fanout's leader before it
+// acts. While the key holds the owner's revision, the owner sends the batch again, five batches in
+// all, each after its read, and then answers store.ErrWriteUnavailable: it goes on at its term,
+// acknowledges nothing the refused checkpoint would cover and keeps its progress, which its next
+// checkpoint commits and acknowledges. Once another term holds the key, the first refusal's read
+// finds it and the owner stops (store.ErrStateWriteRefused).
+func TestACheckpointRefusedAsAWrongLastSequenceReadsTheOwnerKeyFirst(t *testing.T) {
+	w := startWorld(t)
+	ctx := testnats.Context(t)
+	for _, row := range []struct {
+		name  string
+		moved bool
+	}{
+		{"the owner key still the owner's", false},
+		{"the owner key moved", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			p := uint32(0)
+			if row.moved {
+				p = 1
+			}
+			a, _, proxy := w.acquire(t, 0, config(p, holderA))
+			s1 := w.source(t, p)
+			if err := a.Advance(ctx, w.checkpointAt(t, s1), nil); err != nil {
+				t.Fatalf("A's progress through %d: %v", s1, err)
+			}
+			var acked atomic.Int32
+			if err := a.Hold(s1, store.Delivery{Ack: func() error { acked.Add(1); return nil }}); err != nil {
+				t.Fatalf("hold %d: %v", s1, err)
+			}
+			reads := proxy.RecordAnswers(fanouttest.StreamInfo(stateStream), filterOf(stateSubject(store.OwnerKey(p))))
+			if row.moved {
+				b, _, _ := w.contender(t, 1, config(p, holderB))
+				defer b.Close()
+				takeKey(t, b)
+				requireStop(t, "A's checkpoint once B took the owner key", a.Checkpoint(ctx), store.ErrStateWriteRefused)
+				if read := len(reads.Answers()); read != 1 || acked.Load() != 0 {
+					t.Fatalf("A read the owner key %d times and acknowledged %d sources before it stopped, want 1 read and none", read, acked.Load())
+				}
+				return
+			}
+			refused := refuseWrites(proxy, stateSubject(store.CheckpointKey(p)), "")
+			err := a.Checkpoint(ctx)
+			refused.release()
+			if !errors.Is(err, store.ErrWriteUnavailable) || a.Err() != nil {
+				t.Fatalf("a checkpoint the stream answered as a wrong last sequence under the owner's revision answered %v with the owner's stop %v, want store.ErrWriteUnavailable and no stop", err, a.Err())
+			}
+			if sent, read := refused.sent(), len(reads.Answers()); sent != 5 || read != 5 || acked.Load() != 0 {
+				t.Fatalf("A sent %d batches, read the owner key %d times and acknowledged %d sources, want 5 batches, each answered by a read, and none acknowledged", sent, read, acked.Load())
+			}
+			if err := a.Checkpoint(ctx); err != nil {
+				t.Fatalf("A's next checkpoint: %v", err)
+			}
+			if acked.Load() != 1 {
+				t.Fatalf("A acknowledged %d sources at its next checkpoint, want the one at %d", acked.Load(), s1)
+			}
+			w.awaitCheckpoint(t, p, s1)
+		})
 	}
 }

@@ -66,6 +66,27 @@ func keyUnavailable(log *slog.Logger, stream, key string, why error) error {
 	return err
 }
 
+// readLast reads subject's last message in stream at the stream's leader, and false where the
+// stream holds none, by the guard's reader rule: the stream message get first, whose answer
+// carries the message, and after a "no message" answer the guard's reads
+// (bus.ReadSubjectMessage), whose get answers the message where the subject is still listed. A
+// subject the leader lists and cannot read is ErrKeyUnavailable, reported to log as an alert. Its
+// callers write expecting the sequence it answers, 0 for none.
+func readLast(ctx context.Context, h handles, log *slog.Logger, stream, subject string) (bus.SubjectMessage, bool, error) {
+	msg, err := h.client.LastBySubject(ctx, stream, subject)
+	if !errors.Is(err, bus.ErrNoMessage) {
+		return msg, err == nil, err
+	}
+	read, err := bus.ReadSubjectMessage(ctx, h.api, stream, subject, guardWriter)
+	switch {
+	case errors.Is(err, bus.ErrUnreadableSubject):
+		return bus.SubjectMessage{}, false, keyUnavailable(log, stream, subject, err)
+	case err != nil:
+		return bus.SubjectMessage{}, false, err
+	}
+	return read.Message, read.Read.Listed, nil
+}
+
 // ErrLiveOwner is the refusal of a contender's step 1 where the partition's liveness key, read
 // again together with the step's first reads, holds a value (Contender.TakeOwnerKeyIfFree).
 var ErrLiveOwner = errors.New("store: a live owner holds the partition")

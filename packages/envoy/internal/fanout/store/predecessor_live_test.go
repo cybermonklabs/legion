@@ -78,9 +78,10 @@ func requireTermMarker(t *testing.T, msg bus.SubjectMessage, mailbox string, exp
 // stores a copy, a registration marker, a copy whose acknowledgement is lost, so its store again is
 // a duplicate answer A confirms as its own, and a retention gap marker. Owner B takes the partition
 // over, and its read of the mailbox's last message answers no message, as a deposed leader or a
-// failed load answers it: B's term marker expecting 0 is refused, B reads again and stores its marker
-// expecting A's gap marker, and B's first copy names that marker. Every message chains to the one
-// before it, and the mailbox-fence pair the copies carry changes at the takeover.
+// failed load answers it: B reads the mailbox through the guard's reads, whose index lists it and
+// whose get answers A's gap marker, stores its marker expecting that marker, and B's first copy
+// names its marker. Every message chains to the one before it, and the mailbox-fence pair the
+// copies carry changes at the takeover.
 func TestEachMailboxWriteNamesItsPredecessorAcrossATakeover(t *testing.T) {
 	w := startWorld(t)
 	const p = 0
@@ -400,4 +401,66 @@ func TestARestoredMailboxStartsBelowItsDiscardedTip(t *testing.T) {
 		t.Fatalf("the restored copy at %d names %+v after marker %d, want that marker below discarded tip %d", copySeq, pred, marker.Sequence, oldTip)
 	}
 	requireHeader(t, "the restored direct copy", &copied, native.HeaderMailboxStreamID, identity)
+}
+
+// A term marker's tip read is a leader read whose "no message" answer starts a write expecting the
+// mailbox subject to hold nothing, so it follows the guard's reader rule: after a "no message", the
+// subject is read in ENVOY_MAILBOXES' index and again (bus.ReadSubjectMessage). A mailbox holding a
+// message its leader lists and does not hand over, which the rig's proxy stands in for by answering
+// "no message" to every get of the mailbox's last message, ends the copy's store unavailable
+// (store.ErrKeyUnavailable) with no term marker and no copy published, counted once under writer
+// fanout, and the owner goes on. Once the mailbox reads again, the copy's store comes after a term
+// marker that expects the message the mailbox held and names it.
+func TestATermMarkerOverAListedUnreadableTipAnswersUnavailable(t *testing.T) {
+	w := startWorld(t)
+	ctx := testnats.Context(t)
+	const p = 0
+	cfg, registry := guarded(p, holderA)
+	conn, _, proxy := w.fanout(t, 0)
+	owner, err := store.Acquire(ctx, conn, cfg)
+	if err != nil {
+		t.Fatalf("acquire partition %d: %v", p, err)
+	}
+	cw := writerOf(t, owner, 0)
+	src := w.storedSource(t, w.source(t, p))
+	write := copyTo(src, sid(p), ctxN(1))
+	held := w.publish(t, write.Mailbox, native.MailboxStream)
+	read := proxy.NoMessageAnswers(t, fanouttest.MessageGet(native.MailboxStream), lastBySubject(write.Mailbox), testnats.UntilReleased)
+	proxy.TakeSubjects(t)
+	_, err = cw.Store(ctx, write, src)
+	requireUnavailable(t, "the copy's term marker", err, registry, native.MailboxStream, 1, proxy, write.Mailbox)
+	if err := owner.Err(); err != nil {
+		t.Fatalf("the owner stopped at a mailbox its leader cannot read: %v", err)
+	}
+	read.Release()
+	copied := storeOne(t, cw, write, src)
+	msgs := w.messagesOn(t, native.MailboxStream, write.Mailbox)
+	if len(msgs) != 3 || msgs[0].Sequence != held || msgs[2].Sequence != copied {
+		t.Fatalf("the mailbox holds %d messages, want the one at %d, the copy's term marker and the copy at %d", len(msgs), held, copied)
+	}
+	requireTermMarker(t, msgs[1], write.Mailbox, held)
+}
+
+// A term marker the stream answers as a wrong last sequence, 10164, may still be stored: the
+// writer reads the mailbox again, finds its own marker there under the marker's own Nats-Msg-Id,
+// and takes it as the tip, storing no second marker. The proxy answers 10164 to A's first term
+// marker while the stream stores it: the mailbox holds that one marker, expecting 0, and A's copy
+// naming it.
+func TestATermMarkerRefusedAsAWrongLastSequenceTakesItsOwnStoredMarker(t *testing.T) {
+	w := startWorld(t)
+	const p = 0
+	a, _, proxy := w.acquire(t, 0, config(p, holderA))
+	aw := writerOf(t, a, 0)
+	s1 := w.storedSource(t, w.source(t, p))
+	w.advanceTo(t, a, s1.Seq-1)
+	c1 := copyTo(s1, sid(p), ctxN(1))
+	refused := proxy.StaleAnswers(c1.Mailbox, native.HeaderMarker+": "+native.MarkerTerm, 1, wrongLastSequence(10164))
+	copied := storeOne(t, aw, c1, s1)
+	fanouttest.RequireReplaced(t, "the answer to A's term marker", refused)
+
+	msgs, kinds := requirePredecessorChain(t, w, c1.Mailbox)
+	if want := []string{native.MarkerTerm, "copy"}; !slices.Equal(kinds, want) || msgs[1].Sequence != copied {
+		t.Fatalf("%s holds %v, the copy at %d; want %v, the copy at %d", c1.Mailbox, kinds, msgs[len(msgs)-1].Sequence, want, copied)
+	}
+	requireTermMarker(t, msgs[0], c1.Mailbox, 0)
 }

@@ -355,10 +355,13 @@ func (o *Owner) ObserveNotifications(chain listenerwire.RecoveryChain) {
 // pending progress it writes nothing. The batch is one NATS atomic batch on envoy_fanout's stream
 // (commitBatch): the changed state keys, in ascending order, then the checkpoint, each message
 // conditional on the owner key's last sequence being the owner's revision, so the stream commits
-// all of it only while the owner key is the owner's, and none of it otherwise. A batch the stream
-// does not commit stops the owner (ErrStateWriteRefused); one the replica's clock skew holds
-// (ClockSkew.Held) is not sent, stops nothing, and leaves the progress pending. Then it purges each
-// nonce key whose source the committed checkpoint has settled (purgeSettledNoncesLocked).
+// all of it only while the owner key is the owner's, and none of it otherwise (commitOwnedLocked).
+// A batch the stream does not commit stops the owner (ErrStateWriteRefused), but for one it
+// answers as a wrong last sequence while the owner key still holds the owner's revision, which
+// answers ErrWriteUnavailable, stops nothing and leaves the progress pending; one the replica's
+// clock skew holds (ClockSkew.Held) is not sent, stops nothing, and leaves the progress pending
+// too. Then it purges each nonce key whose source the committed checkpoint has settled
+// (purgeSettledNoncesLocked).
 func (o *Owner) Checkpoint(ctx context.Context) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -380,8 +383,8 @@ func (o *Owner) commitLocked(ctx context.Context) error {
 		entries = append(entries, batchEntry{key: key, value: o.pending.state[key]})
 	}
 	entries = append(entries, batchEntry{key: CheckpointKey(o.cfg.Partition), value: o.pending.checkpoint})
-	if err := commitBatch(ctx, o.h.js, stateSubject(OwnerKey(o.cfg.Partition)), o.revision, entries); err != nil {
-		return o.stopLocked(ErrStateWriteRefused, err)
+	if err := o.commitOwnedLocked(ctx, "commit the checkpoint", entries); err != nil {
+		return err
 	}
 	o.accepted, o.acceptedStream = o.pending.sourceSeq, o.pending.sourceStream
 	o.pending = nil
@@ -395,7 +398,55 @@ func (o *Owner) commitLocked(ctx context.Context) error {
 		covered++
 	}
 	o.held = slices.Delete(o.held, 0, covered)
-	return o.purgeSettledNoncesLocked(ctx)
+	if err := o.purgeSettledNoncesLocked(ctx); errors.Is(err, ErrWriteUnavailable) {
+		o.log.Warn("the owner could not purge the nonce keys its checkpoint settled; its next commit purges them",
+			"partition", o.cfg.Partition, "term", o.term, "checkpoint", o.accepted, "error", err)
+	} else if err != nil {
+		return err
+	}
+	return nil
+}
+
+// commitOwnedLocked commits entries as one state batch conditional on the owner key's revision
+// (commitBatch). A wrong last sequence (JetStream 10071 or 10164) does not prove that another
+// writer moved the key, so the owner reads the key at envoy_fanout's leader
+// (bus.ReadSubjectMessage) before it acts: another revision or value there, or none, stops the
+// owner (ErrStateWriteRefused); the owner's own sends the batch again, maxAttempts batches in all,
+// and past them, or where the read cannot decide, the batch answers ErrWriteUnavailable with the
+// owner running. Every other failure of the batch stops the owner. what names the batch in its
+// errors.
+func (o *Owner) commitOwnedLocked(ctx context.Context, what string, entries []batchEntry) error {
+	subject := stateSubject(OwnerKey(o.cfg.Partition))
+	for attempt := 1; ; attempt++ {
+		err := commitBatch(ctx, o.h.js, subject, o.revision, entries)
+		switch {
+		case err == nil:
+			return nil
+		case !wrongStateRevision(err):
+			return o.stopLocked(ErrStateWriteRefused, fmt.Errorf("%s: %w", what, err))
+		}
+		read, readErr := bus.ReadSubjectMessage(ctx, o.h.api, stateStream, subject, guardWriter)
+		switch {
+		case errors.Is(readErr, bus.ErrUnreadableSubject):
+			return fmt.Errorf("store: %s: %w: %w", what, ErrWriteUnavailable, keyUnavailable(o.log, stateStream, OwnerKey(o.cfg.Partition), readErr))
+		case readErr != nil:
+			return fmt.Errorf("store: %s: %w: the stream answered %w, and the owner key's read failed: %w", what, ErrWriteUnavailable, err, readErr)
+		case !o.holdsOwnerKeyLocked(read):
+			return o.stopLocked(ErrStateWriteRefused, fmt.Errorf("%s: the owner key moved past revision %d: %w: %w", what, o.revision, ErrSuperseded, err))
+		case attempt == maxAttempts:
+			return fmt.Errorf("store: %s: %w: the stream answered %d batches as a wrong last sequence while the owner key held the owner's revision %d: %w", what, ErrWriteUnavailable, maxAttempts, o.revision, err)
+		}
+	}
+}
+
+// holdsOwnerKeyLocked reports whether read, the owner key read at envoy_fanout's leader, is the
+// owner's own record at its revision.
+func (o *Owner) holdsOwnerKeyLocked(read bus.SubjectMessageRead) bool {
+	if !read.Read.Listed || read.Read.Marker || read.Read.Seq != o.revision {
+		return false
+	}
+	held, err := listenerwire.DecodeFanout[listenerwire.FanoutOwner](read.Message.Data)
+	return err == nil && held.Term == o.term && held.Holder == o.cfg.Holder
 }
 
 // Peaks are the most an owner wrote to envoy_fanout at once since its activation.
@@ -541,7 +592,7 @@ func (o *Owner) installLocked(ctx context.Context, f Fence, version listenerwire
 	var since time.Time
 	alerted := false
 	for {
-		seq, replaced, err := install(ctx, o.h, f, o.mailboxes, version, budget)
+		seq, replaced, err := install(ctx, o.h, o.log, f, o.mailboxes, version, budget)
 		if !refusedForRoom(err) {
 			return seq, replaced, err
 		}
@@ -977,7 +1028,8 @@ func subjectMatches(filter, subject string) bool {
 // renewal that fails is reported and tried again at the next tick; a state batch or a fence write
 // that fails stops the owner. A batch or a refresh the replica's clock skew holds
 // (ErrClockSkewHold) stops nothing: the batch is committed at a later checkpoint tick, and the
-// refresh is made at the first checkpoint tick the hold no longer keeps it from.
+// refresh is made at the first checkpoint tick the hold no longer keeps it from. Nor does a batch
+// answered ErrWriteUnavailable, which is reported and committed at a later checkpoint tick.
 func (o *Owner) Run(ctx context.Context) error {
 	checkpoints := clock.NewTicker(o.clock, cmp.Or(o.cfg.CheckpointEvery, CheckpointEvery), false)
 	defer checkpoints.Stop()
@@ -1006,7 +1058,11 @@ func (o *Owner) Run(ctx context.Context) error {
 			return o.Err()
 		case <-checkpoints.C():
 			checkpoints.Took()
-			if err := o.Checkpoint(ctx); err != nil && !errors.Is(err, ErrClockSkewHold) {
+			switch err := o.Checkpoint(ctx); {
+			case errors.Is(err, ErrWriteUnavailable):
+				o.log.Warn("the owner could not commit its checkpoint; it commits at its next tick",
+					"partition", o.cfg.Partition, "term", o.term, "error", err)
+			case err != nil && !errors.Is(err, ErrClockSkewHold):
 				return err
 			}
 			if owed && refreshed == nil {
