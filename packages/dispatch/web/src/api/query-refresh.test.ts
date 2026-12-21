@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, jest, spyOn, test } from "bun:test";
 import { NO_ROUTE_MESSAGE_PREFIX } from "@legion/contracts/dispatch-api-constants";
 import {
   focusManager,
+  hashKey,
   type InfiniteData,
   InfiniteQueryObserver,
   QueryClient,
@@ -586,10 +587,19 @@ test("ownQuery hears each refresh of its query, one already stale included, and 
   expect(heard).toBe(3);
 });
 
-// A replay hands the feed many events at once, and each arrival records the reads its targets
-// reach: one pass over the cache for the event, however many targets it names. A target with a
-// test of the data is the flush's to judge, so the arrival records nothing for it.
-test("an event's arrival reads the cache once for all its targets, and records as heard each read they reach and no other", () => {
+/** The keys of the reads `queryClient` holds that owe a refresh, in the cache's order. */
+function owing(queryClient: QueryClient): QueryKey[] {
+  return queryClient
+    .getQueryCache()
+    .getAll()
+    .filter((query) => owesRefresh(queryClient, query))
+    .map((query) => query.queryKey);
+}
+
+// A replay hands the feed many events at once, and the batch's refresh walks the cache for them
+// all, so an arrival walks none of it: each read's debt is read from the targets heard. A target
+// with a test of the data is the flush's to judge, so it owes nothing yet.
+test("an event's arrival walks no query of the cache, and each read its targets with no test reach owes it, and no other", () => {
   const queryClient = newClient();
   const keys: readonly QueryKey[] = [
     ["issue", "CORE-1"],
@@ -608,44 +618,64 @@ test("an event's arrival reads the cache once for all its targets, and records a
       { queryKey: ["asks", "CORE-1"] },
       { queryKey: ["issue", "CORE-2"], when: () => true },
     ]);
-    expect(reads).toHaveBeenCalledTimes(1);
+    expect(reads).not.toHaveBeenCalled();
   } finally {
     reads.mockRestore();
   }
-  expect(
-    cache
-      .getAll()
-      .filter((query) => owesRefresh(queryClient, query))
-      .map((query) => query.queryKey)
-  ).toEqual([
+  expect(owing(queryClient)).toEqual([
     ["issue", "CORE-1"],
     ["comments", "CORE-1"],
     ["asks", "CORE-1"],
   ]);
   settleHeardRefreshes(queryClient);
-  expect(cache.getAll().filter((query) => owesRefresh(queryClient, query))).toEqual([]);
+  expect(owing(queryClient)).toEqual([]);
+});
+
+// An arrival dates the debt of the reads the cache holds as it comes. A read the cache takes after
+// it was not there for it, and is owed from the batch's refresh, or from a later arrival.
+test("a read the cache takes after an event's arrival owes nothing of that arrival", () => {
+  const queryClient = newClient();
+  queryClient.setQueryData(["issue", "CORE-1"], "answer");
+  hearRefresh(queryClient, [{ queryKey: ["issue"] }]);
+  queryClient.setQueryData(["issue", "CORE-2"], "written after the event");
+  queryClient.removeQueries({ exact: true, queryKey: ["issue", "CORE-1"] });
+  queryClient.setQueryData(["issue", "CORE-1"], "written again after the event");
+  expect(owing(queryClient)).toEqual([]);
+  hearRefresh(queryClient, [{ queryKey: ["issue", "CORE-2"] }]);
+  expect(owing(queryClient)).toEqual([["issue", "CORE-2"]]);
+  settleHeardRefreshes(queryClient);
 });
 
 // The debts an arrival records mark nothing on the reads, so the cache tells no reader of them:
-// the scheduler tells its own readers as an arrival records more and as the batch hands them over.
-test("a reader of the heard debts is told as an arrival records one and as its batch hands them over, and not for an arrival that records nothing new", () => {
+// the scheduler tells the reader of a read as an arrival records one on it and as the batch hands
+// it over.
+test("a reader of a read's heard debt is told as an arrival records one on it and as its batch hands it over, and not for an arrival that records nothing new on it", () => {
   const queryClient = newClient();
   queryClient.setQueryData(["issue", "CORE-1"], "answer");
-  let told = 0;
-  const stop = subscribeHeardRefreshes(queryClient, () => {
-    told += 1;
+  queryClient.setQueryData(["projects"], "answer");
+  const told = { issue: 0, projects: 0 };
+  const stopIssue = subscribeHeardRefreshes(queryClient, hashKey(["issue", "CORE-1"]), () => {
+    told.issue += 1;
+  });
+  const stopProjects = subscribeHeardRefreshes(queryClient, hashKey(["projects"]), () => {
+    told.projects += 1;
   });
   hearRefresh(queryClient, [{ queryKey: ["issue"] }]);
-  expect(told).toBe(1);
-  hearRefresh(queryClient, [{ queryKey: ["issue", "CORE-1"] }, { queryKey: ["projects"] }]);
-  expect(told).toBe(1);
+  expect(told).toEqual({ issue: 1, projects: 0 });
+  hearRefresh(queryClient, [
+    { queryKey: ["issue", "CORE-1"] },
+    { queryKey: ["projects"], when: () => true },
+  ]);
+  expect(told).toEqual({ issue: 1, projects: 0 });
   settleHeardRefreshes(queryClient);
-  expect(told).toBe(2);
+  expect(told).toEqual({ issue: 2, projects: 0 });
   settleHeardRefreshes(queryClient);
-  expect(told).toBe(2);
-  stop();
-  hearRefresh(queryClient, [{ queryKey: ["issue"] }]);
-  expect(told).toBe(2);
+  expect(told).toEqual({ issue: 2, projects: 0 });
+  stopIssue();
+  stopProjects();
+  hearRefresh(queryClient, [{ queryKey: ["issue"] }, { queryKey: ["projects"] }]);
+  expect(told).toEqual({ issue: 2, projects: 0 });
+  settleHeardRefreshes(queryClient);
 });
 
 /** The one query `queryKey` names exactly. */

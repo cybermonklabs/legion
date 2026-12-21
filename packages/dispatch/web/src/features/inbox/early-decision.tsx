@@ -134,7 +134,7 @@ function useSupersededAnswer(queryKey: QueryKey): boolean {
         return query.state.isInvalidated || owesRefresh(client, query);
       },
       subscribe: (changed: () => void) => {
-        const stopHearing = subscribeHeardRefreshes(client, changed);
+        const stopHearing = subscribeHeardRefreshes(client, hash, changed);
         const stopWatching = cache.subscribe((event) => {
           if (event.type === "updated" && event.query.queryHash === hash) changed();
         });
