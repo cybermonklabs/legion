@@ -592,6 +592,17 @@ go_test_part(
     ],
 )
 
+# The numbered text and each entry are read from Git, without building the daemon.
+# keep
+filegroup(
+    name = "daemon_contract_check_inputs",
+    srcs = ["version.go"] + glob(
+        ["contract_*.go"],
+        exclude = ["*_test.go"],
+    ),
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
 # Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(

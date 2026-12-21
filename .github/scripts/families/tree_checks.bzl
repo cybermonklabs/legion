@@ -3,6 +3,7 @@ its base, each with its harnesses.
 
 Each is a target of //.github/scripts: its BUILD.bazel calls tree_checks_targets()."""
 
+load("//bazel:kinds.bzl", "KINDS")
 load("//bazel:tree_files.bzl", "tree_files")
 load("//bazel/bun:defs.bzl", "bun_script_test")
 load("//bazel/sh:defs.bzl", "harness_test")
@@ -200,13 +201,6 @@ _CHECKOUT_CHECKS = {
     "check_plugin_names": ["check-plugin-names.sh"],
     # "Check every thing kept for one release is listed and marked"
     "check_kept_for_one_release": ["check-kept-for-one-release.sh"],
-    # "Check every changelog fragment belongs to a listed package", over HEAD's tree; the
-    # fold-check mode is release_push_fold_check (families/release.bzl).
-    "release_push_fold_orphans": [
-        "release-push.sh",
-        "fold-orphans",
-        "@.github/changelog-packages",
-    ],
     # "Check every tracked path has a quality class"
     "quality_class_census": ["quality-class-census.sh"],
 }
@@ -446,6 +440,23 @@ def tree_checks_targets():
             tags = ["no-sandbox"],
         )
 
+    # The allowlist names packages, not files. The fragment tree includes .changes directories
+    # of unlisted packages too; fold-orphans checks their paths in Git's HEAD.
+    tree_files(
+        name = "release_push_fold_orphans_files",
+        srcs = ["//:changelog_fragment_tree", "//:.github/changelog-packages"],
+        dir_names = [".changes"],
+        paths = [".github/changelog-packages"],
+    )
+    harness_test(
+        name = "release_push_fold_orphans",
+        src = "release-push.sh",
+        args = ["fold-orphans", "@.github/changelog-packages"],
+        checkout = True,
+        data = [":release_push_fold_orphans_files"],
+        tags = ["no-sandbox"],
+    )
+
     # Job test-arm64: "Check every image a CI job fetches names ghcr.io/cybermonklabs/legion/ci by
     # digest", the tree mode, which makes no network read and reads .github/ci-images.yaml with the
     # declared PyYAML; it asks git about the checkout, as the checks above do. The package mode is
@@ -485,34 +496,57 @@ def tree_checks_targets():
         tags = ["no-sandbox"],
     )
 
-    # Job test-arm64: "Check the whole tree with Biome", Biome over the whole tree with the Biome
-    # bun.lock pins, from the node_modules that the leg's bun install writes into the checkout. It
-    # stays in the checkout: Biome ignores the nested biome.json files of a tree under a directory
-    # named .cache, as a copy under Bazel's output base (~/.cache/bazel in CI) is, and then checks
-    # packages/claude-envoy and packages/test-fixtures with the root configuration.
-    # resources:memory: its processes held 3,137 MB at once (run 50601219288's test-arm64 (4), its
-    # leg's `ci-leg: machine` line at 08:30:06Z), with a tenth more (INFRA-6469).
+    # Both commands traverse the checkout even when only the sleep plugin is enabled. Keep
+    # Biome's source and configuration candidates, including nested configs, ignore files and
+    # the plugin directory, plus the Bun pin, lock and patch that supply the installed CLI.
+    # Biome lowercases extensions; the Bazel suffixes do not cover files with upper-case extensions.
+    # A runfiles copy under .cache would hide nested Biome configurations.
+    biome = KINDS["biome"]
+    biome_install = [
+        "//:.bun-version",
+        "//:bun.lock",
+        "//patches:@biomejs%2Fbiome@2.5.15.patch",
+    ]
+    biome_paths = [
+        ".bun-version",
+        "biome.json",
+        "bun.lock",
+        "package.json",
+        "patches/@biomejs%2Fbiome@2.5.15.patch",
+    ]
+    tree_files(
+        name = "check_biome_tree_files",
+        srcs = ["//:biome_tree"] + biome_install,
+        directories = biome.directories,
+        name_suffixes = biome.name_suffixes,
+        names = biome.names,
+        paths = biome_paths,
+    )
     harness_test(
         name = "check_biome_tree",
         src = "check-biome-tree.sh",
         checkout = True,
-        data = ["//:tree"],
+        data = [":check_biome_tree_files"],
         tags = [
             "no-sandbox",
             "resources:memory:3500",
         ],
     )
 
-    # Job test-arm64: "Check the TypeScript tests' sleep rule" (check-biome-sleeps.sh says how):
-    # the GritQL plugin of .github/biome over every test file in its scope, with the tree's own
-    # configurations, then the Bun list's policy against the list at the change base,
-    # LEGION_BASE_SHA, which with-legion-base.sh hands it as BIOME_SLEEP_BASE once it has checked
-    # that the checkout holds the commit; git fetches the base's list as it reads it
-    # (requires-network). It stays in the checkout for check_biome_tree's reason above, and it
-    # writes a canary test file there for each configuration that runs the plugin, which it
-    # removes before it ends. cpu:4, as shellcheck_changed: its command spent 141 CPU-seconds over
-    # the 809 test files in scope, 40 s of a native arm64 Job of 4 CPUs, so it reserves a leg's
-    # four.
+    # The sleep policy also parses each tracked test in scope, parses every nested Biome config
+    # and compares the allowlist with its version at LEGION_BASE_SHA. Its canaries run in the
+    # checkout so they see the same configuration and ignore rules as the tracked tests.
+    tree_files(
+        name = "check_biome_sleeps_files",
+        srcs = ["//:biome_tree"] + biome_install,
+        directories = biome.directories,
+        name_suffixes = biome.name_suffixes,
+        names = biome.names,
+        paths = biome_paths + [
+            ".github/biome/bun-sleep-allowlist.json",
+            ".github/biome/no-test-sleep.grit",
+        ],
+    )
     harness_test(
         name = "check_biome_sleeps",
         size = "medium",
@@ -525,7 +559,7 @@ def tree_checks_targets():
         data = [
             "check-biome-sleeps.sh",
             "check-biome-sleeps.ts",
-            "//:tree",
+            ":check_biome_sleeps_files",
         ],
         env_inherit = [
             "CI_COMPARISON_KIND",
@@ -571,14 +605,31 @@ def tree_checks_targets():
         tags = ["requires-network"],
     )
 
-    # Job test-arm64: the two halves of the check "Check the daemon API contract: no numbered entry
-    # is added or renumbered, an entry and its fixture stay, and no file commits a number; then
-    # every shell file the change adds or edits with ShellCheck at error severity", each a target of
-    # its own. Both compare the change with its base, LEGION_BASE_SHA, which with-legion-base.sh
-    # hands each once it has checked that the checkout holds the commit; git fetches a file of the
-    # base that the blobless checkout lacks as it reads it (requires-network). With no
-    # LEGION_BASE_SHA each fails, naming it, but where the run carries the no-base fact
-    # CI_COMPARISON_KIND=none, which the daemon API contract check reads for its head-only rules.
+    # The contract check reads Git's HEAD and its comparison base. Keep the numbered source and
+    # entry files, frozen records, entry fixtures, manifests and changelog fragments. The fixture
+    # directory also contributes optional state goldens and version.json, which is forbidden if
+    # present; naming only the current files would miss a newly committed one.
+    tree_files(
+        name = "check_daemon_api_contract_files",
+        srcs = [
+            "//:changelog_fragment_tree",
+            "//:package_json_tree",
+            "//packages/contracts:daemon_api_fixtures",
+            "//packages/daemon/internal/api:daemon_contract_check_inputs",
+        ],
+        dir_names = [".changes"],
+        directories = ["packages/contracts/fixtures/daemon-api/contracts"],
+        name_prefixes = ["contract_", "state-"],
+        names = ["package.json", "state.json", "version.json"],
+        paths = [
+            "packages/contracts/fixtures/daemon-api/answers.json",
+            "packages/contracts/fixtures/daemon-api/contract-shapes.json",
+            "packages/contracts/fixtures/daemon-api/enumerated-fields.json",
+            "packages/contracts/fixtures/daemon-api/released-contracts.json",
+            "packages/contracts/fixtures/daemon-api/request-shapes.json",
+            "packages/daemon/internal/api/version.go",
+        ],
+    )
     harness_test(
         name = "check_daemon_api_contract",
         src = "with-legion-base.sh",
@@ -589,7 +640,7 @@ def tree_checks_targets():
         checkout = True,
         data = [
             "check-daemon-api-contract.sh",
-            "//:tree",
+            ":check_daemon_api_contract_files",
         ],
         env_inherit = [
             "CI_COMPARISON_KIND",
