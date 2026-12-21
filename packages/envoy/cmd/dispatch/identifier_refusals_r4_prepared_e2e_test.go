@@ -7,6 +7,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -26,6 +28,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -245,40 +248,242 @@ func r4PreparedStreamHead(t *testing.T, s *r4PreparedStack) uint64 {
 
 // r4PreparedObservePublished adds to obs, as table, every envelope Dispatch's outbox published to
 // the stream past head whose topic holds topicPart and whose payload holds payloadPart, keyed by
-// the event id it carries, with the event it carries decoded member by member.
+// the event id it carries, each the whole message as r4PreparedPublishedRow holds it.
 func r4PreparedObservePublished(t *testing.T, obs *r4Observation, table string, s *r4PreparedStack, head uint64, topicPart, payloadPart string) int {
 	t.Helper()
 	js, err := s.Probes.NATSConn.JetStream()
 	if err != nil {
 		t.Fatal(err)
 	}
+	info, err := js.StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatalf("%s read the notification stream: %v", s.Role, err)
+	}
 	published := 0
-	for _, message := range readStreamMessagesFrom(t, js, head) {
-		if message.item.Source != "dispatch" || !strings.Contains(message.item.Topic, topicPart) || !strings.Contains(message.item.Payload, payloadPart) {
+	for seq := head + 1; seq <= info.State.LastSeq; seq++ {
+		message, err := js.GetMsg(bus.Stream, seq)
+		if errors.Is(err, natsgo.ErrMsgNotFound) {
 			continue
 		}
-		event, err := decodeStrictJSON([]byte(message.item.Payload))
 		if err != nil {
-			t.Fatalf("%s decode the published event %s: %v", s.Role, message.item.EventID, err)
+			t.Fatalf("%s read message %d of the notification stream: %v", s.Role, seq, err)
 		}
-		wantKey := "dispatch-" + message.item.SourceEventID
-		if message.item.EventID != wantKey || message.item.DedupeKey != wantKey || message.item.TraceID != wantKey {
+		// The stream also carries the listener's drain cursors, raw bytes that are no envelope.
+		var item contracts.Envelope
+		if json.Unmarshal(message.Data, &item) != nil || item.Source != "dispatch" ||
+			!strings.Contains(item.Topic, topicPart) || !strings.Contains(item.Payload, payloadPart) {
+			continue
+		}
+		columns, err := r4PreparedPublishedRow(message.Subject, message.Header, message.Data)
+		if err != nil {
+			t.Fatalf("%s decode the published event %s: %v", s.Role, item.SourceEventID, err)
+		}
+		wantKey := "dispatch-" + item.SourceEventID
+		if item.EventID != wantKey || item.DedupeKey != wantKey || item.TraceID != wantKey {
 			t.Errorf("%s published event %s carries other ids (event=%q dedupe=%q trace=%q)",
-				s.Role, message.item.SourceEventID, message.item.EventID, message.item.DedupeKey, message.item.TraceID)
+				s.Role, item.SourceEventID, item.EventID, item.DedupeKey, item.TraceID)
 		}
-		if object, ok := event.(map[string]any); ok {
-			created, _ := object["created_at"].(string)
-			if at, err := time.Parse(time.RFC3339Nano, created); err != nil || message.item.IssuedAt != at.UnixMilli() {
-				t.Errorf("%s published event %s issued_at=%d is not its created_at %q", s.Role, message.item.SourceEventID, message.item.IssuedAt, created)
-			}
+		if issued, err := r4PreparedPublishedIssuedAt(columns); err != nil {
+			t.Errorf("%s published event %s: %v", s.Role, item.SourceEventID, err)
+		} else if created, _ := columns[r4PreparedPublishedEvent].(map[string]any)["created_at"].(string); !issued.Equal(r4PreparedMillisOf(created)) {
+			t.Errorf("%s published event %s issued_at=%d is not its created_at %q", s.Role, item.SourceEventID, issued.UnixMilli(), created)
 		}
-		r4PreparedObserveRow(obs, table, "event_id="+message.item.SourceEventID, map[string]any{
-			"subject": message.subject, "topic": message.item.Topic,
-			"summary": message.item.PayloadSummary, "source_session": message.item.SourceSession, "event": event,
-		})
+		r4PreparedObserveRow(obs, table, "event_id="+item.SourceEventID, columns)
 		published++
 	}
 	return published
+}
+
+// The columns of a published table's row (r4PreparedPublishedRow).
+const (
+	r4PreparedPublishedSubject  = "subject"
+	r4PreparedPublishedHeaders  = "headers"
+	r4PreparedPublishedEnvelope = "envelope"
+	r4PreparedPublishedEvent    = "event"
+)
+
+// r4PreparedPublishedRow is one stream message as a published table's row: its subject, every
+// header and every member of its envelope, with the event the envelope's payload text carries
+// decoded member by member as its own column, so the comparator reads it under its bound ids and
+// times where it would read the text as bytes.
+func r4PreparedPublishedRow(subject string, header natsgo.Header, data []byte) (map[string]any, error) {
+	decoded, err := decodeStrictJSON(data)
+	if err != nil {
+		return nil, fmt.Errorf("the message is no JSON: %w", err)
+	}
+	envelope, ok := decoded.(map[string]any)
+	if !ok {
+		return nil, errors.New("the message is no JSON object")
+	}
+	text, ok := envelope["payload"].(string)
+	if !ok {
+		return nil, errors.New("the envelope's payload is no JSON text")
+	}
+	event, err := decodeStrictJSON([]byte(text))
+	if err != nil {
+		return nil, fmt.Errorf("the envelope's payload: %w", err)
+	}
+	envelope = maps.Clone(envelope)
+	delete(envelope, "payload")
+	headers := map[string]any{}
+	for name, values := range header {
+		items := make([]any, len(values))
+		for index, value := range values {
+			items[index] = value
+		}
+		headers[name] = items
+	}
+	return map[string]any{
+		r4PreparedPublishedSubject: subject, r4PreparedPublishedHeaders: headers,
+		r4PreparedPublishedEnvelope: envelope, r4PreparedPublishedEvent: event,
+	}, nil
+}
+
+// r4PreparedIsPublishedRow reports whether columns are a published table's row
+// (r4PreparedPublishedRow).
+func r4PreparedIsPublishedRow(columns map[string]any) bool {
+	_, envelope := columns[r4PreparedPublishedEnvelope].(map[string]any)
+	_, event := columns[r4PreparedPublishedEvent].(map[string]any)
+	_, headers := columns[r4PreparedPublishedHeaders].(map[string]any)
+	_, subject := columns[r4PreparedPublishedSubject].(string)
+	return len(columns) == 4 && envelope && event && headers && subject
+}
+
+// r4PreparedPublishedIssuedAt is a published row's envelope issued_at, epoch milliseconds.
+func r4PreparedPublishedIssuedAt(columns map[string]any) (time.Time, error) {
+	envelope, _ := columns[r4PreparedPublishedEnvelope].(map[string]any)
+	number, ok := envelope["issued_at"].(json.Number)
+	if !ok {
+		return time.Time{}, errors.New("its envelope carries no issued_at number")
+	}
+	ms, err := number.Int64()
+	if err != nil {
+		return time.Time{}, fmt.Errorf("its issued_at %s: %w", number, err)
+	}
+	return time.UnixMilli(ms), nil
+}
+
+// r4PreparedMillisOf is an RFC 3339 time cut to the millisecond, the zero time where it is none.
+func r4PreparedMillisOf(value string) time.Time {
+	at, err := time.Parse(time.RFC3339Nano, value)
+	if err != nil {
+		return time.Time{}
+	}
+	return time.UnixMilli(at.UnixMilli())
+}
+
+// r4PreparedBindPublished adds to cfg, which compares left with right, the bindings of each
+// published row's envelope and headers (r4PreparedPublishedRow) the event it carries gives them:
+// a text that embeds the event's id, which the binder pairs through the event's own row, binds as
+// that pair, its every other token equal; and issued_at binds to its own side's event created_at,
+// which the outbox copies cut to the millisecond (outbox/publisher.go envelope). The right row is
+// the left's key's, or the one whose event the binder pairs with the left's.
+func r4PreparedBindPublished(cfg *r4ComparisonConfig, left, right *r4Observation) error {
+	if cfg.TableIDPaths == nil {
+		cfg.TableIDPaths = map[string]string{}
+	}
+	if cfg.TableTimestamps == nil {
+		cfg.TableTimestamps = map[string]identifierTimestampBinding{}
+	}
+	eventID := func(columns map[string]any) string {
+		id, _ := jsonScalarString(columns[r4PreparedPublishedEvent].(map[string]any)["id"])
+		return id
+	}
+	var failures []error
+	for _, table := range slices.Sorted(maps.Keys(left.Tables)) {
+		for _, row := range left.Tables[table] {
+			if !r4PreparedIsPublishedRow(row.Columns) {
+				continue
+			}
+			var other map[string]any
+			for _, candidate := range right.Tables[table] {
+				if !r4PreparedIsPublishedRow(candidate.Columns) {
+					continue
+				}
+				if _, paired := cfg.IDBinder.match(eventID(row.Columns), eventID(candidate.Columns)); candidate.Key == row.Key || paired {
+					other = candidate.Columns
+					break
+				}
+			}
+			if other == nil {
+				continue
+			}
+			root := fmt.Sprintf("table:%s[%s]", table, row.Key)
+			source, _ := cfg.IDBinder.match(eventID(row.Columns), eventID(other))
+			if source == "" {
+				failures = append(failures, fmt.Errorf("%s: the binder pairs no event with its event %s", root, eventID(row.Columns)))
+				continue
+			}
+			var walk func(path string, l, r any)
+			walk = func(path string, l, r any) {
+				switch lv := l.(type) {
+				case map[string]any:
+					rv, _ := r.(map[string]any)
+					for member, value := range lv {
+						walk(path+"."+member, value, rv[member])
+					}
+				case []any:
+					rv, _ := r.([]any)
+					for index := range min(len(lv), len(rv)) {
+						walk(fmt.Sprintf("%s[%d]", path, index), lv[index], rv[index])
+					}
+				case string:
+					rv, ok := r.(string)
+					if !ok || !r4PreparedEmbedsBoundID(cfg.IDBinder, lv, rv) {
+						return
+					}
+					if err := cfg.IDBinder.BindPair(lv, rv, source); err != nil {
+						failures = append(failures, fmt.Errorf("%s: %w", path, err))
+						return
+					}
+					cfg.TableIDPaths[path] = source
+				}
+			}
+			walk(root+"."+r4PreparedPublishedEnvelope, row.Columns[r4PreparedPublishedEnvelope], other[r4PreparedPublishedEnvelope])
+			walk(root+"."+r4PreparedPublishedHeaders, row.Columns[r4PreparedPublishedHeaders], other[r4PreparedPublishedHeaders])
+			created := func(columns map[string]any) time.Time {
+				at, _ := columns[r4PreparedPublishedEvent].(map[string]any)["created_at"].(string)
+				return r4PreparedMillisOf(at)
+			}
+			lCreated, rCreated := created(row.Columns), created(other)
+			cfg.TableTimestamps[root+"."+r4PreparedPublishedEnvelope+".issued_at"] = identifierTimestampBinding{Derived: func(path string, l, r any, _ func(left, right any) error, res *identifierComparisonResult) {
+				millis := func(v any) time.Time {
+					number, _ := v.(json.Number)
+					ms, err := number.Int64()
+					if err != nil {
+						return time.Time{}
+					}
+					return time.UnixMilli(ms)
+				}
+				if lt, rt := millis(l), millis(r); !lCreated.IsZero() && lt.Equal(lCreated) && !rCreated.IsZero() && rt.Equal(rCreated) {
+					res.Bindings = append(res.Bindings, identifierBindingRecord{Path: path, Kind: "timestamp", Source: "its own event's created_at in epoch milliseconds"})
+					return
+				}
+				res.differ(path+" is not its own event's created_at in epoch milliseconds", identifierGeneratedFact("timestamp", path, "issued_at is not its own event's created_at", l, r))
+			}}
+		}
+	}
+	return errors.Join(failures...)
+}
+
+// r4PreparedEmbedsBoundID reports whether right is left with each token the binder pairs from a
+// source written as its pair (identifierEmbeddedTokens), one such token at least, a token the
+// binder pairs with itself included: so two equal texts that embed the same bound id bind too.
+func r4PreparedEmbedsBoundID(binder *identifierIDBinder, left, right string) bool {
+	if binder == nil {
+		return false
+	}
+	var rebuilt strings.Builder
+	bound := false
+	for _, token := range identifierEmbeddedTokens(left) {
+		if mapped, ok := binder.leftToRight[token]; ok && binder.leftSource[token] != "" {
+			rebuilt.WriteString(mapped)
+			bound = true
+			continue
+		}
+		rebuilt.WriteString(token)
+	}
+	return bound && rebuilt.String() == right
 }
 
 // r4PreparedListenerCalls is how many requests s's listener proxy passed on whose path begins
@@ -311,7 +516,178 @@ func r4PreparedBindGenerated(binder *identifierIDBinder, path string, left, righ
 }
 
 func r4PreparedBindObservations(cfg *r4ComparisonConfig, left, right *r4Observation) error {
-	return r4PreparedBindSources(cfg, left, right)
+	sources := r4PreparedBindSources(cfg, left, right)
+	// A published row's ids bind through the event pairs the sources bound.
+	published := r4PreparedBindPublished(cfg, left, right)
+	r4PreparedBindOwnReadings(cfg, left, right)
+	return errors.Join(sources, published)
+}
+
+// r4PreparedOwnReading is what one observed answer binds through its own side alone: the start
+// reading of the Dispatch process whose GET /healthz it is (health), or, for a native listener's
+// answer, each time it reports, inside the answer's window (listener).
+type r4PreparedOwnReading struct {
+	health   *dispatchHealthzSnapshot
+	listener bool
+}
+
+var r4PreparedOwnReadings sync.Map
+
+func r4PreparedRememberReading(t *testing.T, obs *r4Observation, name string, reading r4PreparedOwnReading) {
+	key := r4PreparedSourceKey{obs.Role, obs.Window.Start}
+	readings, loaded := r4PreparedOwnReadings.LoadOrStore(key, &sync.Map{})
+	if !loaded {
+		t.Cleanup(func() { r4PreparedOwnReadings.Delete(key) })
+	}
+	readings.(*sync.Map).Store(name, reading)
+}
+
+func r4PreparedReadingOf(obs *r4Observation, name string) (r4PreparedOwnReading, bool) {
+	readings, ok := r4PreparedOwnReadings.Load(r4PreparedSourceKey{obs.Role, obs.Window.Start})
+	if !ok {
+		return r4PreparedOwnReading{}, false
+	}
+	reading, ok := readings.(*sync.Map).Load(name)
+	if !ok {
+		return r4PreparedOwnReading{}, false
+	}
+	return reading.(r4PreparedOwnReading), true
+}
+
+// r4PreparedObserveHealthz reads s's GET /healthz and adds the answer to obs as name
+// (r4PreparedObserveHealthzAnswer).
+func r4PreparedObserveHealthz(t *testing.T, obs *r4Observation, name string, s *r4PreparedStack) httpAnswer {
+	t.Helper()
+	ans := doHTTPRequest(t, s.DirectHTTP, http.MethodGet, s.Process.url("/healthz"), "", http.Header{}, "")
+	r4PreparedObserveHealthzAnswer(t, obs, name, s, ans, time.Now())
+	return ans
+}
+
+// r4PreparedObserveHealthzAnswer adds ans, s's answer to a GET /healthz that ended at end, to obs
+// as name whole, its window from obs's start to end, since each time it reports was stored by the
+// stack's processes after the case began, and keeps the stack's own start reading, which its
+// commit and schema bind to (r4PreparedBindOwnReadings). A status other than 200 fails t by name.
+func r4PreparedObserveHealthzAnswer(t *testing.T, obs *r4Observation, name string, s *r4PreparedStack, ans httpAnswer, end time.Time) {
+	t.Helper()
+	if ans.status != http.StatusOK {
+		t.Fatalf("%s GET /healthz for %s status=%d", s.Role, name, ans.status)
+	}
+	obs.Answers[name] = identifierObservedAnswer{
+		Method: http.MethodGet, Status: ans.status, Header: ans.header, Body: ans.body,
+		Window:      identifierTimeWindow{Start: obs.Window.Start, End: end},
+		BuildCommit: s.Health.Commit, BuiltCommit: s.Input.DispatchCommit,
+	}
+	health := s.Health
+	r4PreparedRememberReading(t, obs, name, r4PreparedOwnReading{health: &health})
+}
+
+// r4PreparedObserveListenerAnswer adds ans, a native listener's answer to method that ended at
+// end, to obs as name whole, its window from obs's start to end: the sessions it holds were
+// registered, and the reads it reports made, after the case began.
+func r4PreparedObserveListenerAnswer(t *testing.T, obs *r4Observation, name, method string, ans httpAnswer, end time.Time) {
+	t.Helper()
+	obs.Answers[name] = identifierObservedAnswer{
+		Method: method, Status: ans.status, Header: ans.header, Body: ans.body,
+		Window: identifierTimeWindow{Start: obs.Window.Start, End: end},
+	}
+	r4PreparedRememberReading(t, obs, name, r4PreparedOwnReading{listener: true})
+}
+
+// r4PreparedListenerTimes is each member a native listener's answer reports a time in: a session's
+// updated_at and last_seen in epoch milliseconds (listenerwire.SessionInfo), and the role claim
+// watcher's last read on /healthz, its completed_at in RFC 3339 and its age in seconds
+// (listenerwire.RoleClaimRepair).
+var r4PreparedListenerTimes = map[string]string{
+	"updated_at": "epoch-ms", "last_seen": "epoch-ms", "completed_at": "rfc3339", "age_seconds": "age",
+}
+
+// r4PreparedBindOwnReadings adds to cfg, which compares left with right, the bindings of each
+// answer both sides kept an own reading for (r4PreparedRememberReading): a GET /healthz's commit,
+// fleet commit and schema to its own process's start reading and each GitHub read's time to its
+// answer's window (r4NativeHealthzConfig); a native listener's every time it reports
+// (r4PreparedListenerTimes) inside its own answer's window.
+func r4PreparedBindOwnReadings(cfg *r4ComparisonConfig, left, right *r4Observation) {
+	if cfg.AnswerConfigs == nil {
+		cfg.AnswerConfigs = map[string]identifierComparisonConfig{}
+	}
+	for _, name := range slices.Sorted(maps.Keys(left.Answers)) {
+		l, lok := r4PreparedReadingOf(left, name)
+		r, rok := r4PreparedReadingOf(right, name)
+		la, ra := left.Answers[name], right.Answers[name]
+		switch {
+		case !lok || !rok:
+		case l.health != nil && r.health != nil:
+			lw, rw := *left, *right
+			lw.Window, rw.Window = la.Window, ra.Window
+			r4NativeHealthzConfig(cfg, name, lw, rw, [2]dispatchHealthzSnapshot{*l.health, *r.health})
+		case l.listener && r.listener:
+			r4PreparedListenerTimesConfig(cfg, name, la, ra)
+		}
+	}
+}
+
+// r4PreparedListenerTimesConfig binds, in cfg's comparison of the native listener answers named
+// name, each time the left answer reports at a member r4PreparedListenerTimes names: an RFC 3339
+// time and an epoch-millisecond time each inside its own answer's window, and an age each no
+// longer than its own window. Any other member compares as it stands.
+func r4PreparedListenerTimesConfig(cfg *r4ComparisonConfig, name string, la, ra identifierObservedAnswer) {
+	body, err := decodeStrictJSON(la.Body)
+	if err != nil {
+		return
+	}
+	answerCfg := cfg.AnswerConfigs[name]
+	answerCfg.TimestampPaths = maps.Clone(answerCfg.TimestampPaths)
+	if answerCfg.TimestampPaths == nil {
+		answerCfg.TimestampPaths = map[string]identifierTimestampBinding{}
+	}
+	number := func(v any) (float64, bool) {
+		n, ok := v.(json.Number)
+		if !ok {
+			return 0, false
+		}
+		f, err := n.Float64()
+		return f, err == nil
+	}
+	inside := func(kind string, v any, win identifierTimeWindow) bool {
+		f, ok := number(v)
+		switch {
+		case !ok:
+			return false
+		case kind == "epoch-ms":
+			at := time.UnixMilli(int64(f))
+			return !at.Before(win.Start.Truncate(time.Millisecond)) && !at.After(win.End)
+		}
+		return f >= 0 && f <= win.End.Sub(win.Start).Seconds()
+	}
+	var walk func(path string, node any)
+	walk = func(path string, node any) {
+		switch v := node.(type) {
+		case map[string]any:
+			for member, value := range v {
+				kind := r4PreparedListenerTimes[member]
+				switch {
+				case kind == "rfc3339" && value != nil:
+					answerCfg.TimestampPaths[path+"."+member] = identifierTimestampBinding{SourceColumn: "the listener's own clock inside its answer's window"}
+				case (kind == "epoch-ms" || kind == "age") && value != nil:
+					answerCfg.TimestampPaths[path+"."+member] = identifierTimestampBinding{Derived: func(path string, l, r any, _ func(left, right any) error, res *identifierComparisonResult) {
+						if inside(kind, l, la.Window) && inside(kind, r, ra.Window) {
+							res.Bindings = append(res.Bindings, identifierBindingRecord{Path: path, Kind: "timestamp", Source: "the listener's " + kind + " time inside its own answer's window"})
+							return
+						}
+						res.differ(path+" is outside its own answer's window", identifierGeneratedFact("timestamp", path, "listener time outside its own answer's window", l, r))
+					}}
+				default:
+					walk(path+"."+member, value)
+				}
+			}
+		case []any:
+			for index, element := range v {
+				walk(fmt.Sprintf("%s[%d]", path, index), element)
+			}
+		}
+	}
+	walk("$", body)
+	cfg.AnswerConfigs[name] = answerCfg
 }
 
 // r4PreparedObserveRows adds each row query answers, one row_to_json text each, to obs as table,
@@ -1517,5 +1893,148 @@ func TestR4HoldLeaseAfterPassTakesTheLeaseBackAfterItsOnePass(t *testing.T) {
 	}
 	if err := r4GiveLeaseBack(ctx, holder, lease); err != nil {
 		t.Errorf("the holder must give back the lease it took back: %v", err)
+	}
+}
+
+// TestPreparedPublishedRowsBindThroughTheirEvents holds a published table's row to the whole
+// message (r4PreparedPublishedRow): two envelopes of one event, its id and created_at each side's
+// own, compare equal once the ids embedding the event's bound id and issued_at bind
+// (r4PreparedBindPublished), and a header or envelope member one side alone carries, an issued_at
+// that is not its own event's created_at and a trace id embedding another event each differ.
+func TestPreparedPublishedRowsBindThroughTheirEvents(t *testing.T) {
+	start := time.Date(2026, 12, 21, 4, 0, 0, 0, time.UTC)
+	const subject = "notifications.dispatch.issue.K-1.comment.delivery"
+	row := func(id int, created time.Time, mutate func(envelope map[string]any, header natsgo.Header)) map[string]any {
+		t.Helper()
+		key := fmt.Sprintf("dispatch-%d", id)
+		event := fmt.Sprintf(`{"id":%d,"type":"comment.delivery","seq":3,"created_at":%q,"payload":{"error":"e"}}`, id, created.Format(time.RFC3339Nano))
+		envelope := map[string]any{"event_id": key, "source": "dispatch", "source_event_id": fmt.Sprint(id), "dedupe_key": key,
+			"trace_id": key, "topic": "dispatch.issue.K-1.comment.delivery", "issued_at": created.UnixMilli(), "payload": event}
+		header := natsgo.Header{"Nats-Msg-Id": {key + ":" + subject}}
+		if mutate != nil {
+			mutate(envelope, header)
+		}
+		data, err := json.Marshal(envelope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		columns, err := r4PreparedPublishedRow(subject, header, data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return columns
+	}
+	bCreated, hCreated := start.Add(10*time.Second), start.Add(70*time.Second)
+	compare := func(h map[string]any) identifierComparisonResult {
+		t.Helper()
+		observe := func(role, key string, columns map[string]any, from time.Time) *r4Observation {
+			return &r4Observation{Role: role, Answers: map[string]identifierObservedAnswer{}, Logs: map[string][]r4LogEntry{}, Probes: map[string]int64{},
+				Tables: map[string][]r4TableRow{"published": {{Key: key, Columns: columns}}}, Window: identifierTimeWindow{Start: from, End: from.Add(30 * time.Second)}}
+		}
+		b, hObs := observe("B", "event_id=5", row(5, bCreated, nil), start), observe("H", "event_id=7", h, start.Add(time.Minute))
+		cfg := r4Control(r4ComparisonConfig{IDBinder: newIdentifierIDBinder(),
+			TableIDPaths:    map[string]string{"table:published[event_id=5].event.id": "events[comment].id"},
+			TableTimestamps: map[string]identifierTimestampBinding{"table:published[event_id=5].event.created_at": {}},
+		})
+		if err := cfg.IDBinder.BindPair("5", "7", "events[comment].id"); err != nil {
+			t.Fatal(err)
+		}
+		cfg.IDBinder.pairRow("published", "event_id=5", "event_id=7")
+		if err := r4PreparedBindPublished(&cfg, b, hObs); err != nil {
+			t.Fatal(err)
+		}
+		return compareR4BToH(*b, *hObs, cfg)
+	}
+	if res := compare(row(7, hCreated, nil)); !res.Equal {
+		t.Fatalf("two envelopes of one event compared unequal: %v", res.Differences)
+	}
+	for name, c := range map[string]struct {
+		mutate func(envelope map[string]any, header natsgo.Header)
+		at     string
+	}{
+		"a-header-one-side-alone-carries":           {func(_ map[string]any, header natsgo.Header) { header.Set("Nats-Expected-Stream", "notifications") }, "headers"},
+		"an-envelope-member-one-side-alone-carries": {func(envelope map[string]any, _ natsgo.Header) { envelope["source_session"] = "s" }, "envelope"},
+		"an-issued-at-not-its-own-created-at":       {func(envelope map[string]any, _ natsgo.Header) { envelope["issued_at"] = hCreated.UnixMilli() + 1 }, "envelope.issued_at"},
+		"a-trace-id-of-another-event":               {func(envelope map[string]any, _ natsgo.Header) { envelope["trace_id"] = "dispatch-8" }, "envelope.trace_id"},
+	} {
+		res := compare(row(7, hCreated, c.mutate))
+		if res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.Contains(d, "table:published[event_id=5]."+c.at) }) {
+			t.Errorf("%s: no difference at %s: %v", name, c.at, res.Differences)
+		}
+	}
+}
+
+// TestPreparedHealthzAnswersBindTheirOwnStart holds a GET /healthz observed whole
+// (r4PreparedObserveHealthzAnswer) to its bindings (r4PreparedBindOwnReadings): two answers that
+// differ only in their own process's commit and schema and in each GitHub read's time inside its
+// window compare equal, and a commit that is the other side's, a read time outside its window and
+// a member one side alone reports each differ.
+func TestPreparedHealthzAnswersBindTheirOwnStart(t *testing.T) {
+	start := time.Date(2026, 12, 21, 5, 0, 0, 0, time.UTC)
+	body := func(commit string, at time.Time, extra string) string {
+		return fmt.Sprintf(`{"ok":true,"commit":%q,"schema_version":761,"github":{"ci_reconcile":{"state":"failed","at":%q,"cause":"c"}}%s}`,
+			commit, at.Format(time.RFC3339Nano), extra)
+	}
+	observe := func(role, commit string, from time.Time, answer string) *r4Observation {
+		obs := r4PreparedNewObservation(role)
+		obs.Window = identifierTimeWindow{Start: from, End: from.Add(time.Minute)}
+		s := &r4PreparedStack{identifierRoleStack: &identifierRoleStack{Role: role, Input: identifierRoleInput{DispatchCommit: commit},
+			Health: dispatchHealthzSnapshot{Commit: commit, SchemaVersion: 761}}}
+		r4PreparedObserveHealthzAnswer(t, obs, "healthz", s, httpAnswer{status: http.StatusOK, header: http.Header{}, body: []byte(answer)}, from.Add(30*time.Second))
+		return obs
+	}
+	b := observe("B", "bbbbbbb", start, body("bbbbbbb", start.Add(5*time.Second), ""))
+	compare := func(h *r4Observation) identifierComparisonResult {
+		cfg := r4Control(r4ComparisonConfig{})
+		r4PreparedBindOwnReadings(&cfg, b, h)
+		return compareR4BToH(*b, *h, cfg)
+	}
+	hStart := start.Add(time.Hour)
+	if res := compare(observe("H", "hhhhhhh", hStart, body("hhhhhhh", hStart.Add(5*time.Second), ""))); !res.Equal {
+		t.Fatalf("two /healthz answers of their own processes compared unequal: %v", res.Differences)
+	}
+	for name, c := range map[string]struct{ answer, at string }{
+		"the-other-side's-commit":   {body("bbbbbbb", hStart.Add(5*time.Second), ""), "$.commit"},
+		"a-read-outside-its-window": {body("hhhhhhh", hStart.Add(-time.Second), ""), "$.github.ci_reconcile.at"},
+		"a-member-one-side-reports": {body("hhhhhhh", hStart.Add(5*time.Second), `,"decisions_step_owed":3`), "$.decisions_step_owed"},
+	} {
+		if res := compare(observe("H", "hhhhhhh", hStart, c.answer)); res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.Contains(d, c.at) }) {
+			t.Errorf("%s: no difference at %s: %v", name, c.at, res.Differences)
+		}
+	}
+}
+
+// TestPreparedListenerAnswersBindTheirTimesInsideTheirWindows holds a native listener's answer
+// observed whole (r4PreparedObserveListenerAnswer) to its bindings (r4PreparedBindOwnReadings):
+// two session records whose epoch-millisecond times each fall inside their own answer's window
+// compare equal, and a time before its window and a member one side alone carries each differ.
+func TestPreparedListenerAnswersBindTheirTimesInsideTheirWindows(t *testing.T) {
+	start := time.Date(2026, 12, 21, 6, 0, 0, 0, time.UTC)
+	body := func(updated, seen time.Time, extra string) string {
+		return fmt.Sprintf(`{"session_id":"r4p-bc-no","title":"t","updated_at":%d,"last_seen":%d,"roles":[]%s}`, updated.UnixMilli(), seen.UnixMilli(), extra)
+	}
+	observe := func(role string, from time.Time, answer string) *r4Observation {
+		obs := r4PreparedNewObservation(role)
+		obs.Window = identifierTimeWindow{Start: from, End: from.Add(time.Minute)}
+		r4PreparedObserveListenerAnswer(t, obs, "v0|listener", http.MethodGet, httpAnswer{status: http.StatusOK, header: http.Header{}, body: []byte(answer)}, from.Add(30*time.Second))
+		return obs
+	}
+	b := observe("B", start, body(start.Add(time.Second), start.Add(2*time.Second), ""))
+	compare := func(h *r4Observation) identifierComparisonResult {
+		cfg := r4Control(r4ComparisonConfig{})
+		r4PreparedBindOwnReadings(&cfg, b, h)
+		return compareR4BToH(*b, *h, cfg)
+	}
+	hStart := start.Add(time.Hour)
+	if res := compare(observe("H", hStart, body(hStart.Add(time.Second), hStart.Add(2*time.Second), ""))); !res.Equal {
+		t.Fatalf("two listener records compared unequal: %v", res.Differences)
+	}
+	for name, c := range map[string]struct{ answer, at string }{
+		"a-time-before-its-window":  {body(hStart.Add(time.Second), hStart.Add(-time.Second), ""), "$.last_seen"},
+		"a-member-one-side-carries": {body(hStart.Add(time.Second), hStart.Add(2*time.Second), `,"plugin":"p"`), "$.plugin"},
+	} {
+		if res := compare(observe("H", hStart, c.answer)); res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.Contains(d, c.at) }) {
+			t.Errorf("%s: no difference at %s: %v", name, c.at, res.Differences)
+		}
 	}
 }
