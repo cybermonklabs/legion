@@ -2902,8 +2902,8 @@ func TestIdentifierWToBListV3StepWriters(t *testing.T) {
 // follower the snapshot before the window held passes, for a session holding a lone CR, an LF or an
 // empty token and for one whose subject is past maxSubjectBytes. Each near miss fails by name at
 // $.write_recipients: a refused item that no pre-window follower row of that ask names, a follower
-// row the window added, the actor's own session, one row given as two items, and a refused follower
-// of another event that takes follower routes.
+// row the window added, the actor's own session, one row given as two items, a snapshot that read
+// no ask_followers, and a refused follower of another event that takes follower routes.
 func TestIdentifierWToBWB1BindsARefusedFollowerOfAnAnswer(t *testing.T) {
 	t.Parallel()
 	const event = 7
@@ -2921,6 +2921,7 @@ func TestIdentifierWToBWB1BindsARefusedFollowerOfAnAnswer(t *testing.T) {
 		items   []string
 		before  []map[string]any
 		added   []map[string]any
+		unread  bool
 	}
 	build := func(a answered) identifierWToBCase {
 		kind, payload, actor := a.kind, a.payload, a.actor
@@ -2953,6 +2954,9 @@ func TestIdentifierWToBWB1BindsARefusedFollowerOfAnAnswer(t *testing.T) {
 			"listener": {wtobTestRead(wtobTestSubjectKey), wtobTestRead(wtobTestSubjectProject)},
 		})
 		c := wtobTestCase(route, w, b, identifierWToBFixture{InboxPerson: map[int64][]string{event: {}}})
+		if a.unread {
+			return c
+		}
 		return wtobTestAfter(t, c, map[string][]map[string]any{"ask_followers": slices.Concat(a.before, a.added)})
 	}
 	refusedFollower := func(session string) answered {
@@ -2980,6 +2984,7 @@ func TestIdentifierWToBWB1BindsARefusedFollowerOfAnAnswer(t *testing.T) {
 		{"a-refused-follower-of-an-edit", answered{kind: "ask.edited", items: []string{"ses\rf"}, before: []map[string]any{follower("a-1", "ses\rf")}}, unbound},
 		{"a-refused-follower-of-a-resolution", answered{kind: "ask.resolved", items: []string{"ses\rf"}, before: []map[string]any{follower("a-1", "ses\rf")}}, unbound},
 		{"a-refused-follower-of-a-reply", answered{kind: "comment.created", payload: map[string]any{"id": "c-1", "ask_id": "a-1"}, items: []string{"ses\rf"}, before: []map[string]any{follower("a-1", "ses\rf")}}, unbound},
+		{"a-snapshot-that-read-no-followers", answered{items: []string{"ses\rf"}, unread: true}, unbound},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := build(tc.a)
