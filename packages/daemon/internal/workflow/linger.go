@@ -930,7 +930,7 @@ func (e *Engine) judgeVerifyingSet(ctx context.Context, tx pgx.Tx, issue record.
 			if err != nil {
 				return judgedMerge{}, err
 			}
-			return judgedMerge{waits: view.wait.Done()}, nil
+			return judgedMerge{waits: view.canFinish()}, nil
 		}
 	}
 	return judgedMerge{holds: holds}, nil

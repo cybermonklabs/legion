@@ -4,6 +4,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -148,6 +149,38 @@ func TestEachBasePushIsToldWithTheCommitsItMovedItsBranchBetween(t *testing.T) {
 
 	if want := []string{"sjawhar/legion main main-before..main-moved", "sjawhar/legion bot/nightly-sweep-7 sweep-before..sweep-head"}; !slices.Equal(told, want) {
 		t.Fatalf("the base pushes told %q, want %q", told, want)
+	}
+}
+
+func TestDefaultBranchProgressRefreshesAVerifyingTaskHead(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	issue := stepRoot(t, pool, phase.Verifying)
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(t.Context(), `update issues set close_wait = '{"unmergedTaskHeads":[
+			{"task":"t","repo":"sjawhar/legion","number":44,"head":"head-t","default_branch":"main"}
+		]}'::jsonb where key = $1`, issue.Key)
+		return err
+	})
+	outboxReads := func() int {
+		t.Helper()
+		var count int
+		if err := pool.QueryRow(t.Context(), `select count(*) from outbox where issue = $1 and kind = 'close_read'`, issue.Key).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	applyRefusingNothing(t, pool, engine,
+		intake.BasePush{Repo: "sjawhar/legion", Branch: "release", Before: "old", After: "new"},
+		intake.BasePush{Repo: "sjawhar/other", Branch: "main", Before: "old", After: "new"})
+	if got := outboxReads(); got != 0 {
+		t.Fatalf("unrelated branch or repository queued %d close reads, want none", got)
+	}
+	applyRefusingNothing(t, pool, engine,
+		intake.BasePush{Repo: "sjawhar/legion", Branch: "main", Before: "old", After: "new"})
+	if got := outboxReads(); got != 1 {
+		t.Fatalf("default branch progress queued %d close reads, want one", got)
 	}
 }
 

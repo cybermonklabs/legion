@@ -136,24 +136,18 @@ func (rig *taskBranchRig) pullRequestStates() map[int]string {
 	return states
 }
 
-// The merge of the pull request of the task that merges closes each other open pull request of the
-// issue's tasks, as the implement App, each with the comment `Merged in #<n>.`: b needs a, c and d,
-// so b is the task that merges. a's pull request #1 is on the issue's branch, b's #2, c's #3 and
-// d's #4 on their own, and #5 is on a branch no task of the issue holds, which Legion did not open.
-// #4 merges first, which queues no close: d is no task that merges. Then #2 merges: the merge
-// queues one row that closes #1 and #3, which comments `Merged in #2.` on each and then closes it,
-// and leaves #2, the merged #4 and #5 alone. The row run again finds both closed and does nothing
-// more.
-//
-// The fault it catches is the pull requests of the other tasks left open after the issue merged,
-// which GitHub leaves open (its control: the merge without the row, which leaves #1 and #3 open),
-// and the implement App's close of a pull request it did not open (its control: the row that reads
-// each open pull request of the issue, whatever its branch, which closes #5).
+// Only an exact head on the default branch can be closed after a sibling merge. The merge of
+// #2 leaves #1 and #3 as cleanup candidates, but only #1 is on main. #5 is not any task's pull
+// request and cannot be a candidate.
 func TestTheMergeClosesEachOtherPullRequestOfTheIssue(t *testing.T) {
 	t.Parallel()
 	rig := newTaskBranchRig(t, plannedTask{id: "a"}, plannedTask{id: "b", needs: []string{"a", "c", "d"}}, plannedTask{id: "c"}, plannedTask{id: "d"})
 	closing := &closingGitHub{}
 	rig.pullRequestsOnGitHub(t, closing, rig.branch(t, "a"), rig.branch(t, "b"), rig.branch(t, "c"), rig.branch(t, "d"), "legion/LEGION-208.gone")
+	client := githubrest.Client{Token: "test", API: githubrest.RepositoryAPI(rig.runner.githubAPI, ghrepo.MustParse("acme/widgets"))}
+	if err := client.Post(t.Context(), "/merges", map[string]string{"base": "main", "head": rig.branch(t, "a")}, nil); err != nil {
+		t.Fatalf("integrate only #1's exact head into main: %v", err)
+	}
 	closeRows := func() []record.TaskPullRequestsClose {
 		return queuedPayloadsOf[record.TaskPullRequestsClose](t, rig, record.OutboxKindTaskPullRequestsClose)
 	}
@@ -164,28 +158,305 @@ func TestTheMergeClosesEachOtherPullRequestOfTheIssue(t *testing.T) {
 	}
 
 	rig.merge(t, 2)
-	want := record.TaskPullRequestsClose{Generation: taskBranchIssue.Generation, Numbers: []int{1, 3}, Comment: "Merged in #2."}
 	closes := closeRows()
-	if len(closes) != 1 || !reflect.DeepEqual(closes[0], want) {
-		t.Errorf("the rows that close pull requests after b's merge = %+v, want the one %+v: the open pull request of each other task, and none on a branch no task holds", closes, want)
+	if len(closes) != 1 || closes[0].Generation != taskBranchIssue.Generation || len(closes[0].Numbers) != 0 ||
+		closes[0].Comment != "Merged in #2." || !slices.Equal(closes[0].SiblingHeads, []record.CloseTaskHead{
+		{Task: "a", Repo: "acme/widgets", Number: 1, Head: rig.github.Head(t, rig.branch(t, "a")), DefaultBranch: "main"},
+		{Task: "c", Repo: "acme/widgets", Number: 3, Head: rig.github.Head(t, rig.branch(t, "c")), DefaultBranch: "main"},
+	}) {
+		t.Fatalf("sibling cleanup rows after b's merge = %+v, want the guarded candidates #1 and #3 only", closes)
 	}
-	for _, queued := range closes {
-		row := mustOutboxRow(t, taskBranchIssue.Key, queued, time.Now())
-		for range 2 {
-			if err := rig.runner.execute(context.Background(), row); err != nil {
-				t.Fatalf("execute the row that closes pull requests: %v", err)
-			}
-		}
+	var id int64
+	if err := rig.pool.QueryRow(t.Context(), `select id from outbox where kind = $1`, string(record.OutboxKindTaskPullRequestsClose)).Scan(&id); err != nil {
+		t.Fatalf("read the guarded cleanup row: %v", err)
+	}
+	if err := rig.execute(id); err != nil {
+		t.Fatalf("execute the guarded cleanup row: %v", err)
 	}
 	calls := []string{
-		`comment "Merged in #2." on #1 with implement-app-token-for-acme`, "close #1 with implement-app-token-for-acme",
-		`comment "Merged in #2." on #3 with implement-app-token-for-acme`, "close #3 with implement-app-token-for-acme",
+		"close #1 with implement-app-token-for-acme", `comment "Merged in #2." on #1 with implement-app-token-for-acme`,
 	}
 	if got := closing.calls(); !slices.Equal(got, calls) {
 		t.Errorf("the comments and closes GitHub received = %q, want %q", got, calls)
 	}
-	if got, want := rig.pullRequestStates(), map[int]string{1: "closed", 2: "open", 3: "closed", 4: "open", 5: "open"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("the pull requests on GitHub stand %v, want %v: #2 and #4 merged, and #5 is no task's", got, want)
+	if got, want := rig.pullRequestStates(), map[int]string{1: "closed", 2: "open", 3: "open", 4: "open", 5: "open"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the pull requests on GitHub stand %v, want %v: only #1 was proved on main", got, want)
+	}
+}
+
+func TestASiblingCloseSettlesBeforeTheIssueCanFinish(t *testing.T) {
+	t.Parallel()
+	t.Run("the proved head stays put", func(t *testing.T) { siblingCloseInVerifying(t, siblingCloseScenario{}) })
+	t.Run("the head moves during the close", func(t *testing.T) { siblingCloseInVerifying(t, siblingCloseScenario{pushDuring: true}) })
+	t.Run("the head moved before the close", func(t *testing.T) { siblingCloseInVerifying(t, siblingCloseScenario{pushBefore: true}) })
+	t.Run("a rejected close retries the unchanged head", func(t *testing.T) { siblingCloseInVerifying(t, siblingCloseScenario{rejectOnce: true}) })
+	t.Run("recovery does not reopen a later explicit close", func(t *testing.T) {
+		siblingCloseInVerifying(t, siblingCloseScenario{pushDuring: true, recloseDuringRecovery: true})
+	})
+	t.Run("a same-second reopen during the comment wins", func(t *testing.T) {
+		siblingCloseInVerifying(t, siblingCloseScenario{reopenOnComment: true})
+	})
+}
+
+type siblingCloseScenario struct {
+	pushBefore, pushDuring, rejectOnce     bool
+	recloseDuringRecovery, reopenOnComment bool
+}
+
+func siblingCloseInVerifying(t *testing.T, scenario siblingCloseScenario) {
+	t.Helper()
+	const advanced = "9999999999999999999999999999999999999999"
+	rig := newTaskBranchRig(t, plannedTask{id: "t"}, plannedTask{id: "m", needs: []string{"t"}})
+	closing := &closingGitHub{}
+	branch := rig.branch(t, "t")
+	rig.pullRequestsOnGitHub(t, closing, branch, rig.branch(t, "m"))
+	client := githubrest.Client{Token: "test", API: githubrest.RepositoryAPI(rig.runner.githubAPI, ghrepo.MustParse("acme/widgets"))}
+	if err := client.Post(t.Context(), "/merges", map[string]string{"base": "main", "head": branch}, nil); err != nil {
+		t.Fatal(err)
+	}
+	proved := rig.github.Head(t, branch)
+	if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		issue := taskBranchIssue
+		task := storedTaskID(t, tx, rig.records, issue.Key, issue.Generation, "t")
+		if err := rig.records.MoveTask(ctx, tx, task, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskPassed); err != nil {
+			return err
+		}
+		m := storedTaskID(t, tx, rig.records, issue.Key, issue.Generation, "m")
+		return rig.records.MoveTask(ctx, tx, m, record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	input := taskBranchIssue
+	input.Phase, input.Status = "merging", "retro"
+	putOutboxIssue(t, rig.pool, rig.records, input)
+	rig.merge(t, 2)
+	issue := recordOf(t, rig.pool, rig.records, input.Key)
+	if issue.Phase != "verifying" {
+		t.Fatalf("after #2's merge the issue stands at %s, want verifying", issue.Phase)
+	}
+	now := time.Now().UTC()
+	proof := record.CloseTaskHead{Task: "t", Repo: "acme/widgets", Number: 1, Head: proved, DefaultBranch: "main"}
+	applyFact(t, rig.pool, "test", "counted-close-check", intake.CloseChecksRead{Issue: issue.Key, Generation: issue.Generation,
+		ReadAt: now, Answer: &record.CheckReadAnswer{TaskHeadsOnDefault: []record.CloseTaskHead{proof}}}, rig.runner.handlers...)
+	held := recordOf(t, rig.pool, rig.records, issue.Key)
+	var wait record.StoredWait
+	if err := json.Unmarshal(held.CloseWait, &wait); err != nil {
+		t.Fatal(err)
+	}
+	if held.Phase != "verifying" || wait.Unread != nil || wait.Unapproved != nil || wait.NextChange != nil ||
+		len(wait.Checks)+len(wait.Beneath)+len(wait.OpenChildren)+len(wait.PullRequests)+len(wait.ProductionHolds())+len(wait.Defects) != 0 ||
+		len(wait.UnmergedTaskHeads) != 0 || len(wait.CleaningTaskHeads) != 1 || wait.CleaningTaskHeads[0].CloseTaskHead != proof {
+		t.Fatalf("before cleanup, #1's head must be the sole hold on verifying: phase = %s, wait = %s", held.Phase, held.CloseWait)
+	}
+
+	var mu sync.Mutex
+	head, state, at := proved, "open", now.Truncate(time.Second)
+	if scenario.pushBefore {
+		head, at = advanced, now.Add(time.Second)
+	}
+	reject := scenario.rejectOnce
+	var loseReopenRead bool
+	var closedAt time.Time
+	var writes []string
+	rig.runner.githubAPI = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/acme/widgets/pulls/1" {
+			if scenario.reopenOnComment && r.Method == http.MethodPost && r.URL.Path == "/repos/acme/widgets/issues/1/comments" {
+				mu.Lock()
+				state = "open"
+				reopened := intake.PullRequestOpened{Repo: "acme/widgets", Number: 1, Branch: branch, Base: "main",
+					HeadSHA: head, UpdatedAt: closedAt, Reopened: true}
+				mu.Unlock()
+				if _, err := intake.ApplyFact(r.Context(), rig.pool, "test", "same-second-reopen", reopened, rig.runner.handlers...); err != nil {
+					t.Errorf("apply the same-second reopen before answering the comment: %v", err)
+				}
+			}
+			if !closing.comment(w, r) && !rig.github.Handler(w, r) {
+				githubtest.Unexpected(t, w, r)
+			}
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if r.Method == http.MethodGet && loseReopenRead {
+			loseReopenRead = false
+			http.Error(w, "the reopen succeeded but its read failed", http.StatusServiceUnavailable)
+			return
+		}
+		if r.Method == http.MethodPatch {
+			var body struct{ State string }
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Error(err)
+				http.Error(w, "invalid state change", http.StatusBadRequest)
+				return
+			}
+			if reject {
+				reject = false
+				http.Error(w, "temporarily unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			state = body.State
+			writes = append(writes, state)
+			if state == "closed" {
+				at = at.Add(time.Second)
+				closedAt = at
+				if scenario.pushDuring {
+					head = advanced
+				}
+				if _, err := intake.ApplyFact(r.Context(), rig.pool, "test", "provisional-close", intake.PullRequestClosed{
+					Repo: "acme/widgets", Number: 1, HeadSHA: head, UpdatedAt: at, ClosedAt: at,
+				}, rig.runner.handlers...); err != nil {
+					t.Errorf("apply the provisional webhook: %v", err)
+				}
+				if after, err := rig.runner.recordedIssue(r.Context(), issue.Key); err != nil || after == nil || after.Phase != "verifying" {
+					t.Errorf("issue after the provisional webhook = %+v, %v, want verifying before settlement", after, err)
+				}
+			}
+			if state == "open" && scenario.recloseDuringRecovery {
+				loseReopenRead = true
+			}
+		}
+		repository := map[string]string{"full_name": "acme/widgets"}
+		var closed *time.Time
+		if state == "closed" {
+			closed = &closedAt
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"number": 1, "state": state, "merged": false,
+			"head": map[string]any{"sha": head, "ref": branch, "repo": repository},
+			"base": map[string]any{"ref": "main", "repo": repository}, "updated_at": at, "closed_at": closed})
+	}})
+	var id int64
+	if err := rig.pool.QueryRow(t.Context(), `select id from outbox where kind = $1`, string(record.OutboxKindTaskPullRequestsClose)).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	runErr := rig.execute(id)
+	if scenario.rejectOnce {
+		if runErr == nil {
+			t.Fatal("the failed PATCH did not request a retry")
+		}
+		var due time.Time
+		var attempting bool
+		if err := rig.pool.QueryRow(t.Context(), `select next_at, payload ? 'closing_head' from outbox where id = $1`, id).
+			Scan(&due, &attempting); err != nil || attempting {
+			t.Fatalf("retry after an unchanged open head: checkpoint = %v, read error = %v", attempting, err)
+		}
+		runErr = rig.executeAt(id, due.Add(time.Second))
+	}
+	if scenario.recloseDuringRecovery || scenario.reopenOnComment {
+		if runErr == nil {
+			t.Fatal("the incomplete attempt must retry without retiring its checkpoint")
+		}
+		var due time.Time
+		var raw []byte
+		if err := rig.pool.QueryRow(t.Context(), `select next_at, payload from outbox where id = $1`, id).
+			Scan(&due, &raw); err != nil {
+			t.Fatalf("read the pending cleanup: %v", err)
+		}
+		var pending record.TaskPullRequestsClose
+		if err := json.Unmarshal(raw, &pending); err != nil || pending.ClosingHead == nil {
+			t.Fatalf("cleanup checkpoint was lost: %s, %v", raw, err)
+		}
+		if after := recordOf(t, rig.pool, rig.records, issue.Key); after.Phase != "verifying" {
+			t.Fatalf("the incomplete cleanup moved the issue to %s", after.Phase)
+		}
+		mu.Lock()
+		firstClose := closedAt
+		mu.Unlock()
+		if scenario.recloseDuringRecovery {
+			if pending.ReopenAfter == nil || !pending.ReopenAfter.Equal(firstClose) || pending.ReopenedHead != advanced {
+				t.Fatalf("durable compensation target = %s, want the changed head at the first close", raw)
+			}
+			secondClose := firstClose.Add(time.Second)
+			mu.Lock()
+			state, at, closedAt = "closed", secondClose, secondClose
+			mu.Unlock()
+			applyFact(t, rig.pool, "test", "explicit-second-close", intake.PullRequestClosed{Repo: "acme/widgets", Number: 1,
+				HeadSHA: advanced, UpdatedAt: secondClose, ClosedAt: secondClose}, rig.runner.handlers...)
+		} else {
+			if !pending.ConfirmedClosed || !strings.Contains(runErr.Error(), "recorded lifecycle") {
+				t.Fatalf("same-second reopen did not reject the stale settlement: checkpoint = %s, error = %v", raw, runErr)
+			}
+			assertSiblingPullState(t, rig, proved, record.PullRequestOpen, firstClose)
+		}
+		if err := rig.executeAt(id, due.Add(time.Second)); err != nil {
+			t.Fatalf("retry after the race: %v", err)
+		}
+		mu.Lock()
+		gotWrites, gotState := slices.Clone(writes), state
+		mu.Unlock()
+		if scenario.recloseDuringRecovery {
+			if !slices.Equal(gotWrites, []string{"closed", "open"}) || gotState != "closed" {
+				t.Fatalf("the later explicit close must stay closed: writes = %q, state = %s", gotWrites, gotState)
+			}
+			assertSiblingPullState(t, rig, advanced, record.PullRequestClosed, firstClose.Add(time.Second))
+			key := fmt.Sprintf("acme/widgets#1/%q/%s", advanced, firstClose.UTC().Format(time.RFC3339Nano))
+			var marked bool
+			if err := rig.pool.QueryRow(t.Context(), `select exists (select from processed_events
+				where source = 'compensated-sibling-pr-close' and event_id = $1)`, key).Scan(&marked); err != nil || !marked {
+				t.Fatalf("the first provisional close lost its compensation mark: %t, %v", marked, err)
+			}
+		} else {
+			if !slices.Equal(gotWrites, []string{"closed"}) || gotState != "open" {
+				t.Fatalf("the explicit reopen must stay open without another close write: writes = %q, state = %s", gotWrites, gotState)
+			}
+			assertSiblingPullState(t, rig, proved, record.PullRequestOpen, firstClose)
+		}
+		return
+	}
+	if runErr != nil {
+		t.Fatalf("execute the guarded sibling cleanup: %v", runErr)
+	}
+	mu.Lock()
+	gotWrites, gotState := slices.Clone(writes), state
+	mu.Unlock()
+	if !scenario.pushDuring && !scenario.pushBefore {
+		if got := recordOf(t, rig.pool, rig.records, issue.Key); got.Phase != "done" ||
+			!slices.Equal(gotWrites, []string{"closed"}) || gotState != "closed" {
+			t.Fatalf("unchanged proved head: phase = %s, GitHub state writes = %q, final state = %q, want done and one close",
+				got.Phase, gotWrites, gotState)
+		}
+		return
+	}
+	if gotState != "open" || (scenario.pushBefore && len(gotWrites) != 0) ||
+		(scenario.pushDuring && !slices.Equal(gotWrites, []string{"closed", "open"})) ||
+		len(closing.calls()) != 0 {
+		t.Fatalf("an unproved head must stay open without a merge comment: writes = %q, state = %q, comments = %q",
+			gotWrites, gotState, closing.calls())
+	}
+	if scenario.pushDuring {
+		applyFact(t, rig.pool, "test", "late-close-webhook", intake.PullRequestClosed{Repo: "acme/widgets", Number: 1,
+			HeadSHA: advanced, UpdatedAt: closedAt}, rig.runner.handlers...)
+	}
+	if got := recordOf(t, rig.pool, rig.records, issue.Key); got.Phase != "verifying" {
+		t.Fatalf("issue stands at %s, want verifying", got.Phase)
+	}
+	if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		pr, err := rig.records.PullRequestRowByNumber(ctx, tx, "acme/widgets", 1)
+		if err == nil && (pr == nil || pr.HeadSHA != advanced || pr.State != record.PullRequestOpen) {
+			t.Errorf("recorded pull request = %+v, want open at %s", pr, advanced)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	applyFact(t, rig.pool, "test", "repeat-close-check", intake.CloseChecksRead{Issue: issue.Key, Generation: issue.Generation,
+		ReadAt: now.Add(time.Minute), Answer: &record.CheckReadAnswer{}}, rig.runner.handlers...)
+	var notices int
+	if err := rig.pool.QueryRow(t.Context(), `select count(*) from outbox where issue = $1 and kind = 'notice'
+		and payload->>'kind' = 'close-unmerged-task-head' and strpos(payload->>'reason', $2) > 0`, issue.Key, advanced).Scan(&notices); err != nil || notices != 1 {
+		t.Fatalf("architect notices on the advanced head = %d, %v, want exactly one", notices, err)
+	}
+}
+
+func assertSiblingPullState(t *testing.T, rig *taskBranchRig, head string, state record.PullRequestState, at time.Time) {
+	t.Helper()
+	if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		pr, err := rig.records.PullRequestRowByNumber(ctx, tx, "acme/widgets", 1)
+		if err == nil && (pr == nil || pr.HeadSHA != head || pr.State != state || !pr.HeadUpdatedAt.Equal(at)) {
+			t.Errorf("recorded pull request = %+v, want %s at head %s and clock %s", pr, state, head, at)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 

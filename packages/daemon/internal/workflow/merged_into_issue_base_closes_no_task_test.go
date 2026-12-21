@@ -1,7 +1,6 @@
 package workflow
 
 import (
-	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -134,30 +133,22 @@ func TestAMergeIntoAnotherIssuesBranchClosesNoOtherTasksPullRequest(t *testing.T
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool, _ := mergedIntoBase(t, tc.merge)
-			if closes := pullRequestCloses(t, pool); !reflect.DeepEqual(closes, tc.want) {
+			if closes := pullRequestCloses(t, pool); !checkSiblingCloseCandidates(closes, tc.want) {
 				t.Fatalf("the rows that close pull requests after the merge of #42 into %s = %+v, want %+v", tc.merge.base, closes, tc.want)
 			}
 		})
 	}
 }
 
-// After a merge of the own pull request of the task that merges into another issue's branch, the
-// close of another task's open pull request is a close without a merge: that merge closed nothing
-// and merged no work of the issue (closingMerge). So a person's close of b's #45, after a's #42
-// merged into the branch of LEGION-300, with its open #50 or with no pull request yet, tells the
-// architect in pr-closed-others-open, naming #45 closed and #46 still open. The control is the same
-// close after #42 merged into main, the close that merge queued, which tells nobody
-// (closedAfterMerge).
-//
-// The fault it catches is a close handler that reads every merge of the task that merges as the
-// one that queued the close, under which the architect never learns that #45 closed with its work
-// unmerged.
+// Closing #45 explicitly is not evidence that it merged, irrespective of where #42 merged.
+// The architect still learns that #46 remains open.
 func TestACloseAfterAMergeIntoAnotherIssuesBranchIsACloseWithoutAMerge(t *testing.T) {
 	t.Parallel()
 
 	for name, merge := range map[string]mergeCase{
 		"after the merge into another issue's branch":                                  {base: otherIssueBranch, otherPull: true, stacked: true},
 		"after the merge into another issue's branch, which holds no pull request yet": {base: otherIssueBranch, stacked: true},
+		"after the merge into the issue's own base":                                    {base: "main", otherPull: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -175,30 +166,11 @@ func TestACloseAfterAMergeIntoAnotherIssuesBranchIsACloseWithoutAMerge(t *testin
 			}
 		})
 	}
-
-	t.Run("after the merge into the issue's own base", func(t *testing.T) {
-		t.Parallel()
-		pool, apply := mergedIntoBase(t, mergeCase{base: "main", otherPull: true})
-		mustTake(t, "Legion's close of #45", apply("closed-45", closeOf(45, 2)))
-		toldNoClose(t, pool, "LEGION-208", "Legion's close of #45")
-	})
 }
 
-// The merge that carries the stacked merge of the task that merges on to a branch that is not
-// another issue's closes the other tasks' open pull requests, as a merge into the issue's own base
-// does (closeOtherTasksOnceCarried), and the close GitHub then reports is Legion's own and tells
-// nobody (closingMerge). It reads no stacked check wait, and the engine here runs no checking role.
-// a's #42 merges into the branch of LEGION-300, and LEGION-300's #50 then merges that branch into
-// main, LEGION-208 still in merging: the outbox holds the close of #45 and #46, "Merged in #42.".
-// The same holds where the record held #50's merge before #42's merge came (found at #42's merge),
-// the same where LEGION-208 was already done when #42's merge came, and where the record holds
-// #50's merge with no event applied (found at LEGION-208's close). Where #50 merges into another
-// issue's join branch instead, the change is stranded, and where #50 has not merged, nothing
-// carries it: neither closes anything, and a person's close of #45 is a close without a merge. The
-// control is #42's merge into main.
-//
-// The fault it catches is a stacked merge whose carrier never closes the other tasks' pull
-// requests, which then stay open, each holding the issue's close, after their work reached main.
+// A carried stacked merge now qualifies the siblings for ancestry-checked cleanup, not closure.
+// Cover both webhook orders, a carrier discovered at close, and a carrier through two other
+// issues. An uncarried or stranded merge still queues no candidates.
 func TestAStackedMergeClosesTheOtherTasksPullRequestsOnceCarried(t *testing.T) {
 	t.Parallel()
 	strandedOn := claim.IssueBranch("LEGION-400") + claim.JoinBranchSuffix
@@ -237,7 +209,7 @@ func TestAStackedMergeClosesTheOtherTasksPullRequestsOnceCarried(t *testing.T) {
 			}
 			if tc.atClose {
 				seedPR(t, pool, carrierOf50())
-				if closes := pullRequestCloses(t, pool); !reflect.DeepEqual(closes, noCloses) {
+				if closes := pullRequestCloses(t, pool); !checkSiblingCloseCandidates(closes, noCloses) {
 					t.Fatalf("premise: with #50's merge recorded and no event applied, the rows that close pull requests = %+v, want none before the close", closes)
 				}
 				mustTake(t, "the close of LEGION-208", apply("closed-208", intake.DispatchIssue{Key: "LEGION-208", ResolvedRepo: "sjawhar/legion",
@@ -246,18 +218,14 @@ func TestAStackedMergeClosesTheOtherTasksPullRequestsOnceCarried(t *testing.T) {
 					t.Fatalf("premise: LEGION-208 after its close stands at %s, want %s", got, phase.Done)
 				}
 			}
-			if closes := pullRequestCloses(t, pool); !reflect.DeepEqual(closes, tc.want) {
+			if closes := pullRequestCloses(t, pool); !checkSiblingCloseCandidates(closes, tc.want) {
 				t.Fatalf("the rows that close pull requests after #42 merged into %s and #50 merged into %q = %+v, want %+v",
 					tc.base, tc.carry, closes, tc.want)
 			}
 			mustTake(t, "the close of #45", apply("closed-45", closeOf(45, 3)))
-			if reflect.DeepEqual(tc.want, noCloses) {
-				if told := noticesOf(t, pool, "LEGION-208", "pr-closed-others-open"); len(told) != 1 {
-					t.Fatalf("a person's close of #45 sent pr-closed-others-open %+v, want one: nothing carried #42's merge to main", told)
-				}
-				return
+			if told := noticesOf(t, pool, "LEGION-208", "pr-closed-others-open"); len(told) != 1 {
+				t.Fatalf("a person's close of #45 sent pr-closed-others-open %+v, want one: #46 remains open", told)
 			}
-			toldNoClose(t, pool, "LEGION-208", "Legion's close of #45")
 		})
 	}
 
@@ -285,12 +253,12 @@ func TestAStackedMergeClosesTheOtherTasksPullRequestsOnceCarried(t *testing.T) {
 		if pr := storedPullRequest(t, pool, "sjawhar/legion", 50); pr == nil || pr.State != record.PullRequestMerged || !pr.MergedIntoIssueBase {
 			t.Fatalf("premise: #50 after its merge into %s = %+v, want it merged into another issue's branch", deeper, pr)
 		}
-		if closes := pullRequestCloses(t, pool); !reflect.DeepEqual(closes, noCloses) {
+		if closes := pullRequestCloses(t, pool); !checkSiblingCloseCandidates(closes, noCloses) {
 			t.Fatalf("premise: the rows that close pull requests before #60's merge = %+v, want none", closes)
 		}
 		mustTake(t, "the merge of #60 into main", apply("merged-60", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 60,
 			HeadSHA: "head-60", MergeSHA: "merge-60", Base: "main", MergedAt: linkedAt.Add(3 * time.Minute)}))
-		if closes := pullRequestCloses(t, pool); !reflect.DeepEqual(closes, closesOf42) {
+		if closes := pullRequestCloses(t, pool); !checkSiblingCloseCandidates(closes, closesOf42) {
 			t.Fatalf("the rows that close pull requests after #60 merged %s into main = %+v, want %+v: its walk down reaches #42 on %s",
 				deeper, closes, closesOf42, otherIssueBranch)
 		}

@@ -39,20 +39,22 @@ const (
 // close-wait.md names the defect before the merge: there the wait holds the reported defects, and
 // whatever an earlier entry into verifying left.
 type StoredWait struct {
-	Entered          time.Time         `json:"entered"`
-	Checks           []WaitCheck       `json:"checks,omitempty"`
-	Production       *WaitProduction   `json:"production,omitempty"`
-	ProductionChecks []WaitProduction  `json:"productionChecks,omitempty"`
-	Beneath          []WaitIssue       `json:"beneath,omitempty"`
-	OpenChildren     []WaitIssue       `json:"openChildren,omitempty"`
-	PullRequests     []WaitPullRequest `json:"pullRequests,omitempty"`
-	Defects          []WaitReason      `json:"defects,omitempty"`
-	NextChange       *WaitChange       `json:"nextChange,omitempty"`
-	Unread           *WaitUnread       `json:"unread,omitempty"`
-	Unapproved       *WaitUnapproved   `json:"unapproved,omitempty"`
-	Ended            *WaitChangeEnd    `json:"ended,omitempty"`
-	Withdrawn        []WaitWithdrawal  `json:"withdrawn,omitempty"`
-	Closed           *time.Time        `json:"closed,omitempty"`
+	Entered           time.Time         `json:"entered"`
+	Checks            []WaitCheck       `json:"checks,omitempty"`
+	Production        *WaitProduction   `json:"production,omitempty"`
+	ProductionChecks  []WaitProduction  `json:"productionChecks,omitempty"`
+	Beneath           []WaitIssue       `json:"beneath,omitempty"`
+	OpenChildren      []WaitIssue       `json:"openChildren,omitempty"`
+	PullRequests      []WaitPullRequest `json:"pullRequests,omitempty"`
+	UnmergedTaskHeads []WaitTaskHead    `json:"unmergedTaskHeads,omitempty"`
+	CleaningTaskHeads []WaitTaskHead    `json:"cleaningTaskHeads,omitempty"`
+	Defects           []WaitReason      `json:"defects,omitempty"`
+	NextChange        *WaitChange       `json:"nextChange,omitempty"`
+	Unread            *WaitUnread       `json:"unread,omitempty"`
+	Unapproved        *WaitUnapproved   `json:"unapproved,omitempty"`
+	Ended             *WaitChangeEnd    `json:"ended,omitempty"`
+	Withdrawn         []WaitWithdrawal  `json:"withdrawn,omitempty"`
+	Closed            *time.Time        `json:"closed,omitempty"`
 	// Failed keeps, from the first failed read in a row, when that read began, whether the read it
 	// replaced counted, and the terms only a read gives as the wait showed them, each with its
 	// since. close-wait.md does not render it.
@@ -106,6 +108,11 @@ type WaitPullRequest struct {
 	Number int             `json:"number"`
 	Hold   PullRequestHold `json:"hold"`
 	Since  time.Time       `json:"since"`
+}
+
+type WaitTaskHead struct {
+	CloseTaskHead
+	Since time.Time `json:"since"`
 }
 
 // WaitReason is one reason of a next change, or a reported defect that holds the close: its id,
@@ -197,6 +204,8 @@ const (
 	beneathHeading           = "Issues beneath"
 	openChildrenHeading      = "Open children"
 	pullRequestsHeading      = "Pull requests"
+	unmergedTaskHeadsHeading = "Open task pull requests without default-branch proof"
+	cleaningTaskHeadsHeading = "Confirmed task heads awaiting pull request cleanup"
 	reportedDefectsHeading   = "Reported defects"
 	nextChangeHeading        = "Next change"
 )
@@ -204,7 +213,7 @@ const (
 // closeWaitHeadings is every heading CloseWaitDocument writes, in the order it writes them.
 var closeWaitHeadings = []string{endedHeading, withdrawnDefectsHeading, withdrawnRequestsHeading, closedHeading,
 	unreadHeading, unapprovedHeading, checksHeading, productionHeading, beneathHeading, openChildrenHeading,
-	pullRequestsHeading, reportedDefectsHeading, nextChangeHeading}
+	pullRequestsHeading, unmergedTaskHeadsHeading, cleaningTaskHeadsHeading, reportedDefectsHeading, nextChangeHeading}
 
 // withdrawnSection is the kind and the heading of one of the two sections of withdrawals: the
 // requests for new work, under "Withdrawn requests", where requests is set, and the reported
@@ -341,6 +350,20 @@ func CloseWaitDocument(issue Issue) (string, error) {
 		section(pullRequestsHeading)
 		for _, held := range wait.PullRequests {
 			fmt.Fprintf(&doc, itemMark+"%s#%d (%s), since %s\n", held.Repo, held.Number, held.Hold, waitTime(held.Since))
+		}
+	}
+	if len(wait.UnmergedTaskHeads) > 0 {
+		section(unmergedTaskHeadsHeading)
+		for _, held := range wait.UnmergedTaskHeads {
+			fmt.Fprintf(&doc, itemMark+"%s#%d, task %s, head %s not proved on %s, since %s\n",
+				held.Repo, held.Number, codeSpan(held.Task), codeSpan(held.Head), codeSpan(held.DefaultBranch), waitTime(held.Since))
+		}
+	}
+	if len(wait.CleaningTaskHeads) > 0 {
+		section(cleaningTaskHeadsHeading)
+		for _, held := range wait.CleaningTaskHeads {
+			fmt.Fprintf(&doc, itemMark+"%s#%d, task %s, head %s, since %s\n",
+				held.Repo, held.Number, codeSpan(held.Task), codeSpan(held.Head), waitTime(held.Since))
 		}
 	}
 	if len(wait.Defects) > 0 {

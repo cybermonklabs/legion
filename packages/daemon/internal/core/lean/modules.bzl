@@ -220,6 +220,10 @@ MODULES = {
         "Cores.Workflow.C5Starts",
         "Cores.Workflow.SettlePasses",
     ],
+    "Cores.Close.Faults.IgnoredTaskHeads": [
+        "Cores.Close.TaskHeads",
+    ],
+    "Cores.Close.TaskHeads": [],
     "Cores.Codec": [
         "Cores.Core",
     ],
@@ -1807,6 +1811,8 @@ ENTRIES = {
             "Cores.Acceptance.Workflow.StuckForgesApproval",
             "Cores.Acceptance.Workflow.StuckForgetsHeldStart",
             "Cores.Acceptance.Workflow.Transport",
+            "Cores.Close.Faults.IgnoredTaskHeads",
+            "Cores.Close.TaskHeads",
             "Cores.Workflow",
             "Cores.Workflow.DoneKept",
             "Cores.Workflow.DoneKeptStep",

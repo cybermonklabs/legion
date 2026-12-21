@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -69,6 +70,9 @@ func (e *Engine) basePush(ctx context.Context, tx pgx.Tx, fact intake.BasePush) 
 	if e.cfg.BasePushed != nil {
 		pg.OnCommit(ctx, func() { e.cfg.BasePushed(fact.Repo, fact.Branch, fact.Before, fact.After) })
 	}
+	if err := e.refreshTaskHeadsOnBase(ctx, tx, fact); err != nil {
+		return intake.Result{}, err
+	}
 	open, err := e.store.OpenPullRequestsOnBase(ctx, tx, fact.Repo, fact.Branch)
 	if err != nil {
 		return intake.Result{}, err
@@ -122,6 +126,55 @@ func (e *Engine) basePush(ctx context.Context, tx pgx.Tx, fact intake.BasePush) 
 		pg.OnCommit(ctx, func() { e.cfg.ReadBaseMergeStates(repo, base, owed) })
 	}
 	return intake.Result{}, nil
+}
+
+func (e *Engine) refreshTaskHeadsOnBase(ctx context.Context, tx pgx.Tx, fact intake.BasePush) error {
+	if fact.Repo == "" || fact.Branch == "" || fact.Before == fact.After || fact.After == record.NoCommit {
+		return nil
+	}
+	names := []string{strings.ToLower(fact.Repo)}
+	if other, ok := e.cfg.RepositoryRenames.Partner(fact.Repo); ok {
+		names = append(names, strings.ToLower(other.String()))
+	}
+	keys, err := record.VerifyingTaskHeadsOnBase(ctx, tx, fact.Repo, fact.Branch, names)
+	if err != nil {
+		return err
+	}
+	for _, key := range keys {
+		issue, err := e.store.Issue(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		if issue == nil {
+			continue
+		}
+		if err := record.ForgetTaskHeadProofs(ctx, tx, key); err != nil {
+			return err
+		}
+		if err := e.askCloseRead(ctx, tx, *issue); err != nil {
+			return err
+		}
+		merge, err := e.store.MergeRunPullRequestRow(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		if merge == nil || merge.State != record.PullRequestMerged {
+			continue
+		}
+		if merge.MergedIntoIssueBase {
+			path, err := e.stackedMergePath(ctx, tx, merge)
+			if err != nil {
+				return err
+			}
+			if path.carrier == nil {
+				continue
+			}
+		}
+		if err := e.queueOtherTaskCloses(ctx, tx, *merge, *issue); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // BaseRead identifies a pull request by its repository and number for a read of its merge state

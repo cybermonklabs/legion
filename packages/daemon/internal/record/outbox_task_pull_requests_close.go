@@ -1,25 +1,143 @@
 package record
 
-// TaskPullRequestsClose closes, as the implement App, each pull request Numbers names, of tasks of
-// the row's issue, with Comment on each before its close. GitHub leaves the pull request of a task
-// that does not merge open once the work it holds merged in the pull request of the task that
-// merges, and leaves open the pull request of a task a later version of the plan removed. The merge
-// of the pull request of the task that merges, into a branch that is not another issue's
-// (PullRequest.MergedIntoIssueBase), or the later merge that carries its merge into another issue's
-// branch on to such a branch, queues one row for the others it finds open, with the comment
-// `Merged in #<n>.`, and a version that removes a task queues one for its pull request, with the
-// comment `Task <id> was removed from the plan.` (workflow's closeOtherTaskPullRequests,
-// closeOtherTasksOnceCarried and closeRemovedPullRequests). A pull request GitHub shows closed
-// already is done, so a row that runs again, or a second row of the same carried merge, closes
-// nothing more.
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// TaskPullRequestsClose closes pull requests of a removed task, or checks selected sibling pull
+// requests after a merge. For siblings, the runner proves and checks the exact head before it
+// writes to GitHub. It keeps its close attempt here until it observes the result and reopens a
+// pull request if its head moved during the write.
 type TaskPullRequestsClose struct {
 	// Generation is the issue generation the pull requests were recorded at. A row of an earlier
 	// generation finishes without acting.
 	Generation uint64 `json:"generation"`
 	// Numbers is the number of each pull request the row closes, in the order it closes them.
-	Numbers []int `json:"numbers"`
-	// Comment is what the row writes on each pull request before it closes it.
-	Comment string `json:"comment"`
+	Numbers []int `json:"numbers,omitempty"`
+	// Comment is the plan-removal comment or the comment for a confirmed sibling close.
+	Comment         string          `json:"comment"`
+	SiblingHeads    []CloseTaskHead `json:"sibling_heads,omitempty"`
+	ClosingHead     *CloseTaskHead  `json:"closing_head,omitempty"`
+	ConfirmedClosed bool            `json:"confirmed_closed,omitempty"`
+	ReopenAfter     *time.Time      `json:"reopen_after,omitempty"`
+	ReopenedHead    string          `json:"reopened_head,omitempty"`
+	SiblingDone     bool            `json:"sibling_done,omitempty"`
 }
 
 func (TaskPullRequestsClose) OutboxKind() OutboxKind { return OutboxKindTaskPullRequestsClose }
+
+// SiblingCloseBaseline binds an observation to the recorded pull request lifecycle before
+// reading GitHub. The zero value denotes no recorded pull request.
+type SiblingCloseBaseline struct {
+	Issue, Repo, Head string
+	State             PullRequestState
+	UpdatedAt         time.Time
+}
+
+func SiblingCloseBaselineOf(pr *PullRequest) SiblingCloseBaseline {
+	if pr == nil {
+		return SiblingCloseBaseline{}
+	}
+	return SiblingCloseBaseline{Issue: pr.Issue, Repo: pr.Repo, Head: pr.HeadSHA,
+		State: pr.State, UpdatedAt: pr.HeadUpdatedAt.UTC()}
+}
+
+var siblingCloseComment = regexp.MustCompile(`^Merged in #[0-9]+[.]$`)
+
+func (p TaskPullRequestsClose) BlindSiblingClose() bool {
+	return len(p.SiblingHeads) == 0 && siblingCloseComment.MatchString(p.Comment)
+}
+
+// SiblingCloseHeads includes queued candidates and leases on their own backoff. Observational
+// ancestry for a queued candidate cannot finish the issue before the cleanup has settled.
+func SiblingCloseHeads(ctx context.Context, tx pgx.Tx, issue Issue) ([]CloseTaskHead, error) {
+	rows, err := tx.Query(ctx, `select payload->'sibling_heads' from outbox
+		where issue = $1 and kind = 'task_pull_requests_close' and payload ? 'sibling_heads'
+		and payload->'generation' = to_jsonb($2::bigint)`, issue.Key, int64(issue.Generation))
+	if err != nil {
+		return nil, fmt.Errorf("read the sibling cleanup candidates for %s: %w", issue.Key, err)
+	}
+	defer rows.Close()
+	var heads []CloseTaskHead
+	for rows.Next() {
+		var next []CloseTaskHead
+		if err := rows.Scan(&next); err != nil {
+			return nil, err
+		}
+		heads = append(heads, next...)
+	}
+	return heads, rows.Err()
+}
+
+// SiblingCloseInFlight is true from the checkpoint before the close write until the result is
+// recorded. A webhook cannot decide whether a close in this interval needs compensation.
+func SiblingCloseInFlight(ctx context.Context, tx pgx.Tx, issue string, head CloseTaskHead) (bool, error) {
+	var pending bool
+	err := tx.QueryRow(ctx, `select exists (select from outbox where issue = $1 and kind = 'task_pull_requests_close'
+		and payload->'closing_head'->>'repo' = $2 and payload->'closing_head'->'number' = to_jsonb($3::int))`,
+		issue, head.Repo, head.Number).Scan(&pending)
+	return pending, err
+}
+
+func ReadSiblingClose(ctx context.Context, tx pgx.Tx, issue string, id int64, lease string) (TaskPullRequestsClose, bool, error) {
+	var p TaskPullRequestsClose
+	if lease == "" {
+		return p, false, nil
+	}
+	var raw []byte
+	err := tx.QueryRow(ctx, `select payload from outbox
+		where id = $1 and issue = $2 and kind = 'task_pull_requests_close' and lease_token = $3 for update`, id, issue, lease).Scan(&raw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return p, false, nil
+	}
+	if err != nil {
+		return p, false, err
+	}
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return p, false, err
+	}
+	return p, true, nil
+}
+
+// WriteSiblingClose checkpoints a leased row which ReadSiblingClose locked in this transaction.
+func WriteSiblingClose(ctx context.Context, tx pgx.Tx, id int64, p TaskPullRequestsClose) error {
+	raw, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `update outbox set payload = $2 where id = $1`, id, raw)
+	return err
+}
+
+const CompensatedSiblingClose = "compensated-sibling-pr-close"
+
+func SiblingCloseEvent(head CloseTaskHead, at time.Time) string {
+	return fmt.Sprintf("%s#%d/%q/%s", head.Repo, head.Number, head.Head, at.UTC().Format(time.RFC3339Nano))
+}
+
+// VerifyingTaskHeadsOnBase names the verifying issues with an open-head wait or positive proof
+// for this default branch. A push can change either, even when a task targets another branch.
+func VerifyingTaskHeadsOnBase(ctx context.Context, tx pgx.Tx, repo, branch string, aliases []string) ([]string, error) {
+	rows, err := tx.Query(ctx, `select i.key from issues i left join close_reads c on c.issue = i.key
+		where i.phase = 'verifying' and i.default_branch = $1
+		and (lower(i.repo) = any($2) or lower(i.github_repo) = any($2))
+		and (i.close_wait ? 'unmergedTaskHeads' or c.answer ? 'task_heads_on_default')
+		order by i.key`, branch, aliases)
+	if err != nil {
+		return nil, fmt.Errorf("read verifying task heads on %s's %s: %w", repo, branch, err)
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+func ForgetTaskHeadProofs(ctx context.Context, tx pgx.Tx, issue string) error {
+	_, err := tx.Exec(ctx, `update close_reads set answer = answer - 'task_heads_on_default'
+		where issue = $1 and answer ? 'task_heads_on_default'`, issue)
+	return err
+}

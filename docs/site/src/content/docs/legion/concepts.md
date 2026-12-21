@@ -880,9 +880,10 @@ the daemon records the merge and tells the architect that owns the issue (the ar
 child, a root's own architect) once, in a `pr-merged-into-base` notice that names the pull request
 and the base. The issue then ends by that architect's `done` on a child, or by a person's close on
 a root, without waiting for the base to merge. The merge that carries the change to the default
-branch or to a branch that is not another issue's closes the open pull requests of the issue's
-other tasks, with `Merged in #<n>.`, and the production check, where the project runs one, waits
-for it. A path into another issue's join branch ([another issue's
+branch or to a branch that is not another issue's makes the open pull requests of the issue's
+other tasks eligible for cleanup. Legion closes one with `Merged in #<n>.` only after it proves
+that the pull request's current head is on the default branch. The production check, where the
+project runs one, waits for the carrier merge. A path into another issue's join branch ([another issue's
 branch](/legion/legion/running-legion/#the-github-apps)), directly or through another base, opens
 no production check, records no wait and closes no other task's pull request, and the
 `pr-merged-into-base` notice tells the architect why: the change does not reach its task's branch
@@ -944,11 +945,16 @@ It stays there until all of these hold:
 
 - each check of its Verification document passes at a basis that counts for the recorded merge;
 - its [production check](#the-production-check) of that merge passes, where the project runs one;
+- every open pull request of a current task has its exact head proved on the default branch;
+- any automatic close of another task's pull request has finished checking its head;
 - no issue beneath it is in the workflow, and no open child beneath it;
 - no defect waits, and no next change is open.
 
 The daemon then closes it and writes `done`.
 The retro beside the merge holds no close, so the close on the checks does not wait for it.
+If an open pull request holds the close, Legion tells the architect which pull request and head
+it is waiting for. The architect can use a new plan version to test that head again or carry it
+into a merge. They can also close the pull request if the work is no longer wanted.
 Where all of that already holds when the merge lands, the issue closes at the first read of its
 checks after it.
 A merged issue that waits only for an issue beneath it stands in `verifying` too, so a root whose
@@ -969,8 +975,8 @@ A `before_merge` check still needs its pass at the recorded primary pull request
 A pass at an independent repair's head cannot replace it.
 The ancestry proof changes no `default_branch` rule.
 
-What the close waits for is in the issue's document `close-wait.md`, and in `legion state`'s
-`closeWait`.
+The issue's `close-wait.md` lists what holds the close, including open task pull requests without
+proof for their heads. `legion state`'s `closeWait` shows the checks and linked-pull-request holds.
 Legion writes the document again whole at each change of the wait, and posts no message for such
 a change.
 The document's versions are the history, and its last version says that the issue closed and when.

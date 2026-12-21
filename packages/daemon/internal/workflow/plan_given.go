@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -54,6 +55,11 @@ func (e *Engine) planGiven(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven
 	written, err := e.writeVersion(ctx, tx, fact, given)
 	if err != nil || !given.recorded {
 		return intake.Result{}, err
+	}
+	if given.issue.Phase == phase.Verifying {
+		if err := e.askCloseRead(ctx, tx, *given.issue); err != nil {
+			return intake.Result{}, err
+		}
 	}
 	return intake.Result{}, e.afterVersion(ctx, tx, fact, given, written)
 }
@@ -352,6 +358,36 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 	}
 	if given.unread = !fact.Held.Reads(given.stored.Version); given.unread {
 		return intake.PlanRefused([]plan.Refusal{intake.HeldPlanChanged(fact.Issue, fact.Held, given.stored.Version)}), nil
+	}
+	if given.issue != nil && given.issue.Phase == phase.Verifying {
+		keeps := func(id string) bool {
+			return slices.ContainsFunc(fact.Plan.Tasks, func(next plan.Task) bool { return next.ID == id })
+		}
+		if slices.ContainsFunc(given.stored.Tasks, func(task record.PlanTask) bool { return !keeps(task.Task) }) {
+			view, err := e.closeWait(ctx, tx, *given.issue)
+			if err != nil {
+				return nil, err
+			}
+			var refusals []plan.Refusal
+			for _, head := range view.wait.UnmergedTaskHeads {
+				if !keeps(head.Task) {
+					refusals = append(refusals, plan.Refusal{Task: head.Task, Reason: fmt.Sprintf(
+						"Keep task %q while its pull request %s is open without proof for head %q on the default branch. "+
+							"Merge that head or explicitly close the pull request before removing the task.",
+						head.Task, prName(head.Repo, head.Number), head.Head)})
+				}
+			}
+			for _, head := range view.cleaning {
+				if !keeps(head.Task) {
+					refusals = append(refusals, plan.Refusal{Task: head.Task, Reason: fmt.Sprintf(
+						"Keep task %q until Legion finishes checking the close of pull request %s.",
+						head.Task, prName(head.Repo, head.Number))})
+				}
+			}
+			if len(refusals) != 0 {
+				return intake.PlanRefused(refusals), nil
+			}
+		}
 	}
 	held := heldPlan(given.stored, fact.Held)
 	var running []plan.Refusal

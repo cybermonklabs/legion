@@ -3,6 +3,7 @@ package record
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -21,6 +22,8 @@ import (
 // open defects and whether a next change of it is open. CloseWaitOf judges them, and nothing else
 // is read: a role's statement, a sign-off or a handoff summary is none of them.
 type CloseFacts struct {
+	// Issue binds task-head evidence to this issue, independently of the check subjects.
+	Issue string
 	// Repo is the issue's own repository as Dispatch resolves it (Issue.Repo): the repository of
 	// every basis of a read that names no repository of its own.
 	Repo string
@@ -43,6 +46,8 @@ type CloseFacts struct {
 	// setHolds, dispatch://INFRA-5910 D4): one the issue links that is open, one whose read is
 	// still owed, and one whose link is refused as unserved or unreadable.
 	PullRequests []HeldPullRequest
+	// OpenTaskHeads names the current plan's selected own pull requests that are open.
+	OpenTaskHeads []CloseTaskHead
 	// Read is the issue's newest read of Dispatch's states, nil before its first read.
 	Read *CheckRead
 	// Generation is the issue's generation, which each production check must carry.
@@ -131,6 +136,8 @@ type CloseWait struct {
 	Beneath, OpenChildren []string
 	// PullRequests is CloseFacts' own: each pull request of the issue's set that holds the close.
 	PullRequests []HeldPullRequest
+	// UnmergedTaskHeads lists the open own pull requests with no proof for their exact head.
+	UnmergedTaskHeads []CloseTaskHead
 	// Checks is each check whose counted state for the recorded merge is not a pass, with its
 	// state and Dispatch's reason, in the order of the Verification document.
 	Checks []CheckWait
@@ -152,6 +159,55 @@ type CloseWait struct {
 	Requests []string
 	// OpenChange says that an open next change of the issue holds the close.
 	OpenChange bool
+}
+
+// CloseTaskHead identifies the selected pull request and the head to prove on its default branch.
+// The issue and generation are carried by CloseFacts and CheckRead, outside this tuple.
+type CloseTaskHead struct {
+	Task          string `json:"task"`
+	Repo          string `json:"repo"`
+	Number        int    `json:"number"`
+	Head          string `json:"head"`
+	DefaultBranch string `json:"default_branch"`
+}
+
+func (h CloseTaskHead) Complete() bool {
+	return h.Task != "" && h.Repo != "" && h.Number > 0 && h.Head != "" && h.DefaultBranch != ""
+}
+
+// CloseHeadOf normalizes the repository before constructing the tuple. Serving-name routing can
+// use either spelling, but the pure close predicate only compares tuples for exact equality.
+func CloseHeadOf(issue Issue, pr PullRequest, renames ghrepo.Renames) CloseTaskHead {
+	repo, err := ghrepo.Parse("the task's pull request repository", pr.Repo)
+	if to, moved := renames.MovedTo(repo); moved {
+		repo = to
+	}
+	name := ""
+	if err == nil {
+		name = strings.ToLower(repo.String())
+	}
+	return CloseTaskHead{Task: pr.Task, Repo: name, Number: pr.Number, Head: pr.HeadSHA, DefaultBranch: issue.DefaultBranch}
+}
+
+// OpenOwnTaskPullRequests selects one row per task before testing its state. TaskPullRequestRows
+// puts the selected own row first for each task, including one already closed or merged.
+func OpenOwnTaskPullRequests(ctx context.Context, records Store, tx pgx.Tx, issue string) ([]PullRequest, error) {
+	prs, err := records.TaskPullRequestRows(ctx, tx, issue)
+	if err != nil {
+		return nil, err
+	}
+	open := prs[:0]
+	var task string
+	for _, pr := range prs {
+		if pr.Task == task {
+			continue
+		}
+		task = pr.Task
+		if task != "" && pr.State == PullRequestOpen {
+			open = append(open, pr)
+		}
+	}
+	return open, nil
 }
 
 // HeldPullRequest is a pull request of an issue's set that holds its close (workflow's setHolds,
@@ -234,11 +290,12 @@ type CheckWait struct {
 // is positive directed evidence collected by the daemon, bound to the recorded merge and the
 // selected after_merge basis.
 type CheckReadAnswer struct {
-	Results       dispatch.IssueResults  `json:"results"`
-	AtMergeHead   *dispatch.IssueResults `json:"at_merge_head,omitempty"`
-	Children      []dispatch.IssueChild  `json:"children,omitempty"`
-	Approval      *CheckApproval         `json:"approval,omitempty"`
-	MergeAncestry []MergeAncestry        `json:"merge_ancestry,omitempty"`
+	Results            dispatch.IssueResults  `json:"results"`
+	AtMergeHead        *dispatch.IssueResults `json:"at_merge_head,omitempty"`
+	Children           []dispatch.IssueChild  `json:"children,omitempty"`
+	Approval           *CheckApproval         `json:"approval,omitempty"`
+	MergeAncestry      []MergeAncestry        `json:"merge_ancestry,omitempty"`
+	TaskHeadsOnDefault []CloseTaskHead        `json:"task_heads_on_default,omitempty"`
 }
 
 // MergeAncestry proves that BasisMerge contains RecordedMerge in Repo on the recorded Base.
@@ -316,6 +373,15 @@ func CloseWaitOf(f CloseFacts) CloseWait {
 		}
 	}
 	answer, counts := f.freshAnswer()
+	var proved []CloseTaskHead
+	if counts && f.Issue != "" && f.Read.Issue == f.Issue && f.Generation != 0 && f.Read.Generation == f.Generation {
+		proved = answer.TaskHeadsOnDefault
+	}
+	for _, open := range f.OpenTaskHeads {
+		if !open.Complete() || !slices.Contains(proved, open) {
+			wait.UnmergedTaskHeads = append(wait.UnmergedTaskHeads, open)
+		}
+	}
 	if !counts {
 		wait.Unread = true
 		return wait
@@ -335,7 +401,8 @@ func CloseWaitOf(f CloseFacts) CloseWait {
 
 // Done says that the close waits for nothing: no term is listed and the read is not unread.
 func (w CloseWait) Done() bool {
-	return len(w.Beneath) == 0 && len(w.OpenChildren) == 0 && len(w.PullRequests) == 0 && len(w.Checks) == 0 && !w.Unapproved && !w.Unread &&
+	return len(w.Beneath) == 0 && len(w.OpenChildren) == 0 && len(w.PullRequests) == 0 && len(w.UnmergedTaskHeads) == 0 &&
+		len(w.Checks) == 0 && !w.Unapproved && !w.Unread &&
 		w.Production == "" && len(w.Defects) == 0 && len(w.Requests) == 0 && !w.OpenChange
 }
 

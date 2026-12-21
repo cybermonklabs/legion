@@ -24,11 +24,12 @@ import (
 // beneath by, and the links of its set that hold the close (setHolds), which the architect is told
 // of once (tellHolds).
 type closeView struct {
-	facts   record.CloseFacts
-	wait    record.CloseWait
-	answer  *record.CheckReadAnswer
-	members []record.Issue
-	holds   []heldLink
+	facts    record.CloseFacts
+	wait     record.CloseWait
+	answer   *record.CheckReadAnswer
+	members  []record.Issue
+	holds    []heldLink
+	cleaning []record.CloseTaskHead
 }
 
 // closeWait is the one reader of the predicate's inputs: it reads each of them for issue in tx and
@@ -82,10 +83,19 @@ func (e *Engine) closeWaitFrom(ctx context.Context, tx pgx.Tx, issue record.Issu
 		held[at] = hold.held()
 	}
 	facts := record.CloseFacts{
-		Repo: issue.Repo, Merge: issue.Merge, Renames: e.cfg.RepositoryRenames,
+		Issue: issue.Key, Repo: issue.Repo, Merge: issue.Merge, Renames: e.cfg.RepositoryRenames,
 		Entered: entered, Beneath: record.OpenBeneath(issue, members), PullRequests: held, Read: read,
 		Generation: issue.Generation, Production: checks, ProductionOn: e.checkRole() != "",
 		Defects: defects, OpenChange: record.OnNextChange(issue),
+	}
+	if issue.Phase == phase.Verifying {
+		open, err := record.OpenOwnTaskPullRequests(ctx, e.store, tx, issue.Key)
+		if err != nil {
+			return closeView{}, err
+		}
+		for _, pr := range open {
+			facts.OpenTaskHeads = append(facts.OpenTaskHeads, record.CloseHeadOf(issue, pr, facts.Renames))
+		}
 	}
 	view := closeView{facts: facts, members: members, holds: holds}
 	if read != nil && read.Failure == "" && len(read.Answer) > 0 {
@@ -103,7 +113,24 @@ func (e *Engine) closeWaitFrom(ctx context.Context, tx pgx.Tx, issue record.Issu
 		}
 	}
 	view.wait = record.CloseWaitOf(view.facts)
+	if len(facts.OpenTaskHeads) > len(view.wait.UnmergedTaskHeads) {
+		pending, err := record.SiblingCloseHeads(ctx, tx, issue)
+		if err != nil {
+			return closeView{}, err
+		}
+		for _, head := range facts.OpenTaskHeads {
+			if !slices.Contains(view.wait.UnmergedTaskHeads, head) && slices.ContainsFunc(pending, func(candidate record.CloseTaskHead) bool {
+				return head.Task == candidate.Task && head.Repo == candidate.Repo && head.Number == candidate.Number
+			}) {
+				view.cleaning = append(view.cleaning, head)
+			}
+		}
+	}
 	return view, nil
+}
+
+func (view closeView) canFinish() bool {
+	return len(view.cleaning) == 0 && view.wait.Done()
 }
 
 // openChildren is each child of the read's Dispatch issue that the children-first rule reads as
@@ -257,6 +284,8 @@ func (e *Engine) waitOf(issue record.Issue, view closeView, old record.StoredWai
 		}
 		stored.PullRequests = append(stored.PullRequests, item)
 	}
+	stored.UnmergedTaskHeads = waitTaskHeads(wait.UnmergedTaskHeads, old.UnmergedTaskHeads, now)
+	stored.CleaningTaskHeads = waitTaskHeads(view.cleaning, old.CleaningTaskHeads, now)
 	for _, id := range wait.Defects {
 		for _, defect := range view.facts.Defects {
 			if strconv.FormatInt(defect.ID, 10) == id {
@@ -1234,7 +1263,7 @@ func (e *Engine) judgeCloseNoting(ctx context.Context, tx pgx.Tx, issue record.I
 	if err != nil {
 		return err
 	}
-	if view.wait.Done() {
+	if view.canFinish() {
 		waits, err := e.awaitsBoot(ctx, tx)
 		if err != nil {
 			return err
@@ -1260,11 +1289,55 @@ func (e *Engine) judgeCloseNoting(ctx context.Context, tx pgx.Tx, issue record.I
 	if err := e.tellHolds(ctx, tx, issue, view.holds); err != nil {
 		return err
 	}
+	if !view.wait.Unread {
+		if err := e.tellUnmergedTaskHeads(ctx, tx, issue, view.wait.UnmergedTaskHeads); err != nil {
+			return err
+		}
+	}
 	if err := e.storeWait(ctx, tx, issue, view, withdrawn); err != nil {
 		return err
 	}
 	_, err = e.startChangeIfDue(ctx, tx, issue.Key)
 	return err
+}
+
+func (e *Engine) tellUnmergedTaskHeads(ctx context.Context, tx pgx.Tx, issue record.Issue, heads []record.CloseTaskHead) error {
+	for _, head := range heads {
+		key := fmt.Sprintf("%q/%d/%q/%q/%d/%q", issue.Key, issue.Generation, head.Task, head.Repo, head.Number, head.Head)
+		first, err := e.store.MarkProcessed(ctx, tx, "close-unmerged-task-head", key)
+		if err != nil {
+			return err
+		}
+		if !first {
+			continue
+		}
+		pull := prName(head.Repo, head.Number)
+		if head.Repo != "" && head.Number > 0 {
+			pull = fmt.Sprintf("[%s](https://github.com/%s/pull/%d)", pull, head.Repo, head.Number)
+		}
+		reason := fmt.Sprintf("%s cannot close while task %q has open pull request %s at head %q without proof on the default branch. "+
+			"Register a plan version with a tester for this head or a task that carries it into a merge. "+
+			"Or explicitly close the pull request if the work is no longer needed.", issue.Key, head.Task, pull, head.Head)
+		if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "close-unmerged-task-head", Role: claim.RoleArchitect, Reason: reason}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func waitTaskHeads(heads []record.CloseTaskHead, old []record.WaitTaskHead, now time.Time) []record.WaitTaskHead {
+	var waiting []record.WaitTaskHead
+	for _, head := range heads {
+		item := record.WaitTaskHead{CloseTaskHead: head, Since: now}
+		for _, was := range old {
+			if was.CloseTaskHead == head {
+				item.Since = was.Since
+				break
+			}
+		}
+		waiting = append(waiting, item)
+	}
+	return waiting
 }
 
 // storeWait writes the stored wait of view where it differs from the one the row holds, with the
@@ -1352,6 +1425,9 @@ func readAgainSince(view closeView, stored record.StoredWait) (time.Time, bool) 
 		if check.Answer == dispatch.PassStandsUnknown && (check.Reason == dispatch.PassStandsReasonNotPlaced || check.Reason == dispatch.PassStandsReasonReadFailed) {
 			take(check.Since)
 		}
+	}
+	for _, head := range stored.UnmergedTaskHeads {
+		take(head.Since)
 	}
 	return since, found
 }

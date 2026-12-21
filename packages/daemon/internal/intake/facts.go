@@ -1780,6 +1780,22 @@ type CloseChecksRead struct {
 
 func (f CloseChecksRead) namedIssue() (string, bool) { return f.Issue, true }
 
+// SiblingCloseSettled is the executor's observation after trying an ancestry-checked sibling
+// close. The row and lease bind the result to its durable checkpoint. This fact is never
+// decoded from an external event. A nil Pull settles a candidate the executor did not mutate.
+// Before is the record read immediately before GitHub supplied Pull.
+type SiblingCloseSettled struct {
+	Issue      string
+	Generation uint64
+	RowID      int64
+	Lease      string
+	Candidate  record.CloseTaskHead
+	Before     record.SiblingCloseBaseline
+	Pull       *githubrest.PullRequest
+}
+
+func (f SiblingCloseSettled) namedIssue() (string, bool) { return f.Issue, true }
+
 // MergeSnapshotRead is the close read's read from GitHub of the pull request that Issue's
 // incomplete merge snapshot names (record.Merge.Complete), carried back as a fact before the read
 // of the checks: never decoded from an event (daemon's closeRead). Generation is the issue's

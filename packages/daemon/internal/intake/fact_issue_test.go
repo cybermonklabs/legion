@@ -24,6 +24,7 @@ func TestIssueOfAnswersEachFactThatNamesOneIssue(t *testing.T) {
 		"Handover":                  Handover{Issue: issue},
 		"MergeQueueReadDone":        MergeQueueReadDone{Issue: issue},
 		"CloseChecksRead":           CloseChecksRead{Issue: issue},
+		"SiblingCloseSettled":       SiblingCloseSettled{Issue: issue},
 		"MergeSnapshotRead":         MergeSnapshotRead{Issue: issue},
 		"MergeRead":                 MergeRead{Issue: issue},
 		"MergeUnread":               MergeUnread{Issue: issue},

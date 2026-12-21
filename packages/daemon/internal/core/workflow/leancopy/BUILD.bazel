@@ -27,6 +27,7 @@ go_test(
         "acceptance_lean_test.go",
         "c5_helpers_lean_test.go",
         "causal_moot_lean_test.go",
+        "close_task_heads_lean_test.go",
         "codec_lean_test.go",
         "core_fixes_lean_test.go",
         "done_kept_lean_test.go",

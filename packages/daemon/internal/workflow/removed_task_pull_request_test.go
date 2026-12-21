@@ -205,6 +205,39 @@ func TestARemovedTasksPullRequestOnTheIssuesBranchIsNoWaitingTasks(t *testing.T)
 	}
 }
 
+func TestAVerifyingPlanCannotRemoveATaskWithAnUnprovedOpenHead(t *testing.T) {
+	t.Parallel()
+	for _, state := range []record.PullRequestState{record.PullRequestOpen, record.PullRequestClosed} {
+		t.Run(string(state), func(t *testing.T) {
+			pool := migratedPool(t)
+			engine := returnEngine()
+			root := stepRoot(t, pool, phase.Verifying)
+			seedTasks(t, pool, root.Key, root.Generation,
+				planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskStopped, place: stepPlace(1)},
+				planTask{id: "m", steps: []string{"reviewer:m"}, agents: []claim.Agent{"rev-m"}, needs: []string{"a"}, state: record.TaskWaiting})
+			seedTaskBranch(t, pool, root.Key, "a", "legion/LEGION-208.a")
+			seedPR(t, pool, record.PullRequest{State: state, Issue: root.Key, Repo: "sjawhar/legion", Number: 44,
+				Branch: "legion/LEGION-208.a", Base: "main", HeadSHA: "head-a", Failing: []string{}})
+			apply := applyFacts(t, pool, engine)
+			result := apply("version-2", laterVersion(t, root.Key, root.Generation, 2,
+				keyed(t, "m", "", []string{"reviewer:m"})))
+			if state == record.PullRequestClosed {
+				mustTake(t, "version 2 after explicit closure", result)
+				return
+			}
+			if result.Refusal == nil || result.Refusal.Code != "PLAN_REFUSED" {
+				t.Fatalf("version 2 with #44 open = %+v, want a plan refusal", result)
+			}
+			if pr := recordedPullRequestOf(t, pool, root.Key, "a"); pr == nil || pr.Number != 44 || pr.State != record.PullRequestOpen {
+				t.Fatalf("task a's pull request after refusing version 2 = %+v, want #44 still open", pr)
+			}
+			if closes := pullRequestCloses(t, pool); len(closes) != 0 {
+				t.Fatalf("the refused version queued %+v, want no pull requests closed", closes)
+			}
+		})
+	}
+}
+
 // A version that replaces the stopped one task of a plan of one task keeps the issue's open pull
 // request on legion/<KEY> open, and its row, as the task's own. Task x, an implementer's, runs on
 // the issue's branch, the one its start gave it as the one task of a plan of one

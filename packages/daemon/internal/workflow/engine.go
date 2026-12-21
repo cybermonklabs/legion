@@ -453,6 +453,8 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.mergeQueueReadDone(ctx, tx, fact)
 	case intake.CloseChecksRead:
 		return e.closeChecksRead(ctx, tx, fact)
+	case intake.SiblingCloseSettled:
+		return intake.Result{}, e.siblingCloseSettled(ctx, tx, fact)
 	case intake.MergeRead:
 		return e.mergeRead(ctx, tx, fact)
 	case intake.MergeUnread:

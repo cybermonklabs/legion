@@ -355,6 +355,131 @@ func TestACloseReadCarriesTheStatesBack(t *testing.T) {
 	}
 }
 
+func TestCloseReadProvesOnlyTheSelectedOwnHeadOnTheRecordedDefaultBranch(t *testing.T) {
+	t.Parallel()
+	const ownHead = "1111111111111111111111111111111111111111"
+	const otherHead = "2222222222222222222222222222222222222222"
+	const defaultTip = "3333333333333333333333333333333333333333"
+	rig := newTaskBranchRig(t, plannedTask{id: "t"}, plannedTask{id: "m", needs: []string{"t"}})
+	issue := taskBranchIssue
+	issue.Phase, issue.Status, issue.DefaultBranch = phase.Verifying, "testing", "trunk"
+	putOutboxIssue(t, rig.pool, rig.records, issue)
+	branch := rig.branch(t, "t")
+	if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		for _, pr := range []record.PullRequest{
+			{Issue: issue.Key, Repo: "acme/widgets", Number: 43, State: record.PullRequestOpen, Branch: branch, Base: "main", HeadSHA: otherHead, Failing: []string{}},
+			{Issue: issue.Key, Repo: "acme/widgets", Number: 44, State: record.PullRequestOpen, Branch: branch, Base: "trunk", HeadSHA: ownHead, Failing: []string{}},
+		} {
+			if err := rig.records.PutPullRequest(ctx, tx, pr); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for i, tc := range []struct {
+		name, status string
+		headMissing  bool
+		wantProof    bool
+		otherIssue   bool
+	}{
+		{name: "positive", status: "ahead", wantProof: true},
+		{name: "negative", status: "diverged"},
+		{name: "unknown comparison", status: "unknown"},
+		{name: "unknown default", headMissing: true},
+		{name: "Dispatch answered for another issue", status: "ahead", otherIssue: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runner := rig.runner
+			resultsKey := issue.Key
+			if tc.otherIssue {
+				resultsKey = "LEGION-999"
+			}
+			board := &closeReadBoard{results: dispatch.IssueResults{Issue: resultsKey}}
+			handler := &outboxFactHandler{}
+			runner.dispatch, runner.handlers = board, []intake.Handler{handler}
+			runner.repositories = renamedRepositories([]string{"current/widgets"},
+				ghrepo.MustRenames(ghrepo.MustRename("acme/widgets", "current/widgets")))
+			var mu sync.Mutex
+			var requests []string
+			ref := "/repos/current/widgets/git/ref/heads/trunk"
+			compare := "/repos/current/widgets/compare/" + ownHead + "..." + defaultTip + "?per_page=1"
+			runner.githubAPI = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
+				mu.Lock()
+				requests = append(requests, req.Method+" "+req.URL.RequestURI())
+				mu.Unlock()
+				switch req.URL.RequestURI() {
+				case ref:
+					if tc.headMissing {
+						http.Error(w, "missing ref", http.StatusNotFound)
+						return
+					}
+					_, _ = w.Write([]byte(`{"object":{"sha":"` + defaultTip + `"}}`))
+				case compare:
+					_, _ = w.Write([]byte(`{"status":"` + tc.status + `"}`))
+				default:
+					githubtest.Unexpected(t, w, req)
+				}
+			}})
+			row := mustOutboxRow(t, issue.Key, record.CloseRead{Generation: issue.Generation}, time.Now())
+			row.ID = int64(i + 1)
+			if err := runner.execute(t.Context(), row); err != nil {
+				t.Fatalf("reading task ancestry must not fail the Dispatch check read: %v", err)
+			}
+			wantRequests := []string{"GET " + ref}
+			if !tc.headMissing {
+				wantRequests = append(wantRequests, "GET "+compare)
+			}
+			if tc.otherIssue {
+				wantRequests = nil
+			}
+			mu.Lock()
+			gotRequests := slices.Clone(requests)
+			mu.Unlock()
+			if !slices.Equal(gotRequests, wantRequests) {
+				t.Fatalf("GitHub requests = %q, want %q", gotRequests, wantRequests)
+			}
+			facts := handler.facts()
+			if len(facts) != 1 {
+				t.Fatalf("read carried %d facts, want one", len(facts))
+			}
+			answer := facts[0].(intake.CloseChecksRead).Answer
+			if answer == nil || answer.Results.Issue != resultsKey {
+				t.Fatalf("read carried %+v, want the Dispatch answer for %s without rewriting its identity", answer, resultsKey)
+			}
+			var wire struct {
+				Proof []struct {
+					Task, Repo    string
+					Number        int
+					Head          string
+					DefaultBranch string `json:"default_branch"`
+				} `json:"task_heads_on_default"`
+			}
+			encoded, err := json.Marshal(answer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(encoded, &wire); err != nil {
+				t.Fatal(err)
+			}
+			if !tc.wantProof {
+				if len(wire.Proof) != 0 {
+					t.Fatalf("unknown or negative ancestry carried positive evidence: %s", encoded)
+				}
+				return
+			}
+			if len(wire.Proof) != 1 {
+				t.Fatalf("proofs = %s, want one", encoded)
+			}
+			proof := wire.Proof[0]
+			if proof.Task != "t" || proof.Repo != "current/widgets" || proof.Number != 44 || proof.Head != ownHead || proof.DefaultBranch != "trunk" {
+				t.Fatalf("proof = %+v, want task t's selected #44 at %s in current/widgets on trunk", proof, ownHead)
+			}
+		})
+	}
+}
+
 // A before_merge check that names branches does not ask for the read at the newest merge's final
 // head: Dispatch compares it only with the heads of pull requests on those branches, and a read at
 // one commit ignores them. A check that names no branch and has no subject at that head still

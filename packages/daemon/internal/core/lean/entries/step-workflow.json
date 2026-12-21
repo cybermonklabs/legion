@@ -3,10 +3,12 @@
   "protocol": "the workflow core's application of a phase worker's report: the next task owed, the current entry's task for a stale entry, or nothing for an applied retry (internal/core/workflow)",
   "owner": "INFRA-6532",
   "limit": "5m",
-  "code": ["packages/daemon/internal/core/workflow/", "packages/daemon/internal/core/core.go"],
+  "code": ["packages/daemon/internal/core/workflow/", "packages/daemon/internal/core/core.go", "packages/daemon/internal/record/close_wait.go"],
   "lean": {
     "modules": [
       "Cores.Workflow",
+      "Cores.Close.TaskHeads",
+      "Cores.Close.Faults.IgnoredTaskHeads",
       "Cores.Acceptance.Settle.Common",
       "Cores.Acceptance.Settle.DoneMidLoop",
       "Cores.Acceptance.Settle.DoneUnattested",
@@ -151,6 +153,11 @@
     }
   },
   "theorems": [
+    {
+      "name": "Close.TaskHeads.no_close_over_unproved",
+      "module": "Cores.Close.TaskHeads",
+      "test": "TestLean_CloseTaskHeads_no_close_over_unproved"
+    },
     {
       "name": "Workflow.step_good",
       "module": "Cores.Workflow.C5",
@@ -8313,6 +8320,16 @@
     }
   ],
   "faults": [
+    {
+      "id": "ignore-open-own-task-heads",
+      "kind": "lean",
+      "module": "Cores.Close.Faults.IgnoredTaskHeads",
+      "refutes": "Close.TaskHeads.no_close_over_unproved",
+      "witness": "Close.Faults.IgnoredTaskHeads.refutes",
+      "test": "TestLean_IgnoredTaskHeads_refutes",
+      "valid": "Close.Faults.IgnoredTaskHeads.control",
+      "valid_test": "TestLean_IgnoredTaskHeads_control"
+    },
     {
       "id": "go-unrelated-task-moot",
       "kind": "go",

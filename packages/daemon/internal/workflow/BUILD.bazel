@@ -215,6 +215,7 @@ go_test(
         "close_root_held_test.go",
         "close_root_test.go",
         "close_test.go",
+        "close_unmerged_task_test.go",
         "close_wait_failed_read_test.go",
         "close_wait_test.go",
         "closed_check_failed_test.go",

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
@@ -185,7 +186,77 @@ func (r *outbox) readCloseChecks(ctx context.Context, issue record.Issue) (recor
 		return record.CheckReadAnswer{}, err
 	}
 	answer.MergeAncestry = ancestry
+	if issue.Phase == phase.Verifying && results.Issue == issue.Key {
+		answer.TaskHeadsOnDefault, err = r.readTaskHeadsOnDefault(ctx, issue)
+		if err != nil {
+			return record.CheckReadAnswer{}, err
+		}
+	}
 	return answer, nil
+}
+
+// readTaskHeadsOnDefault keeps only positive comparisons, without making the Dispatch checks
+// unread when GitHub cannot answer. The fact rechecks the tuple against the current plan.
+func (r *outbox) readTaskHeadsOnDefault(ctx context.Context, issue record.Issue) ([]record.CloseTaskHead, error) {
+	if issue.DefaultBranch == "" || issue.Generation == 0 || r.tokens == nil {
+		return nil, nil
+	}
+	var candidates []record.PullRequest
+	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		now, err := r.records.Issue(ctx, tx, issue.Key)
+		if err != nil || now == nil || now.Generation != issue.Generation || now.Phase != phase.Verifying ||
+			now.Repo != issue.Repo || now.DefaultBranch != issue.DefaultBranch {
+			return err
+		}
+		candidates, err = record.OpenOwnTaskPullRequests(ctx, r.records, tx, issue.Key)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, branchRowTimeout)
+	defer cancel()
+	var renames ghrepo.Renames
+	if r.repositories != nil {
+		renames = r.repositories.renames
+	}
+	var proved []record.CloseTaskHead
+	var lastRepo ghrepo.Repository
+	var github githubrest.Client
+	var tip string
+	for _, pr := range candidates {
+		head := record.CloseHeadOf(issue, pr, renames)
+		if !head.Complete() {
+			continue
+		}
+		recorded, err := ghrepo.Parse("the task's pull request repository", pr.Repo)
+		if err != nil {
+			continue
+		}
+		repo := r.repositories.serving(recorded)
+		if repo != lastRepo {
+			lastRepo, tip = repo, ""
+			github, err = implementClient(ctx, r.tokens, r.githubAPI, repo)
+			if err == nil {
+				tip, err = ghbranch.Head(ctx, github, repo, head.DefaultBranch)
+			}
+			if err != nil {
+				r.log.Warn("outbox could not read the default branch for task ancestry", "issue", issue.Key, "repo", repo, "error", err)
+			}
+		}
+		if tip == "" {
+			continue
+		}
+		holds, err := ghbranch.Holds(ctx, github, repo, tip, head.Head)
+		if err != nil {
+			r.log.Warn("outbox could not prove a task head on its default branch", "issue", issue.Key, "pullRequest", head.Number, "error", err)
+		} else if holds {
+			proved = append(proved, head)
+		}
+	}
+	return proved, nil
 }
 
 // readMergeAncestry compares only each check's first selected after_merge basis.
