@@ -10172,9 +10172,10 @@ for at in "${steps[@]}"; do
 done
 [ "$(grep -c '^background-start-pw ' "$fake/runner-starts")" = 1 ] || fail "the window's start was counted again after the phase counted it: $(grep '^background-start-pw ' "$fake/runner-starts")"
 
-# Each count at M on the copy's DSN by file and its NATS: step 0 at its pending target, step 1
-# through the copy's Dispatch with its token by file, the start's raise from steps 0 and 2.
-for want in "-phase before -multiple 10 -embed-pending 1500 -out /work/steps/pw/background-before.json -pg-file /work/secrets/background-before-pw." \
+# Each count at M on the copy's DSN by file and its NATS: step 0's setup wait through the copy's
+# Dispatch with its token by file and the api pods named, then its pending target; step 1 through
+# the copy's Dispatch with its token by file, the start's raise from steps 0 and 2.
+for want in "-phase before -multiple 10 -url http://dispatch.$ns.svc:8766 -token-file /work/secrets/background-before-pw." \
   "-phase drain -multiple 10 -url http://dispatch.$ns.svc:8766 -token-file /work/secrets/background-drain-pw." \
   "-phase held -multiple 10 -out /work/steps/pw/background-held.json -pg-file /work/secrets/background-held-pw." \
   "-phase start -multiple 10 -before /work/steps/pw/background-before.json -held /work/steps/pw/background-held.json -out /work/steps/pw/background-start.json -pg-file /work/secrets/background-start-pw."; do
@@ -10182,6 +10183,8 @@ for want in "-phase before -multiple 10 -embed-pending 1500 -out /work/steps/pw/
   [[ $got == *"/pg-url -nats nats://nats.$ns.svc:4222" ]] || fail "the phase's count does not read the copy's NATS: $got"
 done
 grep -qF -- '-out /work/steps/pw/background-drain.json' <<<"$(grep '^background-drain-pw ' "$fake/runner-starts")" || fail "step 1 writes no background-drain.json"
+grep -qE -- ' -api-pods [1-9][0-9]* -embed-pending 1500 -out /work/steps/pw/background-before.json ' <<<"$(grep '^background-before-pw ' "$fake/runner-starts")" ||
+  fail "step 0 names no api pod count or no pending target: $(grep '^background-before-pw ' "$fake/runner-starts")"
 
 # Step 3: the mix's writes for T at the run's hour, M copies of each, with the merges driver, and
 # each delivery M times, signed with the listener's secret by file.

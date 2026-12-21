@@ -381,13 +381,16 @@
 #       --background-multiple M (1 to 100; it needs --phase-duration T, --embed-pending N and a copy
 #       of --layout split)
 #       runs the pre-window phase before the window, each step stopping the run on a failure, naming
-#       it: step 0 waits for the embedding queue to come down to N pending rows (above 1000) and
-#       reads each loop's count B (loadgen background -phase before); step 1 drains each loop the
-#       phase feeds by the server's own path, each within its bound, 15 minutes in all (-phase
-#       drain); step 2 scales dispatch-worker to 0 and reads R (-phase held); step 3 replays the
-#       mix's writes for T at --mix-hour, each sent M times at its offset to a different replica
-#       (loadgen run -phase-copies M, with the merges driver under --merges-per-day), and, with
-#       --webhook-rates, each delivery M times (loadgen webhooks -phase-copies M), into
+#       it: step 0 drains the copy's compaction debt once, one read of each owed document through
+#       Dispatch, within twice the time its first minute's rate gives the debt, then waits for the
+#       embedding queue to come down to N pending rows (above 1000), and reads each loop's count B
+#       (loadgen background -phase before); step 1 drains each loop the phase feeds by the server's
+#       own path, each within its bound, 15 minutes in all, the coverage counts' rows at or below
+#       the largest id at its start (-phase drain); step 2 scales dispatch-worker to 0 and reads R
+#       (-phase held); step 3 replays the mix's writes for T at --mix-hour, each sent M times at its
+#       offset to a different replica (loadgen run -phase-copies M, with the merges driver under
+#       --merges-per-day), and, with --webhook-rates, each delivery M times (loadgen webhooks
+#       -phase-copies M), into
 #       <step>/phase/; step 4 scales every other Dispatch Deployment to 0 at once, recording each
 #       pod's first poll (each second) that finds it gone, then back to its replicas; step 5 raises
 #       each re-mark loop by M × max(B, R) − R and step 6 counts the start (-phase start -before
@@ -1181,6 +1184,9 @@ READY_SECONDS=900
 # replay-mix's background work (loadgen background): the bound on each count, the start's and the
 # end's, and each of the pre-window phase's.
 BACKGROUND_SECONDS=3600
+# Step 0's count holds the setup wait on the copy's compaction debt, whose own bound is read from
+# the debt and its first minute's rate, so the runner job's wait is longer than the others'.
+BACKGROUND_BEFORE_SECONDS=14400
 # The pre-window phase's files in a step, as loadgen judge-input reads them (background_report.go):
 # the counts of steps 0 and 2, the base, phase.json and the webhook sender's record.
 BACKGROUND_BEFORE_FILE=background-before.json
@@ -8611,23 +8617,28 @@ replay_background() {
 
 # replay_phase_count NAME PHASE: one count of the pre-window phase of replay-mix NAME, loadgen
 # background -phase PHASE -multiple M in the runner on the copy's DSN (runner_start -C, which also
-# gives the copy's Dispatch token) and its NATS, into <step>/background-PHASE.json: before (step 0,
-# once the embedding queue has come down to --embed-pending), drain (step 1, through the copy's
-# Dispatch), held (step 2) or start (steps 5 and 6, the raise from the before and held files). Any
-# exit but 0 stops the run, naming the phase and its log's last lines, which name each loop at
-# fault.
+# gives the copy's Dispatch token) and its NATS, into <step>/background-PHASE.json: before (step 0:
+# the setup wait that drains the copy's compaction debt through the copy's Dispatch, its api pods
+# recorded, then once the embedding queue has come down to --embed-pending), drain (step 1, through
+# the copy's Dispatch), held (step 2) or start (steps 5 and 6, the raise from the before and held
+# files). Any exit but 0 stops the run, naming the phase and its log's last lines, which name each
+# loop at fault.
 replay_phase_count() {
-  local name=$1 phase=$2 job=background-$2-$1 step=/work/steps/$1 rc args=()
+  local name=$1 phase=$2 job=background-$2-$1 step=/work/steps/$1 rc args=() wait=$BACKGROUND_SECONDS pods=0 d n
   endpoints "$job"
   case $phase in
-    before) args=(-embed-pending "${OPT[embed-pending]}") ;;
+    before)
+      while read -r d n; do [ "$d" = "$DISPATCH_WORKER" ] || pods=$((pods + n)); done < <(dispatch_replicas)
+      args=(-url "http://dispatch.$NS.svc:8766" -token-file "$JOB_SECRETS/dispatch-token" -api-pods "$pods" -embed-pending "${OPT[embed-pending]}")
+      wait=$BACKGROUND_BEFORE_SECONDS
+      ;;
     drain) args=(-url "http://dispatch.$NS.svc:8766" -token-file "$JOB_SECRETS/dispatch-token") ;;
     start) args=(-before "$step/$BACKGROUND_BEFORE_FILE" -held "$step/$BACKGROUND_HELD_FILE") ;;
   esac
   note "replay-mix $name: the pre-window phase's count at $phase (loadgen background -phase $phase -multiple ${OPT[background-multiple]})"
   runner_start -C "$JOB_SECRETS" "$job" /work/loadgen background -phase "$phase" -multiple "${OPT[background-multiple]}" ${args[@]+"${args[@]}"} \
     -out "$step/background-$phase.json" -pg-file "$JOB_SECRETS/pg-url" -nats "nats://nats.$NS.svc:4222"
-  rc=$(runner_wait "$job" "$BACKGROUND_SECONDS" "$RUN_DIR/steps/$name")
+  rc=$(runner_wait "$job" "$wait" "$RUN_DIR/steps/$name")
   [ "$rc" = 0 ] ||
     die "replay-mix $name: the pre-window phase stopped at its count at $phase: loadgen background -phase $phase ended with $rc: $(tail -n 5 "$RUN_DIR/steps/$name/$job.log" 2>/dev/null | tr '\n' ' ')(see $RUN_DIR/steps/$name/$job.log)"
 }

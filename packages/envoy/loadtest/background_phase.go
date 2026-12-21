@@ -1,10 +1,11 @@
 package main
 
-// The pre-window phase's own steps in loadgen background: step 0's wait for the embedding queue
-// to come down to its stated pending target before B is read (-phase before -embed-pending), and
-// step 1's drain of each loop the phase feeds (-phase drain): every loop of backgroundLoops whose
-// class is phase, each by the server's own path and within its bound, read back until it owes
-// nothing. A loop still owing work at its bound stops the phase, naming it.
+// The pre-window phase's own steps in loadgen background: step 0's setup waits, the drain of the
+// copy's compaction debt (-phase before -url) and the embedding queue's coming down to its stated
+// pending target (-embed-pending), before B is read, and step 1's drain of each loop the phase
+// feeds (-phase drain): every loop of backgroundLoops whose class is phase, each by the server's
+// own path and within its bound, read back until it owes nothing. A loop still owing work at its
+// bound stops the phase, naming it.
 
 import (
 	"context"
@@ -46,11 +47,15 @@ const phaseDocumentRead = "/api/v1/artifacts/{id}/text"
 
 // phaseDrain is how step 1 drains one loop the phase feeds: what drains it, the most it waits
 // for that, from the period of the server's loop that drains it, and whether step 1 first reads
-// each document the loop owes.
+// each document the loop owes. A drain with a mark drains only the rows at or below the mark it
+// reads at step 1's start (marked counts them, $1 the mark; since counts the rows past it), for a
+// loop that work outside the phase keeps writing to.
 type phaseDrain struct {
 	how           string
 	bound         time.Duration
 	readDocuments bool
+	mark          string
+	marked, since string
 }
 
 // phaseDrains are the drains of each phase loop of backgroundLoops, by its name. Each bound is the
@@ -78,7 +83,11 @@ var phaseDrains = map[string]phaseDrain{
 	"merge window": {bound: 10 * time.Minute,
 		how: "the evaluator journals and decides each row at least every 5 minutes (mergewindow.PassInterval)"},
 	"search coverage counts": {bound: 2 * time.Minute,
-		how: "a fold takes every delta row every 10 s (embedqueue's coverage fold)"},
+		how: "a fold takes every delta row every 10 s (embedqueue's coverage fold); step 1 drains the rows at or below the largest id at its start, " +
+			"since the embedder's standing backlog keeps writing rows, which step 2's stop of the worker ends",
+		mark:   `select coalesce(max(id), 0) from search_coverage_deltas`,
+		marked: `select count(*) from search_coverage_deltas where id <= $1`,
+		since:  `select count(*) from search_coverage_deltas where id > $1`},
 	"maintenance sweep": {bound: 5 * time.Minute,
 		how: "the sweep runs every minute (api.MaintenanceSweepInterval) and a spent DPoP proof's record is owed about two minutes after it"},
 	"delivery intakes": {bound: 5 * time.Minute,
@@ -100,8 +109,8 @@ type backgroundEmbedding struct {
 }
 
 // backgroundDrained is one loop's drain in step 1: how, its bound, the seconds it waited, what it
-// owed when the step began and when it ended, and for the compaction sweep the documents read and
-// the reads refused.
+// owed when the step began and when it ended, for the compaction sweep the documents read and the
+// reads refused, and for a drain with a mark the mark and the rows written past it during step 1.
 type backgroundDrained struct {
 	Loop          string  `json:"loop"`
 	How           string  `json:"how"`
@@ -111,6 +120,24 @@ type backgroundDrained struct {
 	Left          int64   `json:"left"`
 	Read          int     `json:"read,omitempty"`
 	ReadFailed    int     `json:"read_failed,omitempty"`
+	Mark          *int64  `json:"mark,omitempty"`
+	WrittenDuring *int64  `json:"written_during,omitempty"`
+}
+
+// backgroundDebt is step 0's setup wait on the copy's compaction debt: the documents owed at its
+// start and read through Dispatch, those left after its first minute and the rate that minute
+// shows, the bound that rate gives the debt, the api pods that took the reads, and the seconds it
+// waited for the debt to reach 0.
+type backgroundDebt struct {
+	OwedAtStart   int64   `json:"owed_at_start"`
+	Read          int     `json:"read"`
+	ReadFailed    int     `json:"read_failed,omitempty"`
+	AfterMinute   int64   `json:"after_minute"`
+	RatePerSecond float64 `json:"rate_per_second"`
+	BoundSeconds  float64 `json:"bound_seconds"`
+	WaitedSeconds float64 `json:"waited_seconds"`
+	Left          int64   `json:"left"`
+	APIPods       int     `json:"api_pods"`
 }
 
 // embeddingQueueLoop is the re-mark loop whose pending and embedded rows each file records beside
@@ -189,9 +216,9 @@ func httpDocumentReader(client *http.Client, dispatch, token string) documentRea
 
 // drainPhaseLoops is step 1: for each phase loop of backgroundLoops, its drain of drains
 // (phaseDrains), the compaction sweep's documents read first, then every loop's count read back
-// each poll until it is 0 or its bound has passed. It answers each loop's drain and an error naming
-// every loop that still owed work at its bound, or that has no drain, or whose count does not
-// measure.
+// each poll until it is 0 or its bound has passed; a drain with a mark counts only its rows at or
+// below the mark it read at the start. It answers each loop's drain and an error naming every loop
+// that still owed work at its bound, or that has no drain, or whose count does not measure.
 func drainPhaseLoops(ctx context.Context, conn *pgx.Conn, js nats.JetStreamContext, drains map[string]phaseDrain, poll time.Duration, read documentReader, sleep func(context.Context, time.Duration) bool) ([]backgroundDrained, error) {
 	type waiting struct {
 		def    backgroundLoopDef
@@ -214,21 +241,31 @@ func drainPhaseLoops(ctx context.Context, conn *pgx.Conn, js nats.JetStreamConte
 	if len(refused) > 0 {
 		return nil, fmt.Errorf("step 1 cannot drain: %s", strings.Join(refused, "; "))
 	}
-	owed := func(def backgroundLoopDef) (int64, error) {
-		if def.count != "" {
-			var n int64
-			err := conn.QueryRow(ctx, def.count).Scan(&n)
+	owed := func(w waiting) (int64, error) {
+		var n int64
+		switch {
+		case w.result.Mark != nil:
+			err := conn.QueryRow(ctx, w.drain.marked, *w.result.Mark).Scan(&n)
 			return n, err
-		}
-		if js == nil {
+		case w.def.count != "":
+			err := conn.QueryRow(ctx, w.def.count).Scan(&n)
+			return n, err
+		case js == nil:
 			return 0, fmt.Errorf("its owed work is on the copy's NATS, and no -nats was given")
 		}
-		n, _, err := countNATSLoop(ctx, js, def)
+		n, _, err := countNATSLoop(ctx, js, w.def)
 		return n, err
 	}
 	start := time.Now()
 	for _, w := range loops {
-		n, err := owed(w.def)
+		if w.drain.mark != "" {
+			var mark int64
+			if err := conn.QueryRow(ctx, w.drain.mark).Scan(&mark); err != nil {
+				return nil, fmt.Errorf("%s: read its mark at step 1's start: %w", w.def.name, err)
+			}
+			w.result.Mark = &mark
+		}
+		n, err := owed(w)
 		if err != nil {
 			return nil, fmt.Errorf("%s: count its owed %s: %w", w.def.name, w.def.unit, err)
 		}
@@ -248,7 +285,7 @@ func drainPhaseLoops(ctx context.Context, conn *pgx.Conn, js nats.JetStreamConte
 			if w.result.Left == 0 || time.Since(start) > w.drain.bound {
 				continue
 			}
-			n, err := owed(w.def)
+			n, err := owed(w)
 			if err != nil {
 				return nil, fmt.Errorf("%s: count its owed %s: %w", w.def.name, w.def.unit, err)
 			}
@@ -267,6 +304,13 @@ func drainPhaseLoops(ctx context.Context, conn *pgx.Conn, js nats.JetStreamConte
 	out := make([]backgroundDrained, 0, len(loops))
 	var left []string
 	for _, w := range loops {
+		if w.result.Mark != nil {
+			var since int64
+			if err := conn.QueryRow(ctx, w.drain.since, *w.result.Mark).Scan(&since); err != nil {
+				return nil, fmt.Errorf("%s: count the rows written past its mark during step 1: %w", w.def.name, err)
+			}
+			w.result.WrittenDuring = &since
+		}
 		out = append(out, *w.result)
 		if w.result.Left > 0 {
 			left = append(left, fmt.Sprintf("%s (%d %s left after %s; %s)", w.def.name, w.result.Left, w.def.unit, w.drain.bound, w.drain.how))
@@ -289,6 +333,73 @@ func owedDocuments(ctx context.Context, conn *pgx.Conn, def backgroundLoopDef) (
 		return nil, fmt.Errorf("%s: list its owed documents: %w", def.name, err)
 	}
 	return ids, nil
+}
+
+// compactionDebtMinute is the first part of step 0's setup wait on the compaction debt, whose
+// drained documents give the rate the wait's bound is read at.
+const compactionDebtMinute = time.Minute
+
+// compactionDebtMargin is how many times the time the first minute's rate gives the whole debt the
+// wait allows: the reads are made at the start, so a rate that eases off as the queue empties
+// still meets its bound.
+const compactionDebtMargin = 2
+
+// drainCompactionDebt is step 0's setup wait on the copy's compaction debt: one read of each owed
+// document through Dispatch, as step 1 drains it, then the owed count read back each poll until it
+// is 0. The documents the first minute drains give the rate; the bound is compactionDebtMargin
+// times the time that rate gives the debt owed at the start. A first minute that drains none, or a
+// debt not at 0 by its bound, is an error naming the numbers. apiPods, the api pods that take the
+// reads, is recorded beside them.
+func drainCompactionDebt(ctx context.Context, conn *pgx.Conn, read documentReader, apiPods int, poll time.Duration, now func() time.Time, sleep func(context.Context, time.Duration) bool) (*backgroundDebt, error) {
+	def := backgroundLoops[slices.IndexFunc(backgroundLoops, func(d backgroundLoopDef) bool { return d.name == "compaction sweep" })]
+	count := func() (int64, error) {
+		var n int64
+		if err := conn.QueryRow(ctx, def.count).Scan(&n); err != nil {
+			return 0, fmt.Errorf("compaction debt: count its owed documents: %w", err)
+		}
+		return n, nil
+	}
+	debt := &backgroundDebt{APIPods: apiPods}
+	owed, err := count()
+	if err != nil {
+		return nil, err
+	}
+	debt.OwedAtStart, debt.AfterMinute, debt.Left = owed, owed, owed
+	if owed == 0 {
+		return debt, nil
+	}
+	ids, err := owedDocuments(ctx, conn, def)
+	if err != nil {
+		return nil, err
+	}
+	start := now()
+	debt.Read, debt.ReadFailed = readDocuments(ctx, ids, read)
+	for {
+		if debt.Left, err = count(); err != nil {
+			return nil, err
+		}
+		waited := now().Sub(start)
+		debt.WaitedSeconds = waited.Seconds()
+		if debt.BoundSeconds == 0 && (waited >= compactionDebtMinute || debt.Left == 0) {
+			debt.AfterMinute = debt.Left
+			drained := owed - debt.Left
+			if drained <= 0 {
+				return debt, fmt.Errorf("compaction debt: its first minute drained none of the %d documents owed at its start, so no rate gives it a bound", owed)
+			}
+			debt.RatePerSecond = float64(drained) / waited.Seconds()
+			debt.BoundSeconds = compactionDebtMargin * float64(owed) / debt.RatePerSecond
+		}
+		if debt.Left == 0 {
+			return debt, nil
+		}
+		if debt.BoundSeconds > 0 && debt.WaitedSeconds > debt.BoundSeconds {
+			return debt, fmt.Errorf("compaction debt: %d of the %d documents owed at its start left after %.0f s, past its bound of %.0f s (%d times the time the first minute's %.2f documents a second gives the debt)",
+				debt.Left, owed, debt.WaitedSeconds, debt.BoundSeconds, compactionDebtMargin, debt.RatePerSecond)
+		}
+		if !sleep(ctx, poll) {
+			return debt, ctx.Err()
+		}
+	}
 }
 
 // readDocuments reads each document of ids once, phaseDrainReaders at a time, and answers the

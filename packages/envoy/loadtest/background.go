@@ -60,8 +60,8 @@ const backgroundNATSWait = 30 * time.Second
 // backgroundFile is one phase's file: the phase it was counted at, the multiple the run asked for,
 // when it was counted, each counted loop's owed work then, each loop out of R20 that is not
 // counted, with its reason, and the embedding queue's pending and embedded rows then; at the
-// start, also those rows before the raise (the pre-window phase's step 5), and in step 1's file
-// each phase loop's drain.
+// start, also those rows before the raise (the pre-window phase's step 5), in step 0's file the
+// setup wait on the copy's compaction debt, and in step 1's file each phase loop's drain.
 type backgroundFile struct {
 	Phase            string               `json:"phase"`
 	Multiple         float64              `json:"multiple"`
@@ -70,6 +70,7 @@ type backgroundFile struct {
 	Out              []backgroundOut      `json:"out,omitempty"`
 	Embedding        *backgroundEmbedding `json:"embedding,omitempty"`
 	EmbeddingAtRaise *backgroundEmbedding `json:"embedding_at_raise,omitempty"`
+	CompactionDebt   *backgroundDebt      `json:"compaction_debt,omitempty"`
 	Drained          []backgroundDrained  `json:"drained,omitempty"`
 }
 
@@ -388,20 +389,25 @@ func runBackground(args []string) error {
 	embedPending := fs.Int64("embed-pending", 0, "with -phase before: first wait until the embedding queue holds at most this many pending rows, above -embed-floor, the stated backlog B is read at")
 	embedFloor := fs.Int64("embed-floor", 1000, "with -embed-pending: the fewest pending rows the queue may hold when B is read; fewer stops the count, naming the embedding queue")
 	embedWait := fs.Duration("embed-wait", 30*time.Minute, "with -embed-pending: the most it waits for the queue to come down to its target")
-	dispatchURL := fs.String("url", "", "with -phase drain: the copy's Dispatch, through which each document the compaction sweep owes is read")
+	dispatchURL := fs.String("url", "", "with -phase drain, and with -phase before for its setup wait on the compaction debt: the copy's Dispatch, through which each document the compaction sweep owes is read")
 	var token, tokenFile string
-	fs.StringVar(&tokenFile, "token-file", "", "with -phase drain: file holding the copy's Dispatch agent token, with which each owed document is read")
+	fs.StringVar(&tokenFile, "token-file", "", "with -url: file holding the copy's Dispatch agent token, with which each owed document is read")
+	apiPods := fs.Int("api-pods", 0, "with -phase before -url: how many api pods take the reads, which the file records beside the debt's rate")
 	out := fs.String("out", "", "where the file is written, <step>/background-<phase>.json (required)")
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen background -phase before|drain|held|start|end [-multiple <m>] [-embed-pending <n>] [-url <dispatch> -token-file <path>] [-before <file> -held <file>] (-pg <postgres url> | -pg-file <path>) [-nats <url>] -out <file>")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen background -phase before|drain|held|start|end [-multiple <m>] [-embed-pending <n>] [-url <dispatch> -token-file <path> [-api-pods <n>]] [-before <file> -held <file>] (-pg <postgres url> | -pg-file <path>) [-nats <url>] -out <file>")
 		_, _ = fmt.Fprintln(fs.Output(), "Counts the owed work of each background loop R20 covers, from the copy's database and NATS, and writes")
 		_, _ = fmt.Fprintln(fs.Output(), `{"phase","multiple","at","loops":[{"loop","owed","unit","how","unmeasured"}],"out":[{"loop","reason"}],"embedding":{"pending","embedded"},"embedding_at_raise"}. With -phase start,`)
 		_, _ = fmt.Fprintln(fs.Output(), "-before and -held it first raises each re-mark loop by M × max(B, R) − R, by marking done work owed")
 		_, _ = fmt.Fprintln(fs.Output(), "again, and stops naming a loop whose done work is too little. It raises no other loop: how says what")
-		_, _ = fmt.Fprintln(fs.Output(), "raises it, or why it is out of R20. -phase before -embed-pending first waits for the embedding queue to come")
-		_, _ = fmt.Fprintln(fs.Output(), "down to its target. -phase drain drains each loop the pre-window phase feeds, each by the server's own path")
-		_, _ = fmt.Fprintln(fs.Output(), `within its bound, and writes {"phase","multiple","at","drained":[{"loop","how","bound_seconds","waited_seconds","owed_at_start","left","read","read_failed"}]};`)
-		_, _ = fmt.Fprintln(fs.Output(), "it exits non-zero naming each loop that still owed work at its bound.")
+		_, _ = fmt.Fprintln(fs.Output(), "raises it, or why it is out of R20. -phase before -url first drains the copy's compaction debt, reading each")
+		_, _ = fmt.Fprintln(fs.Output(), `owed document through Dispatch, within twice the time its first minute's rate gives the debt, and records it`)
+		_, _ = fmt.Fprintln(fs.Output(), `as "compaction_debt":{"owed_at_start","read","read_failed","after_minute","rate_per_second","bound_seconds","waited_seconds","left","api_pods"};`)
+		_, _ = fmt.Fprintln(fs.Output(), "-phase before -embed-pending then waits for the embedding queue to come down to its target. -phase drain")
+		_, _ = fmt.Fprintln(fs.Output(), "drains each loop the pre-window phase feeds, each by the server's own path within its bound, and writes")
+		_, _ = fmt.Fprintln(fs.Output(), `{"phase","multiple","at","drained":[{"loop","how","bound_seconds","waited_seconds","owed_at_start","left","read","read_failed","mark","written_during"}]};`)
+		_, _ = fmt.Fprintln(fs.Output(), "a loop that work outside the phase keeps writing to drains the rows at or below the mark it read at the start.")
+		_, _ = fmt.Fprintln(fs.Output(), "It exits non-zero naming each loop that still owed work at its bound.")
 		_, _ = fmt.Fprintln(fs.Output(), "Loops: "+backgroundLoopNames()+". Drained by -phase drain: "+strings.Join(phaseLoops(), ", ")+".")
 		fs.PrintDefaults()
 	}
@@ -431,10 +437,16 @@ func runBackground(args []string) error {
 		return fmt.Errorf("-embed-pending belongs to -phase %s, the pre-window phase's step 0", backgroundPhaseBefore)
 	case *embedPending < 0 || (*embedPending > 0 && *embedPending <= *embedFloor):
 		return fmt.Errorf("-embed-pending %d is not above -embed-floor %d: step 0 reads B with the queue between its floor and its target, and a draining queue passes a target at its floor between two reads", *embedPending, *embedFloor)
-	case (*dispatchURL != "" || token != "") && *phase != backgroundPhaseDrain:
-		return fmt.Errorf("-url and -token-file belong to -phase %s, which reads each owed document through Dispatch", backgroundPhaseDrain)
-	case *phase == backgroundPhaseDrain && (*dispatchURL == "" || token == ""):
+	case (*dispatchURL != "" || token != "") && *phase != backgroundPhaseDrain && *phase != backgroundPhaseBefore:
+		return fmt.Errorf("-url and -token-file belong to -phase %s and -phase %s, which read each owed document through Dispatch", backgroundPhaseDrain, backgroundPhaseBefore)
+	case (*dispatchURL == "") != (token == ""):
+		return errors.New("-url and -token-file come together: each owed document is read through the copy's Dispatch with its agent token")
+	case *phase == backgroundPhaseDrain && *dispatchURL == "":
 		return errors.New("-phase drain needs -url and -token-file: the compaction sweep's documents are each read through the copy's Dispatch")
+	case *apiPods != 0 && (*phase != backgroundPhaseBefore || *dispatchURL == ""):
+		return fmt.Errorf("-api-pods belongs to -phase %s -url, whose setup wait records it beside the compaction debt's rate", backgroundPhaseBefore)
+	case *apiPods < 0:
+		return fmt.Errorf("-api-pods must be at least 0, not %d", *apiPods)
 	case *out == "":
 		return errors.New("-out is required: where the file is written")
 	}
@@ -479,6 +491,15 @@ func runBackground(args []string) error {
 			return drainErr
 		}
 	default:
+		var debt *backgroundDebt
+		if *dispatchURL != "" {
+			read := httpDocumentReader(&http.Client{Timeout: time.Minute}, *dispatchURL, token)
+			if debt, err = drainCompactionDebt(ctx, conn, read, *apiPods, phaseDrainPoll, time.Now, sleepFor); err != nil {
+				return err
+			}
+			newLogger("background").Printf("compaction debt: %d documents owed at the start, %d read (%d refused), %d left after the first minute (%.2f a second on %d api pods), 0 after %.0f s of its %.0f s bound",
+				debt.OwedAtStart, debt.Read, debt.ReadFailed, debt.AfterMinute, debt.RatePerSecond, debt.APIPods, debt.WaitedSeconds, debt.BoundSeconds)
+		}
 		if *embedPending > 0 {
 			if _, err := waitEmbeddingPending(ctx, conn, *embedPending, *embedFloor, *embedWait, sleepFor); err != nil {
 				return err
@@ -487,6 +508,7 @@ func runBackground(args []string) error {
 		if file, err = countBackground(ctx, conn, js, *phase, *multiple, before, held, time.Now); err != nil {
 			return err
 		}
+		file.CompactionDebt = debt
 	}
 	if dir := filepath.Dir(*out); dir != "" {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
