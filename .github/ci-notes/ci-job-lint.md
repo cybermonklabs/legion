@@ -161,7 +161,7 @@ The report compares that base with a worktree of the checked-out merge head, usi
 The worktree keeps the tools' installs and build outputs out of the checkout holding the report binary and scripts.
 All eight tools and the base/head original/twin comparisons are unchanged.
 The pool retains its 15-minute bound and the report its 14-minute deadline; its wait, provenance and upload stay together in `pr-title`.
-The repository variable `QUALITY_REPORT=off` disables the build and report, and `pr-title` then uploads no `quality-report` artifact, so quality-report-post.yaml posts no check; deleting the variable enables them.
+The repository variable `QUALITY_REPORT=off` disables the build and report, and `pr-title` then uploads no `quality-report` artifact, so quality-report-post.yaml starts no posting job; deleting the variable enables them.
 
 The job has a provisional 35-minute ceiling, also passed as `JOB_TIMEOUT_MINUTES`.
 The known bounds total 30 minutes: the old title/checkout allowance of 10, the base writer's 3, the report's 14-minute deadline and the 3 minutes the report leaves for the steps after it.
@@ -196,7 +196,7 @@ No type-check result or previous report is reused: both sides still run the stri
 
 The artifact `quality-report` holds report.json, the conclusion, check-summary.md and provenance.json for 30 days.
 Provenance identifies the run, attempt and pull-request head, distinct from the merge head the report compares.
-After CI finishes, main's quality-report-post.yaml checks that provenance and posts the nonrequired `quality-report` check on a same-repository pull request's head.
+After a CI run that was not skipped, while `QUALITY_REPORT` is not `off`, main's quality-report-post.yaml checks that provenance and can post the nonrequired `quality-report` check on a same-repository pull request's head.
 A fork gets the job summary but no published check.
 No CI job needs `checks: write` for this follow-up.
 The report gives `GH_TOKEN` only to its read of the job's record and removes it before starting tools, git or Docker.
