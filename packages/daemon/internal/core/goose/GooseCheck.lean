@@ -13,6 +13,12 @@ private structure Row where
   location : String
   proof : Option (Name × Name)
 
+private def codeRoot := `Legion.Code.github_com.sjawhar.legion.daemon.internal.core
+private def goNamespace := `Perennial.github_com.sjawhar.legion.daemon.internal.core
+
+private def packages : Array (String × Name × Name) := #[("workflow", codeRoot ++ `workflow, goNamespace ++ `workflow),
+  ("daemon", codeRoot ++ `daemon, goNamespace ++ `daemon), ("core", codeRoot, goNamespace)]
+
 private def dottedName (s : String) : Name :=
   (s.splitOn ".").foldl Name.str .anonymous
 
@@ -27,13 +33,21 @@ private def parseRows (text : String) : Except String (Array Row) := do
     if line.isEmpty then continue
     let [pkg, fn, location, state, thm, stmt] := line.splitOn "\t"
       | throw s!"line {idx}: expected six tab-separated fields"
-    unless ["core", "daemon", "workflow"].contains pkg && !fn.isEmpty && !location.isEmpty do
+    let some (_, _, ns) := packages.find? (fun (name, _, _) => name == pkg)
+      | throw s!"line {idx}: unknown package {pkg}"
+    unless !fn.isEmpty && !location.isEmpty do
       throw s!"line {idx}: invalid function row: {pkg}.{fn} ({location})"
     let proof ← match state with
-      | "proved" =>
+      | "proved" => do
         if [thm, stmt].any (fun field => field.isEmpty || field == "-") then
           throw s!"line {idx}: {pkg}.{fn} needs a theorem and a statement"
-        else pure (some (dottedName thm, dottedName stmt))
+        let resolved := ns ++ dottedName thm
+        -- The more specific package namespaces come first because core prefixes both children.
+        let some (owner, _, _) := packages.find? (fun (_, _, ns) => ns.isPrefixOf resolved)
+          | throw s!"line {idx}: proof theorem {resolved} has no package"
+        unless owner == pkg do
+          throw s!"line {idx}: proof theorem {resolved} belongs to {owner}, not {pkg}"
+        pure (some (resolved, dottedName stmt))
       | "not-yet" =>
         if thm == "-" && stmt == "-" then pure none
         else throw s!"line {idx}: not-yet function {pkg}.{fn} names a theorem or statement"
@@ -74,12 +88,6 @@ private def declModule (env : Environment) (decl : Name) : Name :=
   match env.getModuleIdxFor? decl with
   | some idx => env.header.moduleNames[idx.toNat]!
   | none => .anonymous
-
-private def codeRoot := `Legion.Code.github_com.sjawhar.legion.daemon.internal.core
-private def goNamespace := `Perennial.github_com.sjawhar.legion.daemon.internal.core
-
-private def packages : Array (String × Name × Name) := #[("workflow", codeRoot ++ `workflow, goNamespace ++ `workflow),
-  ("daemon", codeRoot ++ `daemon, goNamespace ++ `daemon), ("core", codeRoot, goNamespace)]
 
 private def relativeName (ns : Name) : Name → List String
   | .str p s => if p == ns then [s] else relativeName ns p ++ [s]

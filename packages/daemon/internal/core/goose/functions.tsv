@@ -1,8 +1,8 @@
 package	function	go_file_line	state	theorem	statement
 core	ValidOutcome	core.go:53	not-yet	-	-
 daemon	DefaultLimits	daemon/table.go:65	not-yet	-	-
-daemon	Limits.Work	daemon/table.go:76	proved	Perennial.github_com.sjawhar.legion.daemon.internal.core.daemon.wp_Limits_Work	Legion.Statements.Daemon.Work
-daemon	Limits.Budget	daemon/table.go:89	proved	Perennial.github_com.sjawhar.legion.daemon.internal.core.daemon.wp_Limits_Budget	Legion.Statements.Daemon.Budget
+daemon	Limits.Work	daemon/table.go:76	proved	wp_Limits_Work	Legion.Statements.Daemon.Work
+daemon	Limits.Budget	daemon/table.go:89	proved	wp_Limits_Budget	Legion.Statements.Daemon.Budget
 daemon	withdrawing	daemon/table.go:101	not-yet	-	-
 daemon	OpenEvent	daemon/table.go:175	not-yet	-	-
 daemon	CloseEvent	daemon/table.go:179	not-yet	-	-
@@ -10,12 +10,12 @@ daemon	MootEvent	daemon/table.go:183	not-yet	-	-
 daemon	PointEvent	daemon/table.go:187	not-yet	-	-
 daemon	OwnerCheckEvent	daemon/table.go:191	not-yet	-	-
 daemon	StepTable	daemon/table.go:235	not-yet	-	-
-daemon	*stepping.emit	daemon/table.go:267	proved	Perennial.github_com.sjawhar.legion.daemon.internal.core.daemon.wp_stepping_emit	Legion.Statements.Daemon.Emit
+daemon	*stepping.emit	daemon/table.go:267	proved	wp_stepping_emit	Legion.Statements.Daemon.Emit
 daemon	*stepping.find	daemon/table.go:274	not-yet	-	-
 daemon	*stepping.put	daemon/table.go:283	not-yet	-	-
-daemon	*stepping.above	daemon/table.go:290	proved	Perennial.github_com.sjawhar.legion.daemon.internal.core.daemon.wp_stepping_above	Legion.Statements.Daemon.Above
-daemon	*stepping.raise	daemon/table.go:299	proved	Perennial.github_com.sjawhar.legion.daemon.internal.core.daemon.wp_stepping_raise	Legion.Statements.Daemon.Raise
-daemon	*stepping.open	daemon/table.go:311	proved	Perennial.github_com.sjawhar.legion.daemon.internal.core.daemon.wp_stepping_open	Legion.Statements.Daemon.Open
+daemon	*stepping.above	daemon/table.go:290	proved	wp_stepping_above	Legion.Statements.Daemon.Above
+daemon	*stepping.raise	daemon/table.go:299	proved	wp_stepping_raise	Legion.Statements.Daemon.Raise
+daemon	*stepping.open	daemon/table.go:311	proved	wp_stepping_open	Legion.Statements.Daemon.Open
 daemon	*stepping.end	daemon/table.go:342	not-yet	-	-
 daemon	*stepping.prune	daemon/table.go:352	not-yet	-	-
 daemon	*stepping.point	daemon/table.go:365	not-yet	-	-
@@ -297,7 +297,7 @@ workflow	settledPullRequestWords	workflow/words_attest.go:75	not-yet	-	-
 workflow	inputHeadWords	workflow/words_attest.go:82	not-yet	-	-
 workflow	mergedForward.words	workflow/words_attest.go:108	not-yet	-	-
 workflow	pullRequestAtAnotherHeadWords	workflow/words_held.go:15	not-yet	-	-
-workflow	prName	workflow/words_review.go:11	proved	Perennial.github_com.sjawhar.legion.daemon.internal.core.workflow.wp_prName	Legion.Statements.Workflow.PrName
+workflow	prName	workflow/words_review.go:11	proved	wp_prName	Legion.Statements.Workflow.PrName
 workflow	stuckMergeStateWords	workflow/words_review.go:18	not-yet	-	-
 workflow	verdictEnds	workflow/words_review.go:38	not-yet	-	-
 workflow	personApprovalUnreadWords	workflow/words_review.go:42	not-yet	-	-

@@ -7,6 +7,7 @@ These theorems do not prove termination.
 
 [`functions.tsv`](functions.tsv) lists every top-level Go function and method declaration in the three packages.
 A `proved` row names the theorem and its committed statement in [`Legion/Statements`](Legion/Statements).
+The theorem name is relative to the row's Go package namespace, such as `wp_stepping_open` in `daemon`; the statement name is fully qualified.
 A `not-yet` row uses `-` in those two columns.
 Go file locations are relative to `internal/core`; `*` marks a pointer receiver.
 A code owner reviews changes to the list, including any demotion from `proved`.
