@@ -2,26 +2,19 @@ Control keep-old-fences of fanout-v-engine: a refresh stores a fence's new versi
 version it replaced, so a refresh leaves the mailbox fence two versions.
 It must fail the two fence-version rows, TestARefreshedMailboxFenceKeepsExactlyOneVersion and
 TestFanoutDeletesOnlyOlderVersionsOfItsOwnFenceSubjects:
-  go -C packages/envoy test -tags natslive -count=1 -run '^(TestARefreshedMailboxFenceKeepsExactlyOneVersion|TestFanoutDeletesOnlyOlderVersionsOfItsOwnFenceSubjects)$' ./internal/fanout/store/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^(TestARefreshedMailboxFenceKeepsExactlyOneVersion|TestFanoutDeletesOnlyOlderVersionsOfItsOwnFenceSubjects)$' ./internal/fanout/store/
 
 --- a/packages/envoy/internal/fanout/store/owner.go
 +++ b/packages/envoy/internal/fanout/store/owner.go
-@@ -435,16 +435,8 @@
+@@ -454,9 +454,8 @@ func (o *Owner) refreshStores(ctx context.Context) error {
  		// the new sequence at once.
  		*fence.seq = seq
  		o.record = record
--		if replaced == 0 {
--			continue
--		}
--		if err := deleteReplaced(ctx, o.h, fence.f, o.mailboxes, replaced, seq, &deletes); err != nil {
--			if errors.Is(err, ErrUnavailable) || errors.Is(err, ErrRestored) {
--				return stop("delete the version of "+fence.f.Subject+" the refresh replaced", err)
--			}
--			o.log.Warn("a mailbox fence's replaced version stays until its next write deletes it",
--				"fence", fence.f.Subject, "stream", fence.f.Stream, "replaced", replaced, "stored", seq, "error", err)
+-		if replaced != 0 {
+-			owed = &owedDelete{replaced: replaced, stored: seq}
 -		}
 +		// Control keep-old-fences: the version a refresh's store replaced is kept after the store.
 +		_ = replaced
  	}
- 	o.owed = nil
+ 	o.owed = owed
  	if err := o.writeRecordLocked(ctx, record); err != nil {

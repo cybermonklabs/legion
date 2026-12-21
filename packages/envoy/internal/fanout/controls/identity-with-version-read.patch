@@ -1,0 +1,96 @@
+Control identity-with-version-read of fanout-v-engine: each mailbox-fence delete sends its read of
+ENVOY_MAILBOXES' identity together with its read of the version it deletes, not once that read is
+answered, so the identity it is sent under is read before the version is known.
+It must fail TestEachMailboxFenceDeleteReadsItsVersionAndThenTheIdentity:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestEachMailboxFenceDeleteReadsItsVersionAndThenTheIdentity$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/fence.go
++++ b/packages/envoy/internal/fanout/store/fence.go
+@@ -132,8 +132,7 @@ func deleteOlder(ctx context.Context, h handles, f Fence, identity string, below
+ 	var read *versionsRead
+ 	for next := uint64(0); next < below; {
+ 		if read == nil {
+-			read = &versionsRead{}
+-			read.msg, read.err = h.client.NextBySubject(ctx, f.Stream, f.Subject, next)
++			read = readVersions(ctx, h, f, identity, next)
+ 		}
+ 		msg, err := read.msg, read.err
+ 		if errors.Is(err, bus.ErrNoMessage) {
+@@ -148,7 +147,7 @@ func deleteOlder(ctx context.Context, h handles, f Fence, identity string, below
+ 		if err := budget.spend(f, msg.Sequence, errBeforeStore); err != nil {
+ 			return err
+ 		}
+-		if read, err = deleteVersion(ctx, h, f, identity, msg, budget); err != nil {
++		if read, err = deleteVersion(ctx, h, f, identity, msg, read.identity, budget); err != nil {
+ 			return err
+ 		}
+ 		next = msg.Sequence + 1
+@@ -161,6 +160,22 @@ func deleteOlder(ctx context.Context, h handles, f Fence, identity string, below
+ type versionsRead struct {
+ 	msg bus.SubjectMessage
+ 	err error
++	// identity is the answer of the identity read sent together with this read (sameIdentity).
++	identity error
++}
++
++// readVersions reads f's versions from from on at the stream's leader.
++//
++// Control identity-with-version-read: it sends the read of the stream's identity together with the
++// read of the versions, so the identity a delete is sent under is read before the version it
++// deletes is known.
++func readVersions(ctx context.Context, h handles, f Fence, identity string, from uint64) *versionsRead {
++	identityRead := make(chan error, 1)
++	go func() { identityRead <- sameIdentity(ctx, h, f, identity, from) }()
++	read := &versionsRead{}
++	read.msg, read.err = h.client.NextBySubject(ctx, f.Stream, f.Subject, from)
++	read.identity = <-identityRead
++	return read
+ }
+ 
+ // deleteReplaced deletes the version of f at replaced, the one a store at stored replaced, once a
+@@ -168,7 +183,8 @@ type versionsRead struct {
+ // ends only at an answer at or past replaced: the version at stored is above it, so a "no message"
+ // answer decides nothing (ErrUndecided).
+ func deleteReplaced(ctx context.Context, h handles, f Fence, identity string, replaced, stored uint64, budget *deleteBudget) error {
+-	msg, err := h.client.NextBySubject(ctx, f.Stream, f.Subject, replaced)
++	read := readVersions(ctx, h, f, identity, replaced)
++	msg, err := read.msg, read.err
+ 	if errors.Is(err, bus.ErrNoMessage) {
+ 		return fmt.Errorf("%w: the read of %s's versions from %d answered no message below its version at %d: %w", ErrUndecided, f.Subject, replaced, stored, err)
+ 	}
+@@ -178,7 +194,7 @@ func deleteReplaced(ctx context.Context, h handles, f Fence, identity string, re
+ 	if msg.Sequence != replaced || msg.Sequence >= stored {
+ 		return nil
+ 	}
+-	_, err = deleteVersion(ctx, h, f, identity, msg, budget)
++	_, err = deleteVersion(ctx, h, f, identity, msg, read.identity, budget)
+ 	return err
+ }
+ 
+@@ -193,11 +209,11 @@ func deleteReplaced(ctx context.Context, h handles, f Fence, identity string, re
+ // read at the leader of the versions from msg on that follows a refused delete decides, and where
+ // it shows msg gone, deleteVersion answers it, the first version past msg or no message, which is
+ // what a read from the sequence after msg answers.
+-func deleteVersion(ctx context.Context, h handles, f Fence, identity string, msg bus.SubjectMessage, budget *deleteBudget) (*versionsRead, error) {
++func deleteVersion(ctx context.Context, h handles, f Fence, identity string, msg bus.SubjectMessage, identityErr error, budget *deleteBudget) (*versionsRead, error) {
+ 	if _, err := versionOf(f, msg); err != nil {
+ 		return nil, err
+ 	}
+-	if err := sameIdentity(ctx, h, f, identity, msg.Sequence); err != nil {
++	if err := identityErr; err != nil {
+ 		return nil, err
+ 	}
+ 	for {
+@@ -211,9 +227,9 @@ func deleteVersion(ctx context.Context, h handles, f Fence, identity string, msg
+ 			}
+ 			continue
+ 		}
+-		again, readErr := h.client.NextBySubject(ctx, f.Stream, f.Subject, msg.Sequence)
+-		if errors.Is(readErr, bus.ErrNoMessage) || readErr == nil && again.Sequence != msg.Sequence {
+-			return &versionsRead{msg: again, err: readErr}, nil
++		again := readVersions(ctx, h, f, identity, msg.Sequence)
++		if errors.Is(again.err, bus.ErrNoMessage) || again.err == nil && again.msg.Sequence != msg.Sequence {
++			return again, nil
+ 		}
+ 		return nil, fmt.Errorf("delete the version at %d of %s: %w", msg.Sequence, f.Subject, err)
+ 	}

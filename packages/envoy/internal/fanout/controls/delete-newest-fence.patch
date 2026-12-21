@@ -1,13 +1,13 @@
-Control delete-newest-fence of fanout-v-engine: after a mailbox fence's store, the write deletes
-the version it stored, the fence's current one, in place of the version it replaced, so the older
-version is the one a write's expected sequence matches.
+Control delete-newest-fence of fanout-v-engine: after a mailbox fence's store, the owner's delete
+of the version that store replaced deletes the version it stored, the fence's current one, in place
+of the version it replaced, so the older version is the one a write's expected sequence matches.
 It must fail the two fence-version rows, TestARefreshedMailboxFenceKeepsExactlyOneVersion and
 TestFanoutDeletesOnlyOlderVersionsOfItsOwnFenceSubjects:
-  go -C packages/envoy test -tags natslive -count=1 -run '^(TestARefreshedMailboxFenceKeepsExactlyOneVersion|TestFanoutDeletesOnlyOlderVersionsOfItsOwnFenceSubjects)$' ./internal/fanout/store/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^(TestARefreshedMailboxFenceKeepsExactlyOneVersion|TestFanoutDeletesOnlyOlderVersionsOfItsOwnFenceSubjects)$' ./internal/fanout/store/
 
 --- a/packages/envoy/internal/fanout/store/fence.go
 +++ b/packages/envoy/internal/fanout/store/fence.go
-@@ -154,16 +154,12 @@
+@@ -168,16 +168,12 @@ type versionsRead struct {
  // ends only at an answer at or past replaced: the version at stored is above it, so a "no message"
  // answer decides nothing (ErrUndecided).
  func deleteReplaced(ctx context.Context, h handles, f Fence, identity string, replaced, stored uint64, budget *deleteBudget) error {
@@ -24,6 +24,6 @@ TestFanoutDeletesOnlyOlderVersionsOfItsOwnFenceSubjects:
 -	if msg.Sequence != replaced || msg.Sequence >= stored {
 -		return nil
 -	}
- 	return deleteVersion(ctx, h, f, identity, msg, budget)
+ 	_, err = deleteVersion(ctx, h, f, identity, msg, budget)
+ 	return err
  }
- 
