@@ -114,7 +114,7 @@ func addStatusRows(rows []agentwire.PlanChange, steps []StatusStep, inherited []
 			args["status"] = step.Status
 		}
 		if err := checkArguments(registeredWrites[issueUpdate], args); err != nil {
-			return nil, fmt.Errorf("invalid status step %d: %w", index, err)
+			return nil, fmt.Errorf("invalid status step %d: %v", index, err)
 		}
 		arguments, err := json.Marshal(args)
 		if err != nil {

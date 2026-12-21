@@ -176,3 +176,20 @@ func TestBuildPlanExpandsStatusOptionsAndRenumbersNeeds(t *testing.T) {
 		t.Fatalf("expanded rows lost order or dependency numbering: %+v", plan.Rows)
 	}
 }
+
+func TestBuildPlanRejectsInvalidBackendStatusStep(t *testing.T) {
+	t.Parallel()
+	fixture := &planFixture{steps: []StatusStep{
+		{Issue: "DSP-1", Status: "in_progress"},
+		{Issue: "DSP-3", ParentBefore: "DSP-1", Status: "not_a_status"},
+	}}
+	proposal := agentwire.PlanProposal{Changes: []agentwire.PlanChange{
+		change("dispatch_issue_update", `{"issue":"DSP-1","status":"in_progress","include_children":true}`),
+	}}
+	plan, err := Build(t.Context(), goingrun.Run{ID: "run", Mode: "ask"}, proposal, fixture)
+	var rejected Refusal
+	if err == nil || !strings.Contains(err.Error(), "invalid status step 1") || errors.As(err, &rejected) ||
+		len(plan.Rows) != 0 || plan.Version != "" || len(fixture.targets) != 0 {
+		t.Fatalf("want a backend error, no observations and no plan; got plan %+v, observed %v, error %v", plan, fixture.targets, err)
+	}
+}
