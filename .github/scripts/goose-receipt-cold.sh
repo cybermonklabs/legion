@@ -47,12 +47,12 @@ commit=$(git rev-parse HEAD)
 
 bazel_startup=(--output_user_root="$cold/user" --output_base="$cold/output")
 bazel_args=(--config=ci "--repository_cache=$cold/repository-cache" --remote_cache= --disk_cache=)
-start=$(date +%s%N)
+start=$(date -u +%s%N)
 status=0
 bazel "${bazel_startup[@]}" test "${bazel_args[@]}" --noremote_accept_cached \
   --noremote_upload_local_results --nocache_test_results --announce_rc \
   --build_event_json_file="$out/bep.json" --test_output=all "$label" || status=$?
-finish=$(date +%s%N)
+finish=$(date -u +%s%N)
 elapsed_ns=$((finish - start))
 printf 'cold_bazel_test_elapsed_ns=%s exit=%s\n' "$elapsed_ns" "$status" | tee "$out/time.txt"
 [[ $status == 0 ]]
