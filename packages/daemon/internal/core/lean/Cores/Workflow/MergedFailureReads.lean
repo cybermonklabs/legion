@@ -373,6 +373,7 @@ theorem takenSt_heads (hc : Case.current s r = true) (hst : (Case.stands s r == 
       · exact h
       · rw [ha] at h; exact absurd h (by decide)
     rw [takenSt_off ha hst']
+    rfl
   · obtain ⟨ev, hE⟩ := takenSt_state (t := t) hc ha
     rw [hE]
     exact joinedTasks_map _ (fun _ _ _ => rfl)
@@ -381,6 +382,7 @@ theorem stepTaken_heads (hc : Case.current s r = true) :
     (stepTaken s t r).s.tasks.map onMainHead = s.tasks.map onMainHead := by
   cases ha : s.attests
   · rw [stepTaken_off ha hc]
+    rfl
   · have e : (stepTaken s t r).s.tasks = (takenSt s t r).s.tasks := by
       unfold stepTaken
       split <;> rfl
