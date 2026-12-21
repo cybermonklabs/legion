@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/access"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
@@ -116,18 +117,28 @@ func (l *PG) Load(ctx context.Context, sid uuid.UUID) (Snapshot, error) {
 	return snap, nil
 }
 
-// Range reads session sid's events with from <= seq <= to.
+// Range reads session sid's events with from <= seq <= to in one statement outside
+// a transaction. The statement takes its own snapshot, as in READ COMMITTED.
 func (l *PG) Range(ctx context.Context, sid uuid.UUID, from, to int64) ([]event.Event, error) {
-	var evs []event.Event
-	err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
-		var err error
-		evs, _, err = queryEvents(ctx, tx, `seq >= $2 and seq <= $3 order by seq`, sid, from, to)
-		return err
-	})
-	if err != nil {
-		return nil, fmt.Errorf("sessionlog: range %s [%d, %d]: %w", sid, from, to, err)
+	const query = `select ` + eventColumns + ` from events where session_id = $1 and seq >= $2 and seq <= $3 order by seq`
+	var err error
+	for range 2 {
+		var rows pgx.Rows
+		rows, err = l.pool.QueryText(ctx, query, sid, from, to)
+		if err == nil {
+			var evs []event.Event
+			evs, _, err = scanEvents(sid, rows)
+			rows.Close()
+			if err == nil {
+				return evs, nil
+			}
+		}
+		var pgErr *pgconn.PgError
+		if ctx.Err() != nil || errors.As(err, &pgErr) {
+			break
+		}
 	}
-	return evs, nil
+	return nil, fmt.Errorf("sessionlog: range %s [%d, %d]: %w", sid, from, to, err)
 }
 
 // Chunks reads call's output chunks from <= n < to that the log holds, concatenated in order. A
@@ -206,15 +217,27 @@ func readHead(ctx context.Context, tx pg.Tx, sid uuid.UUID) (Head, error) {
 	return h, nil
 }
 
+// eventColumns is the select list in scanEvents's scan order.
+const eventColumns = "seq, kind, at, author, epoch, body, raw, coalesce(actor, ''), coalesce(actor_via, '')"
+
 // queryEvents reads session sid's events that where selects ($1 is sid), and the size of the bodies
 // and raw bytes it read.
 func queryEvents(ctx context.Context, tx pg.Tx, where string, sid uuid.UUID, args ...any) ([]event.Event, int64, error) {
-	rows, err := tx.Query(ctx, pg.Read(`select seq, kind, at, author, epoch, body, raw, coalesce(actor, ''), coalesce(actor_via, '') from events
+	rows, err := tx.Query(ctx, pg.Read(`select `+eventColumns+` from events
 		where session_id = $1 and `+where, append([]any{sid}, args...)...))
 	if err != nil {
 		return nil, 0, err
 	}
 	defer rows.Close()
+	return scanEvents(sid, rows)
+}
+
+// scanEvents reads session sid's events and counts the bytes of their bodies and raw data.
+func scanEvents(sid uuid.UUID, rows interface {
+	Next() bool
+	Scan(dest ...any) error
+	Err() error
+}) ([]event.Event, int64, error) {
 	var (
 		evs   []event.Event
 		bytes int64

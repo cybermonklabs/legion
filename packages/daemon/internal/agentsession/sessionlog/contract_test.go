@@ -475,8 +475,8 @@ func TestRequestsCommittedWithNoWakeListeningAreSwept(t *testing.T) {
 	seen := map[uuid.UUID]bool{}
 	for !seen[compact] || !seen[closing] {
 		select {
-		case id := <-woken:
-			seen[id] = true
+		case n := <-woken:
+			seen[n.Session] = true
 		case <-ctx.Done():
 			t.Fatalf("the first sweep yielded %v; want the compacting and the closing sessions", seen)
 		}

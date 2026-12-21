@@ -37,9 +37,9 @@ const (
 // lease of a session with unfinished work runs out (at most a lease's length apart), Wake sweeps
 // for every session with unfinished work and no live lease. The sweep's time is a deadline, which
 // notifications in between do not move.
-func (l *PG) Wake(ctx context.Context) (<-chan uuid.UUID, error) {
-	out := make(chan uuid.UUID, listenBuffer)
-	err := l.listenLoop(ctx, func(n Notice) bool { return send(ctx, out, n.Session) }, l.sweeper(ctx, out), func() { close(out) })
+func (l *PG) Wake(ctx context.Context) (<-chan Notice, error) {
+	out := make(chan Notice, listenBuffer)
+	err := l.listenLoop(ctx, func(n Notice) bool { return send(ctx, out, n) }, l.sweeper(ctx, out), func() { close(out) })
 	if err != nil {
 		return nil, err
 	}
@@ -148,7 +148,7 @@ func (l *PG) serve(ctx context.Context, conn *pgx.Conn, yield func(Notice) bool,
 // sweeper is Wake's sweep: it yields every session with unfinished work and no live lease, and
 // answers how long until the next live lease of a session with unfinished work runs out, by the
 // database's clock, within [sweepFloor, lease].
-func (l *PG) sweeper(ctx context.Context, out chan<- uuid.UUID) func() (time.Duration, error) {
+func (l *PG) sweeper(ctx context.Context, out chan<- Notice) func() (time.Duration, error) {
 	return func() (time.Duration, error) {
 		var (
 			ids  []uuid.UUID
@@ -179,7 +179,7 @@ func (l *PG) sweeper(ctx context.Context, out chan<- uuid.UUID) func() (time.Dur
 			return 0, err
 		}
 		for _, id := range ids {
-			if !send(ctx, out, id) {
+			if !send(ctx, out, Notice{Session: id}) {
 				return 0, ctx.Err()
 			}
 		}

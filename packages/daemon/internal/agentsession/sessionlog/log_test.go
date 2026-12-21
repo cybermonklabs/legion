@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
+	"reflect"
 	"slices"
 	"sync"
 	"testing"
@@ -720,7 +721,83 @@ func TestNULAndInvalidUTF8KeepTheirBytesInChunksAndBecomeFFFDInBodies(t *testing
 	}
 }
 
-// Wake yields the session of each commit, yields uuid.Nil once after its connection is cut and
+func TestRangeIsOneRoundTrip(t *testing.T) {
+	t.Parallel()
+	dsn := testdb.Database(t, "legion_sessionlog_range")
+	l, _ := openLogAt(t, dsn, time.Minute)
+	ctx := testwait.Context(t)
+	sid := newSession(t, l)
+	epoch := acquire(t, l, sid, "driver")
+	for i := range 4 {
+		mustAppend(t, l, sid, input(t, fmt.Sprint(i), false, "hello"), AppendOpts{})
+	}
+	reply := mustEvent(t, event.KindModelReply, event.AuthorDriver, event.ModelReply{Turn: 1, Step: 1})
+	reply.Raw = []byte{0, 0xff, 0x01}
+	mustWrite(t, l, sid, epoch, reply)
+
+	delayed, err := Open(ctx, testdb.Delayed(t, dsn, 200*time.Millisecond), Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer delayed.Close()
+	first, err := delayed.Range(ctx, sid, 1, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(first) != 5 || first[0].Seq != 1 || first[4].Seq != 5 ||
+		first[0].Actor != testOwner || !bytes.Equal(first[4].Raw, reply.Raw) {
+		t.Fatalf("first Range returned %+v; want four inputs and the reply with its raw bytes", first)
+	}
+	if _, err := delayed.Range(ctx, sid, 1, 5); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	got, err := delayed.Range(ctx, sid, 1, 5)
+	if elapsed := time.Since(start); elapsed >= 400*time.Millisecond {
+		t.Errorf("warm Range took %v; want under 400 ms with a 200 ms round trip", elapsed)
+	}
+	if err != nil || !reflect.DeepEqual(got, first) {
+		t.Fatalf("warm Range: %+v, %v; want %+v", got, err, first)
+	}
+}
+
+func TestWakeCarriesTheCommitsSeq(t *testing.T) {
+	t.Parallel()
+	l := openLog(t, 2*time.Second)
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	s, pending := newSession(t, l), newSession(t, l)
+	woken, err := l.Wake(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := func(want Notice) {
+		t.Helper()
+		select {
+		case got, ok := <-woken:
+			if !ok || got != want {
+				t.Fatalf("Wake yielded %+v (open=%v); want %+v", got, ok, want)
+			}
+		case <-ctx.Done():
+			t.Fatalf("waiting for Wake to yield %+v: %v", want, ctx.Err())
+		}
+	}
+
+	seq, _ := mustAppend(t, l, s, input(t, "quiet", false, "hi"), AppendOpts{})
+	next(Notice{Session: s, Seq: seq})
+	epoch := acquire(t, l, s, "driver")
+	seqs := mustWrite(t, l, s, epoch,
+		mustEvent(t, event.KindDocRevision, event.AuthorDriver, event.DocRevision{Doc: "notes", Text: "one"}),
+		mustEvent(t, event.KindDocRevision, event.AuthorDriver, event.DocRevision{Doc: "notes", Text: "two"}))
+	next(Notice{Session: s, Seq: seqs[1]})
+
+	acquire(t, l, pending, "driver")
+	seq, _ = mustAppend(t, l, pending, input(t, "pending", true, "hi"), AppendOpts{})
+	next(Notice{Session: pending, Seq: seq})
+	next(Notice{Session: pending})
+}
+
+// Wake yields the session of each commit, yields Notice{} once after its connection is cut and
 // redialled (not before), listens again after the redial, and yields a session whose lease ran out
 // with work unfinished, though no commit announces it, and not while its lease is live. The first
 // two sessions get quiet inputs, which leave no unfinished work, so only a notification can yield
@@ -735,23 +812,23 @@ func TestWakeYieldsCommitsRedialsAndSweeps(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	next := func(what string, want func(uuid.UUID) bool) {
+	next := func(what string, want func(Notice) bool) {
 		t.Helper()
 		for {
-			var id uuid.UUID
+			var n Notice
 			select {
 			case got, open := <-woken:
 				if !open {
 					t.Fatalf("Wake's channel closed while waiting for %s", what)
 				}
-				id = got
+				n = got
 			case <-ctx.Done():
 				t.Fatalf("gave up waiting for %s: %v", what, ctx.Err())
 			}
-			if id == uuid.Nil && !want(id) {
-				t.Fatalf("Wake yielded uuid.Nil while waiting for %s", what)
+			if n == (Notice{}) && !want(n) {
+				t.Fatalf("Wake yielded an empty notice while waiting for %s", what)
 			}
-			if want(id) {
+			if want(n) {
 				return
 			}
 		}
@@ -761,7 +838,7 @@ func TestWakeYieldsCommitsRedialsAndSweeps(t *testing.T) {
 	if _, _, err := l.AppendInput(ctx, first, testOwner, input(t, "d1", false, "hi"), AppendOpts{}); err != nil {
 		t.Fatal(err)
 	}
-	next("the first session's commit", func(id uuid.UUID) bool { return id == first })
+	next("the first session's commit", func(n Notice) bool { return n.Session == first })
 
 	cutWake := func() {
 		t.Helper()
@@ -775,23 +852,23 @@ func TestWakeYieldsCommitsRedialsAndSweeps(t *testing.T) {
 		}
 	}
 	cutWake()
-	next("uuid.Nil after the redial", func(id uuid.UUID) bool { return id == uuid.Nil })
+	next("an empty notice after the redial", func(n Notice) bool { return n == (Notice{}) })
 
 	second := newSession(t, l)
 	if _, _, err := l.AppendInput(ctx, second, testOwner, input(t, "d2", false, "hi"), AppendOpts{}); err != nil {
 		t.Fatal(err)
 	}
-	next("the second session's commit, after the redial", func(id uuid.UUID) bool { return id == second })
+	next("the second session's commit, after the redial", func(n Notice) bool { return n.Session == second })
 
 	third := newSession(t, l)
 	epoch := acquire(t, l, third, "driver")
 	if _, _, err := l.AppendInput(ctx, third, testOwner, input(t, "d3", true, "hi"), AppendOpts{}); err != nil {
 		t.Fatal(err)
 	}
-	next("the third session's commit", func(id uuid.UUID) bool { return id == third })
+	next("the third session's commit", func(n Notice) bool { return n.Session == third })
 	cutWake()
-	next("uuid.Nil after the second redial, whose sweep runs inside the third session's lease",
-		func(id uuid.UUID) bool { return id == uuid.Nil })
+	next("an empty notice after the second redial, whose sweep runs inside the third session's lease",
+		func(n Notice) bool { return n == (Notice{}) })
 	var expires time.Time
 	readClock := func() (now time.Time) {
 		err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
@@ -819,8 +896,8 @@ func TestWakeYieldsCommitsRedialsAndSweeps(t *testing.T) {
 			}
 		}
 	})
-	next("the third session again, once its lease ran out", func(id uuid.UUID) bool {
-		if id != third {
+	next("the third session again, once its lease ran out", func(n Notice) bool {
+		if n.Session != third {
 			return false
 		}
 		if now := readClock(); now.Before(expires) {
@@ -852,11 +929,11 @@ func TestWakeYieldsCommitsRedialsAndSweeps(t *testing.T) {
 		event.SessionEnded{Code: event.CodeDone})); err != nil {
 		t.Fatal(err)
 	}
-	next("the child's end", func(id uuid.UUID) bool { return id == child })
+	next("the child's end", func(n Notice) bool { return n.Session == child })
 	if err := l.Release(ctx, child, childEpoch); err != nil {
 		t.Fatal(err)
 	}
-	next("the ended child again, from a sweep, while its end is unpublished", func(id uuid.UUID) bool { return id == child })
+	next("the ended child again, from a sweep, while its end is unpublished", func(n Notice) bool { return n.Session == child })
 	childEpoch = acquire(t, l, child, "driver")
 	if _, err := l.Write(ctx, child, childEpoch, mustEvent(t, event.KindChildEndPublished, event.AuthorDriver,
 		event.ChildEndPublished{Parent: first, DeliveryID: event.ChildEndDeliveryID(child)})); err != nil {
