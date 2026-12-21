@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 )
 
@@ -365,6 +364,30 @@ func bootV87Candidate(t *testing.T, db earlyV87Databases, dsn, dispatchDSN strin
 		tokens = append(tokens, f.Entry.Claim, f.Architect.Claim)
 		plans = append(plans, f)
 	}
+	// The process each claim of the carried issues recorded while the earlier releases ran.
+	keys := make([]string, 0, len(db.issues)+len(plans))
+	for _, old := range db.issues {
+		keys = append(keys, old.Issue)
+	}
+	for _, f := range plans {
+		keys = append(keys, f.Issue)
+	}
+	earlier := map[claim.Token]string{}
+	rows, err := proof.st.Pool().Query(t.Context(), `select token, locator->>'incarnation' from claims
+		where issue = any($1) and locator is not null and locator->>'incarnation' <> ''`, keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var token, incarnation string
+		if err := rows.Scan(&token, &incarnation); err != nil {
+			t.Fatal(err)
+		}
+		earlier[claim.Token(token)] = incarnation
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
 	r.tune = func(_ *overrides) {
 		for _, token := range tokens {
 			r.rt.ScriptProbeOf(token, fake.ProbeResult{Kind: runtime.Gone})
@@ -372,12 +395,13 @@ func bootV87Candidate(t *testing.T, db earlyV87Databases, dsn, dispatchDSN strin
 	}
 	r.boot()
 	if !paused {
-		// The earlier release's agent processes ended with it. A claim it left in a turn keeps its
-		// recorded process, and this release waits for that turn to end before it relaunches the
-		// process onto its own plugin; the runtime's own sweep (probe_interval_seconds) reports
-		// the process gone, which the fake runtime reports only when told.
-		for _, token := range tokens {
-			if c := r.d.claim(token); c.State == string(supervise.StateWorking) && c.Locator != nil {
+		// The earlier releases' agent processes ended with them. This release keeps a recorded
+		// process it did not launch until the runtime's own sweep (probe_interval_seconds) reports
+		// it gone, which the fake runtime reports only when told: a claim left in a turn waits for
+		// the turn's end, and one left launching waits for its registration. A claim this boot
+		// already launched again holds a process of its own and is not told anything.
+		for token, incarnation := range earlier {
+			if c := r.d.claim(token); c.Locator != nil && c.Locator.Incarnation == incarnation {
 				r.rt.Emit(runtime.Observation{Locator: *c.Locator, Kind: runtime.Gone, At: time.Now()})
 			}
 		}
