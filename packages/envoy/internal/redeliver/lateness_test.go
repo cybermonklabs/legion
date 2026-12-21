@@ -272,6 +272,38 @@ func TestAWideningOutlivesACursorWrittenMeanwhile(t *testing.T) {
 	}
 }
 
+// A complete sweep whose cursor write meets another sweep's cursor still widens the look-back: its
+// own cursor is dropped, and the widening it measured is written into the other's (widenCursor).
+// Here GitHub logs a failure 16 seconds below the judged attempt, and another sweep writes its
+// cursor, a minute on and with no widening, while this one asks GitHub for that failure's delivery.
+func TestACompleteSweepWhoseCursorWriteLostStillWidens(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	newest := h.judgedFirst()
+	late := h.lateBelow(newest, "guid-late-raced", 16*time.Second)
+	h.clock.Advance(redeliver.Interval)
+	measuring := h.clock.Now()
+	peerAt := measuring.Add(time.Minute).UTC().Truncate(time.Second)
+	h.webhook.SetRedeliver(func(githubtest.Attempt) int {
+		h.rewriteCursor(func(members map[string]any) {
+			members["at"] = peerAt.Format(time.RFC3339)
+			delete(members, "widened_until")
+		})
+		return http.StatusOK
+	})
+
+	report := h.sweep()
+	if !report.Complete || report.MaxLateness != 16*time.Second {
+		t.Fatalf("the sweep is complete=%t with a most lateness of %s, want true and 16s", report.Complete, report.MaxLateness)
+	}
+	h.requireAskedFor("the sweep whose cursor write lost", late)
+	cursor := h.readCursor()
+	if want := measuring.Add(24 * time.Hour); !cursor.WidenedUntil.Equal(want) || !cursor.At.Equal(peerAt) {
+		t.Fatalf("the cursor is at %s widened until %s, want the other sweep's %s widened until %s",
+			cursor.At.Format(time.RFC3339), cursor.WidenedUntil.Format(time.RFC3339), peerAt.Format(time.RFC3339), want.Format(time.RFC3339))
+	}
+}
+
 // While the look-back is widened, the newest attempts are listed back to the cursor less two
 // minutes (cursorOverlap), not 30 seconds below the judged attempt, so a failure GitHub logged a
 // minute below the judged attempt is listed, though the look-back would have ended the listing
