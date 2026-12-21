@@ -5076,11 +5076,6 @@
       "test": "TestLean_runsStep_iff"
     },
     {
-      "name": "Workflow.CaseRules.runsAt_rule",
-      "module": "Cores.Workflow.CaseRules",
-      "test": "TestLean_CaseRules_runsAt_rule"
-    },
-    {
       "name": "Workflow.CaseRules.runsAt_before",
       "module": "Cores.Workflow.CaseRules",
       "test": "TestLean_CaseRules_runsAt_before"
