@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  Reviewer launch follows the recorded commits' verified parent links instead of listing older
+  history first. Legion fetches missing commits and snapshots with a depth limit. The fetch
+  does not change the shared checkout or refs.
+time: 2026-12-21T05:44:28Z
+custom:
+    Issue: INFRA-9233

@@ -15,7 +15,7 @@ import (
 // clientQPS and clientBurst are the rate the runtime's Kubernetes requests are paced at, sized for
 // a few hundred roles: a restart has every live role's launcher say hello again, each costing a read
 // of its launcher Secret (launcherCredential), beside the requests of the launches in flight.
-// docs/kubernetes.md, "The daemon's Kubernetes request rate", gives the arithmetic. A watch is never
+// docs/kubernetes/the-daemons-kubernetes-request-rate.md, "The daemon's Kubernetes request rate", gives the arithmetic. A watch is never
 // paced (client-go's Request.Watch).
 const (
 	clientQPS   = 50
