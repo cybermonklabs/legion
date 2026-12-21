@@ -22,6 +22,12 @@ const (
 
 var ErrMeaningVectorIndexBuildHeld = errors.New("another process holds the meaning vector index build lock")
 
+// MeaningVectorGraphSuffix ends the name of a partition's graph: the HNSW index of
+// meaning_vectors_p_<project> is meaning_vectors_p_<project>_hnsw. Every reader that finds a
+// graph by its partition's name, in Go or in SQL (`<partition> || '` + MeaningVectorGraphSuffix +
+// `'`), builds the name with it.
+const MeaningVectorGraphSuffix = "_hnsw"
+
 // meaningVectorPartitionAwaitsGraph is true while a project's partition of meaning_vectors still
 // lacks a readable graph: no index named after it with _hnsw that is valid, ready and live.
 const meaningVectorPartitionAwaitsGraph = `exists (select 1 from pg_inherits h

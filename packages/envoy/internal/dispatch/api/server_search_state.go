@@ -158,4 +158,8 @@ type serverSearchState struct {
 	// related_checks and near_copy_checks rows, run as detached work) hold or wait on a pool
 	// connection right now, at most relatedRecordRetryLimit.
 	relatedRecordRetrying atomic.Int32
+	// meaningVectorsFill is what this process has read of the fill of meaning_vectors, whose
+	// copies the vector arms read once it is done and embeddings before (meaningVectorsFilled): a
+	// done read is kept for the process's life, a not-done one for a second.
+	meaningVectorsFill fillRecordRead
 }

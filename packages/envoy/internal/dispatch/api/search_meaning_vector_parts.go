@@ -2,12 +2,16 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // meaningVectorWalkDepth is the number of windows walked before reranking by the full vector.
@@ -16,8 +20,14 @@ const meaningVectorWalkDepth = 3000
 const meaningVectorPrefixDistance = `v.embedding_prefix <=> subvector($9::vector, 1, 1024)::halfvec(1024)`
 
 // meaningVectorParams locates each arm's walked and exact project arrays and the shared no-project
-// flag in a statement. Arms register in meaningVectorArmKinds in their binding order.
-type meaningVectorParams struct{ first int }
+// flag in a statement. Arms register in meaningVectorArmKinds in their binding order. beforeFill
+// writes each arm's exact read over embeddings rather than meaning_vectors: until
+// meaning_vectors_fill has recorded itself done (meaningVectorsFilled), meaning_vectors lacks every
+// vector written before its migration (20261212052520).
+type meaningVectorParams struct {
+	first      int
+	beforeFill bool
+}
 
 func (p meaningVectorParams) walked(arm *meaningVectorArmKind) int {
 	return p.first + 2*slices.Index(meaningVectorArmKinds, arm)
@@ -30,6 +40,9 @@ func (p meaningVectorParams) noProject() int                      { return p.fir
 // arrays and the no-project flag where meaningVectorParams places them.
 type meaningVectorArmKind struct {
 	name, kind string
+	// search is the kind's place in searchIndexedKinds; a statement binds what the arm reaches at
+	// its own place in meaningVectorArmKinds (meaningVectorParams).
+	search     int
 	selection  string
 	reads      string
 	live       func(credential string) string
@@ -48,6 +61,19 @@ type meaningVectorNoProjectRead struct {
 // No search arm is registered yet; each consumer adds its arm in its binding order.
 var meaningVectorArmKinds = []*meaningVectorArmKind{}
 
+// hasVectorArm reports whether this set ranks a kind whose meaning arm reads meaning_vectors: the
+// kind of an arm of meaningVectorArmKinds. With #9339's document and comment arms it answers what
+// searchMeaningUnindexedKinds did there: whether the set ranks a document or a comment.
+func (k searchKinds) hasVectorArm() bool {
+	return slices.ContainsFunc(meaningVectorArmKinds, func(arm *meaningVectorArmKind) bool { return arm.rankedIn(k) })
+}
+
+// rankedIn reports whether a set of kinds, kinds, ranks arm's kind: searchKinds marks the kinds a
+// set leaves out.
+func (arm *meaningVectorArmKind) rankedIn(kinds searchKinds) bool {
+	return kinds&(1<<arm.search) == 0
+}
+
 // searchMeaningVectorArm builds a kind's partition walk, exact read, optional no-project read and
 // full-vector rerank. Every owner, visibility and query filter applies before the candidate limit.
 func searchMeaningVectorArm(k *meaningVectorArmKind, window searchWindow, seen int, p meaningVectorParams) string {
@@ -64,12 +90,25 @@ func searchMeaningVectorArm(k *meaningVectorArmKind, window searchWindow, seen i
    limit ` + strconv.Itoa(meaningVectorWalkDepth) + `
 ),
 `
+	// The exact read orders the copies of the kind in the projects it reads by their full vector's
+	// distance: meaning_vectors' copies, or before the fill, the embeddings rows they are copied
+	// from, each with the owner and project meaning_vectors_sync would copy it under. The latter's
+	// distance is written with + 0, an expression no index serves, as the no-project read writes
+	// it: ordered by the bare distance, the planner may serve it with the kind's HNSW graph of
+	// embeddings, an approximate walk.
+	copies := `select v.project_key, v.kind, v.id, v.owner_id, v.model, v.embedding <=> $9::vector::halfvec(1536) as distance
+            from meaning_vectors v
+           where v.project_key = any(` + searchParam(p.exact(k)) + `::text[]) and v.kind = '` + k.kind + `' and v.model = $11`
+	if p.beforeFill {
+		copies = `select o.project_key, w.kind, w.id, o.owner_id, w.model, (w.embedding <=> $9::vector) + 0 as distance
+            from embeddings w cross join lateral public.meaning_vectors_owner(w.kind, w.id) o
+           where w.project_key = any(` + searchParam(p.exact(k)) + `::text[]) and w.kind = '` + k.kind + `' and w.model = $11
+             and w.embedding is not null`
+	}
 	exact := k.name + `_exact as materialized (
   select ` + k.selection + `,
          v.distance
-    from (select v.project_key, v.kind, v.id, v.owner_id, v.model, v.embedding <=> $9::vector::halfvec(1536) as distance
-            from meaning_vectors v
-           where v.project_key = any(` + searchParam(p.exact(k)) + `::text[]) and v.kind = '` + k.kind + `' and v.model = $11
+    from (` + copies + `
            order by distance) v` + k.reads + meaningVectorSourceRead(k.kind, "$11") + `, q
    where true` + tests + `
    order by v.distance
@@ -132,7 +171,7 @@ func meaningVectorGraphsSQL(projects string) string {
                                          and c.relfilenode = pg_relation_filenode(c.oid) end), false) as current
     from unnest(` + projects + `) k
     left join pg_class c on c.relnamespace = 'public'::regnamespace and c.relname = public.meaning_vectors_partition_name(k)
-    left join pg_class x on x.relnamespace = c.relnamespace and x.relname = c.relname || '_hnsw'`
+    left join pg_class x on ` + store.MeaningVectorGraphOf("c", "x")
 }
 
 // meaningVectorGraphs is the CTE meaningVectorGraphsGate reads, over the projects every arm walks.
@@ -162,8 +201,246 @@ const meaningVectorGraphsGate = `(select current from meaning_vector_graphs)`
 func meaningVectorGraphsHeld(ctx context.Context, tx pgx.Tx, walked []string) bool {
 	var held bool
 	if err := tx.QueryRow(ctx, meaningVectorGraphsSQL("$1::text[]"), walked).Scan(&held); err != nil {
-		slog.Warn("dispatch search: checking meaning vector graphs failed", "error", err)
+		slog.Warn(meaningVectorReadFailedLine, "error", err)
 		return false
 	}
 	return held
 }
+
+// meaningVectorReach is how a search's vector arms reach the projects it reads, read in its own
+// transaction (meaningVectorReachOf): for each kind they rank, by its place in searchIndexedKinds,
+// the projects walked and the projects read exactly, the projects skipped, whether the arms read
+// the rows of no project (a search of every project), and whether reading it failed. A search runs
+// the vector forms where any arm reaches anything (forms), and is degraded where any project is
+// skipped or the read failed (partial).
+type meaningVectorReach struct {
+	walked, exact, skipped map[int][]string
+	noProject, failed      bool
+}
+
+// runs reports whether any vector arm reaches a project or the rows of no project.
+func (r meaningVectorReach) runs() bool {
+	return r.noProject || len(r.walked) > 0 || len(r.exact) > 0
+}
+
+// walks reports whether any vector arm walks a graph.
+func (r meaningVectorReach) walks() bool {
+	return len(r.walked) > 0
+}
+
+// arguments is what the vector forms bind after everything else, in meaningVectorParams' order,
+// and nothing where the search runs no vector form.
+func (r meaningVectorReach) arguments() []any {
+	if !r.runs() {
+		return nil
+	}
+	list := func(projects []string) []string {
+		if projects == nil {
+			return []string{}
+		}
+		return projects
+	}
+	arguments := make([]any, 0, 2*len(meaningVectorArmKinds)+1)
+	for _, arm := range meaningVectorArmKinds {
+		arguments = append(arguments, list(r.walked[arm.search]), list(r.exact[arm.search]))
+	}
+	return append(arguments, r.noProject)
+}
+
+// partial reports, on the search's transaction tx after its statement, whether its answer falls
+// short of the arms' meaning: reading the reach failed, an arm skipped a project whose graph no
+// search may walk now, or a rebuild's swap kept a walk from starting or landed after it
+// (meaningVectorGraphsHeld).
+func (r meaningVectorReach) partial(ctx context.Context, tx pgx.Tx) bool {
+	return r.failed || len(r.skipped) > 0 || (r.walks() && !meaningVectorGraphsHeld(ctx, tx, r.walkedProjects()))
+}
+
+// walkedProjects is every project some arm walks, sorted, the projects the gate reads
+// (meaningVectorGraphs).
+func (r meaningVectorReach) walkedProjects() []string {
+	var projects []string
+	for _, walked := range r.walked {
+		projects = append(projects, walked...)
+	}
+	slices.Sort(projects)
+	return slices.Compact(projects)
+}
+
+// meaningVectorReadProjects is the projects a search of the present reads: its one project, the
+// projects it names, each kept where the caller may read it, or nil for a search of every project,
+// which reads each project the caller may read (viewer.All) or the ones it names (viewer.Sees).
+func meaningVectorReadProjects(parameters searchParameters) []string {
+	readable := func(projects []string) []string {
+		out := []string{}
+		for _, project := range projects {
+			if parameters.viewer.All || slices.Contains(parameters.viewer.Sees, project) {
+				out = append(out, project)
+			}
+		}
+		slices.Sort(out)
+		return slices.Compact(out)
+	}
+	switch {
+	case parameters.projectScope() == searchSeveralProjects:
+		return readable(parameters.projects)
+	case parameters.project != "":
+		return readable([]string{parameters.project})
+	case parameters.viewer.All:
+		return nil
+	}
+	return readable(parameters.viewer.Sees)
+}
+
+// meaningVectorReadsNoProject reports whether a search's vector arms read the rows of no project:
+// a search that names no project, ranking a kind whose arm has such a read
+// (meaningVectorArmKind.none), whatever its caller may read.
+func meaningVectorReadsNoProject(parameters searchParameters) bool {
+	if parameters.projectScope() == searchSeveralProjects || parameters.project != "" {
+		return false
+	}
+	for _, arm := range meaningVectorArmKinds {
+		if arm.none != nil && arm.rankedIn(parameters.kinds) {
+			return true
+		}
+	}
+	return false
+}
+
+// meaningVectorReachOf reads, on q, how the vector arms of parameters' kinds reach the projects it
+// reads (store.ReadMeaningVectorReach), walking a project only where walkable says this process may
+// (meaningVectorWalkable), with exact as the size bound of an exact read. A search at a cut, a set
+// that ranks neither documents nor comments, and a search of no readable project reach nothing.
+func meaningVectorReachOf(ctx context.Context, q store.Queryer, parameters searchParameters, exact int64, walkable func(project string) bool) (meaningVectorReach, error) {
+	var reach meaningVectorReach
+	if parameters.versions != nil || !parameters.kinds.hasVectorArm() {
+		return reach, nil
+	}
+	var ranked []*meaningVectorArmKind
+	var kinds []string
+	for _, arm := range meaningVectorArmKinds {
+		if arm.rankedIn(parameters.kinds) {
+			ranked, kinds = append(ranked, arm), append(kinds, arm.kind)
+		}
+	}
+	projects := meaningVectorReadProjects(parameters)
+	reach.noProject = meaningVectorReadsNoProject(parameters)
+	if projects != nil && len(projects) == 0 {
+		return reach, nil
+	}
+	read, err := store.ReadMeaningVectorReach(ctx, q, projects, kinds, exact)
+	if err != nil {
+		return meaningVectorReach{}, err
+	}
+	add := func(m *map[int][]string, kind int, project string) {
+		if *m == nil {
+			*m = map[int][]string{}
+		}
+		(*m)[kind] = append((*m)[kind], project)
+	}
+	for _, arm := range ranked {
+		byProject := read[arm.kind]
+		for _, project := range slices.Sorted(maps.Keys(byProject)) {
+			switch byProject[project] {
+			case store.MeaningVectorExact:
+				add(&reach.exact, arm.search, project)
+			case store.MeaningVectorWalked:
+				if walkable(project) {
+					add(&reach.walked, arm.search, project)
+				} else {
+					add(&reach.skipped, arm.search, project)
+				}
+			default:
+				add(&reach.skipped, arm.search, project)
+			}
+		}
+	}
+	return reach, nil
+}
+
+// explainSearchReach answers how the vector arms of a search like parameters reach its projects on
+// this database (meaningVectorReachOf), with no process's published state: ExplainSearch runs from
+// a pool, so it walks each graph the database records as read into shared buffers under the epoch
+// of the server's current start. Until meaning_vectors_fill has recorded itself done, read on tx
+// (store.ReadMeaningVectorsFillDone), it is the reach before the fill
+// (meaningVectorReachBeforeFill).
+func explainSearchReach(ctx context.Context, tx pgx.Tx, parameters searchParameters) (meaningVectorReach, error) {
+	if parameters.versions != nil || !parameters.kinds.hasVectorArm() {
+		return meaningVectorReach{}, nil
+	}
+	filled, err := store.ReadMeaningVectorsFillDone(ctx, tx)
+	if err != nil {
+		return meaningVectorReach{}, err
+	}
+	if !filled {
+		return meaningVectorReachBeforeFill(ctx, tx, parameters)
+	}
+	return meaningVectorReachOf(ctx, tx, parameters, store.MeaningVectorExactWindows, func(string) bool { return true })
+}
+
+// meaningVectorsFilled answers whether a search of the present reads its vector arms' copies from
+// meaning_vectors: whether meaning_vectors_fill has recorded itself done
+// (store.MeaningVectorsFillDone) and the read is of the present. Until it has, meaning_vectors
+// lacks every vector written before its migration and no partition has a graph, so the arms read
+// exactly from embeddings (meaningVectorReachBeforeFill, meaningVectorParams.beforeFill). It reads
+// the record as the server reads its other fills' records (fillRecordRead.done): a true answer is
+// kept for the life of the process, and a false one is read again at most once a fillRecordReread.
+func (s *server) meaningVectorsFilled(ctx context.Context) bool {
+	return s.meaningVectorsFill.done(ctx, s.clock(), s.deps.Store.MeaningVectorsFillDone,
+		"dispatch search: read whether the meaning vector fill is finished; the vector arms read embeddings exactly until a read answers")
+}
+
+// meaningVectorReachBeforeFill is how a search's vector arms reach its projects while
+// meaning_vectors_fill has not recorded itself done (meaningVectorsFilled): each arm of a kind the
+// set ranks reads every project the search reads exactly, from embeddings
+// (meaningVectorParams.beforeFill), and walks none, since no partition has a graph yet. A search of
+// every project reads each project q holds; the rows of no project are read as after the fill
+// (meaningVectorReadsNoProject).
+func meaningVectorReachBeforeFill(ctx context.Context, q store.Queryer, parameters searchParameters) (meaningVectorReach, error) {
+	var reach meaningVectorReach
+	if parameters.versions != nil || !parameters.kinds.hasVectorArm() {
+		return reach, nil
+	}
+	reach.noProject = meaningVectorReadsNoProject(parameters)
+	projects := meaningVectorReadProjects(parameters)
+	if projects == nil {
+		rows, err := q.Query(ctx, `select key from public.projects order by key`)
+		if err != nil {
+			return meaningVectorReach{}, fmt.Errorf("read the projects the meaning arms read exactly: %w", err)
+		}
+		if projects, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+			return meaningVectorReach{}, fmt.Errorf("read the projects the meaning arms read exactly: %w", err)
+		}
+	}
+	if len(projects) == 0 {
+		return reach, nil
+	}
+	for _, arm := range meaningVectorArmKinds {
+		if arm.rankedIn(parameters.kinds) {
+			if reach.exact == nil {
+				reach.exact = map[int][]string{}
+			}
+			reach.exact[arm.search] = slices.Clone(projects)
+		}
+	}
+	return reach, nil
+}
+
+// meaningVectorReached is true of a candidate whose project, as the expression project writes it
+// from the candidate's row l, is one arm reaches: one it walks, while those walks start
+// (meaningVectorGraphsGate), or one it reads exactly. It is the own-window legs' test of a
+// candidate whose windows they may leave to an arm (searchOwnWindowLegs), beside
+// meaningVectorNoProjectReached for a candidate of no project. It reads the gate's CTE, which
+// searchMeaningVectorArms writes.
+func meaningVectorReached(arm *meaningVectorArmKind, project string, p meaningVectorParams) string {
+	return "((coalesce(" + project + " = any(" + searchParam(p.walked(arm)) + "::text[]), false) and " + meaningVectorGraphsGate + ")" +
+		" or coalesce(" + project + " = any(" + searchParam(p.exact(arm)) + "::text[]), false))"
+}
+
+// meaningVectorNoProjectReached is true of a candidate of no project, as the expression project
+// writes it, where the statement binds the arms' read of the rows of no project on; only an arm
+// with that read (meaningVectorArmKind.none) asks it.
+func meaningVectorNoProjectReached(project string, p meaningVectorParams) string {
+	return "(" + project + " is null and " + searchParam(p.noProject()) + "::boolean)"
+}
+
+const meaningVectorReadFailedLine = "dispatch search: reading how the meaning vector arms reach their projects failed, so the search ranks documents and comments without them, marked degraded"
