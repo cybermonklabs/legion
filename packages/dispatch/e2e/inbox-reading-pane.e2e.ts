@@ -1094,9 +1094,7 @@ test("on a phone Skip to the answer slides the strip away @phone @phone-only", a
     await (await openSelectedCardMore(card))
       .getByRole("menuitem", { exact: true, name: "Skip to the answer" })
       .click();
-    await expect
-      .poll(() => scroller.evaluate((element) => element.scrollTop))
-      .toBeGreaterThan(0);
+    await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
     await expect(strip).toHaveAttribute("data-inbox-strip-hidden", "");
   } finally {
     await alice.close();
