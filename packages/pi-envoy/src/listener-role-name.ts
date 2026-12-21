@@ -1,3 +1,4 @@
+import { canonicalRole, roleClaimKey } from "@legion/contracts";
 import { goTrimSpace } from "@legion/contracts/go-blank";
 
 /**
@@ -7,4 +8,10 @@ import { goTrimSpace } from "@legion/contracts/go-blank";
  */
 export function listenerRoleName(role: string): string {
   return goTrimSpace(role);
+}
+
+/** The listener stores both spellings of a role under this claim key. */
+export function listenerRoleKey(role: string): string {
+  const { project, name } = canonicalRole(listenerRoleName(role));
+  return roleClaimKey(project, name);
 }

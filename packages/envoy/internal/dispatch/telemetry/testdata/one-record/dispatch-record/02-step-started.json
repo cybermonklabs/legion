@@ -34,6 +34,7 @@
       "issue": "TT-1",
       "kind": "step",
       "model": "",
+      "plan_document": null,
       "profile": null,
       "pull_request": null,
       "rating": null,

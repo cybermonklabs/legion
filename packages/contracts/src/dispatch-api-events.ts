@@ -98,11 +98,13 @@ const STEP_RECORD_RESULTS = ["", ...STEP_RESULTS] as const;
  * `step.recorded`: the Legion daemon, or the issue's assignee for a run of role acceptance, wrote
  * one run of one step of the issue's workflow, through
  * `PUT /api/v1|v2/issues/{key}/steps/{id}` or its `rating`, `experiment` or `commit-set` row. The
- * payload is the record as the steps read answers it (`GET /api/v2/issues/{key}/steps`), `id` its
- * workflow node's id, with `changed`, the fields of the record that write set, named as the record
- * names them. A write that sets no field appends no event, so one event is one write that moved the
- * record, and the two writes of a run - its start and its end - are two events. Appended in the
- * write's own transaction as a row no issue owns, so it never moves the issue's `last_seq` and no
+ * payload is the record as the steps read answers it (`GET /api/v2/issues/{key}/steps`), but for
+ * `plan_document`, which is null, as the write's own answer has it, since a write does not read the
+ * plan; `id` is its workflow node's id, with `changed`, the fields of the record that write set,
+ * named as the record names them. A write that sets no field appends no event, so one event is one
+ * write that moved the record, and the two writes of a run - its start and its end - are two
+ * events. Appended in the write's own transaction as a row no issue owns, so it never moves the
+ * issue's `last_seq` and no
  * issue event list holds it, and published on `notifications.dispatch.record.<PROJECT>.<KEY>.<type>`
  * with `issue_key` and `project` in the event and `seq` 0, by a Dispatch of a build that publishes it
  * (`server.started`'s `emits`): a process of the release before, while a release rolls or after a
@@ -110,8 +112,9 @@ const STEP_RECORD_RESULTS = ["", ...STEP_RESULTS] as const;
  * it wakes nobody, and a session sees it only where it subscribed to the record family.
  *
  * Not strict, where `handoff.recorded` is: a step record has gained fields (`profile`,
- * `fix_check`, `repo` and `pull_request`), so a field a later Dispatch adds is dropped by this
- * schema rather than refused, and a client deployed before that field still reads the event.
+ * `fix_check`, `repo`, `pull_request` and `plan_document`), so a field a later Dispatch adds is
+ * dropped by this schema rather than refused, and a client deployed before that field still reads
+ * the event.
  *
  * `attempt` is the run's place among the issue's runs of its task, step and kind as this write
  * left them, which the read computes and no write stores: a later write of another run of that
@@ -149,6 +152,9 @@ export const StepRecordSchema = z.object({
   fix_check: z.string().nullable(),
   repo: z.string().nullable(),
   pull_request: z.number().int().positive().nullable(),
+  plan_document: z
+    .object({ artifact_id: z.string(), version: z.number().int().positive() })
+    .nullable(),
 });
 
 export const StepRecordedPayloadSchema = StepRecordSchema.extend({

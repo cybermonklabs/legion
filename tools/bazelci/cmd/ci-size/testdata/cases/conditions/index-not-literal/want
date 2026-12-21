@@ -1,0 +1,2 @@
+exit 1
+FAIL	ci.yaml:lint>called.yaml:check/gated	(inputs[inputs.k] == 'true')	cannot resolve an index
