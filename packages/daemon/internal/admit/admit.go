@@ -3625,12 +3625,8 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	// only from the entries the last decision ranks (newRunsOf). A current decision due a refresh for
 	// the slots reading still orders the whole line: the pass asks for that read and writes no rank
 	// state. Continuations took their rows back above (restoreThenRefresh) whatever the decision.
-	if !facts.RankCurrent {
-		if err := a.needRank(ctx, tx, a.last); err != nil {
-			return 0, released, err
-		}
-	} else if facts.RankRefresh {
-		a.askRank(ctx, rankAskOf(a.project, a.last))
+	if err := a.askRankFor(ctx, tx, a.last); err != nil {
+		return 0, released, err
 	}
 	// Each holder that waits on another issue while it keeps its slot has the moment its wait
 	// began written beside its slot, which the slots reading dates the holder state `issue` by,
@@ -3820,13 +3816,19 @@ func (a *operation) finalRank(ctx context.Context, tx pgx.Tx) error {
 	if err != nil {
 		return err
 	}
-	if judged.judgedFacts.RankCurrent {
-		if judged.judgedFacts.RankRefresh {
-			a.askRank(ctx, rankAskOf(a.project, judged))
-		}
-		return nil
+	return a.askRankFor(ctx, tx, judged)
+}
+
+// askRankFor marks the rank unread and asks for a read where no current decision orders judged's
+// line (needRank), and asks without writing rank state where a current decision is due a refresh.
+func (a *operation) askRankFor(ctx context.Context, tx pgx.Tx, judged *passJudgement) error {
+	if !judged.judgedFacts.RankCurrent {
+		return a.needRank(ctx, tx, judged)
 	}
-	return a.needRank(ctx, tx, judged)
+	if judged.judgedFacts.RankRefresh {
+		a.askRank(ctx, rankAskOf(a.project, judged))
+	}
+	return nil
 }
 
 // reread is the project's live read as every pass takes it (readLive) — its live records, the
