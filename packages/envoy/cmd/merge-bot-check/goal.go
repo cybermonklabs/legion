@@ -78,10 +78,11 @@ type goalMember struct {
 // goalLeftOut is a pull request a recorded group leaves out. Rank is nil in a record made before the
 // groups read answered a left-out pull request's rank.
 type goalLeftOut struct {
-	Number int       `json:"number"`
-	Head   string    `json:"head"`
-	Reason string    `json:"reason"`
-	Rank   *goalRank `json:"rank,omitempty"`
+	Number       int       `json:"number"`
+	Head         string    `json:"head"`
+	Reason       string    `json:"reason"`
+	Rank         *goalRank `json:"rank,omitempty"`
+	OwnReadiness string    `json:"own_readiness,omitempty"`
 }
 
 // goalJobMinutesDoc is the file job-minutes.sh writes and goal reads with --job-minutes-file: for
