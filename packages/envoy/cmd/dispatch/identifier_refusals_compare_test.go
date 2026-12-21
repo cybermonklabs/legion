@@ -2058,16 +2058,15 @@ func compareBodies(left, right identifierObservedAnswer, cfg identifierCompariso
 			break
 		}
 	}
+	// A rule that fails is a difference and applies nothing: every rule after it still runs, and the
+	// bodies compare as they were before it.
 	if len(left.Body) == 0 && len(right.Body) == 0 {
-		if hasUnwrap {
-			for _, rule := range cfg.CompatRules {
-				if rule.UnwrapBody == nil {
-					continue
-				}
-				if _, _, _, err := rule.UnwrapBody(nil, nil, cfg, res); err != nil {
-					res.Differences = append(res.Differences, fmt.Sprintf("compat rule %s body unwrap failed: %v", rule.ID, err))
-					return
-				}
+		for _, rule := range cfg.CompatRules {
+			if rule.UnwrapBody == nil {
+				continue
+			}
+			if _, _, _, err := identifierScopedUnwrap(rule, nil, nil, cfg, res); err != nil {
+				res.Differences = append(res.Differences, fmt.Sprintf("compat rule %s body unwrap failed: %v", rule.ID, err))
 			}
 		}
 		return
@@ -2110,12 +2109,12 @@ func compareBodies(left, right identifierObservedAnswer, cfg identifierCompariso
 			newL, newR, done, err := identifierScopedUnwrap(rule, lVal, rVal, cfg, res)
 			if err != nil {
 				res.Differences = append(res.Differences, fmt.Sprintf("compat rule %s body unwrap failed: %v", rule.ID, err))
-				return
+				continue
 			}
-			lVal, rVal = newL, newR
 			if done {
 				return
 			}
+			lVal, rVal = newL, newR
 		}
 	}
 
@@ -2257,11 +2256,12 @@ func compareJSONValuesAfterPathRules(path string, left, right any, lObs, rObs id
 			res.differ(fmt.Sprintf("%s type mismatch: left=array right=%T", path, right), identifierJSONFact("json-type", path, "type mismatch", left, right))
 			return
 		}
+		// The elements past the shorter array are the length's difference; those both hold still
+		// compare by place.
 		if len(lv) != len(rv) {
 			res.differ(fmt.Sprintf("%s array length mismatch: left=%d right=%d", path, len(lv), len(rv)), identifierJSONFact("json-array-length", path, "array length mismatch", left, right))
-			return
 		}
-		for i := range lv {
+		for i := range min(len(lv), len(rv)) {
 			compareJSONValues(fmt.Sprintf("%s[%d]", path, i), lv[i], rv[i], lObs, rObs, cfg, r4ByPath, res)
 		}
 	default:
@@ -4445,6 +4445,16 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 		if res.Equal {
 			t.Fatal("corrupted recipient value must fail comparison")
 		}
+
+		// An array of another length still compares element by element as far as both reach.
+		longerBody := `{"key":"KAAA-1","write_recipients":{"known":true,"items":[{"kind":"session","id":"sess-corrupted","state":"subscribed"},{"kind":"session","id":"sess-beta","state":"subscribed"}],"event_ids":[101]}}` + "\n"
+		res = compareIdentifierAnswers(makeObs(leftBody, leftTime, nil), makeObs(longerBody, rightTime, nil), identifierComparisonConfig{Mode: compareBToH})
+		at := func(location string) bool {
+			return slices.ContainsFunc(res.facts, func(f identifierDifferenceFact) bool { return f.Location == location })
+		}
+		if !at("$.write_recipients.items") || !at("$.write_recipients.items[0].id") {
+			t.Fatalf("an array of another length must still name each element that differs: %v", res.Differences)
+		}
 	})
 
 	t.Run("injected-unknown-member-fails", func(t *testing.T) {
@@ -5442,11 +5452,35 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 		if res := compareR4BToH(b, h, r4ComparisonConfig{Permitted: []r4PermittedTransform{perm}}); res.Equal {
 			t.Fatal("corrupted unrelated table column must fail")
 		}
+		at := func(res identifierComparisonResult, location string) bool {
+			return slices.ContainsFunc(res.facts, func(f identifierDifferenceFact) bool { return f.Location == location })
+		}
+
+		// A key held twice names no one row, so its rows pair with none, and every other row of its
+		// table still compares.
+		b, h = mkBase()
+		b.Tables["events"] = append(b.Tables["events"], b.Tables["events"][0], r4TableRow{Key: "id=2", Columns: map[string]any{"state": "sent"}})
+		h.Tables["events"] = append(h.Tables["events"], r4TableRow{Key: "id=2", Columns: map[string]any{"state": "failed"}})
+		res := compareR4BToH(b, h, r4ComparisonConfig{Permitted: []r4PermittedTransform{perm}})
+		if !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.HasPrefix(d, "table:events ") }) || !at(res, "table:events[id=2].state") {
+			t.Fatalf("a duplicated key and a corrupted column of another row must both fail: %v", res.Differences)
+		}
 
 		b, h = mkBase()
 		h.Logs["dispatch"] = []r4LogEntry{{Attrs: map[string]any{"level": "WARN", "route": "/claim", "extra": "1"}, Window: window}}
 		if res := compareR4BToH(b, h, r4ComparisonConfig{Permitted: []r4PermittedTransform{perm}}); res.Equal {
 			t.Fatal("extra log attribute must fail")
+		}
+
+		// A stream of another length still compares line by line as far as both reach.
+		b, h = mkBase()
+		h.Logs["dispatch"] = []r4LogEntry{
+			{Attrs: map[string]any{"level": "WARN", "route": "/claim", "extra": "1"}, Window: window},
+			{Attrs: map[string]any{"level": "INFO", "route": "/claim"}, Window: window},
+		}
+		res = compareR4BToH(b, h, r4ComparisonConfig{Permitted: []r4PermittedTransform{perm}})
+		if !at(res, "log:dispatch") || !at(res, "log:dispatch[0].extra") {
+			t.Fatalf("an extra line and an extra attribute of a line both streams hold must both fail: %v", res.Differences)
 		}
 
 		b, h = mkBase()
@@ -8417,15 +8451,19 @@ func compareR4Tables(left, right r4Observation, cfg r4ComparisonConfig, tablePer
 			})
 			continue
 		}
-		lByKey, lDup := indexR4TableRows(lRows)
-		rByKey, rDup := indexR4TableRows(rRows)
-		if lDup != "" {
-			res.Differences = append(res.Differences, fmt.Sprintf("table:%s duplicate left primary key %q", table, lDup))
-			continue
+		lByKey, lDups := identifierRowsByUniqueKey(lRows)
+		rByKey, rDups := identifierRowsByUniqueKey(rRows)
+		for _, key := range lDups {
+			res.Differences = append(res.Differences, fmt.Sprintf("table:%s duplicate left primary key %q", table, key))
 		}
-		if rDup != "" {
-			res.Differences = append(res.Differences, fmt.Sprintf("table:%s duplicate right primary key %q", table, rDup))
-			continue
+		for _, key := range rDups {
+			res.Differences = append(res.Differences, fmt.Sprintf("table:%s duplicate right primary key %q", table, key))
+		}
+		// A key two rows of one side hold names no one row, so no row of it pairs on either side;
+		// every other row of the table still compares.
+		for _, key := range slices.Concat(lDups, rDups) {
+			delete(lByKey, key)
+			delete(rByKey, key)
 		}
 
 		lKeys := make([]string, 0, len(lByKey))
@@ -8522,6 +8560,24 @@ func indexR4TableRows(rows []r4TableRow) (map[string]r4TableRow, string) {
 		byKey[row.Key] = row
 	}
 	return byKey, ""
+}
+
+// identifierRowsByUniqueKey is rows by key, without each key two or more of them hold, and those
+// keys in the order rows first repeat them.
+func identifierRowsByUniqueKey(rows []r4TableRow) (map[string]r4TableRow, []string) {
+	byKey := make(map[string]r4TableRow, len(rows))
+	var dups []string
+	for _, row := range rows {
+		_, held := byKey[row.Key]
+		switch {
+		case held:
+			dups = append(dups, row.Key)
+			delete(byKey, row.Key)
+		case !slices.Contains(dups, row.Key):
+			byKey[row.Key] = row
+		}
+	}
+	return byKey, dups
 }
 
 // identifierListedKeyRow is the one right row of rByKey no other left row took whose key differs
@@ -8740,14 +8796,15 @@ func compareR4Logs(left, right r4Observation, cfg r4ComparisonConfig, logPerms m
 			})
 			continue
 		}
+		// The lines past the shorter stream are the count's difference; those both hold still
+		// compare by place.
 		if len(lEntries) != len(rEntries) {
 			res.differ(fmt.Sprintf("log:%s line count mismatch: left=%d right=%d", stream, len(lEntries), len(rEntries)), identifierDifferenceFact{
 				Kind: "log", Location: "log:" + stream, Detail: "log line count mismatch",
 				Left: identifierFactOf(len(lEntries)), Right: identifierFactOf(len(rEntries)),
 			})
-			continue
 		}
-		for idx := range lEntries {
+		for idx := range min(len(lEntries), len(rEntries)) {
 			lEntry := lEntries[idx]
 			rEntry := rEntries[idx]
 			lWin := lEntry.Window
@@ -9070,18 +9127,26 @@ func compareR4StoredMember(path string, left, right any, lObs, rObs identifierOb
 		failed(fmt.Errorf("B's stored answer holds the string at %q %d times", perm.Member, held))
 		return
 	}
-	if err := perm.Check(ls, rs); err != nil {
-		failed(err)
-		return
+	// A member that fails its permission is a difference of its own, and the rest of the answer still
+	// compares, the member's pair of strings set aside where they differ, keeping no binding.
+	verified := perm.Check(ls, rs)
+	kept := res
+	if verified != nil {
+		failed(verified)
+		kept = &identifierComparisonResult{}
 	}
-	cfg.storedMember = [3]string{perm.Member[strings.LastIndexByte(perm.Member, '.')+1:], ls, rs}
-	if !compareIdentifierRawJSON(path, lRaw, rRaw, lObs, rObs, cfg, res) {
+	if verified == nil || ls != rs {
+		cfg.storedMember = [3]string{perm.Member[strings.LastIndexByte(perm.Member, '.')+1:], ls, rs}
+	}
+	if !compareIdentifierRawJSON(path, lRaw, rRaw, lObs, rObs, cfg, kept) {
 		res.differ(path+" "+detail, identifierDifferenceFact{
 			Kind: "raw-bytes", Location: path, Detail: detail, Left: identifierFactOf(left), Right: identifierFactOf(right),
 		})
 		return
 	}
-	res.Bindings = append(res.Bindings, identifierBindingRecord{Path: path, Kind: "r4-permission", Source: perm.RuleID})
+	if verified == nil {
+		res.Bindings = append(res.Bindings, identifierBindingRecord{Path: path, Kind: "r4-permission", Source: perm.RuleID})
+	}
 }
 
 // identifierStringValues counts the string values, not member names, of a decoded JSON value
@@ -22257,6 +22322,24 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 			if res := compareStored(pair[0], pair[1], true); res.Equal || !located(res, rawPath) {
 				t.Errorf("%s: the stored answer must fail at its bytes: %v", name, res.Differences)
 			}
+		}
+
+		// A member that fails its permission is a difference of its own, and the rest of the answer
+		// still compares, that member's pair of strings set aside.
+		failures := func(res identifierComparisonResult) (permission, raw bool) {
+			for _, f := range res.facts {
+				if f.Location == rawPath {
+					permission = permission || f.Kind == "r4-permission"
+					raw = raw || f.Kind == "raw-bytes"
+				}
+			}
+			return permission, raw
+		}
+		if permission, raw := failures(compareStored(b, window(rWin, answer(rID, rWin, "s1", `R4A\nR4BX`, "")), true)); !permission || raw {
+			t.Errorf("a member that fails its permission must fail alone where the rest of the answer agrees: permission=%t raw=%t", permission, raw)
+		}
+		if permission, raw := failures(compareStored(b, window(rWin, answer(rID, rWin, "s2", `R4A\nR4BX`, "")), true)); !permission || !raw {
+			t.Errorf("a member that fails its permission must leave a changed sibling member failing the answer's bytes: permission=%t raw=%t", permission, raw)
 		}
 	})
 
