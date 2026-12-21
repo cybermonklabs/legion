@@ -57,7 +57,7 @@ var _ = declareRoute(routeDecl{
 		"For a branch basis, the branch must carry the commit. An at_basis decision names the linked repository on the basis if it matches there, whether that basis is a pull request head or a branch. " +
 		"An other_commit or unknown decision by a linked repository names that repository in commit_stands.repo. " +
 		"check_words_moved is false when the result's check_sha256 or check_version still matches the check's digest or version. " +
-		"If both differ, Dispatch compares the current block with the block recorded at the result's check_version, ignoring only the branches attribute. If the recorded block cannot be read, the words count as moved. " +
+		"If both differ, Dispatch compares the current block with the block recorded at the result's check_version, ignoring only the branches attribute. If the recorded block is missing, the words count as moved. A database read error fails the request. " +
 		"A retracted result carries retracted {reason, actor, created_at} and does not count. " +
 		"With no ?at=, results also carry legacy currency (current or older) where applicable, for clients older than pi-envoy " + resultsCurrencyClientVersion + ". Use commit_stands, check_words_moved and retracted instead. " +
 		"A check CI proves is a before_merge check whose ci_check names a GitHub check run other than merge-bot or merge-window, with no run, a negative_control, and no recorded result. " +

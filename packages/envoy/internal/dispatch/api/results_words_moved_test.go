@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 const wordsMovedBranch = ` branches="` + partRef + `"`
@@ -153,6 +154,81 @@ func TestAnyOtherChangeOfACheckMovesItsWords(t *testing.T) {
 			assertWordsMoved(t, "v1 results", check, pass, true)
 		})
 	}
+}
+
+func TestEachResultOfACheckIsJudgedAgainstItsOwnVersion(t *testing.T) {
+	t.Parallel()
+	const id = "words"
+	block := func(run, branches string) string {
+		return checkStatesBlock(id, `surface="cli" run="`+run+`"`+branches, "The server builds.")
+	}
+	rig := newCheckStatesRig(t, block("go test ./...", ""))
+	route, _ := newRouteServer(t, rig)
+	writeBranchCheckHead(t, headRuleRig{database: rig.database, issue: rig.issue}, 1, partRef, ciJobCommit, nil)
+	older := recordStored(t, rig.handler, rig.issue, id, ciJobCommit)
+	rig.upload(t, rig.issue, block("go test ./api", ""))
+	newer := recordStored(t, rig.handler, rig.issue, id, ciJobCommit)
+	rig.upload(t, rig.issue, block("go test ./api", wordsMovedBranch))
+
+	read := readResults(t, route, rig.issue)
+	check := checkOf(t, read, id)
+	if older.CheckVersion >= newer.CheckVersion || newer.CheckVersion >= check.Version ||
+		check.SHA256 == older.CheckSHA256 || check.SHA256 == newer.CheckSHA256 {
+		t.Fatalf("expected three versions and both result digests to differ from the current digest: versions %d, %d, %d",
+			older.CheckVersion, newer.CheckVersion, check.Version)
+	}
+	assertWordsMoved(t, "v1 results", check, newer, false)
+	moved := resultRead(t, read, id, older.ID).CheckWordsMoved
+	if moved == nil {
+		t.Fatal("the older result did not answer check_words_moved")
+	}
+	if !*moved {
+		t.Errorf("check_words_moved = false for result %s at version %d; want true", older.ID, older.CheckVersion)
+	}
+}
+
+func TestARecordedCheckTextReadErrorDoesNotPublishAState(t *testing.T) {
+	t.Parallel()
+	const id = "words"
+	block := func(branches string) string {
+		return checkStatesBlock(id, `surface="cli" run="go test ./..."`+branches, "The server builds.")
+	}
+	rig := newCheckStatesRig(t, block(""))
+	route, _ := newRouteServer(t, rig)
+	writeBranchCheckHead(t, headRuleRig{database: rig.database, issue: rig.issue}, 1, partRef, ciJobCommit, nil)
+	pass := recordStored(t, rig.handler, rig.issue, id, ciJobCommit)
+	settleOwed(t, rig)
+	want := stateAt{state: "yes", roles: []string{pass.Role}}
+	wantPublished(t, "before edit", rig, id, ciJobRepository, ciJobCommit, want)
+	rig.upload(t, rig.issue, block(wordsMovedBranch))
+	after := lastEventID(t, rig.database)
+	ctx := poolguard.WithTransactionTracking(t.Context())
+	marks, _, err := dueMarksOf(ctx, rig.database.Pool, rig.issue)
+	if err != nil || len(marks) == 0 {
+		t.Fatalf("the edit left no due mark: %v (%v)", marks, err)
+	}
+
+	// This leaves the block index and other read inputs in place; only the text lookup fails.
+	rig.exec(t, `alter table document_block_texts rename to unavailable_block_texts`)
+	response := dispatchRequest(t, route, http.MethodGet, "/api/v1/issues/"+rig.issue+"/results", nil, "alice")
+	if response.Code != http.StatusInternalServerError {
+		t.Errorf("results status = %d, want %d: %s", response.Code, http.StatusInternalServerError, response.Body)
+	}
+	ran, failed, owed := rig.settler.settle(ctx, rig.issue)
+	if !ran || !failed || owed {
+		t.Errorf("settle = (%t, %t, %t), want it to fail and retry", ran, failed, owed)
+	}
+	rig.exec(t, `alter table unavailable_block_texts rename to document_block_texts`)
+	left, _, err := dueMarksOf(ctx, rig.database.Pool, rig.issue)
+	if err != nil || !slices.Equal(left, marks) {
+		t.Errorf("failed settle left marks %v (%v), want %v", left, err, marks)
+	}
+	if events := checkStateEventsAfter(t, rig.database, after); len(events) != 0 {
+		t.Errorf("failed read published check states: %v", events)
+	}
+	wantPublished(t, "after failed read", rig, id, ciJobRepository, ciJobCommit, want)
+	settleOwed(t, rig)
+	wantPublished(t, "after retry", rig, id, ciJobRepository, ciJobCommit, want)
 }
 
 // A document write cannot add ci_check to a block with a recorded result. Install just that

@@ -5,3 +5,5 @@
 go packages/envoy/internal/dispatch/api ^TestAResultCountsAfterOnlyItsChecksBranchesChange$ packages/envoy/internal/dispatch/api/results_words_moved_test.go
 go packages/envoy/internal/dispatch/api ^TestAnyOtherChangeOfACheckMovesItsWords$ packages/envoy/internal/dispatch/api/results_words_moved_test.go
 go packages/envoy/internal/dispatch/api ^TestCheckBlockIgnoresOnlyTheBranchesAttribute$ packages/envoy/internal/dispatch/api/results_check_words_unit_test.go
+go packages/envoy/internal/dispatch/api ^TestEachResultOfACheckIsJudgedAgainstItsOwnVersion$ packages/envoy/internal/dispatch/api/results_words_moved_test.go
+go packages/envoy/internal/dispatch/api ^TestARecordedCheckTextReadErrorDoesNotPublishAState$ packages/envoy/internal/dispatch/api/results_words_moved_test.go

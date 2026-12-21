@@ -779,11 +779,17 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 		}
 	}
 
-	open := placement.place(ctx, checks, nil)
+	open, err := placement.place(ctx, checks, nil)
+	if err != nil {
+		return computed, err
+	}
 	for index, subject := range subjects {
 		placed := open
 		if !subject.current {
-			placed = placement.place(ctx, checks, &subject)
+			placed, err = placement.place(ctx, checks, &subject)
+			if err != nil {
+				return computed, err
+			}
 		}
 		head := headStates{repo: subject.repo, head: subject.head, checks: make([]string, 0, len(reads[index].checks))}
 		for _, pr := range subject.pullRequests {
@@ -1060,13 +1066,16 @@ func (p checkStatesPlacement) at(result displaymodel.CheckResult, repo, head str
 // place is checks with each result placed, by block id: for the subjects open pull requests are
 // at where former is nil, and for the former head former alone otherwise. Each result also says
 // whether the check's words moved since it was recorded (checkWordsMoved).
-func (p *checkStatesPlacement) place(ctx context.Context, checks []displaymodel.CheckBlock, former *checkStateSubject) map[string]displaymodel.CheckBlock {
+func (p *checkStatesPlacement) place(ctx context.Context, checks []displaymodel.CheckBlock, former *checkStateSubject) (map[string]displaymodel.CheckBlock, error) {
 	placed := make(map[string]displaymodel.CheckBlock, len(checks))
 	for _, check := range checks {
 		results := slices.Clone(check.Results)
 		for index := range results {
 			result := &results[index]
-			moved := p.words.checkWordsMoved(ctx, p.pool, &check, result)
+			moved, err := p.words.checkWordsMoved(ctx, p.pool, &check, result)
+			if err != nil {
+				return nil, err
+			}
 			stands := model.CommitOtherCommit
 			switch {
 			case former != nil:
@@ -1081,7 +1090,7 @@ func (p *checkStatesPlacement) place(ctx context.Context, checks []displaymodel.
 		check.Results = results
 		placed[check.BlockID] = check
 	}
-	return placed
+	return placed, nil
 }
 
 // checksAt is the checks of checks that have a state at a subject of repo: every one but a check

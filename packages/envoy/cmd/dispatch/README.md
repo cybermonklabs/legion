@@ -38,6 +38,7 @@ In a change that adds a setting, a route, a mounted path or a migration, `dispat
 A change to a check's `branches` changes which pull requests it applies to, not what its results prove.
 The results routes and the check-state settler use the same comparison of the check's words.
 If neither the result's digest nor its version matches and the earlier block text is missing, the result cannot supply a standing pass.
+A database error fails the results request and leaves the settler's existing states in place until it can retry.
 
 ## Sections that moved
 

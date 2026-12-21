@@ -25,14 +25,18 @@ type checkWordsHistory struct {
 // a recorded version, and the settler can place the same results at more than one head.
 type checkWordsMemo map[checkWordsKey]checkWordsHistory
 
-func (m *checkWordsMemo) checkWordsMoved(ctx context.Context, q store.Queryer, check *displaymodel.CheckBlock, result *displaymodel.CheckResult) bool {
+func (m *checkWordsMemo) checkWordsMoved(ctx context.Context, q store.Queryer, check *displaymodel.CheckBlock, result *displaymodel.CheckResult) (bool, error) {
 	if check.SHA256 == result.CheckSHA256 || check.Version == result.CheckVersion {
-		return false
+		return false, nil
 	}
 	key := checkWordsKey{check.ArtifactID, check.BlockID, check.Version}
 	history, held := (*m)[key]
 	if !held {
-		history.current = recordedCheckWords(ctx, q, key)
+		current, err := recordedCheckWords(ctx, q, key)
+		if err != nil {
+			return false, err
+		}
+		history.current = current
 		if history.current != "" {
 			history.moved = make(map[int]bool)
 		}
@@ -42,29 +46,35 @@ func (m *checkWordsMemo) checkWordsMoved(ctx context.Context, q store.Queryer, c
 		(*m)[key] = history
 	}
 	if history.current == "" {
-		return true
+		return true, nil
 	}
 	moved, held := history.moved[result.CheckVersion]
 	if !held {
 		key.version = result.CheckVersion
-		previous := recordedCheckWords(ctx, q, key)
+		previous, err := recordedCheckWords(ctx, q, key)
+		if err != nil {
+			return false, err
+		}
 		moved = previous == "" || !equalCheckWords(previous, history.current)
 		history.moved[key.version] = moved
 	}
-	return moved
+	return moved, nil
 }
 
 // A check version is the version where the block changed, not an arbitrary document version.
 // If its record is missing, text carried forward from an earlier version cannot prove a match.
-func recordedCheckWords(ctx context.Context, q store.Queryer, key checkWordsKey) string {
+func recordedCheckWords(ctx context.Context, q store.Queryer, key checkWordsKey) (string, error) {
 	if key.version <= 0 {
-		return ""
+		return "", nil
 	}
 	read, err := refs.BlockTextAt(ctx, q, key.artifact, key.block, key.version)
-	if err != nil || !read.Exists || read.Text == nil || read.TextVersion != key.version {
-		return ""
+	if err != nil {
+		return "", err
 	}
-	return *read.Text
+	if !read.Exists || read.Text == nil || read.TextVersion != key.version {
+		return "", nil
+	}
+	return *read.Text, nil
 }
 
 func equalCheckWords(before, after string) bool {

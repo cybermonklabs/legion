@@ -414,7 +414,7 @@ const noDefaultBranchNamed = ""
 // The two facts a result states are kept apart and read apart. Where its commit stands is one
 // question, answered against the bases, and whether the check's words moved is another.
 // A change of branches can change the first answer without changing the second.
-func (c *comparisonReader) answer(ctx context.Context, check *displaymodel.CheckBlock) {
+func (c *comparisonReader) answer(ctx context.Context, check *displaymodel.CheckBlock) error {
 	compared := c.comparedWith(ctx, *check)
 	compared.ci = c.headCI[check.BlockID]
 	check.ComparedWith = compared.served()
@@ -422,13 +422,17 @@ func (c *comparisonReader) answer(ctx context.Context, check *displaymodel.Check
 	c.prefetchDefaultBranch(ctx, *check, compared)
 	for index := range check.Results {
 		result := &check.Results[index]
-		moved := c.words.checkWordsMoved(ctx, c.server.deps.Store.Pool, check, result)
+		moved, err := c.words.checkWordsMoved(ctx, c.server.deps.Store.Pool, check, result)
+		if err != nil {
+			return err
+		}
 		result.CheckWordsMoved = &moved
 		stands := c.commitStands(ctx, *check, compared, *result)
 		result.CommitStands = &stands
 	}
 	markNotCounted(check, compared)
 	check.PassStands = passStandsOf(*check, compared)
+	return nil
 }
 
 // prefetchDefaultBranch covers the independent historical walk: exactly one relevant basis,
