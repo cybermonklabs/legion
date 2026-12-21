@@ -2598,7 +2598,7 @@ func r4NativeCaseOutputsSuccessorLink(t *testing.T, h *identifierRefusalsHarness
 // r4OutputsAccessObservation is one side's two reads of the accesslog case: the observation that
 // holds each read's whole answer on its window and its access line, the side's log lines, each
 // read's window, the access fields each read's request source fixes, the requests the side sent,
-// and the issue and document the reads name.
+// the issue and document the reads name, and the decoded path of the read no route matches.
 type r4OutputsAccessObservation struct {
 	obs             r4Observation
 	logs            []string
@@ -2606,6 +2606,7 @@ type r4OutputsAccessObservation struct {
 	expected        map[string]map[string]string
 	reqs            []identifierBuiltRequest
 	issue, artifact string
+	unmatched       string
 }
 
 // r4OutputsAccessConfig binds the matched and unmatched reads of left and right: each answer's
@@ -2614,7 +2615,8 @@ type r4OutputsAccessObservation struct {
 // to what each side's request source fixes; the timings to each side's own window; db_calls exact
 // to the head (toHead) and, from W to B, whose releases run different numbers of statements for
 // one request, to a non-negative count on each side; and, where protect holds, D13's mounted route
-// pattern, or '-' for the read no route matched, as the right side's access path.
+// pattern, or '-' for the read no route matched, as the right side's access path, and D13's path
+// words for the lone-CR path in the answer to that read (r4OutputsUnmatchedWords).
 func r4OutputsAccessConfig(left, right r4OutputsAccessObservation, protect, toHead bool) r4ComparisonConfig {
 	cfg := r4ComparisonConfig{IDBinder: newIdentifierIDBinder(), LogRunScopedAttrs: map[string]func(string, string) error{}, LogTimestampAttrs: map[string]identifierTimestampBinding{}}
 	for _, pair := range []struct{ left, right, source string }{{left.issue, right.issue, "issues.key"}, {left.artifact, right.artifact, "artifacts.id"}} {
@@ -2666,7 +2668,21 @@ func r4OutputsAccessConfig(left, right r4OutputsAccessObservation, protect, toHe
 			})
 		}
 	}
+	if protect {
+		r4OutputsUnmatchedWords(&cfg, left.unmatched)
+	}
 	return cfg
+}
+
+// r4OutputsUnmatchedWords permits, in cfg, the head's answer to the accesslog read no route matches
+// to name path, the read's decoded lone-CR path, in D13's path words, as no-route's answer does.
+func r4OutputsUnmatchedWords(cfg *r4ComparisonConfig, path string) {
+	if cfg.AnswerConfigs == nil {
+		cfg.AnswerConfigs = map[string]identifierComparisonConfig{}
+	}
+	answer := cfg.AnswerConfigs["unmatched"]
+	answer.R4Permissions = append(slices.Clone(answer.R4Permissions), r4NativeAnySlotPerm("D13", "$.error", path, r4NativeLoneCRPathWords))
+	cfg.AnswerConfigs["unmatched"] = answer
 }
 
 func r4NativeCaseOutputsAccessLog(t *testing.T, h *identifierRefusalsHarness) {
@@ -2700,11 +2716,12 @@ func r4NativeCaseOutputsAccessLog(t *testing.T, h *identifierRefusalsHarness) {
 					t.Fatalf("%s seed exact legacy filename: %v", role, err)
 				}
 				out := r4OutputsAccessObservation{
-					obs:      r4Observation{Role: role, Logs: map[string][]r4LogEntry{}, Answers: map[string]identifierObservedAnswer{"setup:upload": uploadObs}},
-					windows:  map[string]identifierTimeWindow{},
-					expected: map[string]map[string]string{},
-					issue:    issue,
-					artifact: uploaded.Artifact.ID,
+					obs:       r4Observation{Role: role, Logs: map[string][]r4LogEntry{}, Answers: map[string]identifierObservedAnswer{"setup:upload": uploadObs}},
+					windows:   map[string]identifierTimeWindow{},
+					expected:  map[string]map[string]string{},
+					issue:     issue,
+					artifact:  uploaded.Artifact.ID,
+					unmatched: "/api/v1/no-such-route/" + form.value,
 				}
 				for _, route := range []struct{ label, path, pattern string }{
 					{"matched", "/api/v1/issues/" + issue + "/artifacts/" + url.PathEscape(name), "/api/v1/issues/{key}/artifacts/{slug}"},
@@ -2876,6 +2893,50 @@ func TestIdentifierR4OutputsAccessLinesBindDBCallsByComparison(t *testing.T) {
 			t.Errorf("from B to the head, 8 and 9 statements must fail at log:matched[0].db_calls: %v", res.Differences)
 		}
 	})
+}
+
+// TestIdentifierR4OutputsUnmatchedReadTakesThePathWords holds the accesslog case's lone-CR read that
+// no route matches (r4OutputsUnmatchedWords) to D13's path words: the head's answer that names the
+// read's path in those words compares equal to B's, which names it raw, and a head answer that
+// names it raw, as B's does, or names another path fails at its error.
+func TestIdentifierR4OutputsUnmatchedReadTakesThePathWords(t *testing.T) {
+	t.Parallel()
+	const path = "/api/v1/no-such-route/ACCLOGAA\rACCLOGBB"
+	start := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	side := func(role string, from time.Duration, errText string) r4Observation {
+		body, _ := json.Marshal(map[string]string{"error": errText})
+		win := identifierTimeWindow{Start: start.Add(from), End: start.Add(from + time.Second)}
+		return r4Observation{Role: role, Window: win, Answers: map[string]identifierObservedAnswer{"unmatched": {
+			Method: http.MethodGet, Status: http.StatusNotFound, Header: http.Header{"Content-Type": {"application/json"}},
+			Body: body, Window: win,
+		}}}
+	}
+	b := side("B", 0, "no route for GET "+path)
+	compare := func(h r4Observation, words bool) identifierComparisonResult {
+		var cfg r4ComparisonConfig
+		if words {
+			r4OutputsUnmatchedWords(&cfg, path)
+		}
+		return compareR4BToH(b, h, cfg)
+	}
+	atError := func(res identifierComparisonResult) bool {
+		return !res.Equal && slices.ContainsFunc(res.Differences, func(d string) bool { return strings.HasPrefix(d, "answer:unmatched: $.error") })
+	}
+	worded := side("H", time.Minute, "no route for GET "+r4NativeLoneCRPathWords)
+	if res := compare(worded, true); !res.Equal {
+		t.Fatalf("the head's path words must compare equal to B's raw path: %v", res.Differences)
+	}
+	if res := compare(worded, false); !atError(res) {
+		t.Errorf("without the permission the path words must fail at the error: %v", res.Differences)
+	}
+	for name, errText := range map[string]string{
+		"the-raw-path-as-b-names-it": "no route for GET " + path,
+		"another-path":               "no route for GET /api/v1/no-such-route/OTHER",
+	} {
+		if res := compare(side("H", time.Minute, errText), true); !atError(res) {
+			t.Errorf("%s must fail at the error: %v", name, res.Differences)
+		}
+	}
 }
 
 func r4NativeCaseOutputsKeyPaths(t *testing.T, h *identifierRefusalsHarness) {
