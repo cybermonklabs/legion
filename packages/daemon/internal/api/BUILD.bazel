@@ -216,7 +216,7 @@ PLAN_ROUTE_CENSUS = ["TestEveryCodeThePlanRoutesAnswerIsInTheContractHistory"]
 
 go_test(
     name = "api_test",
-    timeout = "eternal",  # longest CI run: 645.1 s (earlier runs; 532.4 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "eternal",  # longest CI run: 645.1 s (earlier runs; 532.4 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = [
         "acceptance_refusals_test.go",
         "acceptance_status_test.go",
@@ -557,7 +557,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_merge_order_test",
-    timeout = "short",  # longest CI run: 11.0 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "moderate",  # longest CI run: 16.5 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     of = "api_test",
     args = [
         "-test.run",
@@ -579,7 +579,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_census_test",
-    timeout = "moderate",  # longest CI run: 35.4 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "moderate",  # longest CI run: 35.4 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     of = "api_test",
     args = [
         "-test.run",

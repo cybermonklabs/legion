@@ -1027,7 +1027,7 @@ _API_ENV = {
 # api_test_shard_2 to api_test_shard_8) and the race parts below that are shared run it.
 go_test(
     name = "api_test",
-    timeout = "long",
+    timeout = "eternal",  # longest CI run: 706.0 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783, api_test)
     # Every _test.go file of the directory: a test file added, renamed or removed later is in
     # api_test with no edit here. Gazelle keeps the glob (keep) and still writes deps.
     srcs = glob(["*_test.go"]),  # keep
@@ -1318,7 +1318,7 @@ _API_PART_TAGS = ["resources:memory:2500"]
 # keep
 go_test_part(
     name = "api_access_plan_test",
-    timeout = "eternal",  # longest CI run: 490.0 s (earlier runs; 96.6 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "eternal",  # longest CI run: 490.0 s (earlier runs; 96.6 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     of = "api_test",
     args = [
         "-test.run",
@@ -1337,7 +1337,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_dispatch_cli_test",
-    timeout = "moderate",  # longest CI run: 24.8 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "moderate",  # longest CI run: 24.8 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     of = "api_test",
     args = [
         "-test.run",
@@ -1403,7 +1403,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_no_database_test",
-    timeout = "long",  # longest CI run: 348.3 s (earlier runs; 62.2 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "long",  # longest CI run: 348.3 s (earlier runs; 83.2 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     of = "api_test",
     args = [
         "-test.run",
@@ -1436,7 +1436,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_norace_test",
-    timeout = "long",  # longest CI run: 394.7 s (earlier runs; 169.2 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "long",  # longest CI run: 394.7 s (earlier runs; 169.2 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     of = "api_test",
     args = [
         "-test.run",
@@ -1458,7 +1458,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_alone_test",
-    timeout = "long",  # longest CI run: 185.4 s (earlier runs; 114.4 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "long",  # longest CI run: 185.4 s (earlier runs; 114.4 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     of = "api_norace_test",
     args = [
         "-test.run",
@@ -1490,7 +1490,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_pg_stat_test",
-    timeout = "long",  # longest CI run: 407.5 s (earlier runs; 162.1 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "long",  # longest CI run: 407.5 s (earlier runs; 162.1 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     of = "api_norace_test",
     args = [
         "-test.run",
@@ -1520,7 +1520,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_norace_counted_test",
-    timeout = "eternal",  # longest CI run: 445.6 s (earlier runs; 198.2 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "eternal",  # longest CI run: 445.6 s (earlier runs; 252.3 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     of = "api_norace_test",
     args = [
         "-test.run",
@@ -1542,7 +1542,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_claim_model_test",
-    timeout = "long",  # longest CI run: 330.3 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "long",  # longest CI run: 330.3 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     of = "api_norace_test",
     args = [
         "-test.run",
@@ -1567,7 +1567,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_source_guards_test",
-    timeout = "long",  # longest CI run: 391.5 s (earlier runs; 1.9 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "long",  # longest CI run: 391.5 s (earlier runs; 1.9 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     of = "api_norace_test",
     args = [
         "-test.run",

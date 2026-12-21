@@ -84,7 +84,7 @@ go_test(
 # keep
 step_test(
     name = "formal_model_stall_notice_envoy_quint",
-    timeout = "long",  # longest CI run: 193.8 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "long",  # longest CI run: 193.8 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     command = [
         "bash",
         "tests/models/matrix-leg.sh",
@@ -121,7 +121,7 @@ step_test(
 # keep
 step_test(
     name = "formal_model_stall_notice_envoy_go_tests",
-    timeout = "long",  # longest CI run: 141.1 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "long",  # longest CI run: 141.1 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     command = [
         "bash",
         "tests/models/matrix-leg.sh",

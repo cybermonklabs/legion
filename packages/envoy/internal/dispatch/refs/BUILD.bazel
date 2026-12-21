@@ -82,7 +82,7 @@ go_library(
 
 go_test(
     name = "refs_test",
-    timeout = "eternal",  # longest CI run: 441.5 s (earlier runs; 193.0 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "eternal",  # longest CI run: 441.5 s (earlier runs; 193.0 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = [
         "ask_anchor_artifact_test.go",
         "ask_anchor_spelling_test.go",

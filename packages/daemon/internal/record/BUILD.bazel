@@ -163,7 +163,7 @@ COPY_WRITERS = ["TestEveryWriterOfTheCopyIsAReading"]
 
 go_test(
     name = "record_test",
-    timeout = "long",  # longest CI run: 153.0 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "long",  # longest CI run: 153.0 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = [
         "accepted_ancestor_chain_test.go",
         "admission_rank_test.go",
@@ -396,7 +396,7 @@ go_test(
 # keep
 go_test_part(
     name = "record_check_states_test",
-    timeout = "short",  # longest CI run: 5.8 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "short",  # longest CI run: 9.5 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     of = "record_test",
     args = [
         "-test.run",
@@ -413,7 +413,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "record_copy_writers_test",
-    timeout = "short",  # longest CI run: 10.7 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "short",  # longest CI run: 10.7 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     of = "record_test",
     args = [
         "-test.run",

@@ -37,7 +37,7 @@ go_library(
 
 go_test(
     name = "legionfacts_test",
-    timeout = "long",  # longest CI run: 172.5 s (earlier runs; 87.1 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "long",  # longest CI run: 172.5 s (earlier runs; 87.1 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = [
         "admission_block_test.go",
         "admission_page_timing_farm_test.go",

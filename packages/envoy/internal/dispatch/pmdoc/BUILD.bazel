@@ -148,7 +148,7 @@ go_library(
 
 go_test(
     name = "pmdoc_test",
-    timeout = "long",  # longest CI run: 222.3 s (earlier runs; 95.5 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "long",  # longest CI run: 222.3 s (earlier runs; 112.0 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = [
         "attribute_encodings_test.go",
         "attrs_heap_test.go",
@@ -379,7 +379,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "pmdoc_counted_test",
-    timeout = "long",  # longest CI run: 309.9 s (earlier runs; 160.5 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "long",  # longest CI run: 309.9 s (earlier runs; 160.5 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     of = "pmdoc_test",
     args = [
         "-test.run",
@@ -407,7 +407,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "pmdoc_bench_test",
-    timeout = "moderate",  # longest CI run: 51.3 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "moderate",  # longest CI run: 68.8 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     of = "pmdoc_test",
     args = BENCH_ONCE,
     deadline = 120,

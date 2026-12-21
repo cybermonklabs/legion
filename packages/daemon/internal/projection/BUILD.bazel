@@ -28,6 +28,7 @@ go_library(
 
 go_test(
     name = "projection_test",
+    timeout = "moderate",  # longest CI run: 18.8 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = [
         "admission_block_test.go",
         "assignments_test.go",

@@ -17,7 +17,7 @@ go_library(
 
 go_test(
     name = "conflicts_test",
-    timeout = "moderate",  # longest CI run: 82.3 s (earlier runs; 51.9 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "moderate",  # longest CI run: 82.3 s (earlier runs; 51.9 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = [
         "client_proxy_redaction_test.go",
         "client_redaction_boundary_test.go",

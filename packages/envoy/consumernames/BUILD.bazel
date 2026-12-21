@@ -25,7 +25,7 @@ go_library(
 
 go_test(
     name = "consumernames_test",
-    timeout = "moderate",  # longest CI run: 35.0 s (earlier runs; 21.3 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "moderate",  # longest CI run: 35.0 s (earlier runs; 25.3 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = [
         "family_keys_test.go",
         "family_test.go",

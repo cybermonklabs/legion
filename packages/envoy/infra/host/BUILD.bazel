@@ -24,7 +24,7 @@ go_library(
 
 go_test(
     name = "host_test",
-    timeout = "long",  # longest CI run: 284.3 s (earlier runs; 5.5 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "long",  # longest CI run: 284.3 s (earlier runs; 6.0 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = [
         "construct_test.go",
         "export_test.go",
@@ -69,7 +69,7 @@ go_test(
 # keep
 go_test_part(
     name = "host_pulumilive_test",
-    timeout = "long",  # longest CI run: 353.5 s (earlier runs; 60.1 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "long",  # longest CI run: 353.5 s (earlier runs; 60.1 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     of = "host_test",
     args = ["-test.v"],
     data = [

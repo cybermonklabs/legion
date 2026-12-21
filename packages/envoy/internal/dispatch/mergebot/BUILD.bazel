@@ -59,7 +59,7 @@ go_library(
 
 go_test(
     name = "mergebot_test",
-    timeout = "long",  # longest CI run: 262.8 s (earlier runs; 96.3 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "long",  # longest CI run: 262.8 s (earlier runs; 96.3 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = [
         "added_build_test.go",
         "allocation_isolation_test.go",

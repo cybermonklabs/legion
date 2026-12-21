@@ -1220,7 +1220,7 @@ exports_files(
 # keep
 step_test(
     name = "merge_window_image",
-    timeout = "long",  # longest CI run: 155.3 s (earlier runs; 129.2 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "long",  # longest CI run: 155.3 s (earlier runs; 129.2 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     command = [
         "bash",
         "packages/envoy/merge-window-image.sh",
@@ -1361,7 +1361,7 @@ sh_library(
 # keep
 harness_test(
     name = "merge_window_image_test",
-    timeout = "short",  # longest CI run: 1.8 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "short",  # longest CI run: 1.8 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     src = "merge-window-image.test.sh",
     data = ["merge-window-image.sh"],
 )
@@ -1435,7 +1435,7 @@ step_test(
 # keep
 step_test(
     name = "smoke_image_notices",
-    timeout = "moderate",  # longest CI run: 17.6 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "moderate",  # longest CI run: 17.6 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     command = [
         "bash",
         "packages/envoy/smoke-image-notices.sh",
@@ -1458,7 +1458,7 @@ step_test(
 # keep
 harness_test(
     name = "smoke_image_notices_test",
-    timeout = "short",  # longest CI run: 1.6 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "short",  # longest CI run: 1.6 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     src = "smoke-image-notices.test.sh",
     data = ["smoke-image-notices.sh"],
 )
@@ -1476,7 +1476,7 @@ harness_test(
 # keep
 with_tools_test(
     name = "go_vet_modellive_agentloop",
-    timeout = "long",  # longest CI run: 224.3 s (earlier runs; 176.2 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "long",  # longest CI run: 224.3 s (earlier runs; 176.2 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     args = [
         "--in",
         "packages/envoy",
@@ -1502,7 +1502,7 @@ with_tools_test(
 # keep
 with_tools_test(
     name = "go_vet_moto_cipher",
-    timeout = "long",  # longest CI run: 212.9 s (earlier runs; 147.5 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "long",  # longest CI run: 212.9 s (earlier runs; 162.4 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     args = [
         "--in",
         "packages/envoy",
@@ -1531,7 +1531,7 @@ with_tools_test(
 # keep
 with_tools_test(
     name = "go_vet_cipher_no_kubernetes",
-    timeout = "long",  # longest CI run: 404.8 s (earlier runs; 237.8 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "long",  # longest CI run: 404.8 s (earlier runs; 237.8 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     args = [
         "--in",
         "packages/envoy",
@@ -1561,7 +1561,7 @@ with_tools_test(
 # keep
 with_tools_test(
     name = "go_vet_cipher_no_google",
-    timeout = "long",  # longest CI run: 400.7 s (earlier runs; 280.7 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "long",  # longest CI run: 400.7 s (earlier runs; 280.7 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     args = [
         "--in",
         "packages/envoy",
@@ -1591,7 +1591,7 @@ with_tools_test(
 # keep
 with_tools_test(
     name = "go_vet_cipher_no_github",
-    timeout = "eternal",  # longest CI run: 594.0 s (earlier runs; 390.7 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "eternal",  # longest CI run: 594.0 s (earlier runs; 390.7 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     args = [
         "--in",
         "packages/envoy",
@@ -1635,7 +1635,7 @@ with_tools_test(
 # keep
 go_vet_darwin(
     name = "go_vet_darwin",
-    timeout = "eternal",  # longest CI run: 1030.1 s (earlier runs; 263.2 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "eternal",  # longest CI run: 1030.1 s (earlier runs; 300.3 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     deadline = 1800,
     tags = [
         "exclusive",
@@ -1667,7 +1667,7 @@ sh_binary(
 # keep
 with_tools_test(
     name = "go_vet_linux",
-    timeout = "eternal",  # longest CI run: 733.4 s (earlier runs; 591.7 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "eternal",  # longest CI run: 733.4 s (earlier runs; 591.7 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     args = [
         "--in",
         "packages/envoy",
@@ -1698,7 +1698,7 @@ with_tools_test(
 # keep
 go_code_rules_vet(
     name = "code_rules_vet",
-    timeout = "long",  # longest CI run: 350.4 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "long",  # longest CI run: 365.7 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     command = ":go_vet_command",
     tags = ["exclusive"],
 )
@@ -1731,7 +1731,7 @@ sh_binary(
 # keep
 with_tools_test(
     name = "gofmt",
-    timeout = "moderate",  # longest CI run: 51.9 s (earlier runs; 35.3 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "moderate",  # longest CI run: 51.9 s (earlier runs; 35.3 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     args = ["packages/envoy"],
     tags = ["x86_64"],
     test = ":gofmt_command",
@@ -1749,7 +1749,7 @@ with_tools_test(
 # keep
 step_test(
     name = "pack_envoy_binaries",
-    timeout = "long",  # longest CI run: 201.4 s (earlier runs; 160.7 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "long",  # longest CI run: 201.4 s (earlier runs; 160.7 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     command = [
         "bash",
         "scripts/pack-envoy-binaries.sh",
@@ -1779,7 +1779,7 @@ step_test(
 # keep
 step_test(
     name = "operating_limits_linked",
-    timeout = "moderate",  # longest CI run: 25.8 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "moderate",  # longest CI run: 25.8 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     command = [
         "bash",
         ".github/scripts/check-operating-limits-linked.sh",
@@ -1804,7 +1804,7 @@ step_test(
 # keep
 step_test(
     name = "squawk_migrations",
-    timeout = "moderate",  # longest CI run: 45.3 s (earlier runs; 18.1 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "moderate",  # longest CI run: 45.3 s (earlier runs; 18.1 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     command = [
         "bash",
         "packages/envoy/scripts/squawk-migrations-check.sh",
@@ -1833,7 +1833,7 @@ step_test(
 # keep
 step_test(
     name = "edited_migrations",
-    timeout = "short",  # longest CI run: 10.9 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "short",  # longest CI run: 10.9 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     command = [
         "env",
         "$${TEST_SRCDIR}/_main/$(rootpath //packages/envoy/internal/pgmigrate/cmd/edited-migrations)",

@@ -64,7 +64,7 @@ go_library(
 
 go_test(
     name = "xidwindowtest_test",
-    timeout = "moderate",  # longest CI run: 26.3 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "moderate",  # longest CI run: 26.3 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = [
         "main_test.go",
         "xidwindow_alone_test.go",

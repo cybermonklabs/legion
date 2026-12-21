@@ -39,7 +39,7 @@ go_library(
 
 go_test(
     name = "runner_test",
-    timeout = "moderate",  # longest CI run: 116.8 s (earlier runs; 58.3 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "moderate",  # longest CI run: 116.8 s (earlier runs; 58.3 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = [
         "apalache_fake_test.go",
         "apalache_test.go",
@@ -109,7 +109,7 @@ go_test(
 # keep
 go_test_part(
     name = "runner_nested_command_test",
-    timeout = "moderate",  # longest CI run: 92.5 s (earlier runs; 67.8 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "moderate",  # longest CI run: 92.5 s (earlier runs; 67.8 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     of = "runner_test",
     args = [
         "-test.run",

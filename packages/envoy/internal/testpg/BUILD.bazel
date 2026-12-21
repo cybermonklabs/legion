@@ -18,7 +18,7 @@ go_library(
 # than a rules_itest server; image_test.go, the image tag rule (ImageFor), starts nothing.
 go_test(
     name = "testpg_test",
-    timeout = "moderate",  # longest CI run: 19.2 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "moderate",  # longest CI run: 21.6 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = [
         "image_test.go",
         "textsearch_test.go",

@@ -13,7 +13,7 @@ load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 # leg's `ci-leg: machine` line at 08:31:09Z), with a tenth more (INFRA-6469).
 bun_test(
     name = "bun_test",
-    timeout = "eternal",  # longest CI run: 461.8 s (earlier runs; 228.9 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "eternal",  # longest CI run: 461.8 s (earlier runs; 351.1 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = glob(["**/*.test.ts"]),
     data = glob(
         ["**"],
@@ -40,7 +40,7 @@ bun_test(
 # tsconfig.json, which takes src/, tests/ and scripts/).
 bun_script_test(
     name = "typecheck",
-    timeout = "moderate",  # longest CI run: 59.8 s (earlier runs; 31.0 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "moderate",  # longest CI run: 59.8 s (earlier runs; 31.0 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     data = glob(["**"]) + [
         "//packages/contracts:api_documents",
         "//packages/contracts:fixtures/minutes-attribute-values.json",

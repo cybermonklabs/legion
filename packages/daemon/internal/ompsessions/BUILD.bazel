@@ -23,7 +23,7 @@ go_library(
 
 go_test(
     name = "ompsessions_test",
-    timeout = "moderate",  # longest CI run: 115.4 s (earlier runs; 71.0 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "moderate",  # longest CI run: 115.4 s (earlier runs; 71.0 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = [
         "bound_test.go",
         "left_test.go",
@@ -72,7 +72,7 @@ go_test(
 # keep
 go_test_part(
     name = "ompsessions_left_settings_test",
-    timeout = "eternal",  # longest CI run: 575.4 s (earlier runs; 41.7 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "eternal",  # longest CI run: 575.4 s (earlier runs; 41.7 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     of = "ompsessions_test",
     args = [
         "-test.run",

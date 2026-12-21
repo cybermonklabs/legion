@@ -406,7 +406,7 @@ def _runner(name, mode_args, entry, data, go_tests, fuzz_binary, tags, deadline)
     # (bazel/timeouts.bzl).
     with_tools_test(
         name = name,
-        timeout = "moderate",  # longest CI run: 90.7 s (runs 50601219288 50613743207 50622632621 50656501393, step_daemon_test)
+        timeout = "moderate",  # longest CI run: 124.8 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783, step_daemon_test)
         test = ":entry-test.sh",
         tools = [
             "go",

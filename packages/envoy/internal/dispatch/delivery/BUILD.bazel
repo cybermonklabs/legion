@@ -113,7 +113,7 @@ go_library(
 
 go_test(
     name = "delivery_test",
-    timeout = "eternal",  # longest CI run: 476.6 s (earlier runs; 211.3 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "eternal",  # longest CI run: 476.6 s (earlier runs; 211.3 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = [
         "agents_test.go",
         "apply_rows_since_test.go",
@@ -365,7 +365,7 @@ go_test(
 # keep
 go_test_part(
     name = "delivery_alone_test",
-    timeout = "short",  # longest CI run: 5.4 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "short",  # longest CI run: 5.4 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     of = "delivery_test",
     args = [
         "-test.run",

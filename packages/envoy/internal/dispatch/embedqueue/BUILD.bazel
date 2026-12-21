@@ -50,7 +50,7 @@ go_library(
 
 go_test(
     name = "embedqueue_test",
-    timeout = "long",  # longest CI run: 343.9 s (earlier runs; 182.7 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "long",  # longest CI run: 343.9 s (earlier runs; 182.7 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = [
         "active_test.go",
         "call_bound_test.go",
@@ -121,7 +121,7 @@ go_test(
 # keep
 go_test_part(
     name = "embedqueue_alone_test",
-    timeout = "short",  # longest CI run: 5.8 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "short",  # longest CI run: 5.8 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     of = "embedqueue_test",
     args = [
         "-test.run",

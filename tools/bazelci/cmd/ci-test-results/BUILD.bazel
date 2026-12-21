@@ -46,7 +46,7 @@ go_binary(
 
 go_test(
     name = "ci-test-results_test",
-    timeout = "moderate",  # longest CI run: 22.8 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "moderate",  # longest CI run: 22.8 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = [
         "adapter_test.go",
         "measurement_test.go",
@@ -82,7 +82,7 @@ exports_files(
 # still lost, and version 9 over the same reports is each case's control.
 harness_test(
     name = "kept_v10_test",
-    timeout = "short",  # longest CI run: 2.5 s (earlier runs; 2.1 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "short",  # longest CI run: 2.5 s (earlier runs; 2.1 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     src = "//bazel/sh:python-unittest.sh",
     args = [
         "tools/bazelci/cmd/ci-test-results",

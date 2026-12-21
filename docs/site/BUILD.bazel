@@ -7,7 +7,7 @@ load("//bazel/sh:defs.bzl", "step_test")
 # are a target of their own, :build below.
 bun_script_test(
     name = "typecheck",
-    timeout = "moderate",  # longest CI run: 42.5 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "moderate",  # longest CI run: 42.5 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     data = glob(
         ["**"],
         exclude = [
@@ -43,7 +43,7 @@ bun_script_test(
 # leg's `ci-leg: machine` line at 08:29:27Z), with a tenth more (INFRA-6469).
 step_test(
     name = "build",
-    timeout = "eternal",  # longest CI run: 610.6 s (earlier runs; 505.2 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "eternal",  # longest CI run: 610.6 s (earlier runs; 505.2 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     command = [
         "bash",
         "-c",

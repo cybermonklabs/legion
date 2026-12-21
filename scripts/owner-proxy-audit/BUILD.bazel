@@ -15,7 +15,7 @@ _DATA = glob(
 # directories from @legion/test-fixtures, a workspace package, so the target installs.
 bun_test(
     name = "bun_test",
-    timeout = "moderate",  # longest CI run: 18.3 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "moderate",  # longest CI run: 22.2 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = glob(["**/*.test.ts"]),
     bun_args = ["scripts/owner-proxy-audit"],
     data = _DATA,
@@ -27,7 +27,7 @@ bun_test(
 # --diagnostic-level=warn --max-diagnostics=none scripts/owner-proxy-audit` from the root).
 bun_script_test(
     name = "lint",
-    timeout = "short",  # longest CI run: 5.1 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "short",  # longest CI run: 5.1 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     command = [
         "bun",
         "x",
@@ -46,7 +46,7 @@ bun_script_test(
 # scripts/owner-proxy-audit` from the root), its tests included.
 bun_script_test(
     name = "typecheck",
-    timeout = "short",  # longest CI run: 7.1 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "short",  # longest CI run: 11.4 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     command = [
         "bun",
         "x",

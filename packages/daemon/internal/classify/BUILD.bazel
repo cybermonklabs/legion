@@ -19,7 +19,7 @@ go_library(
 
 go_test(
     name = "classify_test",
-    timeout = "long",  # longest CI run: 195.7 s (earlier runs; 86.6 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "long",  # longest CI run: 195.7 s (earlier runs; 86.6 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = [
         "conflict_needs_merge_test.go",
         "decisions_export_test.go",

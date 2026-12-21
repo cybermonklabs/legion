@@ -53,7 +53,7 @@ go_library(
 
 go_test(
     name = "graphcensus_test",
-    timeout = "long",  # longest CI run: 390.1 s (earlier runs; 364.1 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "long",  # longest CI run: 390.1 s (earlier runs; 364.1 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = [
         "backfill_address_bound_test.go",
         "backfill_ask_event_reads_plan_test.go",

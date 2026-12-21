@@ -16,7 +16,7 @@ go_library(
 
 go_test(
     name = "stores_test",
-    timeout = "moderate",  # longest CI run: 15.3 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "moderate",  # longest CI run: 15.3 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = [
         "check_test.go",
         "full_test.go",

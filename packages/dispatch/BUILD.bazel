@@ -79,7 +79,7 @@ _WEB_DATA = _LANE_DATA + glob([
 # leg's `ci-leg: machine` line at 07:12:30Z), with a tenth more (INFRA-6469).
 bun_test(
     name = "bun_test",
-    timeout = "eternal",  # longest CI run: 561.4 s (earlier runs; 486.3 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "eternal",  # longest CI run: 561.4 s (earlier runs; 486.3 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = glob(
         [
             "web/**/*.test.ts",
@@ -107,7 +107,7 @@ bun_test(
 # with the web lane's preloads, copy and generated texts.
 bun_test(
     name = "bun_test_web_sign_out",
-    timeout = "moderate",  # longest CI run: 20.1 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "moderate",  # longest CI run: 20.1 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = ["web/src/app-sign-out.test.tsx"],
     before = _SAME_TEST_SCRIPT,
     bun_args = [
@@ -165,7 +165,7 @@ _POPULATION_TEST = "e2e/__tests__/population.test.ts"
 # leg's `ci-leg: machine` line at 08:46:20Z), with a tenth more (INFRA-6469).
 bun_test(
     name = "bun_test_harness_cached",
-    timeout = "long",  # longest CI run: 164.5 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "long",  # longest CI run: 169.4 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = glob(
         ["e2e/**/*.test.ts"],
         exclude = _BLACKHOLE_TESTS + _PREVIEW_POSTGRES_TESTS + [_POPULATION_TEST],
@@ -214,7 +214,7 @@ bun_test(
 # rather than skipping the reach rows or exercising the edge row's immediate-refusal path.
 bun_test(
     name = "bun_test_harness_blackhole",
-    timeout = "moderate",  # longest CI run: 43.3 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "moderate",  # longest CI run: 43.3 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = _BLACKHOLE_TESTS,
     before = _SAME_TEST_SCRIPT,
     bun_args = [
@@ -339,7 +339,7 @@ chmod -R u+w .tsbuild
 # leg's `ci-leg: machine` line at 08:30:04Z), with a tenth more (INFRA-6469).
 bun_script_test(
     name = "typecheck_app",
-    timeout = "long",  # longest CI run: 172.8 s (earlier runs; 119.2 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "long",  # longest CI run: 197.9 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     command = [
         "bun",
         "x",
@@ -373,7 +373,7 @@ bun_script_test(
 # one at a time, so each reserves that with a tenth more (INFRA-6469).
 bun_script_test(
     name = "e2e_planted_faults_apply",
-    timeout = "long",  # longest CI run: 300.4 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "long",  # longest CI run: 300.4 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     command = [
         "bash",
         "packages/dispatch/e2e/tools/apply-planted-faults.sh",
@@ -399,7 +399,7 @@ bun_script_test(
 # Job test-arm64: the scripts program.
 bun_script_test(
     name = "typecheck_scripts",
-    timeout = "moderate",  # longest CI run: 73.0 s (earlier runs; 27.5 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "moderate",  # longest CI run: 73.0 s (earlier runs; 27.5 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     before = _WITH_DECLARATIONS,
     command = [
         "bun",
@@ -419,7 +419,7 @@ bun_script_test(
 # leg's `ci-leg: machine` line at 06:53:10Z), with a tenth more (INFRA-6469).
 bun_script_test(
     name = "typecheck_test",
-    timeout = "long",  # longest CI run: 257.9 s (earlier runs; 198.1 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "long",  # longest CI run: 257.9 s (earlier runs; 198.1 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     before = _WITH_DECLARATIONS,
     command = [
         "bun",
@@ -440,7 +440,7 @@ bun_script_test(
 # leg's `ci-leg: machine` line at 06:52:55Z), with a tenth more (INFRA-6469).
 bun_script_test(
     name = "typecheck_e2e",
-    timeout = "long",  # longest CI run: 272.4 s (earlier runs; 63.6 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "long",  # longest CI run: 272.4 s (earlier runs; 63.6 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     before = _WITH_DECLARATIONS,
     command = [
         "bun",
@@ -466,7 +466,7 @@ bun_script_test(
 # the checkout's does.
 bun_script_test(
     name = "check_programs",
-    timeout = "moderate",  # longest CI run: 45.1 s (earlier runs; 27.9 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "moderate",  # longest CI run: 45.1 s (earlier runs; 29.9 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     data = _LANE_DATA + glob([
         "**/*.test.ts",
         "**/*.test.tsx",
@@ -481,7 +481,7 @@ bun_script_test(
 # among them, with the install's typescript, and reads nothing else.
 bun_script_test(
     name = "check_editor_imports",
-    timeout = "moderate",  # longest CI run: 27.0 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "moderate",  # longest CI run: 27.0 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     command = [
         "bun",
         "packages/dispatch/web/scripts/check-editor-imports.ts",
@@ -498,7 +498,7 @@ bun_script_test(
 # with, in this test's private copy.
 bun_script_test(
     name = "census_structure",
-    timeout = "long",  # longest CI run: 197.5 s (earlier runs; 191.7 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "long",  # longest CI run: 197.5 s (earlier runs; 191.7 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     bun_args = [
         "--group",
         "guidance",
@@ -520,7 +520,7 @@ bun_script_test(
 # leg's `ci-leg: machine` line at 08:27:26Z), with a tenth more (INFRA-6469).
 bun_script_test(
     name = "census_design",
-    timeout = "moderate",  # longest CI run: 28.8 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "moderate",  # longest CI run: 28.8 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     data = glob([
         "web/scripts/census/**",
         "web/design-pending/**",
@@ -537,7 +537,7 @@ bun_script_test(
 # The wrapper's own test runs from the workspace root, where it finds the wrapper it exercises.
 bun_script_test(
     name = "check_clones_test",
-    timeout = "short",  # longest CI run: 3.6 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "short",  # longest CI run: 3.6 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     command = [
         "bash",
         "packages/dispatch/scripts/check-clones-ci.test.sh",
@@ -557,7 +557,7 @@ bun_script_test(
 # test reads no history or index of the checkout's.
 bun_script_test(
     name = "check_clones",
-    timeout = "moderate",  # longest CI run: 30.8 s (earlier runs; 9.2 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "moderate",  # longest CI run: 30.8 s (earlier runs; 16.6 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     command = [
         "bash",
         "scripts/check-clones-ci.sh",
@@ -588,7 +588,7 @@ _BUILD_DATA = [path for path in _LANE_DATA if not path.startswith("e2e/")] + glo
 # leg's `ci-leg: machine` line at 08:29:46Z), with a tenth more (INFRA-6469).
 bun_script_test(
     name = "build",
-    timeout = "long",  # longest CI run: 225.9 s (earlier runs; 220.7 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "long",  # longest CI run: 225.9 s (earlier runs; 220.7 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     command = [
         "bash",
         "scripts/build-checks.sh",
@@ -1036,7 +1036,7 @@ e2e_import_closure(
 
 bun_script_test(
     name = "import_closure_fixture_test",
-    timeout = "short",  # longest CI run: 0.3 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "short",  # longest CI run: 0.8 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     command = [
         "bash",
         "e2e/__tests__/fixtures/import-closure/check-closure.sh",
@@ -1267,7 +1267,7 @@ test_suite(
 # runs does either.
 step_test(
     name = "e2e_multiprocess",
-    timeout = "eternal",  # longest CI run: 685.8 s (earlier runs; 524.3 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "eternal",  # longest CI run: 685.8 s (earlier runs; 524.3 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     command = [_RUN_IDENTITY] + _BUILT + ["e2e/multiprocess-run.sh"],
     data = _BUILT_DATA + [
         _RUN_IDENTITY_DATA,
@@ -1315,7 +1315,7 @@ step_test(
 # keep in their bazel-bep artifact. Every merge group runs it, as it runs :e2e_multiprocess.
 bun_script_test(
     name = "e2e_verified_github",
-    timeout = "long",  # longest CI run: 313.3 s (earlier runs; 257.5 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "long",  # longest CI run: 313.3 s (earlier runs; 277.0 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     before = _HOST_BROWSER_BEFORE,
     command = [
         "../../.github/scripts/dispatch-browser-run-identity.sh",
@@ -1363,7 +1363,7 @@ bun_script_test(
 [
     step_test(
         name = "e2e_cross_build_%s" % build.replace("-", "_"),
-        timeout = "long",  # longest CI run: 163.2 s (runs 50601219288 50613743207 50622632621 50656501393, e2e_cross_build_previous)
+        timeout = "long",  # longest CI run: 163.2 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783, e2e_cross_build_previous)
         command = [_RUN_IDENTITY] + _BUILT + [
             "e2e/cross-build-run.sh",
             build,
@@ -1416,7 +1416,7 @@ bun_script_test(
 # Bazel's 900 s.
 bun_script_test(
     name = "e2e_multiprocess_witness",
-    timeout = "eternal",  # longest CI run: 480.3 s (earlier runs; 229.3 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "eternal",  # longest CI run: 480.3 s (earlier runs; 241.1 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     before = _HOST_BROWSER_BEFORE,
     command = [
         "../../.github/scripts/dispatch-browser-run-identity.sh",
@@ -1451,7 +1451,7 @@ bun_script_test(
 # counting embedder", against the harness's Postgres in Docker.
 step_test(
     name = "e2e_embedder",
-    timeout = "moderate",  # longest CI run: 31.1 s (earlier runs; 21.9 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "moderate",  # longest CI run: 31.1 s (earlier runs; 21.9 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     command = [_RUN_IDENTITY] + _BUILT + [
         "bun",
         "run",
@@ -1486,7 +1486,7 @@ step_test(
 # Playwright in the pinned container (e2e/visual-run.sh).
 step_test(
     name = "e2e_visual",
-    timeout = "long",  # longest CI run: 161.4 s (earlier runs; 138.1 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "long",  # longest CI run: 161.4 s (earlier runs; 138.1 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     command = [_RUN_IDENTITY] + _BUILT + [
         "../../.github/scripts/dispatch-browser-visual-suite.sh",
     ],
@@ -1524,7 +1524,7 @@ _LAYOUT_PROJECT = "chromium-layout"
 # why: .github/ci-notes/dispatch-browser.md#layout-budget
 step_test(
     name = "e2e_layout",
-    timeout = "eternal",  # longest CI run: 554.2 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "eternal",  # longest CI run: 580.6 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     command = [_RUN_IDENTITY] + _BUILT + [
         "../../.github/scripts/dispatch-browser-alone-suite.sh",
         _LAYOUT_PROJECT,

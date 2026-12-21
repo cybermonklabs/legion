@@ -157,7 +157,7 @@ LEGION_BUILDS_CENSUS = ["TestEveryLegionATestBuildsLinksNoNetworkOrReachesNoGuar
 
 go_test(
     name = "legion_test",
-    timeout = "eternal",  # longest CI run: 579.7 s (earlier runs; 342.4 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "eternal",  # longest CI run: 579.7 s (earlier runs; 342.4 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = [
         "admission_rank_line_test.go",
         "bounds_test.go",

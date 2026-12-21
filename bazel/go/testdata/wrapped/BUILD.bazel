@@ -18,7 +18,7 @@ go_srcs(
 # service_test_tags), and the second, with none, is cacheable (shell_service_contract).
 harness_test(
     name = "service_deadline_test",
-    timeout = "short",  # longest CI run: 6.5 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "short",  # longest CI run: 6.5 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     src = "service.test.sh",
     args = ["forwarded"],
     deadline = 65,
@@ -32,7 +32,7 @@ harness_test(
 
 harness_test(
     name = "no_exit_service_test",
-    timeout = "short",  # longest CI run: 2.4 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "short",  # longest CI run: 2.4 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     src = "service.test.sh",
     args = ["forwarded"],
     deadline = 65,

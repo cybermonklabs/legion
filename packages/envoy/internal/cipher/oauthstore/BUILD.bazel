@@ -33,7 +33,7 @@ go_library(
 
 go_test(
     name = "oauthstore_test",
-    timeout = "moderate",  # longest CI run: 66.7 s (earlier runs; 21.7 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "moderate",  # longest CI run: 66.7 s (earlier runs; 22.6 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = [
         "access_lifetime_test.go",
         "delegation_test.go",

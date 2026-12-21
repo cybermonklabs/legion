@@ -5,7 +5,7 @@ load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 # starts (Bun's SQL client takes that server's verifier), and fails under GITHUB_ACTIONS without it.
 bun_test(
     name = "bun_test",
-    timeout = "moderate",  # longest CI run: 82.9 s (earlier runs; 72.3 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "moderate",  # longest CI run: 82.9 s (earlier runs; 72.9 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = glob(["src/**/*.test.ts"]),
     data = glob(
         ["**"],
@@ -17,7 +17,7 @@ bun_test(
 # Job test-arm64: the package's typecheck (`bun run typecheck`).
 bun_script_test(
     name = "typecheck",
-    timeout = "moderate",  # longest CI run: 33.1 s (earlier runs; 16.2 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "moderate",  # longest CI run: 33.1 s (earlier runs; 16.2 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     data = glob(["**"]),
 )
 

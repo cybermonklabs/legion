@@ -27,7 +27,7 @@ go_library(
 
 go_test(
     name = "memoryguard_test",
-    timeout = "moderate",  # longest CI run: 68.5 s (earlier runs; 38.0 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "moderate",  # longest CI run: 91.0 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = [
         "aftergiveup_test.go",
         "agent_test.go",

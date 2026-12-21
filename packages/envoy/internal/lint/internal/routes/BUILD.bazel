@@ -18,7 +18,7 @@ go_library(
 
 go_analysis_test(
     name = "routes_test",
-    timeout = "moderate",  # longest CI run: 28.2 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "moderate",  # longest CI run: 28.2 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = ["routes_test.go"],
     data = glob(["testdata/**"]),
     deps = [

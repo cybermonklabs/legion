@@ -26,7 +26,7 @@ go_library(
 
 go_test(
     name = "identity_test",
-    timeout = "moderate",  # longest CI run: 43.5 s (earlier runs; 22.6 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "moderate",  # longest CI run: 43.5 s (earlier runs; 22.6 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = [
         "bootlog_test.go",
         "group_rule_fold_test.go",

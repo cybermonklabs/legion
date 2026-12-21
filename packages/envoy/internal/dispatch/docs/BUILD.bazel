@@ -204,7 +204,7 @@ _EDIT_REBUILD_TESTS = [
 
 go_test(
     name = "docs_test",
-    timeout = "eternal",  # longest CI run: 905.0 s (earlier runs; 745.3 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "eternal",  # longest CI run: 905.0 s (earlier runs; 745.3 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = [
         "adapter_verdict_test.go",
         "anchor_blocks_test.go",
@@ -683,7 +683,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "docs_group1_test",
-    timeout = "eternal",  # longest CI run: 680.8 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "eternal",  # longest CI run: 680.8 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     of = "docs_test",
     args = [
         "-test.run",
@@ -702,7 +702,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "docs_group2_test",
-    timeout = "eternal",  # longest CI run: 509.5 s (earlier runs; 350.0 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "eternal",  # longest CI run: 509.5 s (earlier runs; 350.0 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     of = "docs_test",
     args = [
         "-test.run",
@@ -722,7 +722,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "docs_block_path_test",
-    timeout = "long",  # longest CI run: 309.7 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "long",  # longest CI run: 309.7 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     of = "docs_test",
     args = [
         "-test.run",
@@ -749,7 +749,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "docs_alone_test",
-    timeout = "short",  # longest CI run: 12.5 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "short",  # longest CI run: 12.7 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     of = "docs_test",
     args = [
         "-test.run",
@@ -770,7 +770,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "docs_norace_test",
-    timeout = "long",  # longest CI run: 293.3 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "long",  # longest CI run: 293.3 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     of = "docs_test",
     args = [
         "-test.run",
@@ -807,7 +807,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "docs_bench_test",
-    timeout = "long",  # longest CI run: 291.4 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "long",  # longest CI run: 291.4 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     of = "docs_test",
     args = BENCH_ONCE,
     deadline = 600,
@@ -824,7 +824,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "docs_edit_rebuild_test",
-    timeout = "moderate",  # longest CI run: 89.6 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "moderate",  # longest CI run: 129.1 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     of = "docs_test",
     args = [
         "-test.run",

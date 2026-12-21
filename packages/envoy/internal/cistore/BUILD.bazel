@@ -40,7 +40,7 @@ go_library(
 
 go_test(
     name = "cistore_test",
-    timeout = "moderate",  # longest CI run: 97.8 s (earlier runs; 25.7 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "moderate",  # longest CI run: 97.8 s (earlier runs; 25.7 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = [
         "burst_test.go",
         "callers_loss_recovery_test.go",
@@ -129,7 +129,7 @@ go_test(
 # keep
 go_tagged_test(
     name = "cistore_memory_test",
-    timeout = "long",  # longest CI run: 318.0 s (earlier runs; 238.6 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "long",  # longest CI run: 318.0 s (earlier runs; 238.6 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     of = "cistore_test",
     deadline = 2400,
     tag = "memory",

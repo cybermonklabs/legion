@@ -38,7 +38,7 @@ go_library(
 
 go_test(
     name = "store_test",
-    timeout = "long",  # longest CI run: 174.9 s (earlier runs; 73.1 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "long",  # longest CI run: 174.9 s (earlier runs; 78.2 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = [
         "callers_loss_recovery_test.go",
         "conditional_interest_write_test.go",

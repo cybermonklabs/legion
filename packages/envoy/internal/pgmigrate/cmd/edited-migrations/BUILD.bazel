@@ -19,7 +19,7 @@ go_binary(
 
 go_test(
     name = "edited-migrations_test",
-    timeout = "short",  # longest CI run: 2.6 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "short",  # longest CI run: 2.6 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = [
         "main_test.go",
         "statement_rule_test.go",

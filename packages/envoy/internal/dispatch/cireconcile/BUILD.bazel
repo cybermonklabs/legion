@@ -41,7 +41,7 @@ go_library(
 
 go_test(
     name = "cireconcile_test",
-    timeout = "moderate",  # longest CI run: 87.4 s (earlier runs; 57.2 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "moderate",  # longest CI run: 87.4 s (earlier runs; 57.2 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = [
         "ciresults_test.go",
         "github_test.go",

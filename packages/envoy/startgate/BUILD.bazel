@@ -11,7 +11,7 @@ go_library(
 
 go_test(
     name = "startgate_test",
-    timeout = "short",  # longest CI run: 2.3 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "short",  # longest CI run: 2.5 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = [
         "parallel_rule_test.go",
         "startgate_live_test.go",
@@ -33,7 +33,7 @@ go_test(
 # keep
 go_tagged_test(
     name = "startgate_natslive_test",
-    timeout = "short",  # longest CI run: 5.7 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "short",  # longest CI run: 5.7 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     of = "startgate_test",
     deadline = 600,
     env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],

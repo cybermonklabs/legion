@@ -56,7 +56,7 @@ rig_binaries_guard_test(name = "rig_binaries_guard_test")
 # keep
 step_test(
     name = "worker_image",
-    timeout = "eternal",  # longest CI run: 925.1 s (earlier runs; 543.4 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "eternal",  # longest CI run: 925.1 s (earlier runs; 588.4 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     command = [
         "bash",
         "packages/daemon/worker-image.sh",
@@ -151,7 +151,7 @@ sh_library(
 # keep
 harness_test(
     name = "worker_image_test",
-    timeout = "short",  # longest CI run: 4.3 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "short",  # longest CI run: 6.3 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     src = "worker-image.test.sh",
     data = [
         "worker-image.sh",
@@ -170,7 +170,7 @@ harness_test(
 # keep
 bun_script_test(
     name = "codegraph_text_test",
-    timeout = "long",  # longest CI run: 156.4 s (earlier runs; 136.1 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "long",  # longest CI run: 220.2 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     command = [
         "bash",
         "docker/omp-plugins/codegraph-text-test.sh",
@@ -205,7 +205,7 @@ bun_script_test(
 # keep
 step_test(
     name = "go_vet_e2e",
-    timeout = "long",  # longest CI run: 165.0 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "long",  # longest CI run: 202.1 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     command = [
         "go",
         "vet",
@@ -234,7 +234,7 @@ step_test(
 # keep
 go_vet_darwin(
     name = "go_vet_darwin",
-    timeout = "long",  # longest CI run: 185.6 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "long",  # longest CI run: 185.6 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     data = ["//packages/envoy:tree"],
     deadline = 1800,
     tags = ["exclusive"],
@@ -257,7 +257,7 @@ tree_files(
 # keep
 harness_test(
     name = "gofmt",
-    timeout = "short",  # longest CI run: 8.9 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "moderate",  # longest CI run: 15.4 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     src = "//.github/scripts:gofmt-check.sh",
     args = ["packages/daemon"],
     data = [

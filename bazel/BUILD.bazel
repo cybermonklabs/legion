@@ -27,7 +27,7 @@ exports_files(
 # checkouts the harness writes. coverage-list.py reads the workflows with the declared PyYAML.
 tool_harness_test(
     name = "coverage_list_test",
-    timeout = "moderate",  # longest CI run: 74.3 s (earlier runs; 15.7 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "moderate",  # longest CI run: 74.3 s (earlier runs; 15.7 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     src = "coverage-list.test.sh",
     data = [
         "bazel_patterns.py",
@@ -48,7 +48,7 @@ tool_harness_test(
 # each wrapper held as what it runs. coverage-list.py reads the workflows with the declared PyYAML.
 tool_harness_test(
     name = "coverage_list_bep_test",
-    timeout = "short",  # longest CI run: 7.0 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "short",  # longest CI run: 7.0 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     src = "coverage-list-bep.test.sh",
     data = [
         "bazel_patterns.py",
@@ -67,7 +67,7 @@ tool_harness_test(
 # declared PyYAML.
 tool_harness_test(
     name = "cache_fill_test",
-    timeout = "short",  # longest CI run: 5.6 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "short",  # longest CI run: 6.7 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     src = "cache-fill.test.sh",
     data = [
         "cache-fill.sh",
@@ -94,7 +94,7 @@ tool_harness_test(
 # holds the inputs through a filegroup and a rule's output passes.
 harness_test(
     name = "test_inventory_test",
-    timeout = "moderate",  # longest CI run: 57.6 s (earlier runs; 36.4 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "moderate",  # longest CI run: 57.6 s (earlier runs; 44.2 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     src = "test-inventory.test.sh",
     data = [
         "bazel_patterns.py",
@@ -110,7 +110,7 @@ harness_test(
 # holds refused.
 harness_test(
     name = "change_base_test",
-    timeout = "short",  # longest CI run: 2.1 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "short",  # longest CI run: 6.5 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     src = "change-base.test.sh",
     data = [
         "change-base.sh",

@@ -18,7 +18,7 @@ load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 # no --timeout each test would have Bun's 5 s, less than one run's own kill.
 bun_test(
     name = "bun_test",
-    timeout = "moderate",  # longest CI run: 93.0 s (earlier runs; 23.2 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "moderate",  # longest CI run: 93.0 s (earlier runs; 23.2 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = glob(["**/*.test.ts"]),
     bun_args = [
         "--timeout",

@@ -72,7 +72,7 @@ harness_test(
 # keep
 step_test(
     name = "readme_guard",
-    timeout = "eternal",  # longest CI run: 586.5 s (earlier runs; 259.1 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "eternal",  # longest CI run: 586.5 s (earlier runs; 259.1 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     command = [
         "env",
         "$${TEST_SRCDIR}/_main/$(rootpath :dispatch-readme-guard)",

@@ -49,7 +49,7 @@ go_library(
 
 go_test(
     name = "storetest_test",
-    timeout = "moderate",  # longest CI run: 128.9 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "moderate",  # longest CI run: 128.9 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = [
         "filled_test.go",
         "jit_test.go",

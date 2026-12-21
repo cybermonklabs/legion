@@ -209,7 +209,7 @@ tree_files(
 # keep
 harness_test(
     name = "gofmt",
-    timeout = "short",  # longest CI run: 1.4 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "short",  # longest CI run: 1.4 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     src = "//.github/scripts:gofmt-check.sh",
     args = ["tools"],
     data = [

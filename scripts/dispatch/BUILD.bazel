@@ -18,7 +18,7 @@ _DATA = glob(
 # the committed entries, so the copy holds it (API_GENERATED).
 bun_test(
     name = "bun_test",
-    timeout = "moderate",  # longest CI run: 64.1 s (earlier runs; 22.3 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "moderate",  # longest CI run: 64.1 s (earlier runs; 22.3 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = glob(["**/*.test.ts"]),
     bun_args = ["scripts/dispatch"],
     data = _DATA,
@@ -49,7 +49,7 @@ bun_script_test(
 # from the root), over the Dispatch API's generated types (API_GENERATED).
 bun_script_test(
     name = "typecheck",
-    timeout = "moderate",  # longest CI run: 41.2 s (earlier runs; 15.5 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "moderate",  # longest CI run: 46.8 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     command = [
         "bun",
         "x",

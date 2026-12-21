@@ -77,7 +77,7 @@ go_test(
 # keep
 go_test_part(
     name = "specform_counted_test",
-    timeout = "long",  # longest CI run: 140.4 s (earlier runs; 104.0 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "long",  # longest CI run: 140.4 s (earlier runs; 106.1 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     of = "specform_test",
     args = [
         "-test.run",

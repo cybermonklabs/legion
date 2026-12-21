@@ -10,7 +10,7 @@ go_library(
 
 go_test(
     name = "cipherappops_test",
-    timeout = "short",  # longest CI run: 0.2 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "short",  # longest CI run: 0.2 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = ["cipherappops_test.go"],
     deps = [
         ":cipherappops",

@@ -19,7 +19,7 @@ go_binary(
 
 go_test(
     name = "cmd_test",
-    timeout = "moderate",  # longest CI run: 33.6 s (earlier runs; 29.0 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "moderate",  # longest CI run: 33.6 s (earlier runs; 29.0 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = ["main_test.go"],
     embed = [":cmd_lib"],
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).

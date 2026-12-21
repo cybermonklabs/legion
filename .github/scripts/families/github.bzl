@@ -15,7 +15,7 @@ def github_targets():
     # this target.
     harness_test(
         name = "gh_read_test",
-        timeout = "long",  # longest CI run: 164.5 s (earlier runs; 77.9 s in runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "long",  # longest CI run: 164.5 s (earlier runs; 77.9 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         src = "gh-read.test.sh",
         data = native.glob(["testdata/gh-read/**"]) + [
             "check-pr-text.sh",
@@ -36,7 +36,7 @@ def github_targets():
     # its line stamper.
     harness_test(
         name = "harness_pool_test",
-        timeout = "moderate",  # longest CI run: 85.3 s (runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "moderate",  # longest CI run: 86.0 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         src = "harness-pool.test.sh",
         data = [
             "harness-pool.sh",
@@ -48,7 +48,7 @@ def github_targets():
     # Job test-arm64: the reader of the record the harness pool stamps.
     harness_test(
         name = "harness_case_times_test",
-        timeout = "short",  # longest CI run: 9.8 s (runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "short",  # longest CI run: 9.8 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         src = "harness_case_times.test.sh",
         data = [
             "harness_case_times.py",
@@ -60,7 +60,7 @@ def github_targets():
     # what it downloads and hands the reader, and the refusals before the reader runs.
     harness_test(
         name = "ci_ok_browser_rows_test",
-        timeout = "short",  # longest CI run: 7.2 s (runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "short",  # longest CI run: 7.2 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         src = "ci-ok-browser-rows.test.sh",
         data = [
             "ci-ok-browser-rows.sh",
@@ -73,7 +73,7 @@ def github_targets():
     # stand-in merge-bot-check).
     harness_test(
         name = "ci_ok_untouched_test",
-        timeout = "short",  # longest CI run: 2.2 s (runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "short",  # longest CI run: 2.3 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         src = "ci-ok-untouched.test.sh",
         data = [
             "ci-ok-untouched.sh",
@@ -87,7 +87,7 @@ def github_targets():
     # head.
     harness_test(
         name = "quality_report_post_test",
-        timeout = "short",  # longest CI run: 7.4 s (runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "short",  # longest CI run: 7.4 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         src = "quality-report-post.test.sh",
         data = [
             "gh-read.sh",
@@ -101,7 +101,7 @@ def github_targets():
     # conclusion, the marker and conclusion it posts, and the permanent and transient refusals.
     harness_test(
         name = "post_check_run_test",
-        timeout = "short",  # longest CI run: 3.2 s (runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "short",  # longest CI run: 3.2 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         src = "post-check-run.test.sh",
         data = [
             "gh-read.sh",
@@ -117,7 +117,7 @@ def github_targets():
     # (fetch-main-history.sh) made whole.
     harness_test(
         name = "find_pr_payload_test",
-        timeout = "moderate",  # longest CI run: 20.4 s (runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "moderate",  # longest CI run: 20.4 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         src = "find-pr-payload.test.sh",
         data = [
             "edited-migrations-base.sh",
@@ -133,7 +133,7 @@ def github_targets():
     # (packages/envoy/mergegroupcancel) answers alike over the shared table.
     harness_test(
         name = "merge_group_cancels_test",
-        timeout = "moderate",  # longest CI run: 22.0 s (runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "moderate",  # longest CI run: 22.0 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         src = "merge-group-cancels.test.sh",
         data = [
             "merge-group-cancels.sh",
@@ -147,7 +147,7 @@ def github_targets():
     # with the declared PyYAML.
     tool_harness_test(
         name = "group_held_test",
-        timeout = "moderate",  # longest CI run: 24.7 s (runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "moderate",  # longest CI run: 30.9 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         src = "group-held.test.sh",
         data = [
             "group-held.sh",
@@ -161,7 +161,7 @@ def github_targets():
     # histories.
     harness_test(
         name = "main_bypass_check_test",
-        timeout = "moderate",  # longest CI run: 64.7 s (runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "moderate",  # longest CI run: 64.7 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         src = "main-bypass-check.test.sh",
         data = native.glob(["testdata/main-bypass-check/**"]) + [
             "gh-read.sh",
@@ -177,7 +177,7 @@ def github_targets():
     # repository served through file:// for build mode's git reads.
     harness_test(
         name = "cache_superseded_test",
-        timeout = "moderate",  # longest CI run: 21.6 s (runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "moderate",  # longest CI run: 25.7 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         src = "cache-superseded.test.sh",
         data = [
             "cache-superseded.sh",

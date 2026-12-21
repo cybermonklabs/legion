@@ -66,7 +66,7 @@ def images_targets():
     # Job test-arm64: the Bun pin check.
     tool_harness_test(
         name = "check_bun_version_test",
-        timeout = "moderate",  # longest CI run: 50.9 s (runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "moderate",  # longest CI run: 50.9 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         src = "check-bun-version.test.sh",
         data = [
             "check-bun-version.sh",
@@ -80,7 +80,7 @@ def images_targets():
     # lock, browser image and image list.
     tool_harness_test(
         name = "check_playwright_version_test",
-        timeout = "short",  # longest CI run: 8.5 s (runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "short",  # longest CI run: 8.5 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         src = "check-playwright-version.test.sh",
         data = [
             "check-playwright-version.sh",
@@ -96,7 +96,7 @@ def images_targets():
     # Job test-arm64: the frozen Bun workspace manifest check.
     harness_test(
         name = "check_bun_workspace_manifests_test",
-        timeout = "short",  # longest CI run: 2.5 s (runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "short",  # longest CI run: 2.5 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         src = "check-bun-workspace-manifests.test.sh",
         data = [
             "check-bun-workspace-manifests.sh",
@@ -107,7 +107,7 @@ def images_targets():
     # Job test-arm64: the zod version check.
     harness_test(
         name = "check_zod_version_test",
-        timeout = "short",  # longest CI run: 4.6 s (runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "short",  # longest CI run: 6.0 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         src = "check-zod-version.test.sh",
         data = [
             "check-zod-version.sh",
@@ -118,7 +118,7 @@ def images_targets():
     # Job test-arm64: the gh version check.
     harness_test(
         name = "check_gh_version_test",
-        timeout = "short",  # longest CI run: 1.4 s (runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "short",  # longest CI run: 2.8 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         src = "check-gh-version.test.sh",
         data = [
             "check-gh-version.sh",
@@ -129,7 +129,7 @@ def images_targets():
     # Job test-arm64: the gitleaks version check.
     harness_test(
         name = "check_gitleaks_version_test",
-        timeout = "short",  # longest CI run: 3.3 s (runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "short",  # longest CI run: 3.3 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         src = "check-gitleaks-version.test.sh",
         data = [
             "check-gitleaks-version.sh",
@@ -141,7 +141,7 @@ def images_targets():
     # its context trees from, bazel/tree-aggregates.sh and bazel/go/defs.bzl.
     tool_harness_test(
         name = "check_image_trigger_paths_test",
-        timeout = "long",  # longest CI run: 270.1 s (earlier runs; 145.7 s in runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "long",  # longest CI run: 270.1 s (earlier runs; 214.2 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         src = "check-image-trigger-paths.test.sh",
         data = [
             "check-image-trigger-paths.sh",
@@ -158,7 +158,7 @@ def images_targets():
     # declared Bun.
     tool_harness_test(
         name = "check_image_build_inputs_test",
-        timeout = "moderate",  # longest CI run: 17.5 s (runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "moderate",  # longest CI run: 17.5 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         src = "check-image-build-inputs.test.sh",
         data = [
             "check-image-build-inputs.sh",
@@ -180,7 +180,7 @@ def images_targets():
     # it reads in every file of CI's reach.
     tool_harness_test(
         name = "check_ci_images_test",
-        timeout = "moderate",  # longest CI run: 88.0 s (runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "moderate",  # longest CI run: 88.0 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         src = "check-ci-images.test.sh",
         data = [
             "check-ci-images.sh",
@@ -194,7 +194,7 @@ def images_targets():
     # mode, which reads the pins of every file of CI's reach.
     tool_harness_test(
         name = "mirror_ci_images_test",
-        timeout = "short",  # longest CI run: 11.1 s (runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "moderate",  # longest CI run: 27.4 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         src = "mirror-ci-images.test.sh",
         data = [
             "check-ci-images.sh",
@@ -208,7 +208,7 @@ def images_targets():
     # case reads this repository's own tool list.
     tool_harness_test(
         name = "ci_tools_test",
-        timeout = "moderate",  # longest CI run: 84.0 s (runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "moderate",  # longest CI run: 84.0 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         src = "ci-tools.test.sh",
         data = [
             "ci-tools.sh",
@@ -223,7 +223,7 @@ def images_targets():
     # tool list.
     tool_harness_test(
         name = "fetch_ci_tool_test",
-        timeout = "short",  # longest CI run: 12.7 s (runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "short",  # longest CI run: 12.7 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         src = "fetch-ci-tool.test.sh",
         data = [
             "ci-tools.sh",
@@ -237,7 +237,7 @@ def images_targets():
     # Job test-arm64: the tool copy filler. A stand-in registry on 127.0.0.1 takes the copies.
     tool_harness_test(
         name = "mirror_ci_tools_test",
-        timeout = "moderate",  # longest CI run: 62.2 s (runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "moderate",  # longest CI run: 62.2 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         src = "mirror-ci-tools.test.sh",
         data = [
             "ci-tools.sh",
@@ -251,7 +251,7 @@ def images_targets():
     # trees.
     tool_harness_test(
         name = "check_ci_tools_test",
-        timeout = "moderate",  # longest CI run: 60.1 s (runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "moderate",  # longest CI run: 60.1 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         src = "check-ci-tools.test.sh",
         data = [
             "check-ci-tools.sh",
@@ -266,7 +266,7 @@ def images_targets():
     # Job test-arm64: the tool fallback rig.
     harness_test(
         name = "ci_tools_proof_test",
-        timeout = "short",  # longest CI run: 0.8 s (runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "short",  # longest CI run: 1.5 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         src = "ci-tools-proof.test.sh",
         data = [
             "ci-tools.sh",
@@ -279,7 +279,7 @@ def images_targets():
     # teardown.
     tool_harness_test(
         name = "check_action_pins_test",
-        timeout = "moderate",  # longest CI run: 35.2 s (earlier runs; 15.0 s in runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "moderate",  # longest CI run: 35.2 s (earlier runs; 15.0 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         src = "check-action-pins.test.sh",
         data = [
             "check-action-pins.sh",
@@ -294,7 +294,7 @@ def images_targets():
     # first on PATH hold that the check runs none of them.
     harness_test(
         name = "check_azure_cli_lock_test",
-        timeout = "short",  # longest CI run: 4.0 s (runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "short",  # longest CI run: 5.9 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         src = "check-azure-cli-lock.test.sh",
         data = [
             "check-azure-cli-lock.sh",
@@ -308,7 +308,7 @@ def images_targets():
     # step out of the worker image's workflow.
     tool_harness_test(
         name = "worker_image_contract_order_test",
-        timeout = "short",  # longest CI run: 5.2 s (runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "short",  # longest CI run: 5.2 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         src = "worker-image-contract-order.test.sh",
         data = ["//:.github/workflows/worker-image.yaml"],
         tools = _PYYAML,
@@ -318,7 +318,7 @@ def images_targets():
     # tag names (a stand-in docker and gh).
     harness_test(
         name = "worker_image_keep_tag_test",
-        timeout = "short",  # longest CI run: 8.7 s (runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "short",  # longest CI run: 8.7 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         src = "worker-image-keep-tag.test.sh",
         data = [
             "test-lib.sh",
@@ -333,7 +333,7 @@ def images_targets():
     # worker-image.yaml's run-name, read with workflow_expressions.py.
     harness_test(
         name = "dispatch_worker_image_test",
-        timeout = "moderate",  # longest CI run: 74.4 s (runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "moderate",  # longest CI run: 74.4 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         src = "dispatch-worker-image.test.sh",
         data = native.glob(["testdata/dispatch-worker-image/**"]) + [
             "dispatch-worker-image.sh",
@@ -355,7 +355,7 @@ def images_targets():
     # the sandbox mounts that read-only, so no-sandbox.
     harness_test(
         name = "testcontainers_links_test",
-        timeout = "moderate",  # longest CI run: 18.2 s (runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "moderate",  # longest CI run: 18.2 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         src = "testcontainers_links.test.sh",
         data = [
             "go_build_tags.py",
@@ -370,7 +370,7 @@ def images_targets():
     # own. Each fixture holds the check's two Python readers, as the checkout does.
     tool_harness_test(
         name = "check_go_work_sum_test",
-        timeout = "moderate",  # longest CI run: 71.5 s (runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "moderate",  # longest CI run: 71.5 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         src = "check-go-work-sum.test.sh",
         data = [
             "check-go-work-sum.sh",
@@ -398,7 +398,7 @@ def images_targets():
     # requires-network.
     tool_harness_test(
         name = "check_go_work_sum",
-        timeout = "moderate",  # longest CI run: 89.4 s (runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "moderate",  # longest CI run: 89.4 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         src = "check-go-work-sum.sh",
         checkout = True,
         data = [
@@ -430,7 +430,7 @@ def images_targets():
     # outside Bazel, in .github/workflows/image-publish.yaml.
     tool_harness_test(
         name = "check_ci_images_package",
-        timeout = "short",  # longest CI run: 12.3 s (runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "short",  # longest CI run: 12.3 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         src = "check-ci-images.sh",
         args = ["package"],
         data = _CI_IMAGES_PACKAGE_DATA + ["@ci_images_base//:base"],
@@ -445,7 +445,7 @@ def images_targets():
     # testcontainers_links_test, which is its harness's target.
     harness_test(
         name = "testcontainers_links",
-        timeout = "moderate",  # longest CI run: 50.6 s (runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "moderate",  # longest CI run: 50.6 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         src = "testcontainers_links.py",
         checkout = True,
         data = [
@@ -465,7 +465,7 @@ def images_targets():
     # are part of this test; its workspace and cache are private.
     step_test(
         name = "proof_sdk_offline",
-        timeout = "moderate",  # longest CI run: 56.6 s (runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "moderate",  # longest CI run: 59.4 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         command = [
             "bash",
             ".github/scripts/proof-sdk-offline.sh",

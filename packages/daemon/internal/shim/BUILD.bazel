@@ -31,7 +31,7 @@ go_library(
 
 go_test(
     name = "shim_test",
-    timeout = "long",  # longest CI run: 220.2 s (earlier runs; 168.1 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "long",  # longest CI run: 220.2 s (earlier runs; 168.1 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = [
         "adopt_task_test.go",
         "agentpreload_test.go",

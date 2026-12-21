@@ -22,7 +22,7 @@ go_library(
 
 go_test(
     name = "texttreefill_test",
-    timeout = "moderate",  # longest CI run: 106.4 s (earlier runs; 53.1 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "moderate",  # longest CI run: 106.4 s (earlier runs; 53.1 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = [
         "pacing_test.go",
         "retention_builds_test.go",

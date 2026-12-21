@@ -69,7 +69,7 @@ sh_test(
 service_test(
     name = "port_hold_test",
     size = "medium",
-    timeout = "short",  # longest CI run: 3.5 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "short",  # longest CI run: 3.5 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     data = ["//:bazel_pins"],
     env = {
         "PGPORT": "$${@@//tools/testservices/porttaker:server_after_porttaker}",

@@ -85,7 +85,7 @@ _DELIVERY_OMP = [
 # leg's `ci-leg: machine` line at 08:29:33Z), with a tenth more (INFRA-6469).
 bun_test(
     name = "bun_test",
-    timeout = "eternal",  # longest CI run: 602.6 s (earlier runs; 163.5 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "eternal",  # longest CI run: 602.6 s (earlier runs; 176.1 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = glob(
         ["**/*.test.ts"],
         exclude = _ANSWERS_OMP + _DELIVERY_OMP,
@@ -108,7 +108,7 @@ bun_test(
 # a model request: people's answers, stale asks, the ask self-check and the dispatch-first skill.
 bun_test(
     name = "bun_test_answers_omp",
-    timeout = "eternal",  # longest CI run: 664.5 s (earlier runs; 173.3 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "eternal",  # longest CI run: 664.5 s (earlier runs; 229.5 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = _ANSWERS_OMP,
     before = _SAME_TEST_SCRIPT,
     data = _SUITE_DATA,
@@ -127,7 +127,7 @@ bun_test(
 # envoy.test.ts does; this lane holds no such file.
 bun_test(
     name = "bun_test_delivery_omp",
-    timeout = "eternal",  # longest CI run: 679.3 s (earlier runs; 258.4 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "eternal",  # longest CI run: 679.3 s (earlier runs; 353.4 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = _DELIVERY_OMP,
     before = _SAME_TEST_SCRIPT,
     data = _SUITE_DATA,
@@ -144,7 +144,7 @@ bun_test(
 # Job test-x86_64: the typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc).
 bun_script_test(
     name = "typecheck",
-    timeout = "moderate",  # longest CI run: 89.0 s (earlier runs; 58.0 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "moderate",  # longest CI run: 89.0 s (earlier runs; 58.0 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     data = _TEST_DATA + glob(["**/*.test.ts"]) + [
         "//packages/contracts:api_documents",
     ],
@@ -155,7 +155,7 @@ bun_script_test(
 # Find the label in the run's bazel-bep-* ordinary/bep.json, then its test.outputs beside test.log.
 bun_script_test(
     name = "pack",
-    timeout = "short",  # longest CI run: 13.7 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "short",  # longest CI run: 13.7 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     command = [
         "bash",
         "scripts/pack-check.sh",
@@ -189,7 +189,7 @@ _STALL_ENV = {
 # route-answers, so the copy holds the API document, as for bun_test (API_GENERATED).
 bun_test(
     name = "bun_test_stall",
-    timeout = "moderate",  # longest CI run: 41.4 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "moderate",  # longest CI run: 41.4 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = ["extensions/envoy.test.ts"],
     bun_args = [
         "extensions/envoy.test.ts",
@@ -214,7 +214,7 @@ bun_test(
 # extensions/role-topics.test.ts, as bun_test_stall runs envoy.test.ts).
 bun_test(
     name = "bun_test_role_topics",
-    timeout = "moderate",  # longest CI run: 33.1 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "moderate",  # longest CI run: 33.1 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = ["extensions/role-topics.test.ts"],
     bun_args = ["extensions/role-topics.test.ts"],
     data = _STALL_DATA,
@@ -238,7 +238,7 @@ bun_test(
 # LEGION_E2E_ENVOY_STACK nor LEGION_E2E_DISPATCH_STACK, only LEGION_ENVOY_STACK_BIN.
 bun_script_test(
     name = "smoke_role_takeover",
-    timeout = "long",  # longest CI run: 163.9 s (earlier runs; 141.1 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "long",  # longest CI run: 163.9 s (earlier runs; 141.1 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     command = [
         "bash",
         "packages/pi-envoy/scripts/smoke-role-takeover.sh",

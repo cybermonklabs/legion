@@ -14,6 +14,7 @@ go_library(
 
 go_test(
     name = "modelfake_test",
+    timeout = "moderate",  # longest CI run: 30.0 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = ["modelfake_test.go"],
     data = glob(["testdata/**"]),
     deadline = 900,  # keep

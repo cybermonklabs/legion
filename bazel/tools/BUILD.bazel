@@ -25,7 +25,7 @@ exports_files(
 # test's last output in the log.
 harness_test(
     name = "race_memory_cap_test",
-    timeout = "moderate",  # longest CI run: 34.4 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "moderate",  # longest CI run: 34.6 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     size = "small",
     src = "race-memory-cap.test.sh",
     data = [
@@ -54,7 +54,7 @@ harness_test(
 # go-module-pinned.sh's cases: an empty sums file, a pinned zip, and two zips no h1: line pins.
 harness_test(
     name = "go_module_pinned_test",
-    timeout = "short",  # longest CI run: 0.6 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "short",  # longest CI run: 0.6 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     size = "small",
     src = "go-module-pinned.test.sh",
     data = ["go-module-pinned.sh"],
@@ -340,7 +340,7 @@ filegroup(
 # and a publication that fails partway leaves no staging directory.
 harness_test(
     name = "bun_checkout_test",
-    timeout = "short",  # longest CI run: 2.8 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "short",  # longest CI run: 2.8 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     src = "bun-checkout.test.sh",
     data = ["bun-checkout.sh"],
 )

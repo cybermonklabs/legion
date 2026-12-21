@@ -32,7 +32,7 @@ go_binary(
 
 go_test(
     name = "webhook-corpus_test",
-    timeout = "moderate",  # longest CI run: 51.7 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "moderate",  # longest CI run: 51.7 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = [
         "corpus_test.go",
         "derived_test.go",

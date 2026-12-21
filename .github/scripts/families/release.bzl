@@ -84,7 +84,7 @@ def release_targets():
     # changes.
     tool_harness_test(
         name = "release_push_test",
-        timeout = "moderate",  # longest CI run: 86.4 s (runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "moderate",  # longest CI run: 86.4 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         src = "release-push.test.sh",
         data = [
             "ci-tools.sh",
@@ -113,7 +113,7 @@ def release_targets():
     # cache.
     harness_test(
         name = "release_push_host_keys_test",
-        timeout = "short",  # longest CI run: 3.9 s (runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "short",  # longest CI run: 3.9 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         src = "release-push-host-keys.test.sh",
         data = [
             "release-push.sh",
@@ -126,7 +126,7 @@ def release_targets():
     # Job test-arm64: the release version bump.
     harness_test(
         name = "release_bump_test",
-        timeout = "short",  # longest CI run: 2.2 s (runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "short",  # longest CI run: 2.2 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         src = "release-bump.test.sh",
         data = [
             "release-bump.sh",
@@ -138,7 +138,7 @@ def release_targets():
     # PyYAML.
     tool_harness_test(
         name = "check_changelog_fragments_test",
-        timeout = "short",  # longest CI run: 4.6 s (runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "short",  # longest CI run: 4.6 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         src = "check-changelog-fragments.test.sh",
         data = [
             "check-changelog-fragments.py",
@@ -169,7 +169,7 @@ def release_targets():
     # the declared PyYAML.
     tool_harness_test(
         name = "check_legion_release_paths_test",
-        timeout = "moderate",  # longest CI run: 87.5 s (runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "moderate",  # longest CI run: 88.6 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         src = "check-legion-release-paths.test.sh",
         data = [
             "check-legion-release-paths.sh",
@@ -189,7 +189,7 @@ def release_targets():
     # that read-only, so no-sandbox, as check_legion_release_paths_test above.
     harness_test(
         name = "release_build_legion_test",
-        timeout = "moderate",  # longest CI run: 33.7 s (earlier runs; 30.5 s in runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "moderate",  # longest CI run: 33.7 s (earlier runs; 30.6 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         src = "release-build-legion.test.sh",
         data = [
             "release-build-legion.sh",
@@ -205,7 +205,7 @@ def release_targets():
     # with the changie on PATH (.github/actions/install-changie).
     harness_test(
         name = "release_push_fold_check",
-        timeout = "moderate",  # longest CI run: 60.6 s (runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "moderate",  # longest CI run: 60.6 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         src = "release-push.sh",
         args = [
             "fold-check",
@@ -317,7 +317,7 @@ def release_targets():
     # It reads release.yaml with the declared PyYAML.
     tool_harness_test(
         name = "check_legion_release_paths",
-        timeout = "short",  # longest CI run: 12.5 s (runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "short",  # longest CI run: 12.5 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         src = "check-legion-release-paths.sh",
         checkout = True,
         data = _RELEASE_PUSH + [

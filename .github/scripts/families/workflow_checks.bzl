@@ -29,7 +29,7 @@ def workflow_checks_targets():
     # Job test-arm64: the shared YAML loader, with the declared PyYAML.
     tool_harness_test(
         name = "workflow_paths_test",
-        timeout = "short",  # longest CI run: 3.2 s (runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "short",  # longest CI run: 6.0 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         src = "workflow_paths.test.sh",
         data = [
             "test-lib.sh",
@@ -42,7 +42,7 @@ def workflow_checks_targets():
     # controls, which reads the workflows with the declared PyYAML.
     tool_harness_test(
         name = "check_workflow_files_test",
-        timeout = "moderate",  # longest CI run: 32.0 s (runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "moderate",  # longest CI run: 32.0 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         src = "check-workflow-files.test.sh",
         data = _WORKFLOW_CHECK_MODULES + [
             "check-workflow-files.sh",
@@ -69,7 +69,7 @@ def workflow_checks_targets():
     # action. The check reads the workflows with the declared PyYAML.
     tool_harness_test(
         name = "bun_test_steps_test",
-        timeout = "short",  # longest CI run: 9.5 s (runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "short",  # longest CI run: 9.5 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         src = "bun_test_steps.test.sh",
         data = _WORKFLOW_CHECK_MODULES + [
             "check-workflow-files.sh",
@@ -88,7 +88,7 @@ def workflow_checks_targets():
     # reads them with the declared PyYAML.
     tool_harness_test(
         name = "check_workflow_files",
-        timeout = "moderate",  # longest CI run: 29.5 s (runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "moderate",  # longest CI run: 29.5 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         src = "check-workflow-files.sh",
         data = _WORKFLOW_CHECK_MODULES + [
             ":all_files",
@@ -103,7 +103,7 @@ def workflow_checks_targets():
     # changes this reference too.
     step_test(
         name = "actionlint",
-        timeout = "moderate",  # longest CI run: 38.0 s (runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "moderate",  # longest CI run: 45.3 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         command = [
             "bash",
             "-c",

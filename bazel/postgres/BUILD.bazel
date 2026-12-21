@@ -150,7 +150,7 @@ postgres_server(
 # (the postgres service).
 harness_test(
     name = "server_auth_test",
-    timeout = "short",  # longest CI run: 3.9 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "short",  # longest CI run: 3.9 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     size = "small",
     src = "server-auth.test.sh",
     data = [
@@ -166,7 +166,7 @@ harness_test(
 # //bazel/postgres:server (the postgres service).
 harness_test(
     name = "server_dsm_test",
-    timeout = "short",  # longest CI run: 14.3 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "short",  # longest CI run: 14.3 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     size = "small",
     src = "server-dsm.test.sh",
     data = [

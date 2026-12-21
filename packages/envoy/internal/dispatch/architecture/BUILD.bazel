@@ -36,7 +36,7 @@ go_library(
 
 go_test(
     name = "architecture_test",
-    timeout = "moderate",  # longest CI run: 63.2 s (earlier runs; 33.1 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "moderate",  # longest CI run: 63.2 s (earlier runs; 33.1 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = [
         "importer_line_endings_test.go",
         "importer_record_test.go",

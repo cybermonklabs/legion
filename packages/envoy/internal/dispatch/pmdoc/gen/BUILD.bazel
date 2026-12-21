@@ -8,7 +8,7 @@ load("//bazel/sh:defs.bzl", "harness_test", "step_test")
 # packages/proof-editor/tests/live-paste.ts and the helpers that module imports.
 bun_script_test(
     name = "check",
-    timeout = "moderate",  # longest CI run: 47.3 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "moderate",  # longest CI run: 47.3 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     data = glob(["**"]) + [
         "//packages/envoy/internal/dispatch/pmdoc:gen_check_inputs",
         "//packages/proof-editor:reads_pmdoc_gen",
@@ -28,7 +28,7 @@ bun_script_test(
 # packages/proof-editor/tests/live-paste.ts, which no entry exports, by its path.
 bun_script_test(
     name = "typecheck",
-    timeout = "moderate",  # longest CI run: 47.6 s (earlier runs; 30.6 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "moderate",  # longest CI run: 47.6 s (earlier runs; 30.6 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     command = [
         "bun",
         "x",
@@ -84,7 +84,7 @@ harness_test(
 # in every merge group, and that base's modules need not be in the declared module proxy.
 step_test(
     name = "differential",
-    timeout = "moderate",  # longest CI run: 112.0 s (earlier runs; 99.0 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "moderate",  # longest CI run: 112.0 s (earlier runs; 99.0 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     command = [
         "bash",
         "gen/differential.sh",

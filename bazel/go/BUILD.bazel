@@ -70,7 +70,7 @@ harness_test(
 # inner run as one shard of its tests, with the shard refusals.
 harness_test(
     name = "wrapper_test",
-    timeout = "short",  # longest CI run: 10.1 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "short",  # longest CI run: 10.8 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     src = "wrapper.test.sh",
     data = [
         "wrapper.sh",
@@ -100,7 +100,7 @@ harness_test(
 # without GO_TEST_WRAP_TESTV=1 in and outside CI; and the calls it cannot judge.
 harness_test(
     name = "required_cases_check_test",
-    timeout = "short",  # longest CI run: 3.3 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "short",  # longest CI run: 3.3 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     src = "required-cases-check.test.sh",
     data = ["required-cases-check.sh"],
 )

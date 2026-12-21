@@ -339,7 +339,7 @@ _ROW_PROGRAMS_ENV = dict(
 # programs, so a change to those alone serves it from the cache.
 bun_test(
     name = "bun_test_plugin",
-    timeout = "long",  # longest CI run: 208.0 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "long",  # longest CI run: 230.5 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = _PLUGIN_TESTS,
     before = _LANES_BEFORE + "\n",
     bun_args = ["--update-timings"],
@@ -376,7 +376,7 @@ bun_test(
 # so data names the file once.
 bun_test(
     name = "bun_test",
-    timeout = "eternal",  # longest CI run: 1094.9 s (earlier runs; 239.0 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "eternal",  # longest CI run: 1094.9 s (earlier runs; 255.8 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = _GO_TESTS,
     before = _LANES_BEFORE + "\n",
     bun_args = ["--update-timings"],
@@ -409,7 +409,7 @@ bun_test(
 # (SKILL_SCENARIOS_PREBUILT_KEY, in the copy's git index).
 bun_test(
     name = "bun_test_controller_p0",
-    timeout = "moderate",  # longest CI run: 87.5 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "moderate",  # longest CI run: 87.5 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = _CONTROLLER_P0_TESTS,
     before = _LANES_BEFORE + "\n",
     bun_args = _CONTROLLER_P0_TESTS,
@@ -434,7 +434,7 @@ bun_test(
 # the docs package's sources alone, whose ask glue a captured-ask row selects.
 bun_test(
     name = "bun_test_replay",
-    timeout = "long",  # longest CI run: 158.1 s (earlier runs; 94.2 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "long",  # longest CI run: 158.1 s (earlier runs; 94.2 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = _REPLAY_TESTS,
     before = _LANES_BEFORE + "\n",
     bun_args = ["--parallel=4"] + _REPLAY_TESTS,
@@ -464,7 +464,7 @@ bun_test(
 # sandbox reaches. Its file is in no other lane's copy.
 bun_test(
     name = "bun_test_external",
-    timeout = "moderate",  # longest CI run: 41.6 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "moderate",  # longest CI run: 41.6 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = _EXTERNAL_TESTS,
     before = _LANES_BEFORE + "\n",
     bun_args = _EXTERNAL_TESTS,
@@ -487,7 +487,7 @@ bun_test(
 # the two ends it.
 bun_test(
     name = "bun_test_score",
-    timeout = "moderate",  # longest CI run: 55.6 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "moderate",  # longest CI run: 55.6 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = ["scripts/skill-scenarios/score.test.ts"],
     before = _LANES_BEFORE,
     data = _RIG_DATA,
@@ -507,7 +507,7 @@ bun_test(
 # with the check's status, a failing command runs no check, and a run with no check is unchanged.
 harness_test(
     name = "dispatch_stack_rows_check_test",
-    timeout = "short",  # longest CI run: 6.9 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "short",  # longest CI run: 6.9 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     src = "scripts/dispatch-stack-rows-check.test.sh",
     data = [
         "scripts/dispatch-stack-rows-check.py",
@@ -520,7 +520,7 @@ harness_test(
 # leg's `ci-leg: machine` line at 08:29:07Z), with a tenth more (INFRA-6469).
 bun_script_test(
     name = "typecheck",
-    timeout = "moderate",  # longest CI run: 133.7 s (earlier runs; 85.8 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "moderate",  # longest CI run: 133.7 s (earlier runs; 95.0 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     data = _PACK_DATA + _COMPILED + glob(["**/*.test.ts"]) + [
         "//packages/contracts:api_documents",
         # replay-writes.test.ts imports this schema during the typecheck.
@@ -533,7 +533,7 @@ bun_script_test(
 # guard: no --parallel worker).
 bun_test(
     name = "bun_test_skills_guard",
-    timeout = "short",  # longest CI run: 5.6 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "short",  # longest CI run: 5.6 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = _GUARD_TESTS,
     bun_args = _GUARD_TESTS,
     data = _PACK_DATA + _GUARD_DATA,
@@ -544,7 +544,7 @@ bun_test(
 # Find the label in the run's bazel-bep-* ordinary/bep.json, then its test.outputs beside test.log.
 bun_script_test(
     name = "pack",
-    timeout = "short",  # longest CI run: 11.2 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "short",  # longest CI run: 11.2 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     command = [
         "bash",
         "scripts/pack-check.sh",
@@ -643,7 +643,7 @@ exports_files(
 # keep
 harness_test(
     name = "gofmt_skill_scenarios",
-    timeout = "short",  # longest CI run: 0.5 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "short",  # longest CI run: 1.1 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     src = "//.github/scripts:gofmt-check.sh",
     args = ["packages/pi-legion/scripts/skill-scenarios"],
     data = glob(["scripts/skill-scenarios/**/*.go"]) + ["//:go_work"],

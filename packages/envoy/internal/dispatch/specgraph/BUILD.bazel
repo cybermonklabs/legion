@@ -49,7 +49,7 @@ go_library(
 
 go_test(
     name = "specgraph_test",
-    timeout = "long",  # longest CI run: 149.0 s (earlier runs; 51.7 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "long",  # longest CI run: 149.0 s (earlier runs; 65.5 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = [
         "authors_test.go",
         "cached_test.go",

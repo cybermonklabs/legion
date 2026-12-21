@@ -51,7 +51,7 @@ _LONG = [
 # assembles from the committed entries, so the copy holds it (API_GENERATED).
 bun_test(
     name = "bun_test",
-    timeout = "eternal",  # longest CI run: 612.1 s (earlier runs; 219.1 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "eternal",  # longest CI run: 612.1 s (earlier runs; 219.1 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = glob(
         ["**/*.test.ts"],
         exclude = _LONG,
@@ -75,7 +75,7 @@ bun_test(
 # sandbox with the network blocked and its result is cached.
 bun_test(
     name = "bun_test_long",
-    timeout = "moderate",  # longest CI run: 38.7 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "moderate",  # longest CI run: 38.7 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = _LONG,
     before = _SAME_TEST_SCRIPT,
     data = _TEST_DATA,
@@ -87,7 +87,7 @@ bun_test(
 # Job test-arm64: the typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc).
 bun_script_test(
     name = "typecheck",
-    timeout = "moderate",  # longest CI run: 79.3 s (earlier runs; 69.7 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "moderate",  # longest CI run: 79.3 s (earlier runs; 69.7 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     data = _TEST_DATA + glob(["**/*.test.ts"]) + [
         "//packages/contracts:api_documents",
     ],
@@ -96,7 +96,7 @@ bun_script_test(
 # Job test-arm64: the build (`bun run build`).
 bun_script_test(
     name = "build",
-    timeout = "short",  # longest CI run: 3.5 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "short",  # longest CI run: 5.2 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     data = _PACKAGE + [
         "//packages/cipher-client:srcs",
         "//packages/contracts:srcs",
@@ -133,7 +133,7 @@ _STALL_TAGS = [
 # sized).
 bun_test(
     name = "bun_test_nats_stall",
-    timeout = "moderate",  # longest CI run: 109.3 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "moderate",  # longest CI run: 109.3 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = ["src/__tests__/nats-stall.test.ts"],
     data = _STALL_DATA,
     deadline = 900,
@@ -148,7 +148,7 @@ bun_test(
 # script runs it by path).
 bun_test(
     name = "bun_test_session_stall",
-    timeout = "moderate",  # longest CI run: 86.6 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "moderate",  # longest CI run: 86.6 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = ["test/session-stall.ts"],
     data = _STALL_DATA,
     deadline = 900,
@@ -161,7 +161,7 @@ bun_test(
 # Job test-arm64: a CI job's result through the real broker and a real Dispatch.
 bun_test(
     name = "bun_test_ci_results",
-    timeout = "long",  # longest CI run: 262.4 s (earlier runs; 76.5 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "long",  # longest CI run: 262.4 s (earlier runs; 76.5 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = ["src/__tests__/ci-results.live.test.ts"],
     bun_args = [
         "--preload",
@@ -180,7 +180,7 @@ bun_test(
 # which starts the auth callout service beside the hub.
 bun_test(
     name = "bun_test_nats_credential",
-    timeout = "moderate",  # longest CI run: 37.3 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "moderate",  # longest CI run: 37.3 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = ["src/__tests__/nats-credential.test.ts"],
     bun_args = [
         "src/__tests__/nats-credential.test.ts",
@@ -200,7 +200,7 @@ bun_test(
 # test/route-answers.ts, so the copy holds the API document (API_GENERATED).
 bun_test(
     name = "bun_test_ci_report",
-    timeout = "long",  # longest CI run: 256.9 s (earlier runs; 76.0 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "long",  # longest CI run: 256.9 s (earlier runs; 76.0 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = [
         "src/__tests__/ci-report.live.test.ts",
         "src/__tests__/ci-report-long-output.live.test.ts",
@@ -223,7 +223,7 @@ bun_test(
 # how it was sized); its stack is test/envoy-stack.ts's natsd and listener.
 bun_test(
     name = "bun_test_newer_subject_delivery",
-    timeout = "short",  # longest CI run: 5.6 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "short",  # longest CI run: 8.4 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = ["src/__tests__/newer-subject-delivery.test.ts"],
     data = _STALL_DATA,
     deadline = 900,
@@ -238,7 +238,7 @@ bun_test(
 [
     bun_test(
         name = "bun_test_" + lane,
-        timeout = "moderate",  # longest CI run: 37.0 s (runs 50601219288 50613743207 50622632621 50656501393, bun_test_comment_mention)
+        timeout = "moderate",  # longest CI run: 37.0 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783, bun_test_comment_mention)
         srcs = [test],
         bun_args = [test],
         data = _STALL_DATA,
@@ -285,7 +285,7 @@ bun_test(
 # glob leaves it out and this target runs it by path.
 bun_test(
     name = "stack_commands_bundle",
-    timeout = "short",  # longest CI run: 2.3 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "short",  # longest CI run: 2.3 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = ["test/stack-commands-bundle.ts"],
     bun_args = [
         "--timeout",

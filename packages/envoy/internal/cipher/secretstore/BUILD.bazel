@@ -21,7 +21,7 @@ go_library(
 
 go_test(
     name = "secretstore_test",
-    timeout = "short",  # longest CI run: 0.4 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "short",  # longest CI run: 0.4 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = [
         "deadline_test.go",
         "options_test.go",

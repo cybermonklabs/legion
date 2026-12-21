@@ -86,7 +86,7 @@ go_binary(
 
 go_test(
     name = "spec-check_test",
-    timeout = "long",  # longest CI run: 196.4 s (earlier runs; 106.0 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "long",  # longest CI run: 196.4 s (earlier runs; 106.0 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = [
         "bound_test.go",
         "cifiles_bash_test.go",

@@ -36,7 +36,7 @@ go_binary(
 
 go_test(
     name = "merge-bot-check_test",
-    timeout = "short",  # longest CI run: 6.0 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "short",  # longest CI run: 6.0 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = [
         "evidence_test.go",
         "failed_targets_symlink_test.go",

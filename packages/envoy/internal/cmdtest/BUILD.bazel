@@ -142,7 +142,7 @@ go_test(
 # keep
 go_test_part(
     name = "cmdtest_host_go_test",
-    timeout = "moderate",  # longest CI run: 19.1 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "moderate",  # longest CI run: 25.8 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     of = "cmdtest_test",
     args = [
         "-test.run",

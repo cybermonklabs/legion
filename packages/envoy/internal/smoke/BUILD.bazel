@@ -5,7 +5,7 @@ load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_test(
     name = "smoke_test",
-    timeout = "moderate",  # longest CI run: 116.6 s (earlier runs; 39.6 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "moderate",  # longest CI run: 116.6 s (earlier runs; 39.6 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = [
         "envoyinfra_test.go",
         "listener_test.go",

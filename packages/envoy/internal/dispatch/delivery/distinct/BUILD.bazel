@@ -10,7 +10,7 @@ go_library(
 
 go_test(
     name = "distinct_test",
-    timeout = "moderate",  # longest CI run: 38.6 s (earlier runs; 23.4 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "moderate",  # longest CI run: 38.6 s (earlier runs; 23.4 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = ["distinct_test.go"],
     # Its counting test runs a child `go test` of this package with coverage, with the declared go
     # and module proxy, in the tree of the files declared here (source_tree, testcheckout): this

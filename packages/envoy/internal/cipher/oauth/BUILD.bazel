@@ -42,7 +42,7 @@ go_library(
 
 go_test(
     name = "oauth_test",
-    timeout = "moderate",  # longest CI run: 103.3 s (earlier runs; 64.8 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "long",  # longest CI run: 168.9 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = [
         "approve_grant_test.go",
         "bounded_reads_test.go",

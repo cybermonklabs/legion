@@ -22,7 +22,7 @@ def ci_run_targets():
     # the step's timeout-minutes.
     harness_test(
         name = "ci_leg_test",
-        timeout = "long",  # longest CI run: 172.7 s (runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "long",  # longest CI run: 172.7 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         src = "ci-leg.test.sh",
         data = [
             "ci-leg.sh",
@@ -55,7 +55,7 @@ def ci_run_targets():
     # captured cold and flaky shapes, its Go results converted with the Go SDK's test2json.
     harness_test(
         name = "leg_evidence_test",
-        timeout = "short",  # longest CI run: 1.6 s (runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "short",  # longest CI run: 3.8 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         src = "leg-evidence.test.sh",
         data = [
             "leg-evidence.sh",
@@ -68,7 +68,7 @@ def ci_run_targets():
 
     harness_test(
         name = "daily_report_test",
-        timeout = "moderate",  # longest CI run: 19.5 s (runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "moderate",  # longest CI run: 19.5 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         src = "daily-report.test.sh",
         data = [
             "daily-report.sh",
@@ -86,7 +86,7 @@ def ci_run_targets():
     # embeds, checked against its sha256.
     harness_test(
         name = "ci_run_reading_test",
-        timeout = "moderate",  # longest CI run: 49.4 s (earlier runs; 25.2 s in runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "moderate",  # longest CI run: 49.4 s (earlier runs; 48.5 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         src = "//bazel/sh:python-unittest.sh",
         args = [
             ".github/scripts",
@@ -104,7 +104,7 @@ def ci_run_targets():
     # over manifests written as the targets job writes them.
     harness_test(
         name = "leg_selection_test",
-        timeout = "short",  # longest CI run: 1.8 s (runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "short",  # longest CI run: 1.8 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         src = "leg_selection.test.sh",
         data = ["leg_selection.py"],
     )
@@ -112,7 +112,7 @@ def ci_run_targets():
     # Job test-arm64: the Postgres service settings and their read-back.
     harness_test(
         name = "postgres_service_settings_test",
-        timeout = "moderate",  # longest CI run: 16.2 s (runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "moderate",  # longest CI run: 16.3 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         src = "postgres-service-settings.test.sh",
         data = [
             "fetch-main-history.sh",
@@ -136,7 +136,7 @@ def ci_run_targets():
     # under scripts/e2e.
     harness_test(
         name = "select_e2e_proofs_test",
-        timeout = "moderate",  # longest CI run: 47.5 s (runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "moderate",  # longest CI run: 47.5 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         src = "select-e2e-proofs.test.sh",
         data = [
             "select-e2e-proofs.sh",
@@ -150,7 +150,7 @@ def ci_run_targets():
     # //bazel/go:defs.bzl's go_vet_darwin and go_code_rules_vet run for each set.
     harness_test(
         name = "go_build_tags_test",
-        timeout = "moderate",  # longest CI run: 76.1 s (runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "moderate",  # longest CI run: 76.1 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         src = "go-build-tags.test.sh",
         data = [
             "go-vet-tool.sh",
@@ -169,7 +169,7 @@ def ci_run_targets():
     # go on PATH.
     harness_test(
         name = "go_name_lists_test",
-        timeout = "moderate",  # longest CI run: 104.4 s (runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "moderate",  # longest CI run: 104.4 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         src = "go-name-lists.test.sh",
         data = [
             "go_build_tags.py",
@@ -184,7 +184,7 @@ def ci_run_targets():
     # a shallow one.
     harness_test(
         name = "edited_migrations_base_test",
-        timeout = "moderate",  # longest CI run: 42.8 s (earlier runs; 14.8 s in runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "moderate",  # longest CI run: 42.8 s (earlier runs; 17.0 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         src = "edited-migrations-base.test.sh",
         data = [
             "edited-migrations-base.sh",
@@ -198,7 +198,7 @@ def ci_run_targets():
     # base, a CI_COMPARISON_KIND of another value, and no base at all each refuse.
     harness_test(
         name = "with_legion_base_test",
-        timeout = "short",  # longest CI run: 1.2 s (runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "short",  # longest CI run: 1.2 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         src = "with-legion-base.test.sh",
         data = [
             "test-lib.sh",
@@ -211,7 +211,7 @@ def ci_run_targets():
     # pgrep stand-ins).
     harness_test(
         name = "fetch_main_history_test",
-        timeout = "short",  # longest CI run: 1.2 s (runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "short",  # longest CI run: 1.2 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         src = "fetch-main-history.test.sh",
         data = [
             "fetch-main-history.sh",
@@ -223,7 +223,7 @@ def ci_run_targets():
     # over test files of its own.
     harness_test(
         name = "bun_test_reports_test",
-        timeout = "moderate",  # longest CI run: 46.7 s (runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "moderate",  # longest CI run: 46.7 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         src = "bun_test_reports.test.sh",
         data = [
             "bun_test_record.py",
@@ -242,7 +242,7 @@ def ci_run_targets():
     # (LEGION_RUNNER_TOOLS), and no network, so its result is cached (cacheable).
     harness_test(
         name = "disk_watch_test",
-        timeout = "moderate",  # longest CI run: 18.1 s (runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "moderate",  # longest CI run: 18.1 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         src = "disk_watch.test.sh",
         data = [
             "disk_watch.py",
@@ -261,7 +261,7 @@ def ci_run_targets():
     # Envoy's go.mod too.
     harness_test(
         name = "go_cache_working_set_test",
-        timeout = "short",  # longest CI run: 12.0 s (runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "short",  # longest CI run: 12.0 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         src = "go-cache-working-set.test.sh",
         data = [
             "go-cache-working-set.sh",
@@ -278,7 +278,7 @@ def ci_run_targets():
     # ci.yaml with the declared PyYAML.
     tool_harness_test(
         name = "workflow_expressions_test",
-        timeout = "moderate",  # longest CI run: 44.7 s (earlier runs; 8.0 s in runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "moderate",  # longest CI run: 44.7 s (earlier runs; 8.0 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         src = "workflow-expressions.test.sh",
         data = [
             "edited-migrations-base.sh",
@@ -302,7 +302,7 @@ def ci_run_targets():
     # through ci.yaml's wiring. It reads the workflows with the declared PyYAML.
     tool_harness_test(
         name = "ci_route_test",
-        timeout = "moderate",  # longest CI run: 68.5 s (runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "moderate",  # longest CI run: 68.5 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         src = "ci-route.test.sh",
         data = [
             "ci-ok-judge.sh",
@@ -333,7 +333,7 @@ def ci_run_targets():
     # --config=ci keeps going after a failure, over .bazelrc and setup-bazel's home rc.
     harness_test(
         name = "ci_targets_test",
-        timeout = "long",  # longest CI run: 190.8 s (earlier runs; 144.0 s in runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "long",  # longest CI run: 190.8 s (earlier runs; 144.0 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         src = "ci-targets/targets.test.sh",
         data = [
             "ci-targets/impacted.sh",
@@ -389,7 +389,7 @@ def ci_run_targets():
     # them.
     harness_test(
         name = "ci_gate_test",
-        timeout = "moderate",  # longest CI run: 128.9 s (runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "moderate",  # longest CI run: 128.9 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         src = "ci-targets/gate.test.sh",
         data = [
             "ci-targets/cancel-runs.sh",
@@ -407,7 +407,7 @@ def ci_run_targets():
     # (--rules) it hands the inventory and the audit's two programs, a new one for each run.
     harness_test(
         name = "graph_checks_test",
-        timeout = "short",  # longest CI run: 2.4 s (runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "short",  # longest CI run: 2.4 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         src = "graph-checks.test.sh",
         data = [
             "graph-checks.sh",
@@ -430,7 +430,7 @@ def ci_run_targets():
     # Job test-arm64: graph_inputs.py over a scratch checkout and a stand-in Bazel.
     harness_test(
         name = "graph_inputs_test",
-        timeout = "moderate",  # longest CI run: 26.6 s (runs 50601219288 50613743207 50622632621 50656501393)
+        timeout = "moderate",  # longest CI run: 26.6 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
         src = "graph-inputs.test.sh",
         data = [
             "ci-targets/targets.py",

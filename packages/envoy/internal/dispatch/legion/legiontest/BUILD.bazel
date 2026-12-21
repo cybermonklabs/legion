@@ -18,7 +18,7 @@ go_library(
 
 go_test(
     name = "legiontest_test",
-    timeout = "moderate",  # longest CI run: 64.6 s (earlier runs; 22.6 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "moderate",  # longest CI run: 64.6 s (earlier runs; 22.6 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = [
         "ask_id_test.go",
         "keyword_fill_test.go",

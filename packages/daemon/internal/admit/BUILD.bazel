@@ -55,7 +55,7 @@ go_library(
 
 go_test(
     name = "admit_test",
-    timeout = "eternal",  # longest CI run: 604.1 s (earlier runs; 380.3 s in runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "eternal",  # longest CI run: 604.1 s (earlier runs; 380.3 s in runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     srcs = [
         "accepted_ancestor_line_test.go",
         "admission_block_test.go",
@@ -307,7 +307,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "admit_go_list_test",
-    timeout = "moderate",  # longest CI run: 44.7 s (runs 50601219288 50613743207 50622632621 50656501393)
+    timeout = "moderate",  # longest CI run: 44.7 s (runs 50601219288 50613743207 50622632621 50656501393 50741612783)
     of = "admit_test",
     args = [
         "-test.run",
