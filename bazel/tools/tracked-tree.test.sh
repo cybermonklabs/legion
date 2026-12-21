@@ -81,6 +81,17 @@ check "HEAD is unborn and no object is written" "$(is "$(find "$work/tree/.git/o
 build "$work/again"
 check "a second build is byte-identical" "$(is "$(diff -r "$work/tree" "$work/again" > /dev/null && echo same || echo differs)" same)"
 
+echo "Case 1b: a linked worktree, whose .git is a file the root package's glob holds"
+git -C "$checkout" worktree add -q "$work/wt" HEAD
+bash "$reader" "$work/wt" "$work/wt-listing" > /dev/null
+(cd "$work/wt" && find -L . -type f -print | sed 's|^\./||' | LC_ALL=C sort) > "$work/wt-files"
+check "the declared files hold the worktree's .git file" "$(is "$(grep -cx '.git' "$work/wt-files")" 1)"
+status=0
+(cd "$work/wt" && bash "$tool" build "$work/wt-listing" "$work/wt-tree" "$work/wt-files") > /dev/null 2> "$work/stderr" || status=$?
+check "exits 0" "$(is "$status" 0)"
+check "the tree's .git is its own repository, not the copied file" "$(is "$(test -d "$work/wt-tree/.git" && echo dir)" dir)"
+check "the index is the worktree's" "$(is "$(git_in "$work/wt-tree" ls-files --stage)" "$(git -C "$work/wt" ls-files --stage)")"
+
 echo "Case 2: check"
 check_tree "$work/tree"
 check "passes the tree" "$(is "$status" 0)"

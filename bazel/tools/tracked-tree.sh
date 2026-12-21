@@ -88,6 +88,9 @@ build() {
   local file dir
   while IFS= read -r file; do
     [ -n "$file" ] || continue
+    # A path with a .git component is no file git tracks: the .git file of a linked worktree,
+    # which a glob of the root package holds there, would also make the tree's own .git a file.
+    case /$file/ in */.git/*) continue ;; esac
     dir=$file
     while :; do
       [ -z "${links[$dir]+set}" ] || continue 2
