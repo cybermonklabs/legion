@@ -3691,13 +3691,11 @@ const (
 // PublishUpdateAsk publishes one ask of the claim's update round through publish, and marks the
 // claim asked (UpdateTaskedAt) when, and only when, that publish reached a session. publish
 // answers true for a publish a session of the role took, false for a topic no live session holds
-// (notify.ErrNoHolder), an ask the stream refused (notify.ErrStreamRefused) or any other answer the
-// listener gives the ask however often it is sent (notify.FinalRefusal), and an error for every
-// other failure; it must not call into this machine, whose lock it runs under. The outbox's
-// update-ask row is the one caller (internal/daemon's updateAsk). The sweep only enqueues the row
-// and marks nothing (internal/daemon's askRound): an ask counts once it reached a session, and an
-// ask that reached none is lost, not given, so the claim stays unasked and a later sweep asks it
-// again.
+// (notify.ErrNoHolder), and an error for every other failure; it must not call into this machine,
+// whose lock it runs under. The outbox's update-ask row is the one caller (internal/daemon's
+// updateAsk). The sweep only enqueues the row and marks nothing (internal/daemon's askRound): an
+// ask counts once it reached a session, and an ask that reached none is lost, not given, so the
+// claim stays unasked and a later sweep asks it again.
 //
 // The order is what keeps an ask from being lost or given twice, and every step of it is inside
 // one locked section of this machine:
