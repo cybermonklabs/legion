@@ -1055,7 +1055,8 @@ const (
 	wtobKeptRolePattern
 	wtobPendingRolePattern
 	wtobRoutedAttemptedPattern
-	wtobEnvoyRefusedPattern
+	wtobInterestReadsFailedPattern
+	wtobPlannedAttemptsPattern
 
 	wtobV1Patterns wtobPatterns = 0
 	// wtobCensus10Patterns is every census-10 pattern, which the list extends to WB-1 and to the
@@ -1067,9 +1068,9 @@ const (
 	wtobWB4cHeaderPatterns = wtobRoutedPattern
 	// wtobWB1Patterns are the census-10 patterns and list v3's, which only WB-1 admits: the kept
 	// role and the pending role (wtobKeptRole, wtobPendingRole), a routed session then an
-	// attempted one, and the unknown audience of a stack whose Envoy refused connections
-	// (wtobEnvoyRefusedAudience).
-	wtobWB1Patterns = wtobCensus10Patterns | wtobKeptRolePattern | wtobPendingRolePattern | wtobRoutedAttemptedPattern | wtobEnvoyRefusedPattern
+	// attempted one or the held role's attempt, the unknown audience of a stack whose interest reads
+	// fail (wtobInterestReadsFailedAudience), and the attempts a case's inputs plan (wtobPlannedAttempts).
+	wtobWB1Patterns = wtobCensus10Patterns | wtobKeptRolePattern | wtobPendingRolePattern | wtobRoutedAttemptedPattern | wtobInterestReadsFailedPattern | wtobPlannedAttemptsPattern
 )
 
 func (p wtobPatterns) has(pattern wtobPatterns) bool { return p&pattern != 0 }
@@ -1263,7 +1264,7 @@ func wtobContractWant(c *identifierWToBCase, admits wtobPatterns) (expectedWrite
 			add(expectedRecipientItem{Kind: "person", ID: login, State: "inbox"})
 		}
 	}
-	if wtobEnvoyRefused(c) {
+	if wtobInterestReadsFailed(c) {
 		want.Known = false
 	}
 	if wtobUnknownAudienceRoute(c) {
@@ -1412,8 +1413,8 @@ func wtobContractPattern(c *identifierWToBCase, want expectedWriteRecipients, ad
 	items := want.Items
 	if !want.Known {
 		switch {
-		case admits.has(wtobEnvoyRefusedPattern) && wtobEnvoyRefusedAudience(c, want):
-			return "unknown audience where Envoy refused", nil
+		case admits.has(wtobInterestReadsFailedPattern) && wtobInterestReadsFailedAudience(c, want):
+			return "unknown audience where the interest reads failed", nil
 		case !admits.has(wtobFreshUnknownPattern) || !wtobUnknownAudienceRoute(c):
 			return "", errors.New("an unknown audience here is no pattern of the positive value contract")
 		case len(items) == 0 && len(want.EventIDs) == 0:
@@ -1422,6 +1423,12 @@ func wtobContractPattern(c *identifierWToBCase, want expectedWriteRecipients, ad
 			return "unknown audience on a fresh write", nil
 		}
 		return "", fmt.Errorf("%w: a fresh write's unknown audience holds events or items outside the recorded forms", errWtobGap)
+	}
+	if _, planned := c.Fixture.AttemptPlans[c.Answer]; planned && admits.has(wtobPlannedAttemptsPattern) {
+		if err := wtobPlannedAttempts(c, want); err != nil {
+			return "", fmt.Errorf("the attempts are not the ones the case's inputs plan: %w", err)
+		}
+		return "planned attempts", nil
 	}
 	every := func(items []expectedRecipientItem, is func(expectedRecipientItem) bool) bool {
 		return len(items) > 0 && !slices.ContainsFunc(items, func(item expectedRecipientItem) bool { return !is(item) })

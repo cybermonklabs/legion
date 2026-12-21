@@ -26,19 +26,70 @@ import (
 
 // ---- WB-1 (amended): an unknown audience where B's listener read failed ----
 
-// wtobEnvoyRefused is whether the case's answer was sent on a stack whose Envoy URL refused a
-// connection when the stack started (identifierWToBFixture.EnvoyRefused). B's writeRecipients
+// wtobInterestReadsFailed is whether the case's answer was sent on a stack whose interest reads
+// through Envoy fail by the stack's own setup (identifierWToBFixture.InterestReadsFailed). B's writeRecipients
 // reads each subject's interests through Envoy, and a failed read makes the audience unknown
 // (api/write_recipients.go:272-276 at B, ba3eaa4467), so the contract's value is unknown there.
-func wtobEnvoyRefused(c *identifierWToBCase) bool {
-	return c.Fixture.EnvoyRefused[c.Answer]
+func wtobInterestReadsFailed(c *identifierWToBCase) bool {
+	return c.Fixture.InterestReadsFailed[c.Answer]
 }
 
-// wtobEnvoyRefusedAudience is whether want is the one value list v3 admits on such a stack: an
-// unknown audience with no item and the ids of the events B's window appended, which B keeps
-// when the interest read fails.
-func wtobEnvoyRefusedAudience(c *identifierWToBCase, want expectedWriteRecipients) bool {
-	return wtobEnvoyRefused(c) && !want.Known && len(want.Items) == 0 && len(want.EventIDs) > 0
+// wtobInterestReadsFailedAudience is whether want is a value list v3 admits on such a stack: an unknown
+// audience with the ids of the events B's window appended, which B keeps when the interest read
+// fails, and either no item or the one attempted session item the window's rows give, which B
+// still lists from its delivery rows (the outage forms' send_retry).
+func wtobInterestReadsFailedAudience(c *identifierWToBCase, want expectedWriteRecipients) bool {
+	if !wtobInterestReadsFailed(c) || want.Known || len(want.EventIDs) == 0 {
+		return false
+	}
+	switch items := want.Items; len(items) {
+	case 0:
+		return true
+	case 1:
+		return items[0].Kind == "session" && items[0].State == "attempted" && items[0].SessionID == nil && len(items[0].Attempts) > 0
+	}
+	return false
+}
+
+// ---- WB-1 (amended): the attempts the case's inputs plan ----
+
+// wtobPlannedAttempts holds want to the attempts the case's inputs plan for the answer
+// (identifierWToBFixture.AttemptPlans): after the routed sessions B names first, exactly one
+// attempted session item, whose attempts are the plan's, one for one and in order, each with its
+// number, mode, state and kept flag, to that session. Any other value is an error naming the
+// first place it departs from the plan.
+func wtobPlannedAttempts(c *identifierWToBCase, want expectedWriteRecipients) error {
+	plan := c.Fixture.AttemptPlans[c.Answer]
+	items := want.Items
+	for len(items) > 0 && wtobRoutedItem(items[0]) {
+		items = items[1:]
+	}
+	if len(items) != 1 {
+		return fmt.Errorf("%d items after the routed sessions, where the plan names one attempted session", len(items))
+	}
+	item := items[0]
+	if item.Kind != "session" || item.State != "attempted" {
+		return fmt.Errorf("a %s item %s, where the plan names an attempted session", item.Kind, item.State)
+	}
+	if len(item.Attempts) != len(plan) {
+		return fmt.Errorf("%d attempts, where the plan names %d", len(item.Attempts), len(plan))
+	}
+	for i, a := range item.Attempts {
+		p := plan[i]
+		switch {
+		case a.Target != "session:"+item.ID:
+			return fmt.Errorf("attempt %d targets %s, not its session", i+1, a.Target)
+		case a.Attempt != p.Attempt:
+			return fmt.Errorf("attempt %d is number %d, where the plan names %d", i+1, a.Attempt, p.Attempt)
+		case a.Delivery != p.Delivery:
+			return fmt.Errorf("attempt %d delivers %s, where the plan names %s", i+1, a.Delivery, p.Delivery)
+		case a.State != p.State:
+			return fmt.Errorf("attempt %d is %s, where the plan names %s", i+1, a.State, p.State)
+		case a.Kept != p.Kept:
+			return fmt.Errorf("attempt %d kept=%t, where the plan names kept=%t", i+1, a.Kept, p.Kept)
+		}
+	}
+	return nil
 }
 
 // ---- WB-1 (amended): a routed session then the held role's attempt ----
