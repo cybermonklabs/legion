@@ -1,13 +1,11 @@
 kind: Fixed
 body: |-
-  A newer run of a check's name by another App no longer hides the run of the App that the base
-  branch's rules name for the check. The listener's CI record keeps the newest run of each check
-  name per App beside the newest run of each name, the checks settlement names them in the new
-  `check_runs_by_app`, and the merge window and the merge bot take a pinned check from its App's
-  run there, on a settlement and on the window's read of the record. A check no rule pins now
-  counts from the newest run of each App of its name, so an older run of another App that failed
-  keeps a pull request out beside a newer run that passed. `check_runs` still names each check
-  once. A record or settlement of an earlier release reads by its one run per name.
+  The CI record and merge window keep the newest run of each check name per App. A newer run
+  from another App no longer hides a run required by the base branch's rules. The record keeps
+  same-name foreign runs beside the window's and bot's own checks. The journal records a
+  required run's completion even when a higher-numbered run from another App exists.
+  The settlement's `check_runs_by_app` carries the runs. `check_runs` still lists each name
+  once, preserving older readers. For an unpinned check, every producer's result still counts.
 time: 2026-12-20T18:50:48Z
 custom:
     Issue: pr11280

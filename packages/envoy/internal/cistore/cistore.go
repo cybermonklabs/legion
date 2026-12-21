@@ -286,10 +286,10 @@ type State struct {
 	// observation names it. Checks keeps one run per name, the run of highest id, so without it a
 	// newer run of a name by another App takes the place of the run of the App that a base
 	// branch's rules name for the check; together the two hold the newest run of each check name
-	// per App (appRunsOf), which the settlement names in check_runs_by_app (SummaryOf). It holds no
-	// run that names no App, and none of the merge window's or the merge bot's own checks
-	// (foldAppRun, keepsAppRuns). A change of what it holds moves the snapshot (Hash) and re-arms
-	// the record as any other change does (applyCheckRun). It is left out of a record where no
+	// per App, which the settlement names in check_runs_by_app (SummaryOf). It holds no run
+	// without an App and no run by the merge window or merge bot that matches that producer's
+	// own check. A same-name run from another App is still kept. A change here moves the
+	// snapshot (Hash) and re-arms the record (applyCheckRun). It is left out where no
 	// name has runs of two Apps, so such a record is written, hashed and settled in the bytes of
 	// the release before it. A listener or a Dispatch of an earlier release ignores it on read and
 	// drops it at its next write of the record, as it drops Check.Concluded, and its settlement
@@ -1700,17 +1700,26 @@ func (s *Store) recordRuns(ctx context.Context, observations []contracts.CIObser
 // so is the run a newer run of another App takes the place of. Such a run, or a later observation
 // of one (as a run that completes after a newer run of another App's), moves the snapshot, so it
 // re-arms the record as any other change does, and clears SettledHash. A run whose observation
-// names no App is kept there for no App (foldAppRun), and the merge window's and the merge bot's
-// own checks keep no run there (keepsAppRuns).
+// names no App is kept there for no App. A run of the merge window's or merge bot's own check is
+// excluded only when the configured App or the run's existing mark identifies that producer.
 func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) bool {
 	name := observation.CheckName
-	if !keepsAppRuns(name) {
+	current := st.Checks[name]
+	id := checkRunID(observation.CheckRunID)
+	ownApp := s.ownCheckApp(name)
+	owned := ownApp != "" && observation.AppID == ownApp ||
+		current.CheckRunID == id && (current.MergeWindow || current.MergeBot)
+	if owned && len(st.ChecksByApp[name]) == 0 &&
+		(current.CheckRunID >= id || current.AppID == "" || current.MergeWindow || current.MergeBot) {
 		return s.applyNamedRun(st, observation)
 	}
-	runs := appRunsOf(st, name)
+	runs := appRunsOf(st, name, ownApp)
 	changed := s.applyNamedRun(st, observation)
-	run := AppRun{CheckRunID: checkRunID(observation.CheckRunID), Status: observation.Status, Conclusion: observation.Conclusion, ObservedAt: observation.ObservedAt}
-	if !keepAppRuns(st, name, foldAppRun(runs, observation.AppID, run, appRunMayReplace)) {
+	if !owned {
+		run := AppRun{CheckRunID: id, Status: observation.Status, Conclusion: observation.Conclusion, ObservedAt: observation.ObservedAt}
+		runs = foldAppRun(runs, observation.AppID, run, appRunMayReplace)
+	}
+	if !keepAppRuns(st, name, runs) {
 		return changed
 	}
 	st.LastEventAt = s.clock.Now().UnixMilli()
@@ -1719,14 +1728,17 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) bo
 	return true
 }
 
-// keepsAppRuns reports whether the record keeps runs of other Apps beside the own run of the
-// check named name (State.ChecksByApp): every check but the merge window's and the merge bot's
-// own (contracts.MergeWindowCheck, contracts.MergeBotCheck). No reader takes either of those by
-// App, and a run of either that the store marks (Check.MergeWindow, Check.MergeBot) changes the
-// record by its mark alone, which a run kept beside the name's own, holding no mark, would not:
-// its completion after a newer run of another App would move the snapshot and re-arm the record.
-func keepsAppRuns(name string) bool {
-	return name != contracts.MergeWindowCheck && name != contracts.MergeBotCheck
+// ownCheckApp is the configured publisher of one of our own checks. A check name alone does not
+// identify its publisher.
+func (s *Store) ownCheckApp(name string) string {
+	switch name {
+	case contracts.MergeWindowCheck:
+		return s.mergeWindowApp
+	case contracts.MergeBotCheck:
+		return s.mergeBotApp
+	default:
+		return ""
+	}
 }
 
 // applyNamedRun folds observation into the run of its name (State.Checks) by applyCheckRun's
@@ -1820,10 +1832,14 @@ func (s *Store) applyNamedRun(st *State, observation contracts.CIObservation) bo
 // appRunsOf is the newest run of each App of the check name that st keeps, keyed as ChecksByApp
 // keys them: the runs of other Apps beside the name's own run, and that run under its App
 // (foldAppRun). A record of the earlier form, which keeps no ChecksByApp, answers its own run
-// alone. The map is st's no longer: a change of it changes st only through keepAppRuns.
-func appRunsOf(st *State, name string) map[string]AppRun {
+// alone. The map belongs to the caller. A configured publisher or its existing mark identifies
+// an own check that must not be carried beside the primary run.
+func appRunsOf(st *State, name, ownApp string) map[string]AppRun {
 	runs := maps.Clone(st.ChecksByApp[name])
-	if own, held := st.Checks[name]; held {
+	if ownApp != "" {
+		delete(runs, ownApp)
+	}
+	if own, held := st.Checks[name]; held && !own.MergeWindow && !own.MergeBot && own.AppID != ownApp {
 		runs = foldAppRun(runs, own.AppID, own.appRun(), appRunRanksAbove)
 	}
 	return runs
@@ -2192,14 +2208,11 @@ func MergeStates(states ...State) State {
 			if held, ok := merged.Checks[name]; !ok || checkOrder(check, held) > 0 {
 				merged.Checks[name] = check
 			}
-			if keepsAppRuns(name) && check.AppID != "" && check.CheckRunID != 0 {
+			if !check.MergeWindow && !check.MergeBot && check.AppID != "" && check.CheckRunID != 0 {
 				byApp[name] = foldAppRun(byApp[name], check.AppID, check.appRun(), appRunRanksAbove)
 			}
 		}
 		for name, appRuns := range st.ChecksByApp {
-			if !keepsAppRuns(name) {
-				continue
-			}
 			runs := byApp[name]
 			for app, run := range appRuns {
 				runs = foldAppRun(runs, app, run, appRunRanksAbove)
