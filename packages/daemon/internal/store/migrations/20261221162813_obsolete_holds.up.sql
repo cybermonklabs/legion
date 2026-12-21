@@ -192,7 +192,7 @@ begin
       -- excluded above by its member position.
       if not v_rejudge_review and (v_has_run or w.running_kind='step') and exists (
         select 1 from phases p where (p.issue,p.step_task,p.step_place,p.role) = (w.issue,w.task,m.position,m.role)
-          and p.completed_at is not null) then
+          and p.completed_at > '0001-01-01 00:00:00+00') then
         continue;
       end if;
 
@@ -201,6 +201,8 @@ begin
       end if;
       if w.running_kind = 'retro' and w.beside_merge then
         raise exception 'obsolete hold names a retro beside its merge at a serial place: issue %, generation %, task %',
+      -- phases.completed_at is never null: a row not yet completed holds the zero time
+      -- (migration 0026_phase_completed_at), so only a later time is a completion.
           w.issue, w.generation, w.task;
       end if;
       if not v_has_run and w.running_kind in ('merge','retro') and w.step_wait <> 'agent' then
