@@ -570,6 +570,8 @@ type StoredPlan struct {
 	TaskAttestations bool
 }
 
+func (p *StoredPlan) Explicit() bool { return p != nil && p.Version.Source == PlanSourceOwner }
+
 // TaskOf is the task of p whose id is id, and whether p holds one: a nil plan, of a generation with
 // no plan rows, holds none.
 func (p *StoredPlan) TaskOf(id string) (PlanTask, bool) {
@@ -1517,20 +1519,35 @@ func (s *Postgres) PlansInForce(ctx context.Context, tx pgx.Tx, issue string) ([
 // nil where no owner gave a plan that is in force. The versions are read, and their rows closed,
 // before each giver is judged, since a transaction runs one statement at a time.
 func OwnersNewestPlan(ctx context.Context, store Store, tx pgx.Tx, issue Issue) (*StoredPlan, error) {
+	version, err := newestOwnerPlanVersion(ctx, store, tx, issue)
+	if err != nil || version.Source == "" {
+		return nil, err
+	}
+	return store.Plan(ctx, tx, issue.Key, version.Generation)
+}
+
+func newestOwnerPlanVersion(ctx context.Context, store Store, tx pgx.Tx, issue Issue) (PlanVersion, error) {
 	given, err := store.PlansInForce(ctx, tx, issue.Key)
 	if err != nil {
-		return nil, err
+		return PlanVersion{}, err
 	}
 	for _, version := range slices.Backward(given) {
 		owner, err := GivenByOwner(ctx, store, tx, version, issue)
 		if err != nil {
-			return nil, fmt.Errorf("read the newest plan an owner gave for %s: %w", issue.Key, err)
+			return PlanVersion{}, fmt.Errorf("read the newest plan an owner gave for %s: %w", issue.Key, err)
 		}
 		if owner {
-			return store.Plan(ctx, tx, issue.Key, version.Generation)
+			return version, nil
 		}
 	}
-	return nil, nil
+	return PlanVersion{}, nil
+}
+
+func EarlierPlanForFirstStep(ctx context.Context, store Store, tx pgx.Tx, issue Issue) (PlanVersion, error) {
+	if OnNextChange(issue) {
+		return PlanVersion{}, nil
+	}
+	return newestOwnerPlanVersion(ctx, store, tx, issue)
 }
 
 // PlansOfEarlierOwners is each plan in force of issue (Store.PlansInForce) that only earlier owners
@@ -1863,6 +1880,29 @@ func (s *Postgres) HasPlan(ctx context.Context, tx pgx.Tx, issue string, generat
 		return false, fmt.Errorf("read whether %s has a plan at generation %d: %w", issue, generation, err)
 	}
 	return has, nil
+}
+
+func (s *Postgres) CurrentPlanVersions(ctx context.Context, tx pgx.Tx, issues []string) (map[string]PlanVersion, error) {
+	rows, err := tx.Query(ctx, `select p.* from issues i
+		cross join lateral (select `+planVersionColumns+` from issue_plans
+			where issue = i.key and generation = i.generation order by version desc limit 1) p
+		where i.key = any($1)`, issues)
+	if err != nil {
+		return nil, fmt.Errorf("read current plan versions: %w", err)
+	}
+	defer rows.Close()
+	var versions map[string]PlanVersion
+	for rows.Next() {
+		version, err := scanPlanVersion(rows)
+		if err != nil {
+			return nil, fmt.Errorf("read current plan versions: %w", err)
+		}
+		if versions == nil {
+			versions = make(map[string]PlanVersion)
+		}
+		versions[version.Issue] = version
+	}
+	return versions, rows.Err()
 }
 
 // ReturnCounts is the counts of returns of task: on the task, for an issue with plan rows at

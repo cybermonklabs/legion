@@ -269,8 +269,8 @@ theorem opensIn_takeMerge {issue owner : String} (st : Stepping) (t : Task) (ste
   opens_in
 
 theorem opensIn_awaitChildren {issue owner : String} (st : Stepping) (ti : Nat) (t : Task) (mb : Bool)
-    (c : Handoff) (ended : Notice) {reason : String} (h : OpensIn issue owner st) :
-    OpensIn issue owner (awaitChildren st ti t mb c ended reason) := by
+    (c : Handoff) (ended : Notice) {reason : String} (h : OpensIn issue owner st) {kids : List OpenChild} :
+    OpensIn issue owner (awaitChildren st ti t mb c ended reason kids) := by
   unfold awaitChildren
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind]
   opens_in
@@ -291,6 +291,7 @@ theorem opensIn_holdsStart {issue owner : String} (st : Stepping) (t : Task) (mb
     | exact h
     | exact opensIn_holdRetro _ _ _ _ _ h
     | exact opensIn_awaitChildren _ _ _ _ _ _ h
+    | exact opensIn_awaitChildren _ _ _ _ _ _ (opensIn_tellEnded _ _ h)
 
 theorem opensIn_enterReady {issue owner : String} (st : Stepping) (t : Task) (step : LineStep) (claim : String)
     (mb : Bool) (c : Handoff) (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput)

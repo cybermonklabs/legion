@@ -93,8 +93,8 @@ func (s *Postgres) PutStandingNotingGatewayClass(ctx context.Context, tx pgx.Tx,
 				issue.Key, issue.Generation, owner.id, owner.issue, owner.generation)
 		}
 		childrenWaitStart = nullableText(string(wait.Start))
-		childrenWaitTask = nullableText(wait.Task)
-		childrenWaitReason = nullableText(wait.Reason)
+		childrenWaitTask = wait.Task
+		childrenWaitReason = wait.Reason
 		if !wait.Since.IsZero() {
 			childrenWaitSince = wait.Since
 		}

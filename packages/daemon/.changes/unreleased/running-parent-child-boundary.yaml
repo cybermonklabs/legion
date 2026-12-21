@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Filing a child no longer interrupts a parent's running step or cancels a start already queued.
+  Only the default integration task waits for an unrelated child at its next start or completion.
+  Tasks in an owner-selected plan keep working. The parent still waits for included work before closing.
+time: 2026-12-21T08:20:40Z
+custom:
+  Issue: INFRA-3570

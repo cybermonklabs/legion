@@ -66,7 +66,7 @@ theorem core_shrink {P Q : List (String × Int64)} {a b : State} (h : InvAt P a)
     Core Q b := by
   obtain ⟨⟨c1, c2, -, c4, c5, c6, c7, c8, ⟨c9, c11⟩, c10⟩, hN, hL, hO⟩ := h
   have htv : b.tasks.map view = a.tasks.map view := by rw [ht]
-  refine ⟨?_, noHolds_tasks htv hw hl hb hres hc hN, ?_, occupants_tasks htv hra hO⟩
+  refine ⟨?_, noHolds_tasks htv hl hb hres hc hN, ?_, occupants_tasks htv hra hO⟩
   · unfold Contract0 Contract
     dsimp only
     refine ⟨by rw [ht]; exact c1, by rw [hk]; exact c2, Int64.le_refl 0, by rw [ht]; exact c4, by rw [ht]; exact c5,
@@ -295,7 +295,7 @@ theorem releaseHeldRetro_unheld (st : Stepping) (h : ∀ t ∈ st.s.tasks, t.sta
 /-- Under the invariant, the release moves nothing. -/
 theorem releaseHeldRetro_inv {P : List (String × Int64)} {st : Stepping} (h : InvAt P st.s) :
     releaseHeldRetro st = st :=
-  releaseHeldRetro_unheld st fun t ht => (h.2.1.2.2.2.2.1 t ht).2.1
+  releaseHeldRetro_unheld st fun t ht => (h.2.1.2.2.2.2 t ht).2.1
 
 /-! ## The release's effects -/
 
@@ -404,11 +404,13 @@ theorem returnLacking_keeps_of
 theorem step_settle {s : State} {e : Event} (hk : e.kind = EventSettle) : step s e = settle s e.«at» := by
   simp [step, hk, EventReport, EventDelivered, EventPullRequest, EventAgentAvailable, EventAwaitAgent, EventSettle]
 
-/-- **`Settle` keeps the invariant within a fact**, given what the settle of the attestations, an entry's effects, a
-return and a rejoin keep. -/
+/-- **`Settle` keeps the invariant within a fact**, given what the settle of the attestations, its sign-off pass run to
+rest, an entry's effects, a return and a rejoin keep. -/
 theorem eventKeeps_settle_of
     (hSA : ∀ (Q : List (String × Int64)) (st : Stepping), ProgressEntry.Keeps Q st →
       ProgressEntry.Keeps Q (settleAttestations st))
+    (hSO : ∀ (Q : List (String × Int64)) (st : Stepping), ProgressEntry.Keeps Q st →
+      ProgressEntry.Keeps Q (settleSignOffsToRest st))
     (hE : ∀ (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice),
       ProgressEntry.Grows st (enter st t mb c reason n))
     (hRM : ∀ (Q : List (String × Int64)) (st : Stepping) (id : String) (why : FailedInput), ProgressEntry.Keeps Q st →
@@ -424,7 +426,7 @@ theorem eventKeeps_settle_of
   rw [hpend]
   unfold settle at hid ⊢
   have h0 : ProgressEntry.Keeps P { s, effects := [], «at» := e.«at» } := ProgressEntry.Keeps.start h
-  have h1 := endOverRuns_keeps (starting := none) (hSA P _ h0) (fun x hx => hx) (fun p hp => by cases hp)
+  have h1 := endOverRuns_keeps (starting := none) (hSO P _ (hSA P _ h0)) (fun x hx => hx) (fun p hp => by cases hp)
   exact (returnLacking_keeps_of hRM hRJ (joinCarried_keeps (releaseHeldRetro_keeps_of hE h1))).invAt hid
 
 /-- info: 'Workflow.ProgressSettle.eventKeeps_settleStart' depends on axioms: [propext, Classical.choice, Quot.sound] -/

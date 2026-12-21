@@ -107,20 +107,6 @@ func EntryRunAt(runs []Run, issue string, generation uint64, role claim.Role, pl
 	return at
 }
 
-// GivenFor is the task r's role was given for the entry r's start raised, in the issue's generation
-// generation, as it was composed (RunEntry.Given: the raise's work, or a retry's, GiveRunTask), and
-// false where r keeps none: where its given task is empty, as a new generation's clear leaves it
-// (Store.ClearGeneration), or r is a run of another generation. Its one reader is the admission
-// pass's stop of a parent whose start is written and not delivered or whose worker is in the middle
-// of its phase (workflow's entryWork, StopForChildren): the hold keeps the task, after the turn that
-// took it has ended too, and the return decorates it once.
-func (r Run) GivenFor(generation uint64) (string, bool) {
-	if r.Entry.Given == "" || r.Ref.Generation() != generation {
-		return "", false
-	}
-	return r.Entry.Given, true
-}
-
 // PhaseRowsEntry is the highest entry role's phases rows among rows hold, 0 where they hold none:
 // the number a release before this one raised on a row, before the runs held entries. The raise
 // of a phase worker's entry (workflow's enter) rises one above it where the role's runs hold none

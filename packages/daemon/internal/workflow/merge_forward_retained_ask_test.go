@@ -106,9 +106,6 @@ func TestARetainedMergeForwardAskIsWithdrawnFromItsTasksPreviousWorker(t *testin
 				if got := ownTaskPullRequest(t, pool, "a").MergeForward; got != nil {
 					t.Fatalf("a's child-held restart kept %+v, want its old ask dropped", got)
 				}
-				if got := cwPhaseEnded(t, pool, key); len(got) != 0 {
-					t.Fatalf("the child-held restart ended phases %+v, want none: the stop already ended a's step", got)
-				}
 				if got, repo := mergeForwardMessages(t, pool), storedIssue(t, pool, key).GitHubRepo; !reflect.DeepEqual(effectiveRepos(got, repo), effectiveRepos([]record.MergeForwardMessage{wantAsk}, repo)) {
 					t.Fatalf("the child-held restart sent merge-forward messages %+v, want only a's original ask", got)
 				}

@@ -92,6 +92,41 @@ func blockedNow(t *testing.T, pool *pgxpool.Pool, admission *Admission) []record
 	return blocked
 }
 
+func TestFirstStartUsesThePlanSelectedForThisRun(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, giver string
+		want        phase.Phase
+	}{
+		{name: "the current owner gave the plan before admission", giver: cfRoot, want: phase.Implementing},
+		{name: "a prior owner cannot bypass the default wait", giver: cfSecond, want: phase.Admitted},
+		{name: "the default waits with no selected plan", want: phase.Admitted},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			if tc.giver != "" {
+				seedOwnersPlan(t, pool, cfRoot, tc.giver, 0, record.PlanTask{State: record.TaskWaiting})
+			}
+			admission := cfTree(t, pool, 3)
+			seedMirrorChild(t, pool, cfFirst, "backlog", cfRoot)
+			if stored := storedPlanAt(t, pool, cfRoot, 1); stored != nil {
+				t.Fatalf("the admitted run already has a plan: %+v", stored.Version)
+			}
+
+			openGate(t, pool, admission, "gate-approved")
+
+			if got := issue(t, pool, cfRoot).Phase; got != tc.want {
+				t.Fatalf("the first-start door left the parent at %s, want %s", got, tc.want)
+			}
+			if tc.want == phase.Implementing {
+				assertTakesOwnersPlan(t, pool, cfRoot, cfRoot, 1)
+			} else if blocked := blockedNow(t, pool, admission); !reflect.DeepEqual(blocked, []record.BlockedIssue{{Issue: cfRoot, BlockedBy: []string{cfFirst}}}) {
+				t.Fatalf("admission.blocked = %+v, want %s waiting on %s", blocked, cfRoot, cfFirst)
+			}
+		})
+	}
+}
+
 // A5. A root whose gate opens with two Dispatch children in backlog does its own work after
 // theirs: it starts no phase while either is open, it gives back the row it took at its
 // admission for as long as the wait lasts (INFRA-3036), its architect is told once,

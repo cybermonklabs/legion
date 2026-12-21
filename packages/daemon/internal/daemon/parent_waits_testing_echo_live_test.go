@@ -108,6 +108,7 @@ func (r *parentWaitsCloseLive) parentKeeps(before parentWaitsWork, mark int64, w
 		if got := r.parentWork(); got != before {
 			r.t.Fatalf("%s: got %+v, want %+v", what, got, before)
 		}
+		r.wantOpenChildren()
 		r.noParentEffects(mark)
 	}
 }

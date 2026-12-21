@@ -269,8 +269,8 @@ theorem opensSince_takeMerge {issue owner : String} {pre : List Effect} (st : St
   opens_since
 
 theorem opensSince_awaitChildren {issue owner : String} {pre : List Effect} (st : Stepping) (ti : Nat) (t : Task)
-    (mb : Bool) (c : Handoff) (ended : Notice) {reason : String} (h : OpensSince issue owner pre st) :
-    OpensSince issue owner pre (awaitChildren st ti t mb c ended reason) := by
+    (mb : Bool) (c : Handoff) (ended : Notice) {reason : String} (h : OpensSince issue owner pre st)
+    {kids : List OpenChild} : OpensSince issue owner pre (awaitChildren st ti t mb c ended reason kids) := by
   unfold awaitChildren
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind]
   opens_since
@@ -292,6 +292,7 @@ theorem opensSince_holdsStart {issue owner : String} {pre : List Effect} (st : S
     | exact h
     | exact opensSince_holdRetro _ _ _ _ _ h
     | exact opensSince_awaitChildren _ _ _ _ _ _ h
+    | exact opensSince_awaitChildren _ _ _ _ _ _ (opensSince_tellEnded _ _ h)
 
 theorem opensSince_enterReady {issue owner : String} {pre : List Effect} (st : Stepping) (t : Task) (step : LineStep)
     (claim : String) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice) (fromAgent : Bool)

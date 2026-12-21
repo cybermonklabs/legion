@@ -116,34 +116,34 @@ theorem fields_update {x : Stepping} {issue tree owner : String} {mergerOwed : B
     {told : List Told} {implementer : String} {movedAt : Core.Time} {tasks : List Task} {rows : List Row}
     {applied : List Applied} {owed : List Owed} {lastEffect : Core.EffectID} {planRoles : List String}
     {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
+    {explicitPlan : Bool}
     {linked : List PullRequest} {entries : List RoleEntry} {agentWaiters : List AgentWaiter}
     {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant} {openRuns : List OpenRun}
-    {treeWaits mergeCannotLand : Bool} {openStep : StepEntry} {lostWorkers : List LostWorker} {effects : List Effect}
-    {at_ : Core.Time}
+    {treeWaits mergeCannotLand : Bool} {openStep : StepEntry} {lostWorkers : List LostWorker} {awaitingPerson : Bool}
+    {ownState : String} {effects : List Effect} {at_ : Core.Time}
     (h : Fields a x) :
     Fields a ⟨⟨issue, tree, x.s.generation, owner, x.s.lingers, mergerOwed, receipts, x.s.attests, x.s.evidence, told,
       x.s.pullRequest, implementer, movedAt, tasks, x.s.runs, rows, applied, owed, lastEffect, planRoles,
-      x.s.outOfWorkflow, ownArchitect, childrenWait, childrenWaitedAt, x.s.openChildren, x.s.beneath, x.s.resting, linked,
-      x.s.closeHeld, entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand,
-      openStep, lostWorkers⟩,
-      effects, at_⟩ :=
+      x.s.outOfWorkflow, ownArchitect, childrenWait, childrenWaitedAt, explicitPlan, x.s.openChildren, x.s.beneath,
+      x.s.resting, linked, x.s.closeHeld, entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits,
+      mergeCannotLand, openStep, lostWorkers, awaitingPerson, ownState⟩, effects, at_⟩ :=
   h
 
 theorem fields_update_runs {x : Stepping} {issue tree owner : String} {mergerOwed : Bool}
     {receipts : List MergerReceipt} {told : List Told} {implementer : String} {movedAt : Core.Time} {tasks : List Task}
     {runs : List Run} {rows : List Row} {applied : List Applied} {owed : List Owed} {lastEffect : Core.EffectID}
     {planRoles : List String} {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
+    {explicitPlan : Bool}
     {linked : List PullRequest} {entries : List RoleEntry} {agentWaiters : List AgentWaiter}
     {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant} {openRuns : List OpenRun}
-    {treeWaits mergeCannotLand : Bool} {openStep : StepEntry} {lostWorkers : List LostWorker} {effects : List Effect}
-    {at_ : Core.Time}
+    {treeWaits mergeCannotLand : Bool} {openStep : StepEntry} {lostWorkers : List LostWorker} {awaitingPerson : Bool}
+    {ownState : String} {effects : List Effect} {at_ : Core.Time}
     (hr : RunsHeld x.s.runs runs) (h : Fields a x) :
     Fields a ⟨⟨issue, tree, x.s.generation, owner, x.s.lingers, mergerOwed, receipts, x.s.attests, x.s.evidence, told,
       x.s.pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles,
-      x.s.outOfWorkflow, ownArchitect, childrenWait, childrenWaitedAt, x.s.openChildren, x.s.beneath, x.s.resting, linked,
-      x.s.closeHeld, entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand,
-      openStep, lostWorkers⟩,
-      effects, at_⟩ := by
+      x.s.outOfWorkflow, ownArchitect, childrenWait, childrenWaitedAt, explicitPlan, x.s.openChildren, x.s.beneath,
+      x.s.resting, linked, x.s.closeHeld, entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits,
+      mergeCannotLand, openStep, lostWorkers, awaitingPerson, ownState⟩, effects, at_⟩ := by
   obtain ⟨a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11⟩ := h
   exact ⟨a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11.trans hr⟩
 
@@ -384,7 +384,8 @@ theorem Fields.holdRetro {st : Stepping} {ti : Nat} {t : Task} {hold : RetroHold
   repeat' fields_step
 
 theorem Fields.awaitChildren {st : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    {reason : String} (h : Fields a st) : Fields a (awaitChildren st ti t mb c n reason) := by
+    {reason : String} {kids : List OpenChild}
+    (h : Fields a st) : Fields a (awaitChildren st ti t mb c n reason kids) := by
   fields_unfold [Workflow.awaitChildren]
   repeat' fields_step
 
@@ -461,7 +462,7 @@ theorem holdsStart_free (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n 
         (holdsStart st t mb c n reason).2 =
           { st with s.tasks := putTask st.s.tasks (taskIndex st.s.tasks t.id).1 { t with retroHeldTold := [] } }) := by
   have hrh : retroHoldOf st.s t = (default, false) := by
-    unfold retroHoldOf
+    unfold retroHoldOf acceptanceHoldOf
     simp [hb, hr, hc]
   have hch : childrenHold st t n.phase = false := by
     unfold childrenHold
@@ -525,14 +526,12 @@ theorem ready_running {s : State} {i : Nat} (h : agentWaitReady s i = true) :
   unfold agentWaitReady at h
   simp only [Id.run] at h
   by_cases hc : (!(taskIndex s.tasks (s.agentWaiters.getD i default).task).2 ||
-      (s.tasks.getD (taskIndex s.tasks (s.agentWaiters.getD i default).task).1 default).state != TaskRunning ||
-      (s.agentWaiters.getD i default).childrenHeld ||
-      (s.tasks.getD (taskIndex s.tasks (s.agentWaiters.getD i default).task).1 default).agentHeldByChildren) = true
+      (s.tasks.getD (taskIndex s.tasks (s.agentWaiters.getD i default).task).1 default).state != TaskRunning) = true
   · simp only [hc, ↓reduceIte] at h
     exact absurd h (by decide)
   · simp only [Bool.or_eq_true, Bool.not_eq_true', bne_iff_ne, ne_eq, not_or, Decidable.not_not,
       Bool.not_eq_true] at hc
-    exact ⟨by simpa using hc.1.1.1, hc.1.1.2⟩
+    exact ⟨by simpa using hc.1, hc.2⟩
 
 /-! ## The release of a held start (`Step.lean:792-807`) -/
 

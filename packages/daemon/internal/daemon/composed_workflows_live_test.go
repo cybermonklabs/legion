@@ -43,15 +43,19 @@ func TestComposedWorkflowsLive(t *testing.T) {
 	if cases == "" {
 		cases = "readers"
 	}
+	available := map[string]func(*testing.T){
+		"readers":             composedReaders,
+		"child-wait-defaults": composedChildWaitDefaults,
+	}
 	seen := map[string]bool{}
 	for _, name := range strings.Split(cases, ",") {
-		if name != "readers" || seen[name] {
+		if available[name] == nil || seen[name] {
 			t.Fatalf("unknown, unavailable or duplicate composed-workflows case %q", name)
 		}
 		seen[name] = true
 	}
 	for _, name := range strings.Split(cases, ",") {
-		t.Run(name, composedReaders)
+		t.Run(name, available[name])
 	}
 }
 

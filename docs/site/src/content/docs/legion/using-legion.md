@@ -38,9 +38,10 @@ When a slot is free the daemon admits the issue and the status changes to `in_pr
 every slot is taken, the issue waits in `todo` for a free slot, in the order the line gives it ([Admission and the `legion` label](/legion/legion/concepts/#admission-and-the-legion-label)).
 A slot is one issue the daemon has started, a root or a child, so a tree of four issues at work
 holds four of them. An issue keeps its slot through a wait on you or on a review, and its
-agents stay live beside it. A started issue that waits on another issue gives its slot back, and
-nothing of its work stops, except a parent that an open child of its own holds: its phase stops,
-and it waits in `awaiting_children` until no child under it is open. In `accepting`, `retro` and
+agents stay live beside it.
+A started issue that waits on another issue gives its slot back without interrupting running work.
+Only the default task can wait on an unbound child. It waits at its next start or completion, in `awaiting_children` if the start has already been saved.
+In `accepting`, `retro` and
 `merging` an issue holds a slot only once the reviewer approved its current head, and it keeps
 that slot there until the merge moves it out of `merging` or until it leaves the workflow; without
 that approval it holds none there. In `verifying`, after its merge, it holds no slot at all. A step
@@ -64,11 +65,9 @@ labelled `legion`.
 
 Do not label a child issue under a parent of its own project: it runs under its tree once the root
 is admitted. An issue under a parent of another project is the top of a tree of its own, and runs
-only with its own `legion` label, in its own project. The children do
-the work first: an issue starts no phase of its own while Dispatch shows an open child under it,
-so a parent's own pull request is built and merged after its children's. A child filed under an
-issue already at work stops that issue's phase. The issue waits, shown `in_progress`, and goes on
-by itself once its children are done ([Concepts](/legion/legion/concepts/#trees-and-the-architect)).
+only with its own `legion` label, in its own project.
+An open child does not interrupt a running step.
+The parent's default task can wait for that child at its next start or completion, but a task in an explicit plan does not wait on a child it does not use ([Concepts](/legion/legion/concepts/#trees-and-the-architect)).
 
 ## Ask Legion in Slack
 

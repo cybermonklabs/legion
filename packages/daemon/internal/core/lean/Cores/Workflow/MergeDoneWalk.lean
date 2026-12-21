@@ -499,6 +499,14 @@ theorem KeepsMain.oweFailedFrom {a x : Stepping} {«from» : Nat} {id : String} 
     (h : KeepsMain a x) : KeepsMain a { x with effects := oweFailedFrom x.effects «from» id why } :=
   KeepsMain.mk h rfl
 
+/-- The sign-off's move (`acceptedMove`, `markAccepted`) writes only effects (INFRA-6532 S4). -/
+theorem KeepsMain.acceptedMove {a x : Stepping} {p : Phase} {t : Task} {n : Nat} (h : KeepsMain a x) :
+    KeepsMain a (acceptedMove p t n x) := by
+  unfold Workflow.acceptedMove
+  split
+  · exact KeepsMain.mk h rfl
+  · exact h
+
 /-! ### Through the copy's `do` blocks: `kp_step`'s combinators (`DoneKeptWalk.lean`), for `KeepsMain` -/
 
 def KeepsMainP (a : Stepping) (p : Bool × Stepping) : Prop := KeepsMain a p.2
@@ -888,8 +896,8 @@ theorem KeepsMain.holdRetro {a x : Stepping} {ti : Nat} {t : Task} {hold : Retro
     | (split <;> kmn_close ht)
 
 theorem KeepsMain.awaitChildren {a x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    {reason : String} (h : KeepsMain a x) (ht : TaskMain a.s ti t) :
-    KeepsMain a (awaitChildren x ti t mb c n reason) := by
+    {reason : String} {kids : List OpenChild} (h : KeepsMain a x) (ht : TaskMain a.s ti t) :
+    KeepsMain a (awaitChildren x ti t mb c n reason kids) := by
   ok_unfold [Workflow.awaitChildren]
   repeat' kmn_step
   all_goals kmn_close ht
@@ -1092,7 +1100,7 @@ theorem passRecorded_kept (st : Stepping) (ti : Nat) :
   unfold SettleFrame.passRecorded
   dsimp only
   split
-  · split <;> split <;> split <;>
+  · split <;>
       refine ⟨rfl, fun h => ?_, rfl, rfl⟩ <;>
       first
         | exact ⟨h, rfl⟩

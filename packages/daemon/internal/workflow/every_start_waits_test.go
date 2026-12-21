@@ -31,8 +31,7 @@ import (
 //     takes a waiting step ("settle's hand-on"), whose x and y each wait on the core's one wait
 //     their start opened while s held k (coreWait);
 //   - Engine.ReturnFromChildren (awaiting_children.go): the return from a wait on open children
-//     ("return from children"): y, held for its open child at its reviewer's step, comes back to
-//     its tester's step of agent k while x's tester's step runs k, and that start waits;
+//     ("return from children"): y's saved testing start must wait for agent k while x tests with k;
 //   - Engine.StartHeldRetro (retro_hold.go): the release of a parent held before its retro, which
 //     no row drives.
 //
@@ -217,12 +216,12 @@ func TestEveryStartOfAStepWaitsForABusyAgent(t *testing.T) {
 				root := stepRoot(t, pool, phase.Implementing)
 				seedKeyed(t, pool, root.Key, root.Generation,
 					keyedTask{id: "x", steps: []string{"implementer:ia", "tester:k"}, state: record.TaskRunning, place: stepPlace(1)},
-					keyedTask{id: "y", steps: []string{"implementer:ib", "tester:k", "reviewer"}, state: record.TaskRunning, place: stepPlace(3)},
+					keyedTask{id: "y", steps: []string{"implementer:ib", "tester:k", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)},
 					keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
 				seedTaskPRs(t, pool, root.Key, "x", "y")
 				taskMoves(t, pool, engine, root.Key, "x", TriggerImplementationReady, "")
 				mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
-				cwOwnedWait(t, pool, root.Key, "y", phase.Reviewing, phase.Testing, "testing")
+				cwOwnedWait(t, pool, root.Key, "y", phase.Testing, phase.Testing, "testing")
 				returnsFromChildren(t, pool, engine, root.Key)
 				return root
 			},

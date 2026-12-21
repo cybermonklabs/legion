@@ -146,15 +146,8 @@ func (h phaseHandoff) onto(row record.PhaseRow) record.PhaseRow {
 // (api.HandoffCompleteRequest). Nothing else at hand counts them: the issue's generation is one
 // run's whole life, and the round counts only returns to implementing.
 //
-// It writes two texts of the task. The first, for a phase worker, is work, the task as it was
-// composed, which the run it starts keeps as the task the role was given for this entry
-// (record.RunEntry.Given), in place of the task given for the entry before, a retry's among them
-// (restart): the admission pass holds it for a parent it stops on this entry (entryWork), and the
-// return decorates what it holds once. The architect's row is written none: that hold never reads
-// it, since the stop holds accepting, the architect's phase, with a task of its own
-// (StopForChildren). The second is the text the worker is sent, word for word, so the
-// record holds exactly what the worker is told and a claim left behind the entry can be sent that
-// work again from the record alone (SendOwedEntry): work with the daemon's decorations of a send.
+// It keeps the composed worker task in the run and the delivered text in the entry.
+// The architect's entry has no composed worker task.
 // A phase worker's task ends with the base-merge sentence where issue is a parent in testing
 // (withBaseMergeRun), and the reviewer's, entering a review round, then with the sentences of its
 // round, the commit its row holds and then the entry just raised, as the queue writes them into
@@ -177,9 +170,7 @@ func (h phaseHandoff) onto(row record.PhaseRow) record.PhaseRow {
 //
 // from is written with them too: the phase the move that raises this entry left, "" where no
 // move raises it (StartPromotedWorker, EnterArchitect), which is no move back, and held for the
-// release of a hold that raises one (startAtFirstStep, StartHeldRetro). The admission pass reads it
-// to leave a parent whose entry a role's move back raised out of retro or merging where it stands
-// (record.RunEntry.From, StopForChildren).
+// release of a hold that raises one (startAtFirstStep, StartHeldRetro).
 //
 // awaiting is the wait a person answered, where the resume of that answer raises a root
 // architect's entry, and nil for every other raise (record.PhaseRow.EntryAwaiting): it is what

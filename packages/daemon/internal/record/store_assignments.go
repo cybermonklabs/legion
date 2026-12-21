@@ -45,9 +45,21 @@ type Assignment struct {
 	// reason Unit is: `owner` or `default`, the `plan` of the arm drawn, and "" where the arm
 	// names none, the draw was made under mode off, a hand-over wrote the row, or the row was
 	// drawn before the column existed. The loader refuses `owner-alone`, so no draw writes it. An
-	// issue keeps it for its whole life, whatever the project's file says later
-	// (internal/experiment's GroupOf reads it).
+	// issue keeps it for its whole life, whatever the project's file says later.
 	Plan string
+}
+
+const DefaultPlanGroup = "default"
+
+func (a Assignment) UsesDefaultPlan() bool { return a.Plan == DefaultPlanGroup }
+
+func PlanGroupOf(rows []Assignment) Assignment {
+	for _, row := range rows {
+		if row.Plan != "" {
+			return row
+		}
+	}
+	return Assignment{}
 }
 
 // DeclaredExperiment is one experiment a hand-over settles a child at: the name the project

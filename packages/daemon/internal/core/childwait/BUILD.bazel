@@ -1,0 +1,25 @@
+load("//bazel:controls.bzl", "go_control_test")
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "childwait",
+    srcs = ["childwait.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/core/childwait",
+    visibility = ["//packages/daemon:__subpackages__"],
+)
+
+# keep
+go_control_test(
+    name = "control_composed_workflows_child_wait_all_prospective_starts",
+    driver = "//scripts:e2e/composed-workflows.sh",
+    library = ":childwait",
+    patch = "//scripts:e2e/controls/composed-workflows/child-wait-all-prospective-starts.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_composed_workflows_drop_default_child_input",
+    driver = "//scripts:e2e/composed-workflows.sh",
+    library = ":childwait",
+    patch = "//scripts:e2e/controls/composed-workflows/drop-default-child-input.patch",
+)

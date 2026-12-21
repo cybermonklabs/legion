@@ -34,6 +34,7 @@ theorem fact_keeps_inv_step : FactKeepsInv step :=
     ProgressEventsWhole.eventKeeps_awaitAgent ProgressEventsWhole.eventKeeps_settle
     ProgressSettle.eventKeeps_settleStart ProgressEventsWhole.eventKeeps_workPoint
     ProgressRequests.eventKeeps_backward ProgressRequests.eventKeeps_retry ProgressRequests.eventKeeps_workerLost
+    ProgressSignOff.eventKeeps_signOff
 
 /-- **Guarantee 1 over every fact of #10082's core.** -/
 theorem fact_keeps_progress_step : FactKeepsProgress step := by

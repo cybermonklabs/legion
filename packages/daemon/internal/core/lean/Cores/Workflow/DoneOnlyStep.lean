@@ -424,6 +424,17 @@ theorem doneOut_restartOut (s : State) (t : Core.Time) (j : Restart) (hN : (s.ta
     rw [S6Judge.restartOut_awaitChildren_eq]
     exact doneOut_keeps ha (KeepsDone.awaitChildren hk (hk.task ti))
 
+/-- The owner's sign-off: a refusal writes no task, and otherwise the acceptance's
+row is written, which `DoneSince` does not read, and the settle's sign-off pass runs. -/
+theorem doneOut_signOff (s : State) (t : Core.Time) (task : String) (hN : (s.tasks.map (·.id)).Nodup) :
+    DoneOut s (signOff s t task) := by
+  unfold signOff
+  dsimp only
+  split
+  · exact doneOut_refuse (NoNew.refl hN [] t) (NoNew.refl hN [] t).toKeeps
+  · exact doneOut_keeps (NoNew.same (NoNew.refl hN [] t) rfl rfl)
+      (KeepsDone.settleSignOffsToRest (NoNew.same (NoNew.refl hN [] t) rfl rfl).toKeeps)
+
 /-- Every step of the copy, from a state with distinct task ids, writes what `DoneSince` reads. -/
 theorem step_doneOut (s : State) (e : Event) (hN : (s.tasks.map (·.id)).Nodup) : DoneOut s (step s e) := by
   unfold step
@@ -446,7 +457,8 @@ theorem step_doneOut (s : State) (e : Event) (hN : (s.tasks.map (·.id)).Nodup) 
   · simp only [h1, h2, h3, h4, h7, h8, Bool.false_eq_true, ↓reduceIte]
     unfold settle
     exact doneOut_keeps (NoNew.refl hN [] _) (KeepsDone.returnLacking (KeepsDone.joinCarried
-      (KeepsDone.releaseHeldRetro (KeepsDone.endOverRuns (KeepsDone.settleAttestations (KeepsDone.refl _ hN))))))
+      (KeepsDone.releaseHeldRetro (KeepsDone.endOverRuns
+        (KeepsDone.settleSignOffsToRest (KeepsDone.settleAttestations (KeepsDone.refl _ hN)))))))
   by_cases h9 : (e.kind == EventSettleStart) = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, Bool.false_eq_true, ↓reduceIte]
     unfold settleStart
@@ -466,7 +478,10 @@ theorem step_doneOut (s : State) (e : Event) (hN : (s.tasks.map (·.id)).Nodup) 
     exact doneOut_restartOut _ _ _ hN
       (fun _ _ _ hj => by exact absurd hj (S6Judge.workerLostJudge_ne_rehold _ _ _ _ _ _))
       (fun _ _ _ hj => by exact absurd hj (S6Judge.workerLostJudge_ne_enter _ _ _ _ _ _))
-  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, h11, h12, Bool.false_eq_true, ↓reduceIte]
+  by_cases h13 : (e.kind == EventSignOff) = true
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, h11, h12, h13, Bool.false_eq_true, ↓reduceIte]
+    exact doneOut_signOff _ _ _ hN
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, h11, h12, h13, Bool.false_eq_true, ↓reduceIte]
     exact doneOut_same hN []
 
 /-! ## The statement -/

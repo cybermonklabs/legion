@@ -1,4 +1,5 @@
 import Cores.Workflow.SettleRules
+import Cores.Workflow.SignOffRest
 
 /-!
 # What the passes of a `Settle` keep, and the join of the carried joins
@@ -69,9 +70,9 @@ theorem kept_update {x : Stepping} {issue tree owner : String} {mergerOwed : Boo
     (h : Kept a x) :
     Kept a ⟨⟨issue, tree, x.s.generation, owner, x.s.lingers, mergerOwed, receipts, attests, evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles, x.s.outOfWorkflow,
-      ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
-      agentWaiters, runningAgentsKnown, runningAgents, x.s.openRuns, x.s.treeWaits, x.s.mergeCannotLand, openStep,
-      lostWorkers⟩,
+      ownArchitect, childrenWait, childrenWaitedAt, x.s.explicitPlan, openChildren, beneath, resting, linked, closeHeld,
+      entries, agentWaiters, runningAgentsKnown, runningAgents, x.s.openRuns, x.s.treeWaits, x.s.mergeCannotLand, openStep,
+      lostWorkers, x.s.awaitingPerson, x.s.ownState⟩,
       effects, x.«at»⟩ :=
   h
 
@@ -416,23 +417,32 @@ theorem Kept.moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : S
   kept_unfold [Workflow.moveOn]
   repeat' kept_step
 
+/-- The sign-off's move writes only effects (`acceptedMove`, `markAccepted`). -/
+theorem Kept.acceptedMove {st : Stepping} {p : Phase} {t : Task} {n : Nat} (h : Kept a st) :
+    Kept a (acceptedMove p t n st) := by
+  unfold Workflow.acceptedMove
+  split
+  · exact h
+  · exact h
+
 theorem Kept.settlePass {st : Stepping} (h : Kept a st) : Kept a (settlePass st) := by
   kept_unfold [Workflow.settlePass]
   repeat' kept_step
 
-theorem Kept.settleAttestations {st : Stepping} (h : Kept a st) : Kept a (settleAttestations st) :=
-  SettleRepeat.settle_inv (Kept a) (fun _ hx => Kept.settlePass hx) st h
+theorem Kept.settleSignOffs {st : Stepping} (h : Kept a st) : Kept a (settleSignOffs st) :=
+  SignOffRest.settleSignOffs_of (Kept a) (fun _ _ _ _ _ _ _ _ hK => Kept.acceptedMove (Kept.moveOn hK)) st h
 
+theorem Kept.settleAttestations {st : Stepping} (h : Kept a st) : Kept a (settleAttestations st) :=
+  SettleRepeat.settle_inv (Kept a) (fun _ hx => Kept.settleSignOffs (Kept.settlePass hx)) st h
 theorem Kept.releaseHeldRetro {st : Stepping} (h : Kept a st) : Kept a (releaseHeldRetro st) := by
   kept_unfold [Workflow.releaseHeldRetro]
   repeat' kept_step
 
 /-! ## The join of the carried joins -/
 
-/-- doc.go: a running task whose Wait is join, JoinUnqueued and not AgentHeldByChildren, at a place of its line, so
-its step at At has a Role, Place and Phase. -/
+/-- Carried joins restart only for running tasks with `WaitJoin` and `joinUnqueued` at a valid step place. -/
 def JoinsAgain (t : Task) : Prop :=
-  t.state = TaskRunning ∧ t.wait = WaitJoin ∧ t.joinUnqueued = true ∧ t.agentHeldByChildren = false ∧
+  t.state = TaskRunning ∧ t.wait = WaitJoin ∧ t.joinUnqueued = true ∧
     (stepAt t t.«at»).2 = true
 
 instance (t : Task) : Decidable (JoinsAgain t) := by unfold JoinsAgain; infer_instance
@@ -493,12 +503,11 @@ theorem forIn_range_induct {β : Type} (n : Nat) (init : β) (f : Nat → β →
     exact ih (k + 1) b' (by omega) hP
 
 theorem joinsAgain_bool (t : Task) :
-    (!(stepAt t t.«at»).2 || t.state != TaskRunning || t.wait != WaitJoin || !t.joinUnqueued ||
-      t.agentHeldByChildren) = !decide (JoinsAgain t) := by
+    (!(stepAt t t.«at»).2 || t.state != TaskRunning || t.wait != WaitJoin || !t.joinUnqueued) =
+      !decide (JoinsAgain t) := by
   unfold JoinsAgain
   by_cases h1 : (stepAt t t.«at»).2 = true <;> by_cases h2 : t.state = TaskRunning <;>
-    by_cases h3 : t.wait = WaitJoin <;> by_cases h4 : t.joinUnqueued = true <;>
-    by_cases h5 : t.agentHeldByChildren = true <;> simp_all
+    by_cases h3 : t.wait = WaitJoin <;> by_cases h4 : t.joinUnqueued = true <;> simp_all
 
 theorem take_set_step (l : List Task) (k : Nat) (hk : k < l.length) (x : Task) :
     ((l.take k).map joinedTask ++ l.drop k).set k x = (l.take k).map joinedTask ++ x :: l.drop (k + 1) := by
@@ -585,6 +594,10 @@ theorem joinedAgain_joinCarried (C : Stepping) : JoinedAgain C (joinCarried C) :
 #guard_msgs in #print axioms joinedAgain_joinCarried
 /-- info: 'Workflow.SettleKeeps.Kept.settleAttestations' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Kept.settleAttestations
+/--
+info: 'Workflow.SettleKeeps.Kept.settleSignOffsToRest' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms Kept.settleSignOffsToRest
 /-- info: 'Workflow.SettleKeeps.Kept.releaseHeldRetro' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Kept.releaseHeldRetro
 

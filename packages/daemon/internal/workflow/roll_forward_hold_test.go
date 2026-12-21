@@ -127,8 +127,8 @@ func TestARunOnNoStepOfItsWalkEndsAtTheNextSettle(t *testing.T) {
 // After the issue-plan way back clears task-stopped or children and drops the plan, a roll
 // forward gives the held issue the default plan with a plain hold. The retry releases a stopped
 // root into the phase it is held from, a person's todo on it starts that phase's role, and the
-// last child's leave of a parent held for its children applies and starts no retro. Each control
-// keeps its plan rows and the reason of the hold, which its plan holds.
+// last child's leave of a parent with a legacy child hold applies and starts no retro. Each
+// control keeps its plan rows and the reason of the hold, which its plan holds.
 func TestAHoldWhosePlanRowsTheWayBackDroppedIsAPlainHold(t *testing.T) {
 	t.Parallel()
 	for _, dropped := range []bool{false, true} {
@@ -182,18 +182,29 @@ func TestAHoldWhosePlanRowsTheWayBackDroppedIsAPlainHold(t *testing.T) {
 			}
 		})
 
-		t.Run("the last child's leave of a parent held for its children"+suffix, func(t *testing.T) {
+		t.Run("the last child's leave of a parent with a legacy child hold"+suffix, func(t *testing.T) {
 			pool := migratedPool(t)
 			engine := returnEngine()
 			root := stepRoot(t, pool, phase.Admitted)
 			seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
-			stepChild(t, pool, heldParentChild, phase.Implementing, nil)
+			useDefaultPlanSource(t, pool, root.Key, root.Generation)
 			move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 			walksTodaysLine(t, pool, root.Key, root.Generation)
 			move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+			stepChild(t, pool, heldParentChild, phase.Implementing, nil)
 			approveReview(t, pool, engine)
-			if held := issueOf(t, pool, engine, root.Key); !record.HeldForChildren(held) {
-				t.Fatalf("premise: %s stands in %s hold %+v, want held for children", root.Key, held.Phase, held.Hold)
+			wait := assertTerminalChildrenWait(t, pool, engine, root.Key, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro}, heldParentChild)
+			// Keep the real review evidence, but put the task and issue back in the hold
+			// representation the issue-plan way back was written to clear.
+			legacy := issueOf(t, pool, engine, root.Key)
+			legacy.SetChildrenWait(nil)
+			legacy.ChildrenWaitedAt = nil
+			legacy.Status = "needs_review"
+			legacy.Hold = &record.Hold{From: phase.Retro, Reason: record.HoldForChildren, Since: &wait.Since}
+			seedAt(t, pool, legacy, phase.Held)
+			if held, task := issueOf(t, pool, engine, root.Key), taskOf(t, pool, engine, root.Key); !record.HeldForChildren(held) ||
+				task.State != record.TaskHeld || task.HoldReason != record.HoldForChildren || task.Place != (record.TaskPlace{Kind: record.PlaceRetro}) {
+				t.Fatalf("premise: %s stands in %s with hold %+v and task %+v, want the stored child hold at retro", root.Key, held.Phase, held.Hold, task)
 			}
 			if dropped {
 				rollForwardWithoutPlan(t, pool, root.Key)
@@ -203,15 +214,17 @@ func TestAHoldWhosePlanRowsTheWayBackDroppedIsAPlainHold(t *testing.T) {
 			if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "dispatch", "child-done", done, engine, admissionStub{}); err != nil {
 				t.Fatalf("the last child's done fails its fact: %v", err)
 			}
+			issueStandsIn(t, pool, heldParentChild, phase.Done)
 			parent := issueOf(t, pool, engine, root.Key)
+			starts := startsIn(t, pool, root.Key, claim.RoleImplementer, phase.Retro)
 			if !dropped {
-				if parent.Phase != phase.Retro {
-					t.Fatalf("%s stands in %s after its last child left, want its retro started", root.Key, parent.Phase)
+				if parent.Phase != phase.Retro || len(starts) != 1 {
+					t.Fatalf("%s after its last child left stands in %s with starts %+v, want one retro start", root.Key, parent.Phase, starts)
 				}
 				return
 			}
-			if parent.Phase != phase.Held {
-				t.Fatalf("%s stands in %s after its last child left, want it still held: a plain hold starts no retro", root.Key, parent.Phase)
+			if parent.Phase != phase.Held || parent.Hold == nil || parent.Hold.Reason != "" || len(starts) != 0 {
+				t.Fatalf("%s after its last child left stands in %s with hold %+v and starts %+v, want a plain hold and no retro start", root.Key, parent.Phase, parent.Hold, starts)
 			}
 		})
 	}

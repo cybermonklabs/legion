@@ -128,29 +128,34 @@ def OldMovesFrom (B : Stepping) (i : Nat) (c : Handoff) (ended : Notice) (w : St
   (¬ T.«at» + 1 > Int64.ofNat T.line.length →
     Entry L i { T with «at» := T.«at» + 1 } false c "" ended tail s' effs)
 
-/-- `MovedOn` before the restatement: the stepping `B` the move starts from was any that `AttestFrame` allows. -/
+/-- `MovedOn` before the restatement: the stepping `B` the move starts from was any that `AttestFrame` allows. Its
+notice is the restated one (`moveEnding`, LEGION 2026-12-16), and its effects carry the sign-off's accepted place
+(`acceptedEffects`, LEGION 2026-12-18), so that the new relation stays at least as strong. -/
 def OldMovedOn (st : Stepping) (k : Nat) (outT : Task) (outEffs : List Effect) : Prop :=
   let X := settleAt st k
   let T := st.s.tasks.getD k default
   let step := (stepAt T T.«at»).1
-  let ending := endingOf X.s T step.phase (stepRow st.s T) (entryRun X.s.runs T.id T.«at» step.role).1
+  let ending := moveEnding X.s T step.phase (stepRow st.s T) (entryRun X.s.runs T.id T.«at» step.role).1
   ∃ B s' effs, X.s.tasks.getD k default = T ∧ AttestFrame X B ∧ B.s.tasks.getD k default = { T with wait := "" } ∧
     OldMovesFrom B k (rowHandoff step.phase (stepRow st.s T)) ending.1 ending.2 s' effs ∧
-    (∃ l, outEffs = effs ++ l) ∧ DoneOrSame (s'.tasks.getD k default) outT
+    (∃ l, outEffs = acceptedEffects step.phase T X.effects.length effs ++ l) ∧
+    DoneOrSame (s'.tasks.getD k default) outT
 
 /-- `HeldMove` before the restatement: the rounds' frame and the tasks the rounds leave, then the task waiting (the
 wait withdraws the starts still owed at its place, LEGION 2026-12-16 17:05Z, so the wait is no frame of the rounds). -/
 def OldHeldMove (X : Stepping) (k : Nat) (Y : Stepping) : Prop :=
   ∃ M, RoundsFrame X M ∧ M.s.tasks = finishedTasks X.s ∧ Y = waitAttestation M k
 
-/-- `MovedStep` before the restatement: a move's `B` chosen, its time free, its held move a frame. -/
+/-- `MovedStep` before the restatement: a move's `B` chosen, its time free, its held move a frame (its notice the
+restated one, as in `OldMovedOn`, and its effects carrying the sign-off's accepted place). -/
 def OldMovedStep (st : Stepping) (k : Nat) (X Y : Stepping) : Prop :=
   let T := st.s.tasks.getD k default
   let step := (stepAt T T.«at»).1
-  let ending := endingOf X.s T step.phase (stepRow st.s T) (entryRun X.s.runs T.id T.«at» step.role).1
+  let ending := moveEnding X.s T step.phase (stepRow st.s T) (entryRun X.s.runs T.id T.«at» step.role).1
   ((¬ GateRead T ∨ GateOpensAt X k) →
-    ∃ B, AttestFrame X B ∧ B.s.tasks.getD k default = { T with wait := "" } ∧
-      OldMovesFrom B k (rowHandoff step.phase (stepRow st.s T)) ending.1 ending.2 Y.s Y.effects) ∧
+    ∃ B effs, AttestFrame X B ∧ B.s.tasks.getD k default = { T with wait := "" } ∧
+      OldMovesFrom B k (rowHandoff step.phase (stepRow st.s T)) ending.1 ending.2 Y.s effs ∧
+      Y.effects = acceptedEffects step.phase T X.effects.length effs) ∧
   (GateRead T → ¬ GateOpensAt X k →
     (∃ M, AttestFrame X M ∧ Y = waitAttestation M k) ∧ (Y.s.tasks.getD k default).wait = WaitAttestation ∧
       (Y.s.tasks.getD k default).state ≠ TaskPassed ∧ OldHeldMove X k Y)
@@ -242,8 +247,8 @@ theorem oldMovedStep_of {st : Stepping} {k : Nat} {X Y : Stepping} (h : MovedSte
   unfold OldMovedStep
   dsimp only at h ⊢
   refine ⟨fun g => ?_, fun g1 g2 => ?_⟩
-  · obtain ⟨h1, h2, -, h4⟩ := h.1 g
-    exact ⟨passedFrom X k, h1, h2, oldMovesFrom_of h4 ((passedFrom_attests X k).trans hX)⟩
+  · obtain ⟨h1, h2, -, effs, h4, h5⟩ := h.1 g
+    exact ⟨passedFrom X k, effs, h1, h2, oldMovesFrom_of h4 ((passedFrom_attests X k).trans hX), h5⟩
   · obtain ⟨h1, h2, h3, h4⟩ := h.2 g1 g2
     exact ⟨h1, h2, h3, oldHeld_of h4⟩
 
@@ -277,7 +282,7 @@ theorem entry_attests {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Hand
         obtain ⟨j6, j7⟩ := hr
         exact SettleAttest.by_bool j6 j7 (fun ho => (hout ho).trans rfl) (fun ho => (hout ho).trans rfl)
     · exact (hout (h2 hh hc)).trans rfl
-  · exact (hout (h1 hh)).trans rfl
+  · exact (hout (h1 hh)).trans (by split <;> rfl)
 
 /-- A move keeps whether the plan attests. -/
 theorem movesFrom_attests {s : State} {B : Stepping} {i : Nat} {c : Handoff} {e : Notice} {w : StepRecord}
@@ -308,7 +313,7 @@ theorem step_attests {st : Stepping} {k : Nat} {X Y : Stepping} (h : SettleStep 
       unfold MovedStep at hM
       dsimp only at hM
       by_cases hg : ¬ GateRead (st.s.tasks.getD k default) ∨ GateOpensAt X k
-      · obtain ⟨-, -, -, m⟩ := hM.1 hg
+      · obtain ⟨-, -, -, _, m, -⟩ := hM.1 hg
         exact (movesFrom_attests m).trans (passedFrom_attests X k)
       · have hg1 : GateRead (st.s.tasks.getD k default) := Decidable.byContradiction fun h => hg (Or.inl h)
         have hg2 : ¬ GateOpensAt X k := fun h => hg (Or.inr h)
@@ -371,7 +376,7 @@ theorem endsStep_append {s : State} {t : Task} (l : List Effect) {l' : List Effe
 /-- The phase-finished notice and the run's end of the move of task 0 of `st`, as `MovedStep` and `MovedOn` read them
 on `settleAt st 0`. -/
 abbrev ending0 (st : Stepping) : Notice × StepRecord :=
-  endingOf (settleAt st 0).s (st.s.tasks.getD 0 default)
+  moveEnding (settleAt st 0).s (st.s.tasks.getD 0 default)
     (stepAt (st.s.tasks.getD 0 default) (st.s.tasks.getD 0 default).«at»).1.phase
     (stepRow st.s (st.s.tasks.getD 0 default))
     (entryRun (settleAt st 0).s.runs (st.s.tasks.getD 0 default).id (st.s.tasks.getD 0 default).«at»
@@ -396,13 +401,15 @@ instance (st : Stepping) : Decidable (OneMove st) := by unfold OneMove; infer_in
 
 /-- On such an input, an output is in the old relation where its task's move starts from a stepping `B` that
 `AttestFrame` allows, the move from `B` meets `OldMovesFrom`, the output keeps the applied keys, `MovedAt` and the task
-ids, and its effects end the task's step. -/
+ids, and its effects end the task's step; the task's step is no owner's acceptance, so the move names no accepted
+place. -/
 theorem one_move {st A B : Stepping} (hO : OneMove st) (hAF : AttestFrame (settleAt st 0) B)
     (hB : B.s.tasks.getD 0 default = { st.s.tasks.getD 0 default with wait := "" })
     (hMF : OldMovesFrom B 0 (carried0 st) (ending0 st).1 (ending0 st).2 A.s A.effects)
     (happ : A.s.applied = st.s.applied) (hmv : A.s.movedAt = st.s.movedAt)
     (hids : A.s.tasks.map (·.id) = st.s.tasks.map (·.id))
-    (hends : EndsStep st.s (st.s.tasks.getD 0 default) A.effects) :
+    (hends : EndsStep st.s (st.s.tasks.getD 0 default) A.effects)
+    (hph : (stepAt (st.s.tasks.getD 0 default) (st.s.tasks.getD 0 default).«at»).1.phase ≠ Accepting) :
     OldMovesBody st A := by
   obtain ⟨ha, hl, he, hlen, hfin, hrun, hw, hmo, hng, hrej, hX⟩ := hO
   have hlenA : A.s.tasks.length = 1 := by
@@ -412,7 +419,7 @@ theorem one_move {st A B : Stepping} (hO : OneMove st) (hAF : AttestFrame (settl
   have hstep : OldMovedStep st 0 (settleAt st 0) A := by
     unfold OldMovedStep
     dsimp only
-    exact ⟨fun _ => ⟨B, hAF, hB, hMF⟩, fun h => absurd h hng⟩
+    exact ⟨fun _ => ⟨B, A.effects, hAF, hB, hMF, (acceptedEffects_other hph _ _ _).symm⟩, fun h => absurd h hng⟩
   refine ⟨fun h => ?_, happ, hmv, hids, A.effects, by rw [he]; rfl, fun j => ?_, fun _ _ => ⟨fun j hj => ?_, ?_⟩⟩
   · rcases h with h | h
     · rw [ha] at h; cases h
@@ -432,7 +439,8 @@ theorem one_move {st A B : Stepping} (hO : OneMove st) (hAF : AttestFrame (settl
       fun _ _ => Or.inr (Or.inl hmo)⟩
     · unfold OldMovedOn
       dsimp only
-      exact ⟨B, A.s, A.effects, hX, hAF, hB, hMF, ⟨[], by rw [he]; simp⟩, DoneOrSame.refl _⟩
+      exact ⟨B, A.s, A.effects, hX, hAF, hB, hMF, ⟨[], by rw [he, acceptedEffects_other hph]; simp⟩,
+        DoneOrSame.refl _⟩
     · rw [hfin, hrun] at h
       exact absurd h (by decide)
   · refine ⟨fun k => match k with | 0 => settleAt st 0 | _ + 1 => A, ?_, finishAttested_frame st,
@@ -549,7 +557,7 @@ theorem solo_moves {A : Stepping} {b : Bool} {extra : List Effect} (h : SoloShap
     OldMovesBody soloCase A :=
   one_move (by decide +kernel) (solo_frame h) rfl (solo_movesFrom h) h.2.2.1 h.2.2.2.1
     (by rw [h.2.2.2.2.1]; cases b <;> decide +kernel)
-    (endsStep_unId h.2.2.2.2.2.2 (endsStep_append _ solo_ends))
+    (endsStep_unId h.2.2.2.2.2.2 (endsStep_append _ solo_ends)) (by decide +kernel)
 
 /-- Each output of the shape `SoloShape` that keeps the fields `Kept` names is in `OldSettled`. -/
 theorem solo_settled {A : Stepping} {b : Bool} {extra : List Effect} (h : SoloShape A b extra)
@@ -903,20 +911,21 @@ kept and nothing owed. The old relation fixed the output's Beneath to that of th
 `AttestFrame` left that stepping's Beneath free, so it admitted this output for `retroCase`. -/
 def holdOut : Stepping := settlePass { retroCase with s.beneath := ["c"] }
 
-/-- `x` held for its children at its retro, its retro-held code told. -/
-def holdTask : Task :=
-  { retroTask with «at» := 2, wait := "", state := TaskHeldForChildren, retroHeldTold := [signOffChildInWorkflow] }
+/-- `x`'s terminal start is saved, with no retro run opened. -/
+def holdTask : Task := { retroTask with «at» := 2, wait := "", state := TaskAwaitingChildren }
 
-/-- The two outputs differ in the tasks, runs, owed tasks, Beneath, last effect id and effects, and in nothing else:
-the copy owes the task and opens its wait before the phase-finished notice and the end of the run; the held move tells
-the retro-held notice after the phase-finished one. -/
+/-- The terminal wait saves the retro start instead of opening it. It leaves earlier runs untouched. -/
 theorem holdOut_writes :
     retroOut.s.runs ≠ [] ∧ retroOut.s.owed ≠ [] ∧
       holdOut.s =
-        { retroOut.s with tasks := [holdTask], runs := [], owed := [], beneath := ["c"], lastEffect := 3 } ∧
+        { retroOut.s with tasks := [holdTask], runs := [], owed := [], beneath := ["c"], lastEffect := 4,
+          childrenWait := { owner := "x", start := Retro, since := retroCase.«at», children := ["c"],
+            reason := childrenWaitReason retroCase.s.issue
+              (heldCause (ending0 retroCase).1.phase (ending0 retroCase).1.role false)
+              [{ (default : OpenChild) with key := "c" }] } } ∧
       retroOut.s.tasks = [{ retroTask with «at» := 2, wait := "" }] ∧ holdOut.«at» = retroOut.«at» ∧
       retroOut.effects.map (·.kind) = [EffectOweTask, EffectOpen, EffectNotice, EffectEndStep] ∧
-      holdOut.effects.map (·.kind) = [EffectNotice, EffectNotice, EffectEndStep] := by
+      holdOut.effects.map (·.kind) = [EffectNotice, EffectAwaitChildren, EffectNotice, EffectEndStep] := by
   decide +kernel
 
 /-- The stepping the held move starts from under the old relation: `settleAt retroCase 0` with `x`'s wait left and
@@ -944,7 +953,7 @@ theorem retro_movesFrom :
 theorem retro_settled : OldSettled retroCase holdOut :=
   ⟨by decide +kernel,
     one_move (by decide +kernel) retro_frame rfl retro_movesFrom (by decide +kernel) (by decide +kernel)
-      (by decide +kernel) (by decide +kernel)⟩
+      (by decide +kernel) (by decide +kernel) (by decide +kernel)⟩
 
 /-- Runs and Owed: doc.go:94-98 and 106-107. Entering the retro keeps a run of its role and claim at a new entry,
 owes the task and Owed keeps it (doc.go:620-625); the move holds the start instead only where Beneath, Resting or
@@ -1301,5 +1310,52 @@ info: 'Workflow.SettleDetermined.solo_rejects' depends on axioms: [propext, Clas
 info: 'Workflow.SettleDetermined.solo_shape_rejects' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms solo_shape_rejects
+
+/-- `SignOffsRested`, the second pass of `settle_passes`, fixes its output: two runs of its rounds from one input agree
+round by round (`SignOffRules.signOffs_unique`, `settled_determines`), so they end at one round. -/
+theorem signOffsRested_unique {st A B : Stepping} (hA : SignOffsRested st A) (hB : SignOffsRested st B) : A = B := by
+  obtain ⟨n, X, Y, hX0, hYn, hset, hgo, hend⟩ := hA
+  obtain ⟨n', X', Y', hX0', hYn', hset', hgo', hend'⟩ := hB
+  have key : ∀ k, k ≤ n → k ≤ n' → X k = X' k ∧ Y k = Y' k := by
+    intro k
+    induction k with
+    | zero =>
+      intro h1 h2
+      have hx : X 0 = X' 0 := hX0.trans hX0'.symm
+      refine ⟨hx, ?_⟩
+      have h := hset' 0 h2
+      rw [← hx] at h
+      exact SignOffRules.signOffs_unique (hset 0 h1) h
+    | succ k ih =>
+      intro h1 h2
+      obtain ⟨hx, hy⟩ := ih (by omega) (by omega)
+      have hx' : X (k + 1) = X' (k + 1) := by
+        have h := (hgo' k (by omega)).2.2
+        rw [← hy] at h
+        exact settled_determines (hgo k (by omega)).2.2 h
+      refine ⟨hx', ?_⟩
+      have h := hset' (k + 1) h2
+      rw [← hx'] at h
+      exact SignOffRules.signOffs_unique (hset (k + 1) h1) h
+  have hnn : n = n' := by
+    rcases Nat.lt_trichotomy n n' with hl | he | hl
+    · obtain ⟨hx, hy⟩ := key n (Nat.le_refl _) (Nat.le_of_lt hl)
+      obtain ⟨hne, hatt, -⟩ := hgo' n hl
+      rcases hend with h | h
+      · exact absurd (hy.symm.trans (h.trans hx)) hne
+      · rw [hy, hatt] at h; exact absurd h (by decide)
+    · exact he
+    · obtain ⟨hx, hy⟩ := key n' (Nat.le_of_lt hl) (Nat.le_refl _)
+      obtain ⟨hne, hatt, -⟩ := hgo n' hl
+      rcases hend' with h | h
+      · exact absurd (hy.trans (h.trans hx.symm)) hne
+      · rw [← hy, hatt] at h; exact absurd h (by decide)
+  subst hnn
+  rw [← hYn, ← hYn', (key n (Nat.le_refl _) (Nat.le_refl _)).2]
+
+/--
+info: 'Workflow.SettleDetermined.signOffsRested_unique' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms signOffsRested_unique
 
 end Workflow.SettleDetermined

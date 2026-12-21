@@ -131,6 +131,7 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/core/childwait",
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/ghconfig",
         "//packages/daemon/internal/ghrepo",
@@ -295,7 +296,6 @@ go_test(
         "released_held_test.go",
         "rename_test.go",
         "retry_outbox_nul_test.go",
-        "return_step_test.go",
         "review_assignments_test.go",
         "role_entries_test.go",
         "role_runs_order_test.go",

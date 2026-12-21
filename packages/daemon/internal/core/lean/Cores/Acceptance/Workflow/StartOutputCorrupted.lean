@@ -23,7 +23,7 @@ namespace AccWf.StartOutputCorrupted
 open Workflow
 
 def inventedOccupants : List AgentOccupant :=
-  [{ task := "invented-task", place := 1, agent := "x", claimAgent := "fabricated-claim", childrenHeld := false }]
+  [{ task := "invented-task", place := 1, agent := "x", claimAgent := "fabricated-claim" }]
 def available : Event := NewAgentAvailable 300 3
 
 def corruptAux (s : State) (e : Event) : State × List Effect :=

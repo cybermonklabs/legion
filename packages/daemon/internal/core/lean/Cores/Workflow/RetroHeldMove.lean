@@ -9,7 +9,8 @@ a later read of the same run words it by the same move (its mark `retro-held-mov
 that move on the held task (`Task.retroHeldMovedBack`).
 
 The writers of `TaskHeldForChildren` in the copy are one function, `holdRetro` (`Tree.lean`), which two callers reach:
-`holdsStart` (`Tree.lean`), the hold of an entry, which sets the field from its own move (`holdsStart_sets_move`), and the
+`holdsStart` (`Tree.lean`), the hold of an entry where a root rests on its approval (the other holds on the acceptance
+wait on the children, `awaitChildren`), which sets the field from its own move (`holdsStart_sets_move`), and the
 settle's `releaseHeldRetro` (`Step.lean`), whose later tell of a hold for the same run keeps it (`retell_keeps_move`).
 Every notice `holdRetro` tells is in the words of the move the task carries (`holdRetro_words`), so the later tell's words
 are the words the hold's move gives (`retell_after_hold`). The release, the one move out of a held retro, clears it
@@ -61,10 +62,13 @@ theorem holdRetro_words (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold)
       · subst hf; exact absurd hk hn
     · exact Or.inl hf
 
-/-- The hold of an entry, where one of the three holds on the acceptance holds the task: it holds the start, and the
-task it writes is held for its children carrying the move of the entry, `mb`. -/
+/-- The hold of an entry, where the hold on the acceptance that holds the task is a root resting on its approval
+(`signOffRestingRoot`, the one hold that holds the retro; the others hold the start on the issue's wait on its
+children, `awaitChildren`, cybermonklabs/legion#11517): it holds the start, and the task it writes is held for its
+children carrying the move of the entry, `mb`. -/
 theorem holdsStart_sets_move (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n : Notice) {reason : String}
-    (hr : (retroHoldOf st.s t).2 = true) (h : (taskIndex st.s.tasks t.id).1 < st.s.tasks.length) :
+    (hr : (retroHoldOf st.s t).2 = true) (hrest : ((retroHoldOf st.s t).1.code == signOffRestingRoot) = true)
+    (h : (taskIndex st.s.tasks t.id).1 < st.s.tasks.length) :
     (holdsStart st t mb c n reason).1 = true ∧
       ((holdsStart st t mb c n reason).2.s.tasks.getD (taskIndex st.s.tasks t.id).1 default).state =
         TaskHeldForChildren ∧
@@ -73,20 +77,21 @@ theorem holdsStart_sets_move (st : Stepping) (t : Task) (mb : Bool) (c : Handoff
   have hs : holdsStart st t mb c n reason =
       (true, holdRetro st (taskIndex st.s.tasks t.id).1 { t with retroHeldMovedBack := mb } (retroHoldOf st.s t).1 n) := by
     unfold holdsStart
-    simp only [hr, ↓reduceIte, Id.run_pure]
+    simp only [hr, hrest, ↓reduceIte, Id.run_pure]
   rw [hs]
   have ht := holdRetro_task st _ { t with retroHeldMovedBack := mb } (retroHoldOf st.s t).1 n h
   exact ⟨rfl, ht.1, ht.2.1⟩
 
 /-- The hold's own notice is in the words of its move. -/
 theorem holdsStart_words (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n : Notice) {reason : String}
-    (hr : (retroHoldOf st.s t).2 = true) (hn : n.kind ≠ NoticeRetroHeld) :
+    (hr : (retroHoldOf st.s t).2 = true) (hrest : ((retroHoldOf st.s t).1.code == signOffRestingRoot) = true)
+    (hn : n.kind ≠ NoticeRetroHeld) :
     ∀ f ∈ (holdsStart st t mb c n reason).2.effects, f.notice.kind = NoticeRetroHeld →
       f ∈ st.effects ∨ f.notice.why = retroHeldWords st.s.issue (retroHoldOf st.s t).1 mb := by
   have hs : holdsStart st t mb c n reason =
       (true, holdRetro st (taskIndex st.s.tasks t.id).1 { t with retroHeldMovedBack := mb } (retroHoldOf st.s t).1 n) := by
     unfold holdsStart
-    simp only [hr, ↓reduceIte, Id.run_pure]
+    simp only [hr, hrest, ↓reduceIte, Id.run_pure]
   rw [hs]
   exact holdRetro_words st _ { t with retroHeldMovedBack := mb } (retroHoldOf st.s t).1 n hn
 
@@ -107,8 +112,8 @@ theorem holdRetro_issue (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold)
 /-- The re-tell's words are the hold's words for the same run: after the hold of an entry from the move `mb`, the
 settle's later tell of any hold `hold'` of the task tells it in the words of `mb`, as the hold told its own. -/
 theorem retell_after_hold (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n : Notice) {reason : String}
-    (hr : (retroHoldOf st.s t).2 = true) (h : (taskIndex st.s.tasks t.id).1 < st.s.tasks.length)
-    (hold' : RetroHold) :
+    (hr : (retroHoldOf st.s t).2 = true) (hrest : ((retroHoldOf st.s t).1.code == signOffRestingRoot) = true)
+    (h : (taskIndex st.s.tasks t.id).1 < st.s.tasks.length) (hold' : RetroHold) :
     ∀ f ∈ (holdRetro (holdsStart st t mb c n reason).2 (taskIndex st.s.tasks t.id).1
         ((holdsStart st t mb c n reason).2.s.tasks.getD (taskIndex st.s.tasks t.id).1 default) hold' default).effects,
       f.notice.kind = NoticeRetroHeld →
@@ -117,8 +122,8 @@ theorem retell_after_hold (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (
   have hs : holdsStart st t mb c n reason =
       (true, holdRetro st (taskIndex st.s.tasks t.id).1 { t with retroHeldMovedBack := mb } (retroHoldOf st.s t).1 n) := by
     unfold holdsStart
-    simp only [hr, ↓reduceIte, Id.run_pure]
-  have hm := (holdsStart_sets_move st t mb c n (reason := reason) hr h).2.2
+    simp only [hr, hrest, ↓reduceIte, Id.run_pure]
+  have hm := (holdsStart_sets_move st t mb c n (reason := reason) hr hrest h).2.2
   have hi : (holdsStart st t mb c n reason).2.s.issue = st.s.issue := by rw [hs]; exact holdRetro_issue _ _ _ _ _
   rcases holdRetro_words _ _ _ hold' default (by decide) f hf hk with h1 | h1
   · exact Or.inl h1

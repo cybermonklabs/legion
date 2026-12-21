@@ -2,30 +2,17 @@ package record
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/core/childwait"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// ChildrenFirstCandidates is every issue of issues whose own first phase has not started yet and
-// could: it stands at phase.Admitted, Dispatch still shows it in the workflow, its tree is not
-// lingering, and its tree's design gate stands open. Those are the only issues whose first phase
-// the children-first rule can hold, so they are the only parents whose Dispatch children this
-// judgement reads (readChildWaits). A parent whose phases started is read by StartedParents, since
-// an open child holds every later phase start of it too (dispatch://INFRA-3320 R9). The keys come
-// out sorted, so one pass reads the same set in the same order whatever order the records arrived
-// in.
-//
-// The open gate is what puts the start of the wait where the spec puts it: at the gate's
-// opening, before the architect's design-approved turn releases the wave. Before that opening a
-// root's architect is still writing the spec and its own first phase is nothing the line would
-// offer a slot to, so a root there waits for nothing and is told nothing; from the opening the
-// root and every released member of its tree are issues whose first phase the line does offer a
-// slot to, and each of them waits for whatever Dispatch still shows hanging under it.
 func ChildrenFirstCandidates(issues []Issue, gates map[string]TreeGate) []string {
 	byKey := make(map[string]Issue, len(issues))
 	for _, issue := range issues {
@@ -50,21 +37,6 @@ func ChildrenFirstCandidates(issues []Issue, gates map[string]TreeGate) []string
 	return keys
 }
 
-// StartedParents is every issue of issues whose phases have started and whose next phase start an
-// open Dispatch child of it holds (dispatch://INFRA-3320 R9): it is in the workflow (InWorkflow)
-// and stands in a phase whose start an open child holds (OpenChildHolds) or is held from one
-// (StandsAt), owes its worker a start (owed, LineFacts.Owed), or already waits on its children
-// (WaitsOnChildren), wherever another task's work puts it beside that wait. Those are the only
-// started parents whose Dispatch children are read (readChildWaits). The keys come out sorted, as
-// ChildrenFirstCandidates' do.
-//
-// It is a judgement of its own beside ChildrenFirstCandidates rather than a widening of it, and it
-// reads no design gate: the children-first rule waits for an open gate because before it a root's
-// first phase is nothing the line would offer a slot to, while a started parent's next start is
-// held by an open child whatever its tree's gate reads (R9). Kept apart, a started parent is read
-// by no children-first notice (admit's tellChildrenFirst), no children_first held word and no wait
-// of a started issue on another issue (LineFacts.Waits, blockers.waitsOf), since all of those read
-// LineFacts.ChildWaits.
 func StartedParents(issues []Issue, owed map[string]OwedStart) []string {
 	keys := make([]string, 0, len(issues))
 	for _, issue := range issues {
@@ -72,7 +44,7 @@ func StartedParents(issues []Issue, owed map[string]OwedStart) []string {
 			continue
 		}
 		_, owes := owed[issue.Key]
-		if at := StandsAt(issue); !OpenChildHolds(at) && at != phase.AwaitingChildren && !owes && !issue.WaitsOnChildren() {
+		if at := StandsAt(issue); !childwait.StartPhase(string(at)) && at != phase.AwaitingChildren && !owes && !issue.WaitsOnChildren() {
 			continue
 		}
 		keys = append(keys, issue.Key)
@@ -81,49 +53,6 @@ func StartedParents(issues []Issue, owed map[string]OwedStart) []string {
 	return keys
 }
 
-// OpenChildHolds says whether p is a phase whose start an open Dispatch child of the issue holds
-// once its phases have started (dispatch://INFRA-3320 R9): planning through accepting, and step,
-// where a role the deployment defines works a step of the task between them. The
-// issue's first phase is not among the starts it reaches — that start is the admission line's
-// (ChildrenFirstCandidates, workflow's StartFirstPhase) — nor retro and merging, which start once
-// the daemon has accepted the issue (AcceptedPhase), after its children. The workflow's guard on
-// every phase start (workflow's childrenHolding) and this judgement of the started parents
-// (StartedParents) both read it, so the admission pass and the engine never disagree about which
-// starts an open child holds.
-func OpenChildHolds(p phase.Phase) bool {
-	switch p {
-	case phase.Planning, phase.Implementing, phase.Testing, phase.Reviewing, phase.Step, phase.Accepting:
-		return true
-	}
-	return false
-}
-
-// readChildWaits is the three judgements of a parent's open Dispatch children that one pass makes
-// (ReadLineFacts), from one read of the mirror's children of every parent any of them judges and
-// one read of the daemon's own record of every child, whatever the number of parents: the
-// children-first waits of the issues whose first phase has not started (ChildrenFirstCandidates,
-// childWaits), the open children of every started parent (StartedParents), and the open children
-// of every parent held before its retro, held (RetroHeldParents, LineFacts.RetroHolds), the
-// last two with the one child withoutHeldUnderAccepted leaves out. childWaits judges each parent
-// on its own, from that parent's rows and its children's records alone, so one read split by
-// parent gives each judgement exactly what a read of its own parents would; an issue in more than
-// one set — one at admitted that owes a start — is judged in each. A parent with none has no entry
-// in any of the three maps. facts are the pass's own, which carry the gates each candidate is read
-// against and the starts the project owes (LineFacts.Owed), and pass the pass's own records
-// (passChain.issues) with the pass's one chain (passChain).
-//
-// It is two queries whatever the number of parents, and none where no issue can wait on its
-// children (Store.DispatchChildren reads nothing for no parents, judgeChildren nothing for no
-// child), because every judgement the daemon makes about a parent's children runs inside a
-// transaction that performs no I/O of its own and under the one fact lock every fact takes
-// (intake.ApplyFact): a read per parent would cost a round trip per parent on every fact of every
-// consumer, and a read of its own for each judgement four more on every pass.
-//
-// Nothing here is stored, and nothing here moves an issue: the admission pass moves a started
-// parent with an open child into awaiting_children and takes one whose last open child has gone
-// back to the step ReturnStep gives its held start (admit's childrenWaits), and the held list
-// names the children of a parent in awaiting_children and of one held before its retro
-// (HeldReasonOf), each from this one read of the pass.
 func readChildWaits(ctx context.Context, tx pgx.Tx, store Store, project string, held []string, facts LineFacts,
 	pass *passChain,
 ) (childrenFirst, started, retroHeld map[string]ChildWait, err error) {
@@ -139,8 +68,44 @@ func readChildWaits(ctx context.Context, tx pgx.Tx, store Store, project string,
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	return waitsOf(waits, candidates), withoutHeldUnderAccepted(waitsOf(waits, parents), records, pass),
+	first := waitsOf(waits, candidates)
+	if len(first) > 0 {
+		keys := slices.Collect(maps.Keys(first))
+		groups, err := store.AssignmentsFor(ctx, tx, keys)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		versions, err := store.CurrentPlanVersions(ctx, tx, keys)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		byIssue := pass.own()
+		for _, key := range keys {
+			explicit, err := firstStartUsesOwnerPlan(ctx, tx, store, byIssue[key], PlanGroupOf(groups[key]), versions[key])
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			if !childwait.Needed(explicit, false) {
+				delete(first, key)
+			}
+		}
+	}
+	return first, withoutHeldUnderAccepted(waitsOf(waits, parents), records, pass),
 		withoutHeldUnderAccepted(waitsOf(waits, held), records, pass), nil
+}
+
+func firstStartUsesOwnerPlan(ctx context.Context, tx pgx.Tx, store Store, issue Issue, group Assignment, current PlanVersion) (bool, error) {
+	if group.UsesDefaultPlan() || current.Source == PlanSourceDefault {
+		return false, nil
+	}
+	if current.Source == PlanSourceOwner {
+		earlier, err := GivenByEarlierOwners(ctx, store, tx, current, issue)
+		if err != nil || !earlier {
+			return !earlier, err
+		}
+	}
+	earlier, err := EarlierPlanForFirstStep(ctx, store, tx, issue)
+	return earlier.Source == PlanSourceOwner, err
 }
 
 // RetroHeldParents is every issue of issues in the workflow held before its retro

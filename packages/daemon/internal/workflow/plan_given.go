@@ -87,7 +87,7 @@ func (e *Engine) addGiver(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven,
 // intake.HeldPlan.Reads), which compareVersion refuses before it compares anything, and the rows
 // the write stores (givenRows), each step named with its agent (record.NameAgents). source is the
 // source the version is stored with (givenRows): the owner's, but for an issue whose group runs
-// the project's default steps (takesNoPlan), whose one version taken changes nothing but the text
+// the project's default steps, whose one version taken changes nothing but the text
 // of the task default and keeps the source default, as the steps it runs are still the project's.
 // released says the version waits at generation 0 for a release by the giver's tree
 // (intake.PlanGiven.Adopting, releasedToFirstStep), whose first step judges its givers in that
@@ -116,7 +116,7 @@ func (g givenVersion) retextsAlone() bool {
 }
 
 // retakesDefault says whether the version is the version in force (taken) as an issue whose group
-// runs the project's default steps (takesNoPlan) stored it from its owner: one that changed
+// runs the project's default steps stored it from its owner: one that changed
 // nothing but the text of its running task default (retextsAlone), which keeps the source default
 // (givenRows). An owner's version in force, one waiting at generation 0 among them, is not.
 func (g givenVersion) retakesDefault() bool {
@@ -184,7 +184,7 @@ func (g givenVersion) writesAnew(task string) bool {
 // version in force given again (taken) is named and refused nothing, since nothing of it is written
 // but its giver.
 //
-// A recorded issue whose group runs the project's default steps (groupOf, takesNoPlan) takes one
+// A recorded issue whose plan group runs the project's default steps takes one
 // kind of version from its owner: a later version that changes nothing but the text of a running
 // task of the plan in force (retextsAlone), its task default. It is stored with the source
 // default, not owner: the issue still runs the project's default steps, which its plan node and
@@ -235,7 +235,7 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		if err != nil {
 			return givenVersion{}, nil, err
 		}
-		if takesNoPlan(group) {
+		if group.UsesDefaultPlan() {
 			if refusal != nil || !(given.retextsAlone() || given.retakesDefault()) {
 				return givenVersion{}, intake.PlanNotTaken(issue.Key, group), nil
 			}

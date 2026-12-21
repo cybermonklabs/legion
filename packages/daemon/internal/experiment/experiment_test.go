@@ -413,14 +413,14 @@ var _ Records = (*fakeRecords)(nil)
 func TestGroupOfIsTheRowThatSetsPlan(t *testing.T) {
 	memory := record.Assignment{Experiment: "memory", Unit: "tree", Variant: "memory", Mode: "random"}
 	planning := record.Assignment{Experiment: "planning", Unit: "issue", Variant: "b", Mode: "random", Plan: "default"}
-	if got := GroupOf([]record.Assignment{memory, planning}); !reflect.DeepEqual(got, planning) {
+	if got := record.PlanGroupOf([]record.Assignment{memory, planning}); !reflect.DeepEqual(got, planning) {
 		t.Errorf("GroupOf(memory, planning) = %+v, want the planning row %+v", got, planning)
 	}
 	other := record.Assignment{Experiment: "review-depth", Unit: "issue", Variant: "deep", Mode: "on"}
-	if got := GroupOf([]record.Assignment{memory, other}); !reflect.DeepEqual(got, record.Assignment{}) {
+	if got := record.PlanGroupOf([]record.Assignment{memory, other}); !reflect.DeepEqual(got, record.Assignment{}) {
 		t.Errorf("GroupOf of rows that name no plan = %+v, want the zero row", got)
 	}
-	if got := GroupOf(nil); !reflect.DeepEqual(got, record.Assignment{}) {
+	if got := record.PlanGroupOf(nil); !reflect.DeepEqual(got, record.Assignment{}) {
 		t.Errorf("GroupOf of no row = %+v, want the zero row", got)
 	}
 }

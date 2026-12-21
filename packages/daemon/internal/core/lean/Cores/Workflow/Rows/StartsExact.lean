@@ -617,8 +617,8 @@ theorem opensAfter_takeMerge (st : Stepping) (t : Task) (step : LineStep) (claim
   opens
 
 theorem opensAfter_awaitChildren (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice)
-    {reason : String} (h : OpensAfter st.effects) :
-    OpensAfter (awaitChildren st ti t mb c ended reason).effects := by
+    {reason : String} (h : OpensAfter st.effects) {kids : List OpenChild} :
+    OpensAfter (awaitChildren st ti t mb c ended reason kids).effects := by
   unfold awaitChildren
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind]
   opens
@@ -638,6 +638,7 @@ theorem opensAfter_holdsStart (st : Stepping) (t : Task) (mb : Bool) (c : Handof
     | exact h
     | exact opensAfter_holdRetro _ _ _ _ _ h
     | exact opensAfter_awaitChildren _ _ _ _ _ _ h
+    | exact opensAfter_awaitChildren _ _ _ _ _ _ (opensAfter_tellEnded _ _ h)
 
 theorem opensAfter_enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool)
     (c : Handoff) (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput)

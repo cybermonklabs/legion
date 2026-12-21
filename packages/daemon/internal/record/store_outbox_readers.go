@@ -512,8 +512,8 @@ func pauseHeldRows(ctx context.Context, tx pgx.Tx, statement, project string, no
 
 // pauseHeldClaim is the claim a held row is for, where the row names one, and "" where it names
 // none (PauseHeldRow). project is the project token, role the payload's `role` and named its
-// `claim`. A start, a phase-ended message, a hook's words, an update ask and a merge forward's
-// message are for the claim they name, which their writer names wherever it is not the role's own
+// `claim`. A start, a hook's words, an update ask and a merge forward's message are for the claim
+// they name, which their writer names wherever it is not the role's own
 // token, and otherwise for the role's own claim on the row's own issue, as the executors read it
 // (ClaimOrOwn, SuperviseRequest.ClaimOf); a message for a released agent names that role too.
 // The merge-queue message goes to the issue's merger, whose token its executor builds (the
@@ -523,7 +523,7 @@ func pauseHeldRows(ctx context.Context, tx pgx.Tx, statement, project string, no
 // (record.CapPrompt.Claim, the daemon's capPrompt).
 func pauseHeldClaim(project string, row OutboxRow, role string, named claim.Token) claim.Token {
 	switch row.Kind {
-	case OutboxKindSupervise, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindUpdateAsk, OutboxKindMergeForward, OutboxKindAgentMessage:
+	case OutboxKindSupervise, OutboxKindHookPrompt, OutboxKindUpdateAsk, OutboxKindMergeForward, OutboxKindAgentMessage:
 		if named != "" {
 			return named
 		}

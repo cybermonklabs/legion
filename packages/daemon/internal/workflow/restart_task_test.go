@@ -139,11 +139,12 @@ func TestATodoOnAStoppedRootStartsItsTaskAtStepOne(t *testing.T) {
 		}
 	})
 
-	t.Run("a todo on a root held for its children leaves the hold and says why", func(t *testing.T) {
+	t.Run("a todo on a root with a stored legacy child hold leaves the hold and says why", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine, logged := loggedEngine()
 		root := stepRoot(t, pool, phase.Retro)
 		heldWork{from: phase.Retro, reason: record.HoldForChildren}.stand(t, pool, root)
+		useDefaultPlanSource(t, pool, root.Key, root.Generation)
 		task, outbox, statuses := taskOf(t, pool, engine, root.Key), outboxRowsOf(t, pool, root.Key), len(statusWrites(t, pool, root.Key))
 
 		if result := applyFacts(t, pool, engine)("todo", personsTodo(root.Key)); result.Refusal != nil {
@@ -599,6 +600,7 @@ func TestAReturnFromChildrenKeepsThePullRequestOfItsSavedStart(t *testing.T) {
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: repo, Number: x,
 		Branch: branch, Base: "release/a", HeadSHA: headX, Failing: []string{}})
 	root = stopsAtTesting(t, pool, engine, root)
+	useDefaultPlanSource(t, pool, root.Key, root.Generation)
 	ended := latestStepOneRun(t, pool, root.Key, "a")
 	if ended.Mark != record.RunEnded || !ended.PullRequest.Names(repo, x) {
 		t.Fatalf("the earlier run = %+v, want an ended run naming %s#%d", ended, repo, x)
@@ -693,11 +695,9 @@ func startRecordsHead(t *testing.T, pool *pgxpool.Pool, root record.Issue, run r
 	t.Fatal("the return wrote no start record for its run")
 }
 
-// A task's first start (startReady, firstStartPull) names no own pull request in its text, but it
-// resolves its row before it composes its given work, so the given work, its saved selection,
-// start commit and run share X. A later child wait keeps X even once Y ranks first. Its control is
-// composing the given work before the first start resolves its row: the saved selection is then
-// unknown, and the return selects Y.
+// The first start saves the pull request selected when its task was composed. If an older daemon
+// saved that work in a child wait, the return must use the same text and pull request even when
+// another pull request now ranks first.
 func TestAFirstStartsGivenWorkKeepsItsResolvedPullRequestThroughChildren(t *testing.T) {
 	t.Parallel()
 	const (
@@ -733,16 +733,18 @@ func TestAFirstStartsGivenWorkKeepsItsResolvedPullRequestThroughChildren(t *test
 		t.Fatalf("the first queued start = %+v, want its run's task %q", start, first.Entry.Task)
 	}
 	seedMirrorChild(t, pool, cwChild, "todo", root.Key)
-	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		ctx := t.Context()
 		issue, err := engine.store.Issue(ctx, tx, root.Key)
 		if err != nil {
 			return err
 		}
-		stopped, err := engine.StopForChildren(ctx, tx, *issue, []record.OpenChild{{Key: cwChild, Status: "todo"}}, nil)
-		if err == nil && !stopped {
-			t.Fatal("the first run was not held on its open child")
+		if _, _, err := engine.store.EndRun(ctx, tx, first.Ref, ""); err != nil {
+			return err
 		}
-		return err
+		issue.SetChildrenWait(&record.ChildrenWait{Owner: first.Ref.Task(), Start: phase.Implementing, Task: first.Entry.Given,
+			TaskPull: first.Entry.GivenPull, Reason: cwChild + " was open", Since: stepClock, Children: []string{cwChild}})
+		return engine.store.PutStanding(ctx, tx, *issue, record.PhaseCopy{Phase: phase.AwaitingChildren})
 	})
 	waiting := storedIssue(t, pool, root.Key)
 	if waiting.Phase != phase.AwaitingChildren || waiting.ChildrenWait == nil {
@@ -974,6 +976,7 @@ func TestAFirstStepHeldOnChildrenKeepsThePullRequestItResolved(t *testing.T) {
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: repo, Number: x,
 		Branch: branch, Base: "release/a", HeadSHA: headX, Failing: []string{}})
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester")
+	useDefaultPlanSource(t, pool, root.Key, root.Generation)
 	seedMirrorChild(t, pool, cwChild, "todo", root.Key)
 	// A version taken once the work is under way starts the waiting task through startReady,
 	// whose guard of open children reaches every start but the gate's opening.
