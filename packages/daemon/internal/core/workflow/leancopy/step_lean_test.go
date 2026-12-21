@@ -540,7 +540,14 @@ func generateTesting(seed uint64) (workflow.State, []workflow.Event) {
 		firstCause = workflow.CauseState
 	}
 
+	// One attesting run in five, of the rest, holds c at its gate for its attestation, and the engine
+	// hands it its own step's start first: nothing changes.
 	var events []workflow.Event
+	if attesting && firstCause == "" && r.IntN(5) == 0 {
+		t.Wait = workflow.WaitAttestation
+		events = append(events, workflow.NewAwaitAgent(at-10, workflow.Owe{Claim: genClaim(workflow.Tester),
+			Role: workflow.Tester, Task: t.ID, Place: t.At, Phase: workflow.Testing}))
+	}
 	if reports {
 		events = append(events, workflow.NewReport(at, rep))
 	}
@@ -2495,6 +2502,7 @@ var stepRules = []string{
 	"testing: a report taken while its task waits asks its bound", "testing: a wait-bound while the task waits tells the task-wait",
 	"testing: a states decision settles pending evidence of an earlier entry",
 	"testing: a states pass with no commit records the tested head, not the moved pull head",
+	"await agent: a start handed to a task that waits for its attestation changes nothing",
 }
 
 // genWaitingTester is the core's waitingTester read from s: t runs at a step of testing and waits on
@@ -3018,6 +3026,12 @@ func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow
 			}
 		}
 		testingReached(seen, before, e, after, effects)
+		if e.Kind == workflow.EventAwaitAgent {
+			if t, held := genTask(before.Tasks, e.AgentStart.Task); held && t.Wait == workflow.WaitAttestation &&
+				t.At == e.AgentStart.Place && t.State == workflow.TaskRunning && len(effects) == 0 {
+				seen["await agent: a start handed to a task that waits for its attestation changes nothing"] = true
+			}
+		}
 		switch e.Kind {
 		case workflow.EventDelivered:
 			if len(effects) == 0 {
