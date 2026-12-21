@@ -5277,8 +5277,18 @@ flag and this section.
 `envoy-infra topology apply` makes the stores in `topology.Declared()` and compares
 existing stores with their declared settings.
 The table contains `ENVOY_CI_REVISIONS`, its pull durable `dispatch-ci-revisions`, the bucket
-`envoy_listener`, `ENVOY_MEASURE`, the bucket `legion_tasks`, and `ENVOY_CI_EVENTS` with
-ClickHouse's pull durable `clickhouse-ci`.
+`envoy_listener`, `ENVOY_MEASURE`, the bucket `legion_tasks`, `ENVOY_CI_EVENTS` with
+ClickHouse's pull durable `clickhouse-ci`, the buckets `envoy_merge_state` and
+`envoy_webhook_redelivery`, and `KV_envoy_presence`, the stream of the bucket `envoy_presence`.
+The merge-state and webhook redelivery rows hold the settings their owning code gives each bucket
+(`mergestate.Open`: no age; `redeliver.OpenState`: an age of 72 hours), each at one value per key,
+on file storage at three replicas, so an apply over a bucket that code made raises its copies and
+changes nothing else.
+The presence row is the stream of a bucket of one value per key, a one-hour age, file storage and
+three replicas, with rollup headers refused and no subject delete marker; a client opens it as the
+bucket `envoy_presence`, and an apply over the bucket nats.go makes with those settings turns its
+rollup headers off and changes nothing else.
+None of the three has a byte limit.
 The revisions stream uses interest retention, file storage, three replicas and discard new.
 It has no age limit: its byte limit is a capacity budget, not an expiry.
 Its durable must exist before publication starts, because interest retention keeps no revision
@@ -7200,8 +7210,9 @@ either entry, as an entry of an unknown kind.
 `natsgrant.Topology()` is the grant of the topology service, the provisioning Job that makes and
 checks the stores of the public `topology` table (`envoy-infra topology apply` and `check`,
 below): `ENVOY_CI_REVISIONS` with its durable `dispatch-ci-revisions`, the bucket
-`envoy_listener`, `ENVOY_MEASURE`, the bucket `legion_tasks` and `ENVOY_CI_EVENTS` with its durable
-`clickhouse-ci`. Its lists are built from that
+`envoy_listener`, `ENVOY_MEASURE`, the bucket `legion_tasks`, `ENVOY_CI_EVENTS` with its durable
+`clickhouse-ci`, the buckets `envoy_merge_state` and `envoy_webhook_redelivery`, and the presence
+bucket's stream `KV_envoy_presence`. Its lists are built from that
 table (`topology.Declared()`), so a store reaches the grant only through a row of the table. It
 publishes `$JS.API.INFO`; for each declared stream, a bucket's `KV_<bucket>` included,
 `$JS.API.STREAM.INFO.<name>`, `$JS.API.STREAM.CREATE.<name>` and `$JS.API.STREAM.UPDATE.<name>`

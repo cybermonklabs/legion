@@ -54,6 +54,7 @@ go_test(
         "retention_review_test.go",
         "retirement_review_test.go",
         "review_test.go",
+        "row_test.go",
         "terminal_review_test.go",
         "unsubscribed_trigger_review_test.go",
     ],
@@ -70,7 +71,9 @@ go_test(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/internal/topology",
         "//packages/envoy/modelreplay",
+        "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )

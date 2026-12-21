@@ -552,7 +552,7 @@ func marshal(value any, indent string) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
-// Release is R's register, release-r.json, read for StartSet alone.
+// Release is R's register, release-r.json, read for StartSet and Needed alone.
 type Release struct {
 	processes []releaseProcess
 	sites     []releaseSite
@@ -624,6 +624,18 @@ func (r Release) StartSet(process string, run Settings) []string {
 		}
 	}
 	return slices.Sorted(maps.Keys(set))
+}
+
+// Needed is each store R's register lists as needed by process under run, sorted.
+func (r Release) Needed(process string, run Settings) []string {
+	var needed []string
+	for _, store := range r.stores {
+		if r.needs(process, store, run) {
+			needed = append(needed, store.Name)
+		}
+	}
+	slices.Sort(needed)
+	return needed
 }
 
 // needs is whether process needs store under settings.

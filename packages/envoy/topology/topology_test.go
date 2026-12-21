@@ -48,12 +48,14 @@ func rowNamed(t *testing.T, name string) topology.Store {
 	return topology.Store{}
 }
 
-// The table holds exactly five stores and two durables in declaration order, with the declared
+// The table holds exactly eight stores and two durables in declaration order, with the declared
 // settings, each row naming its owner and the source of its settings; the revisions subjects
 // lie outside the notification stream's, and the CI events stream's subjects are the CI lane's,
 // which the notification stream does not capture. Dispatch's durable is named by the hub's
-// consumer-name mode, and ClickHouse's under its declared name in every mode.
-func TestTheTableDeclaresExactlyTheFiveStoresAndTwoDurables(t *testing.T) {
+// consumer-name mode, and ClickHouse's under its declared name in every mode. The three rows
+// after the CI events stream are the merge-state and webhook redelivery buckets and the presence
+// bucket's stream, none with a byte limit.
+func TestTheTableDeclaresExactlyTheEightStoresAndTwoDurables(t *testing.T) {
 	t.Parallel()
 	stores := topology.Declared()
 	var names, consumers []string
@@ -72,7 +74,7 @@ func TestTheTableDeclaresExactlyTheFiveStoresAndTwoDurables(t *testing.T) {
 			}
 		}
 	}
-	if want := []string{"ENVOY_CI_REVISIONS", "KV_envoy_listener", "ENVOY_MEASURE", "KV_legion_tasks", "ENVOY_CI_EVENTS"}; !slices.Equal(names, want) {
+	if want := []string{"ENVOY_CI_REVISIONS", "KV_envoy_listener", "ENVOY_MEASURE", "KV_legion_tasks", "ENVOY_CI_EVENTS", "KV_envoy_merge_state", "KV_envoy_webhook_redelivery", "KV_envoy_presence"}; !slices.Equal(names, want) {
 		t.Fatalf("Declared() names %v, want exactly %v", names, want)
 	}
 	if want := []string{"ENVOY_CI_REVISIONS/dispatch-ci-revisions", "ENVOY_CI_EVENTS/clickhouse-ci"}; !slices.Equal(consumers, want) {
@@ -80,6 +82,10 @@ func TestTheTableDeclaresExactlyTheFiveStoresAndTwoDurables(t *testing.T) {
 	}
 
 	revisions, listener, measure, tasks, ciEvents := stores[0].Stream, stores[1].Bucket, stores[2].Stream, stores[3].Bucket, stores[4].Stream
+	mergeState, redelivery, presence := stores[5].Bucket, stores[6].Bucket, stores[7].Stream
+	if mergeState == nil || redelivery == nil || presence == nil {
+		t.Fatalf("rows 5, 6 and 7 are bucket %t, bucket %t and stream %t, want a bucket, a bucket and a stream", mergeState != nil, redelivery != nil, presence != nil)
+	}
 	durable := stores[0].Consumers[0].Config
 	if len(stores[4].Consumers) != 1 {
 		t.Fatalf("ENVOY_CI_EVENTS declares %d consumers, want one, %s", len(stores[4].Consumers), topology.ClickHouseCIDurable)
@@ -144,6 +150,30 @@ func TestTheTableDeclaresExactlyTheFiveStoresAndTwoDurables(t *testing.T) {
 		{"clickhouse-ci replicas (none of its own, so its stream's)", clickhouse.Replicas, 0},
 		{"clickhouse-ci memory storage", clickhouse.MemoryStorage, false},
 		{"clickhouse-ci named by the consumer-name mode", stores[4].Consumers[0].FreshlyNamed, false},
+		{"envoy_merge_state bucket", mergeState.Bucket, "envoy_merge_state"},
+		{"envoy_merge_state history", mergeState.History, uint8(1)},
+		{"envoy_merge_state age (none)", mergeState.TTL, time.Duration(0)},
+		{"envoy_merge_state storage", mergeState.Storage, nats.FileStorage},
+		{"envoy_merge_state replicas", mergeState.Replicas, 3},
+		{"envoy_merge_state byte limit (none)", mergeState.MaxBytes, int64(0)},
+		{"envoy_merge_state owner", stores[5].Owner, "dispatch://INFRA-8494"},
+		{"envoy_webhook_redelivery bucket", redelivery.Bucket, "envoy_webhook_redelivery"},
+		{"envoy_webhook_redelivery history", redelivery.History, uint8(1)},
+		{"envoy_webhook_redelivery age", redelivery.TTL, 72 * time.Hour},
+		{"envoy_webhook_redelivery storage", redelivery.Storage, nats.FileStorage},
+		{"envoy_webhook_redelivery replicas", redelivery.Replicas, 3},
+		{"envoy_webhook_redelivery byte limit (none)", redelivery.MaxBytes, int64(0)},
+		{"envoy_webhook_redelivery owner", stores[6].Owner, "dispatch://INFRA-7173"},
+		{"KV_envoy_presence subjects", presence.Subjects, []string{"$KV.envoy_presence.>"}},
+		{"KV_envoy_presence history", presence.MaxMsgsPerSubject, int64(1)},
+		{"KV_envoy_presence age", presence.MaxAge, time.Hour},
+		{"KV_envoy_presence storage", presence.Storage, nats.FileStorage},
+		{"KV_envoy_presence replicas", presence.Replicas, 3},
+		{"KV_envoy_presence rollup headers (refused)", presence.AllowRollup, false},
+		{"KV_envoy_presence subject delete marker (none)", presence.SubjectDeleteMarkerTTL, time.Duration(0)},
+		{"KV_envoy_presence byte limit (none)", presence.MaxBytes, int64(-1)},
+		{"KV_envoy_presence owner", stores[7].Owner, "dispatch://INFRA-7053"},
+		{"the three rows' consumers (none)", len(stores[5].Consumers) + len(stores[6].Consumers) + len(stores[7].Consumers), 0},
 	} {
 		if !reflect.DeepEqual(row.got, row.want) {
 			t.Errorf("%s = %v, want %v", row.field, row.got, row.want)
@@ -158,6 +188,28 @@ func TestTheTableDeclaresExactlyTheFiveStoresAndTwoDurables(t *testing.T) {
 	}
 	if bus.StreamCaptures("notifications.ci.example-org.example-repo.workflow_job") {
 		t.Errorf("the notification stream captures a CI-lane subject, which ENVOY_CI_EVENTS alone should")
+	}
+}
+
+// The presence row holds its owner's settings: the stream a bucket named envoy_presence of
+// history 1, an age of one hour, file storage and 3 replicas has, as the table builds a bucket
+// row's stream, but with rollup headers refused, which a bucket row always allows, and no subject
+// delete marker. It is a stream-form row, so no bucket row can stand in for it.
+func TestThePresenceRowHoldsItsOwnersSpec(t *testing.T) {
+	t.Parallel()
+	row := rowNamed(t, "KV_envoy_presence")
+	if row.Stream == nil || row.Bucket != nil {
+		t.Fatalf("the presence row sets a stream (%t) and a bucket (%t), want the stream form alone", row.Stream != nil, row.Bucket != nil)
+	}
+	want := topology.Store{Bucket: &nats.KeyValueConfig{
+		Bucket: "envoy_presence", History: 1, TTL: time.Hour, Storage: nats.FileStorage, Replicas: 3,
+	}}.Config()
+	want.AllowRollup = false
+	if !reflect.DeepEqual(*row.Stream, want) {
+		t.Errorf("the presence row declares\n%+v\nwant the bucket's stream with rollup headers refused\n%+v", *row.Stream, want)
+	}
+	if row.Stream.SubjectDeleteMarkerTTL != 0 {
+		t.Errorf("the presence row sets a subject delete marker of %s, want none", row.Stream.SubjectDeleteMarkerTTL)
 	}
 }
 
