@@ -555,9 +555,13 @@ func (s *Sweeper) stoppedAtLimit(ctx context.Context, report *Report, err error)
 // A record awaiting the answer to its last request (record.awaitingSince) is not asked for again
 // until a sweep has read that answer: a failed attempt newer than the one the request named, which
 // is the answer itself; or every OK attempt GitHub logged since the request (answers) with none of
-// the delivery's among them, since an OK one closes the record before this (delivered). Until then
-// the decision is held (Decision.held), however long ago the request was: the sweep reads back to it
-// over as many sweeps as that takes (readAnswers).
+// the delivery's among them, since an OK one closes the record before this (delivered), read by a
+// sweep that began its read listingLookback or more after the request's claim
+// (answerWindow.covers). Until then the decision is held (Decision.held), however long ago the
+// request was: the sweep reads back to it over as many sweeps as that takes (readAnswers). A read
+// that finds no answer while the next request is not due leaves the record awaiting from the
+// request itself, so every later read goes back to it again: GitHub can list an answer late, below
+// newer attempts, where a read that ended above the request would never reach it.
 //
 // A request is made under a claim: one compare-and-set write that marks the record in flight and
 // changes nothing else, then the request, then one write over the claim's revision that records
@@ -649,14 +653,15 @@ func (s *Sweeper) decide(ctx context.Context, guid string, attempts []githubapp.
 		case decision.unseen && newest.ID > current.Delivery.ID:
 			// GitHub logged a failed attempt after the one the last request named: the answer.
 			current.Awaiting = time.Time{}
-		case !answers.covers():
+		case !answers.covers(current.LastAttemptAt):
 			decision.held = true
 			return decision, false, nil
 		case now.Before(current.NextAttemptAt):
-			// The sweep read every OK attempt GitHub logged since since, and none of them was the
-			// delivery's; the answer can still come before the next request is due, so the record
-			// awaits it from this sweep's start, and the next sweep reads on from there.
-			current.Awaiting = now
+			// The sweep read every OK attempt GitHub had logged since the request, and none of them
+			// was the delivery's; the answer can still come before the next request is due, listed
+			// below attempts this read saw, so the record awaits it from the request itself and the
+			// next sweep reads back to that again.
+			current.Awaiting = since
 		default:
 			// No OK attempt of the delivery up to this sweep's read, and its next request is due:
 			// this sweep asks, as a listing of every status would have.

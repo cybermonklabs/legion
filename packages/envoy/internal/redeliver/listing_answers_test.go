@@ -1,17 +1,20 @@
 package redeliver_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/redeliver"
 )
@@ -257,10 +260,10 @@ func TestTwoUnfinishedStretchesOfOKAttemptsAreBothReadUnderTheCap(t *testing.T) 
 
 // A read that finds no answer to a request does not settle that the request went unanswered while
 // the next request is not yet due: GitHub may log the answer later, and a listing of every status
-// would see it at any sweep before the next request. So the record awaits from that read on, and the
-// sweep that would ask again reads every OK attempt since first. Here a sweep 40 seconds after the
-// request reads nothing, GitHub logs the OK answer at 45 seconds, and the sweep at two minutes, the
-// next request due, reads it and asks GitHub for nothing.
+// would see it at any sweep before the next request. So the record awaits on from its request, and
+// the sweep that would ask again reads every OK attempt since first. Here a sweep 40 seconds after
+// the request reads nothing, GitHub logs the OK answer at 45 seconds, and the sweep at two minutes,
+// the next request due, reads it and asks GitHub for nothing.
 func TestAnAnswerLoggedAfterAReadThatFoundNoneIsReadBeforeTheNextRequest(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -473,11 +476,11 @@ func TestADeliveryRedeliveredByHandIsAskedForOnceMore(t *testing.T) {
 	h.requireDelivered("three sweeps after the person's redelivery", unrecovered.GUID)
 }
 
-// An answer GitHub logs late is still read: a sweep that runs seconds after a request and finds no
-// answer has the record await from its own start, and the sweep after reads the OK attempts down to
-// that start less listingLookback, which is before the request. Here GitHub logs the OK answer 15
-// seconds after the request, and a sweep runs 10 seconds after it; the sweep two minutes on reads
-// the answer and closes the record, and GitHub is asked for the delivery once.
+// An answer GitHub logs late is still read: a sweep that runs seconds after a request settles
+// nothing about it, since its read began under listingLookback after the request, and the sweep
+// after reads the OK attempts down to the request less listingLookback. Here GitHub logs the OK
+// answer 15 seconds after the request, and a sweep runs 10 seconds after it; the sweep two minutes
+// on reads the answer and closes the record, and GitHub is asked for the delivery once.
 func TestAnAnswerGitHubLogsAfterTheNextSweepBeganIsRead(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -494,6 +497,153 @@ func TestAnAnswerGitHubLogsAfterTheNextSweepBeganIsRead(t *testing.T) {
 	h.sweep()
 	h.requireDelivered("the sweep after the late answer", failed.GUID)
 	h.requireAskedFor("the sweeps around the late answer", failed)
+}
+
+// An OK answer GitHub lists late, below newer attempts, is read by the sweep that would ask again,
+// however late: a read that finds no answer leaves the record awaiting from its request, so each
+// read goes back to the request less listingLookback until a sweep settles the delivery, whether
+// the look-back is widened or not. Here the request is at 0 s and GitHub's OK answer at 5 s; a
+// sweep at 40 s finds no answer, GitHub lists the answer at 41 s below an OK attempt of 20 s, and
+// the sweep at 108 s, when the next request is due, reads it, closes the record and asks GitHub for
+// nothing. A record that awaited from the sweep at 40 s would be read back only to 10 s, which ends
+// that listing at the answer, and the delivery would be asked for again.
+func TestAnOKAnswerGitHubListsLateIsReadBackToTheRequest(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	// GitHub logs no answer when it makes the redelivery; the test lists it below, later.
+	h.webhook.SetRedeliver(func(githubtest.Attempt) int { return 0 })
+	h.sweep()
+	failed := h.fail("guid-listed-late", http.StatusBadGateway, time.Second)
+	h.sweep()
+	requested := h.clock.Now()
+	if until := h.readCursor().WidenedUntil; !until.IsZero() {
+		t.Fatalf("the look-back is widened until %s, and this test is of a look-back not widened", until.Format(time.RFC3339))
+	}
+	newer := h.deliverAt("guid-traffic-at-20s", "workflow_job", http.StatusOK, requested.Add(20*time.Second))
+
+	h.clock.Advance(40 * time.Second)
+	if got := outcome(h.sweep(), failed.GUID); got != redeliver.Waiting {
+		t.Fatalf("the sweep at 40 s, which finds no answer: outcome %q, want %q", got, redeliver.Waiting)
+	}
+	h.clock.Advance(time.Second)
+	h.webhook.RecordListedBelow(newer, githubtest.Attempt{GUID: failed.GUID, Event: failed.Event, Payload: []byte(`{}`)},
+		"submitted", 7, http.StatusOK, requested.Add(5*time.Second))
+
+	h.clock.Advance(67 * time.Second)
+	h.sweep()
+	h.requireDelivered("checkpoint late-answer-read: the sweep at 108 s", failed.GUID)
+	h.requireAskedFor("checkpoint late-answer-asked-once: the sweeps up to 108 s", failed)
+}
+
+// afterFirstPage is the App webhook API with then run once, right after GitHub answers the first
+// page of its listing of status.
+type afterFirstPage struct {
+	redeliver.GitHub
+	status githubapp.DeliveryStatus
+	once   sync.Once
+	then   func()
+}
+
+func (g *afterFirstPage) DeliveryPage(ctx context.Context, status githubapp.DeliveryStatus, link string) (githubapp.DeliveryPage, error) {
+	page, err := g.GitHub.DeliveryPage(ctx, status, link)
+	if status == g.status {
+		g.once.Do(g.then)
+	}
+	return page, err
+}
+
+// A sweep's read of the OK attempts settles nothing about a request made after it began less
+// listingLookback: GitHub may not have logged the answer to it yet. Here a first sweeper reads the
+// OK attempts for one request's answer; after its first page a second sweeper claims another
+// delivery, its index entry due, GitHub redelivers that one OK, and the second sweeper dies before
+// it records GitHub's answer. The claim runs out before the first sweeper reaches the delivery, due
+// by its index from before the read. The first sweeper holds it and asks GitHub nothing, and the
+// sweep after reads the OK answer and closes it: GitHub is asked for the delivery by the request it
+// refused first and by the dead sweeper's, and no more.
+func TestARequestMadeDuringASweepsReadIsNotSettledByIt(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	const claimedGUID = "guid-claimed-during-the-read"
+	h.webhook.SetRedeliver(func(attempt githubtest.Attempt) int {
+		if attempt.GUID == claimedGUID {
+			return http.StatusOK
+		}
+		return 0 // GitHub logs no answer to the other request
+	})
+	h.sweep()
+	// The delivery the second sweeper claims: GitHub refuses its first request, so it awaits no
+	// answer, and its next request is due 108 s on, before the first sweeper begins.
+	claimed := h.fail(claimedGUID, http.StatusBadGateway, time.Second)
+	h.webhook.Refuse(claimed.ID, http.StatusUnprocessableEntity)
+	if got := outcome(h.sweep(), claimedGUID); got != redeliver.RequestRefused {
+		t.Fatalf("the sweep that first asked for %s: outcome %q, want %q", claimedGUID, got, redeliver.RequestRefused)
+	}
+	h.webhook.Refuse(claimed.ID, 0)
+	// The request whose answer the first sweeper reads for, 60 s before it begins; its next request
+	// is due 48 s after it begins.
+	h.clock.Advance(50 * time.Second)
+	awaited := h.fail("guid-awaited-by-the-read", http.StatusBadGateway, time.Second)
+	if got := outcome(h.sweep(), awaited.GUID); got != redeliver.Redelivered {
+		t.Fatalf("the sweep that asked for %s: outcome %q, want %q", awaited.GUID, got, redeliver.Redelivered)
+	}
+	h.clock.Advance(time.Minute)
+
+	first := h.sweeper()
+	first.GitHub = &afterFirstPage{GitHub: h.client, status: githubapp.Successes, then: func() {
+		h.clock.Advance(5 * time.Second)
+		h.sweepAndDie(true)
+		h.clock.Advance(claimDeadline + time.Second)
+	}}
+	if _, err := first.Sweep(context.Background()); err != nil {
+		t.Fatalf("the first sweeper's sweep: %v", err)
+	}
+	if got, want := h.requests(), []int64{claimed.ID, awaited.ID, claimed.ID}; !slices.Equal(got, want) {
+		t.Fatalf("checkpoint claim-during-read-held: GitHub was asked to redeliver %v, want %v: the refused request, the awaited one and the dead sweeper's, and nothing from the first sweeper", got, want)
+	}
+
+	h.clock.Advance(time.Minute)
+	h.sweep()
+	h.requireDelivered("checkpoint claim-during-read-closed: the sweep after", claimedGUID)
+	asked := 0
+	for _, id := range h.requests() {
+		if id == claimed.ID {
+			asked++
+		}
+	}
+	if asked != 2 {
+		t.Fatalf("checkpoint claim-during-read-closed: GitHub was asked for %s %d times, want 2 (%v)", claimedGUID, asked, h.requests())
+	}
+}
+
+// What a read of the OK attempts settles is measured from the moment the read began, not from the
+// sweep's start: GitHub logs a request's answer within listingLookback of it whenever the sweep
+// began. Here a request is made 5 seconds before a sweep whose listing of failed attempts takes 40
+// seconds, so its read of the OK attempts begins 45 seconds after the request: that read settles
+// that no answer came yet, and the record waits for its next request. Measured from the sweep's
+// start, the request would be under listingLookback old and the record held.
+func TestAReadSettlesARequestListingLookbackOlderThanTheReadItself(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.webhook.SetRedeliver(func(githubtest.Attempt) int { return 0 })
+	h.sweep()
+	failed := h.fail("guid-requested-before-a-slow-head", http.StatusBadGateway, time.Second)
+	if got := outcome(h.sweep(), failed.GUID); got != redeliver.Redelivered {
+		t.Fatalf("the sweep that asked for %s: outcome %q, want %q", failed.GUID, got, redeliver.Redelivered)
+	}
+	h.clock.Advance(5 * time.Second)
+
+	slow := h.sweeper()
+	slow.GitHub = &afterFirstPage{GitHub: h.client, status: githubapp.Failures, then: func() {
+		h.clock.Advance(40 * time.Second)
+	}}
+	report, err := slow.Sweep(context.Background())
+	if err != nil {
+		t.Fatalf("the sweep with the slow listing: %v", err)
+	}
+	if got := outcome(report, failed.GUID); got != redeliver.Waiting {
+		t.Fatalf("checkpoint read-start-settles: the sweep whose read began 45 s after the request: outcome %q, want %q", got, redeliver.Waiting)
+	}
+	h.requireAskedFor("checkpoint read-start-settles: the sweeps", failed)
 }
 
 // A record an older build wrote holds neither awaiting nor seen: that build read every answer from

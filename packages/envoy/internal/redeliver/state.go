@@ -49,8 +49,9 @@ type record struct {
 	// Awaiting is when the last request was made, while no sweep has read GitHub's answer to it.
 	// The answer is a new attempt of the delivery: a failed one is in the sweep's own listing of
 	// failed attempts, but an OK one only in GitHub's listing of OK attempts, which a sweep reads
-	// back to this moment for it (Sweep). Zero once a sweep has read the answer, or read back past
-	// this moment and found none.
+	// back to this moment for it (Sweep). Zero once a sweep has read the answer, or has read back
+	// past this moment and found none when the next request is due; a read that found none before
+	// then leaves it as it is (decide).
 	Awaiting time.Time `json:"awaiting,omitzero"`
 	// InFlight is a claim: a sweeper is asking GitHub for the delivery and has not recorded the
 	// answer. The claim is the only write before the request, so a sweeper that dies before its
