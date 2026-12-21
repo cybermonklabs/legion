@@ -163,10 +163,9 @@ Job-level concurrency behaves identically for its two triggers, `workflow_call` 
 `BUILT_SHA` is the verified `release_sha` passed by `release.yaml`, or `github.sha` on a
 direct dispatch. The build and attestation check that it equals their run's source SHA.
 
-Publishing builds of one commit share the `worker-image-<commit>` group. With
-`cancel-in-progress: false` and `queue: max`, a direct dispatch of the same commit cannot
-replace a pending production build. This group does not serialize releases of different commits;
-`release.yaml` holds the separate production group for that.
+Publishing builds of one commit share the `worker-image-<commit>` group. A newer arrival may
+replace a pending build, not a running one. This group protects the SHA tag, not production
+release order: `release.yaml` holds the production group for versioned releases.
 
 A build with `publish: false`, a probe, takes a group of its own, `worker-image-probe-${{ github.run_id }}`, with the same `cancel-in-progress: false`.
 A probe pushes nothing and skips the kept step, so no build of its commit needs to wait for it.

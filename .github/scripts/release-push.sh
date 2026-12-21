@@ -6,7 +6,7 @@
 # the credentials and runs no dependency code. `version`, `check-built`,
 # `extract-built`, `no-credential`, `fold-notes`, `pair-version` and
 # `legion-targets` are the build job's; `release`, `add-asset`,
-# `release-section`, `restart`, `push-tag`, `hand-over`, `plugin-pair` and
+# `release-section`, `push-tag`, `hand-over`, `plugin-pair` and
 # `legion-assets` the publish job's; `tag`, `tagged` and `handed` serve both;
 # `fold-orphans`, `fold-check` and `version-paths` are a pull request's.
 #
@@ -159,7 +159,7 @@
 #            stand over nothing: either is an ::error:: naming it, with nothing
 #            written. It runs gh, awk, the shell and the leak guard below
 #            alone, as every caller is a job holding a credential.
-# Every GitHub call of `restart`, `release`, `add-asset` and
+# Every GitHub call of `release`, `add-asset` and
 #            `release-section` goes through gh_wait_reset of gh-read.sh,
 #            beside this file, which waits out a spent API budget within the
 #            step's JOB_TIMEOUT_MINUTES and fails by name past it; it runs gh,
