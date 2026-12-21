@@ -2,7 +2,6 @@ package mergewindow
 
 import (
 	"context"
-	"slices"
 	"sync"
 )
 
@@ -24,11 +23,9 @@ type BotView interface {
 	// Facts is the bot's facts of s's repository that the verdict reads and GitHub's facts do not
 	// carry, nil where the bot's mode is off. An error reads as every such fact unknown.
 	Facts(ctx context.Context, s Snapshot) (*BotFacts, error)
-	// WouldTake is whether the bot would take pr, a pull request of s, at its
-	// head, leaving the window's own verdict of pr out: the window decides that verdict from the
-	// holders this answer makes. unread names the fact the bot could not read, where it answers
-	// neither way.
-	WouldTake(ctx context.Context, s Snapshot, pr PullRequest) (take bool, unread string)
+	// WouldTake asks whether the bot would take pr at this head and target base,
+	// without the window's own verdict. An unread answer names the missing fact.
+	WouldTake(ctx context.Context, s Snapshot, pr PullRequest, base string) (take bool, unread string)
 }
 
 // BotFacts is what the merge bot told the window of one repository with its snapshot
@@ -58,25 +55,6 @@ type BotTake struct {
 	Unread string
 }
 
-// ApprovalSubject is whether p, of s, is a pull request the window judged before it judged every
-// one of a bot repository: not a draft, and queued or holding the approval evidence its
-// repository's mode reads (approvalEvidence). The merge bot records its groups of these alone, as
-// it did then, so an unapproved pull request, which the bot cannot take, adds no left-out entry to
-// each group it records.
-func ApprovalSubject(s Snapshot, p PullRequest) bool {
-	return !p.Draft && (p.Queued || approvalEvidence(s.ApprovalCheck.CheckMode(s.RequiredChecks), p))
-}
-
-// approvalEvidence is whether p holds the approval evidence its repository's mode reads, or that
-// evidence was not read: in check mode (checkMode) checkEvidence, in review mode a standing
-// approval at any commit or its reviews not read.
-func approvalEvidence(checkMode bool, p PullRequest) bool {
-	if checkMode {
-		return checkEvidence(p)
-	}
-	return len(p.Approvals) > 0 || slices.Contains(p.Unread, UnreadReviews)
-}
-
 // botTakes asks the merge bot whether it would take each pull request of w that may hold others by
 // rank (window.mayHoldByRank), takesAtOnce at a time, by number; nil where s has no bot facts, or
 // facts not read, since no pull request then holds by rank.
@@ -90,6 +68,9 @@ func (e *Evaluator) botTakes(ctx context.Context, s Snapshot, w *window) map[int
 			asked = append(asked, i)
 		}
 	}
+	if len(asked) == 0 {
+		return nil
+	}
 	answers := make([]BotTake, len(asked))
 	slots := make(chan struct{}, takesAtOnce)
 	var wg sync.WaitGroup
@@ -97,7 +78,8 @@ func (e *Evaluator) botTakes(ctx context.Context, s Snapshot, w *window) map[int
 		slots <- struct{}{}
 		wg.Go(func() {
 			defer func() { <-slots }()
-			answers[k].Take, answers[k].Unread = e.Bot.WouldTake(ctx, s, w.prs[i])
+			pr := w.prs[i]
+			answers[k].Take, answers[k].Unread = e.Bot.WouldTake(ctx, s, pr, w.bases[pr.BaseRef])
 		})
 	}
 	wg.Wait()

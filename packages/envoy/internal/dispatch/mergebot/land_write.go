@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
 // ErrCheckWriteBudget is a definite refusal before a check write reaches GitHub.
@@ -20,7 +21,8 @@ var ErrCheckWriteBudget = errors.New("merge bot check-write budget exhausted")
 // unit changes a file under .github/workflows/, which GitHub refuses to merge without workflows
 // write.
 type LandWrites interface {
-	PostCheck(ctx context.Context, repo string, post githubapp.CheckRunPost) (int64, error)
+	// beforeSend, when present, authorizes the post after the writer has its grant and budget.
+	PostCheck(ctx context.Context, repo string, post githubapp.CheckRunPost, beforeSend func(context.Context) error) (int64, error)
 	// PrepareMerge answers ctx carrying the credential of repo's next merge call, SquashMerge or
 	// MergeStack on that context with the same workflows, taken now: the landing takes it before
 	// its success post, so no credential request stands between the post and the merge.
@@ -175,6 +177,8 @@ func (a MergeAction) of(unit []Member) bool {
 
 // LandStore is the landing's records: its merge journal and its end.
 type LandStore interface {
+	// LandingObservations reads current GitHub evidence for these pull request numbers.
+	LandingObservations(ctx context.Context, repo string, numbers []int) (map[int]*mergewindow.GitHubReadiness, error)
 	// Merges is every row of staging's journal, oldest first.
 	Merges(ctx context.Context, repo string, staging uuid.UUID) ([]MergeAction, error)
 	// UnsettledMerges is every unit row of repo's journal, of any staging, that is not settled.

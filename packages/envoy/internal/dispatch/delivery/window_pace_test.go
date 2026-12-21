@@ -19,32 +19,70 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// windowHeavyTook is the fake-clock duration of each query in windowHeavyPass: 11.1 s per 9 queries.
-const windowHeavyTook = 11100 * time.Millisecond / 9
+const (
+	windowHeavyWidgetsPages = 9
+	windowHeavyOtherPages   = 8
+	windowHeavyQueries      = windowHeavyWidgetsPages + windowHeavyOtherPages + 2 // one queue read per repo
+	// With the shallow census, 19 queries at 3.5 s each plus their waits take
+	// 199.5 s at the ordinary share, still exercising the 204 s bound.
+	windowHeavyTook = 3500 * time.Millisecond
+)
 
 // At the window's share of 20 s a minute (WindowGraphQLTimePerMinute), each query of a pass is
 // followed by a wait of twice its duration.
 func TestEachWindowQueryWaitsTwiceItsDuration(t *testing.T) {
 	t.Parallel()
 	heavy := windowHeavyPass(t, WindowGraphQLTimePerMinute)
-	if heavy.err != nil || len(heavy.waits) != 55 {
-		t.Fatalf("the pass made %d queries, each followed by its wait, and returned %v, want 55 and no error", len(heavy.waits), heavy.err)
+	if heavy.err != nil || len(heavy.waits) != windowHeavyQueries {
+		t.Fatalf("the pass made %d queries, each followed by its wait, and returned %v, want %d and no error", len(heavy.waits), heavy.err, windowHeavyQueries)
 	}
-	for _, wait := range heavy.waits {
+	for i, wait := range heavy.waits {
 		if wait != 2*windowHeavyTook {
-			t.Fatalf("a query of %s was followed by a wait of %s, want %s", windowHeavyTook, wait, 2*windowHeavyTook)
+			t.Fatalf("query %d took %s and was followed by a wait of %s, want %s", i+1, windowHeavyTook, wait, 2*windowHeavyTook)
 		}
+	}
+}
+
+func TestEachReadinessSweepQueryWaitsItsOwnShare(t *testing.T) {
+	t.Parallel()
+	r, fake := newReadinessTestReconcile(t)
+	ctx := t.Context()
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	if err := r.Pass(ctx); err != nil {
+		t.Fatalf("prime the repository with the ordinary pass: %v", err)
+	}
+
+	// At 18 s a minute, a 6 s query waits 14 s. The ordinary 20 s share
+	// would wait 12 s and must not be used by the independent sweep.
+	pace := newWindowPace(t, 6*time.Second)
+	r.clock = pace.clock
+	fake.mu.Lock()
+	fake.beforeQuery = pace.query
+	fake.mu.Unlock()
+	waits, _, err := pace.runWithTimeout(t, windowReadinessSweepTimeout, func() error {
+		return r.sweepGitHubReadiness(ctx)
+	})
+	if err != nil || len(waits) != 3 {
+		t.Fatalf("the readiness sweep made %d queries and returned %v, want the queue, subject list, and candidate batch with no error", len(waits), err)
+	}
+	for i, wait := range waits {
+		if wait != 14*time.Second {
+			t.Fatalf("readiness sweep query %d waited %s, want 14s", i+1, wait)
+		}
+	}
+	if got := readGitHubReadinessTest(t, r); got["head"] != "head-7" || got["conflict"] != "MERGEABLE" {
+		t.Fatalf("the paced sweep did not record readiness for head-7: %v", got)
 	}
 }
 
 // The heavy complete pass takes no more than 204 s on the fake clock. Negative control: the same
 // pass at a share of 5 s a minute runs past the 4-minute pass deadline, where its own deadline
-// (windowPassTimeout), on the clock its pace runs on, ends it before its 55th query.
+// (windowPassTimeout), on the clock its pace runs on, ends it before it finishes.
 func TestAHeavyCompletePassStaysWithinItsBound(t *testing.T) {
 	t.Parallel()
 	paced := windowHeavyPass(t, WindowGraphQLTimePerMinute)
-	if paced.err != nil || len(paced.waits) != 55 {
-		t.Fatalf("the complete pass made %d queries and returned %v, want 55 and no error", len(paced.waits), paced.err)
+	if paced.err != nil || len(paced.waits) != windowHeavyQueries {
+		t.Fatalf("the complete pass made %d queries and returned %v, want %d and no error", len(paced.waits), paced.err, windowHeavyQueries)
 	}
 	if paced.took > 204*time.Second {
 		t.Fatalf("the complete pass took %s, want at most 204s", paced.took)
@@ -53,9 +91,9 @@ func TestAHeavyCompletePassStaysWithinItsBound(t *testing.T) {
 	if control.took <= windowPassTimeout {
 		t.Fatalf("control: the same pass at a share of 5 s a minute took %s, want more than %s", control.took, windowPassTimeout)
 	}
-	if !errors.Is(control.err, context.DeadlineExceeded) || len(control.waits) >= 55 {
-		t.Fatalf("control: the same pass at a share of 5 s a minute made %d queries and returned %v, want its own %s deadline to end it before its 55th",
-			len(control.waits), control.err, windowPassTimeout)
+	if !errors.Is(control.err, context.DeadlineExceeded) || len(control.waits) >= windowHeavyQueries {
+		t.Fatalf("control: the same pass at a share of 5 s a minute made %d queries and returned %v, want its own %s deadline to end it before all %d queries",
+			len(control.waits), control.err, windowPassTimeout, windowHeavyQueries)
 	}
 }
 
@@ -70,10 +108,8 @@ type windowHeavyRead struct {
 }
 
 // windowHeavyPass runs a heavy complete pass with the reconcile paced to share, on a fake clock
-// the row moves (windowPace): each query takes windowHeavyTook, over 9 list pages of one
-// repository and 8 of the other, 36 pages of direct reads of 720 retained approvals, and the two
-// queue reads, 55 queries in all, and the pass's own deadline (windowPassTimeout) runs on the same
-// clock as its waits.
+// the row moves (windowPace). The two queues and the 9 and 8 shallow list pages
+// are paced. The 720 rollback approval rows must not add any direct reads.
 func windowHeavyPass(t *testing.T, share time.Duration) windowHeavyRead {
 	t.Helper()
 	pool, ctx := deliveryTestPool(t)
@@ -107,25 +143,25 @@ func windowHeavyPass(t *testing.T, share time.Duration) windowHeavyRead {
 			data["repository"] = map[string]any{"nameWithOwner": name, "defaultBranchRef": map[string]any{"name": "main", "target": map[string]any{"oid": "base"}}, "mergeQueue": nil}
 		case strings.Contains(body.Query, "pullRequests(states:OPEN"):
 			pages[name]++
-			last := 9
+			last := windowHeavyWidgetsPages
 			if name == "acme/other" {
-				last = 8
+				last = windowHeavyOtherPages
+			}
+			if !strings.Contains(body.Query, "first:100") || strings.Contains(body.Query, "latestOpinionatedReviews") ||
+				strings.Contains(body.Query, "approvalCheck:") || strings.Contains(body.Query, "statusCheckRollup") ||
+				strings.Contains(body.Query, "potentialMergeCommit") {
+				t.Errorf("ordinary census of %s did not use a shallow list page: %s", name, body.Query)
 			}
 			data["repository"] = map[string]any{"nameWithOwner": name,
 				"pullRequests": map[string]any{"pageInfo": map[string]any{"hasNextPage": pages[name] < last, "endCursor": fmt.Sprint(pages[name])}, "nodes": []any{}}}
 		default:
-			repository := map[string]any{"nameWithOwner": name}
-			for i, n := range windowAliasNumbers(body.Variables) {
-				pull := windowTestPull(n, "main")
-				pull["latestOpinionatedReviews"] = map[string]any{"nodes": []any{}, "pageInfo": map[string]any{"hasNextPage": false}}
-				repository[fmt.Sprintf("p%d", i)] = windowWritersPull(body.Query, pull, nil)
-			}
-			data["repository"] = repository
+			t.Errorf("unexpected GraphQL read in the ordinary census of %s: %s", name, body.Query)
 		}
 		mustEncode(t, w, map[string]any{"data": data})
 	})
 	fake.handle("GET /repos/{owner}/{repo}/rules/branches/main", func(w http.ResponseWriter, _ *http.Request) { mustEncode(t, w, []any{}) })
-	r := NewWindowReconcile(pool, fake.newHoldingClient(), &windowTestCI{present: true}, []string{"acme/widgets", "acme/other"}, nil)
+	r := NewWindowReconcile(pool, fake.newHoldingClient(), &windowTestCI{present: true}, []string{"acme/widgets", "acme/other"}, nil).
+		WithGitHubReadiness([]string{"acme/widgets"})
 	r.share, r.clock = share, pace.clock
 	waits, took, err := pace.run(t, func() error { return r.Pass(ctx) })
 	return windowHeavyRead{waits: waits, took: took, err: err}
@@ -179,9 +215,14 @@ func (p *windowPace) query() {
 	}
 }
 
-// run runs call, a Pass or a Refresh of the paced reconcile, on a goroutine of its own, and after
-// each query waits until the pace has armed its wait on the fake beside the call's own deadline
-// (windowPassTimeout from the moment the call began) and moves the fake forward to that wait's end
+func (p *windowPace) run(t *testing.T, call func() error) ([]time.Duration, time.Duration, error) {
+	t.Helper()
+	return p.runWithTimeout(t, windowPassTimeout, call)
+}
+
+// runWithTimeout runs the paced call on a goroutine of its own. After each query it waits
+// until the pace has armed its wait on the fake beside the call's own deadline,
+// then moves the fake forward to that wait's end
 // with Advance, which leaves the fake past that end when the reconcile the wait woke has begun its
 // next query and moved the fake on; a Set would move it back, and undo that query's time. It
 // returns once call has, with the span of each wait it moved past, in order, the call's time on
@@ -189,10 +230,10 @@ func (p *windowPace) query() {
 // wait, and a query that begins before the wait of the one before it is armed, fail the row at
 // once, by name. A query whose wait is never armed while the call goes on, and a call that never
 // returns, fail the row at the shared wait's give-up, naming what they waited for.
-func (p *windowPace) run(t *testing.T, call func() error) ([]time.Duration, time.Duration, error) {
+func (p *windowPace) runWithTimeout(t *testing.T, timeout time.Duration, call func() error) ([]time.Duration, time.Duration, error) {
 	t.Helper()
 	start := p.clock.Now()
-	deadline := start.Add(windowPassTimeout)
+	deadline := start.Add(timeout)
 	p.returned.Store(false)
 	go func() {
 		err := call()

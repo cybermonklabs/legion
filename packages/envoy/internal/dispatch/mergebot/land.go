@@ -18,12 +18,14 @@ func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated,
 		return fmt.Errorf("member #%d is absent from the latest window read", member.Number)
 	}
 	pr := seen.snapshot.PullRequests[idx]
-	if pr.Head != member.Head || pr.ChecksHead != member.Head {
-		return fmt.Errorf("member #%d head or checks changed", member.Number)
+	if pr.Head != member.Head {
+		return fmt.Errorf("member #%d head changed", member.Number)
 	}
 	admission, found := memberAdmission(seen.evaluation, member.Number, member.Head)
 	if !found {
-		return fmt.Errorf("member #%d has no current window admission", member.Number)
+		// Diagnose a known refusal even when the window left the member off
+		// the group list. Only a real admission can permit landing.
+		admission.Kind = mergewindow.Free
 	}
 	// An order lifts only the window's hold, so a member the window does not hold reads none. An
 	// unread order is no fact against the member: the landing waits for the next step.
@@ -33,14 +35,21 @@ func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated,
 			return fmt.Errorf("member #%d person order is unreadable: %w: %w", member.Number, errLandingWaits, err)
 		}
 	}
-	if !Ready(pr, admission, IssueResults{Read: true}, seen.snapshot.RequiredChecks, seen.snapshot.Rules.CheckApps, seen.snapshot.DefaultBranch, seen.snapshot.ApprovalCheck).Ready {
-		return fmt.Errorf("member #%d is not ready", member.Number)
+	base := mergewindow.BaseHeads(seen.snapshot)[pr.BaseRef]
+	if r := readyBeforeIssue(pr, admission, seen.snapshot.DefaultBranch, base); !r.Ready {
+		if r.Reason == LeftOutFactNotRead {
+			return fmt.Errorf("member #%d: %s: %w", member.Number, readinessFact(r), errLandingWaits)
+		}
+		return fmt.Errorf("member #%d is not ready: %s", member.Number, readinessFact(r))
 	}
-	results, err := b.readIssue(ctx, s.Repo, pr, member.Head, mergewindow.BaseHeads(seen.snapshot)[pr.BaseRef])
+	if !found {
+		return fmt.Errorf("member #%d has no current window admission", member.Number)
+	}
+	results, err := b.readIssue(ctx, s.Repo, pr, member.Head, base)
 	if err != nil {
 		return fmt.Errorf("member #%d issue facts are unreadable: %w", member.Number, err)
 	}
-	if r := Ready(pr, admission, results, seen.snapshot.RequiredChecks, seen.snapshot.Rules.CheckApps, seen.snapshot.DefaultBranch, seen.snapshot.ApprovalCheck); !r.Ready {
+	if r := readyWithIssue(pr.Rank.HasIssue, results); !r.Ready {
 		return fmt.Errorf("member #%d is not ready: %s", member.Number, r.Reason)
 	}
 	return nil

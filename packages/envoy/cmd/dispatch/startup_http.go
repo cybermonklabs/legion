@@ -223,14 +223,13 @@ func (state *startupState) serve() {
 	// joinRegistry starts this process's heartbeat, prune loop and startup announcer;
 	// registry.go classifies each start.
 	registration, err := joinRegistry(ctx, database, processes.Instance{
-		Commit:             buildCommit,
-		DashboardBuild:     dashboardBuild.Build,
-		SigningKeys:        signingKey.Fingerprints(),
-		SchemaVersion:      pmdoc.SchemaVersion(),
-		SchemaCreatable:    pmdoc.SchemaCreatable(),
-		EmbedderIdentity:   embedderIdentity,
-		FileStore:          fileStore != nil,
-		MergeableReadSince: state.mergeableReadSince,
+		Commit:           buildCommit,
+		DashboardBuild:   dashboardBuild.Build,
+		SigningKeys:      signingKey.Fingerprints(),
+		SchemaVersion:    pmdoc.SchemaVersion(),
+		SchemaCreatable:  pmdoc.SchemaCreatable(),
+		EmbedderIdentity: embedderIdentity,
+		FileStore:        fileStore != nil,
 	}, registryPruneLeases, announcer)
 	if err != nil {
 		// A deploy that stops this process while the registration waits for a refusing peer's
