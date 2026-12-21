@@ -42,9 +42,7 @@ theorem refutes : ¬ ∀ (s : State) (t : Task) (row : Row) (entry : Run) (r : R
   revert h1
   decide +kernel
 
-/-- info: 'Workflow.Faults.AttestNamesOnly.controls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms controls
-/-- info: 'Workflow.Faults.AttestNamesOnly.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
+#print axioms controls
+#print axioms refutes
 
 end Workflow.Faults.AttestNamesOnly

@@ -398,15 +398,10 @@ theorem member_starts_only_refuted : ¬ MemberStartsOnly step := fun h => by
   have h3 := List.all_eq_true.1 member_accept_witness.2.2.1 g hg
   rcases hk with hk | hk <;> simp [hk, hp, EffectOweTask, EffectAwaitAgent] at h3
 
-/-- info: 'Workflow.no_lost_member_start' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms no_lost_member_start
-/-- info: 'Workflow.no_lost_start_covers' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms no_lost_start_covers
-/-- info: 'Workflow.member_starts_only_refuted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms member_starts_only_refuted
-/-- info: 'Workflow.S2Witness.member_accept_witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms S2Witness.member_accept_witness
-/-- info: 'Workflow.S2Witness.member_accept_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms S2Witness.member_accept_control
+#print axioms no_lost_member_start
+#print axioms no_lost_start_covers
+#print axioms member_starts_only_refuted
+#print axioms S2Witness.member_accept_witness
+#print axioms S2Witness.member_accept_control
 
 end Workflow

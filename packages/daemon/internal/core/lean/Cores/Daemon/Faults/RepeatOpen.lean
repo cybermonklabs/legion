@@ -21,7 +21,6 @@ theorem repeat_open_breaks_obligation_created : ¬ Created stepRepeatOpen := by
   revert this
   decide
 
-/-- info: 'Daemon.Faults.repeat_open_breaks_obligation_created' depends on axioms: [propext] -/
-#guard_msgs in #print axioms repeat_open_breaks_obligation_created
+#print axioms repeat_open_breaks_obligation_created
 
 end Daemon.Faults

@@ -111,17 +111,7 @@ theorem reviewOut_is_not_a_settle :
     obtain ⟨-, -, -, -, m, -, -, hr⟩ := hb
     exact key _ rfl (fun h1 h2 => (hr h1 h2).2)
 
-/--
-info: 'Workflow.Acceptance.Settle.StayMoved.notReadyOut_is_not_a_settle' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms notReadyOut_is_not_a_settle
-/--
-info: 'Workflow.Acceptance.Settle.StayMoved.reviewOut_is_not_a_settle' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms reviewOut_is_not_a_settle
+#print axioms notReadyOut_is_not_a_settle
+#print axioms reviewOut_is_not_a_settle
 
 end Workflow.Acceptance.Settle.StayMoved

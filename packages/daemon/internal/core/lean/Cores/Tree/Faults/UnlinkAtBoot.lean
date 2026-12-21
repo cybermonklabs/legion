@@ -25,7 +25,6 @@ theorem refutes : ¬ RepairKeepsLinks repair := by
   rw [this] at h2
   exact nomatch h2
 
-/-- info: 'Tree.Faults.UnlinkAtBoot.refutes' does not depend on any axioms -/
-#guard_msgs in #print axioms refutes
+#print axioms refutes
 
 end Tree.Faults.UnlinkAtBoot

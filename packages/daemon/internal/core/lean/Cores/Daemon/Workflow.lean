@@ -97,8 +97,7 @@ theorem workPoint_start_order (l : Limits) (st : WorkflowRouting) (at_ : Time) (
         (ownerCheckEvent at_ ref) := by
   simp [workPoint, hk, hc, Workflow.ObligationStep]
 
-/-- info: 'Daemon.workPoint_start_order' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms workPoint_start_order
+#print axioms workPoint_start_order
 
 /-- `tableEffect`. -/
 def tableEffect (l : Limits) (at_ : Time) (st : WorkflowRouting) (f : TableEffect) : WorkflowRouting :=

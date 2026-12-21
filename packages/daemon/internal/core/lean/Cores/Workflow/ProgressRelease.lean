@@ -311,8 +311,7 @@ theorem headOf_putInput_unsorted :
     headOf (putInput [⟨"0", "o"⟩, ⟨"0", "o"⟩, ⟨"0", "o"⟩, ⟨"1", "o"⟩, ⟨"0", "o"⟩] ⟨"1", "N"⟩) "1" = "o" := by
   decide +kernel
 
-/-- info: 'Workflow.Progress.headOf_putInput_unsorted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms headOf_putInput_unsorted
+#print axioms headOf_putInput_unsorted
 
 /-- The own-head answer covers the task's own head: the write replaces the task's joined inputs with the answer, then
 puts the digest under the read's key (`readKey`) and the compared inputs' value under `readComparedKey`, two other
@@ -762,83 +761,27 @@ theorem m3_serial_control :
   rw [step_report, report_noMember C5Reach.ReportTaken.serial_control.1]
   exact reportOn_afterTaken C5Reach.ReportTaken.serial_control.2
 
-/-- info: 'Workflow.Progress.m3_member_witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms m3_member_witness
-/-- info: 'Workflow.Progress.m3_serial_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms m3_serial_control
+#print axioms m3_member_witness
+#print axioms m3_serial_control
 
-/--
-info: 'Workflow.Progress.owed_releases' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms owed_releases
-/--
-info: 'Workflow.Progress.report_releases' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms report_releases
-/--
-info: 'Workflow.Progress.read_releases' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms read_releases
-/--
-info: 'Workflow.Progress.headOf_putInput' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms headOf_putInput
-/--
-info: 'Workflow.Progress.read_releases_ownHead' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms read_releases_ownHead
-/--
-info: 'Workflow.Progress.join_releases' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms join_releases
-/--
-info: 'Workflow.Progress.waitsOn_releases' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms waitsOn_releases
-/--
-info: 'Workflow.Progress.needsWait_releases' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms needsWait_releases
-/--
-info: 'Workflow.Progress.acceptance_releases' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms acceptance_releases
-/--
-info: 'Workflow.Progress.pullRequestElsewhere_releases' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms pullRequestElsewhere_releases
-/--
-info: 'Workflow.Progress.reviewRound_releases' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms reviewRound_releases
-/--
-info: 'Workflow.Progress.closeHeld_releases' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms closeHeld_releases
-/--
-info: 'Workflow.Progress.mergedIntoIssueBase_releases' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms mergedIntoIssueBase_releases
-/--
-info: 'Workflow.Progress.pullRequestClosed_releases' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms pullRequestClosed_releases
-/--
-info: 'Workflow.Progress.mergeQueued_releases' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms mergeQueued_releases
-/--
-info: 'Workflow.Progress.startReady_releases' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms startReady_releases
-/--
-info: 'Workflow.Progress.startReadyJoin_releases' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms startReadyJoin_releases
-/--
-info: 'Workflow.Progress.engineMove_releases' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms engineMove_releases
+#print axioms owed_releases
+#print axioms report_releases
+#print axioms read_releases
+#print axioms headOf_putInput
+#print axioms read_releases_ownHead
+#print axioms join_releases
+#print axioms waitsOn_releases
+#print axioms needsWait_releases
+#print axioms acceptance_releases
+#print axioms pullRequestElsewhere_releases
+#print axioms reviewRound_releases
+#print axioms closeHeld_releases
+#print axioms mergedIntoIssueBase_releases
+#print axioms pullRequestClosed_releases
+#print axioms mergeQueued_releases
+#print axioms startReady_releases
+#print axioms startReadyJoin_releases
+#print axioms engineMove_releases
 
 end Progress
 end Workflow

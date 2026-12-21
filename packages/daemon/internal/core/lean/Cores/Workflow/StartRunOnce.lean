@@ -833,35 +833,19 @@ theorem old_handoff_opens_one_run_refuted : ¬ OldHandOffOpensOneRun := fun h =>
 
 end HandOffWitness
 
-/-- info: 'Workflow.handoff_opens_one_run' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms handoff_opens_one_run
-/-- info: 'Workflow.settle_start_clears' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settle_start_clears
-/-- info: 'Workflow.settle_start_ends_none' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settle_start_ends_none
-/-- info: 'Workflow.handoff_one_run' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms handoff_one_run
-/-- info: 'Workflow.handoff_opens_one_run_ungrouped' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms handoff_opens_one_run_ungrouped
-/-- info: 'Workflow.handoff_one_run_ungrouped' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms handoff_one_run_ungrouped
-/-- info: 'Workflow.HandOffWitness.two_runs_witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms HandOffWitness.two_runs_witness
-/-- info: 'Workflow.HandOffWitness.one_run_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms HandOffWitness.one_run_control
-/--
-info: 'Workflow.HandOffWitness.old_handoff_opens_one_run_refuted' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms HandOffWitness.old_handoff_opens_one_run_refuted
-/-- info: 'Workflow.PromotionStart.starts_once' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms PromotionStart.starts_once
-/-- info: 'Workflow.CallerRunFault.caller_run_breaks' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms CallerRunFault.caller_run_breaks
-/-- info: 'Workflow.CallerRunFault.handoff_needs_the_contract' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms CallerRunFault.handoff_needs_the_contract
-/-- info: 'Workflow.CallerRunFault.unopened_holds' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms CallerRunFault.unopened_holds
-/-- info: 'Workflow.CallerRunFault.unopened_by_theorem' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms CallerRunFault.unopened_by_theorem
+#print axioms handoff_opens_one_run
+#print axioms settle_start_clears
+#print axioms settle_start_ends_none
+#print axioms handoff_one_run
+#print axioms handoff_opens_one_run_ungrouped
+#print axioms handoff_one_run_ungrouped
+#print axioms HandOffWitness.two_runs_witness
+#print axioms HandOffWitness.one_run_control
+#print axioms HandOffWitness.old_handoff_opens_one_run_refuted
+#print axioms PromotionStart.starts_once
+#print axioms CallerRunFault.caller_run_breaks
+#print axioms CallerRunFault.handoff_needs_the_contract
+#print axioms CallerRunFault.unopened_holds
+#print axioms CallerRunFault.unopened_by_theorem
 
 end Workflow

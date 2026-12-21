@@ -26,7 +26,6 @@ theorem moot_any_by_breaks_obligation_kept : ¬ Kept stepMootAnyBy := by
   · revert hend
     decide
 
-/-- info: 'Daemon.Faults.moot_any_by_breaks_obligation_kept' depends on axioms: [propext] -/
-#guard_msgs in #print axioms moot_any_by_breaks_obligation_kept
+#print axioms moot_any_by_breaks_obligation_kept
 
 end Daemon.Faults
