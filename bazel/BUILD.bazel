@@ -1,11 +1,13 @@
 load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test")
 
-# The native Bazel-query reader, for the graph checks and inventories, and the cache fill.
+# The native Bazel-query reader, for the graph checks and inventories, the check a test that reads
+# the build graph makes first, and the cache fill.
 exports_files(
     [
         "bazel_patterns.py",
         "cache-fill.sh",
+        "staged_graph.py",
         "tree_aggregates.py",
     ],
     visibility = ["//visibility:public"],
@@ -108,6 +110,26 @@ harness_test(
     data = [
         "change-base.sh",
         "//.github/scripts:test-lib.sh",
+    ],
+)
+
+# Job test-arm64: staged_graph.py, the check a test that reads the build graph makes first, in
+# scratch repositories with the graphs and variables ci-graph.sh makes there over a stand-in Bazel:
+# the checkout's graph with its digests is read; an unset graph or digest, a digest other than
+# ci-graph.sh --env gives, a graph of another tree, one with no tree record and a missing graph are
+# each refused by name.
+harness_test(
+    name = "staged_graph_test",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "bazel",
+        "staged_graph_test",
+    ],
+    data = [
+        "bazel_patterns.py",
+        "staged_graph.py",
+        "staged_graph_test.py",
+        "//.github/scripts:ci-graph.sh",
     ],
 )
 
