@@ -6,6 +6,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/testrank"
 )
 
 // A child whose first phase started gets its own architect for the rest of its run, even when its
@@ -44,10 +45,13 @@ func TestAChildsArchitectFirstStartHeldByAParkIsQueuedWhenTheTreeReopens(t *test
 		t.Fatal("the parked tree's child got an architect claim; want its first start held with no claim created while the tree does not run")
 	}
 
-	// The person sets the root back to todo: the tree is reopened with its children, and each
-	// mid-phase member's roles that ran come back (startMidPhaseMembers).
+	// The person sets the root back to todo: the tree is re-admitted with its children, and the
+	// promotion that opens it again brings back each mid-phase member's roles that ran
+	// (startMidPhaseMembers), once the admission pass that owes it has read the delivery rank.
 	rig.apply("root-todo", intake.DispatchIssue{Key: doorRoot, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated", Status: "todo", HandedOver: true,
 		Title: "root", Rank: "U"})
+	settleOwedPasses(t, rig.pool, rig.handlers...)
+	testrank.Drain(t, rig.pool, rig.handlers...)
 	if got := readIssue(t, rig.pool, doorChild); got.Phase != phase.Planning || got.Tree != doorRoot {
 		t.Fatalf("the child after the root's reopen = %s in the tree of %s, want planning in the tree of %s", got.Phase, got.Tree, doorRoot)
 	}

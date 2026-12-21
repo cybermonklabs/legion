@@ -28,9 +28,13 @@ const noRoundCountMigration = 20261217084908
 const generationBoundsMigration = 20261215102522
 
 // childrenHoldsMigration is the migration that drops the columns of an issue's wait on its open
-// children (20261219223719_children_holds), which the step runs read, so a rollback runs its way
+// children (20261221061117_children_holds), which the step runs read, so a rollback runs its way
 // back before theirs.
-const childrenHoldsMigration = 20261219223719
+const childrenHoldsMigration = 20261221061117
+
+// noLingerMigration is the migration that drops issues.linger_until (20261221061118_no_linger),
+// which the legacy reviewer runs read, so a rollback runs its way back before theirs.
+const noLingerMigration = 20261221061118
 
 // A converted started run resets on tree return until the way back removes its provenance.
 // Its retained plan then follows the native rule, including after the roll forward. A no-plan
@@ -66,12 +70,13 @@ func TestConvertedCounterResetRuleAcrossRollback(t *testing.T) {
 		must(t, records.PutReturnCounts(ctx, tx, converted, 1, "default", counts))
 	})
 
-	// A rollback runs the ways back newest first: the children holds', which adds back the columns
-	// of a wait on open children the step runs read, the round counts', the sign-off moment's, which
-	// drops its column of the step runs' step_sign_offs, the generation bounds', which puts back the
-	// step runs' check on step_starts, and the legacy reviewer runs', which deletes its version row
-	// alone, before the step runs'.
-	for _, version := range []int{childrenHoldsMigration, noRoundCountMigration, signOffTimeMigration, generationBoundsMigration, legacyReviewerRunsMigration} {
+	// A rollback runs the ways back newest first: the linger removal's, which adds back the
+	// linger deadline the legacy reviewer runs read, the children holds', which adds back the
+	// columns of a wait on open children the step runs read, the round counts', the sign-off
+	// moment's, which drops its column of the step runs' step_sign_offs, the generation bounds',
+	// which puts back the step runs' check on step_starts, and the legacy reviewer runs', which
+	// deletes its version row alone, before the step runs'.
+	for _, version := range []int{noLingerMigration, childrenHoldsMigration, noRoundCountMigration, signOffTimeMigration, generationBoundsMigration, legacyReviewerRunsMigration} {
 		block, err := migrations.WayBack(version)
 		must(t, err)
 		_, err = st.Pool().Exec(ctx, block)

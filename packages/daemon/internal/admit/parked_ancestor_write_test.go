@@ -2,7 +2,10 @@ package admit
 
 import "testing"
 
+// A person's move of a child under a parked parent lands: the parked ancestor stops the
+// background work of its tree, never a person's status write.
 func TestPersonCanMoveChildUnderParkedAncestor(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := cfTree(t, pool, 3)
 	seedMirrorChild(t, pool, cfFirst, "backlog", cfRoot)

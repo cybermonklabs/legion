@@ -214,7 +214,8 @@ func TestWhyStateAnswersEveryIssueThatIsNotWorkingNow(t *testing.T) {
 	}
 	// The three lists this pass reads its states off, proved before the sentences are: a fixture
 	// that no longer places an issue where this test reads it would otherwise prove nothing.
-	if want := []string{"LEGION-100", "LEGION-300", "LEGION-500", "LEGION-501", "LEGION-600"}; !reflect.DeepEqual(got.Admission.Active, want) {
+	// `active` lists the holders in slot order (blockers.AdmissionOf).
+	if want := []string{"LEGION-100", "LEGION-500", "LEGION-501", "LEGION-300", "LEGION-600"}; !reflect.DeepEqual(got.Admission.Active, want) {
 		t.Fatalf("admission.active = %#v, want %#v", got.Admission.Active, want)
 	}
 	if want := []string{"LEGION-200", "LEGION-201"}; !reflect.DeepEqual(got.Admission.Waiting, want) {

@@ -6,7 +6,7 @@ package daemon
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"net/http"
 	"reflect"
 	"slices"
@@ -22,13 +22,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The architect of a tree gives the plan `implementer reviewer` for a child the daemon has not
 // recorded, which stores it at generation 0. The root walks its own plan to its merge, where it
 // waits in verifying, since the child in backlog holds its close (Dispatch lists it open). A person
-// closes the root, the linger closes its tree, and a person sets the root todo again. The root's
+// closes the root, whose leave stops its tree, and a person sets the root todo again. The root's
 // work merged, so that request starts the root's next change at generation 2 (D17 of the
 // done-by-checks plan, admission's continuation mode): no clear runs, and the gate stands. The
 // child's rows at generation 0 stand as given, and the root's plan stays at generation 1 as it ran.
@@ -71,7 +72,7 @@ func TestAPlanGivenBeforeAChildIsReleasedWaitsThroughItsRootsReadmission(t *test
 			r.walkSteps([]string{"implementer", "reviewer"})
 			r.waitPhaseOf(root, phase.Verifying)
 			r.doneByPerson()
-			r.waitLingerEnded(1)
+			r.waitTreeStopped(root)
 			ran := r.storedPlan(root, 1)
 			if ran == nil || len(ran.Tasks) != 1 || ran.Tasks[0].State != record.TaskDone {
 				t.Fatalf("the plan of %s at generation 1 after its merge = %+v, want its task a done", root, ran)
@@ -101,8 +102,8 @@ func TestAPlanGivenBeforeAChildIsReleasedWaitsThroughItsRootsReadmission(t *test
 				t.Fatalf("%s is recorded before its release, want it unrecorded", child)
 			}
 
-			// The linger's close of the tree suspended the architect, and the change's promotion resumes
-			// it in its own session, whose pane comes up in that launch (reattach).
+			// The root's leave stopped the architect, and the change's promotion launches it again in
+			// its own session, whose pane comes up in that launch (reattach).
 			testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the resume of "+string(architect), func() bool {
 				return len(r.launchesOfRole(claim.RoleArchitect)) > launched
 			})
@@ -210,19 +211,24 @@ func stepRoles(steps []record.PlanStep) string {
 	return strings.Join(roles, " ")
 }
 
-// waitLingerEnded waits for the record to hold the end of the linger of the walk's issue at
-// generation as applied (intake.LingerExpired): the outbox applies it once the linger's time has
-// passed, and it closes the tree.
-func (r *stepRecordsRig) waitLingerEnded(generation uint64) {
+// waitTreeStopped waits for root's leave to have stopped its tree: the leave suspends every claim
+// of the tree, and its close then retires each once nothing holds the tree open (R41), so root's
+// architect stands suspended or retired, or its tree's cleanup has already forgotten the retired
+// claim. A close that waits, on the retros it opened or on a check, holds the tree's cleanup and
+// none of that stop.
+func (r *stepRecordsRig) waitTreeStopped(root string) {
 	r.t.Helper()
-	event := fmt.Sprintf("linger:%s:%d", r.key, generation)
-	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, "the end of the linger of "+r.key, func() bool {
-		var applied int
-		if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from processed_events where source = 'outbox' and event_id = $1`,
-			event).Scan(&applied); err != nil {
-			r.t.Fatalf("count the end of the linger of %s: %v", r.key, err)
+	architect := mustClaimToken(r.t, root, claim.RoleArchitect)
+	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, "the stop of the tree of "+root, func() bool {
+		var state string
+		err := r.st.Pool().QueryRow(context.Background(), `select state from claims where token = $1`, string(architect)).Scan(&state)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return true
 		}
-		return applied == 1
+		if err != nil {
+			r.t.Fatalf("read the claim %s: %v", architect, err)
+		}
+		return state == string(supervise.StateSuspended) || state == string(supervise.StateRetired)
 	})
 }
 

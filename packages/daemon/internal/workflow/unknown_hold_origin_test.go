@@ -31,14 +31,14 @@ func legacyRoot(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, he
 // An issue the release before the step runs held with no reason was held for its worker's failed
 // claim, with no phase for its hold (held_from null) or held from admitted. The step-run upgrade
 // gives it a plan of one task held at no act, the first with the origin of its hold unknown, and
-// 20261219212515_failed_claim_holds then releases that hold as it releases every failed claim's
+// 20261221061116_failed_claim_holds then releases that hold as it releases every failed claim's
 // hold: the task waits at no act for its first act, with no hold reason and no unknown origin, and
 // the issue stands at admitted with no hold, where the design gate, the waiting line and admission
 // start its first step. The state route serves it admitted with no heldFrom. Only a failed claim
 // held with no phase, so no hold of unknown origin is left after the deploy.
 //
 // The fault it catches is a deploy that leaves such a hold standing (its control: the deploy
-// without 20261219212515, under which both issues stand held, each task held at no act).
+// without 20261221061116, under which both issues stand held, each task held at no act).
 func TestALegacyFailedClaimHoldIsReleasedAtTheDeploy(t *testing.T) {
 	t.Parallel()
 	st, pool, pending := storeBeforeTheStepRuns(t)
