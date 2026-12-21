@@ -39,18 +39,18 @@ func TestMergeBotReadsGroupProofAtSend(t *testing.T) {
 				header := citarget.Header{Repository: stagingRepo, Commit: st.SHA, EventName: "push", Ref: "refs/heads/" + push.Ref,
 					RunID: push.Run, RunAttempt: 1, CheckRunID: 9001, Job: "selection-report",
 					Members: []citarget.GroupMember{{Number: member.Number, Head: member.Head}}}
-				appendSelection := func(db cireports.Beginner, header citarget.Header, target string) {
+				appendSelection := func(header citarget.Header, target string) {
 					t.Helper()
-					if _, err := cireports.AppendSelection(ctx, db, project, header, st.BaseSHA,
+					if _, err := cireports.AppendSelection(ctx, r.p, project, header, st.BaseSHA,
 						[]citarget.SelectedTarget{{Label: target, Selected: true, Tags: []string{}}}); err != nil {
 						t.Fatal(err)
 					}
 				}
-				appendTarget := func(db cireports.Beginner, checkRun int64, status string) {
+				appendTarget := func(checkRun int64, status string) {
 					t.Helper()
 					h := header
 					h.Job, h.Unit, h.Invocation, h.CheckRunID = "tests", "tests-1", "test", checkRun
-					if _, err := cireports.AppendTarget(ctx, db, project, citarget.Report{
+					if _, err := cireports.AppendTarget(ctx, r.p, project, citarget.Report{
 						Header: h,
 						Records: []citarget.Record{{ID: citarget.ResultID{Label: first, Configuration: citarget.ConfigurationID{ID: "cfg"}, Run: 1, Shard: 1, Attempt: 1},
 							Status: status, Execution: "executed"}},
@@ -59,8 +59,8 @@ func TestMergeBotReadsGroupProofAtSend(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				appendSelection(r.p, header, first)
-				appendTarget(r.p, 9002, "PASSED")
+				appendSelection(header, first)
+				appendTarget(9002, "PASSED")
 				assertProof := func(wantComplete bool, wantFailures ...string) {
 					t.Helper()
 					failures, current, err := r.s.GroupTargetFailures(ctx, stagingRepo, st.SHA, push.Run,
@@ -81,7 +81,7 @@ func TestMergeBotReadsGroupProofAtSend(t *testing.T) {
 				selectLater := func() {
 					h := header
 					h.CheckRunID = 9003
-					appendSelection(r.p, h, later)
+					appendSelection(h, later)
 					assertProof(true, "late-target")
 				}
 				if fault == "unchanged" {
@@ -101,7 +101,7 @@ func TestMergeBotReadsGroupProofAtSend(t *testing.T) {
 				assertLandingWaitsAtPublisher(t, r, g, after, func() {
 					switch fault {
 					case "failing_report":
-						appendTarget(r.p, 9003, "FAILED")
+						appendTarget(9003, "FAILED")
 						assertProof(true, "proved")
 					case "selection_changed":
 						selectLater()
@@ -111,22 +111,15 @@ func TestMergeBotReadsGroupProofAtSend(t *testing.T) {
 							t.Log("new selection committed after the guard read the old reached set")
 						})
 					case "mixed_snapshot":
-						appendTarget(r.p, 9003, "FAILED")
+						appendTarget(9003, "FAILED")
 						assertProof(true, "proved")
 						between.Arm(func() {
-							// A first becomes green in the same commit that selects unproved B.
-							tx, err := r.p.Begin(ctx)
-							if err != nil {
-								t.Fatal(err)
-							}
-							defer tx.Rollback(ctx)
-							appendTarget(tx, 9004, "PASSED")
+							// The selection commits first. Neither intake commit makes the group ready.
 							h := header
-							h.CheckRunID = 9005
-							appendSelection(tx, h, later)
-							if err := tx.Commit(ctx); err != nil {
-								t.Fatal(err)
-							}
+							h.CheckRunID = 9004
+							appendSelection(h, later)
+							assertProof(true, "proved", "late-target")
+							appendTarget(9005, "PASSED")
 							assertProof(true, "late-target")
 							t.Log("committed green A and unproved B after reading the old reached set")
 						})
