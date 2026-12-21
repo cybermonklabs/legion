@@ -12,7 +12,6 @@ import {
   createProject,
   editArtifact,
   putIssueRoleHolders,
-  putStep,
   userHeaders,
 } from "./api";
 import { fakeBrokerToken, jwkThumbprint } from "./fake-broker-token";
@@ -112,6 +111,22 @@ test("Plan follows recorded task states, check-ins, and accepted work in one ope
   const daemon = await brokerCaller(`legion-daemon:${PROJECT}`, "legion-status");
   const owner = await brokerCaller(FIRST, "");
   const planId = crypto.randomUUID();
+  // The step and plan have separate outbox writes. The run keeps the plan the daemon
+  // named even when Dispatch receives the run first.
+  const at = new Date().toISOString();
+  await daemon("PUT", `/api/v1/issues/${issue.key}/steps/${crypto.randomUUID()}`, {
+    ended_at: at,
+    generation: 1,
+    kind: "step",
+    plan_document: { artifact_id: plan.id, version: 1 },
+    plan_id: planId,
+    result: "passed",
+    role: "implementer",
+    started_at: at,
+    step: 1,
+    task: "t1",
+    type: "implementation",
+  });
   await daemon("PUT", `/api/v1/issues/${issue.key}/plans/${planId}`, {
     artifact_id: plan.id,
     generation: 1,
@@ -120,18 +135,6 @@ test("Plan follows recorded task states, check-ins, and accepted work in one ope
     version: 1,
   });
   await putIssueRoleHolders(issue.key, [{ role: "architect", session: FIRST }]);
-  const at = new Date().toISOString();
-  await putStep(issue.key, crypto.randomUUID(), {
-    ended_at: at,
-    generation: 1,
-    kind: "step",
-    result: "passed",
-    role: "implementer",
-    started_at: at,
-    step: 1,
-    task: "t1",
-    type: "implementation",
-  });
   const updateTaskState = (seq: number, state: "passed" | "done") =>
     daemon("PUT", `/api/v2/issues/${issue.key}/task-state-set`, {
       plan_generation: 1,

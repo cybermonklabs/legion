@@ -1386,6 +1386,82 @@ test("the saved Steps address and t e focus the first unmatched run control in P
   }
 });
 
+test("the stage focuses an existing unmatched run when it becomes the landing target", async () => {
+  const view = render(
+    <ViewStage>
+      <div data-testid="plan-work">
+        <div data-plan-unmatched-runs="">
+          <button type="button">Runs of default (1)</button>
+        </div>
+      </div>
+    </ViewStage>
+  );
+  try {
+    const run = view.getByRole("button", { name: "Runs of default (1)" });
+    await settled();
+    expect(document.activeElement).toBe(document.body);
+
+    // A document answer can make the existing disclosure eligible without changing any children.
+    act(() => view.getByTestId("plan-work").setAttribute("data-plan-empty-work", ""));
+    await waitFor(() => expect(document.activeElement).toBe(run));
+  } finally {
+    view.unmount();
+  }
+});
+
+test("Plan scopes a task's empty run message to the current plan version", async () => {
+  setViewport(1440);
+  const client = slotClient();
+  client.setQueryData<PlanItems>(planItemsKey(KEY), {
+    closed: { done: 0, dropped: 0 },
+    goal: null,
+    items: [
+      {
+        block_id: "t1",
+        issue: KEY,
+        item_id: "plan/t1",
+        kind: "legion",
+        plan_document: { artifact_id: PLAN_ARTIFACT, version: 2 },
+        title: "Task t1",
+      },
+    ],
+    latest_check_in: null,
+    legion_managed: true,
+  });
+  const earlier = { artifact_id: PLAN_ARTIFACT, version: 1 };
+  const steps = spyOn(api, "listSteps").mockResolvedValue({
+    issue: KEY,
+    tasks: [
+      {
+        document: earlier,
+        needs: null,
+        steps: [stepRecord({ id: "run-t1", plan_document: earlier, plan_id: "plan", task: "t1" })],
+        task: "t1",
+      },
+    ],
+  });
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const view = renderSlot(client, issueRead(), `/issues/${KEY}/steps`);
+  try {
+    const user = userEvent.setup();
+    await user.click(await view.findByRole("button", { name: "Runs of t1 (0)" }));
+    const tree = within(view.getByRole("tree"));
+    expect(tree.getByText("No runs for this plan version.")).not.toBeNull();
+    expect(tree.queryByText("No step of task t1 has run yet.")).toBeNull();
+
+    const unmatched = within(
+      await view.findByRole("region", { name: "Runs without a matching plan task" })
+    );
+    expect(unmatched.getByText("Plan version 1")).not.toBeNull();
+    await user.click(unmatched.getByRole("button", { name: "Runs of t1 (1)" }));
+    expect(unmatched.getByRole("table", { name: "Steps of task t1" })).not.toBeNull();
+  } finally {
+    view.unmount();
+    names.mockRestore();
+    steps.mockRestore();
+  }
+});
+
 test("Plan draws the recorded task state in both layouts and retains a removed item", async () => {
   setViewport(1440);
   const client = slotClient();

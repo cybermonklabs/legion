@@ -27,8 +27,9 @@ import { AgentRecipientList } from "../agents/AgentRecipientList";
 import { AgentName } from "../refs/AgentName";
 import { registeredAgent, useAgentRows } from "../refs/agent-registry";
 import { Timestamp } from "../refs/Timestamp";
+import { shape } from "../writes/tab-storage";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
-import { isLive, useWrites } from "../writes/write-store";
+import { defineWriteKind, isLive, useWrites } from "../writes/write-store";
 import {
   ownerStateWords,
   PlanDropDecisionLink,
@@ -36,16 +37,40 @@ import {
   WaitValue,
 } from "./PlanItemDetails";
 
+interface GoalWrite {
+  readonly issue: string;
+  readonly stoppedGoalId: string | null;
+}
+
+const goalWrite = defineWriteKind<GoalWrite>({
+  kept: shape.record({ issue: shape.string, stoppedGoalId: shape.nullable(shape.string) }),
+  landed: (client, { detail: { issue, stoppedGoalId } }) => {
+    const queryKey = planItemsKey(issue);
+    const target = { exact: true, queryKey };
+    if (stoppedGoalId !== null) {
+      // Publish the stop even when no header is mounted. A read sent before it could restore
+      // the stopped goal, so cancel that read before updating the cached goal and asking again.
+      void client.cancelQueries(target);
+      const items = client.getQueryData<PlanItems>(queryKey);
+      if (items?.goal?.goal_id === stoppedGoalId) {
+        client.setQueryData(queryKey, { ...items, goal: null });
+      }
+    }
+    return client.invalidateQueries(target);
+  },
+  name: "plan-goal",
+});
+
 function GoalControls({
   data,
   issue,
   closed,
-  refreshing,
+  itemsReady,
 }: {
   data: PlanItems;
   issue: string;
   closed: boolean;
-  refreshing: boolean;
+  itemsReady: boolean;
 }): ReactNode {
   const person = useQuery(whoAmIQuery()).data;
   const client = useQueryClient();
@@ -69,9 +94,11 @@ function GoalControls({
       ? session
       : undefined;
   const subject = `goal:${issue}`;
-  const write = useKeyedWrite<unknown, GoalAct>({
+  const write = useKeyedWrite<unknown, GoalAct, unknown, GoalWrite>({
+    detail: (act) => ({ issue, stoppedGoalId: act.kind === "stop" ? act.goalId : null }),
     drawnFor: subject,
     inline: true,
+    kind: goalWrite,
     label: (act) => {
       switch (act.kind) {
         case "move":
@@ -82,10 +109,6 @@ function GoalControls({
           return "Stop goal";
       }
     },
-    onSuccess: async () => {
-      await client.invalidateQueries({ exact: true, queryKey: planItemsKey(issue) });
-      setSession(undefined);
-    },
     request: (act) => goalRequest(issue, act),
     subject: () => subject,
     target: () => subject,
@@ -93,8 +116,12 @@ function GoalControls({
   useEffect(
     () =>
       writes.onOutcome((outcome) => {
+        if (outcome.write.subject !== subject) return;
+        if (outcome.kind === "landed") {
+          setSession(undefined);
+          return;
+        }
         if (
-          outcome.write.subject !== subject ||
           outcome.kind !== "refused" ||
           !(outcome.refusal instanceof ApiError) ||
           outcome.refusal.status !== 409
@@ -107,11 +134,20 @@ function GoalControls({
       }),
     [client, issue, subject, writes]
   );
-  const pending = write.isPending || write.keptPending || (conflict !== null && refreshing);
+  const pending = write.isPending || write.keptPending || !itemsReady;
   const error = conflict ?? write.error;
   const goalId = goal?.goal_id;
   const send = (act: GoalAct) => {
-    if (writes.picked({ subject }).some(isLive)) return;
+    // A click can reach this render after a landing has already changed the cached goal.
+    const latest = client.getQueryState<PlanItems>(planItemsKey(issue));
+    if (
+      latest?.fetchStatus !== "idle" ||
+      latest.status !== "success" ||
+      latest.data?.goal !== data.goal ||
+      writes.picked({ subject }).some(isLive)
+    ) {
+      return;
+    }
     setConflict(null);
     write.mutate(act);
   };
@@ -344,7 +380,12 @@ export function PlanWorkHeader({
   return (
     <section aria-label="Plan goal and check-ins" className="mb-2.5 min-w-0 space-y-2" key={issue}>
       {failure}
-      <GoalControls closed={closed} data={data} issue={issue} refreshing={items.isFetching} />
+      <GoalControls
+        closed={closed}
+        data={data}
+        issue={issue}
+        itemsReady={items.isSuccess && items.fetchStatus === "idle"}
+      />
       <CheckInHistory data={data} issue={issue} />
     </section>
   );

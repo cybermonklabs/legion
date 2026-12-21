@@ -183,6 +183,70 @@ test("a pending guarded stop stays held after remount and a conflict refreshes t
   }
 });
 
+test("a landed stop cannot be sent again after remount while its items refresh is held or fails", async () => {
+  const current = goal("visible:goal", null);
+  const deletes: string[] = [];
+  const stopReply = Promise.withResolvers<void>();
+  const refreshReply = Promise.withResolvers<void>();
+  let stopped = false;
+  let failRefresh = true;
+  let refreshes = 0;
+  answerRequests(
+    http.get(ITEMS, async () => {
+      if (!stopped) return planState({ current, legion: true });
+      refreshes++;
+      await refreshReply.promise;
+      return failRefresh
+        ? Response.json({ error: "Plan refresh unavailable" }, { status: 503 })
+        : planState({ legion: true });
+    }),
+    http.delete(GOAL, async ({ request }) => {
+      deletes.push(new URL(request.url).search);
+      await stopReply.promise;
+      stopped = true;
+      return Response.json({ goal: { ...current, ended_at: AT } });
+    })
+  );
+  const { show, user } = renderHeader();
+  const tryStaleStop = async () => {
+    const stop = screen.queryByRole("button", { name: "Stop goal" });
+    if (stop === null) return;
+    await user.click(stop);
+    expect(stop).toHaveAttribute("aria-disabled", "true");
+  };
+  try {
+    await user.click(await screen.findByRole("button", { name: "Stop goal" }));
+    await waitFor(() => expect(deletes).toEqual(["?goal_id=visible%3Agoal"]));
+
+    show(false);
+    show(true);
+    stopReply.resolve();
+    await waitFor(() => expect(refreshes).toBeGreaterThan(0));
+
+    show(false);
+    show(true);
+    await tryStaleStop();
+
+    refreshReply.resolve();
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Plan refresh unavailable");
+    await tryStaleStop();
+
+    failRefresh = false;
+    await user.click(within(alert).getByRole("button", { name: "Retry" }));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Start goal" })).not.toHaveAttribute(
+        "aria-disabled"
+      )
+    );
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(deletes).toEqual(["?goal_id=visible%3Agoal"]);
+  } finally {
+    stopReply.resolve();
+    refreshReply.resolve();
+  }
+});
+
 test("an older items response without a goal ID never enables an unguarded stop", async () => {
   const deletes: string[] = [];
   answerRequests(

@@ -1,8 +1,13 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, renderHook, waitFor } from "@testing-library/react";
+import { createElement, type ReactNode } from "react";
 
-import type { PlanItem } from "../../api/plan-items";
+import { api } from "../../api/client";
+import { legionIssueQuery } from "../../api/legion-issue";
+import { type PlanItem, type PlanItems, planItemsKey } from "../../api/plan-items";
 import type { StepRecord } from "../../api/types";
-import { joinPlanWork } from "./plan-work";
+import { joinPlanWork, usePlanWork } from "./plan-work";
 
 function run(
   id: string,
@@ -106,4 +111,63 @@ test("a documentless default task does not acquire a run with no recorded plan",
   );
   expect(joined.extra[0]?.runs?.rows.map(({ id }) => id)).toEqual(["matched"]);
   expect(joined.unmatched[0]?.rows.map(({ id }) => id)).toEqual(["unplanned"]);
+});
+
+test("a new run refreshes recorded step badges without a new task-state snapshot", async () => {
+  const issue = "CORE-1";
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
+  const key = legionIssueQuery(issue).queryKey;
+  const live = {
+    configured: false,
+    issue,
+    plans_revision: 0,
+    project: "CORE",
+    read: null,
+    runs_revision: 0,
+    state: null,
+    task_state_revision: 0,
+  };
+  client.setQueryData(key, live);
+  const task: PlanItem = {
+    block_id: "",
+    issue,
+    item_id: "default-plan/default",
+    kind: "legion",
+    steps: [{ name: "reviewer", state: "not started", step: 2 }],
+    task_state: "running",
+    title: "default",
+  };
+  const items: PlanItems = {
+    closed: { done: 0, dropped: 0 },
+    goal: null,
+    items: [task],
+    latest_check_in: null,
+    legion_managed: true,
+  };
+  client.setQueryData(planItemsKey(issue), items);
+  const read = spyOn(api, "getPlanItems").mockResolvedValue({
+    ...items,
+    items: [{ ...task, steps: [{ name: "reviewer", state: "running", step: 2 }] }],
+  });
+  const runs = spyOn(api, "listSteps").mockResolvedValue({ issue, tasks: [] });
+  const view = renderHook(() => usePlanWork(issue), {
+    wrapper: ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client }, children),
+  });
+  try {
+    await waitFor(() => expect(runs).toHaveBeenCalledTimes(1));
+    expect(view.result.current.items.data?.items[0]?.steps?.[0]?.state).toBe("not started");
+    act(() => {
+      client.setQueryData(key, { ...live, runs_revision: 1 });
+    });
+    await waitFor(() =>
+      expect(view.result.current.items.data?.items[0]?.steps?.[0]?.state).toBe("running")
+    );
+    expect(view.result.current.items.data?.items[0]?.task_state).toBe("running");
+  } finally {
+    view.unmount();
+    client.clear();
+    read.mockRestore();
+    runs.mockRestore();
+  }
 });

@@ -1,5 +1,5 @@
 kind: Changed
-body: Dispatch's Steps address opens Plan, where each task shows its Legion runs.
+body: Dispatch's Steps address opens Plan, which shows item states, check-ins, goal controls, and the Legion runs that match each task's plan version.
 time: 2026-12-21T18:46:25Z
 custom:
     Issue: INFRA-9410

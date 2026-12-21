@@ -215,16 +215,19 @@ export function plannedStepsName(task: string): string {
   return `Planned steps of task ${task}`;
 }
 
-/** What a task none of whose steps has run says in place of its runs, here and in Details. */
+/** What the run history says when none of a task's steps has run. */
 export function noRunLine(task: string): string {
   return `No step of task ${task} has run yet.`;
 }
 
 export function TaskRuns({
+  emptyLine,
   planned,
   rows,
   task,
-}: Pick<StepTaskRows, "planned" | "rows" | "task">): ReactNode {
+}: Pick<StepTaskRows, "planned" | "rows" | "task"> & {
+  emptyLine?: string | undefined;
+}): ReactNode {
   return (
     <>
       {planned.length === 0 ? null : (
@@ -239,7 +242,7 @@ export function TaskRuns({
         </ol>
       )}
       {rows.length === 0 ? (
-        <p className={`text-xs ${textMutedOnCanvas}`}>{noRunLine(task)}</p>
+        <p className={`text-xs ${textMutedOnCanvas}`}>{emptyLine ?? noRunLine(task)}</p>
       ) : (
         <RunsTable rows={rows} task={task} />
       )}

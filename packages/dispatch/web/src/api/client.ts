@@ -2468,7 +2468,7 @@ export class DispatchApiClient {
     return this.read(
       "/api/v2/issues/{key}/plan-updates",
       { key },
-      { ...(before === undefined ? {} : { before }), limit: 20 }
+      { ...(before === undefined ? {} : { before: String(before) }), limit: 20 }
     );
   }
 

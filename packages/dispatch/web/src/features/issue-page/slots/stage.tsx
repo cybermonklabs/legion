@@ -529,7 +529,7 @@ export function ViewStage({
       ending.add(frame);
       return true;
     };
-    // A view draws its tree once its reads have answered, a frame or several after it mounts.
+    // A late read can draw the landing target or make an existing run disclosure eligible.
     const drawn = new MutationObserver(() => {
       if (take()) drawn.disconnect();
     });
@@ -538,7 +538,14 @@ export function ViewStage({
       following = original;
       acts = watchFocus(isPageMainFocus, original);
       acts.signal.addEventListener("abort", () => drawn.disconnect(), { once: true });
-      if (!take()) drawn.observe(stage, { childList: true, subtree: true });
+      if (!take()) {
+        drawn.observe(stage, {
+          attributeFilter: ["data-plan-empty-work"],
+          attributes: true,
+          childList: true,
+          subtree: true,
+        });
+      }
     };
     watch(followingActs?.current?.signal);
     // An empty tree can take a chord from outside the view, or from where the stage just placed

@@ -119,11 +119,13 @@ export function usePlanWork(issue: string, active = true) {
     const targets = [];
     const previous = last?.issue === issue ? last : undefined;
     const planChanged = planRevision !== undefined && planRevision !== (previous?.plans ?? 0);
-    if (planChanged || (last?.issue === issue && last.runs !== runsRevision)) {
+    const runsChanged = runsRevision !== undefined && runsRevision !== (previous?.runs ?? 0);
+    const tasksChanged = taskRevision !== undefined && taskRevision !== (previous?.tasks ?? 0);
+    if (planChanged || runsChanged) {
       targets.push({ exact: true, queryKey: issueStepsQuery(issue).queryKey });
     }
-    // The first snapshot can arrive after the HTTP read took its own snapshot.
-    if (planChanged || (taskRevision !== undefined && taskRevision !== (previous?.tasks ?? 0))) {
+    // A new step run can change a planned badge without changing the state of the whole task.
+    if (planChanged || runsChanged || tasksChanged) {
       targets.push({ exact: true, queryKey: planItemsKey(issue) });
     }
     refreshQueries(queryClient, targets);
