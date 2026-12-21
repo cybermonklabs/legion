@@ -1,5 +1,5 @@
 {
- "base_commit": "b0f189f087cc6a8e06f080e4431783a66110d63a",
+ "base_commit": "afce0e52a5aacdaa20358f625eec9cbcea79f2e8",
  "sites": [
   {
    "table": "agent_read_tokens",
@@ -17968,7 +17968,7 @@
   },
   {
    "table": "merge_window_code_owners",
-   "pos": "internal/dispatch/delivery/window_code_owners.go:427",
+   "pos": "internal/dispatch/delivery/window_code_owners.go:429",
    "rule": "keyed",
    "keys": [
     "repo"
@@ -17984,7 +17984,7 @@
   },
   {
    "table": "merge_window_merge_groups",
-   "pos": "internal/dispatch/delivery/window_facts.go:774",
+   "pos": "internal/dispatch/delivery/window_facts.go:776",
    "rule": "keyed",
    "keys": [
     "repo"
@@ -18001,7 +18001,7 @@
   },
   {
    "table": "merge_window_queues",
-   "pos": "internal/dispatch/delivery/window_facts.go:785",
+   "pos": "internal/dispatch/delivery/window_facts.go:787",
    "rule": "keyed",
    "keys": [
     "repo"
@@ -18009,7 +18009,7 @@
   },
   {
    "table": "merge_window_repositories",
-   "pos": "internal/dispatch/delivery/window_facts.go:1102",
+   "pos": "internal/dispatch/delivery/window_facts.go:1111",
    "rule": "keyed",
    "keys": [
     "repo"
@@ -18017,7 +18017,7 @@
   },
   {
    "table": "merge_window_repositories",
-   "pos": "internal/dispatch/delivery/window_facts.go:723",
+   "pos": "internal/dispatch/delivery/window_facts.go:725",
    "rule": "keyed",
    "keys": [
     "repo"
@@ -21571,7 +21571,7 @@
   },
   {
    "table": "pull_request_heads",
-   "pos": "internal/dispatch/delivery/window_code_owners.go:438",
+   "pos": "internal/dispatch/delivery/window_code_owners.go:440",
    "rule": "keyed",
    "keys": [
     "base_ref",
@@ -21587,7 +21587,7 @@
   },
   {
    "table": "pull_request_heads",
-   "pos": "internal/dispatch/delivery/window_facts.go:1058",
+   "pos": "internal/dispatch/delivery/window_facts.go:1060",
    "rule": "keyed",
    "keys": [
     "number",
@@ -21601,7 +21601,7 @@
   },
   {
    "table": "pull_request_heads",
-   "pos": "internal/dispatch/delivery/window_facts.go:1102",
+   "pos": "internal/dispatch/delivery/window_facts.go:1111",
    "rule": "keyed",
    "keys": [
     "repo"
@@ -21655,7 +21655,7 @@
   },
   {
    "table": "pull_request_link_reads",
-   "pos": "internal/dispatch/delivery/window_facts.go:1102",
+   "pos": "internal/dispatch/delivery/window_facts.go:1111",
    "rule": "keyed",
    "keys": [
     "number"
@@ -21663,7 +21663,7 @@
   },
   {
    "table": "pull_request_reviews",
-   "pos": "internal/dispatch/delivery/window_facts.go:1058",
+   "pos": "internal/dispatch/delivery/window_facts.go:1060",
    "rule": "keyed",
    "keys": [
     "number",
@@ -21672,7 +21672,7 @@
   },
   {
    "table": "pull_request_window_checks",
-   "pos": "internal/dispatch/delivery/window_facts.go:1102",
+   "pos": "internal/dispatch/delivery/window_facts.go:1111",
    "rule": "keyed",
    "keys": [
     "head_sha",
@@ -21682,7 +21682,7 @@
   },
   {
    "table": "pull_request_window_facts",
-   "pos": "internal/dispatch/delivery/window_facts.go:1102",
+   "pos": "internal/dispatch/delivery/window_facts.go:1111",
    "rule": "keyed",
    "keys": [
     "number",
@@ -21691,7 +21691,7 @@
   },
   {
    "table": "pull_request_window_files",
-   "pos": "internal/dispatch/delivery/window_code_owners.go:438",
+   "pos": "internal/dispatch/delivery/window_code_owners.go:440",
    "rule": "keyed",
    "keys": [
     "base_ref",
