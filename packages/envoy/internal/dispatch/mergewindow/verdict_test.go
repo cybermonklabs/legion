@@ -231,6 +231,35 @@ func (r *verdictRig) endStaging(t *testing.T, id uuid.UUID, verdict mergebot.Sta
 	}
 }
 
+func TestMergeWindowReadsTheDesignGateForANonSelectedLegionPullRequest(t *testing.T) {
+	t.Parallel()
+	r := newVerdictRig(t)
+	r.issue("ACME-1", "ACME", 1, "A")
+	head := r.h.Commit(r.base, "change on a Legion branch", map[string]string{"s.txt": "branch change\n"})
+	const branch = "legion/ACME-1"
+	r.h.Open(1, "ACME-1", head, branch, "release")
+	r.h.Open(2, "ACME-1", head, branch, "main")
+	for _, number := range []int{1, 2} {
+		r.h.Settle(number, head)
+		r.h.Approve(number, head)
+		r.h.GitHub.Edit(number, func(p *mergewindowtest.Pull) { p.Mergeable = mergewindow.MergeableYes })
+	}
+	r.pass(true)
+	_, snapshot := r.last(t)
+	index := slices.IndexFunc(snapshot.PullRequests, func(pr mergewindow.PullRequest) bool { return pr.Number == 2 })
+	if index < 0 || snapshot.PullRequests[index].HeadRef != "" {
+		t.Fatalf("want #2 present but not selected for its head branch; snapshot = %+v", snapshot.PullRequests)
+	}
+	pr := snapshot.PullRequests[index]
+	if take, unread := r.h.Evaluator.Bot.WouldTake(t.Context(), snapshot, pr); !take || unread != "" {
+		t.Fatalf("with its gate open, would take #2 = %t, unread = %q; want true and fully read", take, unread)
+	}
+	r.h.Exec(`update design_gate_publications set open = false where issue = 'ACME-1'`)
+	if take, unread := r.h.Evaluator.Bot.WouldTake(t.Context(), snapshot, pr); take || unread != "" {
+		t.Fatalf("with its gate closed, would take #2 = %t, unread = %q; want false and fully read", take, unread)
+	}
+}
+
 // TestMergeWindowVerdictForEveryPullRequest holds one case for each fault of c-verdict's control:
 // for a repository whose bot mode is not off, each open pull request that is not a draft gets a
 // verdict, approved or not; a held verdict names each holder; a pull request holds others only
