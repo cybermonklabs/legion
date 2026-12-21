@@ -90,7 +90,11 @@ async function runAction(
     eventFile,
     JSON.stringify({
       repository: { default_branch: "main" },
-      pull_request: { base: { ref: "main" } },
+      pull_request: {
+        base: { ref: "main" },
+        draft: false,
+        head: { sha: run.headSha, repo: { full_name: reportRepository } },
+      },
     })
   );
   const inputs: Record<string, string> = {
@@ -365,6 +369,13 @@ export async function runTargetProcessProof(proof: Proof): Promise<void> {
         } else {
           checkEqual(result.code, 0, result.log);
           console.log(`   selection ${result.stored()} at ${head}`);
+          if (name === "relay-row-1-targets-snapshot-stored") {
+            const attribution = await proof.sql(
+              `select concat_ws(':',header->>'producer_job',header->>'producer_check_run_id')
+               from ci_selection_reports where project_key='TGT' and commit_sha='${head}'`
+            );
+            checkEqual(attribution, `targets:${producer.checkRunId}`, "stored snapshot producer");
+          }
         }
       }
       const want = sends[0]?.refusal || selected ? "no_result" : "not_selected";

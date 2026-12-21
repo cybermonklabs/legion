@@ -211,7 +211,7 @@ func bazelEntries(report bazelReport, stderr io.Writer) ([]bazelEntry, int, bool
 
 // stagingMembers reads the tested commit, not the working tree or a caller's snapshot.
 func stagingMembers(report bazelReport) ([]citarget.GroupMember, error) {
-	if report.getenv("GITHUB_EVENT_NAME") != "push" ||
+	if report.getenv("DISPATCH_STAGING_MEMBERS") != "true" || report.getenv("GITHUB_EVENT_NAME") != "push" ||
 		!strings.HasPrefix(report.getenv("GITHUB_REF"), "refs/heads/automation/merge-bot/") {
 		return nil, nil
 	}
@@ -233,7 +233,7 @@ func stagingMembers(report bazelReport) ([]citarget.GroupMember, error) {
 		}
 		members = append(members, citarget.GroupMember{Number: n, Head: string(bytes.TrimSuffix(head, []byte("\n")))})
 	}
-	if err := citarget.ValidateGroupMembers(members); err != nil {
+	if err := citarget.ValidateGroupMembers(members, commitSHA.MatchString); err != nil {
 		return nil, fmt.Errorf("staging commit %s: %w", report.commit, err)
 	}
 	return members, nil

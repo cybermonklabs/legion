@@ -14,11 +14,9 @@ import (
 
 const actionsReportDescription = "Only a verified GitHub Actions job writes a report. Dispatch obtains its repository, commit, run, attempt and job from the token and GitHub, not the body. A pull request into the default branch must have its head in the same repository. The repository's own ci.yaml may report on pull_request, merge_group, schedule or a push to refs/heads/automation/merge-bot/. "
 
-var ciReportInputRefusal = apicode.Refusal{Condition: apicode.ResultInputInvalid, Code: apicode.ResultInput}
-
 func ciReportRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append(more,
-		ciReportInputRefusal, projectMissingRefusal, valuePastBoundRefusal,
+		resultInputInvalidRefusal, projectMissingRefusal, valuePastBoundRefusal,
 		apicode.Refusal{Condition: apicode.CIReportCredentialRequired, Code: apicode.ResultsScopeRequired},
 		apicode.Refusal{Condition: apicode.ActionsReportInvalidAudience, Code: apicode.ActionsTokenAudience},
 		apicode.Refusal{Condition: apicode.ActionsReportExpiredToken, Code: apicode.ActionsTokenExpired},
@@ -74,20 +72,7 @@ func (s *server) recordCITargets(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	input := v2Body[ciTargetReportBody](r)
-	body := v2BodyBytes(r)
-	var err error
-	if err == nil && len(undeclaredMembers(&input, body)) > 0 {
-		err = errorf(apicode.ResultInput, "target reports take observations only, not caller-selected identity")
-	}
-	if err == nil && (!resultCommitSHA.MatchString(input.Commit) || strings.TrimSpace(input.Unit) == "" || input.Configuration == nil || strings.TrimSpace(input.Invocation) == "") {
-		err = errorf(apicode.ResultInput, "a target report names commit, unit, configuration and invocation")
-	}
-	if err == nil {
-		if invalid := citarget.ValidateReport(input.Records, input.Summaries); invalid != nil {
-			err = errorf(apicode.ResultInput, "%v", invalid)
-		}
-	}
-	if err != nil {
+	if err := validCITargetReport(input, v2BodyBytes(r)); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -107,32 +92,28 @@ func (s *server) recordCITargets(w http.ResponseWriter, r *http.Request) {
 	s.writeCIReport(w, r, id, err)
 }
 
+func validCITargetReport(input ciTargetReportBody, body []byte) error {
+	if len(undeclaredMembers(&input, body)) > 0 {
+		return errorf(apicode.ResultInput, "target reports take observations only, not caller-selected identity")
+	}
+	if !resultCommitSHA.MatchString(input.Commit) || strings.TrimSpace(input.Unit) == "" || input.Configuration == nil || strings.TrimSpace(input.Invocation) == "" {
+		return errorf(apicode.ResultInput, "a target report names commit, unit, configuration and invocation")
+	}
+	if invalid := citarget.ValidateReport(input.Records, input.Summaries); invalid != nil {
+		return errorf(apicode.ResultInput, "%v", invalid)
+	}
+	if invalid := citarget.ValidateGroupMembers(input.Members, resultCommitSHA.MatchString); invalid != nil {
+		return errorf(apicode.ResultInput, "%v", invalid)
+	}
+	return nil
+}
+
 func (s *server) recordCISelection(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
 	input := v2Body[ciSelectionReportBody](r)
-	body := v2BodyBytes(r)
-	var err error
-	if err == nil && len(undeclaredMembers(&input, body)) > 0 {
-		err = errorf(apicode.ResultInput, "selection reports take observations only, not caller-selected identity")
-	}
-	if err == nil && (!resultCommitSHA.MatchString(input.Commit) || !resultCommitSHA.MatchString(input.Base) || !resultCommitSHA.MatchString(input.TestedTree) || input.Configuration == nil) {
-		err = errorf(apicode.ResultInput, "a selection names commit, tested_tree, base and configuration")
-	}
-	// An empty array is an explicit empty set; omitted and null arrays prove nothing.
-	if err == nil && (input.Universe == nil || input.Reached == nil || input.NotSelected == nil) {
-		err = errorf(apicode.ResultInput, "a selection names explicit universe, reached and not_selected arrays, even when empty")
-	}
-	if err == nil && (input.Producer == nil || input.Producer.CheckRunID <= 0) {
-		err = errorf(apicode.ResultInput, "a selection names the check run of ci.yaml's targets job in producer.check_run_id")
-	}
-	if err == nil {
-		if invalid := citarget.ValidateSelection(input.Universe, input.Reached, input.NotSelected); invalid != nil {
-			err = errorf(apicode.ResultInput, "%v", invalid)
-		}
-	}
-	if err != nil {
+	if err := validCISelectionReport(input, v2BodyBytes(r)); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -166,12 +147,11 @@ func (s *server) recordCISelection(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	producer, err := s.verifyCISelectionProducer(r.Context(), verified, header.Job, input.Producer.CheckRunID)
-	if err != nil {
+	if err := s.verifyCISelectionProducer(r.Context(), verified, header.Job, input.Producer.CheckRunID); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	header.ProducerJob, header.ProducerCheckRunID = producer, input.Producer.CheckRunID
+	header.ProducerJob, header.ProducerCheckRunID = selectionProducerJob, input.Producer.CheckRunID
 	header.ComparisonHead, header.Configuration = input.ComparisonHead, *input.Configuration
 	reached := make(map[string]struct{}, len(input.Reached))
 	for _, label := range input.Reached {
@@ -194,10 +174,30 @@ func setCIReportMembers(header *citarget.Header, members []citarget.GroupMember)
 	if header.EventName != "push" || !strings.HasPrefix(header.Ref, "refs/heads/"+mergeBotStagingBranches) {
 		return errorf(apicode.ResultInput, "only the merge bot's staging push reports group members")
 	}
-	if err := citarget.ValidateGroupMembers(members); err != nil {
-		return errorf(apicode.ResultInput, "%v", err)
-	}
 	header.Members = members
+	return nil
+}
+
+func validCISelectionReport(input ciSelectionReportBody, body []byte) error {
+	if len(undeclaredMembers(&input, body)) > 0 {
+		return errorf(apicode.ResultInput, "selection reports take observations only, not caller-selected identity")
+	}
+	if !resultCommitSHA.MatchString(input.Commit) || !resultCommitSHA.MatchString(input.Base) || !resultCommitSHA.MatchString(input.TestedTree) || input.Configuration == nil {
+		return errorf(apicode.ResultInput, "a selection names commit, tested_tree, base and configuration")
+	}
+	// An empty array is an explicit empty set; omitted and null arrays prove nothing.
+	if input.Universe == nil || input.Reached == nil || input.NotSelected == nil {
+		return errorf(apicode.ResultInput, "a selection names explicit universe, reached and not_selected arrays, even when empty")
+	}
+	if input.Producer == nil || input.Producer.CheckRunID <= 0 {
+		return errorf(apicode.ResultInput, "a selection names the check run of ci.yaml's targets job in producer.check_run_id")
+	}
+	if invalid := citarget.ValidateSelection(input.Universe, input.Reached, input.NotSelected); invalid != nil {
+		return errorf(apicode.ResultInput, "%v", invalid)
+	}
+	if invalid := citarget.ValidateGroupMembers(input.Members, resultCommitSHA.MatchString); invalid != nil {
+		return errorf(apicode.ResultInput, "%v", invalid)
+	}
 	return nil
 }
 

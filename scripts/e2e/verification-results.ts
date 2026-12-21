@@ -604,6 +604,7 @@ const caseNames = [
   "dash-refused",
   "dash-refused-every-flag",
   "values-kept",
+  "target-row-11-legacy-job-only",
   ...targetCaseNames,
 ] as const;
 
@@ -696,6 +697,9 @@ const githubPulls: Record<string, FakePullRequest> = {};
 const githubCommitPulls: Record<string, readonly number[]> = {};
 const sweepGithubPulls: Record<string, FakePullRequest> = {};
 
+const legacyJob = "envoy-client / envoy-client-share";
+const legacyHead = "9086481cc79380029ef5fc9c399356917316a22e";
+
 async function seedRepositories(
   pulls: Record<string, FakePullRequest>,
   commitPulls: Record<string, readonly number[]> = {},
@@ -728,6 +732,19 @@ async function seedRepositories(
         },
         commits: Object.values(heldCommits),
         commit_pulls: githubCommitPulls,
+        check_runs: {
+          [legacyHead]: [
+            {
+              id: 86420,
+              check_suite_id: 8642,
+              name: legacyJob,
+              head_sha: legacyHead,
+              status: "completed",
+              conclusion: "success",
+              completed_at: "2025-07-01T00:00:00Z",
+            },
+          ],
+        },
         contents: "read",
         default_branch: "main",
         installation_id: 256,
@@ -3465,6 +3482,58 @@ await runCase("values-kept", async () => {
   } finally {
     rmSync(scratch, { force: true, recursive: true });
   }
+});
+
+await runCase("target-row-11-legacy-job-only", async () => {
+  const issue = await seedIssue(
+    "VRF",
+    "Legacy job check",
+    `:::check{#legacy serves="dispatch://%KEY%/spec#b-r1" ci_check="${legacyJob}" negative_control="Fail the job."}\nThe legacy job check still reads its job.\n:::\n`
+  );
+  const number = 8642;
+  await publishPullRequest({
+    action: "opened",
+    base_ref: "main",
+    body: "",
+    head_ref: `legion/${issue}`,
+    head_repo: repo,
+    head_sha: legacyHead,
+    kind: "pr",
+    merged: "false",
+    number: String(number),
+    repo,
+    title: `${issue} legacy job check`,
+    updated_at: new Date().toISOString(),
+    url: `https://github.com/${repo}/pull/${number}`,
+  });
+  const head = await awaitSQL(
+    `select count(*) from pull_request_heads where repo='${repo}' and number=${number} and issue_key='${issue}' and head_sha='${legacyHead}'`,
+    (value) => value === "1"
+  );
+  requireProof(head === "1", `legacy job check has no stored pull request at ${legacyHead}`);
+  const check = await checkOf(issue, "legacy");
+  requireProof(check.ci?.state === "pass", `legacy job check read ${JSON.stringify(check.ci)}`);
+  const printed = await resultsCommand(issue, legacyHead);
+  requireProof(
+    commandHeadLines(printed).some((line) =>
+      line.startsWith(
+        `- legacy (before_merge): pass at ${legacyHead} by ci (CI run ${legacyJob}, success)`
+      )
+    ),
+    `the results command did not show a pass from the legacy job: ${printed}`
+  );
+  const refused = await refusal("POST", `/api/v1/issues/${issue}/results`, {
+    check: "legacy",
+    role: "tester",
+    verdict: "pass",
+    commit: legacyHead,
+    negative_control: "Fail the job.",
+  });
+  requireProof(
+    refused.answer === "409 CHECK_PROVED_BY_CI",
+    `legacy result write answered ${refused.answer}: ${refused.error}`
+  );
+  return undefined;
 });
 
 if (selectedCases.length === 0 || targetCaseNames.some((name) => selectedCases.includes(name))) {

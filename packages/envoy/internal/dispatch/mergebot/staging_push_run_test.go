@@ -228,6 +228,20 @@ func TestStagingPushRunTimedOutJobSplitsWithoutRetry(t *testing.T) {
 	}
 }
 
+func TestStagingPushRunSelectionRelayTimeoutDoesNotSplitTheGroup(t *testing.T) {
+	t.Parallel()
+	r, d := pushStagingRig(t)
+	d.completed, d.conclusion = true, "success"
+	r.g.jobs[100] = append(pushJobs("success"), mergebot.RunJob{
+		Name: "selection-report", HeadSHA: "sha", Status: "completed", Conclusion: "timed_out",
+	})
+	r.step(t)
+	st := r.first(t)
+	if st.Verdict != mergebot.StagingPassed || len(st.Pushes) != 1 || len(st.Halves) != 0 || len(recoveryLeft(t, r)) != 0 {
+		t.Fatalf("selection relay changed the staging verdict: %+v; %s", st, r.logs.String())
+	}
+}
+
 type unreadablePushRunFailures struct{ mergebot.StagingReads }
 
 func (unreadablePushRunFailures) FailedTargets(context.Context, string, mergebot.GroupRun) (mergebot.RunFailures, error) {

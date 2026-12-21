@@ -1,8 +1,10 @@
 package cireports
 
 import (
+	"reflect"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/citarget"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -62,7 +64,8 @@ func TestEvidenceAtKeepsTheStagingReportMembers(t *testing.T) {
 	database := storetest.Open(t)
 	const label = "//x:y"
 	const ref = "refs/heads/automation/merge-bot/019b0420-1234-7123-8123-123456789abc/1"
-	members := []citarget.GroupMember{{Number: 30, Head: baseCommit}, {Number: 12, Head: formerCommit}}
+	const largeNumber = 1 << 32
+	members := []citarget.GroupMember{{Number: 30, Head: baseCommit}, {Number: largeNumber, Head: formerCommit}}
 	storeRun := func(commit string, attempt, checkID int64, members []citarget.GroupMember) string {
 		t.Helper()
 		report := targetReport(widgets, commit, checkID, "staging", "", label)
@@ -78,7 +81,7 @@ func TestEvidenceAtKeepsTheStagingReportMembers(t *testing.T) {
 		return id
 	}
 	want := storeRun(headCommit, 1, 201, members)
-	storeRun(headCommit, 1, 202, []citarget.GroupMember{{Number: 30, Head: formerCommit}, {Number: 12, Head: baseCommit}})
+	storeRun(headCommit, 1, 202, []citarget.GroupMember{{Number: 30, Head: formerCommit}, {Number: largeNumber, Head: baseCommit}})
 	storeRun(headCommit, 2, 203, members)
 	storeRun(otherCommit, 1, 204, members)
 	run := GroupRun{Repository: widgets, Commit: headCommit, ID: 41, Attempt: 1}
@@ -100,5 +103,57 @@ func TestEvidenceAtKeepsTheStagingReportMembers(t *testing.T) {
 	}
 	if reached, found, err := GroupReachedTargets(t.Context(), database.Pool, run, citarget.GroupMember{Number: 30, Head: otherCommit}); err != nil || found || len(reached) != 0 {
 		t.Fatalf("stale head read %v (found=%t, err=%v), want no selection", reached, found, err)
+	}
+}
+
+func TestOrdinaryReadsKeepTheirAnswerAcrossStagingMemberRollout(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	const label = "//x:y"
+	const relayRef = "refs/heads/automation/merge-bot/019b0420-1234-7123-8123-123456789abc/1"
+	type snapshot struct {
+		evidence citarget.Evidence
+		state    citarget.Answer
+		reports  []TargetReport
+	}
+	read := func(repo string, members []citarget.GroupMember) snapshot {
+		t.Helper()
+		report := targetReport(repo, headCommit, 201, "staging", "", label)
+		selection := selectionHeader(repo, headCommit, "", 202)
+		for _, header := range []*citarget.Header{&report.Header, &selection} {
+			header.EventName, header.Ref, header.Members = "push", relayRef, members
+		}
+		id := appended(t, database, report)
+		selected(t, database, selection, baseCommit, []citarget.SelectedTarget{{Label: label, Selected: true, Tags: []string{}}})
+		evidence, _, err := EvidenceAt(t.Context(), database.Pool, repo, headCommit, label)
+		if err != nil || len(evidence.Reports) != 1 || len(evidence.Selections) != 1 {
+			t.Fatalf("ordinary evidence %+v, error %v; want one report and selection", evidence, err)
+		}
+		state := requireState(t, database, repo, headCommit, citarget.Selector{Target: label}, citarget.StatePass)
+		reports, err := TargetReportsAt(t.Context(), database.Pool, repo, headCommit, label)
+		if err != nil || len(reports) != 1 {
+			t.Fatalf("ordinary reports %+v, error %v; want one report", reports, err)
+		}
+		if evidence.Reports[0].ID != id || state.ReportID != id || !slices.Equal(state.Evidence, []string{id}) ||
+			evidence.Reports[0].Repository != repo || evidence.Selections[0].Repository != repo ||
+			state.RecordedAt.IsZero() || !state.RecordedAt.Equal(reports[0].RecordedAt) {
+			t.Fatalf("ordinary readers did not agree on the report from %s: %+v, %+v, %+v", repo, evidence, state, reports)
+		}
+		for _, got := range [][]citarget.GroupMember{evidence.Reports[0].Members, evidence.Selections[0].Members, reports[0].Members} {
+			if !slices.Equal(got, members) {
+				t.Fatalf("read members %+v from %s, want %+v", got, repo, members)
+			}
+		}
+		// Compare the answers apart from the independently checked identities, times and members.
+		evidence.Reports[0].ID, evidence.Reports[0].Repository, evidence.Selections[0].Repository = "", "", ""
+		evidence.Reports[0].Members, evidence.Selections[0].Members, reports[0].Members = nil, nil, nil
+		state.ReportID, state.Evidence, state.RecordedAt = "", nil, time.Time{}
+		reports[0].RecordedAt = time.Time{}
+		return snapshot{evidence, state, reports}
+	}
+	before := read("acme/before-rollout", nil)
+	after := read(widgets, []citarget.GroupMember{{Number: 30, Head: baseCommit}})
+	if !reflect.DeepEqual(before, after) {
+		t.Fatalf("ordinary read changed across member rollout:\nbefore: %+v\nafter: %+v", before, after)
 	}
 }

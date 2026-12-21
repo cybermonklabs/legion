@@ -17,9 +17,8 @@ func recoveryOf(jobs []RunJob, failures []FailedJob) Recovery {
 	restart, setup, test := false, false, false
 	var setupWorks []string
 	for _, job := range jobs {
-		// The run's private-names is no recovery evidence: a failure of it is the members' own
-		// text, which a restart cannot erase, so the run stays red as the staging step reads it.
-		if job.Name == PrivateNamesCheck {
+		// Neither the required scan nor the evidence relay can request recovery on its own.
+		if stagingVerdictIgnores(job.Name) {
 			continue
 		}
 		if cievidence.Conclusion(job.Conclusion).IsExactTimeout() {
@@ -64,7 +63,7 @@ func recoveryOf(jobs []RunJob, failures []FailedJob) Recovery {
 	}
 	works := setupWorks
 	for _, job := range jobs {
-		if job.Name == PrivateNamesCheck {
+		if stagingVerdictIgnores(job.Name) {
 			continue
 		}
 		if cievidence.Conclusion(job.Conclusion).Class() == cievidence.ClassCancelled || lostStagingRunner(job) ||

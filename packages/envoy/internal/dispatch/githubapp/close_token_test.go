@@ -386,4 +386,35 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 			}
 		})
 	}
+	t.Run("CI report reads use the supplied token without minting", func(t *testing.T) {
+		const jobs = "/repos/acme/web/actions/jobs/97"
+		const attempts = "/repos/acme/web/actions/runs/501/attempts/2"
+		client, fake := startPollGitHub(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer installation-token" {
+				t.Errorf("unexpected GitHub request: %s %s", r.Method, r.URL.Path)
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			switch r.URL.Path {
+			case jobs:
+				fmt.Fprint(w, actionsJobAnswer("https://api.github.com/repos/acme/web/check-runs/97"))
+			case attempts:
+				fmt.Fprintf(w, `{"id":501,"run_attempt":2,"event":"pull_request","path":".github/workflows/ci.yaml","head_sha":%q,"head_repository":{"id":42}}`, checkRunCommit)
+			default:
+				t.Errorf("unexpected GitHub read: %s", r.URL.Path)
+				w.WriteHeader(http.StatusNotFound)
+			}
+		})
+		if _, err := client.ActionsJobOfCheckRun(t.Context(), "installation-token", "acme", "web", 97); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := client.ActionsRunPullRequestHead(t.Context(), "installation-token", "acme", "web", 501, 2); err != nil {
+			t.Fatal(err)
+		}
+		fake.mu.Lock()
+		defer fake.mu.Unlock()
+		if got := fake.requests; len(got) != 2 || got[0].path != jobs || got[1].path != attempts {
+			t.Fatalf("CI report reads sent %+v; want the two GETs and no mint", got)
+		}
+	})
 }

@@ -73,12 +73,12 @@ ROUTE = SCRIPTS / "ci-route.sh"
 
 WORK_JOBS = {"test-arm64", "test-x86_64", "test-browser"}
 # Every job of ci.yaml but private-names and daily-report, which keep conditions of their own.
-# selection-report sends targets' selection snapshot on a checked pull request or a staging push.
+# selection-report sends the selection on a checked pull request or an opted-in staging push.
 EVERY_JOB = WORK_JOBS | {"gate", "targets", "pr-title", "build", "selection-report", "ci-ok"}
 # The jobs of EVERY_JOB that ci-ok needs: all but itself and selection-report, which the verdict
 # exempts (Shape.VERDICT_EXEMPT).
 CI_OK_NEEDS = EVERY_JOB - {"ci-ok", "selection-report"}
-# build starts on a pull request alone. The group route adds selection-report for staging pushes.
+# build starts on a pull request alone. An opted-in staging push adds selection-report.
 ROUTE_JOBS = {"pull_request": EVERY_JOB, "group": EVERY_JOB - {"build", "selection-report"},
               "full": EVERY_JOB - {"build", "selection-report"}, "release": {"targets", "test-x86_64"}}
 STATUS = re.compile(r"\b(success|failure|always|cancelled)\s*\(", re.I)
@@ -182,10 +182,11 @@ HEAD_SHA = "d" * 40
 
 class Case:
     def __init__(self, name, event, ref, *, actor="someone", inputs=None, draft=False, attempt="1",
-                 route=None, job=None, refusal=None, action=None, label=None, decision=None):
+                 route=None, job=None, refusal=None, action=None, label=None, decision=None, group_members=False):
         self.name, self.event, self.ref, self.actor = name, event, ref, actor
         self.inputs, self.draft, self.attempt = inputs or {}, draft, attempt
         self.route, self.job, self.refusal = route, job, refusal
+        self.group_members = "true" if group_members else ""
         # A pull request's event action, synchronize where a case names none, and the label of a
         # labeled or unlabeled event.
         self.action = action or ("synchronize" if event == "pull_request" else None)
@@ -219,11 +220,13 @@ class Case:
                                      "pull_request": {"draft": self.draft if pull else None,
                                                       "number": 42 if pull else None,
                                                       "head": {"sha": HEAD_SHA if pull else None}}}},
+                "vars": {"DISPATCH_STAGING_MEMBERS": self.group_members},
                 "inputs": dispatch_inputs(document, self.event, self.inputs)}
 
     def environment(self):
         return {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "GITHUB_EVENT_NAME": self.event,
-                "GITHUB_REF": self.ref, "GITHUB_TRIGGERING_ACTOR": self.actor, "GITHUB_RUN_ATTEMPT": self.attempt}
+                "GITHUB_REF": self.ref, "GITHUB_TRIGGERING_ACTOR": self.actor, "GITHUB_RUN_ATTEMPT": self.attempt,
+                "DISPATCH_STAGING_MEMBERS": self.group_members}
 
     def run_route(self, document):
         """The real ci-route.sh, with the env ci.yaml's route step gives it over this fixture, so a
@@ -374,6 +377,8 @@ CASES = [
     Case("an event ci.yaml does not run on", "workflow_run", "refs/heads/main", refusal="not on workflow_run"),
     # The merge bot's staging push: its numbered branch, which ci.yaml's push trigger names alone.
     Case("merge bot staging push", "push", STAGING_REF, actor="legion-implementer[bot]", route="group"),
+    Case("merge bot staging push with member reports", "push", STAGING_REF, actor="legion-implementer[bot]",
+         route="group", group_members=True),
     Case("merge bot staging push re-run", "push", STAGING_REF, actor="legion-implementer[bot]", attempt="2",
          route="group"),
     # ci-route.sh and every job's condition read the bot's prefix alone: a push with an id in upper
@@ -413,7 +418,7 @@ def mismatches(document, case):
     # The gate starts on every pull_request run, a draft's too, and on no other event.
     if case.event != "pull_request":
         want.discard("gate")
-    if case.event == "push":
+    if case.bot and case.group_members == "true":
         want.add("selection-report")
     # On a pull request the gate's check alone starts build, the test jobs and selection-report:
     # held and stale start none of them, and a draft starts no targets either.
@@ -565,9 +570,11 @@ class Routes(unittest.TestCase):
         self.assertEqual([part for part in selection if not any(step.startswith(part) for step in ran)], [])
         self.assertNotIn("Warn about added changelog fragments", ran)
         self.assertFalse(self.bazel_diff(document, group))
-        self.assertEqual(self.selection_calls(document, group),
-                         [impacted[1], f"targets.py select --route group --job '' --execution {out}/ci-executed.json --out {out}"])
-        staging = next(case for case in CASES if case.name == "merge bot staging push")
+        ordinary_group = f"targets.py select --route group --job '' --execution {out}/ci-executed.json --out {out}"
+        self.assertEqual(self.selection_calls(document, group), [impacted[1], ordinary_group])
+        staging_off = next(case for case in CASES if case.name == "merge bot staging push")
+        self.assertEqual(self.selection_calls(document, staging_off), [impacted[1], ordinary_group])
+        staging = next(case for case in CASES if case.name == "merge bot staging push with member reports")
         self.assertFalse(self.bazel_diff(document, staging))
         self.assertEqual(self.selection_calls(document, staging),
                          [impacted[1], f"targets.py select --route group --job '' --execution {out}/ci-executed.json "
@@ -819,8 +826,8 @@ class Routes(unittest.TestCase):
             ("test-x86_64 on the gate's earlier decision",
              [(job_head("test-x86_64"), job_head("test-x86_64").replace("'check'", "'test'"))], "pull request opened"),
             ("selection-report on a merge group",
-             [("github.event_name == 'pull_request' || github.event_name == 'push') }}",
-               "github.event_name == 'pull_request' || github.event_name == 'push' || github.event_name == 'merge_group') }}")],
+             [("vars.DISPATCH_STAGING_MEMBERS == 'true')) }}",
+               "vars.DISPATCH_STAGING_MEMBERS == 'true') || github.event_name == 'merge_group') }}")],
              "merge group"),
             ("selection-report on a held head",
              [(job_head("selection-report"), job_head("selection-report").replace(DECIDED, ""))],
@@ -1342,7 +1349,8 @@ class Shape(unittest.TestCase):
         self.assertEqual(self.condition_faults(document), [])
         # The controls: selection-report that reads targets' legs, selection-report without its
         # gate's decision first, and pr-title that reads the gate's decision, are each named.
-        selection_event = "(github.event_name == 'pull_request' || github.event_name == 'push')"
+        selection_event = ("(github.event_name == 'pull_request' || "
+                           "(github.event_name == 'push' && vars.DISPATCH_STAGING_MEMBERS == 'true'))")
         selection = job_head("selection-report") + selection_event[1:] + " }}"
         for replacement, fault in (
                 (selection.replace(selection_event,
@@ -1457,8 +1465,9 @@ class Shape(unittest.TestCase):
         "named test-arm64 on a branch": 13, "named test-browser on a branch": 8,
         "named test-x86_64 on a branch": 16, "named job on main": 8,
         "named job on a force-march ref by another actor": 16,
-        "merge bot staging push": 38, "merge bot staging push re-run": 37,
-        "merge bot staging push of an upper-case id": 38, "merge bot staging push with no id": 38,
+        "merge bot staging push": 37, "merge bot staging push re-run": 36,
+        "merge bot staging push with member reports": 38,
+        "merge bot staging push of an upper-case id": 37, "merge bot staging push with no id": 37,
     }
 
     def test_each_route_starts_the_jobs_it_did(self):
@@ -1677,8 +1686,7 @@ class Shape(unittest.TestCase):
     # here why it does not, so a job added to ci.yaml cannot fall outside the verdict unseen.
     VERDICT_EXEMPT = {
         "ci-ok": "the verdict itself",
-        "selection-report": "INFRA-6586 R4: a report never blocks a merge, and a failure of the job's "
-                            "own checkout, setup-go or time limit, outside the write, would fail ci-ok",
+        "selection-report": "The relay publishes evidence and does not decide the test verdict.",
     }
 
     def verdict_faults(self, document):
@@ -1689,6 +1697,8 @@ class Shape(unittest.TestCase):
                   if name not in needs and name not in self.VERDICT_EXEMPT]
         faults += [f"{name} is exempt and in ci-ok's needs" for name in needs if name in self.VERDICT_EXEMPT]
         faults += [f"{name} is exempt and no job of ci.yaml" for name in self.VERDICT_EXEMPT if name not in jobs]
+        if jobs.get("selection-report", {}).get("continue-on-error") is not True:
+            faults.append("selection-report may fail the workflow run")
         return faults
 
     def test_every_job_is_in_ci_ok_needs_or_exempt(self):
@@ -1706,6 +1716,9 @@ class Shape(unittest.TestCase):
         needed = load(CI_TEXT)
         needed["jobs"]["ci-ok"]["needs"].append("selection-report")
         self.assertEqual(self.verdict_faults(needed), ["selection-report is exempt and in ci-ok's needs"])
+        unguarded = load(CI_TEXT)
+        unguarded["jobs"]["selection-report"].pop("continue-on-error", None)
+        self.assertEqual(self.verdict_faults(unguarded), ["selection-report may fail the workflow run"])
 
     # ci-ok needs private-names, and private-names runs on a merge group's first attempt and on the
     # merge bot's staging push, so on both ci-ok starts only once the scan has ended: no verdict
@@ -2717,7 +2730,7 @@ class StagingSetupSteps(unittest.TestCase):
         "Account for every browser target's rows", "Judge the failed test legs against the group's change",
         "Judge every job of this run",
     }
-    BOT = ("merge bot staging push",)
+    BOT = ("merge bot staging push with member reports",)
     maxDiff = None
 
     def placement(self, document, setup):

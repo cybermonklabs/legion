@@ -121,8 +121,8 @@ func TestAPushRunOnTheMergeBotsBranchIsAdmitted(t *testing.T) {
 	}
 }
 
-func TestStagingReportRoutesKeepMembersForTheVerifiedRun(t *testing.T) {
-	t.Parallel()
+func storeStagingReportPair(t *testing.T, members []citarget.GroupMember) *actionsResultsRig {
+	t.Helper()
 	rig := newActionsResultsRig(t)
 	commit := actionsStagingCommit
 	rig.github.workflows[commit][actionsCIWorkflowPath] = actionsCIWorkflow + reportRelayJobs
@@ -131,12 +131,13 @@ func TestStagingReportRoutesKeepMembersForTheVerifiedRun(t *testing.T) {
 	rig.github.reportJobs = map[int64]reportJobFixture{
 		reportTargetsCheckRun: {runID: reportProbeRunID, attempt: 1, checkRun: reportTargetsCheckRun, name: "targets", head: commit},
 	}
-	members := []citarget.GroupMember{{Number: 30, Head: actionsPullHead}, {Number: 12, Head: actionsOtherCommit}}
 	report := targetReportBody(commit)
-	report["members"] = members
 	selection := selectionReportBody(commit, commit, "")
-	selection["members"] = members
 	selection["reached"], selection["not_selected"] = []string{reportedTarget}, []string{}
+	if len(members) != 0 {
+		report["members"] = members
+		selection["members"] = members
+	}
 	for _, row := range []struct {
 		path string
 		body map[string]any
@@ -148,6 +149,14 @@ func TestStagingReportRoutesKeepMembersForTheVerifiedRun(t *testing.T) {
 		token := rig.actionsToken(t, actionsProbeOwnClaims, eventRun("push", actionsStagingRef, commit, row.job))
 		assertReportStored(t, agentRequest(t, rig.handler, http.MethodPost, row.path, row.body, token))
 	}
+	return rig
+}
+
+func TestStagingReportRoutesKeepMembersForTheVerifiedRun(t *testing.T) {
+	t.Parallel()
+	members := []citarget.GroupMember{{Number: 30, Head: actionsPullHead}, {Number: 12, Head: actionsOtherCommit}}
+	rig := storeStagingReportPair(t, members)
+	commit := actionsStagingCommit
 	response := rig.asPerson(t, http.MethodGet, targetReportPath+"?"+url.Values{"commit": {commit}, "target": {reportedTarget}}.Encode(), nil)
 	if response.Code != http.StatusOK {
 		t.Fatalf("read staging reports: %d %s", response.Code, response.Body.String())
@@ -167,6 +176,21 @@ func TestStagingReportRoutesKeepMembersForTheVerifiedRun(t *testing.T) {
 		if err != nil || !found || !slices.Equal(reached, []string{reportedTarget}) {
 			t.Fatalf("member %+v reached %v (found=%t, error=%v), want only %s", member, reached, found, err, reportedTarget)
 		}
+	}
+}
+
+func TestPreviousProducerReportsDoNotProveStagingMembers(t *testing.T) {
+	t.Parallel()
+	rig := storeStagingReportPair(t, nil)
+	run := cireports.GroupRun{Repository: actionsRepository, Commit: actionsStagingCommit, ID: reportProbeRunID, Attempt: 1}
+	member := citarget.GroupMember{Number: 30, Head: actionsPullHead}
+	evidence, _, err := cireports.GroupEvidenceAt(t.Context(), rig.database.Pool, run, member, reportedTarget)
+	if err != nil || len(evidence.Reports) != 0 || len(evidence.Selections) != 0 {
+		t.Fatalf("previous producer proved member %+v: evidence %+v, error %v", member, evidence, err)
+	}
+	reached, found, err := cireports.GroupReachedTargets(t.Context(), rig.database.Pool, run, member)
+	if err != nil || found || len(reached) != 0 {
+		t.Fatalf("previous producer's reached set = %v, found %t, error %v; want no member selection", reached, found, err)
 	}
 }
 
@@ -235,6 +259,57 @@ func TestTheStoredReportsOfATargetAtACommitAreRead(t *testing.T) {
 	assertReportRefusal(t, read(actionsPullHead, ""), http.StatusBadRequest, "RESULT_INPUT")
 }
 
+func TestTheTargetReportReadKeepsTheNewestSixtyFourRows(t *testing.T) {
+	t.Parallel()
+	rig := newActionsResultsRig(t)
+	written := assertReportStored(t, agentRequest(t, rig.handler, http.MethodPost, targetReportPath,
+		targetReportBody(actionsPullHead), ownTargetToken(t, rig)))
+	// Seed one row past the write bound directly so the route's read bound must act on its own.
+	if _, err := rig.database.Pool.Exec(t.Context(), `
+		with extra as (
+			insert into ci_target_reports (project_key,repository,commit_sha,job,unit,bazel_configuration,run_id,run_attempt,check_run_id,invocation,header,recorded_at)
+			select h.project_key,h.repository,h.commit_sha,h.job,'extra-'||n,h.bazel_configuration,h.run_id,
+				h.run_attempt,h.check_run_id,'extra-'||n,h.header,h.recorded_at + n * interval '1 second'
+			from ci_target_reports h cross join generate_series(1,64) n where h.id=$1
+			returning id
+		)
+		insert into ci_target_rows (report_id,target,records,summaries)
+		select e.id,r.target,r.records,r.summaries from extra e cross join ci_target_rows r where r.report_id=$1`, written); err != nil {
+		t.Fatal(err)
+	}
+	response := rig.asPerson(t, http.MethodGet, targetReportPath+"?"+url.Values{
+		"commit": {actionsPullHead}, "target": {reportedTarget},
+	}.Encode(), nil)
+	if response.Code != http.StatusOK {
+		t.Fatalf("read reports: %d %s", response.Code, response.Body.String())
+	}
+	got := decodeBody[struct {
+		Reports []struct{ Unit string } `json:"reports"`
+	}](t, response).Reports
+	if len(got) != 64 {
+		t.Fatalf("read %d reports, want 64", len(got))
+	}
+	for i, report := range got {
+		if want := fmt.Sprintf("extra-%d", 64-i); report.Unit != want {
+			t.Fatalf("report %d has unit %q, want %q", i, report.Unit, want)
+		}
+	}
+}
+
+func TestTargetReportRefusesContradictingObservations(t *testing.T) {
+	t.Parallel()
+	rig := newActionsResultsRig(t)
+	token := ownTargetToken(t, rig)
+	body := targetReportBody(actionsPullHead)
+	assertReportStored(t, agentRequest(t, rig.handler, http.MethodPost, targetReportPath, body, token))
+	body["records"].([]any)[0].(map[string]any)["execution"] = "reused-local"
+	assertReportRefusal(t, agentRequest(t, rig.handler, http.MethodPost, targetReportPath, body, token),
+		http.StatusBadRequest, "RESULT_CONTRADICTS")
+	if n := countRows(t, rig.database, `select count(*) from ci_target_rows`); n != 1 {
+		t.Fatalf("contradiction changed the number of stored rows to %d", n)
+	}
+}
+
 func TestTargetReportRefusesTheSixtyFifthRow(t *testing.T) {
 	t.Parallel()
 	rig := newActionsResultsRig(t)
@@ -259,6 +334,17 @@ func TestAForkPullRequestRunsReportIsRefused(t *testing.T) {
 	assertReportRefusal(t, response, http.StatusForbidden, "REPOSITORY_NOT_THE_PROJECTS")
 	if stored := countRows(t, rig.database, `select count(*) from ci_target_reports`); stored != 0 {
 		t.Fatalf("fork report wrote %d target headers", stored)
+	}
+}
+
+func TestPullRequestReportRefusesAnAttemptAtAnotherHead(t *testing.T) {
+	t.Parallel()
+	rig := newActionsResultsRig(t)
+	rig.github.reportAttemptHead = actionsOtherCommit
+	response := agentRequest(t, rig.handler, http.MethodPost, targetReportPath, targetReportBody(actionsPullHead), ownTargetToken(t, rig))
+	assertReportRefusal(t, response, http.StatusForbidden, "CHECK_RUN_NOT_THE_RUNS")
+	if stored := countRows(t, rig.database, `select count(*) from ci_target_reports`); stored != 0 {
+		t.Fatalf("report of another attempt head wrote %d target headers", stored)
 	}
 }
 

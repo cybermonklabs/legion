@@ -16,6 +16,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Handler:     s.getCITargetReports, Resource: "ci-targets", Kind: kindReport,
 		Query:    ciTargetReportsQuery{},
 		Shape:    routeShape{Status: http.StatusOK, Response: ciTargetReports{}},
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, projectMissingRefusal, ciReportInputRefusal},
+		Refusals: []apicode.Refusal{undeclaredKeyRefusal, projectMissingRefusal, resultInputInvalidRefusal},
 	}
 })
