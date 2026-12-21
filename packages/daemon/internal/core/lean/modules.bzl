@@ -1337,8 +1337,7 @@ MODULES = {
         "Cores.Workflow.ProgressEntryAttest",
     ],
     "Cores.Workflow.ProgressEvents": [
-        "Cores.Workflow.C5",
-        "Cores.Workflow.ProgressSettle",
+        "Cores.Workflow.ProgressClose",
     ],
     "Cores.Workflow.ProgressEventsFindings": [
         "Cores.Workflow.Progress",
