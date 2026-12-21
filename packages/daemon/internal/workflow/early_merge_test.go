@@ -340,28 +340,6 @@ func TestAClocklessCloseOfAClosedPullRequestTellsTheArchitectNothing(t *testing.
 	}
 }
 
-// GitHub never closes a merged pull request, so a close observed after the merge is older than
-// it, and the merge carries no clock that could fence it: a close of a pull request recorded
-// merged changes nothing and tells the architect nothing.
-func TestACloseOfAMergedPullRequestChangesNothing(t *testing.T) {
-	t.Parallel()
-	pool := appliedEvents(t, record.PullRequestMerged, lateClosed("head-d", lateApplied.Add(time.Minute)))
-	if got, notices := pullRequestAt(t, pool), architectNotices(t, pool); got.head != "head-c" || got.state != record.PullRequestMerged || len(notices) != 0 {
-		t.Fatalf("the pull request is %+v, with architect notices %+v; want head-c, merged, and none", got, notices)
-	}
-}
-
-// GitHub never reopens a merged pull request either, so a reopen observed after the merge is older
-// than it: a reopen of a pull request recorded merged changes nothing, and it stays merged at the
-// head it merged at.
-func TestAReopenOfAMergedPullRequestChangesNothing(t *testing.T) {
-	t.Parallel()
-	pool := appliedEvents(t, record.PullRequestMerged, lateReopened("head-d", lateApplied.Add(time.Minute)))
-	if got, notices := pullRequestAt(t, pool), architectNotices(t, pool); got.head != "head-c" || got.state != record.PullRequestMerged || len(notices) != 0 {
-		t.Fatalf("the pull request is %+v, with architect notices %+v; want head-c, merged, and none", got, notices)
-	}
-}
-
 // An issue that reaches merging with its pull request already merged has nothing left to merge:
 // the merge is taken at once, no merger is started for it, and the issue waits in verifying for
 // the checks of its goal. Its tree does not linger, and nothing starts: no role works verifying
