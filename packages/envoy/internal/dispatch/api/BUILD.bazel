@@ -1551,10 +1551,9 @@ go_test_part(
     ],
 )
 
-# The text guards on the plain binary (shared), in //go:build !race files: they read the module's
-# migrations, scripts and seeds as text (moduleRoot, through //packages/envoy:tree) and the
-# contracts' approval inventory, and run no go command. Carrying //packages/envoy:tree here alone
-# keeps unrelated edits under packages/envoy/ off the other parts.
+# The text guards read SQL (including migrations) and JavaScript, Python, shell and TypeScript
+# files under the Envoy directory, plus the contract's approval-reader inventory. The individual
+# scans skip their own exceptions. None runs Go or reads the rest of the checkout.
 # keep
 go_test_part(
     name = "api_source_guards_test",
@@ -1571,7 +1570,7 @@ go_test_part(
     ],
     data = [
         "//packages/contracts:testdata/approval-readers.json",
-        "//packages/envoy:tree",
+        "//packages/envoy:dispatch_guard_source_tree",
     ],
     deadline = 900,
     services = [],

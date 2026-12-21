@@ -357,20 +357,10 @@ def images_targets():
         tools = _PYYAML,
     )
 
-    # Job test-arm64: the check that every checksum a root workspace download needs is committed,
-    # and every checksum a download in the worker image's workspace needs (go.work less the modules
-    # the `go work edit -dropuse` flags of the go-modules stage of
-    # packages/daemon/docker/worker.Dockerfile drop, which the check reads there with
-    # workflow_paths.py and shell_commands.py, so all three are data), that go work sync changes no
-    # go.mod of the modules go.work uses, and that go mod tidy with no workspace changes nothing in
-    # each of those modules that commits a go.sum. Not a harness: the check itself, over a copy of
-    # the root workspace's go.work, go.work.sum and the go.mod and go.sum of each module go.work
-    # uses (//:go_work), with the other files of those modules linked in, since go work sync and go
-    # mod tidy read their packages: each module's tree (//packages/envoy:tree holds
-    # packages/envoy/infra), so a new import reaches the check too. It runs in the checkout, so no
-    # runner copies those trees. The host go downloads every module, and the go.mod of each version
-    # a module's own graph names, from the proxy into the job's module cache: no-sandbox,
-    # requires-network.
+    # Check both the root workspace and the worker image's workspace for missing checksums.
+    # Read the Dockerfile with workflow_paths.py and shell_commands.py to find the dropped
+    # modules. Tidy and sync use workspace/module metadata, Go source (including test imports)
+    # and nested go.mod boundaries.
     tool_harness_test(
         name = "check_go_work_sum",
         src = "check-go-work-sum.sh",
@@ -380,9 +370,12 @@ def images_targets():
             "workflow_paths.py",
             "//:go_work",
             "//packages/daemon:docker/worker.Dockerfile",
-            "//packages/daemon:tree",
-            "//packages/envoy:tree",
-            "//tools:tree",
+            "//packages/daemon:go_module_tree",
+            "//packages/daemon:go_source_tree",
+            "//packages/envoy:go_module_tree",
+            "//packages/envoy:go_source_tree",
+            "//tools:go_module_tree",
+            "//tools:go_source_tree",
         ],
         tags = [
             "no-sandbox",

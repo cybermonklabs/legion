@@ -572,8 +572,8 @@ go_test_part(
     x_defs = {"github.com/sjawhar/legion/daemon/internal/api.contractOrder": "{STABLE_DAEMON_CONTRACT_ORDER}"},
 )
 
-# The census (PLAN_ROUTE_CENSUS), outside the sandbox with the host go, and the whole tree in its
-# data.
+# The census type-checks api, intake and workflow, so it needs their Go and embed inputs, their
+# imports and the workspace. The local test files also hold version.go and the contract entries.
 # keep
 go_test_part(
     name = "api_census_test",
@@ -582,13 +582,26 @@ go_test_part(
         "-test.run",
         anchored(PLAN_ROUTE_CENSUS),
     ],
-    data = ["//:tree"],
+    data = [
+        ":api_census_go_srcs",
+        "//:go_work",
+    ],
     deadline = 900,
     services = [],
     # Its test runs the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
+    ],
+)
+
+# keep
+go_srcs(
+    name = "api_census_go_srcs",
+    deps = [
+        ":api",
+        "//packages/daemon/internal/intake",
+        "//packages/daemon/internal/workflow",
     ],
 )
 

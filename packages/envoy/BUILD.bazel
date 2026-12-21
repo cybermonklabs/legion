@@ -664,10 +664,9 @@ step_test(
     ],
 )
 
-# Job test-x86_64: the check that envoy-dispatch links every package that declares an operating
-# limit, run from the root: .github/scripts/check-operating-limits-linked.sh, which lists
-# the tracked operating_limits.go files with git and the packages ./cmd/dispatch links with the host
-# go.
+# The check compares tracked operating_limits.go paths with the dependency list of cmd/dispatch.
+# Include declarations outside that closure so an unlinked one still fails, and the closure's
+# Go sources and embeds and the workspace files so Go can list it.
 # keep
 step_test(
     name = "operating_limits_linked",
@@ -676,9 +675,10 @@ step_test(
         ".github/scripts/check-operating-limits-linked.sh",
     ],
     data = [
-        ":tree",
-        "//.github/scripts:check-operating-limits-linked.sh",
+        ":operating_limits_tree",
         "//:go_work",
+        "//.github/scripts:check-operating-limits-linked.sh",
+        "//packages/envoy/cmd/dispatch:dispatch_go_srcs",
     ],
     tags = [
         "no-sandbox",

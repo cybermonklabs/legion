@@ -10,6 +10,7 @@ go_library(
 go_test(
     name = "testtmp_test",
     srcs = ["placement_test.go"],
-    data = ["//packages/envoy:tree"],  # keep
+    # The placement check walks *_test.go files, including fixtures and the nested infra module.
+    data = ["//packages/envoy:go_test_source_tree"],  # keep
     embed = [":testtmp"],
 )

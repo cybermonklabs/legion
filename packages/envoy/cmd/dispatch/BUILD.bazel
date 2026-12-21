@@ -329,6 +329,7 @@ go_binary(
 # keep
 go_srcs(
     name = "dispatch_go_srcs",
+    visibility = ["//packages/envoy:__pkg__"],
     deps = [":dispatch"],
 )
 
