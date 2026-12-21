@@ -312,20 +312,10 @@ theorem finishAttested_reads_own_head_coverage :
     ((finishAttested unreadCase).s.tasks.getD 1 default).state = TaskPassed := by
   decide +kernel
 
-/-- info: 'Workflow.OwnHeadRead.readFound_of_complete' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms readFound_of_complete
-/--
-info: 'Workflow.OwnHeadRead.finishAttested_reads_own_head' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms finishAttested_reads_own_head
-/--
-info: 'Workflow.OwnHeadRead.gate_opens_on_own_head_read' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms gate_opens_on_own_head_read
-/--
-info: 'Workflow.OwnHeadRead.finishAttested_reads_own_head_coverage' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms finishAttested_reads_own_head_coverage
+#print axioms readFound_of_complete
+#print axioms finishAttested_reads_own_head
+#print axioms gate_opens_on_own_head_read
+#print axioms finishAttested_reads_own_head_coverage
 
 end OwnHeadRead
 

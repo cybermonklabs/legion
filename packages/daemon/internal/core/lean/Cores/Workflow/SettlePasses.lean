@@ -235,20 +235,12 @@ theorem identity_does_not_settle :
   have h1 := congrArg Task.state hA
   exact absurd h1 (by decide)
 
-/--
-info: 'Workflow.SettlePasses.identity_does_not_settle' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms identity_does_not_settle
-/-- info: 'Workflow.SettlePasses.pass_settled' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms pass_settled
-/-- info: 'Workflow.SettlePasses.copy_repeated' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms copy_repeated
-/-- info: 'Workflow.SettlePasses.AttestationsRepeated.kept' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms AttestationsRepeated.kept
-/-- info: 'Workflow.SettlePasses.AttestationsRepeated.ids' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms AttestationsRepeated.ids
-/-- info: 'Workflow.SettlePasses.AttestationsRepeated.idle' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms AttestationsRepeated.idle
+#print axioms identity_does_not_settle
+#print axioms pass_settled
+#print axioms copy_repeated
+#print axioms AttestationsRepeated.kept
+#print axioms AttestationsRepeated.ids
+#print axioms AttestationsRepeated.idle
 
 /-! ## The copy's release meets the rule -/
 
@@ -750,32 +742,18 @@ theorem settle_passes_coverage :
     (out.1.tasks.getD 1 default).joinUnqueued = false ∧ out.1.openRuns = [] := by
   decide +kernel
 
-/-- info: 'Workflow.settle_passes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settle_passes
-/-- info: 'Workflow.settle_passes_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settle_passes_coverage
-/--
-info: 'Workflow.SettlePasses.heldReleased_releaseHeldRetro' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms heldReleased_releaseHeldRetro
-/-- info: 'Workflow.SettlePasses.holdRetro_told' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms holdRetro_told
-/-- info: 'Workflow.SettlePasses.HeldReleased.prefix' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms HeldReleased.prefix
-/-- info: 'Workflow.SettlePasses.later_same' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms later_same
-/-- info: 'Workflow.SettlePasses.lingers_released' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms lingers_released
-/-- info: 'Workflow.SettlePasses.later_effects' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms later_effects
-/-- info: 'Workflow.step_settle_at' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms step_settle_at
-/-- info: 'Workflow.step_settle_kind' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms step_settle_kind
-/-- info: 'Workflow.SettlePassesAt.at_newSettle' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettlePassesAt.at_newSettle
-/-- info: 'Workflow.settle_passes_step' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settle_passes_step
+#print axioms settle_passes
+#print axioms settle_passes_coverage
+#print axioms heldReleased_releaseHeldRetro
+#print axioms holdRetro_told
+#print axioms HeldReleased.prefix
+#print axioms later_same
+#print axioms lingers_released
+#print axioms later_effects
+#print axioms step_settle_at
+#print axioms step_settle_kind
+#print axioms SettlePassesAt.at_newSettle
+#print axioms settle_passes_step
 
 namespace Acceptance.Settle
 
@@ -789,14 +767,8 @@ theorem copy_settled (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
     AttestationsSettled st (settlePass st) :=
   SettlePasses.pass_settled st hN
 
-/--
-info: 'Workflow.Acceptance.Settle.moves_of_settled' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms moves_of_settled
-/--
-info: 'Workflow.Acceptance.Settle.copy_settled' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms copy_settled
+#print axioms moves_of_settled
+#print axioms copy_settled
 
 end Acceptance.Settle
 

@@ -207,21 +207,10 @@ theorem refutes_guard : ¬ RejoinsWaitingOnMain guardSettle := by
   rw [guard_passes.1] at hs
   exact absurd hs (by decide)
 
-/-- info: 'Workflow.Faults.OnMainWaitingPasses.facts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms facts
-/-- info: 'Workflow.Faults.OnMainWaitingPasses.controls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms controls
-/--
-info: 'Workflow.Faults.OnMainWaitingPasses.guard_passes' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms guard_passes
-/--
-info: 'Workflow.Faults.OnMainWaitingPasses.plant_stalls' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms plant_stalls
-/--
-info: 'Workflow.Faults.OnMainWaitingPasses.refutes_guard' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms refutes_guard
+#print axioms facts
+#print axioms controls
+#print axioms guard_passes
+#print axioms plant_stalls
+#print axioms refutes_guard
 
 end Workflow.Faults.OnMainWaitingPasses

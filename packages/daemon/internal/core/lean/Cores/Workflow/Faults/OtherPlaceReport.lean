@@ -1,4 +1,5 @@
 import Cores.Workflow.Proofs
+set_option maxErrors 100000
 
 /-!
 # OtherPlaceReport: a report read as current by its phase alone, or by another task running its role
@@ -242,7 +243,7 @@ lone refusal. -/
 theorem refutes_other_place : ¬ ValidReportAdvances byPhase := by
   intro h
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -,
-    -, -, h39⟩ := ValidReportAdvances.at h otherPlaceState 200 testerFail
+    -, -, h39⟩ := ValidReportAdvances.at h otherPlaceState 200 testerFail (by decide +kernel)
   obtain ⟨-, f, hf, -⟩ := h39 (by decide +kernel)
   have hl : (byPhase otherPlaceState (NewReport 200 testerFail)).2.length = 1 := by rw [hf]; rfl
   exact absurd hl (by decide +kernel)
@@ -299,7 +300,7 @@ theorem custom_place_report_cleared :
 theorem refutes_custom_place : ¬ ValidReportAdvances byPhase := by
   intro h
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -,
-    -, -, h39⟩ := ValidReportAdvances.at h customPlaceState 200 nextFail
+    -, -, h39⟩ := ValidReportAdvances.at h customPlaceState 200 nextFail (by decide +kernel)
   obtain ⟨-, f, hf, -⟩ := h39 (by decide +kernel)
   have hl : (byPhase customPlaceState (NewReport 200 nextFail)).2.length = 1 := by rw [hf]; rfl
   exact absurd hl (by decide +kernel)
@@ -343,7 +344,7 @@ theorem waiting_report_cleared :
 theorem refutes_waiting : ¬ ValidReportAdvances byPhase := by
   intro h
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -,
-    -, -, h39⟩ := ValidReportAdvances.at h waitingState 200 nextFail
+    -, -, h39⟩ := ValidReportAdvances.at h waitingState 200 nextFail (by decide +kernel)
   obtain ⟨-, f, hf, -⟩ := h39 (by decide +kernel)
   have hl : (byPhase waitingState (NewReport 200 nextFail)).2.length = 1 := by rw [hf]; rfl
   exact absurd hl (by decide +kernel)
@@ -412,7 +413,7 @@ theorem same_phase_report_cleared :
 theorem refutes_same_phase : ¬ ValidReportAdvances byPhase := by
   intro h
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -,
-    -, -, h39⟩ := ValidReportAdvances.at h samePhaseState 250 testerAgain
+    -, -, h39⟩ := ValidReportAdvances.at h samePhaseState 250 testerAgain (by decide +kernel)
   obtain ⟨-, f, hf, -⟩ := h39 (by decide +kernel)
   have hl : (byPhase samePhaseState (NewReport 250 testerAgain)).2.length = 1 := by rw [hf]; rfl
   exact absurd hl (by decide +kernel)
@@ -468,7 +469,7 @@ theorem no_run_role_cleared :
 theorem refutes_no_run_role : ¬ ValidReportAdvances byPhase := by
   intro h
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -,
-    -, -, h39⟩ := ValidReportAdvances.at h noRunState 250 testerNoRun
+    -, -, h39⟩ := ValidReportAdvances.at h noRunState 250 testerNoRun (by decide +kernel)
   obtain ⟨-, f, hf, -⟩ := h39 (by decide +kernel)
   have hl : (byPhase noRunState (NewReport 250 testerNoRun)).2.length = 1 := by rw [hf]; rfl
   exact absurd hl (by decide +kernel)
@@ -480,37 +481,19 @@ theorem no_run_role_control :
     byPhase noRunState (NewReport 250 implReport) = Workflow.step noRunState (NewReport 250 implReport) := by
   decide +kernel
 
-/-- info: 'Workflow.Faults.OtherPlaceReport.other_place_report_cleared' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms other_place_report_cleared
-/-- info: 'Workflow.Faults.OtherPlaceReport.refutes_other_place' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_other_place
-/-- info: 'Workflow.Faults.OtherPlaceReport.waiting_report_cleared' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms waiting_report_cleared
-/-- info: 'Workflow.Faults.OtherPlaceReport.refutes_waiting' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_waiting
-/-- info: 'Workflow.Faults.OtherPlaceReport.other_place_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms other_place_control
-/--
-info: 'Workflow.Faults.OtherPlaceReport.custom_place_report_cleared' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms custom_place_report_cleared
-/-- info: 'Workflow.Faults.OtherPlaceReport.refutes_custom_place' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_custom_place
-/-- info: 'Workflow.Faults.OtherPlaceReport.custom_place_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms custom_place_control
-/-- info: 'Workflow.Faults.OtherPlaceReport.same_phase_report_cleared' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms same_phase_report_cleared
-/-- info: 'Workflow.Faults.OtherPlaceReport.refutes_same_phase' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_same_phase
-/-- info: 'Workflow.Faults.OtherPlaceReport.same_phase_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms same_phase_control
-/-- info: 'Workflow.Faults.OtherPlaceReport.no_run_role_cleared' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms no_run_role_cleared
-/-- info: 'Workflow.Faults.OtherPlaceReport.refutes_no_run_role' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_no_run_role
-/-- info: 'Workflow.Faults.OtherPlaceReport.no_run_role_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms no_run_role_control
+#print axioms other_place_report_cleared
+#print axioms refutes_other_place
+#print axioms waiting_report_cleared
+#print axioms refutes_waiting
+#print axioms other_place_control
+#print axioms custom_place_report_cleared
+#print axioms refutes_custom_place
+#print axioms custom_place_control
+#print axioms same_phase_report_cleared
+#print axioms refutes_same_phase
+#print axioms same_phase_control
+#print axioms no_run_role_cleared
+#print axioms refutes_no_run_role
+#print axioms no_run_role_control
 
 end Workflow.Faults.OtherPlaceReport

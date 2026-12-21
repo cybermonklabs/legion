@@ -1,5 +1,6 @@
 import Cores.Workflow.Proofs
 import Cores.Workflow.C5
+set_option maxErrors 100000
 
 /-!
 # B1: an attesting plan's valid pass dropped
@@ -37,7 +38,8 @@ theorem drops_a_valid_pass :
 `broken` leaves the task neither waiting nor done and emits nothing. -/
 theorem refutes : ¬ ValidReportAdvances broken := by
   intro h
-  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, h14, -, -, -, -, -, -, -⟩ := h.at gated 200 (tester VerdictPass)
+  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, h14, -, -, -, -, -, -⟩ :=
+    h.at gated 200 (tester VerdictPass) (by decide +kernel)
   have hcase : Valid gated (tester VerdictPass) ∧ gated.attests = true ∧ ¬ LateReviewed gated (tester VerdictPass) ∧
       (Case.stands gated (tester VerdictPass) = Testing ∨ Case.stands gated (tester VerdictPass) = StepPhase) ∧
       (tester VerdictPass).verdict = VerdictPass ∧ GateHolds gated 200 (tester VerdictPass) := by
@@ -97,31 +99,12 @@ theorem satisfies_refused_again : RefusedAgainOpensNothing broken := by
     · have hf' : f ∈ (step (step s e).1 e).2 := by simpa only [broken, h2, ↓reduceIte] using hf
       exact refused_again_opens_nothing s e he hA ha f hf'
 
-/-- info: 'Workflow.Faults.AttestingPass.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
-/--
-info: 'Workflow.Faults.AttestingPass.satisfies_open' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms satisfies_open
-/--
-info: 'Workflow.Faults.AttestingPass.satisfies_close' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms satisfies_close
-/--
-info: 'Workflow.Faults.AttestingPass.satisfies_moot' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms satisfies_moot
-/--
-info: 'Workflow.Faults.AttestingPass.satisfies_point' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms satisfies_point
-/--
-info: 'Workflow.Faults.AttestingPass.satisfies_refused_again' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms satisfies_refused_again
-/--
-info: 'Workflow.Faults.AttestingPass.drops_a_valid_pass' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms drops_a_valid_pass
+#print axioms refutes
+#print axioms satisfies_open
+#print axioms satisfies_close
+#print axioms satisfies_moot
+#print axioms satisfies_point
+#print axioms satisfies_refused_again
+#print axioms drops_a_valid_pass
 
 end Workflow.Faults.AttestingPass

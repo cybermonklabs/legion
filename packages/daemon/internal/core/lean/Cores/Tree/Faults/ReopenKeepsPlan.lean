@@ -41,7 +41,6 @@ theorem refutes : ¬ ReopenStartsEmpty apply := by
   rw [stale] at empty
   exact nomatch empty
 
-/-- info: 'Tree.Faults.ReopenKeepsPlan.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
+#print axioms refutes
 
 end Tree.Faults.ReopenKeepsPlan

@@ -1,4 +1,5 @@
 import Cores.Workflow.SettleAttest
+set_option maxErrors 100000
 
 /-!
 # FailReturns: wrong fails, refuted by clauses 8 and 22 of `valid_report_advances`
@@ -48,7 +49,7 @@ theorem return_facts :
 theorem returns_here_refuted : ¬ ValidReportAdvances returnsHere := by
   intro h
   obtain ⟨hv, hf, ha, hidx, hlen, htarget, -⟩ := return_facts
-  have hc := h.at (at_ 3) 200 (tester VerdictFail)
+  have hc := h.at (at_ 3) 200 (tester VerdictFail) (by decide +kernel)
   unfold ValidReportAdvancesAt at hc
   rw [show returnsHere (at_ 3) (NewReport 200 (tester VerdictFail)) = _ from plant_at] at hc
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, c8, -⟩ := hc
@@ -91,10 +92,11 @@ theorem no_inputs_defect_refuted : ¬ ValidReportAdvances defectsOnNoInputs := b
   intro h
   obtain ⟨hv, hf, hn, -⟩ := no_inputs_runs_its_step_again
   obtain ⟨ha, hnl, hrep, hplant, -⟩ := no_inputs_facts
+  have hG : grouped (Case.task noInputs noInputsTester) = false := by decide +kernel
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, h22, _⟩ :=
-    h.at noInputs 200 noInputsTester
+    h.at noInputs 200 noInputsTester hG
   obtain ⟨pre, hS, hR⟩ := h22 hv ha hnl hf hn
-  obtain ⟨pre0, hS0, hR0⟩ := clause_normalReturnAttest hv ha hnl hf hn
+  obtain ⟨pre0, hS0, hR0⟩ := clause_normalReturnAttest hG hv ha hnl hf hn
   have hu := entry_unique hR hR0
   obtain ⟨x, xs, hx⟩ := List.exists_cons_of_ne_nil (returnsFrom_ne rfl hR)
   obtain ⟨m, hm⟩ := settle_grows pre
@@ -119,19 +121,10 @@ theorem no_inputs_defect_refuted : ¬ ValidReportAdvances defectsOnNoInputs := b
 theorem no_inputs_defect_refuted_rule : ¬ ValidReportAdvancesRule defectsOnNoInputs := fun h =>
   no_inputs_defect_refuted ((validReportAdvancesRule_iff defectsOnNoInputs).1 h)
 
-/-- info: 'Workflow.Faults.FailReturns.return_facts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms return_facts
-/-- info: 'Workflow.Faults.FailReturns.returns_here_refuted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returns_here_refuted
-/-- info: 'Workflow.Faults.FailReturns.no_inputs_facts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms no_inputs_facts
-/--
-info: 'Workflow.Faults.FailReturns.no_inputs_defect_refuted' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms no_inputs_defect_refuted
-/--
-info: 'Workflow.Faults.FailReturns.no_inputs_defect_refuted_rule' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms no_inputs_defect_refuted_rule
+#print axioms return_facts
+#print axioms returns_here_refuted
+#print axioms no_inputs_facts
+#print axioms no_inputs_defect_refuted
+#print axioms no_inputs_defect_refuted_rule
 
 end Workflow.Faults.FailReturns

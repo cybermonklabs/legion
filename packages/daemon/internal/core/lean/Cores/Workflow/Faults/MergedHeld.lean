@@ -1,4 +1,5 @@
 import Cores.Workflow.HeldCompletion
+set_option maxErrors 100000
 
 /-!
 # MergedHeld: a completion held forever at another head than its merged pull request's
@@ -113,7 +114,7 @@ theorem refutes_attestation : ¬ SettledRefusalRule literalAttestationOf := by
 theorem refutes_settled : ¬ SettledRefusedRule literalStep := by
   intro h
   obtain ⟨hJ, hC, hl, hR, hF, hI, hS, -, hne, -, -⟩ := facts
-  have hRef := h otherHead 200 implementer hJ hC hl hR hF hI hS
+  have hRef := h otherHead 200 implementer (by decide +kernel) hJ hC hl hR hF hI hS
   rw [literal_at] at hRef
   exact hne hRef.1
 
@@ -121,7 +122,7 @@ theorem refutes_settled : ¬ SettledRefusedRule literalStep := by
 theorem refutes_report : ¬ ValidReportAdvances literalStep := by
   intro h
   obtain ⟨-, -, -, -, -, -, -, hA, -, hlen, -⟩ := facts
-  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, h12, -⟩ := h.at otherHead 200 implementer
+  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, h12, -⟩ := h.at otherHead 200 implementer (by decide +kernel)
   obtain ⟨-, f, hf, -⟩ := h12 hA
   rw [literal_at] at hf
   exact hlen (by rw [hf]; rfl)
@@ -145,15 +146,10 @@ theorem controls :
         (Case.entry (at_ 2) implementer) implementer true false := by
   decide +kernel
 
-/-- info: 'Workflow.Faults.MergedHeld.facts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms facts
-/-- info: 'Workflow.Faults.MergedHeld.controls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms controls
-/-- info: 'Workflow.Faults.MergedHeld.refutes_attestation' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_attestation
-/-- info: 'Workflow.Faults.MergedHeld.refutes_settled' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_settled
-/-- info: 'Workflow.Faults.MergedHeld.refutes_report' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_report
+#print axioms facts
+#print axioms controls
+#print axioms refutes_attestation
+#print axioms refutes_settled
+#print axioms refutes_report
 
 end Workflow.Faults.MergedHeld

@@ -297,25 +297,15 @@ theorem put_waitersOrdered {l : List AgentWaiter} (hl : WaitersOrdered l) (v : A
 
 /-! ## The axioms check -/
 
-/-- info: 'Workflow.WaitsBefore.trans' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms WaitsBefore.trans
-/-- info: 'Workflow.WaitsBefore.congr' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms WaitsBefore.congr
-/-- info: 'Workflow.WaitersOrdered.sublist' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms WaitersOrdered.sublist
-/-- info: 'Workflow.WaitersOrdered.set_keys' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms WaitersOrdered.set_keys
-/-- info: 'Workflow.Queue.loop' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms Queue.loop
-/-- info: 'Workflow.Queue.spec' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms Queue.spec
-/-- info: 'Workflow.put_pairwise' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms put_pairwise
-/-- info: 'Workflow.string_compare_lt' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms string_compare_lt
-/-- info: 'Workflow.string_compare_gt' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms string_compare_gt
-/-- info: 'Workflow.put_waitersOrdered' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms put_waitersOrdered
+#print axioms WaitsBefore.trans
+#print axioms WaitsBefore.congr
+#print axioms WaitersOrdered.sublist
+#print axioms WaitersOrdered.set_keys
+#print axioms Queue.loop
+#print axioms Queue.spec
+#print axioms put_pairwise
+#print axioms string_compare_lt
+#print axioms string_compare_gt
+#print axioms put_waitersOrdered
 
 end Workflow

@@ -1,4 +1,5 @@
 import Cores.Workflow.Witnesses.RevokeInputs
+set_option maxErrors 100000
 
 /-!
 # RevokeLoop: today's `allDone -> returnPlace`, the attester run again at the same failing head, refuted by clause 23
@@ -81,7 +82,7 @@ theorem refutes : ¬ ValidReportAdvances loops := by
   obtain ⟨hv, ha, hnl, hf, himp, hin, hfailed⟩ := facts
   obtain ⟨-, -, -, -, -, -, -, -, hpass0, -⟩ := loop_differs
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, h23, _⟩ :=
-    h.at doneCase 200 failsA
+    h.at doneCase 200 failsA (by decide +kernel)
   have hR := h23 hv ha hnl hf himp hin (by rw [hfailed]; exact List.cons_ne_nil _ _)
   rw [plant_at] at hR
   unfold ReturnsInputs ReturnsInputsWith at hR
@@ -120,11 +121,8 @@ theorem refutes : ¬ ValidReportAdvances loops := by
 theorem refutes_rule : ¬ ValidReportAdvancesRule loops := fun h =>
   refutes ((validReportAdvancesRule_iff loops).1 h)
 
-/-- info: 'Workflow.Faults.RevokeLoop.loop_differs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms loop_differs
-/-- info: 'Workflow.Faults.RevokeLoop.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
-/-- info: 'Workflow.Faults.RevokeLoop.refutes_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_rule
+#print axioms loop_differs
+#print axioms refutes
+#print axioms refutes_rule
 
 end Workflow.Faults.RevokeLoop

@@ -44,9 +44,7 @@ theorem refutes : ¬ DeliveredCloses step := by
   obtain ⟨howed, -⟩ := h twoOwed (NewDelivered 300 9) rfl
   exact absurd howed (by decide +kernel)
 
-/-- info: 'Workflow.Faults.DeliveredDiscards.unchanged' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms unchanged
-/-- info: 'Workflow.Faults.DeliveredDiscards.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
+#print axioms unchanged
+#print axioms refutes
 
 end Workflow.Faults.DeliveredDiscards

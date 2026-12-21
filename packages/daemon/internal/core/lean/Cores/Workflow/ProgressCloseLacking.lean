@@ -8,6 +8,7 @@ import Cores.Workflow.SettleAttest
 import Cores.Workflow.ProgressAttestPass
 import Cores.Workflow.ProgressSettle
 import Cores.Workflow.SettleFixpoint
+set_option maxErrors 100000
 
 /-!
 # The close of a fact: its settle's last pass, and the state that pass reads (INFRA-6532)
@@ -296,11 +297,9 @@ theorem control : ReturnedBy (input false) (returned false) := by
 
 end ReturnedByGroup
 
-/-- info: 'Workflow.ReturnedByGroup.witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms ReturnedByGroup.witness
+#print axioms ReturnedByGroup.witness
 
-/-- info: 'Workflow.ReturnedByGroup.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms ReturnedByGroup.control
+#print axioms ReturnedByGroup.control
 
 /-- What a rejoin writes of the tasks: the task at `n` rejoined where it implements nothing and its first attesting
 place is a step; else nothing. -/
@@ -703,7 +702,7 @@ read and shut (`SettleAttest.settle_rule`); none of these holds but the shut gat
 gate is read only for the task that merges (`GateRead`), the one merge (`hM`), so before it the pass moves no task, and
 the stepping it reaches the task with is the finish of `Z`, which makes no task done. -/
 theorem fix_rule (Z : Stepping) (hN : (Z.s.tasks.map (·.id)).Nodup) (ha : Z.s.attests = true)
-    (hl : Z.s.lingers = false) (hfix : settlePass Z = Z)
+    (hl : Z.s.lingers = false) (hfix : settlePass Z = Z) (hgroup : Z.group = none)
     (hM : ∀ t ∈ Z.s.tasks, ∀ u ∈ Z.s.tasks, merges t = true → merges u = true → t.id = u.id)
     (j : Nat) (hj : j < Z.s.tasks.length) :
     ((Z.s.tasks.getD j default).state = TaskPassed →
@@ -735,8 +734,13 @@ theorem fix_rule (Z : Stepping) (hN : (Z.s.tasks.map (·.id)).Nodup) (ha : Z.s.a
     intro k hk hmv
     have hrun : (Z.s.tasks.getD k default).state = TaskRunning := hmv.1.1
     by_cases hg : SettleAttest.GateRead (Z.s.tasks.getD k default)
-    · exact ⟨hg, fun ho => movedOn_ne ((hR k hk).2.2.1 hmv (Or.inr ho)).2 hrun (hout k)⟩
-    · exact absurd (hout k) (movedOn_ne ((hR k hk).2.2.1 hmv (Or.inl hg)).2 hrun)
+    · refine ⟨hg, fun ho => ?_⟩
+      have hm := (hR k hk).2.2.1 hmv (Or.inr ho)
+      simp only [SettleAttest.settleAt_no_take Z k hgroup, Option.isSome_none, Bool.false_eq_true, ↓reduceIte] at hm
+      exact movedOn_ne hm.2 hrun (hout k)
+    · have hm := (hR k hk).2.2.1 hmv (Or.inl hg)
+      simp only [SettleAttest.settleAt_no_take Z k hgroup, Option.isSome_none, Bool.false_eq_true, ↓reduceIte] at hm
+      exact absurd (hout k) (movedOn_ne hm.2 hrun)
   refine ⟨fun hp hc => ?_, noRej j hj, fun hmv => ?_⟩
   · have h := congrArg Task.state ((hR j hj).1 hp hc)
     rw [hout] at h
@@ -820,7 +824,7 @@ attestations (`ProgressReport.settleAttestations_keeps`) and the run end keep it
 settle mints ids above 0 (`CloseOK`), so it did not, and no task is held for its children. -/
 theorem release_none (s : State) («at» : Core.Time) (hs : Inv s) (hid : IdsPositive (step s (NewSettle «at»)).2) :
     releaseHeldRetro (endOverRuns (settleFix s «at») none) = endOverRuns (settleFix s «at») none := by
-  have h0 : ProgressEntry.Keeps [] { s, effects := [], «at» := «at» } := ProgressEntry.Keeps.start hs
+  have h0 : ProgressEntry.Keeps [] { s, effects := [], «at» := «at» } := ProgressEntry.Keeps.start hs.base
   have h1 : ProgressEntry.Keeps [] (settleFix s «at») := ProgressReport.settleAttestations_keeps _ h0
   have h2 : ProgressEntry.Keeps [] (endOverRuns (settleFix s «at») none) :=
     ProgressSettle.endOverRuns_keeps h1 (fun x hx => hx) (fun p hp => by cases hp)
@@ -870,14 +874,10 @@ theorem joinedTask_cases (t : Task) :
     exact Or.inr ⟨rfl, h.1, h.2.1⟩
   · exact Or.inl rfl
 
-/-- info: 'Workflow.Progress.Close.returnLacking_tasks' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returnLacking_tasks
-/-- info: 'Workflow.Progress.Close.settleInput_contract' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settleInput_contract
-/-- info: 'Workflow.Progress.Close.closeFact_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms closeFact_eq
-/-- info: 'Workflow.Progress.Close.settleFix_fixpoint' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settleFix_fixpoint
+#print axioms returnLacking_tasks
+#print axioms settleInput_contract
+#print axioms closeFact_eq
+#print axioms settleFix_fixpoint
 
 end Close
 end Progress

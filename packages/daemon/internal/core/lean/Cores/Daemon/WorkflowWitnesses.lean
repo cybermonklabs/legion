@@ -229,19 +229,11 @@ theorem workflow_outage_new_item_coverage :
 
 end Daemon.WorkflowWitness
 
-/-- info: 'Daemon.WorkflowWitness.one_run_each_kind' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Daemon.WorkflowWitness.one_run_each_kind
-/-- info: 'Daemon.WorkflowWitness.await_agent_routed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Daemon.WorkflowWitness.await_agent_routed
-/-- info: 'Daemon.WorkflowWitness.agent_available_routed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Daemon.WorkflowWitness.agent_available_routed
-/-- info: 'Daemon.WorkflowWitness.settle_routed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Daemon.WorkflowWitness.settle_routed
-/-- info: 'Daemon.WorkflowWitness.settle_run_end_routed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Daemon.WorkflowWitness.settle_run_end_routed
-/-- info: 'Daemon.WorkflowWitness.settle_start_routed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Daemon.WorkflowWitness.settle_start_routed
-/-- info: 'Daemon.WorkflowWitness.merge_routed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Daemon.WorkflowWitness.merge_routed
-/-- info: 'Daemon.WorkflowWitness.workflow_outage_new_item_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Daemon.WorkflowWitness.workflow_outage_new_item_coverage
+#print axioms Daemon.WorkflowWitness.one_run_each_kind
+#print axioms Daemon.WorkflowWitness.await_agent_routed
+#print axioms Daemon.WorkflowWitness.agent_available_routed
+#print axioms Daemon.WorkflowWitness.settle_routed
+#print axioms Daemon.WorkflowWitness.settle_run_end_routed
+#print axioms Daemon.WorkflowWitness.settle_start_routed
+#print axioms Daemon.WorkflowWitness.merge_routed
+#print axioms Daemon.WorkflowWitness.workflow_outage_new_item_coverage

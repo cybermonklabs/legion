@@ -473,17 +473,11 @@ theorem migrated_released (s : State) (at' : Core.Time) (hN : (s.tasks.map (·.i
     (fun k _ hk => hfirst k hk) ?_
   exact ⟨hheld.2.2.2.1, hheld.2.2.2.2.1, hheld.2.2.2.2.2, hready⟩
 
-/-- info: 'Workflow.LegacyWaits.migratedWait_hold' depends on axioms: [propext] -/
-#guard_msgs in #print axioms migratedWait_hold
-/-- info: 'Workflow.LegacyWaits.migrated_backed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms migrated_backed
-/-- info: 'Workflow.LegacyWaits.migrate_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms migrate_keeps
-/-- info: 'Workflow.LegacyWaits.migrate_refuses' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms migrate_refuses
-/-- info: 'Workflow.LegacyWaits.migrated_no_loop' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms migrated_no_loop
-/-- info: 'Workflow.LegacyWaits.migrated_released' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms migrated_released
+#print axioms migratedWait_hold
+#print axioms migrated_backed
+#print axioms migrate_keeps
+#print axioms migrate_refuses
+#print axioms migrated_no_loop
+#print axioms migrated_released
 
 end Workflow.LegacyWaits

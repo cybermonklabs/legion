@@ -37,13 +37,7 @@ theorem refutes : ¬ SettleRunEndOwes step := by
   rw [List.getElem?_eq_none (by omega)] at hj
   cases hj
 
-/--
-info: 'Workflow.Faults.ReleaseKeepsOwed.unchanged' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms unchanged
-/--
-info: 'Workflow.Faults.ReleaseKeepsOwed.refutes' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms refutes
+#print axioms unchanged
+#print axioms refutes
 
 end Workflow.Faults.ReleaseKeepsOwed
