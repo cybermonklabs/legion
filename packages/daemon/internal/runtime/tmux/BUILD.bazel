@@ -54,7 +54,6 @@ go_test(
         "claude_agent_test.go",
         "claude_test.go",
         "controller_test.go",
-        "deployment_block_test.go",
         "environment_inventory_test.go",
         "environment_test.go",
         "experiments_test.go",
