@@ -778,11 +778,13 @@ def rejoinAttester (st : Stepping) (ti : Nat) : Stepping := Id.run do
               reason := rejoinReason } }).2
   return st
 
-/-- Go's `settlePass` (`attest.go`), one whole pass of the settle of the attestations: the finish (`finishAttested`),
-then, over the tasks the finish left, each stale join rejoined, and each wait for attestation whose work stands moved
-on (its merge's gate read on the way), or rejoined where the task implements nothing and its work was rejected, its
-reviewer's row holds no report on this join, or its join is no longer current; since S3 a task at its merge does not
-move on while a stale step of it still has to pass again (`reruns`). -/
+/-- Go's `settlePass` (`core/workflow/attest.go:1043-1109` at c2101c3a), one whole pass of the settle of the
+attestations: the finish (`finishAttested`), then, over the tasks the finish left, each stale join rejoined, and each
+wait for attestation whose work stands moved on (its merge's gate read on the way), or rejoined where the task
+implements nothing and its work was rejected, its reviewer's row holds no report on this join, or its join is no longer
+current; since S3 a task at its merge does not move on while a stale step of it still has to pass again (`reruns`).
+Since c2101c3a a move on from a review step on an approval binds it to the pull request the selected review run names
+(`Run.pullRequest`), the task's preferred one only where no run is found, and binds nothing where that run names none. -/
 def settlePass (st : Stepping) : Stepping := Id.run do
   if !st.s.attests || st.s.lingers then
     return st
@@ -1337,9 +1339,25 @@ def endRound (st : Stepping) (ti : Nat) : Stepping :=
 to open another episode, and answers the episode the report closed (0 where it held none), which `report` closes
 `answered` after all its other effects. -/
 def clearRound (st : Stepping) (ti : Nat) : Core.EffectID × Stepping :=
-  let t := st.s.tasks.getD ti default
-  if t.round == 0 then (0, st)
-  else (t.round, { st with s.tasks := putTask st.s.tasks ti { t with round := 0 } })
+  if (st.s.tasks.getD ti default).round == 0 then (0, st)
+  else ((st.s.tasks.getD ti default).round,
+    { st with s.tasks := putTask st.s.tasks ti { st.s.tasks.getD ti default with round := 0 } })
+
+/-- The episode `clearRound` answers is the task's `round` (0 where it held none). -/
+theorem clearRound_fst (st : Stepping) (ti : Nat) : (clearRound st ti).1 = (st.s.tasks.getD ti default).round := by
+  unfold clearRound
+  cases h : ((st.s.tasks.getD ti default).round == 0)
+  · rfl
+  · exact (by simpa using h : (st.s.tasks.getD ti default).round = 0).symm
+
+/-- The stepping `clearRound` leaves: unchanged where the task held no episode, else the stepping the old `clearRound`
+left, the task's `round` cleared and nothing else written. -/
+theorem clearRound_snd (st : Stepping) (ti : Nat) :
+    (clearRound st ti).2 =
+      if (st.s.tasks.getD ti default).round == 0 then st
+      else { st with s.tasks := putTask st.s.tasks ti { st.s.tasks.getD ti default with round := 0 } } := by
+  unfold clearRound
+  cases h : ((st.s.tasks.getD ti default).round == 0) <;> rfl
 
 /-- After a pull-request event, the round of the task at `ti` settles where it stands (INFRA-3570 spec v109, R27; the
 engine's re-ask of the round at each fact), with `by_` the fact's summary, and then its obligation ends where the round
@@ -1766,8 +1784,11 @@ def stepStanding (t : Task) : Int64 × Bool :=
   else if !(stepAt t t.«at»).2 then (0, false)
   else (t.«at», true)
 
-/-- Go's `runOver` (`settle.go`): `starting` is the place a start runs again, where a settle before a
-start names one. -/
+/-- Go's `runOver` (`core/workflow/settle.go:206-227` at c2101c3a): `starting` is the place a start runs again, where a
+settle before a start names one. Since c2101c3a the loader no longer marks the run of an ordinary stale step
+`retroOpen` (`corerun/workflowcore/settle_inputs.go:52-58`, `rerunOpen` deleted), so the allowance below alone keeps
+that run, under the standing and linger checks: a lingering tree whose merge cannot land ends it
+(`TestSettleEndsOrdinaryRerunWhenMergeCannotLand`; `Faults/RerunRunMarked.lean`). -/
 def runOver (s : State) (r : OpenRun) (starting : Option StartPlace) : Bool :=
   if starting.any (fun p => r.task == p.task && r.place == p.place) then true
   else if r.retroOpen then false

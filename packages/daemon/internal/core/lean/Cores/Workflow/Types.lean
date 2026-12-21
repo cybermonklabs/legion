@@ -269,9 +269,9 @@ structure Task where
   place while the task stands at its merge (INFRA-3570 R13; R24: "in order, so that no step starts before the steps
   before it passed again"; LEGION's Q2, Q3, Q9 and points 1-4 of 2026-12-17 23:31Z). The first runs. -/
   reruns : List Int64 := []
-  /-- The episode of the task's open round obligation, as the core asked it (`openRound`: the round effect's id); 0
-  where none is open (INFRA-6532 spec R7, revised 2026-12-19: the round's obligation is open only while the round runs
-  unanswered). -/
+  /-- The episode of the task's open round obligation, the id of the `EffectOpen` of kind `round` the core emitted
+  (`openRound`, Go `core/workflow/review.go:546-549` at c2101c3a); 0 where none is open (INFRA-6532 spec R7, revised
+  2026-12-19: the round's obligation is open only while the round runs unanswered). -/
   round : Int64 := 0
   /-- The inputs the read of the task's own head compared, in key order, where the loader can name them
   (`readComparedKnown`). The engine writes beside a read's answer the key `read:<task>`, the digest of the inputs that

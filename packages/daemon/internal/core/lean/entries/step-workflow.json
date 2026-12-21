@@ -206,7 +206,27 @@
       "Cores.Workflow.RoundMembers",
       "Cores.Workflow.Witnesses.RoundMembers",
       "Cores.Workflow.Faults.SharesOutsideRound",
-      "Cores.Workflow.Faults.WaitsOutsideRound"
+      "Cores.Workflow.Faults.WaitsOutsideRound",
+      "Cores.Workflow.Faults.MergerHoldsWithoutReviewer",
+      "Cores.Workflow.Faults.MergerHoldsPreUpgrade",
+      "Cores.Workflow.Faults.HoldWhyNoReviewer",
+      "Cores.Workflow.Faults.ResetOnApprovedHead",
+      "Cores.Workflow.Faults.ApprovalHeadDropped",
+      "Cores.Workflow.Faults.OwnApprovalAnyReview",
+      "Cores.Workflow.Faults.ResetKeepsApprovedHead",
+      "Cores.Workflow.Faults.ResetNeedsReruns",
+      "Cores.Workflow.Faults.ReviewOutsideRoundDecides",
+      "Cores.Workflow.Faults.LegacyApprovalDropped",
+      "Cores.Workflow.Faults.ApprovalUnbound",
+      "Cores.Workflow.Faults.SettleBindsTaskPull",
+      "Cores.Workflow.Faults.ExpiryActsAsChange",
+      "Cores.Workflow.Faults.ExpiryMessagesReviewer",
+      "Cores.Workflow.Faults.LinkedMarksKept",
+      "Cores.Workflow.Faults.RejectionCarriesEmptyReport",
+      "Cores.Workflow.Faults.LinkedRejectionWordsDropped",
+      "Cores.Workflow.Faults.RoundOpenRouted",
+      "Cores.Workflow.Faults.RoundCloseRouted",
+      "Cores.Workflow.Faults.RerunRunMarked"
     ],
     "archive": "Cores.Workflow.Link"
   },
@@ -11179,6 +11199,421 @@
       "name": "Workflow.ReviewHandler.handler_cases",
       "module": "Cores.Workflow.ReviewHandler",
       "test": "TestLean_ReviewHandler_handler_cases"
+    },
+    {
+      "name": "Workflow.Faults.MergerHoldsWithoutReviewer.fires",
+      "module": "Cores.Workflow.Faults.MergerHoldsWithoutReviewer",
+      "test": "TestLean_Faults_MergerHoldsWithoutReviewer_fires"
+    },
+    {
+      "name": "Workflow.Faults.MergerHoldsWithoutReviewer.refutes",
+      "module": "Cores.Workflow.Faults.MergerHoldsWithoutReviewer",
+      "test": "TestLean_Faults_MergerHoldsWithoutReviewer_refutes"
+    },
+    {
+      "name": "Workflow.Faults.MergerHoldsWithoutReviewer.control",
+      "module": "Cores.Workflow.Faults.MergerHoldsWithoutReviewer",
+      "test": "TestLean_Faults_MergerHoldsWithoutReviewer_control"
+    },
+    {
+      "name": "Workflow.Faults.MergerHoldsWithoutReviewer.control_here",
+      "module": "Cores.Workflow.Faults.MergerHoldsWithoutReviewer",
+      "test": "TestLean_Faults_MergerHoldsWithoutReviewer_control_here"
+    },
+    {
+      "name": "Workflow.Faults.MergerHoldsPreUpgrade.fires",
+      "module": "Cores.Workflow.Faults.MergerHoldsPreUpgrade",
+      "test": "TestLean_Faults_MergerHoldsPreUpgrade_fires"
+    },
+    {
+      "name": "Workflow.Faults.MergerHoldsPreUpgrade.refutes",
+      "module": "Cores.Workflow.Faults.MergerHoldsPreUpgrade",
+      "test": "TestLean_Faults_MergerHoldsPreUpgrade_refutes"
+    },
+    {
+      "name": "Workflow.Faults.MergerHoldsPreUpgrade.control",
+      "module": "Cores.Workflow.Faults.MergerHoldsPreUpgrade",
+      "test": "TestLean_Faults_MergerHoldsPreUpgrade_control"
+    },
+    {
+      "name": "Workflow.Faults.MergerHoldsPreUpgrade.control_here",
+      "module": "Cores.Workflow.Faults.MergerHoldsPreUpgrade",
+      "test": "TestLean_Faults_MergerHoldsPreUpgrade_control_here"
+    },
+    {
+      "name": "Workflow.Faults.HoldWhyNoReviewer.fires",
+      "module": "Cores.Workflow.Faults.HoldWhyNoReviewer",
+      "test": "TestLean_Faults_HoldWhyNoReviewer_fires"
+    },
+    {
+      "name": "Workflow.Faults.HoldWhyNoReviewer.refutes",
+      "module": "Cores.Workflow.Faults.HoldWhyNoReviewer",
+      "test": "TestLean_Faults_HoldWhyNoReviewer_refutes"
+    },
+    {
+      "name": "Workflow.Faults.HoldWhyNoReviewer.control",
+      "module": "Cores.Workflow.Faults.HoldWhyNoReviewer",
+      "test": "TestLean_Faults_HoldWhyNoReviewer_control"
+    },
+    {
+      "name": "Workflow.Faults.HoldWhyNoReviewer.control_here",
+      "module": "Cores.Workflow.Faults.HoldWhyNoReviewer",
+      "test": "TestLean_Faults_HoldWhyNoReviewer_control_here"
+    },
+    {
+      "name": "Workflow.Faults.ResetOnApprovedHead.fires",
+      "module": "Cores.Workflow.Faults.ResetOnApprovedHead",
+      "test": "TestLean_Faults_ResetOnApprovedHead_fires"
+    },
+    {
+      "name": "Workflow.Faults.ResetOnApprovedHead.refutes",
+      "module": "Cores.Workflow.Faults.ResetOnApprovedHead",
+      "test": "TestLean_Faults_ResetOnApprovedHead_refutes"
+    },
+    {
+      "name": "Workflow.Faults.ResetOnApprovedHead.control",
+      "module": "Cores.Workflow.Faults.ResetOnApprovedHead",
+      "test": "TestLean_Faults_ResetOnApprovedHead_control"
+    },
+    {
+      "name": "Workflow.Faults.ResetOnApprovedHead.control_here",
+      "module": "Cores.Workflow.Faults.ResetOnApprovedHead",
+      "test": "TestLean_Faults_ResetOnApprovedHead_control_here"
+    },
+    {
+      "name": "Workflow.Faults.ApprovalHeadDropped.fires",
+      "module": "Cores.Workflow.Faults.ApprovalHeadDropped",
+      "test": "TestLean_Faults_ApprovalHeadDropped_fires"
+    },
+    {
+      "name": "Workflow.Faults.ApprovalHeadDropped.refutes",
+      "module": "Cores.Workflow.Faults.ApprovalHeadDropped",
+      "test": "TestLean_Faults_ApprovalHeadDropped_refutes"
+    },
+    {
+      "name": "Workflow.Faults.ApprovalHeadDropped.control",
+      "module": "Cores.Workflow.Faults.ApprovalHeadDropped",
+      "test": "TestLean_Faults_ApprovalHeadDropped_control"
+    },
+    {
+      "name": "Workflow.Faults.ApprovalHeadDropped.control_here",
+      "module": "Cores.Workflow.Faults.ApprovalHeadDropped",
+      "test": "TestLean_Faults_ApprovalHeadDropped_control_here"
+    },
+    {
+      "name": "Workflow.Faults.OwnApprovalAnyReview.fires",
+      "module": "Cores.Workflow.Faults.OwnApprovalAnyReview",
+      "test": "TestLean_Faults_OwnApprovalAnyReview_fires"
+    },
+    {
+      "name": "Workflow.Faults.OwnApprovalAnyReview.refutes",
+      "module": "Cores.Workflow.Faults.OwnApprovalAnyReview",
+      "test": "TestLean_Faults_OwnApprovalAnyReview_refutes"
+    },
+    {
+      "name": "Workflow.Faults.OwnApprovalAnyReview.control",
+      "module": "Cores.Workflow.Faults.OwnApprovalAnyReview",
+      "test": "TestLean_Faults_OwnApprovalAnyReview_control"
+    },
+    {
+      "name": "Workflow.Faults.OwnApprovalAnyReview.control_here",
+      "module": "Cores.Workflow.Faults.OwnApprovalAnyReview",
+      "test": "TestLean_Faults_OwnApprovalAnyReview_control_here"
+    },
+    {
+      "name": "Workflow.Faults.ResetKeepsApprovedHead.fires",
+      "module": "Cores.Workflow.Faults.ResetKeepsApprovedHead",
+      "test": "TestLean_Faults_ResetKeepsApprovedHead_fires"
+    },
+    {
+      "name": "Workflow.Faults.ResetKeepsApprovedHead.refutes",
+      "module": "Cores.Workflow.Faults.ResetKeepsApprovedHead",
+      "test": "TestLean_Faults_ResetKeepsApprovedHead_refutes"
+    },
+    {
+      "name": "Workflow.Faults.ResetKeepsApprovedHead.control",
+      "module": "Cores.Workflow.Faults.ResetKeepsApprovedHead",
+      "test": "TestLean_Faults_ResetKeepsApprovedHead_control"
+    },
+    {
+      "name": "Workflow.Faults.ResetKeepsApprovedHead.control_here",
+      "module": "Cores.Workflow.Faults.ResetKeepsApprovedHead",
+      "test": "TestLean_Faults_ResetKeepsApprovedHead_control_here"
+    },
+    {
+      "name": "Workflow.Faults.ResetKeepsApprovedHead.fires_gate",
+      "module": "Cores.Workflow.Faults.ResetKeepsApprovedHead",
+      "test": "TestLean_Faults_ResetKeepsApprovedHead_fires_gate"
+    },
+    {
+      "name": "Workflow.Faults.ResetKeepsApprovedHead.refutes_gate",
+      "module": "Cores.Workflow.Faults.ResetKeepsApprovedHead",
+      "test": "TestLean_Faults_ResetKeepsApprovedHead_refutes_gate"
+    },
+    {
+      "name": "Workflow.Faults.ResetKeepsApprovedHead.control_gate",
+      "module": "Cores.Workflow.Faults.ResetKeepsApprovedHead",
+      "test": "TestLean_Faults_ResetKeepsApprovedHead_control_gate"
+    },
+    {
+      "name": "Workflow.Faults.ResetNeedsReruns.fires",
+      "module": "Cores.Workflow.Faults.ResetNeedsReruns",
+      "test": "TestLean_Faults_ResetNeedsReruns_fires"
+    },
+    {
+      "name": "Workflow.Faults.ResetNeedsReruns.refutes",
+      "module": "Cores.Workflow.Faults.ResetNeedsReruns",
+      "test": "TestLean_Faults_ResetNeedsReruns_refutes"
+    },
+    {
+      "name": "Workflow.Faults.ResetNeedsReruns.control",
+      "module": "Cores.Workflow.Faults.ResetNeedsReruns",
+      "test": "TestLean_Faults_ResetNeedsReruns_control"
+    },
+    {
+      "name": "Workflow.Faults.ResetNeedsReruns.control_here",
+      "module": "Cores.Workflow.Faults.ResetNeedsReruns",
+      "test": "TestLean_Faults_ResetNeedsReruns_control_here"
+    },
+    {
+      "name": "Workflow.Faults.ReviewOutsideRoundDecides.fires",
+      "module": "Cores.Workflow.Faults.ReviewOutsideRoundDecides",
+      "test": "TestLean_Faults_ReviewOutsideRoundDecides_fires"
+    },
+    {
+      "name": "Workflow.Faults.ReviewOutsideRoundDecides.refutes",
+      "module": "Cores.Workflow.Faults.ReviewOutsideRoundDecides",
+      "test": "TestLean_Faults_ReviewOutsideRoundDecides_refutes"
+    },
+    {
+      "name": "Workflow.Faults.ReviewOutsideRoundDecides.control",
+      "module": "Cores.Workflow.Faults.ReviewOutsideRoundDecides",
+      "test": "TestLean_Faults_ReviewOutsideRoundDecides_control"
+    },
+    {
+      "name": "Workflow.Faults.ReviewOutsideRoundDecides.control_here",
+      "module": "Cores.Workflow.Faults.ReviewOutsideRoundDecides",
+      "test": "TestLean_Faults_ReviewOutsideRoundDecides_control_here"
+    },
+    {
+      "name": "Workflow.Faults.LegacyApprovalDropped.fires",
+      "module": "Cores.Workflow.Faults.LegacyApprovalDropped",
+      "test": "TestLean_Faults_LegacyApprovalDropped_fires"
+    },
+    {
+      "name": "Workflow.Faults.LegacyApprovalDropped.refutes",
+      "module": "Cores.Workflow.Faults.LegacyApprovalDropped",
+      "test": "TestLean_Faults_LegacyApprovalDropped_refutes"
+    },
+    {
+      "name": "Workflow.Faults.LegacyApprovalDropped.control",
+      "module": "Cores.Workflow.Faults.LegacyApprovalDropped",
+      "test": "TestLean_Faults_LegacyApprovalDropped_control"
+    },
+    {
+      "name": "Workflow.Faults.LegacyApprovalDropped.control_here",
+      "module": "Cores.Workflow.Faults.LegacyApprovalDropped",
+      "test": "TestLean_Faults_LegacyApprovalDropped_control_here"
+    },
+    {
+      "name": "Workflow.Faults.ApprovalUnbound.fires",
+      "module": "Cores.Workflow.Faults.ApprovalUnbound",
+      "test": "TestLean_Faults_ApprovalUnbound_fires"
+    },
+    {
+      "name": "Workflow.Faults.ApprovalUnbound.refutes",
+      "module": "Cores.Workflow.Faults.ApprovalUnbound",
+      "test": "TestLean_Faults_ApprovalUnbound_refutes"
+    },
+    {
+      "name": "Workflow.Faults.ApprovalUnbound.control",
+      "module": "Cores.Workflow.Faults.ApprovalUnbound",
+      "test": "TestLean_Faults_ApprovalUnbound_control"
+    },
+    {
+      "name": "Workflow.Faults.ApprovalUnbound.control_here",
+      "module": "Cores.Workflow.Faults.ApprovalUnbound",
+      "test": "TestLean_Faults_ApprovalUnbound_control_here"
+    },
+    {
+      "name": "Workflow.Faults.SettleBindsTaskPull.fires",
+      "module": "Cores.Workflow.Faults.SettleBindsTaskPull",
+      "test": "TestLean_Faults_SettleBindsTaskPull_fires"
+    },
+    {
+      "name": "Workflow.Faults.SettleBindsTaskPull.refutes",
+      "module": "Cores.Workflow.Faults.SettleBindsTaskPull",
+      "test": "TestLean_Faults_SettleBindsTaskPull_refutes"
+    },
+    {
+      "name": "Workflow.Faults.SettleBindsTaskPull.control",
+      "module": "Cores.Workflow.Faults.SettleBindsTaskPull",
+      "test": "TestLean_Faults_SettleBindsTaskPull_control"
+    },
+    {
+      "name": "Workflow.Faults.SettleBindsTaskPull.control_here",
+      "module": "Cores.Workflow.Faults.SettleBindsTaskPull",
+      "test": "TestLean_Faults_SettleBindsTaskPull_control_here"
+    },
+    {
+      "name": "Workflow.Faults.ExpiryActsAsChange.fires",
+      "module": "Cores.Workflow.Faults.ExpiryActsAsChange",
+      "test": "TestLean_Faults_ExpiryActsAsChange_fires"
+    },
+    {
+      "name": "Workflow.Faults.ExpiryActsAsChange.refutes",
+      "module": "Cores.Workflow.Faults.ExpiryActsAsChange",
+      "test": "TestLean_Faults_ExpiryActsAsChange_refutes"
+    },
+    {
+      "name": "Workflow.Faults.ExpiryActsAsChange.control",
+      "module": "Cores.Workflow.Faults.ExpiryActsAsChange",
+      "test": "TestLean_Faults_ExpiryActsAsChange_control"
+    },
+    {
+      "name": "Workflow.Faults.ExpiryActsAsChange.control_here",
+      "module": "Cores.Workflow.Faults.ExpiryActsAsChange",
+      "test": "TestLean_Faults_ExpiryActsAsChange_control_here"
+    },
+    {
+      "name": "Workflow.Faults.ExpiryMessagesReviewer.fires",
+      "module": "Cores.Workflow.Faults.ExpiryMessagesReviewer",
+      "test": "TestLean_Faults_ExpiryMessagesReviewer_fires"
+    },
+    {
+      "name": "Workflow.Faults.ExpiryMessagesReviewer.refutes",
+      "module": "Cores.Workflow.Faults.ExpiryMessagesReviewer",
+      "test": "TestLean_Faults_ExpiryMessagesReviewer_refutes"
+    },
+    {
+      "name": "Workflow.Faults.ExpiryMessagesReviewer.control",
+      "module": "Cores.Workflow.Faults.ExpiryMessagesReviewer",
+      "test": "TestLean_Faults_ExpiryMessagesReviewer_control"
+    },
+    {
+      "name": "Workflow.Faults.ExpiryMessagesReviewer.control_here",
+      "module": "Cores.Workflow.Faults.ExpiryMessagesReviewer",
+      "test": "TestLean_Faults_ExpiryMessagesReviewer_control_here"
+    },
+    {
+      "name": "Workflow.Faults.LinkedMarksKept.fires",
+      "module": "Cores.Workflow.Faults.LinkedMarksKept",
+      "test": "TestLean_Faults_LinkedMarksKept_fires"
+    },
+    {
+      "name": "Workflow.Faults.LinkedMarksKept.refutes",
+      "module": "Cores.Workflow.Faults.LinkedMarksKept",
+      "test": "TestLean_Faults_LinkedMarksKept_refutes"
+    },
+    {
+      "name": "Workflow.Faults.LinkedMarksKept.control",
+      "module": "Cores.Workflow.Faults.LinkedMarksKept",
+      "test": "TestLean_Faults_LinkedMarksKept_control"
+    },
+    {
+      "name": "Workflow.Faults.LinkedMarksKept.control_here",
+      "module": "Cores.Workflow.Faults.LinkedMarksKept",
+      "test": "TestLean_Faults_LinkedMarksKept_control_here"
+    },
+    {
+      "name": "Workflow.Faults.RejectionCarriesEmptyReport.fires",
+      "module": "Cores.Workflow.Faults.RejectionCarriesEmptyReport",
+      "test": "TestLean_Faults_RejectionCarriesEmptyReport_fires"
+    },
+    {
+      "name": "Workflow.Faults.RejectionCarriesEmptyReport.refutes",
+      "module": "Cores.Workflow.Faults.RejectionCarriesEmptyReport",
+      "test": "TestLean_Faults_RejectionCarriesEmptyReport_refutes"
+    },
+    {
+      "name": "Workflow.Faults.RejectionCarriesEmptyReport.control",
+      "module": "Cores.Workflow.Faults.RejectionCarriesEmptyReport",
+      "test": "TestLean_Faults_RejectionCarriesEmptyReport_control"
+    },
+    {
+      "name": "Workflow.Faults.RejectionCarriesEmptyReport.control_here",
+      "module": "Cores.Workflow.Faults.RejectionCarriesEmptyReport",
+      "test": "TestLean_Faults_RejectionCarriesEmptyReport_control_here"
+    },
+    {
+      "name": "Workflow.Faults.LinkedRejectionWordsDropped.fires",
+      "module": "Cores.Workflow.Faults.LinkedRejectionWordsDropped",
+      "test": "TestLean_Faults_LinkedRejectionWordsDropped_fires"
+    },
+    {
+      "name": "Workflow.Faults.LinkedRejectionWordsDropped.refutes",
+      "module": "Cores.Workflow.Faults.LinkedRejectionWordsDropped",
+      "test": "TestLean_Faults_LinkedRejectionWordsDropped_refutes"
+    },
+    {
+      "name": "Workflow.Faults.LinkedRejectionWordsDropped.control",
+      "module": "Cores.Workflow.Faults.LinkedRejectionWordsDropped",
+      "test": "TestLean_Faults_LinkedRejectionWordsDropped_control"
+    },
+    {
+      "name": "Workflow.Faults.LinkedRejectionWordsDropped.control_here",
+      "module": "Cores.Workflow.Faults.LinkedRejectionWordsDropped",
+      "test": "TestLean_Faults_LinkedRejectionWordsDropped_control_here"
+    },
+    {
+      "name": "Workflow.Faults.RoundOpenRouted.fires",
+      "module": "Cores.Workflow.Faults.RoundOpenRouted",
+      "test": "TestLean_Faults_RoundOpenRouted_fires"
+    },
+    {
+      "name": "Workflow.Faults.RoundOpenRouted.refutes",
+      "module": "Cores.Workflow.Faults.RoundOpenRouted",
+      "test": "TestLean_Faults_RoundOpenRouted_refutes"
+    },
+    {
+      "name": "Workflow.Faults.RoundOpenRouted.control",
+      "module": "Cores.Workflow.Faults.RoundOpenRouted",
+      "test": "TestLean_Faults_RoundOpenRouted_control"
+    },
+    {
+      "name": "Workflow.Faults.RoundOpenRouted.control_here",
+      "module": "Cores.Workflow.Faults.RoundOpenRouted",
+      "test": "TestLean_Faults_RoundOpenRouted_control_here"
+    },
+    {
+      "name": "Workflow.Faults.RoundCloseRouted.fires",
+      "module": "Cores.Workflow.Faults.RoundCloseRouted",
+      "test": "TestLean_Faults_RoundCloseRouted_fires"
+    },
+    {
+      "name": "Workflow.Faults.RoundCloseRouted.refutes",
+      "module": "Cores.Workflow.Faults.RoundCloseRouted",
+      "test": "TestLean_Faults_RoundCloseRouted_refutes"
+    },
+    {
+      "name": "Workflow.Faults.RoundCloseRouted.control",
+      "module": "Cores.Workflow.Faults.RoundCloseRouted",
+      "test": "TestLean_Faults_RoundCloseRouted_control"
+    },
+    {
+      "name": "Workflow.Faults.RoundCloseRouted.control_here",
+      "module": "Cores.Workflow.Faults.RoundCloseRouted",
+      "test": "TestLean_Faults_RoundCloseRouted_control_here"
+    },
+    {
+      "name": "Workflow.Faults.RerunRunMarked.fires",
+      "module": "Cores.Workflow.Faults.RerunRunMarked",
+      "test": "TestLean_Faults_RerunRunMarked_fires"
+    },
+    {
+      "name": "Workflow.Faults.RerunRunMarked.refutes",
+      "module": "Cores.Workflow.Faults.RerunRunMarked",
+      "test": "TestLean_Faults_RerunRunMarked_refutes"
+    },
+    {
+      "name": "Workflow.Faults.RerunRunMarked.control",
+      "module": "Cores.Workflow.Faults.RerunRunMarked",
+      "test": "TestLean_Faults_RerunRunMarked_control"
+    },
+    {
+      "name": "Workflow.Faults.RerunRunMarked.control_here",
+      "module": "Cores.Workflow.Faults.RerunRunMarked",
+      "test": "TestLean_Faults_RerunRunMarked_control_here"
     }
   ],
   "faults": [
@@ -14082,6 +14517,216 @@
       "test": "TestLean_Faults_AttestationReleasable_refutes",
       "valid": "Workflow.Faults.AttestationReleasable.releasable_differs",
       "valid_test": "TestLean_Faults_AttestationReleasable_releasable_differs"
+    },
+    {
+      "id": "merger-holds-without-reviewer",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.MergerHoldsWithoutReviewer",
+      "refutes": "Workflow.Faults.MergerHoldsWithoutReviewer.MergesWithoutReviewer",
+      "witness": "Workflow.Faults.MergerHoldsWithoutReviewer.refutes",
+      "test": "TestLean_Faults_MergerHoldsWithoutReviewer_refutes",
+      "valid": "Workflow.Faults.MergerHoldsWithoutReviewer.control",
+      "valid_test": "TestLean_Faults_MergerHoldsWithoutReviewer_control"
+    },
+    {
+      "id": "merger-holds-pre-upgrade",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.MergerHoldsPreUpgrade",
+      "refutes": "Workflow.Faults.MergerHoldsPreUpgrade.QuietBeforeAnyApproval",
+      "witness": "Workflow.Faults.MergerHoldsPreUpgrade.refutes",
+      "test": "TestLean_Faults_MergerHoldsPreUpgrade_refutes",
+      "valid": "Workflow.Faults.MergerHoldsPreUpgrade.control",
+      "valid_test": "TestLean_Faults_MergerHoldsPreUpgrade_control"
+    },
+    {
+      "id": "hold-why-no-reviewer",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.HoldWhyNoReviewer",
+      "refutes": "Workflow.Faults.HoldWhyNoReviewer.NamesStaleSteps",
+      "witness": "Workflow.Faults.HoldWhyNoReviewer.refutes",
+      "test": "TestLean_Faults_HoldWhyNoReviewer_refutes",
+      "valid": "Workflow.Faults.HoldWhyNoReviewer.control",
+      "valid_test": "TestLean_Faults_HoldWhyNoReviewer_control"
+    },
+    {
+      "id": "reset-on-approved-head",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ResetOnApprovedHead",
+      "refutes": "Workflow.Faults.ResetOnApprovedHead.KeepsReturnToApprovedHead",
+      "witness": "Workflow.Faults.ResetOnApprovedHead.refutes",
+      "test": "TestLean_Faults_ResetOnApprovedHead_refutes",
+      "valid": "Workflow.Faults.ResetOnApprovedHead.control",
+      "valid_test": "TestLean_Faults_ResetOnApprovedHead_control"
+    },
+    {
+      "id": "approval-head-dropped",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ApprovalHeadDropped",
+      "refutes": "Workflow.Faults.ApprovalHeadDropped.RecordsApprovedHead",
+      "witness": "Workflow.Faults.ApprovalHeadDropped.refutes",
+      "test": "TestLean_Faults_ApprovalHeadDropped_refutes",
+      "valid": "Workflow.Faults.ApprovalHeadDropped.control",
+      "valid_test": "TestLean_Faults_ApprovalHeadDropped_control"
+    },
+    {
+      "id": "own-approval-any-review",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.OwnApprovalAnyReview",
+      "refutes": "Workflow.Faults.OwnApprovalAnyReview.StandsOnlyAtApprovedHead",
+      "witness": "Workflow.Faults.OwnApprovalAnyReview.refutes",
+      "test": "TestLean_Faults_OwnApprovalAnyReview_refutes",
+      "valid": "Workflow.Faults.OwnApprovalAnyReview.control",
+      "valid_test": "TestLean_Faults_OwnApprovalAnyReview_control"
+    },
+    {
+      "id": "reset-keeps-approved-head",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ResetKeepsApprovedHead",
+      "refutes": "Workflow.Faults.ResetKeepsApprovedHead.ResetClearsHead",
+      "witness": "Workflow.Faults.ResetKeepsApprovedHead.refutes",
+      "test": "TestLean_Faults_ResetKeepsApprovedHead_refutes",
+      "valid": "Workflow.Faults.ResetKeepsApprovedHead.control",
+      "valid_test": "TestLean_Faults_ResetKeepsApprovedHead_control"
+    },
+    {
+      "id": "reset-needs-reruns",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ResetNeedsReruns",
+      "refutes": "Workflow.Faults.ResetNeedsReruns.NonForwardAtMergeReruns",
+      "witness": "Workflow.Faults.ResetNeedsReruns.refutes",
+      "test": "TestLean_Faults_ResetNeedsReruns_refutes",
+      "valid": "Workflow.Faults.ResetNeedsReruns.control",
+      "valid_test": "TestLean_Faults_ResetNeedsReruns_control"
+    },
+    {
+      "id": "review-outside-round-decides",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ReviewOutsideRoundDecides",
+      "refutes": "Workflow.Faults.ReviewOutsideRoundDecides.ReviewOutsideRoundInert",
+      "witness": "Workflow.Faults.ReviewOutsideRoundDecides.refutes",
+      "test": "TestLean_Faults_ReviewOutsideRoundDecides_refutes",
+      "valid": "Workflow.Faults.ReviewOutsideRoundDecides.control",
+      "valid_test": "TestLean_Faults_ReviewOutsideRoundDecides_control"
+    },
+    {
+      "id": "legacy-approval-dropped",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.LegacyApprovalDropped",
+      "refutes": "Workflow.Faults.LegacyApprovalDropped.CarriesLegacyApproval",
+      "witness": "Workflow.Faults.LegacyApprovalDropped.refutes",
+      "test": "TestLean_Faults_LegacyApprovalDropped_refutes",
+      "valid": "Workflow.Faults.LegacyApprovalDropped.control",
+      "valid_test": "TestLean_Faults_LegacyApprovalDropped_control"
+    },
+    {
+      "id": "approval-unbound",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ApprovalUnbound",
+      "refutes": "Workflow.Faults.ApprovalUnbound.BindsApproval",
+      "witness": "Workflow.Faults.ApprovalUnbound.refutes",
+      "test": "TestLean_Faults_ApprovalUnbound_refutes",
+      "valid": "Workflow.Faults.ApprovalUnbound.control",
+      "valid_test": "TestLean_Faults_ApprovalUnbound_control"
+    },
+    {
+      "id": "settle-binds-task-pull",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.SettleBindsTaskPull",
+      "refutes": "Workflow.Faults.SettleBindsTaskPull.BindsRunsPull",
+      "witness": "Workflow.Faults.SettleBindsTaskPull.refutes",
+      "test": "TestLean_Faults_SettleBindsTaskPull_refutes",
+      "valid": "Workflow.Faults.SettleBindsTaskPull.control",
+      "valid_test": "TestLean_Faults_SettleBindsTaskPull_control"
+    },
+    {
+      "id": "expiry-acts-as-change",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ExpiryActsAsChange",
+      "refutes": "Workflow.Faults.ExpiryActsAsChange.ExpiryInert",
+      "witness": "Workflow.Faults.ExpiryActsAsChange.refutes",
+      "test": "TestLean_Faults_ExpiryActsAsChange_refutes",
+      "valid": "Workflow.Faults.ExpiryActsAsChange.control",
+      "valid_test": "TestLean_Faults_ExpiryActsAsChange_control"
+    },
+    {
+      "id": "expiry-messages-reviewer",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ExpiryMessagesReviewer",
+      "refutes": "Workflow.Faults.ExpiryMessagesReviewer.ExpiryTellsOwnerOnly",
+      "witness": "Workflow.Faults.ExpiryMessagesReviewer.refutes",
+      "test": "TestLean_Faults_ExpiryMessagesReviewer_refutes",
+      "valid": "Workflow.Faults.ExpiryMessagesReviewer.control",
+      "valid_test": "TestLean_Faults_ExpiryMessagesReviewer_control"
+    },
+    {
+      "id": "linked-marks-kept",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.LinkedMarksKept",
+      "refutes": "Workflow.Faults.LinkedMarksKept.ForgetsMarks",
+      "witness": "Workflow.Faults.LinkedMarksKept.refutes",
+      "test": "TestLean_Faults_LinkedMarksKept_refutes",
+      "valid": "Workflow.Faults.LinkedMarksKept.control",
+      "valid_test": "TestLean_Faults_LinkedMarksKept_control"
+    },
+    {
+      "id": "rejection-carries-empty-report",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.RejectionCarriesEmptyReport",
+      "refutes": "Workflow.Faults.RejectionCarriesEmptyReport.CarriesNoReport",
+      "witness": "Workflow.Faults.RejectionCarriesEmptyReport.refutes",
+      "test": "TestLean_Faults_RejectionCarriesEmptyReport_refutes",
+      "valid": "Workflow.Faults.RejectionCarriesEmptyReport.control",
+      "valid_test": "TestLean_Faults_RejectionCarriesEmptyReport_control"
+    },
+    {
+      "id": "linked-rejection-words-dropped",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.LinkedRejectionWordsDropped",
+      "refutes": "Workflow.Faults.LinkedRejectionWordsDropped.CarriesReason",
+      "witness": "Workflow.Faults.LinkedRejectionWordsDropped.refutes",
+      "test": "TestLean_Faults_LinkedRejectionWordsDropped_refutes",
+      "valid": "Workflow.Faults.LinkedRejectionWordsDropped.control",
+      "valid_test": "TestLean_Faults_LinkedRejectionWordsDropped_control"
+    },
+    {
+      "id": "round-open-routed",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.RoundOpenRouted",
+      "refutes": "Workflow.Faults.RoundOpenRouted.OpensRoundObligation",
+      "witness": "Workflow.Faults.RoundOpenRouted.refutes",
+      "test": "TestLean_Faults_RoundOpenRouted_refutes",
+      "valid": "Workflow.Faults.RoundOpenRouted.control",
+      "valid_test": "TestLean_Faults_RoundOpenRouted_control"
+    },
+    {
+      "id": "round-close-routed",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.RoundCloseRouted",
+      "refutes": "Workflow.Faults.RoundCloseRouted.ClosesAnsweredLast",
+      "witness": "Workflow.Faults.RoundCloseRouted.refutes",
+      "test": "TestLean_Faults_RoundCloseRouted_refutes",
+      "valid": "Workflow.Faults.RoundCloseRouted.control",
+      "valid_test": "TestLean_Faults_RoundCloseRouted_control"
+    },
+    {
+      "id": "rerun-run-marked",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.RerunRunMarked",
+      "refutes": "Workflow.Faults.RerunRunMarked.RerunEndsWhenMergeCannotLand",
+      "witness": "Workflow.Faults.RerunRunMarked.refutes",
+      "test": "TestLean_Faults_RerunRunMarked_refutes",
+      "valid": "Workflow.Faults.RerunRunMarked.control",
+      "valid_test": "TestLean_Faults_RerunRunMarked_control"
+    },
+    {
+      "id": "gate-reset-keeps-approved-head",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ResetKeepsApprovedHead",
+      "refutes": "Workflow.Faults.ResetKeepsApprovedHead.GateClearsHead",
+      "witness": "Workflow.Faults.ResetKeepsApprovedHead.refutes_gate",
+      "test": "TestLean_Faults_ResetKeepsApprovedHead_refutes_gate",
+      "valid": "Workflow.Faults.ResetKeepsApprovedHead.control_gate",
+      "valid_test": "TestLean_Faults_ResetKeepsApprovedHead_control_gate"
     }
   ]
 }
