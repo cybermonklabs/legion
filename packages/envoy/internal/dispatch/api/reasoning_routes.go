@@ -54,21 +54,6 @@ func lensCatalogueRead(version apiVersion) string {
 	return "GET /api/v1/schema/blocks lists the catalogue's kinds under lens_kinds"
 }
 
-// Codes of the reasoning routes' refusals of a body; INVALID_POINTER, a far end of the wrong
-// type, which a route answers as the store's pointer rules answer it (writeHandlerError); and
-// VISIBILITY_WIDER_THAN_PARENT, a node every reader may see placed under or on one reserved for
-// its author, which every route answers as the store refuses it (widerThanParentWords).
-const (
-	codeLensKindRequired          = "LENS_KIND_REQUIRED"
-	codeLensInput                 = "LENS_INPUT"
-	codeFindingInput              = "FINDING_INPUT"
-	codeRiskInput                 = "RISK_INPUT"
-	codeConstraintInput           = "CONSTRAINT_INPUT"
-	codePointerInput              = "POINTER_INPUT"
-	codeInvalidPointer            = "INVALID_POINTER"
-	codeVisibilityWiderThanParent = "VISIBILITY_WIDER_THAN_PARENT"
-)
-
 // reasoningAuthor is the writer a reasoning node's authored_by tuple names, the one
 // graphstore.AuthorOf names of its made_by: a person, by canonical login, or a session - on the
 // deployment's shared bearer, and on a pod's write, the session the request's body names, which

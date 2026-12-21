@@ -45,7 +45,8 @@ func TestEveryPackageItReadsIsAPackageOfTheModule(t *testing.T) {
 			return err
 		}
 		for _, file := range files {
-			if file.Type().IsRegular() && strings.HasSuffix(file.Name(), ".go") && !strings.HasSuffix(file.Name(), "_test.go") {
+			// Not Type().IsRegular(): Bazel's runfiles hold each file as a symlink.
+			if !file.IsDir() && strings.HasSuffix(file.Name(), ".go") && !strings.HasSuffix(file.Name(), "_test.go") {
 				production++
 				if !ReadsPackage(importPath) {
 					t.Errorf("does not read the Dispatch package %s", importPath)

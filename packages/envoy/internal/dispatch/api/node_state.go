@@ -72,31 +72,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Codes of the two routes' own refusals, and of a write on a gone node.
-const (
-	// codeStateNotWritable is a value of the node state the state route does not write on the
-	// node it names: settled anywhere, gone on a node of a document, and any value on a node the
-	// store holds no row of, a recorded result's among them (resultRefusal), on the settle too.
-	codeStateNotWritable = "NODE_STATE_NOT_WRITABLE"
-	// codeNodeGone is a write on a node the store holds gone: no write moves such a node, settles
-	// it, or writes a lens, a finding, a risk or a pointer on it while it is gone.
-	codeNodeGone = "NODE_GONE"
-	// codeNotProposed is a settle of a node that is not at proposed.
-	codeNotProposed = "NODE_NOT_PROPOSED"
-	// codeSettleNotPermitted is a settle by a caller who is neither a person nor the proposal's
-	// own author.
-	codeSettleNotPermitted = "SETTLE_NOT_PERMITTED"
-	// codeStateNotPermitted is a move of a lens, a finding, a risk or a constraint into gone
-	// through the state route by a caller who is no person (goneNotPermitted), and any other move
-	// of a node into or out of proposed or settled by a caller who is neither a person nor the
-	// node's own author (maySettle).
-	codeStateNotPermitted = "STATE_NOT_PERMITTED"
-	// codeAskHoldsState is a write of any value, the settle's among them, on the block node of an
-	// `:::ask` block of a document: the block is only the question's place in its document, and
-	// the question's state is its ask node's alone (askHoldsState), so the write is refused.
-	codeAskHoldsState = "ASK_HOLDS_STATE"
-)
-
 // nodeGone is the 409 NODE_GONE of a write on the node of kind kind that address names, which
 // the store holds gone, in words that hold for every node it answers: no write writes on it, and
 // for a lens, a finding, a risk or a constraint (refs.StandingKinds), whose gone no write undoes,

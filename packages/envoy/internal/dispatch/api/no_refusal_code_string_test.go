@@ -22,8 +22,20 @@ import (
 // listed: it is written as the apicode.Code that declares it. An entry that no literal of its
 // file matches fails the test, so the list holds no word that has left the code.
 var refusalCodeAllowed = map[string]map[string]string{
+	"delivery/window_reconcile.go": {
+		"NOT_FOUND": "the type of an entry of a GitHub GraphQL answer's errors, GitHub's own word and no refusal of Dispatch's",
+	},
 	"githubapp/deliveries.go": {
 		"RATE_LIMITED": "the type of an entry of a GitHub GraphQL answer's errors, GitHub's own word and no refusal of Dispatch's",
+	},
+	"githubapp/file_at.go": {
+		"NOT_FOUND": "the type of an entry of a GitHub GraphQL answer's errors, GitHub's own word and no refusal of Dispatch's",
+	},
+	"githubapp/repository_authority.go": {
+		"NOT_FOUND": "the type of an entry of a GitHub GraphQL answer's errors, GitHub's own word and no refusal of Dispatch's",
+	},
+	"githubauthority/authority.go": {
+		"INTERNAL": "a repository visibility GitHub answers, GitHub's own word and no refusal of Dispatch's",
 	},
 }
 
