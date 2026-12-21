@@ -76,9 +76,19 @@ func main() {
 
 func command(ctx context.Context, args []string) (int, error) {
 	if len(args) == 0 {
-		return 2, fmt.Errorf("use proof, diagnose, record, profiles, train-lines or reading-report")
+		return 2, fmt.Errorf("use proof, diagnose, record, profiles, train-lines, reading-report, report, rows, keys, collect, assemble or analyze")
 	}
 	switch args[0] {
+	case "report":
+		return reportCommand(ctx, args[1:])
+	case "rows", "keys":
+		return rowsCommand(args[0], args[1:])
+	case "collect":
+		return collectCommand(ctx, args[1:])
+	case "assemble":
+		return assembleCommand(args[1:])
+	case "analyze":
+		return analyzeCommand(args[1:])
 	case "profiles":
 		if len(args) != 1 {
 			return 2, fmt.Errorf("profiles takes no arguments")
