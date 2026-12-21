@@ -135,6 +135,14 @@ const StatusClientClosed = 499
 // A nil *recorder under it masks the request's recorder (Detached).
 type callerKey struct{}
 
+type responseMode uint8
+
+const (
+	responseReply responseMode = iota
+	responseAttachment
+	responseLongStream
+)
+
 // recorder is one request's response writer and its line's facts. It wraps the server's writer
 // rather than replacing it, and carries through the three interfaces Dispatch's handlers take it
 // for: Flusher for the body drain's flush of an answer (api.drainingWriter), Hijacker for the
@@ -186,22 +194,13 @@ type recorder struct {
 	// readShape is the form a route that reads in more than one form read the request in
 	// (NoteReadShape).
 	readShape string
-	// observer times the request into RequestDurationMetric (WithObserver), nil when nothing does,
-	// and clock, start and method are what it reads beside route, set only beside it. streaming
-	// says whether the response streams (streams), and lastsLong whether it holds its connection
-	// for as long as its reader stays (lastsLong), each set with status once its status and headers
-	// are fixed (startResponse). lastWrite is when the reply's last write ended; observed that the
-	// request has been observed, a long stream at its first byte; and firstByte the time an
-	// attachment took to its first byte, set (firstByteSet) at that byte and observed once the
-	// handler returns (write). source is what ReadFrom hands the server's copy of a streaming
-	// response, so it times its source's first byte (sourceRead). All of them are the handler's
-	// goroutine's, as status is, and none is touched while observer is nil.
+	// These fields belong to the handler's goroutine, as status does. source stays here so
+	// ReadFrom can time its first byte without allocating.
 	observer     *Observer
 	clock        clock.Clock
 	start        time.Time
 	method       string
-	streaming    bool
-	lastsLong    bool
+	response     responseMode
 	lastWrite    time.Time
 	observed     bool
 	firstByte    time.Duration
@@ -330,13 +329,16 @@ func (rec *recorder) WriteHeader(status int) {
 	}
 }
 
-// startResponse records the first final status just before the response headers go out, and
-// whether the response streams under it and the headers written by now.
 func (rec *recorder) startResponse(status int) {
 	rec.status = status
 	if rec.observer != nil {
-		rec.streaming = streams(status, rec.Header())
-		rec.lastsLong = rec.streaming && lastsLong(status, rec.Header())
+		rec.response = responseReply
+		if streams(status, rec.Header()) {
+			rec.response = responseAttachment
+			if lastsLong(status, rec.Header()) {
+				rec.response = responseLongStream
+			}
+		}
 	}
 	if !rec.browserTiming || rec.closedByClient || rec.request.Err() != nil {
 		return
@@ -388,7 +390,7 @@ func (rec *recorder) ReadFrom(body io.Reader) (int64, error) {
 			rec.startResponse(http.StatusOK)
 		}
 		source := body
-		if rec.observer != nil && rec.streaming && !rec.observed && !rec.firstByteSet {
+		if rec.observer != nil && rec.response != responseReply && !rec.observed && !rec.firstByteSet {
 			// A stream is observed at the first byte its source yields, before the copy sends it,
 			// not on entering the copy: a store's first answer is part of the stream's time, and a
 			// source that fails before it yields one leaves the request unobserved, to the line's
@@ -433,7 +435,7 @@ func (rec *recorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 		rec.status = http.StatusSwitchingProtocols
 	}
 	if err == nil && rec.observer != nil {
-		rec.streaming, rec.lastsLong = true, true
+		rec.response = responseLongStream
 		rec.observeNow()
 	}
 	return conn, buffered, err
@@ -442,7 +444,7 @@ func (rec *recorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 // sending is the start of a write of the response's bytes: a response that streams is observed at
 // its first.
 func (rec *recorder) sending() {
-	if rec.observer != nil && rec.streaming {
+	if rec.observer != nil && rec.response != responseReply {
 		rec.observeNow()
 	}
 }
@@ -461,7 +463,7 @@ func (rec *recorder) observeNow() {
 		return
 	}
 	took := rec.clock.Now().Sub(rec.start)
-	if !rec.lastsLong {
+	if rec.response != responseLongStream {
 		rec.firstByte, rec.firstByteSet = took, true
 		return
 	}
