@@ -222,6 +222,7 @@ def release_targets():
             "changie",
             "source_tree_git",
         ],
+        tags = ["x86_64"],
     )
 
     # The release commands go-release-notices.sh writes the notices of: their go_srcs declare the Go
