@@ -290,6 +290,7 @@ import { withDispatchFirst } from "../src/dispatch-first";
 import { sessionDispatchClient } from "../src/dispatch-session";
 import { recordEnvoySession, resolveEnvoySession } from "../src/envoy-session";
 import { INBOUND_RESTORED_LINES, INBOUND_UNAVAILABLE_LINES } from "../src/inbound-outage-lines";
+import { listenerRoleKey } from "../src/listener-role-name";
 import {
   CONSUMER_STATE_ENTRY,
   consumerSnapshot,
@@ -5620,18 +5621,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const roleTopics = readRoleTopics(process.env[ROLE_TOPICS_VAR]);
   if (roleTopics.error !== undefined) logger.warn(`envoy: ${roleTopics.error}`);
   const roleTopicFollows = createRoleTopicFollows({ roleTopics, follow: followNew });
-  // Why session `id` may not claim `role`, or undefined when it may: the launch's role is the
-  // named session's alone, so every other session is refused it, and with no session named every
-  // session is. The name is read as the listener reads a claim's, with the characters Go's
-  // `strings.TrimSpace` takes trimmed from both ends (`goTrimSpace`, Go's set and not `trim`'s),
-  // so a padded name is the same role. The process logs the refusal once (`SESSION_ROLE_LOGGED`),
-  // whichever session and path meets it first, and the person is told once for each session
-  // refused, on screen, where the role stays and how to take it back.
+  // The launch's role is the named session's alone. Compare claim keys so both spellings of the
+  // same role have the same restriction.
   const sessionRoleNotified = new Set<string>();
   const sessionRoleRefusal = (id: string, role: string): string | undefined => {
     if (
       sessionRole === undefined ||
-      goTrimSpace(role) !== sessionRole ||
+      listenerRoleKey(role) !== listenerRoleKey(sessionRole) ||
       id === sessionRoleSession
     ) {
       return undefined;
@@ -5688,12 +5684,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       // on, whichever claim took it. The record names the session the claim was made for and this
       // process, so a second process reading the same
       // transcript — a continuation that resumed a live session's id — tells its own records
-      // from this one's. The launch's role is claimed again at every pass, so a claim of it that
-      // the newest record on the branch already names — that role, for that session, by this
-      // process — writes nothing. A stopping session writes no record at all (the write gate).
+      // from this one's. The launch's role, in either spelling, is claimed again at every pass, so
+      // a claim of it that the newest record on the branch already names — that role, for that
+      // session, by this process — writes nothing. A stopping session writes no record at all (the
+      // write gate).
       if (shuttingDown) return;
       const newest =
-        role === sessionRole
+        sessionRole !== undefined && listenerRoleKey(role) === listenerRoleKey(sessionRole)
           ? transcriptRoleRecord(activeSessionContext?.sessionManager.getBranch?.() ?? [])
           : undefined;
       const recorded =
@@ -6885,7 +6882,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // The launch's role is claimed at every pass that registered the session the launch named,
     // below, rather than read as held between two registrations: the launch named this session
     // its holder.
-    const launched = desired === sessionRole && host === sessionRoleSession;
+    const launched =
+      sessionRole !== undefined &&
+      listenerRoleKey(desired) === listenerRoleKey(sessionRole) &&
+      host === sessionRoleSession;
     if (
       !launched &&
       !registrationState.holdIsUnconfirmed() &&
@@ -8402,7 +8402,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               handle.actFor(target);
               requireSessionRoleFor(target, role);
               const held = registrationState.heldRole();
-              const moving = held !== undefined && held !== role;
+              const moving = held !== undefined && listenerRoleKey(held) !== listenerRoleKey(role);
               // Moving off a role closes every subscription another plugin opened `whileHolding`
               // it, so the session would stop taking that role's notices without being told. The
               // model's tool never does that; the plugin that owns the role moves it by its claim.
