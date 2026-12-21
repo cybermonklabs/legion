@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"maps"
 	"path"
 	"regexp"
 	"slices"
@@ -32,10 +33,7 @@ import (
 // otherwise be accounted for by a root that deletes none of it (a role's work under $TMPDIR,
 // which the trimmer may not touch and which therefore still fills the volume) or by one that
 // deletes all of it (a child of the cache home a role cannot afford to lose, as the browser
-// registry and the Claude npm cache cannot be). The same narrowness is why the reclaim guard
-// reads the two lists as lists rather than as prose: reclaim_doc_test.go here reads them from
-// reclaim_doc_extract.txt rather than from the guide. A check that accepts a mention anywhere
-// cannot stand in for a reading of the lists.
+// registry and the Claude npm cache cannot be).
 //
 // A path both lists name is a contradiction and fails too: the trimmer would delete entries of a
 // root it is told at the same line never to write to, and which of the two the code follows is
@@ -92,10 +90,10 @@ var (
 // lists, and every cache the pod's own install blocks render under the cache home is on the
 // protected list. Both halves read the renderer rather than a list written beside it: a list here
 // would have to be edited by whoever adds a cache, which is the edit that gets forgotten. The
-// first half is read for each backend the role runs on (backendsRunning, reclaim_doc_test.go),
-// since each renders its own start environment; the second reads the start wrapper of a Claude
-// launch, since only a Claude launch renders Claude Code's block, the one install block that
-// writes under the cache home today (renderedStartWrapper).
+// first half is read for each backend the role runs on (backendsRunning), since each renders its
+// own start environment; the second reads the start wrapper of a Claude launch, since only a Claude
+// launch renders Claude Code's block, the one install block that writes under the cache home today
+// (renderedStartWrapper).
 func TestEveryPathTheRendererPutsOnTheIssueVolumeIsNamedByTheTrimmersLists(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-1234"
@@ -196,9 +194,9 @@ func TestEveryPathTheRendererPutsOnTheIssueVolumeIsNamedByTheTrimmersLists(t *te
 
 // issueVolumePaths is every path the pod renderer puts on the issue's volume for a launch on
 // backend, in two halves so that each is visible as what it is. environment is the renderer's own
-// values, as issueVolumeDirectories (reclaim_doc_test.go) takes them from the start environment
-// (mainEnvironment). mounts is what the volume carries beside them and no environment variable
-// names: the shared clone every workspace is cut from (workspace.CloneRoot); and the workspaces
+// values, as issueVolumeDirectories takes them from the start environment (mainEnvironment).
+// mounts is what the volume carries beside them and no environment variable names: the shared
+// clone every workspace is cut from (workspace.CloneRoot); and the workspaces
 // root, derived from workspace.Location — the issue's checkout is
 // <root>/workspaces/<owner>/<repo>/<issue>, so its directory three levels up is that root —
 // rather than written out here, so the layout stays the one source of it.
@@ -214,6 +212,57 @@ func issueVolumePaths(t *testing.T, issue string, role claim.Role, backend runti
 	}
 	workspacesRoot := path.Dir(path.Dir(path.Dir(located.Dir)))
 	return issueVolumeDirectories(t, issue, role, backend), []string{workspace.CloneRoot(TreeRoot), workspacesRoot}
+}
+
+// issueVolumeDirectories is what a role and the pod are told to write under the issue's volume,
+// taken from the start environment the runtime renders for a launch of the issue's pod on backend
+// (mainEnvironment): the issue pod's agentEnv, which carries uv's cache and Pythons;
+// roleEnvironment, which carries the role's temporary directory, its XDG homes and the three tool
+// caches; the backend's own variables, such as a Claude Code launch's CLAUDE_CONFIG_DIR; and
+// PUBLIC_LEAK_CHECK, the check the pod's launcher installs under the scratch, whose value is the
+// check's file and is accounted for by its directory. A value under TreeRoot is on that volume,
+// since TreeRoot is where the issue's claim is mounted (issueVolume); XDG_CONFIG_HOME, under the
+// pod's in-memory home, is outside it and drops out here without being listed.
+func issueVolumeDirectories(t *testing.T, issue string, role claim.Role, backend runtime.Backend) []string {
+	t.Helper()
+	r, err := configure(goldenOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := claim.NewToken(testProject, issue, role)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := testSpec(t, token, role, issue)
+	spec.Backend = backend
+	var dirs []string
+	for _, env := range r.mainEnvironment(launchOf(t, r, spec)) {
+		// LEGION_WORKSPACE is on the volume but is not a directory this layout creates to absorb what a
+		// tool writes: it is the issue's checkout, the work itself, and the remedy deletes nothing in
+		// it. Every other variable pointing under TreeRoot is scratch and belongs in the accounting.
+		if env.Name == "LEGION_WORKSPACE" || !strings.HasPrefix(env.Value, TreeRoot+"/") {
+			continue
+		}
+		dirs = append(dirs, env.Value)
+	}
+	return dirs
+}
+
+// backendsRunning is every backend runtime.Backends declares for role, in name order: what the
+// accounting check walks, so a backend added to that table is checked with no edit to it. None at
+// all fails, since a walk of no start environment would report agreement.
+func backendsRunning(t *testing.T, role claim.Role) []runtime.Backend {
+	t.Helper()
+	var backends []runtime.Backend
+	for _, backend := range slices.Sorted(maps.Keys(runtime.Backends)) {
+		if runtime.Backends[backend].Runs(role) {
+			backends = append(backends, backend)
+		}
+	}
+	if len(backends) == 0 {
+		t.Fatalf("runtime.Backends declares no backend that runs %s, so there is no start environment to read", role)
+	}
+	return backends
 }
 
 // volumeVariableNames is the name of each variable of the start environment a launch on backend
@@ -265,7 +314,7 @@ func trimmerListComplaints(protected map[string]bool, paths []string) []string {
 }
 
 // protectedList is ProtectedPaths as namesPathOrAncestor reads a list, which is the one reading of
-// "an ancestor names it" this package keeps (reclaim_doc_test.go): a set of paths, each naming a
+// "an ancestor names it" this package keeps: a set of paths, each naming a
 // rendered path when it is that path or sits above it, and TreeRoot itself naming nothing.
 func protectedList() map[string]bool {
 	named := make(map[string]bool, len(launcher.ProtectedPaths))
@@ -273,6 +322,17 @@ func protectedList() map[string]bool {
 		named[p] = true
 	}
 	return named
+}
+
+// namesPathOrAncestor accepts a directory a list covers by naming a parent of it. TreeRoot itself
+// is not an ancestor that counts: every path on the issue's volume starts with it.
+func namesPathOrAncestor(named map[string]bool, dir string) bool {
+	for p := dir; strings.HasPrefix(p, TreeRoot+"/"); p = path.Dir(p) {
+		if named[p] {
+			return true
+		}
+	}
+	return false
 }
 
 // cacheHomeVariable matches the cache home as the rendered install blocks name it — a shell
