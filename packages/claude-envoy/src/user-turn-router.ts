@@ -3033,8 +3033,9 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    *  holds `accepted` and unsettled, as the attempt's action its caller holds: one error reply,
    *  `NATIVE_WRITE_UNKNOWN_REPLY`, then its record (`errorReplyRecorded`). The reply gives reason
    *  `transcript_unread`, which keeps the attempt held at Dispatch rather than failed, where the
-   *  bridge answered its line so (`cannotTell`) or a failed fsync may have dropped its row
-   *  (`rowUnsynced`). A reply that fails rejects and leaves the reservation to the next step. A
+   *  bridge answered its line so (`cannotTell`), a failed fsync may have dropped its row
+   *  (`rowUnsynced`), or a Stop left it unknown (`leftUnknownByStop`), so the person reads it as
+   *  not yet known. A reply that fails rejects and leaves the reservation to the next step. A
    *  watch of the Send whose settled line came before the reply was recorded posts its write
    *  receipt now, after the reply (`postLateWrite`). */
   const answerUnknownWrite = async (
@@ -3049,7 +3050,9 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         delivery,
         NATIVE_WRITE_UNKNOWN_REPLY,
         recordReply,
-        cannotTell.has(key) || state.rowUnsynced(key) ? "transcript_unread" : undefined,
+        cannotTell.has(key) || state.rowUnsynced(key) || state.leftUnknownByStop(key)
+          ? "transcript_unread"
+          : undefined,
       )
     } else {
       // Evidence other than the Send's row proves the take, so the person reads that the session
