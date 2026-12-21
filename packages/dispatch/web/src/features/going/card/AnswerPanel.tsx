@@ -267,8 +267,11 @@ function AnswerBody({
           {stopped ? ", stopped before it finished" : null}
         </p>
       ) : null}
+      {/* biome-ignore lint/a11y/noStaticElementInteractions: Only the links in the answer are interactive. */}
+      {/* biome-ignore lint/a11y/useKeyWithClickEvents: Enter on a link produces its own click. */}
       <div
         className={stale ? `rounded-lg border border-dashed px-3 py-2 ${borderStrong}` : undefined}
+        onClick={follow}
       >
         {!answerSettled(answer) && answer.text === "" ? (
           <p className={noteClassName} data-testid="going-answer-status" role="status">
@@ -286,12 +289,9 @@ function AnswerBody({
             >
               ✦
             </span>
-            {/* biome-ignore lint/a11y/noStaticElementInteractions: The link, not the answer body, is interactive. */}
-            {/* biome-ignore lint/a11y/useKeyWithClickEvents: Enter on the link produces its own click. */}
             <div
               className={`line-clamp-3 min-w-0 flex-1 ${stale ? textMutedOnSurface : textPrimaryOnSurface}`}
               data-testid="going-answer-text"
-              onClick={follow}
             >
               <MarkdownBody
                 chips
