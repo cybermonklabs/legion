@@ -519,6 +519,14 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 	if err := e.moveTask(ctx, tx, &s, first, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
 		return err
 	}
+	// A move into a step of a task's line writes no own state of the issue (ownStateOf), but a
+	// restart while the issue verifies ends no verifying: its merged change still has its close on
+	// its checks to come. So the issue keeps its own state verifying, and the restarted task's
+	// outcome meets the holds of a verifying (rejoinAttester, returnInput, returnAttested); a
+	// restart where nothing verifies leaves the own state the move wrote.
+	if issue.OwnState == record.IssueVerifying {
+		s.issue.OwnState = record.IssueVerifying
+	}
 	s.issue.Status = status
 	moved := s.issue
 	begun := record.WaitedStart{StartReason: withCarried(reason, carried), StartPull: pull.snapshot(), StepWaitFrom: phase.Held, StartMovedBack: true,
