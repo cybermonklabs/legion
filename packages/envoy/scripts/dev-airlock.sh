@@ -321,11 +321,11 @@ ROUTED_GITHUB_PROFILE="GITHUB_ROUTED_TEST"
 ROUTED_GITHUB_SOURCE="AIRLOCK_ROUTED_GITHUB_APP"
 SECOND_GITHUB_OWNER="beta-org"
 SECOND_GITHUB_INSTALLATION=9
-# What GITHUB_ROUTED_TEST asks for: GITHUB_PERMISSIONS and issues at write, so AGC-2's acceptance
-# (airlock-check.sh writekeys) comments through it, an App installation's slot, which alone marks a
-# write. Both owners' installations hold it beside the stand's own map (ROUTED_GITHUB_HELD, that
-# map, proxyrulestest's standInGitHubPermissions, with issues at write), so neither cut leaves it out
-# and nothing another profile of those installations asked for is lost.
+# What GITHUB_ROUTED_TEST asks for: GITHUB_PERMISSIONS and issues at write, so airlock-check.sh
+# writekeys comments through it, a secret that releases an App installation's token, which alone
+# marks a write. Both owners' installations hold it beside the stand's own map (ROUTED_GITHUB_HELD,
+# that map, proxyrulestest's standInGitHubPermissions, with issues at write), so neither cut leaves
+# it out and nothing another profile of those installations asked for is lost.
 ROUTED_GITHUB_PERMISSIONS='{"contents": "read", "issues": "write", "metadata": "read"}'
 ROUTED_GITHUB_HELD="actions:read,checks:read,contents:write,issues:write,metadata:read,pull_requests:write,statuses:read"
 GITHUB_REPOSITORY="$GITHUB_OWNER/a"

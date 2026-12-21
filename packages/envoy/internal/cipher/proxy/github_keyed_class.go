@@ -1,8 +1,7 @@
 // packages/envoy/internal/cipher/proxy/github_keyed_class.go
 // What a GitHub write is, for its key (github_keyed.go): its class, its target, the body each
 // attempt sends, how GitHub's answer to it reads, and how what an earlier attempt made is read
-// (github_keyed_look.go). The classes are PlanAgentGhCipher's AGC-2 table, read top to bottom, the
-// first row that matches deciding:
+// (github_keyed_look.go). The classes, read top to bottom, the first row that matches deciding:
 //
 //   - marker: a comment, a review, a review comment or its reply, an issue, a commit comment, and
 //     GraphQL's addComment, addPullRequestReview, addPullRequestReviewComment,

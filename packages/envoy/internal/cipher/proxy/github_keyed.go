@@ -1,8 +1,8 @@
 // packages/envoy/internal/cipher/proxy/github_keyed.go
-// Every write an agent's session sends to GitHub's API through the airlock carries a key
-// (PlanAgentGhCipher AGC-2; design 5.5). GitHub takes no idempotency key for a comment, a review,
-// an issue, a rerun or a dispatch, and a write whose answer never reached gh cannot be told from one
-// GitHub never took, so a gh that is run again after a lost answer would write twice. The proxy
+// Every write an agent's session sends to GitHub's API through the airlock carries a key. GitHub
+// takes no idempotency key for a comment, a review, an issue, a rerun or a dispatch, and a write
+// whose answer never reached gh cannot be told from one GitHub never took, so a gh that is run
+// again after a lost answer would write twice. The proxy
 // keys each write by what names it - the enrollment, the session, the account, the method, the
 // target and the body the caller sent - and admits each attempt by a row in the broker's own
 // Postgres (store.AdmitGitHubWrite) before anything is sent. While one attempt is open, an
@@ -16,9 +16,10 @@
 // write is read from its run where it has one, and is otherwise answered that its outcome is
 // unknown, and not sent again until its window has passed. A read that fails, or that stops at
 // its bound with pages left unread, finds nothing a resend can stand on: the write is answered
-// unknown. An identical write after an attempt GitHub answered is a deliberate repeat, and a new
-// attempt, but for an answer of no body (a dispatch's 204) inside the window: the proxy cannot
-// tell that such an answer reached gh, so the identical write is given it, and not sent.
+// unknown. Once GitHub's answer to an attempt has reached gh, the attempt is closed, and an
+// identical write after it is a deliberate repeat, sent as a new attempt. An answer of no body (a
+// dispatch's 204) is sent to gh before the attempt is settled (answerDelivered), so one that does
+// not reach gh leaves the attempt undelivered.
 package proxy
 
 import (

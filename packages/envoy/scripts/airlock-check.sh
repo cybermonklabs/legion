@@ -78,9 +78,9 @@
 # names (dev-airlock.sh with DEV_AIRLOCK_PROXIED_GITHUB=1, which it sets), and reads which
 # installation or token each call reached GitHub with from the stand's record of every call.
 #
-# writekeys is AGC-2's acceptance of the keys of GitHub writes (INFRA-3663) on the same stack: under
-# one grant of GITHUB_ROUTED_TEST, that pinned gh posts a comment whose answer the GitHub stand
-# cuts (AIRLOCK_GITHUB_DROP_URL) and runs the same command again, posts one comment twice at once,
+# writekeys checks the keys of GitHub writes on the same stack: under one grant of
+# GITHUB_ROUTED_TEST, that pinned gh posts a comment whose answer the GitHub stand cuts
+# (AIRLOCK_GITHUB_DROP_URL) and runs the same command again, posts one comment twice at once,
 # and, its negative control, posts one comment twice in turn; the issues' comments, read back
 # through the proxy, and the stand's record of every call say how many of each GitHub made.
 set -euo pipefail
