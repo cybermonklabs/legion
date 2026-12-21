@@ -524,6 +524,9 @@ var currentLabelWrite = regexp.MustCompile(`update issues set labels`)
 // the owner lock as this build does, so its arrival never takes the gate, and
 // TestTwoBuildsSerialiseOneOwnersWritersBothWays covers that pairing.
 func TestThePreviousBuildsBootWaitsForAWriteInFlightAndItsWriteIsKept(t *testing.T) {
+	// Not parallel: queuedBackend gives this build's paused PATCH 20 s to queue, and the earlier
+	// build's wait at the owner lock gate is read every 250 ms: wall-clock bounds that load could
+	// break.
 	build := openPreviousBuild(t)
 	skipGateRowBeside(t, build)
 	builds := newTwoBuildsOf(t, build)
@@ -710,6 +713,8 @@ func watchHeartbeat(t *testing.T, database *store.Store, instance string) (stop 
 // row's reason (gateRowSkip): such a build registers without taking the gate, and
 // TestTwoBuildsSerialiseOneOwnersWritersBothWays covers that pairing.
 func TestThePreviousBuildsRegistrationWaitsForTheGateNoLongerThanItsBound(t *testing.T) {
+	// Not parallel: it holds the earlier build's exit to registrationGateBound plus 3 s and this
+	// build's heartbeat row to processes.LiveWindow, wall-clock bounds that load could break.
 	build := openPreviousBuild(t)
 	skipGateRowBeside(t, build)
 	builds := newTwoBuildsOf(t, build)

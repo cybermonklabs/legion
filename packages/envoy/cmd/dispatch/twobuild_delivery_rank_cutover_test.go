@@ -72,8 +72,13 @@ var rankCutoverDownMigration = filepath.Join("..", "..", "internal", "dispatch",
 // projects.rank_order, as the reader release does, fails it once the cutover is made, since the
 // cutover writes no row of projects and that build's rank route still answers a decision.
 func TestTheDeliveryRankCutoverWaitsForTheRollAndARollbackRanksByBoardRankAlone(t *testing.T) {
+	t.Parallel()
 	builds := newTwoBuilds(t)
 	stamped := cmdtest.BuildStamped(t, "envoy-dispatch-rank-cutover", rankCutoverStamp)
+	// After the lane's template and the stamped build, so no slot is held while either waits. The
+	// row runs both builds' processes at once, and beside a previous build that reads the setting,
+	// proveDeliveryRankMigrationLocks boots that build a third time to migrate its own template.
+	dispatchSlots.reserve(t, 3)
 	startCurrent := func() *dispatchProcess {
 		options := builds.options(nil)
 		options.Binary = stamped
