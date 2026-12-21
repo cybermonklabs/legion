@@ -222,29 +222,29 @@ for (const [kind, first, last] of [
     });
     await openSpec(page, issue.key, "Last");
     const editor = documentEditor(page);
-    // Each item's words and its parent's, as `markdownItems` reads them: no item numbers.
-    const items = async () => (await listItems(editor)).map((item) => item.slice(0, 2));
+    // An item's number in a numbered list, which `listItems` reads and a bullet or task item lacks.
+    const at = (number: number): [] | [number] => (kind === "numbered" ? [number] : []);
     await placeCaretIn(editor, "after", "Last");
     await page.keyboard.press("Enter");
-    expect(await items(), "the item Enter made").toEqual([
-      ["First", null],
-      ["Last", null],
-      ["", null],
+    expect(await listItems(editor), "the item Enter made").toEqual([
+      ["First", null, ...at(1)],
+      ["Last", null, ...at(2)],
+      ["", null, ...at(3)],
     ]);
     await page.keyboard.press("Tab");
-    expect(await items(), "the item Tab nested").toEqual([
-      ["First", null],
-      ["Last", null],
-      ["", "Last"],
+    expect(await listItems(editor), "the item Tab nested").toEqual([
+      ["First", null, ...at(1)],
+      ["Last", null, ...at(2)],
+      ["", "Last", ...at(1)],
     ]);
     await expect(editor, "the focus after Tab").toBeFocused();
     await page.keyboard.type("Typed words");
     const typed: Item[] = [
-      ["First", null],
-      ["Last", null],
-      ["Typed words", "Last"],
+      ["First", null, ...at(1)],
+      ["Last", null, ...at(2)],
+      ["Typed words", "Last", ...at(1)],
     ];
-    expect(await items(), "the words typed after Tab").toEqual(typed);
+    expect(await listItems(editor), "the words typed after Tab").toEqual(typed);
     await expect(editor, "the focus after typing").toBeFocused();
     // CommonMark reads a task item's box as the first words of the item.
     const box = kind === "task" ? "[ ] " : "";
@@ -259,23 +259,38 @@ for (const [kind, first, last] of [
   });
 }
 
-// SLOW(>=2s): Opens a real document and reads its Spec panel for help text, at rest and with the caret in a list item.
+// SLOW(>=2s): Opens a real document and reads its Spec panel for help text with a list of words, with the caret in a list item, in a new empty item and in an emptied document.
 // The panel holds the document's editor, the editor's box and the lines the page draws under it.
+// The Proof editor draws a placeholder from CSS on an empty paragraph (`data-placeholder`, its
+// lib.css), which a list of words holds nowhere, so the row also reads a new empty item and an
+// empty document.
 test("document: no help text or help control on the editor, its box or under it", async ({
   page,
 }) => {
   const editor = await openListSpec(page, "- Parent\n- Target\n", "Target");
   const panel = page.getByRole("tabpanel", { name: "Spec" });
   await expect(
-    panel
-      .getByRole("region", { exact: true, name: "Document editor" })
-      .getByRole("textbox", { exact: true, name: "Document editor" }),
+    panel.getByRole("region", { exact: true, name: "Document editor" }).filter({ has: editor }),
     "the panel holds the editor's box, and the box the editor"
   ).toBeVisible();
-  await expectNoHelpText(editor, panel, "at rest");
+  await expectNoHelpText(editor, panel, "at rest, with a list of words");
   await placeCaretIn(editor, "after", "Target");
   await expect(editor).toBeFocused();
   await expectNoHelpText(editor, panel, "with the caret in a list item");
+  await page.keyboard.press("Enter");
+  expect(await listItems(editor), "the item Enter made").toEqual([
+    ["Parent", null],
+    ["Target", null],
+    ["", null],
+  ]);
+  await expect(editor).toBeFocused();
+  await expectNoHelpText(editor, panel, "with the caret in an empty list item");
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.press("Backspace");
+  expect(await listItems(editor), "the list items left in the emptied document").toEqual([]);
+  await expect(editor, "the emptied document's text").toHaveText("");
+  await expect(editor).toBeFocused();
+  await expectNoHelpText(editor, panel, "in an empty document");
 });
 
 // SLOW(>=2s): Leaves a real priority description by the keyboard exit, then reads its saved Markdown.
