@@ -41,7 +41,20 @@ body: |-
   of the head's CI record forget the wait. The cleanup of window rows that ended a day ago runs
   after the limit's record commits, so a cleanup that fails is logged and leaves the limit recorded.
   An answer whose body was cut short teaches no route its window, and a reading whose probes
-  failed still keeps the last minute of every window the process's own calls hold.
+  failed still keeps the last minute of every window the process's own calls hold. A limit any CI
+  reader of a head met (the reconcile pass, a verify request, a read request) holds every reader of
+  that head in the process, whatever case names its repository; when such a hold comes due, the
+  limit's own ledger row is read before the head is read again, and a row another process moved on
+  holds the head to its end. A limit error carries the ledger row's end (`RateLimitError.Until`),
+  and `ratelimit.Store.Record` answers the row as written. The reconcile pass and the verify loop
+  read the installation's own row before a head's token where the client's cache knows the
+  installation, and the pass remembers the head it holds. A start read's rollups are deferred one
+  installation at a time and asked once the limit ends, and its repairs outlive the pass that found
+  them. A verify request held by a limit has the limit's end written on its record
+  (`cistore.Writer.MarkDeferred`), and the listener neither logs an ERROR nor gives the episode up
+  inside it. A refusal whose body is cut short is still recorded and waited out where its status
+  and headers say it is a limit, and the verify loop's pull request read reads a limit only from
+  GitHub's own refusal of the installation's token (`githubapp.Client.ReadLimited`).
 time: 2026-12-21T05:05:54Z
 custom:
   Issue: INFRA-3663
