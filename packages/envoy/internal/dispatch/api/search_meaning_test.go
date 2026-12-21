@@ -1782,11 +1782,11 @@ func TestTheFillsProgressReadLeavesNoSavepointOpen(t *testing.T) {
 // caller on to a meaning statement that fails with SQLSTATE 25P02, which no caller reads as the
 // bound (embeddingProjectKeysFilled).
 //
-// Each row answers one statement of the end with the bound's error (boundEndsTheEndTx): the list
-// of ROLLBACK TO and RELEASE that a transaction of the present sends, or one of the two that a
-// transaction at a cut sends alone. The stand-in wraps the cut transaction itself, so it is the
-// cut's own refusal of the list (asof.Bind) that sends the end down its two statements. The fill
-// is recorded done, so a read whose end's error was lost answers true.
+// Each row answers one statement of the end with the bound's error (boundEndsOneStatementTx):
+// the list of ROLLBACK TO and RELEASE that a transaction of the present sends, or one of the two
+// that a transaction at a cut sends alone. The stand-in wraps the cut transaction itself, so it
+// is the cut's own refusal of the list (asof.Bind) that sends the end down its two statements.
+// The fill is recorded done, so a read whose end's error was lost answers true.
 //
 // The last row holds the read behind a lock too, so the read fails with 55P03 before its end
 // fails. The read hands back both errors, and the search classifies them as its bound ending the
@@ -1826,7 +1826,7 @@ func TestAFailedEndOfTheProgressReadsSavepointReachesTheSearchAsItsBound(t *test
 				t.Fatalf("begin the search's transaction: %v", err)
 			}
 			defer func() { _ = read.Rollback(present) }()
-			tx := &boundEndsTheEndTx{Tx: read, statement: row.ended}
+			tx := &boundEndsOneStatementTx{Tx: read, statement: row.ended}
 
 			filled, err := served.embeddingProjectKeysFilled(row.ctx, tx)
 			if !slices.Equal(tx.refused, row.refused) {
@@ -1837,7 +1837,7 @@ func TestAFailedEndOfTheProgressReadsSavepointReachesTheSearchAsItsBound(t *test
 				t.Fatalf("embeddingProjectKeysFilled = %v, %v with the bound ending %q, want false and that statement's error: a savepoint the end did not end leaves the transaction aborted, and its caller must end its search with the end's error",
 					filled, err, row.ended)
 			}
-			if !errors.Is(searchFailed(row.ctx, searchEndedAt(err, bound)), errSearchTimedOut) {
+			if !errors.Is(searchFailed(row.ctx, served.searchSetupEndedAt(row.ctx, err, bound)), errSearchTimedOut) {
 				t.Errorf("the search classified %v as a failure, want its bound ending the statement (errSearchTimedOut): the error of the savepoint's end must reach the search as the bound's, ahead of any error of the read in the join",
 					err)
 			}
@@ -1863,18 +1863,86 @@ func TestAFailedEndOfTheProgressReadsSavepointReachesTheSearchAsItsBound(t *test
 	}
 }
 
-// boundEndsTheEndTx answers statement, one statement that ends the progress read's savepoint
-// (endEmbeddingProjectKeysFilledRead), with the error Postgres raises for a statement its bound
-// ended, SQLSTATE 57014, without sending it, and sends every other statement on the transaction
-// it wraps. A test cannot make the server end that one statement on cue. refused holds each
-// statement the wrapped transaction refused at its cut (asof.Bind).
-type boundEndsTheEndTx struct {
+// At a cut, a progress read whose lock bound or read the bound ends hands that error to its
+// caller, which ends its search with it as spent (searchSetupEndedAt), rather than answering false
+// and running the joined statement past the whole bound the read ran under. At the present the
+// same failure answers false, as every failure of the read does (embeddingProjectKeysFilled).
+//
+// The read's rows are the server's own: the read waits behind a lock on the progress table, and
+// the transaction's statement_timeout, set to 100 ms after the caller's settings, ends it before
+// the read's own 200 ms lock bound would (embeddingProjectKeysFilledLockWait). The lock bound's
+// rows are the stand-in's (boundEndsOneStatementTx). The fill is recorded done, so a read that
+// went on after its lock bound failed answers true. Either way the savepoint ends, so the
+// transaction is usable after the read.
+func TestAProgressReadTheBoundEndsAtACutEndsItsSearch(t *testing.T) {
+	t.Parallel()
+	_, database, deps := newTestServer(t, testServerOptions{})
+	served := directServer(deps)
+	present := testwait.Context(t)
+	cut := databaseCut(t, database)
+	atCut := asof.WithCut(present, cut)
+	recordEmbeddingProjectKeyFill(t, database, true)
+	for _, row := range []struct {
+		name     string
+		ctx      context.Context
+		versions *store.TextVersions
+		// ended is the statement the stand-in ends; empty, the server ends the read.
+		ended string
+	}{
+		{"at a cut the bound ends the read", atCut, &store.TextVersions{Cut: cut.Time()}, ""},
+		{"at a cut the bound ends the lock bound", atCut, &store.TextVersions{Cut: cut.Time()}, embeddingProjectKeysFilledLockWait},
+		{"at the present the bound ends the read", present, nil, ""},
+		{"at the present the bound ends the lock bound", present, nil, embeddingProjectKeysFilledLockWait},
+	} {
+		// Not parallel: the read's rows lock the one progress row every row reads.
+		t.Run(row.name, func(t *testing.T) {
+			bound, _ := served.searchBounds(row.ctx)
+			read, err := served.beginMeaningRead(row.ctx, searchParameters{text: "orrery", project: "ORRERY", limit: searchDefaultLimit, viewer: everyProjectViewer,
+				versions: row.versions}, bound)
+			if err != nil {
+				t.Fatalf("begin the search's transaction: %v", err)
+			}
+			defer func() { _ = read.Rollback(present) }()
+			var tx pgx.Tx = read
+			if row.ended == "" {
+				if _, err := read.Exec(row.ctx, "set local statement_timeout = '100ms'"); err != nil {
+					t.Fatalf("shorten the transaction's bound: %v", err)
+				}
+				defer holdLock(t, database, "lock table embeddings_project_key_backfill in access exclusive mode")()
+			} else {
+				tx = &boundEndsOneStatementTx{Tx: read, statement: row.ended}
+			}
+
+			filled, err := served.embeddingProjectKeysFilled(row.ctx, tx)
+			_, atCut := asof.CutFrom(row.ctx)
+			switch {
+			case atCut && (filled || !searchStatementEnded(err)):
+				t.Fatalf("embeddingProjectKeysFilled = %v, %v, want false and the bound's 57014: at a cut the read ran under the whole bound, which leaves the joined statement no time", filled, err)
+			case atCut && !searchBoundSpent(served.searchSetupEndedAt(row.ctx, err, bound)):
+				t.Fatalf("the search did not mark %v spent: a meaning search would go on to its keyword read after it", err)
+			case !atCut && (filled || err != nil):
+				t.Fatalf("embeddingProjectKeysFilled = %v, %v, want false and no error: at the present a failed read serves the joined statement", filled, err)
+			}
+			if _, err := tx.Exec(row.ctx, "select 1"); err != nil {
+				t.Fatalf("the search's transaction after the read: %v, want it usable: the read's savepoint ends on every path", err)
+			}
+		})
+	}
+}
+
+// boundEndsOneStatementTx answers statement, one statement of the progress read (its lock bound,
+// or one that ends its savepoint, endEmbeddingProjectKeysFilledRead), with the error Postgres
+// raises for a statement its bound ended, SQLSTATE 57014, without sending it, and sends every
+// other statement on the transaction it wraps. A test cannot make the server end that one
+// statement on cue. refused holds each statement the wrapped transaction refused at its cut
+// (asof.Bind).
+type boundEndsOneStatementTx struct {
 	pgx.Tx
 	statement string
 	refused   []string
 }
 
-func (tx *boundEndsTheEndTx) Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error) {
+func (tx *boundEndsOneStatementTx) Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error) {
 	if sql == tx.statement {
 		return pgconn.CommandTag{}, &pgconn.PgError{Code: "57014", Message: "canceling statement due to statement timeout"}
 	}

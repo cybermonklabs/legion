@@ -1424,13 +1424,14 @@ func TestSearchReportsAStatementAtACutTheServerEnded(t *testing.T) {
 }
 
 // TestASetupStatementTheBoundEndedNamesTheBoundItRanUnder holds which bound an error of a statement
-// a search runs before its own names (searchSetupEndedAt). At a cut such a statement runs under the
-// whole bound, so the 503 names that bound and not the statement's share, and the error is spent,
-// which runMeaningSearchWithFallback reads through searchFailed's wrapping and starts no keyword
-// fallback for. At the present it runs under the statement's own bound, which the error names, and
-// a fallback may follow. An error Postgres did not end the statement with goes back as it came.
-// The bounds are a cut's whole bound and its meaning share on a test server (200 ms and 100 ms):
-// distinct, so a row that names the wrong one fails.
+// a search runs before its own names (searchSetupEndedAt), and whether a meaning search goes on to
+// its keyword read after it (meaningTimeoutFallsBack, which runMeaningSearchWithFallback asks). At
+// a cut such a statement runs under the whole bound, so the 503 names that bound and not the
+// statement's share, and the error is spent: no keyword read follows. At the present it runs
+// under the statement's own bound, which the error names, and the keyword read follows. An error
+// Postgres did not end the statement with goes back as it came, and is no timeout to fall back
+// after. The bounds are a cut's whole bound and its meaning share on a test server (200 ms and
+// 100 ms): distinct, so a row that names the wrong one fails.
 func TestASetupStatementTheBoundEndedNamesTheBoundItRanUnder(t *testing.T) {
 	t.Parallel()
 	const whole, share = 200 * time.Millisecond, 100 * time.Millisecond
@@ -1454,18 +1455,15 @@ func TestASetupStatementTheBoundEndedNamesTheBoundItRanUnder(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			got := served.searchSetupEndedAt(row.ctx, row.err, share)
 			var on *endedSearchStatement
-			if !errors.As(got, &on) {
-				if row.named || got != row.err {
-					t.Fatalf("searchSetupEndedAt = %v, want %v with the bound %s on it, spent %t", got, row.err, row.bound, row.spent)
-				}
-				return
-			}
-			if !row.named || on.bound != row.bound || on.spent != row.spent {
+			switch named := errors.As(got, &on); {
+			case !named && (row.named || got != row.err):
+				t.Fatalf("searchSetupEndedAt = %v, want %v with the bound %s on it, spent %t", got, row.err, row.bound, row.spent)
+			case named && (!row.named || on.bound != row.bound || on.spent != row.spent):
 				t.Fatalf("searchSetupEndedAt named the bound %s, spent %t; want named %t, the bound %s, spent %t",
 					on.bound, on.spent, row.named, row.bound, row.spent)
 			}
-			if spent := searchBoundSpent(searchFailed(row.ctx, got)); spent != row.spent {
-				t.Fatalf("searchBoundSpent of the search's failure = %t, want %t", spent, row.spent)
+			if falls, want := meaningTimeoutFallsBack(row.ctx, got, &queryEmbedding{}), row.named && !row.spent; falls != want {
+				t.Fatalf("meaningTimeoutFallsBack = %t, want %t: only a statement Postgres ended that is not spent goes on to the keyword read", falls, want)
 			}
 		})
 	}

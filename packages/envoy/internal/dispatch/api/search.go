@@ -1209,7 +1209,7 @@ var searchWindowLimit = "limit " + strconv.Itoa(searchWindowCandidates)
 // searchMeaningScan is what a meaning query's transaction sets before it runs, every statement
 // local to that transaction and no other. beginSearchScan sets the first setting below, the
 // server's bound, ahead of the list (searchScanSettings), and the list holds the rest; at a cut
-// beginSearchScan says which bound that is:
+// beginSearchScan says which bound that is. The settings:
 //
 //   - statement_timeout: the only bound the server itself holds on a meaning query,
 //     searchStatementBound, and at a cut the meaning share of it (searchBoundsAtACut). The
@@ -1392,8 +1392,10 @@ const searchTimeoutMessage = "the search did not finish within its %s bound, so 
 // at a cut runs under its share of searchStatementBound (searchBounds), not the whole. A fallback
 // that fails after a meaning timeout answers the meaning statement's own error
 // (runMeaningSearchWithFallback), so that 503 names the meaning statement's bound. spent is a
-// statement the whole bound at a cut ended (searchSetupEndedAt): the search has no time left, so a
-// meaning search starts no keyword fallback after it.
+// statement Postgres ended at a cut before the search set its statement's share
+// (searchSetupEndedAt): the whole bound it ran under, or an operator's pg_cancel_backend, which
+// the error does not tell apart. Either way the search stops there, so a meaning search starts no
+// keyword fallback after it.
 type endedSearchStatement struct {
 	bound time.Duration
 	spent bool
@@ -1413,10 +1415,11 @@ func searchEndedAt(err error, bound time.Duration) error {
 }
 
 // searchSetupEndedAt is searchEndedAt for a statement a search runs in its transaction before its
-// own statement (beginSearchScan's settings, the fill-progress read's savepoint and its end, and
-// boundStatementAtACut's setting), where bound is that statement's. At the present such a statement
-// runs under bound. At a cut it runs under the whole bound (cutBound), so err names that bound and
-// is spent.
+// own statement (beginSearchScan's settings, the fill-progress read's savepoint, its lock bound,
+// the read and its end, and boundStatementAtACut's setting), where bound is that statement's. At
+// the present such a statement runs under bound. At a cut it runs under the whole bound
+// (cutBound), so err names that bound and is spent, as every 57014 there is, an operator's
+// pg_cancel_backend included.
 func (s *server) searchSetupEndedAt(ctx context.Context, err error, bound time.Duration) error {
 	if _, atCut := asof.CutFrom(ctx); !atCut || !searchStatementEnded(err) {
 		return searchEndedAt(err, bound)
@@ -1424,8 +1427,6 @@ func (s *server) searchSetupEndedAt(ctx context.Context, err error, bound time.D
 	return &endedSearchStatement{bound: s.cutBound(), spent: true, err: err}
 }
 
-// searchBoundSpent reports whether err is a statement the whole bound at a cut ended
-// (endedSearchStatement's spent).
 func searchBoundSpent(err error) bool {
 	var ended *endedSearchStatement
 	return errors.As(err, &ended) && ended.spent
@@ -3069,17 +3070,18 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 // outcome (searchTrace.handOffStatement, searchKeywordFallbackOutcome). Once it has run, whatever
 // it found, the search's record names the fallback reason meaning_timeout and no vector set, since
 // no vector answered it (noteMeaningTimeout): its hits, or the 503 SEARCH_TIMEOUT where it found
-// none. A meaning statement that answered or failed otherwise, one that ended with under a
-// millisecond left for the read, which then runs none, and one the whole bound at a cut ended
-// before the search set its statement's share (searchBoundSpent), which leaves no time to run one,
-// leave the statement's step for runSearch to end and the record a meaning search's.
+// none. A meaning statement that answered or failed otherwise, and one that ended with under a
+// millisecond left for the read, which then runs none, leave the statement's step for runSearch
+// to end and the record a meaning search's. So does a search that ran no meaning statement
+// because a statement before it at a cut was spent (searchBoundSpent), which leaves no time for
+// the read.
 func (s *server) runMeaningSearchWithFallback(ctx context.Context, parameters searchParameters, embedding *queryEmbedding) (displaymodel.SearchResponse, error) {
 	if _, atCut := asof.CutFrom(ctx); !atCut && s.deps.SearchHedgeAfter > 0 {
 		return s.runHedgedMeaningSearch(ctx, parameters, embedding)
 	}
 	started := time.Now()
 	response, err := s.runMeaningSearch(ctx, parameters, embedding)
-	if !errors.Is(searchFailed(ctx, err), errSearchTimedOut) || embedding.unavailable() || searchBoundSpent(err) {
+	if !meaningTimeoutFallsBack(ctx, err, embedding) {
 		return response, err
 	}
 
@@ -3109,6 +3111,10 @@ func (s *server) runMeaningSearchWithFallback(ctx context.Context, parameters se
 	response.Degraded = contracts.SearchDegradedMeaningTimeout
 	response.TookMS = time.Since(started).Milliseconds()
 	return response, nil
+}
+
+func meaningTimeoutFallsBack(ctx context.Context, err error, embedding *queryEmbedding) bool {
+	return errors.Is(searchFailed(ctx, err), errSearchTimedOut) && !embedding.unavailable() && !searchBoundSpent(err)
 }
 
 // logMeaningStatementEnded logs err, the meaning statement Postgres ended at its bound, with the
@@ -3198,7 +3204,7 @@ func (s *server) runHedgedMeaningSearch(ctx context.Context, parameters searchPa
 	hedge := time.AfterFunc(s.deps.SearchHedgeAfter, startKeyword)
 	response, err := s.runMeaningSearch(meaningCtx, parameters, embedding)
 	hedge.Stop()
-	if !errors.Is(searchFailed(ctx, err), errSearchTimedOut) || embedding.unavailable() {
+	if !meaningTimeoutFallsBack(ctx, err, embedding) {
 		// A start the hedge's timer began has ended once this returns, and none begins after it.
 		start.Do(func() {})
 		if cancelKeyword != nil {
@@ -3664,7 +3670,8 @@ func meaningStatementAtACut(parameters searchParameters, filled bool) (statement
 // embeddings row stored before migration 20261109120000 added project_key: the done of the one
 // row 20261109120100 creates for that pass to record its place in, read on the caller's own
 // transaction, which is the connection the meaning statement is about to run on. It answers an
-// error only where it has left that transaction unusable (below).
+// error where it has left that transaction unusable, and at a cut where the whole bound ended
+// the read (below).
 //
 // Read per search, with no cache and no flag taken at boot. During a rolling deploy one process
 // makes the pass and the other skips it (api.RunEmbeddingProjectKeyFill,
@@ -3673,12 +3680,12 @@ func meaningStatementAtACut(parameters searchParameters, filled bool) (statement
 // older way for as long as the release lived. This row is the one answer both of them read,
 // and it costs one read of a one-row table on a connection the search already holds.
 //
-// A read that fails inside its savepoint answers false, which serves the joined statement: that
-// one finds a row whether it is labelled or not, so of the two answers it is the one that cannot
-// drop rows from the page, where answering true over a half-labelled table would silently lose
-// every row the pass has not reached. A worse plan is the right price for a complete answer, and
-// the failure is logged rather than swallowed: a progress row this process cannot read is a fact
-// about the deployment, not about this request.
+// A read that fails inside its savepoint answers false, but for the one failure at a cut below,
+// which serves the joined statement: that one finds a row whether it is labelled or not, so of
+// the two answers it is the one that cannot drop rows from the page, where answering true over a
+// half-labelled table would silently lose every row the pass has not reached. A worse plan is the
+// right price for a complete answer, and the failure is logged rather than swallowed: a progress
+// row this process cannot read is a fact about the deployment, not about this request.
 //
 // The read runs inside a savepoint of its own (embeddingProjectKeysFilledSavepoint) because a
 // failure the server raises aborts the transaction it is raised in, and that is the
@@ -3702,6 +3709,13 @@ func meaningStatementAtACut(parameters searchParameters, filled bool) (statement
 // left the transaction aborted - the bound's 57014, which a search answers as a timeout and a
 // related-item check as a meaning search that did not answer. Where the read inside the savepoint
 // failed before its end did, both errors go back, the end's first.
+//
+// At a cut the read and its lock bound run under the whole bound (cutBound, beginSearchScan),
+// not a share of it, so Postgres ending either of them (searchStatementEnded) leaves the search
+// no time for the joined statement: answering false would run it, and the keyword fallback after
+// it, past the bound. So once the savepoint has ended, that error goes back to the caller too,
+// which ends its search with it as spent (searchSetupEndedAt). Every other failure of the read,
+// the lock bound's 55P03 among them, and every failure of a read at the present, answers false.
 //
 // A missing table is not a binary newer than its database: the boot migrates before it serves
 // (cmd/dispatch/startup_database.go), so a process that serves a search has applied every migration it
@@ -3751,12 +3765,15 @@ func (s *server) embeddingProjectKeysFilled(ctx context.Context, tx pgx.Tx) (boo
 		// 55P03, say - would hide the bound that ended the end.
 		return false, errors.Join(endErr, err)
 	}
-	if err != nil {
-		s.log().Warn("dispatch: a project-scoped meaning search could not read the embeddings project_key fill's progress, so it searched by each arm's own owner",
-			"error", err)
-		return false, nil
+	if err == nil {
+		return done, nil
 	}
-	return done, nil
+	if _, atCut := asof.CutFrom(ctx); atCut && searchStatementEnded(err) {
+		return false, err
+	}
+	s.log().Warn("dispatch: a project-scoped meaning search could not read the embeddings project_key fill's progress, so it searched by each arm's own owner",
+		"error", err)
+	return false, nil
 }
 
 // endEmbeddingProjectKeysFilledRead ends the progress read's savepoint on every path the read
