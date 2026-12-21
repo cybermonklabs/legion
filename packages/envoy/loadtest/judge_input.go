@@ -56,6 +56,11 @@ import (
 //   - pods-window-start.json the run's pods as the Kubernetes API listed them at the window's start
 //     pods-window-end.json   and at its end, before a Dispatch process was stopped: the restarts
 //                            of each container in the window (podRestartsOf).
+//   - disturbed-pods.json    each pod of the run the cluster preempted, evicted or lost, as
+//                            cluster.sh read the run's pods and their events before they could go
+//                            (disturbedPodsRecord), each placed before the window, in it or after it
+//                            (readStepDisturbedPods); absent where kubectl could not list the pods,
+//                            whose report says it is unmeasured.
 //   - probe.json             the access probe's gated measures (Part E), a JSON array of measure;
 //                            absent for a run without -probe.
 //   - fleet.json             the run's fleet.peers (reportFleet), one entry per Dispatch process of
@@ -133,8 +138,8 @@ func runJudgeInput(args []string) error {
 	fs.Usage = func() {
 		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen judge-input -step <step dir> [-mix <mix doc>] [-out <dir>]")
 		_, _ = fmt.Fprintln(fs.Output(), "Assembles the step's files (the per-process scrapes and final metrics logs, summary.json,")
-		_, _ = fmt.Fprintln(fs.Output(), "the mix, pg-statements.json, the restarts and the probe lines) into judge-input.json, the one")
-		_, _ = fmt.Fprintln(fs.Output(), "file loadgen judge reads; runs in the run's Job.")
+		_, _ = fmt.Fprintln(fs.Output(), "the mix, pg-statements.json, the restarts, the disturbed pods and the probe lines) into")
+		_, _ = fmt.Fprintln(fs.Output(), "judge-input.json, the one file loadgen judge reads; runs in the run's Job.")
 		fs.PrintDefaults()
 	}
 	if err := parseCommandFlags(fs, args); err != nil {
@@ -271,6 +276,10 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 	if err != nil {
 		return judgeInputJSON{}, err
 	}
+	disturbed, err := readStepDisturbedPods(step, stepSpansBefore(meta, prewindow, bgStart, ws), ws, we)
+	if err != nil {
+		return judgeInputJSON{}, err
+	}
 	load := loadFactsOf(meta, sum, mixDoc, ws, we)
 	if load != nil && subscribersFound {
 		load.Subscribers, load.SubscribersReason = prSubscribersHeld(subscribers, we)
@@ -309,6 +318,7 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 		Minutes:               sum.Minutes,
 		StandIns:              standIns,
 		Sizing:                sizing,
+		DisturbedPods:         disturbed,
 	}
 	j.ResultsMix = mixHolds(sum, keepResults)
 	j.DeployMix = mixHolds(sum, keepDeploys)

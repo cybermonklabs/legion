@@ -427,6 +427,10 @@ Without `-floors tenfold` the load lines are reported and not gated.
 Its p95 and p99 over the window and its largest answer in the copy's request lines are reported, each on a line of the table and together on one line below it.
 The judge's other lines are reported: the count, p50 and 5xx count of each family and kind and of each route of more than 1,000 requests a day, each pool's acquire p99, live delivery's p50 and the deliveries whose commit stamp did not come within 60 s, the outbox's oldest unsent age, the database's lock waits, disk operations and top statements, the replay's counts for each mix entry, and each family's p95 beside its request lines' p95.
 `loadgen judge` writes no `open_docs.*` line: `loadgen open-docs-judge` judges the open documents on its own, and its `-h` gives each of its clauses and their limits.
+The report's Disturbed pods section lists each pod of the run that the cluster preempted, evicted or lost (a pod of a Deployment or StatefulSet that ended Failed), with its Deployment, node, reason, message and time, and where it fell: before the window, naming the stretch of the step, inside it at its offset, or after it.
+`cluster.sh` reads them from the run's pods and their events before the pods can go, at each replay step's end, before any Dispatch Deployment is scaled to 0, and before teardown, into the step's *disturbed-pods.json*.
+The section gates nothing, so a reader sees which window a lost pod disturbed.
+A step with no record gives the section unmeasured, and a record whose events `kubectl` refused lists the pods' statuses and says that a pod deleted outright is unmeasured, with the refusal.
 
 ## Command help
 

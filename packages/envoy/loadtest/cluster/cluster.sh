@@ -316,9 +316,11 @@
 #       pg-statements (statements and the lock waits) at the window's start, runs loadgen run
 #       -source mix with the mix, the copy's copy.json and the copy's DSN, sends pg-statements its
 #       SIGTERM at the measured window's end before the drain, keeps every Dispatch process up for a
-#       drain of 60 s and two scrape intervals, stops each Dispatch pod so it writes its final
-#       metrics lines, writes pods.json and stops the sampler, writes <step>/images.json and runs
-#       loadgen fleet-peers (the copy's DSN) for <step>/fleet.json, collects the step's files, and,
+#       drain of 60 s and two scrape intervals, writes pods.json, lists every pod of the run and
+#       records each pod the cluster disturbed (disturbed-pods.json, below), stops the sampler,
+#       writes <step>/images.json and runs loadgen fleet-peers (the copy's DSN) for
+#       <step>/fleet.json, stops each Dispatch pod so it writes its final metrics lines, collects
+#       the step's files, and,
 #       where the database is the copy's Postgres pod, writes the database's CPU over the window,
 #       db-cpu.json, from the Postgres container's cgroup samples (loadgen pod-cpu; a database
 #       outside the pod has its CPU read from Cloud Monitoring by the judge), then runs loadgen
@@ -466,7 +468,11 @@
 #       does not.
 #   cluster.sh status --namespace NS          the lock, the run, its hold, its daemons and its pods.
 #   cluster.sh down --namespace NS [--run ID] deletes everything labelled with the run id and the
-#       lock, removes the run's hold, and waits until nothing of the run is left. A lock of
+#       lock, removes the run's hold, and waits until nothing of the run is left. Before it deletes
+#       anything it records each pod of the run the cluster disturbed (disturbed-pods.json, below)
+#       into the run's last replay-mix step where that step wrote none, having stopped before its
+#       end, else into the run's directory, and says each in its log; so does every teardown of all
+#       and tenfold, the one after a failure too. A lock of
 #       another run is deleted only when --run names that run. A run another PID namespace
 #       started keeps its daemons: down says so, and they stop on their own (below).
 #   cluster.sh hold --namespace NS [--for DURATION]   holds the run that is up for DURATION
@@ -842,6 +848,13 @@
 # above); pods-window-start.json and pods-window-end.json, kubectl's -o json List of every pod of
 # the run as loadgen run starts and after the drain, before Dispatch is scaled to 0, which
 # judge-input reads each pod's restarts from (a listing kubectl refused is noted and not written);
+# disturbed-pods.json, {read_at, events_error, pods: [{pod, deployment, node, reason, message, at,
+# from}]}, each pod of the run the cluster preempted, evicted or lost, read beside the end listing
+# from the run's pods, the Deployments, StatefulSets and Jobs that own them and the namespace's pod
+# events (disturbed_pods_json), and put into the runner, where judge-input places each before,
+# inside or after the window for the report: an event that names one is its time and source
+# ("event"), else the pod's status ("status"); events kubectl refused leave the statuses alone,
+# with its refusal in events_error, and a pod listing it refused leaves no file, noted;
 # pods.json, [{pod, address, start_time, ended, final_log, unstamped}], each Dispatch pod the step
 # followed, a pod gone before it was written ended at the address its follower recorded; and, for a
 # --rollout-at run, rollout.json: {migrate_job: {name, completed_at} or
@@ -6714,11 +6727,11 @@ collect_run() {
 
 # ---- down -----------------------------------------------------------------------------------------
 
-# down_run: remove the run's hold, stop its daemons, delete everything labelled with it (the lock
-# too, when it names this run), and wait until nothing of it is left; then print that listing. A
-# run another PID namespace started has daemons this command cannot see, let alone stop: it says
-# so, and they stop on their own, the heartbeat because the lock is gone and the sampler because
-# the heartbeat is.
+# down_run: remove the run's hold, stop its daemons, record each pod of the run the cluster
+# disturbed (down_disturbed_pods), delete everything labelled with the run (the lock too, when it
+# names this run), and wait until nothing of it is left; then print that listing. A run another PID
+# namespace started has daemons this command cannot see, let alone stop: it says so, and they stop
+# on their own, the heartbeat because the lock is gone and the sampler because the heartbeat is.
 down_run() {
   local name deadline listing
   if [ -d "$RUN_DIR" ]; then
@@ -6730,6 +6743,7 @@ down_run() {
       for name in sampler heartbeat; do stop_daemon "$name"; done
     fi
   fi
+  down_disturbed_pods
   # The runner Job first, with --cascade=foreground, so its generated pod goes with it rather than
   # being orphaned by a background delete that returns before the pod is gone; --wait=false leaves
   # the poll below to wait for it. Its pod carries the run label too, but a background Job delete
@@ -6747,6 +6761,22 @@ down_run() {
   done
   printf '$ kubectl -n %s get %s -l %s=%s\n' "$NS" "$COPY_KINDS" "$RUN_LABEL" "$RUN"
   kube get "$COPY_KINDS" -l "$RUN_LABEL=$RUN" 2>&1
+}
+
+# down_disturbed_pods: before down deletes the run's pods, the record of each one the cluster
+# disturbed (disturbed_pods_json): into the run's last replay-mix step where that step wrote none,
+# as one that stopped before its end did, else into the run's directory, and into the log alone
+# where this pod holds no directory of the run. A listing that fails stops no teardown.
+down_disturbed_pods() {
+  local step="" file=""
+  if [ -d "$RUN_DIR" ]; then
+    file=$RUN_DIR/$DISTURBED_PODS_FILE
+    [ ! -f "$RUN_DIR/phases/replay-mix" ] || step=$(tail -n 1 -- "$RUN_DIR/phases/replay-mix")
+    if [ -n "$step" ] && [ -d "$RUN_DIR/steps/$step" ] && [ ! -e "$RUN_DIR/steps/$step/$DISTURBED_PODS_FILE" ]; then
+      file=$RUN_DIR/steps/$step/$DISTURBED_PODS_FILE
+    fi
+  fi
+  disturbed_pods_json "$file" down || true
 }
 
 # ---- subcommands ----------------------------------------------------------------------------------
@@ -8282,6 +8312,103 @@ replay_pods_listing() {
   runner_put "$file" "/work/steps/$name/${file##*/}"
 }
 
+# The record of each pod of the run the cluster disturbed (disturbed_pods_json): in a replay-mix
+# step's directory, where judge-input reads it, or in the run's directory at down.
+DISTURBED_PODS_FILE=disturbed-pods.json
+# The reasons of the events that name a pod's loss to the cluster: the kubelet's preemption of it to
+# admit a critical pod and its eviction for its node's pressure, which leave the pod Failed, and the
+# scheduler's preemption and the taint manager's eviction from a node gone away, which delete it,
+# so that only the event names it.
+DISTURBED_POD_REASONS='["Preempting","Evicted","Preempted","TaintManagerEviction"]'
+# The jq program of disturbed_pods_json, over the run's listing ($listing: its pods and the
+# Deployments, StatefulSets and Jobs that own them) and the namespace's pod events ($events, none
+# where kubectl refused them). A pod of the run is one the listing names, or one whose name is the
+# name of an object of it and a hyphen and more, as the name of a pod its Deployment, StatefulSet or
+# Job made is; its Deployment is the one its dispatch-loadtest/deployment label names, else the
+# longest such object, else its role. Its disturbances are each event of DISTURBED_POD_REASONS
+# that names it since the run was created ($since), timed by the event; and, for a pod no such
+# event names, its status: the DisruptionTarget condition the API server sets on a pod it preempts,
+# evicts or kills, or, for a pod of no Job, the phase Failed while no delete of it is under way, a
+# phase the kubelet gives a pod of a Deployment or StatefulSet only when it preempts, evicts or
+# loses it. A container's restart is none of them: the pod_restarts part counts it.
+# shellcheck disable=SC2016 # jq's variables
+DISTURBED_PODS_JQ='def ts: if type == "string" then sub("\\.[0-9]+Z$"; "Z") else null end;
+  ($listing[0].items // []) as $items
+  | [$items[] | select(.kind == "Pod")] as $pods
+  | [$items[] | select(.kind == "Deployment" or .kind == "StatefulSet" or .kind == "Job")
+      | {prefix: (.metadata.name + "-"), name: (.metadata.labels[$dl] // .metadata.name)}] as $owners
+  | def owner($pod): [$owners[] | select(.prefix as $p | $pod | startswith($p))] | max_by(.prefix | length) | .name;
+    def deployment($p; $pod): $p.metadata.labels[$dl] // owner($pod) // $p.metadata.labels[$rl];
+  [($events[0].items // [])[] | select(.involvedObject.kind == "Pod" and (.reason as $r | any($reasons[]; . == $r)))
+    | ((.eventTime // .lastTimestamp // .firstTimestamp // .metadata.creationTimestamp) | ts) as $t
+    | select($since == "" or ($t != null and $t >= $since))
+    | .involvedObject.name as $n | ([$pods[] | select(.metadata.name == $n)][0]) as $p
+    | select($p != null or owner($n) != null)
+    | {pod: $n, deployment: deployment($p; $n), node: ($p.spec.nodeName // .source.host), reason, message: (.message // ""),
+       at: $t, from: "event"}] as $evented
+  | [$pods[] | .metadata.name as $n | select(all($evented[]; .pod != $n))
+    | ([.status.conditions[]? | select(.type == "DisruptionTarget" and .status == "True")][0]) as $dt
+    | select($dt != null or (.status.phase == "Failed" and .metadata.deletionTimestamp == null
+        and all(.metadata.ownerReferences[]?; .kind != "Job")))
+    | {pod: $n, deployment: deployment(.; $n), node: .spec.nodeName, reason: (.status.reason // $dt.reason // .status.phase),
+       message: (.status.message // $dt.message // ""),
+       at: ($dt.lastTransitionTime // ([.status.containerStatuses[]?.state.terminated.finishedAt | strings] | max)
+         // ([.status.conditions[]? | select(.type == "Ready") | .lastTransitionTime][0]) | ts),
+       from: "status"}] as $statused
+  | {read_at: $at, events_error: (if $events_error == "" then null else $events_error end),
+     pods: ($evented + $statused | sort_by(.at // "~", .pod))}'
+
+# disturbed_pods_json FILE WHO: before the run's pods can go, each pod of the run the cluster
+# disturbed (DISTURBED_PODS_JQ), read from the run's pods, the objects that own them and the
+# namespace's pod events, into FILE as {read_at, events_error, pods: [{pod, deployment, node, reason,
+# message, at, from}]}, each said in the log under WHO; FILE "" says them alone. Events kubectl
+# refuses leave the pods' statuses, and events_error gives its refusal, since a pod deleted
+# outright is then unread. A listing of the run's pods that fails is said and writes no FILE, so
+# the record is unmeasured, never empty, and returns 1.
+disturbed_pods_json() {
+  local file=$1 who=$2 listing events at err why="" since record lines=() line
+  listing=$(mktemp "${TMPDIR:-/tmp}/cluster-disturbed.XXXXXX") || return 1
+  events=$(mktemp "${TMPDIR:-/tmp}/cluster-disturbed.XXXXXX") || {
+    rm -f -- "$listing"
+    return 1
+  }
+  at=$(utc_now)
+  if ! kube_read get pods,deployments,statefulsets,jobs -l "$RUN_LABEL=$RUN" -o json >"$listing"; then
+    rm -f -- "$listing" "$events"
+    note "$who: kubectl could not list the run's pods (above), so there is no $DISTURBED_PODS_FILE: which pods the cluster preempted, evicted or lost is unmeasured"
+    return 1
+  fi
+  if ! err=$(kube_read get events --field-selector involvedObject.kind=Pod -o json 2>&1 >"$events"); then
+    why=${err##*$'\n'}
+    why=${why:-kubectl get events failed}
+    : >"$events"
+    note "$who: kubectl could not list the namespace's pod events ($why), so $DISTURBED_PODS_FILE holds the pods' statuses alone, and a pod deleted outright, as a taint manager's eviction or a scheduler's preemption deletes it, is unmeasured"
+  fi
+  since=$(jq -r '.created // ""' "$STATE" 2>/dev/null) || since=""
+  if ! record=$(jq -n --slurpfile listing "$listing" --slurpfile events "$events" --arg since "$since" --arg at "$at" \
+    --arg events_error "$why" --arg dl "$DEPLOYMENT_LABEL" --arg rl "$ROLE_LABEL" --argjson reasons "$DISTURBED_POD_REASONS" "$DISTURBED_PODS_JQ"); then
+    rm -f -- "$listing" "$events"
+    note "$who: reading the run's pods and their events into $DISTURBED_PODS_FILE failed (above), so there is none: which pods the cluster preempted, evicted or lost is unmeasured"
+    return 1
+  fi
+  rm -f -- "$listing" "$events"
+  if [ -n "$file" ] && ! printf '%s\n' "$record" >"$file"; then
+    rm -f -- "$file"
+    note "$who: writing $file failed, so there is no $DISTURBED_PODS_FILE: which pods the cluster preempted, evicted or lost is unmeasured"
+    return 1
+  fi
+  mapfile -t lines < <(jq -r '.pods[] | "pod \(.pod) of \(.deployment // "an owner not read") on node \(.node // "unknown"): \(.reason) at \(.at // "no recorded time") (its \(.from)): \(.message)"' <<<"$record")
+  ((${#lines[@]} > 0)) || note "$who: no pod of run $RUN ended Failed or was preempted or evicted${file:+ ($file)}"
+  for line in ${lines[@]+"${lines[@]}"}; do note "$who: $line"; done
+}
+
+# replay_disturbed_pods NAME DIR: the step's record of each pod of the run the cluster disturbed
+# (disturbed_pods_json), into DIR and the runner's step directory, where judge-input reads it.
+replay_disturbed_pods() {
+  disturbed_pods_json "$2/$DISTURBED_PODS_FILE" "replay-mix $1" || return 0
+  runner_put "$2/$DISTURBED_PODS_FILE" "/work/steps/$1/$DISTURBED_PODS_FILE"
+}
+
 # replay_layout_json NAME DIR: <step>/layout.json, the run's layout as it served the step: its name,
 # each Dispatch Deployment with its roles, replicas, pod size (the CPU and memory each pod requests)
 # and pool sizes (the DISPATCH_POOL_SIZE_* the run set, by setting), and each Dispatch pod the step
@@ -8948,10 +9075,12 @@ replay_mix_run() {
   sleep "$drain"
 
   # pods.json before the sampler's SIGTERM, then the sampler stopped; the window's end listing of
-  # every pod beside it, before any Dispatch Deployment is scaled to 0.
+  # every pod and the record of each pod the cluster disturbed beside it, before any Dispatch
+  # Deployment is scaled to 0, whose stop deletes pods by intent.
   replay_pods_json "$name" "$dir"
   runner_put "$dir/pods.json" "/work/steps/$name/pods.json"
   replay_pods_listing "$name" "$dir" end
+  replay_disturbed_pods "$name" "$dir"
   note "replay-mix $name: stopping the per-process sampler"
   runner_stop "scrape-$name" TERM || note "replay-mix $name: stopping the sampler returned non-zero"
 

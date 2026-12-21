@@ -306,11 +306,19 @@
 # its claim and exits 143, each runner job still running takes a SIGTERM) once, and the step's
 # hub-store.json gives each claim's size and peak, a pod no read reached with none (hub-store);
 # (ddd) with a hub claim missing 120 s after its applies, up dies naming the missing claims, their
-# size and the run's sum of claims before any rollout wait (hub-claims).
+# size and the run's sum of claims before any rollout wait (hub-claims); (eee) replay-mix records,
+# after the window's end listing and before any Dispatch Deployment is scaled to 0, each pod of the
+# run the cluster disturbed into disturbed-pods.json, in the step and the runner before judge-input,
+# and says each in its log: a preempted pod and a pod the taint manager deleted outright, each with
+# its Deployment, node, reason, message and its event's time, and no event of a pod of no object of
+# the run, from before the run, or of a stop, nor a Job's pod Failed by its own exit; with the pod
+# events refused, the pods' statuses and the refusal; with the pod listing refused, no record and a
+# line that says so; and down, before it deletes anything, records them into the run's last
+# replay-mix step that wrote none (disturbed-pods).
 set -euo pipefail
 
 readonly -a cluster_test_parts=(refusals path all-quick all-seeded all-full typing open-docs checker-quota identity units daemons stops waits rollout runner-job cloudsql-up github-fake-up cloudsql-broker cloudsql-no-dispatch copy copy-broker copy-resumes restore copy-pod replay-mix replay-mix-pod replay-mix-fault-delay replay-mix-fault-plant replay-mix-kill replay-mix-kill-outbox-holder replay-mix-rollout replay-mix-fleet replay-mix-rollback-after-ddl replay-mix-creds run-job incluster-up incluster-replay-mix-fleet reuse reuse-foreign tenfold tenfold-reuse tenfold-github-fake github-fake-heads tenfold-seed migrate-order migrate-failed migrate-absent start-sites layout-split layout-samples layout-json stand-ins stand-ins-refusals stand-ins-legion-file-store sign-in background prewindow rollout-split merge-group-cancel
-  replay-prepare-migrate copy-rank-migrate rolling-updates errexit-gaps render-refusals all-flags run-job-files-sum replay-mix-window-pods
+  replay-prepare-migrate copy-rank-migrate rolling-updates errexit-gaps render-refusals all-flags run-job-files-sum replay-mix-window-pods disturbed-pods
   apply-render-refusals hub-store hub-claims)
 readonly cluster_test_part=${1-}
 if [ "$#" -eq 1 ] && [ "$cluster_test_part" = --parts ]; then
@@ -614,6 +622,29 @@ case $verb in
         # replay_listing's read: a table of the fake's pods with their Deployment and api columns.
         printf 'NAME READY STATUS DEPLOYMENT API\n'
         jq -r '.items[] | "pod/\(.metadata.name) 2/2 Running \(.metadata.labels["dispatch-loadtest/deployment"] // "") \(.metadata.labels["dispatch-loadtest/api"] // "")"' "$FAKE_DIR/pods.json"
+        ;;
+      *" get pods,deployments,statefulsets,jobs -l "*" -o json")
+        # disturbed_pods_json's listing of the run's pods and the objects that own them:
+        # FAKE_DIR/run-objects.json where a part writes one, else the fake's pods, each of kind Pod.
+        # FAKE_RUN_OBJECTS_FAIL: the listing fails as one a Role refuses a kind of does.
+        if [ -n "${FAKE_RUN_OBJECTS_FAIL:-}" ]; then
+          echo "Error from server (Forbidden): statefulsets.apps is forbidden: User \"system:serviceaccount:$FAKE_NS:dispatch-scratch-runner\" cannot list resource \"statefulsets\" in API group \"apps\" in the namespace \"$FAKE_NS\"" >&2
+          exit 1
+        fi
+        if [ -f "$FAKE_DIR/run-objects.json" ]; then
+          print_json_file "$FAKE_DIR/run-objects.json"
+        else
+          jq '.items |= map(. + {kind: "Pod"})' "$FAKE_DIR/pods.json"
+        fi
+        ;;
+      *" get events --field-selector involvedObject.kind=Pod -o json")
+        # The namespace's pod events: FAKE_DIR/events.json where a part writes one, else none.
+        # FAKE_EVENTS_FAIL: the Role refuses them, as one with no rule for events does.
+        if [ -n "${FAKE_EVENTS_FAIL:-}" ]; then
+          echo "Error from server (Forbidden): events is forbidden: User \"system:serviceaccount:$FAKE_NS:dispatch-scratch-runner\" cannot list resource \"events\" in API group \"\" in the namespace \"$FAKE_NS\"" >&2
+          exit 1
+        fi
+        if [ -f "$FAKE_DIR/events.json" ]; then print_json_file "$FAKE_DIR/events.json"; else echo '{"items": []}'; fi
         ;;
       *"get deployment listener -o jsonpath="*ENVOY_DISPATCH_PRINCIPAL*)
         # check_dispatch_identity's read of the listener's principal: the value up applied in
@@ -2103,7 +2134,7 @@ unset FAKE_EXEC_FAIL FAKE_SAMPLE FAKE_PROD_MAJOR FAKE_LOADGEN_FAIL FAKE_APPLY_FA
   FAKE_DRIVE_POD_WAIT_POLLS FAKE_REPLAY_NULL_DEFAULT FAKE_UV_FETCH \
   FAKE_MIGRATE FAKE_MIGRATE_IMAGE FAKE_MIGRATE_POLLS FAKE_MIGRATE_FAIL FAKE_MIGRATE_POD_GONE FAKE_READYZ_MISSING FAKE_RC_FAIL_JOB \
   FAKE_MIGRATE_REFUSE_NULL_DEFAULT CLUSTER_TEST_OVERRIDE CLUSTER_TEST_JQ_FAULT FAKE_KILL_REMOVES CLUSTER_TEST_REFUSE \
-  FAKE_HUB_DF_DIR FAKE_HUB_DF_FAIL FAKE_HUB_PVCS
+  FAKE_HUB_DF_DIR FAKE_HUB_DF_FAIL FAKE_HUB_PVCS FAKE_RUN_OBJECTS_FAIL FAKE_EVENTS_FAIL
 # The session that runs up labels every pod of the copy (ii): none, but where a case sets one, so
 # the session that runs this suite labels nothing.
 unset OMP_SESSION_ID DISPATCH_SESSION_ID PI_SESSION_ID
@@ -2239,7 +2270,8 @@ reset_fake() {
     "$fake/pods.role.drive.json" "$fake/cgroup-merge-roles.log" \
     "$fake/pods.role.restore.json" "$fake/restore-job.log" "$fake/restore-runs" "$fake/restore-stdin" "$fake/restore-source" "$fake/pod-cpu.log" \
     "$fake/default-assignee-repaired" "$fake/default-assignee-repair.sql" "$fake/dispatch-delete.log" "$fake/replay-ids-move.sql" \
-    "$fake"/job.migrate-* "$fake/jobs.yaml" "$fake/job-events.log" "$fake/term-sent" "$fake/seed-migrated" "$fake/runner-running"
+    "$fake"/job.migrate-* "$fake/jobs.yaml" "$fake/job-events.log" "$fake/term-sent" "$fake/seed-migrated" "$fake/runner-running" \
+    "$fake/run-objects.json" "$fake/events.json"
   rm -rf -- "$fake/runner" "$fake/bundle-fixture" "$fake/drive" "$fake/restore"
   write_pods
   # The runner Job's one pod, as get pod -l job-name=runner answers it; a part that tests the
@@ -10956,6 +10988,104 @@ run_cluster replay-mix --namespace "$ns" big --mix "$replay_mix_file" --rate-mul
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after replay-mix --kill-at exited $RC: $(cat "$tmp/out")"
 pass "replay-mix lists every pod of the run before loadgen run starts and before Dispatch is scaled to 0, into the step and the runner, gives loadgen run -step-parts pod_restarts,pg_statements,hub_store and scrape-processes -meta, puts hub-store.json where judge-input reads and ships it, and pods.json gives a pod killed in the window its recorded address, ended, by name"
+}
+
+part_disturbed_pods() {
+# ---- each pod of the run the cluster disturbed, recorded before the run's pods can go -------------
+
+local t0 at_preempt at_status at_evict at_old at_other want status_want rec rec_at ev_at end_at stop_at put judge base_down down_at del_at
+replay_mix_setup "$tmp/root-disturbed-pods"
+t0=$(date -u -d "$(jq -r .created "$run_dir/state.json")" +%s)
+at_preempt=$(date -u -d "@$((t0 + 300))" +%Y-%m-%dT%H:%M:%SZ)
+at_status=$(date -u -d "@$((t0 + 306))" +%Y-%m-%dT%H:%M:%SZ)
+at_evict=$(date -u -d "@$((t0 + 400))" +%Y-%m-%dT%H:%M:%SZ)
+at_old=$(date -u -d "@$((t0 - 3600))" +%Y-%m-%dT%H:%M:%SZ)
+at_other=$(date -u -d "@$((t0 + 100))" +%Y-%m-%dT%H:%M:%SZ)
+# The run's listing: the fake's pods; a pod of dispatch-worker the kubelet preempted to admit a
+# critical pod, Failed, its status saying so; the migrate probe's pod, Failed by its own exit, as a
+# Job's pod ends; and the Deployment dispatch-worker and the StatefulSet nats. The namespace's pod
+# events: that pod's Preempting; a TaintManagerEviction of a pod of dispatch-worker deleted outright,
+# timed to the microsecond; an eviction of a pod of no object of the run; a Preempted of nats-0
+# from an hour before the run was created; and the kubelet's Killing of nats-0, a stop of no loss.
+jq --arg s "$at_status" '{kind: "List", items: ([.items[] | . + {kind: "Pod"}] + [
+  {kind: "Pod", metadata: {name: "dispatch-worker-7c9d-x2b7q", labels: {"dispatch-loadtest/role": "dispatch", "dispatch-loadtest/deployment": "dispatch-worker"}},
+   spec: {nodeName: "gke-pool-b-1"}, status: {phase: "Failed", reason: "Preempting", message: "Preempted in order to admit critical pod",
+     conditions: [{type: "DisruptionTarget", status: "True", reason: "TerminationByKubelet", lastTransitionTime: $s}]}},
+  {kind: "Pod", metadata: {name: "migrate-probe-k2j4x", labels: {"dispatch-loadtest/role": "migrate-probe"}, ownerReferences: [{kind: "Job", name: "migrate-probe"}]},
+   spec: {nodeName: "gke-pool-a-1"}, status: {phase: "Failed"}},
+  {kind: "Deployment", metadata: {name: "dispatch-worker", labels: {"dispatch-loadtest/deployment": "dispatch-worker"}}},
+  {kind: "StatefulSet", metadata: {name: "nats", labels: {}}}])}' "$fake/pods.json" >"$fake/run-objects.json"
+jq -n --arg p "$at_preempt" --arg e "${at_evict%Z}.123456Z" --arg o "$at_old" --arg x "$at_other" --arg ns "$ns" '{kind: "List", items: [
+  {involvedObject: {kind: "Pod", name: "dispatch-worker-7c9d-x2b7q"}, reason: "Preempting", message: "Preempted in order to admit critical pod",
+   lastTimestamp: $p, source: {component: "kubelet", host: "gke-pool-b-1"}},
+  {involvedObject: {kind: "Pod", name: "dispatch-worker-7c9d-q8w2e"}, reason: "TaintManagerEviction",
+   message: "Marking for deletion Pod \($ns)/dispatch-worker-7c9d-q8w2e", eventTime: $e, source: {component: "taint-eviction-controller"}},
+  {involvedObject: {kind: "Pod", name: "other-7f8g-k2j4x"}, reason: "Evicted", message: "The node was low on resource: memory.", lastTimestamp: $x},
+  {involvedObject: {kind: "Pod", name: "nats-0"}, reason: "Preempted", message: "Preempted by a pod of an earlier run", lastTimestamp: $o},
+  {involvedObject: {kind: "Pod", name: "nats-0"}, reason: "Killing", message: "Stopping container nats", lastTimestamp: $x}]}' >"$fake/events.json"
+want=$(jq -nc --arg p "$at_preempt" --arg e "$at_evict" --arg ns "$ns" '[
+  {pod: "dispatch-worker-7c9d-x2b7q", deployment: "dispatch-worker", node: "gke-pool-b-1", reason: "Preempting",
+   message: "Preempted in order to admit critical pod", at: $p, from: "event"},
+  {pod: "dispatch-worker-7c9d-q8w2e", deployment: "dispatch-worker", node: null, reason: "TaintManagerEviction",
+   message: "Marking for deletion Pod \($ns)/dispatch-worker-7c9d-q8w2e", at: $e, from: "event"}]')
+
+run_cluster replay-mix --namespace "$ns" dp --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m "${embed_args[@]}"
+((RC == 0)) || fail "replay-mix dp exited $RC: $(cat "$tmp/out")"
+rec=$run_dir/steps/dp/disturbed-pods.json
+jq -e --argjson want "$want" '.pods == $want and .events_error == null and (.read_at | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$"))' "$rec" >/dev/null ||
+  fail "disturbed-pods.json does not name the preempted pod and the pod the taint manager deleted, and them alone, by their events: $(cat "$rec" 2>/dev/null)"
+cmp -s "$rec" "$fake/runner/work/steps/dp/disturbed-pods.json" || fail "replay-mix did not put disturbed-pods.json into the runner's step directory"
+# The record is read after the window's end listing and before Dispatch is scaled to 0, whose stop
+# deletes pods by intent, and reaches the runner before judge-input reads the step.
+rec_at=$(rline 'get pods,deployments,statefulsets,jobs -l dispatch-loadtest/run=')
+ev_at=$(rline 'get events --field-selector involvedObject.kind=Pod -o json')
+stop_at=$(rline 'scale deployment dispatch --replicas 0')
+end_at=$(awk -v b="$base" -v s="${stop_at:-0}" -v p="get pods -l dispatch-loadtest/run=$run -o json" \
+  'NR > b && NR < s && substr($0, length($0) - length(p) + 1) == p { n = NR } END { print n }' "$fake/kubectl.log")
+put=$(rline ':/work/steps/dp/disturbed-pods.json')
+judge=$(rline 'loadgen judge-input')
+{ [ -n "$end_at" ] && [ -n "$rec_at" ] && [ -n "$ev_at" ] && [ -n "$stop_at" ] && [ -n "$put" ] && [ -n "$judge" ] &&
+  ((end_at < rec_at && rec_at < ev_at && ev_at < stop_at && put < judge)); } ||
+  fail "replay-mix did not read the disturbed pods after the window's end listing and before Dispatch was scaled to 0, into the runner before judge-input (end listing ${end_at:-none}, pods ${rec_at:-none}, events ${ev_at:-none}, scale to 0 ${stop_at:-none}, put ${put:-none}, judge-input ${judge:-none})"
+grep -qF "replay-mix dp: pod dispatch-worker-7c9d-x2b7q of dispatch-worker on node gke-pool-b-1: Preempting at $at_preempt (its event): Preempted in order to admit critical pod" "$tmp/out" ||
+  fail "replay-mix's log does not say the preempted pod: $(grep -F 'replay-mix dp: pod ' "$tmp/out")"
+
+# Events the Role refuses leave the pods' statuses: the preempted pod, timed by its DisruptionTarget
+# condition, and the refusal, so the record says a pod deleted outright is unread.
+status_want=$(jq -nc --arg s "$at_status" '[{pod: "dispatch-worker-7c9d-x2b7q", deployment: "dispatch-worker", node: "gke-pool-b-1",
+  reason: "Preempting", message: "Preempted in order to admit critical pod", at: $s, from: "status"}]')
+FAKE_EVENTS_FAIL=1 run_cluster replay-mix --namespace "$ns" dpe --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m "${embed_args[@]}"
+((RC == 0)) || fail "replay-mix dpe, whose pod events kubectl refused, exited $RC: $(cat "$tmp/out")"
+rec=$run_dir/steps/dpe/disturbed-pods.json
+jq -e --argjson want "$status_want" '.pods == $want and (.events_error | contains("events is forbidden"))' "$rec" >/dev/null ||
+  fail "disturbed-pods.json of a step whose events kubectl refused does not hold the preempted pod's status and the refusal: $(cat "$rec" 2>/dev/null)"
+grep -qF "replay-mix dpe: kubectl could not list the namespace's pod events (Error from server (Forbidden): events is forbidden: " "$tmp/out" ||
+  fail "replay-mix did not say kubectl refused the pod events: $(grep -F 'replay-mix dpe: ' "$tmp/out")"
+
+# A listing of the run's pods that fails writes no record, here or in the runner, and says so.
+FAKE_RUN_OBJECTS_FAIL=1 run_cluster replay-mix --namespace "$ns" dpf --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m "${embed_args[@]}"
+((RC == 0)) || fail "replay-mix dpf, whose pod listing kubectl refused, exited $RC: $(cat "$tmp/out")"
+[ ! -e "$run_dir/steps/dpf/disturbed-pods.json" ] && [ ! -e "$fake/runner/work/steps/dpf/disturbed-pods.json" ] ||
+  fail "replay-mix wrote disturbed-pods.json from a listing kubectl refused: $(cat "$run_dir/steps/dpf/disturbed-pods.json" 2>/dev/null)"
+{ grep -qF "replay-mix dpf: kubectl could not list the run's pods (above), so there is no disturbed-pods.json: which pods the cluster preempted, evicted or lost is unmeasured" "$tmp/out" &&
+  grep -qF 'statefulsets.apps is forbidden' "$tmp/out"; } ||
+  fail "replay-mix did not say the refused listing left the disturbed pods unmeasured: $(cat "$tmp/out")"
+
+# down records them before it deletes anything: into the last replay-mix step, which wrote none.
+base_down=$(wc -l <"$fake/kubectl.log")
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down after the disturbed pods' steps exited $RC: $(cat "$tmp/out")"
+rec=$run_dir/steps/dpf/disturbed-pods.json
+jq -e --argjson want "$want" '.pods == $want' "$rec" >/dev/null ||
+  fail "down did not record the disturbed pods into the last replay-mix step, which wrote none: $(cat "$rec" 2>/dev/null)"
+[ ! -e "$run_dir/disturbed-pods.json" ] || fail "down wrote the run's record beside the last step's: $(cat "$run_dir/disturbed-pods.json")"
+down_at=$(awk -v b="$base_down" 'NR > b && index($0, "get pods,deployments,statefulsets,jobs -l") { print NR; exit }' "$fake/kubectl.log")
+del_at=$(awk -v b="$base_down" 'NR > b && index($0, "delete jobs -l") { print NR; exit }' "$fake/kubectl.log")
+{ [ -n "$down_at" ] && [ -n "$del_at" ] && ((down_at < del_at)); } ||
+  fail "down did not read the disturbed pods before its first delete (listing ${down_at:-none}, delete ${del_at:-none})"
+grep -qF "down: pod dispatch-worker-7c9d-q8w2e of dispatch-worker on node unknown: TaintManagerEviction at $at_evict (its event): " "$tmp/out" ||
+  fail "down's log does not say the pod the taint manager deleted: $(grep -F 'down: ' "$tmp/out")"
+pass "replay-mix records, after the window's end listing and before Dispatch is scaled to 0, each pod of the run the cluster disturbed (a preempted pod and a pod the taint manager deleted, by their events; no pod of another owner, no event before the run, no stop, no Job pod's own failure) into the step and the runner before judge-input, and says each; refused events leave the pods' statuses and the refusal; a refused pod listing writes no record and says so; down records them into the last step that wrote none before it deletes anything"
 }
 
 part_apply_render_refusals() {

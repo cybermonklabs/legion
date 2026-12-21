@@ -10,9 +10,10 @@ import (
 
 // The report's sections of a run on the cluster copy beside its measures: the layout of its
 // Dispatch Deployments (layout.json), the background work at its window's start and end (loadgen
-// background's files), its rollout (rollout.json) and the 5xx and resets of each minute (summary.json's
-// minutes). replay-mix writes the step files; judge-input carries them in judge-input.json, and
-// the report renders each section, or the reason it has none.
+// background's files), its rollout (rollout.json), the 5xx and resets of each minute (summary.json's
+// minutes) and each pod of the run the cluster preempted, evicted or lost (disturbed-pods.json).
+// replay-mix writes the step files; judge-input carries them in judge-input.json, and the report
+// renders each section, or the reason it has none.
 
 // The step files of the copy's layout, its rollout and its stand-ins, which cluster.sh replay-mix
 // writes.
@@ -382,5 +383,224 @@ func renderRolloutMarkdown(b *strings.Builder, r *stepRollout) {
 	fmt.Fprintln(b, "| --- | --- | --- | --- | --- | --- |")
 	for _, p := range pods {
 		fmt.Fprintf(b, "| %s | %s | %s | %s | %s | %s |\n", p.Pod, p.Deployment, p.Build, p.StartedAt.UTC().Format(time.RFC3339), at(p.ReadyAt), at(p.DeletedAt))
+	}
+}
+
+// disturbedPodsFileName is the record cluster.sh writes, before the run's pods can go, of each pod
+// of the run the cluster preempted, evicted or lost (cluster.sh disturbed_pods_json).
+const disturbedPodsFileName = "disturbed-pods.json"
+
+// disturbedPodsRecord is disturbed-pods.json: when cluster.sh read the run's pods, why it read no
+// pod events where kubectl refused them ("" where it read them), and each disturbance it found.
+type disturbedPodsRecord struct {
+	ReadAt      time.Time      `json:"read_at"`
+	EventsError string         `json:"events_error"`
+	Pods        []disturbedPod `json:"pods"`
+}
+
+// disturbedPod is one loss of a pod of the run: the pod, its Deployment (or the StatefulSet or Job
+// that owns it), its node ("" where neither the pod nor the event names one), the reason and message
+// an event or the pod's status gives, the time it gives (nil where it gives none), and which of the
+// two it came from, "event" or "status".
+type disturbedPod struct {
+	Pod        string     `json:"pod"`
+	Deployment string     `json:"deployment"`
+	Node       string     `json:"node"`
+	Reason     string     `json:"reason"`
+	Message    string     `json:"message"`
+	At         *time.Time `json:"at"`
+	From       string     `json:"from"`
+}
+
+// Where in its step a disturbance fell: before the measured window, in it, or at or after its end.
+const (
+	disturbedBefore = "before"
+	disturbedWindow = "window"
+	disturbedAfter  = "after"
+)
+
+// placedDisturbance is a disturbedPod with where in its step it fell: Place; Seconds, its time
+// before the window's start, past its start or past its end; and, for one before the window, Span,
+// the stretch of the step it fell in (stepSpansBefore). One with no time has no place.
+type placedDisturbance struct {
+	disturbedPod
+	Place   string  `json:"place,omitempty"`
+	Seconds float64 `json:"seconds"`
+	Span    string  `json:"span,omitempty"`
+}
+
+// reportDisturbedPods is the report's Disturbed pods section: when the run's pods were read, why
+// their events were not where they were not, and each disturbance placed in the step; or, for a
+// step with no record, why it is unmeasured.
+type reportDisturbedPods struct {
+	ReadAt       *time.Time          `json:"read_at,omitempty"`
+	EventsUnread string              `json:"events_unread,omitempty"`
+	Pods         []placedDisturbance `json:"pods"`
+	Unmeasured   string              `json:"unmeasured,omitempty"`
+}
+
+// stepSpan is a stretch of a step before its window, named, up to end.
+type stepSpan struct {
+	name string
+	end  time.Time
+}
+
+// stepSpansBefore are the stretches of a step before its window's start ws, in order, each ending
+// at a time a file of the step records. With a pre-window phase p: its steps 0 to 2 end at their
+// counts (background-before.json, -drain.json and -held.json), step 3 at its last write, steps 4 to
+// 6 at the window's start count (start, background-start.json), and step 7 at loadgen run's start
+// (meta.json's start); without one, the step's setup ends at that start. The warm-up then ends at
+// ws. A time no file holds ends no stretch, so the stretch after it reaches back over it; with no
+// start in meta.json the last stretch has no name.
+func stepSpansBefore(meta metaFile, p *reportPrewindow, start *backgroundFile, ws time.Time) []stepSpan {
+	var spans []stepSpan
+	add := func(name string, end time.Time) {
+		if !end.IsZero() {
+			spans = append(spans, stepSpan{name, end})
+		}
+	}
+	countAt := func(f *backgroundFile) time.Time {
+		if f == nil {
+			return time.Time{}
+		}
+		return f.At
+	}
+	if p != nil {
+		add("pre-window phase step 0, or before it", countAt(p.Before))
+		add("pre-window phase step 1", countAt(p.Drain))
+		add("pre-window phase step 2", countAt(p.Held))
+		add("pre-window phase step 3", p.LastWrite)
+		add("pre-window phase steps 4 to 6", countAt(start))
+		add("pre-window phase step 7", meta.Start)
+	} else {
+		add("the step's setup, or before it", meta.Start)
+	}
+	last := "the warm-up"
+	if meta.Start.IsZero() {
+		last = ""
+	}
+	return append(spans, stepSpan{last, ws})
+}
+
+// placeDisturbance is d placed in its step: before the window [ws, we), in the first of spans that
+// ends after it; in the window; or at or after its end.
+func placeDisturbance(d disturbedPod, spans []stepSpan, ws, we time.Time) placedDisturbance {
+	p := placedDisturbance{disturbedPod: d}
+	if d.At == nil {
+		return p
+	}
+	at := *d.At
+	switch {
+	case at.Before(ws):
+		p.Place, p.Seconds = disturbedBefore, ws.Sub(at).Seconds()
+		for _, s := range spans {
+			if at.Before(s.end) {
+				p.Span = s.name
+				break
+			}
+		}
+	case at.Before(we):
+		p.Place, p.Seconds = disturbedWindow, at.Sub(ws).Seconds()
+	default:
+		p.Place, p.Seconds = disturbedAfter, at.Sub(we).Seconds()
+	}
+	return p
+}
+
+// readStepDisturbedPods reads disturbed-pods.json, each disturbance placed in the step by spans and
+// the window [ws, we); unmeasured, naming the file, for a step without it.
+func readStepDisturbedPods(step string, spans []stepSpan, ws, we time.Time) (*reportDisturbedPods, error) {
+	rec, found, err := readStepFile[disturbedPodsRecord](filepath.Join(step, disturbedPodsFileName), "disturbed pods", "a disturbed pods record", true)
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return &reportDisturbedPods{Unmeasured: fmt.Sprintf("the step holds no %s, which cluster.sh writes from the run's pods before they can go "+
+			"and leaves unwritten, saying so in its log, where kubectl could not list them; a run on no cluster copy has none", disturbedPodsFileName)}, nil
+	}
+	out := &reportDisturbedPods{EventsUnread: rec.EventsError, Pods: make([]placedDisturbance, 0, len(rec.Pods))}
+	if !rec.ReadAt.IsZero() {
+		out.ReadAt = &rec.ReadAt
+	}
+	for _, d := range rec.Pods {
+		out.Pods = append(out.Pods, placeDisturbance(d, spans, ws, we))
+	}
+	return out, nil
+}
+
+// where says where in its step p fell.
+func (p placedDisturbance) where() string {
+	switch p.Place {
+	case disturbedWindow:
+		return fmt.Sprintf("in the window, at +%.0f s", p.Seconds)
+	case disturbedAfter:
+		return fmt.Sprintf("after the window, %.0f s past its end", p.Seconds)
+	case disturbedBefore:
+		w := fmt.Sprintf("before the window, %.0f s before its start", p.Seconds)
+		if p.Span != "" {
+			w += ", in " + p.Span
+		}
+		return w
+	}
+	return "unplaced: the record gives it no time"
+}
+
+// renderDisturbedPodsMarkdown appends the Disturbed pods section: each pod of the run the cluster
+// preempted, evicted or lost, in time order, with its Deployment, node, reason, message, time and
+// where in the step it fell; "None" where the record holds none; and "Unmeasured", with why, for a
+// step with no record and, beside the rest, for a pod deleted outright where the run read no pod
+// events, which alone name such a pod. Nothing in it is gated.
+func renderDisturbedPodsMarkdown(b *strings.Builder, d *reportDisturbedPods) {
+	fmt.Fprint(b, "\n## Disturbed pods\n\n")
+	switch {
+	case d == nil:
+		fmt.Fprintln(b, "Unmeasured: the judge's input holds no record of the run's disturbed pods.")
+		return
+	case d.Unmeasured != "":
+		fmt.Fprintf(b, "Unmeasured: %s.\n", d.Unmeasured)
+		return
+	}
+	read, unread := "the run's pods and their events", ""
+	if d.EventsUnread != "" {
+		read = "the run's pods"
+		unread = fmt.Sprintf(" A pod deleted outright, as a taint manager's eviction or a scheduler's preemption deletes it, is unmeasured: "+
+			"the namespace's pod events, which alone name it, were not read (%s).", strings.ReplaceAll(d.EventsUnread, "|", "\\|"))
+	}
+	if d.ReadAt != nil {
+		read += " read at " + d.ReadAt.UTC().Format(time.RFC3339)
+	}
+	if len(d.Pods) == 0 {
+		fmt.Fprintf(b, "None: no pod of the run ended Failed or was preempted or evicted, as %s show.%s\n", read, unread)
+		return
+	}
+	fmt.Fprintf(b, "Each pod of the run that ended Failed or was preempted or evicted, as %s show, in time order. "+
+		"Nothing here is gated: each line says where in the step its pod was lost.%s\n\n", read, unread)
+	pods := slices.Clone(d.Pods)
+	slices.SortStableFunc(pods, func(a, b placedDisturbance) int {
+		switch {
+		case a.At == nil && b.At == nil:
+			return strings.Compare(a.Pod, b.Pod)
+		case a.At == nil:
+			return 1
+		case b.At == nil:
+			return -1
+		}
+		return a.At.Compare(*b.At)
+	})
+	orUnknown := func(s string) string {
+		if s == "" {
+			return "unknown"
+		}
+		return strings.ReplaceAll(s, "|", "\\|")
+	}
+	fmt.Fprintln(b, "| pod | deployment | node | reason | message | at | where |")
+	fmt.Fprintln(b, "| --- | --- | --- | --- | --- | --- | --- |")
+	for _, p := range pods {
+		at := "—"
+		if p.At != nil {
+			at = fmt.Sprintf("%s (%s)", p.At.UTC().Format(time.RFC3339), p.From)
+		}
+		fmt.Fprintf(b, "| %s | %s | %s | %s | %s | %s | %s |\n", p.Pod, orUnknown(p.Deployment), orUnknown(p.Node), orUnknown(p.Reason),
+			strings.ReplaceAll(p.Message, "|", "\\|"), at, p.where())
 	}
 }

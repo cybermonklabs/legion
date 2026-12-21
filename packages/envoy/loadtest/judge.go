@@ -142,15 +142,16 @@ type judgeInput struct {
 	// ArtifactsLargestBytes is the largest answer of GET /api/v1/projects/{key}/artifacts in the
 	// copy's request lines, nil where they hold none.
 	ArtifactsLargestBytes *int64
-	// Layout, Background, Rollout, Minutes and StandIns are the report's sections of a run on the
-	// cluster copy (report_sections.go), and Sizing the readings the sizing applies its rule to
-	// (sizing.go); each nil or empty where the run wrote none.
-	Layout     *stepLayout
-	Background reportBackground
-	Rollout    *stepRollout
-	Minutes    []minuteFailures
-	StandIns   *stepStandIns
-	Sizing     *sizingReadings
+	// Layout, Background, Rollout, Minutes, StandIns and DisturbedPods are the report's sections of
+	// a run on the cluster copy (report_sections.go), and Sizing the readings the sizing applies its
+	// rule to (sizing.go); each nil or empty where the run wrote none.
+	Layout        *stepLayout
+	Background    reportBackground
+	Rollout       *stepRollout
+	Minutes       []minuteFailures
+	StandIns      *stepStandIns
+	DisturbedPods *reportDisturbedPods
+	Sizing        *sizingReadings
 	// HubStore is the hub_store part's file, each hub pod's claim and peak use, nil where the step
 	// holds none: its lines are then Unwritten's, for a run that ran the part.
 	HubStore *hubStoreRecord
@@ -689,6 +690,7 @@ func renderReportMarkdown(r report) string {
 	renderMinutesMarkdown(&b, r.Minutes)
 	renderRolloutMarkdown(&b, r.Rollout)
 	renderStandInsMarkdown(&b, r.StandIns)
+	renderDisturbedPodsMarkdown(&b, r.DisturbedPods)
 	renderSizingMarkdown(&b, r.Sizing)
 	return b.String()
 }
@@ -879,7 +881,7 @@ func reportOf(in judgeInput, run reportRun, measures []measure) report {
 	run.FamiliesVersion, run.NamedChanges = familiesVersion, in.NamedChanges
 	return report{Schema: reportSchema, Run: run, Measures: measures, Fleet: in.Fleet, CPU: reportCPUOf(in.CPU, in.CPUFile),
 		Layout: in.Layout, Background: in.Background, Rollout: in.Rollout, Minutes: in.Minutes, StandIns: in.StandIns,
-		Sizing: sizingOf(in, measures)}
+		DisturbedPods: in.DisturbedPods, Sizing: sizingOf(in, measures)}
 }
 
 // cloudsqlDiskReadOpsMetric and cloudsqlDiskWriteOpsMetric are Cloud Monitoring's delta counts of
@@ -989,14 +991,16 @@ type judgeInputJSON struct {
 	ArtifactsLargestBytes *int64 `json:"artifacts_largest_bytes,omitempty"`
 	// Layout is the step's layout.json, Background its background-start.json and
 	// background-end.json, Rollout its rollout.json, Minutes summary.json's minutes, StandIns its
-	// stand-ins.json, and Sizing the sizing's readings of a run of layout split (sizingReadingsOf);
+	// stand-ins.json, DisturbedPods its disturbed-pods.json placed in the step, or why it is
+	// unmeasured, and Sizing the sizing's readings of a run of layout split (sizingReadingsOf);
 	// each absent where the step holds none.
-	Layout     *stepLayout      `json:"layout,omitempty"`
-	Background reportBackground `json:"background"`
-	Rollout    *stepRollout     `json:"rollout,omitempty"`
-	Minutes    []minuteFailures `json:"minutes,omitempty"`
-	StandIns   *stepStandIns    `json:"stand_ins,omitempty"`
-	Sizing     *sizingReadings  `json:"sizing,omitempty"`
+	Layout        *stepLayout          `json:"layout,omitempty"`
+	Background    reportBackground     `json:"background"`
+	Rollout       *stepRollout         `json:"rollout,omitempty"`
+	Minutes       []minuteFailures     `json:"minutes,omitempty"`
+	StandIns      *stepStandIns        `json:"stand_ins,omitempty"`
+	DisturbedPods *reportDisturbedPods `json:"disturbed_pods,omitempty"`
+	Sizing        *sizingReadings      `json:"sizing,omitempty"`
 	// HubStore is the step's hub-store.json, absent where the step holds none.
 	HubStore *hubStoreRecord `json:"hub_store,omitempty"`
 }
@@ -1047,6 +1051,7 @@ func readJudgeInput(step string) (judgeInput, reportRun, error) {
 		Rollout:               j.Rollout,
 		Minutes:               j.Minutes,
 		StandIns:              j.StandIns,
+		DisturbedPods:         j.DisturbedPods,
 		Sizing:                j.Sizing,
 		HubStore:              j.HubStore,
 	}

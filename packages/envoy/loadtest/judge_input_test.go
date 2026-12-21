@@ -657,3 +657,173 @@ func TestReadEnvoyProcessesReadsALineOverTheScannerCap(t *testing.T) {
 		t.Fatalf("got %d processes, want 1", len(procs))
 	}
 }
+
+// disturbedPodsSection is the Disturbed pods section of the report judge-input and the judge make
+// of dir.
+func disturbedPodsSection(t *testing.T, dir string) string {
+	t.Helper()
+	readAssembledInput(t, dir)
+	in, run, err := readJudgeInput(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	md := renderReportMarkdown(reportOf(in, run, runJudgeMeasures(in)))
+	i := strings.Index(md, "\n## Disturbed pods\n")
+	if i < 0 {
+		t.Fatalf("REPORT.md has no Disturbed pods section:\n%s", md)
+	}
+	section := md[i+len("\n## Disturbed pods\n"):]
+	if j := strings.Index(section, "\n## "); j >= 0 {
+		section = section[:j]
+	}
+	return section
+}
+
+// TestJudgeInputPlacesEachDisturbedPodInItsStep: judge-input reads disturbed-pods.json and places
+// each pod's loss before the window, naming the stretch of the step it fell in, inside it at its
+// offset, or after it, and one with no time nowhere; the report's Disturbed pods section gives
+// each with its Deployment, node, reason, message, time and place, in time order, and no measure
+// of the run changes for it.
+func TestJudgeInputPlacesEachDisturbedPodInItsStep(t *testing.T) {
+	dir := judgeInputFixture(t)
+	windowEnd := winStart.Add(30 * time.Minute)
+	writeJudgeStepJSON(t, dir, "meta.json", metaFile{
+		Step: "tenfold", Start: winStart.Add(-30 * time.Second), WindowStart: winStart, WindowEnd: windowEnd,
+		DispatchCommit: "servercommit", BuildCommit: "harnesscommit", DispatchBinarySHA256: "sha256:digest",
+	})
+	at := func(d time.Duration) *time.Time {
+		v := winStart.Add(d)
+		return &v
+	}
+	const preempted = "Preempted in order to admit critical pod"
+	writeJudgeStepJSON(t, dir, disturbedPodsFileName, disturbedPodsRecord{ReadAt: windowEnd.Add(2 * time.Minute), Pods: []disturbedPod{
+		{Pod: "dispatch-worker-7c9d-x2b7q", Deployment: "dispatch-worker", Node: "gke-pool-b-1", Reason: "Preempting", Message: preempted, At: at(5*time.Minute + 12*time.Second), From: "event"},
+		{Pod: "postgres-0", Deployment: "postgres", Node: "gke-pool-c-1", Reason: "Terminated", Message: "Pod was terminated in response to imminent node shutdown.", From: "status"},
+		{Pod: "listener-6b8f-k3p9z", Deployment: "listener", Node: "gke-pool-a-2", Reason: "Evicted", Message: "The node was low on resource: memory.", At: at(-10 * time.Minute), From: "status"},
+		{Pod: "dispatch-5d9c-q8w2e", Deployment: "dispatch", Node: "gke-pool-b-1", Reason: "Preempting", Message: preempted, At: at(31 * time.Minute), From: "event"},
+		{Pod: "nats-1", Deployment: "nats", Reason: "TaintManagerEviction", Message: "Marking for deletion Pod dispatch-scratch/nats-1", At: at(-10 * time.Second), From: "event"},
+	}})
+	j := readAssembledInput(t, dir)
+	d := j.DisturbedPods
+	if d == nil || d.Unmeasured != "" || d.ReadAt == nil || !d.ReadAt.Equal(windowEnd.Add(2*time.Minute)) || len(d.Pods) != 5 {
+		t.Fatalf("judge-input read the disturbed pods as %+v, want the record's five read at the window's end and 2 min", d)
+	}
+	type place struct {
+		place, span string
+		seconds     float64
+	}
+	want := map[string]place{
+		"dispatch-worker-7c9d-x2b7q": {disturbedWindow, "", 312},
+		"postgres-0":                 {"", "", 0},
+		"listener-6b8f-k3p9z":        {disturbedBefore, "the step's setup, or before it", 600},
+		"dispatch-5d9c-q8w2e":        {disturbedAfter, "", 60},
+		"nats-1":                     {disturbedBefore, "the warm-up", 10},
+	}
+	for _, p := range d.Pods {
+		if got := (place{p.Place, p.Span, p.Seconds}); got != want[p.Pod] {
+			t.Errorf("%s is placed %+v, want %+v", p.Pod, got, want[p.Pod])
+		}
+	}
+	section := disturbedPodsSection(t, dir)
+	rows := []string{
+		"| listener-6b8f-k3p9z | listener | gke-pool-a-2 | Evicted | The node was low on resource: memory. | 2026-12-01T11:50:00Z (status) | before the window, 600 s before its start, in the step's setup, or before it |",
+		"| nats-1 | nats | unknown | TaintManagerEviction | Marking for deletion Pod dispatch-scratch/nats-1 | 2026-12-01T11:59:50Z (event) | before the window, 10 s before its start, in the warm-up |",
+		"| dispatch-worker-7c9d-x2b7q | dispatch-worker | gke-pool-b-1 | Preempting | " + preempted + " | 2026-12-01T12:05:12Z (event) | in the window, at +312 s |",
+		"| dispatch-5d9c-q8w2e | dispatch | gke-pool-b-1 | Preempting | " + preempted + " | 2026-12-01T12:31:00Z (event) | after the window, 60 s past its end |",
+		"| postgres-0 | postgres | gke-pool-c-1 | Terminated | Pod was terminated in response to imminent node shutdown. | — | unplaced: the record gives it no time |",
+	}
+	last := -1
+	for _, row := range rows {
+		i := strings.Index(section, row)
+		if i <= last {
+			t.Errorf("the section lacks %q after the row before it, in time order:\n%s", row, section)
+		}
+		last = i
+	}
+	if !strings.Contains(section, "as the run's pods and their events read at 2026-12-01T12:32:00Z show") || strings.Contains(section, "unmeasured") {
+		t.Errorf("the section does not say when the run's pods and events were read, or calls something unmeasured:\n%s", section)
+	}
+
+	in, _, err := readJudgeInput(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	without := in
+	without.DisturbedPods = nil
+	got, err := json.Marshal(runJudgeMeasures(in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bare, err := json.Marshal(runJudgeMeasures(without)); err != nil || string(got) != string(bare) {
+		t.Errorf("the disturbed pods change the run's measures (%v):\n%s\nwithout them:\n%s", err, got, bare)
+	}
+}
+
+// TestDisturbedPodsBeforeTheWindowNameThePreWindowPhasesStep: with a pre-window phase, a loss
+// before the window falls in the phase's step whose recorded end comes first after it: steps 0 to 2
+// at their counts, step 3 at its last write, steps 4 to 6 at the window's start count, step 7 at
+// loadgen run's start, then the warm-up.
+func TestDisturbedPodsBeforeTheWindowNameThePreWindowPhasesStep(t *testing.T) {
+	ws := winStart
+	spans := stepSpansBefore(metaFile{Start: ws.Add(-30 * time.Second)}, &reportPrewindow{
+		Before: &backgroundFile{At: ws.Add(-100 * time.Minute)}, Drain: &backgroundFile{At: ws.Add(-80 * time.Minute)},
+		Held: &backgroundFile{At: ws.Add(-78 * time.Minute)}, LastWrite: ws.Add(-18 * time.Minute),
+	}, &backgroundFile{At: ws.Add(-5 * time.Minute)}, ws)
+	for _, c := range []struct {
+		before time.Duration
+		span   string
+	}{
+		{120 * time.Minute, "pre-window phase step 0, or before it"},
+		{90 * time.Minute, "pre-window phase step 1"},
+		{79 * time.Minute, "pre-window phase step 2"},
+		{30 * time.Minute, "pre-window phase step 3"},
+		{10 * time.Minute, "pre-window phase steps 4 to 6"},
+		{2 * time.Minute, "pre-window phase step 7"},
+		{10 * time.Second, "the warm-up"},
+	} {
+		at := ws.Add(-c.before)
+		p := placeDisturbance(disturbedPod{Pod: "dispatch-worker-7c9d-x2b7q", At: &at}, spans, ws, ws.Add(time.Hour))
+		if p.Place != disturbedBefore || p.Span != c.span || p.Seconds != c.before.Seconds() {
+			t.Errorf("a loss %s before the window is placed %s %q %g s, want before %q %g s", c.before, p.Place, p.Span, p.Seconds, c.span, c.before.Seconds())
+		}
+	}
+}
+
+// TestDisturbedPodsSayWhatTheRunCouldNotRead: a step with no disturbed-pods.json gives the section
+// unmeasured, naming the file; a record whose events kubectl refused lists the pods' statuses and
+// says a pod deleted outright is unmeasured, with the refusal; a record of none says none.
+func TestDisturbedPodsSayWhatTheRunCouldNotRead(t *testing.T) {
+	missing := judgeInputFixture(t)
+	if d := readAssembledInput(t, missing).DisturbedPods; d == nil || !strings.Contains(d.Unmeasured, disturbedPodsFileName) || len(d.Pods) != 0 {
+		t.Errorf("a step without %s read the disturbed pods as %+v, want them unmeasured naming the file", disturbedPodsFileName, d)
+	}
+	if got := disturbedPodsSection(t, missing); !strings.HasPrefix(got, "\nUnmeasured: the step holds no "+disturbedPodsFileName) {
+		t.Errorf("the section of a step without %s does not say it is unmeasured:\n%s", disturbedPodsFileName, got)
+	}
+
+	const refusal = `Error from server (Forbidden): events is forbidden: User "system:serviceaccount:dispatch-scratch:dispatch-scratch-runner" cannot list resource "events"`
+	const unread = "A pod deleted outright, as a taint manager's eviction or a scheduler's preemption deletes it, is unmeasured: the namespace's pod events, which alone name it, were not read (" + refusal + ")."
+	readAt := winStart.Add(40 * time.Minute)
+	failedAt := winStart.Add(time.Minute)
+	statuses := judgeInputFixture(t)
+	writeJudgeStepJSON(t, statuses, disturbedPodsFileName, disturbedPodsRecord{ReadAt: readAt, EventsError: refusal, Pods: []disturbedPod{
+		{Pod: "dispatch-worker-7c9d-x2b7q", Deployment: "dispatch-worker", Node: "gke-pool-b-1", Reason: "Preempting", Message: "Preempted in order to admit critical pod", At: &failedAt, From: "status"},
+	}})
+	got := disturbedPodsSection(t, statuses)
+	for _, want := range []string{"as the run's pods read at 2026-12-01T12:40:00Z show", unread,
+		"| dispatch-worker-7c9d-x2b7q | dispatch-worker | gke-pool-b-1 | Preempting | Preempted in order to admit critical pod | 2026-12-01T12:01:00Z (status) | in the window, at +60 s |"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("the section of a record whose events were refused lacks %q:\n%s", want, got)
+		}
+	}
+
+	none := judgeInputFixture(t)
+	writeJudgeStepJSON(t, none, disturbedPodsFileName, disturbedPodsRecord{ReadAt: readAt, EventsError: refusal, Pods: []disturbedPod{}})
+	if got, want := disturbedPodsSection(t, none), "\nNone: no pod of the run ended Failed or was preempted or evicted, as the run's pods read at 2026-12-01T12:40:00Z show. "+unread; !strings.HasPrefix(got, want) {
+		t.Errorf("the section of an empty record whose events were refused is:\n%s\nwant it to begin:\n%s", got, want)
+	}
+	writeJudgeStepJSON(t, none, disturbedPodsFileName, disturbedPodsRecord{ReadAt: readAt, Pods: []disturbedPod{}})
+	if got, want := disturbedPodsSection(t, none), "\nNone: no pod of the run ended Failed or was preempted or evicted, as the run's pods and their events read at 2026-12-01T12:40:00Z show.\n"; got != want {
+		t.Errorf("the section of an empty record is %q, want %q", got, want)
+	}
+}
