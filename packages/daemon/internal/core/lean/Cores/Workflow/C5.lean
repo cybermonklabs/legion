@@ -4099,14 +4099,29 @@ theorem ok_changeOn {t : Core.Time} {ti : Nat} (he : e.kind = EventPullRequest)
       | exact h0
       | exact ok_write h0 h0.lines id
 
+theorem carryLegacyApproval_ids (st : Stepping) (ti : Nat) (head : String) :
+    (carryLegacyApproval st ti head).s.tasks.map (·.id) = st.s.tasks.map (·.id) := by
+  unfold carryLegacyApproval
+  dsimp only [Id.run, pure, bind]
+  split
+  · rfl
+  · split
+    · rfl
+    · rw [Rows.rerunAgain_tasks]
+      exact C5Reach.ids_put rfl (by first | rfl | simp only [C5Reach.ids])
+
 theorem changeOn_ids (st : Stepping) (ti : Nat) (p : PullRequestEvent) :
     (changeOn st ti p).s.tasks.map (·.id) = st.s.tasks.map (·.id) := by
   unfold changeOn
   dsimp only [Id.run, pure, bind]
-  repeat' split
-  all_goals first
-    | rfl
-    | (rw [Rows.tellMerger_tasks]; exact resetOn_ids _ _ _)
+  split
+  · rw [Rows.tellMerger_tasks]
+    split
+    · exact resetOn_ids _ _ _
+    · split
+      · exact carryLegacyApproval_ids _ _ _
+      · rfl
+  · repeat' split <;> rfl
 
 theorem reviewOn_ids (st : Stepping) (ti : Nat) (rv : Review) (hN : (st.s.tasks.map (·.id)).Nodup)
     (hti : ti < st.s.tasks.length) : (reviewOn st ti rv).s.tasks.map (·.id) = st.s.tasks.map (·.id) := by

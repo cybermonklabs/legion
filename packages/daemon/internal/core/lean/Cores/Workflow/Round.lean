@@ -14,12 +14,10 @@ reruns at the merge at 23:31Z, points 1-4; N1 and N4 as decided at 2026-12-18 07
 has a planted fault that puts back the rule before it, refuted, in `Faults/Round*.lean` (INFRA-6532 R12), on the
 states of `Witnesses/Round.lean`.
 
-- G1 `StepEarlierRunDecidesNothing` (`step_earlier_run_decides_nothing`): a review of an earlier run decides nothing.
-- G2 `MergeOnlyOnYes`, `ChangeResetReadsNo`, `ChangeKeeps` (`tellMerger_merges_only_on_yes`,
-  `changeOn_reset_reads_no`, `changeOn_no_reset_keeps`): the approval is yes or no (INFRA-3570 spec v117, R13, with the
-  owner's answer to D7): the merger merges only on yes, a reset event sets no when it happens, a change that is no reset
-  event (a merge of main, a change of base) keeps it. The forward-merge comparison and its read are gone, and with them
-  the read's guarantees. The step-level statements are `ApprovalBool.lean`'s.
+- G1 `step_raw_review_noop`: a raw GitHub review leaves the state unchanged and emits no effects.
+  The earlier-run property (`step_earlier_run_decides_nothing`) follows and remains the claim of the legacy plant.
+- G2 `MergeOnlyOnYes`, `ChangeResetReadsNo`, `ChangeKeeps`: the merger merges only on yes, a reset sets no,
+  and a non-reset change keeps approval unless a forward merge recovers it from a completed prior-head verdict.
 - G3 `SettleTellsOnce` (`settleRound_tells_once`): a stuck round is told once for each head and cause.
 - G4 `ResetOwesRerun`, `RoundNamesNoLimit` (`resetApproval_owes_rerun`, `settleRound_round_names_no_limit`): no wait
   forever at an approval that reads no; a round waiting on GitHub names no program wait (the owner's ask d5dc55fd).
@@ -37,7 +35,7 @@ open Workflow Workflow.Rows
 
 set_option linter.unusedSimpArgs false
 
-/-! ## G1: one decision per round -/
+/-! ## G1: raw GitHub reviews are inert -/
 
 /-- The event `e` with its review a comment, which decides nothing (R27, "Who decides": "a COMMENT decides nothing"). -/
 def commentOf (e : Event) : Event :=
@@ -70,11 +68,13 @@ def Earlier (t : Task) (run : Run × Bool) (rv : Review) : Prop :=
   rv.byApp = true ∧ t.wait ≠ WaitAgent ∧ rv.entry ≠ 0 ∧ run.2 = true ∧ rv.entry ≠ run.1.entry ∨
     rv.byApp = false ∧ rv.submitted ≠ 0 ∧ run.1.raisedAt ≠ 0 ∧ rv.submitted + answerSkew < run.1.raisedAt
 
+/-- The legacy GitHub review writer ignores a comment. -/
 theorem reviewOn_comment (st : Stepping) (ti : Nat) (rv : Review) :
     reviewOn st ti { rv with state := "commented" } = st := by
   unfold reviewOn
   simp [DecisionApproved, DecisionChangesRequested]
 
+/-- The legacy GitHub review writer ignores a deciding review of an earlier run. -/
 theorem reviewOn_earlier (st : Stepping) (ti : Nat) (rv : Review)
     (hs : rv.state = DecisionApproved ∨ rv.state = DecisionChangesRequested)
     (hE : Earlier (st.s.tasks.getD ti default)
@@ -103,30 +103,34 @@ theorem reviewOn_earlier (st : Stepping) (ti : Nat) (rv : Review)
       ite_self]
     rfl
 
+/-- A raw GitHub review leaves the state and effects unchanged, without a premise about the task, run, or review. -/
+theorem roundEvent_review_noop (s : State) (at_ : Core.Time) (p : PullRequestEvent) (hc : p.cause = CauseReview) :
+    roundEvent s at_ p = (s, []) := by
+  simp only [roundEvent, hc, beq_self_eq_true, ↓reduceIte, Id.run_pure]
+
+/-- A raw GitHub review leaves the state unchanged and emits no effects through the whole step. -/
+theorem step_raw_review_noop (s : State) (e : Event) (hk : e.kind = EventPullRequest)
+    (hc : e.pullRequest.cause = CauseReview) : step s e = (s, []) := by
+  have hc' : e.pullRequest.cause ≠ "" := by rw [hc]; decide
+  rw [pull_request_round_event s e hk hc']
+  exact roundEvent_review_noop s e.«at» e.pullRequest hc
+
 theorem roundEvent_earlier (s : State) (at_ : Core.Time) (p : PullRequestEvent) (hc : p.cause = CauseReview)
     (hs : p.review.state = DecisionApproved ∨ p.review.state = DecisionChangesRequested)
     (hE : Earlier (s.tasks.getD (taskIndex s.tasks p.task).1 default)
       (entryRun s.runs (s.tasks.getD (taskIndex s.tasks p.task).1 default).id
         (rolePlace (s.tasks.getD (taskIndex s.tasks p.task).1 default) Reviewer) Reviewer) p.review) :
     roundEvent s at_ p = roundEvent s at_ { p with review := { p.review with state := "commented" } } := by
-  have hrv := reviewOn_earlier { s := s, effects := [], «at» := at_ } (taskIndex s.tasks p.task).1 p.review hs hE
-  generalize hti : taskIndex s.tasks p.task = q at hrv
-  obtain ⟨ti, found⟩ := q
-  dsimp only at hrv
-  unfold roundEvent
-  cases found
-  · simp only [hti, Bool.not_false, ↓reduceIte]
-  · simp only [hti, hc, hrv, reviewOn_comment, roundOnly_review, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
-      bne_self_eq_false, Bool.and_false, Bool.false_and, beq_self_eq_true]
+  clear hs hE
+  rw [roundEvent_review_noop s at_ p hc]
+  exact (roundEvent_review_noop s at_ { p with review := { p.review with state := "commented" } } hc).symm
 
 /-- G1: a review given for an earlier run of the review step decides nothing (INFRA-3570 spec v109, R27, "A review of
 an earlier run"). -/
 theorem step_earlier_run_decides_nothing : StepEarlierRunDecidesNothing step := by
   intro s e h
-  obtain ⟨hk, hc, hs, hE⟩ := h
-  have hc' : e.pullRequest.cause ≠ "" := by rw [hc]; decide
-  rw [pull_request_round_event s e hk hc', pull_request_round_event s (commentOf e) hk hc']
-  exact roundEvent_earlier s e.«at» e.pullRequest hc hs hE
+  obtain ⟨hk, hc, _, _⟩ := h
+  exact (step_raw_review_noop s e hk hc).trans (step_raw_review_noop s (commentOf e) hk hc).symm
 
 /-! ## G2: the approval is yes or no (INFRA-3570 spec v117, R13 and design rows 12 and 13) -/
 
@@ -153,12 +157,19 @@ def ChangeResetReadsNo (chg : Stepping → Nat → PullRequestEvent → Stepping
     (resetBy (.change st.s.pullRequest p.pullRequest p.newWork)).isSome = true →
     (chg st ti p).s.pullRequest.approval.yes = false
 
-/-- G2 (3) over a change of the task's own pull request: a change that is no reset event (a merge of main, extra edits
-included; a change of base; R13 v117 with the owner's answer to D7) leaves the approval as it was. -/
+/-- A non-reset change keeps approval, except that a forward merge may recover an unset approval from a completed
+approving decision at the prior head. The new approval names that prior head, not the merge commit. -/
 def ChangeKeeps (chg : Stepping → Nat → PullRequestEvent → Stepping) : Prop :=
   ∀ st ti p, State.ownsPullRequest st.s p.pullRequest = true →
     resetBy (.change st.s.pullRequest p.pullRequest p.newWork) = none →
-    (chg st ti p).s.pullRequest.approval = st.s.pullRequest.approval
+    let old := st.s.pullRequest
+    let approval := (chg st ti p).s.pullRequest.approval
+    let t := st.s.tasks.getD ti default
+    let row := rowAt st.s.rows t.id (rolePlace t Reviewer) Reviewer
+    approval = old.approval ∨
+      p.newWork = false ∧ old.head ≠ p.pullRequest.head ∧ old.approval.yes = false ∧
+      completionDecided row row.decision = true ∧ row.decision.state = DecisionApproved ∧
+      row.decision.head = old.head ∧ approval = { yes := true, head := old.head }
 
 theorem hold_ne_merge (x y : String) : "hold" ++ "@" ++ x ≠ "merge@" ++ y := by
   intro h
@@ -348,45 +359,81 @@ theorem resetOn_none (st : Stepping) (ti : Nat) (o : OwnEvent) (h : resetBy o = 
   unfold resetOn
   rw [h]
 
-/-- `resetBy` reads of a change of the pull request only its heads and whether it carries new work. -/
+/-- For a fixed old pull request and work flag, `resetBy` reads only the new head from the incoming pull request. -/
 theorem resetBy_change_head (old new new' : PullRequest) (w : Bool) (h : new'.head = new.head) :
     resetBy (.change old new' w) = resetBy (.change old new w) := by
   simp only [resetBy, h]
 
-/-- `changeOn` on the task's own pull request: the event's pull request with the fields the core alone writes kept,
-its approval reset where the change is a reset event (`resetOn`), and the merger told what it reads (`tellMerger`). -/
+/-- `changeOn` on the task's own pull request: keep the core-owned fields, apply the new-work reset or forward-merge
+recovery when applicable, then tell the merger. -/
 theorem changeOn_own (st : Stepping) (ti : Nat) (p : PullRequestEvent)
     (ho : State.ownsPullRequest st.s p.pullRequest = true) :
     changeOn st ti p =
-      tellMerger (resetOn { st with s.pullRequest := { p.pullRequest with
-          approval := st.s.pullRequest.approval, resetWhy := st.s.pullRequest.resetWhy,
-          mergerTold := st.s.pullRequest.mergerTold, seenAt := st.s.pullRequest.seenAt,
-          seenId := st.s.pullRequest.seenId } } ti
-        (.change st.s.pullRequest { p.pullRequest with
-          approval := st.s.pullRequest.approval, resetWhy := st.s.pullRequest.resetWhy,
-          mergerTold := st.s.pullRequest.mergerTold, seenAt := st.s.pullRequest.seenAt,
-          seenId := st.s.pullRequest.seenId } p.newWork)) ti := by
+      let old := st.s.pullRequest
+      let updated := { st with s.pullRequest := { p.pullRequest with
+        approval := old.approval, resetWhy := old.resetWhy, mergerTold := old.mergerTold,
+        seenAt := old.seenAt, seenId := old.seenId } }
+      tellMerger (if p.newWork then resetOn updated ti (.change old updated.s.pullRequest true)
+        else if old.head != p.pullRequest.head then carryLegacyApproval updated ti old.head
+        else updated) ti := by
   unfold changeOn
-  simp only [ho, ↓reduceIte]
-  rfl
+  simp only [ho, ↓reduceIte] <;> rfl
 
-/-- G2 (2) (INFRA-3570 spec v117, R13: "An event that resets the approval sets it to no when the event happens"; the
-owner's answer to D7): a change of the task's own pull request that is a reset event, a new commit that is no merge of
-main at a new head, leaves the approval reading no. Restated from S3's `approvalOnChange_reset_reads_no` over
-`changeOn`, whose reset events the owner's answer gives: equal to the rule. -/
+/-- A change of the task's own pull request that `resetBy` names leaves the approval reading no. -/
 theorem changeOn_reset_reads_no : ChangeResetReadsNo changeOn := by
   intro st ti p ho hs
-  rw [changeOn_own st ti p ho, tellMerger_approval]
-  exact resetOn_reads_no _ _ _ (by rw [resetBy_change_head _ _ _ _ rfl]; exact hs)
+  have hw : p.newWork = true := by
+    cases he : p.newWork
+    · simp [resetBy, he] at hs
+    · rfl
+  simp only [changeOn_own st ti p ho, hw, ↓reduceIte, tellMerger_approval]
+  exact resetOn_reads_no _ _ _ (by
+    rw [resetBy_change_head st.s.pullRequest p.pullRequest _ true rfl]
+    simpa only [hw] using hs)
 
-/-- G2 (3) (INFRA-3570 spec v117, R13, with the owner's answer to D7: a merge of main never resets, extra edits
-included, and a change of base resets nothing): a change of the task's own pull request that is no reset event leaves the
-approval as it was; `tellMerger` writes only the merger's mark. Restated from S3's `approvalOnChange_no_reset_keeps`
-over `changeOn`: equal to the rule. -/
+/-- Recovery preserves the approval or records the approving completion at the prior head. -/
+theorem carryLegacyApproval_keeps_or_recovers (st : Stepping) (ti : Nat) (fromHead : String) :
+    let t := st.s.tasks.getD ti default
+    let row := rowAt st.s.rows t.id (rolePlace t Reviewer) Reviewer
+    let approval := (carryLegacyApproval st ti fromHead).s.pullRequest.approval
+    approval = st.s.pullRequest.approval ∨
+      st.s.pullRequest.approval.yes = false ∧ completionDecided row row.decision = true ∧
+      row.decision.state = DecisionApproved ∧ row.decision.head = fromHead ∧
+      approval = { yes := true, head := fromHead } := by
+  unfold carryLegacyApproval
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact Or.inl rfl
+  · rename_i heligible
+    split
+    · rename_i hdec
+      have hno : st.s.pullRequest.approval.yes = false := by
+        cases hy : st.s.pullRequest.approval.yes <;> simp_all
+      simp only [Bool.and_eq_true, beq_iff_eq] at hdec
+      exact Or.inr ⟨hno, hdec.1.1, hdec.1.2, hdec.2, by rw [hdec.2]⟩
+    · exact Or.inl (rerunAgain_approval _ _ _ _ _)
+
+/-- When there is no reset, only a forward merge with a qualifying prior completion can change the approval. -/
 theorem changeOn_no_reset_keeps : ChangeKeeps changeOn := by
   intro st ti p ho hn
-  rw [changeOn_own st ti p ho, tellMerger_approval,
-    resetOn_none _ _ _ (by rw [resetBy_change_head _ _ _ _ rfl]; exact hn)]
+  simp only [changeOn_own st ti p ho, tellMerger_approval]
+  split
+  · rename_i hw
+    rw [resetOn_none _ _ _ (by
+      rw [resetBy_change_head st.s.pullRequest p.pullRequest _ true rfl]
+      simpa only [hw] using hn)]
+    exact Or.inl rfl
+  · rename_i hw
+    split
+    · rename_i hh
+      rcases carryLegacyApproval_keeps_or_recovers
+          { st with s.pullRequest := { p.pullRequest with
+            approval := st.s.pullRequest.approval, resetWhy := st.s.pullRequest.resetWhy,
+            mergerTold := st.s.pullRequest.mergerTold, seenAt := st.s.pullRequest.seenAt,
+            seenId := st.s.pullRequest.seenId } } ti st.s.pullRequest.head with h | h
+      · exact Or.inl h
+      · exact Or.inr ⟨by simpa using hw, bne_iff_ne.mp hh, h⟩
+    · exact Or.inl rfl
 
 /-! ## G3: a stuck round is told once -/
 
@@ -538,7 +585,8 @@ theorem roundOpens_new (st : Stepping) (ti : Nat) (by_ : String) (w : StepRecord
 /-- G3 (INFRA-3570 spec v109, R27, "A stuck round": "Legion tells the owner once for each head and cause"; N2): a
 round stuck on any cause but the merge state, already told for its head and cause, tells the owner nothing more,
 unless the reviewer's own answer caused it. -/
-theorem settleRound_tells_once : SettleTellsOnce settleRound := by
+theorem settleRound_tells_once :
+    SettleTellsOnce (fun st ti row by_ at_ c n w => settleRound st ti row by_ at_ c n w) := by
   intro st ti row by_ at_ c n w
   dsimp only
   intro ho hc hby hrow hd f hf
@@ -631,12 +679,13 @@ theorem resetApproval_owes_rerun : ResetOwesRerun resetApproval := by
   intro st ti why stale newCommit p
   dsimp only
   intro hti hstand hre hyes hp hok hm
-  rw [Rows.resetApproval_merging hyes hstand]
+  unfold resetApproval
+  simp only [hyes, hstand, Bool.not_true, Bool.false_eq_true, beq_self_eq_true, ↓reduceIte]
   unfold rerunAgain
   simp only [hp, hre, List.contains_nil, Bool.false_and, Bool.not_false, Bool.or_true, ↓reduceIte]
   apply exists_tellMerger
   obtain ⟨f, hf, hk, htask, hplace⟩ := oweRerun_put
-    (supersedeReruns { st with s.pullRequest.approval.yes := false, s.pullRequest.resetWhy := why }
+    (supersedeReruns { st with s.pullRequest.approval := default, s.pullRequest.resetWhy := why }
       (st.s.tasks.getD ti default)) ti why
     { st.s.tasks.getD ti default with reruns := joinReruns (st.s.tasks.getD ti default) stale } p
     (by rw [Rows.supersedeReruns_tasks]; exact hti) hp hok hstand hm
@@ -1699,7 +1748,8 @@ theorem roundOpens_no_limit (st X : Stepping) (ti : Nat) (w : StepRecord) (hX : 
 
 /-- G4's round effect: at every exit of the reviewer's completion that moves no task, the round effect names no work
 limit (`RoundNamesNoLimit`). -/
-theorem settleRound_round_names_no_limit : RoundNamesNoLimit settleRound := by
+theorem settleRound_round_names_no_limit :
+    RoundNamesNoLimit (fun st ti row by_ at_ c n w => settleRound st ti row by_ at_ c n w) := by
   intro st ti row at_ c n w hm
   dsimp only
   rcases hm with ho | ho | ⟨ho, hrr, ha⟩ | ⟨ho, hon, hr⟩
@@ -1876,7 +1926,8 @@ elsewhere the task moves on; at any other fact the reviewer is told and nothing 
 brief with `w.result ≠ ResultFailed`: the settle ends the run with the record its caller hands it (`moveOn` keeps a
 named result), and every caller hands one with no result (`endingOf`); a caller that names `failed` ends that run
 failed itself. -/
-theorem settleRound_keeps_merged_work : SettleKeepsMergedWork settleRound := by
+theorem settleRound_keeps_merged_work :
+    SettleKeepsMergedWork (fun st ti row by_ at_ c n w => settleRound st ti row by_ at_ c n w) := by
   intro st ti row by_ at_ c n w
   dsimp only
   intro hti hr hon hw
@@ -1906,6 +1957,10 @@ theorem settleRound_keeps_merged_work : SettleKeepsMergedWork settleRound := by
 #guard_msgs in #print axioms reviewOn_comment
 /-- info: 'Workflow.Round.reviewOn_earlier' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms reviewOn_earlier
+/-- info: 'Workflow.Round.roundEvent_review_noop' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms roundEvent_review_noop
+/-- info: 'Workflow.Round.step_raw_review_noop' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms step_raw_review_noop
 /-- info: 'Workflow.Round.roundEvent_earlier' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms roundEvent_earlier
 /-- info: 'Workflow.Round.step_earlier_run_decides_nothing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -1958,6 +2013,12 @@ theorem settleRound_keeps_merged_work : SettleKeepsMergedWork settleRound := by
 #guard_msgs in #print axioms changeOn_own
 /-- info: 'Workflow.Round.changeOn_reset_reads_no' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms changeOn_reset_reads_no
+/--
+info: 'Workflow.Round.carryLegacyApproval_keeps_or_recovers' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms carryLegacyApproval_keeps_or_recovers
 /-- info: 'Workflow.Round.changeOn_no_reset_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms changeOn_no_reset_keeps
 /-- info: 'Workflow.Round.put_shape' depends on axioms: [propext, Quot.sound] -/

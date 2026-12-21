@@ -3,15 +3,11 @@ import Cores.Workflow.ApprovalBool
 import Cores.Workflow.RoundRules
 
 /-!
-# A review decides the members of the round alone, and only members wait on GitHub
+# The legacy review writer and the current round's wait on GitHub
 
-The rule sheet's W2: "Where that pull request is in the round, it also decides each other member of the round at the
-same head". The round is the engine's: the task's own pull request and each linked one that merges in it, a linked
-draft not (`mergesInRound`, LEGION 2026-12-17 23:05Z), as `reviewRound` reads it. The engine's `decideEach` shares a
-review's head only where the reviewed pull request is in the round (`workflow/review.go:1203-1207` at 3e5132c7), and
-its `mergeStateOwed` owes no read of GitHub's merge state for a linked pull request outside the round (`:2097`). Before
-INFRA-6532's commit H the copy's `decideEach`, the approval `reviewOn` starts after it, and `roundWaits` read every open
-pull request at the head, a linked draft among them (CoreDeletions' gap 8).
+The legacy writer shares a decision only when the reviewed pull request is in the round: the task's own pull
+request and each linked one that merges in it, not a draft (`mergesInRound`). `decideEach` and `reviewOn` support
+the legacy review plants. The current `roundWaits` reads only the task's own pull request.
 
 - `OutsiderDecidesItself` (`decideEach_outsider`): a review of a linked draft decides that draft alone: it writes no
   row, and no other linked pull request.
@@ -19,11 +15,8 @@ pull request at the head, a linked draft among them (CoreDeletions' gap 8).
 - `DraftReviewApprovesNothing` (`reviewOn_draft_approves_nothing`): a review of a linked draft leaves the task's own
   pull request, its approval among its fields, as it was (R13 v117: the approval starts at a review that decides the
   round).
-- `DraftsWaitNothing` (`roundWaits_drafts`): two states whose linked pull requests differ only where both hold a draft
-  (`RoundRules.DraftsOnly`) wait on GitHub alike.
-
-`Witnesses/RoundMembers.lean` reads them on the step; `Faults/SharesOutsideRound.lean` and
-`Faults/WaitsOutsideRound.lean` plant the old readings.
+- `roundWaits_linked`: replacing the linked pull requests leaves the wait unchanged, whether or not they are drafts.
+  `DraftsWaitNothing` (`roundWaits_drafts`) is the draft-only consequence used by `Faults/WaitsOutsideRound.lean`.
 -/
 
 namespace Workflow.RoundMembers
@@ -198,14 +191,14 @@ theorem any_draftsOnly {p : PullRequest → Bool} (hp : ∀ pr, pr.draft = true 
     · simp only [List.any_cons, any_draftsOnly hp L L' hrest]
     · simp only [List.any_cons, hp a ha, hp b hb, Bool.false_or, any_draftsOnly hp L L' hrest]
 
-/-- The round's wait on GitHub reads only the members of the round (`mergesInRound`). -/
+/-- Replacing any linked pull requests does not change the wait on the task's own pull request. -/
+theorem roundWaits_linked (s : State) (t : Task) (linked : List PullRequest) :
+    roundWaits { s with linked := linked } t = roundWaits s t := rfl
+
+/-- In particular, changing only drafts does not change the round's wait. -/
 theorem roundWaits_drafts : DraftsWaitNothing roundWaits := by
-  intro s T L' h
-  unfold roundWaits
-  dsimp only
-  rw [any_draftsOnly (p := fun pr =>
-      pr.state == PullRequestOpen && mergesInRound pr false && roundWaitsOnMergeState pr.decision pr false)
-    (fun pr hd => by simp [mergesInRound, hd]) s.linked L' h]
+  intro s t linked _
+  exact roundWaits_linked s t linked
 
 /-- info: 'Workflow.RoundMembers.decideEach_outsider' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms decideEach_outsider
@@ -215,6 +208,8 @@ theorem roundWaits_drafts : DraftsWaitNothing roundWaits := by
 info: 'Workflow.RoundMembers.reviewOn_draft_approves_nothing' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms reviewOn_draft_approves_nothing
+/-- info: 'Workflow.RoundMembers.roundWaits_linked' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms roundWaits_linked
 /-- info: 'Workflow.RoundMembers.roundWaits_drafts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms roundWaits_drafts
 
