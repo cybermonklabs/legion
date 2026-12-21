@@ -173,9 +173,9 @@ type StackPlace struct {
 // GitHub concluded success, excluding neutral and skipped runs. The merge bot requires these
 // strict successes. StatusContexts are the sorted contexts of the commit statuses at ChecksHead,
 // whose results the four lists merge with the check runs' of the same name, so a reader of check
-// runs alone can tell a name a status shares. CheckRuns are the newest check run of each name by
-// each App in the same view, which a required check that the rules pin to an App counts from
-// alone (pinnedRun). StackKnown says the stack was read at Head and
+// runs alone can tell a name a status shares. CheckRuns holds the newest run of each name per
+// App. A rule that pins a check to an App reads that App's run (checkRunOfApp). StackKnown
+// says the stack was read at Head and
 // BaseRef, and Stack nil then means no stack. Unread holds the facts' unread entries, and
 // UnreadCauses, by the name of an entry, the answer of the read that left it unread, where that
 // read recorded one.
