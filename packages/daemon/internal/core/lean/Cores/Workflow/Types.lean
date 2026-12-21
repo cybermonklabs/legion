@@ -665,7 +665,7 @@ structure LateReview where
   report : Handoff
   reviewHead : String
   reviewBody : String
-  reworkPass : Int64 := 0
+  reworkHead : String := ""
   reworkPlace : Int64 := 0
   deriving DecidableEq, Repr, Inhabited
 

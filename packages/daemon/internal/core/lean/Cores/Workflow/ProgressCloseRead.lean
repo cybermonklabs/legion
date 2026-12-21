@@ -264,7 +264,7 @@ theorem forIn_congr_mem {α β : Type} (l : List α) (init : β) {f g : α → �
 theorem joinInputs_congr {a b : List Task} {t : Task} (h1 : implementationInputs a t = implementationInputs b t)
     (h2 : ∀ id ∈ t.needs ++ implementationInputs b t, FoundAlike (Workflow.taskOf a id) (Workflow.taskOf b id)) :
     joinInputs a t = joinInputs b t := by
-  unfold joinInputs
+  simp only [joinInputs, joinInputsForReport, reworkReady, Bool.false_and, Bool.not_false, Bool.and_true, Bool.true_or]
   rw [h1]
   simp only [Id.run]
   congr 1
@@ -303,7 +303,7 @@ theorem joinInputs_ready {tasks : List Task} {t : Task}
     (h : ∀ id ∈ t.needs ++ implementationInputs tasks t, (Workflow.taskOf tasks id).2 = true ∧
       stepsPassed (Workflow.taskOf tasks id).1 = true ∧ (Workflow.taskOf tasks id).1.passedHead ≠ "") :
     (joinInputs tasks t).2 = true := by
-  unfold joinInputs
+  simp only [joinInputs, joinInputsForReport, reworkReady, Bool.false_and, Bool.not_false, Bool.and_true, Bool.true_or]
   simp only [Id.run]
   generalize t.needs ++ implementationInputs tasks t = L at h
   have key : ∀ (l : List String) (acc : List Input), (∀ id ∈ l, (Workflow.taskOf tasks id).2 = true ∧
@@ -371,7 +371,7 @@ theorem forIn_some_val {α R A : Type} (v : R) (f : α → Option R × A → Id 
 /-- Where the join of `t` is ready, each task it joins passed. -/
 theorem joinInputs_passed (tasks : List Task) (t : Task) (hr : (joinInputs tasks t).2 = true) :
     ∀ id ∈ t.needs ++ implementationInputs tasks t, stepsPassed (Workflow.taskOf tasks id).1 = true := by
-  unfold joinInputs at hr
+  simp only [joinInputs, joinInputsForReport, reworkReady, Bool.false_and, Bool.not_false, Bool.and_true, Bool.true_or] at hr
   simp only [Id.run_bind] at hr
   revert hr
   generalize t.needs ++ implementationInputs tasks t = L

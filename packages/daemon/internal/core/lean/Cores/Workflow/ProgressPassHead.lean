@@ -478,17 +478,19 @@ theorem ph_forIn_put {l : List Attestation} {x : Stepping} {f : Attestation → 
   exact good_put hb (hl a ha)
 
 /-- Every row built from the report's checked inputs records its commit as the read head. -/
-theorem attestationsForInputs_readHead {t : Task} {entry : Run} {r : Report} {inputs failed : List String}
+theorem attestationsForInputs_readHead {s : State} {t : Task} {entry : Run} {r : Report} {inputs failed : List String}
     {fails : Bool} {expected : List Input} :
-    ∀ a ∈ attestationsForInputs t entry r inputs failed fails expected, a.readHead = r.commit := by
+    ∀ a ∈ attestationsForInputs s t entry r inputs failed fails expected, a.readHead = r.commit := by
   ok_unfold [attestationsForInputs]
   refine forIn_inv (fun kept : List Attestation => ∀ a ∈ kept, a.readHead = r.commit) (by simp) ?_
   intro id _ b hb
-  dsimp only [Id.run, pure, ForInStep.value]
-  intro a ha
-  rcases List.mem_append.mp ha with ha | ha
-  · exact hb a ha
-  · rw [List.mem_singleton.mp ha]
+  by_cases hskip : (!(failed.contains id) && fails && reworkReady t (taskOf s.tasks id).1 true) = true
+  · simpa only [hskip, ↓reduceIte, Id.run, pure, ForInStep.value] using hb
+  · simp only [hskip, ↓reduceIte, Id.run, pure, ForInStep.value]
+    intro a ha
+    rcases List.mem_append.mp ha with ha | ha
+    · exact hb a ha
+    · rw [List.mem_singleton.mp ha]
 
 theorem attestationsKept_readHead (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) :
     ∀ a ∈ attestationsKept s t row entry r, a.readHead = r.commit :=
@@ -535,13 +537,13 @@ theorem putLoop {l : List String} (hl : l ≠ []) {acc : List Input}
 
 /-- Where `completionInputs` is ready and the step attests some input, its expected inputs are not empty: it put each
 attested input (`Attest.lean:158-163`). -/
-theorem completionInputs_ne {s : State} {t : Task} {p : Int64} {failed : List String}
-    (hr : (completionInputs s t p failed).2 = true) (hn : attestedInputs s t p ≠ []) :
-    (completionInputs s t p failed).1 ≠ [] := by
+theorem completionInputs_ne {s : State} {t : Task} {p : Int64} {fails : Bool}
+    (hr : (completionInputs s t p fails).2 = true) (hn : attestedInputs s t p ≠ []) :
+    (completionInputs s t p fails).1 ≠ [] := by
   have tail : ∀ acc : List Input,
       let res := Id.run (forIn (attestedInputs s t p) ((none : Option (List Input × Bool)), acc) fun id __s =>
         if ((taskOf s.tasks id).fst.passedHead == "" || id != t.id && !stepsPassed (taskOf s.tasks id).fst &&
-            !failedRework t (taskOf s.tasks id).fst failed) = true then
+            !reworkReady t (taskOf s.tasks id).fst fails) = true then
           pure (ForInStep.done (some ([], false), __s.snd))
         else pure (ForInStep.yield (none, putInput __s.snd { key := id, head := (taskOf s.tasks id).fst.passedHead })))
       (res.1 = none ∨ res.1 = some ([], false)) ∧ (res.1 = none → res.2 ≠ []) := by
@@ -570,7 +572,7 @@ theorem completionInputs_ne {s : State} {t : Task} {p : Int64} {failed : List St
     · exact absurd hr (by decide)
     · rename_i hj
       simp only [hj, Bool.false_eq_true, ↓reduceIte, Id.run_bind] at hr ⊢
-      obtain ⟨h1, h2⟩ := tail (joinInputsForReport s.tasks t failed).1
+      obtain ⟨h1, h2⟩ := tail (joinInputsForReport s.tasks t fails).1
       rcases h1 with h1 | h1
       · simp only [h1, Id.run_pure] at hr ⊢
         exact h2 h1

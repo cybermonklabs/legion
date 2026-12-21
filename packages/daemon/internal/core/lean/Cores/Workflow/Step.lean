@@ -1,6 +1,7 @@
 import Cores.Workflow.Techread
 import Cores.Workflow.Tree
 import Cores.Workflow.Merger
+import Cores.Workflow.ReportEffects
 
 /-!
 # `Workflow.step`: the functions of the workflow core that move a task
