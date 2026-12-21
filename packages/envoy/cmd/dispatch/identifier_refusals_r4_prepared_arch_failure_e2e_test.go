@@ -897,7 +897,7 @@ func r4PreparedArchFailure(t *testing.T, h *identifierRefusalsHarness, name stri
 	if bObs == nil {
 		// W's comparison with P is W-to-B's (below) with P on the right: the list case built for
 		// P's events.
-		wToH := r4PreparedArchFailListCase(name, hObs)
+		wToH := r4PreparedArchFailListCase(name, hObs, r4PreparedArchFailEvents(name, raw, true))
 		if name == "plural-preferred" {
 			_, wErr := decodeStrictJSON(baseline.Answers["sync"].Body)
 			hValue := r4PreparedDecodeMember(hObs.Answers["sync"].Body, "value")
@@ -914,7 +914,7 @@ func r4PreparedArchFailure(t *testing.T, h *identifierRefusalsHarness, name stri
 	var wToB r4ComparisonConfig
 	var wBase *r4Observation
 	if wObs != nil {
-		wToB, wBase = r4PreparedArchFailListCase(name, bObs), bObs
+		wToB, wBase = r4PreparedArchFailListCase(name, bObs, r4PreparedArchFailEvents(name, raw, false)), bObs
 		if name == "plural-preferred" {
 			// The list compares W's bare array with B's value member, so the times each program
 			// stamped pair at those locations, not at the two bodies' own paths.
@@ -932,38 +932,46 @@ func r4PreparedArchFailure(t *testing.T, h *identifierRefusalsHarness, name stri
 }
 
 // r4PreparedArchFailListCase is the compatibility list case of W's comparison with base, B's
-// observation or, in production mode, the head's: the project event reaches no session, so each
-// write answer's recipients follow the known-event, no-recipient pattern with the events base's
-// own events table holds for that write (the repeat case's first sync's in first|events); each
-// replay answer repeats the key the case's own sync wrote on that build; the project is the
-// case's, whose stored failure event a replay reads the interests of; and shared-flight's sync-a
-// holds the window of both its callers. The leased loop's pass answers no write.
-func r4PreparedArchFailListCase(name string, base *r4Observation) r4ComparisonConfig {
-	wantOf := func(table string) expectedWriteRecipients {
-		want := expectedWriteRecipients{Known: true, Items: []expectedRecipientItem{}, EventIDs: []int64{}}
-		for _, row := range base.Tables[table] {
-			id, _ := row.Columns["id"].(json.Number).Int64()
-			want.EventIDs = append(want.EventIDs, id)
+// observation or, in production mode, the head's: each sync's write_recipients follow the number
+// of architecture.sync_failed events the case's inputs make base's side append for it
+// (r4PreparedArchFailEvents), and a project event reaches no session. shared-flight's sync-b, whose
+// flight sync-a's window holds, names the sync_failed event that window appended. Each replay
+// answer repeats the key the case's own sync wrote on that build, so WB-5 holds it to the
+// architecture.sync_failed rows base's own events table holds, the one kind that sync appends; the
+// project is the case's, whose stored failure event a replay reads the interests of; and
+// shared-flight's sync-a holds the window of both its callers. The leased loop's pass answers no
+// write.
+func r4PreparedArchFailListCase(name string, base *r4Observation, events map[string]int) r4ComparisonConfig {
+	replayed := expectedWriteRecipients{Known: true, Items: []expectedRecipientItem{}, EventIDs: []int64{}}
+	for _, row := range base.Tables["events"] {
+		if row.Columns["type"] != "architecture.sync_failed" {
+			continue
 		}
-		return want
+		id, _ := row.Columns["id"].(json.Number).Int64()
+		replayed.EventIDs = append(replayed.EventIDs, id)
 	}
 	recipients := map[string]expectedWriteRecipients{}
+	predicted := map[string]identifierWToBPrediction{}
 	var replays []string
 	for answer := range base.Answers {
+		n, counted := events[answer]
 		switch {
-		case strings.HasPrefix(answer, "window:"):
-		case base.Tables[answer+"|events"] != nil:
-			recipients[answer] = wantOf(answer + "|events")
-		default:
-			recipients[answer] = wantOf("events")
-		}
-		if strings.HasPrefix(answer, "replay|") {
+		case strings.HasPrefix(answer, "replay|"):
 			replays = append(replays, answer)
+			recipients[answer] = replayed
+		case name == "shared-flight" && answer == "sync-b":
+			recipients[answer] = r4PreparedArchFailFlightEvents(base.Answers["sync-a"].RequestEffects)
+		case counted:
+			predicted[answer] = wtobPredictNoEvent()
+			if n > 0 {
+				predicted[answer] = wtobPredictEvents(slices.Repeat([]identifierWToBPredictedEvent{wtobPredictedEventOf("architecture.sync_failed")}, n)...)
+			}
 		}
 	}
 	cfg := r4WithWToB(r4ComparisonConfig{}, func(c *identifierWToBObservationCase) {
 		c.Fixture.Project = r4PreparedArchFailProject
 		c.Fixture.AnswerRecipients = recipients
+		c.Fixture.Predicted = predicted
 		if name == "shared-flight" {
 			c.Requests = r4SetRequest(c.Requests, "sync-a", identifierWToBRequest{WindowAnswers: 2})
 		}
@@ -972,6 +980,56 @@ func r4PreparedArchFailListCase(name string, base *r4Observation) r4ComparisonCo
 		cfg = r4WToBReplay(cfg, answer, wtobReplayBCreated, wtobReplayBCreated)
 	}
 	return cfg
+}
+
+// r4PreparedArchFailEvents is, by sync answer, how many architecture.sync_failed events case
+// name's syncs make a side append: one for each seeded source whose stored last_error the sync's
+// failure text changes. Source A holds the case's prior (r4PreparedArchFailPrior) and the failure
+// text is raw, which B stores as it is and the head with each lone CR written as LF
+// (architecture/importer.go recordFailure at H, r4PreparedArchFailSuppressed). other-source-event
+// also seeds source B with no prior, repeat's second sync finds the text its first stored, and
+// shared-flight's two callers share one flight, the window sync-a holds.
+func r4PreparedArchFailEvents(name, raw string, head bool) map[string]int {
+	text := raw
+	if head {
+		text = r4PreparedLineFeeds(raw)
+	}
+	a := 1
+	if prior := r4PreparedArchFailPrior(name, raw); prior != nil && *prior == text {
+		a = 0
+	}
+	switch name {
+	case "repeat":
+		return map[string]int{"first": 1, "sync": 0}
+	case "other-source-event":
+		return map[string]int{"sync": a + 1}
+	case "shared-flight":
+		return map[string]int{"sync-a": a}
+	case "leased-loop":
+		return nil
+	}
+	return map[string]int{"sync": a}
+}
+
+// r4PreparedArchFailFlightEvents is the write_recipients shared-flight's second caller names: the
+// one flight's architecture.sync_failed event, which the first caller's window, delta, appended,
+// and nobody. The second caller's request has no window of its own.
+func r4PreparedArchFailFlightEvents(delta *identifierRequestEffectDelta) expectedWriteRecipients {
+	want := expectedWriteRecipients{Known: true, Items: []expectedRecipientItem{}, EventIDs: []int64{}}
+	if delta == nil {
+		return want
+	}
+	for _, row := range delta.Tables["events"] {
+		after, _ := row.Columns["after"].(map[string]any)
+		if after["type"] != "architecture.sync_failed" {
+			continue
+		}
+		if id, err := after["id"].(json.Number).Int64(); err == nil {
+			want.EventIDs = append(want.EventIDs, id)
+		}
+	}
+	slices.Sort(want.EventIDs)
+	return want
 }
 
 // r4PreparedReadCause is read's newest recorded attempt, found false where the record holds none.
