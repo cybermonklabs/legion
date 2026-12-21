@@ -66,7 +66,7 @@ func famReplayRun(t *testing.T, h *identifierRefusalsHarness) {
 			if c.SeedErr != "" {
 				t.Fatalf("W seed failed: %s", c.SeedErr)
 			}
-			if famKeyedKeyRowDigest(t, upgraded.Pool, c.Login, c.Key, true) != c.RowDigest {
+			if famKeyedKeyRowDigest(t, upgraded.Pool, c.Login, c.Key) != c.RowDigest {
 				t.Fatalf("%s: W-seeded request_keys row changed across upgrade", c.Name)
 			}
 			famReplayRunCase(t, h, upgraded, c)
@@ -399,7 +399,7 @@ func famReplayRunCase(t *testing.T, h *identifierRefusalsHarness, upgraded *iden
 	} else {
 		famReplayAssertStoredReplay(t, c, hAns, hLogs)
 	}
-	if famKeyedKeyRowDigest(t, upgraded.Pool, c.Login, c.Key, true) != c.RowDigest {
+	if famKeyedKeyRowDigest(t, upgraded.Pool, c.Login, c.Key) != c.RowDigest {
 		t.Errorf("%s: a repeat modified the held request_keys row", label)
 	}
 	if base == nil {
@@ -806,7 +806,7 @@ func famReplayRunT35OnHead(t *testing.T, h *identifierRefusalsHarness, head *ide
 				t.Errorf("T35/%s fresh: %s=%q, want key echoed", row.variant, contracts.IdempotencyKeyHeader, echoed)
 			}
 			login := famKeyedKeyLogin(t, head.Pool, key)
-			rowBefore := famKeyedKeyRowDigest(t, head.Pool, login, key, true)
+			rowBefore := famKeyedKeyRowDigest(t, head.Pool, login, key)
 
 			var freshBody struct {
 				Error string `json:"error"`
@@ -859,7 +859,7 @@ func famReplayRunT35OnHead(t *testing.T, h *identifierRefusalsHarness, head *ide
 			if readAsk() != askBefore {
 				t.Errorf("T35/%s: stored ask question changed", row.variant)
 			}
-			if famKeyedKeyRowDigest(t, head.Pool, login, key, true) != rowBefore {
+			if famKeyedKeyRowDigest(t, head.Pool, login, key) != rowBefore {
 				t.Errorf("T35/%s: stored request_keys row changed on replay", row.variant)
 			}
 		})
@@ -1015,7 +1015,7 @@ func famReplayRunT2InFlightBarrier(t *testing.T, h *identifierRefusalsHarness, h
 		t.Fatalf("B first T2 answer: status=%d code=%q, want 409 EXTERNAL_LINK_TAKEN", bAns.status, bAns.code())
 	}
 	login := famKeyedKeyLogin(t, head.Pool, key)
-	beforeRow := famKeyedKeyRowDigest(t, head.Pool, login, key, true)
+	beforeRow := famKeyedKeyRowDigest(t, head.Pool, login, key)
 
 	if _, err := io.WriteString(pw, body); err != nil {
 		_ = pw.Close()
@@ -1024,7 +1024,7 @@ func famReplayRunT2InFlightBarrier(t *testing.T, h *identifierRefusalsHarness, h
 	_ = pw.Close()
 
 	hAns := testwait.Receive(t, "H drained repeat answer", hDone)
-	afterRow := famKeyedKeyRowDigest(t, head.Pool, login, key, true)
+	afterRow := famKeyedKeyRowDigest(t, head.Pool, login, key)
 	if afterRow != beforeRow {
 		t.Errorf("T2 in-flight drained repeat modified held request_keys row")
 	}
@@ -1259,7 +1259,7 @@ func famReplayRunNativeCaptured(t *testing.T, h *identifierRefusalsHarness, upgr
 			`, tc.login, key, digest, tc.method, tc.path, storedHeaders, storedBody); err != nil {
 				t.Fatalf("seed native request_keys for %s: %v", tc.name, err)
 			}
-			beforeRow := famKeyedKeyRowDigest(t, upgraded.Pool, tc.login, key, true)
+			beforeRow := famKeyedKeyRowDigest(t, upgraded.Pool, tc.login, key)
 			wantErr := storedClaim.Error
 			if famReplayHoldsRawLoneCR(storedClaim.Claim.Actor.ID) {
 				wantErr = strings.ReplaceAll(storedClaim.Error, storedClaim.Claim.Actor.ID, famKeyedValuePlaceholder)
@@ -1289,7 +1289,7 @@ func famReplayRunNativeCaptured(t *testing.T, h *identifierRefusalsHarness, upgr
 					if !reflect.DeepEqual(gotMap["claim"], origMap["claim"]) {
 						t.Errorf("%s/%s: structured claim member changed on replay", tc.name, pref.name)
 					}
-					if famKeyedKeyRowDigest(t, upgraded.Pool, tc.login, key, true) != beforeRow {
+					if famKeyedKeyRowDigest(t, upgraded.Pool, tc.login, key) != beforeRow {
 						t.Errorf("%s/%s: held request_keys row changed", tc.name, pref.name)
 					}
 				})
@@ -1322,7 +1322,7 @@ func famReplayRunNativeCaptured(t *testing.T, h *identifierRefusalsHarness, upgr
 			`, login, key, digest, tc.path, storedHeaders, storedBody); err != nil {
 				t.Fatalf("seed native T49 request_keys for %s: %v", tc.name, err)
 			}
-			beforeRow := famKeyedKeyRowDigest(t, upgraded.Pool, login, key, true)
+			beforeRow := famKeyedKeyRowDigest(t, upgraded.Pool, login, key)
 			wantErr := "session is subscribed only via a broader topic (" + famKeyedValuePlaceholder + "); removing it would affect every other issue and document"
 
 			for _, pref := range []struct{ name, val string }{{"no-prefer", ""}, {"prefer", famReplayPreferRecipient}} {
@@ -1353,7 +1353,7 @@ func famReplayRunNativeCaptured(t *testing.T, h *identifierRefusalsHarness, upgr
 					}); len(findings) != 0 {
 						t.Errorf("%s/%s leak: %s", tc.name, pref.name, formatLeakFindingsSummary(findings))
 					}
-					if famKeyedKeyRowDigest(t, upgraded.Pool, login, key, true) != beforeRow {
+					if famKeyedKeyRowDigest(t, upgraded.Pool, login, key) != beforeRow {
 						t.Errorf("%s/%s: held request_keys row changed", tc.name, pref.name)
 					}
 				})

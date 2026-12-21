@@ -284,7 +284,7 @@ func famKeyedKeyLogin(t *testing.T, pool *pgxpool.Pool, key string) string {
 	return login
 }
 
-func famKeyedKeyRowDigest(t *testing.T, pool *pgxpool.Pool, login, key string, includeLease bool) string {
+func famKeyedKeyRowDigest(t *testing.T, pool *pgxpool.Pool, login, key string) string {
 	t.Helper()
 	ctx := context.Background()
 	var (
@@ -315,12 +315,10 @@ func famKeyedKeyRowDigest(t *testing.T, pool *pgxpool.Pool, login, key string, i
 	put(method)
 	put(path)
 	put(strconv.Itoa(attempt))
-	if includeLease {
-		if leasedAt != nil {
-			put(leasedAt.UTC().Format(time.RFC3339Nano))
-		} else {
-			put("<nil>")
-		}
+	if leasedAt != nil {
+		put(leasedAt.UTC().Format(time.RFC3339Nano))
+	} else {
+		put("<nil>")
 	}
 	if status != nil {
 		put(strconv.Itoa(*status))
@@ -596,7 +594,7 @@ func famKeyedSeedEntry(t *testing.T, w *identifierRoleStack, entry identifierInv
 			break
 		}
 		seed.Login = famKeyedKeyLogin(t, w.Pool, key)
-		seed.RowDigest = famKeyedKeyRowDigest(t, w.Pool, seed.Login, key, true)
+		seed.RowDigest = famKeyedKeyRowDigest(t, w.Pool, seed.Login, key)
 		if wantCode != "" {
 			seed.StoredStatus, seed.StoredCode = ans.status, wantCode
 			var stored *int
@@ -957,7 +955,7 @@ func famKeyedSeedOldPathConflict(t *testing.T, w *identifierRoleStack) {
 		HeldPath:   heldPath,
 		Headers:    headers,
 		SideTokens: []identifierSideTokenPair{{FieldID: "path:session_id", Left: left, Right: right}},
-		RowDigest:  famKeyedKeyRowDigest(t, w.Pool, login, key, true),
+		RowDigest:  famKeyedKeyRowDigest(t, w.Pool, login, key),
 	}
 	famKeyedSeedsMu.Unlock()
 }
@@ -1030,7 +1028,7 @@ func famKeyedSeedRefusedRun(t *testing.T, w *identifierRoleStack) {
 	if err := w.Pool.QueryRow(ctx, `SELECT response FROM request_keys WHERE login = $1 AND idempotency_key = $2`, login, heldKey).Scan(&storedBody); err != nil {
 		t.Fatalf("%s: read the stored answer: %v", label, err)
 	}
-	rowDigest := famKeyedKeyRowDigest(t, w.Pool, login, heldKey, true)
+	rowDigest := famKeyedKeyRowDigest(t, w.Pool, login, heldKey)
 
 	w.openWindow(t, label)
 	before := captureEffectSnapshot(t, ctx, w.Pool, w.Probes, famKeyedRefusedRunTables)
@@ -1041,7 +1039,7 @@ func famKeyedSeedRefusedRun(t *testing.T, w *identifierRoleStack) {
 	famKeyedAssertRefusedRunHeld(t, label+"/held-key", heldKey, storedBody, heldAns)
 	famKeyedAssertRefusedRunEmpty(t, label+"/key-holds-nothing", emptyAns)
 	assertEffectSnapshotEqual(t, label, before, after)
-	if famKeyedKeyRowDigest(t, w.Pool, login, heldKey, true) != rowDigest {
+	if famKeyedKeyRowDigest(t, w.Pool, login, heldKey) != rowDigest {
 		t.Errorf("%s: W's refused-run repeat changed the held request_keys row", label)
 	}
 	if keys, steps, msgKeys := famKeyedKeyCount(t, w.Pool, emptyKey); keys != 0 || steps != 0 || msgKeys != 0 {
@@ -1154,7 +1152,7 @@ func famKeyedSeedRecoveryKeys(t *testing.T, w *identifierRoleStack) {
 			WantField:   "session_ids",
 			SideTokens:  []identifierSideTokenPair{{FieldID: "session_ids[]", Left: bcLeft, Right: bcRight}},
 			ExtraTables: []string{"broadcasts", "messages", "message_deliveries"},
-			RowDigest:   famKeyedKeyRowDigest(t, w.Pool, bcLogin, bcKey, true),
+			RowDigest:   famKeyedKeyRowDigest(t, w.Pool, bcLogin, bcKey),
 		})
 	})
 
@@ -1190,7 +1188,7 @@ func famKeyedSeedRecoveryKeys(t *testing.T, w *identifierRoleStack) {
 			WantField:   "name",
 			SideTokens:  []identifierSideTokenPair{{FieldID: "name", Left: upLeft, Right: upRight}},
 			ExtraTables: []string{"artifacts", "artifact_versions", "artifact_version_counts"},
-			RowDigest:   famKeyedKeyRowDigest(t, w.Pool, upLogin, upKey, true),
+			RowDigest:   famKeyedKeyRowDigest(t, w.Pool, upLogin, upKey),
 		})
 	})
 
@@ -1227,7 +1225,7 @@ func famKeyedSeedRecoveryKeys(t *testing.T, w *identifierRoleStack) {
 			WantField:   "actor.id",
 			SideTokens:  []identifierSideTokenPair{{FieldID: "actor.id", Left: scLeft, Right: scRight}},
 			ExtraTables: []string{"issues", "comments"},
-			RowDigest:   famKeyedKeyRowDigest(t, w.Pool, scLogin, scKey, true),
+			RowDigest:   famKeyedKeyRowDigest(t, w.Pool, scLogin, scKey),
 			ParentKey:   scParent,
 			ChildKey:    scChild,
 		})
@@ -1351,7 +1349,7 @@ func famKeyedSeedRecoveryKeys(t *testing.T, w *identifierRoleStack) {
 			WantField:   "actor.id",
 			SideTokens:  []identifierSideTokenPair{{FieldID: "actor.id", Left: abLeft, Right: abRight}},
 			ExtraTables: []string{"issues", "comments"},
-			RowDigest:   famKeyedKeyRowDigest(t, w.Pool, abLogin, abKey, true),
+			RowDigest:   famKeyedKeyRowDigest(t, w.Pool, abLogin, abKey),
 			ParentKey:   abParent,
 			ChildKey:    abChild,
 			ChildStatus: initChildStatus,
@@ -1502,7 +1500,7 @@ func famKeyedRun(t *testing.T, h *identifierRefusalsHarness) {
 						if seed.SeedErr != "" {
 							t.Fatalf("W seed failed: %s", seed.SeedErr)
 						}
-						beforeRow := famKeyedKeyRowDigest(t, held.Pool, seed.Login, seed.Key, true)
+						beforeRow := famKeyedKeyRowDigest(t, held.Pool, seed.Login, seed.Key)
 						if beforeRow != seed.RowDigest {
 							t.Fatalf("W-seeded key row changed during migration")
 						}
@@ -1511,7 +1509,7 @@ func famKeyedRun(t *testing.T, h *identifierRefusalsHarness) {
 						replayHeaders := famKeyedReplayHeaders(t, held, seed.Method, seed.Path, seed.Headers, seed.Key)
 						ans, observed, logLines := famKeyedSendObserved(t, held, seed.Method, seed.Path, replayHeaders, seed.Body, h.nextUserAgent("keyed-wfin-"+entry.ID))
 						afterSnap := captureEffectSnapshot(t, context.Background(), held.Pool, held.Probes, seed.ExtraTables)
-						afterRow := famKeyedKeyRowDigest(t, held.Pool, seed.Login, seed.Key, true)
+						afterRow := famKeyedKeyRowDigest(t, held.Pool, seed.Login, seed.Key)
 
 						famKeyedAssertHeadRefusal(t, "keyed/"+entry.ID+"/warning-key-finished",
 							identifierExpectedHeadRefusalOn(t, entry.Method, entry.Pattern, entry.Branch, seed.Path, entry.Status, entry.Code, entry.Field), seed.Method, seed.SideTokens, ans, observed.Window, logLines)
@@ -1554,12 +1552,12 @@ func famKeyedRun(t *testing.T, h *identifierRefusalsHarness) {
 					}
 					login := famKeyedKeyLogin(t, head.Pool, key)
 					settler.settle(t, "keyed/"+entry.ID+"/warning-key-finished", head, fullHeaders.Get("Authorization"), req.ExtraTables, baseOnH)
-					beforeRow := famKeyedKeyRowDigest(t, head.Pool, login, key, true)
+					beforeRow := famKeyedKeyRowDigest(t, head.Pool, login, key)
 					beforeSnap := captureEffectSnapshot(t, context.Background(), head.Pool, head.Probes, req.ExtraTables)
 					replayHeaders := famKeyedReplayHeaders(t, head, req.Method, req.Path, fullHeaders, key)
 					ans, observed, logLines := famKeyedSendObserved(t, head, req.Method, req.Path, replayHeaders, req.Body, h.nextUserAgent("keyed-bfin-"+entry.ID))
 					afterSnap := captureEffectSnapshot(t, context.Background(), head.Pool, head.Probes, req.ExtraTables)
-					afterRow := famKeyedKeyRowDigest(t, head.Pool, login, key, true)
+					afterRow := famKeyedKeyRowDigest(t, head.Pool, login, key)
 
 					famKeyedAssertHeadRefusal(t, "keyed/"+entry.ID+"/warning-key-finished",
 						identifierExpectedHeadRefusalOn(t, entry.Method, entry.Pattern, entry.Branch, req.Path, entry.Status, entry.Code, entry.Field), req.Method, req.SideTokens, ans, observed.Window, logLines)
@@ -1786,7 +1784,7 @@ func famKeyedRunOldPathConflict(t *testing.T, h *identifierRefusalsHarness, upgr
 	if heldPath != seed.HeldPath {
 		t.Fatalf("request_keys.path changed across upgrade")
 	}
-	beforeRow := famKeyedKeyRowDigest(t, upgraded.Pool, seed.Login, seed.Key, true)
+	beforeRow := famKeyedKeyRowDigest(t, upgraded.Pool, seed.Login, seed.Key)
 	if beforeRow != seed.RowDigest {
 		t.Fatalf("W-seeded old-path key row changed across upgrade")
 	}
@@ -1798,7 +1796,7 @@ func famKeyedRunOldPathConflict(t *testing.T, h *identifierRefusalsHarness, upgr
 	ans, logLines := famKeyedSendRaw(t, upgraded, http.MethodPut, cleanPath, headers, `{}`, h.nextUserAgent("keyed-oldpath"))
 
 	afterSnap := captureEffectSnapshot(t, context.Background(), upgraded.Pool, upgraded.Probes, []string{"ask_followers"})
-	afterRow := famKeyedKeyRowDigest(t, upgraded.Pool, seed.Login, seed.Key, true)
+	afterRow := famKeyedKeyRowDigest(t, upgraded.Pool, seed.Login, seed.Key)
 
 	if ans.status != http.StatusUnprocessableEntity {
 		t.Errorf("old-path-conflict: status=%d, want 422", ans.status)
@@ -1838,7 +1836,7 @@ func famKeyedRunRecoverySeeds(t *testing.T, h *identifierRefusalsHarness, upgrad
 	for _, seed := range seeds {
 		seed := seed
 		t.Run(seed.Name, func(t *testing.T) {
-			beforeRow := famKeyedKeyRowDigest(t, upgraded.Pool, seed.Login, seed.Key, true)
+			beforeRow := famKeyedKeyRowDigest(t, upgraded.Pool, seed.Login, seed.Key)
 			if beforeRow != seed.RowDigest {
 				t.Fatalf("recovery seed %s changed across upgrade", seed.Name)
 			}
@@ -1847,7 +1845,7 @@ func famKeyedRunRecoverySeeds(t *testing.T, h *identifierRefusalsHarness, upgrad
 			headers := famKeyedReplayHeaders(t, upgraded, seed.Method, seed.Path, seed.Headers, seed.Key)
 			ans, observed, logLines := famKeyedSendObserved(t, upgraded, seed.Method, seed.Path, headers, seed.Body, h.nextUserAgent("keyed-rec-"+seed.Name))
 			afterSnap := captureEffectSnapshot(t, context.Background(), upgraded.Pool, upgraded.Probes, seed.ExtraTables)
-			afterRow := famKeyedKeyRowDigest(t, upgraded.Pool, seed.Login, seed.Key, true)
+			afterRow := famKeyedKeyRowDigest(t, upgraded.Pool, seed.Login, seed.Key)
 
 			famKeyedAssertHeadRefusal(t, "keyed/recovery-bearing/"+seed.Name,
 				identifierExpectedHeadRefusalOn(t, seed.Method, seed.Pattern, "", seed.Path, seed.WantStatus, seed.WantCode, seed.WantField), seed.Method, seed.SideTokens, ans, observed.Window, logLines)
@@ -1898,7 +1896,7 @@ func famKeyedRunRefusedRun(t *testing.T, h *identifierRefusalsHarness, upgraded 
 	if seed == nil {
 		t.Fatal("refused-run W seed did not run")
 	}
-	if famKeyedKeyRowDigest(t, upgraded.Pool, seed.Login, seed.HeldKey, true) != seed.RowDigest {
+	if famKeyedKeyRowDigest(t, upgraded.Pool, seed.Login, seed.HeldKey) != seed.RowDigest {
 		t.Fatalf("W-seeded refused-run request_keys row changed across upgrade")
 	}
 	var base *identifierRoleStack
@@ -1962,7 +1960,7 @@ func famKeyedRunRefusedRun(t *testing.T, h *identifierRefusalsHarness, upgraded 
 					t.Errorf("%s: B-to-H comparison found %d differences: %s", label, len(res.Differences), famKeyedComparisonSummary(res))
 				}
 			}
-			if famKeyedKeyRowDigest(t, upgraded.Pool, seed.Login, seed.HeldKey, true) != seed.RowDigest {
+			if famKeyedKeyRowDigest(t, upgraded.Pool, seed.Login, seed.HeldKey) != seed.RowDigest {
 				t.Errorf("%s: a refused-run repeat changed the held request_keys row", label)
 			}
 		})
@@ -2098,7 +2096,7 @@ func famKeyedClientLostWarningCommit(t *testing.T, h *identifierRefusalsHarness,
 			label, first.HasKey, first.Forwarded, first.TargetRole, first.Status, first.KeyEchoed, first.Dropped)
 	}
 	login := famKeyedKeyLogin(t, w.Pool, first.key)
-	wRow := famKeyedKeyRowDigest(t, w.Pool, login, first.key, true)
+	wRow := famKeyedKeyRowDigest(t, w.Pool, login, first.key)
 	wVersions, wWrite := famKeyedArtifactWriteDigest(t, w.Pool, issueKey)
 	if wVersions != 1 {
 		t.Fatalf("%s: W's upload stored %d artifact versions, want 1", label, wVersions)
@@ -2109,7 +2107,7 @@ func famKeyedClientLostWarningCommit(t *testing.T, h *identifierRefusalsHarness,
 	hUp := startIdentifierRoleStack(t, h.Inputs.Head.Role+"-keyed-client", h.Inputs.Head, h.Rig, db)
 	defer hUp.stop(t)
 	proxy.setDefaultTarget(hUp)
-	if famKeyedKeyRowDigest(t, hUp.Pool, login, first.key, true) != wRow {
+	if famKeyedKeyRowDigest(t, hUp.Pool, login, first.key) != wRow {
 		t.Fatalf("%s: W's committed request_keys row changed across the upgrade", label)
 	}
 	if versions, write := famKeyedArtifactWriteDigest(t, hUp.Pool, issueKey); versions != wVersions || write != wWrite {
@@ -2151,7 +2149,7 @@ func famKeyedClientLostWarningCommit(t *testing.T, h *identifierRefusalsHarness,
 		t.Errorf("%s: CLI exit=%d outcome=%s/%s code=%q keyCarried=%t attempts=%d (proxy saw %d) err=%v, want DispatchWriteUnsettledError with its key after H's INVALID_ARTIFACT",
 			label, res.ExitCode, out.ErrorClass, out.Kind, out.Code, out.KeyCarried, out.Attempts, len(attempts), err)
 	}
-	if famKeyedKeyRowDigest(t, hUp.Pool, login, first.key, true) != wRow {
+	if famKeyedKeyRowDigest(t, hUp.Pool, login, first.key) != wRow {
 		t.Errorf("%s: H's refusal changed W's committed request_keys row", label)
 	}
 	if versions, write := famKeyedArtifactWriteDigest(t, hUp.Pool, issueKey); versions != wVersions || write != wWrite {
@@ -2207,14 +2205,14 @@ func famKeyedClientInFlight(t *testing.T, h *identifierRefusalsHarness, head *id
 	close(held.resume)
 
 	repeat := testwait.Receive(t, label+": the CLI's retry to reach H", repeatBefore.reached)
-	rowBefore := famKeyedKeyRowDigest(t, head.Pool, login, first.key, true)
+	rowBefore := famKeyedKeyRowDigest(t, head.Pool, login, first.key)
 	beforeLog := len(head.Process.Output.String())
 	before := captureEffectSnapshot(t, ctx, head.Pool, head.Probes, famKeyedClientTables)
 	close(repeatBefore.resume)
 
 	onHead := testwait.Receive(t, label+": H's answer to the retry", repeatAnswered.reached)
 	after := captureEffectSnapshot(t, ctx, head.Pool, head.Probes, famKeyedClientTables)
-	rowAfter := famKeyedKeyRowDigest(t, head.Pool, login, first.key, true)
+	rowAfter := famKeyedKeyRowDigest(t, head.Pool, login, first.key)
 
 	bHeaders := head.credentialHeaders(t, credPersonalPerson, http.MethodPost, uploadPath)
 	bHeaders.Set("Content-Type", repeat.ContentType)
@@ -2468,7 +2466,7 @@ func famKeyedRunSDKRefusedRun(t *testing.T, h *identifierRefusalsHarness, head *
 	if err := head.Pool.QueryRow(ctx, `SELECT response FROM request_keys WHERE login = $1 AND idempotency_key = $2`, login, call.Key).Scan(&storedBody); err != nil {
 		t.Fatalf("%s: read B's kept answer: %v", label, err)
 	}
-	rowDigest := famKeyedKeyRowDigest(t, head.Pool, login, call.Key, true)
+	rowDigest := famKeyedKeyRowDigest(t, head.Pool, login, call.Key)
 
 	repeat := func(stack *identifierRoleStack) (famClientSDKRun, famClientAttemptRecord, identifierObservedAnswer, []string) {
 		t.Helper()
@@ -2480,7 +2478,7 @@ func famKeyedRunSDKRefusedRun(t *testing.T, h *identifierRefusalsHarness, head *
 		if diffs := identifierSnapshotTableDiffs(before, after, nil); len(diffs) > 0 {
 			t.Errorf("%s: %s's refused-run answer changed stored rows:\n  %s", label, stack.Role, strings.Join(diffs, "\n  "))
 		}
-		if famKeyedKeyRowDigest(t, head.Pool, login, call.Key, true) != rowDigest {
+		if famKeyedKeyRowDigest(t, head.Pool, login, call.Key) != rowDigest {
 			t.Errorf("%s: %s's refused-run answer changed the kept key row", label, stack.Role)
 		}
 		obs := famClientObserved(wire, stack.Health.Commit)
