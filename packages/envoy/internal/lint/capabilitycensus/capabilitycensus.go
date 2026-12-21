@@ -4,8 +4,9 @@
 // CLI binding (a GET binding plans a NO_DECLARATION gap). For each, every rule the walk reaches
 // from the route's handler (inventory says what a rule and the walk are) must be reached from the
 // judge declareCapabilityJudge names for that route, and every rule it reaches from routeLayers
-// must be reached from judgeStep; a covered route that no judge names, and a judge's route that is
-// not covered, are reported too. Each rule a judge does not name at-call must have a state in the
+// must be reached from judgeStep, and from the judge of the row of routeLayerTable whose wrap
+// reaches it (layers.go); a covered route that no judge names, and a judge's route that is not
+// covered, are reported too. Each rule a judge does not name at-call must have a state in the
 // verdict matrix (matrix.go).
 //
 // The comparison is per route and static. A predicate that a shared helper runs for some calls of
@@ -187,6 +188,7 @@ func (c *checker) judge(table Census) ([]finding, holdings) {
 	findings = append(findings, faults...)
 	findings = append(findings, r.drops(table)...)
 	findings = append(findings, r.census(rows, inventory, reaches, judges)...)
+	findings = append(findings, r.layerFaults(reaches[""].layers)...)
 	findings = append(findings, c.matrix(inventory, reaches)...)
 	return findings, held
 }

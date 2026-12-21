@@ -294,6 +294,8 @@ type reader struct {
 	callers    map[*node][]caller
 	taken      map[string]bool
 	interfaces *interfaceValues
+	// layerTable is routeLayerTable read row by row, with the calls its rows settle (readLayers).
+	layerTable layerTable
 }
 
 func newReader(pass *analysis.Pass, prog *program.Program, files []*ast.File, table Census) *reader {
@@ -336,6 +338,7 @@ func newReader(pass *analysis.Pass, prog *program.Program, files []*ast.File, ta
 	for _, n := range r.all {
 		r.readCalls(n)
 	}
+	r.readLayers(files)
 	r.readReplayed(files)
 	r.readForwards()
 	r.readErrorForwards()

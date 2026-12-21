@@ -1,0 +1,48 @@
+package capabilitycensus
+
+import (
+	"path/filepath"
+	"testing"
+
+	"golang.org/x/tools/go/analysis/analysistest"
+
+	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
+)
+
+const (
+	layerTableFile = "internal/dispatch/api/route_layers.go"
+	layerRowsFile  = "internal/dispatch/api/rows.go"
+)
+
+// The census reads routeLayerTable row by row (testdata/layertable): a row not keyed, one that
+// names no judge and one that names its judge by a variable are reported at the table, and so are
+// a read of the table outside the loops of routeLayers and judgeStep, a read of a row's wrap but
+// to call it, and judgeStep's use of its row but to call the row's fields. A loop's call through a
+// row's wrap runs the rows' wraps alone, never wrapStray, which a row no table holds names. A rule
+// a row's wrap makes that no judge reaches is reported once, as a rule from routeLayers
+// (wrapUnjudged). A function that assigns the next layer its callers pass it a value read from a
+// map is reported (relay, which wrapRelay hands its own next layer); one that assigns it a
+// declared function is not (wrapNamedNext); and neither is one whose calls the census cannot all
+// list, taken as a value besides its row (wrapTaken) or called with another handler than
+// routeLayers' (wrapDirect).
+func TestTheLayerTableIsReadRowByRow(t *testing.T) {
+	t.Parallel()
+	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "layertable"), newAnalyzer(held(t, Census{StatusAnswerers: answerers}, "layertable")), linttest.Unmatched, apiTree),
+		reported(census, 106, "layers", "api.server.judgeStep", "layer holds a row of routeLayerTable, and is used here but to call the row's applies, wrap or judge"),
+		reported(layerTableFile, 18, "layers", layerTableName, "this row of routeLayerTable is not keyed"),
+		reported(layerTableFile, 19, "layers", layerTableName, "this row of routeLayerTable names no judge"),
+		reported(layerTableFile, 20, "layers", layerTableName, "this row's judge names no function the census can read"),
+		reported(layerRowsFile, 114, "rule", "api.server.wrapUnjudged", "each covered route: the function literal at internal/dispatch/api/rows.go:114 in api.server.wrapUnjudged 409 PARENT_CONTENDED, from routeLayers, is not reached from judgeStep"),
+		reported(layerRowsFile, 124, "layers", layerTableName, "routeLayerTable is used here, outside the loops of routeLayers and judgeStep"),
+		reported(layerRowsFile, 128, "layers", layerTableName, "a row's wrap is read here but to call it"),
+		reported(layerRowsFile, 81, "layers", "api.server.relay", "it calls next, the parameter each of its callers passes the next layer in, which it assigns at internal/dispatch/api/rows.go:79"),
+	)
+}
+
+// A routeLayerTable the census cannot read as a literal is reported (testdata/layertableunread).
+func TestALayerTableBuiltByACallIsReported(t *testing.T) {
+	t.Parallel()
+	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "layertableunread"), newAnalyzer(held(t, Census{StatusAnswerers: answerers}, "layertableunread")), linttest.Unmatched, apiTree),
+		reported(layerTableFile, 14, "layers", layerTableName, "routeLayerTable is no composite literal"),
+	)
+}
