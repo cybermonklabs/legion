@@ -550,14 +550,14 @@ func (r *Rig) sessionOf(w http.ResponseWriter, req *http.Request) (string, bool)
 // is none: 401 with notLiveCode and notLiveSaid for an enrollment that is not live, and 401
 // PROOF_INVALID for any other proof that fails.
 func (r *Rig) verifySession(w http.ResponseWriter, req *http.Request, notLiveCode, notLiveSaid string) (string, bool) {
-	verifier := proof.Verifier{Skew: time.Minute, Replay: fresh, Lookup: func(_ context.Context, id string) (string, bool, error) {
+	verifier := proof.Verifier{Skew: time.Minute, Replay: fresh, Lookup: func(_ context.Context, id string) (proof.Enrollment, bool, error) {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		e, ok := r.enrollments[id]
 		if !ok {
-			return "", false, nil
+			return proof.Enrollment{}, false, nil
 		}
-		return e.thumbprint, e.live, nil
+		return proof.Enrollment{Thumbprint: e.thumbprint}, e.live, nil
 	}}
 	subject, err := verifier.Verify(req.Context(), req.Header.Get("Proof"), req.Method, r.BrokerURL+req.URL.Path, time.Now())
 	switch {
