@@ -161,4 +161,56 @@ info: 'Workflow.Witnesses.MergedGate.issue_base_passed_returns' depends on axiom
 -/
 #guard_msgs in #print axioms issue_base_passed_returns
 
+/-! ## A co-read does not make its other attester a prerequisite -/
+
+def testStep : LineStep :=
+  { (default : LineStep) with phase := Testing, role := Tester, claim := "tester", attests := true }
+
+def aGate (readsB : Bool) : Task :=
+  let inputs : List Input := if readsB then [{ key := "b", head := "hb" }] else []
+  { (default : Task) with
+    id := "a", «at» := 1, state := TaskRunning, wait := WaitAttestation, line := [implStep, mergeStep],
+    needs := if readsB then ["b"] else [], passedHead := "ha", joinedHead := "ha",
+    joinedInputs := inputs ++ [{ key := "head:a", head := "ha" }], readCompared := inputs,
+    readComparedKnown := true }
+
+def bInput (done : Bool) : Task :=
+  { (default : Task) with
+    id := "b", «at» := 1, state := if done then TaskDone else TaskPassed, passedHead := "hb", line := [implStep] }
+
+def coReadEvidence (aHead : String) : List Attestation :=
+  [{ (default : Attestation) with task := "a", attester := "t", position := 1, entry := 1, attempt := 1,
+      sourceHead := aHead, readHead := "ht", verdict := VerdictPass },
+   { (default : Attestation) with task := "b", attester := "t", position := 1, entry := 1, attempt := 1,
+      sourceHead := "hb", readHead := "ht", verdict := VerdictPass }]
+
+/-- C needs A's merge. T reads A and B, and U needs C before it can attest B. -/
+def coReadGate (readsB : Bool) (evidence : List Attestation) : Stepping :=
+  { s := { (default : State) with
+      attests := true,
+      tasks := [aGate readsB, bInput readsB,
+        { (default : Task) with id := "c", state := TaskRunning, needs := ["a"], line := [implStep] },
+        { (default : Task) with id := "u", state := TaskRunning, needs := ["b", "c"], line := [testStep] },
+        { (default : Task) with id := "t", «at» := 1, state := TaskRunning, joinAttempt := 1,
+          needs := ["a", "b"], line := [testStep] }],
+      evidence },
+    effects := [], «at» := 100 }
+
+/-- The gate can open while C and U still have no step. -/
+theorem co_read_does_not_hold_a :
+    (mergeAttested (coReadGate false (coReadEvidence "ha")) 0).1 = true := by
+  decide +kernel
+
+/-- The gate still waits without T's current evidence, or without U's evidence when A reads B. -/
+theorem gate_waits_for_relevant_evidence :
+    (mergeAttested (coReadGate false []) 0).1 = false ∧
+    (mergeAttested (coReadGate false (coReadEvidence "old-ha")) 0).1 = false ∧
+    (mergeAttested (coReadGate true (coReadEvidence "ha")) 0).1 = false := by
+  decide +kernel
+
+/-- info: 'Workflow.Witnesses.MergedGate.co_read_does_not_hold_a' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms co_read_does_not_hold_a
+/-- info: 'Workflow.Witnesses.MergedGate.gate_waits_for_relevant_evidence' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms gate_waits_for_relevant_evidence
+
 end Workflow.Witnesses.MergedGate
