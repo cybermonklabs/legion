@@ -2,11 +2,11 @@ package sessionlog
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"hash/fnv"
 	"slices"
 	"sort"
-	"strconv"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -36,13 +36,8 @@ func LineSegments(refs []CheckpointRef, at int64) []SeqRange {
 	return segments
 }
 
-// SourcePoint returns the last inherited seq on the line at at, or zero if none.
-func SourcePoint(refs []CheckpointRef, at int64) int64 {
-	return walkLine(refs, at, nil)
-}
-
 func appendLineReversed(segments []SeqRange, refs []CheckpointRef, at int64) ([]SeqRange, int64) {
-	source := walkLine(refs, at, func(from, to int64) {
+	add := func(from, to int64) {
 		if from > to {
 			return
 		}
@@ -51,37 +46,29 @@ func appendLineReversed(segments []SeqRange, refs []CheckpointRef, at int64) ([]
 			return
 		}
 		segments = append(segments, SeqRange{From: from, To: to})
-	})
-	return segments, source
-}
-
-func walkLine(refs []CheckpointRef, at int64, add func(from, to int64)) int64 {
+	}
 	for at > 0 {
 		n := sort.Search(len(refs), func(i int) bool { return refs[i].Seq > at })
 		if n == 0 {
 			// Before the first checkpoint there is no cut to apply. A fork's prefix belongs to its source.
 			if len(refs) != 0 && refs[0].Method == event.MethodFork {
-				return min(at, refs[0].CoversTo)
+				return segments, at
 			}
-			if add != nil {
-				add(1, at)
-			}
+			add(1, at)
 			break
 		}
 		c := refs[n-1]
-		if add != nil {
-			to := at
-			for i := n - 1; i >= 0 && refs[i].Seq > c.CoversTo; i-- {
-				if refs[i].Seq < to {
-					add(refs[i].Seq+1, to)
-				}
-				to = refs[i].Seq - 1
+		to := at
+		for i := n - 1; i >= 0 && refs[i].Seq > c.CoversTo; i-- {
+			if refs[i].Seq < to {
+				add(refs[i].Seq+1, to)
 			}
-			add(c.CoversTo+1, to)
+			to = refs[i].Seq - 1
 		}
+		add(c.CoversTo+1, to)
 		switch c.Method {
 		case event.MethodFork:
-			return c.CoversTo
+			return segments, c.CoversTo
 		case event.MethodRewind:
 			at = min(at-1, c.RewindTo)
 		default:
@@ -89,7 +76,7 @@ func walkLine(refs []CheckpointRef, at int64, add func(from, to int64)) int64 {
 		}
 		refs = refs[:n]
 	}
-	return 0
+	return segments, 0
 }
 
 // OnLine reports whether seq is in one of the ordered line segments.
@@ -142,15 +129,14 @@ func pointInRewindGap(ctx context.Context, tx pg.Tx, sid uuid.UUID, seq int64) (
 	return false, rows.Err()
 }
 
-// RewindAnswerKey is the advisory lock key shared by confirmations of this request.
-func RewindAnswerKey(sid uuid.UUID, requestSeq int64) int64 {
-	h := fnv.New64a()
-	_, _ = h.Write([]byte("legion-rewind-answer:"))
-	_, _ = h.Write([]byte(sid.String()))
-	var suffix [21]byte
-	suffix[0] = ':'
-	_, _ = h.Write(strconv.AppendInt(suffix[:1], requestSeq, 10))
-	return int64(h.Sum64())
+// RewindAnswerKey returns the two integer keys of the request's rewind confirmation lock.
+func RewindAnswerKey(sid uuid.UUID, requestSeq int64) (namespace, key int32) {
+	h := fnv.New32a()
+	_, _ = h.Write(sid[:])
+	var seq [8]byte
+	binary.BigEndian.PutUint64(seq[:], uint64(requestSeq))
+	_, _ = h.Write(seq[:])
+	return pg.NamespaceRewindAnswer, int32(h.Sum32())
 }
 
 // Line returns the session's current line at at, including the retained prefixes of its sources.

@@ -398,7 +398,7 @@ func (h *lockedHead) applyGateway(ctx context.Context, tx pg.Tx, actor event.Act
 	if err := json.Unmarshal(ev.Body, &b); err != nil {
 		return 0, false, fmt.Errorf("%w: %w", ErrWriter, err)
 	}
-	if (ev.Kind == event.KindInput && b.OriginalDeliveryID != nil) || (ev.Kind == event.KindWorkspaceSet && isForkWorktree(b.Reason)) {
+	if ev.Kind == event.KindWorkspaceSet && isForkWorktree(b.Reason) {
 		return 0, false, ErrWriter
 	}
 	if ev.Kind == event.KindWorkspaceSet && b.Workspace != nil {
@@ -413,20 +413,24 @@ func (h *lockedHead) applyGateway(ctx context.Context, tx pg.Tx, actor event.Act
 	if err != nil {
 		return 0, false, err
 	}
-	if first != 0 {
+	forgedOriginal := ev.Kind == event.KindInput && b.OriginalDeliveryID != nil
+	if first != 0 && !forgedOriginal {
 		if storedActor != actor.String() || storedVia != actor.Via {
 			return 0, false, fmt.Errorf("delivery id %q of session %s is held by another actor: %w", b.DeliveryID, h.sid, ErrDeliveryTaken)
 		}
 		return first, true, nil
+	}
+	if forgedOriginal {
+		return 0, false, fmt.Errorf("%w: original_delivery_id is reserved for rewind replacements", ErrWriter)
+	}
+	if strings.HasPrefix(b.DeliveryID, rewoundDeliveryPrefix) {
+		return 0, false, fmt.Errorf("%w: %q is reserved for rewind replacements", ErrWriter, rewoundDeliveryPrefix)
 	}
 	if h.state == StateEnded {
 		return 0, false, ErrEnded
 	}
 	if ev.Kind == event.KindInput && len(h.pendingRewinds) != 0 {
 		return 0, false, ErrRewinding
-	}
-	if strings.HasPrefix(b.DeliveryID, rewoundDeliveryPrefix) {
-		return 0, false, fmt.Errorf("%w: %q is reserved for rewind replacements", ErrWriter, rewoundDeliveryPrefix)
 	}
 	busy := h.openTurn > 0 || len(h.pendingWake) > 0
 	if opts.IfIdle && busy {

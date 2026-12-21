@@ -24,7 +24,7 @@ const (
 	takeMigrate                  = `select pg_advisory_xact_lock(1208001)`
 	takeLeader                   = `select pg_advisory_xact_lock(1208002, hashtext($1::text))`
 	takeAgentSessionWorkspace    = `select pg_advisory_xact_lock(hashtext('legion.agentsession.workspace'), hashtext($1::text))`
-	takeAgentSessionRewindAnswer = `select pg_advisory_xact_lock_shared($1::bigint)`
+	takeAgentSessionRewindAnswer = `select pg_advisory_xact_lock_shared(1208003, $1::integer)`
 	takeEachLifecycle            = `select pg_advisory_xact_lock(hashtext('legion.outbox.lifecycle:' || issue)) from outbox where id = $1 and kind = any($2::text[])`
 	takeEachCatchUp              = `select pg_advisory_xact_lock(hashtext('legion.outbox.catch-up:' || issue)) from outbox where id = $1 and kind = $2 and payload->>'kind' = 'catch-up'`
 	tryMergeRead                 = `select pg_try_advisory_lock(hashtext('legion.merge_read'))`
