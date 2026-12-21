@@ -2564,8 +2564,29 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn, commits bool
 		adoption.Repository = repo.StringOrEmpty()
 	}
 	took := adopting || starting
+	var releaseTurn func()
+	at, _ := d.phaseCopy(m.claim.Issue)
+	if m.deps.AdmitTurn != nil {
+		copy := adoption
+		if !took {
+			copy.Branch = m.agentCopy
+			if at != "" && at != m.agentCopy {
+				copy.Branch = ""
+			}
+		}
+		var blocker claim.Token
+		releaseTurn, blocker = m.deps.AdmitTurn(copy, took)
+		if blocker != "" {
+			m.log.Info("supervise: another daemon start or adoption has priority; the prompt waits",
+				"delivery", d.ID, "branch", copy.Branch, "waitingFor", blocker)
+			return nil
+		}
+	}
 	if took {
 		if holder, taken := m.takeAdoption(adoption); !taken {
+			if releaseTurn != nil {
+				releaseTurn()
+			}
 			m.log.Info("supervise: another claim is adopting a working copy of the same clone; the task waits for that adoption's end rather than adopt beside it",
 				"delivery", d.ID, "issue", adoption.Issue, "branch", adoption.Branch, "adopting", holder)
 			return nil
@@ -2585,7 +2606,6 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn, commits bool
 	}
 	// A phase task's prompt puts the agent to work in its task's working copy, which its send
 	// adopts first. Until the agent takes that prompt (takeAck), it may work in either copy.
-	at, _ := d.phaseCopy(m.claim.Issue)
 	if at != "" && at != m.agentCopy {
 		m.agentCopy = ""
 	}
@@ -2622,6 +2642,9 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn, commits bool
 		}
 		if took {
 			m.releaseAdoption(adoption)
+			if releaseTurn != nil {
+				releaseTurn()
+			}
 		}
 		if err == nil && m.answeredBeforePrompt(send) {
 			err = errSendAnswered
@@ -2637,6 +2660,9 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn, commits bool
 		}
 		if err := m.Handle(working, ev); err != nil {
 			m.log.Error("supervise: prompt outcome", "delivery", d.ID, "error", err)
+		}
+		if !took && releaseTurn != nil {
+			releaseTurn()
 		}
 		m.mu.Lock()
 		m.goroutines--

@@ -1777,8 +1777,11 @@ The daemon counts that turn wait in memory from the delivery's first turn hold a
 A daemon restart starts that wait clock again because no stored record dates the first turn hold.
 The daemon queues no further turn-hold notice for that delivery while the task remains held.
 
-The notice does not release the hold.
-After the holding turn or send ends, the daemon adopts and sends the task at its next decision, unless another hold remains.
+The limit does not end a running turn or an in-flight send.
+After the limit, the daemon gives the waiting adoption priority over new prompts and role notices it would send to other claims that may enter that working copy.
+Once the adoption attempt returns, or the waiting delivery or process goes away, those claims can receive their deferred work.
+This does not defer work the host starts itself, such as a job result or an Envoy message already forwarded to the host.
+If another turn or background job still holds the copy, the phase task still waits.
 
 The daemon holds adoption while a live claim of the issue whose jobs may run in that copy, and that still works the issue's current run, reports background work running.
 The architect always works its issue's current run, and any other role works it while it works an open step of that run that is not its retro.
@@ -1794,7 +1797,9 @@ From the start of a send of a task in another copy until the agent takes that pr
 The daemon keeps these copies in memory, for the claim's process.
 The rebuild after a refused claim write keeps them while the claim's row records the same process, whose jobs go on in them.
 A daemon restart starts them again from the acknowledged task the claim still holds, and a relaunch of the claim clears them with its process.
-A running report counts for the current launch until the session reports that its work ended or the runtime reports that its process stopped.
+A running report counts only for the process that sent it.
+The daemon clears the report when it records the process's end, even when there is no replacement, and does not let a late report from that launch write it back.
+If a later runtime check finds that the same process never stopped, its earlier report counts again.
 After the turn of a claim whose background work holds adoption ends, the daemon waits up to 13 seconds for an activity report read near the end of that turn.
 If the report does not arrive, the daemon checks the task again at the grace deadline.
 This wait does not protect against work the session never reports.
@@ -1802,7 +1807,7 @@ For example, Claude Code may send no report after `StopFailure` or a `Stop` repo
 
 When the holding claim's session has reported background work running for `worker_background_hours`, the daemon queues a `worker-background-stalled` notice for the issue's architect.
 The daemon counts from the first report of the stretch: every report since has said work runs, so a session that reports at the end of every turn does not start the count again.
-A report that nothing runs ends the stretch, and so does a new launch of the claim.
+A report that nothing runs or the end of the reporting process ends the stretch.
 The daemon stores the start of the stretch with the report, so a daemon restart keeps the count.
 The notice does not release the hold.
 End the job in the reporting session, or ask the controller to stop or retry that claim.

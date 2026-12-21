@@ -1693,6 +1693,14 @@ type Deps struct {
 	// goes now. It wakes no claim whose own send failed: that one waits for the next sweep, hello,
 	// turn end or ready, as every failed send does (refused). nil releases nothing.
 	ReleaseAdoption func(adoption AdoptionCopy)
+	// AdmitTurn reserves a daemon prompt against older adoptions of its copy. The returned
+	// function gives up admission after the send, or after the mutation for an adopting send.
+	// A nonempty blocker leaves the delivery pending.
+	AdmitTurn func(copy AdoptionCopy, adopts bool) (release func(), blocker claim.Token)
+	// AdoptionWaitChanged publishes the first wait time for the current delivery, or zero when
+	// it no longer stands. ProcessEnded wakes other claims after a published process ends.
+	AdoptionWaitChanged func(AdoptionCopy, time.Time)
+	ProcessEnded        func(claim.Token)
 	// IssueBackgroundWork names a live claim holding the adoption: another claim of the adoption's
 	// issue whose jobs may run in the working copy the adoption is of (ClaimView.JobsMayRunIn) and
 	// that still works the issue's current run (internal/daemon's claimBackgroundWork); never the
@@ -1700,8 +1708,8 @@ type Deps struct {
 	// a turn's report names when it lapses (AdoptionBackgroundHold.RetryAt), read on the
 	// machine's own Clock, and is not answered at or after that moment.
 	IssueBackgroundWork func(ctx context.Context, adoption AdoptionCopy) (AdoptionBackgroundHold, error)
-	// AdoptionBackgroundLimit is when a turn or background hold notifies the architect, not when
-	// to allow adoption.
+	// AdoptionBackgroundLimit sets the notice age and when an adoption takes priority over the
+	// next daemon prompt. It does not end a running turn or job.
 	AdoptionBackgroundLimit time.Duration
 	// AdoptionBackgroundStalled reports whether it queued the notice. A failed write is
 	// retried at the next adoption decision.
@@ -1828,16 +1836,11 @@ type Deps struct {
 	// the tree commits in its own transaction and can still land between this answer and the
 	// retire. nil closes every tree.
 	TreeClosable func(ctx context.Context, c Claim) (bool, error)
-	// ClaimActivity reads the activity report the store holds for launch generation of the claim
-	// token (the store's PutClaimActivity columns), and whether it holds one: false for a launch
-	// whose process has reported nothing, and for any launch but the one the row records. It is
-	// what a let-go reads the background work the process it lets go reported from (recordEnd,
-	// launchActivity), because the machine's claim holds only what it read at its own boot, and
-	// it is read before the launch's first write, which clears the report as it moves the
-	// generation. It is a read of the record, as RootTask is, bounded by the claim-write deadline
-	// where it is read; nil reads no report, so every let-go of a process that ran a turn
-	// records that the daemon has none.
-	ClaimActivity func(ctx context.Context, token claim.Token, generation uint64) (ActivityReport, bool, error)
+	// ClaimActivity reads the current process's report rather than the old snapshot in its claim.
+	// EndingClaimActivity can also read the report set aside at a reversible end, so a replacement
+	// can account for lost work after an earlier observation or a daemon restart.
+	ClaimActivity       func(ctx context.Context, token claim.Token, generation uint64) (ActivityReport, bool, error)
+	EndingClaimActivity func(ctx context.Context, token claim.Token, generation uint64) (ActivityReport, bool, error)
 	// PluginContract is the daemon's own plugin contract number (api.DaemonAPIVersion; supervise
 	// cannot import api), compared against each claim's recorded PluginContract to decide whether a
 	// registration or a restored claim is stale.
@@ -2893,6 +2896,8 @@ type Machine struct {
 	// (armAdoptionRetry). It does not decide whether a task may adopt the working copy.
 	adoptionBackgroundHold adoptionBackgroundHold
 	adoptionTurnHold       adoptionTurnHold
+	// processEndWake waits for unlock, after the runtime's stop and the decision's publication.
+	processEndWake bool
 	// agentCopy is the working copy the claim's agent works in, by its branch, as far as this
 	// machine knows, and "" where it does not know (ClaimView.AgentCopy publishes it). The
 	// acknowledgement of a prompt of a phase task sets it to that task's copy (takeAck): the agent
@@ -4406,7 +4411,18 @@ func (m *Machine) publish() {
 	} else if m.waitsOutLaunchFailures() {
 		view.until, view.WakeWaiting = m.relaunch.until, &WakeWaiting{Kind: WakeLaunchHeld}
 	}
-	m.view.Store(view)
+	if m.deps.AdoptionWaitChanged != nil {
+		view.adoptionCopy, view.adoptionSince = m.waitingAdoption()
+	}
+	old := m.view.Swap(view)
+	if m.deps.AdoptionWaitChanged != nil && ((old == nil && !view.adoptionSince.IsZero()) ||
+		(old != nil && (old.adoptionCopy != view.adoptionCopy || old.adoptionSince != view.adoptionSince))) {
+		m.deps.AdoptionWaitChanged(view.adoptionCopy, view.adoptionSince)
+	}
+	if old != nil && old.Locator != nil && !old.ProcessGone && old.ProcessEndedAt().IsZero() &&
+		(view.ProcessGone || !view.ProcessEndedAt().IsZero()) {
+		m.processEndWake = true
+	}
 }
 
 // pacedWake is the wake this machine holds while it waits for the wake pacing, and nil for none.
@@ -4426,8 +4442,10 @@ func (m *Machine) pacedWake() *wake {
 // released is still to be decided (bootRelaunchOwed).
 type publishedView struct {
 	ClaimView
-	place *wakepace.Place
-	until time.Time
+	adoptionCopy  AdoptionCopy
+	adoptionSince time.Time
+	place         *wakepace.Place
+	until         time.Time
 	// bootRelaunchOwed is Machine.bootRelaunchOwed at the publish, which SignOffLaunchOwed reads.
 	bootRelaunchOwed bool
 }
@@ -4502,6 +4520,12 @@ func (m *Machine) unlock() {
 	m.tellWakeQueue()
 	if m.rereadOwed == "" {
 		m.publish()
+		if m.processEndWake {
+			m.processEndWake = false
+			if m.deps.ProcessEnded != nil {
+				m.deps.ProcessEnded(m.claim.Token)
+			}
+		}
 	}
 	m.decide(nil)
 	m.section = ""
@@ -6539,6 +6563,7 @@ func (m *Machine) stopPrevious(ctx context.Context) error {
 		return fmt.Errorf("stop the process %s let go before its relaunch: %w", m.previous.Incarnation, err)
 	}
 	m.stopUnconfirmed = false
+	m.processEndWake = true
 	return nil
 }
 
@@ -7418,6 +7443,7 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 	m.compacting, m.lostCompaction = nil, nil
 	m.processGone, m.goneDeath, m.claim.DeathCharged = false, runtime.Observation{}, false
 	m.agentCopy, m.workedCopies = "", nil
+	m.adoptionTurnHold = adoptionTurnHold{}
 	// The record of the process's end goes with the process it is of (Claim.ProcessEnded); the
 	// start the claim is owed stays, through the launch this let-go may be part of, until that
 	// start's ready (Claim.StartOwedSince).

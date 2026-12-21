@@ -574,29 +574,16 @@ func (s *server) turnOutcomeBySecret(w http.ResponseWriter, r *http.Request, cal
 	return caller.ClaimToken, m, true
 }
 
-// activity is a live role's session reporting what it is doing, after each of its turns and
-// whenever the report's content changes (INFRA-945), so the idle rule can decide whether the
-// session's pod may be released. It decides nothing about the claim, so it posts no request to
-// the claim's machine: the report is written onto the claim's row alone
-// (store.Store.PutClaimActivity, reached through Options.ClaimActivity), where a machine's own
-// write never carries it and a launch's write clears it, and where a report older than the one
-// recorded is dropped rather than written. It is written onto the launch whose secret
-// authenticated it — the generation read with the capability check — and nowhere else.
+// The claim's latest activity lets the daemon judge whether the working copy and pod are
+// idle. The report belongs to the process whose secret authenticated it, not the session a
+// replacement can resume, so the store fences it by launch and clears it at process end.
 //
 // A retired claim answers 409 CLAIM_RETIRED, even after its machine has left memory. Retirement
 // clears the capability, so after authentication fails the machine's state decides the refusal,
 // or the stored claim does when no machine exists. Other unknown claims and wrong secrets answer
-// claim.InvalidSecret; a stale plugin gets the stale-contract 409. A successful report answers
-// 204, as ready and exit do. A relaunch can move the claim on after the check, while the report
-// is on its way to the store, and what it is answered
-// then depends on when the store's statement began (store.Store.PutClaimActivity). One that began
-// after the launch's write committed finds no row at its launch and is refused with
-// claim.InvalidSecret too, since its secret was that launch's. One whose update waited behind the
-// row lock that write held writes nothing, since the update checks the generation again against
-// the row the launch committed, and answers 204, since the store answers from the row as the
-// statement found it. Neither is written onto the new launch. A report the daemon cannot write is
-// a 500 the session's next one replaces: a claim with no report after its last turn is never
-// released, so nothing lost here costs anything but a release.
+// claim.InvalidSecret; a stale plugin gets the stale-contract 409. A request authenticated
+// before its process ended can still reach the store after it: the update rechecks the
+// process's generation and end under the row lock (store.Store.PutClaimActivity).
 func (s *server) activity(w http.ResponseWriter, r *http.Request) {
 	var req claim.ActivityRequest
 	if !s.readBody(w, r, &req, s.claimSecretCheck) {

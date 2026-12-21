@@ -120,6 +120,83 @@ func TestAStretchOfRunningReportsKeepsTheMomentItBegan(t *testing.T) {
 	stretch("after the new process's first report of running work", true, at(45))
 }
 
+func TestAnEndedProcessClearsActivityAndCannotReportAgain(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		end  func(*supervise.Claim)
+	}{
+		{"suspended without changing generation", func(c *supervise.Claim) {
+			c.State, c.Locator = supervise.StateSuspended, nil
+		}},
+		{"replacement parked without a process", func(c *supervise.Claim) {
+			c.State, c.Locator = supervise.StateLaunching, nil
+		}},
+		{"found gone before replacement", func(c *supervise.Claim) {
+			c.ProcessEnded = supervise.EndedProcess{At: at(20), Generation: c.Generation, Incarnation: c.Locator.Incarnation}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			st := migratedStore(t)
+			c := tmuxClaim("legion-LEGION-213-implementer")
+			if err := st.PutClaim(ctx, c); err != nil {
+				t.Fatal(err)
+			}
+			next := at(30)
+			report := claim.SessionActivity{At: at(10), BackgroundWork: claim.BackgroundWork{Running: true, Kinds: []string{"async-job"}},
+				Phase: claim.PhaseActivity{NextReminderAt: &next}}
+			if known, err := st.PutClaimActivity(ctx, c.Token, c.Generation, report); err != nil || !known {
+				t.Fatalf("live launch's report = %v, %v, want it recorded", known, err)
+			}
+			if got, ok, err := st.ClaimActivity(ctx, c.Token, c.Generation); err != nil || !ok || !got.Background {
+				t.Fatalf("live launch's report = %+v, %v, %v, want running work", got, ok, err)
+			}
+			tc.end(&c)
+			if err := st.PutClaim(ctx, c); err != nil {
+				t.Fatal(err)
+			}
+			assertCleared := func() {
+				t.Helper()
+				if when, bg, kinds, reminder := storedActivity(t, st, c.Token); !when.IsZero() || bg || kinds != "" || !reminder.IsZero() {
+					t.Errorf("after the process ended the row holds %s, background %v, kinds %q, reminder %s; want no report",
+						when, bg, kinds, reminder)
+				}
+				if got, ok, err := st.ClaimActivity(ctx, c.Token, c.Generation); err != nil || ok {
+					t.Errorf("after the process ended ClaimActivity = %+v, %v, %v; want no report", got, ok, err)
+				}
+			}
+			assertCleared()
+			report.At = at(21)
+			if known, err := st.PutClaimActivity(ctx, c.Token, c.Generation, report); err != nil || known {
+				t.Errorf("late report from the ended process = %v, %v, want unknown launch", known, err)
+			}
+			assertCleared()
+			if c.ProcessEndedAt().IsZero() {
+				return
+			}
+			original, known, err := st.EndingClaimActivity(ctx, c.Token, c.Generation)
+			if err != nil || !known || !original.Background || !original.At.Equal(at(10)) || !original.BackgroundSince.Equal(at(10)) || !slices.Equal(original.Kinds, []string{"async-job"}) {
+				t.Fatalf("the teardown read lost the ending process's report: %+v, %v, %v", original, known, err)
+			}
+			// A later probe found this very process running. The agent need not send the same report again.
+			c.ProcessEnded = supervise.EndedProcess{}
+			if err := st.PutClaim(ctx, c); err != nil {
+				t.Fatal(err)
+			}
+			got, known, err := st.ClaimActivity(ctx, c.Token, c.Generation)
+			if err != nil || !known || !got.At.Equal(original.At) || got.Background != original.Background ||
+				!got.BackgroundSince.Equal(original.BackgroundSince) || !slices.Equal(got.Kinds, original.Kinds) {
+				t.Fatalf("after overturning the end the live report = %+v, %v, %v; want %+v", got, known, err, original)
+			}
+			if _, _, _, reminder := storedActivity(t, st, c.Token); !reminder.Equal(next) {
+				t.Fatalf("restored phase reminder = %s, want %s", reminder, next)
+			}
+		})
+	}
+}
+
 // The migration that adds activity_background_since gives each row whose stored report says work
 // runs that report's own moment, the earliest moment of its stretch the store still holds, and
 // leaves a row whose report says nothing runs, and one that has reported nothing, with none. Its

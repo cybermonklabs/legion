@@ -474,8 +474,12 @@ func (r *outbox) publish(ctx context.Context, topic, message string, payload any
 // answer names none (notify.Publisher.Publish): the one evidence of who was told at the write, which
 // a held message bound to its role's launch reads (deliverHeld).
 func (r *outbox) publishTo(ctx context.Context, topic, message string, payload any, dedupeKey string) (string, error) {
-	if err := r.heldBack(ctx, topic, dedupeKey); err != nil {
+	release, err := r.admitRolePublish(ctx, topic, dedupeKey)
+	if err != nil {
 		return "", err
+	}
+	if release != nil {
+		defer release()
 	}
 	return r.notices.Publish(ctx, topic, message, payload, dedupeKey)
 }
@@ -484,10 +488,31 @@ func (r *outbox) publishTo(ctx context.Context, topic, message string, payload a
 // message makes through publishKeptToRole, held as publish is: a topic heldBack refuses is not
 // published, kept or not, and answers the gate's notify.ErrNoHolder.
 func (r *outbox) publishKept(ctx context.Context, topic, message string, payload any, dedupeKey string) (bool, error) {
-	if err := r.heldBack(ctx, topic, dedupeKey); err != nil {
+	release, err := r.admitRolePublish(ctx, topic, dedupeKey)
+	if err != nil {
 		return false, err
 	}
+	if release != nil {
+		defer release()
+	}
 	return r.notices.PublishKept(ctx, topic, message, payload, dedupeKey)
+}
+
+func (r *outbox) admitRolePublish(ctx context.Context, topic, key string) (func(), error) {
+	if err := r.heldBack(ctx, topic, key); err != nil {
+		return nil, err
+	}
+	if token, role := r.heldTopic(topic); role && r.supervisor != nil {
+		if member, ok := r.supervisor.supervisedMember(token); ok {
+			release, blocker := r.supervisor.admitTurn(member.machine.NoticeCopy(), false)
+			if blocker != "" {
+				// This is not ErrNoHolder: the ordinary outbox retry must keep the notice.
+				return nil, routineWaiting{wait.Errorf("the role notice to %s waits for %s to use the working copy", token, blocker)}
+			}
+			return release, nil
+		}
+	}
+	return nil, nil
 }
 
 // heldBack is the gate publish and publishKept share: nil when topic may be published to, and

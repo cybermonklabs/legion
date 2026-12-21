@@ -148,13 +148,17 @@ func (s *Store) PutClaimTx(ctx context.Context, tx pgx.Tx, c supervise.Claim) er
 	return s.putClaim(ctx, tx, c)
 }
 
+// endedActivityProcess is the life fence both UPDATE branches recheck under the row lock.
+const endedActivityProcess = `(locator is null or state = any($7::text[]) or death_charged or process_ended_at is not null)`
+
+var activityStoppedStates = runsNothingStates()
+
 // PutClaimActivity writes the five activity columns of token's claim row and nothing else: what
 // that claim's session last reported of what it is doing (INFRA-945). The report is no part of
 // the claim's machine state — it arrives between a machine's writes, and the machine's in-memory
 // claim does not carry it — so one write of the whole row would erase every report sent since
 // that machine read its claim; the claim's own writes carry no report and leave these columns
-// alone but for a launch's, which clears them (putClaim), and the idle rule reads them through
-// its own view (IdleClaim).
+// alone except when a process ends or is replaced (putClaim). Idle release reads them from the row.
 //
 // Four of the columns are the report itself. The fifth, activity_background_since, is when the
 // stretch of reports that each said background work runs began (supervise.Claim's
@@ -172,10 +176,8 @@ func (s *Store) PutClaimTx(ctx context.Context, tx pgx.Tx, c supervise.Claim) er
 // would cover two jobs: the second would take the first's notice identity, and a notice told of
 // the first would say nothing of the second however long it ran.
 //
-// It writes only onto the launch the report belongs to, generation: a report of the claim's
-// earlier launch — a dead process's, authenticated just before the relaunch — is never written
-// over the launch's clear and the new process's empty report, since the update's own condition
-// names the generation.
+// It writes only onto the live launch the report belongs to: an earlier or ended process's
+// request may already have authenticated, but must not write through the life fence.
 //
 // A report older than the one recorded is dropped rather than written: a session fires its
 // reports without an in-flight guard, so an earlier reading can land after a later one, and the
@@ -183,15 +185,10 @@ func (s *Store) PutClaimTx(ctx context.Context, tx pgx.Tx, c supervise.Claim) er
 // a reading that nothing runs inside the stored stretch moves anything, the stretch's start, and
 // nothing else of the row, updated_at included.
 //
-// It answers whether the store held the claim at generation when the statement began, which is
-// not always whether it wrote. The answer is the outer select's, read from the snapshot the
-// statement took as it began, while an update that waits on a row lock checks its condition
-// again against the row the lock's holder committed (Postgres's READ COMMITTED). So a report of
-// the earlier launch whose statement began after the launch's write committed finds no row at
-// generation and is answered unknown, as the route answers a secret of a launch that is gone;
-// and one whose update waited behind that write's row lock writes nothing, since the row it
-// reads again is at the next generation, and is answered known all the same, so the route
-// answers it 204. A report dropped as older than the one recorded is answered known too.
+// It answers whether the store held the live generation when the statement began, not whether
+// it wrote. An update behind a row lock checks the generation and the process end again against
+// the row the holder committed (PostgreSQL's READ COMMITTED). It can discard the report even
+// though the outer select still answers known, just as it does for an older report.
 //
 // The report's own clock is bounded to the daemon's, as the listener's is (decodeListenerWake):
 // the session chooses every field of what it sends, and one reading dated ahead of the daemon's
@@ -219,16 +216,17 @@ func (s *Store) PutClaimActivity(ctx context.Context, token claim.Token, generat
 				activity_background_since = case when not $3 then null
 					when activity_background then coalesce(activity_background_since, activity_at, $2) else $2 end,
 				activity_kinds = $4, activity_next_reminder_at = $5, updated_at = now()
-			where token = $1 and generation = $6 and (activity_at is null or activity_at <= $2) returning token),
+			where token = $1 and generation = $6 and not `+endedActivityProcess+`
+				and (activity_at is null or activity_at <= $2) returning token),
 		ended as (
 			update claims set activity_background_since = activity_at
-			where token = $1 and generation = $6 and not $3 and activity_at > $2
+			where token = $1 and generation = $6 and not `+endedActivityProcess+` and not $3 and activity_at > $2
 				and activity_background and activity_background_since <= $2 returning token)
-			select exists (select 1 from claims where token = $1 and generation = $6)`,
+			select exists (select 1 from claims where token = $1 and generation = $6 and not `+endedActivityProcess+`)`,
 			// Only the three known kinds are kept (claim.BackgroundWork.KnownKinds): they reach the
 			// architect's worker-background-stalled notice and the daemon's log.
 			string(token), at, a.BackgroundWork.Running,
-			strings.Join(a.BackgroundWork.KnownKinds(), ","), reminder, int64(generation),
+			strings.Join(a.BackgroundWork.KnownKinds(), ","), reminder, int64(generation), activityStoppedStates,
 		).Scan(&known)
 	})
 	if err != nil {
@@ -337,12 +335,26 @@ func (s *Store) ClaimStep(ctx context.Context, token claim.Token) (supervise.Ste
 // before the launch's own write, which clears the five columns as it moves the generation
 // (putClaim).
 //
-// Only a report of that launch is answered. The columns hold the report of the launch the row
-// records and of no other — a report is written onto the launch it was authenticated for alone
-// (PutClaimActivity), and the write that moves the generation clears them — so a row at another
-// generation, a row whose launch has reported nothing (activity_at null) and a token no claim
-// holds all answer no report.
+// Only a report of a live launch is answered. A replaced or ended launch, a launch that has not
+// reported (activity_at is null), and a token no claim holds all answer no report.
 func (s *Store) ClaimActivity(ctx context.Context, token claim.Token, generation uint64) (supervise.ActivityReport, bool, error) {
+	return s.readClaimActivity(ctx, token, generation, `select activity_at, activity_background, activity_background_since, activity_kinds from claims
+		where token = $1 and generation = $2 and locator is not null
+		and not (state = any($3::text[]) or death_charged or process_ended_at is not null)`)
+}
+
+// EndingClaimActivity supplies the facts a teardown notice needs even if the verdict that
+// found the process gone was written before its replacement could run.
+func (s *Store) EndingClaimActivity(ctx context.Context, token claim.Token, generation uint64) (supervise.ActivityReport, bool, error) {
+	return s.readClaimActivity(ctx, token, generation, `select activity_at, activity_background, activity_background_since, activity_kinds from claims
+		where token = $1 and generation = $2 and locator is not null and state <> all($3::text[]) and activity_at is not null
+		union all select (ending_activity->>'at')::timestamptz, (ending_activity->>'background')::boolean,
+			(ending_activity->>'since')::timestamptz, ending_activity->>'kinds'
+		from claims where token = $1 and generation = $2 and locator is not null and state <> all($3::text[])
+			and activity_at is null and ending_activity is not null`)
+}
+
+func (s *Store) readClaimActivity(ctx context.Context, token claim.Token, generation uint64, query string) (supervise.ActivityReport, bool, error) {
 	if generation > math.MaxInt64 {
 		// No row holds it (putClaim refuses one), so no launch of the claim is this.
 		return supervise.ActivityReport{}, false, nil
@@ -353,8 +365,8 @@ func (s *Store) ClaimActivity(ctx context.Context, token claim.Token, generation
 		kinds             string
 	)
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `select activity_at, activity_background, activity_background_since, activity_kinds from claims
-			where token = $1 and generation = $2`, string(token), int64(generation)).Scan(&reportedAt, &report.Background, &since, &kinds)
+		return tx.QueryRow(ctx, query, string(token), int64(generation), activityStoppedStates).
+			Scan(&reportedAt, &report.Background, &since, &kinds)
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return supervise.ActivityReport{}, false, nil
@@ -849,25 +861,26 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		-- report the session sent, or a step the stream reported, since that read would be
 		-- erased by the next state it persists.
 		--
-		-- The one exception: a write that moves the generation is a launch (supervise's
-		-- launchNow), and it clears the report. The report describes the process that made it,
-		-- and the launch replaces that process; a Claude Code worker reports only at its Stop
-		-- hook, so its dead process's report would otherwise stand, background work and all.
-		-- This is the one place the rule lives. Two readers check the generation as well, each
-		-- because it holds a launch apart from the row: ClaimActivity answers only the launch it
-		-- is asked of, and the update round (internal/daemon's roundGroup) takes a row's report
-		-- onto a machine's view only where the view is of the row's own generation, because a
-		-- view of another launch is a process the row's report does not describe.
-		activity_at = case when claims.generation <> excluded.generation
-			then null else claims.activity_at end,
-		activity_background = case when claims.generation <> excluded.generation
-			then false else claims.activity_background end,
-		activity_background_since = case when claims.generation <> excluded.generation
-			then null else claims.activity_background_since end,
-		activity_kinds = case when claims.generation <> excluded.generation
-			then '' else claims.activity_kinds end,
-		activity_next_reminder_at = case when claims.generation <> excluded.generation
-			then null else claims.activity_next_reminder_at end,
+		-- An observed end can be overturned. Hide its report from live readers but keep the
+		-- facts for teardown or a later alive verdict while the same process is recorded.
+		(activity_at, activity_background, activity_background_since, activity_kinds, activity_next_reminder_at, ending_activity) = (
+			select case when replaced or ended then null else coalesce(claims.activity_at, (claims.ending_activity->>'at')::timestamptz) end,
+				case when replaced or ended then false when claims.activity_at is not null then claims.activity_background
+					else coalesce((claims.ending_activity->>'background')::boolean, false) end,
+				case when replaced or ended then null else coalesce(claims.activity_background_since, (claims.ending_activity->>'since')::timestamptz) end,
+				case when replaced or ended then '' when claims.activity_at is not null then claims.activity_kinds
+					else coalesce(claims.ending_activity->>'kinds', '') end,
+				case when replaced or ended then null else coalesce(claims.activity_next_reminder_at, (claims.ending_activity->>'reminder')::timestamptz) end,
+				case when ended and not replaced then coalesce(claims.ending_activity,
+					case when claims.activity_at is not null then jsonb_build_object(
+						'at', claims.activity_at, 'background', claims.activity_background,
+						'since', claims.activity_background_since, 'kinds', claims.activity_kinds,
+						'reminder', claims.activity_next_reminder_at) end) end
+			from (select claims.generation <> excluded.generation
+				or excluded.locator is null or excluded.state = any($93::text[])
+				or (claims.locator->>'incarnation') is distinct from (excluded.locator->>'incarnation') as replaced,
+				excluded.death_charged or excluded.process_ended_at is not null as ended) process
+		),
 		updated_at = now()`,
 		string(c.Token), c.Project, c.Tree, c.Issue, string(c.Role), int64(c.Generation), int64(c.TreeEpoch),
 		c.Session, c.SessionFile, locator, string(c.State), c.Failure,
@@ -891,7 +904,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		launchFailureTimes, readmissions, unreadyStates(),
 		instant(c.ProcessEnded.At), int64(c.ProcessEnded.Generation), instant(c.ProcessEnded.TurnStart),
 		instant(c.ProcessEnded.TurnClosedAt), instant(c.ProcessEnded.TurnEndBefore), instant(c.StartOwedSince),
-		c.ProcessEnded.Incarnation, int64(c.StartOwedGeneration), c.LaunchProfile, endedSignOff, c.PodSessionRegistered, startObligation,
+		c.ProcessEnded.Incarnation, int64(c.StartOwedGeneration), c.LaunchProfile, endedSignOff, c.PodSessionRegistered, startObligation, activityStoppedStates,
 	)
 	if err != nil {
 		return fmt.Errorf("put claim %s: %w", c.Token, err)

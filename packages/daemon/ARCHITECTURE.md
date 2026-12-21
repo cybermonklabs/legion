@@ -152,6 +152,11 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   jj holds one lock of the clone through each walk of a tree, so the daemon runs one adoption, or one start at the branch, per clone at a time: the issue's clone on a pod runtime, the repository's clone on the tmux runtime; a task that waits for it is charged nothing and is sent when that adoption ends.
   The issue's removal removes every task's working copy before its own, in the process that owns them: the daemon's without a pane user, else the pane user's bounded helper.
 
+- An overdue adoption takes priority over new daemon prompts and role notices for claims that may enter its working copy, not over a turn, send or reported job that is already running.
+  The daemon cannot stop a turn that the host starts without a daemon prompt, even if the daemon has not seen it start yet.
+  Activity reports belong to one process and stop counting at its durable end; a late report cannot restore one.
+  An observed end can be overturned, so its report stays separate from live activity until a new verdict proves that same process is alive or the claim lets it go.
+
 - A role's start warms the workspace's codegraph index under one lease, and roles query the index rather than index it themselves.
 
 - Under Kubernetes, one pod per issue runs every role in one container under one memory limit, in gVisor or a GKE Sandbox microVM; near the limit, a gVisor pod's launcher kills the processes `internal/memoryguard` chooses.

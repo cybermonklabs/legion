@@ -220,6 +220,7 @@ func (m *Machine) makeStop(ctx context.Context, s processStop) error {
 	if err != nil {
 		return err
 	}
+	m.processEndWake = true
 	if s.session != "" {
 		m.sessionGoneOf(ctx, s.session, s.sessionFile)
 	}

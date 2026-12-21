@@ -683,12 +683,16 @@ func (m *Machine) endState() ClaimState {
 // wires no read, are a launch with no report, which the record says rather than reading it as
 // nothing running.
 func (m *Machine) launchActivity(ctx context.Context) (ActivityReport, bool) {
-	if m.deps.ClaimActivity == nil {
+	read := m.deps.ClaimActivity
+	if m.deps.EndingClaimActivity != nil && !m.claim.ProcessEndedAt().IsZero() {
+		read = m.deps.EndingClaimActivity
+	}
+	if read == nil {
 		return ActivityReport{}, false
 	}
 	reading, cancel := m.bounded(ctx)
 	defer cancel()
-	report, held, err := m.deps.ClaimActivity(reading, m.claim.Token, m.claim.Generation)
+	report, held, err := read(reading, m.claim.Token, m.claim.Generation)
 	if err != nil {
 		m.log.Warn("supervise: the activity report of the process being let go could not be read; its end records no report",
 			"generation", m.claim.Generation, "error", err)

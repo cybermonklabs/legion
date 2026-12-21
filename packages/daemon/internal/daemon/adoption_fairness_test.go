@@ -1,0 +1,237 @@
+package daemon
+
+import (
+	"context"
+	"errors"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+func TestAnOverdueAdoptionGoesBeforeTheHoldingClaimsNextPrompt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name              string
+		wait              time.Duration
+		wantHolderPrompts int
+	}{
+		{"before the limit the holder can take its next prompt", adoptionBackgroundBound - 2*time.Minute, 1},
+		{"past the limit the holder yields to the adoption", adoptionBackgroundBound + time.Minute, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newIssueRig(t)
+			clock := &heldClock{at: fleetStart}
+			rig.sup.deps.Clock = clock
+			rig.sup.deps.AdoptionBackgroundLimit = adoptionBackgroundBound
+			gate := rig.gateAdoptions()
+			holderConn, waiterConn := fake.NewConn(), fake.NewConn()
+			holder, holding := rig.ready(claim.RoleTester, holderConn)
+			waiter, waiting := rig.ready(claim.RoleImplementer, waiterConn)
+			handle := func(m *supervise.Machine, ev supervise.Event) {
+				t.Helper()
+				if err := m.Handle(rig.ctx, ev); err != nil {
+					t.Fatalf("handle %T for %s: %v", ev, m.Claim().Token, err)
+				}
+				m.Wait()
+			}
+			clock.advance(time.Minute)
+			handle(holding, supervise.StreamTurnStart{Claim: holder})
+			handle(waiting, supervise.RequestDeliver{Claim: waiter, Task: "implement the plan", ID: "outbox:1", Phase: phase.Implementing, Generation: 1})
+			// The holder's next input reaches it before the waiting machine handles the old turn's end.
+			clock.advance(time.Minute)
+			handle(holding, supervise.StreamTurnEnd{Claim: holder})
+			clock.advance(time.Second)
+			handle(holding, supervise.StreamTurnStart{Claim: holder})
+			clock.advance(tc.wait)
+			handle(waiting, supervise.IssueTurnEnded{Claim: waiter})
+			if got := rig.adoptions(); got != 0 {
+				t.Fatalf("made %d adoptions while the tester was in a turn; want none", got)
+			}
+			handle(holding, supervise.RequestDeliver{Claim: holder, Task: "next prompt", ID: "outbox:2"})
+			handle(holding, supervise.StreamTurnEnd{Claim: holder})
+			if got := len(holderConn.Prompts()); got != tc.wantHolderPrompts {
+				t.Fatalf("holder took %d prompts before the waiting adoption; want %d", got, tc.wantHolderPrompts)
+			}
+			if tc.wantHolderPrompts != 0 {
+				return
+			}
+			if err := waiting.Handle(rig.ctx, supervise.IssueTurnEnded{Claim: waiter}); err != nil {
+				t.Fatal(err)
+			}
+			testwait.Receive(t, "the waiting claim to reach its adoption", gate.entered)
+			handle(holding, supervise.IssueTurnEnded{Claim: holder})
+			promptsDuringAdoption := len(holderConn.Prompts())
+			close(gate.release)
+			waiting.Wait()
+			if promptsDuringAdoption != 0 {
+				t.Fatalf("holder took %d prompts while the working copy was being adopted", promptsDuringAdoption)
+			}
+			if sent := waiterConn.Prompts(); len(sent) != 1 || sent[0].DeliveryID != "outbox:1" || rig.adoptions() != 1 {
+				t.Fatalf("the waiting task got prompts %+v and %d adoptions, want one adoption and its own prompt", sent, rig.adoptions())
+			}
+			done := make(chan struct{})
+			rig.sup.drained(holder, done)
+			testwait.Receive(t, "the holder to decide the release of its next prompt", done)
+			holding.Wait()
+			if sent := holderConn.Prompts(); len(sent) != 1 || sent[0].DeliveryID != "outbox:2" {
+				t.Fatalf("the holder got prompts %+v after adoption, want its deferred prompt once", sent)
+			}
+		})
+	}
+}
+
+func TestAnAdoptionDoesNotOvertakeOneLongTurn(t *testing.T) {
+	t.Parallel()
+	rig := newIssueRig(t)
+	clock := &heldClock{at: fleetStart}
+	rig.sup.deps.Clock = clock
+	rig.sup.deps.AdoptionBackgroundLimit = adoptionBackgroundBound
+	holder, holding := rig.ready(claim.RoleImplementer, fake.NewConn())
+	conn := fake.NewConn()
+	waiter, waiting := rig.ready(claim.RoleTester, conn)
+	handle := func(m *supervise.Machine, ev supervise.Event) {
+		t.Helper()
+		if err := m.Handle(rig.ctx, ev); err != nil {
+			t.Fatalf("handle %T for %s: %v", ev, m.Claim().Token, err)
+		}
+		m.Wait()
+	}
+	clock.advance(time.Minute)
+	handle(holding, supervise.StreamTurnStart{Claim: holder})
+	handle(waiting, supervise.RequestDeliver{Claim: waiter, Task: "test the branch", ID: "outbox:1", Phase: phase.Testing, Generation: 1})
+	if rig.adoptions() != 0 || len(conn.Prompts()) != 0 {
+		t.Fatal("the tester took the working copy before the limit during an open turn")
+	}
+	clock.advance(adoptionBackgroundBound + time.Minute)
+	handle(waiting, supervise.IssueTurnEnded{Claim: waiter})
+	if rig.adoptions() != 0 || len(conn.Prompts()) != 0 {
+		t.Fatal("the tester took the working copy past the limit during the same open turn")
+	}
+	handle(holding, supervise.StreamTurnEnd{Claim: holder})
+	handle(waiting, supervise.IssueTurnEnded{Claim: waiter})
+	if rig.adoptions() != 1 || len(conn.Prompts()) != 1 {
+		t.Fatal("the tester did not take the working copy after the long turn ended")
+	}
+}
+
+func TestEnvoyPublicationsWaitForAnOverdueAdoption(t *testing.T) {
+	t.Parallel()
+	for _, finish := range []string{"after adoption", "after the waiting process ends", "after the issue leaves the waiting task's run"} {
+		t.Run(finish, func(t *testing.T) {
+			t.Parallel()
+			rig := newIssueRig(t)
+			clock := &heldClock{at: fleetStart}
+			rig.sup.deps.Clock = clock
+			rig.sup.deps.AdoptionBackgroundLimit = adoptionBackgroundBound
+			var taskStands atomic.Bool
+			taskStands.Store(true)
+			rig.sup.deps.StepStands = func(context.Context, supervise.Claim, supervise.Delivery) (bool, error) {
+				return taskStands.Load(), nil
+			}
+			holder, holding := rig.ready(claim.RoleTester, fake.NewConn())
+			waiter, waiting := rig.ready(claim.RoleImplementer, fake.NewConn())
+			architect, _ := rig.ready(claim.RoleArchitect, fake.NewConn())
+			handle := func(m *supervise.Machine, ev supervise.Event) {
+				t.Helper()
+				if err := m.Handle(rig.ctx, ev); err != nil {
+					t.Fatalf("handle %T for %s: %v", ev, m.Claim().Token, err)
+				}
+				m.Wait()
+			}
+			clock.advance(time.Minute)
+			handle(holding, supervise.StreamTurnStart{Claim: holder})
+			handle(waiting, supervise.RequestDeliver{Claim: waiter, Task: "implement", ID: "outbox:1", Phase: phase.Implementing, Generation: 1})
+			pub := &hookPublisher{}
+			box := &outbox{supervisor: rig.sup, notices: pub}
+			topic := notify.RoleTopicPrefix + string(holder)
+			if _, err := box.publishTo(rig.ctx, topic, "before", nil, "before"); err != nil {
+				t.Fatalf("publish before the limit: %v", err)
+			}
+			clock.advance(adoptionBackgroundBound + time.Minute)
+			handle(waiting, supervise.IssueTurnEnded{Claim: waiter})
+			if _, err := box.publishTo(rig.ctx, topic, "notice", nil, "notice"); err == nil {
+				t.Error("ordinary notice passed the gate")
+			}
+			if _, err := box.publishKept(rig.ctx, topic, "kept", nil, "kept"); err == nil {
+				t.Error("kept notice passed the gate")
+			}
+			if got := pub.published(); len(got) != 1 || got[0].key != "before" {
+				t.Fatalf("Envoy got %+v while an older adoption waited, want the pre-limit control only", got)
+			}
+			if _, err := box.publishTo(rig.ctx, notify.RoleTopicPrefix+string(architect), "stall notice", nil, "stall"); err != nil {
+				t.Fatalf("the architect must still be told about the turn hold: %v", err)
+			}
+			switch finish {
+			case "after the waiting process ends":
+				handle(waiting, supervise.RequestSuspend{Claim: waiter, By: supervise.SuspendedByOperator, Reason: "test ends the waiting process"})
+			case "after the issue leaves the waiting task's run":
+				taskStands.Store(false)
+				handle(waiting, supervise.IssueTurnEnded{Claim: waiter})
+				if waiting.Claim().Pending != nil || rig.adoptions() != 0 {
+					t.Fatal("the ended run's task was not withdrawn without adoption")
+				}
+			default:
+				handle(holding, supervise.StreamTurnEnd{Claim: holder})
+				handle(waiting, supervise.IssueTurnEnded{Claim: waiter})
+			}
+			if _, err := box.publishTo(rig.ctx, topic, "notice", nil, "notice"); err != nil {
+				t.Fatalf("publish the deferred notice: %v", err)
+			}
+			if _, err := box.publishKept(rig.ctx, topic, "kept", nil, "kept"); err != nil {
+				t.Fatalf("publish the deferred kept notice: %v", err)
+			}
+			if got := pub.published(); len(got) != 4 || got[2].key != "notice" || got[3].key != "kept" {
+				t.Fatalf("Envoy got %+v after the wait, want the same two deferred notices once", got)
+			}
+		})
+	}
+}
+
+// Refuse a replacement without replacing the store that records the process's end.
+type adoptionNoRelaunch struct{ *store.Store }
+
+func (s adoptionNoRelaunch) CheckLaunch(context.Context, supervise.Claim) error {
+	return errRelaunchRefused
+}
+
+func TestAnEndedLaunchsReportCannotHoldAdoptionAfterRestore(t *testing.T) {
+	t.Parallel()
+	r := newWiredFleetRig(t, func(s *supervisor) {
+		adoptingAsTheDaemonDoes(s)
+		s.deps.Store = adoptionNoRelaunch{s.store}
+	}, fleetIssue{key: fleetIssueA, phase: phase.Testing, pod: fleetPodA, roles: []claim.Role{claim.RoleImplementer, claim.RoleTester}})
+	writer := r.machineOf(fleetIssueA, claim.RoleImplementer)
+	c := writer.Claim()
+	activity := claim.SessionActivity{At: r.clock.Now(), BackgroundWork: claim.BackgroundWork{Running: true, Kinds: []string{"async-job"}}}
+	if known, err := r.sup.store.PutClaimActivity(r.ctx, c.Token, c.Generation, activity); err != nil || !known {
+		t.Fatalf("record running work from the live process: known=%v, %v", known, err)
+	}
+	waiter := r.token(fleetIssueA, claim.RoleTester)
+	if held, err := r.sup.claimBackgroundWork(r.ctx, supervise.AdoptionCopy{Issue: fleetIssueA, Branch: "legion/" + fleetIssueA, Claim: waiter}); err != nil || held.Holder != c.Token {
+		t.Fatalf("live launch did not hold adoption: %+v, %v", held, err)
+	}
+	if err := writer.Handle(r.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{
+		Locator: *c.Locator, Kind: runtime.Gone, At: r.clock.Now(), Displaced: true,
+	}}); err != nil && !errors.Is(err, errRelaunchRefused) {
+		t.Fatalf("report the displaced process: %v", err)
+	}
+	if got := writer.Claim(); got.Generation != c.Generation || got.ProcessEndedAt().IsZero() {
+		t.Fatalf("the observed end did not stand at the old generation: %+v", got)
+	}
+	r = r.restart()
+	r.handle(fleetIssueA, claim.RoleTester, supervise.RequestDeliver{Claim: waiter, Task: "test the branch", ID: "outbox:1", Phase: phase.Testing, Generation: 1})
+	r.sent(fleetIssueA, claim.RoleTester)
+	if got := r.prompts(fleetIssueA, claim.RoleTester); len(got) != 1 || len(adoptionsOf(r.rt, waiter)) != 1 {
+		t.Fatalf("after restoring the ended launch, the waiter got prompts %+v and %d adoptions; the dead process's report must not hold it", got, len(adoptionsOf(r.rt, waiter)))
+	}
+}

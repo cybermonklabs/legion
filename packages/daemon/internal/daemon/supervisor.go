@@ -103,6 +103,7 @@ type supervisor struct {
 	// Deps.TakeAdoption), with the claims whose sends it refused meanwhile, which its release
 	// wakes. Absent where none does.
 	adopting map[string]adoptionSlot
+	turns    turnAdmissions
 }
 
 // adoptionSlot is the claim holding a clone's one running adoption (takeAdoption) and the claims
@@ -260,8 +261,7 @@ func (s *supervisor) adoptionClone(adoption supervise.AdoptionCopy) string {
 // (Deps.ClaimActivity), where the activity route writes it. A report of running work holds from
 // when it was read until a later report of the same launch says nothing runs, whatever turns came
 // between: a pane sends nothing while its jobs are unchanged. A claim whose process cannot run
-// (RunsNothing, ProcessGone, or DeathCharged, which a restart keeps) is passed over, though the
-// store keeps its report until its relaunch is written.
+// (RunsNothing, ProcessGone, DeathCharged, or a recorded process end) is passed over.
 //
 // Another claim holds only where a job of its agent may run in the adopted working copy
 // (supervise.ClaimView.JobsMayRunIn): the copy of the last phase task it took, any other copy
@@ -293,7 +293,7 @@ func (s *supervisor) claimBackgroundWork(ctx context.Context, adoption supervise
 	now := s.deps.Clock.Now()
 	for _, machine := range s.supervised() {
 		c, relevant := machine.AdoptionClaim(adoption)
-		if !relevant || c.RunsNothing() || c.ProcessGone || c.DeathCharged {
+		if !relevant || c.RunsNothing() || c.ProcessGone || c.DeathCharged || !c.ProcessEndedAt().IsZero() {
 			continue
 		}
 		report, held, err := s.deps.ClaimActivity(ctx, c.Token, c.Generation)
@@ -361,11 +361,8 @@ func awaitsTurnReport(c *supervise.Claim, reportedAt, now time.Time) bool {
 // askTurnOver): the feed (add) posts this for every decision that recorded an end, which the
 // machine counts (supervise.Machine.TurnsEnded).
 func (s *supervisor) wakeIssue(token claim.Token) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if s.stopped {
-		return
-	}
+	// A publication can call this while holding its machine's lock. Membership is never
+	// removed, and stopped inboxes discard posts, so there is no need to take s.mu here.
 	ended, ok := s.supervisedMember(token)
 	if !ok || ended.issue == "" {
 		return
@@ -414,7 +411,7 @@ func (s *supervisor) Create(ctx context.Context, c supervise.Claim, rolePrompt s
 		return nil, false, err
 	}
 	c = bound
-	m, err := supervise.NewMachine(s.ctx, s.deps, c)
+	m, err := supervise.NewMachine(s.ctx, s.machineDeps(), c)
 	if err != nil {
 		return nil, false, err
 	}
@@ -521,7 +518,7 @@ func (s *supervisor) restore(ctx context.Context, claims []supervise.Claim) ([]c
 		if c.State == supervise.StateLaunchUncertain {
 			unfinished = append(unfinished, c.Token)
 		}
-		m, err := supervise.NewMachine(s.ctx, s.deps, c)
+		m, err := supervise.NewMachine(s.ctx, s.machineDeps(), c)
 		if err != nil {
 			return nil, err
 		}
@@ -530,6 +527,15 @@ func (s *supervisor) restore(ctx context.Context, claims []supervise.Claim) ([]c
 		s.mu.Unlock()
 	}
 	return unfinished, nil
+}
+
+func (s *supervisor) machineDeps() supervise.Deps {
+	deps := s.deps
+	if deps.AdoptionBackgroundLimit > 0 && deps.IssueInTurn != nil {
+		deps.AdmitTurn, deps.AdoptionWaitChanged = s.admitTurn, s.adoptionWaitChanged
+	}
+	deps.ProcessEnded = s.wakeIssue
+	return deps
 }
 
 // add supervises m, starting the goroutine that feeds it. The caller holds mu.
