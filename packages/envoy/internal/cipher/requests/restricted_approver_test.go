@@ -989,8 +989,12 @@ func TestAnApproversRevokeGoesAheadOnlyWhileDispatchDoesNotAnswer(t *testing.T) 
 		{"Dispatch's certificate does not verify, its handshake past the read's bound", reads(slowUntrustedCertificate), nil, cannotRead},
 		{"Dispatch's name does not resolve", readsThrough(resolvedAs(&net.DNSError{Err: "no such host", Name: "dispatch.example", IsNotFound: true})), nil, cannotRead},
 	} {
+		// Each fault ends the read on its own, so the read's bound (projectaccess.RelayedReadBound)
+		// runs on a clocktest.Fake that no row moves: the fault, not how long a loaded machine
+		// takes to reach it, decides the read.
 		t.Run("the named approver's revoke is refused: "+fault.name, func(t *testing.T) {
 			rows := ownerApproverRows(t, secondMember)
+			rows.m.Clock = clocktest.New(time.Now())
 			fault.set(t, rows)
 			refused(t, rows, secondMember, fault.is, fault.why)
 		})
