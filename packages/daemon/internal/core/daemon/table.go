@@ -202,7 +202,7 @@ const (
 	AtWorkPoint TableEffectKind = "work_point"
 	// OwnerNotice tells To, Ref's owner, that Ref is open after its work point.
 	OwnerNotice TableEffectKind = "owner_notice"
-	// IssueAlert writes Ref, open at its alert point, on its issue as a Dispatch message and gives the
+	// IssueAlert writes Ref, open at its alert point, on its issue and gives the
 	// deployment's alert route one alert of it. It names no recipient: no agent carries it, and the
 	// project's controller is not told.
 	IssueAlert TableEffectKind = "issue_alert"
