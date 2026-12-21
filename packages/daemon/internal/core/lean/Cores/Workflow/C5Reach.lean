@@ -133,6 +133,13 @@ theorem Pre.tellRequestOnMain {s : State} {t : Core.Time} {r : Report} {st : Ste
   · exact Pre.tellOnce _ _ _ _ _ _ _ _ h
   · exact h
 
+/-- The record of a report-decided review (`recordReport`, Go ab3771a5) writes the rows alone. -/
+theorem Pre.recordReport {s : State} {t : Core.Time} {r : Report} {st : Stepping}
+    (T : Task) (row : Row) (entry : Run) (report : Report) (h : Pre s t r st) :
+    Pre s t r (recordReport st T row entry report) := by
+  unfold Workflow.recordReport
+  exact Pre.rows _ h
+
 theorem Pre.mergedDefects {s : State} {t : Core.Time} {r : Report} {st : Stepping}
     (task : Task) (row : Row) (report : Report) (h : Pre s t r st) :
     Pre s t r (recordMergedDefects st task row report).2 := by
@@ -192,6 +199,7 @@ elab "reach_at_step" : tactic => do
     | some ``Workflow.tellLateReview, true => `(tactic| apply Pre.lateReview)
     | some ``Workflow.tellPullRequestAtAnotherHead, true => `(tactic| apply Pre.pullRequest)
     | some ``Workflow.tellRequestOnMain, true => `(tactic| apply Pre.tellRequestOnMain)
+    | some ``Workflow.recordReport, true => `(tactic| apply Pre.recordReport)
     | some ``Workflow.keepAttestations, true => `(tactic| apply Pre.keep)
     | some ``Workflow.mergerCompleted, true => `(tactic| apply Pre.merger)
     | some ``Workflow.Stepping.mk, true => `(tactic| apply Pre.rows)

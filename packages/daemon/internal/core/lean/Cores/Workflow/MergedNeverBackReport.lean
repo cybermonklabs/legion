@@ -233,6 +233,7 @@ elab "mreach_step" : tactic => do
     | some ``Workflow.tellLateReview, true => `(tactic| apply C5Reach.Pre.lateReview)
     | some ``Workflow.tellPullRequestAtAnotherHead, true => `(tactic| apply C5Reach.Pre.pullRequest)
     | some ``Workflow.tellRequestOnMain, true => `(tactic| apply C5Reach.Pre.tellRequestOnMain)
+    | some ``Workflow.recordReport, true => `(tactic| apply C5Reach.Pre.recordReport)
     | some ``Workflow.keepAttestations, true => `(tactic| apply C5Reach.Pre.keep)
     | some ``Workflow.mergerCompleted, true => `(tactic| apply C5Reach.Pre.merger)
     | some ``Workflow.Stepping.mk, true => `(tactic| apply C5Reach.Pre.rows)

@@ -921,6 +921,13 @@ theorem Reach.goesOnFailed {s : State} {t : Core.Time} {r : Report} {st : Steppi
     (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord) (h : Reach s t r st) :
     Reach s t r (goesOnFailed st ti c n w) := Reach.moveOn ti c n _ h
 
+/-- The record of a report-decided review (`recordReport`, Go ab3771a5) writes the rows alone. -/
+theorem Reach.recordReport {s : State} {t : Core.Time} {r : Report} {st : Stepping}
+    (T : Task) (row : Row) (entry : Run) (report : Report) (h : Reach s t r st) :
+    Reach s t r (recordReport st T row entry report) := by
+  unfold Workflow.recordReport
+  exact Reach.rows _ h
+
 theorem RefusedLater.left {s : State} {r : Report} (h : ¬ RefusedLater s r) (hc : ¬ Current s r) :
     leftItsPhase s (Case.task s r) (Case.row s r) (Case.entry s r) r = true := by
   simp only [RefusedLater, not_or] at h
@@ -942,6 +949,7 @@ elab "reach_step" : tactic => do
     | some ``Workflow.tellLateReview => `(tactic| apply Reach.lateReview)
     | some ``Workflow.tellPullRequestAtAnotherHead => `(tactic| apply Reach.pullRequest)
     | some ``Workflow.tellRequestOnMain => `(tactic| apply Reach.tellRequestOnMain)
+    | some ``Workflow.recordReport => `(tactic| apply Reach.recordReport)
     | some ``Workflow.keepAttestations => `(tactic| apply Reach.keep)
     | some ``Workflow.mergerCompleted => `(tactic| apply Reach.merger)
     | some ``ite => `(tactic| apply Reach.ite)
