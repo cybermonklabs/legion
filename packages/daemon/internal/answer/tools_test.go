@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -278,8 +279,13 @@ func TestAnswerSendsNoPromptWhileAnMCPServerConnects(t *testing.T) {
 				}
 				if raw, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(cmd.Process.Pid), "stat")); err == nil {
 					// The kernel's field 22 is the independent expectation for the waited child.
-					fields := strings.Fields(string(raw)[strings.LastIndexByte(string(raw), ')')+1:])
-					startTicks = fields[19]
+					if end := strings.LastIndexByte(string(raw), ')'); end >= 0 {
+						if fields := strings.Fields(string(raw)[end+1:]); len(fields) > 19 {
+							if ticks, err := strconv.ParseUint(fields[19], 10, 64); err == nil && ticks > 0 {
+								startTicks = fields[19]
+							}
+						}
+					}
 				}
 				return func() {
 					done()
@@ -318,6 +324,9 @@ func TestAnswerSendsNoPromptWhileAnMCPServerConnects(t *testing.T) {
 			case <-reaped:
 			default:
 				t.Error("the answer's Oh My Pi was not waited for and reaped once the answer ended")
+			}
+			if runtime.GOOS == "linux" && startTicks == "" {
+				t.Fatal("could not read the live Oh My Pi child's start ticks independently from procfs")
 			}
 			var exits int
 			for row := range strings.SplitSeq(strings.TrimSpace(answerLog.String()), "\n") {
