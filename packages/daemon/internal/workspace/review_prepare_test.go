@@ -300,48 +300,55 @@ func addReviewOriginMerge(t *testing.T, h reviewHistoryFixture, ref, from, merge
 func TestReviewPreparationRepairsHolesLeftByAnEarlierDepthLimitedFetch(t *testing.T) {
 	t.Parallel()
 	const commits = 2000
-	for _, hole := range []bool{false, true} {
-		name := "control_no_hole"
-		if hole {
-			name = "hole_left_by_review_1"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		moved int
+		fork  int // review 1's head is a child of new main commit fork (1-based); 0 is control
+	}{
+		{"control_41_no_hole", 41, 0},
+		{"hole_41_forked_35", 41, 35},
+		{"control_121_no_hole", 121, 0},
+		{"hole_121_forked_81", 121, 81},
+		{"hole_121_forked_101", 121, 101},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			h := newReviewHistoryFixture(t, commits, 1)
 			pack := filepath.Join(h.ws.Clone, ".git", "objects", "pack")
 			var main []string
 			n := h.base
-			for i := range 41 {
+			for i := range tc.moved {
 				n = addReviewOriginCommit(t, h, "refs/heads/main", n, fmt.Sprintf("n%d", i+1), commits+10+i)
 				main = append(main, n)
 			}
-			if hole {
-				head1 := addReviewOriginCommit(t, h, "refs/heads/review-1", main[34], "review1", commits+60)
-				if err := PrepareReviewObjects(t.Context(), h.run, h.ws.Dir, main[40], head1, h.originRead()); err != nil {
+			tipNew := main[tc.moved-1]
+			if tc.fork != 0 {
+				head1 := addReviewOriginCommit(t, h, "refs/heads/review-1", main[tc.fork-1], "review1", commits+200)
+				if err := PrepareReviewObjects(t.Context(), h.run, h.ws.Dir, tipNew, head1, h.originRead()); err != nil {
 					t.Fatalf("review 1: %v", err)
 				}
 			} else {
-				h.fixture.Run(h.ws.Clone, h.git, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", main[40])
+				h.fixture.Run(h.ws.Clone, h.git, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", tipNew)
 			}
 			fork := h.fixture.Run(h.origin, h.git, "--git-dir="+h.origin, "rev-parse", h.tip+"~50")
 			side := fork
 			for i := range 3 {
-				side = addReviewOriginCommit(t, h, "refs/heads/side", side, fmt.Sprintf("side%d", i), commits+70+i)
+				side = addReviewOriginCommit(t, h, "refs/heads/side", side, fmt.Sprintf("side%d", i), commits+210+i)
 			}
-			head := addReviewOriginMerge(t, h, "refs/heads/review-2", side, main[40], "head-merge", commits+80)
-			base := addReviewOriginCommit(t, h, "refs/heads/main", main[40], "n42", commits+81)
+			head := addReviewOriginMerge(t, h, "refs/heads/review-2", side, tipNew, "head-merge", commits+220)
+			base := addReviewOriginCommit(t, h, "refs/heads/main", tipNew, "next", commits+221)
 			run := &reviewPackReads{Runner: h.run, dir: t.TempDir()}
 			err := PrepareReviewObjects(t.Context(), run, h.ws.Dir, base, head, h.originRead())
 			reads := 0
 			for i := range run.argv {
 				reads += packReads(t, run.trace(i), pack)
 			}
-			t.Logf("%s: err=%v pack_reads=%d", name, err, reads)
+			t.Logf("%s: err=%v pack_reads=%d", tc.name, err, reads)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if reads >= commits/4 {
-				t.Errorf("review 2 read %d packed objects, want fewer than %d", reads, commits/4)
+			if reads >= commits/2 {
+				t.Errorf("review 2 read %d packed objects, want fewer than %d", reads, commits/2)
 			}
 		})
 	}

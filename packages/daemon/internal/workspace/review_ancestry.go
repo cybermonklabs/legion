@@ -167,7 +167,7 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 				}
 			}
 			prune()
-			live := slices.ContainsFunc(ids, undominated) || slices.ContainsFunc(pending, undominated)
+			live := slices.ContainsFunc(visit, undominated)
 			var incomplete *reviewIncompleteObjects
 			if !errors.As(err, &incomplete) {
 				var objErr *reviewObjectError
