@@ -438,6 +438,8 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		RefreshGate:        refreshGate,
 		PodStarts:          podStarts(cfg, p.clock, p.podLoadSettle),
 		PluginContract:     api.DaemonAPIVersion(),
+		EnvoyTaskContract:  api.DaemonAPIEnvoyTaskDelivery(),
+		Tasks:              taskPublisher(cfg.EnvoyURL, p.listener),
 		PluginRelaunchable: p.pluginRelaunchable,
 		NoPluginInstall: func(ctx context.Context, c supervise.Claim) (bool, error) {
 			return noPluginInstall(ctx, cfg, backends, c)
