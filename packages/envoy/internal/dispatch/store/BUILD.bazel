@@ -60,6 +60,7 @@ go_library(
         "session_titles_fill.go",
         "sqlstate.go",
         "statement_timeout.go",
+        "storage_identity.go",
         "store.go",
         "testhooks.go",
         "text_versions.go",
@@ -212,6 +213,7 @@ go_test(
         "meaning_vectors_test.go",
         "meaning_vectors_trigger_filter_test.go",
         "meaning_vectors_writer_deadlock_test.go",
+        "merge_bot_refusals_migration_test.go",
         "merge_window_passes_watched_at_migration_test.go",
         "migrate_approval_documents_test.go",
         "migrate_artifact_reviews_event_seq_test.go",
@@ -339,6 +341,7 @@ go_test(
     # the test server's major version.
     tools = ["postgresql"],  # keep
     deps = [
+        "//packages/envoy/commitid",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
