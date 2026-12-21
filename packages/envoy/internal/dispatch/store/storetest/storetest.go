@@ -953,8 +953,9 @@ func noSessionLeftOpen(key, template string, closed []int32, end time.Time, boun
 }
 
 // WaitForNoClientSessions checks a migrated database from the admin database without
-// ending any client sessions. It gives just-closed backends the same five-second grace
-// as a PostgreSQL clone, within the test's deadline.
+// ending any client sessions. It gives backends five seconds to exit. At expiry, a fresh
+// read with a separate one-second budget decides the result. An empty final read passes,
+// even if an earlier read found clients. Both bounds respect the test deadline.
 func WaitForNoClientSessions(t testing.TB, databaseURL string) error {
 	t.Helper()
 	config, err := store.ConnConfig(databaseURL)
@@ -968,36 +969,43 @@ func WaitForNoClientSessions(t testing.TB, databaseURL string) error {
 		return fmt.Errorf("acquire admin connection to check client sessions: %w", err)
 	}
 	defer admin.Release()
-	ctx, cancel := context.WithTimeout(testwait.Context(t), 5*time.Second)
+	testCtx := testwait.Context(t)
+	ctx, cancel := context.WithTimeout(testCtx, 5*time.Second)
 	defer cancel()
-	read := func() ([]templateSession, error) {
-		return templateSessions(ctx, admin, config.Database)
-	}
-	sessions, err := read()
-	if err != nil {
-		return fmt.Errorf("read client sessions on %q: %w", config.Database, err)
-	}
-	if len(sessions) == 0 {
-		return nil
-	}
 	ticker := time.NewTicker(testwait.Poll)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
+		sessions, err := templateSessions(ctx, admin, config.Database)
+		if err != nil {
+			if ctx.Err() == context.DeadlineExceeded && errors.Is(err, context.DeadlineExceeded) {
+				break
+			}
+			return fmt.Errorf("read client sessions on %q: %w", config.Database, err)
+		}
+		if len(sessions) == 0 {
+			return nil
+		}
 		select {
 		case <-ctx.Done():
 		case <-ticker.C:
-			if ctx.Err() != nil {
-				continue
-			}
-			remaining, err := read()
-			if err != nil {
-				return fmt.Errorf("read client sessions on %q: %w", config.Database, err)
-			}
-			sessions = remaining
-			if len(sessions) == 0 {
-				return nil
-			}
 		}
+	}
+
+	// An interrupted query may have closed its connection. Give it back before the final read.
+	admin.Release()
+	finalCtx, cancelFinal := context.WithTimeout(testCtx, time.Second)
+	defer cancelFinal()
+	finalAdmin, err := shared.admin.Acquire(finalCtx)
+	if err != nil {
+		return fmt.Errorf("acquire admin connection for final read of client sessions on %q: %w", config.Database, err)
+	}
+	defer finalAdmin.Release()
+	sessions, err := templateSessions(finalCtx, finalAdmin, config.Database)
+	if err != nil {
+		return fmt.Errorf("final read of client sessions on %q: %w", config.Database, err)
+	}
+	if len(sessions) == 0 {
+		return nil
 	}
 	found := make([]string, len(sessions))
 	for i, session := range sessions {
