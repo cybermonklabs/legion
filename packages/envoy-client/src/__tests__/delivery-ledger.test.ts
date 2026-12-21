@@ -293,6 +293,28 @@ describe("the person's unfollows the ledger persists", () => {
     expect(earlier.parse(state)).toEqual({ topics: [AGENT] });
     expect(LedgerStateSchema.parse({ topics: [AGENT] })).toEqual({ topics: [AGENT] });
   });
+
+  test("retains exact short-key releases separately from canonical follows and unfollows", async () => {
+    const short = "github.acme.widgets.pr.7";
+    const full = "notifications.github.acme.widgets.pr.7";
+    host.followed = [AGENT, full];
+    await ledger.followedChanged([ISSUE], [short]);
+    const state = LedgerStateSchema.parse(host.writes.at(-1)?.state);
+    expect(state).toEqual({
+      topics: [AGENT, full],
+      unfollowed: [ISSUE],
+      unreleasedShortKeys: [short],
+    });
+
+    ledger.restore({ state, ledger: [] });
+    expect(ledger.state()).toEqual(state);
+    await ledger.released([], [short]);
+    expect(ledger.state()).toEqual({ topics: [AGENT, full], unfollowed: [ISSUE] });
+
+    ledger.restore({ state, ledger: [] });
+    ledger.restore({ state: { topics: [AGENT] }, ledger: [] });
+    expect(ledger.state()).toEqual({ topics: [AGENT] });
+  });
 });
 
 describe("a resume", () => {
