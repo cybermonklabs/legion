@@ -11,6 +11,17 @@ go_library(
 go_binary(
     name = "nextrelease",
     embed = [":nextrelease_lib"],
+    # On arm64, ld.gold, which the cc toolchain names, stops with an internal error in
+    # try_fix_erratum_843419_optimized when it links this binary. ld.bfd links it and still applies
+    # the Cortex-A53 erratum 843419 fix that gcc asks the linker for. A later -fuse-ld wins, and
+    # rules_go puts these flags after the toolchain's.
+    gc_linkopts = select({
+        "@platforms//cpu:aarch64": [
+            "-extldflags",
+            "-fuse-ld=bfd",
+        ],
+        "//conditions:default": [],
+    }),  # keep
     visibility = [
         "//packages/envoy:__pkg__",  # //packages/envoy:go_tree_srcs lists it
         "//packages/envoy/cmd/dispatch:__pkg__",
