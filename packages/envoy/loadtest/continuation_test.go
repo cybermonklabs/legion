@@ -1647,10 +1647,12 @@ func TestTheContinuationRankAndDirtyGroupsRequireEachFirstPageToMakeAContinuatio
 // order of the whole cost run (continuationCost.run) over the fake database and the fake Dispatch
 // of the two lists: the preflight; the largest list's timed phases, its rank group and its dirty
 // group, then the largest continuation's size; the project's timed phases and its dirty group, the
-// last, and the wait for one autovacuum of issues; and only then each list's measurement windows,
+// last, and the wait for one autovacuum of issues; the filtered groups with their windows' reads
+// without continuation=true and their dirty groups; and only then each list's measurement windows,
 // so the first VACUUM the run sends (the first window's) comes after every timed phase and dirty
-// group. summary.json and report.md name the node the run's pod ran on, and the run's verdict
-// fails the rank group, three of whose first pages made no continuation.
+// group. summary.json and report.md name the node the run's pod ran on, summary.json holds a
+// reading of issue_list_times at the preflight and one after the measurements, and the run's
+// verdict fails the rank group, three of whose first pages made no continuation.
 //
 // Base verdict: fails at the base commit, which has no continuation cost run.
 func TestTheContinuationCostRunsEveryTimedPhaseAndDirtyGroupBeforeAnyMeasurementWindow(t *testing.T) {
@@ -1683,7 +1685,7 @@ func TestTheContinuationCostRunsEveryTimedPhaseAndDirtyGroupBeforeAnyMeasurement
 	for _, call := range calls {
 		step, request := strings.CutPrefix(call, "request:")
 		switch {
-		case request && strings.HasPrefix(step, continuationFilteredPrefix):
+		case request && (strings.HasPrefix(step, continuationFilteredPrefix) || strings.HasPrefix(step, continuationPlainTotalPrefix+continuationFilteredPrefix)):
 			step = "the filtered groups"
 		case request && strings.HasPrefix(step, "choose-"):
 			step = "the filters' values"
@@ -1724,6 +1726,9 @@ func TestTheContinuationCostRunsEveryTimedPhaseAndDirtyGroupBeforeAnyMeasurement
 	}
 	if dirty := continuationGroupOf(t, *summary.Judge, "first-issues-dirty10"); strings.Contains(strings.Join(dirty.Failures, "; "), "made a continuation") {
 		t.Errorf("the run's verdict fails the dirty group, whose 200 first pages each made a continuation, with %v", dirty.Failures)
+	}
+	if got := summary.IssueListTimes; len(got) != 2 || got[0].At != "at the preflight" || got[1].At != "after the measurements" || got[1].Rows != 600 {
+		t.Errorf("summary.json holds the readings of issue_list_times %+v, want one at the preflight and one after the measurements, each of the 600 issues", got)
 	}
 	if report, want := string(readCostOutput(t, cost, "report.md")), "The run's pod ran on the node `"+node+"`."; !strings.Contains(report, want) {
 		t.Errorf("report.md names no %q:\n%s", want, report)
