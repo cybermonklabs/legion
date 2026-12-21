@@ -32,6 +32,9 @@ UNDECLARED = {
     # tags (packages/envoy/cmd/cipher/BUILD.bazel).
     "cipher_test_backoff": ("packages/envoy/cmd/cipher",),
     "cipher_test_time_unit": ("packages/envoy/cmd",),
+    # The DPoP proof-store failover drill, which runs with go test -tags failover in a build Job
+    # outside Bazel (bazel/test-inventory.sh says why).
+    "failover": ("packages/envoy/cmd/dispatch",),
     # Files `go run` executes by their paths, which no package compiles.
     "ignore": ("scripts/e2e/lib", "tools/moves/gosplit"),
 }
