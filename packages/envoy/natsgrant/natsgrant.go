@@ -693,9 +693,8 @@ func DispatchDurables() []string {
 }
 
 // DispatchControlReads are Dispatch's two reads of the control store (topology.ControlStream), each
-// answered by the stream's leader: its info, the stream's identity, and its stored-message get, by
-// subject for the newest confirmation and by sequence for the pass record a confirmation names. The
-// control store sets no allow_direct, and a direct get there is no read of Dispatch's.
+// answered by the stream's leader: its info and its stored-message get, by subject or by sequence.
+// The control store sets no allow_direct, and a direct get there is no read of Dispatch's.
 func DispatchControlReads() []string {
 	return []string{jsAPI + "STREAM.INFO." + topology.ControlStream, jsAPI + "STREAM.MSG.GET." + topology.ControlStream}
 }
@@ -715,7 +714,8 @@ func DispatchControlReads() []string {
 // acknowledgements of each durable Dispatch binds, the KV calls for its webhook-redelivery bucket,
 // every session's agent stream control subject, the document-room subjects, and the control
 // store's two leader reads (DispatchControlReads), allows with no deny beside them, so a hub takes
-// them by a reload and no deny digest changes. Subscribe: every session's agent stream frames.
+// them by a reload and no deny digest changes. Subscribe: every session's agent stream frames and
+// the document-room subjects.
 //
 // Its publish deny is the listener grant's with Dispatch's lane (dispatchLane) and the CI lane
 // (ciLane) taken off. It allows Dispatch's lane, since envoy-dispatch's outbox publishes every

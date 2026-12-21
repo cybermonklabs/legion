@@ -267,7 +267,7 @@ func TestTheStepReadCommandRunsTheRead(t *testing.T) {
 
 	behind := passingReleases()
 	behind.compares[readFloor+"..."+readCommit] = barrierread.Behind
-	commandRefusal(t, args, stack, behind, "envoy-infra-v9.9.9", readCommit, readFloor)
+	commandRefusal(t, args, stack, behind, "envoy-infra-v9.9.9", readCommit, readFloor, "behind")
 
 	for _, flag := range []string{"--expected-render", "--render-release", "--auth-floor", "--auth-deployment"} {
 		var stdout, stderr bytes.Buffer

@@ -5449,7 +5449,7 @@ envoy-infra step-read --namespace <ns> --statefulset <name> --configmap <name> -
 `step-read` passes only on a stack with a callout, since a layout step places every client the callout admits, when the auth service passes the same floor rule, the release tag of `--render-release` names `--auth-floor` or a commit GitHub compares as ahead of it, and `--expected-render` holds an authorization block with an `auth_callout` and at least one user, each of which refuses the same four subjects.
 An earlier auth service reads no step tag and would place every client in one account, and the step's render, with its static users' denies, comes from that plugin release.
 The read takes the release's commit from its tag, as GitHub resolves `envoy-infra-v<version>` when the read runs, so a moved tag could misname the release that the step's apply runs.
-That residual is accepted: the writer hold's post-apply read-back, which proves what the servers enforce, bounds it.
+That residual is accepted: the held command's post-apply proof (below), which shows what the servers enforce, bounds it.
 
 A pass prints one line on standard output and exits 0:
 

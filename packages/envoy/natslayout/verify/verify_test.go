@@ -924,10 +924,11 @@ func TestTheVerifierRefuses(t *testing.T) {
 }
 
 // On each step's declaration with a fixture catch-up input, whose rows are catch-up's storage
-// identity's stored publishes of the old pair into the notification stream with the pair as the
-// captures the input adds there, and its input with the pair added to that stream's captures as the
-// input adds them, the verifier refuses no family-coverage or classification: catch-up's crossing
-// of the witness from CATCHUP_STORE passes the family table as the visibility record's does.
+// identity's stored publishes of catch-up's two records into the notification stream with the
+// pair as the captures the input adds there, and its input with the pair added to that stream's
+// captures as the input adds them, the verifier refuses no family-coverage or classification:
+// catch-up's crossing of the witness from CATCHUP_STORE passes the family table as the visibility
+// record's does.
 func TestCatchupsRecordCapturesPassTheFamilyTable(t *testing.T) {
 	pair := []string{"notifications.envoy.catchup.visibility", "notifications.envoy.catchup.witness"}
 	catchup := natslayout.Inputs{CatchupStreamSubjects: map[string][]string{bus.Stream: pair}}

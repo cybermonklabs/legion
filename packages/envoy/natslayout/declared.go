@@ -56,8 +56,8 @@ type store struct {
 // them. The intake receiver's two stores are no ordinary principal's: only INTAKE's crossings reach
 // them; nor are catch-up's three, which only CATCHUP_STORE's reach; nor is the control store, which
 // today's clients do not reach and from which CLIENTS takes Dispatch's two reads alone. The control
-// store's row comes before topology's table, so that the table, once it declares the store, adds
-// no row of it that today's clients reach.
+// store's row comes before topology's table, so that a table row of the same stream adds no row
+// that today's clients reach.
 func stores() []store {
 	rows := []store{
 		{bus.Stream, JetStreamAccount, true},

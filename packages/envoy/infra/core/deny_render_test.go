@@ -310,7 +310,6 @@ func TestEachRenderStateRollsThroughItsOwnAnnotation(t *testing.T) {
 // differs from the one of default-render-main.golden, a render without the barrier deny.
 func TestTheReleaseRenderRollsTheHubOnce(t *testing.T) {
 	t.Parallel()
-	require.Equal(t, "envoy-infra.sjawhar.dev/deny-render", core.DenyRenderAnnotation)
 	a := defaultRenderInput(t)
 	text, err := a.Render(nil)
 	require.NoError(t, err)

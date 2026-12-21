@@ -1,8 +1,6 @@
 package topology
 
-// The control store, which no row of Declared makes yet: its stream, and the subjects it captures,
-// spelled as a prefix and the filter under it so that a reader of the prefix and the capture share
-// one spelling.
+// The control store: its stream, and the subjects it captures under one prefix.
 const (
 	ControlStream = "ENVOY_CONTROL"
 	ControlPrefix = "notifications.envoy.control."

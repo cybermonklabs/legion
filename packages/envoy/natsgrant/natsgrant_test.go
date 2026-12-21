@@ -170,7 +170,7 @@ func allowsSomeOf(grant natsgrant.Permissions, pattern string) bool {
 // Dispatch reads the control store at its leader alone: its grant publishes the stream's info and
 // its stored-message get, which no deny of it refuses; no entry of its publish, less its denies,
 // reaches the stream's direct get, $JS.API.DIRECT.GET.ENVOY_CONTROL or a subject under it; and no
-// other entry names the stream. Its deny list is the listener grant's, which lanes_test.go reads.
+// other entry names the stream.
 func TestDispatchReadsTheControlStoreAtItsLeaderAlone(t *testing.T) {
 	for _, id := range []string{"example-dispatch", "example-hub"} {
 		grant := natsgrant.Dispatch(id)

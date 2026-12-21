@@ -143,8 +143,8 @@ var controlReads = []string{"$JS.API.STREAM.INFO.ENVOY_CONTROL", "$JS.API.STREAM
 // only by the two barrier entries each deny list built on the listener grant holds and by the two
 // reads, which end the publish allow list of the user built on natsgrant.Dispatch and no other
 // user's. It declares no account and carries no step tag, and no rendered grant takes a
-// flow-control entry. no-roll: the render with the two reads and without them carries one
-// deny-render annotation, so the reads roll no pod.
+// flow-control entry. no-roll: the render with the two reads and without them carries the same
+// pod-template annotations, so the reads roll no pod.
 func TestTheDefaultRenderIsMainsButTheBarrierDenyAndDispatchsControlReads(t *testing.T) {
 	t.Parallel()
 	a := defaultRenderInput(t)
@@ -192,7 +192,7 @@ func TestTheDefaultRenderIsMainsButTheBarrierDenyAndDispatchsControlReads(t *tes
 		require.NoError(t, err)
 		bare, err := core.PodTemplateAnnotations(without)
 		require.NoError(t, err)
-		require.Equal(t, bare[core.DenyRenderAnnotation], with[core.DenyRenderAnnotation], "the deny-render annotation with the reads and without them")
+		require.Equal(t, bare, with, "the pod-template annotations with the reads and without them")
 	})
 }
 

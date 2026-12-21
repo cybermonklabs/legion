@@ -43,8 +43,7 @@ func catchupStores() []string {
 // declaredCaptures are the subjects each stream of the table captures as this module declares it,
 // with what in adds to catch-up's target streams: the notification stream's carried subjects, a
 // bucket's keys, an object store's subjects, the subjects topology's table and the intake stores
-// give their streams, and the control store's, unless topology's table declares it; none for a
-// stream whose subjects none of them names.
+// give their streams, and the control store's; none for a stream whose subjects none of them names.
 func declaredCaptures(in Inputs) map[string][]string {
 	captures := map[string][]string{bus.Stream: bus.StreamCarriedSubjects()}
 	for _, st := range stores() {
@@ -52,13 +51,11 @@ func declaredCaptures(in Inputs) map[string][]string {
 			captures[st.stream] = []string{kvKeys + bucket + ".>"}
 		}
 	}
+	captures[topology.ControlStream] = slices.Clone(topology.ControlSubjects)
 	for _, s := range topology.Declared() {
 		if s.Stream != nil {
 			captures[s.Name()] = slices.Clone(s.Config().Subjects)
 		}
-	}
-	if _, ok := captures[topology.ControlStream]; !ok {
-		captures[topology.ControlStream] = slices.Clone(topology.ControlSubjects)
 	}
 	for _, s := range intakestores.Declared(intakestores.Copies) {
 		switch {

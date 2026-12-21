@@ -4,7 +4,7 @@
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
 @@ -60,7 +60,7 @@
- // no row of it that today's clients reach.
+ // that today's clients reach.
  func stores() []store {
  	rows := []store{
 -		{bus.Stream, JetStreamAccount, true},

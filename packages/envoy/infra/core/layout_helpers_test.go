@@ -223,9 +223,9 @@ func contextInputs() natslayout.Inputs {
 }
 
 // The fixture of catch-up's storage: a fixture subject of the catch-up requests stream; the filter
-// of catch-up's retirement durable; the notification stream's catch-up families, the old pair of
-// catch-up's records and its dead letters, which no stream of this module captures; catch-up's
-// buckets, each by its stream; and its two durables, each with the stream it reads.
+// of catch-up's retirement durable; the notification stream's catch-up families, the pair of
+// catch-up's records it carries and its dead letters, which no stream of this module captures;
+// catch-up's buckets, each by its stream; and its two durables, each with the stream it reads.
 const (
 	catchupRequestsFixture = "layout.catchup.requests.>"
 	catchupRetirements     = "notifications.envoy.retire.*"

@@ -198,14 +198,8 @@ func InputFor(l natslayout.Layout, grants Grants) Input {
 	return in
 }
 
-// controlCaptures are the subjects the control store captures: those topology's table gives it
-// where the table declares it, else topology.ControlSubjects.
+// controlCaptures are the subjects the control store captures (topology.ControlSubjects).
 func controlCaptures() []string {
-	for _, s := range topology.Declared() {
-		if s.Name() == topology.ControlStream && s.Stream != nil {
-			return slices.Clone(s.Config().Subjects)
-		}
-	}
 	return slices.Clone(topology.ControlSubjects)
 }
 

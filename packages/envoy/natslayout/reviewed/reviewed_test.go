@@ -285,7 +285,7 @@ func mailboxRowExcludesBarrier(families []Family) error {
 	return nil
 }
 
-// Catch-up's records have their rows, written here as literals: the old pair in the notification
+// Catch-up's records have their rows, written here as literals: the pair in the notification
 // stream, and the control pair with their lane in the control store, each a never-joining family
 // whose one writer is catch-up's storage identity, writing from CATCHUP_STORE at each step, and
 // captured in the account that holds its stream; and the route-exclusion rows cover each of the four

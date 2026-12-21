@@ -217,11 +217,11 @@ func plain(value any) any {
 // DenyRenderDigestOf is the hex SHA-256 the deny-render annotation holds for authConf: of each
 // user, in ConfUsers' order, whose publish or subscribe deny is not empty, with its name and those
 // entries. So it changes exactly when a render adds or drops a deny of a user, also one whose
-// entry another user holds, or renames a user with a deny, a held grant that adds a deny among
-// them; a step's render, which moves the users into accounts, the held render's marker alone, a
-// user added with no deny, and any change of an allow alone leave it as it was, and the step and
-// the held render roll the pods through annotations of their own. The renderer calls it on its own
-// text and the reads on the text a hub's ConfigMap holds.
+// entry another user holds, renames a user with a deny, or reorders the users with a deny, a held
+// grant that adds a deny among them; a step's render, which moves the users into accounts, the
+// held render's marker alone, a user added with no deny, and any change of an allow alone leave it
+// as it was, and the step and the held render roll the pods through annotations of their own. The
+// renderer calls it on its own text and the reads on the text a hub's ConfigMap holds.
 func DenyRenderDigestOf(authConf []byte) (string, error) {
 	users, err := ConfUsers(authConf)
 	if err != nil {
