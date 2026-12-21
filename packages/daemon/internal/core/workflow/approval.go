@@ -402,9 +402,12 @@ func takenBack(d ReviewDecision) ReviewDecision {
 	return ReviewDecision{ToldHead: d.ToldHead, ToldState: d.ToldState, Told: d.Told, Stuck: d.Stuck}
 }
 
-// withToldOf is d carrying the told marks of kept: the marks stay with the run.
+// A dismissal clears the decision's head, so use the head the notice was told for.
 func withToldOf(d, kept ReviewDecision) ReviewDecision {
-	d.ToldHead, d.ToldState, d.Told, d.Stuck = kept.ToldHead, kept.ToldState, kept.Told, kept.Stuck
+	d.Stuck = kept.Stuck
+	if d.Head == kept.ToldHead {
+		d.ToldHead, d.ToldState, d.Told = kept.ToldHead, kept.ToldState, kept.Told
+	}
 	return d
 }
 
@@ -455,7 +458,7 @@ func (st *stepping) startApproval(d ReviewDecision, rv Review) {
 // at the head it was given at (rule sheet W2: "it also decides each other member of the round at the
 // same head"; a draft link is no member, mergesInRound). The task's own is the review step's row's,
 // where Legion's own review of the entry that stands, its task given, also moves the commit the step
-// read (R11; R27, "The commit that a review read"). Told marks stay with the run.
+// read (R11; R27, "The commit that a review read").
 func (st *stepping) decideEach(t Task, rv Review, d ReviewDecision, own bool, li int, linked bool, entry Run) {
 	inRound := own || linked && mergesInRound(st.s.Linked[li], false)
 	shares := func(other PullRequest, member bool) bool {

@@ -95,6 +95,58 @@ func TestStepApprovalBool(t *testing.T) {
 	}
 }
 
+func TestApprovalKeepsOnlyItsHeadsMergeWaitMarks(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, head, mergeState, wantToldHead string
+		dismiss                              bool
+	}{
+		{name: "newer_head_without_a_read", head: "h3"},
+		{name: "same_head", head: "h2", mergeState: "behind", wantToldHead: "h2"},
+		{name: "same_head_after_dismissal", head: "h2", mergeState: "behind", wantToldHead: "h2", dismiss: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			findings := []StuckTold{{State: "draft"}, {State: "behind"}}
+			history := []string{"undecided@h2"}
+			s := reviewing(ReviewDecision{
+				State: DecisionApproved, Head: "h2", Review: 21, Entry: 1,
+				ToldHead: "h2", ToldState: "behind", Told: findings, Stuck: history,
+			}, pull(func(pr *PullRequest) {
+				pr.Head, pr.MergeState, pr.Checks = tc.head, tc.mergeState, "unit success"
+				pr.Approval = Approval{Yes: tc.head == "h2"}
+			}))
+			if tc.dismiss {
+				s, _ = Step(s, abReview(s, Review{Repo: "o/r", Number: 7, ID: 21, State: ReviewDismissed}))
+				if d := s.Rows[3].Decision; d.Head != "" || d.ToldHead != "h2" {
+					t.Fatalf("dismissal left decision %+v, want no approval and the h2 told mark", d)
+				}
+			}
+			got, effects := Step(s, abReview(s, abAppApproves(22, tc.head, 1)))
+			d := got.Rows[3].Decision
+			if d.Review != 22 || d.Head != tc.head || !roundWaitsOnMergeState(d, got.PullRequest, true) {
+				t.Fatalf("review 22 must leave the round waiting at %s; got %+v", tc.head, d)
+			}
+			wantState, wantFindings := "", []StuckTold(nil)
+			if tc.wantToldHead != "" {
+				wantState, wantFindings = "behind", findings
+			}
+			if d.ToldHead != tc.wantToldHead || d.ToldState != wantState || !reflect.DeepEqual(d.Told, wantFindings) {
+				t.Errorf("approval of %s kept merge-state marks %q/%q %v; want %q/%q %v",
+					tc.head, d.ToldHead, d.ToldState, d.Told, tc.wantToldHead, wantState, wantFindings)
+			}
+			if !reflect.DeepEqual(d.Stuck, history) {
+				t.Errorf("approval of %s left round notice history %v; want %v", tc.head, d.Stuck, history)
+			}
+			for _, e := range effects {
+				if e.Kind == EffectNotice && e.Notice.Kind == NoticeReviewStuck {
+					t.Errorf("approval of %s repeated or invented a stuck notice: %+v", tc.head, e.Notice)
+				}
+			}
+		})
+	}
+}
+
 // abCheck compares the view of got and effects with c's, and holds every case to the merge rule: a
 // merger newly told to merge, by a message or by a new mark, only where the approval reads yes and no
 // stale step runs again, at the head it is told (A8; the design's theorem 1). A mark the step left as

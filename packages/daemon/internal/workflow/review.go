@@ -595,12 +595,10 @@ func (v settledView) changesOnlySkippedRuns(told settledView) bool {
 }
 
 // headChecks is every check run GitHub reported on the pull request's current head with what that
-// run concluded, in name order; "" when the record holds none. It is the line the notice of a head
-// GitHub will not merge from names (stuckMergeStateReason), where the settlement's own line would
-// not be true: a settlement standing for the head can be of the code head below it, and a name
-// whose newest run is there ran on other heads of the tree and not on this one. What GitHub
-// weighs for the merge is the current head, so that is the head whose checks the notice names,
-// and a required check whose run is missing here is the thing its reader looks for.
+// run concluded, in name order; "" when the record holds none. The core's stuck-review notice
+// names these checks. A settlement can stand for the current head while reporting runs on an
+// older head. GitHub weighs only checks on the current head, so a required check that did not
+// run there is absent.
 //
 // Each run is named by the word GitHub gave it where the settlement carried one, and by its
 // conclusion where it did not (shownAs), and where any run is named skipped the line says once,

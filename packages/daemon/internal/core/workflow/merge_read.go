@@ -109,7 +109,8 @@ func settlementRefreshesConflict(s State, t Task, row Row, pr PullRequest) bool 
 	if !conflictRound(pr) && !(pr.ConflictRead != "" && pr.ConflictRead == pr.Head) {
 		return false
 	}
-	at := standing(t)
+	current := standing(t)
+	at := current
 	if t.State == TaskHeldForChildren {
 		at = Retro
 	} else if at == Held {
@@ -120,30 +121,37 @@ func settlementRefreshesConflict(s State, t Task, row Row, pr PullRequest) bool 
 	if owedMergeForward(s, pr, at) {
 		return false
 	}
-	return conflictReadsHeadChecks(t, at, row, pr)
-}
-
-func conflictReadsHeadChecks(t Task, at Phase, row Row, pr PullRequest) bool {
-	if at != Testing && at != Reviewing && !mergeComesNext(t, at) {
-		return true
-	}
-	pr.ConflictingHead = pr.Head
-	return standing(t) == Reviewing && reviewedConflictingHead(row, pr)
-}
-
-func mergeComesNext(t Task, at Phase) bool {
-	switch at {
-	case Retro, Merging:
-		return true
-	case Accepting:
+	var lastStep Phase
+	if at == Accepting {
 		for i := len(t.Line) - 1; i >= 0; i-- {
-			p := t.Line[i].Phase
-			if p != Retro && p != Merging {
-				return p == Accepting
+			if p := t.Line[i].Phase; p != Retro && p != Merging {
+				lastStep = p
+				break
 			}
 		}
 	}
-	return false
+	if ConflictDecidedByBaseRules(at, lastStep) {
+		return true
+	}
+	pr.ConflictingHead = pr.Head
+	return current == Reviewing && reviewedConflictingHead(row, pr)
+}
+
+// ConflictDecidedByBaseRules keeps the settlement refresh and the rollup read in agreement.
+// at is the effective phase, including where a held task stands. lastStep excludes retro and
+// merging and is needed only in accepting. Each caller handles technical reviews separately.
+func ConflictDecidedByBaseRules(at, lastStep Phase) bool {
+	return !ConflictDefersForRound(at) && !MergeComesNext(at, lastStep)
+}
+
+// ConflictDefersForRound reports whether a conflict leaves the round to continue at its head.
+func ConflictDefersForRound(at Phase) bool {
+	return at == Testing || at == Reviewing
+}
+
+// MergeComesNext reports whether the conflict can wait for the merger.
+func MergeComesNext(at, lastStep Phase) bool {
+	return at == Retro || at == Merging || at == Accepting && lastStep == Accepting
 }
 
 func (st *stepping) readAfterReviewReport(task string) {

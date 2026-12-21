@@ -981,8 +981,8 @@ func supersedingEntry(owed []Owed, task string, place int64, role string, entry 
 	return high
 }
 
-// scopeTask is the task r is read on (the engine's completionScope): an issue with no plan rows is
-// its one task; else the task r names; for one that names none, the task of its claim's run of the
+// scopeTask selects the task for r: the issue's only task if it has no plan rows, else the task r
+// names. For a report that names no task, use the task of its claim's run of the
 // highest entry; with no claim, the first running task whose step is its role's; with a claim, the
 // first held task (held for its children too) whose step is its role's, else, for the role's own
 // claim, the task that merges.

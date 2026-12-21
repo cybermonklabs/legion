@@ -157,9 +157,11 @@ func TestLinkedDraftDoesNotReadMergeStateForATechnicalReview(t *testing.T) {
 func TestSettlementRefreshesAFirstConflictOnlyWhereHeadChecksDecide(t *testing.T) {
 	t.Parallel()
 	pr := pull(func(pr *PullRequest) { pr.ConflictRead = pr.Head })
+	acceptance := LineStep{Phase: Accepting, Role: Architect, Claim: owner, Owner: true}
 	for _, tc := range []struct {
 		name      string
 		at        int64
+		line      []LineStep
 		want      bool
 		mergeOwed bool
 	}{
@@ -167,6 +169,8 @@ func TestSettlementRefreshesAFirstConflictOnlyWhereHeadChecksDecide(t *testing.T
 		{name: "testing without a technical review", at: 3},
 		{name: "reviewing without a technical review", at: 4},
 		{name: "before the merge", at: 5},
+		{name: "accepting with a review still to run", at: 4, line: slices.Insert(line(), 3, acceptance), want: true},
+		{name: "accepting as the final step", at: 5, line: slices.Insert(line(), 4, acceptance)},
 		{name: "an outstanding forward merge already answers it", at: 2, mergeOwed: true},
 	} {
 		pull := pr
@@ -175,6 +179,9 @@ func TestSettlementRefreshesAFirstConflictOnlyWhereHeadChecksDecide(t *testing.T
 		}
 		s := reviewing(ReviewDecision{}, pull)
 		s.Tasks[0].At = tc.at
+		if tc.line != nil {
+			s.Tasks[0].Line = tc.line
+		}
 		s.PullRequestBefore = PullRequestSnapshot{Head: pull.Head, State: pull.State}
 		_, effects := Step(s, NewPullRequest(200, PullRequestEvent{Task: "a", PullRequest: pull, Cause: CauseChecks}))
 		var want []PullRequestKey

@@ -321,9 +321,9 @@ func occupantPlace(lines []line, step record.RunningStep) int64 {
 	return l.place(place)
 }
 
-// reportTask is the task r is of, as the core scopes a report: the task it names; else the task of
-// its claim's run of the highest entry (the engine's completionScope reads the claim's run); else,
-// for the role's own claim, the first task whose line holds the merge; else the plan's one task.
+// reportTask selects the task whose pull request the loader supplies for a report: the named task,
+// the task of the claim's highest-entry run, the merging task for the role's own claim, or the
+// plan's only task, in that order.
 func reportTask(s workflow.State, r workflow.Report) string {
 	if r.Task != "" {
 		return r.Task

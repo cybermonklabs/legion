@@ -4,6 +4,7 @@ import (
 	"sort"
 	"time"
 
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -125,11 +126,10 @@ func inWindow(named record.Named, start string, since time.Time) bool {
 // of another head as unread; this is the same rule with no second field to keep true, and a kept
 // verdict of another head is exactly what moved an approval of a new head on the old head's
 // `clean` (dispatch://INFRA-714 R2). It costs at most one read: the arrival opens a head run
-// whose anchor keeps the verdict (record.Judgement), and the arrival is itself a fact that asks
-// GitHub for the new head's state (workflow's askMergeState). The move and the chain's pushes
-// join the moves made (madeMoves), and the pushes they spend go (unspentPushes). Nothing here
-// judges the settlement: a CI result moves no issue (dispatch://INFRA-714/spec R1), so a head
-// arrives counting nothing.
+// whose anchor keeps the verdict (record.Judgement), and the workflow core asks GitHub for the new
+// head's state (ReadPullRequestMergeState). The move and the chain's pushes join the moves made
+// (madeMoves), and the pushes they spend go (unspentPushes). A CI result moves no issue
+// (dispatch://INFRA-714/spec R1), so a head arrives counting nothing.
 func advance(pr record.PullRequest, arrival Arrival, headSHA string, names []record.Named) (record.PullRequest, bool, []record.Named) {
 	read := arrivalPushes(pr, arrival, headSHA, names)
 	var chain []record.ClassifiedPush
@@ -1192,16 +1192,6 @@ func ApprovalStands(pr record.PullRequest, reviewed string) bool {
 	return reviewed != "" && reviewed == pr.HeadSHA && !CodeOnItsWay(pr)
 }
 
-// ApprovalSetAside is the one spelling of the state an approval of reviewed is in when it neither
-// stands at the pull request's head nor waits on anything the record already holds: it is no
-// approval of the head itself (ApprovalStands), and no push is on its way to replace that head
-// (CodeOnItsWay), whose arrival would decide it. The branch has moved past the code the reviewer
-// read and nothing more is coming, so only a review of the head itself ends the round (workflow's
-// stuckApprovedOtherCode).
-func ApprovalSetAside(pr record.PullRequest, reviewed string) bool {
-	return reviewed != "" && !ApprovalStands(pr, reviewed) && !CodeOnItsWay(pr)
-}
-
 // CodeOnItsWay says whether a push lies on the path forward from the pull request's current head,
 // its new head not arrived yet: any push may change code. It is the one rule of what a recorded
 // push does to an approval. A recorded push from the head is code on its way, and it takes back an
@@ -1250,36 +1240,27 @@ func withoutDeletions(pushes []record.ClassifiedPush) []record.ClassifiedPush {
 // (MergeOutcomeOf), the unread state among them, and the record does not hold that head in a
 // confirmed conflict with its base (ConflictRound).
 //
-// Two readers ask it, and they must answer alike, which is the whole reason the rule is here
-// rather than in either of them: the engine asks it to decide whether this round is one the
-// daemon reads GitHub's merge state for (workflow's reviewRound, round.waitsOnMergeState, which
-// the read behind daemon's readMergeState follows), and the state build asks it to decide whether
-// the issue's view carries a mergeWait object (projection's mergeWaitView). Restated in either,
-// the two would drift, and the state would then say the daemon waits on an answer it never asks
-// for, or stay silent about a round it does read for.
+// The state build uses this to decide whether the issue's view carries a mergeWait object
+// (projection's mergeWaitView). The workflow core decides whether to read GitHub's merge state
+// for the round (reviewedPullOwesRead).
 //
 // It holds for the round that waits quietly and for the stuck round alike (MergeOutcomeOf's two
 // outcomes other than MergeEndsRound), because each of them is waiting on GitHub's next answer
 // about the same head: the state a head is in changes under it, a base push clearing `behind` and
 // the last check of the head concluding making `blocked` a state the round ends on, and a read is
-// the only thing that would ever say so. What tells the waiting round from the stuck one is
-// MergeOutcomeOf too, which workflow's reviewRound reads.
+// the only thing that would ever say so. MergeOutcomeOf also distinguishes the waiting round from
+// the stuck one.
 //
 // It does not hold for a head the record holds in a confirmed conflict: that approval ends the
-// round whatever the merge state (workflow's reviewRound), since nothing GitHub answers about the
-// head will change until the base is merged forward. Where no ask of that merge was made before,
-// the issue's move into merging is what asks the merger for it (cybermonklabs/legion#4979,
+// round whatever the merge state (the workflow core's pullRound), since nothing GitHub answers
+// about the head will change until the base is merged forward. If no ask was made before, the
+// move into merging asks the merger (cybermonklabs/legion#4979,
 // record.ConflictMergeNext). Nor for a head whose state ends the round (MergeOutcomeOf). Read
 // here, the state build shows no mergeWait for the round the engine has just ended.
 //
-// It holds only for an open pull request. A merged one has nothing left to merge. GitHub answers
-// `unknown` for it for good, and the daemon never reads its state after the merge: workflow's
-// mergeStateOwed refuses a pull request that is not open, so the state the record holds is the
-// one it held before the merge. A closed one merges nothing until a reopen, and a reopen asks for
-// a read of the head again (the opened handler, then Apply's askMergeState). Projection's
-// mergeWaitView makes no state test of its own and relies on this one. at is the phase the step of
-// the round stands at: the engine's the task's (workflow's TaskScope.at), the state build's the
-// phase of the task where the issue has plan rows, else the issue's copy.
+// It holds only for an open pull request. The workflow core asks no state read of a closed or
+// merged pull request, but a reopen asks for a read of the head again (ReadPullRequestMergeState).
+// The view uses the task's phase when the issue has plan rows, and the issue's phase otherwise.
 //
 // It holds only where the round is open (record.Issue.ReviewRoundOpen, read for the task): in
 // reviewing, and, where joinedReview, at a join of the task's steps that holds the reviewer's step,
@@ -1542,8 +1523,7 @@ func MergeForwardStands(implementation, place record.TaskPlace) bool {
 // ConflictNeedsMerge reads that case before this one and decides it
 // with technicalReviewNeedsMerge.
 func ConflictDefersForRound(current phase.Phase, hold *record.Hold) bool {
-	at := record.StandsAtOf(current, hold)
-	return at == phase.Testing || at == phase.Reviewing
+	return coreworkflow.ConflictDefersForRound(coreworkflow.Phase(record.StandsAtOf(current, hold)))
 }
 
 // MergeStateReadOnce reports whether an issue's pull request needs one read rather than a ladder
@@ -1630,7 +1610,7 @@ func reviewOpen(current phase.Phase, hold *record.Hold, reviewerRuns bool) bool 
 // follows are others. ConflictReadsHeadChecks answers true wherever it holds, so the read that
 // confirms a conflict there gives the rollup the decision waits on.
 func conflictDecidedByBaseRules(current phase.Phase, hold *record.Hold, line []phase.Phase) bool {
-	return !ConflictDefersForRound(current, hold) && !MergeComesNext(current, hold, line)
+	return coreworkflow.ConflictDecidedByBaseRules(conflictPhases(current, hold, line))
 }
 
 // ConflictReadsHeadChecks says whether a merge-state read that finds pr's head conflicting with
@@ -1747,14 +1727,18 @@ func hasCheckResultAtHead(pr *record.PullRequest, required string) bool {
 // a reviewer does after the implementer. A line that holds no acceptance has no acceptance a step
 // follows, so it answers false in accepting.
 func MergeComesNext(current phase.Phase, hold *record.Hold, line []phase.Phase) bool {
-	switch record.StandsAtOf(current, hold) {
-	case phase.Retro, phase.Merging:
-		return true
-	case phase.Accepting:
+	return coreworkflow.MergeComesNext(conflictPhases(current, hold, line))
+}
+
+func conflictPhases(current phase.Phase, hold *record.Hold, line []phase.Phase) (at, lastStep coreworkflow.Phase) {
+	at = coreworkflow.Phase(record.StandsAtOf(current, hold))
+	if at == coreworkflow.Accepting {
 		steps := record.LineSteps(line)
-		return len(steps) > 0 && steps[len(steps)-1] == phase.Accepting
+		if len(steps) > 0 {
+			lastStep = coreworkflow.Phase(steps[len(steps)-1])
+		}
 	}
-	return false
+	return at, lastStep
 }
 
 // GreenContexts is every context green on the pull request's current head, each once and sorted:

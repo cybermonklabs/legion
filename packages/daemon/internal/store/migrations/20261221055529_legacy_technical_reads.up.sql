@@ -39,6 +39,7 @@ begin
     with latest as (
       select distinct on (p.issue, p.step_task)
         p.issue, p.role, p.step_task, p.step_place, p.completed_at, p.decision, i.project, i.generation,
+        coalesce(nullif(i.github_repo, ''), i.repo) as issue_repo,
         i.children_wait_owner, i.children_wait_start
       from phases p join issues i on i.key = p.issue
       where p.role = 'reviewer'
@@ -61,6 +62,8 @@ begin
       select t.task, t.position
       from plan_tasks t
       left join pull_requests pr on pr.issue = l.issue and pr.branch = t.branch
+        and pr.branch <> ''
+        and (l.issue_repo = '' or lower(pr.repo) = lower(l.issue_repo))
         and lower(pr.repo) = lower(l.decision#>>'{deferredStuck,repo}')
         and pr.number::text = l.decision#>>'{deferredStuck,number}'
       left join plan_steps current_step on current_step.issue = t.issue and current_step.generation = t.generation
@@ -70,10 +73,11 @@ begin
         when 'merge' then 'merging'
         when 'step' then case current_step.role
           when 'planner' then 'planning'
+          when 'implementer' then 'implementing'
           when 'tester' then 'testing'
           when 'reviewer' then 'reviewing'
           when 'acceptance' then 'accepting'
-          else 'implementing' end
+          else 'step' end
         else 'admitted' end as phase) standing
       where l.step_task = '' and l.step_place = 0 and t.issue = l.issue and t.generation = l.generation
         and (pr.issue is not null or t.state in ('running', 'held', 'stopped') or not exists (
@@ -82,7 +86,8 @@ begin
       order by pr.issue is null, t.state <> 'running',
         coalesce(t.state = 'running' and l.children_wait_owner = t.task and l.children_wait_start = standing.phase, false),
         case when t.state = 'running' then coalesce(array_position(
-          array['planning', 'implementing', 'testing', 'reviewing', 'accepting', 'retro', 'merging']::text[], standing.phase), 0) else 0 end,
+          array['planning', 'implementing', 'testing', 'reviewing', 'accepting', 'retro', 'merging']::text[],
+          case when standing.phase = 'step' then 'implementing' else standing.phase end), 0) else 0 end,
         t.task
       limit 1
     ) preferred on true

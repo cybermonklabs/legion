@@ -446,7 +446,7 @@
 //
 // A Report r at time t is judged by the first of these rules that answers. A refusal marked spent
 // adds (r.Key, r.Body) to Applied, so the same report again is already recorded; an unspent one does
-// not, so the same report is judged again. T is the task of r's scope, the engine's completionScope:
+// not, so the same report is judged again. T is the task scopeTask selects for r:
 // on an issue with no plan rows its one task, whatever r names; else the task r.Task names; for an r
 // that names none, the task of r.Claim's run of the highest entry; where r.Claim is "", the first
 // running task whose step is r.Role's; else the first held task (held for its children too) whose
