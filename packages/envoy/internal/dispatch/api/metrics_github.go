@@ -73,25 +73,24 @@ func registerGitHubQuota(registry *metrics.Registry, quota *githubrate.QuotaObse
 	registry.NewGaugeGroupFunc(families, func() [][]metrics.GaugeSample {
 		snapshot := quota.Snapshot()
 		samples := make([][]metrics.GaugeSample, len(families))
-		for i := range samples {
-			size := len(snapshot.Windows)
-			switch i {
-			case refusal:
-				size = len(snapshot.Refusals)
-			case overflow:
-				size = len(snapshot.Overflow)
-			}
-			samples[i] = make([]metrics.GaugeSample, 0, size)
+		n := len(snapshot.Windows)
+		windows := samples[:latest+1]
+		backing := make([]metrics.GaugeSample, len(windows)*n)
+		for i := range windows {
+			windows[i] = backing[:n:n]
+			backing = backing[n:]
 		}
-		for _, window := range snapshot.Windows {
+		samples[refusal] = make([]metrics.GaugeSample, 0, len(snapshot.Refusals))
+		samples[overflow] = make([]metrics.GaugeSample, 0, len(snapshot.Overflow))
+		for i, window := range snapshot.Windows {
 			labels := quotaLabels(window.QuotaSource, [2]string{"window_slot", strconv.Itoa(window.Slot)})
-			samples[used] = append(samples[used], metrics.GaugeSample{Labels: labels, Value: int64(window.Used)})
-			samples[remaining] = append(samples[remaining], metrics.GaugeSample{Labels: labels, Value: int64(window.Remaining)})
-			samples[limit] = append(samples[limit], metrics.GaugeSample{Labels: labels, Value: int64(window.Limit)})
-			samples[reset] = append(samples[reset], metrics.GaugeSample{Labels: labels, Value: window.Reset.Unix()})
-			samples[ratio] = append(samples[ratio], metrics.NewFloatGaugeSample(labels, float64(window.Used)/float64(window.Limit)))
-			samples[observed] = append(samples[observed], metrics.GaugeSample{Labels: labels, Value: window.ObservedAt.Unix()})
-			samples[latest] = append(samples[latest], metrics.GaugeSample{Labels: labels, Value: window.LatestAt.Unix()})
+			samples[used][i] = metrics.GaugeSample{Labels: labels, Value: int64(window.Used)}
+			samples[remaining][i] = metrics.GaugeSample{Labels: labels, Value: int64(window.Remaining)}
+			samples[limit][i] = metrics.GaugeSample{Labels: labels, Value: int64(window.Limit)}
+			samples[reset][i] = metrics.GaugeSample{Labels: labels, Value: window.Reset.Unix()}
+			samples[ratio][i] = metrics.NewFloatGaugeSample(labels, float64(window.Used)/float64(window.Limit))
+			samples[observed][i] = metrics.GaugeSample{Labels: labels, Value: window.ObservedAt.Unix()}
+			samples[latest][i] = metrics.GaugeSample{Labels: labels, Value: window.LatestAt.Unix()}
 		}
 		for _, event := range snapshot.Refusals {
 			labels := quotaLabels(event.QuotaSource, [2]string{"class", event.Class})

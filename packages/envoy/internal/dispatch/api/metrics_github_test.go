@@ -377,6 +377,46 @@ func TestGitHubQuotaDispatchRefusals(t *testing.T) {
 	}
 }
 
+func TestGitHubQuotaRefusalAcrossRegistrationExpiry(t *testing.T) {
+	t.Parallel()
+	now := time.Now().Truncate(time.Second)
+	registry, counter := metrics.New(), githubrate.NewCounterWithClock(func() time.Time { return now })
+	RegisterGitHubCalls(registry, counter)
+	const token = "fixture-expiring-token"
+	counter.Register(token, "101")
+
+	now = now.Add(2 * time.Hour) // The registration is still live when the headers arrive.
+	arrived := now
+	message := strings.NewReader(`{"message":"You have exceeded a secondary rate limit"}`)
+	transport := counter.Transport(quotaRoundTrip(func(*http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusForbidden,
+			Header:     quotaFixtureHeaders("core", 25, 100, arrived.Add(time.Hour)),
+			Body: io.NopCloser(quotaReadFunc(func(p []byte) (int, error) {
+				now = arrived.Add(time.Second)
+				return message.Read(p)
+			})),
+		}, nil
+	}))
+	request := httptest.NewRequest(http.MethodGet, "/repos/fixture/private", nil)
+	request.Header.Set("Authorization", "Bearer "+token)
+	response, err := transport.RoundTrip(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+
+	if got, want := counter.SecondaryUntil("101"), arrived.Add(time.Minute); !got.Equal(want) {
+		t.Errorf("secondary hold ends at %v, want %v (based on the live registration before reading)", got, want)
+	}
+	text := scrapeGitHubQuota(t, registry)
+	requireQuotaLine(t, text,
+		fmt.Sprintf(`github_api_rate_limit_last_refusal_timestamp_seconds{resource="core",source="response",class="secondary"} %d`, arrived.Unix()))
+	if strings.Contains(text, `installation="101"`) {
+		t.Errorf("quota scrape attributed the reply to the expired registration:\n%s", text)
+	}
+}
+
 func TestGitHubQuotaDispatchGraphQL(t *testing.T) {
 	t.Parallel()
 	now := time.Now().Truncate(time.Second)
@@ -444,6 +484,10 @@ func TestGitHubQuotaDispatchGraphQL(t *testing.T) {
 type quotaRoundTrip func(*http.Request) (*http.Response, error)
 
 func (f quotaRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+type quotaReadFunc func([]byte) (int, error)
+
+func (f quotaReadFunc) Read(p []byte) (int, error) { return f(p) }
 
 type unreadQuotaBody struct{ t *testing.T }
 

@@ -249,7 +249,7 @@ func (c *Counter) beginNative(req *http.Request) (*nativeAttempt, error) {
 		c.mu.Unlock()
 	}
 	api := "rest"
-	if req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/graphql") {
+	if isGraphQLRequest(req) {
 		api = "graphql"
 	}
 	caller := CallerOf(req.Context())
