@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -28,14 +30,16 @@ const destinationsIndex = "events_person_words_destinations"
 const askPayloadIndex = "events_ask_payload_id"
 
 // TestTheAnswersReadAnswersMainsRows holds the answers read (query) to the rows main's read
-// (mainQuery) answers, over the answers fixture.
+// (mainQuery) answers over the answers fixture, as release 1 departs from them on purpose: every
+// message the base writes is a comment with the same id, which the read lists once
+// (releaseOneRows).
 //
 // It first takes the inventory of the fixture: the list the reader reads over it must hold an
 // item of each kind and of each relation the list holds, so the rows compared below hold every
 // kind of item. Then, over the fixture as written and after each edit of an item, the two
-// statements must answer the same rows, column for column and in the same order, for the reader
-// and for two other sessions, with the window's start 72 hours and 7 days back. A window of 7
-// days holds the reader's deliveries 4 to 6 days old too.
+// statements must answer the same rows by that rule, column for column and in the same order, for
+// the reader and for two other sessions, with the window's start 72 hours and 7 days back. A window
+// of 7 days holds the reader's deliveries 4 to 6 days old too.
 func TestTheAnswersReadAnswersMainsRows(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)
@@ -52,7 +56,7 @@ func TestTheAnswersReadAnswersMainsRows(t *testing.T) {
 		relations[item.Relation] = true
 	}
 	for _, kind := range []string{
-		model.SessionAnswerKindAnswer, model.SessionAnswerKindComment, model.SessionAnswerKindMessage, model.SessionAnswerKindDeclined,
+		model.SessionAnswerKindAnswer, model.SessionAnswerKindComment, model.SessionAnswerKindDeclined,
 	} {
 		if !kinds[kind] {
 			t.Errorf("no item of the reader's list over the fixture is of kind %s", kind)
@@ -133,7 +137,7 @@ func TestTheAnswersReadAnswersMainsRows(t *testing.T) {
 		{"a message on an issue edited", func() {
 			f.editMessage(items.onIssueMessage, "Ship it tomorrow.", minutes(4), toReader)
 		}, func(listed func(kind, id string) model.SessionAnswer) {
-			if item := listed(model.SessionAnswerKindMessage, items.onIssueMessage.ID); item.EditedAt == nil || item.Text != "Ship it tomorrow." {
+			if item := listed(model.SessionAnswerKindComment, items.onIssueMessage.ID); item.EditedAt == nil || item.Text != "Ship it tomorrow." {
 				t.Errorf("the reader's list holds the message as %+v, want its edit", item)
 			}
 		}},
@@ -143,7 +147,7 @@ func TestTheAnswersReadAnswersMainsRows(t *testing.T) {
 		}, func(listed func(kind, id string) model.SessionAnswer) {
 			for _, deleted := range []struct{ kind, id string }{
 				{model.SessionAnswerKindComment, items.inOpenThread.ID},
-				{model.SessionAnswerKindMessage, items.aimed.ID},
+				{model.SessionAnswerKindComment, items.aimed.ID},
 			} {
 				if item := listed(deleted.kind, deleted.id); item.DeletedAt == nil || item.DeletedBy == nil || *item.DeletedBy != alice || item.Text != "" {
 					t.Errorf("the reader's list holds the %s %s as %+v, want it marked deleted by %+v with no text", deleted.kind, deleted.id, item, alice)
@@ -169,13 +173,13 @@ func TestTheAnswersReadAnswersMainsRows(t *testing.T) {
 	}
 }
 
-// requireMainsRows holds query to mainQuery's rows over the fixture as step left it, for the
-// reader and two other sessions (the asker, and one of the 20 sessions of the other topics), each
-// with the window's start 72 hours and 7 days back. Each statement is bound as List binds it: the
-// session, the window's start and the session's topic. The rows must be the same in number and
-// order, and each column the same bytes the server sent, so a value that differs only in its type
-// or its time zone differs too. main's read must answer some row for each, so the comparison
-// holds something.
+// requireMainsRows holds query to mainQuery's rows over the fixture as step left it, as release 1
+// answers them (sameAnswerRows), for the reader and two other sessions (the asker, and one of the
+// 20 sessions of the other topics), each with the window's start 72 hours and 7 days back. Each
+// statement is bound as List binds it: the session, the window's start and the session's topic.
+// The rows must be the same in number and order, and each column the same bytes the server sent,
+// so a value that differs only in its type or its time zone differs too. main's read must answer
+// some row for each, so the comparison holds something.
 //
 // The twelve reads run at once, each on a connection of its own from the fixture's pool, which
 // store.Open sizes far above twelve (sharedPoolSize, 60), so none waits for another. Each pair is
@@ -206,6 +210,7 @@ func requireMainsRows(t *testing.T, f *answersFixture, step string) {
 		reads.Go(func() { each.got, each.gotErr = queryAnswerRows(f.database, query, each.session, each.since) })
 	}
 	reads.Wait()
+	var mains []answerRows
 	for _, each := range comparisons {
 		if each.wantErr != nil {
 			t.Fatal(each.wantErr)
@@ -213,29 +218,46 @@ func requireMainsRows(t *testing.T, f *answersFixture, step string) {
 		if each.gotErr != nil {
 			t.Fatal(each.gotErr)
 		}
+		mains = append(mains, each.want)
+	}
+	replies, err := messageReplies(f.database, mains...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, each := range comparisons {
 		if len(each.want.raw) == 0 {
 			t.Errorf("%s: main's read answers no row, so the comparison holds nothing", each.subject)
 		}
-		sameAnswerRows(t, each.subject, each.got, each.want)
+		sameAnswerRows(t, each.subject, each.got, each.want, replies)
 	}
 }
 
-// sameAnswerRows holds got, what query answered as subject, to want, what mainQuery answered: the
-// same columns, and the same rows in the same order, each column the same bytes the server sent
-// and null only where main's is. The command outcome and targeted columns have no counterpart in
-// main's query. row_answer, the ask row's own answer beside answer, is held to main's answer before
-// it is removed: query reads answer off the ask's node (R3) where main's read the row's. It fails t
-// through Errorf for each difference, and answers false where no row can be compared.
-func sameAnswerRows(t testing.TB, subject string, got, want answerRows) bool {
+// sameAnswerRows holds got, what query answered as subject, to want, what mainQuery answered, as
+// release 1 answers main's rows (releaseOneRows): the same columns, and the same rows in the same
+// order, each column the same bytes the server sent and null only where main's is, but each column
+// release 1 sets itself, which holds the value it sets. The command outcome column has no
+// counterpart in main's query, and the targeted column holds release 1's mark. row_answer, the ask
+// row's own answer beside answer, is held to main's answer before it is removed: query reads
+// answer off the ask's node (R3) where main's read the row's. It fails t through Errorf for each
+// difference, and answers false where no row can be compared.
+func sameAnswerRows(t testing.TB, subject string, got, want answerRows, replies map[string]bool) bool {
 	t.Helper()
-	for _, added := range []string{"command_outcome", "targeted"} {
-		index := got.column(added)
-		if index < 0 {
-			t.Errorf("%s answers no %s column", subject, added)
-			return false
-		}
-		got = got.without(index)
+	outcome := got.column("command_outcome")
+	if outcome < 0 {
+		t.Errorf("%s answers no command_outcome column", subject)
+		return false
 	}
+	got = got.without(outcome)
+	targeted := got.column("targeted")
+	if targeted < 0 {
+		t.Errorf("%s answers no targeted column", subject)
+		return false
+	}
+	marks := make([]any, len(got.values))
+	for row := range got.values {
+		marks[row] = got.values[row][targeted]
+	}
+	got = got.without(targeted)
 	rowAnswer, answer := got.column("row_answer"), want.column("answer")
 	if rowAnswer < 0 || answer < 0 || got.columns[rowAnswer] != "row_"+want.columns[answer] {
 		t.Errorf("%s answers the columns %v, want main's %v with a row_answer of the type of main's answer", subject, got.columns, want.columns)
@@ -246,24 +268,112 @@ func sameAnswerRows(t testing.TB, subject string, got, want answerRows) bool {
 		t.Errorf("%s answers the columns %v without row_answer, want main's %v", subject, rows.columns, want.columns)
 		return false
 	}
-	if len(rows.raw) != len(want.raw) {
-		t.Errorf("%s answers %d rows, want main's %d:\n%s\nmain's:\n%s", subject, len(rows.raw), len(want.raw), got, want)
+	expected := releaseOneRows(want, replies)
+	if len(rows.raw) != len(expected) {
+		t.Errorf("%s answers %d rows, want release 1's %d of main's %d:\n%s\nmain's:\n%s", subject, len(rows.raw), len(expected), len(want.raw), got, want)
 		return false
 	}
 	same := func(a, b []byte) bool { return bytes.Equal(a, b) && (a == nil) == (b == nil) }
-	for row := range want.raw {
-		if !same(got.raw[row][rowAnswer], want.raw[row][answer]) {
+	for row, each := range expected {
+		if !same(got.raw[row][rowAnswer], want.raw[each.main][answer]) {
 			t.Errorf("%s answers row %d's row_answer as %v, want main's answer %v", subject, row,
-				got.values[row][rowAnswer], want.values[row][answer])
+				got.values[row][rowAnswer], want.values[each.main][answer])
 		}
-		for column := range want.raw[row] {
-			if !same(rows.raw[row][column], want.raw[row][column]) {
-				t.Errorf("%s answers row %d's %s as %v, want main's %v", subject, row, want.columns[column],
-					rows.values[row][column], want.values[row][column])
+		if marks[row] != each.set["targeted"] {
+			t.Errorf("%s answers row %d's targeted as %v, want release 1's %v", subject, row, marks[row], each.set["targeted"])
+		}
+		for column := range want.raw[each.main] {
+			name, _, _ := strings.Cut(want.columns[column], " (type ")
+			if value, set := each.set[name]; set {
+				if rows.values[row][column] != value {
+					t.Errorf("%s answers row %d's %s as %v, want release 1's %v (main's %v)", subject, row, name,
+						rows.values[row][column], value, want.values[each.main][column])
+				}
+				continue
+			}
+			if !same(rows.raw[row][column], want.raw[each.main][column]) {
+				t.Errorf("%s answers row %d's %s as %v, want main's %v", subject, row, name,
+					rows.values[row][column], want.values[each.main][column])
 			}
 		}
 	}
 	return true
+}
+
+// releaseOneRow is a row release 1 answers in place of main's row main: the bytes of main's row in
+// each column but those set names, which hold the values release 1 sets.
+type releaseOneRow struct {
+	main int
+	set  map[string]any
+}
+
+// releaseOneRows is main's rows, want, as release 1 answers them. Every message the base writes is
+// a comment with the same id, which the read lists once, as a comment. Where main's read answers
+// that id as a comment too, which its mention arm reads through the attempts the mirror carried to
+// the comment, that row stands for both; otherwise the message's row turns into its comment's,
+// which no mention delivered and which is in a comment thread where the message replies to another
+// (replies, messageReplies). A post of no issue and no document is targeted, and it replies to the
+// session where its message replies to a message the session wrote; no other row is either.
+func releaseOneRows(want answerRows, replies map[string]bool) []releaseOneRow {
+	kind, id := want.column("kind"), want.column("id")
+	issue, project, repliesToSession := want.column("issue_key"), want.column("project_key"), want.column("replies_to_session")
+	twinned, messageRepliesToSession := map[string]bool{}, map[string]bool{}
+	for row := range want.raw {
+		switch string(want.raw[row][kind]) {
+		case model.SessionAnswerKindComment:
+			twinned[string(want.raw[row][id])] = true
+		case model.SessionAnswerKindMessage:
+			messageRepliesToSession[string(want.raw[row][id])] = want.values[row][repliesToSession] == true
+		}
+	}
+	var rows []releaseOneRow
+	for row := range want.raw {
+		postKind, postID := string(want.raw[row][kind]), string(want.raw[row][id])
+		post := (postKind == model.SessionAnswerKindMessage || postKind == model.SessionAnswerKindComment) &&
+			want.raw[row][issue] == nil && want.raw[row][project] == nil
+		set := map[string]any{"targeted": post}
+		switch postKind {
+		case model.SessionAnswerKindMessage:
+			if twinned[postID] {
+				continue
+			}
+			set["kind"], set["mentioned"], set["in_comment_thread"] = model.SessionAnswerKindComment, false, replies[postID]
+			set["replies_to_session"] = post && messageRepliesToSession[postID]
+		case model.SessionAnswerKindComment:
+			set["replies_to_session"] = post && messageRepliesToSession[postID]
+		}
+		rows = append(rows, releaseOneRow{main: row, set: set})
+	}
+	return rows
+}
+
+// messageReplies is which of the messages rows answer reply to another message, as the base's own
+// record holds it (messages.in_reply_to): release 1 reads each as a reply in a comment thread, since
+// the mirror sets its comment's reply_to to its thread's first post.
+func messageReplies(database *store.Store, rows ...answerRows) (map[string]bool, error) {
+	var ids []string
+	for _, answered := range rows {
+		kind, id := answered.column("kind"), answered.column("id")
+		for _, row := range answered.raw {
+			if string(row[kind]) == model.SessionAnswerKindMessage {
+				ids = append(ids, string(row[id]))
+			}
+		}
+	}
+	found, err := database.Pool.Query(context.Background(),
+		`select id::text from messages where id::text = any($1::text[]) and in_reply_to is not null`, ids)
+	if err != nil {
+		return nil, fmt.Errorf("read which messages reply: %w", err)
+	}
+	replying, err := pgx.CollectRows(found, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read which messages reply: %w", err)
+	}
+	replies := make(map[string]bool, len(replying))
+	for _, reply := range replying {
+		replies[reply] = true
+	}
+	return replies, nil
 }
 
 // answerRows is what an answers statement answered: its columns, by name and type, and each row
@@ -355,7 +465,8 @@ func queryAnswerRows(database *store.Store, statement, session string, since tim
 // in the window, none of the 4,000 events delivered to other sessions in the window, and none of
 // the reader's 300 deliveries before it. No scan of the plan may read a relation without an index
 // condition (explaintest.ScansWithoutIndexCond).
-// Only commandQuery reads failed receipts: each plan must scan that window once; query must not.
+// Only commandQuery reads failed receipts: each of its plans must read the session's failed
+// attempts in the window once (failedReceiptScans), and query's none.
 //
 // The control is main's text, which reads events_person_words_with_declines and filters the
 // array on its rows: the check of the read of events, run on it, must fail under each plan, and
@@ -416,15 +527,9 @@ func TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex(t *testing.T) {
 					plan.plan, func(t testing.TB) { readsTheSessionsWindow(t, plan.plan, subject) })
 				continue
 			}
-			var failedReceiptScans int
-			for _, node := range explaintest.Nodes(t, plan.plan) {
-				if isFailedReceiptScan(node) {
-					failedReceiptScans++
-				}
-			}
-			if failedReceiptScans != text.failedReceiptScans {
+			if scans := failedReceiptScans(t, plan.plan, subject); scans != text.failedReceiptScans {
 				t.Errorf("%s reads the session's failed receipt window %d times, want %d:\n%s",
-					subject, failedReceiptScans, text.failedReceiptScans, plan.plan)
+					subject, scans, text.failedReceiptScans, plan.plan)
 			}
 			if read := readsTheSessionsWindow(t, plan.plan, subject); read != nil {
 				if read.Bitmap.Loops != 1 || read.Bitmap.Rows != float64(delivered) {
@@ -469,10 +574,9 @@ func explainedUnder(t testing.TB, ctx context.Context, db explaintest.Beginner, 
 // of events, by each node's type, relation, index and index condition alone.
 // The destination arm is one Bitmap Heap Scan through destinationsIndex, whose Index Cond
 // names both published_destinations and created_at. The other event reads are answer_events'
-// per-ask probes and failed_receipt_ids' scan of the session's failed receipts in the window.
-// It returns the one destination scan, or nil if the plan holds none or more than one. Each failure names
-// subject and prints the plan through t.Errorf, which is what a control reads
-// (explaintest.RequireControlFails).
+// per-ask probes. It returns the one destination scan, or nil if the plan holds none or more than
+// one. Each failure names subject and prints the plan through t.Errorf, which is what a control
+// reads (explaintest.RequireControlFails).
 func readsTheSessionsWindow(t testing.TB, plan json.RawMessage, subject string) *explaintest.BitmapHeapScan {
 	t.Helper()
 	for _, node := range explaintest.Nodes(t, plan) {
@@ -482,10 +586,7 @@ func readsTheSessionsWindow(t testing.TB, plan json.RawMessage, subject string) 
 		if (node.Type == "Index Scan" || node.Type == "Index Only Scan") && node.Index == askPayloadIndex {
 			continue
 		}
-		if isFailedReceiptScan(node) {
-			continue
-		}
-		t.Errorf("%s reads events by %s, want a Bitmap Heap Scan through %s or an indexed read by ask or session actor:\n%s",
+		t.Errorf("%s reads events by %s, want a Bitmap Heap Scan through %s or an indexed read by ask:\n%s",
 			subject, node, destinationsIndex, plan)
 	}
 	var reads []explaintest.BitmapHeapScan
@@ -494,9 +595,6 @@ func readsTheSessionsWindow(t testing.TB, plan json.RawMessage, subject string) 
 			return index.Index != askPayloadIndex
 		})
 		if answerEvents {
-			continue
-		}
-		if isFailedReceiptScan(scan.Bitmap) {
 			continue
 		}
 		if scan.Bitmap.Type != "Bitmap Index Scan" || scan.Bitmap.Index != destinationsIndex {
@@ -519,8 +617,29 @@ func readsTheSessionsWindow(t testing.TB, plan json.RawMessage, subject string) 
 	return &reads[0]
 }
 
-func isFailedReceiptScan(node explaintest.Node) bool {
-	return node.Index == "events_session_failed_message_deliveries" &&
-		explaintest.CondNamesFirstKey(node.IndexCond, "id") &&
-		explaintest.CondNamesFirstKey(node.IndexCond, "created_at")
+// failedReceiptScans counts plan's reads of the session's failed attempts (failed_receipt_ids, the
+// alias failed), and fails t for each that reads them under no index condition, its own or its
+// bitmap's, on both the session and the window's start.
+func failedReceiptScans(t testing.TB, plan json.RawMessage, subject string) int {
+	t.Helper()
+	nodes := explaintest.Nodes(t, plan)
+	children := explaintest.Children(nodes)
+	scans := 0
+	for at, node := range nodes {
+		if node.Relation != "comment_deliveries" || node.Alias != "failed" {
+			continue
+		}
+		scans++
+		cond := node.IndexCond
+		for _, child := range children[at] {
+			if nodes[child].Type == "Bitmap Index Scan" {
+				cond = nodes[child].IndexCond
+			}
+		}
+		if !explaintest.CondNamesFirstKey(cond, "session_id") || !explaintest.CondNamesFirstKey(cond, "created_at") {
+			t.Errorf("%s reads the session's failed attempts by %s on `%s`, want a condition on both session_id and created_at:\n%s",
+				subject, node, cond, plan)
+		}
+	}
+	return scans
 }

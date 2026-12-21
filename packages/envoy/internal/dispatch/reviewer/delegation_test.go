@@ -57,7 +57,7 @@ func TestDelegatedSessionRemainsTheReviewerWriter(t *testing.T) {
 		{"s-writer", []string{
 			"comment, the writer agent: It has the least load.",
 			"comment, the writer agent: I moved the store.",
-			"message, the writer agent: Status: the tests pass.",
+			"comment, the writer agent: Status: the tests pass.",
 			"comment, the writer agent: The store is the database.",
 		}},
 		{"s-other", []string{"comment, the writer agent: Another agent's comment."}},

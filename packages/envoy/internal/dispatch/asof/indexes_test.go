@@ -373,17 +373,18 @@ func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 			}{
 				{
 					// The page's read of a comment hit (api's searchAsOfShown), which reads no
-					// body: the shadow joins the comment's first edit after the cut all the same.
+					// body: the shadow joins the comment's first edit after the cut all the same,
+					// a moved post's message edits among them (commentStates).
 					name:      "the page's read of one comment hit",
 					statement: `select coalesce(c.artifact_id, (c.anchor->>'artifact_id')::uuid) from comments c where c.id = $1`,
 					arguments: []any{post},
-					indexes:   []string{"events_comment_state"},
+					indexes:   []string{"events_comment_state", "events_message_state"},
 				},
 				{
 					name:      "a comment's body",
 					statement: `select c.body from comments c where c.id = $1`,
 					arguments: []any{post},
-					indexes:   []string{"events_comment_state"},
+					indexes:   []string{"events_comment_state", "events_message_state"},
 				},
 				{
 					name:      "a message's body",
@@ -416,7 +417,7 @@ func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 					name:      "a comment's history rows",
 					statement: `select ` + asof.CommentHistoryRowsAtCut(cut.Literal()) + ` from comments p where p.id = $1`,
 					arguments: []any{post},
-					indexes:   []string{"events_comment_state"},
+					indexes:   []string{"events_comment_state", "events_message_state"},
 				},
 				{
 					name:      "a message's history rows",

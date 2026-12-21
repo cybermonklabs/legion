@@ -56,19 +56,22 @@ func destinationPredicate(since, topic string) string {
 }
 
 // query reads, in one statement, every item a person wrote that Dispatch delivered to the session
-// $1 since $2, $3 being the session's own topic (contracts.LegacyAgentSubject). Its three sources:
+// $1 since $2, $3 being the session's own topic (contracts.LegacyAgentSubject). It reads posts as
+// comments alone: a message a build before release 1 writes is a comment with the same id, which
+// the mirror keeps equal to it, so each post is one row. Its two sources:
 //
 //   - S1 (reached_by_destination): events a person wrote of a type that carries a person's words
-//     to a session - ask.answered, comment.created, message.created, message.answered (a reply to
-//     a message) and ask.resolved, of which the list takes the declines alone (an ask a person
-//     chose not to answer) - created since the window's start, whose published_destinations hold
-//     the session's topic: the outbox's own record of each topic it published the event to
-//     (outbox.recordBatch), so the list holds what the follower, author and session routes
-//     delivered, and never what an issue's role: route delivered to a role topic, which names no
-//     session. On a database of production's size and shape it finds them through the partial
-//     GIN index events_person_words_destinations: it holds a person's events of these five types
-//     by (published_destinations, created_at), so one index condition holds both the session's
-//     topic and the window's start, and the read reads only the session's events in the window.
+//     to a session - ask.answered, comment.created, message.created and message.answered (a post
+//     a build before release 1 wrote, whose id is its comment's) and ask.resolved, of which the
+//     list takes the declines alone (an ask a person chose not to answer) - created since the
+//     window's start, whose published_destinations hold the session's topic: the outbox's own
+//     record of each topic it published the event to (outbox.recordBatch), so the list holds what
+//     the follower, author and session routes delivered, and never what an issue's role: route
+//     delivered to a role topic, which names no session. On a database of production's size and
+//     shape it finds them through the partial GIN index events_person_words_destinations: it holds
+//     a person's events of these five types by (published_destinations, created_at), so one index
+//     condition holds both the session's topic and the window's start, and the read reads only the
+//     session's events in the window.
 //     Where the window holds far fewer of a person's events, the planner can instead read all of
 //     them through events_person_words_with_declines, by time alone, and keep the session's: that
 //     read costs fewer buffers there, and it too reads no event before the window. The test is
@@ -77,27 +80,21 @@ func destinationPredicate(since, topic string) string {
 //     the two tests hold for the same rows. events_person_words_with_declines stays for two
 //     reasons: this read takes it on such a window, as above, and a pod of the release before,
 //     whose text still tests = any, reads through it while the new release rolls out.
-//   - S2 (message_ids' second arm): the session's message deliveries the listener took: targeted
-//     messages, direct or on an issue, and broadcast copies. `sent` is one it handed to the
-//     running session, `queued` one it stored for a session that is not running and hands over
-//     when it runs again (api/envoy_resolve.go, deliveryOutcome); both are words a person wrote
-//     that reach the session, so both are read (model.DeliveryTakenStatesSQL). It is an index-only
-//     scan of message_deliveries_session_taken (20261114081435, which replaced 0147's
-//     message_deliveries_session_created), whose predicate holds both states and which carries
-//     `state` beside message_id: Postgres drops a predicate's clause from a scan only where it can
-//     prove it, and over two states it keeps the arm's own state test, which the carried column
-//     answers from the index. message_id is the one column the arm returns, so a cached generic
-//     plan chooses it over message_deliveries_session (0051, session_id alone) too.
+//   - S2 (mentioned): the session's comment deliveries the listener took
+//     (comment_deliveries_session, 0146): a mention's, and each attempt of a post of a direct
+//     conversation or carried to a role, which a build before release 1 writes as a message's
+//     attempt that the mirror carries. `sent` is one it handed to the running session, `queued` one
+//     it stored for a session that is not running and hands over when it runs again
+//     (api/envoy_resolve.go, deliveryOutcome); both are words a person wrote that reach the
+//     session, so both are read (model.DeliveryTakenStatesSQL).
 //     Readers that declare commandOutcomes also list failed accepted commands with an explicit
-//     outcome or the exact stopped receipt. Their failed_receipt_ids arm reads session-authored
-//     failures through events_session_failed_message_deliveries. Other readers omit this source.
-//   - S3 (mentioned): the session's comment deliveries the listener took, a mention's
-//     (comment_deliveries_session, 0146), by the same two states.
+//     outcome or the exact stopped receipt. Their failed_receipt_ids arm reads the session's failed
+//     attempts in the window through the same index. Other readers omit this source.
 //
 // A delivery row's created_at is its transaction's now(), which for a first attempt can precede the
-// comment's or message's own clock_timestamp() created_at by as long as that transaction ran, so
-// the window is applied to the comment or message and not to its delivery. Each delivery arm still
-// reads only the session's rows created since an hour before the window, a range of its index on
+// post's own clock_timestamp() created_at by as long as that transaction ran, so the window is
+// applied to the post and not to its delivery. Each delivery arm still reads only the session's
+// rows created since an hour before the window, a range of its index on
 // (session_id, created_at desc), so a long-lived session's earlier deliveries - a session that
 // receives every broadcast copy holds tens of thousands - are not read on every request: a
 // delivery of an item in the window was created in or after the transaction that wrote the item,
@@ -108,15 +105,15 @@ func destinationPredicate(since, topic string) string {
 // of an answer shows it (R3, asks.NodeAnswerJSONOf) - the answer its node holds on an ask it holds
 // answered, null on an ask it holds otherwise, and the row's own answer where the row names no
 // node, its answer's one record until the boot step's backfill marks it - when that answer's own
-// time is in the window; a comment or message's current body, with its edit time and deletion
-// mark. The answer is read in the statement rather than through the decoder every reader in Go
+// time is in the window; a comment's current body, with its edit time and deletion mark. The
+// answer is read in the statement rather than through the decoder every reader in Go
 // shares (asks.NodeAnswer), since the window and the order take its time (the answer arm's
 // `(n.answer->>'at')::timestamptz`), whose cast refuses an answered_at that is no time and so
 // fails the read as that decoder fails it. A decline is read from its ask.resolved event, whose
 // published_destinations hold the session's topic. The asks row supplies the question, owner and
 // whether the session owns the ask. The read excludes agent and system posts. IDs are compared as
-// text through the asks_id_text, comments_id_text and messages_id_text indexes, so an event with a
-// non-UUID payload ID cannot fail the read.
+// text through the asks_id_text and comments_id_text indexes, so an event with a non-UUID payload
+// ID cannot fail the read.
 //
 // owns, on the three arms that name an ask, says whether the session owns that ask (ownsAsk): the
 // answer's ask, the decline's ask, and the ask whose thread a comment is in (none outside one).
@@ -134,18 +131,14 @@ func destinationPredicate(since, topic string) string {
 // is the row's own answer beside it, whose act scan lays on the node's answer; it is null on every
 // other arm.
 //
-// targeted, on the message arm, holds where the message has a target (m.target is not null),
-// whatever that target names. The outbox gives a message that has a target no route, claim or
-// author copy (outbox.eventDestinations), so such a message reaches a session only through a
-// delivery attempt to it, which the session's own delivery (S2) lists: a person's direct message,
-// a message on an issue sent to the session, a message sent to a role the session holds
-// (role:<name>), which the attempt resolved to the role's holder, a person's reply that continues
-// any of those threads, which takes its root's target (api's createStoredMessage), and a broadcast
-// copy, whose target is its recipient (api's broadcasts.go). A failed command that a receipt lists
-// (failed_receipt_ids) is a direct Send to the session, so it holds there too. The test reads a
-// column of the row the arm already reads rather than one more probe of message_deliveries. It is
-// false on every other row: a message with no target, which reached the session only through its
-// issue's route, its claim or its author route, and every answer, comment and decline.
+// targeted holds on a comment with no issue and no document: a post of a direct conversation, a
+// broadcast's copy among them, and a post carried to a role on no issue. Such a post reaches a
+// session through a delivery attempt to it, which the session's own delivery (S2) lists, and the
+// outbox gives the post that starts its conversation no route, claim or author copy
+// (outbox.eventDestinations). A failed command that a receipt lists (failed_receipt_ids) is a
+// direct post to the session, so it holds there too. It is false on every other row: a comment of
+// an issue or a document, also one carried from a message or written through a message route,
+// whose comment.created routes as every comment's does, and every answer and decline.
 var query = currentQuery(false)
 var commandQuery = currentQuery(true)
 
@@ -214,11 +207,9 @@ var cutAnswerEvents = asof.AskEventsAtCut(`array(select id from answer_ids)`, `$
 func itemSources(answerEvents string, commandOutcomes bool) string {
 	failedReceipts := `select null::text as id where false`
 	if commandOutcomes {
-		failedReceipts = `select distinct e.payload->>'message_id' as id
-		from events e
-		where e.actor->>'kind' = 'session' and e.actor->>'id' = $1
-		  and e.created_at >= $2 - interval '1 hour'
-		  and e.type = 'message.delivery' and e.payload->>'state' = 'failed'`
+		failedReceipts = `select distinct failed.comment_id::text as id
+		from comment_deliveries failed
+		where failed.session_id = $1 and failed.state = 'failed' and failed.created_at >= $2 - interval '1 hour'`
 	}
 	return `mentioned as (
 		select cd.comment_id::text as id
@@ -244,35 +235,23 @@ func itemSources(answerEvents string, commandOutcomes bool) string {
 	), comment_ids as (
 		select id, bool_or(m) as mentioned
 		from (
-			select id, false as m from reached_by_destination where type = 'comment.created'
+			select id, false as m from reached_by_destination
+			where type in ('comment.created', 'message.created', 'message.answered')
 			union all
 			select id, true from mentioned
 		) s
 		group by id
-	), message_ids as (
-		select id from reached_by_destination where type in ('message.created', 'message.answered')
-		union
-		select md.message_id::text
-		from message_deliveries md
-		where md.session_id = $1 and md.state in ` + model.DeliveryTakenStatesSQL + `
-		  and md.created_at >= $2 - interval '1 hour'
 	), failed_receipt_ids as (
 		` + failedReceipts + `
 	)`
 }
 
-// The accept route already checks the thread root. For an unaccepted reply, look up its ancestors
-// by message ID before treating it as a direct Send; a broadcast thread is not a direct Send.
+// The accept route already checks the thread root. For an unaccepted reply, read the first post
+// of its thread (reply_to) before treating it as a direct Send; a broadcast thread is not a direct
+// Send.
 const directCommandThread = `exists (
-		with recursive ancestors as (
-			select p.in_reply_to, p.target, p.broadcast_id
-			from messages p where p.id = m.in_reply_to
-			union all
-			select p.in_reply_to, p.target, p.broadcast_id
-			from messages p join ancestors a on p.id = a.in_reply_to
-		)
-		select from ancestors
-		where in_reply_to is null and target = 'session:' || $1 and broadcast_id is null
+		select from comments h
+		where h.id = c.reply_to and h.direct_session_id = $1 and h.carried_role is null and h.broadcast_id is null
 	)`
 
 // itemRows reads each item that itemSources lists at its current words, an ask's answer as its
@@ -301,62 +280,50 @@ var itemRows = `
 	select 'comment', c.id::text, c.created_at, c.edited_at, c.deleted_at, c.deleted_by, c.author, c.body, null, null, null, false,
 	       a.id::text, a.question,
 	       i.key, i.title, ar.project_key, ar.slug, ar.name,
-	       x.mentioned,
+	       coalesce(x.mentioned, false),
 	       c.reply_to is not null,
 	       c.artifact_id is not null or c.anchor->>'artifact_id' is not null,
-	       false,
-	       ` + ownsAsk + `,
-	       '',
-	       false
-	from comment_ids x
-	join comments c on c.id::text = x.id
-	left join asks a on a.id = c.ask_id
-	left join issues i on i.key = c.issue_key
-	left join artifacts ar on ar.id = c.artifact_id
-	where c.author->>'kind' = 'user' and c.created_at >= $2
-	union all
-	select 'message', m.id::text, m.created_at, m.edited_at, m.deleted_at, m.deleted_by, m.author, m.body, null, null, null, false,
-	       null, null,
-	       i.key, i.title, null, null, null,
-	       false, false, false,
-	       exists (select 1 from messages p where p.id = m.in_reply_to
+	       c.issue_key is null and c.artifact_id is null
+	       and exists (select 1 from comments p where p.id = c.answers
 	               and p.author->>'kind' = 'session' and p.author->>'id' = $1),
-	       false,
+	       ` + ownsAsk + `,
 	       case when accepted.session_id = $1 then
 			coalesce(accepted.command_outcome,
 				case when accepted.stopped then ` + notSent + ` end,
 				legacy.outcome, ` + notKnown + `)
 		    when taken.delivery in ('steer', 'aside')
-			 and (m.in_reply_to is null or ` + directCommandThread + `)
+			 and (c.reply_to is null or ` + directCommandThread + `)
 		    then ` + notKnown + ` else '' end,
-	       m.target is not null
-	from message_ids x
+	       c.issue_key is null and c.artifact_id is null
+	from comment_ids x
 	full join failed_receipt_ids s on s.id = x.id
-	join messages m on m.id::text = coalesce(x.id, s.id)
-	left join issues i on i.key = m.issue_key
+	join comments c on c.id::text = coalesce(x.id, s.id)
+	left join asks a on a.id = c.ask_id
+	left join issues i on i.key = c.issue_key
+	left join artifacts ar on ar.id = c.artifact_id
 	cross join lateral (
-		select case when m.issue_key is null and m.broadcast_id is null
-			and m.target = 'session:' || $1 and not (m.author ? 'act')
-		    then ` + model.CommandHeadSQL("m.body") + ` end as head
+		select case when c.direct_session_id = $1 and c.carried_role is null and c.broadcast_id is null
+			and not (c.author ? 'act')
+		    then ` + model.CommandHeadSQL("c.body") + ` end as head
 	) cmd
 	left join lateral (
 		-- The one accepted attempt wins, even if someone later tried a different mode.
 		select d.session_id, d.state, d.reply_id, d.command_outcome,
 		       d.state = 'failed' and d.error = '` + stoppedBeforeCommand + `' as stopped
-		from message_deliveries d
-		where d.message_id = m.id and d.accepted_at is not null and cmd.head is not null
+		from comment_deliveries d
+		where d.comment_id = c.id and d.accepted_at is not null and cmd.head is not null
 		limit 1
 	) accepted on true
 	left join lateral (
 		-- Without an accept, the last taken Send or Aside identifies a command but proves no outcome.
 		-- Whoever asked for that attempt does not matter, since only the accept route decides a turn.
-		-- Keep the attempt walk keyed by message. Pushing the recipient's window into this
-		-- subquery lets the planner scan that same window again for every command.
+		-- Keep the attempt walk keyed by post. Pushing the recipient's window into this subquery
+		-- lets the planner scan that same window again for every command.
 		select d.delivery
 		from (
 			select attempt, delivery, session_id, state, created_at
-			from message_deliveries
-			where message_id = m.id and accepted.session_id is null and cmd.head is not null
+			from comment_deliveries
+			where comment_id = c.id and accepted.session_id is null and cmd.head is not null
 			order by attempt desc offset 0
 		) d
 		where d.session_id = $1 and d.state in ` + model.DeliveryTakenStatesSQL + `
@@ -365,9 +332,9 @@ var itemRows = `
 	) taken on true
 	-- The explicit fact stands without reading the reply. Older replies are classified in
 	-- SQL so even the v1 cap and v2 paging (applied after List) need no output bodies.
-	left join messages reply on accepted.session_id = $1
+	left join comments reply on accepted.session_id = $1
 		and accepted.command_outcome is null and accepted.stopped is not true
-		and reply.id = accepted.reply_id and reply.in_reply_to = m.id
+		and reply.id = accepted.reply_id and reply.answers = c.id
 		and reply.author->>'kind' = 'session' and reply.author->>'id' = $1
 	left join lateral (
 		select classified.outcome
@@ -375,9 +342,9 @@ var itemRows = `
 			select reply.body, reply.created_at, reply.id
 			where reply.id is not null and reply.body <> cmd.head || $$` + commandWaitingSuffix + `$$
 			union all
-			select r.body, r.created_at, r.id from messages r
+			select r.body, r.created_at, r.id from comments r
 			where reply.body = cmd.head || $$` + commandWaitingSuffix + `$$
-			  and r.in_reply_to = reply.id
+			  and r.answers = reply.id
 			  and r.author->>'kind' = 'session' and r.author->>'id' = $1
 		) r
 		cross join lateral (
@@ -386,7 +353,7 @@ var itemRows = `
 		where classified.outcome is not null
 		order by r.created_at desc, r.id desc limit 1
 	) legacy on true
-	where m.author->>'kind' = 'user' and m.created_at >= $2
+	where c.author->>'kind' = 'user' and c.created_at >= $2
 	  and (x.id is not null or (accepted.session_id = $1
 		and accepted.state = 'failed' and (accepted.command_outcome is not null or accepted.stopped)))
 	union all
@@ -418,29 +385,32 @@ const itemOrder = ` order by at desc, id desc`
 var ErrPublicationAtCutUnknown = errors.New("session answers publication at the cut is unknown")
 
 // List lists what people wrote that Dispatch delivered to session since since, newest first by
-// time, then by id descending: an ask's current answer, a comment or a message at its current
-// body with the mark of a delete, or a person's decline of an ask, each (kind, id) once (query).
+// time, then by id descending: an ask's current answer, a comment at its current body with the
+// mark of a delete, or a person's decline of an ask, each (kind, id) once (query). A message a
+// build before release 1 writes is listed once, as the comment of the same id.
 // At a cut it first reads cutPublicationQuery. Where that answers true, List answers
 // ErrPublicationAtCutUnknown and reads no item; else it reads cutQuery.
 // Readers that declare commandOutcomes also receive failed accepted commands with a recorded
 // outcome or the exact stopped receipt. Other readers omit them unless another source lists them.
-// A message that has a target, which reaches a session only through a delivery attempt to it, is
-// marked Targeted, whatever its target names and however else it reached the list, at the present
-// and at a cut alike (model.SessionAnswer.Targeted).
+// A comment with no issue and no document, which reaches a session through a delivery attempt to
+// it, is marked Targeted, however else it reached the list, at the present and at a cut alike
+// (model.SessionAnswer.Targeted).
 //
 // An item reached several ways carries one relation, the most specific to the session, in this
 // order of precedence. A session owns an ask when it wrote the ask or follows it (ownsAsk), and
 // only an owner is told that an ask is its own. A comment is replied_on_your_ask when it is in the
-// thread of an ask the session owns, else mentioned_you when a mention delivered it to the session
-// (it named this session in particular), else replied_in_a_comment_thread when it replies to
-// another comment, else commented_on_a_document when it is on a document (anchored on one, or on
-// a project document), else commented_on_an_issue. A message is replied_to_your_message when it
-// replies to a message the session wrote, else sent_you_a_message. An answer is answered_your_ask
-// for an owner and answered_an_ask for any other session. A decline is declined_your_ask for an
-// owner, with the words Dispatch wrote for the asking agent, and declined_an_ask, without those
-// words, for any other session. The follower route delivers an ask's answer, decline and replies
-// to its followers; the session route, the claimant route and a credit on the issue's primary
-// document each deliver some of them to sessions that do not own the ask.
+// thread of an ask the session owns. Else a comment with no issue and no document, a post of a
+// direct conversation, is replied_to_your_message when it answers a post the session wrote and
+// sent_you_a_message otherwise, as a direct message is. Else a comment is mentioned_you when a
+// mention delivered it to the session (it named this session in particular), else
+// replied_in_a_comment_thread when it replies to another comment, else commented_on_a_document
+// when it is on a document (anchored on one, or on a project document), else
+// commented_on_an_issue. An answer is answered_your_ask for an owner and answered_an_ask for any
+// other session. A decline is declined_your_ask for an owner, with the words Dispatch wrote for the
+// asking agent, and declined_an_ask, without those words, for any other session. The follower route
+// delivers an ask's answer, decline and replies to its followers; the session route, the claimant
+// route and a credit on the issue's primary document each deliver some of them to sessions that do
+// not own the ask.
 func List(ctx context.Context, pool *store.Pool, session string, since time.Time, commandOutcomes bool) ([]model.SessionAnswer, error) {
 	topic := contracts.LegacyAgentSubject(session)
 	var rows pgx.Rows
@@ -556,22 +526,24 @@ func scan(row pgx.Row, session string) (model.SessionAnswer, error) {
 				item.DispatchWords = *dispatchWords
 			}
 		}
-	case model.SessionAnswerKindComment, model.SessionAnswerKindMessage:
+	case model.SessionAnswerKindComment:
 		if err := json.Unmarshal(author, &item.Author); err != nil {
 			return model.SessionAnswer{}, fmt.Errorf("decode %s %s author: %w", item.Kind, item.ID, err)
 		}
 		item.Text = *body
 		switch {
-		case item.Kind == model.SessionAnswerKindMessage && repliesToSession:
-			item.Relation = model.SessionAnswerRelationRepliedToYourMessage
-		case item.Kind == model.SessionAnswerKindMessage:
-			item.Relation = model.SessionAnswerRelationSentYouMessage
 		// A reply in the thread of an ask the session owns outranks a mention: it is a reply on
 		// the session's own ask however it arrived. owns is false for a comment outside an ask's
 		// thread, whose ask the comment arm's left join leaves null (ownsAsk), so owns alone says
 		// the comment is in such a thread. Any other session reads the reason that delivered it.
 		case owns:
 			item.Relation = model.SessionAnswerRelationRepliedOnYourAsk
+		// A post of a direct conversation reaches the session through its own mention of it, so it
+		// reads as the direct message it is rather than as a mention.
+		case item.Targeted && repliesToSession:
+			item.Relation = model.SessionAnswerRelationRepliedToYourMessage
+		case item.Targeted:
+			item.Relation = model.SessionAnswerRelationSentYouMessage
 		case mentioned:
 			item.Relation = model.SessionAnswerRelationMentionedYou
 		case inCommentThread:
@@ -598,18 +570,14 @@ func scan(row pgx.Row, session string) (model.SessionAnswer, error) {
 
 // place is where an item lives: its owner, its dispatch:// address and its relative deep link, in
 // the shapes DISPATCH_HREF_REFERENCES (packages/contracts/src/dispatch-href.ts) lists - under its
-// issue, or under the project document holding it. A message on no issue is a direct message to
-// the session: it has no owner and no address, and links to the session's conversation.
+// issue, or under the project document holding it. A comment on no issue and no document is a
+// post of the session's direct conversation: it has no owner and no address, and links to the
+// session's conversation.
 func place(kind, id, session string, issueKey, issueTitle, docProject, docSlug, docName *string) (*model.OpenAskOwner, *string, string) {
-	var segment string
-	switch kind {
+	segment := "comment"
 	// A decline is about an ask, as an answer is, so it lives at that ask's address.
-	case model.SessionAnswerKindAnswer, model.SessionAnswerKindDeclined:
+	if kind == model.SessionAnswerKindAnswer || kind == model.SessionAnswerKindDeclined {
 		segment = "ask"
-	case model.SessionAnswerKindComment:
-		segment = "comment"
-	case model.SessionAnswerKindMessage:
-		segment = "message"
 	}
 	switch {
 	case issueKey != nil:

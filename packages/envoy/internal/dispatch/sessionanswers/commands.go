@@ -53,8 +53,8 @@ const legacyReplyOutcome = `case
 
 // The host ends the name at a colon and trims JavaScript whitespace from the argument.
 const (
-	modelQuery  = `m.body ~ U&'^/models?:?[` + model.JavaScriptWhitespaceSQL + `]*$'`
-	effortQuery = `m.body ~ U&'^/effort:?[` + model.JavaScriptWhitespaceSQL + `]*$'`
+	modelQuery  = `c.body ~ U&'^/models?:?[` + model.JavaScriptWhitespaceSQL + `]*$'`
+	effortQuery = `c.body ~ U&'^/effort:?[` + model.JavaScriptWhitespaceSQL + `]*$'`
 )
 
 // A shell report echoes the exact stored Send before a blank line. Its refusal is outside a
@@ -70,8 +70,8 @@ const legacyShellOutcome = `
 		when closing > 1 and substr(output, closing - 1, 1) = E'\n' and
 			(length(output) = closing + length(fence) - 1 or substr(output, closing + length(fence), 2) = E'\n\n') then ` + ran + `
 		end
-	from (select substr(r.body, length(m.body) + 3) as report
-		where starts_with(r.body, m.body || E'\n\n')) shell
+	from (select substr(r.body, length(c.body) + 3) as report
+		where starts_with(r.body, c.body || E'\n\n')) shell
 	cross join lateral (select substring(report from '^(\x60{3,})\n') as fence offset 0) f
 	cross join lateral (select substr(report, length(fence) + 2) as output offset 0) o
-	cross join lateral (select strpos(output, fence) as closing offset 0) c`
+	cross join lateral (select strpos(output, fence) as closing offset 0) found`
