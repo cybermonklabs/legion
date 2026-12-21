@@ -92,8 +92,9 @@ func TestAWindowedItemKeepsItsWholeTextRowUntilItsWindowIsCurrent(t *testing.T) 
 
 	// A window waiting for its vector: the state every item is in between this build's write and
 	// the queue's pass over it. dead keeps the queue from embedding it again while the retirement
-	// arm is given its chance; the vector it already holds stays, as a stale window's does, so
-	// the newer build still finds the message through it.
+	// arm is given its chance. The vector it already holds stays, as a stale window's does, but the
+	// newer build's meaning arm reads only a copy whose source row is current, so until the window
+	// is current again the newer build finds the message by its words.
 	if _, err := database.Pool.Exec(ctx, `
 		update embeddings set embedded_hash = null, dead = true
 		where kind = $1 and split_part(id, '#', 1) = $2
@@ -134,11 +135,10 @@ func TestAWindowedItemKeepsItsWholeTextRowUntilItsWindowIsCurrent(t *testing.T) 
 			alive, embedded, atItsText, holdsTheBody)
 	}
 
-	// The hit the newer build already serves for the same message, so both builds find it while
-	// the row is there. The query shares no word with the message, so only the meaning leg can
-	// answer it.
-	requireNoKeywordHit(t, handler, "q="+query)
-	response := searchResponse(t, handler, "q="+query)
+	// The hit the newer build serves for the same message while its window is stale, so both builds
+	// find it while the row is there: by a word of its body, since the meaning arms read no copy of a
+	// window that is not current (meaningVectorSourceRead).
+	response := searchResponse(t, handler, "q=astrolabe")
 	if response.Degraded != "" {
 		t.Fatalf("Degraded = %q while the whole-text row stands, want empty", response.Degraded)
 	}
@@ -154,6 +154,10 @@ func TestAWindowedItemKeepsItsWholeTextRowUntilItsWindowIsCurrent(t *testing.T) 
 	if current := currentWindowsOf(t, database, windowKind, owner); current != 1 {
 		t.Fatalf("current windows of %s = %d once the window was embedded at its text, want one", owner, current)
 	}
+	// With its window current, the newer build finds the message by meaning alone: the query shares
+	// no word with it.
+	requireNoKeywordHit(t, handler, "q="+query)
+	searchHit(t, searchResponse(t, handler, "q="+query), "message", message.ID)
 	if tick := reconcileBlockIndexPass(t, deps); tick.Retired != 1 {
 		t.Fatalf("the first pass behind a current window retired %d whole-text rows (%+v), want the message's one", tick.Retired, tick)
 	}

@@ -596,8 +596,10 @@ func TestSearchCarriesTheEditTimeOfAnEditedPost(t *testing.T) {
 // The messages are meaning hits. Their windows are written and embedded as the package's meaning
 // rows seed them; after the delete the deleted message's windows are written back as they stood
 // and the message is marked owed its windows, which is what a delete that dropped no window would
-// leave (refs.recordItemIndexed), and the tick is not run between that and the search, which
-// returns the deleted message with the empty snippet its cleared body gives. The comments are
+// leave (refs.recordItemIndexed), and the tick is not run between that and the search. The meaning
+// arm still gives no hit of the deleted message: its copy left meaning_vectors with the soft delete
+// (meaning_vectors_owner keeps no copy of a deleted message), whatever its windows in embeddings
+// say, so the search answers the message that stands alone. The comments are
 // keyword hits, since the present finds no comment by meaning alone
 // (searchMeaningUnindexedKinds), and the keyword arm drops a deleted comment with its body: so
 // the comments' page is the one a search answered before the delete, which a reader still holds
@@ -655,23 +657,22 @@ func TestSearchMeaningHitOfADeletedPostCarriesItsDeleteMark(t *testing.T) {
 		t.Fatalf("stamp the page answered before the delete: %v", err)
 	}
 
-	// The keyword leg alone finds none of the four posts for the messages' query, so each message
-	// hit below, the standing one's among them, is the meaning leg's: a search that fell back to
-	// keywords alone, the one that answers Degraded, would find neither.
+	// The keyword leg alone finds none of the four posts for the messages' query, so the message
+	// hit below is the meaning leg's: a search that fell back to keywords alone, the one that
+	// answers Degraded, would find none.
 	requireNoKeywordHit(t, handler, "q=wibbleflorp")
 	messagePage := searchResponse(t, handler, "q=wibbleflorp")
+	if hit := searchResultOf(messagePage, "message", deletedMessage); hit != nil {
+		t.Fatalf("the meaning search answers the deleted message %s (%#v), whose copy left meaning_vectors with its delete", deletedMessage, hit)
+	}
 	for _, want := range []struct {
 		kind, id string
 		page     displaymodel.SearchResponse
 		at       *time.Time
-		// cleared is whether the hit was read after the delete, and so carries the empty snippet
-		// the cleared body gives.
-		cleared bool
 	}{
-		{"comment", deletedComment, commentPage, comment.DeletedAt, false},
-		{"comment", keptComment, commentPage, nil, false},
-		{"message", deletedMessage, messagePage, message.DeletedAt, true},
-		{"message", keptMessage, messagePage, nil, true},
+		{"comment", deletedComment, commentPage, comment.DeletedAt},
+		{"comment", keptComment, commentPage, nil},
+		{"message", keptMessage, messagePage, nil},
 	} {
 		hit := searchHit(t, want.page, want.kind, want.id)
 		if want.at == nil {
@@ -679,9 +680,6 @@ func TestSearchMeaningHitOfADeletedPostCarriesItsDeleteMark(t *testing.T) {
 				t.Fatalf("the %s %s, which stands, carries the delete mark %v by %#v", want.kind, want.id, hit.DeletedAt, hit.DeletedBy)
 			}
 			continue
-		}
-		if want.cleared && hit.Snippet != "" {
-			t.Fatalf("the deleted %s %s's snippet = %q, want the empty one its cleared body gives", want.kind, want.id, hit.Snippet)
 		}
 		if hit.DeletedAt == nil || !hit.DeletedAt.Equal(*want.at) {
 			t.Fatalf("the deleted %s %s's deleted_at = %v, want the delete's time %v", want.kind, want.id, hit.DeletedAt, *want.at)
@@ -691,7 +689,7 @@ func TestSearchMeaningHitOfADeletedPostCarriesItsDeleteMark(t *testing.T) {
 		}
 	}
 
-	// The tick then drops the windows left behind, and the meaning arm no longer finds the message.
+	// The tick then drops the windows left behind, and the meaning arm still finds no deleted message.
 	windowOwedItems(t, database)
 	for ownerKey := range left {
 		if windows := postEmbeddingWindows(t, database, ownerKey); windows != 0 {

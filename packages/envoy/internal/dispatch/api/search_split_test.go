@@ -480,7 +480,7 @@ func searchSplitStatements(t *testing.T) map[string]map[string]searchSplitSQL {
 		return strings.Replace(statement, mainAt4975SearchKeywordLegs, mainRankFreeLegs, 1)
 	}
 	headMeaning := func(legs string, scope meaningProjectScope) string {
-		return searchQOpener(12, true) + searchQueryMeaningBody(legs, searchFusedSQL, "", searchMeaningSeenParam, scope)
+		return searchQOpener(12, true) + searchQueryMeaningBody(legs, searchFusedSQL, "", searchMeaningSeenParam, scope, meaningVectorParams{first: searchMeaningSeenParam + 4})
 	}
 	headKeyword := func(legs string) string {
 		return searchQOpener(9, false) + searchQueryBody(legs, searchFusedSQL, "", searchSeenParam)

@@ -804,7 +804,7 @@ func recallMainSearch(ctx context.Context, srv *server, project string, picked r
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	response, err := srv.relatedSearch(ctx, tx, relatedKeywordStatement, project, everyProjectViewer, picked, matches, nil)
+	response, err := srv.relatedSearch(ctx, tx, relatedKeywordStatement, project, everyProjectViewer, picked, matches, nil, nil)
 	return response.Results, err
 }
 

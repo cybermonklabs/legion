@@ -952,20 +952,19 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 	processAllPending(t, database, embedder)
 	recordEmbeddingProjectKeyFill(t, database, true)
 
-	// texts names every text of every set by the first field that builds it. A set that ranks no
-	// kind whose meaning arm the present runs builds one text for its three meaning fields of one
-	// project form (searchOwnWindowLegs), so it names two fewer texts than fields; any other text
-	// two statements shared would be named for one of them alone, so the count of distinct texts is
-	// held.
+	// texts names every text of every set by the first field that builds it. Every set builds one
+	// text for its three meaning fields of one project form: the issue, ask and message arms take
+	// the projects they read from the vector arms' reach (meaningVectorParams) rather than from a
+	// project predicate, the present runs no document or comment arm (searchMeaningUnindexedKinds),
+	// and searchOwnWindowLegs reads no project scope; so it names two fewer texts than fields. Any
+	// other text two statements shared would be named for one of them alone, so the count of
+	// distinct texts is held.
 	sets := len(searchStatementsByKinds)
 	texts := map[string]string{}
 	want := 0
 	for set := range searchKinds(sets) {
 		fields := set.statements().fields()
-		want += len(fields)
-		if set != searchNoKind && set|searchMeaningUnindexedKinds == searchNoKind {
-			want -= 2
-		}
+		want += len(fields) - 2
 		for _, field := range fields {
 			if _, named := texts[field.text]; !named {
 				texts[field.text] = searchSetStatementName(set, field.name)
@@ -1670,10 +1669,10 @@ func TestEverySearchStatementAtACutRunsInsideItsBoundedTransaction(t *testing.T)
 			meaning := of.meaning && set|searchMeaningUnindexedKinds != searchNoKind
 			statement := searchAsOfKeywordQuery(versions, of.ranksFirst, set, of.meaning)
 			if meaning {
-				statement = searchAsOfMeaningQuery(versions, of.ranksFirst, set)
+				statement = searchAsOfMeaningQuery(versions, of.ranksFirst, set, false)
 			}
 			if meaning && of.scoped {
-				statement = searchAsOfMeaningScopedQuery(versions, of.ranksFirst, set)
+				statement = searchAsOfMeaningScopedQuery(versions, of.ranksFirst, set, false)
 			}
 			bound, err := asof.Bind(statement, cut)
 			if err != nil {
@@ -2366,7 +2365,7 @@ func TestASearchAtACutKeepsItsSplitOnAServerThatHedges(t *testing.T) {
 	if err != nil {
 		t.Fatalf("bind the keyword statement to the cut: %v", err)
 	}
-	meaningAtTheCut, err := asof.Bind(searchAsOfMeaningQuery(versions, true, searchKinds(0)), cut)
+	meaningAtTheCut, err := asof.Bind(searchAsOfMeaningQuery(versions, true, searchKinds(0), false), cut)
 	if err != nil {
 		t.Fatalf("bind the meaning statement to the cut: %v", err)
 	}

@@ -22,11 +22,18 @@ import (
 // the page's posts, their authors and the search's record.
 const searchPlainRoundTrips = 13
 
+// searchMeaningRoundTrips is what the same search sends when it ranks by meaning: two more, the
+// read of how its vector arms reach its projects (meaningVectorReachOf, store.ReadMeaningVectorReach)
+// in its own transaction, and the page statement's bound set again after that read, so the read
+// spends the one bound rather than adding to it (runMeaningSearch).
+const searchMeaningRoundTrips = searchPlainRoundTrips + 2
+
 // A plain search of the present, by keywords on a server with no embedder as the load test's
-// Dispatch runs it and by meaning on one with an embedder, costs searchPlainRoundTrips round trips,
-// counted on the search's own request (roundTrips) after a first search has read the server's
-// one-time readiness. Each count waits for the detached record insert. It sends no savepoint and
-// no numnode statement of its own, since the query's reading answers it.
+// Dispatch runs it and by meaning on one with an embedder, costs searchPlainRoundTrips round trips
+// by keywords and searchMeaningRoundTrips by meaning, counted on the search's own request
+// (roundTrips) after a first search has read the server's one-time readiness. Each count waits for
+// the detached record insert. It sends no savepoint and no numnode statement of its own, since the
+// query's reading answers it.
 //
 // Control: with runSearch's numnode statement sent again for a search the route read (the
 // statement the reading replaced), each search made one round trip more and this test failed.
@@ -37,9 +44,10 @@ func TestAPlainSearchOfThePresentCostsThirteenRoundTrips(t *testing.T) {
 		name     string
 		embedder *fakeEmbedder
 		degraded string
+		trips    int
 	}{
-		{"keywords, no embedder", nil, contracts.SearchDegradedEmbedderUnavailable},
-		{"meaning", &fakeEmbedder{vectors: map[string][]float32{"outbox latency": queryVector()}}, ""},
+		{"keywords, no embedder", nil, contracts.SearchDegradedEmbedderUnavailable, searchPlainRoundTrips},
+		{"meaning", &fakeEmbedder{vectors: map[string][]float32{"outbox latency": queryVector()}}, "", searchMeaningRoundTrips},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -50,6 +58,14 @@ func TestAPlainSearchOfThePresentCostsThirteenRoundTrips(t *testing.T) {
 				options.embedder = c.embedder
 			}
 			handler, _, _, served := newRegisteredTestServer(t, options)
+			// A deployment whose meaning vector fill is done, whose record each server reads once and
+			// keeps (meaningVectorsFilled). Read here, before the create, whose related-item check
+			// reads it under the check's own deadline and keeps a read that deadline cut off as not
+			// done for a second, so no counted search reads it again.
+			seedExec(t, database, "the meaning vector fill done", `update meaning_vectors_fill set done = true, paused = false, backup_ref = 'test'`)
+			if !served.meaningVectorsFilled(t.Context()) {
+				t.Fatal("the server reads the meaning vector fill not done on a database whose fill is done")
+			}
 			issue := createInteractionIssue(t, handler, "TRIPS", "Outbox latency under load", "")
 			for _, body := range []string{"the outbox latency rose", "outbox latency fell again"} {
 				searchComment(t, handler, issue.Key, "alice", body)
@@ -84,8 +100,8 @@ func TestAPlainSearchOfThePresentCostsThirteenRoundTrips(t *testing.T) {
 					t.Errorf("round trip %d is %q, which a search of the present does not send", at+1, heads[at])
 				}
 			}
-			if len(trips) != searchPlainRoundTrips {
-				t.Errorf("the search made %d round trips, want %d:\n%s", len(trips), searchPlainRoundTrips, strings.Join(heads, "\n"))
+			if len(trips) != c.trips {
+				t.Errorf("the search made %d round trips, want %d:\n%s", len(trips), c.trips, strings.Join(heads, "\n"))
 			}
 		})
 	}

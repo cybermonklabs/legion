@@ -210,10 +210,13 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 	built := newCutReadsCorpus(t, cutReadsCounts, false)
 	database, cut := built.database, built.cut
 	// The search of the corpus's project, the one with the most issues, as alice, whose model ($11)
-	// is the stand-in embedder's identity, under which the corpus's windows are embedded.
-	args := searchMeaningQueryArguments(asof.WithCut(t.Context(), cut), searchParameters{text: searchAtCutQuery, project: built.project, limit: searchDefaultLimit,
-		who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}, queryVector(), (&fakeEmbedder{}).Identity())
-	liveSQL, err := asof.Bind(searchAsOfMeaningScopedQuery(store.TextVersions{Cut: cut.Time()}, true, 0), cut)
+	// is the stand-in embedder's identity, under which the corpus's windows are embedded. The head's
+	// statement binds its vector arms' reach after main's arguments, read as a server reads it.
+	parameters := searchParameters{text: searchAtCutQuery, project: built.project, limit: searchDefaultLimit,
+		who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}
+	args := searchMeaningQueryArguments(asof.WithCut(t.Context(), cut), parameters, queryVector(), (&fakeEmbedder{}).Identity())
+	liveArgs := append(slices.Clip(args), meaningVectorBindings(testMeaningVectorReachBound(t, t.Context(), database, parameters, store.MeaningVectorExactWindows))...)
+	liveSQL, err := asof.Bind(searchAsOfMeaningScopedQuery(store.TextVersions{Cut: cut.Time()}, true, 0, false), cut)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,7 +224,7 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	live, main := explaintest.Statement{SQL: liveSQL, Args: args}, explaintest.Statement{SQL: mainSQL, Args: args}
+	live, main := explaintest.Statement{SQL: liveSQL, Args: liveArgs}, explaintest.Statement{SQL: mainSQL, Args: args}
 	raw := cutWalkRawCounts(t, database, cut, live)
 	cutReadsEachCase(t, database, func(t *testing.T, c cutReadsCase) {
 		label := c.label()
@@ -679,8 +682,12 @@ func cutSearchAt(t *testing.T, database *store.Store, cut asof.Cut, identity, na
 		t.Fatalf("bind main's statement of %s to the cut: %v", query.Encode(), err)
 	}
 	args := searchMeaningQueryArguments(asof.WithCut(t.Context(), cut), parameters, queryVector(), identity)
+	// The head's statement binds its vector arms' reach after main's arguments, read as a server
+	// reads it, for the projects the statement's scope reads (meaningVectorReachAtACut).
+	liveArgs := append(slices.Clip(args), meaningVectorBindings(testMeaningVectorReachBound(t, t.Context(), database,
+		parameters.meaningVectorReachAtACut(filled), store.MeaningVectorExactWindows))...)
 	search := cutSearch{name: name, query: query,
-		live: explaintest.Statement{SQL: live, Args: args}, main: explaintest.Statement{SQL: main, Args: args}}
+		live: explaintest.Statement{SQL: live, Args: liveArgs}, main: explaintest.Statement{SQL: main, Args: args}}
 	walked := args
 	if scope == meaningEveryProject {
 		walked = slices.Clone(args)
@@ -1115,17 +1122,20 @@ func cutWalkWindows(t *testing.T, database *store.Store, statement explaintest.S
 // exact form). An issue window's identity is its id, the issue's key, and every other window's is
 // its id and, after a colon, its covers.
 //
-// The head's ask and message candidates join issues after their MATERIALIZED walk, which loses
-// the walk's order. Reading that member directly preserves it. The oracle's candidates and both
-// issue candidates select straight from their walks.
+// The kept-issue join does not preserve the candidates' distance order, so the head's candidates
+// are read before that join. The issue arm's depth still applies after its shared candidate read.
 func cutWalkRead(t *testing.T, sql, kind string) (readied, walk string) {
 	t.Helper()
 	columns, from := "window_id || ':' || covers::text || ':' || distance::text", "meaning_"+kind+"_candidates"
 	if kind == "issue" {
 		columns = "id || ':' || distance::text"
 	}
-	if strings.Contains(sql, cutWalkOpener(kind)) {
-		sql, from = cutWalkHoisted(t, sql, kind), "meaning_"+kind+"_walk"
+	if candidates := "meaning_" + kind + "_cut_candidates"; strings.Contains(sql, candidates+" as (") {
+		walk = "select " + columns + " from " + candidates
+		if kind == "issue" {
+			walk += " limit $7"
+		}
+		return sql, walk
 	}
 	return sql, "select " + columns + " from " + from
 }
@@ -1144,29 +1154,10 @@ func cutWalkDistancesRead(t *testing.T, kind string, rows []string) []string {
 	return rows
 }
 
-// The opener identifies a walk that must be read before its candidates join the kept issues.
-func cutWalkOpener(kind string) string {
-	return "meaning_" + kind + "_candidates as (\n  with meaning_" + kind + "_walk as materialized ("
-}
-
 // cutWalkTest is the test of the window kind of the meaning arm of kind in its walk, as
 // searchAsOfWindows and cutMainWindows write it.
 func cutWalkTest(kind string) string {
 	return "x.kind = '" + searchMeaningArmKinds[kind] + "' and x.embedding is not null"
-}
-
-// Hoisting the head's ask/message walk makes it readable without its later issue join, while
-// leaving the walk's text and materialization unchanged.
-func cutWalkHoisted(t *testing.T, sql, kind string) string {
-	t.Helper()
-	candidates, walk, issues := "meaning_"+kind+"_candidates", "meaning_"+kind+"_walk", "meaning_"+kind+"_issues"
-	opener := cutWalkOpener(kind)
-	closer := "\n  ),\n  " + issues + " as materialized ("
-	if strings.Count(sql, opener) != 1 || strings.Count(sql, closer) != 1 {
-		t.Fatalf("the meaning statement no longer holds %s as a member of %s's own WITH list", walk, candidates)
-	}
-	sql = strings.Replace(sql, opener, walk+" as materialized (", 1)
-	return strings.Replace(sql, closer, "\n  ),\n  "+candidates+" as (\n  with "+issues+" as materialized (", 1)
 }
 
 // cutWalkRepresentatives is the representative window of each item of the meaning arm of kind in
@@ -1992,12 +1983,17 @@ func cutControlBeforeFill(t *testing.T, database *store.Store, search cutSearch,
 func cutControlEventlessIssue(t *testing.T, database *store.Store, search cutSearch, arms map[string]cutWalkArm, cut asof.Cut, label string) {
 	t.Helper()
 	test := searchAsOfEntryIssueAtCut(cut.Literal())
-	if count := strings.Count(search.live.SQL, test); count != 2 {
+	planted := search.live
+	count := 0
+	for _, kind := range []string{"ask", "message"} {
+		before, read, after := cutReadsExactRead(t, planted.SQL, kind, label)
+		count += strings.Count(read, test)
+		planted.SQL = before + strings.ReplaceAll(read, test, "true") + after
+	}
+	if count != 2 {
 		t.Fatalf("%s: the head's statement holds %d of the post windows' test that the issue exists at the cut, want 2, one in the ask arm and one in the message arm: the control has nothing to plant on",
 			label, count)
 	}
-	planted := search.live
-	planted.SQL = strings.ReplaceAll(planted.SQL, test, "true")
 	cutControlPostArms(t, database, search, arms, planted, label, func(kind string) string {
 		return "made the " + kind + " arm's test that a post's issue exists at the cut true"
 	})
@@ -2016,11 +2012,12 @@ func cutControlPostFilters(t *testing.T, database *store.Store, search cutSearch
 	planted := search.live
 	for _, of := range []struct{ kind, table string }{{"ask", "asks"}, {"message", "messages"}} {
 		filters := searchAsOfPostFilters(of.table, at)
-		if count := strings.Count(planted.SQL, filters); count != 1 {
+		before, read, after := cutReadsExactRead(t, planted.SQL, of.kind, label)
+		if count := strings.Count(read, filters); count != 1 {
 			t.Fatalf("%s: the head's statement holds %d of the status and updated_since filters of the %s arm's held, want 1: the control has nothing to plant on",
 				label, count, of.kind)
 		}
-		planted.SQL = strings.Replace(planted.SQL, filters, "", 1)
+		planted.SQL = before + strings.Replace(read, filters, "", 1) + after
 	}
 	cutControlPostArms(t, database, search, arms, planted, label, func(kind string) string {
 		return "took the status and updated_since filters out of the " + kind + " arm's held"
@@ -2235,34 +2232,21 @@ func cutControlReadsPlantedRead(t *testing.T, database *store.Store, main explai
 // arm reads more.
 const cutReadsPlantedScan = "(select count(*) from public.embeddings planted where vector_dims(planted.embedding) > 0) >= 0"
 
-// cutControlReadsExtraScan plants the fault of rule 6 on a copy of head, the head's statement of a
-// search at a cut: cutReadsPlantedScan beside the test of the window kind in the walk of each
-// meaning arm (searchAsOfWindows), by its text, which head must hold once for each arm, so that a
-// plant that did not take fails the test. It reads the copy as cutReadsArmBlocks reads head, and
-// fails the test unless rule 6's checker (cutReadsCostProblems), against mainReads, the reads of
-// main's statement of the same search at the same cut, finds that every meaning arm of the copy
-// reads more blocks than main's, naming the arm and both numbers where it does not; label names
-// the case.
-//
-// The plant lands in each arm. It reads no column of the walk's window, so PostgreSQL plans its
-// subquery as an InitPlan of the level of the plan that tests it, the walk's own select, which is
-// part of that arm's subtree and of no other arm's, and runs it once, the first time the test is
-// made. A node's buffers count those of every node that runs while it runs, an InitPlan among
-// them, so the scan's blocks count in the arm's root, which cutReadsArmBlocks sums. The planted
-// scan tests no window kind, so meaningArms still keys the arm by its walk's scan of embeddings.
-// It reads every window of every kind and project with its vector, where the walk of an arm reads
-// the windows of one kind in one project, so it adds to each arm more blocks than the arm's own
-// walk reads.
+// The extra scan is inside each arm's exact read, which these fixtures use at production's bound.
+// Its uncorrelated subquery runs once in that arm, preserving its windows while increasing the
+// blocks attributed to the arm. It scans every kind and project, so it costs more than the arm's
+// own project-filtered read.
 func cutControlReadsExtraScan(t *testing.T, database *store.Store, head explaintest.Statement, mainReads map[string]cutReadsArm, label string) {
 	t.Helper()
 	label += " control of rule 6 with an extra scan of embeddings in each arm's walk"
 	planted := head
 	for _, kind := range searchKindsAsked(searchMeaningUnindexedKinds) {
-		walk := cutWalkTest(kind)
-		if count := strings.Count(planted.SQL, walk); count != 1 {
+		before, read, after := cutReadsExactRead(t, planted.SQL, kind, label)
+		walk := "and v.kind = '" + searchMeaningArmKinds[kind] + "' and v.model = $11"
+		if count := strings.Count(read, walk); count != 1 {
 			t.Fatalf("%s: the head's statement holds %d of the %s arm's walk test %q, want 1: the control has nothing to plant on", label, count, kind, walk)
 		}
-		planted.SQL = strings.Replace(planted.SQL, walk, walk+" and "+cutReadsPlantedScan, 1)
+		planted.SQL = before + strings.Replace(read, walk, walk+" and "+cutReadsPlantedScan, 1) + after
 	}
 	reads := cutReadsArmBlocks(t, database, planted)
 	problems := cutReadsCostProblems(t, reads, mainReads, label)
@@ -2271,25 +2255,17 @@ func cutControlReadsExtraScan(t *testing.T, database *store.Store, head explaint
 	}
 }
 
-// Repeating the issue arm's check catches extra per-window work that the extra-scan control
-// plants in the walk instead. The repeated scalar subquery always passes and preserves the
-// windows. The copy is judged against the head's own reads of the same search (headReads, from
-// cutReadsHold), not against main's: rule 6 lets the head read up to main's blocks, and how far
-// main's reads stand above the head's is not fixed. In changed 1 in 2 for every reader of
-// TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail, main's issue arm read 6709 blocks in
-// one database and 7339 in another of the same code, the head's 5244 in both, so a fault the count
-// does see can still read fewer blocks than main's. cutReadsHold holds the head to main's reads on
-// its own. Each window the arm keeps passed its visibility test and so ran the check, and running
-// it again reads at least one block, so the copy must walk as the head walks and read at least one
-// more block for each row the head's arm keeps.
+// The repeated scalar subquery preserves the windows while adding per-window work. Comparing
+// against the head's own reads isolates that work from any saving the head makes against main.
 func cutControlReadsDoubledCheck(t *testing.T, database *store.Store, head explaintest.Statement, headReads map[string]cutReadsArm, label string) {
 	t.Helper()
 	label += " control of the read count with the issue arm's check made twice for each window"
-	visibility := searchAsOfVisibleItem("issue", "e.id", searchMeaningSeenParam)
-	_, after, _ := strings.Cut(head.SQL, cutReadsCheckAnchor(visibility))
+	visibility := "e.id not in (select h.id from meaning_issue_hidden h)"
+	before, read, tail := cutReadsExactRead(t, head.SQL, "issue", label)
+	_, after, _ := strings.Cut(read, cutReadsCheckAnchor(visibility))
 	check, _, found := strings.Cut(after, " end as kept")
 	planted := head
-	planted.SQL = cutReadsPlantBeforeCheck(t, head.SQL, visibility, check+" twice", label)
+	planted.SQL = before + cutReadsPlantBeforeCheck(t, read, visibility, check+" twice", label) + tail
 	if !found || !strings.HasPrefix(check, "(select ") || !strings.HasSuffix(check, ")") {
 		t.Fatalf("%s: the issue arm's walk holds no check, a scalar subquery, between its test of a window's visibility and the end of kept: the control has nothing to plant on", label)
 	}
@@ -2308,10 +2284,11 @@ func cutControlReadsDoubledCheck(t *testing.T, database *store.Store, head expla
 func cutControlReadsVersion(t *testing.T, database *store.Store, head explaintest.Statement, cut asof.Cut, label string) {
 	t.Helper()
 	label += " control with the issue's version read before the row filters"
-	visibility := searchAsOfVisibleItem("issue", "e.id", searchMeaningSeenParam)
+	visibility := "e.id not in (select h.id from meaning_issue_hidden h)"
 	probe := searchAsOfVersionAt("issue", "e.id", "n.body", cut.Literal())
+	before, read, after := cutReadsExactRead(t, head.SQL, "issue", label)
 	planted := head
-	planted.SQL = cutReadsPlantBeforeCheck(t, head.SQL, visibility, probe, label)
+	planted.SQL = before + cutReadsPlantBeforeCheck(t, read, visibility, probe, label) + after
 	reads := cutReadsArmBlocks(t, database, planted)
 	problem := cutReadsVersionProblem(t, reads, "issue", label)
 	arm := reads[searchMeaningArmKinds["issue"]]
@@ -2323,8 +2300,24 @@ func cutControlReadsVersion(t *testing.T, database *store.Store, head explaintes
 		label, arm.versionReads, arm.checked, problem)
 }
 
+// Restricting a mutation to the active exact read avoids changing the unused walk and count copies
+// of the same window test.
+func cutReadsExactRead(t *testing.T, sql, kind, label string) (before, read, after string) {
+	t.Helper()
+	opener := "meaning_" + kind + "_cut_exact as materialized ("
+	before, rest, found := strings.Cut(sql, opener)
+	if !found {
+		t.Fatalf("%s: the statement holds no exact read of the %s arm", label, kind)
+	}
+	read, after, found = strings.Cut(rest, "\n),\n")
+	if !found {
+		t.Fatalf("%s: the exact read of the %s arm has no closing CTE boundary", label, kind)
+	}
+	return before + opener, read, "\n),\n" + after
+}
+
 // cutReadsCheckAnchor is the SQL that selects an arm's check of a window when its visibility
-// test holds (searchAsOfWindows).
+// test holds (searchAsOfWindowTest).
 func cutReadsCheckAnchor(visibility string) string {
 	return "case when " + visibility + " then "
 }

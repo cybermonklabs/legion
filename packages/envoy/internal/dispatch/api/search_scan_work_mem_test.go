@@ -315,6 +315,9 @@ func TestOnlyTheCappedCountOfAScopedSearchReadsAtSixteenMegabytesOfWorkMem(t *te
 			t.Fatalf("run the bm25 read: %v", err)
 		}
 		page := inStatementCount(t, oneProject.statements().keyword, oneProject, false)
+		// The page with its count inside leaves the count's bound answer unread (inStatementCount).
+		var unread int64
+		read.matched = &unread
 		rows, err := tx.Query(ctx, page, searchBM25StatementArguments(searchQueryArguments(ctx, oneProject), read)...)
 		if err != nil {
 			t.Fatalf("run the page statement with its count inside: %v", err)

@@ -1050,7 +1050,7 @@ func (s *server) relatedKeywordSearch(
 	if err != nil {
 		return displaymodel.SearchResponse{}, err
 	}
-	return s.relatedSearch(ctx, tx, relatedKeywordStatement, project, viewer, picked, matches, excluded)
+	return s.relatedSearch(ctx, tx, relatedKeywordStatement, project, viewer, picked, matches, excluded, nil)
 }
 
 // relatedMatches is what relatedKeywordMatchesQuery answered for a check, one element of each
@@ -1126,11 +1126,15 @@ func relatedMatchArguments(project string, viewer model.Viewer, picked relatedTe
 // needs of the index scan (searchMeaningScan says what each setting is for). beginSearchScan
 // sets the bound the server holds on the statement (searchStatementBound) ahead of those
 // settings, and relatedMeaningStage, the caller, reports a statement that bound ends as the
-// meaning search not answering.
+// meaning search not answering. The arms read the projects the vector arms' reach gives, of the
+// check's project, under the lock and graph check search's own arms take (runMeaningSearch).
 func (s *server) relatedMeaningSearch(
 	ctx context.Context, project string, viewer model.Viewer, picked relatedTerms, matches relatedMatches,
 	vector []float32, excluded []string,
 ) (displaymodel.SearchResponse, error) {
+	// The fill's record is read before the check's transaction takes its connection, as search
+	// reads it (runMeaningSearch).
+	vectorsFilled := s.meaningVectorsFilled(ctx)
 	tx, err := s.beginMeaningScan(ctx)
 	if err != nil {
 		return displaymodel.SearchResponse{}, err
@@ -1144,8 +1148,34 @@ func (s *server) relatedMeaningSearch(
 			return displaymodel.SearchResponse{}, err
 		}
 	}
-	return s.relatedSearch(ctx, tx, relatedMeaningStatementFor(project, filled), project, viewer, picked, matches, excluded,
-		embed.Literal(vector), searchMeaningFloor, s.deps.Embedder.Identity())
+	// The check's vector arms reach the check's project, or each project viewer may read where it
+	// names none, as a search's arms do (runMeaningSearch).
+	scope := searchParameters{project: project, viewer: viewer}
+	var reach meaningVectorReach
+	if vectorsFilled {
+		reach, err = meaningVectorReachOf(ctx, tx, scope, s.meaningVectorExactBound(), func(string) bool { return true })
+	} else {
+		reach, err = meaningVectorReachBeforeFill(ctx, tx, scope)
+	}
+	if err != nil {
+		return displaymodel.SearchResponse{}, err
+	}
+	if err := lockMeaningVectorGraphs(ctx, tx, reach.walkedProjects()); err != nil {
+		return displaymodel.SearchResponse{}, err
+	}
+	if err := s.applyMeaningStatementSettings(ctx, tx); err != nil {
+		return displaymodel.SearchResponse{}, err
+	}
+	statement := relatedMeaningStatementFor(project, filled, vectorsFilled)
+	search := func(reach meaningVectorReach) (displaymodel.SearchResponse, error) {
+		return s.relatedSearch(ctx, tx, statement, project, viewer, picked, matches, excluded, meaningVectorBindings(reach),
+			embed.Literal(vector), searchMeaningFloor, s.deps.Embedder.Identity())
+	}
+	response, err := search(reach)
+	if err == nil && meaningVectorGraphsMoved(ctx, tx, reach) {
+		response, err = search(meaningVectorReachExactly(reach))
+	}
+	return response, err
 }
 
 // relatedMeaningStatementFor is the meaning statement for a check of project, filled being what
@@ -1155,20 +1185,28 @@ func (s *server) relatedMeaningSearch(
 // before that column; and the joined one, whose arms read the owner each of them joins, until
 // it has - which is the only one of the three a row the fill has not reached can answer.
 // Search picks among the same three the same way (meaningStatementFor); meaningProjectScope
-// argues why there are three statements rather than one predicate.
+// argues why there are three statements rather than one predicate. Each is in the form of the
+// vector arms' exact read that vectorsFilled, what meaningVectorsFilled answered, chooses: over
+// meaning_vectors once the fill is done, and over embeddings until then.
 //
 // It takes no filtered case, where search's chooser does: a search narrowing by status, author
 // or updated_since has to run the joined statement, whose comment arm applies those three
 // inside its candidate limit, and no check can narrow by them at all - the check's own q binds
 // all three empty (relatedQOpener), which is the same q every statement here opens with.
-func relatedMeaningStatementFor(project string, filled bool) relatedStatement {
+func relatedMeaningStatementFor(project string, filled, vectorsFilled bool) relatedStatement {
 	switch {
-	case project == "":
+	case project == "" && vectorsFilled:
 		return relatedMeaningStatement
-	case filled:
+	case project == "":
+		return relatedMeaningBeforeFillStatement
+	case filled && vectorsFilled:
 		return relatedMeaningScopedStatement
-	default:
+	case filled:
+		return relatedMeaningScopedBeforeFillStatement
+	case vectorsFilled:
 		return relatedMeaningJoinedStatement
+	default:
+		return relatedMeaningJoinedBeforeFillStatement
 	}
 }
 
@@ -1184,10 +1222,12 @@ func relatedMeaningStatementFor(project string, filled bool) relatedStatement {
 // excluded is the owners the check leaves out (relatedInput.excluded). With any, the statement
 // is the one whose kinds CTE filters them (relatedStatement.excluding) and they follow the
 // matched rows, which is why that filter reads $13 of the keyword statement and $16 of the
-// meaning one; with none, the statement is the one without the filter.
+// meaning one; with none, the statement is the one without the filter. vectors is the meaning
+// statement's vector arms' reach, bound after every other parameter (relatedMeaningVectors),
+// and none for the keyword statement.
 func (s *server) relatedSearch(
 	ctx context.Context, q queryer, statement relatedStatement, project string, viewer model.Viewer, picked relatedTerms,
-	matches relatedMatches, excluded []string, meaning ...any,
+	matches relatedMatches, excluded []string, vectors []any, meaning ...any,
 ) (displaymodel.SearchResponse, error) {
 	if err := requireSearchViewer(viewer); err != nil {
 		return displaymodel.SearchResponse{}, err
@@ -1213,6 +1253,7 @@ func (s *server) relatedSearch(
 	// them: the check draws no tree, so its statements select no snippet's source.
 	args = append(args, refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(viewer))
 	args = appendSearchOrigins(ctx, args, false)
+	args = append(args, vectors...)
 	rows, err := q.Query(ctx, query, args...)
 	if err != nil {
 		return displaymodel.SearchResponse{}, err

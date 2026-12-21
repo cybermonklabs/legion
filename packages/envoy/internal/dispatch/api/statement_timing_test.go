@@ -275,7 +275,8 @@ func TestStatementTimings(t *testing.T) {
 		benchtime.Statement{SQL: mainAt4975SearchQueryMeaningScoped, Args: mainAt4975Arguments(afterSearchMeaningArguments, true),
 			Setup: slices.Concat(meaningSetup, countWorkMem)},
 		[]benchtime.Statement{meaningRead, count, {SQL: present.meaningScoped, Setup: countReset,
-			Args: bm25ReadAnswered(t, context.Background(), database, afterParameters, afterSearchMeaningArguments)}})
+			Args: withMeaningVectorChoice(t, context.Background(), database, afterParameters,
+				bm25ReadAnswered(t, context.Background(), database, afterParameters, afterSearchMeaningArguments))}})
 	// relatedKeywordQuery and relatedMeaningQuery are gated on the document arm they share
 	// rather than on either whole statement. The arm is the piece whose text differs, and it is
 	// a fraction of a second of a statement of about ten, whose other four arms, fusion, page
@@ -318,7 +319,9 @@ func TestStatementTimings(t *testing.T) {
 		benchtime.Statement{SQL: relatedKeywordMatchesQuery, Args: relatedMatchArguments(subjects.Project, everyProjectViewer, checkTerms)})
 	matched := relatedMatchesOver(t, database, subjects.Project, everyProjectViewer, checkTerms).arguments()
 	relatedKeywordExcludingArguments := slices.Concat(relatedArguments, matched, excludedOwners, documentSearchSeen())
-	relatedMeaningExcludingArguments := slices.Concat(relatedArguments, meaning, matched, excludedOwners, documentSearchSeen())
+	relatedMeaningExcludingArguments := withMeaningVectorChoice(t, context.Background(), database,
+		searchParameters{project: subjects.Project, viewer: everyProjectViewer},
+		slices.Concat(relatedArguments, meaning, matched, excludedOwners, documentSearchSeen()))
 	runner.Report(t, "relatedKeywordQuery, the whole statement",
 		benchtime.Statement{SQL: mainRelatedKeywordQuery, Args: relatedKeywordArguments},
 		benchtime.Statement{SQL: relatedKeywordExcludingQuery, Args: relatedKeywordExcludingArguments})

@@ -465,15 +465,17 @@ func searchWhileEmbedqueueIsThrottled(t *testing.T, lane benchtime.Lane) {
 // TestSearchMeaningFloorExcludesWeakMatches is the regression the floor exists for: a result
 // Cohere ranks closest to the query, in a kind otherwise empty of better candidates, is not the
 // same thing as a relevant result. Below searchMeaningFloor the content never reaches legs at
-// all; at or above it, it does.
+// all; above it, it does. Neither match sits on the floor: the issue, ask and message arms
+// measure distance between halfvec(1536) copies (meaning_vectors), whose rounding moves a cosine
+// of exactly 0.25 to 0.249996, so a match on the floor itself is not one a search can promise.
 func TestSearchMeaningFloorExcludesWeakMatches(t *testing.T) {
 	t.Parallel()
 	const belowFloor = 0.1 // < searchMeaningFloor (0.25)
-	const atFloor = 0.25
-	const weakTitle, lineTitle, spec = "Unrelated quarterly budget notes", "Right at the line", "Body text."
+	const aboveFloor = 0.3 // > searchMeaningFloor, by far more than halfvec's rounding
+	const weakTitle, lineTitle, spec = "Unrelated quarterly budget notes", "Just above the line", "Body text."
 	embedder := &fakeEmbedder{vectors: map[string][]float32{
 		issueEmbeddingText(weakTitle, spec): angledVector(belowFloor, 2),
-		issueEmbeddingText(lineTitle, spec): angledVector(atFloor, 3),
+		issueEmbeddingText(lineTitle, spec): angledVector(aboveFloor, 3),
 		"wibbleflorp":                       queryVector(),
 	}}
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
@@ -490,7 +492,7 @@ func TestSearchMeaningFloorExcludesWeakMatches(t *testing.T) {
 		t.Errorf("a %.2f-similarity match appeared in results; want it excluded below searchMeaningFloor (0.25)", belowFloor)
 	}
 	if !ids[line.Key] {
-		t.Errorf("a %.2f-similarity match (at the floor) did not appear; want >= searchMeaningFloor included", atFloor)
+		t.Errorf("a %.2f-similarity match (above the floor) did not appear; want it included above searchMeaningFloor", aboveFloor)
 	}
 }
 
