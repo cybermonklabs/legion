@@ -1,10 +1,11 @@
-// Package testbin names the pinned binaries the real-binary tests run (OMP, Claude, UV). It
+// Package testbin names the pinned binaries the real-binary tests run (OMP, Claude, UV, GH). It
 // readies the fresh HOME a test runs Oh My Pi under (OMPHome) in a directory whose path Oh My Pi
 // can load from (OMPDir), with the profile and environment it runs with (WriteOMPProfile,
 // OMPEnviron). It reads back what that run said: the frame shape (OMPFrame), the model one answer
 // names (StateModel) and the session files it left (SessionFiles). A test's own provider answers
 // through modelfake, the daemon module's one writer of model wire formats. It probes the pinned jj
-// for the working-copy filters provisioning is proven against (RequireJJFilters).
+// for the working-copy filters provisioning is proven against (RequireJJFilters). It names the real
+// dispatch command's bundle a test runs with Bun (DispatchJS).
 package testbin
 
 import (
@@ -65,9 +66,7 @@ func RequireJJFilters(t *testing.T) {
 // Legion issue pod is a real one. Its environment is fixtureenv.Isolated's, which holds nothing
 // that could lead jj to another workspace, repository, remote or credential — the test process
 // holds the pod's own — and which supplies HOME, the XDG_CONFIG_HOME under it and a JJ_CONFIG
-// naming a file that does not exist, so the probe answers for the pinned jj's own defaults. The
-// command is built apart from the run so that TestTheJJProbeTakesNoVariableOfTheProcess reads what
-// RequireJJFilters starts, and starts no jj of its own.
+// naming a file that does not exist, so the probe answers for the pinned jj's own defaults.
 func probeCommand(ctx context.Context, home string) *exec.Cmd {
 	probe := exec.CommandContext(ctx, "jj", "config", "list", "--include-defaults", "git.filter.enabled")
 	probe.Dir = home

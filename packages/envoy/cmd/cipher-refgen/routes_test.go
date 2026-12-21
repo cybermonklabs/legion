@@ -192,6 +192,28 @@ func TestAVerbatimJSONFieldIsNamedAsTheJSONItIs(t *testing.T) {
 	}
 }
 
+// TestARecursiveActIsListedOnce reads the broker's own source, as the docs build does. The
+// introspection answer's act is an oauthwire.Actor, whose own act is another Actor, as RFC 8693
+// nests a delegation's actors. The API page lists act's fields once and names that table for
+// act.act; listing act.act's own table, and act.act.act's under it, never ends, and the
+// generator then grows until its machine runs out of memory.
+func TestARecursiveActIsListedOnce(t *testing.T) {
+	a, err := readAPI(filepath.Join("..", "..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := apiPage(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "`act.act` holds the fields the table of `act` lists."; !strings.Contains(page, want) {
+		t.Errorf("the API page does not say %q: the introspection answer's nested actor is not named by the table that lists an Actor's fields", want)
+	}
+	if strings.Contains(page, "Fields of `act.act`") {
+		t.Errorf("the API page lists act.act's fields in a table of their own: an Actor's table is repeated under itself")
+	}
+}
+
 // TestTheSignInClassRefusesPastTheRateLimit reads the broker's own source, as the docs build
 // does. authenticate's authSignIn case spends the source address's bucket before any route of
 // the approval page runs, and refuses past it with the page's own 429, written by a method of

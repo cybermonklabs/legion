@@ -143,18 +143,20 @@ func (s *server) seedBrokerSocketKept(handler http.HandlerFunc) http.HandlerFunc
 //
 // The check bounds its wait on the server's clock at CredentialCheck after the verifier's last
 // kept answer ended (read from the socket's brokerSocketKept on r's context, falling back to
-// CredentialCheck from now when absent or zero, for instance on a direct call or a full verifier
-// cache). On the live socket whileCallerResolves asks this only once the upgrade's own
-// verification has returned, so the first check's kept end is the one that verification left
-// (seedBrokerSocketKept), and no check's deadline ends the context the upgrade's verification
-// waits on. A fresh live answer by then updates the kept end and keeps the socket open; no answer
-// by then (ciphertoken.ErrBrokerUnreachable: slow or unreachable broker, or deadline elapsed even
-// when joined to another caller's singleflight) returns identity.ErrCredentialExpired so
-// whileCallerResolves closes the socket with errCredentialExpired (reopen). LiveKeptUntil never
-// answers ciphertoken.ErrRateLimited: a check that joined a request's flight the address bucket
-// refused asks the broker again, spending nothing, within the same deadline
-// (ciphertoken.Verifier.known), so an emptied bucket closes no sound socket. Every other error is
-// the broker's answer and is returned as it is (close 1008).
+// CredentialCheck from now when absent or zero: on a direct call, or at the first check after an
+// upgrade whose answer a full verifier cache did not retain). On the live socket
+// whileCallerResolves asks this only once the upgrade's own verification has returned, so the
+// first check's kept end is the one that verification left (seedBrokerSocketKept), and no check's
+// deadline ends the context the upgrade's verification waits on. A fresh live answer by then
+// updates the kept end and keeps the socket open. No usable answer by then
+// (ciphertoken.ErrBrokerUnreachable: a slow or unreachable broker, a deadline elapsed even when
+// joined to another caller's singleflight, or a live answer the verifier cannot hold for any
+// time: no valid_for, one that ran out, or ciphertoken.ErrStandingLapsed) returns
+// identity.ErrCredentialExpired so whileCallerResolves closes the socket with
+// errCredentialExpired (reopen). LiveKeptUntil never answers ciphertoken.ErrRateLimited: a check
+// that joined a request's flight the address bucket refused asks the broker again, spending
+// nothing, within the same deadline (ciphertoken.Verifier.known), so an emptied bucket closes no
+// sound socket. Every other error is the broker's answer and is returned as it is (close 1008).
 func (s *server) callerStillResolves(r *http.Request) error {
 	if _, presented := ciphertoken.Presented(r); presented {
 		if s.deps.BrokerTokens == nil {
@@ -223,10 +225,10 @@ var brokerSignInApproveScopes = []string{model.ScopePerson, model.ScopeApprove}
 // it: every daemon's credential shares this one slice.
 var daemonTokenScopes = []string{model.ScopeLegionStatus}
 
-// issueCreateScopes is the scopes of a marked project controller's own broker token:
-// model.ScopeIssueCreate alone. It is a slice of its own, as brokerPersonScopes is, so no request
-// allocates one and nothing appends to another credential's scopes. Read it, never write it:
-// every marked controller's credential shares this one slice.
+// issueCreateScopes is the scopes of the broker token of the pod BROKER_EXCHANGE_ISSUE_CREATE_PODS
+// names, such as a project's controller pod: model.ScopeIssueCreate alone. It is a slice of its
+// own, as brokerPersonScopes is, so no request allocates one and nothing appends to another
+// credential's scopes. Read it, never write it: every such credential shares this one slice.
 var issueCreateScopes = []string{model.ScopeIssueCreate}
 
 // brokerTokenActor authenticates a caller presenting an access token the secrets broker issued,
@@ -295,7 +297,8 @@ var issueCreateScopes = []string{model.ScopeIssueCreate}
 // Each refusal is its own code, and none of them repeats the token the caller presented:
 //
 //   - 401 BROKER_TOKEN_NOT_ACTIVE — the broker answered that the token is not live (unknown,
-//     revoked or expired).
+//     revoked or expired), or answered it live with a valid_for of 0 because the token names no
+//     expiry or expires within the broker's margin (ciphertoken.Exhausted).
 //   - 401 BROKER_TOKEN_PROOF_INVALID — the proof did not meet RFC 9449 Section 4.3: a bad
 //     signature, a method or target URI that is not this request's, an 'iat' outside the window,
 //     a missing or wrong 'ath', or a proof presented twice (a proof is single use by its 'jti'
@@ -322,8 +325,14 @@ var issueCreateScopes = []string{model.ScopeIssueCreate}
 //     wait in Retry-After as well as in its prose, as the broker's own 429s do.
 //   - 503 BROKER_UNAVAILABLE — no usable broker answer was obtained, so the token was never
 //     judged (ciphertoken.ErrBrokerUnreachable, which every failure of the introspection wraps).
-//     Like OIDC_ISSUER_UNAVAILABLE, a 503 asks callers to retry instead of discarding a possibly
-//     live token as refused. A broker-provided wait (ciphertoken.RetryAfter) is carried in
+//     No usable answer is no answer at all; a live answer that names no valid_for (a broker
+//     built before it) or a count outside 0 to 8 (ciphertoken.ValidFor); one that ran out before
+//     the request was admitted, which Dispatch counts from its own introspection's send, the
+//     second answer it asks for when the first runs out while the proof's replay record is
+//     written included (ciphertoken.Exhausted); or a live answer with a valid_for of 0 because
+//     its person's not-held deadline has passed (ciphertoken.ErrStandingLapsed). Like
+//     OIDC_ISSUER_UNAVAILABLE, a 503 asks callers to retry instead of discarding a possibly live
+//     token as refused. A broker-provided wait (ciphertoken.RetryAfter) is carried in
 //     Retry-After, rounded up to whole seconds. For example, the broker answers 503 with a wait
 //     when it cannot read the key set of Dispatch's own account token's issuer. Without a
 //     broker-provided wait, no Retry-After is supplied.
@@ -444,8 +453,8 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	// never holds legion-status.
 	//
 	// A token scoped to one project whose answer holds issue-create gets issueCreateScopes alone.
-	// The broker grants it only to an account entry marked by
-	// BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS. A named token that names no project, including the
+	// The broker grants it only to the token of the pod BROKER_EXCHANGE_ISSUE_CREATE_PODS names
+	// for its account. A named token that names no project, including the
 	// shared public-session account's token, gets no scope because oneProject is false. The
 	// broker never grants issue-create beside legion-status; an answer that held both would get
 	// daemonTokenScopes alone, since that case comes first below.

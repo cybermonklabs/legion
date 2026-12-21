@@ -27,8 +27,9 @@ func TestADenyEntryDoesNotCloseAnEmptyAllowList(t *testing.T) {
 	userKey, err := user.PublicKey()
 	require.NoError(t, err)
 	grant := natsgrant.Permissions{Subscribe: []string{"_INBOX.>"}, PublishDeny: []string{"notifications.dispatch.>"}}
-	encoded, err := encodeAnswer(issuer, Request{UserNkey: userKey, ServerID: "NSERVER"},
-		Decision{Name: "session/ses_a", Grant: grant, Expires: time.Now().Add(time.Hour)}, nil)
+	now := time.Now()
+	encoded, err := encodeAnswer(issuer, Request{UserNkey: userKey, ServerID: "NSERVER"}, now,
+		Decision{Name: "session/ses_a", Grant: grant, Expires: now.Add(time.Hour)}, nil)
 	require.NoError(t, err)
 	response, err := jwt.DecodeAuthorizationResponseClaims(encoded)
 	require.NoError(t, err)
