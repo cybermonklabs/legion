@@ -1,0 +1,14 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library")
+
+go_library(
+    name = "hookfixture_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/e2e/hookfixture",
+    visibility = ["//visibility:private"],
+)
+
+go_binary(
+    name = "hookfixture",
+    embed = [":hookfixture_lib"],
+    visibility = ["//packages/daemon:__subpackages__"],
+)
