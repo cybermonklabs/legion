@@ -149,7 +149,7 @@ func TestMergeBotReadyLeavesOutAMemberWhoseDesignGateIsNotOpen(t *testing.T) {
 	}
 }
 
-func TestMergeBotReadySkipsTheDesignGateForPullRequestsNotNamedByADaemon(t *testing.T) {
+func TestMergeBotReadySkipsTheDesignGateForNonLegionPullRequests(t *testing.T) {
 	for _, gc := range []gateCase{{"closed", true, true, new(false)}, {"absent", false, false, nil}} {
 		for _, row := range []struct {
 			name     string

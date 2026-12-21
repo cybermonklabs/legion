@@ -9,8 +9,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-func (s *Store) IsLegionPR(ctx context.Context, issue, repo string, number int) (bool, error) {
-	return workflowstore.IsLegionPR(ctx, s.pool, issue, repo, number)
+func (s *Store) IsLegionPR(ctx context.Context, issue, repo string, number int, headBranch string) (bool, error) {
+	return workflowstore.IsLegionPR(ctx, s.pool, issue, repo, number, headBranch)
 }
 
 func (s *Store) DesignGate(ctx context.Context, issue string) (open *bool, published, openPresent bool, err error) {

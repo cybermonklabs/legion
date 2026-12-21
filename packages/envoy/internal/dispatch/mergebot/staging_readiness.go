@@ -113,7 +113,7 @@ func (b *Bot) readIssue(ctx context.Context, repo string, pr mergewindow.PullReq
 	}
 	mode := b.Modes.Of(repo)
 	if mode == ModeStage || finishesLanding(mode) {
-		open, err := b.designGateReady(ctx, pr.Rank.IssueKey, repo, pr.Number)
+		open, err := b.designGateReady(ctx, pr.Rank.IssueKey, repo, pr.Number, pr.HeadRef)
 		if err != nil {
 			return IssueResults{}, err
 		}
@@ -129,11 +129,11 @@ func (b *Bot) readIssue(ctx context.Context, repo string, pr mergewindow.PullReq
 
 // designGateReady reports whether the design gate allows this pull request. A failed
 // classification or gate read is unread, not a closed gate.
-func (b *Bot) designGateReady(ctx context.Context, issue, repo string, number int) (bool, error) {
+func (b *Bot) designGateReady(ctx context.Context, issue, repo string, number int, headBranch string) (bool, error) {
 	if issue == "" {
 		return false, nil
 	}
-	legion, err := b.Stagings.IsLegionPR(ctx, issue, repo, number)
+	legion, err := b.Stagings.IsLegionPR(ctx, issue, repo, number, headBranch)
 	if err != nil {
 		return false, fmt.Errorf("classify %s#%d for its design gate: %w", repo, number, err)
 	}
