@@ -154,7 +154,7 @@ func (rig *repairRig) register(sessionID, instance string, topics ...string) Int
 	if err != nil {
 		rig.t.Fatalf("write %s's registration: %v", sessionID, err)
 	}
-	if _, err := rig.reg.RenewRoleClaims(ctx, sessionID, instance, row, 0, nil); err != nil {
+	if _, err := rig.reg.RenewRoleClaims(ctx, sessionID, instance, row, 0, nil, nil, nil); err != nil {
 		rig.t.Fatalf("renew %s's role claims: %v", sessionID, err)
 	}
 	return row

@@ -236,7 +236,7 @@ func TestARoleIsFoundByEitherFormOfItsName(t *testing.T) {
 			if err := sessions.Put(tc.holder, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
 				t.Fatalf("register the holder: %v", err)
 			}
-			if _, err := registry.SetRole(tc.holder, "test-machine", tc.role, false); err != nil {
+			if _, _, err := registry.SetRole(tc.holder, "test-machine", tc.role, false); err != nil {
 				t.Fatalf("claim %s: %v", tc.role, err)
 			}
 			startStandIn(t, uri, tc.holder)
@@ -300,7 +300,7 @@ func TestARoleNamedInTheOldFormIsCountedWhereverItIsRead(t *testing.T) {
 	if err := harness.sessions.Put(holder, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
 		t.Fatalf("register the holder: %v", err)
 	}
-	if _, err := counting.SetRole(holder, "test-machine", role, false); err != nil {
+	if _, _, err := counting.SetRole(holder, "test-machine", role, false); err != nil {
 		t.Fatalf("claim %s: %v", role, err)
 	}
 	startStandIn(t, testnats.URL(t), holder)

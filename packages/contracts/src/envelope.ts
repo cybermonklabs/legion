@@ -51,6 +51,13 @@ export const EnvelopeSchema = z.object({
    */
   kept_at: z.number().int().optional(),
   /**
+   * The holder epoch of the role claim whose holder this message was forwarded to, present only on
+   * a role message the listener stored for a role's holder on the holder's own agent subject. It
+   * is a clock reading in microseconds that only a change of the role's holder raises, so it is
+   * never 0; a message with no epoch omits the field, and a copy on a role's kept lane carries none.
+   */
+  holder_epoch: z.number().int().positive().optional(),
+  /**
    * `mention_dedupe_keys` holds, per mentioned session id, the dedupe key that session's own
    * send of this comment went under - the key `agent.<session>.<comment>:<target>:<the mention's
    * mode>` its host claims when the mention's send lands - for every session of the comment

@@ -341,6 +341,21 @@ func (j *afterGetJS) Update(ctx context.Context, key string, value []byte, revis
 	return j.KeyValue.Update(ctx, key, value, revision)
 }
 
+func (kv *unstoredWinKeyValue) watching(inner jetstream.KeyValue) jetstream.KeyValue {
+	return &unstoredWinJS{KeyValue: inner, kv: kv}
+}
+
+// unstoredWinJS is unstoredWinKeyValue's jetstream twin: its updates land the other claim first
+// and arm the stale read after a failed write, as the wrapper's do (unstoredWinKeyValue.writing).
+type unstoredWinJS struct {
+	jetstream.KeyValue
+	kv *unstoredWinKeyValue
+}
+
+func (j *unstoredWinJS) Update(ctx context.Context, key string, value []byte, revision uint64) (uint64, error) {
+	return j.kv.writing(func() (uint64, error) { return j.KeyValue.Update(ctx, key, value, revision) })
+}
+
 func (kv *sweepRoleKeyValue) watching(inner jetstream.KeyValue) jetstream.KeyValue {
 	return &sweepRoleJS{KeyValue: inner, kv: kv}
 }
