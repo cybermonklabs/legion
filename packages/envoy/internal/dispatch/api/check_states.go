@@ -88,8 +88,9 @@ import (
 // states of one check there, and the stored state follows the record.
 // Both decide by the one selection (cichecks.Select), which reads a run of ci-ok's (ci-ok, or
 // ci-ok (<why>)) that started at or after contracts.CIOKEvidenceEnd as no run, the case absent,
-// since from then a pull request's run of ci.yaml runs no test job, and decides among the runs of
-// ci-ok's that started before then, whatever later run of the name the head holds. The route
+// since a check names the job or the test target that proves it, and ci-ok, which judges every job
+// of its run, names neither, and decides among the runs of ci-ok's that started before then,
+// whatever later run of the name the head holds. The route
 // compares GitHub's started_at, and a settle the run's start as the listener's record holds it
 // (cistore.Check.StartedAt, from the webhook's and the CI reconcile's started_at), or where the
 // record holds none, the time it last observed the run, its completion for a completed run, which
