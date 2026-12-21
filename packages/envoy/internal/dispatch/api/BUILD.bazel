@@ -126,6 +126,7 @@ go_library(
         "going_grant.go",
         "going_items.go",
         "going_link_words.go",
+        "going_read_type.go",
         "going_reads.go",
         "going_routes.go",
         "going_run_header.go",
