@@ -29,9 +29,13 @@ import { MentionComposer } from "../conversation/MentionComposer";
 import { AskThread, type AskThreadQuery } from "../inbox/AskThread";
 import { answeredAsk, thread } from "../inbox/ask-card-fixture";
 import { AgentName } from "./AgentName";
+import { resetCodeHighlighting } from "./code-highlighting";
+import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
+import { resetMermaidDiagrams } from "./mermaid-diagrams";
 import { PostBody } from "./PostBody";
 import { DeletedBody } from "./PostMarks";
+import { AddOnWorker, addOnAnswers } from "./painted-holders-fixture";
 import { settleRefPickerSearch } from "./ref-picker-fixture";
 import { SessionAgentName } from "./SessionName";
 import { WHOLE_TEXT } from "./task-comments";
@@ -424,6 +428,36 @@ test("an ask's thread draws as main does outside the Inbox, its replies and its 
     () => formatted(container) && container.querySelector("strong") !== null && named()
   );
   expect(dom).toBe(MAIN_DOM.AskThread);
+});
+
+// A diagram can stay owed for as long as its worker draws, so the body as it waits is a settled
+// DOM too.
+test("a body's diagram still to be drawn draws as main does outside the Inbox", async () => {
+  const pageWorker = globalThis.Worker;
+  globalThis.Worker = AddOnWorker as unknown as typeof Worker;
+  addOnAnswers.colours = new Promise(() => {});
+  addOnAnswers.drawings = new Promise(() => {});
+  resetCodeHighlighting();
+  resetMermaidDiagrams();
+  try {
+    const container = draw(
+      <MarkdownBody
+        markdown={"```mermaid\nsequenceDiagram\n  Alice->>Bob: Owed\n```"}
+        taskComments={WHOLE_TEXT}
+      />
+    );
+    const dom = await settledDom(
+      container,
+      () => formatted(container) && container.querySelector("pre") !== null
+    );
+    expect(dom).toBe(MAIN_DOM.MermaidOwed);
+  } finally {
+    resetCodeHighlighting();
+    resetMermaidDiagrams();
+    addOnAnswers.colours = Promise.resolve();
+    addOnAnswers.drawings = Promise.resolve();
+    globalThis.Worker = pageWorker;
+  }
 });
 
 /** The DOM `main` draws for each row's input, as `settledDom` reads it. */
@@ -1018,6 +1052,12 @@ const MAIN_DOM = {
 </p>
 </fieldset>
 </form>`,
+  MermaidOwed: `<div class="dispatch-markdown prose prose-sm break-words max-w-none">
+<pre data-language="mermaid" data-block-id="«1»">
+<code>sequenceDiagram
+  Alice-&gt;&gt;Bob: Owed</code>
+</pre>
+</div>`,
   PostBody: `<div class="dispatch-markdown prose prose-sm break-words max-w-none">
 <p data-block-id="«1»">
 <strong>Ship</strong> it once <code>make test</code> passes.</p>

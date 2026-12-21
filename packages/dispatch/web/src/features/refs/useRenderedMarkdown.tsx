@@ -570,10 +570,11 @@ function takeShell(from: Element, shell: Element): void {
  * and is filled the same way: the list around it holds it once, at its own number. Those children
  * are put back on the page as new nodes are, so where they are more than a batch they go in a
  * task of their own. A table goes in as a shell of its own beside its counterpart, whose sideways
- * offset it takes at the end of each task that fills it, and so do a container of another kind
- * than its counterpart and a portal's outlet (`outlets`), whose children React owns. A text holder
- * goes in whole. Each new block takes the sideways offsets of the one it replaces. A swap a newer
- * paint interrupts undoes every step, so the element shows what it showed before.
+ * offset it takes at the end of each task that fills it, and so does a container of another kind
+ * than its counterpart. A text holder goes in whole, and so does a portal's outlet (`outlets`),
+ * whose children React mounted and removes from it itself. Each new block takes the sideways
+ * offsets of the one it replaces. A swap a newer paint interrupts undoes every step, so the
+ * element shows what it showed before.
  */
 function* swapInBlocks(
   element: HTMLElement,
@@ -596,14 +597,17 @@ function* swapInBlocks(
       if (next !== undefined) {
         const before = prior?.parentNode === parent ? prior : null;
         const size = nodeCount(next, ATTACH_BATCH + 1);
-        const opens = size > ATTACH_BATCH && next instanceof HTMLElement && opensForAttach(next);
+        const opens =
+          size > ATTACH_BATCH &&
+          next instanceof HTMLElement &&
+          !outlets.has(next) &&
+          opensForAttach(next);
         const sameShell =
           opens &&
           prior instanceof Element &&
           prior.parentNode === parent &&
           prior.nodeName === next.nodeName &&
-          !next.matches(PAINTED_SCROLLERS) &&
-          !outlets.has(next);
+          !next.matches(PAINTED_SCROLLERS);
         if (sameShell && !next.hasAttribute("elementtiming")) {
           undo.push(takeAttributes(prior, next));
           yield* swap(prior, [...prior.childNodes], [...next.childNodes], beforePage);

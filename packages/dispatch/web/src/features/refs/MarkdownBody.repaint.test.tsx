@@ -32,6 +32,7 @@ import {
   watchPaint,
 } from "./painted-holders-fixture";
 import { installFakeParseWorker, restoreParseWorker } from "./parse-worker-fixture";
+import { opensForAttach } from "./reconcile-markdown";
 import { type TaskCommentScope, WHOLE_TEXT } from "./task-comments";
 import { ATTACH_BATCH } from "./useRenderedMarkdown";
 
@@ -770,6 +771,54 @@ test("a reselection whose new picture's decode never settles swaps its body in o
     view.unmount();
     decode.mockRestore();
     leave();
+  }
+});
+
+test("a reselection puts a decision card's footer of more than a batch's nodes in whole, so the card shows each option once at every task end", async () => {
+  const options = Array.from({ length: 120 }, (_, at) => `- O${at}: Option ${at}`).join("\n");
+  const markdown = `:::ask{urgency="high"}\nWhich one?\n\n${options}\n:::\n`;
+  const tree = displayTree(markdown);
+  const draw = (generation: string, selected: boolean) => (
+    <SelectedResult generation={generation} selected={selected}>
+      <MarkdownBody markdown={markdown} taskComments={WHOLE_TEXT} tree={tree} />
+    </SelectedResult>
+  );
+  /** How many options each footer of the body shows. */
+  const shown = (body: Element): string =>
+    [...body.querySelectorAll("[data-dispatch-ask-footer]")]
+      .map((footer) => footer.textContent?.match(/Option \d+/g)?.length ?? 0)
+      .join(" + ");
+  const view = renderWithQueries(draw("1", true));
+  let tasks: PageTasks | undefined;
+  try {
+    const body = view.container.querySelector(".dispatch-markdown") as HTMLElement;
+    await waitFor(() => {
+      expect(body).not.toHaveAttribute("data-markdown-pending");
+      expect(shown(body)).toBe("120");
+    });
+    const footer = body.querySelector("[data-dispatch-ask-footer]") as HTMLElement;
+    expect(
+      nodesOf(footer).size > ATTACH_BATCH && opensForAttach(footer),
+      "cannot decide: the card's footer is no container of more than a batch's nodes"
+    ).toBe(true);
+    view.rerender(draw("2", false));
+    const faults: string[] = [];
+    let ended = 0;
+    const check = (): void => {
+      ended += 1;
+      if (shown(body) !== "120") faults.push(`task ${ended}: ${shown(body)} options`);
+    };
+    tasks = pageTasks(check);
+    view.rerender(draw("3", true));
+    check();
+    tasks.until(() => !body.hasAttribute("data-markdown-pending"));
+    tasks.restore();
+    tasks = undefined;
+    expect(faults).toEqual([]);
+    expect(body.querySelector("[data-dispatch-ask-footer]") === footer).toBe(false);
+  } finally {
+    tasks?.restore();
+    view.unmount();
   }
 });
 
