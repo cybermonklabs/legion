@@ -62,7 +62,7 @@ func TestAKnownSessionAnotherListenerStoredAsTheReadStartsIsHeldWholeOnceTheRead
 
 	testwait.Receive(t, "the read's consumer to be made", window.Made())
 	topics := kvchunktest.Topics("window", 600)
-	if err := other.RecordWithin(t.Context(), KnownSession{SessionID: sessionID, Title: "recorded elsewhere", Topics: topics}); err != nil {
+	if err := other.RecordWithin(t.Context(), KnownSession{SessionID: sessionID, Title: "recorded elsewhere", Topics: topics}, nil); err != nil {
 		t.Fatalf("record the session through the other listener's store: %v", err)
 	}
 	head, err := kv.WatchHandle().Get(testwait.Context(t), sessionID)

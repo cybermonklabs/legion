@@ -9,8 +9,8 @@ import (
 
 // HeldWaits stands in for time.AfterFunc in a watcher (kvwatch.WithAfterFunc). It keeps every wait
 // the watcher arms and fires none, and counts the re-reads among them: the waits of
-// kvwatch.RereadDelay, which a watcher with no re-read backoff arms after a read that completed
-// nothing. The zero HeldWaits has counted none and is ready for use.
+// kvwatch.RereadDelay, which a watcher with no re-read backoff and no kvwatch.WithRereadDelay arms
+// after a read that completed nothing. The zero HeldWaits has counted none and is ready for use.
 type HeldWaits struct {
 	rereads atomic.Int32
 }

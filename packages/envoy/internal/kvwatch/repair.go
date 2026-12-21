@@ -15,8 +15,9 @@ import (
 // RereadDelay is how long a watcher waits before it reads its bucket again after a read that
 // completed nothing (readAgainLater), a re-read that failed to start (reread) or a run of stream
 // reads that failed past the stale bound (unread), unless it has a re-read backoff
-// (WithRereadBackoff, armReread). It is exported for the tests of other packages that count the
-// re-reads a watcher arms through WithAfterFunc, so they follow a change of it.
+// (WithRereadBackoff, armReread) or a test set another wait (WithRereadDelay). It is exported for
+// the tests of other packages that count the re-reads a watcher arms through WithAfterFunc, so they
+// follow a change of it.
 const RereadDelay = 5 * time.Second
 
 // The causes a re-read names in the line it logs when it fails to start (reread). A timed-out
@@ -44,12 +45,12 @@ const (
 const unrepairedDelay = bus.RepairGrace
 
 // readAgainLater ends generation's read without completing it -- its scan timed out, or the stream
-// it read could not be confirmed, or its newest record not read or not delivered (completeRead,
-// expireWait) -- so the cache removes nothing, and the watcher
-// reads the bucket again after RereadDelay, or its re-read backoff's wait (armReread, reread),
-// rather than wait for a Rewatch that nothing would start: the watcher has not ended, so Err stays
-// nil and the listener's self-health rebuild has nothing to rebuild. cause names the re-read in the
-// line a failed one logs.
+// it read could not be confirmed, or its newest record was not read or delivered (completeRead,
+// expireWait) -- so the cache removes nothing. The watcher reads the bucket again after RereadDelay
+// (or the wait WithRereadDelay set), or its re-read backoff's wait (armReread, reread). It does not
+// wait for a Rewatch that nothing would start: the watcher has not ended, so Err stays nil and the
+// listener's self-health rebuild has nothing to rebuild. cause names the re-read in the line a failed
+// one logs.
 func (w *Watcher) readAgainLater(generation uint64, cause string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -57,7 +58,7 @@ func (w *Watcher) readAgainLater(generation uint64, cause string) {
 		return
 	}
 	w.reading = false
-	w.armReread(generation, RereadDelay, cause)
+	w.armReread(generation, w.rereadWait, cause)
 }
 
 // readIncomplete is readAgainLater for a read that counts toward ReadErr's run: one whose read of
@@ -207,7 +208,7 @@ func (w *Watcher) reread(generation uint64, cause string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if generation == w.generation && !w.stopped {
-		w.armReread(generation, RereadDelay, cause)
+		w.armReread(generation, w.rereadWait, cause)
 	}
 }
 

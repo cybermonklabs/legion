@@ -275,8 +275,8 @@ test("one stack keeps its caller's bucket and asks the file store nothing", asyn
 // The database a stack reads is the psql it starts, so the case that proves which one it picked
 // needs psql and a live database to answer. Without psql, a program, it would prove nothing and
 // skips on any host. With psql and no server named it skips outside CI and fails under
-// GITHUB_ACTIONS, naming the variable (hostGate), as e2e/__tests__/psql-session.test.ts's cases
-// do: the CI target that runs this file starts its own Postgres
+// GITHUB_ACTIONS, naming the variable (hostGate), as e2e/__tests__/replace-blocks-guard.test.ts's
+// rows that need a server do: the CI target that runs this file starts its own Postgres
 // (//packages/dispatch:bun_test_harness_cached's postgres_bun service). The case runs `select 1`
 // and writes nothing, so it runs on the server's own database rather than one of its own.
 const live = (process.env.LEGION_TEST_PG_DSN ?? "").trim();
@@ -295,7 +295,7 @@ databaseTest(
     // A process of its own per case, which imports e2e/psql.ts in the environment under test: it
     // resolves the database once, when it starts its psql.
     const resolve = [
-      "bun",
+      process.execPath,
       "-e",
       `await (await import(${JSON.stringify(psqlModule)})).sql("select 1")`,
     ];
@@ -320,7 +320,11 @@ test(
   "psql names both variables when neither its stack nor the plain name has a database",
   async () => {
     const refused = await run(
-      ["bun", "-e", `await (await import(${JSON.stringify(psqlModule)})).sql("select 1")`],
+      [
+        process.execPath,
+        "-e",
+        `await (await import(${JSON.stringify(psqlModule)})).sql("select 1")`,
+      ],
       { [stacksVariable]: JSON.stringify([{}, {}]), TEST_PARALLEL_INDEX: "1" }
     );
     expect(refused.code).not.toBe(0);
