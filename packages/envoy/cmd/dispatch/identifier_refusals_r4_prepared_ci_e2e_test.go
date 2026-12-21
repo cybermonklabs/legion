@@ -7,11 +7,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -374,7 +372,7 @@ func r4PreparedAwaitCIRow(t *testing.T, s *r4PreparedStack, runID int64) {
 }
 
 // r4PreparedObserveCI adds to obs, under prefix, every spec_check_run_reads row of the repository,
-// the project's results read, every recorded GitHub read attempt, every read /healthz reports and
+// the project's results read, every recorded GitHub read attempt, the process's GET /healthz whole and
 // the CI-results read's lines of s's process past its first skip, and answers each run's stored
 // reason by run id and how many such lines the process has written.
 func r4PreparedObserveCI(t *testing.T, obs *r4Observation, prefix string, s *r4PreparedStack, skip int) (map[int64]map[string]any, int) {
@@ -413,15 +411,7 @@ func r4PreparedObserveCI(t *testing.T, obs *r4Observation, prefix string, s *r4P
 		})
 	}
 	attempts.Close()
-	health := s.Process.readHealthz(t, context.Background())
-	for _, read := range slices.Sorted(maps.Keys(health.reads)) {
-		entry := health.reads[read]
-		cause := ""
-		if entry.Cause != nil {
-			cause = *entry.Cause
-		}
-		r4PreparedObserveRow(obs, prefix+"healthz_reads", "read="+read, map[string]any{"state": entry.State, "cause": cause})
-	}
+	r4PreparedObserveHealthz(t, obs, prefix+"healthz", s)
 	lines := r4PreparedProducerLines(s.Process.Output.String(), r4PreparedCILogged)
 	r4PreparedObserveLog(obs, prefix+"ci-log", lines[skip:])
 	return byRun, len(lines)

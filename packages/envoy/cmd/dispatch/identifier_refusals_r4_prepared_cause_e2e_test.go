@@ -489,7 +489,10 @@ func r4PreparedCauseEnv(t *testing.T, family githubreads.Read) map[string]string
 	return env
 }
 
-func r4PreparedAwaitCause(t *testing.T, s *r4PreparedStack, gh *r4PreparedCauseGitHub, family githubreads.Read, after time.Time) (dbCause, healthCause, matchedRaw string, recordedAt time.Time) {
+// r4PreparedAwaitCause waits until family's attempt row, written after after, holds a cause from the
+// current mode and s's GET /healthz names that cause as the read's failure, and answers both, the
+// raw text the cause came from, the attempt's time, and that /healthz answer with when it ended.
+func r4PreparedAwaitCause(t *testing.T, s *r4PreparedStack, gh *r4PreparedCauseGitHub, family githubreads.Read, after time.Time) (dbCause, healthCause, matchedRaw string, recordedAt time.Time, healthz httpAnswer, healthzEnd time.Time) {
 	t.Helper()
 	ctx := context.Background()
 	r4PreparedPoll(t, fmt.Sprintf("%s %s cause in DB and /healthz", s.Role, family), r4PreparedWait, func() (string, bool) {
@@ -507,18 +510,28 @@ func r4PreparedAwaitCause(t *testing.T, s *r4PreparedStack, gh *r4PreparedCauseG
 		if !ok {
 			return fmt.Sprintf("db cause not from current mode (%s)", r4PreparedShape(cause)), false
 		}
-		ans := s.Process.readHealthz(t, ctx)
-		entry, exists := ans.reads[string(family)]
+		ans := doHTTPRequest(t, s.DirectHTTP, http.MethodGet, s.Process.url("/healthz"), "", http.Header{}, "")
+		end := time.Now()
+		var read struct {
+			GitHub map[string]struct {
+				State string  `json:"state"`
+				Cause *string `json:"cause"`
+			} `json:"github"`
+		}
+		if err := json.Unmarshal(ans.body, &read); err != nil {
+			return fmt.Sprintf("healthz status=%d decode: %v", ans.status, err), false
+		}
+		entry, exists := read.GitHub[string(family)]
 		if !exists || entry.State != "failed" || entry.Cause == nil {
 			return fmt.Sprintf("healthz %s state=%q", family, entry.State), false
 		}
 		if *entry.Cause != cause {
 			return fmt.Sprintf("healthz cause sha=%s != db cause sha=%s", r4PreparedDigest(*entry.Cause), r4PreparedDigest(cause)), false
 		}
-		dbCause, healthCause, matchedRaw, recordedAt = cause, *entry.Cause, raw, at
+		dbCause, healthCause, matchedRaw, recordedAt, healthz, healthzEnd = cause, *entry.Cause, raw, at, ans, end
 		return "", true
 	})
-	return dbCause, healthCause, matchedRaw, recordedAt
+	return dbCause, healthCause, matchedRaw, recordedAt, healthz, healthzEnd
 }
 
 // r4PreparedCausePrepared names the modes whose recorded cause carries a lone CR on B.
@@ -678,7 +691,7 @@ func r4PreparedRunCause(t *testing.T, h *identifierRefusalsHarness, family githu
 			}
 			prefix := string(mode) + "|"
 			outgoing = prefix
-			dbCause, healthCause, raw, at := r4PreparedAwaitCause(t, stack, gh, family, prevAt)
+			dbCause, healthCause, raw, at, healthz, healthzEnd := r4PreparedAwaitCause(t, stack, gh, family, prevAt)
 			prevAt = at
 			r4PreparedAwaitCauseLine(t, stack, family, mode)
 			stack.takeLeaseBack(t, r4PreparedCauseLease[family])
@@ -727,7 +740,7 @@ func r4PreparedRunCause(t *testing.T, h *identifierRefusalsHarness, family githu
 				Source: r4PreparedSourceCatalog{"github_read_attempts": {attempt}}.identity("github_read_attempts", attempt) + ".at",
 				Clock:  true,
 			})
-			r4PreparedObserveRow(obs, prefix+"healthz", key, map[string]any{"state": "failed", "cause": healthCause})
+			r4PreparedObserveHealthzAnswer(t, obs, prefix+"healthz", stack, healthz, healthzEnd)
 			if observeCursor != nil {
 				wantPrefix := "list webhook deliveries since " + cursorAt.Add(-2*time.Minute).Format(time.RFC3339) + ": "
 				lines := stack.Process.logLines("level=", r4PreparedCauseLogMessage[family], r4PreparedCauseLogToken[mode])
@@ -770,7 +783,7 @@ func r4PreparedRunCause(t *testing.T, h *identifierRefusalsHarness, family githu
 			prefix := string(mode) + "|"
 			permitted = append(permitted,
 				r4PreparedLineFeedsAt("P09-cause", r4TableLocation(prefix+"github_read_attempts", key, "cause")),
-				r4PreparedLineFeedsAt("P09-cause-healthz", r4TableLocation(prefix+"healthz", key, "cause")))
+				r4PreparedLineFeedsAt("P09-cause-healthz", r4JSONLocation(prefix+"healthz", "$.github."+string(family)+".cause")))
 			permissions, copies := r4PreparedCauseCopies(*left, *hObs, prefix+"github_read_attempts", key)
 			copied, sources = append(copied, permissions...), append(sources, copies...)
 		}
