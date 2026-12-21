@@ -144,6 +144,14 @@ func (s NATSService) Users() []string {
 	return []string{s.User()}
 }
 
+// HasUser reports whether user is one of Users, without building that list.
+func (s NATSService) HasUser(user string) bool {
+	if s.Kind == NATSOperator {
+		return user == natscred.ServiceUser || user == natscred.HoldCensusUser || natslayout.IsOperatorUser(user)
+	}
+	return user == s.User()
+}
+
 // noMachineID is how an entry writes a kind that takes no machine id, and allProjectsScope and
 // exchangeScope the two scopes an entry of a service takes.
 const (

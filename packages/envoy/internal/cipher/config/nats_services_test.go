@@ -620,9 +620,16 @@ func TestTheOperatorEntryAdmitsOneUserPerStoreAccount(t *testing.T) {
 			require.Equal(t, account, layout.Place(natslayout.Occupant{Kind: string(NATSOperator), User: user}), "%s at %s", user, step)
 		}
 	}
+	candidates := append(slices.Clone(want), natscred.StepDownUser, "operator-unknown", "listener")
+	for _, user := range candidates {
+		require.Equal(t, slices.Contains(entry.Users(), user), entry.HasUser(user), "HasUser(%q) of the operator entry", user)
+	}
 	for _, other := range []NATSServiceKind{NATSDispatch, NATSDaemon, NATSJSRead, NATSStepDown, NATSProbe, NATSConsumerAge} {
 		entry := NATSService{Kind: other}
 		require.Equal(t, []string{entry.User()}, entry.Users(), "the CONNECT users of a %s entry", other)
+		for _, user := range candidates {
+			require.Equal(t, slices.Contains(entry.Users(), user), entry.HasUser(user), "HasUser(%q) of a %s entry", user, other)
+		}
 	}
 }
 

@@ -31,7 +31,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"log/slog"
-	"slices"
 	"time"
 
 	"github.com/nats-io/jwt/v2"
@@ -598,7 +597,7 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 	}
 	var entry *config.NATSService
 	for index := range services {
-		if services[index].Account == caller.Account && slices.Contains(services[index].Users(), req.User) {
+		if services[index].Account == caller.Account && services[index].HasUser(req.User) {
 			entry = &services[index]
 			break
 		}

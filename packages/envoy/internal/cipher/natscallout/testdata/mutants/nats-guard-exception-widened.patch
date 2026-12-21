@@ -3,7 +3,15 @@
 # must fail: TestTheGuardAdmitsOnlyTheHoldCensusException/kick-in-another-kind
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -450,7 +450,11 @@
+@@ -31,6 +31,7 @@
+ 	"encoding/base64"
+ 	"errors"
+ 	"log/slog"
++	"slices"
+ 	"time"
+ 
+ 	"github.com/nats-io/jwt/v2"
+@@ -459,7 +460,11 @@
  // empty allow list is every subject in that direction, not none, whatever deny list stands beside
  // it.
  func guard(account string, d Decision) *Refusal {
