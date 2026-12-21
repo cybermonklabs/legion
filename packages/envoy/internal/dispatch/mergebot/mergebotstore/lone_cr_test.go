@@ -173,7 +173,6 @@ func openBeforeRefusals(t *testing.T) *store.Store {
 		defer database.Pool.Close()
 		return database.MigrateThrough(ctx, before)
 	})
-	storetest.DumpDatabaseOnCleanup(t, db.Pool)
 	return db
 }
 
@@ -214,8 +213,8 @@ func TestRefuseMergeStoresEachLoneCRAsALineFeedAndTakesARetryOfAReasonStoredRaw(
 		layers := fmt.Sprintf(`[{"number":%d,"head":"head-%d","commit":""}]`, number, number)
 		var id int64
 		if !kinded {
-			if err := p.QueryRow(t.Context(), `insert into merge_bot_merges(repo,action,layers,refused_reason) values('acme/widgets','success_posted',$1::jsonb,$2) returning id`,
-				layers, stored.reason).Scan(&id); err != nil {
+			if err := p.QueryRow(t.Context(), `insert into merge_bot_merges(repo,action,layers,refused_reason,intended_at) values('acme/widgets','success_posted',$1::jsonb,$2,$3) returning id`,
+				layers, stored.reason, earlier).Scan(&id); err != nil {
 				t.Fatal(err)
 			}
 			return id
@@ -224,8 +223,8 @@ func TestRefuseMergeStoresEachLoneCRAsALineFeedAndTakesARetryOfAReasonStoredRaw(
 		if !stored.at.IsZero() {
 			at = stored.at
 		}
-		if err := p.QueryRow(t.Context(), `insert into merge_bot_merges(repo,action,layers,refused_kind,refused_reason,refused_at) values('acme/widgets','success_posted',$1::jsonb,$2,$3,$4) returning id`,
-			layers, stored.kind, stored.reason, at).Scan(&id); err != nil {
+		if err := p.QueryRow(t.Context(), `insert into merge_bot_merges(repo,action,layers,refused_kind,refused_reason,refused_at,intended_at) values('acme/widgets','success_posted',$1::jsonb,$2,$3,$4,$5) returning id`,
+			layers, stored.kind, stored.reason, at, earlier).Scan(&id); err != nil {
 			t.Fatal(err)
 		}
 		return id
@@ -244,6 +243,10 @@ func TestRefuseMergeStoresEachLoneCRAsALineFeedAndTakesARetryOfAReasonStoredRaw(
 	if err := db.Migrate(t.Context()); err != nil {
 		t.Fatal(err)
 	}
+	// The run window of the tree comparison's dump opens after the migrations and the rows stored
+	// before the kind's migration, so each time they wrote lies before it; every row the test stores
+	// takes its times from the test, so only the refusals mint times in the window.
+	storetest.DumpDatabaseOnCleanup(t, p)
 	if _, err := p.Exec(t.Context(), `create table identifier_tree_refuse_merge_calls (
 		call bigint generated always as identity primary key,
 		merge_id bigint not null references merge_bot_merges(id),
