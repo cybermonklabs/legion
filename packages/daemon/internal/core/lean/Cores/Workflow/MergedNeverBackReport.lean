@@ -470,12 +470,12 @@ theorem mout_settle (s : State) (at_ : Core.Time) (hc : Rows.Contract s) : MOut 
     intro i hi
     by_contra hne
     have h1 := (hwait i hi).2
-    have h2 := hrwait i hne
+    have h2 := (hrwait i hne).2.2.1
     rw [h2] at h1
     exact absurd h1 (by decide)
   change MOut s ((endOverRuns (releaseBlockingAttesters E) none).s,
     (endOverRuns (releaseBlockingAttesters E) none).effects)
-  exact mout_keepsR (hr.trans_disjoint hr' hdis) ((KeepsMerged.endOverRuns hfinal).ref rfl)
+  exact mout_keepsR (t := at_) (hr.trans_disjoint hr' hdis) ((KeepsMerged.endOverRuns hfinal).ref rfl)
 
 theorem low_of_merged_guard {T : Task} (h : ¬ (onMain T && stepsPassed T) = true) :
     onMain T = true → stepsPassed T = false := by
