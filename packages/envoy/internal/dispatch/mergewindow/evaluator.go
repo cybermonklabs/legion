@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/clock"
@@ -1439,7 +1440,7 @@ func (e *Evaluator) post(p *publication, c change) {
 	id := c.row.id
 	if c.create {
 		id, err = e.GitHub.CreateCheckRun(send, p.token, p.owner, p.name, githubapp.CheckRunPost{
-			Name: CheckRunName, HeadSHA: c.verdict.Head, Conclusion: c.verdict.Conclusion,
+			Name: checknames.MergeWindowCheck, HeadSHA: c.verdict.Head, Conclusion: c.verdict.Conclusion,
 			Title: c.verdict.Title, Summary: c.verdict.Summary, ExternalID: createExternalID(c.verdict.Head, reservation),
 		})
 	} else {

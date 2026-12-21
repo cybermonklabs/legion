@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
@@ -114,7 +115,7 @@ func (b *Bot) readIssue(ctx context.Context, repo string, pr mergewindow.PullReq
 	if !pr.Rank.HasIssue {
 		return IssueResults{Read: true}, nil
 	}
-	if mode := b.Modes.Of(repo); (mode == ModeStage || finishesLanding(mode)) && !slices.Contains(required, LegionVerificationCheck) {
+	if mode := b.Modes.Of(repo); (mode == ModeStage || finishesLanding(mode)) && !slices.Contains(required, checknames.LegionVerificationCheck) {
 		open, err := b.designGateReady(ctx, pr.Rank.IssueKey)
 		if err != nil {
 			return IssueResults{}, err

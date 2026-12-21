@@ -806,6 +806,7 @@ filegroup(
         "//packages/envoy/agentloop/protocols:all_files",
         "//packages/envoy/agentloop/responsessdk:all_files",
         "//packages/envoy/awsbody:all_files",
+        "//packages/envoy/checknames:all_files",
         "//packages/envoy/cicase:all_files",
         "//packages/envoy/cievidence:all_files",
         "//packages/envoy/cievidence/kvask:all_files",

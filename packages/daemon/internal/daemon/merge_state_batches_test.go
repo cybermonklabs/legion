@@ -48,6 +48,8 @@ type batchRequest struct {
 	Variables struct {
 		Owner string `json:"owner"`
 		Name  string `json:"name"`
+		Head  string `json:"head"`
+		After string `json:"after"`
 	} `json:"variables"`
 }
 
@@ -59,6 +61,11 @@ var askedAlias = regexp.MustCompile(`(\w+): pullRequest\(number: (\d+)\)`)
 // endpoint, and answers the numbers it asks for, in order.
 func readBatchRequest(t *testing.T, r *http.Request) []int {
 	t.Helper()
+	return readMergeQuery(t, r, nil)
+}
+
+func readMergeQuery(t *testing.T, r *http.Request, headPage func(batchRequest)) []int {
+	t.Helper()
 	var request batchRequest
 	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 		t.Errorf("decode the GraphQL request: %v", err)
@@ -68,6 +75,10 @@ func readBatchRequest(t *testing.T, r *http.Request) []int {
 		request.Variables.Owner != "acme" || request.Variables.Name != "widgets" || strings.Contains(request.Query, "pullRequests(") {
 		t.Errorf("GraphQL was sent %s %+v with %q, want acme/widgets's pull requests by number under the implement App's token",
 			r.Method, request.Variables, r.Header.Get("Authorization"))
+	}
+	if headPage != nil && request.Variables.Head != "" {
+		headPage(request)
+		return nil
 	}
 	var numbers []int
 	for _, match := range askedAlias.FindAllStringSubmatch(request.Query, -1) {
@@ -211,7 +222,7 @@ type batchRig struct {
 	asked   [][]int
 }
 
-func newBatchRig(t *testing.T, pool *store.Pool, answer func(query int32, asked []int, header http.Header) (int, string)) *batchRig {
+func newBatchRig(t *testing.T, pool *store.Pool, answer func(query int32, asked []int, header http.Header) (int, string), contexts ...headContextAnswer) *batchRig {
 	t.Helper()
 	rig := &batchRig{logs: &syncBuffer{}}
 	api := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
@@ -220,7 +231,10 @@ func newBatchRig(t *testing.T, pool *store.Pool, answer func(query int32, asked 
 			http.NotFound(w, r)
 			return
 		}
-		asked := readBatchRequest(t, r)
+		asked, handled := readMergeQueryWithContexts(t, w, r, contexts)
+		if handled {
+			return
+		}
 		rig.mu.Lock()
 		rig.asked = append(rig.asked, asked)
 		rig.mu.Unlock()

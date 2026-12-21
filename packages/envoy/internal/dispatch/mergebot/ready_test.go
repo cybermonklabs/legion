@@ -4,6 +4,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
@@ -82,7 +83,7 @@ func TestMergeBotReadyTakesOnlyAHeadWhereEveryFactHolds(t *testing.T) {
 			p.PassedChecks = append(p.PassedChecks, mergebot.CIOKCheck)
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutCIOKNotPassed}},
 		{"a failed ci-ok the repository does not require", func(p *mergewindow.PullRequest, in *mergebot.Input) {
-			in.Snapshot.RequiredChecks = []string{"pr-title", "legion-verdict", mergewindow.BotCheckRunName}
+			in.Snapshot.RequiredChecks = []string{"pr-title", "legion-verdict", checknames.MergeBotCheck}
 			p.SuccessfulChecks, p.FailedChecks = []string{"pr-title", "legion-verdict"}, []string{mergebot.CIOKCheck}
 		}, mergebot.LeftOut{}},
 		{"a required check that has not passed", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
@@ -101,7 +102,7 @@ func TestMergeBotReadyTakesOnlyAHeadWhereEveryFactHolds(t *testing.T) {
 			p.SuccessfulChecks = []string{mergebot.CIOKCheck, "pr-title", "private-names", "legion-verdict"}
 		}, mergebot.LeftOut{}},
 		{"the bot's own check failed at its head", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
-			p.FailedChecks = []string{mergewindow.BotCheckRunName}
+			p.FailedChecks = []string{checknames.MergeBotCheck}
 		}, mergebot.LeftOut{}},
 		{"an UNKNOWN mergeable answer", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
 			p.Mergeable = mergewindow.MergeableUnknown
@@ -200,7 +201,7 @@ func TestMergeBotReadyLeavesAQueuedPullRequestToTheQueue(t *testing.T) {
 func TestMergeBotReadyTakesAHeadTheWindowAdmitsWithItsOwnCheckFailed(t *testing.T) {
 	t.Parallel()
 	pull := readyPull(7, 1)
-	pull.FailedChecks = []string{mergewindow.BotCheckRunName}
+	pull.FailedChecks = []string{checknames.MergeBotCheck}
 	s := mergewindow.Snapshot{Repo: botRepo, DefaultBranch: botBranch, BaseSHA: botBaseSHA,
 		RequiredChecks: botRequired, PullRequests: []mergewindow.PullRequest{pull}}
 	evaluation := mergewindow.Evaluate(s, nil)

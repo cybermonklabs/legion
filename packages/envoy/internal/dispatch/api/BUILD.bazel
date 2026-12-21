@@ -1126,6 +1126,7 @@ go_test(
     deps = [
         "//packages/envoy/agentloop",
         "//packages/envoy/agentloop/protocols",
+        "//packages/envoy/checknames",
         "//packages/envoy/githubrate",
         "//packages/envoy/going",
         "//packages/envoy/going/goingtest",

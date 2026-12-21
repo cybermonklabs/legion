@@ -1,6 +1,10 @@
 package mergewindow
 
-import "slices"
+import (
+	"slices"
+
+	"github.com/sjawhar/envoy/checknames"
+)
 
 // RequiredHeadChecks is what the merge bot and its window require at a pull request's head: the
 // ruleset's checks, ci-ok first so it is the first refusal, as the bot has always named it, and
@@ -11,7 +15,7 @@ func RequiredHeadChecks(rules []string) []string {
 		checks = append(checks, "ci-ok")
 	}
 	for _, name := range rules {
-		if name == CheckRunName || name == OrderCheckRunName || name == BotCheckRunName || slices.Contains(checks, name) {
+		if name == checknames.MergeWindowCheck || name == checknames.LegionMergeOrderCheck || name == checknames.MergeBotCheck || slices.Contains(checks, name) {
 			continue
 		}
 		checks = append(checks, name)

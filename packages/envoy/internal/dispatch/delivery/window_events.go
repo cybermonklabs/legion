@@ -18,15 +18,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-// windowCheckRenamed is the window's check run by the name its writer switch gives it, which a
-// ruleset can require in place of mergewindow.CheckRunName.
-const windowCheckRenamed = "Legion merge order"
 
 // windowPullRequestKinds is the journal's kind of each pull_request action it records. A change of
 // base branch is read from the base the envelope carries, whatever its action (windowFormerBase).
@@ -334,7 +330,7 @@ func windowCheckRunEvents(ctx context.Context, pool *store.Pool, ci CIRecords, e
 // windowOwnCheck is whether name is the bot's check or the window's own, by either name: neither
 // is a fact of a verdict, and requiring either would make readiness circular.
 func windowOwnCheck(name string) bool {
-	return name == mergewindow.BotCheckRunName || name == mergewindow.CheckRunName || name == windowCheckRenamed
+	return name == checknames.MergeBotCheck || name == checknames.MergeWindowCheck || name == checknames.LegionMergeOrderCheck
 }
 
 // windowRunsCompleted is GitHub's completed_at of each completed run the listener's CI record of

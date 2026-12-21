@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/checknames"
 	"gopkg.in/yaml.v3"
 )
 
@@ -23,11 +24,11 @@ const (
 )
 
 var cutoverChecks = map[string]int64{
-	"ci-ok":               githubActionsAppID,
-	"pr-title":            githubActionsAppID,
-	"private-names":       githubActionsAppID,
-	"merge-bot":           legionAppID,
-	"Legion verification": legionAppID,
+	"ci-ok":                            githubActionsAppID,
+	"pr-title":                         githubActionsAppID,
+	"private-names":                    githubActionsAppID,
+	checknames.MergeBotCheck:           legionAppID,
+	checknames.LegionVerificationCheck: legionAppID,
 }
 
 func collectRequiredSet(ctx context.Context, c *apiClient, o options, r *requiredSetRecord) error {
@@ -180,7 +181,7 @@ func checkRulesetSettings(out *result, rules ruleset) {
 		case "merge_queue":
 			out.fail("ruleset %d has a merge_queue rule, so GitHub's merge queue, not the merge bot, merges into main", rules.ID)
 		case "required_status_checks":
-			legionVerification = legionVerification || slices.ContainsFunc(rule.Parameters.RequiredChecks, func(check requiredCheck) bool { return check.Context == "Legion verification" })
+			legionVerification = legionVerification || slices.ContainsFunc(rule.Parameters.RequiredChecks, func(check requiredCheck) bool { return check.Context == checknames.LegionVerificationCheck })
 			switch strict := rule.Parameters.StrictPolicy; {
 			case strict == nil:
 				out.unread("ruleset %d records no strict_required_status_checks_policy", rules.ID)
@@ -274,7 +275,7 @@ func checkCutoverSet(out *result, source string, checks []requiredCheck) {
 			out.fail("%s accepts %s from App %d, not App %d", source, check.Context, *check.IntegrationID, app)
 		}
 	}
-	for _, want := range []string{"ci-ok", "pr-title", "private-names", "merge-bot"} {
+	for _, want := range []string{"ci-ok", "pr-title", "private-names", checknames.MergeBotCheck} {
 		if !slices.ContainsFunc(checks, func(check requiredCheck) bool { return check.Context == want }) {
 			out.fail("%s lacks required check %s", source, want)
 		}

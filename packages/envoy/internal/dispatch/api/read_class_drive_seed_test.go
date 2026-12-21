@@ -23,6 +23,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -591,7 +592,7 @@ func (w *driveWorld) seed(t *testing.T) {
 	if _, err := w.raw.Pool.Exec(context.Background(), `
 		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
 		values ($1, 'main', 'base', $3, now() + make_interval(secs => $2));
-		`, driveWindowRepo, runLeft(t).Seconds(), []string{mergewindow.CheckRunName}); err != nil {
+		`, driveWindowRepo, runLeft(t).Seconds(), []string{checknames.MergeWindowCheck}); err != nil {
 		t.Fatalf("record the merge window's read of %s: %v", driveWindowRepo, err)
 	}
 	if _, err := w.raw.Pool.Exec(context.Background(), `

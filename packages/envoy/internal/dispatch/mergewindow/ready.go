@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/cievidence"
 )
 
@@ -49,8 +50,8 @@ func queuedAndRead(pr PullRequest) bool {
 // check at the resulting head.
 //
 // With an approval, in either mode, a checks fact must have been read at Head, since a view of an
-// older head says nothing of it, and every name of required but CheckRunName, OrderCheckRunName,
-// BotCheckRunName and, in check mode, the approval check must have passed there
+// older head says nothing of it, and every required check except merge-window, Legion merge order,
+// merge-bot and, in check mode, the approval check must have passed there
 // (requiredChecksRefusal). Review rules or code owners not read do not hide those checks: a check
 // not read or not passed answers before them, so a pull request whose check failed holds nothing
 // as not ready rather than as not judged. A pull request
@@ -272,7 +273,7 @@ func requiredChecksRefusal(pr PullRequest, required []string, approvalCheck stri
 	for _, name := range required {
 		var stands string
 		switch {
-		case name == CheckRunName, name == OrderCheckRunName, name == BotCheckRunName, approvalCheck != "" && name == approvalCheck:
+		case name == checknames.MergeWindowCheck, name == checknames.LegionMergeOrderCheck, name == checknames.MergeBotCheck, approvalCheck != "" && name == approvalCheck:
 			continue
 		case slices.Contains(pr.FailedChecks, name):
 			stands = "failed"

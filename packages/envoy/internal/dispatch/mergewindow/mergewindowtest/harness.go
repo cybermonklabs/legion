@@ -17,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -1123,7 +1124,7 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && strings.HasSuffix(path, "/check-runs") && strings.Contains(path, "/commits/"):
 		g.publicationReads++
 		filter := r.URL.Query().Get("filter")
-		if r.URL.Query().Get("check_name") != mergewindow.CheckRunName || (filter != "latest" && filter != "all") || r.URL.Query().Get("per_page") != "100" {
+		if r.URL.Query().Get("check_name") != checknames.MergeWindowCheck || (filter != "latest" && filter != "all") || r.URL.Query().Get("per_page") != "100" {
 			g.t.Errorf("unbounded or unfiltered check observation: %s", r.URL)
 		}
 		if g.publicationReadFailures > 0 {
@@ -1176,7 +1177,7 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 		runs := []any{}
 		for _, id := range ids[start:end] {
 			run := accepted[id]
-			runs = append(runs, map[string]any{"id": run.ID, "name": mergewindow.CheckRunName, "head_sha": head,
+			runs = append(runs, map[string]any{"id": run.ID, "name": checknames.MergeWindowCheck, "head_sha": head,
 				"conclusion": run.Conclusion, "completed_at": run.CompletedAt, "app": map[string]any{"id": g.runApp(id)},
 				"external_id": run.ExternalID, "output": map[string]any{"title": run.Title, "summary": run.Summary}})
 		}
@@ -1193,7 +1194,7 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 			g.encode(w, http.StatusNotFound, map[string]any{"message": "Not Found"})
 			return
 		}
-		g.encode(w, http.StatusOK, map[string]any{"id": id, "name": mergewindow.CheckRunName, "head_sha": head, "app": map[string]any{"id": g.runApp(id)}})
+		g.encode(w, http.StatusOK, map[string]any{"id": id, "name": checknames.MergeWindowCheck, "head_sha": head, "app": map[string]any{"id": g.runApp(id)}})
 	case r.Method == http.MethodGet && strings.HasSuffix(path, "/installation"):
 		owner, _, _ := strings.Cut(strings.TrimPrefix(path, "/repos/"), "/")
 		id := g.installations[owner]
@@ -1291,7 +1292,7 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 			Output                   struct{ Title, Summary string }
 			CompletedAt              time.Time `json:"completed_at"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&run); err != nil || run.Name != mergewindow.CheckRunName || run.Status != "completed" || len(run.HeadSHA) != 40 {
+		if err := json.NewDecoder(r.Body).Decode(&run); err != nil || run.Name != checknames.MergeWindowCheck || run.Status != "completed" || len(run.HeadSHA) != 40 {
 			g.t.Errorf("a check run create the window should not make: %+v, %v", run, err)
 		}
 		var fault *CheckCreateFault

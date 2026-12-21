@@ -25,6 +25,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/cistore",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/clock",
@@ -101,6 +102,7 @@ go_test(
     ],
     embed = [":cistore"],
     deps = [
+        "//packages/envoy/checknames",
         "//packages/envoy/internal/bodybudget",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",

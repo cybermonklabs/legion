@@ -1532,20 +1532,13 @@ func (PullRequestChecks) namedIssue() (string, bool) { return "", false }
 // check that is still running, a review, or a rule about the reader from one GitHub would merge
 // now, which Mergeable cannot.
 //
-// ReviewsRequested and HeadChecks are the rest of the answer MergeOutcomeOf reads for a `blocked`
-// head, written beside MergeState (record.PullRequest.ReviewsRequested and HeadChecks): how many
-// review requests GitHub holds open, people, Apps and teams alike, and whether a check or a
-// commit status of the head was still running. A REST read counts `requested_reviewers` and
-// `requested_teams` and reads the head's `statusCheckRollup` from GitHub's GraphQL API when it
-// answers `blocked` and MERGEABLE; a base's GraphQL batch reads `reviewRequests { totalCount }`
-// and the same rollup in its one query. A nil count and record.HeadChecksUnread are an answer that
-// gave neither, which the round does not end on. A fact minted by anything that did not read
-// GitHub states them as it states MergeState.
+// ReviewsRequested counts GitHub's open review requests. HeadChecks reports whether a head
+// check or commit status outside Dispatch's reserved names is still running. Batch and single
+// reads take the count and initial rollup from one GraphQL answer, then read the head's context
+// names only if the rollup shows a running context. A missing result stays unread, not clear.
 //
-// HeadSHA is the head GitHub answered both of them for, from the same answer's `head.sha`. Every
-// read fills it, and the engine records the answer only while the record still stands at that
-// head (workflow's mergeability): a read is one round trip to GitHub, a push can land during it,
-// and a verdict about another head's tree says nothing about this one.
+// HeadSHA is the head GitHub answered for. The engine records the answer only while the record
+// still stands at that head: a push can land during a read.
 //
 // BaseSHA is the base commit GitHub's answer names: the same answer's `base.sha` on a GET
 // /pulls/{number}, and `baseRefOid` on a base's batch query, empty where GitHub names none. It

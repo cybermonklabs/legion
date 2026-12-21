@@ -7,8 +7,8 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
 // openPullRequestsQuery lists a repository's open pull requests a page at a time, each by its
@@ -54,7 +54,7 @@ func (r Reads) OpenPullRequests(ctx context.Context, repo string) ([]mergebot.He
 	seen := map[string]bool{}
 	for range openPullRequestPages {
 		body, status, _, err := r.client.GraphQL(ctx, token, openPullRequestsQuery,
-			map[string]any{"owner": owner, "name": name, "cursor": cursor, "app": app, "check": mergewindow.BotCheckRunName})
+			map[string]any{"owner": owner, "name": name, "cursor": cursor, "app": app, "check": checknames.MergeBotCheck})
 		if err != nil {
 			return nil, err
 		}
@@ -170,7 +170,7 @@ func mergeBotCheckOf(answer *mergeBotCheckAnswer, head string, app int64) (strin
 			switch {
 			case run == nil:
 				return "", false
-			case run.Name != mergewindow.BotCheckRunName:
+			case run.Name != checknames.MergeBotCheck:
 				continue
 			case run.DatabaseID <= 0:
 				return "", false

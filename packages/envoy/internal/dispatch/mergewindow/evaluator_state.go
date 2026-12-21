@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -600,7 +601,7 @@ type publicationRun struct {
 }
 
 func (r publicationRun) matches(head string, appID int64) bool {
-	return r.ID > 0 && r.Name == CheckRunName && r.Head == head && r.App.ID == appID
+	return r.ID > 0 && r.Name == checknames.MergeWindowCheck && r.Head == head && r.App.ID == appID
 }
 
 // errPublicationHistoryIncomplete is a check history whose pages GitHub answered do not hold the
@@ -618,7 +619,7 @@ func (e *Evaluator) latestPublication(ctx context.Context, owner, repo, token, h
 		return observed, errors.New("GitHub did not identify the check writer")
 	}
 	path := "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(repo) + "/commits/" + url.PathEscape(head) +
-		"/check-runs?check_name=" + url.QueryEscape(CheckRunName) + "&app_id=" + strconv.FormatInt(appID, 10)
+		"/check-runs?check_name=" + url.QueryEscape(checknames.MergeWindowCheck) + "&app_id=" + strconv.FormatInt(appID, 10)
 	body, err := e.readPublicationPage(ctx, token, path+"&filter=latest&per_page=100", reads)
 	if err != nil {
 		return observed, err
