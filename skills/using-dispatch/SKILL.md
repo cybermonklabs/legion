@@ -44,7 +44,7 @@ Use the API only for an operation the command does not offer.
 | --- | --- |
 | Issue | One deliverable, its goal and current state. Reuse it rather than creating a second work list. |
 | Document | The spec and other text a person needs to understand or decide the work. Keep the current design here. |
-| Plan task | Accepted work on the issue, its applicable skills and guides, and later decisions that change that task. |
+| Plan task | Accepted work on the issue, its applicable skills and guides, and later decisions that change that task. For an owner item in a Dispatch goal, record state changes with a check-in (`dispatch plan-update`). |
 | Comment | A finding, evidence summary or discussion tied to the issue or a document's relevant block. |
 | Message | An answer to a person or information they need now. Link recorded decisions instead of making messages their only record. |
 | Ask | A question, approval or act needed from a person. Read `skill://asking-well` before sending it. |

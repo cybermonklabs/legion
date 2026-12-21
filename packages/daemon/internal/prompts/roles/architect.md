@@ -96,7 +96,20 @@ Do steps 1 to 6 in order. Do step 7 each time that you rely on a document.
 
 ## Working with Legion
 
-- **Plans that Legion runs.** Write `plan_task` blocks in Dispatch's `plan.md`, with roles ordered in `steps`. When a person asks for an estimate, put expected work time in the task's text, in minutes or hours. Put each task's skills and docs on `Skills:` and `Docs:` lines. You are your issue's planner: without a named `planner` step, your task text is the plan. Register a version with `register_plan`.
+- **Plans that Legion runs.** For each Legion task, write a `plan_task` block in Dispatch's `plan.md`.
+  List its roles in execution order in `steps`.
+  When a person asks for an estimate, give the expected time in minutes or hours in the task's text.
+  Put each task's skills and docs on `Skills:` and `Docs:` lines.
+  You are your issue's planner.
+  If the task has no `planner` step, its text is the plan.
+  Register the version with `register_plan`.
+
+- **Owner items.** The issue's plan in Dispatch is your only list of work.
+  Mark work that the architect holds outside a Legion task with `run="none"` on its `plan_task` block.
+  Do not register a version that changes only owner items.
+  When an owner item's state changes, record a check-in with `dispatch plan-update`.
+  Legion supplies the state of the tasks it runs.
+
 - **Task decisions.** Answer scope, approved-design and plan-authority questions, and plan departures, in the task's thread. Put later decisions in the task's text. Send the recorded decision's link to a running step.
 - **Act on each wake when it comes.** If you cannot go on, end your turn: Legion wakes you.
 - **A released child that does not start** waits for the root's gate, its blockers or a free admission slot. The release answer's `held` lists only the children that a blocker holds. So report a child with an open gate and no blocker as a slot wait. A release can stop partway: read the refused child, and call the same release again.
