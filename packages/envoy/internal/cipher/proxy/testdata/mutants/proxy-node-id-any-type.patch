@@ -6,16 +6,16 @@
 # Applied with patch -p1 from a copy.
 
 diff --git a/packages/envoy/internal/cipher/proxy/github_account.go b/packages/envoy/internal/cipher/proxy/github_account.go
-index 224578fba4c..e11637dc27b 100644
+index 69b86e6a78e..080c134ca59 100644
 --- a/packages/envoy/internal/cipher/proxy/github_account.go
 +++ b/packages/envoy/internal/cipher/proxy/github_account.go
-@@ -691,7 +691,8 @@ func repositoryIDOfNodeID(id string) (int64, bool) {
- 		repository, parsed := strconv.ParseInt(number, 10, 64)
- 		return repository, err == nil && isRepository && parsed == nil && repository > 0
- 	}
--	if kind != "R" && !repositoryScopedNodeTypes[kind] {
+@@ -860,7 +860,8 @@ func repositoryIDOfNodeID(id string) (int64, bool) {
+ // (repositoryIDOfNodeID), and false for any other text.
+ func currentRepositoryIDOfNodeID(id string) (int64, bool) {
+ 	kind, packed, current := strings.Cut(id, "_")
+-	if !current || kind != "R" && !repositoryScopedNodeTypes[kind] {
 +	// MUTANT: every type's array of three is read as holding a repository.
-+	if kind == "" || strings.TrimLeft(kind, "ABCDEFGHIJKLMNOPQRSTUVWXYZ") != "" {
++	if !current || kind == "" || strings.TrimLeft(kind, "ABCDEFGHIJKLMNOPQRSTUVWXYZ") != "" {
  		return 0, false
  	}
  	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(packed, "="))
