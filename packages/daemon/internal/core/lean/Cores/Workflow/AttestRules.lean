@@ -10,7 +10,9 @@ gives (`attestationOf_code`), so the attestation cases of `valid_report_advances
 
 namespace Workflow.AttestRules
 
-open RoundRules (ite_t ite_f bind_id)
+open RoundRules (ite_t ite_f)
+
+private theorem bind_id {α β : Type} (x : Id α) (f : α → Id β) : (x >>= f) = f x := rfl
 
 /-- doc.go lines 495-496: `r` fails the inputs it attests where its Verdict is fail, or where it is the reviewer's
 and names failed tasks or its row requested changes. -/

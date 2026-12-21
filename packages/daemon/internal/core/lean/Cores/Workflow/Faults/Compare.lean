@@ -197,9 +197,9 @@ private def reportWith (writeMovedAt : Bool)
     st := (emit st { (default : Effect) with
       kind := EffectReadMergeState
       read := { repo := pr.repo, number := pr.number } }).2
-  let st := finish st
-  let st := if answeredRound == 0 then st else
-    (emit st { (default : Effect) with
+  st := finish st
+  if answeredRound != 0 then
+    st := (emit st { (default : Effect) with
       kind := EffectClose
       close := { kind := ObligationRound, subject := roundSubject s.issue t.id,
                  episode := answeredRound, outcome := Core.Answered } }).2
@@ -466,8 +466,9 @@ def pullRequestEventMovedBack (s : State) («at» : Core.Time) (p : PullRequestE
             verdict := row.verdict, summary := row.summary, body := row.report } ended worked
         let updated := st.s.tasks.getD ti default
         let head := mainHead t pr
-        st := { st with s.tasks := putTask st.s.tasks ti
-          { updated with passedHead := head, passedHeadOnMain := updated.passedHeadOnMain && head == updated.passedHead } }
+        let next := { updated with passedHead := head,
+          passedHeadOnMain := updated.passedHeadOnMain && head == updated.passedHead }
+        st := { st with s.tasks := putTask st.s.tasks ti next }
       else
         st := endHold st ti (settledPullRequestWords t.id row.commit pr)
           (endingOf s t Implementing row (entryRun s.runs t.id row.place Implementer).1).2
