@@ -2296,10 +2296,8 @@ ENTRIES = {
 # Each model entry's lean.modules.
 MODELS = {
     "technical-read-probe": [
-        "Cores.Acceptance.Workflow.AwaitBusyStartClosed",
-        "Cores.Acceptance.Workflow.AwaitSilentStartPointClosed",
-        "Cores.Workflow.C5Points",
-        "Cores.Workflow.HeldRelease",
+        "Cores.Daemon.TechnicalReadRouteWitness",
+        "Cores.Workflow.Witnesses.TechnicalDispatch",
     ],
     "tree": [
         "Cores.Tree",

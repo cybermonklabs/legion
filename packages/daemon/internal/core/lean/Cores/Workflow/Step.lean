@@ -2343,19 +2343,19 @@ def technicalAfter (before : State) (e : Event) : State × List Effect → State
 theorem technicalAfter_state_frame (s : State) (e : Event) (out : State × List Effect) :
     technicalReadFrame (technicalAfter s e out).1 = technicalReadFrame out.1 := by
   rcases out with ⟨next, effects⟩
-  unfold technicalAfter
-  split
-  · rfl
-  · exact reconcile_technical_reads_frame _ _ _
+  by_cases refuses : effects.getLast?.any (fun f => f.kind == EffectRefuse) = true
+  · simp only [technicalAfter, refuses, ↓reduceIte]
+  · simp only [technicalAfter, refuses, ↓reduceIte]
+    exact reconcile_technical_reads_frame _ _ _
 
 /-- The ordinary dispatch effects are an unchanged prefix of the whole answer. -/
 theorem technicalAfter_effects_prefix (s : State) (e : Event) (out : State × List Effect) :
     ∃ suffix, (technicalAfter s e out).2 = out.2 ++ suffix := by
   rcases out with ⟨next, effects⟩
-  unfold technicalAfter
-  split
-  · exact ⟨[], by simp⟩
-  · obtain ⟨suffix, eq, _⟩ := reconcile_technical_reads_suffix { s := next, effects, «at» := e.«at» } s e
+  by_cases refuses : effects.getLast?.any (fun f => f.kind == EffectRefuse) = true
+  · simp [technicalAfter, refuses]
+  · simp only [technicalAfter, refuses, ↓reduceIte]
+    obtain ⟨suffix, eq, _⟩ := reconcile_technical_reads_suffix { s := next, effects, «at» := e.«at» } s e
     exact ⟨suffix, eq⟩
 
 end PullRequestRules
