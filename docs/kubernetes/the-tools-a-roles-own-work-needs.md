@@ -1,7 +1,7 @@
 # The tools a role's own work needs
 
 The image carries the five clients in [Worker image](worker-image.md#worker-image)
-— `psql`, `redis-cli`, `sqlite3`, `nc` and `dig` — the PostgreSQL 18 server with `pgvector`, `pg_textsearch` 1.5.1 and `/usr/local/bin/legion-testpg` ([A test database in the pod](a-test-database-in-the-pod.md#a-test-database-in-the-pod), where the roles container's launcher starts it), `unzip`, `xz`, `bzip2`, `pigz`, `zstd`, `yq`, `gcloud`, `bq`, `az`, `agent-browser`, `mise`, `tmux`, `busybox` and WebKit's host libraries (the list in [Worker image](worker-image.md#worker-image)), and for everything the image does not carry the one documented step is the pinned form of the three package runners it already has:
+— `psql`, `redis-cli`, `sqlite3`, `nc` and `dig` — the PostgreSQL 18 server with `pgvector` 0.8.7, `pg_textsearch` 1.5.1 and `/usr/local/bin/legion-testpg` ([A test database in the pod](a-test-database-in-the-pod.md#a-test-database-in-the-pod), where the roles container's launcher starts it), `unzip`, `xz`, `bzip2`, `pigz`, `zstd`, `yq`, `gcloud`, `bq`, `az`, `agent-browser`, `mise`, `tmux`, `busybox` and WebKit's host libraries (the list in [Worker image](worker-image.md#worker-image)), and for everything the image does not carry the one documented step is the pinned form of the three package runners it already has:
 `uvx`, `bunx` and `go run`, plus `uv run --with` where what a role needs is a library rather than a command.
 The two answer different halves of the question.
 The image answers the tools a role may not arrange for itself

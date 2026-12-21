@@ -308,7 +308,7 @@ export type ParserBuilt = z.infer<typeof ParserBuilt>;
  * cannot read (`unreadable-parent`); a `steps` word outside the grammar of `ParseSteps`
  * (`malformed-steps`); and task blocks whose parents make a cycle, `Places`
  * (`parent-cycle`). */
-export const PLAN_REFUSAL_CAUSES = [
+const PLAN_REFUSAL_CAUSES = [
   "no-id",
   "id-on-two-blocks",
   "task-id-form",
