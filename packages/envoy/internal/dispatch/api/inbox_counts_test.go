@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"slices"
 	"strings"
@@ -365,25 +366,17 @@ func TestTheCountReadsAgreeWithTheInbox(t *testing.T) {
 	}
 }
 
-func TestTheInboxReadsAConversationAskByItsOwnerRule(t *testing.T) {
+func TestTheInboxKeepsConversationAsksWithoutASessionOwner(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{})
-	createTestProject(t, handler, countsPublicProject, countsPrivateProject)
-	makeInboxFixtureProjectPrivate(t, database, deps)
-	const (
-		bob   = "bob@example.com"
-		carol = "carol@example.com"
-	)
-	seedMember(t, database, deps, bob, "full", countsPrivateProject)
-	seedMember(t, database, deps, carol, "full", "")
+	handler, database, deps, server := newRegisteredTestServer(t, testServerOptions{})
+	createTestProject(t, handler, countsPrivateProject)
 	const session = "session-counts-conversation"
-	seedExec(t, database, "the conversation's owner", `
-		insert into session_owners (session_id, login) values ($1, 'alice')`, session)
-	seedExec(t, database, "the project where the conversation acted", `
-		insert into session_projects (session_id, project_key) values ($1, $2)`, session, countsPublicProject)
-	seedExec(t, database, "mark the session project index filled", `
-		insert into session_projects_filled default values on conflict do nothing`)
-	// The current write route refuses asks on conversation files; older servers could store one.
+	issue := requireCreatedIssue(t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": countsPrivateProject, "title": "Private rollout", "assignee": "bob"}, "bob")).Key
+	privateAsk := openAskAs(t, handler, issue, session, "Which release is ready?")
+	makeInboxFixtureProjectPrivate(t, database, deps)
+
+	// The write route no longer opens asks on conversation files, but the read must handle stored ones.
 	var askID string
 	if err := database.Pool.QueryRow(t.Context(), `
 		with file as (
@@ -397,58 +390,82 @@ func TestTheInboxReadsAConversationAskByItsOwnerRule(t *testing.T) {
 		)
 		insert into events (artifact_id, seq, type, actor, payload, notify, created_at)
 		select artifact_id, 1, 'ask.opened', author, to_jsonb(opened), false, created_at
-		from opened returning payload->>'id'`, session, bob).Scan(&askID); err != nil {
+		from opened returning payload->>'id'`, session, "bob").Scan(&askID); err != nil {
 		t.Fatalf("store the conversation ask: %v", err)
 	}
+	var recipients []model.WriteRecipient
+	if err := server.addRecordedWriteRecipients(t.Context(), model.Event{
+		Type: "ask.opened", Payload: map[string]any{"id": askID},
+	}, func(recipient model.WriteRecipient) {
+		recipients = append(recipients, recipient)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(recipients) != 1 || recipients[0].Kind != "person" ||
+		recipients[0].ID != "bob" || recipients[0].State != "inbox" {
+		t.Errorf("the conversation ask's Inbox recipients: %+v, want Bob only", recipients)
+	}
+
 	for _, tc := range []struct {
-		login string
-		count int
-	}{{bob, 1}, {carol, 0}} {
+		login     string
+		ids       []string
+		issueKeys []string
+		waiting   int
+	}{
+		{login: "bob", ids: []string{askID}, waiting: 1},
+		{login: "alice", ids: []string{askID, privateAsk}, issueKeys: []string{issue}},
+	} {
 		t.Run(tc.login, func(t *testing.T) {
-			read := func(path string) []byte {
+			read := func(path string) *httptest.ResponseRecorder {
 				t.Helper()
 				response := dispatchRequest(t, handler, http.MethodGet, path, nil, tc.login)
 				if response.Code != http.StatusOK {
 					t.Fatalf("GET %s: status=%d body=%s", path, response.Code, response.Body.String())
 				}
-				return response.Body.Bytes()
+				return response
 			}
-			type inboxRow struct {
-				ID string `json:"id"`
+			checkIDs := func(route string, ids []string) {
+				t.Helper()
+				want := slices.Clone(tc.ids)
+				slices.Sort(want)
+				slices.Sort(ids)
+				if !slices.Equal(ids, want) {
+					t.Errorf("%s lists %v, want %v", route, ids, want)
+				}
 			}
-			var rows []inboxRow
-			if err := json.Unmarshal(read("/api/v1/inbox"), &rows); err != nil {
-				t.Fatal(err)
+			inbox := decodeBody[[]inboxAsk](t, read("/api/v1/inbox"))
+			var ids []string
+			for _, row := range inbox {
+				ids = append(ids, row.ID)
 			}
-			if listed := slices.ContainsFunc(rows, func(row inboxRow) bool { return row.ID == askID }); listed != (tc.count == 1) {
-				t.Errorf("the Inbox lists the conversation ask: %t, want %t", listed, tc.count == 1)
+			checkIDs("Inbox", ids)
+			if got := decodeBody[asksWaitingCount](t, read("/api/v1/me/asks/waiting-count")).Count; got != tc.waiting {
+				t.Errorf("waiting count: %d, want %d", got, tc.waiting)
 			}
-			if got, want := strings.TrimSpace(string(read("/api/v1/me/asks/waiting-count"))), fmt.Sprintf(`{"count":%d}`, tc.count); got != want {
-				t.Errorf("the Inbox waiting count is %s, want %s", got, want)
+			perSession := decodeBody[sessionAskCountsRead](t, read("/api/v1/me/asks/by-session")).Sessions
+			if len(perSession) != 1 || perSession[0].SessionID != session ||
+				perSession[0].WaitingOnYou != tc.waiting || !slices.Equal(perSession[0].IssueKeys, tc.issueKeys) {
+				t.Errorf("per-session counts: %+v, want %s with %d waiting on you and keys %v",
+					perSession, session, tc.waiting, tc.issueKeys)
 			}
-			checkConversationAskV2(t, handler, tc.login, session, askID, tc.count)
+			open := decodeBody[openAsksResponse](t, read("/api/v1/asks/open?author_session="+session))
+			ids = ids[:0]
+			for _, row := range open.Asks {
+				ids = append(ids, row.ID)
+			}
+			checkIDs("v1 open asks", ids)
+			page := decodeBody[askListV2](t, read("/api/v2/asks?author_session="+session+"&include=thread"))
+			ids = ids[:0]
+			for _, row := range page.Items {
+				ids = append(ids, row.ID)
+			}
+			checkIDs("v2 asks", ids)
+			if open.Count != len(tc.ids) || open.WaitingOnHuman != len(tc.ids) ||
+				page.Count != len(tc.ids) || page.WaitingOnHuman != len(tc.ids) {
+				t.Errorf("open ask totals (v1 %d/%d, v2 %d/%d) want %d total and waiting on a human in both",
+					open.Count, open.WaitingOnHuman, page.Count, page.WaitingOnHuman, len(tc.ids))
+			}
 		})
-	}
-	seedExec(t, database, "make the ask wait on the member without access", `
-		update asks set asked_of = $2 where id = $1`, askID, carol)
-	count := dispatchRequest(t, handler, http.MethodGet, "/api/v1/me/asks/waiting-count", nil, carol)
-	if count.Code != http.StatusOK || decodeBody[asksWaitingCount](t, count).Count != 0 {
-		t.Errorf("the Inbox counted an assigned ask Carol cannot read: status=%d body=%s", count.Code, count.Body.String())
-	}
-	checkConversationAskV2(t, handler, carol, session, askID, 0)
-}
-
-func checkConversationAskV2(t *testing.T, handler http.Handler, login, session, askID string, wantCount int) {
-	t.Helper()
-	response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/asks?author_session="+session, nil, login)
-	if response.Code != http.StatusOK {
-		t.Fatalf("GET /api/v2/asks as %s: status=%d body=%s", login, response.Code, response.Body.String())
-	}
-	page := decodeBody[askListV2](t, response)
-	if page.Count != wantCount || page.WaitingOnHuman != wantCount || len(page.Items) != wantCount ||
-		(wantCount == 1 && page.Items[0].ID != askID) {
-		t.Errorf("GET /api/v2/asks as %s returned %d items and counts %d total, %d waiting on a human; want %d for each",
-			login, len(page.Items), page.Count, page.WaitingOnHuman, wantCount)
 	}
 }
 

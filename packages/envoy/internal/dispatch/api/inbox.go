@@ -98,21 +98,14 @@ func (s *server) inboxAssigneeFilter(ctx context.Context, raw string, caller mod
 	}
 }
 
-const inboxAskProject = "coalesce(i.project_key, ar.project_key)"
-
 var inboxOpenAsk = askOpenOf("a") + `
 		  and (i.key is null or i.closed_at is null)`
-
-// The ask is a, its issue is i and its artifact is ar, joined as in askReadFrom.
-func askVisible(viewer string) string {
-	return access.OwnedRowClause(inboxAskProject, "ar.session_id", viewer)
-}
 
 // Use the same filter for the list, its priority walk, the counts, and write answers so that they
 // cannot disagree about which asks the Inbox shows. $1 narrows to a project; empty means all.
 func inboxListedAsks(viewer string) string {
 	return inboxOpenAsk + `
-		  and ($1 = '' or ` + inboxAskProject + ` = $1)
+		  and ($1 = '' or ` + askOwnerProject + ` = $1)
 		  and ` + askVisible(viewer)
 }
 
