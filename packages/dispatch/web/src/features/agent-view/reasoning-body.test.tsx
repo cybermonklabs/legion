@@ -16,7 +16,7 @@ import * as readersPlace from "../doc/readers-place";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { markdownWorkerThreshold } from "../refs/markdown-worker-threshold";
 import { installFakeParseWorker, restoreParseWorker } from "../refs/parse-worker-fixture";
-import { NearTurns, ReadersLine, ReasoningBody, ReasoningTurn } from "./reasoning-body";
+import { heldHeight, NearTurns, ReadersLine, ReasoningBody, ReasoningTurn } from "./reasoning-body";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -216,6 +216,39 @@ test("a held part draws its words after the commit that mounts it, and a near on
     await waitFor(() =>
       expect(view.container.querySelector("[data-markdown-held]")?.textContent).toBe(long("Held."))
     );
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a held block's estimated height counts one line for an empty text and each short line, and each wrap of a long one", () => {
+  const line = heldHeight("x");
+  expect(line).toBeGreaterThan(0);
+  expect(heldHeight("")).toBe(line);
+  expect(heldHeight("one\ntwo\nthree")).toBe(3 * line);
+  // A line of 191 characters wraps twice at 95 a line.
+  expect(heldHeight("x".repeat(191))).toBe(3 * line);
+});
+
+test("a held block's layout waits until it nears the screen, at its estimated height, and the formatted body's does not", async () => {
+  const worker = installFakeParseWorker();
+  const { cards, comeNear } = nearCards();
+  const view = render(<Thread cards={cards} holdLine={() => () => {}} />);
+
+  try {
+    await act(() => worker.waitForRequests(1));
+    const block = view.container.querySelector<HTMLElement>("[data-markdown-held]");
+    if (block === null) throw new Error("no held block");
+    expect(block.style.getPropertyValue("content-visibility")).toBe("auto");
+    expect(block.style.getPropertyValue("contain-intrinsic-size")).toBe(
+      `auto ${heldHeight(long("Held."))}px`
+    );
+
+    // The swap keeps the part's element, which then holds the formatted body.
+    act(() => comeNear("held"));
+    expect(view.container.querySelector("[data-markdown-held]")).toBeNull();
+    expect(block.style.getPropertyValue("content-visibility")).toBe("");
+    expect(block.style.getPropertyValue("contain-intrinsic-size")).toBe("");
   } finally {
     view.unmount();
   }
