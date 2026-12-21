@@ -363,10 +363,7 @@ type DispatchArgs struct {
 	IssueCreateScope bool `pulumi:"issueCreateScope,optional"`
 	// NativeRemovalStep renders DISPATCH_NATIVE_REMOVAL_STEP: on when true, off otherwise, in every
 	// mode that runs Dispatch. A Dispatch build that reads the setting refuses to start without it,
-	// so the component renders it before such a build can reach a stack. With it on, such a build
-	// writes its turn-on record once its own facts hold, and from then on each follow removal also
-	// asks Envoy's catch-up to remove the session's native follows. Once that record exists the step
-	// stays on whatever this input says, until a person's approved hand edit of Dispatch's database.
+	// so the component renders it before such a build can reach a stack.
 	NativeRemovalStep bool `pulumi:"nativeRemovalStep,optional"`
 	// PublicOrigin is Dispatch's canonical address where the deployment serves it from an entrance
 	// of its own, such as a load balancer, which forwards to the app's Service <hostname> on 8766:

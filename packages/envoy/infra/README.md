@@ -2170,8 +2170,6 @@ An image predating the setting ignores it, so deploying the input alone does not
 
 `nativeRemovalStep`, `false` by default, renders `DISPATCH_NATIVE_REMOVAL_STEP` on the `envoy-dispatch` container in every mode that runs Dispatch: `on` when true, `off` otherwise.
 The variable is never absent, since a Dispatch build that reads the setting refuses to start without it; an image older than that build ignores it, so the input can reach a stack before the image does.
-With it on, such a build writes its turn-on record in its own database once its own facts hold, and from then on each follow removal also asks Envoy's catch-up to remove the session's native follows.
-Once that record exists the step stays on whatever the input says, until a person's approved hand edit of Dispatch's database.
 An unset input renders `off` too, so the first update that renders the variable replaces the app's pods once, as any change to its pod template does.
 `clusterOnly` refuses it, since that mode runs no Dispatch.
 
