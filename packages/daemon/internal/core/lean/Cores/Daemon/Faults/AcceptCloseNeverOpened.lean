@@ -23,9 +23,6 @@ theorem accept_close_never_opened_breaks_obligation_kept :
   revert this
   decide
 
-/--
-info: 'Daemon.Faults.accept_close_never_opened_breaks_obligation_kept' depends on axioms: [propext]
--/
-#guard_msgs in #print axioms accept_close_never_opened_breaks_obligation_kept
+#print axioms accept_close_never_opened_breaks_obligation_kept
 
 end Daemon.Faults

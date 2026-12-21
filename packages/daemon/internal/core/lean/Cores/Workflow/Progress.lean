@@ -1,5 +1,6 @@
 import Cores.Workflow.Fact
 import Cores.Workflow.Rows.Inputs
+set_option maxErrors 100000
 
 /-!
 # Progress: after every fact, every open task of an issue that wants agents has a next move
@@ -434,14 +435,14 @@ started stands at no step and runs nothing, so it is no occupant. The record's r
 steps (`pods.RunningColumn`, `pods/pods.go:385`, read at every load by `corerun/workflowcore/load.go:99-107`) list a
 task whose `step_wait` is empty, and the core forgets an occupant where its task waits for its agent or its
 attestation, or finishes. M2 reads the occupant's task as the one that holds the agent. The occupants are in strictly
-ascending task order, one per task (the column orders by task; `put` and `forgetRunningAgent` find a task's occupant
-only in such a list). Every occupant, one held for its children too (LEGION 2026-12-18 08:34Z, decision 11): the
+ascending order by task and place: each active member can hold its own agent. The invariant reads every occupant
+because a running snapshot could otherwise keep a blocker whose task waits for its agent. The
 loader drops every running step of the task the children wait holds before it marks a step held for children
 (`record/record_holds.go:341-347`, `besidesChildrenWait`, through `record/store.go:632-638` and
 `corerun/workflowcore/load.go:101-109` at daemon-cutover 3e5132c7), so Go never loads an occupant held for its
 children. -/
 def Occupants (s : State) : Prop :=
-  s.runningAgents.Pairwise (fun a b => a.task < b.task) ∧
+  s.runningAgents.Pairwise (fun a b => a.task < b.task ∨ a.task = b.task ∧ a.place < b.place) ∧
   ∀ a ∈ s.runningAgents,
     ∃ t ∈ s.tasks, t.id = a.task ∧
       (Idle t ∧ (stepAt t t.«at»).2 = true ∨ t.state = TaskRunning ∧ t.wait = WaitJoin)
@@ -568,6 +569,58 @@ def InvAt (P : List (String × Int64)) (s : State) : Prop := Contract s ∧ NoHo
 def EventKeeps (stepFn : State → Event → State × List Effect) (kind : EventKind) : Prop :=
   ∀ (e : Event) (s : State) (P : List (String × Int64)), e.kind = kind → InvAt P s → EventOK s e →
     IdsPositive (stepFn s e).2 → InvAt (pendAfter P e) (stepFn s e).1
+
+/-- Every task in the state has a line with no joins. -/
+def NoJoinedLines (s : State) : Prop :=
+  ∀ t ∈ s.tasks, ∀ lineStep ∈ t.line, lineStep.together = false
+
+/-- `EventKeeps` on states whose tasks have no joined steps. -/
+def EventKeepsNoJoins (stepFn : State → Event → State × List Effect) (kind : EventKind) : Prop :=
+  ∀ (e : Event) (s : State) (P : List (String × Int64)), e.kind = kind → NoJoinedLines s →
+    InvAt P s → EventOK s e → IdsPositive (stepFn s e).2 → InvAt (pendAfter P e) (stepFn s e).1
+
+theorem NoJoinedLines.getD {s : State} (h : NoJoinedLines s) (i : Nat) :
+    ∀ lineStep ∈ (s.tasks.getD i default).line, lineStep.together = false := by
+  by_cases hi : i < s.tasks.length
+  · exact h _ (Rows.getD_mem hi)
+  · rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none (Nat.le_of_not_gt hi), Option.getD_none]
+    intro lineStep hm
+    exact False.elim (List.not_mem_nil hm)
+
+theorem NoJoinedLines.of_getD {a b : State} (h : NoJoinedLines a)
+    (hl : ∀ i, (b.tasks.getD i default).line = (a.tasks.getD i default).line) : NoJoinedLines b := by
+  intro t ht
+  obtain ⟨i, hi, rfl⟩ := List.mem_iff_getElem.mp ht
+  have hj := h.getD i
+  rw [← hl i] at hj
+  simpa only [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi, Option.getD_some] using hj
+
+theorem NoJoinedLines.of_map {a b : State} (h : NoJoinedLines a)
+    (hl : b.tasks.map Task.line = a.tasks.map Task.line) : NoJoinedLines b := by
+  intro t ht
+  have hm : t.line ∈ b.tasks.map Task.line := List.mem_map_of_mem ht
+  rw [hl] at hm
+  obtain ⟨u, hu, he⟩ := List.mem_map.mp hm
+  rw [← he]
+  exact h u hu
+
+/-- The group hand-off branch needs a join in the task's line. -/
+theorem grouped_has_join {t : Task} (hg : grouped t = true) :
+    ∃ lineStep ∈ t.line, lineStep.together = true := by
+  apply Classical.byContradiction
+  intro hn
+  have hz : ∀ lineStep ∈ t.line, lineStep.together = false := fun lineStep hm =>
+    Bool.eq_false_iff.mpr fun he => hn ⟨lineStep, hm, he⟩
+  rw [grouped_no_joins t hz] at hg
+  cases hg
+
+#print axioms NoJoinedLines.getD
+
+#print axioms NoJoinedLines.of_getD
+
+#print axioms NoJoinedLines.of_map
+
+#print axioms grouped_has_join
 
 /-- Each write of the engine keeps the invariant within a fact: the starts it leaves owed are added, the starts it gives
 leave the list. -/

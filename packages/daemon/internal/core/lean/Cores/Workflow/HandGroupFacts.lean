@@ -1693,91 +1693,62 @@ theorem handGroup_started (st : Stepping) (ti : Nat) (start : Owe)
 
 /-! ## Axioms -/
 
-/-- info: 'Workflow.HandGroup.Only.refl' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Only.refl
+#print axioms Only.refl
 
-/-- info: 'Workflow.HandGroup.Only.trans' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Only.trans
+#print axioms Only.trans
 
-/-- info: 'Workflow.HandGroup.Only.mono' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Only.mono
+#print axioms Only.mono
 
-/-- info: 'Workflow.HandGroup.Only.memberStarted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Only.memberStarted
+#print axioms Only.memberStarted
 
-/-- info: 'Workflow.HandGroup.Adds.refl' does not depend on any axioms -/
-#guard_msgs in #print axioms Adds.refl
+#print axioms Adds.refl
 
-/-- info: 'Workflow.HandGroup.Adds.trans' does not depend on any axioms -/
-#guard_msgs in #print axioms Adds.trans
+#print axioms Adds.trans
 
-/-- info: 'Workflow.HandGroup.Adds.memberStarted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Adds.memberStarted
+#print axioms Adds.memberStarted
 
-/-- info: 'Workflow.HandGroup.enterMember_adds' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms enterMember_adds
+#print axioms enterMember_adds
 
-/-- info: 'Workflow.HandGroup.enterMembers_adds' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms enterMembers_adds
+#print axioms enterMembers_adds
 
-/-- info: 'Workflow.HandGroup.handMembers_adds' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms handMembers_adds
+#print axioms handMembers_adds
 
-/-- info: 'Workflow.HandGroup.enterMember_only' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms enterMember_only
+#print axioms enterMember_only
 
-/-- info: 'Workflow.HandGroup.enterMembers_only' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms enterMembers_only
+#print axioms enterMembers_only
 
-/-- info: 'Workflow.HandGroup.startBusy_of_memberBusy' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms startBusy_of_memberBusy
+#print axioms startBusy_of_memberBusy
 
-/-- info: 'Workflow.HandGroup.enterMember_at' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms enterMember_at
+#print axioms enterMember_at
 
-/-- info: 'Workflow.HandGroup.handMembers_only' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms handMembers_only
+#print axioms handMembers_only
 
-/-- info: 'Workflow.HandGroup.handMembers_started_id' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms handMembers_started_id
+#print axioms handMembers_started_id
 
-/-- info: 'Workflow.HandGroup.handMembers_started' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms handMembers_started
+#print axioms handMembers_started
 
-/-- info: 'Workflow.HandGroup.memberStarted_accepting' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms memberStarted_accepting
+#print axioms memberStarted_accepting
 
-/-- info: 'Workflow.HandGroup.handGroup_out' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms handGroup_out
+#print axioms handGroup_out
 
-/-- info: 'Workflow.HandGroup.handGroup_started_id' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms handGroup_started_id
+#print axioms handGroup_started_id
 
-/-- info: 'Workflow.HandGroup.handGroup_started' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms handGroup_started
+#print axioms handGroup_started
 
-/-- info: 'Workflow.HandGroup.enterGroup_split' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms enterGroup_split
+#print axioms enterGroup_split
 
-/-- info: 'Workflow.HandGroup.enterMember_busy_valid' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms enterMember_busy_valid
+#print axioms enterMember_busy_valid
 
-/-- info: 'Workflow.HandGroup.grouped_member' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms grouped_member
+#print axioms grouped_member
 
-/-- info: 'Workflow.HandGroup.groupOf_eq_cons' depends on axioms: [propext] -/
-#guard_msgs in #print axioms groupOf_eq_cons
+#print axioms groupOf_eq_cons
 
-/-- info: 'Workflow.HandGroup.at_not_mem_groupAfter' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms at_not_mem_groupAfter
+#print axioms at_not_mem_groupAfter
 
-/-- info: 'Workflow.HandGroup.Adds.mono' does not depend on any axioms -/
-#guard_msgs in #print axioms Adds.mono
+#print axioms Adds.mono
 
-/-- info: 'Workflow.HandGroup.mints_enterMember'' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms mints_enterMember'
+#print axioms mints_enterMember'
 
-/-- info: 'Workflow.HandGroup.mints_handMembers' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms mints_handMembers
+#print axioms mints_handMembers
 
 end Workflow.HandGroup

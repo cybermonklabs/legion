@@ -362,8 +362,8 @@ func memberStarted(s State, t Task, p int64) bool {
 	})
 }
 
-// CheckMemberStarts refuses a loaded state that a member's start could not update safely:
-// releasing one wait must not owe a second held start or expose members the core has not entered.
+// CheckMemberStarts refuses a loaded state where starting a joined member could remove an
+// earlier waiter's blocker after the queue scan passed it.
 func CheckMemberStarts(s State) error {
 	for i, o := range s.RunningAgents {
 		if i > 0 {
@@ -381,34 +381,16 @@ func CheckMemberStarts(s State) error {
 			return fmt.Errorf("task %s at joined place %d has logical agent %q in the running snapshot, want %q from its plan", o.Task, o.Place, o.Agent, step.Agent)
 		}
 	}
-	for _, t := range s.Tasks {
-		if t.Wait == WaitAgent && grouped(t) {
-			return fmt.Errorf("task %s at joined place %d has a task-level agent wait", t.ID, t.At)
-		}
+	if len(s.Owed) == 0 {
+		return nil
 	}
-	type waitKey struct {
-		task  string
-		place int64
-		role  string
-	}
-	var seen map[waitKey]struct{}
 	for _, w := range s.AgentWaiters {
 		ti, ok := taskIndex(s.Tasks, w.Task)
-		if !ok || !memberStanding(s.Tasks[ti], w.Place) || invalidAgentWait(s, w) != "" {
+		if !ok || !memberStanding(s.Tasks[ti], w.Place) {
 			continue
 		}
-		if len(s.AgentWaiters) > 1 {
-			if seen == nil {
-				seen = make(map[waitKey]struct{}, len(s.AgentWaiters))
-			}
-			k := waitKey{w.Task, w.Place, w.Role}
-			if _, found := seen[k]; found {
-				return fmt.Errorf("task %s at joined place %d has two held starts for role %s", w.Task, w.Place, w.Role)
-			}
-			seen[k] = struct{}{}
-		}
 		for _, o := range s.Owed {
-			if o.Task == w.Task && o.Place == w.Place && o.Role == w.Role {
+			if o.Task == w.Task && o.Place == w.Place && o.Role == w.Role && invalidAgentWait(s, w) == "" {
 				return fmt.Errorf("task %s at joined place %d has both a held start and an owed start for role %s", w.Task, w.Place, w.Role)
 			}
 		}
