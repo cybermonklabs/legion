@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"context"
 	"reflect"
 	"strings"
 	"testing"
@@ -72,7 +73,8 @@ type factOfB struct {
 // fact names b's pull request #45 by its number or its branch. The rows are each kind of
 // Engine.apply that names a task so: a completion, a phase worker's and the owner's move back, a
 // sign-off, a retry and an escalation, a failed claim, the operator's restart of a claim, the end
-// of a join, each fact of a pull request, and a stop.
+// of a join, and each fact of a pull request. No fact stops one task: the only stop is the issue's
+// own Dispatch backlog, which TestADispatchBacklogMovesNoTaskOfTheIssue covers.
 //
 // The fault it catches is a handler that reads the issue's own standing, the phase its tasks derive,
 // rather than the task its fact names (its control: the review's handler reads the task that stands
@@ -262,6 +264,81 @@ func TestEveryFactOfATaskMovesOnlyThatTask(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The stop of one task is gone with the stop_task route: the one stop is a Dispatch backlog of the
+// issue, or of an issue above it, which stops the issue's work as a whole. It is no fact of a task,
+// so it moves no task: tasks a and b run at their own steps and c waits on both, as in
+// TestEveryFactOfATaskMovesOnlyThatTask, and a person's backlog of the issue queues one backlog
+// stop of the issue and leaves each task's state, place, counts and stored entry as they stood. The
+// person's later todo, once that stop has ended the issue's processes, returns the issue through
+// admission's return (Engine.ReturnFromBacklog), which again moves no task, and any start it queues
+// for a task is of that task's own step at the entry its run already holds.
+//
+// The fault it catches is a backlog read as the issue leaving the workflow, the move the earlier
+// release made (its control: ObserveBacklog takes the issue's own backlog for nothing, and the
+// issue leaves with no backlog stop queued).
+func TestADispatchBacklogMovesNoTaskOfTheIssue(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Reviewing)
+	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "a", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer", "tester"}, state: record.TaskRunning, place: stepPlace(2)},
+		planTask{id: "b", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer-2", "reviewer-2"}, state: record.TaskRunning, place: stepPlace(2)},
+		planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-3"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+	kept := func() map[string]taskKept {
+		t.Helper()
+		return map[string]taskKept{"a": keptOf(t, pool, engine, "a"), "b": keptOf(t, pool, engine, "b"), "c": keptOf(t, pool, engine, "c")}
+	}
+	before := kept()
+	startsBefore := len(superviseRowsOf(t, pool, root.Key, "start"))
+	apply := applyFacts(t, pool, engine)
+
+	if result := apply("backlog", intake.DispatchIssue{Key: root.Key, Seq: 2, Type: "issue.updated", Status: "backlog", Title: "root", Rank: "U"}); result.Refusal != nil || result.Unspent {
+		t.Fatalf("the person's backlog = %+v (refusal %+v), want it spent with no refusal", result, result.Refusal)
+	}
+	if stops := outboxOf(t, pool, string(record.OutboxKindBacklogStop)); len(stops) != 1 || stops[0].issue != root.Key {
+		t.Fatalf("the backlog stops queued = %+v, want one stop of %s: a Dispatch backlog stops the issue's work as a whole", stops, root.Key)
+	}
+	if after := kept(); !reflect.DeepEqual(after, before) {
+		t.Fatalf("after the backlog of %s its tasks stand %+v, want %+v: the issue's stop moves no task", root.Key, after, before)
+	}
+	if starts := superviseRowsOf(t, pool, root.Key, "start"); len(starts) != startsBefore {
+		t.Fatalf("the backlog of %s queued the starts %+v, want none: a stopped issue starts no step", root.Key, starts[startsBefore:])
+	}
+
+	// The daemon's backlog stop has ended the issue's processes (internal/daemon's stopForBacklog),
+	// and the person moves the issue back to todo.
+	if _, err := pool.Exec(t.Context(), `update issues set backlog_stopped = true where key = $1`, root.Key); err != nil {
+		t.Fatalf("record the end of the backlog stop: %v", err)
+	}
+	if result := apply("todo", intake.DispatchIssue{Key: root.Key, Seq: 3, Type: "issue.updated", Status: "todo", Title: "root", Rank: "U"}); result.Refusal != nil || result.Unspent {
+		t.Fatalf("the person's todo = %+v (refusal %+v), want it spent with no refusal", result, result.Refusal)
+	}
+	returning := issueOf(t, pool, engine, root.Key)
+	if !returning.ReturnsFromBacklog() {
+		t.Fatalf("after the person's todo %s stands %+v, want it to return from backlog through admission", root.Key, returning)
+	}
+	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		return engine.ReturnFromBacklog(ctx, tx, returning)
+	})
+	if after := kept(); !reflect.DeepEqual(after, before) {
+		t.Fatalf("after the return of %s its tasks stand %+v, want %+v: the issue's return moves no task", root.Key, after, before)
+	}
+	if got := issueOf(t, pool, engine, root.Key); got.BacklogAt != nil || got.BacklogStopped {
+		t.Fatalf("after the return %s still records a backlog stop: %+v", root.Key, got)
+	}
+	for _, start := range superviseRowsOf(t, pool, root.Key, "start")[startsBefore:] {
+		if start.PlanTask == "" {
+			continue
+		}
+		task, ok := before[start.PlanTask]
+		if !ok || start.PlanTask == "c" || start.Entry != task.entry {
+			t.Fatalf("the return of %s queued %+v, want a start of a running task's own step at the entry its run holds (%+v)",
+				root.Key, start, before)
+		}
 	}
 }
 
