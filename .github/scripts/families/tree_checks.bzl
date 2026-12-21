@@ -152,7 +152,6 @@ def _kind_selectors(kinds):
     return selectors
 
 # Checks that also ask git about the checkout (`git ls-files`, HEAD's tree), which a copy is not.
-# An argument @<path> stands for the words of that file, as $(<path>) would (bazel/sh/checkout.sh).
 _CHECKOUT_CHECKS = {
     # "Check no current file names the pre-split Oh My Pi plugin"
     "check_plugin_names": ["check-plugin-names.sh"],
@@ -410,7 +409,8 @@ def tree_checks_targets():
         )
 
     # The allowlist names packages, not files. The fragment tree includes .changes directories
-    # of unlisted packages too; fold-orphans checks their paths in Git's HEAD.
+    # of unlisted packages too; fold-orphans checks their paths in Git's HEAD. The argument
+    # @<path> stands for the words of that file, as $(<path>) would (bazel/sh/checkout.sh).
     tree_files(
         name = "release_push_fold_orphans_files",
         srcs = ["//:changelog_fragment_tree", "//:.github/changelog-packages"],

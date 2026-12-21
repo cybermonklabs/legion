@@ -61,7 +61,8 @@ KINDS = {
             ".webmanifest",
         ],
     ),
-    # check_daemon_api_contract and release_push_fold_orphans check committed .changes paths,
-    # including new fragment directories that no package list names yet.
+    # check_daemon_api_contract reads the content of changelog fragments under a .changes
+    # directory at any depth; release_push_fold_orphans checks their paths, including new fragment
+    # directories that no package list names yet.
     "changelog_fragment": struct(dir_names = [".changes"]),
 }
