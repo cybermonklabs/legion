@@ -95,6 +95,7 @@ js/bun/loader/keyed-load.test.ts
 js/bun/loader/load-require.test.ts
 js/bun/loader/module-wrapper.test.ts
 js/bun/loader/plain-load.test.ts
+js/bun/loader/plain-record.test.ts
 js/bun/loader/resolve-origin.test.ts
 js/bun/loader/user-load-hooks.test.ts
 js/bun/loader/inventory.test.ts
