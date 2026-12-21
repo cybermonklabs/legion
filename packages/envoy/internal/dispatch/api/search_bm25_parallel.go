@@ -23,7 +23,12 @@ import (
 // extra pooled connections that import the search transaction's exported snapshot, then merges and
 // orders their rows with one statement on the search's own connection (searchKindMergeSQL). The
 // split runs only when the read takes the wide path and the extra connections are free; otherwise
-// the search runs today's single statement (readBM25Planned).
+// the search runs today's single statement (readBM25Planned). pg_textsearch 1.5.1 takes a bm25
+// index's statistics (document count, average length) once per statement, not from the snapshot,
+// so each part scores with the statistics of its own start: under concurrent writes two items of
+// different kinds with the same text can score apart and swap the order the single statement gives
+// them. At production's write rate that reordered such a tie in about 1 search in 400
+// (TestSplitKindScansOrderUnderConcurrentWrites, a measurement run by hand).
 
 // searchBM25Plan is how a search's bm25 read runs, decided right after its transaction begins
 // (planBM25): the query's reading, the path and whether it was read (chosen; searchBM25Path's zero
@@ -341,12 +346,12 @@ func readSearchKindPart(ctx context.Context, conn searchKindQueryer, part search
 	return answer, rows.Err()
 }
 
-// searchKindMergeSQL answers the parts' rows ordered exactly as the one statement orders them
-// (searchBM25ReadSQL's final order by). It groups per (list, kind, id) to fold a kind's part and the
-// few-title part, and for a title row takes the keyword row's score as its tie key, as the one
-// statement's grouping scores a (kind, id) once whichever lists hold it. Postgres's text collation
-// and float/NULL order decide the places the page's reciprocal-rank fusion reads, so the sort is in
-// SQL, not Go.
+// searchKindMergeSQL answers the parts' rows ordered exactly as the one statement orders rows of
+// the same scores (searchBM25ReadSQL's final order by). It groups per (list, kind, id) to fold a
+// kind's part and the few-title part, and for a title row takes the keyword row's score as its tie
+// key, as the one statement's grouping scores a (kind, id) once whichever lists hold it. Postgres's
+// text collation and float/NULL order decide the places the page's reciprocal-rank fusion reads, so
+// the sort is in SQL, not Go.
 const searchKindMergeSQL = `with parts as (
  select * from unnest($1::text[], $2::text[], $3::text[], $4::timestamptz[], $5::float8[], $6::float8[])
    as p(list, kind, id, written_at, first, second)
