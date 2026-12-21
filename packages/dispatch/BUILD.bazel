@@ -565,7 +565,8 @@ bun_script_test(
 )
 
 # This tree's web app, which the browser targets serve (.github/scripts/dispatch-browser-built-inputs.sh
-# hands it to them as DISPATCH_E2E_WEB_DIST): `bun run build:web` on the pinned Bun
+# hands it to them as DISPATCH_E2E_WEB_DIST) and this tree's own build carries as its web/
+# (//packages/envoy/cmd/dispatch:dispatch_current_build): `bun run build:web` on the pinned Bun
 # (bazel/bun/defs.bzl, bun_build), from what the build reads. The stamp of its entry chunk
 # (web/vite.config.ts#__DISPATCH_BUILD__) is a constant: Vite reads DISPATCH_BUILD before GITHUB_SHA
 # and the clock, so one tree builds the same bytes in every run and under every commit that holds
@@ -582,6 +583,7 @@ bun_build(
     memory = 5600,
     out_dir = "web/dist",
     script = "build:web",
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 
 # The historical web app the full lane's live-socket rows serve beside this tree's
