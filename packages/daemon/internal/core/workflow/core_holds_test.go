@@ -164,3 +164,47 @@ func requireCoreHoldsStart(t *testing.T, next State, effects []Effect, want Owe,
 			want.Task, want.Place, task.State, task.At, task.Wait, ok)
 	}
 }
+
+func TestFreshRetryStartsUnenteredGroupWithFreshWorkers(t *testing.T) {
+	t.Parallel()
+	for _, together := range []bool{false, true} {
+		name := "single"
+		want := 1
+		if together {
+			name = "joined"
+			want = 2
+		}
+		t.Run(name, func(t *testing.T) {
+			s := State{
+				Issue: "LEG-7", Generation: 3, ExplicitPlan: true, RunningAgentsKnown: true,
+				Tasks: []Task{{ID: "a", At: 3, State: TaskRunning, Line: []LineStep{
+					{Phase: Planning, Role: Planner, Claim: cPlanner},
+					{Phase: Implementing, Role: Implementer, Claim: cImplementer, Implements: true},
+					{Phase: Testing, Role: Tester, Claim: cTester},
+					{Phase: Reviewing, Role: Reviewer, Claim: cReviewer, Together: together},
+				}}},
+			}
+			_, effects := Step(s, NewRetry(200, Retry{Task: "a", Claim: cTester, Role: Tester, Fresh: true}))
+			starts := 0
+			fresh := 0
+			for _, e := range effects {
+				if e.Kind != EffectOweTask {
+					continue
+				}
+				if e.Owe.Task != "a" || e.Owe.Entry != 1 || e.Owe.Place < 3 || e.Owe.Place > int64(2+want) {
+					t.Fatalf("retry started the wrong entry: %+v", e.Owe)
+				}
+				starts++
+				if e.Owe.Fresh {
+					fresh++
+				}
+			}
+			if starts != want {
+				t.Fatalf("first retry must owe %d numbered starts, got %d: %s", want, starts, encoded(effects))
+			}
+			if fresh != want {
+				t.Fatalf("requested fresh workers for %d numbered starts, got %d fresh: %s", want, fresh, encoded(effects))
+			}
+		})
+	}
+}
