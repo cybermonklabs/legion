@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "ghreqtype.go",
         "match.go",
+        "segments.go",
     ],
     embedsrcs = [
         "data/SOURCE.md",
@@ -16,6 +17,9 @@ go_library(
 
 go_test(
     name = "ghreqtype_test",
-    srcs = ["ghreqtype_test.go"],
+    srcs = [
+        "ghreqtype_test.go",
+        "segments_test.go",
+    ],
     embed = [":ghreqtype"],
 )

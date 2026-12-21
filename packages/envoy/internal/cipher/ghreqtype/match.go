@@ -6,25 +6,28 @@ import (
 	"strings"
 )
 
+type slot struct {
+	literal string
+	slash   bool
+}
+
 type route struct {
 	endpoint Endpoint
-	segments []string
+	segments []slot
 	literals int
 	tail     bool
 }
 
 func compile(e Endpoint) route {
-	r := route{segments: strings.Split(strings.TrimPrefix(e.Template, "/"), "/"), endpoint: e}
-	for i, segment := range r.segments {
+	parts := strings.Split(strings.TrimPrefix(e.Template, "/"), "/")
+	r := route{segments: make([]slot, len(parts)), endpoint: e}
+	for i, segment := range parts {
 		if strings.HasPrefix(segment, "{") && strings.HasSuffix(segment, "}") {
-			if i == len(r.segments)-1 {
-				switch segment {
-				case "{path}", "{ref}", "{branch}", "{tag}", "{file_path}":
-					r.tail = true
-				}
-			}
-			r.segments[i] = ""
+			slash, tail := slashParameter(segment[1 : len(segment)-1])
+			r.segments[i].slash = slash
+			r.tail = i == len(parts)-1 && tail
 		} else {
+			r.segments[i].literal = segment
 			r.literals++
 		}
 	}
@@ -48,8 +51,12 @@ func (r route) matches(path []string) bool {
 	if len(path) < len(r.segments) || (len(path) != len(r.segments) && !r.tail) {
 		return false
 	}
-	for i, literal := range r.segments {
-		if literal != "" && literal != path[i] {
+	for i, s := range r.segments {
+		if s.literal != "" {
+			if s.literal != path[i] {
+				return false
+			}
+		} else if !s.slash && strings.Contains(path[i], "/") {
 			return false
 		}
 	}
@@ -57,8 +64,7 @@ func (r route) matches(path []string) bool {
 }
 
 func (t table) match(method, path string) (Endpoint, bool) {
-	routes := t.byMethod[method]
-	if len(routes) == 0 || !strings.HasPrefix(path, "/") || strings.ContainsAny(path, "?#\\") || hasEscape(path) {
+	if !strings.HasPrefix(path, "/") || strings.ContainsAny(path, "?#\\") || hasEscape(path) {
 		return Endpoint{}, false
 	}
 	var storage [16]string
@@ -69,6 +75,11 @@ func (t table) match(method, path string) (Endpoint, bool) {
 		}
 		segments = append(segments, s)
 	}
+	return t.matchSegments(method, segments)
+}
+
+func (t table) matchSegments(method string, segments []string) (Endpoint, bool) {
+	routes := t.byMethod[method]
 
 	var best *route
 	for i := range routes {

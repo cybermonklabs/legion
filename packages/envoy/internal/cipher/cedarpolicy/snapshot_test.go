@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 )
 
 func TestPermitsOnlyRetainsForbidDiagnostics(t *testing.T) {
@@ -32,6 +33,33 @@ func TestPermitsOnlyRetainsForbidDiagnostics(t *testing.T) {
 	full = c.Authorize(r)
 	if full.Kind != "" || !slices.Equal(full.Forbids, []string{"auto-floor"}) {
 		t.Fatalf("exact automatic evaluation: %+v", full)
+	}
+}
+
+func TestSnapshotEnumeratesOnlyMatchingGitHubAppCredentials(t *testing.T) {
+	rows := appRows()
+	rows.Credentials[1].Attributes.Kind = "other"
+	rows.Credentials = append(rows.Credentials,
+		policyrev.CredentialRow{Name: "github.other", Attributes: policyrev.CredentialAttributes{Kind: "github-app", Accounts: []string{"other"}, AppID: "33"}},
+		policyrev.CredentialRow{Name: "github.installations", Attributes: policyrev.CredentialAttributes{Kind: "github-installations", Accounts: []string{"acme"}, AppID: "99"}},
+	)
+	s, err := NewSnapshot(12, rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found []string
+	for name, id := range s.GitHubCredentials("acme") {
+		found = append(found, name+":"+id)
+	}
+	if !slices.Equal(found, []string{"github.a:123"}) {
+		t.Fatalf("acme's App credentials = %v", found)
+	}
+	found = nil
+	for name, _ := range s.GitHubCredentials("") {
+		found = append(found, name)
+	}
+	if !slices.Equal(found, []string{"github.a", "github.other"}) {
+		t.Fatalf("all App credentials = %v", found)
 	}
 }
 

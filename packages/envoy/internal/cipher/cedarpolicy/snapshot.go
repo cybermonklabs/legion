@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"fmt"
+	"iter"
 	"maps"
 	"slices"
 	"strings"
@@ -165,22 +166,40 @@ func (s *Snapshot) Rows() policyrev.Rows { return cloneRows(s.rows) }
 func (s *Snapshot) Groups() []string     { return slices.Clone(s.groups) }
 func (s *Snapshot) Compiled() *Compiled  { return s.compiled }
 
+// GitHubCredentials yields GitHub App credential names and App IDs without exposing mutable rows.
+// An empty account accepts any GitHub App credential, as required for App operations.
+func (s *Snapshot) GitHubCredentials(account string) iter.Seq2[string, string] {
+	return func(yield func(name, appID string) bool) {
+		for i := range s.rows.Credentials {
+			row := &s.rows.Credentials[i]
+			if row.Attributes.Kind == "github-app" && (account == "" || slices.Contains(row.Attributes.Accounts, account)) && !yield(row.Name, row.Attributes.AppID) {
+				return
+			}
+		}
+	}
+}
+
+// Withholds reports whether the requester withheld a credential, directly or through its profile.
+func (s *Snapshot) Withholds(r policy.Requester, credential string) bool {
+	for _, withheld := range r.Withheld {
+		source := withheld
+		if p, ok := s.compiled.profiles[withheld]; ok {
+			source = p.Credential
+		}
+		if source == credential {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Snapshot) Decide(action policy.Action, name string, r policy.Requester, l policy.Lifetime, target policy.Target, judgeAsked bool, groups record.Groups) (policy.Decision, error) {
 	request := Request{Action: action, Name: name, Requester: r, Lifetime: l, Target: Target{Operation: target.Operation, Repository: target.Repository}, JudgeAsked: judgeAsked, Groups: groups}
 	_, row, err := s.compiled.resource(request)
 	if err != nil {
 		return policy.Decision{}, err
 	}
-	for _, withheld := range r.Withheld {
-		source := withheld
-		if p, ok := s.compiled.profiles[withheld]; ok {
-			source = p.Credential
-		}
-		if source == row.Name {
-			request.Withheld = true
-			break
-		}
-	}
+	request.Withheld = s.Withholds(r, row.Name)
 	a := s.compiled.Authorize(request)
 	if a.Err != nil {
 		return policy.Decision{}, a.Err
