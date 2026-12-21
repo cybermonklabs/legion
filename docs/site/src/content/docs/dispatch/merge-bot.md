@@ -725,7 +725,7 @@ inputs, evidence and refusal rules. Exit statuses are 0 PASS, 1 FAIL, 2 invalid 
 retains the collected evidence, including an unsuccessful check.
 
 - `required-set` checks the exact required-check set in the repository ruleset (`ci-ok`,
-  `pr-title`, `private-names` and `merge-bot`, with `Legion verification` once it is required),
+  `pr-title` and `merge-bot`, with `Legion verification` once it is required),
   each check pinned to the App that posts it, a bypass list that lets only the repository Admin
   role bypass, through a pull request, that the ruleset has no merge queue, no strict
   up-to-date policy, a linear-history rule, squash as its one merge method and an approving
