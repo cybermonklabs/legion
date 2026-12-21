@@ -1271,6 +1271,9 @@ func runLateAcceptanceAnswerLost(t *testing.T, stop bool) {
 	} else {
 		requireLateAcceptances(t, rig, item.EventID, next, "stood")
 	}
+	if reached := rig.reachedSessions(item.EventID); !slices.Equal(reached, []string{next}) {
+		t.Fatalf("the lines of event %s name the sessions %v, want %s alone", item.EventID, reached, next)
+	}
 	if firstErr == nil || (!stop && !errors.Is(firstErr, errLateFrameUnsettled)) {
 		t.Fatalf("the first takeover pass ended with %v, want it to end before it acknowledged the original", firstErr)
 	}
