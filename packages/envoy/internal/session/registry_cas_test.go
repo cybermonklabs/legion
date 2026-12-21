@@ -1,6 +1,7 @@
 package session
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -8,7 +9,6 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // podRegistries opens the session registry twice on one bucket, each over its own NATS connection,
@@ -25,7 +25,9 @@ func podRegistries(t *testing.T) (a, b *SessionRegistry) {
 			t.Fatalf("open pod %s's session registry: %v", name, err)
 		}
 		t.Cleanup(reg.StopWatch)
-		if err := reg.WaitForCacheReady(testwait.Context(t)); err != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := reg.WaitForCacheReady(ctx); err != nil {
 			t.Fatalf("warm pod %s's session cache: %v", name, err)
 		}
 		return reg
