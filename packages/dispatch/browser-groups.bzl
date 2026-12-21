@@ -189,6 +189,7 @@ BROWSER_REAL_GROUPS = [
             "e2e/agents-groups.e2e.ts",
             "e2e/approval.e2e.ts",
             "e2e/ask-card-rewrite.e2e.ts",
+            "e2e/ask-card-rewrite-instructions.e2e.ts",
             "e2e/bare-references.e2e.ts",
             "e2e/board.e2e.ts",
             "e2e/composer-body-cap.e2e.ts",
