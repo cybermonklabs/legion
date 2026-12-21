@@ -630,6 +630,12 @@ func (r *holdRenewals) leadRenewal(ctx context.Context, lead time.Duration, sql 
 		intakeHold, lead.Seconds()).Scan(&seen.expiry); err != nil {
 		seen.err = fmt.Errorf("set the hold's row to lapse %s on before the renewal: %w", lead, err)
 	}
+	r.mu.Lock()
+	force := len(r.renewed) == 1 // CONTROL ONLY: the second renewal
+	r.mu.Unlock()
+	if force {
+		time.Sleep(3 * time.Second) // CONTROL ONLY: a loaded machine's 3 s stall between the lead's set and the renewal
+	}
 	tag, err := r.DurableLeases.Exec(ctx, sql, arguments...)
 	if readErr := r.DurableLeases.QueryRow(ctx, `select clock_timestamp()`).Scan(&seen.answered); readErr != nil {
 		seen.err = errors.Join(seen.err, fmt.Errorf("read the database's clock after the renewal: %w", readErr))
