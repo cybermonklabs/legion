@@ -216,15 +216,15 @@ func inputsNotContained(sources, contained map[string]string) string {
 // steps implements, which no step opens. It is opened once branch holds a commit base lacks
 // (githubrest.Comparison.AheadBy above 0, whatever the compare's status: ahead, or diverged once
 // base moved on after the task's needs started), at the end of the task's join or at a commit that
-// lands on branch later (openTaskPullRequestAfterJoin), with the title `<KEY>: <task id>` and a
-// body holding the line `Dispatch: <KEY>`, as an implementer's does. A branch that holds nothing
-// base lacks gets none, no error and no commit, and a pull request open on branch already is kept
-// (ghbranch.OpenPullRequest), so a row that runs again opens none. The join's row runs it after
-// the check of the row's attempt (taskBranch), so a row of an attempt the task left opens nothing.
+// lands on branch later (openTaskPullRequestAfterJoin), by pullRequestOfTask. A branch that holds
+// nothing base lacks gets none, no error and no commit, and a pull request open on branch already
+// is kept, so a row that runs again opens none. The join's row runs it after the check of the row's
+// attempt (taskBranch), so a row of an attempt the task left opens nothing. GitHub's opened of the
+// pull request records it as the task's own.
 func (r *outbox) openTaskPullRequest(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, issue record.Issue, task, branch, base string) error {
-	ctx, cancel := context.WithTimeout(ctx, branchRowTimeout)
+	compare, cancel := context.WithTimeout(ctx, branchRowTimeout)
 	defer cancel()
-	comparison, err := github.Compare(ctx, base, branch)
+	comparison, err := github.Compare(compare, base, branch)
 	if err != nil {
 		return fmt.Errorf("compare %s with %s on %s: %w", branch, base, repo, err)
 	}
@@ -233,15 +233,37 @@ func (r *outbox) openTaskPullRequest(ctx context.Context, github githubrest.Clie
 			"branch", branch, "base", base, "status", comparison.Status)
 		return nil
 	}
+	_, err = r.pullRequestOfTask(ctx, github, repo, issue, task, branch, base)
+	return err
+}
+
+// taskPullRequest is the pull request of a task's branch onto its base that pullRequestOfTask
+// answers, as GitHub answered it (Pull): the one it opened (Opened), or the one GitHub held open on
+// the branch onto that base already, which it takes as the task's.
+type taskPullRequest struct {
+	Pull   githubrest.PullRequest
+	Opened bool
+}
+
+// pullRequestOfTask gives task of issue the pull request of branch against base on repo, with
+// github, within branchRowTimeout, once its caller found branch holding a commit base lacks: it
+// opens one, with the title `<KEY>: <task id>` and a body holding the line `Dispatch: <KEY>`, as an
+// implementer's does, or answers the one open on branch onto base already (ghbranch.OpenPullRequest),
+// so a caller that runs again opens none. It makes no compare of its own: a base that came to hold
+// every commit of branch since its caller's compare is GitHub's refusal of the open, an error, and
+// the caller's row runs again on its backoff and compares again.
+func (r *outbox) pullRequestOfTask(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, issue record.Issue, task, branch, base string) (taskPullRequest, error) {
+	ctx, cancel := context.WithTimeout(ctx, branchRowTimeout)
+	defer cancel()
 	body := fmt.Sprintf("No step of task %s of %s implements, so Legion opened this pull request for the work its branch holds.\n\nDispatch: %s",
 		task, issue.Key, issue.Key)
-	number, err := ghbranch.OpenPullRequest(ctx, github, repo, branch, base, fmt.Sprintf("%s: %s", issue.Key, task), body, r.privateNameRules)
+	pull, opened, err := ghbranch.OpenPullRequest(ctx, github, repo, branch, base, fmt.Sprintf("%s: %s", issue.Key, task), body, r.privateNameRules)
 	if err != nil {
-		return err
+		return taskPullRequest{}, err
 	}
-	r.log.Info("outbox opened the pull request of a task no step of which implements", "issue", issue.Key, "task", task,
-		"branch", branch, "base", base, "pullRequest", number)
-	return nil
+	r.log.Info("outbox holds the pull request of a task no step of which implements", "issue", issue.Key, "task", task,
+		"branch", branch, "base", base, "pullRequest", pull.Number, "opened", opened, "head", pull.Head.SHA)
+	return taskPullRequest{Pull: pull, Opened: opened}, nil
 }
 
 // openTaskPullRequestAfterJoin runs a row that asks the open of task's pull request

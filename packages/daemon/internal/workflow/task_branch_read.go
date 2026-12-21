@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/jackc/pgx/v5"
 
@@ -53,10 +54,13 @@ func (e *Engine) heardTaskBranchHead(ctx context.Context, tx pgx.Tx, repo, branc
 // its merge, the end of a join among the ways, records nothing either: the read of a branch while
 // no merge waits on it is none the merge may take later.
 //
-// A read that found a commit ahead opened the task's pull request, or found one open: the record of
-// that pull request, which its opened event writes, is what ends the merge's wait (the task then
-// holds a pull request of its own, and its merger merges it), so the read records nothing and asks
-// no read again.
+// A read that found a commit ahead names the pull request it opened or found open on the task's
+// branch (fact.PullRequest), which it recorded as the task's own before this fact, as that pull
+// request's opened records it: the task then holds a pull request of its own, its merger merges it,
+// and the read records nothing and asks no read again. Where the task still stands at its merge
+// with no pull request of its own (mergeWaitsOnBranch), the record lacks what the read names, so the
+// read fails: taken, it would leave the merge waiting for a pull request the record does not hold,
+// with no event to come. Its row runs again on its backoff and reads the branch again.
 func (e *Engine) taskBranchRead(ctx context.Context, tx pgx.Tx, fact intake.TaskBranchRead) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil || issue.Generation != fact.Generation {
@@ -71,8 +75,16 @@ func (e *Engine) taskBranchRead(ctx context.Context, tx pgx.Tx, fact intake.Task
 		return intake.Result{}, nil
 	}
 	if fact.Ahead {
-		e.logOnCommit(ctx, "workflow: a read of a task's branch found work its base lacks; its pull request is open, and its record ends the merge's wait",
-			"issue", issue.Key, "task", fact.Task, "head", fact.Head)
+		waits, err := e.mergeWaitsOnBranch(ctx, tx, *issue, task)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		if waits {
+			return intake.Result{}, fmt.Errorf("the read of the branch of task %s of %s at %s found work its base lacks, and the record holds no pull request of the task's own, not even #%d, which the read names",
+				fact.Task, issue.Key, fact.Head, fact.PullRequest)
+		}
+		e.logOnCommit(ctx, "workflow: a read of a task's branch found work its base lacks in the pull request it recorded; the task's merger merges its own",
+			"issue", issue.Key, "task", fact.Task, "head", fact.Head, "pullRequest", fact.PullRequest)
 		return intake.Result{}, nil
 	}
 	waits, err := e.mergeWaitsOnBranch(ctx, tx, *issue, task)

@@ -497,8 +497,9 @@ const EffectFinishMerge EffectKind = "finish_merge"
 // task_branch_read): the task's merge has what finishes it, but its branch has no clear read at the
 // head the daemon last heard (BranchClear false, settleMergeFinish). The runner queues the read only
 // where no read of that task waits already, so a step that asks it again while one is owed queues
-// none. The read's answer (intake.TaskBranchRead) clears the branch or opens the task's pull
-// request, and the settle it raises judges the finish again.
+// none. The read's answer (intake.TaskBranchRead) clears the branch, or records the task's pull
+// request as its own (the one open on its branch, or one the read opens), and the settle it raises
+// judges the finish again.
 const EffectReadBranch EffectKind = "read_branch"
 
 // EffectRunPullRequest has the runner give the open run Step names (its Task, Place, Role, Claim,

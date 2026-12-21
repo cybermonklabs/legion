@@ -36,9 +36,10 @@ var atItsMerge = record.TaskPlace{Kind: record.PlaceMerge}
 // queueTaskPullRequestOpen). e's merger reports before that row runs. e's branch holds work main
 // lacks, which no pull request holds yet, so the report does not finish the merge: the issue stands in
 // merging, e running at its merge. The outbox then runs the rows of e's branch: the row that asks the
-// open opens e's pull request on the fake GitHub, and GitHub's opened of it, applied through the
-// engine, records it as e's own and tells e's merger to merge it (the workflow core's atMergePull),
-// the issue still in merging.
+// open opens e's pull request on the fake GitHub, and the read of e's branch the report asked finds
+// it open and records it as e's own (the daemon's recordTaskPullRequest), which tells e's merger to
+// merge it (the workflow core's atMergePull); GitHub's opened of it, applied after, changes nothing.
+// The issue stays in merging.
 //
 // The fault it catches is a report that finishes the merge while the pushed commit is in no pull
 // request: the issue in verifying and e done at its merge, so the queued open finds e done and

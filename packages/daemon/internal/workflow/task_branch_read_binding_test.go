@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -183,22 +184,56 @@ func TestAReadOfATasksBranchClearsItOnlyAtTheLastHeadHeard(t *testing.T) {
 	})
 }
 
-// A read of M's branch that found a commit main lacks (Ahead) opened M's pull request: it records
-// nothing and asks no read again, so the merge waits for the record of that pull request. The fault
-// it catches is a read that ahead of main clears the branch, or one that asks the read again at
-// once, a loop of reads of GitHub until the pull request's opened is heard.
+// A read of M's branch that found a commit main lacks (Ahead) recorded M's pull request first, #61
+// of M's branch onto main, as its opened records it (the daemon's taskBranchRead), and names it: the
+// read records nothing more and asks no read again, and #61 is M's own pull request, which its
+// merger merges. The fault it catches is a read that ahead of main clears the branch, or one that
+// asks the read again at once, a loop of reads of GitHub.
 func TestAReadOfATasksBranchThatFoundWorkAheadClearsNothingAndAsksNoReadAgain(t *testing.T) {
 	t.Parallel()
 	f, apply := mergeReportedWithNoPull(t)
 	first := branchReadRowsOf(t, f, "m")[0]
 	leaseRow(t, f, first)
+	own := f.pulls["m"]
+	mustTake(t, "the opened of #61, which the read of M's branch records", apply("read-ahead-opened", intake.PullRequestOpened{Repo: own.Repo,
+		Number: 61, Branch: own.Branch, Base: "main", HeadSHA: branchHeadOne, UpdatedAt: stepClock.Add(time.Hour)}))
 	mustTake(t, "the read of M's branch, ahead of main", apply("read-ahead", intake.TaskBranchRead{Issue: f.issue.Key,
-		Generation: f.issue.Generation, Task: "m", Head: branchHeadOne, Ahead: true}))
+		Generation: f.issue.Generation, Task: "m", Head: branchHeadOne, Ahead: true, PullRequest: 61}))
 	stillOpen(t, f.pool, f.issue.Key, phase.Merging, "a read of M's branch that found work main lacks")
 	if m := tasksOf(t, f.pool, f.engine, f.issue.Key)["m"]; m.BranchReadHead != "" {
 		t.Fatalf("after the read ahead of main M's branch is read clear at %q; want nowhere", m.BranchReadHead)
 	}
 	if reads := branchReadRowsOf(t, f, "m"); len(reads) != 1 || reads[0] != first {
 		t.Fatalf("after the read ahead of main the outbox holds the reads %v of M's branch; want the running row %d alone", reads, first)
+	}
+	if ownNow := censusOwnPull(t, f, "m"); ownNow == nil || ownNow.Number != 61 || ownNow.State != record.PullRequestOpen {
+		t.Fatalf("M's own pull request after the read ahead of main = %+v; want #61, open", ownNow)
+	}
+}
+
+// A read of M's branch that answers a commit main lacks (Ahead) while the record holds no pull
+// request of M's own is no answer the read gives: the read records the pull request it opened or
+// found open as M's own before it answers ahead (the daemon's taskBranchRead). Taken, it would leave
+// the merge waiting for a pull request the record does not hold, with no event to come. So the fact
+// fails and writes nothing: the issue stands in merging, M's branch is read clear nowhere, and the
+// running read's row is the one read of M's branch the outbox holds, to run again on its backoff.
+// The fault it catches is an ahead read taken with no pull request of the task's own recorded.
+func TestAReadOfATasksBranchAheadWithNoPullRequestOfItsOwnRecordedFails(t *testing.T) {
+	t.Parallel()
+	f, _ := mergeReportedWithNoPull(t)
+	first := branchReadRowsOf(t, f, "m")[0]
+	leaseRow(t, f, first)
+	bootBefore(t, f.pool, f.engine)
+	result, err := intake.ApplyFact(t.Context(), countedFixturePool(f.pool), "api", "read-ahead-unrecorded", intake.TaskBranchRead{Issue: f.issue.Key,
+		Generation: f.issue.Generation, Task: "m", Head: branchHeadOne, Ahead: true}, f.engine, admissionStub{})
+	if err == nil {
+		t.Fatalf("the read of M's branch ahead of main with no pull request of M's own recorded = %+v, taken; want it to fail", result)
+	}
+	stillOpen(t, f.pool, f.issue.Key, phase.Merging, "a read of M's branch ahead of main with no pull request of M's own")
+	if m := tasksOf(t, f.pool, f.engine, f.issue.Key)["m"]; m.BranchReadHead != "" {
+		t.Fatalf("after the failed read M's branch is read clear at %q; want nowhere", m.BranchReadHead)
+	}
+	if reads := branchReadRowsOf(t, f, "m"); len(reads) != 1 || reads[0] != first {
+		t.Fatalf("after the failed read the outbox holds the reads %v of M's branch; want the running row %d alone", reads, first)
 	}
 }

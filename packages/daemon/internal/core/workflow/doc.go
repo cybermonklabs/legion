@@ -393,8 +393,8 @@
 //     task_branch_read), where T's merge waits for that read alone (To finish a merge, below). The
 //     runner queues it only where no read of T waits already, so a step that asks again while one
 //     is owed queues none. Nothing at the branch: the read's answer clears the branch at the head
-//     it read where that is the last head the daemon heard (BranchClear at the next load); a commit
-//     its base lacks: the read opens T's pull request, whose row then makes PullState non-empty.
+//     it read where it is the last head heard (BranchClear at the next load); work its base lacks:
+//     the read records as T's own the pull request open on its branch, or one it opens (PullState).
 //     It opens no wait.
 //
 // Within one step the effects come in this order: closes; then a move's moots; then what it owes,

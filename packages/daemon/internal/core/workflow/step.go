@@ -570,10 +570,10 @@ func mergeTrigger(s State, t Task, linked PullRequestKey) (PullRequestKey, bool)
 // time, and the merge finishes (finishMerge), named by what finished it. Where all but that read
 // hold, it asks the read (read_branch, naming the task's merge as finish_merge would) and finishes
 // nothing: a commit on the branch that its base lacks is work no merge took, and the read's answer
-// opens the task's pull request for it, or clears the branch, after which a settle finishes the
-// merge here. The merger's report at the merge, the merge of a linked pull request and every settle
-// run it, so a finish a hold or a missing read kept back is judged again once that hold or read
-// changes, with no new report.
+// clears the branch, or records the task's pull request as its own (the one open on its branch, or
+// one the read opens), after which a settle finishes the merge here. The merger's report at the
+// merge, the merge of a linked pull request and every settle run it, so a finish a hold or a
+// missing read kept back is judged again once that hold or read changes, with no new report.
 func (st *stepping) settleMergeFinish(ti int, linked PullRequestKey) {
 	t := st.s.Tasks[ti]
 	if !mergeFinishes(st.s, t) {

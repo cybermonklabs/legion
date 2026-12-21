@@ -3,10 +3,19 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -54,10 +63,10 @@ func readRowAfterReport(t *testing.T, rig *taskBranchRig, merger record.Run) int
 //     the merge finishes: the issue stands in verifying, e done at its merge, and GitHub holds no
 //     pull request.
 //   - "a commit ahead of main": a commit main lacks lands on e's branch, and no push of it is heard.
-//     The read opens e's pull request on GitHub and applies its answer as ahead, which clears
-//     nothing: the issue stands in merging, e running at its merge, its branch read clear nowhere,
-//     and no read of it is asked again, since the record of the pull request it opened is what ends
-//     the merge's wait.
+//     The read opens e's pull request on GitHub, records it as e's own and applies its answer as
+//     ahead, which clears nothing: the issue stands in merging, e running at its merge, its branch
+//     read clear nowhere, and no read of it is asked again, since the pull request it recorded is
+//     what ends the merge's wait (TestATaskBranchReadAheadRecordsTheTasksPullRequestAsItsOwn).
 //
 // The fault each case catches is the read answering the other way: a read that finds nothing ahead
 // where a commit is ahead loses that commit, and one that finds a commit ahead where none is leaves
@@ -147,4 +156,190 @@ func TestATaskBranchReadOfAHeadThatDoesNotHoldTheHeadHeardReadsAgain(t *testing.
 		t.Fatalf("the read of e's branch once its head is heard answered %v; want it finished", err)
 	}
 	mergeFinished(t, rig, "the read of e's branch once GitHub's head was heard")
+}
+
+// e, the task that merges, stands at its merge with no pull request of its own
+// (atMergeWithNoPullRequest), and a commit main lacks lands on its branch at h, no push of it heard.
+// Its merger reports, and the read of e's branch that the report asks runs. The fake GitHub answers
+// the read's compare of main with h, a commit ahead, and holds that answer back until the test has
+// acted:
+//   - "main moves to the read's head after its compare": main moves to h before the read's next call
+//     reaches GitHub, so e's branch holds nothing main lacks from then on. The read must not leave
+//     the merge waiting for a pull request nobody opens: the row is run until it finishes, as a lane
+//     runs a failed row again on its backoff, and the merge finishes: the issue stands in verifying,
+//     e done at its merge, e's branch read clear at h, GitHub holds no pull request and no read of
+//     e's branch is left.
+//   - "control: main stays where it was": main stays where it was. The read opens e's pull request
+//     and the merge waits for it: the issue stands in merging, e running at its merge, GitHub holds
+//     the one pull request Legion opened for e, and no read of e's branch is left.
+//
+// The fault the first case catches is a read that answers ahead from one compare and opens nothing
+// because a later compare found nothing ahead: the row is spent as ahead, no pull request exists,
+// and the merge waits in merging with no event to come.
+func TestATaskBranchReadWhoseHeadMainCoversAfterItsCompareFinishesTheMerge(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		advance bool
+	}{
+		{name: "main moves to the read's head after its compare", advance: true},
+		{name: "control: main stays where it was"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig, merger := atMergeWithNoPullRequest(t)
+			branch := rig.branch(t, "e")
+			head := rig.github.Commit(t, branch, map[string]string{"late.txt": "late work\n"}, "e: work landed after its join")
+			compared, release := make(chan struct{}), make(chan struct{})
+			var first sync.Once
+			rig.serve(t, func(w http.ResponseWriter, r *http.Request) bool {
+				if r.Method != http.MethodGet || !strings.Contains(r.URL.Path, "/compare/main...") {
+					return false
+				}
+				held := false
+				first.Do(func() { held = true })
+				if !held {
+					return false
+				}
+				// The answer is made on the repository as it stands now and sent only once the
+				// test has acted, so the read's next call reaches GitHub after main moved.
+				answer := httptest.NewRecorder()
+				if !rig.github.Handler(answer, r) {
+					t.Errorf("the fake did not answer the compare %s", r.URL.Path)
+				}
+				close(compared)
+				<-release
+				for name, values := range answer.Header() {
+					w.Header()[name] = values
+				}
+				w.WriteHeader(answer.Code)
+				_, _ = w.Write(answer.Body.Bytes())
+				return true
+			})
+			read := readRowAfterReport(t, rig, merger)
+			answered := make(chan error, 1)
+			go func() { answered <- rig.execute(read) }()
+			select {
+			case <-compared:
+			case err := <-answered:
+				t.Fatalf("the read of e's branch answered %v before GitHub answered its compare of main with %s", err, head)
+			}
+			if tc.advance {
+				fixturegit.Isolated(t, t.TempDir()).Run(rig.github.Dir(), "git", "update-ref", "refs/heads/main", head)
+			}
+			close(release)
+			err := <-answered
+			for try := 1; err != nil && try < 3; try++ {
+				t.Logf("try %d of the read of e's branch answered %v; the row runs again, as a lane runs a failed row on its backoff", try, err)
+				err = rig.execute(read)
+			}
+			if err != nil {
+				t.Fatalf("the read of e's branch answered %v at its third try; want it finished", err)
+			}
+			reads := taskBranchReadRows(t, rig)
+			pulls := rig.github.PullRequests()
+			if !tc.advance {
+				stillMerging(t, rig, "the read of e's branch, which holds a commit main lacks")
+				if len(pulls) != 1 {
+					t.Fatalf("the pull requests GitHub holds after the read = %+v; want the one the read opens for task e", pulls)
+				}
+				if wrong := legionPullRequest(pulls[0], "e", branch, "main"); wrong != "" {
+					t.Fatalf("the pull request the read opened for task e = %+v: %s", pulls[0], wrong)
+				}
+				if len(reads) != 0 {
+					t.Fatalf("after the read ahead of main the outbox holds the reads %v of e's branch; want none", reads)
+				}
+				return
+			}
+			mergeFinished(t, rig, "the read of e's branch, whose head main came to hold after the read's compare")
+			if len(pulls) != 0 {
+				t.Fatalf("the read opened the pull requests %+v; want none: main holds every commit of e's branch", pulls)
+			}
+			if e := rig.task(t, "e"); e.BranchReadHead != head {
+				t.Fatalf("after the read e's branch is read clear at %q; want %s, the head the read compared", e.BranchReadHead, head)
+			}
+			if len(reads) != 0 {
+				t.Fatalf("after the read the outbox still holds the reads %v of e's branch; want none", reads)
+			}
+		})
+	}
+}
+
+// e, the task that merges, stands at its merge with no pull request of its own
+// (atMergeWithNoPullRequest), a commit main lacks lands on its branch at h, and no push of it is
+// heard. Its merger reports, and the read of e's branch that the report asks runs and finds a commit
+// ahead of main:
+//   - "one open on GitHub that the record lacks": GitHub holds a pull request of e's branch onto
+//     main already, which no opened of GitHub's reached the daemon. The read takes it as e's own and
+//     opens none: GitHub holds that one pull request alone.
+//   - "none open on GitHub": the read opens e's pull request, as Legion opens one.
+//
+// In both, the pull request is e's own once the read has run, with no opened of GitHub's: the record
+// holds it open at h as e's own, e's merger is told to merge it (the workflow core's atMergePull), the
+// issue stands in merging with e running at its merge, and no read of e's branch is left.
+//   - "control: none open on GitHub, the open alone": the read opens e's pull request, and GitHub
+//     holds that one, the issue in merging; nothing of the record is asked.
+//
+// The fault the first two cases catch is a read that answers ahead and leaves the record of the pull
+// request to an opened of GitHub's that never comes (one opened long before, or lost on the way): the
+// task stays at its merge with no pull request of its own and the merge waits with no event to come.
+func TestATaskBranchReadAheadRecordsTheTasksPullRequestAsItsOwn(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		open    bool
+		control bool
+	}{
+		{name: "one open on GitHub that the record lacks", open: true},
+		{name: "none open on GitHub"},
+		{name: "control: none open on GitHub, the open alone", control: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig, merger := atMergeWithNoPullRequest(t)
+			branch := rig.branch(t, "e")
+			head := rig.github.Commit(t, branch, map[string]string{"late.txt": "late work\n"}, "e: work landed after its join")
+			if tc.open {
+				client := githubrest.Client{Token: "test", API: githubrest.RepositoryAPI(rig.runner.githubAPI, ghrepo.MustParse("acme/widgets"))}
+				if err := client.Post(context.Background(), "/pulls", map[string]string{"title": "LEGION-208: e", "head": branch, "base": "main",
+					"body": "Opened by hand.\n\nDispatch: LEGION-208"}, nil); err != nil {
+					t.Fatalf("open the pull request of %s on GitHub: %v", branch, err)
+				}
+				if own := ownPullOfTask(t, rig, "e"); own != nil {
+					t.Fatalf("premise: the record holds %+v as e's own after the open on GitHub; want none", own)
+				}
+			}
+			read := readRowAfterReport(t, rig, merger)
+			if err := rig.execute(read); err != nil {
+				t.Fatalf("the read of e's branch answered %v; want it finished", err)
+			}
+			pulls := rig.github.PullRequests()
+			if len(pulls) != 1 {
+				t.Fatalf("the pull requests GitHub holds after the read = %+v; want one of e's branch onto main", pulls)
+			}
+			if tc.open {
+				if pulls[0].Number != 1 || pulls[0].Head != branch || pulls[0].Base != "main" || pulls[0].OpenedWith != "test" {
+					t.Fatalf("the pull request GitHub holds after the read = %+v; want #1 of %s onto main, the one opened before it", pulls[0], branch)
+				}
+			} else if wrong := legionPullRequest(pulls[0], "e", branch, "main"); wrong != "" {
+				t.Fatalf("the pull request the read opened for task e = %+v: %s", pulls[0], wrong)
+			}
+			stillMerging(t, rig, "the read of e's branch, which holds a commit main lacks")
+			if reads := taskBranchReadRows(t, rig); len(reads) != 0 {
+				t.Fatalf("after the read ahead of main the outbox holds the reads %v of e's branch; want none", reads)
+			}
+			if tc.control {
+				return
+			}
+			own := ownPullOfTask(t, rig, "e")
+			if own == nil || own.Number != pulls[0].Number || own.State != record.PullRequestOpen || own.HeadSHA != head {
+				t.Fatalf("task e's own pull request after the read = %+v; want #%d open at %s, the pull request of e's branch onto main", own, pulls[0].Number, head)
+			}
+			name := fmt.Sprintf("%s#%d", taskBranchIssue.Repo, pulls[0].Number)
+			told := roleMessageBodiesTo(t, rig, merger.Claim)
+			if !slices.ContainsFunc(told, func(body string) bool { return strings.Contains(body, name) }) {
+				t.Fatalf("e's merger %s was told %q after the read; want it told to merge %s", merger.Claim, told, name)
+			}
+		})
+	}
 }
