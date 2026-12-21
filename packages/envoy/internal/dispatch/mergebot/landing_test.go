@@ -676,6 +676,7 @@ func TestMergeBotPostsOnlyWhereTheGroupProvesTheIssuesChecks(t *testing.T) {
 		{"not_selected", "wrong_member", false, true},
 		{"empty_reached_set", "missing", false, true},
 		{"target_only_in_universe", "missing", false, true},
+		{"selection_missing", "missing", false, false},
 		{"failed_member_excluded", "failed", true, false},
 		{"failure_comment", "failed", true, false},
 		{"other_members_restage", "failed", true, false},
@@ -690,17 +691,20 @@ func TestMergeBotPostsOnlyWhereTheGroupProvesTheIssuesChecks(t *testing.T) {
 			push := st.Pushes[len(st.Pushes)-1]
 			requireLegionVerification(r)
 			issueKey := "ACME-2"
-			if row.name == "failure_comment" {
+			if row.name == "failure_comment" || row.name == "selection_missing" {
 				attachIssueTeller(t, r)
 				issueKey = "TEST-1"
 			}
 			for i := range r.readiness.Snapshot.PullRequests {
 				pr := &r.readiness.Snapshot.PullRequests[i]
-				if pr.Number == 2 || row.name == "atomic_failure" && pr.Number == 3 {
+				if pr.Number == 2 || row.name == "atomic_failure" && pr.Number == 3 || row.name == "selection_missing" {
 					pr.Rank.HasIssue, pr.Rank.IssueKey = true, issueKey
 				}
 			}
 			r.b.Results = func(_ context.Context, issue, head, _, _ string, number int, _ mergebot.SnapshotChecks) (mergebot.IssueResults, error) {
+				if row.name == "selection_missing" && number != 2 {
+					return mergebot.IssueResults{Read: true}, nil
+				}
 				if issue != issueKey || (number != 2 && !(row.name == "atomic_failure" && number == 3)) || head != fmt.Sprintf("head-%d", number) {
 					return mergebot.IssueResults{}, fmt.Errorf("wrong issue read: %s #%d at %s", issue, number, head)
 				}
@@ -720,8 +724,10 @@ func TestMergeBotPostsOnlyWhereTheGroupProvesTheIssuesChecks(t *testing.T) {
 			if row.name == "empty_reached_set" {
 				selected = selected[:0]
 			}
-			if _, err := cireports.AppendSelection(t.Context(), r.p, "ACME", header, st.BaseSHA, selected); err != nil {
-				t.Fatal(err)
+			if row.name != "selection_missing" {
+				if _, err := cireports.AppendSelection(t.Context(), r.p, "ACME", header, st.BaseSHA, selected); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if row.report != "missing" {
 				header.Job, header.CheckRunID, header.Unit, header.Invocation = "tests", 9002, "tests-1", "test"
@@ -795,10 +801,38 @@ func TestMergeBotPostsOnlyWhereTheGroupProvesTheIssuesChecks(t *testing.T) {
 				}
 			}
 			if row.name == "failure_comment" {
+				// The next staging tick drains departures, even if no other staging can start.
+				r.step(t)
 				bodies := issueCommentBodies(t, r)
-				if len(bodies) != 1 || !strings.Contains(bodies[0], "Unproved check:\n```\n"+block+"\n```") ||
+				if len(bodies) != 1 || !strings.Contains(bodies[0], "The merge bot holds this head until a new head.\nUnproved check:\n```\n"+block+"\n```") ||
 					!strings.Contains(bodies[0], fmt.Sprintf("Run: https://github.com/%s/actions/runs/%d", stagingRepo, push.Run)) {
-					t.Fatalf("failed check notice = %q; want exactly one comment for %s and run %d", bodies, block, push.Run)
+					t.Fatalf("failed check notice = %q; want exactly one comment for %s and run %d; logs: %s", bodies, block, push.Run, r.logs.String())
+				}
+			}
+			if row.name == "selection_missing" {
+				r.step(t)
+				if stages := r.all(t); len(stages) != 1 || stages[0].EndedAt.IsZero() || len(g.merges()) != 0 || len(g.posts()) != 0 {
+					t.Fatalf("missing selection did not cool down the same group: %d stagings, merges %v, posts %v", len(stages), g.merges(), g.posts())
+				}
+				cooldown, err := r.s.StagingCooldown(t.Context(), stagingRepo, st.Members)
+				if err != nil || !cooldown.Active || cooldown.Until.Sub(r.first(t).EndedAt) != 30*time.Minute {
+					t.Fatalf("missing selection cooldown = %+v (%v), want 30 minutes", cooldown, err)
+				}
+				heads, err := r.s.ExcludedHeads(t.Context(), stagingRepo, st.Members)
+				if err != nil || len(heads) != 0 || slices.ContainsFunc(recoveryLeft(t, r), func(left mergebot.StagingLeft) bool {
+					return left.Reason == mergebot.LeftGroupCheckFailed
+				}) {
+					t.Fatalf("missing selection blamed a member: %v (%v)", heads, err)
+				}
+				bodies := issueCommentBodies(t, r)
+				if len(bodies) != len(st.Members) {
+					t.Fatalf("missing selection notices = %q; want one per member", bodies)
+				}
+				for _, body := range bodies {
+					if !strings.Contains(body, "the staging run sent no selection report for this pull request") ||
+						!strings.Contains(body, fmt.Sprintf("Run: https://github.com/%s/actions/runs/%d", stagingRepo, push.Run)) {
+						t.Fatalf("missing selection notice does not explain the blocked run: %q", body)
+					}
 				}
 			}
 			if row.name == "atomic_failure" {
