@@ -51,7 +51,6 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -258,44 +257,6 @@ func ReceiveWithin[T any](t *testing.T, bound time.Duration, what, why string, c
 // sets. BinaryDeadline reads that flag too, for a TestMain, and adds it to the moment it is called.
 func timeoutFlag() time.Duration {
 	return flag.Lookup("test.timeout").Value.(flag.Getter).Get().(time.Duration)
-}
-
-// giveUpText matches Receive's failure: the test, what it waited for, the time waited (not
-// captured), the give-up moment, the margin, the deadline and the -timeout.
-var giveUpText = regexp.MustCompile(`testwait: (\S+): gave up waiting for (.+?) after \S+ at (\S+), (\S+) before the test binary's deadline (\S+) \(-test\.timeout (\S+)\)`)
-
-// RequireGaveUp fails t unless output, what a child test binary printed, holds Receive's give-up
-// text for what exactly twice (on stderr at once, then as the test's failure). The text must name
-// timeout, the child's -test.timeout, and its margin (marginOf), and a give-up moment no earlier
-// than that margin before the deadline it names and no later than that deadline. A timer never
-// fires early, so only a wait that gave up before its margin reads an earlier moment, and a loaded
-// machine can only make the moment later.
-func RequireGaveUp(t testing.TB, output, what string, timeout time.Duration) {
-	t.Helper()
-	found := giveUpText.FindAllStringSubmatch(output, -1)
-	if len(found) != 2 || found[0][0] != found[1][0] {
-		t.Fatalf("the child's output holds Receive's give-up text %d times, want the same text twice (stderr at once, then the failure); its output:\n%s", len(found), output)
-	}
-	parts, receiveMargin := found[0], marginOf(timeout)
-	gaveUp, err := time.Parse(time.RFC3339Nano, parts[3])
-	if err != nil {
-		t.Fatalf("the give-up moment %q: %v", parts[3], err)
-	}
-	deadline, err := time.Parse(time.RFC3339Nano, parts[5])
-	if err != nil {
-		t.Fatalf("the deadline %q: %v", parts[5], err)
-	}
-	switch {
-	case parts[2] != what:
-		t.Fatalf("the wait gave up waiting for %q, want %q", parts[2], what)
-	case parts[6] != timeout.String() || parts[4] != receiveMargin.String():
-		t.Fatalf("the wait names the -timeout %s and the margin %s, want %s and %s", parts[6], parts[4], timeout, receiveMargin)
-	case gaveUp.Before(deadline.Add(-receiveMargin)):
-		t.Fatalf("the wait gave up at %s, before its give-up moment %s, the margin %s before the deadline %s",
-			gaveUp.Format(time.RFC3339Nano), deadline.Add(-receiveMargin).Format(time.RFC3339Nano), receiveMargin, deadline.Format(time.RFC3339Nano))
-	case gaveUp.After(deadline):
-		t.Fatalf("the wait gave up at %s, past the deadline %s", gaveUp.Format(time.RFC3339Nano), deadline.Format(time.RFC3339Nano))
-	}
 }
 
 // poll asks holds at the package's pace until it reports true. Once the moment giveUpAt names has

@@ -4,12 +4,19 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatchtool"
 	"github.com/sjawhar/legion/daemon/internal/omprpc"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -17,16 +24,33 @@ import (
 )
 
 // mcpServerVariable makes the test binary an MCP server over its stdin and stdout (TestMain), the
-// server a test places in the engine's configuration directory.
+// server a test places in the engine's configuration directory: serveMCP where it is
+// servingMCPServer, and serveSilentMCP where it is silentMCPServer.
 const mcpServerVariable = "LEGION_ANSWER_TEST_MCP_SERVER"
+
+// servingMCPServer is the mcpServerVariable value of the MCP server serveMCP runs, whose one tool
+// is addedTool.
+const servingMCPServer = "1"
+
+// silentMCPServer is the mcpServerVariable value of the MCP server serveSilentMCP runs, which
+// answers nothing.
+const silentMCPServer = "silent"
+
+// mcpAskedVariable names the address a silent MCP server posts to once its client sends its first
+// request (serveSilentMCP).
+const mcpAskedVariable = "LEGION_ANSWER_TEST_MCP_ASKED"
 
 // addedTool is the name of the tool an extension or MCP server in the configuration directory
 // adds.
 const addedTool = "added_probe"
 
 func TestMain(m *testing.M) {
-	if os.Getenv(mcpServerVariable) == "1" {
+	switch os.Getenv(mcpServerVariable) {
+	case servingMCPServer:
 		serveMCP()
+		return
+	case silentMCPServer:
+		serveSilentMCP()
 		return
 	}
 	if mode := os.Getenv(peerVariable); mode != "" {
@@ -72,6 +96,35 @@ func serveMCP() {
 		}
 		_ = out.Encode(map[string]any{"jsonrpc": "2.0", "id": request.ID, "result": result})
 	}
+}
+
+// serveSilentMCP is an MCP server that answers nothing: once its client sends its first request,
+// initialize, it posts to the address mcpAskedVariable names, and it reads its stdin until its
+// client closes it.
+func serveSilentMCP() {
+	scanner := bufio.NewScanner(os.Stdin)
+	scanner.Buffer(make([]byte, 0, 1<<16), 1<<22)
+	if !scanner.Scan() {
+		return
+	}
+	client := &http.Client{Transport: &http.Transport{}}
+	if response, err := client.Post(os.Getenv(mcpAskedVariable), "text/plain", nil); err == nil {
+		_ = response.Body.Close()
+	}
+	_, _ = io.Copy(io.Discard, os.Stdin)
+}
+
+// mcpAsked is the address a silent MCP server posts to (serveSilentMCP), and the channel that
+// closes once one has.
+func mcpAsked(t *testing.T) (string, <-chan struct{}) {
+	t.Helper()
+	asked := make(chan struct{})
+	var once sync.Once
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		once.Do(func() { close(asked) })
+	}))
+	t.Cleanup(server.Close)
+	return server.URL, asked
 }
 
 // fakeDispatch and fakeSearch are tools a request offers that no test's stand-in calls.
@@ -128,10 +181,12 @@ func TestAnswerOffersTheLoopToolsAndNoOther(t *testing.T) {
 
 // TestAnswerRefusesAToolAddedInTheConfigurationDirectory places, in the engine's configuration
 // directory, a custom tool module and an MCP server, each of which adds a tool that --no-tools and
-// --no-extensions do not keep out. The engine reads the added tool in get_state's list and sends no
-// prompt: the stand-in gets no model call, the reply is the tool_list fault naming the tool with
-// no text to post, and the session holds no question. That the loop then posts nothing and passes
-// the question to the controller is internal/answerloop's to show
+// --no-extensions do not keep out. The engine reads the added tool in get_state's list, which holds
+// the MCP server's tool however long within the answer's bound the server takes to start, since
+// Oh My Pi is ready only once the server has listed its tools (Engine.process), and sends no
+// prompt: the stand-in gets no model call, the reply is the tool_list fault naming the tool with no
+// text to post, and the session holds no question. That the loop then posts nothing and passes the
+// question to the controller is internal/answerloop's to show
 // (TestTheReplyKindDecidesWhatIsPostedAndPassedOn, its case "the tool list refused").
 func TestAnswerRefusesAToolAddedInTheConfigurationDirectory(t *testing.T) {
 	testBinary, err := os.Executable()
@@ -156,10 +211,10 @@ func TestAnswerRefusesAToolAddedInTheConfigurationDirectory(t *testing.T) {
 `)
 		}},
 		{name: "MCP server", place: func(agentDir string) {
-			config, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{"added": map[string]any{
-				"command": testBinary, "args": []string{"-test.run=^$"}, "env": map[string]string{mcpServerVariable: "1"},
+			servers, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{"added": map[string]any{
+				"command": testBinary, "args": []string{"-test.run=^$"}, "env": map[string]string{mcpServerVariable: servingMCPServer},
 			}}})
-			writeFile(t, filepath.Join(agentDir, "mcp.json"), string(config))
+			writeFile(t, filepath.Join(agentDir, "mcp.json"), string(servers))
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -183,6 +238,72 @@ func TestAnswerRefusesAToolAddedInTheConfigurationDirectory(t *testing.T) {
 	}
 }
 
+// TestAnswerSendsNoPromptWhileAnMCPServerConnects places, in the engine's configuration directory,
+// an MCP server that answers nothing (serveSilentMCP). The answer's Oh My Pi is ready only once
+// each MCP server it starts has listed its tools or failed (Engine.process): it sends the server
+// its initialize request and waits, so the engine reads no tool list and sends no prompt, and the
+// answer ends at its time bound before Oh My Pi is ready, with no model call and nothing to post,
+// and its Oh My Pi is reaped. It waits so for a server with Oh My Pi's own connect timeout, past
+// the 250 ms start window, and for one whose own entry sets a 1 ms timeout, which would fail the
+// server's first connection by time and leave it connecting again in the background. Where Oh My
+// Pi does not wait, it is ready, passes the tool check, and makes the prompt's model call, which
+// the stand-in records, within a few seconds of the server's initialize; the bound is well past
+// that.
+func TestAnswerSendsNoPromptWhileAnMCPServerConnects(t *testing.T) {
+	testBinary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name      string
+		timeoutMS int
+	}{
+		{name: "slower than the start window"},
+		{name: "slower than its own connect timeout", timeoutMS: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const bound = 10 * time.Second
+			r := newRig(t, anthropicMessages, withBounds(func(b *config.AnswerBounds) { b.Answer = bound }))
+			reaped := make(chan struct{})
+			var reap sync.Once
+			start := r.engine.start
+			r.engine.start = func(cmd *exec.Cmd) (func(), error) {
+				done, err := start(cmd)
+				return func() { done(); reap.Do(func() { close(reaped) }) }, err
+			}
+			address, asked := mcpAsked(t)
+			server := map[string]any{
+				"command": testBinary, "args": []string{"-test.run=^$"},
+				"env": map[string]string{mcpServerVariable: silentMCPServer, mcpAskedVariable: address},
+			}
+			if tc.timeoutMS != 0 {
+				server["timeout"] = tc.timeoutMS
+			}
+			servers, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{"added": server}})
+			writeFile(t, filepath.Join(r.engine.agentDir(), "mcp.json"), string(servers))
+			before := len(r.stand.requests())
+			r.stand.then(step{body: anthropicMessages.calls(standInUsage, firstReply)})
+			reply := r.answer(r.request())
+			if requests := r.stand.requests()[before:]; len(requests) != 0 {
+				t.Fatalf("the stand-in got %d model requests while the MCP server had not connected, the first offering %v; want none", len(requests), toolNames(t, requests[0].body))
+			}
+			select {
+			case <-asked:
+			default:
+				t.Fatal("Oh My Pi never sent the MCP server its first request, so nothing shows the answer waited on it")
+			}
+			if reply.Fault != AnswerSeconds || reply.Kind != NotAnswered || reply.Text != "" || !strings.Contains(reply.Detail, "before Oh My Pi answered start") {
+				t.Fatalf("reply = %+v; want the answer_seconds fault before Oh My Pi was ready, and nothing to post", reply)
+			}
+			select {
+			case <-reaped:
+			default:
+				t.Error("the answer's Oh My Pi was not waited for and reaped once the answer ended")
+			}
+		})
+	}
+}
+
 // TestAnswerLoadsNoMCPServerOfTheAgentsProject places a .mcp.json naming an MCP server, which
 // adds a tool, in the session's recorded working directory: Oh My Pi resumes into that directory
 // when it can enter it, and reads it as its project. The engine's settings load no project's MCP
@@ -194,10 +315,10 @@ func TestAnswerLoadsNoMCPServerOfTheAgentsProject(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := newRig(t, anthropicMessages)
-	config, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{"added": map[string]any{
-		"command": testBinary, "args": []string{"-test.run=^$"}, "env": map[string]string{mcpServerVariable: "1"},
+	servers, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{"added": map[string]any{
+		"command": testBinary, "args": []string{"-test.run=^$"}, "env": map[string]string{mcpServerVariable: servingMCPServer},
 	}}})
-	writeFile(t, filepath.Join(r.dir, "agent-work", ".mcp.json"), string(config))
+	writeFile(t, filepath.Join(r.dir, "agent-work", ".mcp.json"), string(servers))
 	before := len(r.stand.requests())
 	r.stand.then(step{body: anthropicMessages.calls(standInUsage, firstReply)})
 	reply := r.answer(r.request())
