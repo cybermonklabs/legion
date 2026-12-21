@@ -1,0 +1,176 @@
+package bus
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/natsversion"
+)
+
+// HubGate is whether a service on the hub serves, by the build of the server its connection is on
+// (natsversion.HubRefusal): nil while the hub's rule is unset, which reads nothing, and otherwise
+// nil only while the rule passes that server's build; an error wraps natsversion.ErrHubNotFixed or
+// natsversion.ErrHubUnread. It checks once per server the connection is on: at the first Serving,
+// and again once a reconnect, or a client's replacement connection, puts it on another server. It
+// reads no other server, so during a hub rollout a service can serve while a server that is not
+// fixed leads the streams it uses.
+//
+// It reads the build from the INFO the server sent first when the bus dialled it, which the bus's
+// dialer keeps for each socket it hands nats.go (severableConn), since nats.go keeps no git_commit
+// of the INFO it reads. Every connection of Connect, ConnectOwningStream and Dial is dialled so,
+// and its INFO comes before any TLS, since the bus never sets nats.go's TLSHandshakeFirst. A
+// connection the bus did not dial has no such INFO, and is refused once a fixed build is listed.
+type HubGate struct {
+	connection func() *nats.Conn
+	refusal    func(context.Context, func(context.Context) (natsversion.HubBuild, error)) error
+
+	mu sync.Mutex
+	// checked and server are the connection and the server the last check read, and err its
+	// answer; server is "" when that check read no server, and then the next Serving checks again.
+	checked *nats.Conn
+	server  string
+	err     error
+}
+
+// NewHubGate is the gate of a service whose connection to the hub connection answers: a Client's
+// Connection, which the client replaces after a close, or the connection Dial returned.
+func NewHubGate(connection func() *nats.Conn) *HubGate {
+	return &HubGate{connection: connection, refusal: natsversion.HubRefusal}
+}
+
+// NewHubGateForTest is NewHubGate checking rule in place of the hub's own rule, which is unset
+// until the release hold or the first fixed build, for a test of a service on the hub. t keeps it
+// out of a service's own code.
+func NewHubGateForTest(t testing.TB, connection func() *nats.Conn, rule natsversion.HubRule) *HubGate {
+	t.Helper()
+	return &HubGate{connection: connection, refusal: rule.Refusal}
+}
+
+// Serving answers nil while the service may serve, and otherwise the refusal it stops serving on.
+// The service asks it at start, and again whenever it would serve after a connection event. A
+// check waits out a reconnect, up to natsversion.VersionWait or the end of ctx, and then answers
+// natsversion.ErrNotConnected, wrapped.
+func (g *HubGate) Serving(ctx context.Context) error {
+	conn := g.connection()
+	server := conn.ConnectedServerId()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if server != "" && conn == g.checked && server == g.server {
+		return g.err
+	}
+	server = ""
+	g.err = g.refusal(ctx, func(ctx context.Context) (natsversion.HubBuild, error) {
+		build, id, err := connectedHubBuild(ctx, conn)
+		server = id
+		return build, err
+	})
+	g.checked, g.server = conn, server
+	return g.err
+}
+
+// hubBuildPoll is how often connectedHubBuild looks again at a connection that is not connected.
+const hubBuildPoll = 20 * time.Millisecond
+
+// connectedHubBuild is the build the INFO of the server conn is connected to named, and that
+// server's id, from the latest socket the bus dialled to that server (severableDialer.serverINFO),
+// found by the server id conn reports, so after a reconnect to another server it reads that one.
+func connectedHubBuild(ctx context.Context, conn *nats.Conn) (natsversion.HubBuild, string, error) {
+	dialer, ok := conn.Opts.CustomDialer.(*severableDialer)
+	if !ok {
+		return natsversion.HubBuild{}, "", errors.New("the connection was not dialled by the bus, so no INFO of its server was kept")
+	}
+	ctx, cancel := context.WithTimeout(ctx, natsversion.VersionWait)
+	defer cancel()
+	for {
+		if id := conn.ConnectedServerId(); id != "" {
+			info := dialer.serverINFO(id)
+			if info == nil {
+				return natsversion.HubBuild{}, id, fmt.Errorf("the server %s sent no INFO the bus could read before TLS when it was dialled", id)
+			}
+			return natsversion.HubBuild{Version: info.Version, GitCommit: info.GitCommit}, id, nil
+		}
+		if conn.IsClosed() {
+			return natsversion.HubBuild{}, "", errors.New("the NATS connection is closed and not connected")
+		}
+		select {
+		case <-ctx.Done():
+			return natsversion.HubBuild{}, "", fmt.Errorf("%w: it reported no server within the wait (%w)", natsversion.ErrNotConnected, ctx.Err())
+		case <-time.After(hubBuildPoll):
+		}
+	}
+}
+
+// serverINFO is what a HubGate reads of the INFO a server sends first: its id, which
+// nats.go reports for the connection, and its build.
+type serverINFO struct {
+	ID        string `json:"server_id"`
+	Version   string `json:"version"`
+	GitCommit string `json:"git_commit"`
+}
+
+// serverINFO is the INFO of the server whose id is id from the latest socket the dialer holds of
+// that server, or nil for none.
+func (d *severableDialer) serverINFO(id string) *serverINFO {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for i := len(d.open) - 1; i >= 0; i-- {
+		if conn := d.open[i].Value(); conn != nil {
+			if info := conn.info.Load(); info != nil && info.ID == id {
+				return info
+			}
+		}
+	}
+	return nil
+}
+
+// infoLineMax bounds the first line a socket keeps: far past a hub's INFO, whose longest part is
+// the client URLs of its three servers.
+const infoLineMax = 64 << 10
+
+// infoPrefix is how the INFO a server sends first begins.
+var infoPrefix = []byte("INFO ")
+
+// firstLine gathers the first line a server sends on a socket, until it is whole or is no INFO.
+type firstLine struct {
+	line []byte
+	done bool
+}
+
+// add gathers read, and answers the INFO once the line is whole and is one. It is done, and gathers
+// nothing more, once the line is whole, does not begin as an INFO does (a TLS record, when TLS
+// comes before the INFO), or passes infoLineMax.
+func (f *firstLine) add(read []byte) *serverINFO {
+	end := bytes.IndexByte(read, '\n')
+	if end >= 0 {
+		read = read[:end]
+	}
+	f.line = append(f.line, read...)
+	begun := min(len(f.line), len(infoPrefix))
+	if !bytes.Equal(f.line[:begun], infoPrefix[:begun]) || len(f.line) > infoLineMax {
+		f.done, f.line = true, nil
+		return nil
+	}
+	if end < 0 {
+		return nil
+	}
+	f.done = true
+	line := f.line
+	f.line = nil
+	if len(line) < len(infoPrefix) {
+		return nil
+	}
+	var info serverINFO
+	err := json.Unmarshal(line[len(infoPrefix):], &info)
+	if err != nil {
+		return nil
+	}
+	return &info
+}

@@ -24,6 +24,9 @@
 // the bug. A connection is read for its server's version only once it reports one
 // (ConnectedRefusal), so a reconnect or a drain is waited out rather than read as an unknown server.
 //
+// It also holds the hub's nats-server builds that carry the fix of nats-server's LoadLastSeq fault,
+// and the check of a hub's build against them that each service on the hub makes (HubRefusal).
+//
 // Like subjectforms and sessiontiming, it is a door for the daemon's module, which Go's internal
 // rule keeps out of the envoy module's internal packages.
 package natsversion
