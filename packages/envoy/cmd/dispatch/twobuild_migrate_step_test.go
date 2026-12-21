@@ -118,7 +118,7 @@ func TestAnOlderBuildGivenTheStepSettingBootsAsItDidBefore(t *testing.T) {
 	build := openPreviousBuild(t)
 	if hasLaneMigrate(t, build.path("envoy-dispatch")) {
 		// CI also pairs the candidate with itself; use the pinned historical binary if present.
-		build = openFirstRolloutBuild(t)
+		build = openRollbackFloorBuild(t)
 	}
 	for _, mode := range []string{"unset", "on"} {
 		t.Run(mode, func(t *testing.T) {
@@ -141,10 +141,11 @@ func TestAnOlderBuildGivenTheStepSettingBootsAsItDidBefore(t *testing.T) {
 
 const candidateTickApplication = "twobuild-candidate-tick"
 
-// An ask a process of the first-rollout build opens without its node after the step-on
-// candidate's first /readyz 200 is stated by the first candidate DecisionStep.Run tick that
-// reads it in either the object pass or the asks pass, and every /readyz read answers 200
-// meanwhile. requireAskTick joins per-ask SQL witnesses to those source paths.
+// A process of the rollback floor 91be99d7ce57 (protocol 1) writes an ask whose asks row names no
+// node after the step-on candidate's first /readyz 200. Every /readyz read answers 200 meanwhile,
+// and the first candidate DecisionStep.Run tick that reads the asks owed after the write marks that
+// row and states the ask's facts, in its asks pass since the floor wrote the ask's node, within one
+// tick interval of the write. requireAskTick joins per-ask SQL witnesses to that source path.
 func TestAnAskAnOlderBuildWritesAfterTheFirstReadyIsStatedByTheCandidatesTick(t *testing.T) {
 	b, old, issue := mixedDecisionPair(t)
 	b.b = b.launchCurrent(t, releaseDSN(t, b.databaseURL(t), "application_name", candidateTickApplication), nil)
@@ -157,13 +158,14 @@ func TestAnAskAnOlderBuildWritesAfterTheFirstReadyIsStatedByTheCandidatesTick(t 
 	requireReadyz(t, b.b.url(""), time.Second)
 }
 
-// The candidate reads ready though the earlier build opens an ask after the migrate step, while
-// the candidate waits to register. The ask's facts and marking are the decisions tick's;
-// the independent block-index pass may create its bare node first (requireAskTick). The ask is
-// written before the candidate's first /readyz 200, while the held registry keeps the candidate
-// from registering and so from starting its decisions tick, so this test sets no tick-start
-// bound. It passes the earlier build's 201, so a read after the 201, by a tick before the stating
-// one, that missed the ask in a pass that can find it fails the test (requireFirstAskTick).
+// A process of the rollback floor 91be99d7ce57 (protocol 1) writes an ask whose asks row names no
+// node after the candidate's migrate step ends and before the candidate's first readiness read,
+// while the held registry keeps the candidate from registering and so from starting its decisions
+// tick. The candidate answers its first /readyz 200 with no second migrate run, its tick then marks
+// the row and states the ask's facts (requireAskTick), and the floor answers every read
+// throughout. The registry hold leaves the tick's start unbounded, so this test sets no tick-start
+// bound. It passes the floor's 201, so a read after the 201, by a tick before the stating one, that
+// missed the ask in a pass that can find it fails the test (requireFirstAskTick).
 func TestTheFirstCandidateIsReadyThoughAnOlderBuildWroteAnAskAfterTheStep(t *testing.T) {
 	b, old, issue := mixedDecisionPair(t)
 	reads := startLaneReadStream(t, old, laneReadProjects, 25*time.Millisecond)
@@ -178,9 +180,8 @@ func TestTheFirstCandidateIsReadyThoughAnOlderBuildWroteAnAskAfterTheStep(t *tes
 	})
 	waitReadyz(t, b.b, "registry")
 	if migrateRead[bool](t, b.database, `select node_kind is not null or node_address is not null
-		or exists (select from graph_nodes n where n.kind = 'ask' and n.id = a.id::text)
 		from asks a where a.id = $1::uuid`, ask) {
-		t.Fatalf("ask %s has a node while the candidate is still waiting to register", ask)
+		t.Fatalf("ask %s's row names a node while the candidate is still waiting to register", ask)
 	}
 	unlock()
 	waitTwoBuildReady(t, b.b)
@@ -190,13 +191,14 @@ func TestTheFirstCandidateIsReadyThoughAnOlderBuildWroteAnAskAfterTheStep(t *tes
 
 func mixedDecisionPair(t *testing.T) (*twoBuilds, *dispatchProcess, string) {
 	t.Helper()
-	b := unmigratedPair(t, openFirstRolloutBuild(t))
+	b := unmigratedPair(t, openRollbackFloorBuild(t))
 	old := b.startPrevious(t, nil)
 	b.migrateLane(t, b.executable)
 	old.createProject(t, "TICK", "The earlier build writes asks")
 	issue, _ := old.createIssueIn(t, "TICK", "The decisions step", "# Decisions\n")
-	// These rows commit with the writes they witness. The node insert and each ask fact have
-	// their own witnesses, so a bare node made by another loop is not a facts write.
+	// These rows commit with the writes they witness. An ask counts as marked once its asks row
+	// names its node, whoever wrote the node; the node insert and each ask fact have witnesses of
+	// their own.
 	migrateSQL(t, b.database, `
 		create schema twobuild_harness;
 		create table twobuild_harness.ask_writes (
@@ -212,8 +214,7 @@ func mixedDecisionPair(t *testing.T) (*twoBuilds, *dispatchProcess, string) {
 		create function twobuild_harness.witness_ask() returns trigger language plpgsql as $$
 		begin
 			insert into twobuild_harness.ask_writes
-			values (new.id, tg_op, new.node_kind is not null or new.node_address is not null or
-				exists (select from graph_nodes n where n.kind = 'ask' and n.id = new.id::text),
+			values (new.id, tg_op, new.node_kind is not null or new.node_address is not null,
 				current_setting('application_name'), clock_timestamp(), pg_backend_pid(), pg_current_xact_id()::text);
 			return new;
 		end $$;
@@ -266,22 +267,26 @@ type askStated struct {
 	opened, marked, started time.Time
 }
 
-// requireAskTick joins the ask's committed node, fact and marker witnesses to the source-side
-// batch logs (requireAskWriteSource): by ask ID, backend and transaction, or, for the
-// block-index pass's bare-node line, which names no transaction, by ask ID, backend and a commit
-// no earlier than the witness. It then requires the first tick whose actual batch membership
-// includes ask to be its facts writer. An empty asks-pass read before the bare node exists is
-// not eligible, even if it ran after the older build's commit.
-// The answered argument is the test's time after the older build's 201: the insert trigger and
-// the 201 bracket that commit, and no tick before the stating one may have read the asks owed
-// after the 201, in a pass that can find the ask, without it (requireFirstAskTick). It answers
-// the stating tick's times: when the ask was opened, when it was marked and when that tick
-// started.
+// requireAskTick joins the ask's committed marker and fact witnesses to the candidate's source-side
+// batch log (requireAskWriteSource) by ask ID, backend and transaction. The floor writes the ask's
+// node in the transaction that inserts its asks row, so the node witness must be that
+// transaction's, and the candidate's asks pass, not its object pass, is the one that states the
+// row. It then requires the first tick whose actual batch membership includes ask to be its facts
+// writer.
+// The answered argument is the test's time after the floor's 201: the insert trigger and the 201
+// bracket that commit, which commits the ask's node too, and no tick before the stating one may
+// have read the asks owed after the 201, in a pass that can find the ask, without it
+// (requireFirstAskTick). It answers the stating tick's times: when the ask was opened, when it was
+// marked and when that tick started.
 func requireAskTick(t *testing.T, b *twoBuilds, ask string, answered time.Time) askStated {
 	t.Helper()
 	opened := readAskWrite(t, b.database, ask, "INSERT")
 	if opened.Marked {
-		t.Fatalf("earlier build opened ask %s with its node already marked", ask)
+		t.Fatalf("the floor opened ask %s with its row already naming a node", ask)
+	}
+	node := readAskWrite(t, b.database, ask, "NODE")
+	if node.Backend != opened.Backend || node.Transaction != opened.Transaction {
+		t.Fatalf("ask %s's node was not written in the floor's open of the ask: node=%+v opened=%+v", ask, node, opened)
 	}
 	const backfill = `msg="dispatch: decisions step stated rows written before this release on the store" kind=asks rows=1 `
 	testwait.WithinPolling(t, 2*docs.BlockIndexReconcileInterval, 25*time.Millisecond, "the candidate's decisions tick to state ask "+ask, func() bool {
@@ -289,13 +294,9 @@ func requireAskTick(t *testing.T, b *twoBuilds, ask string, answered time.Time) 
 		return len(completeLines(output, backfill)) > 0 &&
 			len(askBatchWriteLines(output, ask, "writeAskBatch")) > 0 && markedAsk(t, b.database, ask)
 	})
-	node := readAskWrite(t, b.database, ask, "NODE")
 	marked := readAskWrite(t, b.database, ask, "UPDATE")
-	if node.Marked {
-		t.Errorf("ask %s's node witness is not bare: node=%+v", ask, node)
-	}
-	if node.Writer != candidateTickApplication || marked.Writer != candidateTickApplication {
-		t.Fatalf("ask %s's node creator is %q and marker writer %q, want candidate %q", ask, node.Writer, marked.Writer, candidateTickApplication)
+	if marked.Writer != candidateTickApplication {
+		t.Fatalf("ask %s's marker writer is %q, want candidate %q", ask, marked.Writer, candidateTickApplication)
 	}
 	output := b.b.Output.String()
 	factsSource := requireAskWriteSource(t, output, ask, "writeAskBatch", marked)
@@ -303,30 +304,15 @@ func requireAskTick(t *testing.T, b *twoBuilds, ask string, answered time.Time) 
 	if aggregate := requireStatingTick(t, output, backfill, ask); !aggregate.Equal(started) {
 		t.Errorf("ask %s's facts were written by tick %s, but the asks report names tick %s", ask, started, aggregate)
 	}
-	output = waitForAskTickFinished(t, b.b, started, ask)
-	nodeSource := requireAskWriteSource(t, output, ask, "writeObjectBatch", node)
-	switch path := decisionStepLogAttr(t, nodeSource, "object_pass"); path {
-	case "backfillObjectNodes":
-		if creatorTick := decisionStepLogTime(t, nodeSource, "tick_started"); !creatorTick.Equal(started) {
-			t.Errorf("ask %s's node was created by decisions tick %s, but its facts by %s", ask, creatorTick, started)
-		}
-	case "WriteOwedObjectNodes":
-		if _, hasTick := logAttributes(nodeSource)["tick_started"]; hasTick {
-			t.Errorf("ask %s's independent object pass carries a decisions tick: %s", ask, nodeSource)
-		}
-	default:
-		t.Errorf("ask %s's bare node has unknown creator path %q: %s", ask, path, nodeSource)
-	}
+	output = waitForAskTickFinished(t, b.b, started)
 	requireAskFactWitnesses(t, b.database, ask, marked)
 	t.Logf("ask %s committed SQL writes: %s", ask, migrateRead[string](t, b.database,
 		`select jsonb_agg(to_jsonb(w) order by written_at)::text from twobuild_harness.ask_writes w where ask_id = $1`, ask))
 	t.Logf("ask %s committed SQL facts: %s", ask, migrateRead[string](t, b.database,
 		`select jsonb_agg(to_jsonb(f) order by tuple_seq)::text from twobuild_harness.ask_facts f where ask_id = $1`, ask))
-	t.Logf("ask %s bare node source: %s", ask, nodeSource)
 	t.Logf("ask %s facts and marking source: %s", ask, factsSource)
 
-	firstTick := requireFirstAskTick(t, output, ask, opened.At, answered, node,
-		decisionStepLogTime(t, nodeSource, "committed_at"), started)
+	firstTick := requireFirstAskTick(t, output, ask, opened.At, answered, started)
 	if !firstTick.Equal(started) {
 		t.Errorf("the first eligible tick did not state ask %s: first read it on tick %s, facts and marking were written by tick %s", ask, firstTick, started)
 	}
@@ -452,24 +438,21 @@ func requireAskWriteSource(t *testing.T, output, ask, writer string, witness ask
 	return matches[0]
 }
 
-// requireFirstAskTick answers the first tick whose read holds ask. It uses actual membership,
-// not an aggregate count or the time of a different read: seeing ask proves its insert committed
-// before that read's SQL snapshot, including a read that began while the older build's request
-// was still committing.
+// requireFirstAskTick answers the first tick whose asks-pass read holds ask. It uses actual
+// membership, not an aggregate count or the time of a different read: seeing ask proves its insert
+// committed before that read's SQL snapshot, including a read that began while the floor's request
+// was still committing. The floor writes the ask's node with its row, so no object-pass read may
+// hold the ask.
 //
-// It also fails each read of a tick before stating that could not have missed ask, and did
-// (answered is the test's time after the older build's 201):
+// It also fails each asks-pass read of a tick before stating that could not have missed ask, and
+// did (answered is the test's time after the floor's 201, which follows the commit of the ask's row
+// and node):
 //   - it succeeded;
-//   - it started after the 201, which follows the insert's commit: read_at is logged truncated
-//     to the millisecond, so a read_at after answered proves it;
+//   - it started after the 201: read_at is logged truncated to the millisecond, so a read_at after
+//     answered proves it;
 //   - it began below the ask's id: its after, in the uuid text order the reads page in;
-//   - it ran in a pass that can find the ask: the object pass while the ask had no node (node,
-//     its NODE witness, at or after read_done plus the millisecond the log drops), or the asks
-//     pass once that node was committed (nodeCommitted, the node source line's committed_at,
-//     plus that millisecond at or before read_at; the witness's own time is the insert's,
-//     before its transaction commits);
 //   - and its ask_ids do not hold the ask.
-func requireFirstAskTick(t *testing.T, output, ask string, opened, answered time.Time, node askWriteWitness, nodeCommitted, stating time.Time) time.Time {
+func requireFirstAskTick(t *testing.T, output, ask string, opened, answered, stating time.Time) time.Time {
 	t.Helper()
 	type reads struct{ objects, asks int }
 	byTick := map[time.Time]reads{}
@@ -507,24 +490,19 @@ func requireFirstAskTick(t *testing.T, output, ask string, opened, answered time
 			t.Errorf("ask batch read count does not match its own membership: %s", line)
 		}
 		if slices.Contains(members, ask) {
-			if done.Before(opened.Truncate(time.Millisecond)) {
-				t.Errorf("ask %s was read before its insert trigger: %s", ask, line)
+			if pass != "asks" {
+				t.Errorf("a %s-pass read holds ask %s, whose node the floor wrote with its row: %s", pass, ask, line)
+			} else {
+				if done.Before(opened.Truncate(time.Millisecond)) {
+					t.Errorf("ask %s was read before its insert trigger: %s", ask, line)
+				}
+				if first.IsZero() || tick.Before(first) {
+					first = tick
+				}
 			}
-			if first.IsZero() || tick.Before(first) {
-				first = tick
-			}
-		} else if tick.Before(stating) && succeeded && at.After(answered) &&
+		} else if pass == "asks" && tick.Before(stating) && succeeded && at.After(answered) &&
 			decisionStepLogAttr(t, line, "after") < ask {
-			var finds bool
-			switch pass {
-			case "objects":
-				finds = !node.At.Before(done.Add(time.Millisecond))
-			case "asks":
-				finds = !at.Before(nodeCommitted.Add(time.Millisecond))
-			}
-			if finds {
-				t.Errorf("tick %s read the asks owed after ask %s was written, in a pass that can find it, and missed it: %s", tick, ask, line)
-			}
+			t.Errorf("tick %s read the asks owed after ask %s was written and missed it: %s", tick, ask, line)
 		}
 		t.Logf("ask %s per-read evidence: %s", ask, line)
 	}
@@ -579,16 +557,13 @@ func requireStatingTick(t *testing.T, output, backfill, ask string) time.Time {
 	return decisionStepLogTime(t, lines[0], "tick_started")
 }
 
-// waitForAskTickFinished waits for the stating tick to end and for the node's source write.
-// Every read of that tick and all earlier ticks is then present, even if a later phase failed.
-func waitForAskTickFinished(t *testing.T, p *dispatchProcess, started time.Time, ask string) string {
+// waitForAskTickFinished waits for the stating tick to end. Every read of that tick and all earlier
+// ticks is then present, even if a later phase failed.
+func waitForAskTickFinished(t *testing.T, p *dispatchProcess, started time.Time) string {
 	t.Helper()
 	var output string
 	testwait.WithinPolling(t, docs.BlockIndexReconcileInterval, 25*time.Millisecond, "the stating tick's complete evidence", func() bool {
 		output = p.Output.String()
-		if len(askBatchWriteLines(output, ask, "writeObjectBatch")) == 0 {
-			return false
-		}
 		for _, line := range completeLines(output, finishedDecisionTickLine) {
 			if decisionStepLogTime(t, line, "tick_started").Equal(started) {
 				return true

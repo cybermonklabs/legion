@@ -281,8 +281,9 @@ func TestMigrateExitsNonZeroWhenThePublishFails(t *testing.T) {
 
 func seedOldReleaseAssets(t *testing.T, db *store.Store) {
 	t.Helper()
-	migrateSQL(t, db, `insert into dashboard_builds (build, entry, last_started_at)
-		select 'old-' || i, 'assets/old-' || i || '.js', now() - i * interval '1 day' from generate_series(1, $1::int) i`, dashboard.KeepNewest+2)
+	migrateSQL(t, db, `insert into dashboard_builds (build, entry, last_started_at, owner_lock_protocol)
+		select 'old-' || i, 'assets/old-' || i || '.js', now() - i * interval '1 day', $2 from generate_series(1, $1::int) i`,
+		dashboard.KeepNewest+2, store.OwnerLockProtocol)
 	migrateSQL(t, db, `insert into dashboard_assets (path, content, size, sha256)
 		select entry, ''::bytea, 0, sha256(''::bytea) from dashboard_builds;
 		insert into dashboard_build_assets (build, path) select build, entry from dashboard_builds;`)
