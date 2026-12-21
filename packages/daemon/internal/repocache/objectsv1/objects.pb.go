@@ -293,12 +293,17 @@ func (x *TreeRequest) GetTreeId() []byte {
 	return nil
 }
 
-// One chunk of a directory's entries; only the first carries `tree_id` and `count`.
+// One chunk of a directory's entries; only the first carries `tree_id`, `count` and `size`.
+// `size` is the length in bytes of the tree's body, the bytes its entries write back as. A client
+// takes it only as a cap on those bytes and to start hashing them at the first chunk, and still
+// checks the id. A server that does not say sends 0 (as a server older than the field does), and a
+// client then keeps the tree's bytes until the last chunk to hash them.
 type TreeChunk struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	TreeId        []byte                 `protobuf:"bytes,1,opt,name=tree_id,json=treeId,proto3" json:"tree_id,omitempty"`
 	Count         uint64                 `protobuf:"varint,2,opt,name=count,proto3" json:"count,omitempty"`
 	Entries       []*TreeEntry           `protobuf:"bytes,3,rep,name=entries,proto3" json:"entries,omitempty"`
+	Size          uint64                 `protobuf:"varint,4,opt,name=size,proto3" json:"size,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -352,6 +357,13 @@ func (x *TreeChunk) GetEntries() []*TreeEntry {
 		return x.Entries
 	}
 	return nil
+}
+
+func (x *TreeChunk) GetSize() uint64 {
+	if x != nil {
+		return x.Size
+	}
+	return 0
 }
 
 // `size` is a file's or a link's length in bytes, and 0 for a directory and a gitlink, where a
@@ -785,11 +797,12 @@ const file_objects_proto_rawDesc = "" +
 	"\atree_id\x18\x01 \x01(\fR\x06treeId\":\n" +
 	"\vTreeRequest\x12\x12\n" +
 	"\x04repo\x18\x01 \x01(\tR\x04repo\x12\x17\n" +
-	"\atree_id\x18\x02 \x01(\fR\x06treeId\"s\n" +
+	"\atree_id\x18\x02 \x01(\fR\x06treeId\"\x87\x01\n" +
 	"\tTreeChunk\x12\x17\n" +
 	"\atree_id\x18\x01 \x01(\fR\x06treeId\x12\x14\n" +
 	"\x05count\x18\x02 \x01(\x04R\x05count\x127\n" +
-	"\aentries\x18\x03 \x03(\v2\x1d.lattice.objects.v1.TreeEntryR\aentries\"\x8a\x01\n" +
+	"\aentries\x18\x03 \x03(\v2\x1d.lattice.objects.v1.TreeEntryR\aentries\x12\x12\n" +
+	"\x04size\x18\x04 \x01(\x04R\x04size\"\x8a\x01\n" +
 	"\tTreeEntry\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\fR\x04name\x121\n" +
 	"\x04kind\x18\x02 \x01(\x0e2\x1d.lattice.objects.v1.EntryKindR\x04kind\x12\x0e\n" +

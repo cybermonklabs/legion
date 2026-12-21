@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The repository cache's `lattice.objects.v1` `Tree` stream carries `size`, the length of the
+  tree's body as git stores it, on its first chunk, and 0 on each later chunk. A client then caps
+  the entries' bytes with it and hashes the tree as the chunks arrive, where it kept the bytes
+  until the last chunk before. The cache's copy of `objects.proto` is lattice's again, with
+  `TreeChunk.size`.
+time: 2026-12-21T02:25:26Z
+custom:
+  Issue: INFRA-759

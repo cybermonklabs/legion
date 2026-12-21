@@ -44,12 +44,12 @@ type ObjectsClient interface {
 	// The tree of a commit.
 	CommitTree(ctx context.Context, in *CommitTreeRequest, opts ...grpc.CallOption) (*CommitTreeResponse, error)
 	// One directory's entries, each with its size, as consecutive TreeChunk messages: the first
-	// carries the tree's id and its entry count, and each carries entries of at most 1 MiB in all.
-	// The server checks the tree's bytes against its id, and ends the stream with DATA_LOSS naming
-	// it when they do not match. A tree with an entry that no chunk holds is FAILED_PRECONDITION
-	// naming the tree and the entry, before any chunk. A client writes the entries back as the
-	// tree's bytes (each one's mode, name and id), checks those against the id, and uses no entry
-	// until that passes.
+	// carries the tree's id, its entry count and its body's length, and each carries entries of at
+	// most 1 MiB in all. The server checks the tree's bytes against its id, and ends the stream with
+	// DATA_LOSS naming it when they do not match. A tree with an entry that no chunk holds is
+	// FAILED_PRECONDITION naming the tree and the entry, before any chunk. A client writes the
+	// entries back as the tree's bytes (each one's mode, name and id), checks those against the id,
+	// and uses no entry until that passes.
 	Tree(ctx context.Context, in *TreeRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[TreeChunk], error)
 	// Every path of a commit's tree, each tree before its contents, in the order of
 	// `git ls-tree -r -t -l -z --full-tree`.
@@ -59,7 +59,9 @@ type ObjectsClient interface {
 	// ends the stream with DATA_LOSS naming the object. So a client verifies each object's id over
 	// all its chunks, and uses no byte of it until that passes.
 	Read(ctx context.Context, in *ReadRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[Object], error)
-	// Whether the repository holds each object named, in request order.
+	// Whether the repository holds each object named, in request order, read from each object's
+	// entry: a server reads no body, so an object whose bytes are damaged past its entry answers
+	// present, and Read of it ends with DATA_LOSS.
 	Has(ctx context.Context, in *HasRequest, opts ...grpc.CallOption) (*HasResponse, error)
 }
 
@@ -155,12 +157,12 @@ type ObjectsServer interface {
 	// The tree of a commit.
 	CommitTree(context.Context, *CommitTreeRequest) (*CommitTreeResponse, error)
 	// One directory's entries, each with its size, as consecutive TreeChunk messages: the first
-	// carries the tree's id and its entry count, and each carries entries of at most 1 MiB in all.
-	// The server checks the tree's bytes against its id, and ends the stream with DATA_LOSS naming
-	// it when they do not match. A tree with an entry that no chunk holds is FAILED_PRECONDITION
-	// naming the tree and the entry, before any chunk. A client writes the entries back as the
-	// tree's bytes (each one's mode, name and id), checks those against the id, and uses no entry
-	// until that passes.
+	// carries the tree's id, its entry count and its body's length, and each carries entries of at
+	// most 1 MiB in all. The server checks the tree's bytes against its id, and ends the stream with
+	// DATA_LOSS naming it when they do not match. A tree with an entry that no chunk holds is
+	// FAILED_PRECONDITION naming the tree and the entry, before any chunk. A client writes the
+	// entries back as the tree's bytes (each one's mode, name and id), checks those against the id,
+	// and uses no entry until that passes.
 	Tree(*TreeRequest, grpc.ServerStreamingServer[TreeChunk]) error
 	// Every path of a commit's tree, each tree before its contents, in the order of
 	// `git ls-tree -r -t -l -z --full-tree`.
@@ -170,7 +172,9 @@ type ObjectsServer interface {
 	// ends the stream with DATA_LOSS naming the object. So a client verifies each object's id over
 	// all its chunks, and uses no byte of it until that passes.
 	Read(*ReadRequest, grpc.ServerStreamingServer[Object]) error
-	// Whether the repository holds each object named, in request order.
+	// Whether the repository holds each object named, in request order, read from each object's
+	// entry: a server reads no body, so an object whose bytes are damaged past its entry answers
+	// present, and Read of it ends with DATA_LOSS.
 	Has(context.Context, *HasRequest) (*HasResponse, error)
 	mustEmbedUnimplementedObjectsServer()
 }

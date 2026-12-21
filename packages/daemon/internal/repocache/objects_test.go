@@ -834,20 +834,21 @@ func TestObjectsRefuseOtherRepo(t *testing.T) {
 	}
 }
 
-// treeRead is what a client took from one Tree stream: the entries, each chunk's entry count and
-// encoded entry bytes, and what ended the stream (nil at its end).
+// treeRead is what a client took from one Tree stream: the entries, the first chunk's body size,
+// each chunk's entry count and encoded entry bytes, and what ended the stream (nil at its end).
 type treeRead struct {
 	entries []*objectsv1.TreeEntry
+	size    uint64
 	chunks  []int
 	bytes   []int
 	err     error
 }
 
-// readTree reads a Tree stream for tree as K1 requires of a client: the first chunk names the tree
-// and its entry count and no later one does, and once every entry has come the client writes them
-// back as the tree's bytes, each `<mode> <name>`, a NUL and its id, and takes them only if those
-// bytes give the tree's id. A stream that breaks those rules fails the test; one that ends with an
-// error before its first chunk answers that error and no entry.
+// readTree reads a Tree stream for tree as K1 requires of a client: the first chunk names the tree,
+// its entry count and its body's size and no later one does, and once every entry has come the
+// client writes them back as the tree's bytes, each `<mode> <name>`, a NUL and its id, and takes
+// them only if those bytes give the tree's id. A stream that breaks those rules fails the test; one
+// that ends with an error before its first chunk answers that error and no entry.
 func readTree(t *testing.T, client objectsv1.ObjectsClient, tree string) treeRead {
 	t.Helper()
 	stream, err := client.Tree(testwait.Context(t), &objectsv1.TreeRequest{Repo: "acme/widgets", TreeId: rawID(t, tree)})
@@ -871,9 +872,9 @@ func readTree(t *testing.T, client objectsv1.ObjectsClient, tree string) treeRea
 			if hex.EncodeToString(chunk.TreeId) != tree {
 				t.Fatalf("the first chunk names the tree %x, want %s", chunk.TreeId, tree)
 			}
-			count = chunk.Count
-		} else if len(chunk.TreeId) != 0 || chunk.Count != 0 {
-			t.Fatalf("a later chunk of %s carries a tree id or a count", tree)
+			count, read.size = chunk.Count, chunk.Size
+		} else if len(chunk.TreeId) != 0 || chunk.Count != 0 || chunk.Size != 0 {
+			t.Fatalf("chunk %d of %s carries a tree id (%x), a count (%d) or a size (%d), which only the first carries", len(read.chunks), tree, chunk.TreeId, chunk.Count, chunk.Size)
 		}
 		size := 0
 		for _, entry := range chunk.Entries {
@@ -894,6 +895,17 @@ func readTree(t *testing.T, client objectsv1.ObjectsClient, tree string) treeRea
 		t.Fatalf("the client refuses the entries of %s: written back they give %x", tree, sum)
 	}
 	return read
+}
+
+// treeSize is the length in bytes of the tree's body as git stores it in the repository at dir,
+// read with `git cat-file -s`.
+func treeSize(t *testing.T, dir, tree string) uint64 {
+	t.Helper()
+	size, err := strconv.ParseUint(git(t, dir, "cat-file", "-s", tree), 10, 64)
+	if err != nil {
+		t.Fatalf("git's size of the tree %s: %v", tree, err)
+	}
+	return size
 }
 
 // Tree answers one directory's entries in git's order, each with its kind and id as git lists
@@ -919,6 +931,9 @@ func TestTreeAnswersOneDirectoryWithSizes(t *testing.T) {
 	read := readTree(t, c.objects(t, c.bearer(t)), tree)
 	if read.err != nil || len(read.entries) != len(want) || len(want) == 0 || len(read.chunks) != 1 {
 		t.Fatalf("Tree answered %d entries in %d chunks and %v, want git's %d in one chunk", len(read.entries), len(read.chunks), read.err, len(want))
+	}
+	if size := treeSize(t, remote, tree); read.size != size {
+		t.Errorf("the chunk of %s sizes its body at %d bytes, want git's %d", tree, read.size, size)
 	}
 	for i, entry := range read.entries {
 		if w := want[i]; !bytes.Equal(entry.Name, w.Path) || entry.Kind != w.Kind || !bytes.Equal(entry.Id, w.Id) || entry.Size != w.Size {
@@ -976,6 +991,28 @@ func TestTreeStreamsAWideDirectoryInChunks(t *testing.T) {
 		if size > 1<<20 {
 			t.Errorf("chunk %d carries %d bytes of entries, over 1 MiB", i, size)
 		}
+	}
+}
+
+// A tree sent in several chunks carries its body's length, `git cat-file -s` of the tree, on the
+// first chunk alone, and 0 on each later one (readTree refuses a later chunk that carries a size).
+// Control: git sizes the tree past the 1 MiB one chunk holds, so the stream has later chunks to
+// carry 0 and the size is no count of the first chunk's entries.
+func TestTreeSizesItsBodyOnTheFirstChunk(t *testing.T) {
+	remote := newRemote(t)
+	tree := pushWideTree(t, remote, 12000)
+	want := treeSize(t, remote, tree)
+	if want <= chunkSize {
+		t.Fatalf("control: git sizes the tree %s at %d bytes, want more than a chunk's %d", tree, want, chunkSize)
+	}
+	c := start(t, testOptions(t, newTestRunner(t, remote)))
+	c.ready(t)
+	read := readTree(t, c.objects(t, c.bearer(t)), tree)
+	if read.err != nil || len(read.chunks) < 2 {
+		t.Fatalf("Tree of %s answered %d chunks and %v, want more than one chunk", tree, len(read.chunks), read.err)
+	}
+	if read.size != want {
+		t.Errorf("the first of the %d chunks of %s sizes its body at %d bytes, want git's %d", len(read.chunks), tree, read.size, want)
 	}
 }
 

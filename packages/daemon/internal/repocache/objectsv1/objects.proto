@@ -16,12 +16,12 @@ service Objects {
   // The tree of a commit.
   rpc CommitTree(CommitTreeRequest) returns (CommitTreeResponse);
   // One directory's entries, each with its size, as consecutive TreeChunk messages: the first
-  // carries the tree's id and its entry count, and each carries entries of at most 1 MiB in all.
-  // The server checks the tree's bytes against its id, and ends the stream with DATA_LOSS naming
-  // it when they do not match. A tree with an entry that no chunk holds is FAILED_PRECONDITION
-  // naming the tree and the entry, before any chunk. A client writes the entries back as the
-  // tree's bytes (each one's mode, name and id), checks those against the id, and uses no entry
-  // until that passes.
+  // carries the tree's id, its entry count and its body's length, and each carries entries of at
+  // most 1 MiB in all. The server checks the tree's bytes against its id, and ends the stream with
+  // DATA_LOSS naming it when they do not match. A tree with an entry that no chunk holds is
+  // FAILED_PRECONDITION naming the tree and the entry, before any chunk. A client writes the
+  // entries back as the tree's bytes (each one's mode, name and id), checks those against the id,
+  // and uses no entry until that passes.
   rpc Tree(TreeRequest) returns (stream TreeChunk);
   // Every path of a commit's tree, each tree before its contents, in the order of
   // `git ls-tree -r -t -l -z --full-tree`.
@@ -31,7 +31,9 @@ service Objects {
   // ends the stream with DATA_LOSS naming the object. So a client verifies each object's id over
   // all its chunks, and uses no byte of it until that passes.
   rpc Read(ReadRequest) returns (stream Object);
-  // Whether the repository holds each object named, in request order.
+  // Whether the repository holds each object named, in request order, read from each object's
+  // entry: a server reads no body, so an object whose bytes are damaged past its entry answers
+  // present, and Read of it ends with DATA_LOSS.
   rpc Has(HasRequest) returns (HasResponse);
 }
 
@@ -68,11 +70,16 @@ message TreeRequest {
   bytes tree_id = 2;
 }
 
-// One chunk of a directory's entries; only the first carries `tree_id` and `count`.
+// One chunk of a directory's entries; only the first carries `tree_id`, `count` and `size`.
+// `size` is the length in bytes of the tree's body, the bytes its entries write back as. A client
+// takes it only as a cap on those bytes and to start hashing them at the first chunk, and still
+// checks the id. A server that does not say sends 0 (as a server older than the field does), and a
+// client then keeps the tree's bytes until the last chunk to hash them.
 message TreeChunk {
   bytes tree_id = 1;
   uint64 count = 2;
   repeated TreeEntry entries = 3;
+  uint64 size = 4;
 }
 
 // `size` is a file's or a link's length in bytes, and 0 for a directory and a gitlink, where a

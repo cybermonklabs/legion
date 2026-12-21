@@ -188,12 +188,12 @@ func (s *objectService) CommitTree(ctx context.Context, request *objectsv1.Commi
 }
 
 // Tree sends one directory's entries, sizes filled, as K1's TreeChunk messages: the first carries
-// the tree's id and entry count, and each carries entries of at most chunkSize bytes, counted as
-// each entry's encoding and the tag and length that frame it in the chunk. The tree is read whole
-// and checked against its id before any entry is sent (readOne), so a tree whose bytes do not give
-// its id ends the stream with DATA_LOSS naming it and no chunk; a tree with an entry that no chunk
-// holds is FAILED_PRECONDITION naming the tree and the entry, also before any chunk. A directory's
-// and a gitlink's size stays 0.
+// the tree's id, entry count and body's length, and each carries entries of at most chunkSize
+// bytes, counted as each entry's encoding and the tag and length that frame it in the chunk. The
+// tree is read whole and checked against its id before any entry is sent (readOne), so a tree whose
+// bytes do not give its id ends the stream with DATA_LOSS naming it and no chunk; a tree with an
+// entry that no chunk holds is FAILED_PRECONDITION naming the tree and the entry, also before any
+// chunk. A directory's and a gitlink's entry size stays 0.
 func (s *objectService) Tree(request *objectsv1.TreeRequest, stream grpc.ServerStreamingServer[objectsv1.TreeChunk]) error {
 	if err := s.serving(request.GetRepo()); err != nil {
 		return err
@@ -238,7 +238,10 @@ func (s *objectService) Tree(request *objectsv1.TreeRequest, stream grpc.ServerS
 		}
 		sizes[i] = n
 	}
-	chunk := &objectsv1.TreeChunk{TreeId: request.GetTreeId(), Count: uint64(len(entries))}
+	// The body's length is that of the bytes readOne checked against the id, so it is the tree as
+	// git stores it, not the entries encoded again, and a client can cap the entries' bytes with it
+	// and start the tree's hash at the first chunk.
+	chunk := &objectsv1.TreeChunk{TreeId: request.GetTreeId(), Count: uint64(len(entries)), Size: uint64(len(body))}
 	size := proto.Size(chunk)
 	for i, entry := range entries {
 		if size+sizes[i] > chunkSize && len(chunk.Entries) > 0 {
