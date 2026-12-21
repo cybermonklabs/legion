@@ -93,18 +93,18 @@ export function changeDocumentIds(
  * against the decision's words as the server matches quotes (`pmdoc.FindQuote`), on its text and
  * not its markdown: the words of its own reading (`decisionWords`).
  *
- * The outline supplies `readSections` to identify a decision by the block holding the anchor.
- * An entry of null means the anchor belongs to no decision. When no block is known, the first
- * decision in the document whose words match the quote takes the change.
+ * The first decision in the document whose words match the quote takes the change, unless the
+ * caller supplies a narrower selection rule.
  */
 export function decisionChangeComments(
   decisions: Pick<IssueDecisions, "entries"> | undefined,
   comments: readonly ChangeComment[] | undefined,
   issue: DecisionDocuments,
-  readSections?: (
-    artifactId: string,
-    rows: readonly ChangedDecision[]
-  ) => ReadonlyMap<string, string | null>
+  select: (
+    anchor: NonNullable<ChangeComment["anchor"]>,
+    rows: readonly ChangedDecision[],
+    matchesQuote: (row: ChangedDecision) => boolean
+  ) => ChangedDecision | undefined = (_anchor, rows, matchesQuote) => rows.find(matchesQuote)
 ): ReadonlyMap<string, string> {
   const changes = new Map<string, string>();
   const byDocument = changeableByDocument(issue, decisions);
@@ -117,11 +117,6 @@ export function decisionChangeComments(
       .map((row) => [row.ref, flat(decisionWords(row))])
   );
   if (words.size === 0) return changes;
-  const holds = (row: ChangedDecision, quote: string): boolean =>
-    words.get(row.ref)?.includes(quote) === true;
-  // Read each document's sections once, and only for callers that have read its blocks.
-  const sections =
-    readSections === undefined ? undefined : new Map<string, ReadonlyMap<string, string | null>>();
   for (const comment of comments ?? []) {
     const anchor = comment.anchor;
     if (anchor === null || comment.author.kind !== "user") continue;
@@ -129,19 +124,7 @@ export function decisionChangeComments(
     if (rows === undefined) continue;
     const quote = flat(anchor.quote);
     if (quote === "") continue;
-    let section: string | null | undefined;
-    if (sections !== undefined && readSections !== undefined && anchor.block_id) {
-      let placed = sections.get(anchor.artifact_id);
-      if (placed === undefined) {
-        placed = readSections(anchor.artifact_id, rows);
-        sections.set(anchor.artifact_id, placed);
-      }
-      section = placed.get(anchor.block_id);
-    }
-    const row =
-      section === undefined
-        ? rows.find((one) => holds(one, quote))
-        : rows.find((one) => one.ref === section && holds(one, quote));
+    const row = select(anchor, rows, (one) => words.get(one.ref)?.includes(quote) === true);
     if (row !== undefined && after(comment.created_at, row)) changes.set(comment.id, row.ref);
   }
   return changes;

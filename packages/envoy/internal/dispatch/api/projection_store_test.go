@@ -307,7 +307,7 @@ func catalogueProjectionWrites(t *testing.T, ctx context.Context, run *projectio
 // writer. comments_watermark raises the comment list's ETag counter for every write of a
 // comment row (migration 20261106020619), and the *_scope_marks triggers raise the counter of
 // each list whose comments' documents a write of a comment, an ask, a message, a document or a
-// node's visibility decides (migration 20261218021151). They are deferred because an immediate
+// node's visibility decides (migration 20261221015005). They are deferred because an immediate
 // trigger takes the counter row where the write happens and holds it to commit, which serialises
 // every comment write of one issue behind the longest transaction touching it. A constraint
 // trigger stands in pg_constraint as well as pg_trigger, so both of its spellings are named.

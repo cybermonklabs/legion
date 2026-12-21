@@ -86,7 +86,7 @@ func (s *server) listComments(w http.ResponseWriter, r *http.Request) {
 // is never answered 304 nor written the bytes kept for another reader. That document is decided
 // from rows and visibilities beyond the comment's own - its chain, its ask, the documents named and
 // who may see each - and a write of any of them marks every comment whose document it decides
-// (20261218021151_comment_list_scope_marks), which raises the list's watermark, so the validator
+// (20261221015005_comment_list_scope_marks), which raises the list's watermark, so the validator
 // moves whenever any reader's document moves, and its basis reads no comment to tell it. The rest
 // of the answer - each reply's block, the mentions and the delivery attempts - is still read as
 // everyReader, as every reader was answered it before.

@@ -187,7 +187,7 @@ type scopeDependencyFixture struct {
 // reason (scopeDependency.reasonFor), so the matrix is whole.
 //
 // A page of a comment list stands on its list's validator, which every write a comment's document
-// is decided from moves (the store marks the comment, 20261218021151_comment_list_scope_marks)
+// is decided from moves (the store marks the comment, 20261221015005_comment_list_scope_marks)
 // (scopePageBounds): for a page past the first item of its list, after a comment the page answers,
 // or one above the page's comments in their chain of replies, is reserved, bob's read with his
 // kept ETag is answered 200 with the document refs.ScopeOf now answers; after a comment the page

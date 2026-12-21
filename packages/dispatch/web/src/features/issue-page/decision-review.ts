@@ -17,9 +17,23 @@ export function decisionChangeComments(
   issue: DecisionDocuments,
   documents: readonly DocumentBlocks[] | undefined
 ): ReadonlyMap<string, string> {
-  return commentsByQuote(decisions, comments, issue, (artifactId, rows) =>
-    sectionsOf(rows, documents?.find((one) => one.artifactId === artifactId)?.blocks)
-  );
+  if (documents === undefined) return commentsByQuote(decisions, comments, issue);
+  const sections = new Map<string, ReadonlyMap<string, string | null>>();
+  return commentsByQuote(decisions, comments, issue, (anchor, rows, matchesQuote) => {
+    if (!anchor.block_id) return rows.find(matchesQuote);
+    let placed = sections.get(anchor.artifact_id);
+    if (placed === undefined) {
+      placed = sectionsOf(
+        rows,
+        documents.find((one) => one.artifactId === anchor.artifact_id)?.blocks
+      );
+      sections.set(anchor.artifact_id, placed);
+    }
+    const section = placed.get(anchor.block_id);
+    return section === undefined
+      ? rows.find(matchesQuote)
+      : rows.find((row) => row.ref === section && matchesQuote(row));
+  });
 }
 
 export function decisionChanges<Change extends ChangeComment>(

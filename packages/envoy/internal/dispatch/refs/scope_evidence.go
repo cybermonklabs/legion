@@ -99,7 +99,7 @@ func ScopeEvidenceByKind(kind, id string) string {
 // A comment list a server keeps between reads (api's commentListCache) holds each row as one
 // reader's build wrote it, the documents the row names among it (ScopeColumn). The store's
 // triggers mark every comment whose scope reads a row or a visibility a write moved
-// (20261218021151_comment_list_scope_marks), so a kept row no mark names holds the documents a
+// (20261221015005_comment_list_scope_marks), so a kept row no mark names holds the documents a
 // build would read for its reader; what such a row cannot tell is whether another reader reads
 // other documents. sourceReaderBound tells it.
 

@@ -28,7 +28,6 @@ import { type FirstLoadTrigger, firstLoadTrigger, startFirstLoad } from "../../l
 import { usePageAddress } from "../../lib/page-address";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { borderDefault, dangerText, textPrimaryOnCanvas } from "../../theme/shell-classes";
-import { ActivityTab } from "../activity/ActivityTab";
 import { ArtifactDocument } from "../artifacts/ArtifactDocument";
 import { ArtifactRoutePanel } from "../artifacts/ArtifactRoutePanel";
 import type { IssueDocumentAddress } from "../conversation/ConversationCards";
@@ -36,8 +35,8 @@ import { ConversationTab } from "../conversation/ConversationTab";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { putTheBoxAt, whatScrolls, whereTheReaderIs } from "../doc/readers-place";
 import { outsideAskCard } from "../inbox/ask-card";
-import { HEADER_SCROLLS_QUERY } from "../issue-page/identity-block";
 import { IssueLoadError } from "../issue-page/IssueLoadError";
+import { HEADER_SCROLLS_QUERY } from "../issue-page/identity-block";
 import { useMarginSidebarBox, useMarginSidebarComing } from "../issue-page/margin-slot";
 import { ContinuedRedirect, FollowingReaderActsProvider } from "../issue-page/reader-acts";
 import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
@@ -54,12 +53,9 @@ import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { SIDEBAR_BESIDE_BODY_QUERY, useMediaQuery } from "../shell/useDialog";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
-import { StepsTab } from "../steps/StepsTab";
 import { useSelectionBarKeys } from "../threads/quote-reply";
 import { VerificationTab } from "../verification/VerificationTab";
 import { ChildrenTab } from "./ChildrenTab";
-import { CollaboratorsTab } from "./CollaboratorsTab";
-import { DecisionsPanel } from "./DecisionsPanel";
 import { IssueHeader, STATUS_TRIGGER_SELECTOR } from "./IssueHeader";
 import { IssueReferencedBy } from "./IssueReferencedBy";
 import { ISSUE_SIDEBAR_SELECTOR, SidebarFold } from "./IssueSidebar";
@@ -76,6 +72,21 @@ import { type ItemLanding, type ItemRoute, isItemRoute, useItemLanding } from ".
  *  reader opens the tab (dispatch://INFRA-5702/spec#b-r-today-tab): this is the one import of
  *  today's page that reaches it (R14). */
 const DashboardTab = React.lazy(() => import("../dashboard/DashboardTab"));
+
+// These panels have no work until a reader opens their tab. Keep their code out of the
+// initial route, but leave each panel mounted after the first visit.
+const ActivityTab = React.lazy(() =>
+  import("../activity/ActivityTab").then(({ ActivityTab }) => ({ default: ActivityTab }))
+);
+const CollaboratorsTab = React.lazy(() =>
+  import("./CollaboratorsTab").then(({ CollaboratorsTab }) => ({ default: CollaboratorsTab }))
+);
+const DecisionsPanel = React.lazy(() =>
+  import("./DecisionsPanel").then(({ DecisionsPanel }) => ({ default: DecisionsPanel }))
+);
+const StepsTab = React.lazy(() =>
+  import("../steps/StepsTab").then(({ StepsTab }) => ({ default: StepsTab }))
+);
 
 export function IssuePage(): ReactNode {
   const { pathname, search } = useLocation();
@@ -795,7 +806,9 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
             role="tabpanel"
           >
             {activatedTabs.steps ? (
-              <StepsTab active={activeTab === "steps"} issueKey={issueKey} />
+              <React.Suspense fallback={null}>
+                <StepsTab active={activeTab === "steps"} issueKey={issueKey} />
+              </React.Suspense>
             ) : null}
           </div>
           <div
@@ -871,7 +884,11 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
             id="issue-activity-panel"
             role="tabpanel"
           >
-            {activatedTabs.activity ? <ActivityTab issueKey={issueKey} state={state.data} /> : null}
+            {activatedTabs.activity ? (
+              <React.Suspense fallback={null}>
+                <ActivityTab issueKey={issueKey} state={state.data} />
+              </React.Suspense>
+            ) : null}
           </div>
           <div
             aria-hidden={activeTab !== "decisions"}
@@ -881,11 +898,13 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
             role="tabpanel"
           >
             {activatedTabs.decisions ? (
-              <DecisionsPanel
-                artifacts={issue.data?.artifacts ?? []}
-                isClosed={isClosed}
-                issueKey={issueKey}
-              />
+              <React.Suspense fallback={null}>
+                <DecisionsPanel
+                  artifacts={issue.data?.artifacts ?? []}
+                  isClosed={isClosed}
+                  issueKey={issueKey}
+                />
+              </React.Suspense>
             ) : null}
           </div>
           <div
@@ -895,7 +914,11 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
             id="issue-collaborators-panel"
             role="tabpanel"
           >
-            {activatedTabs.collaborators ? <CollaboratorsTab issueKey={issueKey} /> : null}
+            {activatedTabs.collaborators ? (
+              <React.Suspense fallback={null}>
+                <CollaboratorsTab issueKey={issueKey} />
+              </React.Suspense>
+            ) : null}
           </div>
           <IssueReferencedBy issue={issue.data} />
         </div>
