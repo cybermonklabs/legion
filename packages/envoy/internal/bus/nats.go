@@ -1005,6 +1005,11 @@ type Client struct {
 	// connection event after it (ensureStreamOn); nil for a client that owns no stream.
 	streamConfig *nats.StreamConfig
 	retention    retentionHold
+	// operatorMade is StreamsOperatorMadeEnvVar as the client's environment set it: the client's
+	// start, and every connection event after it, reads the stream and makes or changes nothing
+	// (readOperatorMadeStream), it runs no keeper, and EnsureKeyValue and SetKeyValueMaxAge on its
+	// connection make and change no bucket. Set once by the constructor, never written after.
+	operatorMade bool
 	// deployedSubjects holds the read of the deployed stream's subjects the client keeps
 	// (DeployedStreamCaptures, keepSubjects): the subjects that read answered, and when it started
 	// among the client's reads; nil until the client has kept one.
@@ -1213,19 +1218,19 @@ func ConnectOwningStream(urls []string, options ...ConnectOption) (*Client, erro
 }
 
 // newClient makes the client Connect and ConnectOwningStream return, from what every try of its
-// start shares: the servers it may reach (refuseRemoteNATS), and the credential and the proxy the
-// environment names, each refused before any dial. A start in the foreground (credentialStart)
-// with WithCredentialWait waits out a refusal of the credential (waitOutCredentialRefusals), each
-// of its tries a client of its own whose start dials once (startClient) and whose check then runs
-// (WithStartCheck, checkedStart), and logs each refusal at WARN with the wait that follows it. A
-// try whose dial failed otherwise counts toward the ten tries in a row of a start without the
-// wait, whatever the bound; a try whose install (an owning client's ensure of the stream among it)
-// or start check failed otherwise ends the start at once (endsStart), as such a failure ends a
-// start without the wait: no wait repairs a stream the server will not take, and the ensure's
-// hang guard has already waited out its whole bound. Every other start in the foreground is one
-// startClient that dials up to connectTries times, connectRetryWait after each dial that fails, and
-// whose check then runs. A start in the foreground that got in reports it to WithCredentialWait's
-// admitted before newClient returns.
+// start shares: the servers it may reach (refuseRemoteNATS), and the credential, the proxy and the
+// operator-made setting (StreamsOperatorMadeEnvVar) the environment names, each refused before any
+// dial. A start in the foreground (credentialStart) with WithCredentialWait waits out a refusal of
+// the credential (waitOutCredentialRefusals), each of its tries a client of its own whose start
+// dials once (startClient) and whose check then runs (WithStartCheck, checkedStart), and logs each
+// refusal at WARN with the wait that follows it. A try whose dial failed otherwise counts toward
+// the ten tries in a row of a start without the wait, whatever the bound; a try whose install (an
+// owning client's ensure of the stream among it) or start check failed otherwise ends the start at
+// once (endsStart), as such a failure ends a start without the wait: no wait repairs a stream the
+// server will not take, and the ensure's hang guard has already waited out its whole bound. Every
+// other start in the foreground is one startClient that dials up to connectTries times,
+// connectRetryWait after each dial that fails, and whose check then runs. A start in the
+// foreground that got in reports it to WithCredentialWait's admitted before newClient returns.
 func newClient(configured []string, ownsStream bool, opts connectOpts) (*Client, error) {
 	urls, err := checkedNATSURLs(configured)
 	if err != nil {
@@ -1242,12 +1247,17 @@ func newClient(configured []string, ownsStream bool, opts connectOpts) (*Client,
 	if err != nil {
 		return nil, err
 	}
+	raw, _ := opts.environment(StreamsOperatorMadeEnvVar)
+	operatorMade, err := ParseStreamsOperatorMade(raw)
+	if err != nil {
+		return nil, err
+	}
 	settings := opts.connectionSettings(credential)
 	if opts.background {
-		client, _, err := startClient(urls, ownsStream, opts, settings, dialer, connectTries, connectRetryWait)
+		client, _, err := startClient(urls, ownsStream, opts, settings, dialer, operatorMade, connectTries, connectRetryWait)
 		return client, err
 	}
-	client, err := credentialStart(urls, ownsStream, opts, settings, dialer)
+	client, err := credentialStart(urls, ownsStream, opts, settings, dialer, operatorMade)
 	if err == nil && opts.credentialAdmitted != nil {
 		opts.credentialAdmitted()
 	}
@@ -1257,9 +1267,9 @@ func newClient(configured []string, ownsStream bool, opts connectOpts) (*Client,
 // credentialStart is newClient's start in the foreground: one checkedStart of up to connectTries
 // dials without WithCredentialWait's bound, and the start that waits out refusals of the
 // credential with it.
-func credentialStart(urls []string, ownsStream bool, opts connectOpts, settings nats.Option, dialer *socks5Dialer) (*Client, error) {
+func credentialStart(urls []string, ownsStream bool, opts connectOpts, settings nats.Option, dialer *socks5Dialer, operatorMade bool) (*Client, error) {
 	if opts.credentialWait <= 0 {
-		client, _, err := checkedStart(urls, ownsStream, opts, settings, dialer, connectTries, connectRetryWait)
+		client, _, err := checkedStart(urls, ownsStream, opts, settings, dialer, operatorMade, connectTries, connectRetryWait)
 		return client, err
 	}
 	refused := func(err error, next time.Duration) {
@@ -1282,7 +1292,7 @@ func credentialStart(urls []string, ownsStream bool, opts connectOpts, settings 
 		}
 	}
 	return waitOutCredentialRefusals(opts.credentialWait, refused, opts.startClock, func() (*Client, error) {
-		client, failedAt, err := checkedStart(urls, ownsStream, opts, settings, dialer, 1, 0)
+		client, failedAt, err := checkedStart(urls, ownsStream, opts, settings, dialer, operatorMade, 1, 0)
 		if err != nil && failedAt != stepDial && !credentialRefusal(err) {
 			return nil, endsStart{err}
 		}
@@ -1305,8 +1315,8 @@ const (
 // start or of the check and the step that failed; a client whose check failed is closed first, and
 // checkedStart returns once its close's callbacks and recovery have run, or, when one hangs, once
 // closeSettled's bound has passed and it has logged a WARN (closeFailedStart).
-func checkedStart(urls []string, ownsStream bool, opts connectOpts, settings nats.Option, dialer *socks5Dialer, tries int, wait time.Duration) (*Client, startStep, error) {
-	client, failedAt, err := startClient(urls, ownsStream, opts, settings, dialer, tries, wait)
+func checkedStart(urls []string, ownsStream bool, opts connectOpts, settings nats.Option, dialer *socks5Dialer, operatorMade bool, tries int, wait time.Duration) (*Client, startStep, error) {
+	client, failedAt, err := startClient(urls, ownsStream, opts, settings, dialer, operatorMade, tries, wait)
 	if err != nil || opts.startCheck == nil {
 		return client, failedAt, err
 	}
@@ -1317,16 +1327,17 @@ func checkedStart(urls []string, ownsStream bool, opts connectOpts, settings nat
 	return client, stepCheck, nil
 }
 
-// startClient is one start of the client newClient returns, over the connection settings and the
-// proxy newClient read, answering the step that failed beside its error. An owning client ensures
-// the stream (ensureStreamWithConfig) and then starts its keeper (startKeeper): once install has
-// returned, or, connecting in the background (WithConnectInBackground), in the first connection's
-// reconnect hook once its ensure has succeeded (startKeeperOnce), so its keeper runs no pass
-// before that ensure. A start in the foreground dials up to tries times, waiting wait on the
-// client's dial clock (WithDialClock) after each dial that fails (connectTrying), and one that
+// startClient is one start of the client newClient returns, over the connection settings, the
+// proxy and the operator-made setting (StreamsOperatorMadeEnvVar) newClient read, answering the
+// step that failed beside its error. An owning client ensures the stream (ensureStreamWithConfig,
+// or readOperatorMadeStream with that setting on) and then starts its keeper (startKeeper): once
+// install has returned, or, connecting in the background (WithConnectInBackground), in the first
+// connection's reconnect hook once its ensure has succeeded (startKeeperOnce), so its keeper runs
+// no pass before that ensure. A start in the foreground dials up to tries times, waiting wait on
+// the client's dial clock (WithDialClock) after each dial that fails (connectTrying), and one that
 // fails stops the client it made before it closes the connection, so nothing of a failed try runs
 // on: the next try of a start that waits out refusals makes a client afresh.
-func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats.Option, dialer *socks5Dialer, tries int, wait time.Duration) (*Client, startStep, error) {
+func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats.Option, dialer *socks5Dialer, operatorMade bool, tries int, wait time.Duration) (*Client, startStep, error) {
 	c := &Client{
 		urls:                        urls,
 		name:                        connectionName(opts.name),
@@ -1367,6 +1378,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		closedHook:                  opts.closedHook,
 		closeSettleBound:            opts.closeSettleBound,
 		stopCh:                      make(chan struct{}),
+		operatorMade:                operatorMade,
 		logger:                      opts.logger,
 	}
 	if opts.publishRefusalsUnlogged {
@@ -1579,9 +1591,15 @@ const streamSubjectsRereadGap = 250 * time.Millisecond
 // guard bounds too (ensureStreamWithConfig); the guard is the client's (WithStartHangGuard,
 // ownStartGuard), and it and the limits of the ensure's reads run on the client's clock
 // (WithClock), each carried by ctx (withStartGuard, withWaitClock).
+// A client with StreamsOperatorMadeEnvVar set only reads the stream another step made
+// (readOperatorMadeStream).
 func (c *Client) ensureStream(ctx context.Context, js nats.JetStreamContext, defaultsAnUnsetCap bool, at streamEnsure) error {
 	started := c.subjectsReadSeq.Add(1)
-	subjects, err := ensureStreamWithConfig(c.withRetentionConfirmed(withStartGuard(withWaitClock(ctx, c.ownClock()), c.ownStartGuard())), c.log(), js, c.streamConfig, defaultsAnUnsetCap, at)
+	ensure := ensureStreamWithConfig
+	if c.operatorMade {
+		ensure = readOperatorMadeStream
+	}
+	subjects, err := ensure(c.withRetentionConfirmed(withStartGuard(withWaitClock(ctx, c.ownClock()), c.ownStartGuard())), c.log(), js, c.streamConfig, defaultsAnUnsetCap, at)
 	if err != nil {
 		return err
 	}

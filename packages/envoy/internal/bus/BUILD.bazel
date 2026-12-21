@@ -218,6 +218,8 @@ go_test(
         "no_stream_lagging_test.go",
         "no_stream_stored_listed_test.go",
         "no_stream_test.go",
+        "operator_made_answers_test.go",
+        "operator_made_test.go",
         "owner_lookup_test.go",
         "parallel_rule_test.go",
         "prompt_redial_test.go",
