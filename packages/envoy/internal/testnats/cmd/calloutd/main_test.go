@@ -122,7 +122,7 @@ func stopped(t *testing.T, calloutd *cmdtest.Process) string {
 // info and refuses a stream create by name; an unlisted account's token, a token no file holds and,
 // with no -introspect, a session are each refused with an authorization violation, and calloutd's
 // report names each refusal's reason. With -refuse-services-for 5s, the listed account's token is
-// refused at once after the ready line and admitted once the 5 seconds have passed. The callers'
+// refused on its first request and admitted once the 5 seconds have passed since it. The callers'
 // own flags, -keys, -nats and -introspect alone, still start it, and it admits no service then;
 // with neither -introspect nor -services it refuses to start.
 func TestCalloutdAdmitsAListedServiceByItsTokenFile(t *testing.T) {
@@ -206,19 +206,26 @@ func TestCalloutdAdmitsAListedServiceByItsTokenFile(t *testing.T) {
 		h := startHub(t)
 		calloutd, ready := h.startCalloutd(t, binary, "-services", services, "-service-tokens", tokens, "-refuse-services-for", refusal.String())
 
+		// A window counted from the ready line would have ended by now; one counted from the first
+		// service request has not begun.
+		testwait.Span(t, time.Until(ready.Add(refusal)), "a window counted from calloutd's ready line would end on its own clock once -refuse-services-for has passed, "+
+			"and no state of calloutd's that the test can read shows that moment before it comes")
 		conn, err := connectService(h.url, jsread, jsreadToken, natsgrant.JSReadInbox, &serverErrors{})
 		if err == nil {
 			conn.Close()
-			t.Fatalf("the listed account's token was admitted %s after the test read calloutd's ready line, within -refuse-services-for %s", time.Since(ready), refusal)
+			t.Fatalf("the listed account's token was admitted on its first request, within -refuse-services-for %s", refusal)
 		}
 		require.ErrorIs(t, err, nats.ErrAuthorization)
+		// calloutd took that request, the first, before this connect returned, so its window has
+		// ended by refusal after now.
+		answered := time.Now()
 
-		testwait.Span(t, time.Until(ready.Add(refusal)), "calloutd's refusal ends on its own clock once -refuse-services-for has passed since its ready line, "+
+		testwait.Span(t, time.Until(answered.Add(refusal)), "calloutd's refusal ends on its own clock once -refuse-services-for has passed since its first service request, "+
 			"and no state of calloutd's that the test can read, and no later action's effect, shows that moment before it comes")
 		conn, err = connectService(h.url, jsread, jsreadToken, natsgrant.JSReadInbox, &serverErrors{})
-		require.NoError(t, err, "the listed account's token was refused once -refuse-services-for had passed")
+		require.NoError(t, err, "the listed account's token was refused once -refuse-services-for had passed since its first service request")
 		conn.Close()
-		require.Contains(t, stopped(t, calloutd), "calloutd refuses every service for -refuse-services-for")
+		require.Contains(t, stopped(t, calloutd), "calloutd refuses every service for -refuse-services-for 5s after its first service request")
 	})
 
 	t.Run("the callers' flags: -keys, -nats and -introspect alone", func(t *testing.T) {
