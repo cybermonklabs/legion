@@ -729,6 +729,7 @@ MODULES = {
     ],
     "Cores.Workflow.DoneKeptStep": [
         "Cores.Workflow.DoneKeptWalk",
+        "Cores.Workflow.TestingFrame",
     ],
     "Cores.Workflow.DoneKeptWalk": [
         "Cores.Workflow.DoneKept",
@@ -739,6 +740,7 @@ MODULES = {
     ],
     "Cores.Workflow.DoneOnlyStep": [
         "Cores.Workflow.DoneOnlyWalk",
+        "Cores.Workflow.TestingFrame",
     ],
     "Cores.Workflow.DoneOnlyWalk": [
         "Cores.Workflow.DoneOnly",
@@ -1207,6 +1209,7 @@ MODULES = {
         "Cores.Workflow.DoneKeptStep",
         "Cores.Workflow.MergeDoneWalk",
         "Cores.Workflow.MergedNeverBackStep",
+        "Cores.Workflow.TestingFrame",
     ],
     "Cores.Workflow.MergeDoneWalk": [
         "Cores.Workflow.DoneKeptWalk",
@@ -1224,6 +1227,7 @@ MODULES = {
     "Cores.Workflow.MergedNeverBackReport": [
         "Cores.Workflow.MergedNeverBack",
         "Cores.Workflow.MergedNeverBackWalk",
+        "Cores.Workflow.TestingFrame",
     ],
     "Cores.Workflow.MergedNeverBackStep": [
         "Cores.Workflow.MergedNeverBackReport",
@@ -1379,6 +1383,7 @@ MODULES = {
         "Cores.Workflow.DoneOnly",
         "Cores.Workflow.Progress",
         "Cores.Workflow.SettleRules",
+        "Cores.Workflow.TestingFrame",
     ],
     "Cores.Workflow.ProgressRelease": [
         "Cores.Workflow.C5Queue",

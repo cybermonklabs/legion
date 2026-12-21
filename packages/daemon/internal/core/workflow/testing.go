@@ -327,11 +327,13 @@ func namedReturn(issue string, t Task, row Row) int64 {
 
 // settleTesterEvidence decides the evidence the tester's report of the step of the task at index
 // ti kept pending (verdict ""): every input passes on a pass; on a fail, the inputs the report named
-// fail, or every input where it named none.
+// fail, or every input where it named none. It reads the attester's pending rows at that step of
+// any entry: only the standing report keeps rows pending, and a later run of the step, which
+// leaves that report standing, has a later entry.
 func (st *stepping) settleTesterEvidence(ti int, row Row, entry Run, fails bool) {
 	t := st.s.Tasks[ti]
 	for i, a := range st.s.Evidence {
-		if a.Attester != t.ID || a.Position != t.At || a.Entry != entry.Entry || a.Verdict != "" {
+		if a.Attester != t.ID || a.Position != t.At || a.Verdict != "" {
 			continue
 		}
 		verdict := VerdictPass
