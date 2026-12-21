@@ -52,37 +52,19 @@ section can use the words without stopping to explain them.
 
 One Legion deployment can work issues across several GitHub repositories, under several owners.
 An issue may have as many pull requests as its work needs, and a fix in another repository can be one of them, opened from a branch of that repository, never from a fork, and linked on the issue (`dispatch issue-update --issue <KEY> --external-link <url>`).
-A worker's GitHub token reaches only its claim's repositories (below), so a worker pushes such a branch only to a repository its claim names: in another repository, someone who can push there opens the pull request, or the work there is a child issue on that repository.
 The issue's work ends when none of its pull requests is open.
 A change that spans repositories can also use child issues, each in one repository.
 Several children may share a repository, and each child's record follows the repository Dispatch resolves for it.
 An issue may name any `owner/name`.
-A role's GitHub token names its claim's repositories alone: the issue's repository and the repository
-of each of the issue's pull requests, and for an architect those of every live issue of its tree.
-The account that installs a role's GitHub App decides which of those the App can act on.
-Each role's gh bundle of its GitHub App holds at most one token for each owner of a claim's
-repository that App is installed on, and a worker in an issue pod sees the directories of its own
-bundle (below).
-Each token is minted on that owner's installation, naming the claim's repositories of that owner, with the role's own permissions cut to what the
-installation is granted: the implement App's write set for the implementer, the merger, each
-role of `roles` whose `github_app` is `implement` where the issue's plan defines no role of its
-name, and each role of the issue's plan of the type implementation, the review App's review set
-for every other role.
-The bundle holds one directory per owner of a claim's repository that the App is installed on, one
-more per owner a configured rename moved a repository away from while the project serves the name it
-moved to, where a repository of the claim is of the owner it moved to, and one for the issue's
-recorded owner, less each, save `GH_CONFIG_DIR`'s, whose lease GitHub definitively refuses.
-An owner that no repository of the claim is of gets no directory.
-In an issue pod each role sees the directories of its own bundle.
-The role's whole bundle reaches the claim's repositories, whichever owner holds them, but none of
-an owner whose directory is left out once any token it held has expired, and writes in each as far
-as that owner's installation grants: a token is read-only where it grants reads alone.
-GitHub refuses a role's token a write to any other repository and a read of another private one;
-public data stays readable.
-The repository an issue names decides only which directory `GH_CONFIG_DIR` names: its owner's,
-or, for a repository a configured rename moved, the directory of the owner it moved to.
-The controller's bundle is the one bundle of read-only tokens.
-Each of its tokens names the repositories of the project's live issues of its owner.
+A role's GitHub token reaches every repository its App's installation holds, at the role's
+permissions. The account installing the App chooses those repositories.
+The bundle holds a token for each owner the App is installed on, plus any configured rename
+aliases, except an owner whose mint GitHub definitively refuses.
+Each token is minted with the role's own permissions, cut to what the installation grants:
+the implement App's write set for implementers, mergers and implementation roles, and the
+review App's set for the other roles. Each issue-pod role sees its own bundle.
+The issue's repository chooses the default directory, including rename routing.
+The controller's bundle holds read-only tokens for the review App's installations.
 `legion gh`, the `gh` wrapper every pane and pod runs, reads the directory of the owner of the
 repository a command names, and `git` reaches the same bundle through a credential helper that
 picks a directory the same way, so a command naming an owner the bundle holds no directory for is
@@ -786,6 +768,14 @@ Legion uses GitHub's own review mechanisms rather than labels:
   names no commit, and so is any while the record holds no pull request for the issue. A
   completion is refused whatever head it names when the entry the phase stands on was raised by a
   move back, which asks for that phase's work to be done again.
+- **A completion of another step of its task in the same phase.** Only the task's own current run
+  at the step it stands at completes that step, whatever another task runs at the role. A
+  completion of the phase the task stands in that reports a run of another of its steps (a late
+  report of a step the task left, or of a step ahead of it that it ran before a return), comes
+  from a role the task's line has no step for, or reports a task that waits for its agent is
+  refused `HANDOFF_NOT_CURRENT_STEP`: no task moves and no completion fact is recorded, its key
+  stays unspent, and the worker ends its turn without completing. The daemon tells the claim of a
+  plan's task it owes nothing.
 - **An implementer's completion without an eligible own pull request** is refused (`HANDOFF_NO_PULL_REQUEST`).
   For an open pull request, the head must match the completion's commit.
   An eligible recorded merge of the change's own pull request can permit completion.
@@ -889,9 +879,16 @@ base, by a person or by a merger, closes nothing and moves no phase:
 the daemon records the merge and tells the architect that owns the issue (the architect above a
 child, a root's own architect) once, in a `pr-merged-into-base` notice that names the pull request
 and the base. The issue then ends by that architect's `done` on a child, or by a person's close on
-a root, without waiting for the base to merge; the production check, where the project runs one,
-waits for the merge that carries the change to the default branch or to a branch not recorded for
-another issue's pull request.
+a root, without waiting for the base to merge. The merge that carries the change to the default
+branch or to a branch that is not another issue's closes the open pull requests of the issue's
+other tasks, with `Merged in #<n>.`, and the production check, where the project runs one, waits
+for it. A path into another issue's join branch ([another issue's
+branch](/legion/legion/running-legion/#the-github-apps)), directly or through another base, opens
+no production check, records no wait and closes no other task's pull request, and the
+`pr-merged-into-base` notice tells the architect why: the change does not reach its task's branch
+on its own, since nothing Legion records merges the join into that branch again unless the task's
+join row runs again (a retry, a repair or a later join), and Legion opens no production check when
+such a run carries it on either.
 
 A conflict with the base, and a check the base's newer code breaks, are the merger's to resolve,
 and the issue stays in `merging`: the work passed every step of its task, and what is left is its
@@ -1278,7 +1275,7 @@ The daemon closes each open check as not run when it starts a next change.
 After re-entry or re-admission, the earlier run's checks close as not run when the new run's merge opens a check that replaces them.
 Leaving the workflow without such a merge also closes them as not run.
 If the bound of one of them comes due during the re-entered or re-admitted run and no look of it is open, the daemon closes it as not run instead of starting its last look.
-A merge into a stacked base provides a replacement at departure only if a later merge has already brought the change into the default branch or a branch not recorded for another issue's pull request.
+A merge into a stacked base provides a replacement at departure only if a later merge has already brought the change into the default branch or a branch that is not another issue's.
 Checks of different merges in the same run stay open together; the close waits for each one.
 
 Nothing waits for the deploy, and the agent names its own next look. A `pending` on any look but
