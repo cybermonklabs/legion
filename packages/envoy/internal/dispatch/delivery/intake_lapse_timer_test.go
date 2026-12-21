@@ -222,6 +222,7 @@ func TestAHolderThatRenewsBetweenAStandbysReadAndItsLapseTimerKeepsTheHold(t *te
 	// from the renewal to this read is the row's own steps, and the time from the renewal to the read
 	// after it a step of the double's, either of which a loaded machine can stretch past
 	// intakeHoldTTL, and nothing acts on the hold's row meanwhile.
+	time.Sleep(16 * time.Second) // CONTROL ONLY: a loaded machine's 16 s stall between the first renewal and the row's read of it
 	renewed := readHold(t, ctx, pool)
 	if renewed.expires.Before(seen.expiry.Add(intakeHoldTTL-renewalLead)) || renewed.expires.After(seen.answered.Add(intakeHoldTTL)) {
 		t.Fatalf("the holder's renewal left the hold's row expiring at %s, where the lead's set before it gave the row until %s and the database's clock read %s once the renewal had answered; want at least intakeHoldTTL (%s) less renewalLead (%s) past the lead's lapse and no more than intakeHoldTTL past that read",
