@@ -26,7 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/modelcall"
 )
 
-const handoffExample = "## Goal\nFind the location of the plum crate."
+const handoffExample = "## Goal \r\nFind the location of the plum crate."
 
 // A run outside Bazel builds mockmodel once for the package; Bazel names its runfile instead.
 var mockmodelBuild struct {
@@ -85,8 +85,9 @@ func TestHandoffWritesDocument(t *testing.T) {
 	if item.Type != event.ItemMessage || item.Role != event.RoleUser || len(item.Content) != 1 || item.Content[0].Type != "input_text" {
 		t.Fatalf("candidate opening = %+v; want one user text message", item)
 	}
-	if !strings.Contains(item.Content[0].Text, "<handoff>\n"+handoffExample+"\n</handoff>") {
-		t.Fatalf("candidate did not wrap the returned document: %q", item.Content[0].Text)
+	before, after, ok := strings.Cut(handoffSummaryContext, "{{summary}}")
+	if text := item.Content[0].Text; !ok || text != before+handoffExample+after {
+		t.Fatalf("candidate did not put the returned document in place of the summary: %q", text)
 	}
 	endpoint.one(t)
 }

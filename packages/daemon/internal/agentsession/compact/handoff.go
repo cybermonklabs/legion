@@ -57,11 +57,8 @@ func (m handoff) Run(ctx context.Context, in Input) (Result, error) {
 		OutputTokens: handoffOutputTokens,
 		Time:         w.Time,
 	})
-	u := reply.Step.Usage
-	res := Result{Usage: &event.Usage{
-		Input: u.Input, Output: u.Output, CacheWrite: u.CacheWrite, CacheRead: u.CacheRead,
-		Reasoning: u.Reasoning, CostUSD: u.CostUSD, Metered: u.Metered,
-	}}
+	usage := event.Usage(reply.Step.Usage)
+	res := Result{Usage: &usage}
 	switch {
 	case err != nil:
 		return res, err
@@ -71,28 +68,49 @@ func (m handoff) Run(ctx context.Context, in Input) (Result, error) {
 		return res, fmt.Errorf("handoff model call failed (%s): %s", reply.Fault, reply.Detail)
 	}
 
-	var doc strings.Builder
-	first := true
-	for _, block := range reply.Step.Blocks {
+	doc := handoffText(reply.Step.Blocks)
+	switch {
+	case strings.TrimSpace(doc) == "":
+		return res, errors.New("handoff returned no document")
+	case !hasGoalLine(doc):
+		return res, errors.New("handoff document has no ## Goal heading")
+	}
+	res.WindowItems = []event.Item{event.Text(event.RoleUser, strings.Replace(handoffSummaryContext, "{{summary}}", doc, 1))}
+	res.TokensAfter, err = in.Estimate(m.Name(), res)
+	return res, err
+}
+
+func handoffText(blocks []agentloop.Block) string {
+	for i, block := range blocks {
 		if block.Kind != agentloop.TextBlock {
 			continue
 		}
-		if !first {
-			doc.WriteByte('\n')
+		var text strings.Builder
+		for _, next := range blocks[i+1:] {
+			if next.Kind != agentloop.TextBlock {
+				continue
+			}
+			if text.Len() == 0 {
+				text.WriteString(block.Text)
+			}
+			text.WriteByte('\n')
+			text.WriteString(next.Text)
 		}
-		first = false
-		doc.WriteString(block.Text)
+		if text.Len() != 0 {
+			return text.String()
+		}
+		return block.Text
 	}
-	if strings.TrimSpace(doc.String()) == "" {
-		return res, errors.New("handoff returned no document")
-	}
-	for line := range strings.Lines(doc.String()) {
-		if strings.TrimRight(line, "\r\n") == "## Goal" {
-			res.WindowItems = []event.Item{event.Text(event.RoleUser,
-				strings.Replace(handoffSummaryContext, "{{summary}}", doc.String(), 1))}
-			res.TokensAfter, err = in.Estimate(m.Name(), res)
-			return res, err
+	return ""
+}
+
+// Match the upstream heading rule: https://github.com/can1357/oh-my-pi/blob/d2bc257862d32a378efb5d776714949235aa3153/packages/coding-agent/src/session/compaction/handoff.ts#L171.
+func hasGoalLine(doc string) bool {
+	for line := range strings.Lines(doc) {
+		line = strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
+		if strings.TrimRight(line, " \t") == "## Goal" {
+			return true
 		}
 	}
-	return res, errors.New("handoff document has no ## Goal heading")
+	return false
 }
