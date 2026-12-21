@@ -133,7 +133,10 @@ once, as the core's rejection does (`handler_cases`, case 9). Where GitHub does 
 the task's own work, or every input its step attests, on main), as Go's engine reads it since INFRA-6532 t-g1-wom
 phase 2, an approval on GitHub moves nothing before the reviewer's completion (`handler_approval_on_main`), and a request
 for changes is told the reviewer once in the core's words (`engineTellRequestOnMain`, `handler_inputs_on_main`); their
-controls are `handler_approval_off_main` and `handler_inputs_off_main`.
+controls are `handler_approval_off_main` and `handler_inputs_off_main`. The copy holds no join, but it copies
+`settleJoin`'s reading of a join's reviewer step (`engineJoinedReviewer`): where GitHub does not decide the step it is
+the core's reading of a review step's report (`handler_join_core`; the Go test's case `handler_join_on_main`, its
+control `handler_join_off_main`).
 Between two acts of `mid` a ready task can stand idle with nothing owed (its start owed to the fact) and hold its agent
 until its hand-off. The stop of a lost role and the hold of a start on the issue's children are holds, which
 `AtWrites NoHolds` takes at every write of the fact, its acts', `mid`'s and `post`'s.

@@ -112,6 +112,9 @@ linked pull request is no news (`classify/run.go:37-42` reads no decision) and m
 Joins: plan validation refuses every join (`plan/validate_steps.go:138-149`), so the join cases of
 `reviewRoundStands` and `reviewRoundOpen` (`joinsReview`, `scope.go:109-111`), of `reviewerRunsAt` (`scope.go:93-100`)
 and of the settle (`review.go:1743-1751`, `:1763-1765`, `:1772-1774`) are unreachable and the copy's lines hold none.
+Of `settleJoin` (`workflow/join.go`) the copy holds one reading alone, over the engine's readings at the join its state
+cannot hold: that of the reviewer's step (`engineJoinedReviewer`), which, where GitHub does not decide the step, is the
+core's reading of a review step's report (`handler_join_core`; INFRA-6532 t-g1-wom phase 2, Go 71ea1ca8).
 
 The transition's moves follow Go's `transition` (ProgressProof's FactNext §5): no run, owed start, agent's wait or
 occupant is written and no core effect minted, since the start is handed off (`keepCore`, `engineEnter`); the merge's
@@ -787,21 +790,49 @@ structure JoinedReviewer where
   onItsWay : Bool
   deriving DecidableEq, Repr, Inhabited
 
-/-- `settleJoin`'s reading of the reviewer's step (`join.go:200-235`, `:350-357` at the phase-2 base 22b71388):
-GitHub's round decides it. It passes on the round's approval or on an approval that waits only on GitHub's merge state
-(`waiting`, the merge-state wait of a round no review invalidated), and its report is of the decision's head, or of the
-pull request's head (`told`, which the pull request's head replaces) where the round rejects with no request for
-changes on the row. -/
+/-- Go's `cmp.Or` of two heads: `head` where it names one, else `told`. -/
+def orTold (head told : String) : String := if head == "" then told else head
+
+/-- Where no head is told, `orTold` is the head it reads. -/
+theorem orTold_empty (head : String) : orTold head "" = head := by
+  unfold orTold
+  by_cases h : head = "" <;> simp [h]
+
+/-- Go's `reportedReviewHead` (`join.go:251-265` at infra-6532/t-g1-wom-p2-go 71ea1ca8): the head the report of the
+reviewer's step decides that step at where GitHub does not decide it, the core's `passedReviewHead` there, an approval
+counting. An attester whose inputs are on main and whose own work is not passes at its joined head, the head its review
+read; a task whose own work is on main at the head its completion reported, or, where it reported none, at the head of
+an approval its row holds; `told` where none of these names a head. Go reads the approval's case as
+`row.HandoffCommit == ""` and the decision approved; the copy writes the two conjuncts in the core's order. -/
+def engineReportedReviewHead (t : Task) (row : Row) (told : String) : String :=
+  if !onMain t && t.joinedHead != "" then t.joinedHead
+  else if row.decision.state == DecisionApproved && row.commit == "" then orTold row.decision.head told
+  else orTold row.commit told
+
+/-- `settleJoin`'s reading of the reviewer's step (`join.go:203-265`, `:383-410` at 71ea1ca8). Where GitHub does not
+decide the step (`engineGithubDecides` false: the task's own work, or every input its step attests, is on main), its
+report alone decides it (`byReport`; INFRA-3570 spec v135, "A review round"): a reviewer's row not completed (Go
+`!row.Completed()`) holds the join, and a completed one passes on any verdict but a fail, at the head its report decides
+at (`engineReportedReviewHead`), none of GitHub's round read. Elsewhere GitHub's round decides it, as at the phase-2 base
+(22b71388): it passes on the round's approval or on an approval that waits only on GitHub's merge state (`waiting`, the
+merge-state wait of a round no review invalidated), and its report is of the decision's head, or of the pull request's
+head (`told`, which the pull request's head replaces) where the round rejects with no request for changes on the row. -/
 def engineJoinedReviewer (s : State) (t : Task) (row : Row) (r : JoinReadings) : JoinedReviewer :=
-  let told := r.pull.getD r.told
-  let waiting := r.waitsOnMergeState && !r.invalidated
-  { (default : JoinedReviewer) with
-    passed := r.outcome == .roundApproved || waiting
-    head := if r.outcome == .roundRejected && row.decision.state != DecisionChangesRequested then told
-      else row.decision.head
-    invalidated := r.invalidated
-    waiting := waiting
-    onItsWay := r.codeOnItsWay }
+  if !engineGithubDecides s t then
+    if !(row.commit != "" || row.record != "") then { (default : JoinedReviewer) with waits := true }
+    else { (default : JoinedReviewer) with
+      passed := row.verdict != VerdictFail
+      head := engineReportedReviewHead t row r.told }
+  else
+    let told := r.pull.getD r.told
+    let waiting := r.waitsOnMergeState && !r.invalidated
+    { (default : JoinedReviewer) with
+      passed := r.outcome == .roundApproved || waiting
+      head := if r.outcome == .roundRejected && row.decision.state != DecisionChangesRequested then told
+        else row.decision.head
+      invalidated := r.invalidated
+      waiting := waiting
+      onItsWay := r.codeOnItsWay }
 
 namespace ReviewHandler
 
@@ -1302,6 +1333,28 @@ theorem handler_join_off_main :
 
 /-- info: 'Workflow.ReviewHandler.handler_join_off_main' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms handler_join_off_main
+
+/-- **The join reads a step GitHub does not decide as the core reads a review step's report.** Wherever GitHub does not
+decide the reviewer's step (`engineGithubDecides` false), `settleJoin`'s reading of it holds the join until the
+reviewer's row is completed, and once it is, passes the step where the verdict the core reads there (`verdictOf`) is no
+fail, at the head the core passes a review step at (`passedReviewHead`, an approval counting), where no start head is
+told; it reads none of GitHub's round (no invalidation, merge-state wait or push on its way). -/
+theorem handler_join_core (s : State) (t : Task) (row : Row) (r : JoinReadings)
+    (h : engineGithubDecides s t = false) (ht : r.told = "") :
+    engineJoinedReviewer s t row r =
+      if !(row.commit != "" || row.record != "") then { (default : JoinedReviewer) with waits := true }
+      else { (default : JoinedReviewer) with
+        passed := verdictOf s t (attestedInputs s t t.«at») Reviewer row.verdict != VerdictFail
+        head := passedReviewHead s t row (row.decision.state == DecisionApproved) } := by
+  have hg : githubDecides s t (attestedInputs s t t.«at») = false := h
+  have hv : verdictOf s t (attestedInputs s t t.«at») Reviewer row.verdict = row.verdict := by
+    simp [verdictOf, hg]
+  have hp : passedReviewHead s t row (row.decision.state == DecisionApproved) =
+      engineReportedReviewHead t row "" := by
+    unfold passedReviewHead engineReportedReviewHead
+    rw [hg, if_neg Bool.false_ne_true, orTold_empty, orTold_empty]
+  unfold engineJoinedReviewer
+  rw [h, if_pos (show (!false) = true from rfl), hv, hp, ht]
 
 end ReviewHandler
 
