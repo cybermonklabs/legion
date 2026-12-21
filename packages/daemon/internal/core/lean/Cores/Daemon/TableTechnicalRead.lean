@@ -16,8 +16,7 @@ theorem technical_read_opens (l : Limits) (t : Table) (at_ : Time) (o : Core.Ope
         alerted := false, outage := 0 }
     next.1.entries = t.entries ++ [entry] ∧
       next.1.highest = setHighest o.kind o.subject o.episode t.highest ∧
-      next.2 = [{ id := t.lastEffect + 1, kind := "ask_point", ref := openID o,
-        point := pointWork, at_ := at_ + 1800000 }] := by
+      next.2 = [{ id := t.lastEffect + 1, kind := "ask_point", ref := openID o, point := pointWork, at_ := at_ + 1800000 }] := by
   simp [stepTable, openEvent, stepOpen, fresh, newEntry, emit, Limits.work, kind, bound, noUntil,
     StartBound, DeliverBound, TechnicalReadBound]
 
@@ -88,8 +87,10 @@ theorem technical_read_retry_keeps_normal (t : Table) (at_ : Time) (ref id : ID)
     | none => simp [stepRetryWork, kind, held]
     | some e =>
       by_cases due : e.workDue = true
-      · have key : ({ e with workDue := false, retryPoint := at_ + 60000 } : Entry).id = ref := find_id held
-        simpa [stepRetryWork, kind, held, due, emit] using find_put_other different key t.entries
+      · have key : ({ e with workDue := false, retryPoint := at_ + 60000 } : Entry).id = ref :=
+          find_id (e := e) held
+        simpa [stepRetryWork, kind, held, due, emit] using
+          find_put_other (e := { e with workDue := false, retryPoint := at_ + 60000 }) different key t.entries
       · simp [stepRetryWork, kind, held, due]
   · simp [stepRetryWork, kind]
 
@@ -101,11 +102,11 @@ private theorem mem_put' {id : ID} {e x : Entry} : ∀ {es}, x ∈ put id e es �
   | [], hx => by simp [put] at hx
   | y :: ys, hx => by
     by_cases key : y.id = id
-    · simp only [put, if_pos key, List.mem_cons] at hx
+    · simp only [put, ite_eq_left key, List.mem_cons] at hx
       rcases hx with rfl | hx
       · exact .inl rfl
       · exact .inr (List.mem_cons_of_mem _ hx)
-    · simp only [put, if_neg key, List.mem_cons] at hx
+    · simp only [put, ite_eq_right key, List.mem_cons] at hx
       rcases hx with rfl | hx
       · exact .inr (List.mem_cons_self)
       · rcases mem_put' hx with rfl | hx
@@ -134,7 +135,7 @@ private theorem removeAll_mem' (id : ID) {e : Entry} :
   | x :: xs, hx => by
     by_cases key : x.id = id
     · exact List.mem_cons_of_mem _ (removeAll_mem' id (by simpa [removeAll, key] using hx))
-    · simp only [removeAll, if_neg key, List.mem_cons] at hx
+    · simp only [removeAll, ite_eq_right key, List.mem_cons] at hx
       rcases hx with rfl | hx
       · exact List.mem_cons_self
       · exact List.mem_cons_of_mem _ (removeAll_mem' id hx)
@@ -160,7 +161,6 @@ private theorem normalRetryPoints_open (l : Limits) (t : Table) (at_ : Time) (o 
         · simp only [List.mem_singleton] at hx
           subst x
           rfl
-      dsimp only
       split <;> exact added
   · exact h
 
