@@ -146,11 +146,11 @@ func streamRefused(err error) bool {
 // clock is answered unavailable with no read. Every other request runs its reads, an own-mailbox
 // read or a merged read, all within D (Settings.ReadBound) of the run's start (read), and the
 // answer, its result or the refusal its read met, is published within the minute after they end or
-// given up (publishAnswer). Its reader is deleted within that minute, before the answer, since a
-// delete is no read. The request is acknowledged once its answer is published or given up
-// (bus.Done), and handed back to the durable at once when a stop ends the run before its answer is
-// published (handBack), so another replica runs it. A delivery that holds no queued request is
-// dropped for good (bus.Poison).
+// given up (publishAnswer). Every reader its reads opened, one for each attempt an identity change
+// started again, is deleted once they end, before the answer, since a delete is no read. The request
+// is acknowledged once its answer is published or given up (bus.Done), and handed back to the
+// durable at once when a stop ends the run before its answer is published (handBack), so another
+// replica runs it. A delivery that holds no queued request is dropped for good (bus.Poison).
 func (s *Service) run(ctx context.Context, delivery bus.Delivery) bus.Outcome {
 	// The run ends as Stop begins, as every request's context does, not only at the stop of the
 	// consumption, which Stop makes once its endpoints are stopped.
@@ -186,10 +186,10 @@ func (s *Service) run(ctx context.Context, delivery bus.Delivery) bus.Outcome {
 			inherited = &converted
 		} else {
 			var result listenerwire.CatchupFramesResult
-			var reader *bus.Reader
-			result, reader, err = s.read(readCtx, queued)
+			var opened []*bus.Reader
+			result, err = s.read(readCtx, queued, &opened)
 			readsEnded = time.Now()
-			s.closeReader(ctx, reader)
+			s.closeReaders(ctx, opened)
 			frames = &result
 		}
 		cancel()

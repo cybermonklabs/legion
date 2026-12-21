@@ -604,12 +604,16 @@ func scrape(t *testing.T, service *catchup.Service) served {
 	return out
 }
 
-// owedAge is the oldest-owed age, in seconds, that the service's metrics serve once every handler
-// has ended: a tail check observes the age after its answer, counted among the running handlers.
+// owedAge is the oldest-owed age, in seconds, that the service's metrics serve once every
+// oldest-owed observation its tail checks started has ended (catchup.OwedObservationsRunning): a
+// tail check observes the age after its answer.
 func owedAge(t *testing.T, service *catchup.Service) int64 {
 	t.Helper()
+	if _, counted := catchup.OwedObservationsRunning(service); !counted {
+		t.Fatal("the service counts no oldest-owed observation: its Config took no hooks (catchup.SetHooks)")
+	}
 	testwait.Until(t, "the tail check's oldest-owed observation to end", func() (int64, bool) {
-		n := catchup.HandlersRunning(service)
+		n, _ := catchup.OwedObservationsRunning(service)
 		return n, n == 0
 	})
 	value, ok := scrape(t, service).values[catchup.OldestOwedSeries]

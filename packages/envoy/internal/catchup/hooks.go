@@ -2,6 +2,7 @@ package catchup
 
 import (
 	"context"
+	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -96,6 +97,10 @@ type hooks struct {
 	// writes, which only waiting moves; zero keeps the 60 seconds.
 	visibilityFreshness time.Duration
 	pinnedURLs          []string
+	// owedObserving counts the tail checks' oldest-owed observations that run now, each from
+	// before its check's answer to its end, recorded or not, so a test reads the gauge once each
+	// has ended; nil counts none.
+	owedObserving *atomic.Int64
 }
 
 func (h hooks) runStarted(ctx context.Context, request listenerwire.CatchupQueuedRequest) {
@@ -184,6 +189,16 @@ func (h hooks) landingReads(ctx context.Context, subject string, revision uint64
 	if h.landingReading != nil {
 		h.landingReading(ctx, subject, revision)
 	}
+}
+
+// owedObservation counts one oldest-owed observation as running, where owedObserving is set, and
+// answers the function that counts it ended.
+func (h hooks) owedObservation() (ended func()) {
+	if h.owedObserving == nil {
+		return func() {}
+	}
+	h.owedObserving.Add(1)
+	return func() { h.owedObserving.Add(-1) }
 }
 
 // timer is a timer of d for the collection's run, from passTimer when it is set, and the function

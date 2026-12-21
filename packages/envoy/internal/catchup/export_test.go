@@ -3,6 +3,7 @@ package catchup
 import (
 	"context"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
@@ -70,7 +71,8 @@ type Hooks struct {
 	PinnedURLs          []string
 }
 
-// SetHooks gives cfg the hooks h, which the service New makes of cfg calls.
+// SetHooks gives cfg the hooks h, which the service New makes of cfg calls, and a count of its
+// oldest-owed observations that run (OwedObservationsRunning).
 func SetHooks(cfg *Config, h Hooks) {
 	cfg.hooks = hooks{
 		started:             h.Started,
@@ -93,11 +95,22 @@ func SetHooks(cfg *Config, h Hooks) {
 		retentionTTL:        h.RetentionTTL,
 		visibilityFreshness: h.VisibilityFreshness,
 		pinnedURLs:          slices.Clone(h.PinnedURLs),
+		owedObserving:       new(atomic.Int64),
 	}
 }
 
 // HandlersRunning is how many of s's endpoint handlers run now.
 func HandlersRunning(s *Service) int64 { return s.inFlight.Load() }
+
+// OwedObservationsRunning is how many of s's tail checks' oldest-owed observations run now, each
+// counted from before its check's answer, and false for a service whose Config SetHooks did not
+// give the count.
+func OwedObservationsRunning(s *Service) (int64, bool) {
+	if s.hooks.owedObserving == nil {
+		return 0, false
+	}
+	return s.hooks.owedObserving.Load(), true
+}
 
 // SetResponseThresholdForTest gives s the response threshold R of a test whose cluster export
 // shortens R below what New allows. Call it before Start: nothing reads the settings until then.

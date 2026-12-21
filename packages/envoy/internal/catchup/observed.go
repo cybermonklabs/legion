@@ -78,30 +78,23 @@ func (o *owedAges) oldest(now time.Time) int64 {
 }
 
 // observeOwedAfter records, for the oldest-owed gauge, what the context of c owes at the tail check
-// request requestID made (observeOwed), on a goroutine of its own, so the check's answer, which
-// does not depend on the gauge, does not wait for its reads either. The observation runs under
-// requestWait of its own, ends as Stop begins, and counts among the running handlers, so Stop waits
-// for it. A check answered once Stop has begun observes nothing.
+// request requestID made (observeOwed), on a goroutine of its own (goTracked), so the check's
+// answer, which does not depend on the gauge, does not wait for its reads either. The observation
+// runs under requestWait of its own and ends as Stop begins, and Stop waits for it; it is no
+// request, so the in-flight gauge does not count it. A check answered once Stop has begun observes
+// nothing.
 func (s *Service) observeOwedAfter(conn *bus.Client, requestID string, c classification, taken capture) {
-	s.mu.Lock()
-	stopping := s.stopping
-	if !stopping {
-		s.handlers.Add(1)
-	}
-	s.mu.Unlock()
-	if stopping {
-		return
-	}
-	s.inFlight.Add(1)
-	go func() {
-		defer s.handlers.Done()
-		defer s.inFlight.Add(-1)
+	ended := s.hooks.owedObservation()
+	if !s.goTracked(func() {
+		defer ended()
 		ctx, stop := serviceboot.FromStop(context.Background(), s.stop)
 		defer stop()
 		ctx, cancel := context.WithTimeout(ctx, requestWait)
 		defer cancel()
 		s.observeOwed(ctx, conn, requestID, c, taken)
-	}()
+	}) {
+		ended()
+	}
 }
 
 // observeOwed records, for the oldest-owed gauge, what the context of c, a registered class of its

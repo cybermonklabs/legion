@@ -136,39 +136,39 @@ func (s *Service) retentionDue(at, accountedAt time.Time) bool {
 // first_seq the copy's own sequence; only a read that returns no such copy carries the gap in its
 // answer, with first_seq L + 1. The decision reads nothing a frame left behind, so after a frame
 // lost from a read the library asks again and the next read carries the gap again on its own first
-// such copy. A merged read takes no watermark from a position that names another identity. After
-// its frames, at its tail, at its bound or after a failed read, a read reads ENVOY_MAILBOXES'
-// identity again (identityChanged): one whose identity changed starts again from a new capture,
-// and one whose recapture fails fails. ctx carries the read bound D: a read that reaches it ends,
-// and its result says so, as it does for a merged read whose page ended on its byte budget. It
-// returns the reader of its last attempt, nil for none, which the caller deletes once it has taken
-// the moment the reads ended: a delete is no read.
-func (s *Service) read(ctx context.Context, queued listenerwire.CatchupQueuedRequest) (listenerwire.CatchupFramesResult, *bus.Reader, error) {
+// such copy. A merged read takes no watermark from a position that names another identity. Its
+// frames and the recapture of the identity after them are sendUnderIdentity's: an attempt whose
+// identity changed starts again from a new capture, and one whose recapture fails fails. ctx
+// carries the read bound D: a read that reaches it ends, and its result says so, as it does for a
+// merged read whose page ended on its byte budget. Each attempt's reader goes to opened, for the
+// caller to delete once it has taken the moment the reads ended: a delete is no read, so none
+// waits within D.
+func (s *Service) read(ctx context.Context, queued listenerwire.CatchupQueuedRequest, opened *[]*bus.Reader) (listenerwire.CatchupFramesResult, error) {
 	live, err := native.SessionLiveSubject(queued.SessionID, queued.ContextID)
 	if err != nil {
-		return listenerwire.CatchupFramesResult{}, nil, err
+		return listenerwire.CatchupFramesResult{}, err
 	}
 	merged := queued.Request.MailboxSeq == nil
 	filter := native.SessionMailboxPrefix + queued.SessionID + ".*"
 	if !merged {
 		if filter, err = native.SessionMailboxSubject(queued.SessionID, queued.ContextID); err != nil {
-			return listenerwire.CatchupFramesResult{}, nil, err
+			return listenerwire.CatchupFramesResult{}, err
 		}
 	}
 	for {
 		taken, err := s.captureTail(ctx, s.store)
 		if err != nil {
-			return listenerwire.CatchupFramesResult{}, nil, err
+			return listenerwire.CatchupFramesResult{}, err
 		}
 		position, held, err := s.position(ctx, s.store, queued.SessionID, queued.ContextID)
 		if err != nil {
-			return listenerwire.CatchupFramesResult{}, nil, fmt.Errorf("read the context's position: %w", err)
+			return listenerwire.CatchupFramesResult{}, fmt.Errorf("read the context's position: %w", err)
 		}
 		f := framing{request: queued, filter: filter, live: live, identity: taken.identity, tail: taken.tail}
 		var replaced bool
 		if merged {
 			if f.view, err = s.mergedView(ctx, queued.SessionID, queued.ContextID, taken.identity); err != nil {
-				return listenerwire.CatchupFramesResult{}, nil, err
+				return listenerwire.CatchupFramesResult{}, err
 			}
 			s.mu.Lock()
 			f.pageBytes = s.pageBytes
@@ -189,17 +189,12 @@ func (s *Service) read(ctx context.Context, queued listenerwire.CatchupQueuedReq
 			accounted := position.AccountedSeq
 			f.retentionAbove = &accounted
 		}
-		sent, err := s.sendFrames(ctx, f)
-		changed, recaptured := s.identityChanged(ctx, taken.identity)
-		if changed {
-			s.closeReader(ctx, sent.reader)
+		sent, again, err := s.sendUnderIdentity(ctx, f, opened)
+		if again {
 			continue
 		}
-		if err == nil {
-			err = recaptured
-		}
 		if err != nil {
-			return listenerwire.CatchupFramesResult{}, sent.reader, err
+			return listenerwire.CatchupFramesResult{}, err
 		}
 		result := listenerwire.CatchupFramesResult{
 			MailboxStreamID: taken.identity,
@@ -218,8 +213,28 @@ func (s *Service) read(ctx context.Context, queued listenerwire.CatchupQueuedReq
 			// the gap on its own first copy above accounted_seq, or in its answer.
 			result.Gap = &native.CatchupGap{Kind: native.GapKindRetention, FirstSeq: taken.tail + 1}
 		}
-		return result, sent.reader, nil
+		return result, nil
 	}
+}
+
+// sendUnderIdentity sends f's frames (sendFrames), puts the reader they opened in opened, and then
+// reads ENVOY_MAILBOXES' identity again (identityChanged), after frames that reached the tail, their
+// bound or a failure alike. again reports a changed identity: the frames went out under one the
+// stream no longer names, so the read starts again from a new capture, whatever its frames met.
+// Otherwise err is the frames' error, else the recapture's.
+func (s *Service) sendUnderIdentity(ctx context.Context, f framing, opened *[]*bus.Reader) (sent framed, again bool, err error) {
+	sent, err = s.sendFrames(ctx, f)
+	if sent.reader != nil {
+		*opened = append(*opened, sent.reader)
+	}
+	changed, recaptured := s.identityChanged(ctx, f.identity)
+	if changed {
+		return sent, true, nil
+	}
+	if err == nil {
+		err = recaptured
+	}
+	return sent, false, err
 }
 
 // identityChanged reports whether ENVOY_MAILBOXES names another identity now than identity, the
@@ -282,7 +297,8 @@ type framed struct {
 	// read ended before its tail at an item in its view whose frame would carry its page past the
 	// byte budget, which it did not send.
 	boundEnded, pageEnded bool
-	// reader is the reader the read opened, nil for none, which the read's caller deletes.
+	// reader is the reader the read opened, nil for none, which sendUnderIdentity hands its
+	// caller to delete.
 	reader *bus.Reader
 }
 
@@ -373,18 +389,18 @@ func (s *Service) endedOr(ctx context.Context, out framed, err error) (framed, e
 	return out, err
 }
 
-// closeReader closes reader, which deletes its consumer, under a bound of its own, so a read that
-// ended at its bound still deletes it; a nil reader is none. A delete that fails is logged; the
-// server removes the reader once no pull has reached it for the read bound D and readerIdleMargin
-// (bus.WithReaderIdle).
-func (s *Service) closeReader(ctx context.Context, reader *bus.Reader) {
-	if reader == nil {
-		return
-	}
-	deleteCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), requestWait)
-	defer cancel()
-	if err := reader.Close(deleteCtx); err != nil {
-		s.logger.Warn("catch-up could not delete a reader", "stream", native.MailboxStream, "error", err)
+// closeReaders closes each of readers, which deletes its consumer, each under a bound of its own,
+// so a read that ended at its bound still deletes them, and one delete that the server does not
+// answer leaves the others theirs. A delete that fails is logged; the server removes the reader once
+// no pull has reached it for the read bound D and readerIdleMargin (bus.WithReaderIdle).
+func (s *Service) closeReaders(ctx context.Context, readers []*bus.Reader) {
+	for _, reader := range readers {
+		deleteCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), requestWait)
+		err := reader.Close(deleteCtx)
+		cancel()
+		if err != nil {
+			s.logger.Warn("catch-up could not delete a reader", "stream", native.MailboxStream, "error", err)
+		}
 	}
 }
 
