@@ -48,5 +48,6 @@ go_test(
         "//tools/models/internal/manifest",
         "//tools/models/internal/runner",
         "//tools/models/internal/selection",
+        "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )

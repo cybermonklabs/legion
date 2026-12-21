@@ -430,8 +430,8 @@ func TestPackageListingKeepsTestEmbedsAndTags(t *testing.T) {
 	}
 }
 
-// fitDeepEntry is A13.5's agentsession entry, which manifest's testdata keeps until the manifest
-// holds it.
+// fitDeepEntry is the agentsession entry with its inductive stage, from the manifest package's
+// testdata, whose deep leg the fit rule fits at --jobs 4 on HostedRunner.
 func fitDeepEntry(t *testing.T) manifest.Model {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("..", "manifest", "testdata", "fit-agentsession-deep.json"))
