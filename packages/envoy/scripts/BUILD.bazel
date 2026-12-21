@@ -138,8 +138,8 @@ harness_test(
     tags = ["x86_64"],
 )
 
-# Job test-x86_64: the corpus copy's launch and stopped-container refusal, with stand-in storage and
-# Docker commands.
+# Job test-x86_64: the restore source and migration tests for corpus-copy.sh, the copy run's restore
+# of the evaluation export (fakes curl, gunzip and psql; no network or Postgres).
 harness_test(
     name = "corpus_copy_test",
     src = "corpus-copy.test.sh",
@@ -288,11 +288,14 @@ harness_test(
 )
 
 # Job test-x86_64: the isolation test for project-secrets-check.sh (fakes the stack, curl,
-# agent-secrets, bun and psql).
+# agent-secrets, bun and psql), with the host-tools.sh the script sources.
 harness_test(
     name = "project_secrets_check_test",
     src = "project-secrets-check.test.sh",
-    data = [":files"],
+    data = [
+        ":files",
+        "//scripts/e2e/lib:reads_envoy_scripts",
+    ],
     deadline = 900,
     tags = ["x86_64"],
 )
@@ -302,16 +305,6 @@ harness_test(
 harness_test(
     name = "proxy_chain_check_test",
     src = "proxy-chain-check.test.sh",
-    data = [":files"],
-    deadline = 900,
-    tags = ["x86_64"],
-)
-
-# Job test-x86_64: the password test for restore-dispatch-dump.sh (fakes psql and pg_restore; no
-# real Postgres).
-harness_test(
-    name = "restore_dispatch_dump_test",
-    src = "restore-dispatch-dump.test.sh",
     data = [":files"],
     deadline = 900,
     tags = ["x86_64"],
@@ -624,6 +617,7 @@ exports_files(
         "//packages/envoy/internal/cipher/proxyrules:__pkg__",
         "//tests/models:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
+        "//tools/models/internal/runner:__pkg__",
     ],
 )
 
@@ -705,11 +699,10 @@ harness_test(
 # durable_names_reader_close_test.go), in a run of their own, so internal/testnats keeps the daemon
 # run's 10-minute package deadline to itself. Each row opens a database cloned from the package's
 # migrated template (testpg.ClonePool), which skips where LEGION_TEST_PG_DSN is unset, and
-# forced-order.sh fails a package whose forced-order tests all skipped. Like every no-sandbox
-# target this one is external, so harness_test adds the job's service URLs to its env_inherit
-# (bazel/go/services.bzl#JOB_URLS): it reads the Postgres service of its test-x86_64 leg through
-# LEGION_TEST_PG_DSN, as intake_test does (job_services) and forced_order_linked_test's Legion rows
-# read theirs through DISPATCH_TEST_DATABASE_URL.
+# forced-order.sh fails a package whose forced-order tests all skipped. The target's postgres
+# service, a server of its own (bazel/postgres/pg_server.sh), gives it LEGION_TEST_PG_DSN, as it
+# gives forced_order_linked_test's Legion rows DISPATCH_TEST_DATABASE_URL: neither reads a server
+# the job runs. Each stays external for its no-sandbox run in the checkout.
 # keep
 harness_test(
     name = "forced_order_intake_test",
@@ -731,6 +724,7 @@ harness_test(
         "//packages/envoy/testnatsinprocess:all_files",
     ],
     deadline = 900,
+    services = ["postgres"],
     tags = [
         "no-sandbox",
         "requires-network",
@@ -773,6 +767,7 @@ harness_test(
     ],
     deadline = 900,
     env = {"GO_TEST_TIMEOUT": "10m"},
+    services = ["postgres"],
     tags = [
         "no-sandbox",
         "requires-network",
