@@ -1,0 +1,9 @@
+{
+  "id": "plan-align",
+  "lean": {
+    "modules": [
+      "Cores.PlanAlign.Axioms",
+      "Cores.PlanAlign.Link"
+    ]
+  }
+}

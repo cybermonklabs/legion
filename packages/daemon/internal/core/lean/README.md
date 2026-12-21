@@ -54,6 +54,13 @@ Every fuzz run runs `<id>_fuzz_binary`: the fuzz package's test built with `-d=l
 Each fuzz run names its workers: two beside the entry's tests, and four for `<id>_fuzz_test` on any machine, the CPUs of the hosted runner the scheduled run takes. Left to itself, the engine starts a worker for every CPU Go counts, each a process with the Lean runtime, which on a large machine is far too many: 288 workers filled 24 GiB and stalled a 30-minute run. `nproc` is no bound either: it reads 288 on a dev box with no CPU limit.
 The deep runs, `<id>_seeded_test` (the comparison over seeds of its own for 20 minutes) and `<id>_fuzz_test` (30 minutes of the fuzz target), run on CI's scheduled run alone; by hand, `bazel test` them by name.
 
+Plan revision is a stateless comparison, not an event step. `models_test` checks the proofs of
+`Cores.PlanAlign`, including the fault that splits a running step's role change into a removal and
+an addition. `bazel test //packages/daemon/internal/plan:plan_align_test` links `Cores.PlanAlign.Link`
+and compares the full alignment with Go's `AlignPlanSteps` on deterministic random plans and
+the role-change and gap witnesses. Use `bazel run //packages/daemon/internal/plan:plan_align_compare`
+for its machine-readable result; set `LEANCOMPARE_PLANT=1` to check that the role-change fault fails.
+
 By hand, from the repository root, with the toolchain `lean-toolchain` names on PATH:
 
 ```sh
