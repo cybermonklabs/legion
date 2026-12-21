@@ -454,7 +454,3 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 ## [lib/dispatch-keyed-comment.ts](docs/lib/dispatch-keyed-comment.md)
 
 ## [lib/dispatch-thread-pages.ts](docs/lib/dispatch-thread-pages.md)
-
-## [lib/dispatch-log-line.ts](docs/lib/dispatch-log-line.md)
-
-## [lib/dispatch_log_line.py](docs/lib/dispatch_log_line.md)
