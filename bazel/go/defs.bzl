@@ -677,6 +677,19 @@ def go_test_part(name, of, args, data = None, deadline = None, check = None, too
 # The attributes a shared part may give: those of its run. Its binary is of's inner as built.
 _SHARED_PART_ATTRS = ["env", "env_inherit", "size", "timeout", "tags", "flaky", "visibility"]
 
+def shared_deadline_refusal(of, public, deadline):
+    """Why a shared part of the go_test of, whose public test is public (its native.existing_rule),
+    may not run with deadline, the part's own (None where it names none), or "" where it may.
+
+    A shared part is a test run of its own, bounded by a deadline: its own, else of's (deadline_of).
+    So a deadline of 0 is refused, and so is none where of's public test carries none, as a base
+    whose wrapper runs only tools or a check does."""
+    if deadline == 0:
+        return "shared is a test run of its own, which takes a deadline"
+    if deadline == None and deadline_of(public) == None:
+        return "shared runs under %s's deadline where it names none, and %s has none: give it a deadline" % (of, of)
+    return ""
+
 def _shared_part(name, of, public, build, args, data, deadline, check, tools, cacheable, services, attrs):
     """go_test_part's shared: a public test, as _go_test_or_wrapper writes of's (_public_tests),
     that runs of's inner Go test with this part's args, check and tools, so of and its shared parts
@@ -696,8 +709,9 @@ def _shared_part(name, of, public, build, args, data, deadline, check, tools, ca
     given = sorted([attr for attr in attrs if attr not in _SHARED_PART_ATTRS])
     if given:
         fail("%s: shared runs %s's binary as built, so it takes no %s: give it a part of its own" % (name, of, ", ".join(given)))
-    if deadline == 0:
-        fail("%s: shared is a test run of its own, which takes a deadline" % name)
+    refusal = shared_deadline_refusal(of, public, deadline)
+    if refusal:
+        fail("%s: %s" % (name, refusal))
     inherited = [attr for attr in ["env", "env_inherit"] if attr not in attrs]
     _inherit(attrs, public, build, cacheable)
     for attr in _BUILD_INHERITS:
