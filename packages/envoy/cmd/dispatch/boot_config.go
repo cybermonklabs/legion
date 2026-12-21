@@ -132,6 +132,11 @@ type bootConfig struct {
 	// expires it, zero for the document service's own minute; only
 	// DISPATCH_TEST_UNRECORDED_MARK_TTL, under the test hooks, sets it.
 	UnrecordedMarkTTL time.Duration
+	// RoomQueryDeadline replaces the room queries' latency budget, on the queries this process asks
+	// and on the flushes it answers, with a test's give-up moment (docs.Deps.RoomQueryDeadline). Its
+	// zero value keeps the budget. Only DISPATCH_TEST_ROOM_QUERY_DEADLINE, under the test hooks,
+	// sets it.
+	RoomQueryDeadline clock.Deadline
 	// RouteRosterTTL is how long a stored listener answer serves issue reads' route_status, zero
 	// for the server's own five seconds; only DISPATCH_TEST_ROUTE_ROSTER_TTL, under the test hooks,
 	// sets it.
