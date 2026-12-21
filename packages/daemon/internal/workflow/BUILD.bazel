@@ -296,6 +296,7 @@ go_test(
         "issue_phase_test.go",
         "issue_phase_writes_test.go",
         "join_backward_test.go",
+        "join_core_restart_test.go",
         "join_head_test.go",
         "join_late_review_rejoin_test.go",
         "join_promotion_test.go",
