@@ -340,25 +340,34 @@ func TestCloseNoticesNameTheClosedPullRequestsTaskPhase(t *testing.T) {
 func TestABranchReadSettlesItsCompleteObservation(t *testing.T) {
 	t.Parallel()
 	const sharedHead = "4344434443444344434443444344434443444344"
+	const other = "LEGION-300"
 	for _, row := range []struct {
 		name                    string
 		lowerDraft, higherDraft bool
-		wantPhase               phase.Phase
+		// intoOther merges P into another issue's branch (other's), not main
+		// (record.PullRequest.MergedIntoIssueBase): P's work is not on main, so GitHub still decides
+		// the round, which the ready unapproved links hold. Without it P merges to main.
+		intoOther bool
+		wantPhase phase.Phase
 		// wantStuck is the review-stuck notices the branch read sends. The baseline of the held
 		// round is the round as the read found it, whichever link's row the read writes first, so
 		// the two orders of one reopened draft and one reopened ready link send the same notices.
 		// None is sent because that baseline puts back the closed rows of A and B the reopen held
 		// (holdPrior), reviewRound counts the closed unapproved A as a stuck member, and the round
 		// after the read is stuck on the same head (round.stuckAs). This changes only which notice
-		// is deduped: the round waits on the reopened ready link either way. Since P merged, the
-		// round decides nothing: P's work is on main, and the reviewer's completed report alone
-		// decides the step (githubDecides; LEGION's rulings of 2026-12-20), so every row ends in
-		// accepting, which the merge put it in, whatever the reopened links' drafts.
+		// is deduped: the round waits on the reopened ready link either way. Where P merged to
+		// main, the round decides nothing: P's work is on main, and the reviewer's completed report
+		// alone decides the step (githubDecides; LEGION's rulings of 2026-12-20), so every such row
+		// ends in accepting, which the merge put it in, whatever the reopened links' drafts.
 		wantStuck int
 	}{
 		{name: "lower_numbered_draft_first", lowerDraft: true, wantPhase: phase.Accepting},
 		{name: "lower_numbered_ready_first", higherDraft: true, wantPhase: phase.Accepting},
 		{name: "both reopened links are drafts so the held round reaches accepting", lowerDraft: true, higherDraft: true, wantPhase: phase.Accepting},
+		{name: "off main: lower_numbered_draft_first", lowerDraft: true, intoOther: true, wantPhase: phase.Reviewing},
+		{name: "off main: lower_numbered_ready_first", higherDraft: true, intoOther: true, wantPhase: phase.Reviewing},
+		{name: "off main: both reopened links are drafts so the held round reaches accepting", lowerDraft: true, higherDraft: true, intoOther: true,
+			wantPhase: phase.Accepting},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			pool, engine, apply, root := reviewingWithLink(t)
@@ -378,9 +387,21 @@ func TestABranchReadSettlesItsCompleteObservation(t *testing.T) {
 			}
 			decisionOf(t, pool, deployLink.Repo, deployLink.Number, "", "", "the reviewer's completion")
 			stillOpen(t, pool, root.Key, phase.Reviewing, "the ready unapproved external link holds the completed round")
-			mustSpend(t, "P merges outside merging", apply("merged-own", intake.PullRequestMerged{
-				Repo: root.Repo, Number: 42, HeadSHA: headOne, MergeSHA: "merge-42"}))
-			stillOpen(t, pool, root.Key, phase.Accepting, "P merged: its work is on main, so the reviewer's completed report decides the step, not the ready unapproved external link")
+			merge := intake.PullRequestMerged{Repo: root.Repo, Number: 42, HeadSHA: headOne, MergeSHA: "merge-42"}
+			during, why := phase.Accepting, "P merged: its work is on main, so the reviewer's completed report decides the step, not the ready unapproved external link"
+			if row.intoOther {
+				seedAt(t, pool, record.Issue{Key: other, Repo: root.Repo, DefaultBranch: "main", GitHubRepo: root.Repo, Tree: other, Project: "LEGION",
+					Title: other, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "W", LastDispatchSeq: 1}, phase.Implementing)
+				seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: other, Repo: root.Repo, Number: 50,
+					Branch: claim.IssueBranch(other), HeadSHA: "head-50", Failing: []string{}})
+				merge.Base = claim.IssueBranch(other)
+				during, why = phase.Reviewing, "P merged into another issue's branch: its work is not on main, so GitHub decides and the ready unapproved external link holds the round"
+			}
+			mustSpend(t, "P merges outside merging", apply("merged-own", merge))
+			if pr := storedPullRequest(t, pool, root.Repo, 42); pr == nil || pr.State != record.PullRequestMerged || pr.MergedIntoIssueBase != row.intoOther {
+				t.Fatalf("P after its merge = %+v, want it merged, into another issue's branch %t", pr, row.intoOther)
+			}
+			stillOpen(t, pool, root.Key, during, why)
 
 			mustSpend(t, "link A and B on the task branch", apply("links-a-b", linkEvent(t, pool, root.Key, "", 3, deployLink, a, b)))
 			for _, pair := range []struct {
@@ -398,7 +419,7 @@ func TestABranchReadSettlesItsCompleteObservation(t *testing.T) {
 			}
 			mustSpend(t, "the external link closes", apply("close-external", intake.PullRequestClosed{
 				Repo: deployLink.Repo, Number: deployLink.Number, HeadSHA: reviewLinkedHead, UpdatedAt: linkedAt.Add(2 * time.Minute)}))
-			stillOpen(t, pool, root.Key, phase.Accepting, "A and B remain ready and unapproved, and decide nothing")
+			stillOpen(t, pool, root.Key, during, "A and B remain ready and unapproved")
 			mustSpend(t, "A closes unmerged", apply("close-a", intake.PullRequestClosed{
 				Repo: a.Repo, Number: a.Number, HeadSHA: sharedHead, UpdatedAt: linkedAt.Add(3 * time.Minute)}))
 			if reads := branchReadsOf(t, pool, root.Key); len(reads) != 0 {
@@ -406,7 +427,7 @@ func TestABranchReadSettlesItsCompleteObservation(t *testing.T) {
 			}
 			mustSpend(t, "B closes unmerged", apply("close-b", intake.PullRequestClosed{
 				Repo: b.Repo, Number: b.Number, HeadSHA: sharedHead, UpdatedAt: linkedAt.Add(4 * time.Minute)}))
-			stillOpen(t, pool, root.Key, phase.Accepting, "the last close queued the branch read")
+			stillOpen(t, pool, root.Key, during, "the last close queued the branch read")
 			wantRead := record.PullRequestBranchRead{Generation: root.Generation, Repo: root.Repo, Number: b.Number, Branches: []string{branch}}
 			if reads := branchReadsOf(t, pool, root.Key); len(reads) != 1 || !reflect.DeepEqual(reads[0], wantRead) {
 				t.Fatalf("the last close queued branch reads = %+v, want exactly %+v", reads, wantRead)
