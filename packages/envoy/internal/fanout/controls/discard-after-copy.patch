@@ -1,0 +1,20 @@
+Control discard-after-copy of fanout-v-engine: a definite refusal of the pass after its copy is stored
+discards the pass, leaving the copy behind, and the owner goes on, so its next copy would make a false lead
+of two.
+It must fail the refusal row's refusal schedule, TestALeadAfterARefusalOrAnEmptyControlStoreIsRepaired,
+whose owner must stop:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestALeadAfterARefusalOrAnEmptyControlStoreIsRepaired$/^refusal$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/lead.go
++++ b/packages/envoy/internal/fanout/store/lead.go
+@@ -190,7 +190,9 @@
+ 				return 0, err
+ 			}
+ 		default:
+-			return 0, a.owner.stop(ErrPassRefused, err)
++			// Control discard-after-copy: a definite refusal of the pass after its copy is stored
++			// discards the pass, and the owner goes on.
++			return 0, err
+ 		}
+ 	}
+ }

@@ -1,0 +1,18 @@
+Control stop-on-definite-refusal-before-copy of fanout-v-engine: a definite refusal of the copy, before
+anything of the pass is stored, stops the owner.
+It must fail the failure row's definite-refusal schedule, TestAFailedControlStoreWriteStopsTheOwner:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestAFailedControlStoreWriteStopsTheOwner$/^definite_refusal$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/lead.go
++++ b/packages/envoy/internal/fanout/store/lead.go
+@@ -153,7 +153,9 @@
+ 				return err
+ 			}
+ 		case errors.As(err, &refusal):
+-			return fmt.Errorf("the copy under the control fence at %d was refused: %w", fence.Seq, err)
++			// Control stop-on-definite-refusal-before-copy: a definite refusal of the copy stops the
++			// owner.
++			return a.owner.stop(ErrPassRefused, fmt.Errorf("the copy under the control fence at %d was refused: %w", fence.Seq, err))
+ 		default:
+ 			return a.owner.stop(ErrUnanswered, fmt.Errorf("the copy under the control fence at %d: %w", fence.Seq, err))
+ 		}

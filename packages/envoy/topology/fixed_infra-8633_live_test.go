@@ -71,6 +71,8 @@ func TestEveryPersistedFanoutKindHasACapacityTerm(t *testing.T) {
 		{bus.Stream, native.AuthorityIndexSubject},
 		// No shared builder names a retirement request's subject.
 		{bus.Stream, "notifications.envoy.retire." + strconv.Itoa(partition)},
+		{topology.ControlStream, fanoutstore.ControlFenceSubject},
+		{topology.ControlStream, fanoutstore.ControlPassSubject},
 	}
 
 	kinds := topology.FanoutPersistedKinds()
@@ -97,6 +99,7 @@ func TestEveryPersistedFanoutKindHasACapacityTerm(t *testing.T) {
 		topology.FanoutLivenessBucket: int(topology.FanoutLivenessFixedSettings().Bucket.MaxValueSize),
 		bus.Stream:                    natsserver.MAX_PAYLOAD_SIZE,
 		native.MailboxStream:          natsserver.MAX_PAYLOAD_SIZE,
+		topology.ControlStream:        natsserver.MAX_PAYLOAD_SIZE,
 	}
 	for i, kind := range kinds {
 		bound, known := bounds[kind.Store]

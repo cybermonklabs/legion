@@ -57,6 +57,31 @@ type Lead struct {
 	Ahead                  int
 }
 
+// NamedPass is rec with the names a pass computed now carries, as partition 0's authority writer
+// reads them before its reads of Cipher: ENVOY_CONTROL's and ENVOY_NOTIFICATIONS' identities and
+// the sequence and stored time of ENVOY_NOTIFICATIONS' newest message, each read at its stream's
+// leader as the operators ops. A test that writes a pass record itself builds it so, and its pass
+// then decides as the writer's would.
+func NamedPass(t testing.TB, ops Operators, rec listenerwire.CatchupPassRecord) listenerwire.CatchupPassRecord {
+	t.Helper()
+	ctx := testnats.Context(t)
+	control, err := ops.Leader(topology.ControlStream).StreamStatus(ctx, topology.ControlStream, "")
+	if err != nil {
+		t.Fatalf("read %s's identity at its leader: %v", topology.ControlStream, err)
+	}
+	notifications, err := ops.Leader(bus.Stream).StreamStatus(ctx, bus.Stream, "")
+	if err != nil {
+		t.Fatalf("read %s at its leader: %v", bus.Stream, err)
+	}
+	newest, err := ops.Leader(bus.Stream).MessageAt(ctx, bus.Stream, notifications.LastSequence)
+	if err != nil {
+		t.Fatalf("read %s's newest message at %d: %v", bus.Stream, notifications.LastSequence, err)
+	}
+	rec.ControlStreamID, rec.NotificationsStreamID = control.ID, notifications.ID
+	rec.CoveredSeq, rec.CoveredAt = newest.Sequence, newest.Time
+	return rec
+}
+
 // LeadOptions are what a row of CheckLead's caller excuses: AheadAllowed where the row plants a
 // lead of more than one pass, and Restored where ENVOY_NOTIFICATIONS was restored and its owner has
 // stored no pass since.
@@ -81,7 +106,7 @@ func CheckLead(t testing.TB, ops Operators, options LeadOptions) Lead {
 	lead.Notifications = readPassChain(t, ops, bus.Stream, native.AuthorityPassSubject)
 	lead.Control = readPassChain(t, ops, topology.ControlStream, ControlPassSubject)
 	copies, passes := lead.Control.Passes(), lead.Notifications.Passes()
-	lead.Ahead = ahead(copies, passes, lead.Control.First)
+	lead.Ahead = ahead(copies, passes, lead.Control.First, lead.Control.Identity)
 	if lead.Ahead > 1 && !options.AheadAllowed && !options.Restored {
 		t.Errorf("ENVOY_CONTROL's newest copy leads ENVOY_NOTIFICATIONS by %d passes, want at most one: copies %+v, passes %+v", lead.Ahead, copies, passes)
 	}
@@ -107,11 +132,12 @@ func CheckLead(t testing.TB, ops Operators, options LeadOptions) Lead {
 	return lead
 }
 
-// ahead is how many passes copies, ENVOY_CONTROL's, lead passes, ENVOY_NOTIFICATIONS', by: 0 where
-// the newest copy is the newest pass or there is no copy; 1 where the copy before it is the newest
-// pass, or it is the first copy the stream holds, its walk back ending below first, and
+// ahead is how many passes copies, ENVOY_CONTROL's, lead passes, ENVOY_NOTIFICATIONS', by, as a
+// takeover reads it: 0 where the newest copy is the newest pass or there is no copy; 1 where the
+// copy before it is the newest pass, or names an earlier identity of ENVOY_CONTROL than identity,
+// the stream's now, or it is the first copy the stream holds, its walk back ending below first, and
 // ENVOY_NOTIFICATIONS lacks it; and otherwise the copies after the newest pass's.
-func ahead(copies, passes []PassLink, first uint64) int {
+func ahead(copies, passes []PassLink, first uint64, identity string) int {
 	if len(copies) == 0 {
 		return 0
 	}
@@ -123,7 +149,7 @@ func ahead(copies, passes []PassLink, first uint64) int {
 	if n != nil && SameDecided(newest.Record, n.Record) {
 		return 0
 	}
-	if len(copies) == 1 {
+	if len(copies) == 1 || copies[len(copies)-2].Record.ControlStreamID != identity {
 		return 1
 	}
 	if n != nil {

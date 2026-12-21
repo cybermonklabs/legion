@@ -369,7 +369,7 @@ export const FANOUT_SHAPES = {
         go: "LastPassAt",
         type: { of: "time" },
         optional: true,
-        doc: "That pass record's stored time.",
+        doc: "That pass record's covered time (covered_at), which the authority rule's freshness reads.",
       },
       {
         name: "lowest_held_stream_id",
@@ -577,7 +577,7 @@ export const FANOUT_SHAPES = {
         go: "PassAt",
         type: { of: "time" },
         optional: true,
-        doc: "That pass record's stored time, which the authority rule's freshness reads.",
+        doc: "That pass record's covered time (covered_at), which the authority rule's freshness reads.",
       },
     ],
   },

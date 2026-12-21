@@ -1,0 +1,17 @@
+Control validation-record-as-newest-pass of fanout-v-engine: the takeover takes R, ENVOY_NOTIFICATIONS'
+pass subject's last message, as N, its newest pass, a validation record among them.
+It must fail the cut row's second schedule, TestATakeoverBetweenTheControlWriteAndTheStreamWriteRepairsTheLeadFirst:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^(TestATakeoverBetweenTheControlWriteAndTheStreamWriteRepairsTheLeadFirst)$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/lead.go
++++ b/packages/envoy/internal/fanout/store/lead.go
+@@ -467,7 +467,8 @@
+ 		if err != nil {
+ 			return nil, fmt.Errorf("the pass subject's message at %d: %w", src.Seq, err)
+ 		}
+-		if !link.Validation {
++		// Control validation-record-as-newest-pass: R is taken as N, a validation record among them.
++		if true {
+ 			return &passLinkAt{seq: src.Seq, rec: link.Record}, nil
+ 		}
+ 		named, err := c.past(ctx, src, true, link.Names)

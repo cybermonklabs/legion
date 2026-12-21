@@ -280,14 +280,15 @@ func underCopyFence(t *testing.T, owner *store.Owner, js jetstream.JetStream, su
 // record names the pass before it and the index of each key's newest record with a set, which is
 // stored right before it.
 type authorityLog struct {
+	ops     fanouttest.Operators
 	owner   *store.Owner
 	js      jetstream.JetStream
 	tips    map[string]uint64
 	entries map[string]uint64
 }
 
-func newAuthorityLog(owner *store.Owner, js jetstream.JetStream) *authorityLog {
-	return &authorityLog{owner: owner, js: js, tips: map[string]uint64{}, entries: map[string]uint64{}}
+func newAuthorityLog(ops fanouttest.Operators, owner *store.Owner, js jetstream.JetStream) *authorityLog {
+	return &authorityLog{ops: ops, owner: owner, js: js, tips: map[string]uint64{}, entries: map[string]uint64{}}
 }
 
 // widgetSet stores the record of acme/widget's key, whose set is projects, and returns its
@@ -330,10 +331,10 @@ func (l *authorityLog) passWith(t *testing.T, between func()) uint64 {
 	}
 	indexed := underCopyFence(t, l.owner, l.js, native.AuthorityIndexSubject, data)
 	between()
-	data, err = listenerwire.EncodeCatchup(listenerwire.CatchupPassRecord{
+	data, err = listenerwire.EncodeCatchup(fanouttest.NamedPass(t, l.ops, listenerwire.CatchupPassRecord{
 		PredecessorSeq: l.tips[native.AuthorityPassSubject], AuthorityIndexSeq: indexed,
 		Projects: []listenerwire.CatchupPassProject{{Project: project, Outcome: listenerwire.CatchupPassSucceeded}},
-	})
+	}))
 	if err != nil {
 		t.Fatalf("encode a pass record: %v", err)
 	}
@@ -381,7 +382,7 @@ func TestNoMessageForTheFirstMessageIsTheBackfillsErrorAndItsStepIsTakenAgain(t 
 	owner, js, proxy := w.acquire(t, 0, config(0, holderA))
 	cw := writerOf(t, owner, 0)
 	notifications := w.streamID(t, bus.Stream)
-	log := newAuthorityLog(owner, js)
+	log := newAuthorityLog(w.ops, owner, js)
 	log.widgetSet(t, project)
 	first := log.passWith(t, func() { fanouttest.AwaitAgeGap(t, w.ops) })
 	start := w.publish(t, backfillTopic, bus.Stream)
@@ -424,7 +425,7 @@ func TestABackfillHoldsWhileARecordItsChainNamesIsUnansweredAndNotAgedOut(t *tes
 	owner, js, proxy := w.acquire(t, 0, config(0, holderA))
 	cw := writerOf(t, owner, 0)
 	notifications := w.streamID(t, bus.Stream)
-	log := newAuthorityLog(owner, js)
+	log := newAuthorityLog(w.ops, owner, js)
 	log.widgetSet(t, "OTHER")
 	log.pass(t)
 	named := log.widgetSet(t, project)
@@ -465,7 +466,7 @@ func TestABackfillBelowARaceWrittenValidationRecordReadsTheRealChain(t *testing.
 	owner, js, _ := w.acquire(t, 0, config(0, holderA))
 	cw := writerOf(t, owner, 0)
 	notifications := w.streamID(t, bus.Stream)
-	log := newAuthorityLog(owner, js)
+	log := newAuthorityLog(w.ops, owner, js)
 	log.widgetSet(t, "OTHER")
 	log.pass(t)
 	log.widgetSet(t, project)
@@ -510,7 +511,7 @@ func TestABackfillsNamedRecordIsAgedOutOnlyPastTheAgeAndTheSkewBound(t *testing.
 	owner, js, proxy := w.acquire(t, 0, cfg)
 	cw := writerOf(t, owner, 0)
 	notifications := w.streamID(t, bus.Stream)
-	log := newAuthorityLog(owner, js)
+	log := newAuthorityLog(w.ops, owner, js)
 	named := log.widgetSet(t, project)
 	log.pass(t)
 	start := w.publish(t, backfillTopic, bus.Stream)

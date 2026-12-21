@@ -1,0 +1,27 @@
+Control validation-before-repair of fanout-v-engine: the takeover stores the new term's validation
+record on ENVOY_NOTIFICATIONS' pass subject before the repair, which then expects it, so the record before
+the repair is no pass.
+It must fail the chain row, TestTheChainDecodesAfterATakeoverRepairsALead, and the cut row,
+TestATakeoverBetweenTheControlWriteAndTheStreamWriteRepairsTheLeadFirst:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^(TestTheChainDecodesAfterATakeoverRepairsALead|TestATakeoverBetweenTheControlWriteAndTheStreamWriteRepairsTheLeadFirst)$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/lead.go
++++ b/packages/envoy/internal/fanout/store/lead.go
+@@ -346,7 +346,17 @@
+ 		case leadBroken:
+ 			return a.damagedLead(s)
+ 		case leadOne:
++			// Control validation-before-repair: the term's validation record is stored before the
++			// repair, which then expects it.
++			if _, err := a.validateFrom(ctx, native.AuthorityPassSubject, tip); err != nil {
++				return err
++			}
++			s.r = &bus.SubjectMessage{Subject: native.AuthorityPassSubject, Sequence: a.tips[native.AuthorityPassSubject]}
+ 			repaired, err := a.repair(ctx, s)
++			if err == nil && repaired {
++				a.led = true
++				return nil
++			}
+ 			switch {
+ 			case err != nil:
+ 				return err

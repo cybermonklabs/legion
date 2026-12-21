@@ -6,11 +6,13 @@ go_library(
     name = "fanouttest",
     srcs = [
         "cluster.go",
+        "control.go",
         "deposed.go",
         "fanouttest.go",
         "fill.go",
         "github.go",
         "heads.go",
+        "lead.go",
         "loss.go",
         "mailbox.go",
         "move.go",

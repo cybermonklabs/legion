@@ -440,17 +440,15 @@ func (c *Contender) InstallMailboxFence(ctx context.Context) error {
 	return nil
 }
 
-// InstallControlFence is the third part of step 2, partition 0's alone: it installs this term's
-// control fence, ControlFenceSubject in ENVOY_CONTROL, which guards the owner's pass copies
-// (install), as the copy fence is installed: its first version through the expect-empty guard,
-// each later one by compare-and-set on the subject's last sequence, with no Nats-Msg-Id and no
-// TTL, and no older version deleted, since each leaves ENVOY_CONTROL at the stream's age. So the
-// fence stands before the owner processes anything, and nothing of the term is written to
-// ENVOY_CONTROL before it. A fence that holds a higher term's version refuses it.
+// InstallControlFence is the third part of step 2: for partition 0 it installs this term's control
+// fence, ControlFenceSubject in ENVOY_CONTROL, which guards the owner's pass copies (install), as
+// the copy fence is installed: its first version through the expect-empty guard, each later one by
+// compare-and-set on the subject's last sequence, with no Nats-Msg-Id and no TTL, and no older
+// version deleted, since each leaves ENVOY_CONTROL at the stream's age. So the fence stands before
+// the owner processes anything, and nothing of the term is written to ENVOY_CONTROL before it. A
+// fence that holds a higher term's version refuses it. Every other partition and the router slot
+// hold no control fence, and install nothing.
 func (c *Contender) InstallControlFence(ctx context.Context) error {
-	if c.cfg.Partition != 0 {
-		return fmt.Errorf("store: %s holds no control fence: partition 0's owner does", slotName(c.cfg.Partition))
-	}
 	seq, _, err := c.install(ctx, controlFenceOf(c.cfg.Partition))
 	if err != nil {
 		return err

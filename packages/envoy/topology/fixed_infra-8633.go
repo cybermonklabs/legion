@@ -186,7 +186,24 @@ const (
 	// version for each daily refresh in 72 hours, three, and one for each owner term the slot began
 	// in 72 hours, T, each kept until ENVOY_NOTIFICATIONS' age, since no write deletes one.
 	FanoutPerCopyFenceWrite FanoutCount = "3 + T: copy-fence versions per partition and for the router slot over 72 hours"
+	// FanoutPerControlFenceWrite is partition 0's control-fence versions, counted as the copy
+	// fence's are with ENVOY_CONTROL's 48 hours in place of 72: one for each daily refresh, two,
+	// one for each owner term of partition 0 over the busiest 48 hours, T, and F for each of 48
+	// hours, each kept until ENVOY_CONTROL's age, since no write deletes one.
+	FanoutPerControlFenceWrite FanoutCount = "2 + T + F × 48 h: control-fence versions of partition 0 over 48 hours"
+	// FanoutPerControlPass is one leading pass copy for each pass of partition 0's authority
+	// writer, one each 30 seconds, over ENVOY_CONTROL's 48 hours.
+	FanoutPerControlPass FanoutCount = "5,760: pass copies, one each 30 seconds over 48 hours"
+	// FanoutPerControlValidation is V: one validation record on ENVOY_CONTROL's pass subject in
+	// each owner term of partition 0, and one for each change of ENVOY_CONTROL's identity its owner
+	// takes in place, over 48 hours.
+	FanoutPerControlValidation FanoutCount = "V: owner terms of partition 0 and in-place identity changes of ENVOY_CONTROL over 48 hours"
 )
+
+// passRecordMaxBytes is the pass codec's encoded maximum, listenerwire.CatchupPassRecord with
+// CatchupAuthorityProjectsMax project lines, both identities at their longest and every sequence
+// at its largest, measured by TestTheLargestAuthorityRecordAndIndexEncodeBelowTheSourceLimitFloor.
+const passRecordMaxBytes = 27238
 
 // FanoutPersistedKind is one row of fan-out's persisted-kind inventory, with the counts and byte
 // bound from which its store's row in the provisioning table is sized.
@@ -219,9 +236,10 @@ type FanoutPersistedKind struct {
 // context's state, each project's authority state on each partition, each nonce key, and the
 // router slot's owner key and checkpoint; in FanoutLivenessBucket each partition's key and the
 // router slot's; both fences of each partition and the router slot's copy fence; mailbox markers
-// in ENVOY_MAILBOXES; and authority records and pass records, each beside the validation records of
-// its subject, the authority index and owners' retirement requests in ENVOY_NOTIFICATIONS. Each
-// call returns fresh values, which a caller may change.
+// in ENVOY_MAILBOXES; authority records and pass records, each beside the validation records of
+// its subject, the authority index and owners' retirement requests in ENVOY_NOTIFICATIONS; and
+// partition 0's control fence and its pass copies, beside the validation records of their subject,
+// in ENVOY_CONTROL. Each call returns fresh values, which a caller may change.
 func FanoutPersistedKinds() []FanoutPersistedKind {
 	return []FanoutPersistedKind{
 		{
@@ -301,7 +319,7 @@ func FanoutPersistedKinds() []FanoutPersistedKind {
 			Store: fanoutNotificationsStream, Form: native.AuthorityPassSubject, Count: FanoutPerWrite,
 			Counts:     map[string]FanoutCount{"record": FanoutPerWrite, "validation record": FanoutPerPartitionZeroTermSubject},
 			Unresolved: "the pass subject's validation records over 72 hours, one in each owner term of partition 0 and each writer hold that gives ENVOY_NOTIFICATIONS a new identity: the deciding run's takeovers of partition 0 and the in-place restores are unmeasured",
-			Source:     "listenerwire.CatchupPassRecord at CatchupAuthorityProjectsMax project lines encodes in 26,981 bytes, measured by TestTheLargestAuthorityRecordAndIndexEncodeBelowTheSourceLimitFloor; one record for each pass of partition 0's authority writer, one each store.AuthorityPassEvery; a validation record has an empty body and a header line of 50 bytes at the largest sequence; each kept for ENVOY_NOTIFICATIONS' age",
+			Source:     "listenerwire.CatchupPassRecord at CatchupAuthorityProjectsMax project lines encodes in 27,238 bytes, measured by TestTheLargestAuthorityRecordAndIndexEncodeBelowTheSourceLimitFloor; one record for each pass of partition 0's authority writer, one each store.AuthorityPassEvery; a validation record has an empty body and a header line of 50 bytes at the largest sequence; each kept for ENVOY_NOTIFICATIONS' age",
 		},
 		{
 			Store: fanoutNotificationsStream, Form: native.AuthorityIndexSubject, Count: FanoutPerWrite,
@@ -311,6 +329,15 @@ func FanoutPersistedKinds() []FanoutPersistedKind {
 		{
 			Store: fanoutNotificationsStream, Form: "notifications.envoy.retire.<partition>", Count: FanoutPerWrite, MaxBytes: listenerwire.CatchupOwnerRetirementRequestMaxBytes,
 			Source: "listenerwire.CatchupOwnerRetirementRequest at CatchupOwnerRetirementRequestMaxBytes, measured by TestTheLargestCatchupContextValuesEncodeWithinTheirStatedBytes; one request for each context of a session absent past the 72-hour absence bound, and again each hour in which no retirement lands while the session stays absent, each kept for ENVOY_NOTIFICATIONS' age",
+		},
+		{
+			Store: ControlStream, Form: ControlFanoutPrefix + "fence.0", Count: FanoutPerControlFenceWrite, MaxBytes: listenerwire.FanoutFenceMaxBytes,
+			Source: "listenerwire.FanoutFence at FanoutFenceMaxBytes; partition 0's control fence, which keeps each version with no TTL until ENVOY_CONTROL's 48-hour age deletes it: one from each daily refresh (store.FenceRefreshEvery), one from each owner term's install, and F, as the copy fence's term counts it; T, the owner terms of partition 0 over the busiest 48 hours, and F are unmeasured: the deciding run's takeovers of partition 0 and deployment rollouts",
+		},
+		{
+			Store: ControlStream, Form: ControlFanoutPrefix + "pass", Count: FanoutPerWrite, MaxBytes: passRecordMaxBytes,
+			Counts: map[string]FanoutCount{"pass copy": FanoutPerControlPass, "validation record": FanoutPerControlValidation},
+			Source: "a pass copy is listenerwire.CatchupPassRecord at its encoded maximum, 27,238 bytes, measured by TestTheLargestAuthorityRecordAndIndexEncodeBelowTheSourceLimitFloor, one for each pass of partition 0's authority writer, one each store.AuthorityPassEvery; a validation record has an empty body and a header line of 50 bytes at the largest sequence (listenerwire.CatchupAuthorityValidationHeader), one in each owner term of partition 0 and one for each in-place change of ENVOY_CONTROL's identity; each kept for ENVOY_CONTROL's 48-hour age; V is unmeasured: the deciding run's takeovers of partition 0 and the in-place restores of ENVOY_CONTROL",
 		},
 	}
 }

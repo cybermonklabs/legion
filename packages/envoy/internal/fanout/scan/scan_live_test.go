@@ -294,6 +294,7 @@ func TestAFormerOwnersAuthorityPassTheCopyFenceRefusesStopsIt(t *testing.T) {
 		t.Fatalf("replica-b's copy fence: %v", err)
 	}
 
+	stored := len(w.messagesOn(t, bus.Stream, "notifications.envoy.authority.>"))
 	if err := former.Pass(testnats.Context(t)); !errors.Is(err, store.ErrFenceRefused) || !errors.Is(err, bus.ErrWrongLastSequence) {
 		t.Fatalf("the former owner's pass after the takeover's copy fence: %v; want the fence's refusal and the owner's stop for it", err)
 	}
@@ -307,8 +308,8 @@ func TestAFormerOwnersAuthorityPassTheCopyFenceRefusesStopsIt(t *testing.T) {
 	if err := former.CopyStep(testnats.Context(t)); !errors.Is(err, store.ErrFenceRefused) {
 		t.Fatalf("the stopped former owner's next step: %v; want its stop", err)
 	}
-	if records := w.messagesOn(t, bus.Stream, "notifications.envoy.authority.>"); len(records) != 0 {
-		t.Fatalf("%d authority records are stored, want none of the former owner's", len(records))
+	if records := w.messagesOn(t, bus.Stream, "notifications.envoy.authority.>"); len(records) != stored {
+		t.Fatalf("%d authority messages are stored, want the %d of the former owner's takeover and none of its passes", len(records), stored)
 	}
 	w.requireCopies(t, fmt.Sprintf("after the former owner stopped, with the direct mail at %d stored", direct), a, ctxN(1))
 }
@@ -349,9 +350,10 @@ func (w *world) requireHeld(t *testing.T, p *scan.Partition, what, sid string, s
 // names for acme/widget's key, each by sequence. Before partition 0's pass that read finds no pass
 // record, and the event stays held. The pass then stores acme/alpha's record and acme/widget's,
 // whose set names the context's project, each after its validation record, the index, and its
-// pass record after its own. The get of acme/widget's record answers no message, as a deposed
-// leader or a failed load answers it: the event stays held, with no copy and the checkpoint below
-// it. Once that get is answered, the event is copied.
+// pass record after the pass subject's validation record, which the owner's takeover stored at its
+// activation. The get of acme/widget's record answers no message, as a deposed leader or a failed
+// load answers it: the event stays held, with no copy and the checkpoint below it. Once that get is
+// answered, the event is copied.
 func TestAHeldRepositoryEventIsCopiedOnlyOnceAReadReachesThePassRecord(t *testing.T) {
 	w := startWorld(t, 1, fanouttest.Options{})
 	sid := w.sessionIn(t, "ses_pass", 0)
@@ -392,13 +394,16 @@ func TestAHeldRepositoryEventIsCopiedOnlyOnceAReadReachesThePassRecord(t *testin
 		}
 		subjects = append(subjects, kind+" "+record.Subject)
 	}
+	// The first is the term's validation record of the pass subject, which the owner's takeover
+	// stored at its activation, after the event and before the pass.
 	want := []string{
+		"validation " + native.AuthorityPassSubject,
 		"validation " + native.AuthorityRecordPrefix + "acme.alpha", "record " + native.AuthorityRecordPrefix + "acme.alpha",
 		"validation " + native.AuthorityRecordPrefix + "acme.widget", "record " + native.AuthorityRecordPrefix + "acme.widget",
-		"record " + native.AuthorityIndexSubject, "validation " + native.AuthorityPassSubject, "record " + native.AuthorityPassSubject,
+		"record " + native.AuthorityIndexSubject, "record " + native.AuthorityPassSubject,
 	}
 	if !slices.Equal(subjects, want) || records[0].Sequence <= event {
-		t.Fatalf("the pass stored %q from %d, want %q after the event at %d", subjects, records[0].Sequence, want, event)
+		t.Fatalf("the takeover and the pass stored %q from %d, want %q after the event at %d", subjects, records[0].Sequence, want, event)
 	}
 
 	noMessage := proxy.NoMessageAnswers(t, messageGet, fmt.Sprintf(`{"seq":%d}`, widget), testnats.UntilReleased)

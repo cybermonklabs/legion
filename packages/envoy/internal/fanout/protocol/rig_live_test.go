@@ -23,8 +23,12 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// streamA is the identity of the source stream the tests store their records in.
-const streamA = "src-a"
+// streamA is the identity of the source stream the tests store their records in, and controlA
+// that of ENVOY_CONTROL every pass record of theirs names.
+const (
+	streamA  = "src-a"
+	controlA = "control-a"
+)
 
 // t0 is the stored time the tests count their seconds from.
 var t0 = time.Date(2026, 12, 12, 4, 0, 0, 0, time.UTC)
@@ -523,7 +527,9 @@ func passRecord(t *testing.T, seq uint64, storedAt time.Time, read, failed []str
 }
 
 // passRecordNaming is partition 0's pass record at seq naming the pass record at predecessor and
-// the index at index, and read projects as succeeded and failed ones as failed.
+// the index at index, and read projects as succeeded and failed ones as failed. It names streamA
+// and controlA as the identities it was computed under, and covers the message just before it,
+// stored at storedAt, as a pass whose reads of Cipher took no time does.
 func passRecordNaming(t *testing.T, seq, predecessor, index uint64, storedAt time.Time, read, failed []string) protocol.Source {
 	t.Helper()
 	lines := []listenerwire.CatchupPassProject{}
@@ -534,7 +540,10 @@ func passRecordNaming(t *testing.T, seq, predecessor, index uint64, storedAt tim
 		lines = append(lines, listenerwire.CatchupPassProject{Project: project, Outcome: listenerwire.CatchupPassFailed})
 	}
 	slices.SortFunc(lines, func(a, b listenerwire.CatchupPassProject) int { return strings.Compare(a.Project, b.Project) })
-	data, err := listenerwire.EncodeCatchup(listenerwire.CatchupPassRecord{PredecessorSeq: predecessor, AuthorityIndexSeq: index, Projects: lines})
+	data, err := listenerwire.EncodeCatchup(listenerwire.CatchupPassRecord{
+		PredecessorSeq: predecessor, AuthorityIndexSeq: index, Projects: lines,
+		ControlStreamID: controlA, NotificationsStreamID: streamA, CoveredSeq: max(seq, 2) - 1, CoveredAt: storedAt,
+	})
 	if err != nil {
 		t.Fatalf("EncodeCatchup(a pass record): %v", err)
 	}

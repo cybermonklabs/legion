@@ -493,13 +493,16 @@ func TestAKeysRecordNamesItsRepositoryAndEachEventIsDecidedByItsOwn(t *testing.T
 	requirePass(t, "the pass", records, owner.CopyFence(),
 		[]change{{"acme.site_io", []string{projectA}}},
 		[]listenerwire.CatchupPassProject{read(projectB), read(projectA)})
-	if records[0].msg.Subject != native.AuthorityRecordPrefix+"acme.site_io" || !records[0].validation {
-		t.Fatalf("the pass's first message is on %s, a validation record: %t; want the validation record on the key's subject", records[0].msg.Subject, records[0].validation)
+	if records[0].msg.Subject != native.AuthorityPassSubject || !records[0].validation {
+		t.Fatalf("the pass's first message is on %s, a validation record: %t; want the term's validation record on the pass subject, which its takeover stores first", records[0].msg.Subject, records[0].validation)
 	}
-	rec, err := listenerwire.DecodeCatchup[listenerwire.CatchupRepositoryAuthorityRecord](records[1].msg.Data)
-	want := listenerwire.CatchupRepositoryAuthorityRecord{PredecessorSeq: records[0].msg.Sequence, Repositories: []listenerwire.CatchupAuthorityRepository{{Owner: "acme", Repo: "site_io", Projects: []string{projectA}}}}
-	if err != nil || records[1].msg.Subject != native.AuthorityRecordPrefix+"acme.site_io" || fmt.Sprint(rec) != fmt.Sprint(want) {
-		t.Fatalf("the key's record is %+v on %s (%v), want %+v on the key's subject", rec, records[1].msg.Subject, err, want)
+	if records[1].msg.Subject != native.AuthorityRecordPrefix+"acme.site_io" || !records[1].validation {
+		t.Fatalf("the pass's second message is on %s, a validation record: %t; want the validation record on the key's subject", records[1].msg.Subject, records[1].validation)
+	}
+	rec, err := listenerwire.DecodeCatchup[listenerwire.CatchupRepositoryAuthorityRecord](records[2].msg.Data)
+	want := listenerwire.CatchupRepositoryAuthorityRecord{PredecessorSeq: records[1].msg.Sequence, Repositories: []listenerwire.CatchupAuthorityRepository{{Owner: "acme", Repo: "site_io", Projects: []string{projectA}}}}
+	if err != nil || records[2].msg.Subject != native.AuthorityRecordPrefix+"acme.site_io" || fmt.Sprint(rec) != fmt.Sprint(want) {
+		t.Fatalf("the key's record is %+v on %s (%v), want %+v on the key's subject", rec, records[2].msg.Subject, err, want)
 	}
 	for _, record := range records {
 		stored = append(stored, w.storedSource(t, record.msg.Sequence))
@@ -864,9 +867,9 @@ func TestEachAuthoritySubjectsFirstRecordInATermNamesTheValidationRecordBeforeIt
 	first := w.authorityRecords(t, after)
 	requirePass(t, "the term's first pass", first, a.CopyFence(), []change{{"acme.pub", []string{"P01"}}}, []listenerwire.CatchupPassProject{read("P01")})
 	pub := native.AuthorityRecordPrefix + "acme.pub"
-	if len(first) != 5 || !first[0].validation || first[0].msg.Subject != pub || first[0].names != 0 || first[1].names != first[0].msg.Sequence ||
-		!first[3].validation || first[3].msg.Subject != native.AuthorityPassSubject || first[3].names != 0 || first[4].names != first[3].msg.Sequence {
-		t.Fatalf("the term's first pass stored %+v, want acme.pub's validation record naming none, its record naming that, the index, the pass subject's validation record naming none and the pass record naming that", first)
+	if len(first) != 5 || !first[0].validation || first[0].msg.Subject != native.AuthorityPassSubject || first[0].names != 0 ||
+		!first[1].validation || first[1].msg.Subject != pub || first[1].names != 0 || first[2].names != first[1].msg.Sequence || first[4].names != first[0].msg.Sequence {
+		t.Fatalf("the term's first pass stored %+v, want the pass subject's validation record naming none, which its takeover stores first, acme.pub's validation record naming none, its record naming that, the index, and the pass record naming the pass subject's validation record", first)
 	}
 
 	cipher.dispatch.answer("P01", "acme/pub", "acme/two")
@@ -889,7 +892,7 @@ func TestEachAuthoritySubjectsFirstRecordInATermNamesTheValidationRecordBeforeIt
 		t.Fatalf("recorded %d answers to the read of acme.pub's last message, want one", len(older))
 	}
 	newer := w.publishMsg(t, &natsgo.Msg{Subject: pub, Data: mustCatchup(t, listenerwire.CatchupRepositoryAuthorityRecord{
-		PredecessorSeq: first[1].msg.Sequence, Repositories: []listenerwire.CatchupAuthorityRepository{{Owner: "acme", Repo: "pub", Projects: []string{"P01"}}},
+		PredecessorSeq: first[2].msg.Sequence, Repositories: []listenerwire.CatchupAuthorityRepository{{Owner: "acme", Repo: "pub", Projects: []string{"P01"}}},
 	})})
 	stale := proxy.StaleAnswers(get, fanouttest.LastRead(pub), 1, older[0])
 	writerB := authorityWriter(t, b, cipher, store.AuthorityConfig{}, "P01")
@@ -1204,9 +1207,9 @@ func unreadableNext(t *testing.T, proxy *testnats.Proxy, subject string) *testna
 func (w *world) passRecord(t *testing.T, names uint64) uint64 {
 	t.Helper()
 	index := w.publishMsg(t, &natsgo.Msg{Subject: native.AuthorityIndexSubject, Data: mustCatchup(t, listenerwire.CatchupAuthorityIndex{Keys: []listenerwire.CatchupAuthorityIndexKey{}})})
-	return w.publishMsg(t, &natsgo.Msg{Subject: native.AuthorityPassSubject, Data: mustCatchup(t, listenerwire.CatchupPassRecord{
+	return w.publishMsg(t, &natsgo.Msg{Subject: native.AuthorityPassSubject, Data: mustCatchup(t, fanouttest.NamedPass(t, w.ops, listenerwire.CatchupPassRecord{
 		PredecessorSeq: names, AuthorityIndexSeq: index, Projects: []listenerwire.CatchupPassProject{read(project)},
-	})})
+	}))})
 }
 
 // passPending is a pass the core holds a source at after for (protocol.PendingPass), waiting for
@@ -1248,9 +1251,10 @@ func requireRaceWrite(t *testing.T, what string, got protocol.Read, err error, r
 // that record is never complete and B's pass answers store.ErrClaimUnavailable, storing nothing
 // past its own validation record there. Once the reads are answered, the proof walks past the race
 // write to S: B's pass stores acme/pub's set again and its index lists acme.pub. Its one scan is of
-// acme.pub, for the record that expects 0; its validation record on the pass subject expects A's
-// last pass record, which stands as stored on this stream, which denies deletes and per-message
-// TTLs: one reading of the stream filtered to the pass subject, and no scan of it.
+// acme.pub, for the record that expects 0; its validation record on the pass subject, which its
+// takeover stores before its first pass, expects A's last pass record, which stands as stored on
+// this stream, which denies deletes and per-message TTLs: one reading of the stream filtered to the
+// pass subject over both passes, and no scan of it.
 func TestAValidationRecordWhoseExpectedPredecessorIsNotTheMessageBeforeItIsARaceWrite(t *testing.T) {
 	w := startWorld(t)
 	ctx := testnats.Context(t)
@@ -1265,18 +1269,18 @@ func TestAValidationRecordWhoseExpectedPredecessorIsNotTheMessageBeforeItIsARace
 	cipher.dispatch.fail("P01")
 	writerB := authorityWriter(t, b, cipher, store.AuthorityConfig{}, "P01")
 	unanswered := unreadableNext(t, proxy, pub)
+	passScans, passReadings := scansOf(proxy, native.AuthorityPassSubject), readingsOf(proxy, native.AuthorityPassSubject)
 	after := w.lastSeq(t)
 	err := writerB.Pass(ctx)
 	unanswered.Release()
 	if !errors.Is(err, store.ErrClaimUnavailable) || b.Err() != nil {
 		t.Fatalf("B's pass while acme.pub's scans answer no message = %v, owner's stop %v; want store.ErrClaimUnavailable and no stop", err, b.Err())
 	}
-	if records := w.authorityRecords(t, after); len(records) != 1 || !records[0].validation || records[0].msg.Subject != pub || records[0].names != race {
-		t.Fatalf("B's unavailable pass stored %+v, want only its validation record on acme.pub, naming the race write at %d", records, race)
+	if records := w.authorityRecords(t, after); len(records) != 2 || !takeoverValidation(records[0]) || !records[1].validation || records[1].msg.Subject != pub || records[1].names != race {
+		t.Fatalf("B's unavailable pass stored %+v, want its takeover's validation record on the pass subject and then only its validation record on acme.pub, naming the race write at %d", records, race)
 	}
 
-	pubScans, passScans := scansOf(proxy, pub), scansOf(proxy, native.AuthorityPassSubject)
-	passReadings := readingsOf(proxy, native.AuthorityPassSubject)
+	pubScans := scansOf(proxy, pub)
 	after = w.lastSeq(t)
 	pass(t, writerB)
 	requirePass(t, "B's pass over the race write", w.authorityRecords(t, after), b.CopyFence(),
@@ -1288,7 +1292,7 @@ func TestAValidationRecordWhoseExpectedPredecessorIsNotTheMessageBeforeItIsARace
 		t.Errorf("B's pass scanned the pass subject %d times, want none: its validation record there expects A's last pass record", n)
 	}
 	if n := len(passReadings.Answers()); n != 1 {
-		t.Errorf("B's pass read the stream filtered to the pass subject %d times, want once, for its validation record there", n)
+		t.Errorf("B's passes read the stream filtered to the pass subject %d times, want once, for its validation record there", n)
 	}
 }
 
@@ -1375,13 +1379,19 @@ func TestAValidationRecordExpectingNothingWhoseScanFallsShortStoresNothingOverIt
 	if !errors.Is(err, store.ErrClaimUnavailable) || owner.Err() != nil {
 		t.Fatalf("a pass whose record expecting nothing cannot be checked = %v, owner's stop %v; want store.ErrClaimUnavailable and no stop", err, owner.Err())
 	}
-	if records := w.authorityRecords(t, after); len(records) != 1 || !records[0].validation || records[0].msg.Subject != pub || records[0].names != 0 {
-		t.Fatalf("the unavailable pass stored %+v, want only its validation record on acme.pub, expecting nothing", records)
+	if records := w.authorityRecords(t, after); len(records) != 2 || !takeoverValidation(records[0]) || !records[1].validation || records[1].msg.Subject != pub || records[1].names != 0 {
+		t.Fatalf("the unavailable pass stored %+v, want its takeover's validation record on the pass subject and then only its validation record on acme.pub, expecting nothing", records)
 	}
 	if count, _ := guardSeries(t, registry, bus.Stream); count != 1 {
 		t.Fatalf("the unreadable series of %s under writer %s is %d, want 1", bus.Stream, guardWriter, count)
 	}
 	pass(t, a)
+}
+
+// takeoverValidation reports whether rec is the validation record a takeover stores on the pass
+// subject before its term's first pass.
+func takeoverValidation(rec authorityRecord) bool {
+	return rec.validation && rec.msg.Subject == native.AuthorityPassSubject
 }
 
 // A scan lets messages age out at its front. On a stream whose age is 8 s, the pass subject holds

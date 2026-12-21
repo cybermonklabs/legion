@@ -61,8 +61,8 @@ type waiter struct {
 // recovers it as the scan arm's owner does, with no durable on ENVOY_NOTIFICATIONS
 // (scan.ActivateRouted), and subscribes to the routes of its partition, which Run serves: it takes
 // every step of an acquisition in order (ContendOwner, the acquisition's TakeOwnerKey,
-// InstallCopyFence, InstallMailboxFence and Activate), each step of the rebuild
-// (Owner.RebuildStep), and Owner.Start.
+// InstallCopyFence, InstallMailboxFence, InstallControlFence and Activate), each step of the
+// rebuild (Owner.RebuildStep), and Owner.Start.
 func ActivateOwner(ctx context.Context, conn *nats.Conn, cfg Config, partition uint32) (*Owner, error) {
 	return activateOwner(ctx, conn, cfg, partition, false)
 }
@@ -86,8 +86,9 @@ func activateOwner(ctx context.Context, conn *nats.Conn, cfg Config, partition u
 }
 
 // OwnerAcquisition is one partition's acquisition by an owner of this arm: the scan arm's
-// acquisition of a routed owner (scan.ContendRouted), whose TakeOwnerKey, InstallCopyFence and
-// InstallMailboxFence it takes as they are, and whose Activate makes this arm's Owner.
+// acquisition of a routed owner (scan.ContendRouted), whose TakeOwnerKey, InstallCopyFence,
+// InstallMailboxFence and InstallControlFence it takes as they are, and whose Activate makes this
+// arm's Owner.
 type OwnerAcquisition struct {
 	*scan.Acquisition
 	cfg       Config
@@ -111,7 +112,7 @@ func ContendOwner(ctx context.Context, conn *nats.Conn, cfg Config, partition ui
 // activate takes the acquisition's every step, then the rebuild's, each step whose read decides
 // nothing again each retry interval (store.ErrUndecided), then Start.
 func (a *OwnerAcquisition) activate(ctx context.Context) (*Owner, error) {
-	for _, step := range []func(context.Context) error{a.TakeOwnerKey, a.InstallCopyFence, a.InstallMailboxFence} {
+	for _, step := range []func(context.Context) error{a.TakeOwnerKey, a.InstallCopyFence, a.InstallMailboxFence, a.InstallControlFence} {
 		if err := step(ctx); err != nil {
 			return nil, err
 		}

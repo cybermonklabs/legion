@@ -10,7 +10,8 @@ body: |-
   ENVOY_NOTIFICATIONS, each pass naming both stores' identities and the covered sequence and time,
   and a new owner proves ENVOY_CONTROL's tip with a validation record and repairs a lead of one
   pass before its first pass. A pass write's lost answer stops the owner and is no longer read
-  back.
+  back. `FanoutCheckpoint.last_pass_at` and `FanoutAuthorityState.pass_at` now hold the pass's
+  covered time, which the authority rule's freshness reads.
 time: 2026-12-21T12:00:00Z
 custom:
     Issue: INFRA-8633

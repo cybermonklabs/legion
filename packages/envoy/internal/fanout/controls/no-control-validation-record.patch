@@ -1,0 +1,23 @@
+Control no-control-validation-record of fanout-v-engine: the takeover stores no validation record in
+ENVOY_CONTROL and classifies from its first read of the pass subject's last message there.
+It must fail the cut row's third schedule, TestATakeoverBetweenTheControlWriteAndTheStreamWriteRepairsTheLeadFirst,
+the ahead row's second schedule and the ENVOY_CONTROL restore row's second:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^(TestATakeoverBetweenTheControlWriteAndTheStreamWriteRepairsTheLeadFirst)$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/lead.go
++++ b/packages/envoy/internal/fanout/store/lead.go
+@@ -327,7 +327,13 @@
+ 	var s leadState
+ 	var controlErr, notificationsErr error
+ 	var reads sync.WaitGroup
+-	reads.Go(func() { from, controlErr = a.validateControl(ctx) })
++	// Control no-control-validation-record: the takeover stores no validation record in
++	// ENVOY_CONTROL and classifies from its first read of the pass subject's last message there.
++	reads.Go(func() {
++		var last bus.SubjectMessage
++		last, _, controlErr = readLast(ctx, a.owner.h, a.owner.log, topology.ControlStream, ControlPassSubject, ControlPassSubject)
++		from = last.Sequence
++	})
+ 	reads.Go(func() { s, notificationsErr = a.readNotificationsLead(ctx) })
+ 	reads.Wait()
+ 	if err := errors.Join(controlErr, notificationsErr); err != nil {

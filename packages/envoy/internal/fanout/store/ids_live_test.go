@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // idForm is the Nats-Msg-Id a write kind's writes carry.
@@ -201,6 +202,57 @@ func TestEveryFanoutWriteKindHasItsIdFormAndCondition(t *testing.T) {
 			},
 		},
 		"registration confirmation": {form: idNone, condition: "the registration's revision of its head key", held: confirmationHeld},
+		"control-fence record":      fence(topology.ControlStream, func(uint64) string { return store.ControlFenceSubject }),
+		"pass copy": {
+			form: idNone, condition: "partition 0's control fence",
+			write: func(t *testing.T) (*bus.SubjectMessage, string, string, uint64) {
+				pass(t, authorityWriter(t, a, cipher, store.AuthorityConfig{}, project))
+				copies := fanouttest.CheckLead(t, w.ops, fanouttest.LeadOptions{}).Control.Passes()
+				return w.messageAt(t, topology.ControlStream, copies[len(copies)-1].Seq), "", store.ControlFenceSubject, a.ControlFence().Seq
+			},
+		},
+		"control validation record": {
+			form: idNone, condition: "its own subject's last sequence",
+			write: func(t *testing.T) (*bus.SubjectMessage, string, string, uint64) {
+				pass(t, authorityWriter(t, a, cipher, store.AuthorityConfig{}, project))
+				links := fanouttest.CheckLead(t, w.ops, fanouttest.LeadOptions{}).Control.Links
+				for i := len(links) - 1; i >= 0; i-- {
+					if links[i].Validation {
+						return w.messageAt(t, topology.ControlStream, links[i].Seq), "", "", links[i].Names
+					}
+				}
+				t.Fatalf("ENVOY_CONTROL's pass subject holds no validation record: %+v", links)
+				return nil, "", "", 0
+			},
+		},
+		// The repair copy's row plants the copy of a next pass of A's under A's control fence, as an
+		// owner that stopped before that pass's ENVOY_NOTIFICATIONS write leaves it, and B's takeover
+		// repairs it.
+		"repair copy": {
+			form: idNone, condition: "the last sequence of the pass subject it repairs",
+			write: func(t *testing.T) (*bus.SubjectMessage, string, string, uint64) {
+				pass(t, authorityWriter(t, a, cipher, store.AuthorityConfig{}, project))
+				control := fanouttest.CheckLead(t, w.ops, fanouttest.LeadOptions{}).Control
+				copies := control.Passes()
+				planted := copies[len(copies)-1].Record
+				planted.CoveredSeq++
+				planted.PredecessorSeq = control.Links[len(control.Links)-1].Seq
+				if _, err := (&bus.Client{Conn: w.ops.Conn(topology.ControlStream)}).PublishIfLastSubjectSequence(testnats.Context(t), topology.ControlStream,
+					bus.SubjectWrite{Subject: store.ControlPassSubject, Data: mustCatchup(t, planted)}, store.ControlFenceSubject, a.ControlFence().Seq); err != nil {
+					t.Fatalf("plant A's copy of its next pass: %v", err)
+				}
+				b, _, _ := w.acquire(t, 1, config(p, holderB))
+				if err := authorityWriter(t, b, cipher, store.AuthorityConfig{}, project).TakeOver(testnats.Context(t)); err != nil {
+					t.Fatalf("B's takeover of partition 0's lead: %v", err)
+				}
+				passes := fanouttest.CheckLead(t, w.ops, fanouttest.LeadOptions{}).Notifications.Passes()
+				repair := passes[len(passes)-1]
+				if !fanouttest.SameDecided(repair.Record, planted) {
+					t.Fatalf("ENVOY_NOTIFICATIONS' newest pass is %+v, want the repair of A's planted copy, %+v", repair.Record, planted)
+				}
+				return w.messageAt(t, bus.Stream, repair.Seq), "", "", repair.Names
+			},
+		},
 	}
 
 	for _, kind := range fanouttest.WriteKinds() {

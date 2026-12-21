@@ -265,6 +265,9 @@ func (w *world) crashAcquisitions(partition uint32, afterTerm uint64, moving boo
 			if err := c.InstallMailboxFence(w.ctx()); err != nil {
 				w.t.Fatal(err)
 			}
+			if err := c.InstallControlFence(w.ctx()); err != nil {
+				w.t.Fatal(err)
+			}
 		}
 		if boundary == steps {
 			if _, err := c.Activate(w.ctx()); err != nil {

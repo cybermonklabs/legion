@@ -183,8 +183,15 @@ func (a *scanArm) installCopyFence(term int) error {
 	return a.step(term, func(ctx context.Context, acq *scan.Acquisition) error { return acq.InstallCopyFence(ctx) })
 }
 
+// installMailboxFence installs the mailbox fence and, for partition 0, the control fence, which
+// the model takes as one step.
 func (a *scanArm) installMailboxFence(term int) error {
-	return a.step(term, func(ctx context.Context, acq *scan.Acquisition) error { return acq.InstallMailboxFence(ctx) })
+	return a.step(term, func(ctx context.Context, acq *scan.Acquisition) error {
+		if err := acq.InstallMailboxFence(ctx); err != nil {
+			return err
+		}
+		return acq.InstallControlFence(ctx)
+	})
 }
 
 func (a *scanArm) activate(term int) error {
@@ -490,8 +497,15 @@ func (a *routerArm) installCopyFence(term int) error {
 	return a.step(term, func(ctx context.Context, acq *router.OwnerAcquisition) error { return acq.InstallCopyFence(ctx) })
 }
 
+// installMailboxFence installs the mailbox fence and, for partition 0, the control fence, which
+// the model takes as one step.
 func (a *routerArm) installMailboxFence(term int) error {
-	return a.step(term, func(ctx context.Context, acq *router.OwnerAcquisition) error { return acq.InstallMailboxFence(ctx) })
+	return a.step(term, func(ctx context.Context, acq *router.OwnerAcquisition) error {
+		if err := acq.InstallMailboxFence(ctx); err != nil {
+			return err
+		}
+		return acq.InstallControlFence(ctx)
+	})
 }
 
 func (a *routerArm) activate(term int) error {

@@ -201,7 +201,7 @@ type FanoutCheckpoint struct {
 	// stored in the 60 seconds before it, so a restart reads this to decide as the owner before it
 	// did.
 	LastPassSeq *uint64 `json:"last_pass_seq,omitempty"`
-	// That pass record's stored time.
+	// That pass record's covered time (covered_at), which the authority rule's freshness reads.
 	LastPassAt time.Time `json:"last_pass_at,omitzero"`
 	// The identity of ENVOY_NOTIFICATIONS of the partition's lowest held source: the lowest hold
 	// position among the partition's held sessions, by sequence under the partition's current identity
@@ -327,7 +327,7 @@ type FanoutAuthorityState struct {
 	// The sequence in ENVOY_NOTIFICATIONS of the last pass record that names the project read; absent
 	// before any.
 	PassSeq *uint64 `json:"pass_seq,omitempty"`
-	// That pass record's stored time, which the authority rule's freshness reads.
+	// That pass record's covered time (covered_at), which the authority rule's freshness reads.
 	PassAt time.Time `json:"pass_at,omitzero"`
 	// Unknown is each field the value holds that this release does not know, kept.
 	Unknown FanoutUnknown `json:"-"`

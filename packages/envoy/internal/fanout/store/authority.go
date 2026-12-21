@@ -784,12 +784,23 @@ func (a *AuthorityWriter) writeChained(ctx context.Context, subject string, enco
 // and the writer stores again, maxAttempts times in all, then answers ErrUndecided, which discards
 // the pass.
 func (a *AuthorityWriter) validate(ctx context.Context, subject string) (*bus.SubjectMessage, error) {
+	return a.validateFrom(ctx, subject, nil)
+}
+
+// validateFrom is validate whose first store expects first, the subject's last message as a read
+// by the guard's reader rule just made answered it, nil for none, in place of a read of its own; a
+// stale first is refused by the store's expectation, and the next attempt reads again.
+func (a *AuthorityWriter) validateFrom(ctx context.Context, subject string, first *tipRead) (*bus.SubjectMessage, error) {
 	var refused bool
 	var refusedLast *bus.SubjectMessage
 	var refusedExpected uint64
 	for range maxAttempts {
-		msg, found, err := readLast(ctx, a.owner.h, a.owner.log, bus.Stream, subject, subject)
-		if err != nil {
+		var msg bus.SubjectMessage
+		var found bool
+		var err error
+		if first != nil {
+			msg, found, first = first.msg, first.found, nil
+		} else if msg, found, err = readLast(ctx, a.owner.h, a.owner.log, bus.Stream, subject, subject); err != nil {
 			return nil, fmt.Errorf("read the last message on %s for its validation record: %w", subject, err)
 		}
 		if found && refused && validates(msg, refusedExpected) {

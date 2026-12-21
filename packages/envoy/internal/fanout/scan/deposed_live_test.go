@@ -113,10 +113,10 @@ func TestATakeoverWitnessesItsCheckpointAndReadsItsStateUpToTheWitness(t *testin
 			if err != nil {
 				t.Fatalf("encode the authority index: %v", err)
 			}
-			pass, err := listenerwire.EncodeCatchup(listenerwire.CatchupPassRecord{
+			pass, err := listenerwire.EncodeCatchup(fanouttest.NamedPass(t, w.ops, listenerwire.CatchupPassRecord{
 				AuthorityIndexSeq: w.publish(t, w.writer, &natsgo.Msg{Subject: native.AuthorityIndexSubject, Data: index}),
 				Projects:          []listenerwire.CatchupPassProject{{Project: project, Outcome: listenerwire.CatchupPassSucceeded}},
-			})
+			}))
 			if err != nil {
 				t.Fatalf("encode the authority pass: %v", err)
 			}

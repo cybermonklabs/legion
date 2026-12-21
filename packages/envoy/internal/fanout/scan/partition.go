@@ -195,8 +195,8 @@ func (o *owed) settled() bool { return o.stored == len(o.writes) }
 // Activate acquires partition of cfg on conn, a connection as fan-out's storage user, and
 // recovers it, and returns its owner's arm ready for its first source: it takes every step of an
 // acquisition in order (Contend, Acquisition.TakeOwnerKey, Acquisition.InstallCopyFence,
-// Acquisition.InstallMailboxFence, Acquisition.Activate), each step of the rebuild
-// (Partition.RebuildStep), and Partition.Start.
+// Acquisition.InstallMailboxFence, Acquisition.InstallControlFence, Acquisition.Activate), each
+// step of the rebuild (Partition.RebuildStep), and Partition.Start.
 func Activate(ctx context.Context, conn *nats.Conn, cfg Config, partition uint32) (*Partition, error) {
 	return activate(ctx, conn, cfg, partition, false, false)
 }
@@ -221,9 +221,9 @@ func activate(ctx context.Context, conn *nats.Conn, cfg Config, partition uint32
 }
 
 // Acquisition is one partition's acquisition by an owner of this arm, in the store's ordered steps
-// (store.Contender): TakeOwnerKey, then InstallCopyFence and InstallMailboxFence, then Activate,
-// which makes the partition's owner. A step that fails leaves the earlier ones as they stand; Close
-// ends an acquisition that made no owner.
+// (store.Contender): TakeOwnerKey, then InstallCopyFence, InstallMailboxFence and, for partition 0,
+// InstallControlFence, then Activate, which makes the partition's owner. A step that fails leaves
+// the earlier ones as they stand; Close ends an acquisition that made no owner.
 type Acquisition struct {
 	p         *Partition
 	contender *store.Contender
@@ -277,7 +277,7 @@ func contend(ctx context.Context, conn *nats.Conn, cfg Config, partition uint32,
 // activate takes the acquisition's every step, then the rebuild's, each step whose read decides
 // nothing again (undecided), then Start.
 func (a *Acquisition) activate(ctx context.Context) (*Partition, error) {
-	for _, step := range []func(context.Context) error{a.TakeOwnerKey, a.InstallCopyFence, a.InstallMailboxFence} {
+	for _, step := range []func(context.Context) error{a.TakeOwnerKey, a.InstallCopyFence, a.InstallMailboxFence, a.InstallControlFence} {
 		if err := step(ctx); err != nil {
 			return nil, err
 		}
@@ -328,6 +328,12 @@ func (a *Acquisition) InstallMailboxFence(ctx context.Context) error {
 	return a.contender.InstallMailboxFence(ctx)
 }
 
+// InstallControlFence installs this term's control fence, partition 0's alone
+// (store.Contender.InstallControlFence).
+func (a *Acquisition) InstallControlFence(ctx context.Context) error {
+	return a.contender.InstallControlFence(ctx)
+}
+
 // Close ends an acquisition that made no owner, or the owner it made (Partition.Close).
 func (a *Acquisition) Close() { a.contender.Close(); a.p.Close() }
 
@@ -336,7 +342,8 @@ func (a *Acquisition) Close() { a.contender.Close(); a.p.Close() }
 // bucket's source (readHeads), reads recovery from the checkpoint witnessed after the owner-key
 // CAS, decodes the joined state (readState); makes the core and, for partition 0, the authority
 // writer, which takes from that state's authority only the keys whose last records it proves at
-// its first pass (store.AuthorityWriter); and starts the rebuild through the owner
+// its first pass (store.AuthorityWriter), and takes over its lead before the partition's first
+// decision (store.AuthorityWriter.TakeOver); and starts the rebuild through the owner
 // (store.CopyWriter.StartRebuild), which stores the gap markers the recovery owes. A read that
 // decides nothing (store.ErrUndecided) is made again each retry interval, while the owner's
 // liveness holds the partition. It answers the partition's owner, whose rebuild RebuildStep goes
@@ -408,6 +415,14 @@ func (a *Acquisition) Activate(ctx context.Context) (*Partition, error) {
 		authority.Stored = state.Authority
 		if p.authority, err = owner.AuthorityWriter(authority); err != nil {
 			return nil, err
+		}
+		for {
+			if err = p.authority.TakeOver(ctx); err == nil {
+				break
+			}
+			if err = p.undecided(ctx, "the takeover of partition 0's lead", err); err != nil {
+				return nil, err
+			}
 		}
 	}
 	p.rec, p.rebuilding = rec, true
