@@ -179,13 +179,14 @@ func TestAnImplementerAndAReviewerAsDefaultStepsAttestTheImplementersWork(t *tes
 
 // The workflow judges a later version against the plan in force (UnattestedSince): it refuses a task
 // no step attests where it is new or newly so, and warns of one the plan in force holds unchanged,
-// the same id, the same steps word for word, and no step attesting the task in the plan in force
-// either. So a give again of the version in force, and a later version that leaves such a task as
-// it was, warn of it; a later version that adds one, changes its steps, takes off its own tester, or
-// deletes the task whose tester attested it, refuses it. The faults are a split that warns of a task
-// by its id alone, one that reads attestation in the given plan only, and one that refuses every
-// such task; the controls are the warned rows, which the last fault refuses, and the rows of a
-// changed task or a removed attester, which the first two warn of.
+// the same id, the same steps word for word, the same text, and no step attesting the task in the
+// plan in force either. So a give again of the version in force, and a later version that leaves
+// such a task as it was, warn of it; a later version that adds one, changes its steps or only its
+// text, takes off its own tester, or deletes the task whose tester attested it, refuses it. The
+// faults are a split that warns of a task by its id alone, one that compares the steps and not the
+// text, one that reads attestation in the given plan only, and one that refuses every such task;
+// the controls are the warned rows, which the last fault refuses, and the rows of a changed task or
+// a removed attester, which the first three warn of.
 func TestUnattestedSinceRefusesANewTaskNoStepAttestsAndWarnsOfOneInForce(t *testing.T) {
 	t.Parallel()
 	plans := func(idsAndSteps ...string) Plan {
@@ -205,6 +206,14 @@ func TestUnattestedSinceRefusesANewTaskNoStepAttestsAndWarnsOfOneInForce(t *test
 	}
 	withRoles := func(p Plan, roles ...PlanRole) Plan {
 		p.Roles = roles
+		return p
+	}
+	retexted := func(p Plan, task, text string) Plan {
+		for i := range p.Tasks {
+			if p.Tasks[i].ID == task {
+				p.Tasks[i].Text = text
+			}
+		}
 		return p
 	}
 	named := func(task, role string, at int) Refusal {
@@ -237,6 +246,9 @@ func TestUnattestedSinceRefusesANewTaskNoStepAttestsAndWarnsOfOneInForce(t *test
 			inForce: withRoles(plans("a", "implementer auditor"), PlanRole{Name: "auditor", Type: TypeReview}), refused: []Refusal{named("a", "implementer", 1)}},
 		// The steps are compared word for word, keys among them.
 		{name: "a later version that gives the task's implementer a key", given: plans("a", "implementer:k"),
+			inForce: plans("a", "implementer"), refused: []Refusal{named("a", "implementer", 1)}},
+		// The text is compared too: a version that changes only the task's text changes the task.
+		{name: "a later version that changes only the task's text", given: retexted(plans("a", "implementer"), "a", "Build the widget again."),
 			inForce: plans("a", "implementer"), refused: []Refusal{named("a", "implementer", 1)}},
 		// The plan in force of the default steps: a task that names no steps runs them, and is no
 		// task a later version leaves as it was.

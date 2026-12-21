@@ -18,12 +18,14 @@ import (
 )
 
 // The owner's stop of one task of a plan of several stops that task alone, and the other task
-// goes on: tasks a, `implementer`, and b, `implementer reviewer`, need nothing, and c, which needs
-// both, waits, so c is the task that merges. The first step starts a and b, each under its own
-// agent, so the implementer's phases row runs b's step, whose entry came after a's, and names the
-// claim of neither agent, since no completion wrote one. The owner stops a: a stands stopped at its
-// step with its owner's reason, the record of a's step ends stopped, and the process of a's agent
-// impl-a is stopped with its session kept (one step_stop, under impl-a's claim, and no suspend). b
+// goes on: tasks a, `implementer:a tester:at`, and b, `implementer reviewer`, need nothing, and c,
+// which needs both, waits, so c is the task that merges. a's own tester attests it, so the version
+// below, which changes only a's text, is no change of a task no step attests (plan.UnattestedSince).
+// The first step starts a and b, each under its own agent, so the implementer's phases row runs
+// b's step, whose entry came after a's, and names the claim of neither agent, since no completion
+// wrote one. The owner stops a: a stands stopped at its step with its owner's reason, the record
+// of a's step ends stopped, and the process of a's agent impl-a is stopped with its session kept
+// (one step_stop, under impl-a's claim, and no suspend). b
 // runs on at its step, the issue stands in implementing with no hold, and the owner is told that c
 // needs a and waits. b's implementation then passes, on b's own pull request on the branch its
 // first start gave it (a took the issue's): b moves to its review, whose reviewer starts, and the
@@ -45,7 +47,7 @@ func TestAStoppedTaskLeavesTheOtherTasksRunning(t *testing.T) {
 	root := stepRoot(t, pool, phase.Admitted)
 	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 	seedTasks(t, pool, root.Key, root.Generation,
-		planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskWaiting},
+		planTask{id: "a", steps: []string{"implementer:a", "tester:at"}, agents: []claim.Agent{"impl-a", "test-a"}, state: record.TaskWaiting},
 		planTask{id: "b", steps: []string{"implementer:b", "reviewer"}, agents: []claim.Agent{"impl-b", "reviewer"}, state: record.TaskWaiting},
 		planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
 	firstStep(t, pool, engine, root.Key)
@@ -107,7 +109,8 @@ func TestAStoppedTaskLeavesTheOtherTasksRunning(t *testing.T) {
 	b, mark := tasks["b"], lastOutboxID(t, pool)
 
 	bBlock := plan.Task{ID: "b", Text: "Do b.", Steps: []plan.Step{{Role: "implementer", Key: "b"}, {Role: "reviewer"}}}
-	mustTake(t, "version 2", apply("version-2", laterVersion(t, root.Key, root.Generation, 2, block("a", " Again."), bBlock, block("c", "", "a", "b"))))
+	aBlock := keyed(t, "a", " Again.", []string{"implementer:a", "tester:at"})
+	mustTake(t, "version 2", apply("version-2", laterVersion(t, root.Key, root.Generation, 2, aBlock, bBlock, block("c", "", "a", "b"))))
 
 	tasks = tasksOf(t, pool, engine, root.Key)
 	assertTask(t, tasks, "a", record.TaskRunning, stepPlace(1))
@@ -147,22 +150,23 @@ func startsSince(t *testing.T, pool *pgxpool.Pool, key string, mark int64) []rec
 }
 
 // seedAToE writes the plan of root, standing at admitted with its admission slot: tasks a to e of
-// one step each, each step its own agent's, where c needs b, d needs a and c, and e needs d, so e
-// is the task that merges, each waiting. Its first step then starts a and b.
+// one step each, each step its own agent's, but c, whose implementer is followed by its own tester,
+// which attests it, where c needs b, d needs a and c, and e needs d, so e is the task that merges,
+// each waiting. Its first step then starts a and b.
 func seedAToE(t *testing.T, pool *pgxpool.Pool, root record.Issue) {
 	t.Helper()
 	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskWaiting},
 		planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, state: record.TaskWaiting},
-		planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, needs: []string{"b"}, state: record.TaskWaiting},
+		planTask{id: "c", steps: []string{"implementer:c", "tester:ct"}, agents: []claim.Agent{"impl-c", "test-c"}, needs: []string{"b"}, state: record.TaskWaiting},
 		planTask{id: "d", steps: []string{"implementer:d"}, agents: []claim.Agent{"impl-d"}, needs: []string{"a", "c"}, state: record.TaskWaiting},
 		planTask{id: "e", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"d"}, state: record.TaskWaiting})
 }
 
-// A stop holds only the tasks that need the stopped task: tasks a to e of one step each, each step
-// its own agent's, where c needs b, d needs a and c, and e needs d, so e is the task that merges
-// (seedAToE). The first step starts a and b, and b's implementation, on b's own pull request,
+// A stop holds only the tasks that need the stopped task: tasks a to e, each step its own agent's,
+// of one step each but c, which has its own tester after its implementer, where c needs b, d needs
+// a and c, and e needs d, so e is the task that merges (seedAToE). The first step starts a and b, and b's implementation, on b's own pull request,
 // leaves b done and starts c. The owner's stop of c while a runs stops c and the step of c's
 // agent, a goes on, d and e, which need c, stay waiting, and the issue is not held, since a runs.
 // The owner is told the stop, and which tasks wait on it: `Tasks d, e need it and wait; each other
@@ -344,7 +348,7 @@ func TestAVersionThatChangesTheStoppedTaskStartsItAgain(t *testing.T) {
 	mark := lastOutboxID(t, pool)
 
 	mustTake(t, "version 2", apply("version-2", laterVersion(t, root.Key, root.Generation, 2,
-		block("a", ""), block("b", ""), block("c", " Again.", "b"), block("d", "", "a", "c"), keyed(t, "e", "", []string{"tester"}, "d"))))
+		block("a", ""), block("b", ""), keyed(t, "c", " Again.", []string{"implementer:c", "tester:ct"}, "b"), block("d", "", "a", "c"), keyed(t, "e", "", []string{"tester"}, "d"))))
 
 	tasks := tasksOf(t, pool, engine, root.Key)
 	assertTask(t, tasks, "c", record.TaskRunning, stepPlace(1))
