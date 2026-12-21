@@ -2,15 +2,16 @@ package delivery
 
 import (
 	"context"
-	"strings"
 	"sync"
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/duty/dutytest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -65,7 +66,7 @@ func TestAStandbysTakeAfterAnotherProcessRecordedAStartKeepsThatStart(t *testing
 	}
 
 	other, err := duty.TryHold(ctx, deliveryTestLeases(t, pool), holdName, uuid.New(), duty.HoldOptions{
-		TTL: testwait.PastTheRun, Renew: testwait.PastTheRun / 2, Margin: intakeHoldMargin,
+		TTL: testwait.PastTheRun, Renew: testwait.PastTheRun / 2, Margin: intakeHoldMargin, TakeIdle: takeIdleTestOff,
 	})
 	if err != nil || other == nil {
 		t.Fatalf("the other process's take of the free hold = %v, %v; want its hold", other, err)
@@ -104,31 +105,43 @@ func TestAStandbysTakeAfterAnotherProcessRecordedAStartKeepsThatStart(t *testing
 	requireDeliveredFromTheFloor(t, publisher, standby, acknowledged, unacknowledged)
 }
 
-// heldTake is one process's lease pool whose first take of a hold (duty.TryHold's statement) waits,
-// once the process sends it, until the row closes release: it closes reached as the take arrives.
-// Every other statement goes straight through.
+// heldTake is one process's lease pool whose first take of a hold waits, once the process sends
+// it, until the row closes release: it closes reached as the take arrives. duty.TryHold sends the
+// take in a transaction of its own (BeginTx), so the wait is inside that transaction, before the
+// take's statement; the process's idle-transaction bound is the long test one (tuningFor). Every
+// other statement goes straight through.
 type heldTake struct {
 	DurableLeases
 	reached, release chan struct{}
 	once             sync.Once
 }
 
-func (h *heldTake) Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error) {
+func (h *heldTake) BeginTx(ctx context.Context, opts pgx.TxOptions) (pgx.Tx, error) {
+	tx, err := h.DurableLeases.BeginTx(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+	return heldTakeTx{Tx: tx, gate: h}, nil
+}
+
+// heldTakeTx is a take's transaction whose first take statement waits at its heldTake.
+type heldTakeTx struct {
+	pgx.Tx
+	gate *heldTake
+}
+
+func (tx heldTakeTx) Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error) {
 	held := false
-	if strings.HasPrefix(sql, holdTake) {
-		h.once.Do(func() { held = true })
+	if dutytest.IsTake(sql) {
+		tx.gate.once.Do(func() { held = true })
 	}
 	if held {
-		close(h.reached)
+		close(tx.gate.reached)
 		select {
-		case <-h.release:
+		case <-tx.gate.release:
 		case <-ctx.Done():
 			return pgconn.CommandTag{}, ctx.Err()
 		}
 	}
-	return h.DurableLeases.Exec(ctx, sql, arguments...)
+	return tx.Tx.Exec(ctx, sql, arguments...)
 }
-
-// holdTake opens the statement a hold is taken with, duty.TryHold's, which the duty package keeps
-// to itself. No other statement of a hold's inserts a row.
-const holdTake = "insert into duty_holds "
