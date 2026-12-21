@@ -1426,7 +1426,7 @@ func TestAStatusWriteWhoseAnswerWasLostStillTellsTheArchitectItsRefusedReason(t 
 func TestOutboxControllerNoticeGoesToTheControllersRoleTopicAlone(t *testing.T) {
 	t.Parallel()
 	row := mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, time.Now())
-	row.ID = 57
+	row.ID, row.CreatedAt = 57, time.Date(2026, 12, 19, 8, 0, 0, 123456000, time.UTC)
 	pool := isolatedOutboxPool(t)
 	registerProjectControllerAs(t, pool.Config().ConnString(), "legion", "ses_controller")
 	publisher := &outboxPublisher{}
@@ -1438,8 +1438,8 @@ func TestOutboxControllerNoticeGoesToTheControllersRoleTopicAlone(t *testing.T) 
 	if got := publisher.topics(); fmt.Sprint(got) != "["+controllerRoleTopic+"]" {
 		t.Fatalf("controller notice topics = %v, want the controller's role topic alone", got)
 	}
-	if got := publisher.keys(); fmt.Sprint(got) != "[legion-outbox:57]" {
-		t.Fatalf("controller notice keys = %v, want the row's own key", got)
+	if got, want := publisher.keys(), []string{record.OutboxPublishKey(57, row.CreatedAt)}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("controller notice keys = %v, want the row's own key, %v", got, want)
 	}
 	if got, want := publisher.payloads()[0], (record.Notice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}); !reflect.DeepEqual(got, want) {
 		t.Fatalf("controller notice payload = %+v, want the notice %+v", got, want)
@@ -2018,14 +2018,15 @@ func outboxRowOf(t *testing.T, pool *store.Pool, id int64) (record.OutboxRow, bo
 // publishKey reads outbox row id before it runs, since its run can end it, and answers the dedupe
 // key its publish goes out under: an update ask's claim-qualified key (record.UpdateAskKey),
 // the merger fixtures' keys for messages with their contract (heldKey), a copied notice's
-// original row key (record.Notice.Published), or the row's own key (record.OutboxKey).
+// publish key (record.Notice.PublishKey), or the row's own timed key (record.OutboxPublishKey).
 func publishKey(t *testing.T, pool *store.Pool, id int64) func(message string) string {
 	t.Helper()
 	var keyed int64
 	var kind record.OutboxKind
 	var payload []byte
-	if err := pool.QueryRow(context.Background(), `select kind, payload, coalesce(case when kind = 'notice' then (payload->>'resend_of')::bigint end, id)
-		from outbox where id = $1`, id).Scan(&kind, &payload, &keyed); err != nil {
+	var createdAt time.Time
+	if err := pool.QueryRow(context.Background(), `select kind, payload, coalesce(case when kind = 'notice' then (payload->>'resend_of')::bigint end, id), created_at
+		from outbox where id = $1`, id).Scan(&kind, &payload, &keyed, &createdAt); err != nil {
 		t.Fatalf("read the key of outbox row %d: %v", id, err)
 	}
 	switch kind {
@@ -2037,13 +2038,13 @@ func publishKey(t *testing.T, pool *store.Pool, id int64) func(message string) s
 		if ask.Claim == "" {
 			t.Fatalf("the update ask of outbox row %d names no claim", id)
 		}
-		key := record.UpdateAskKey(ask.Claim, id)
+		key := record.UpdateAskKey(ask.Claim, id, createdAt)
 		return func(string) string { return key }
 	}
+	key := record.OutboxPublishKey(keyed, createdAt)
 	if kind == record.OutboxKindMergeQueueRemoval || kind == record.OutboxKindMergeForward {
-		return func(message string) string { return heldKey(id, message) }
+		return func(message string) string { return heldKey(key, message) }
 	}
-	key := record.OutboxKey(keyed)
 	return func(string) string { return key }
 }
 

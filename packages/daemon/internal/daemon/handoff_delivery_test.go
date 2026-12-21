@@ -151,6 +151,7 @@ func TestConflictMessageToAStoppedSessionWaitsForALiveHolder(t *testing.T) {
 			if attempts != 0 {
 				t.Fatalf("before the first drain: notice row %d has %d attempts, want 0", waiting, attempts)
 			}
+			waitingKey := rowKey(t, pool, waiting)
 			for i, ahead := range []time.Duration{0, 4 * time.Minute} {
 				drainAt(t, runner, ahead, "the registered session is stopped, so the notice waits")
 				if id, attempts := queued("stopped session"); id != waiting || attempts != i+1 {
@@ -171,9 +172,9 @@ func TestConflictMessageToAStoppedSessionWaitsForALiveHolder(t *testing.T) {
 			if handedOff != 0 || receipts != 1 || len(publishes) != 3 {
 				t.Fatalf("publishes=%d hand-offs=%d live receipts=%d, want 3 attempts, no hand-off and one receipt", len(publishes), handedOff, receipts)
 			}
-			wantKey := record.OutboxKey(waiting)
+			wantKey := waitingKey
 			if role == claim.RoleMerger {
-				wantKey = heldKey(waiting, publishes[0].Message)
+				wantKey = heldKey(waitingKey, publishes[0].Message)
 			}
 			for _, sent := range publishes {
 				if sent.Topic != notify.RoleTopicPrefix+string(token) || sent.Handoff == nil || *sent.Handoff {

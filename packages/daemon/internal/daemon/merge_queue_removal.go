@@ -261,9 +261,9 @@ type heldMessage struct {
 // another session tells this launch nothing: the row waits, and its next attempt that composes the
 // same text goes under the same key, so it is answered from the listener's record while that
 // session still holds the role, and forwarded to this launch's session once it claims the role
-// (the listener's settledBeforeForward). A message without an added contract uses the row's key:
-// a previous daemon may have published it successfully but lost the separate finish. A message
-// with an added contract uses heldKey, so a changed contract (such as a new review head) is not
+// (the listener's settledBeforeForward). Without an added contract, the message uses the
+// timestamped wire key of the row: a previous daemon may have published it but lost the finish.
+// An added contract uses heldKey, so a changed contract (such as a new review head) is not
 // dropped as the older copy.
 //
 // Where m has an end, the row ends undelivered at a claim that failed or retired, or delivered
@@ -347,11 +347,9 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 	if m.mergeRules {
 		message = supervise.MergingTask(message, m.issue.Key, r.commentReviews())
 	}
-	var key string
-	if message == m.message {
-		key = record.OutboxKey(row.ID)
-	} else {
-		key = heldKey(row.ID, message)
+	key := record.OutboxPublishKey(row.ID, row.CreatedAt)
+	if message != m.message {
+		key = heldKey(key, message)
 	}
 	holder, published := r.publishTo(ctx, notify.RoleTopicPrefix+string(m.token), message, message, key)
 	switch {
@@ -403,10 +401,10 @@ func (r *outbox) reviewerAtRecordedHead(ctx context.Context, m heldMessage) erro
 
 // heldKey distinguishes a held message with an added contract from the base notice and from a
 // retry whose contract changed. It appends the first 12 hexadecimal characters of the SHA-256
-// of the composed message to the row's key.
-func heldKey(row int64, message string) string {
+// of the composed message to the row's wire publish key.
+func heldKey(key, message string) string {
 	sum := sha256.Sum256([]byte(message))
-	return record.OutboxKey(row) + ":" + hex.EncodeToString(sum[:6])
+	return key + ":" + hex.EncodeToString(sum[:6])
 }
 
 // endUndelivered is the end of row, a held message's, undelivered: the test's hook between the read

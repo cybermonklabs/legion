@@ -20,6 +20,7 @@ import {
   MAX_ISSUE_LABELS,
   MAX_ISSUE_PAGE_LIMIT,
   PROJECT_NAME_MAX,
+  SEARCH_BROADENED_NOTICE,
 } from "./dispatch-api-constants";
 import { SPEC_CHECK_OBSERVED_MAX, SPEC_CHECK_RESULT_BOUND_MS } from "./dispatch-api-limits";
 import {
@@ -1532,7 +1533,9 @@ export const dispatchToolSpecs = [
         ),
       title: z
         .string({ max: ISSUE_TITLE_MAX })
-        .describe("Concise issue title, at most 1,000 characters."),
+        .describe(
+          "Concise issue title, at most 1,000 characters. It describes the work or the problem. It names a person only when the work is about that person, never to say who asked for it."
+        ),
       parent: z
         .string()
         .describe(
@@ -1712,7 +1715,9 @@ export const dispatchToolSpecs = [
         .optional(),
       title: z
         .string({ min: 1, max: ISSUE_TITLE_MAX })
-        .describe("Replacement title, at most 1,000 characters.")
+        .describe(
+          "Replacement title, at most 1,000 characters. It describes the work or the problem. It names a person only when the work is about that person, never to say who asked for it."
+        )
         .optional(),
       labels: z
         .array(z.string({ min: 1, max: ISSUE_LABEL_MAX }), { max: MAX_ISSUE_LABELS })
@@ -3604,7 +3609,10 @@ export const dispatchToolSpecs = [
       'Websearch syntax: "quoted phrase", -excluded, OR. Only OR in capitals is an operator: an or in any other case is an ordinary word. Use two or three words: the subject and what is wrong. Try two or three wordings. OR searches alternatives, for example "reviewer threads OR review comments". ' +
       "Any word of the query may match, and BM25 ranks the matches: an item scores higher for each word it holds, " +
       "most for a rare one. A query that writes a quoted phrase, an excluded word or OR matches what " +
-      "Postgres's websearch_to_tsquery matches, so its other words are then required too. Keyword matches and meaning matches are fused by rank into one list across every kind, " +
+      "Postgres's websearch_to_tsquery matches, so its other words are then required too. Where no item meets that, " +
+      "the search drops those conditions and reads the query's words as plain words, so a keyword hit may hold an excluded word or the phrase's words apart, " +
+      `and says so on a line of its own: "${SEARCH_BROADENED_NOTICE}" With that line, its hits are no proof that an item holds the phrase or lacks the word. ` +
+      "Keyword matches and meaning matches are fused by rank into one list across every kind, " +
       "and an issue key searched alone lists that issue first. " +
       "An ask hit says whether it is answered: an answered one shows the latest answer, who gave it, " +
       "when, the options chosen and its text; a closed one says it was closed with no answer, or " +

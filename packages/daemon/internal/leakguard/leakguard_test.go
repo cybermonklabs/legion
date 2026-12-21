@@ -386,8 +386,8 @@ func TestAPrivateOrInternalDestinationSkipsTheRules(t *testing.T) {
 }
 
 // Public answers remain for a role's pod life. Private and internal answers stay in the role's
-// own state volume for PrivateVisibilityBound, and a failed read leaves no answer behind for a
-// later call to mistake for a completed check.
+// own state volume for PrivateVisibilityBound. That a failed read leaves no answer is held by
+// visibility_cache_test.go:TestVisibilityKeepsAPrivateAnswerForItsBound/"no entry; the read fails".
 func TestVisibilityKeepsAnswersButNeverFailures(t *testing.T) {
 	t.Parallel()
 	t.Run("public", func(t *testing.T) {
@@ -430,28 +430,6 @@ func TestVisibilityKeepsAnswersButNeverFailures(t *testing.T) {
 					t.Errorf("the %s visibility was read %d times, want once", expected, reads)
 				}
 			})
-		}
-	})
-
-	t.Run("failed", func(t *testing.T) {
-		var reads int
-		roleState := t.TempDir()
-		env := append(fixtureenv.Isolated(t.TempDir()), "XDG_STATE_HOME="+t.TempDir())
-		read := func(context.Context, string) (Visibility, error) {
-			reads++
-			if reads == 1 {
-				return "", errors.New("the read failed")
-			}
-			return Public, nil
-		}
-		if _, err := New(Options{Visibility: read, RoleState: roleState, Env: env}).Visibility(bound(t), "invented-org/invented-repo"); err == nil {
-			t.Fatal("the first visibility read passed, want its failure")
-		}
-		if visibility, err := New(Options{Visibility: read, RoleState: roleState, Env: env}).Visibility(bound(t), "invented-org/invented-repo"); err != nil || visibility != Public {
-			t.Fatalf("the second visibility read = %q, %v; want public", visibility, err)
-		}
-		if reads != 2 {
-			t.Errorf("the failed visibility read was kept: read %d times, want twice", reads)
 		}
 	})
 }
