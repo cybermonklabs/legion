@@ -39,6 +39,7 @@ import type {
   Comment,
   CreateCommentInput,
 } from "../../api/types";
+import { InboxOpenPaintScope } from "../../lib/inbox-open-paint";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { userPreferenceStorageKey } from "../shell/userPreference";
@@ -521,7 +522,11 @@ test.each(COLUMN_PLACES)(
   async (_place, at) => {
     const user = userEvent.setup();
     const before = answeredAsk();
-    const { view } = renderCard(<AskCard ask={before} initialThread={thread(before)} />);
+    const { view } = renderCard(
+      <InboxOpenPaintScope threadId={before.id}>
+        <AskCard ask={before} initialThread={thread(before)} />
+      </InboxOpenPaintScope>
+    );
     const moves = watchMoves();
     try {
       const change = await view.findByRole("button", { name: "Change answer" });

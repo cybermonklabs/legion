@@ -30,7 +30,9 @@ import {
   pressInputMethodKey,
 } from "../../__tests__/input-method-keys";
 import {
+  BELOW_VIEW_AT,
   COLUMN_PLACES,
+  type LaidOutColumn,
   landingFrom,
   layOutColumn,
   watchMoves,
@@ -66,6 +68,7 @@ import type {
 } from "../../api/types";
 import { FOOT_COMPOSER_FRAME_BOUND } from "../../hooks/useFootInset";
 import { useSending } from "../../hooks/useSending";
+import { InboxOpenPaintScope } from "../../lib/inbox-open-paint";
 import { threadSendKey } from "../inbox/ThreadBody";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import type { AgentText } from "../refs/AgentName";
@@ -206,6 +209,9 @@ interface ComposerOptions {
   beside?: ReactNode;
   /** The element the composer is drawn in, where a row lays it out before the mount. */
   container?: HTMLElement;
+  /** Draws the composer in the Inbox's scope of that thread's result (`InboxOpenPaintScope`), as
+   *  the Inbox's reading column draws the selected result. */
+  inboxThread?: string;
 }
 
 /** The box a host passing these props would be, in the order the composer reads its own write
@@ -230,7 +236,7 @@ function renderComposer(options: ComposerOptions = {}) {
       defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
     });
   const composer = (props: ComposerOptions) => {
-    const field = (
+    const drawn = (
       <MentionComposer
         agents={props.agents}
         anchor={props.anchor}
@@ -259,6 +265,12 @@ function renderComposer(options: ComposerOptions = {}) {
         }
       />
     );
+    const field =
+      props.inboxThread === undefined ? (
+        drawn
+      ) : (
+        <InboxOpenPaintScope threadId={props.inboxThread}>{drawn}</InboxOpenPaintScope>
+      );
     return (
       <MemoryRouter future={{ v7_relativeSplatPath: true, v7_startTransition: true }}>
         <QueryClientProvider client={queryClient}>
@@ -2192,10 +2204,11 @@ test("the Enter that confirms an input method's word in an option's label adds n
   }
 });
 
-// The composer's own focus moves go through the page's own record of its scrolls (`landWhole`):
-// each brings the field into view where it stands out of it and scrolls nothing where it stands in
-// view, so a composer in the Inbox's reading column moves the column by no scroll of the engine's
-// own. A field that takes the focus as it mounts is laid out before the mount.
+// Inside an Inbox scope the composer's own focus moves go through the page's own record of its
+// scrolls (`landWhole`): each brings the field into view where it stands out of it and scrolls
+// nothing where it stands in view, so a composer in the Inbox's reading column moves the column by
+// no scroll of the engine's own. A field that takes the focus as it mounts is laid out before the
+// mount.
 test.each(
   (
     [
@@ -2206,7 +2219,7 @@ test.each(
     ] as const
   ).flatMap((way) => COLUMN_PLACES.map(([place, at]) => [way, place, at] as const))
 )(
-  "the composer's field takes the focus %s gives it, drawn %s, and stands in view, scrolling only where it was out of it",
+  "inside an Inbox scope the composer's field takes the focus %s gives it, drawn %s, and stands in view, scrolling only where it was out of it",
   async (way, _place, at) => {
     const user = userEvent.setup();
     const moves = watchMoves();
@@ -2217,6 +2230,7 @@ test.each(
         : undefined;
     const { view } = renderComposer({
       container,
+      inboxThread: "thread-1",
       ...(way === "its mount's autofocus"
         ? { autoFocus: true }
         : way === "a reply it is opened for"
@@ -2256,6 +2270,40 @@ test.each(
     }
   }
 );
+
+// Outside an Inbox scope no reading column reads the page's record of its scrolls, so Keep hands
+// the focus back to the field by the engine's own focus: asked with no options, and with no scroll
+// the page writes. happy-dom's focus scrolls nothing, so the field stays where it was drawn.
+test("outside an Inbox scope Keep in Discard draft? hands the focus back to the field by the engine's own focus, writing no scroll", async () => {
+  const user = userEvent.setup();
+  const moves = watchMoves();
+  const container = document.body.appendChild(document.createElement("div"));
+  const { view } = renderComposer({ container });
+  let column: LaidOutColumn | undefined;
+  try {
+    const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
+    await user.click(field);
+    await user.paste("Keep me");
+    await user.keyboard("{Escape}");
+    const keep = screen.getByRole("button", { name: "Keep" });
+    column = layOutColumn(container, BELOW_VIEW_AT);
+    const from = moves.focused.length;
+    await user.click(keep);
+    await waitFor(() => expect(field).toHaveFocus());
+    expect(
+      moves.focused
+        .slice(from)
+        .filter(({ target }) => target === field)
+        .map(({ options }) => options)
+    ).toEqual([undefined]);
+    expect(column.landing(field).scrolled).toBe(false);
+  } finally {
+    column?.restore();
+    moves.restore();
+    view.unmount();
+    container.remove();
+  }
+});
 
 test("a mention survives its target going offline before Send", async () => {
   const user = userEvent.setup();
