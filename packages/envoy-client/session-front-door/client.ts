@@ -30,14 +30,11 @@ export class FrontDoorClient {
     if (!baseUrl.trim()) throw new Error("OMP_SESSION_FRONT_DOOR_URL is required");
     const url = new URL(baseUrl.trim());
     // Each request carries a token; over plain http it would cross the network readable. Plain http
-    // to this machine's loopback crosses none, which a stand-in on this machine uses.
-    // An address literal only: a name that starts like one is resolved by DNS and may be anywhere.
-    // The URL parser writes every IPv4 form (127.1, 0x7f.0.0.1) as four decimal parts.
-    const loopback =
-      ["localhost", "[::1]"].includes(url.hostname) || /^127(\.\d{1,3}){3}$/.test(url.hostname);
+    // goes only to the names a stand-in on this machine answers on, as slack-post's allowedAPIURL.
+    const loopback = ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
     if (url.protocol !== "https:" && !(url.protocol === "http:" && loopback)) {
       throw new Error(
-        `the session front door's URL must be https (plain http only to this machine), not ${url.protocol}//${url.host}`
+        `the session front door's URL must be https, or http to 127.0.0.1, localhost or [::1], not ${url.protocol}//${url.host}`
       );
     }
     this.#baseUrl = url.toString().replace(/\/+$/, "");

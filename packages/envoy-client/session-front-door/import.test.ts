@@ -339,6 +339,11 @@ describe("omp-session-import", () => {
       JSON.stringify({ files }),
       JSON.stringify({ url: "not a url", files }),
       JSON.stringify({ url: door.url, files: [{ path: "/sessions/kept.jsonl", file }] }),
+      // A file's stat gives fractional milliseconds; the store takes whole ones only.
+      JSON.stringify({
+        url: door.url,
+        files: [{ path: "/sessions/kept.jsonl", file, mtimeMs: 1797813222417.331 }],
+      }),
     ]) {
       expectNotSent(await runImport(input, broker.url), requests);
     }

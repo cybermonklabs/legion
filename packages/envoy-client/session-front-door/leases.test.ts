@@ -520,6 +520,9 @@ describe("front-door session leases", () => {
     ).toEqual([
       { options: { exitOnly: true, afterOthers: true, deadlineMs: 2250 }, cancelled: false },
     ]);
+    // The store holds both leases first, so their absence after the exit is the exit's doing.
+    expect(store.rows.has(first.id)).toBe(true);
+    expect(store.rows.has(second.id)).toBe(true);
     await postmortem.registrations[0]?.callback();
     expect(store.rows.has(first.id)).toBe(false);
     expect(store.rows.has(second.id)).toBe(false);

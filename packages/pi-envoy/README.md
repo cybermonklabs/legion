@@ -22,7 +22,8 @@ export OMP_SESSION_FRONT_DOOR_URL="https://sessions.internal.example"
 ```
 
 The URL must be `https`: each request carries a broker token, so a plain `http` URL is refused,
-except one to this machine's loopback address.
+except one to `127.0.0.1`, `localhost` or `[::1]` on this machine. The importer's manifest `url`
+follows the same rule.
 The provider uses the broker credentials configured by the existing `AGENT_SECRETS_*` settings.
 It acts as the signed-in person on a box, or as the enrolled identity in a pod.
 It claims the sessions it writes as Oh My Pi's SQL store does: a second process that opens a held
@@ -32,7 +33,7 @@ an image larger than the store takes or serves is not stored or not restored, an
 it and its size.
 
 `omp-session-import` reads a JSON object on standard input with `url` and `files`.
-Each file has a destination `path`, a local `file`, `mtimeMs`, and optional `title`,
+Each file has a destination `path`, a local `file`, `mtimeMs` in whole milliseconds, and optional `title`,
 `titleSource`, and `titleUpdatedAt`. It streams the files to the HTTP store and prints the
 store's JSON answer on standard output. Every failure exits non-zero. A failure before any byte
 of the request is sent (a manifest it cannot read, a file it cannot open, no broker identity, a

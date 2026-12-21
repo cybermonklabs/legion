@@ -51,6 +51,8 @@ describe("front-door backend", () => {
       "ftp://sessions.internal.example",
       // A name that only starts like a loopback address is resolved by DNS, so it may be anywhere.
       "http://127.example.com",
+      // Plain http only to the three names a stand-in on this machine answers on, as slack-post's rule.
+      "http://127.0.0.2",
     ]) {
       await expect(
         createStorage(testHost({ ...podEnvironment(broker.url), OMP_SESSION_FRONT_DOOR_URL: url }))

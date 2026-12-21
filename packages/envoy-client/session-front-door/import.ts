@@ -35,8 +35,11 @@ function readManifest(text: string): Manifest {
   }
   for (const [index, entry] of files.entries()) {
     const { path, file, mtimeMs } = (entry ?? {}) as Partial<ImportFile>;
-    if (typeof path !== "string" || typeof file !== "string" || !Number.isFinite(mtimeMs)) {
-      throw new Error(`manifest file ${index} must name a path, a file and its mtimeMs`);
+    // The store keeps whole milliseconds; a fraction would be refused after the whole upload.
+    if (typeof path !== "string" || typeof file !== "string" || !Number.isSafeInteger(mtimeMs)) {
+      throw new Error(
+        `manifest file ${index} must name a path, a file and its mtimeMs in whole milliseconds`
+      );
     }
   }
   return { url, files: files as ImportFile[], blobsDir };
