@@ -790,6 +790,14 @@ func TestUnreadRankPostsNoSuccess(t *testing.T) {
 			x.h.CI.Refuse(x.q)
 			x.h.Reconcile()
 			x.h.Pass()
+			run, present := x.h.GitHub.LatestCheckRun(x.p)
+			var stored string
+			if err := x.h.Store.Pool.QueryRow(t.Context(), `select conclusion from merge_window_verdicts where head_sha = $1`, x.p).Scan(&stored); err != nil {
+				t.Fatalf("read the journal of the unread head: %v", err)
+			}
+			if !present || stored != run.Conclusion || stored != "failure" {
+				t.Fatalf("posted unread verdict = %+v, journal conclusion = %q; want a recorded failure", run, stored)
+			}
 			x.w.require(t, "a refused read", create(x.p, "failure", notJudgedChecks(x.q)), create(x.q, "failure", notJudgedChecks(x.q)))
 			x.h.CI.Failed(x.q)
 			x.h.Reconcile()
