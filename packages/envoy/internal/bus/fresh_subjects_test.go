@@ -452,7 +452,7 @@ func TestAPublishsTransportDoesNotWaitOnAnUnansweredSubjectsRead(t *testing.T) {
 	relay.Arm(1)
 	waiting := make(chan bool, 1)
 	go func() { waiting <- client.AskDeployedSubjects().Uncaptured(context.Background(), uncaptured) }()
-	awaitRelaySent(t, relay, 1)
+	testnats.AwaitSent(t, relay, 1, "the judgement that started the read (its answer: whether no stream captures "+uncaptured+")", waiting)
 	inFlight := rereadInFlight(client)
 	if inFlight == nil {
 		t.Fatal("the judgement's read of the stream's subjects reached the relay and is not in flight; the row needs it in flight")
