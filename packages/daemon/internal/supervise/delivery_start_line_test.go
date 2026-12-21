@@ -1,7 +1,10 @@
 package supervise
 
 import (
+	"errors"
+	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -21,10 +24,12 @@ var nextChangeAt = StartAt{Bookmark: "legion/LEGION-209", Base: "main", MergedHe
 // no such command runs instead (startFallback).
 const startLine = "Start your working copy at this change's branch before you change a file: " +
 	"`legion working-copy --branch legion/LEGION-209 --base main --merged-head 0000000000000000000000000000000000000003`. " +
-	fallbackLabel + `(cd "$LEGION_WORKSPACE" && jj git fetch --branch legion/LEGION-209 --branch main && ` +
-	`if [ -z "$(jj log --no-graph -r '@- & legion/LEGION-209' -T commit_id)" ]; then ` +
+	fallbackLabel + `(cd "$LEGION_WORKSPACE" && jj git fetch --config=git.abandon-unreachable-commits=false --branch legion/LEGION-209 --branch main && ` +
+	`t=$(jj log --no-graph -r legion/LEGION-209 -T 'commit_id ++ "\n"') && o=$(jj log --no-graph -r 'legion/LEGION-209@origin' -T 'commit_id ++ "\n"') && ` +
+	`if [ "$t" != "$o" ]; then echo "The copy did not move. Bookmark legion/LEGION-209 does not stand where origin's does: push it, or set it to origin's, then run this again." >&2; false; ` +
+	`else p=$(jj log --no-graph -r @- -T 'commit_id ++ "\n"') && if [ "$p" != "$t" ]; then ` +
 	`w=$(jj log --no-graph -T 'commit_id ++ " "' -r '::@ ~ ::(remote_bookmarks() | present(commit_id(0000000000000000000000000000000000000003))) ~ (empty() & description(exact:""))') && ` +
-	`if [ -z "$w" ]; then jj new legion/LEGION-209; else echo "The copy did not move. Push these commits, then run this again: $w" >&2; false; fi; fi)` +
+	`if [ -z "$w" ]; then jj new legion/LEGION-209; else echo "The copy did not move. Push these commits, then run this again: $w" >&2; false; fi; fi; fi)` +
 	"`.\n\n"
 
 // fallbackLabel is what the start line writes before the plain jj it gives a role whose `legion`
@@ -266,4 +271,123 @@ func TestTheStartLinesPlainJJStartsTheCopyOnlyWhereItLeavesNoWork(t *testing.T) 
 	if parent() != unpushed || !holds("wip.txt", edit) || !holds("unpushed.txt", "a commit not pushed\n") || !holds("after-start.txt", afterStart) {
 		t.Fatalf("after the refused start the copy's parent is %s, want %s, the commit not pushed, with the edit and every file where they were", parent(), unpushed)
 	}
+}
+
+// Every value of the start line's commands is one shell word (shellprefix.Word): a base is a
+// GitHub branch, and `release$channel` is one git takes (`git check-ref-format --branch`), which an
+// unquoted word would expand. sh reads the command the line gives as the very words the daemon put
+// in it, and the plain jj names the base as one quoted word too. The fault it catches is a line
+// that writes a value into the command bare: sh reads `release` there.
+func TestTheStartLineGivesEachValueAsOneShellWord(t *testing.T) {
+	t.Parallel()
+	at := nextChangeAt
+	at.Base = "release$channel"
+	line := workingCopyLine(Delivery{Phase: phase.Implementing, StartAt: at})
+	_, rest, _ := strings.Cut(line, "`legion ")
+	command, _, closed := strings.Cut(rest, "`")
+	if !closed {
+		t.Fatalf("the start line %q gives no `legion` command", line)
+	}
+	sh := exec.Command("sh", "-c", `set -- `+command+`; printf '%s\n' "$@"`)
+	sh.Env = []string{"PATH=" + os.Getenv("PATH")}
+	read, err := sh.Output()
+	if want := strings.Join([]string{"working-copy", "--branch", at.Bookmark, "--base", at.Base, "--merged-head", at.MergedHead}, "\n") + "\n"; err != nil || string(read) != want {
+		t.Fatalf("sh read the start line's command %q as %q (%v), want the words %q", command, read, err, want)
+	}
+	if fallback := startFallbackOf(t, at); !strings.Contains(fallback, " --branch 'release$channel' ") {
+		t.Fatalf("the start line's plain jj %q does not name the base as the one word 'release$channel'", fallback)
+	}
+}
+
+// The start line's plain jj holds to workspace.StartAtBranch's rule in three more places, each in
+// a real jj layout of its own as provisioning leaves the issue's pod (fixturegit.IssueLayout):
+//   - A copy whose parents are the branch's commit and a second pushed commit is no copy at the
+//     branch. Holding no work origin lacks, it starts on the branch: its one parent is the
+//     branch's commit, and the second parent's file leaves the working copy.
+//   - A local bookmark that does not stand where origin's does, here one the clone no longer
+//     tracks while origin's branch moved on, moves nothing, and the line fails saying so.
+//   - In a clone whose configuration abandons the commits a fetch leaves unreachable, jj's default,
+//     a start refused over an edit not committed leaves the copy on the merged head, with that
+//     head's files and the edit: the fetch keeps the head the squash merge left on no branch.
+//
+// The faults it catches, each seen in a scratch run of the same commands: a line that reads the
+// parents as `@- & <branch>` exits 0 over the two parents and leaves both; one that reads no origin
+// row starts the copy at the local bookmark; and one whose fetch keeps nothing rebases the copy off
+// the merged head, whose files leave the disk, and then says the copy did not move.
+func TestTheStartLinesPlainJJHoldsToTheStartsRule(t *testing.T) {
+	t.Parallel()
+	const branch = "legion/LEGION-209"
+	layout := func(t *testing.T) (*fixturegit.IssueLayout, func(args ...string) string) {
+		t.Helper()
+		l := fixturegit.NewIssueLayout(t, branch, "legion-209")
+		return l, func(args ...string) string {
+			t.Helper()
+			return l.Do(l.Issue, append(append([]string{l.JJ}, args...), "--color=never", "-R", l.Issue)...)
+		}
+	}
+	parents := func(jj func(args ...string) string) string {
+		return jj("log", "--no-graph", "-r", "@-", "-T", `commit_id ++ " "`, "--ignore-working-copy")
+	}
+	holds := func(l *fixturegit.IssueLayout, name, content string) bool {
+		got, err := os.ReadFile(filepath.Join(l.Issue, name))
+		return err == nil && string(got) == content
+	}
+
+	t.Run("a copy on the branch and a second parent", func(t *testing.T) {
+		t.Parallel()
+		l, jj := layout(t)
+		onBranch := l.Push(l.Commit(branch, map[string]string{"one.txt": "one\n"}, "one"), branch)
+		second := l.Push(l.Commit("main", map[string]string{"two.txt": "two\n"}, "two"), "other")
+		jj("git", "fetch", "--branch", branch, "--branch", "other")
+		jj("bookmark", "track", "other@origin")
+		jj("new", onBranch, second)
+		out, err := l.Shell(startFallbackOf(t, StartAt{Bookmark: branch, Base: "main", MergedHead: onBranch}))
+		if err != nil || parents(jj) != onBranch {
+			t.Fatalf("the start line's plain jj over the parents %s and %s = %v (%s), the copy's parents %s; want the copy started on %s alone",
+				onBranch, second, err, out, parents(jj), onBranch)
+		}
+		if _, err := os.Stat(filepath.Join(l.Issue, "two.txt")); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("the copy after the start holds the second parent's two.txt (%v), want it gone with that parent", err)
+		}
+	})
+
+	t.Run("a local bookmark that does not stand where origin's does", func(t *testing.T) {
+		t.Parallel()
+		l, jj := layout(t)
+		l.Push(l.Commit(branch, map[string]string{"a.txt": "a\n"}, "a"), branch)
+		jj("git", "fetch", "--branch", branch)
+		jj("bookmark", "untrack", branch+"@origin")
+		l.Push(l.Commit(branch, map[string]string{"b.txt": "b\n"}, "b"), branch)
+		before := parents(jj)
+		out, err := l.Shell(startFallbackOf(t, StartAt{Bookmark: branch, Base: "main", MergedHead: l.Head("main")}))
+		if err == nil || !strings.Contains(out, "does not stand where origin's does") || parents(jj) != before {
+			t.Fatalf("the start line's plain jj with the local bookmark behind origin's = %v (%s), the copy's parents %s; want it refused, the copy on %s",
+				err, out, parents(jj), before)
+		}
+	})
+
+	t.Run("a clone that abandons what a fetch leaves unreachable", func(t *testing.T) {
+		t.Parallel()
+		l, jj := layout(t)
+		const work, edit = "the change's work\n", "an edit not committed\n"
+		if err := os.WriteFile(filepath.Join(l.Issue, "work.txt"), []byte(work), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		jj("commit", "-m", "the change's work")
+		jj("bookmark", "set", branch, "-r", "@-")
+		jj("git", "push", "--bookmark", branch)
+		mergedHead := l.Head(branch)
+		l.Do(l.Clone, l.JJ, "config", "set", "--repo", "git.abandon-unreachable-commits", "true", "-R", l.Clone)
+		if err := os.WriteFile(filepath.Join(l.Issue, "wip.txt"), []byte(edit), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		l.SquashMerge(branch, "main")
+		out, err := l.Shell(startFallbackOf(t, StartAt{Bookmark: branch, Base: "main", MergedHead: mergedHead}))
+		if err == nil || !strings.Contains(out, "The copy did not move.") {
+			t.Fatalf("the start line's plain jj over an edit not committed = %v (%s), want it refused", err, out)
+		}
+		if parents(jj) != mergedHead || !holds(l, "work.txt", work) || !holds(l, "wip.txt", edit) {
+			t.Fatalf("after the refused start the copy's parents are %s, want %s, the merged head, with its work.txt and the edit where they were", parents(jj), mergedHead)
+		}
+	})
 }
