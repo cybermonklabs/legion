@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  Asks, comments, definitions and their supporting rows store their project's key or their owner.
+  Block references also record the project they cite. New writes take their key from their owner
+  even before older rows are filled. The key census checks the stored keys and the repair passes.
+  No row-security policy changes in this release.
+time: 2026-12-21T10:54:48Z
+custom:
+  Issue: INFRA-6168

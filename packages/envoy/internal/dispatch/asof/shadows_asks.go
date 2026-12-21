@@ -258,7 +258,10 @@ func asksShadow(cut string) string {
 		s.payload->>'asked_of_by' as asked_of_by,
 		(s.payload->>'asked_of_at')::timestamptz as asked_of_at,
 		null::text as node_kind,
-		null::text as node_address
+		null::text as node_address,
+		a.project_key as project_key,
+		a.owner as owner,
+		a.parties as parties
 	from public.asks a
 	cross join lateral (
 		select ev.payload from (` + askEvents("a.id") + `) ev
@@ -279,7 +282,8 @@ func asksShadow(cut string) string {
 // cut reads a tuple.
 func askFollowersShadow(cut string) string {
 	return `select a.id as ask_id, f.session_id as session_id, f.since as since,
-		null::text as node_kind, null::text as node_address
+		null::text as node_kind, null::text as node_address,
+		a.project_key as project_key, a.owner as owner, a.parties as parties
 	from public.asks a
 	cross join lateral (
 		select v.session_id, min(v.created_at) filter (where v.follows and v.id > v.left_at) as since

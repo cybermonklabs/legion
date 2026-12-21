@@ -6459,6 +6459,13 @@ Each batch of the `events` fill writes a new version of every event it keys, and
 Before the release that adds the fill reaches production, an operator reads the database's free disk and the size of `events` (`select pg_total_relation_size('events')`, and its rows with `select count(*) from events` as the read login), and holds the release until the free space is at least twice that size.
 `envoy-dispatch key-census` refuses a database that has migrations of its own build still to apply, so before the release it runs only from the build production runs, and it counts that build's tables alone.
 
+Ask and comment keys follow the owning issue or document.
+An agreement follows its ask even if the fill has not reached the ask yet.
+Definitions use their existing `project` column; a search term queue row keeps the owner it names without changing how the refresh counts words.
+For comment list marks, watermarks and question owner revisions, the fill walks the issue and artifact indexes separately because only one owner column is set on each row.
+The two item citation repair passes appear in `key-census` with a completion time and no row count.
+Wait for both passes as well as the table fills before switching the policies to these keys.
+
 ### The records of a project's issues, for a reader outside Dispatch
 
 An operator reads every record a timeline of each issue of some projects is derived from, in one bulk read, with the database credential alone:
