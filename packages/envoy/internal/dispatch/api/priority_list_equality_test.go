@@ -38,7 +38,7 @@ import (
 // /api/v2's texts are written over its own filters, which main's frozen texts do not cover, so
 // its requests' stored and resolved texts are held to its walking text on the same arguments.
 // Last, an issue parentDepthCap+1 links below an issue that states the same priority is
-// added to the corpus (seedOriginPastTheCap), which `own=true` must keep as main's text does, and a
+// added to the graph (seedOriginPastTheCap), which `own=true` must keep as main's text does, and a
 // chain of parentDepthCap+2 issues whose root alone holds a priority, a repository and a component
 // attachment (seedValuesPastTheCap), whose issue parentDepthCap links below the root takes all
 // three from it and whose issue one link deeper takes none, as main's walk answers.
@@ -290,7 +290,7 @@ func listAnswersAsTheMergeBaseAnswers(t *testing.T, source issueListingSource) {
 // valuesPastTheCapProject is the project of the chain seedValuesPastTheCap writes.
 const valuesPastTheCapProject = "DEEPV"
 
-// seedValuesPastTheCap writes into the corpus's database a project DEEPV of parentDepthCap+2
+// seedValuesPastTheCap adds a project DEEPV of parentDepthCap+2
 // issues in one chain, each DEEPV-n one link below DEEPV-(n-1), and answers their keys, the root
 // first. The root alone holds a priority (1), a repository (acme/deepv-root) and a component
 // attachment (`none`, with its reason), and states priority, so each issue of the chain is listed
@@ -387,7 +387,7 @@ func refuseRepoPastTheCap(t *testing.T, handler http.Handler, trace *speedTrace,
 	}
 }
 
-// seedOriginPastTheCap writes into the corpus's database a project DEEP of parentDepthCap+2
+// seedOriginPastTheCap adds a project DEEP of parentDepthCap+2
 // issues in one chain, each DEEP-n one link below DEEP-(n-1), whose root and deepest issue each
 // state priority, and answers the deepest and its parent. The climb that decides whether an issue
 // above carries a relation stops parentDepthCap links up, as every walk of the chain does, so the
@@ -533,8 +533,8 @@ func TestListIssuesOrderMatchesEnUSOnKeysAndRanksThatSortApart(t *testing.T) {
 	}
 }
 
-// attachListCorpusComponents adds attachments to the production-size corpus. The distribution
-// keeps the same- and cross-project ancestry, none, mixed and unknown-only attachments at scale.
+// attachListCorpusComponents attaches every fifth issue; every tenth opts out. An explicit
+// attachment has no live IDs on every thirty-fifth issue and also names a retired ID on every fifteenth.
 func attachListCorpusComponents(t *testing.T, corpus listCorpus) {
 	t.Helper()
 	attachListingComponents(t, corpus.database,
@@ -569,7 +569,8 @@ func attachListGraphComponents(t *testing.T, database *store.Store) {
 }
 
 // The component IDs must sort differently in the database and in byte order, so the listing
-// comparison can detect the wrong order. Settle the written tables before any plan reads them.
+// comparison can detect the wrong order. Vacuum and analyze now so autovacuum cannot change
+// the plan mid-measurement by analyzing a table between reads.
 func attachListingComponents(t *testing.T, database *store.Store, attachments, members string) {
 	t.Helper()
 	var weighsPunctuationLast bool
@@ -577,12 +578,12 @@ func attachListingComponents(t *testing.T, database *store.Store, attachments, m
 	if err := database.Pool.QueryRow(context.Background(), `
 		select 'webapp' < 'web-ui', datcollate::text, datlocprovider::text
 		from pg_database where datname = current_database()`).Scan(&weighsPunctuationLast, &collate, &provider); err != nil {
-		t.Fatalf("read how the corpus's database sorts web-ui and webapp: %v", err)
+		t.Fatalf("read how the test database sorts web-ui and webapp: %v", err)
 	}
 	if !weighsPunctuationLast {
-		t.Fatalf("the corpus's database (datcollate %s, datlocprovider %s) sorts web-ui before webapp, as byte order does, so the pair cannot show an array sorted in byte order", collate, provider)
+		t.Fatalf("the test database (datcollate %s, datlocprovider %s) sorts web-ui before webapp, as byte order does, so the pair cannot show an array sorted in byte order", collate, provider)
 	}
-	t.Logf("the corpus's database (datcollate %s, datlocprovider %s) sorts webapp before web-ui, and byte order the other way", collate, provider)
+	t.Logf("the test database (datcollate %s, datlocprovider %s) sorts webapp before web-ui, and byte order the other way", collate, provider)
 	for _, statement := range []string{
 		`insert into architecture_sources (project_key, id, repo, branch, installation_id, created_by)
 			select key, 1, 'acme/' || lower(key), 'main', 1, '{"kind":"system","id":"test"}'::jsonb from projects`,
@@ -594,12 +595,12 @@ func attachListingComponents(t *testing.T, database *store.Store, attachments, m
 		members,
 	} {
 		if _, err := database.Pool.Exec(context.Background(), statement); err != nil {
-			t.Fatalf("write the corpus's component attachments: %v", err)
+			t.Fatalf("write component attachments: %v", err)
 		}
 	}
 	if _, err := database.Pool.Exec(context.Background(),
 		"vacuum (analyze) architecture_sources, architecture_snapshots, components, issue_components, issue_component_members, issue_resolved"); err != nil {
-		t.Fatalf("vacuum and analyze the corpus's component tables: %v", err)
+		t.Fatalf("vacuum and analyze component tables: %v", err)
 	}
 }
 
