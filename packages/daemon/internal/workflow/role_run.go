@@ -28,7 +28,7 @@ func StopActs(id int64, stop record.SuperviseRequest, lastStart int64, root *rec
 	switch stop.Op {
 	case "tree_close":
 		return root != nil && root.LingersAt(stop.Linger)
-	case "end_session", "step_stop", "issue_close":
+	case "end_session", "issue_close":
 		return id <= 0 || id >= lastStart
 	default:
 		return false

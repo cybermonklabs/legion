@@ -58,6 +58,42 @@ func TestSuspendStopsOnlyTheRecordedRoleProcess(t *testing.T) {
 	}
 }
 
+func TestABacklogStopBoundsTheWritersGraceAtTheLauncher(t *testing.T) {
+	t.Parallel()
+	for _, fast := range []bool{false, true} {
+		t.Run(fmt.Sprintf("backlog=%t", fast), func(t *testing.T) {
+			g := newRig(t, nil)
+			g.r.terminationGrace = 30 * time.Second
+			loc := g.spawn(workerSpec(t))
+			stop := g.r.Stop
+			if writer, ok := any(g.r).(interface {
+				StopWriters(context.Context, runtime.Locator) error
+			}); fast && ok {
+				stop = writer.StopWriters
+			}
+			if err := stop(g.ctx, loc); err != nil {
+				t.Fatal(err)
+			}
+			want := 30000
+			if fast {
+				want = 2000
+			}
+			stops := 0
+			for _, frame := range g.sent(workerToken) {
+				if command, ok := frame.(shimwire.LauncherStop); ok {
+					stops++
+					if command.Generation != loc.Sandbox.Generation || command.GraceMs != want {
+						t.Errorf("stop command %+v, want generation %d and writer grace %d ms", command, loc.Sandbox.Generation, want)
+					}
+				}
+			}
+			if stops != 1 {
+				t.Fatalf("writer launcher received %d stops, want one", stops)
+			}
+		})
+	}
+}
+
 // A locator that is no longer the role's current process is already stopped (decision 3d): a
 // newer generation of the same role in the same pod, a pod the controller replaced, or no pod.
 // Nothing is written and no stop is sent.

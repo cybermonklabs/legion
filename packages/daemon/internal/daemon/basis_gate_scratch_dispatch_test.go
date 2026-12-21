@@ -2022,6 +2022,32 @@ func testDispatchStopsTheLinkedTree(t *testing.T, removeLabel bool) {
 		return issue.Key
 	}
 	root := start(rootProject, "Restore woodland")
+	for _, tc := range []struct {
+		name string
+		writer scratchIdentity
+		body map[string]any
+		want int
+	}{
+		{"session backlog", asSession, map[string]any{"status": "backlog"}, http.StatusForbidden},
+		{"session label removal", asSession, map[string]any{"labels": []string{}}, http.StatusForbidden},
+		{"person removes label and sets todo", asPerson, map[string]any{"labels": []string{}, "status": "todo"}, http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := rootProject.issue(root)
+			body := tc.body
+			if tc.writer == asSession {
+				body = withSessionActor(t, body)
+			}
+			status, answer := dispatchAnswerAs(t, rootProject.baseURL, http.MethodPatch, "/api/v1/issues/"+root, body, tc.writer)
+			if status != tc.want {
+				t.Fatalf("PATCH answered %d %s, want %d", status, answer, tc.want)
+			}
+			after := rootProject.issue(root)
+			if after.Status != before.Status || after.LastSeq != before.LastSeq || !slices.Equal(after.Labels, before.Labels) {
+				t.Fatalf("refused PATCH changed Dispatch: before %+v, after %+v", before, after)
+			}
+		})
+	}
 	child := start(childProject, "Survey reefs")
 	grandchild := start(rootProject, "Verify records")
 	unrelated := start(childProject, "Calibrate clocks")
@@ -2109,6 +2135,9 @@ func testDispatchStopsTheLinkedTree(t *testing.T, removeLabel bool) {
 			})
 		}
 		pause(func() { rootProject.patch(root, asPerson, map[string]any{"labels": []string{}}) })
+		if got := rootProject.issue(root); got.Status != "backlog" || slices.Contains(got.Labels, "legion") {
+			t.Fatalf("label removal left %s at %+v, want backlog without legion", root, got)
+		}
 		return
 	}
 	pause(func() { rootProject.setStatus(root, "backlog") })

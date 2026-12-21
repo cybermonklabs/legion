@@ -2,7 +2,7 @@
 -- backlog_at fences the stop effect; backlog_stopped records that its claims and pod ended.
 -- The way back removes pending stop effects before an earlier release reads their payload.
 -- begin;
--- delete from outbox where kind = 'issue_suspend' and payload ? 'backlogAt';
+-- delete from outbox where kind = 'backlog_stop';
 -- alter table issues drop column if exists backlog_stopped, drop column if exists backlog_at,
 --   drop column if exists ancestor_in_backlog;
 -- delete from schema_version where version = 20261221073240;

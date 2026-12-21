@@ -715,7 +715,11 @@ func (r *Runtime) displacedObservation(loc runtime.Locator) runtime.Observation 
 // Stop stops the process within the configured stop grace; the claim's session file is the
 // caller's to keep, and a later Resume continues from it.
 func (r *Runtime) Stop(ctx context.Context, loc runtime.Locator) error {
-	return r.stop(ctx, loc)
+	return r.stop(ctx, loc, false)
+}
+
+func (r *Runtime) StopWriters(ctx context.Context, loc runtime.Locator) error {
+	return r.stop(ctx, loc, true)
 }
 
 // Release ends the claim. A pane holds nothing of a claim but its process, so a claim with no
@@ -734,7 +738,7 @@ func (r *Runtime) Release(ctx context.Context, k runtime.Known) error {
 	if k.Locator == nil {
 		return nil
 	}
-	return r.stop(ctx, *k.Locator)
+	return r.stop(ctx, *k.Locator, false)
 }
 
 // stop ends the locator's process (runtime-tmux.ts:884-951). When the recorded process still
@@ -751,7 +755,7 @@ func (r *Runtime) Release(ctx context.Context, k runtime.Known) error {
 // of the runtime this one takes over (foreign) names no pane here: there is nothing of it this
 // runtime can stop, and it is let go; without runtime.tmux.take_over, such a locator is refused
 // (paneOf).
-func (r *Runtime) stop(ctx context.Context, loc runtime.Locator) error {
+func (r *Runtime) stop(ctx context.Context, loc runtime.Locator, fast bool) error {
 	if r.foreign(loc) {
 		r.log.Info("tmux runtime: nothing to stop for a process another runtime recorded", "claim", loc.Claim, "process", loc.Label())
 		r.forgetDisplaced(loc)
@@ -768,7 +772,7 @@ func (r *Runtime) stop(ctx context.Context, loc runtime.Locator) error {
 	if !v.verified() {
 		return r.settleUnverified(loc, pane, inc, v)
 	}
-	if conn, ok := r.conns.Conn(loc.Claim); ok {
+	if conn, ok := r.conns.Conn(loc.Claim); ok && !fast {
 		if err := conn.Shutdown(ctx); err != nil {
 			r.log.Warn("tmux runtime: shutdown frame not sent; killing the pane", "claim", loc.Claim, "pane", pane, "err", err)
 		} else {

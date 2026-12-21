@@ -83,6 +83,7 @@ type processStop struct {
 	// claim at the runtime all the same (Runtime.Release).
 	loc                  *runtime.Locator
 	release              bool
+	cutsWriters          bool
 	made                 bool
 	session, sessionFile string
 }
@@ -214,7 +215,11 @@ func (m *Machine) makeStop(ctx context.Context, s processStop) error {
 	if s.release {
 		err = m.deps.Runtime.Release(ctx, runtime.Known{Claim: m.claim.Token, Locator: cloneLocator(s.loc)})
 	} else {
-		err = m.deps.Runtime.Stop(ctx, *s.loc)
+		if stopper, ok := m.deps.Runtime.(runtime.WriterStopper); ok && s.cutsWriters {
+			err = stopper.StopWriters(ctx, *s.loc)
+		} else {
+			err = m.deps.Runtime.Stop(ctx, *s.loc)
+		}
 	}
 	if err != nil {
 		return err

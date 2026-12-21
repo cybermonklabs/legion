@@ -89,7 +89,7 @@ func (d *droppingDispatch) IssueRow(_ context.Context, key string) (dispatch.Iss
 	summary := d.listed[at]
 	return dispatch.Issue{Key: summary.Key, Project: "CAPTURE", Title: summary.Title, Status: summary.Status, Parent: summary.Parent, Rank: summary.Rank,
 		Labels: summary.Labels, HandedOver: summary.HandedOver, LastSeq: summary.LastSeq, ResolvedRepo: summary.ResolvedRepo,
-		Links: slices.Clone(d.links[key]), LinksKnown: true}, nil
+		Links: slices.Clone(d.links[key]), LinksKnown: true, AncestorInBacklog: summary.AncestorInBacklog}, nil
 }
 
 // EventsAfter answers the events of key's log after after, as Dispatch's events route does, or
@@ -370,10 +370,7 @@ func eventPath(t *testing.T, name, key string, path func(t *testing.T, rig *issu
 	return view
 }
 
-// A person's backlog of a running root whose event the intake gave up stops the root at once: the
-// give-up's wake has the refresher read that issue alone from Dispatch, and the root leaves the
-// workflow and gives back its slot, exactly as the delivered event leaves it, the repair logged
-// naming the issue and the field, and counted. The other issue is not read, nor is the listing.
+// The refresher sends a lost backlog move to the same effect as a delivered event.
 func TestALostBacklogMoveStopsTheIssueWhenTheIntakeGivesUpItsEvent(t *testing.T) {
 	t.Parallel()
 	backlog := func(summary *dispatch.IssueSummary) { summary.Status = "backlog" }
@@ -381,8 +378,8 @@ func TestALostBacklogMoveStopsTheIssueWhenTheIntakeGivesUpItsEvent(t *testing.T)
 	want := eventPath(t, "the delivered backlog", reconcileRunning, func(t *testing.T, delivered *issueReconcileRig) {
 		delivered.deliver(t, "backlog", delivered.client.move(t, reconcileRunning, "status", backlog))
 	})
-	if want.Slot || want.DispatchStatus != "backlog" || want.Phase == phase.Implementing {
-		t.Fatalf("the delivered backlog leaves %s at %+v, want it out of implementing with Dispatch's backlog and no slot", reconcileRunning, want)
+	if !want.Slot || want.DispatchStatus != "backlog" || want.Phase != phase.Implementing {
+		t.Fatalf("the delivered backlog leaves %s at %+v, want its step and slot kept until its stop runs", reconcileRunning, want)
 	}
 
 	rig := newIssueReconcileRig(t)
@@ -399,6 +396,37 @@ func TestALostBacklogMoveStopsTheIssueWhenTheIntakeGivesUpItsEvent(t *testing.T)
 	}
 	rig.assertRepaired(t, reconcileRunning, "status", "in_progress", "backlog")
 	rig.client.assertNoWrite(t)
+}
+
+func TestALostAncestorBacklogEventStillQueuesTheChildsStop(t *testing.T) {
+	t.Parallel()
+	rig := newIssueReconcileRig(t)
+	queued := func() int {
+		t.Helper()
+		var pending int
+		if err := rig.w.pool.QueryRow(t.Context(), `select count(*) from outbox where issue = $1 and kind = 'backlog_stop'`, reconcileRunning).Scan(&pending); err != nil {
+			t.Fatal(err)
+		}
+		return pending
+	}
+	if got := queued(); got != 0 {
+		t.Fatalf("fixture has %d stops before any Dispatch event", got)
+	}
+	before := viewOf(t, rig.w.pool, reconcileRunning)
+	rig.client.move(t, reconcileRunning, "ancestor_in_backlog", func(summary *dispatch.IssueSummary) {
+		backlogged := true
+		summary.AncestorInBacklog = &backlogged
+	})
+	stop := rig.refresh(t)
+	rig.w.wakeIssueReconcile(reconcileRunning)
+	testwait.Eventually(t, "the child's backlog stop to be queued", func() bool { return queued() == 1 })
+	stop()
+	if got := viewOf(t, rig.w.pool, reconcileRunning); got.DispatchStatus != before.DispatchStatus || got.Phase != before.Phase {
+		t.Fatalf("recovered ancestry changes the stop, not the child's status or step: before %+v, after %+v", before, got)
+	}
+	if listings, rows, _ := rig.client.reads(); listings != 0 || !maps.Equal(rows, map[string]int{reconcileRunning: 1}) {
+		t.Fatalf("the child recovery read %d listings and rows %v, want only the child's row", listings, rows)
+	}
 }
 
 // A person's removal of the legion label from a root waiting in the line, whose event the Dispatch

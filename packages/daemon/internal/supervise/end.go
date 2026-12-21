@@ -62,12 +62,19 @@ func endSession(m *Machine, ctx context.Context, ev Event) error {
 	if m.claim.State == StateWorking {
 		if !m.deadTurn() && request.CutsTurn {
 			m.log.Info("supervise: the end cuts the claim's turn off: a move to backlog freezes its issue's writers", "reason", reason)
+			stopped := stopOwed
+			if m.claim.Locator != nil {
+				if err := m.makeStop(ctx, processStop{loc: cloneLocator(m.claim.Locator), cutsWriters: true}); err != nil {
+					return fmt.Errorf("freeze writers of %s: %w", m.claim.Token, err)
+				}
+				stopped = stopMade
+			}
 			if m.compacting == nil {
 				if err := m.interrupted(ctx, "the daemon ended the session in its turn: the issue moved to backlog", ordinaryEnd); err != nil {
 					return fmt.Errorf("take back the task of %s before its end: %w", m.claim.Token, err)
 				}
 			}
-			return m.endNow(ctx)
+			return m.ended(ctx, daemonEnd, stopped)
 		}
 		if !m.deadTurn() {
 			m.log.Info("supervise: the daemon's end reached a claim in a turn; it cuts off no turn and changes nothing", "reason", reason)
@@ -82,7 +89,7 @@ func endSession(m *Machine, ctx context.Context, ev Event) error {
 	}
 	m.log.Info("supervise: ending the claim's session", "reason", reason, "state", m.claim.State,
 		"process", m.claim.Locator != nil)
-	return m.endNow(ctx)
+	return m.endProcess(ctx, request.CutsTurn)
 }
 
 // pauseEnded is whether request is a project pause's end (RequestEnd.Pause) whose pause is not the
@@ -127,10 +134,14 @@ func (m *Machine) startCutShort() bool {
 // and the next observation finds that process gone and recovers it as a daemon start over the
 // same row would (rebuild). A claim that records no process has nothing to stop.
 func (m *Machine) endNow(ctx context.Context) error {
+	return m.endProcess(ctx, false)
+}
+
+func (m *Machine) endProcess(ctx context.Context, cutsWriters bool) error {
 	if m.claim.Locator == nil {
 		return m.ended(ctx, daemonEnd, stopOwed)
 	}
-	if err := m.makeStop(ctx, processStop{loc: cloneLocator(m.claim.Locator)}); err != nil {
+	if err := m.makeStop(ctx, processStop{loc: cloneLocator(m.claim.Locator), cutsWriters: cutsWriters}); err != nil {
 		return fmt.Errorf("end %s: %w", m.claim.Token, err)
 	}
 	return m.ended(ctx, daemonEnd, stopMade)

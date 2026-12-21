@@ -103,6 +103,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 	case MergeRead:
 		return validMergeRead(issue, value)
+	case BacklogStop:
+		if value.Tree == "" || value.Generation == 0 || value.At.IsZero() {
+			return fmt.Errorf("backlog stop requires its tree, workflow generation and stop episode")
+		}
 	case IssueSuspend:
 		if value.Tree == "" || value.Generation == 0 || value.TreeGeneration == 0 {
 			return fmt.Errorf("issue suspension requires its tree and both workflow generations")
@@ -794,7 +798,7 @@ func namedClaim(named claim.Token, issue string) error {
 
 func validSuperviseOp(op SuperviseOp) bool {
 	switch op {
-	case "start", "end_session", "step_stop", "tree_close", "issue_close", "retire_task", "retire_look", "pause_stop":
+	case "start", "end_session", "tree_close", "issue_close", "retire_task", "retire_look", "pause_stop":
 		return true
 	default:
 		return false
