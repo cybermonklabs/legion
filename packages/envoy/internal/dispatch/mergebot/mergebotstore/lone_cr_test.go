@@ -1,8 +1,11 @@
 package mergebotstore_test
 
 import (
+	"context"
 	"fmt"
+	"io/fs"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // loneCRText is a form of free text that a store converts, GitHub's text a reason can hold or a
@@ -124,42 +128,125 @@ func refusalOf(t *testing.T, p *store.Pool, id int64) refusalRow {
 	return r
 }
 
+// The merge journal's migrations around a refusal stored before the kind: the one that makes the
+// journal, and the one that gives each row its refusal's kind, read from the words of a reason
+// stored before it.
+const (
+	mergeBotMergesVersion   = 20261218172426
+	mergeBotRefusalsVersion = 20261221010251
+)
+
+// refusalWords are the words each kind's writer puts before its refusal's reason, from which the
+// kind migration reads the kind of a row refused before it: GitHub's refusal of the merge call as
+// GitHub worded it, GitHub's failure of a stack merge, and a merge that is none of the bot's.
+var refusalWords = map[string]string{
+	mergebot.RefusedByGitHub:         "",
+	mergebot.RefusedStackMergeFailed: "GitHub failed the stack merge of #3: ",
+	mergebot.RefusedMergedOutside:    "merged outside the landing: ",
+}
+
+// openBeforeRefusals is a store on a database of the test's own as the release before the kind
+// left it: migrated through the last migration before mergeBotRefusalsVersion, which comes after
+// mergeBotMergesVersion.
+func openBeforeRefusals(t *testing.T) *store.Store {
+	t.Helper()
+	db := storetest.OpenFrom(t, "mergebotstore-before-merge-bot-refusals", func(databaseURL string) error {
+		entries, err := fs.ReadDir(store.Migrations(), "migrations")
+		if err != nil {
+			return err
+		}
+		before := 0
+		for _, entry := range entries {
+			digits, _, _ := strings.Cut(entry.Name(), "_")
+			if version, err := strconv.Atoi(digits); err == nil && version < mergeBotRefusalsVersion && version > before {
+				before = version
+			}
+		}
+		if before < mergeBotMergesVersion {
+			return fmt.Errorf("the last migration before %d is %d, not one at or after %d", mergeBotRefusalsVersion, before, mergeBotMergesVersion)
+		}
+		ctx := context.Background()
+		database, err := store.Open(ctx, databaseURL)
+		if err != nil {
+			return err
+		}
+		defer database.Pool.Close()
+		return database.MigrateThrough(ctx, before)
+	})
+	storetest.DumpDatabaseOnCleanup(t, db.Pool)
+	return db
+}
+
 // RefuseMerge stores the reason of a refusal of each kind, which can hold GitHub's text, with each
 // lone carriage return a line feed, and every other form of the reason as given. Its guard reads a
 // stored reason with each lone carriage return a line feed too, so a reason stored raw before that
-// conversion, by a release before the kind (refused_kind empty, refused_at null) or by one after it,
-// takes a retry of the same refusal, which RefuseMerge converts: the row then holds the converted
-// reason and the kind, and keeps refused_at, null where that release left none. A reason that
-// differs from the stored one only in a lone carriage return against a line feed is the same
-// refusal. A second retry takes the row again and changes nothing; another reason, or another kind
-// over the kinded row, takes none. RefuseMerge answers nil only where its update took one row.
+// conversion takes a retry of the same refusal, which RefuseMerge converts: the row then holds the
+// converted reason and the kind, and keeps refused_at, null where the earlier release left none.
+// The reason was stored by a release before the kind, between the journal's migration and the
+// kind's, which then sets that row's kind from its words alone and keeps the reason as stored; by
+// that release after the kind's migration ran (refused_kind empty, refused_at null); or by a release
+// with the kind. A reason that differs from the stored one only in a lone carriage return against
+// a line feed is the same refusal. A second retry takes the row again and changes nothing; another
+// reason, or another kind over the kinded row, takes none. RefuseMerge answers nil only where its
+// update took one row.
 func TestRefuseMergeStoresEachLoneCRAsALineFeedAndTakesARetryOfAReasonStoredRaw(t *testing.T) {
 	t.Parallel()
-	s, p, g := stagingFixture(t)
+	db := openBeforeRefusals(t)
+	p := db.Pool
+	var version int
+	if err := p.QueryRow(t.Context(), `select coalesce(max(version),0)::bigint from schema_migrations`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if version < mergeBotMergesVersion || version >= mergeBotRefusalsVersion {
+		t.Fatalf("the seed's database is at migration %d, not between %d and %d", version, mergeBotMergesVersion, mergeBotRefusalsVersion)
+	}
 	earlier := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
 	number := 0
-	journalRow := func(t *testing.T, stored refusalRow) int64 {
+	journalRow := func(t *testing.T, stored refusalRow, kinded bool) int64 {
 		t.Helper()
 		number++
+		layers := fmt.Sprintf(`[{"number":%d,"head":"head-%d","commit":""}]`, number, number)
+		var id int64
+		if !kinded {
+			if err := p.QueryRow(t.Context(), `insert into merge_bot_merges(repo,action,layers,refused_reason) values('acme/widgets','success_posted',$1::jsonb,$2) returning id`,
+				layers, stored.reason).Scan(&id); err != nil {
+				t.Fatal(err)
+			}
+			return id
+		}
 		var at any
 		if !stored.at.IsZero() {
 			at = stored.at
 		}
-		var id int64
-		layers := fmt.Sprintf(`[{"number":%d,"head":"head-%d","commit":""}]`, number, number)
-		if err := p.QueryRow(t.Context(), `insert into merge_bot_merges(repo,staging,action,layers,refused_kind,refused_reason,refused_at) values($1,$2,'success_posted',$3::jsonb,$4,$5,$6) returning id`,
-			g.Repo, g.ID, layers, stored.kind, stored.reason, at).Scan(&id); err != nil {
+		if err := p.QueryRow(t.Context(), `insert into merge_bot_merges(repo,action,layers,refused_kind,refused_reason,refused_at) values('acme/widgets','success_posted',$1::jsonb,$2,$3,$4) returning id`,
+			layers, stored.kind, stored.reason, at).Scan(&id); err != nil {
 			t.Fatal(err)
 		}
 		return id
 	}
+	type retryRow struct{ kind, form, seed, retry string }
+	beforeKind := map[retryRow]int64{}
+	for _, kind := range mergebot.RefusalKinds {
+		for _, text := range loneCRTexts() {
+			for _, seed := range []struct{ name, reason string }{{"raw", refusalWords[kind] + text.text}, {"converted", refusalWords[kind] + text.stored}} {
+				for _, retry := range []string{"as given", "converted"} {
+					beforeKind[retryRow{kind, text.name, seed.name, retry}] = journalRow(t, refusalRow{reason: seed.reason}, false)
+				}
+			}
+		}
+	}
+	if err := db.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	s := mergebotstore.New(p)
 	for k, kind := range mergebot.RefusalKinds {
 		other := mergebot.RefusalKinds[(k+1)%len(mergebot.RefusalKinds)]
 		t.Run(kind, func(t *testing.T) {
-			for _, text := range loneCRTexts() {
+			for _, form := range loneCRTexts() {
+				text := loneCRText{form.name, refusalWords[kind] + form.text, refusalWords[kind] + form.stored}
 				t.Run(text.name, func(t *testing.T) {
 					t.Run("first refusal", func(t *testing.T) {
-						id := journalRow(t, refusalRow{})
+						id := journalRow(t, refusalRow{}, true)
 						if err := s.RefuseMerge(t.Context(), id, kind, text.text); err != nil {
 							t.Fatalf("RefuseMerge(%s, %q) = %v; want it recorded", kind, text.text, err)
 						}
@@ -168,17 +255,27 @@ func TestRefuseMergeStoresEachLoneCRAsALineFeedAndTakesARetryOfAReasonStoredRaw(
 						}
 					})
 					for _, seed := range []struct {
-						name   string
-						stored refusalRow
+						name, before string
+						stored       refusalRow
 					}{
-						{"stored raw before the kind", refusalRow{text.text, "", time.Time{}}},
-						{"stored raw with the kind", refusalRow{text.text, kind, earlier}},
-						{"stored converted before the kind", refusalRow{text.stored, "", time.Time{}}},
-						{"stored converted with the kind", refusalRow{text.stored, kind, earlier}},
+						{"stored raw before the kind's migration", "raw", refusalRow{text.text, kind, time.Time{}}},
+						{"stored converted before the kind's migration", "converted", refusalRow{text.stored, kind, time.Time{}}},
+						{"stored raw before the kind", "", refusalRow{text.text, "", time.Time{}}},
+						{"stored raw with the kind", "", refusalRow{text.text, kind, earlier}},
+						{"stored converted before the kind", "", refusalRow{text.stored, "", time.Time{}}},
+						{"stored converted with the kind", "", refusalRow{text.stored, kind, earlier}},
 					} {
 						for _, retry := range []struct{ name, reason string }{{"as given", text.text}, {"converted", text.stored}} {
 							t.Run("retry "+retry.name+" over a reason "+seed.name, func(t *testing.T) {
-								id := journalRow(t, seed.stored)
+								var id int64
+								if seed.before != "" {
+									id = beforeKind[retryRow{kind, form.name, seed.before, retry.name}]
+									if got := refusalOf(t, p, id); !got.same(seed.stored) {
+										t.Fatalf("after the kind's migration the row records %v, want %v: its reason as stored and the kind its words name", got, seed.stored)
+									}
+								} else {
+									id = journalRow(t, seed.stored, true)
+								}
 								want := refusalRow{text.stored, kind, seed.stored.at}
 								for i := range 2 {
 									if err := s.RefuseMerge(t.Context(), id, kind, retry.reason); err != nil {
