@@ -334,6 +334,17 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
   };
   schedulers.set(queryClient, state);
   const cache = queryClient.getQueryCache();
+  // A fetch already out began before the clock: it is dated now, before every fetch the clock
+  // sees begin, so `fetchOrder` orders its answer too.
+  for (const query of cache.getAll()) {
+    if (query.state.fetchStatus !== "idle") {
+      recordOf(state, query.queryHash).order = {
+        answered: 0,
+        refused: 0,
+        started: nextTurn(state),
+      };
+    }
+  }
   // One subscription for the client, not one per query, so nothing can be stranded.
   cache.subscribe((change) => {
     const query = change.query;
@@ -434,31 +445,29 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
 }
 
 /**
- * Starts recording when each query's fetches begin, so the first refresh after a page's own loads
- * already keeps the interval. `useEventFeed` calls it once it subscribes; `refreshQueries`
+ * Starts the scheduler's clock, once for each client: from then on it records when each query's
+ * fetches begin, so the first refresh after a page's own loads already keeps the interval, and it
+ * dates a fetch already out at once. `useEventFeed` calls it once it subscribes; `refreshQueries`
  * starts it too, for any caller that has not.
  */
 export function trackQueryFetches(queryClient: QueryClient): void {
   schedulerFor(queryClient);
 }
 
+/** The order of a query whose fetches the clock has dated none of. */
+const NO_FETCH: Readonly<FetchOrder> = { answered: 0, refused: 0, started: 0 };
+
 /**
- * The order of the fetches of the query `queryKey` names exactly, on the scheduler's clock, which
- * the call starts for a client that has none. The order is the query's, not its data's: structural
- * sharing can keep an answer's identity, and a correction can replace it without answering any
- * fetch. A fetch already out before the clock started is dated at the first read of its order.
+ * The order of the fetches of the query `queryKey` names exactly, on the scheduler's clock:
+ * `NO_FETCH` for one the clock has dated no fetch of, every query of a client whose clock has not
+ * started (`trackQueryFetches`) among them. It writes nothing, so a render may read it. The order
+ * is the query's, not its data's: structural sharing can keep an answer's identity, and a
+ * correction can replace it without answering any fetch.
  */
 export function fetchOrder(queryClient: QueryClient, queryKey: QueryKey): Readonly<FetchOrder> {
-  const state = schedulerFor(queryClient);
   const query = queryClient.getQueryCache().find({ exact: true, queryKey });
-  if (query === undefined) return { answered: 0, refused: 0, started: 0 };
-  const record = recordOf(state, query.queryHash);
-  record.order ??= {
-    answered: 0,
-    refused: 0,
-    started: query.state.fetchStatus === "idle" ? 0 : nextTurn(state),
-  };
-  return record.order;
+  if (query === undefined) return NO_FETCH;
+  return schedulers.get(queryClient)?.queries.get(query.queryHash)?.order ?? NO_FETCH;
 }
 
 /** An owner's hold on one query (`ownQuery`). */
