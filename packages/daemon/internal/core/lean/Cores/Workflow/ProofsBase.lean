@@ -13,12 +13,12 @@ lemmas both prove them with, so that each theorem module reads one copy of doc.g
 - `Case.*`: where a report stands, read through the copy's own functions (doc.go's "Where a task
   stands"); each is an `abbrev`, so a fact about one rewrites the unfolded `report`.
 - The cases, in the order `report` tests its rules: `InvalidReturnTo`, `NoRun`, `StaleAttempt`, `Serves`, `OfTask`,
-  `AnotherAuthor`, `RunSuperseded` (rule 7a), `OfTheWorker`, `StaleEntryAhead`, `StaleEntryBehind`, `Judged`, then
-  rules 10 to 16 (`RefusedLater`), and `Taken`. Rules 1 and 2 (a key `applied` holds, the route's write) are gone: the
-  runner never hands the step such a report (`Workflow.report`'s docstring cites its contracts).
-- One lemma per refusal (`report_invalidReturnTo` ... `report_superseded`, ... `report_behind`, `report_later`) gives
-  what `report` returns in that case; `report_taken` gives the shape of every taken report's output
-  (`Finishes`: a `Reach` chain of the step's movers, then `settleAttestations`).
+  `AnotherAuthor`, `RunSuperseded` (rule 7a), `OfTheWorker`, `StaleEntryAhead`, `StaleEntryBehind`, `StalePlace` (rule
+  9a), `Judged`, then rules 10 to 16 (`RefusedLater`), and `Taken`. Rules 1 and 2 (a key `applied` holds, the route's
+  write) are gone: the runner never hands the step such a report (`Workflow.report`'s docstring cites its contracts).
+- One lemma per refusal (`report_invalidReturnTo` ... `report_superseded`, ... `report_behind`, `report_stalePlace`,
+  `report_later`) gives what `report` returns in that case; `report_taken` gives the shape of every taken report's
+  output (`Finishes`: a `Reach` chain of the step's movers, then `settleAttestations`).
 
 `report` is one `Id.run do` block whose join points `simp` would otherwise copy into every branch:
 `zetaData` substitutes only the `have`s that hold data, and `ite_app` folds the branches that call
@@ -55,9 +55,12 @@ def worker (s : State) (r : Report) : String :=
 
 abbrev reported (s : State) (r : Report) : Phase := reportedPhase s r (stands s r)
 
-/-- `current` (doc.go rule 9), as the copy tests it. -/
-abbrev current (s : State) (r : Report) : Bool :=
-  reported s r == stands s r && (stands s r != StepPhase || runsAt s StepPhase r.role)
+/-- `current` (doc.go rule 9), as the copy tests it: past rule 9a, a report of its task's phase is of the task's own
+current run. -/
+abbrev current (s : State) (r : Report) : Bool := reported s r == stands s r
+
+/-- `reportPlaced` (doc.go rule 9a), as the copy tests it. -/
+abbrev placed (s : State) (r : Report) : Bool := reportPlaced s (task s r) (place s r) r
 
 /-- `lateReview` (doc.go rule 14b), as the copy tests it. -/
 abbrev late (s : State) (r : Report) : Bool := current s r && lateReviewReport s (task s r) (row s r) (entry s r) r
@@ -132,8 +135,18 @@ def StaleEntryBehind : Prop :=
   EntryDiffers s r ∧ runsAt s (Case.stands s r) r.role = true ∧ ¬ r.entry > (Case.entry s r).entry ∧
   ¬ Answers s r
 
+/-- Rule 9a: `r` is of the phase its task stands at, and not of an active place of the task and that place's current
+run (`reportPlaced`): phase alone would read it as current. -/
+def OtherPlace : Prop := Case.reported s r = Case.stands s r ∧ Case.placed s r = false
+
+/-- Past rules 8 and 9a. -/
 def Judged : Prop :=
-  OfTheWorker s r ∧ ¬ StaleEntryAhead s r ∧ ¬ StaleEntryBehind s r
+  OfTheWorker s r ∧ ¬ StaleEntryAhead s r ∧ ¬ StaleEntryBehind s r ∧ ¬ OtherPlace s r
+
+/-- Rule 9a refuses the report: past rule 8, of its task's phase at another place, of another task's run or a run at
+another place, or of a task with no current run there. -/
+def StalePlace : Prop :=
+  OfTheWorker s r ∧ ¬ StaleEntryAhead s r ∧ ¬ StaleEntryBehind s r ∧ OtherPlace s r
 
 def Current : Prop := Case.current s r = true
 
@@ -191,7 +204,9 @@ instance : Decidable (EntryDiffers s r) := by unfold EntryDiffers; infer_instanc
 instance : Decidable (StaleEntryAhead s r) := by unfold StaleEntryAhead; infer_instance
 instance : Decidable (Answers s r) := by unfold Answers; infer_instance
 instance : Decidable (StaleEntryBehind s r) := by unfold StaleEntryBehind; infer_instance
+instance : Decidable (OtherPlace s r) := by unfold OtherPlace; infer_instance
 instance : Decidable (Judged s r) := by unfold Judged; infer_instance
+instance : Decidable (StalePlace s r) := by unfold StalePlace; infer_instance
 instance : Decidable (Current s r) := by unfold Current; infer_instance
 instance : Decidable (Left s r) := by unfold Left; infer_instance
 instance : Decidable (ReturnRefused s r) := by unfold ReturnRefused; infer_instance
@@ -597,12 +612,13 @@ theorem OfTheWorker.bool {s : State} {r : Report} (h : OfTheWorker s r) :
         (Case.entry s r).entry :=
   ⟨worker_bool h.2.1, h.2.2⟩
 
-theorem Judged.entry_bools {s : State} {r : Report} (h : Judged s r)
+/-- Rule 8 passes: none of its refusals answers. -/
+theorem entry8_bools {s : State} {r : Report} (hw : OfTheWorker s r) (ha : ¬ StaleEntryAhead s r)
+    (hb : ¬ StaleEntryBehind s r)
     (hD : (r.entry != 0 && (Case.entry s r).entry != 0 && r.entry != (Case.entry s r).entry) = true) :
     runsAt s (Case.stands s r) r.role = true ∧ ¬ r.entry > (Case.entry s r).entry ∧
       behindClause ((handoffOf (Case.stands s r)).fst != "") r.commit s.pullRequest.head
         (Case.entry s r).movedBack = "" := by
-  obtain ⟨hw, ha, hb⟩ := h
   have hd : EntryDiffers s r := ⟨hw, by simpa only [Bool.and_eq_true, bne_iff_ne, and_assoc] using hD⟩
   have h1 : runsAt s (Case.stands s r) r.role = true := by
     cases hc : runsAt s (Case.stands s r) r.role
@@ -613,6 +629,20 @@ theorem Judged.entry_bools {s : State} {r : Report} (h : Judged s r)
   obtain ⟨h31, h32, h33, h34⟩ := h3
   exact ⟨h1, h2, behindClause_eq_empty.mpr ⟨by simpa only [bne_iff_ne] using h31, h32, h33, h34⟩⟩
 
+/-- Rule 9a refuses `r` exactly where its test holds. -/
+theorem otherPlace_bool {s : State} {r : Report} :
+    (Case.reported s r == Case.stands s r && !Case.placed s r) = true ↔ OtherPlace s r := by
+  simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true', OtherPlace]
+
+/-- Rules 8 and 9a pass, in the Bool forms the copy tests. -/
+theorem Judged.entry_bools {s : State} {r : Report} (h : Judged s r) :
+    ((r.entry != 0 && (Case.entry s r).entry != 0 && r.entry != (Case.entry s r).entry) = true →
+      runsAt s (Case.stands s r) r.role = true ∧ ¬ r.entry > (Case.entry s r).entry ∧
+        behindClause ((handoffOf (Case.stands s r)).fst != "") r.commit s.pullRequest.head
+          (Case.entry s r).movedBack = "") ∧
+    (Case.reported s r == Case.stands s r && !Case.placed s r) = false :=
+  ⟨entry8_bools h.1 h.2.1 h.2.2.1, Bool.eq_false_iff.mpr fun hx => h.2.2.2 (otherPlace_bool.mp hx)⟩
+
 /-- Rule 7 passes: the branch on the worker goes on on either side. -/
 theorem ite_worker {c a b : Bool} {α : Type} {x z y : α} (ha : c = true → a = false)
     (hb : ¬ c = true → b = false) :
@@ -622,7 +652,7 @@ theorem ite_worker {c a b : Bool} {α : Type} {x z y : α} (ha : c = true → a 
   · simp [hc, hb hc]
 
 /-- Rule 8 passes. -/
-theorem ite_entry {d ra : Bool} {gt : Prop} [Decidable gt] {cl : String} {α : Type} {x1 x2 x3 y : α}
+theorem ite_entry8 {d ra : Bool} {gt : Prop} [Decidable gt] {cl : String} {α : Type} {x1 x2 x3 y : α}
     (h : d = true → ra = true ∧ ¬ gt ∧ cl = "") :
     (if d = true then (if (!ra) = true then x1 else if gt then x2 else if (cl != "") = true then x3 else y)
       else y) = y := by
@@ -630,6 +660,15 @@ theorem ite_entry {d ra : Bool} {gt : Prop} [Decidable gt] {cl : String} {α : T
   · obtain ⟨h1, h2, h3⟩ := h hd
     simp [hd, h1, h2, h3]
   · simp [hd]
+
+/-- Rules 8 and 9a pass. -/
+theorem ite_entry {d ra g : Bool} {gt : Prop} [Decidable gt] {cl : String} {α : Type} {x1 x2 x3 x4 y : α}
+    (h : (d = true → ra = true ∧ ¬ gt ∧ cl = "") ∧ g = false) :
+    (if d = true then (if (!ra) = true then x1 else if gt then x2 else if (cl != "") = true then x3 else
+        if g = true then x4 else y)
+      else if g = true then x4 else y) = y := by
+  rw [ite_entry8 h.1, h.2]
+  rfl
 
 /-- Rule 13 passes. -/
 theorem ite_return {p : Prop} [Decidable p] {w : String} {α : Type} {x y : α} (h : p → (w != "") = false) :
@@ -995,6 +1034,20 @@ theorem report_behind {s : State} {t : Core.Time} {r : Report} (h : StaleEntryBe
   navigate [↓ite_serves hd.1.1.1, f0, g1, g2, g3, fwk, fd, hra, hgt, hcl]
   exact ⟨_, rfl⟩
 
+/-- Rule 9a: past rule 8, a report of its task's phase at another place than the task's active place, of another task's
+run or a run at another place, or of a task with no current run there, is refused `HANDOFF_NOT_CURRENT_STEP`, and
+changes nothing: its key unspent, no other effect. -/
+theorem report_stalePlace {s : State} {t : Core.Time} {r : Report} (h : StalePlace s r) :
+    ∃ w, report s t r = refuse { s, effects := [], «at» := t } 409 "HANDOFF_NOT_CURRENT_STEP" w := by
+  obtain ⟨hw, ha, hb, hp⟩ := h
+  have f0 := Fresh.bools hw.1.1.1
+  obtain ⟨g1, g2, g3⟩ := OfTask.bools hw.1
+  have fwk := OfTheWorker.bool hw
+  simp only [Case.worker] at fwk
+  have fe := entry8_bools hw ha hb
+  have hg := otherPlace_bool.mpr hp
+  navigate [↓ite_serves hw.1.1, ↓ite_entry8 fe, f0, g1, g2, g3, fwk, hg]
+  exact ⟨_, rfl⟩
 
 theorem body_bools {s : State} {r : Report} (h : BodyMismatch s r) :
     ((handoffOf (Case.reported s r)).fst != "" && (handoffOf (Case.reported s r)).snd == r.role && r.body == "") = true ∨

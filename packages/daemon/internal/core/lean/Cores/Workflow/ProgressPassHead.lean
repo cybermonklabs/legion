@@ -1079,6 +1079,13 @@ theorem Ph.engineMoveOn {st : Stepping} {ti : Nat} {row : Row} (h : Ph st) : Opt
   dsimp only
   opt_ph [optPh_gate]
 
+/-- The hold's marks of the review path's failed inputs write waits alone (`markHeld`, `Ph.waitVerifying`). -/
+theorem Ph.markHeld : ∀ (ids : List String) {st : Stepping}, Ph st → Ph (Workflow.markHeld st ids)
+  | [], _, h => h
+  | id :: ids, st, h => by
+    show Ph (Workflow.markHeld (Workflow.waitVerifying st (taskIndex st.s.tasks id).1) ids)
+    exact Ph.markHeld ids (Ph.waitVerifying h)
+
 theorem Ph.engineReturnAttested {st : Stepping} {ti : Nat} {row : Row} (h : Ph st) :
     Opt Ph (engineReturnAttested st ti row) := by
   unfold Workflow.engineReturnAttested
@@ -1087,6 +1094,10 @@ theorem Ph.engineReturnAttested {st : Stepping} {ti : Nat} {row : Row} (h : Ph s
   · exact opt_failure_bind
   refine opt_bind (J := Ph) (opt_forIn _ _ _ Ph (Ph.engineWait h) fun id _ b hb =>
     opt_pure (Ph.keepCore (Ph.tellInputHead hb))) fun y hy => ?_
+  split
+  · split
+    · exact opt_pure hy
+    · exact opt_pure (Ph.waitVerifying (Ph.markHeld _ hy))
   refine opt_bind (J := Ph) (opt_forIn _ _ _ Ph hy fun id _ b hb => ?_) fun z hz => ?_
   · opt_ph
   · exact opt_pure hz
@@ -1122,10 +1133,15 @@ theorem Ph.settleRound {st : Stepping} {ti : Nat} {row : Row} {before : Round} {
   ok_unfold [Workflow.settleRound]
   repeat' ph_step
 
-/-- The settle of the attestations: the finish, then a rejoin (`rejoinAttester`) or a move (`moveOn`) of each task. -/
-theorem Ph.settleAttestations {st : Stepping} (h : Ph st) : Ph (settleAttestations st) := by
-  ok_unfold [Workflow.settleAttestations]
+/-- One pass of the settle of the attestations: the finish, then a rejoin (`rejoinAttester`) or a move (`moveOn`) of
+each task. -/
+theorem Ph.settlePass {st : Stepping} (h : Ph st) : Ph (settlePass st) := by
+  ok_unfold [Workflow.settlePass]
   repeat' ph_step
+
+/-- The settle of the attestations: its pass, again until a pass is quiet. -/
+theorem Ph.settleAttestations {st : Stepping} (h : Ph st) : Ph (settleAttestations st) :=
+  SettleRepeat.settle_inv Ph (fun _ hx => Ph.settlePass hx) st h
 
 /-- The run end writes the open runs, the owed starts and the effects alone (`RunsEnded`). -/
 theorem Ph.endOverRuns {st : Stepping} {p : Option StartPlace} (h : Ph st) : Ph (endOverRuns st p) := by

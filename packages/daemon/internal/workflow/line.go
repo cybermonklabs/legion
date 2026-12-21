@@ -545,7 +545,8 @@ func mergeForwardStands(w Walk, place record.TaskPlace) bool {
 // makes the plan's sink.
 //
 // Starts from waiting or stopped join their inputs before an agent starts.
-// Every other move clears the old wait. The issue's own state is derived from all its tasks.
+// Every other move clears the old wait. A move of another task does not end an existing merge
+// verification. Closing or leaving the run ends it through the merging task or endTasks.
 func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, s *TaskScope, to phase.Phase, place record.TaskPlace, state record.TaskState) error {
 	issue, w := &s.issue, &s.walk
 	own := ownStateOf(to)
@@ -579,7 +580,9 @@ func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, s *TaskScope, to phase
 			w.Wait, w.WaitSince, w.JoinAttempt = record.StepWaitJoin, &since, attempt
 		}
 	}
-	if own != record.IssueStateNone {
+	if issue.OwnState == record.IssueVerifying && !w.Merges {
+		own = record.IssueVerifying
+	} else if own != record.IssueStateNone {
 		stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 		if err != nil {
 			return err

@@ -34,6 +34,10 @@ event's time `t` and report `r` (`ValidReportAdvancesOn`; `ValidReportAdvances.a
    `HANDOFF_ALREADY_RECORDED` (INFRA-6532 (c)), any other 409 `HANDOFF_NO_RUN`, each unspent (doc.go rule 3); a stale
    attempt (another run of the issue): the work unchanged, the key spent, one refusal `HANDOFF_STALE_GENERATION`
    (R34 "a stale attempt").
+   a. A stale attempt by place and run (rule 9a, `StalePlace`, the statement's last clause): past rule 8, a report of
+   its task's phase that is not of the task's active place and of the task's own current run there (another place
+   of the task, a role its line gives no place, or a task waiting for its agent, whatever another task runs): the
+   work unchanged, the key not spent, one refusal `HANDOFF_NOT_CURRENT_STEP`.
 4. Another author than the step's worker: the work unchanged, the key not spent, one refusal
    `HANDOFF_NOT_THE_STEPS_WORKER` (R34 "different author").
    a. A report read against a run a start owed above it supersedes (rule 7a: Owed holds a start of its task at its
@@ -118,9 +122,9 @@ event's time `t` and report `r` (`ValidReportAdvancesOn`; `ValidReportAdvances.a
     emitted something: every move the settle makes ends a run, every rejoin tells its attester, and while a
     task verifies the settle moves no task but to wait for that verifying (`settle_soFarWait`). Where the
     state the report read has distinct task ids, as the loader's contract keeps them, the verifying T waits
-    for is a task of the state the step leaves (`KeptFrom`, `settle_soFar`): the settle writes the task its
-    `taskIndex` finds by the id it read, so the ids are what makes its guard a guard on the task it writes
-    (`SettleFrame.settle_moves_false_dup` without them, `SettleFrame.settle_moves_coverage` with them). So a
+    for is a task of the state the step leaves (`KeptFrom`). The preservation proof (`settle_soFar`)
+    keeps that witness even if task IDs repeat. The separate movement frame requires distinct task IDs
+    (`SettleFrame.settle_moves_false_dup` and `SettleFrame.settle_moves_coverage`). So a
     step that takes such a pass and then neither moves T nor leaves it waiting, emitting nothing, fails this
     clause: `Faults/AttestingPass.lean` (the acceptance's B1) refutes the statement so.
 15. Every report: the step's effects are numbered one after another from `s.lastEffect + 1`, and the
@@ -1305,7 +1309,7 @@ the route's `AnswerOf` reads (INFRA-6532 (c): it infers no answer from an empty 
 theorem clause_unspent {s : State} {t : Core.Time} {r : Report} (hA : (appliedOf s.applied r.key).2 = false)
     (hu : (appliedOf (report s t r).1.applied r.key).2 = false) :
     ∃ l f, (report s t r).2 = l ++ [f] ∧ f.kind = EffectRefuse := by
-  rcases report_cases s r with h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  rcases report_cases s r with h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
   · rw [report_invalidReturnTo h]; exact refuse_last _ _ _ _
   · rw [report_noRun h]
     obtain ⟨code, w, h1⟩ :=
@@ -1322,6 +1326,8 @@ theorem clause_unspent {s : State} {t : Core.Time} {r : Report} (hA : (appliedOf
   · obtain ⟨code, w, hw⟩ := report_ahead (t := t) h
     rw [hw]; exact refuse_last _ _ _ _
   · obtain ⟨w, hw⟩ := report_behind (t := t) h
+    rw [hw]; exact refuse_last _ _ _ _
+  · obtain ⟨w, hw⟩ := report_stalePlace (t := t) h
     rw [hw]; exact refuse_last _ _ _ _
   · rcases report_later (t := t) hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩
     · rw [hw]; exact refuse_last _ _ _ _
@@ -1372,6 +1378,16 @@ owed above it supersedes is refused `HANDOFF_RUN_SUPERSEDED`: the work unchanged
 theorem clause4a {s : State} {t : Core.Time} {r : Report} (h : RunSuperseded s r) :
     Refused s 409 "HANDOFF_RUN_SUPERSEDED" (report s t r) := by
   obtain ⟨w, hw⟩ := report_superseded (t := t) h
+  rw [hw]
+  exact refused_refuse s t _ _ _
+
+/-- Clause 3a, a stale attempt by place (rule 9a): past rule 8, a report of its task's phase at another place than the
+task's active place, of another task's run or a run at another place, or of a task with no current run there (it waits
+for its agent, or its owed start has no run), is refused `HANDOFF_NOT_CURRENT_STEP`: the work unchanged, the key not
+spent. -/
+theorem clause3a {s : State} {t : Core.Time} {r : Report} (h : StalePlace s r) :
+    Refused s 409 "HANDOFF_NOT_CURRENT_STEP" (report s t r) := by
+  obtain ⟨w, hw⟩ := report_stalePlace (t := t) h
   rw [hw]
   exact refused_refuse s t _ _ _
 
@@ -2634,9 +2650,8 @@ theorem tail_eq (st : Stepping) :
   unfold readStep rateStep rated readMerge
   split <;> split <;> refine ⟨⟨_, rfl⟩, ?_, rfl⟩ <;> simp [emit_eq, unId]
 
-theorem settle_off {st : Stepping} (h : st.s.attests = false) : settleAttestations st = st := by
-  unfold settleAttestations
-  simp [h]
+theorem settle_off {st : Stepping} (h : st.s.attests = false) : settleAttestations st = st :=
+  SettleFrame.settle_idle st (Or.inl h)
 
 theorem settleStep_off {st : Stepping} (h : st.s.attests = false) : report.settleStep st = (st.s, st.effects) := by
   simp only [report.settleStep, settle_off h]
@@ -5356,7 +5371,51 @@ theorem passAttested_frameAt (st : Stepping) (j : Nat) : FrameAt st.s.tasks (pas
   rw [passAttested_eq, recordThen_eq]
   exact passGate_frameAt _ _ _ _ _ (passRecorded_id st j).symm
 
-
+attribute [local irreducible] mergeAttested in
+/-- A gate read may change heads and the wait at its own index. If that task verifies, not even the finish in the
+gate read changes its state: the finish makes only passed tasks done. -/
+private theorem passAttested_keeps_verifying_at (st : Stepping) {j : Nat} (hj : j < st.s.tasks.length)
+    (hv : (st.s.tasks.getD j default).state = TaskVerifying) :
+    ((passAttested st j).2.s.tasks.getD j default).state = TaskVerifying := by
+  rw [passAttested_eq, recordThen_eq]
+  generalize ht : (passRecorded st j).1 = t
+  have hp : t.state = TaskVerifying := by
+    rw [← ht]
+    exact (SettleFrame.passRecorded_state st j).trans hv
+  have hs : ((putTask st.s.tasks j t).getD j default).state = TaskVerifying := by
+    rw [putTask, SettleFrame.getD_set_self hj]
+    exact hp
+  have hM := mergeAttested_tasks { st with s.tasks := putTask st.s.tasks j t } j
+  have hjm : j < (mergeAttested { st with s.tasks := putTask st.s.tasks j t } j).2.s.tasks.length := by
+    rw [hM.1]
+    simpa [putTask] using hj
+  have hvm : ((mergeAttested { st with s.tasks := putTask st.s.tasks j t } j).2.s.tasks.getD j default).state =
+      TaskVerifying := by
+    rcases hM.2.2 j with he | ⟨hpass, -⟩
+    · rw [he]
+      exact hs
+    · change ((putTask st.s.tasks j t).getD j default).state = TaskPassed at hpass
+      rw [hs] at hpass
+      exact absurd hpass (by decide)
+  rw [passGate_eq]
+  generalize mergeAttested { st with s.tasks := putTask st.s.tasks j t } j = M at hjm hvm ⊢
+  split
+  · split
+    · change ((waitAttestation M.2 j).s.tasks.getD j default).state = TaskVerifying
+      obtain ⟨-, -, -, -, hTasks, -⟩ := waitAttestation_withdraws M.2 j
+      rw [hTasks, SettleFrame.getD_set_self hjm]
+      exact hvm
+    · split
+      · change ((putTask M.2.s.tasks j { M.2.s.tasks.getD j default with wait := "" }).getD j default).state =
+          TaskVerifying
+        rw [putTask, SettleFrame.getD_set_self hjm]
+        exact hvm
+      · exact hvm
+  · split
+    · change ((putTask st.s.tasks j { t with wait := "" }).getD j default).state = TaskVerifying
+      rw [putTask, SettleFrame.getD_set_self hj]
+      exact hp
+    · exact hv
 
 /-! ## The settle of the attestations keeps a held task waiting, unless it emits -/
 
@@ -5424,13 +5483,15 @@ theorem verifies_doneEvery {a b : List Task} (h : DoneEvery a b) (hv : aTaskVeri
   · rw [e]; exact hmv
   · rw [hmv] at hp; exact absurd hp (by decide)
 
-/-- A step that writes at most the task at `j`, which does not verify, keeps a verifying task. -/
-theorem verifies_frameAt {a b : List Task} {j : Nat} (h : FrameAt a b j)
-    (hj : (a.getD j default).state ≠ TaskVerifying) (hv : aTaskVerifies a = true) : aTaskVerifies b = true := by
+/-- An attestation pass preserves a verifier both at the index it writes and at any other index. -/
+theorem verifies_passAttested (st : Stepping) (j : Nat) (hv : aTaskVerifies st.s.tasks = true) :
+    aTaskVerifies (passAttested st j).2.s.tasks = true := by
   obtain ⟨m, hm, hmv⟩ := verifying_at hv
+  have h := passAttested_frameAt st j
   refine verifies_at (m := m) (by rw [h.1]; exact hm) ?_
   by_cases hmj : m = j
-  · rw [hmj] at hmv; exact absurd hmv hj
+  · subst m
+    exact passAttested_keeps_verifying_at st hm hmv
   · rcases h.2.2 m hmj with e | ⟨hp, -⟩
     · rw [e]; exact hmv
     · rw [hmv] at hp; exact absurd hp (by decide)
@@ -5520,9 +5581,8 @@ theorem getD_out_of_range {l : List Task} {i : Nat} (h : ¬ i < l.length) : l.ge
 
 /-! ### The wait a kept task holds, without the verifying it reads
 
-The settle keeps a task's wait whatever the state's task ids, and it keeps the verifying that wait reads only where
-the ids are distinct (`settle_soFar`, which the loader's contract feeds; `SettleFrame.settle_moves_false_dup` shows
-the settle's frame is false without them). A reader that needs the wait alone takes `settle_soFarWait`. -/
+`settle_soFarWait` keeps the wait shape alone, even if the input has a wait for a verifying but no verifier.
+`settle_soFar` also keeps the verifier a valid wait depends on. Neither proof needs distinct task ids. -/
 
 /-- A kept task's wait: for its attestation, for a verifying that holds it (`waitVerifying`), or done. -/
 def KeptWait (t : Task) : Prop := t.wait = WaitAttestation ∨ t.wait = WaitVerifying ∨ t.state = TaskDone
@@ -5622,14 +5682,12 @@ theorem waits_moveOn (i : Nat) (st : Stepping) (ti : Nat) (c : Handoff) (n : Not
     · exact waits_end hg _
     · exact hk rfl
 
-/-- The settle of the attestations (doc.go rule 17, "Last, whatever r moved, the attestations settle") keeps a task
-waiting for its attestation, or for a verifying that holds it, or makes it done, unless it emits: every move it makes
-ends a run, and while a task verifies it moves no task but to wait for that verifying. The verifying that wait reads
-is `settle_soFar`, which the state's distinct task ids feed. -/
-theorem settle_soFarWait (i : Nat) (st : Stepping) (hK : KeptWait (st.s.tasks.getD i default)) :
-    SoFarWait i st (settleAttestations st) := by
+/-- One attestation pass preserves the wait shape of a kept task unless it emits. It does not need an input verifier
+for an existing `WaitVerifying` wait; `pass_soFar` carries that witness when supplied. -/
+theorem pass_soFarWait (i : Nat) (st : Stepping) (hK : KeptWait (st.s.tasks.getD i default)) :
+    SoFarWait i st (settlePass st) := by
   have h00 : SoFarWait i st st := ⟨[], by simp, Or.inr hK⟩
-  unfold settleAttestations
+  unfold settlePass
   dsimp only [Id.run, pure, bind]
   split
   · exact h00
@@ -5641,18 +5699,15 @@ theorem settle_soFarWait (i : Nat) (st : Stepping) (hK : KeptWait (st.s.tasks.ge
       | exact ⟨_, rfl, hx.step (waits_rejoinAttester i _ _)⟩
       | exact ⟨_, rfl, hx.step (waits_moveOn i _ _ _ _ _)⟩
 
-/-- The pass of a task held at its merge's gate keeps task `i` kept. It takes that the task it writes does not verify,
-which the settle's guard gives (it passes only a running task): a verifying task of the input is the witness another
-task's wait for a verifying reads, and only the written index could lose it (`verifies_frameAt`). -/
-theorem keeps_passAttested (i : Nat) (st : Stepping) (ti : Nat) (hh : (passAttested st ti).1 = true)
-    (hnv : (st.s.tasks.getD ti default).state ≠ TaskVerifying) :
+/-- A held gate pass keeps task `i` kept. It preserves the verifier even if it writes that task's wait. -/
+theorem keeps_passAttested (i : Nat) (st : Stepping) (ti : Nat) (hh : (passAttested st ti).1 = true) :
     KeepsAt i st (passAttested st ti).2 := by
   obtain ⟨m, hm⟩ := grows_passAttested st ti
   refine ⟨m, hm, fun _ hK => ?_⟩
   have hF := passAttested_frameAt st ti
   have hv : (st.s.tasks.getD i default).wait = WaitVerifying →
       aTaskVerifies (passAttested st ti).2.s.tasks = true := fun hw =>
-    verifies_frameAt hF hnv (hK.2 hw)
+    verifies_passAttested st ti (hK.2 hw)
   by_cases hj : i = ti
   · subst hj
     by_cases hi : i < st.s.tasks.length
@@ -5690,14 +5745,12 @@ theorem keeps_rejoinAttester (i : Nat) (st : Stepping) (ti : Nat) : KeepsAt i st
   · rw [clearRejoinedRound_eq]
     exact keeps_end (Grows.trans (grows_mootOwed _ _ _) (grows_with_tasks _ _)) _
 
-/-- A move on keeps task `i` kept. It takes that the task it moves does not verify, which the settle's guard gives (it
-moves only a running task): where the move writes nothing it is the pass of a task held at its gate
+/-- A move on keeps task `i` kept: it emits an end effect, or is the pass of a task held at its gate
 (`keeps_passAttested`). -/
-theorem keeps_moveOn (i : Nat) (st : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord)
-    (hnv : (st.s.tasks.getD ti default).state ≠ TaskVerifying) :
+theorem keeps_moveOn (i : Nat) (st : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord) :
     KeepsAt i st (moveOn st ti c n w) := by
   have hg := grows_passAttested st ti
-  have hk := keeps_passAttested i st ti (hnv := hnv)
+  have hk := keeps_passAttested i st ti
   unfold moveOn
   dsimp only [Id.run, pure, bind]
   generalize passAttested st ti = p at hg hk
@@ -5714,76 +5767,85 @@ theorem keeps_moveOn (i : Nat) (st : Stepping) (ti : Nat) (c : Handoff) (n : Not
     · exact keeps_end hg _
     · exact hk rfl
 
-/-- The settle of the attestations (doc.go rule 17, "Last, whatever r moved, the attestations settle") keeps a task
-waiting for its attestation, or for a verifying that holds it, or makes it done, unless it emits: every move it makes
-ends a run, and while a task verifies it moves no task but to wait for that verifying.
+theorem KeepsAt.grows {i : Nat} {a b : Stepping} (h : KeepsAt i a b) : Grows a b := by
+  obtain ⟨m, hm, -⟩ := h
+  exact ⟨m, hm⟩
 
-The loop reads each task of the list the finish left, at its own place (`SettleFrame.forIn_pos`), and its invariant carries
-that link: the stepping it holds has the ids of that list, so the place the body writes, which it finds by the task's
-id, is the place of the task the loop is reading (`SettleFrame.taskIndex_nodup`), and every place the loop has not
-reached yet still holds that task. So the guard of the move, which passes a running task alone, is a guard on the task
-at the place it writes, which is what `keeps_moveOn` reads. -/
-theorem settle_soFar (i : Nat) (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup)
-    (hK : Kept (st.s.tasks.getD i default) st.s) :
-    SoFar i st (settleAttestations st) := by
+/-- One pass of the settle of the attestations only appends effects. -/
+theorem pass_grows (st : Stepping) : Grows st (settlePass st) := by
+  unfold settlePass
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact Grows.refl _
+  · refine forIn_yields (Grows st) _ ?_ _ _ (keeps_finishAttested 0 st).grows
+    intro _ x hx
+    repeat' split
+    all_goals first
+      | exact ⟨_, rfl, hx⟩
+      | exact ⟨_, rfl, hx.trans (waits_rejoinAttester 0 _ _).grows⟩
+      | exact ⟨_, rfl, hx.trans (waits_moveOn 0 _ _ _ _ _).grows⟩
+
+/-- The settle of the attestations only appends effects. -/
+theorem settle_grows (st : Stepping) : Grows st (settleAttestations st) :=
+  SettleRepeat.settle_rel (fun _ => True) (fun _ _ => trivial) Grows Grows.refl (fun _ _ _ => Grows.trans)
+    (fun x _ => pass_grows x) st trivial
+
+/-- One attestation pass preserves a kept task if it emits nothing. Each action preserves the claim at the index it
+actually writes, so the proof does not need to identify that index with the loop's position. -/
+theorem pass_soFar (i : Nat) (st : Stepping) (hK : Kept (st.s.tasks.getD i default) st.s) :
+    SoFar i st (settlePass st) := by
   have h00 : SoFar i st st := ⟨[], by simp, Or.inr hK⟩
-  have hids : (finishAttested st).s.tasks.map (·.id) = st.s.tasks.map (·.id) := (finishAttested_tasks st).2.1
-  have hNf : ((finishAttested st).s.tasks.map (·.id)).Nodup := by rw [hids]; exact hN
-  unfold settleAttestations
+  unfold settlePass
   dsimp only [Id.run, pure, bind]
   split
   · exact h00
-  · refine (SettleFrame.forIn_pos (finishAttested st).s.tasks _ _
-      (fun n x => (SoFar i st x ∧ x.s.tasks.map (·.id) = (finishAttested st).s.tasks.map (·.id)) ∧
-        ∀ k, n ≤ k → SettleFrame.DoneOrSame ((finishAttested st).s.tasks.getD k default)
-          (x.s.tasks.getD k default))
-      ⟨⟨h00.step (keeps_finishAttested i st), rfl⟩, fun k _ => SettleFrame.DoneOrSame.refl _⟩ ?_).1.1
-    intro n hn x hx
-    obtain ⟨⟨hS, hidx⟩, hkeep⟩ := hx
-    have hxN : (x.s.tasks.map (·.id)).Nodup := by rw [hidx]; exact hNf
-    have hxl : n < x.s.tasks.length := by rw [SettleFrame.length_of_ids hidx]; exact hn
-    have hti : (taskIndex x.s.tasks ((finishAttested st).s.tasks.getD n default).id).1 = n := by
-      rw [taskIndex_map hidx, SettleFrame.taskIndex_nodup hNf hn]
-    -- a rejoin or a move writes the place the loop reads, and nothing after it
-    have hframe : ∀ y : Stepping, SettleFrame.Frame n x y →
-        (SoFar i st y → ((SoFar i st y ∧ y.s.tasks.map (·.id) = (finishAttested st).s.tasks.map (·.id)) ∧
-          ∀ k, n + 1 ≤ k → SettleFrame.DoneOrSame ((finishAttested st).s.tasks.getD k default)
-            (y.s.tasks.getD k default))) := by
-      intro y hF hSy
-      refine ⟨⟨hSy, hF.1.2.2.1.trans hidx⟩, fun k hk => (hkeep k (by omega)).trans (hF.2 k (by omega))⟩
-    rw [hti]
-    split
-    · exact ⟨_, rfl, hframe _ (SettleFrame.rejoin_frame x n).1 (hS.step (keeps_rejoinAttester i x n))⟩
-    · split
-      · exact ⟨_, rfl, ⟨hS, hidx⟩, fun k hk => hkeep k (by omega)⟩
-      · rename_i hcont
-        -- the pass that may move the task: it runs and waits for its attestation
-        have hr : ((finishAttested st).s.tasks.getD n default).state = TaskRunning := by
-          by_cases hq : ((finishAttested st).s.tasks.getD n default).state = TaskRunning
-          · exact hq
-          · refine absurd ?_ hcont
-            have hq' : ¬((finishAttested st).s.tasks[n]?.getD default).state = TaskRunning := by
-              rw [← List.getD_eq_getElem?_getD]
-              exact hq
-            simp [hq']
-        have hxn : x.s.tasks.getD n default = (finishAttested st).s.tasks.getD n default := by
-          rcases hkeep n (Nat.le_refl n) with e | ⟨hp, -⟩
-          · exact e
-          · rw [hr] at hp
-            exact absurd hp (by decide)
-        have hnv : (x.s.tasks.getD n default).state ≠ TaskVerifying := by
-          rw [hxn, hr]
-          decide
-        split
-        · exact ⟨_, rfl, ⟨hS, hidx⟩, fun k hk => hkeep k (by omega)⟩
-        · split
-          · exact ⟨_, rfl, hframe _ (SettleFrame.rejoin_frame x n).1 (hS.step (keeps_rejoinAttester i x n))⟩
-          · split
-            · exact ⟨_, rfl, ⟨hS, hidx⟩, fun k hk => hkeep k (by omega)⟩
-            · exact ⟨_, rfl, hframe _ (SettleFrame.moveOn_frame x n _ _ _ hxl hxN).1
-                (hS.step (keeps_moveOn i x n _ _ _ hnv))⟩
+  · refine forIn_yields (SoFar i st) _ ?_ _ _ (h00.step (keeps_finishAttested i st))
+    intro _ x hx
+    repeat' split
+    all_goals first
+      | exact ⟨_, rfl, hx⟩
+      | exact ⟨_, rfl, hx.step (keeps_rejoinAttester i _ _)⟩
+      | exact ⟨_, rfl, hx.step (keeps_moveOn i _ _ _ _ _)⟩
 
 
+/-- `SoFar` from `a` to `b`, then a step from `b` to `c` that grows and, from a kept task, keeps `SoFar`. -/
+theorem SoFar.then {i : Nat} {a b c : Stepping} (h1 : SoFar i a b) (hg : Grows b c)
+    (h2 : Kept (b.s.tasks.getD i default) b.s → SoFar i b c) : SoFar i a c := by
+  obtain ⟨m1, e1, h1⟩ := h1
+  rcases h1 with h1 | h1
+  · obtain ⟨m2, e2⟩ := hg
+    exact ⟨m1 ++ m2, by rw [e2, e1, List.append_assoc], Or.inl (by simp [h1])⟩
+  · obtain ⟨m2, e2, h2⟩ := h2 h1
+    refine ⟨m1 ++ m2, by rw [e2, e1, List.append_assoc], ?_⟩
+    rcases h2 with h2 | h2
+    · exact Or.inl (by simp [h2])
+    · exact Or.inr h2
+
+/-- Each attestation pass that emits nothing preserves a kept task, so the repeated settle does too. -/
+theorem settle_soFar (i : Nat) (st : Stepping) (hK : Kept (st.s.tasks.getD i default) st.s) :
+    SoFar i st (settleAttestations st) :=
+  SettleRepeat.settle_inv (SoFar i st)
+    (fun x hx => hx.then (pass_grows x) (pass_soFar i x)) st ⟨[], by simp, Or.inr hK⟩
+
+/-- `SoFarWait` from `a` to `b`, then a step from `b` to `c` that grows and, from a kept wait, keeps `SoFarWait`. -/
+theorem SoFarWait.then {i : Nat} {a b c : Stepping} (h1 : SoFarWait i a b) (hg : Grows b c)
+    (h2 : KeptWait (b.s.tasks.getD i default) → SoFarWait i b c) : SoFarWait i a c := by
+  obtain ⟨m1, e1, h1⟩ := h1
+  rcases h1 with h1 | h1
+  · obtain ⟨m2, e2⟩ := hg
+    exact ⟨m1 ++ m2, by rw [e2, e1, List.append_assoc], Or.inl (by simp [h1])⟩
+  · obtain ⟨m2, e2, h2⟩ := h2 h1
+    refine ⟨m1 ++ m2, by rw [e2, e1, List.append_assoc], ?_⟩
+    rcases h2 with h2 | h2
+    · exact Or.inl (by simp [h2])
+    · exact Or.inr h2
+
+/-- The repeated attestation settle preserves the wait shape unless it emits. Use `settle_soFar` when a verifier
+for an existing verifying wait is supplied and must be preserved. -/
+theorem settle_soFarWait (i : Nat) (st : Stepping) (hK : KeptWait (st.s.tasks.getD i default)) :
+    SoFarWait i st (settleAttestations st) :=
+  SettleRepeat.settle_inv (SoFarWait i st)
+    (fun x hx => hx.then (pass_grows x) (fun h => pass_soFarWait i x h)) st ⟨[], by simp, Or.inr hK⟩
 
 
 theorem passRecorded_line (st : Stepping) (ti : Nat) :
@@ -5872,10 +5934,9 @@ attestation, for a verifying that holds it, or it is done (`KeptWait`); and wher
 every state the daemon loads keeps them (`Rows.Contract`, the store's unique index on the task id), a wait for a
 verifying names a task of `out` that verifies.
 
-The ids carry the second part, and the clause states them rather than assuming them: the settle writes the task its
-`taskIndex` finds by the id of the task it read, so where two tasks share an id it can write one task while its guard
-read another, the written one verifying. `SettleFrame.settle_moves_false_dup` refutes the settle's frame for such a
-state, and `SettleFrame.settle_moves_coverage` is its control, the same reading on a state whose ids are distinct.
+The clause states distinct IDs in its conclusion rather than assuming them. `settle_soFar` proves that a kept task
+retains its verifying witness even without that condition. The settle's separate movement frame requires distinct
+IDs because `taskIndex` finds the first task with a given ID (`SettleFrame.settle_moves_false_dup`).
 The copy records a wait for a verifying only while one verifies (`waitVerifying`), and the release of the
 next `Settle` ends that wait once none does (`releaseVerifying`), so a wait that outlives its verifying is the stall
 this clause rules out (LEGION's rule and ruling (a)). -/
@@ -5886,24 +5947,18 @@ instance (s : State) (t : Task) (out : State) : Decidable (KeptFrom s t out) := 
   unfold KeptFrom KeptWait
   infer_instance
 
-/-- What the settle leaves of a task that waits for its attestation: the clause's kept task, unless it emitted. The
-wait is kept whatever the ids (`settle_soFarWait`); the verifying that a wait for a verifying reads is kept where the
-ids of the state the step read are distinct, which the step's own frames carry to the settle's state (`hN`). -/
+/-- The settle leaves a task waiting for its attestation kept, unless it emits. The proof preserves a verifier
+without needing distinct task ids; `KeptFrom` exposes that fact under the report clause's distinct-id condition. -/
 theorem settle_keptFrom (s : State) (i : Nat) (st : Stepping)
-    (hN : (s.tasks.map (·.id)).Nodup → (st.s.tasks.map (·.id)).Nodup)
     (hW : (st.s.tasks.getD i default).wait = WaitAttestation) :
     ∃ m, (settleAttestations st).effects = st.effects ++ m ∧
       (m ≠ [] ∨ KeptFrom s ((settleAttestations st).s.tasks.getD i default) (settleAttestations st).s) := by
-  obtain ⟨m, hm, hw⟩ := settle_soFarWait i st (Or.inl hW)
+  obtain ⟨m, hm, hk⟩ := settle_soFar i st
+    ⟨Or.inl hW, fun hvw => absurd (hW.symm.trans hvw) (by decide)⟩
   refine ⟨m, hm, ?_⟩
-  by_cases hmnil : m = []
-  · subst hmnil
-    refine Or.inr ⟨hw.resolve_left (fun h => h rfl), fun hNs hv => ?_⟩
-    obtain ⟨m2, hm2, hk⟩ := settle_soFar i st (hN hNs)
-      ⟨Or.inl hW, fun hvw => absurd (hW.symm.trans hvw) (by decide)⟩
-    have hmm : m2 = [] := List.append_cancel_left (hm2.symm.trans hm)
-    exact (hk.resolve_left (fun h => h hmm)).2 hv
-  · exact Or.inl hmnil
+  rcases hk with hne | hk
+  · exact Or.inl hne
+  · exact Or.inr ⟨hk.1, fun _ => hk.2⟩
 
 /-- A held pass keeps the task at its place, waits for attestation, and ends the reporting run
 unless it was already waiting. -/
@@ -6011,16 +6066,11 @@ theorem clause_gate (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ LateRevie
     rw [hP, ← s2, ← f2]
     exact hwd.congr ((getD_id_of_noTaskMoves s6 _).symm.trans hidM.symm)
       ((getD_at_of_noTaskMoves0 s6 _).symm.trans hatM.symm)
-  -- the ids the step read, at the state the settle runs on: the step moves no task, and the pass writes one
-  have hNq : (s.tasks.map (·.id)).Nodup →
-      ((passAttested (stepTaken s t r) (Case.index s r)).2.s.tasks.map (·.id)).Nodup := fun hNs => by
-    rw [(passAttested_frameAt _ _).2.1]
-    exact nodup_of_noTaskMoves s6 hNs
   by_cases hw : ((Case.task s r).wait == WaitAttestation) = true
   · simp only [hw, ↓reduceIte]
     refine ⟨_, rfl, HeldTaken.of_frame (stepTaken_attestTaken hc ha) (passAttested_heldFrame hg), hmov,
       hruns, hats, hW, ⟨l, moots, [], by rw [heff, List.append_nil], hall, hwd', ?_⟩,
-      settle_keptFrom s _ _ hNq hW⟩
+      settle_keptFrom s _ _ hW⟩
     unfold heldPassEnd
     rw [hw]
     rfl
@@ -6032,8 +6082,7 @@ theorem clause_gate (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ LateRevie
         (passAttested_heldFrame hg)).last _, by rw [emit_eq]; exact hmov, by rw [emit_eq]; exact hruns,
       by rw [emit_eq]; exact hats, hW',
       ⟨l, moots, [{ endE with id := q.s.lastEffect + 1 }], ?_, hall, by rw [emit_eq]; exact hwd', ?_⟩,
-      settle_keptFrom s _ _ (fun hNs => by
-        rw [(SettleFrame.same_emit _ _).1]; exact hNq hNs) hW'⟩
+      settle_keptFrom s _ _ hW'⟩
     · simp [emit_eq, q, heff, endE, endStepOf, List.append_assoc]
     · have hw' : ((Case.task s r).wait == WaitAttestation) = false := by simpa using hw
       unfold heldPassEnd
@@ -6577,9 +6626,12 @@ theorem Al.settleRound {st : Stepping} {ti : Nat} {row : Row} {before : Round} {
   ok_unfold [Workflow.settleRound]
   repeat' al_step
 
-theorem Al.settleAttestations {st : Stepping} (h : Al L st) : Al L (settleAttestations st) := by
-  ok_unfold [Workflow.settleAttestations]
+theorem Al.settlePass {st : Stepping} (h : Al L st) : Al L (settlePass st) := by
+  ok_unfold [Workflow.settlePass]
   repeat' al_step
+
+theorem Al.settleAttestations {st : Stepping} (h : Al L st) : Al L (settleAttestations st) :=
+  SettleRepeat.settle_inv (Al L) (fun _ hx => Al.settlePass hx) st h
 
 /-! ## Every report's effects numbered from the allocator on -/
 
@@ -6615,7 +6667,7 @@ theorem Reach.al {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : R
 
 theorem report_numbered (s : State) (t : Core.Time) (r : Report) : Numbered s (report s t r) := by
   have h0 : Al s.lastEffect { s, effects := [], «at» := t } := al_init s t
-  rcases report_cases s r with h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  rcases report_cases s r with h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
   · rw [report_invalidReturnTo h]; exact numbered_refuse h0
   · rw [report_noRun h]
     unfold servesNoRun
@@ -6638,6 +6690,8 @@ theorem report_numbered (s : State) (t : Core.Time) (r : Report) : Numbered s (r
   · obtain ⟨w, hw⟩ := report_behind (t := t) h
     rw [hw]
     exact numbered_refuse (al_ite (al_ite (al_emit h0) (Al.owe h0)) h0)
+  · obtain ⟨w, hw⟩ := report_stalePlace (t := t) h
+    rw [hw]; exact numbered_refuse h0
   · rcases report_later hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩
     · rw [hw]; exact numbered_refuse h0
     · rw [hw]; exact numbered_refuse h0
@@ -6985,24 +7039,6 @@ theorem clause7_attest (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ LateRe
     rw [hm]
     exact he
 
-theorem KeepsAt.grows {i : Nat} {a b : Stepping} (h : KeepsAt i a b) : Grows a b := by
-  obtain ⟨m, hm, -⟩ := h
-  exact ⟨m, hm⟩
-
-/-- The settle of the attestations only appends effects. -/
-theorem settle_grows (st : Stepping) : Grows st (settleAttestations st) := by
-  unfold settleAttestations
-  dsimp only [Id.run, pure, bind]
-  split
-  · exact Grows.refl _
-  · refine forIn_yields (Grows st) _ ?_ _ _ (keeps_finishAttested 0 st).grows
-    intro _ x hx
-    repeat' split
-    all_goals first
-      | exact ⟨_, rfl, hx⟩
-      | exact ⟨_, rfl, hx.trans (waits_rejoinAttester 0 _ _).grows⟩
-      | exact ⟨_, rfl, hx.trans (waits_moveOn 0 _ _ _ _ _).grows⟩
-
 theorem same_ne {effs l : List Effect} (h : Same effs l) (hl : l ≠ []) : effs ≠ [] := by
   intro he
   subst he
@@ -7071,10 +7107,10 @@ end
 
 /-! ## Attesting plans: the reports that move no task, and those of a phase their task left -/
 
-/-- What the settle of the attestations does to the stepping `pre` it settles into `out` (doc.go rule 17, "Last,
-whatever r moved, the attestations settle"): it only appends effects, and each task is as `pre` left it, made done,
-or, waiting for attestation or not implementing, waits for attestation or has its run ended or its attester
-rejoined by an emitted effect, or, passed, waits for a verifying. -/
+/-- What the settle does to `pre` (doc.go rule 17, "Last, whatever r moved, the attestations settle"). It only
+appends effects. Each task is unchanged, made done, left waiting for attestation, or moved by an emitted end or join.
+The separate `RepeatedHold` alternative identifies the pass that wrote a verifying wait, directly or after an
+ordinary attestation wait. -/
 def SettleFacts (pre : Stepping) (out : State × List Effect) : Prop :=
   out.1.tasks.map (·.id) = pre.s.tasks.map (·.id) ∧
   ∃ m, out.2 = pre.effects ++ m ∧
@@ -7084,8 +7120,7 @@ def SettleFacts (pre : Stepping) (out : State × List Effect) : Prop :=
           ((out.1.tasks.getD j default).wait = WaitAttestation ∨
            ∃ f ∈ m, (f.kind = EffectEndStep ∧ f.step.task = (pre.s.tasks.getD j default).id) ∨
                     (f.kind = EffectJoin ∧ f.join.task = (pre.s.tasks.getD j default).id))) ∨
-         (holdable (pre.s.tasks.getD j default) = true ∧
-          out.1.tasks.getD j default = { pre.s.tasks.getD j default with wait := WaitVerifying })
+         SettleFrame.RepeatedHold pre out.1.tasks j
 
 theorem settleFacts_of {pre : Stepping} {out : State × List Effect} (hS : Settles pre out)
     (hN : (pre.s.tasks.map (·.id)).Nodup) : SettleFacts pre out := by
@@ -8039,7 +8074,7 @@ theorem clause_inputsReturn (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ L
     rw [this]
     exact hi
   have hR := returnAttested_returns (failBase s t r) (Case.index s r) (carried s t r)
-    hlen katt himp hin hf hvf
+    hlen katt himp hin hf
   have hP := returnAttested_places (failBase s t r) (Case.index s r) (carried s t r)
     hlen katt himp hin hf hvf
   obtain ⟨hr, hap, hmat, hids, hw, hat, hother, m, hm⟩ := hR
@@ -8324,11 +8359,7 @@ theorem clause_heldAny (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ LateRe
   have hSF : ∃ m, (report s t r).2 = (afterTaken s t r).effects ++ m ∧
       (m ≠ [] ∨ KeptFrom s ((report s t r).1.tasks.getD (Case.index s r) default) (report s t r).1) := by
     rw [report_afterTaken hv.1]
-    refine settle_keptFrom s _ _ (fun hNs => ?_) hW'
-    rw [hm', hL, hheldS]
-    show ((passAttested (passBase s t r) (Case.index s r)).2.s.tasks.map (·.id)).Nodup
-    rw [(passAttested_frameAt _ _).2.1]
-    exact nodup_of_noTaskMoves p6 hNs
+    exact settle_keptFrom s _ _ hW'
   have hqP : q = waitAttestation M (Case.index s r) := hP
   have hmov : q.s.movedAt = t := by rw [hqP, hs]; exact f4.trans p4
   have hruns : q.s.runs = s.runs := by rw [hqP, hs]; exact f1.trans p1
@@ -8788,7 +8819,8 @@ def ValidReportAdvancesOn (out : State × List Effect) (s : State) (t : Core.Tim
     (Valid s r → MergedRejected s t r →
       PlanCases s (TakenBase s t r s' ∧ StaysTold s t r s' effs)
         (LateReviewOutcome s t r out ∨ StaysToldAttest s t r out)) ∧
-    (RunSuperseded s r → Refused s 409 "HANDOFF_RUN_SUPERSEDED" out)
+    (RunSuperseded s r → Refused s 409 "HANDOFF_RUN_SUPERSEDED" out) ∧
+    (StalePlace s r → Refused s 409 "HANDOFF_NOT_CURRENT_STEP" out)
 
 /-- INFRA-6532 R9 over a step function, at `NewReport t r`. -/
 def ValidReportAdvancesAt (stepFn : State → Event → State × List Effect)
@@ -9931,7 +9963,7 @@ theorem valid_report_advances : ValidReportAdvances step := by
     clause_defer_attest, clause_normalReturnAttest,
     fun h1 h2 h3 h4 h5 h6 h7 => ⟨clause_inputsReturn h1 h2 h3 h4 h5 h6 h7, clause_holdsInputs h1 h2 h3 h4 h5 h6 h7⟩,
     clause_emptyFailedAttest, clause_heldAny, clause_reviewAttestRefused, clause_reviewRejectRefused,
-    clauseMergedRejected_any, clause4a⟩
+    clauseMergedRejected_any, clause4a, clause3a⟩
 
 /-! ## The axioms check: `lake build` fails when a theorem rests on any other axiom -/
 
@@ -9951,6 +9983,8 @@ theorem valid_report_advances : ValidReportAdvances step := by
 #guard_msgs in #print axioms returnInput_leaves_place
 /-- info: 'Workflow.clause4a' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms clause4a
+/-- info: 'Workflow.clause3a' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms clause3a
 /-- info: 'Workflow.ValidReportAdvances.at' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms ValidReportAdvances.at
 /-- info: 'Workflow.mem_put_cases' depends on axioms: [propext] -/
@@ -10198,10 +10232,14 @@ def Left : Prop := LeftItsPhase s (task s r) (row s r) (entry s r) r
 /-- r is a late review (doc.go rule 14b, 492-496): current, and the late review of T's own run and row. -/
 def Late : Prop := Current s r ∧ CaseRules.LateReview s (task s r) (row s r) (entry s r) r
 
+/-- r is of an active place of T and of T's own current run there (doc.go rule 9a). -/
+def Placed : Prop := CaseRules.Placed s (task s r) r
+
 instance : Decidable (Found s r) := by unfold Found; infer_instance
 instance : Decidable (Current s r) := by unfold Current; infer_instance
 instance : Decidable (Left s r) := by unfold Left; infer_instance
 instance : Decidable (Late s r) := by unfold Late; infer_instance
+instance : Decidable (Placed s r) := by unfold Placed; infer_instance
 
 end Readings
 
@@ -10271,6 +10309,10 @@ theorem late_eq : decide (Late s r) = Case.late s r := by
   show decide (Current s r ∧ CaseRules.LateReview s (task s r) (row s r) (entry s r) r) = _
   rw [Bool.decide_and, current_eq, task_eq, row_eq, entry_eq, ← lateReviewReport_rule]
 
+theorem placed_eq : decide (Placed s r) = Case.placed s r := by
+  show decide (CaseRules.Placed s (task s r) r) = _
+  rw [task_eq, ← reportPlaced_rule]
+
 theorem runsAt_iff (s : State) (p : Phase) (role : String) :
     RunsAt s p role ↔ runsAt s p role = true := by
   rw [runsAt_rule, decide_eq_true_iff]
@@ -10326,8 +10368,15 @@ def Answers : Prop :=
 def StaleEntryBehind : Prop :=
   EntryDiffers s r ∧ RunsAt s (stands s r) r.role ∧ ¬ r.entry > (entry s r).entry ∧ ¬ Answers s r
 
-/-- Past rule 8. -/
-def Judged : Prop := OfTheWorker s r ∧ ¬ StaleEntryAhead s r ∧ ¬ StaleEntryBehind s r
+/-- Rule 9a (doc.go): reported is phase(T), and r is not of an active place of T and of T's own current run there. -/
+def OtherPlace : Prop := reported s r = stands s r ∧ ¬ Placed s r
+
+/-- Past rules 8 and 9a. -/
+def Judged : Prop := OfTheWorker s r ∧ ¬ StaleEntryAhead s r ∧ ¬ StaleEntryBehind s r ∧ ¬ OtherPlace s r
+
+/-- Rule 9a refuses r: past rule 8, of T's phase at another place, of another task's run or a run at another place, or
+of T with no current run there. -/
+def StalePlace : Prop := OfTheWorker s r ∧ ¬ StaleEntryAhead s r ∧ ¬ StaleEntryBehind s r ∧ OtherPlace s r
 
 /-- Rule 13's site (doc.go:475): T's place where current, stepOfRole(T, r.Role) otherwise. -/
 def site : Int64 := if Current s r then (task s r).«at» else stepPlaceOf (task s r) r.role
@@ -10405,8 +10454,14 @@ theorem answers_iff : Answers s r ↔ Workflow.Answers s r := by
 theorem staleEntryBehind_iff : StaleEntryBehind s r ↔ Workflow.StaleEntryBehind s r := by
   simp only [StaleEntryBehind, Workflow.StaleEntryBehind, entryDiffers_iff, runsAt_iff, stands_eq, entry_eq,
     answers_iff]
+theorem otherPlace_iff : OtherPlace s r ↔ Workflow.OtherPlace s r := by
+  unfold OtherPlace Workflow.OtherPlace
+  rw [reported_eq, stands_eq, ← placed_eq, decide_eq_false_iff_not]
 theorem judged_iff : Judged s r ↔ Workflow.Judged s r := by
-  simp only [Judged, Workflow.Judged, ofTheWorker_iff, staleEntryAhead_iff, staleEntryBehind_iff]
+  simp only [Judged, Workflow.Judged, ofTheWorker_iff, staleEntryAhead_iff, staleEntryBehind_iff, otherPlace_iff]
+theorem stalePlace_iff : StalePlace s r ↔ Workflow.StalePlace s r := by
+  simp only [StalePlace, Workflow.StalePlace, ofTheWorker_iff, staleEntryAhead_iff, staleEntryBehind_iff,
+    otherPlace_iff]
 theorem site_eq : site s r = Workflow.site s r := by
   unfold site Workflow.site
   rw [task_eq, ← stepOfRole_rule]
@@ -10449,6 +10504,11 @@ variable (s : State) (t : Core.Time) (r : Report)
 
 /-- Clauses 7 and 8: taken, and current. -/
 def Valid : Prop := Taken s r ∧ Current s r
+
+/-- R2's positive guarantee: a report the rules take as current is placed (doc.go rule 9a), of an active place of its
+task and of the task's own current run there, since `Judged` excludes `OtherPlace`. -/
+theorem valid_placed {s : State} {r : Report} (h : Valid s r) : Placed s r :=
+  Classical.byContradiction fun hp => h.1.1.2.2.2 ⟨h.2, hp⟩
 
 /-- Rule 17, the phases that move on (doc.go:534-541), with LEGION's ruling of 2026-12-18 15:40Z that a completion at a
 merged pull request's head applies whichever branch it merged into, and the review round approved (doc.go:744-746). -/
@@ -10662,7 +10722,8 @@ def ValidReportAdvancesRuleWithOn (S : Stepping → State × List Effect → Pro
     (ReportRule.Valid s r → ReportRule.MergedRejected s t r →
       PlanCases s (TakenBase s t r s' ∧ StaysTold s t r s' effs)
         (LateReviewOutcomeWith S s t r out ∨ StaysToldAttestWith S s t r out)) ∧
-    (ReportRule.RunSuperseded s r → Refused s 409 "HANDOFF_RUN_SUPERSEDED" out)
+    (ReportRule.RunSuperseded s r → Refused s 409 "HANDOFF_RUN_SUPERSEDED" out) ∧
+    (ReportRule.StalePlace s r → Refused s 409 "HANDOFF_NOT_CURRENT_STEP" out)
 
 /-- `ValidReportAdvancesRuleWithOn` over a step function, at `NewReport t r`. -/
 def ValidReportAdvancesRuleWithAt (S : Stepping → State × List Effect → Prop)
@@ -10695,7 +10756,7 @@ theorem validReportAdvancesRuleOn_iff (out : State × List Effect) (s : State) (
     GateHoldOutcome,
     ReportRule.noRun_iff, ReportRule.repeatsReceipt_iff,
     ReportRule.anotherAuthor_iff, ReportRule.runSuperseded_iff, ReportRule.staleEntryAhead_iff,
-    ReportRule.staleEntryBehind_iff,
+    ReportRule.staleEntryBehind_iff, ReportRule.stalePlace_iff,
     ReportRule.invalid_iff, ReportRule.invalidOutcome_iff, ReportRule.fenced_iff, ReportRule.attestRefused_iff,
     ReportRule.attestCode_eq, ReportRule.valid_iff, ReportRule.passing_iff, ReportRule.failed_iff,
     ReportRule.heldImplementation_iff, ReportRule.still_iff, ReportRule.taken_iff, ReportRule.current_iff,
@@ -10722,6 +10783,8 @@ end Workflow
 
 /-- info: 'Workflow.clause6' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Workflow.clause6
+/-- info: 'Workflow.ReportRule.valid_placed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Workflow.ReportRule.valid_placed
 /-- info: 'Workflow.joinedOf_loop' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms Workflow.joinedOf_loop
 /-- info: 'Workflow.joinedOf_eq' depends on axioms: [propext, Quot.sound] -/

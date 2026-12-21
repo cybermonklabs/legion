@@ -1051,7 +1051,27 @@ func tasksWaitingOn(tasks []Task, task string) []string {
 }
 
 // settleAttestations settles an attesting plan once a report, or a fact of the engine (the settle,
-// EventSettle), wrote the issue's record: tasks whose attestation is complete are done
+// EventSettle), wrote the issue's record. It repeats its whole pass (settlePass), and reaches a
+// fixpoint in at most one pass more than the plan has tasks; it returns early when a pass emits no
+// effect, makes no task done and sets no task waiting for a verifying (verifyingWaits), every other
+// write of a pass coming with an effect. So no settle ends where one more settle with nothing between
+// would move a task: a task the pass's own moves made finishable, rejoinable or releasable is settled
+// in the same settle, since on a quiet issue no next fact would settle it. One pass more than the
+// tasks suffices: a pass that moves a task on lowers the count of tasks that run and wait for their
+// attestation, which no pass raises, and the pass after a pass that moves no task changes nothing
+// (the copy's SettleFixpoint.settle_bound). Reaching the bound right after a pass that changed
+// something leaves a fixpoint too.
+func (st *stepping) settleAttestations() {
+	for range len(st.s.Tasks) + 1 {
+		effects, done, verifying := len(st.effects), doneTasks(st.s.Tasks), verifyingWaits(st.s.Tasks)
+		st.settlePass()
+		if len(st.effects) == effects && doneTasks(st.s.Tasks) == done && verifyingWaits(st.s.Tasks) == verifying {
+			return
+		}
+	}
+}
+
+// settlePass is one whole pass of the settle: tasks whose attestation is complete are done
 // (finishAttested); a task that only attests and whose join is no longer current, or that waits for
 // attestation at a step whose work stands and failed or requested changes, reads its inputs again
 // (rejoinAttester), whether or not its own work is on main, as main's settle does (6ad3bb3e
@@ -1071,7 +1091,7 @@ func tasksWaitingOn(tasks []Task, task string) []string {
 // (moveOn) opens what the entry of its next place opens (the step obligation of the task it owes
 // there, or the start obligation of a busy agent's held start) and withdraws what that entry
 // supersedes. Making a task done opens, closes and withdraws none.
-func (st *stepping) settleAttestations() {
+func (st *stepping) settlePass() {
 	if !st.s.Attests || st.s.Lingers {
 		return
 	}
@@ -1164,6 +1184,19 @@ func doneTasks(tasks []Task) int {
 	n := 0
 	for _, t := range tasks {
 		if t.State == TaskDone {
+			n++
+		}
+	}
+	return n
+}
+
+// verifyingWaits counts the tasks that wait for a verifying (WaitVerifying), which the settle's
+// loop reads beside doneTasks: a pass whose one write sets such a wait is not a pass that changes
+// nothing.
+func verifyingWaits(tasks []Task) int {
+	n := 0
+	for _, t := range tasks {
+		if t.Wait == WaitVerifying {
 			n++
 		}
 	}

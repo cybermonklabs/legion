@@ -136,23 +136,26 @@ theorem badInput_refuted : ¬ ValidReportAdvances badInput := by
   rw [hbad] at hout
   rw [hpt] at hj
   obtain ⟨hneeds, hline, hwait⟩ := hkept
-  rcases hj 0 with h1 | h1 | ⟨hp, -⟩ | ⟨-, h1⟩
+  have hn : ¬ ((s1.tasks.getD 0 default).wait = WaitAttestation ∨ implements (s1.tasks.getD 0 default) = false) := by
+    rintro (hw | hi)
+    · rcases hwait with h | h
+      · rw [h] at hw
+        exact absurd hw (by decide +kernel)
+      · rw [h] at hw
+        exact absurd hw (by decide)
+    · unfold implements at hi
+      rw [hline] at hi
+      exact absurd hi (by decide +kernel)
+  rcases hj 0 with h1 | h1 | ⟨hp, -⟩ | hhold
   · rw [h1, hneeds] at hout
     exact absurd hout (by decide +kernel)
   · rw [h1] at hout
     dsimp only at hout
     rw [hneeds] at hout
     exact absurd hout (by decide +kernel)
-  · rcases hp with hp | hp
-    · rcases hwait with hw | hw
-      · rw [hw] at hp
-        exact absurd hp (by decide +kernel)
-      · rw [hw] at hp
-        exact absurd hp (by decide)
-    · unfold implements at hp
-      rw [hline] at hp
-      exact absurd hp (by decide +kernel)
-  · rw [h1] at hout
+  · exact hn hp
+  · have h1 := hhold.eq_of_not_ordinary (by rw [hpt]; exact hn)
+    rw [h1, hpt] at hout
     dsimp only at hout
     rw [hneeds] at hout
     exact absurd hout (by decide +kernel)

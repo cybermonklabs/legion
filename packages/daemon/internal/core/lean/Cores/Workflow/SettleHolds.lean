@@ -6,10 +6,11 @@ import Cores.Workflow.C5Reach
 
 LEGION's rule: nothing re-attests or returns an input while a task verifies; a task the guard holds records the verifying
 it waits for (`waitVerifying`). `settleAttestations_holds`: a wait for a verifying that the attestation settle leaves was
-there before it, or a task verifies once it is done. The settle writes that wait only through `waitVerifying`, which a
-rejoin calls only where a task verifies; a move on writes the task's own wait, none, or the wait for its agent
-(`moveOn_wait`); and no pass of the settle writes a verifying task, so a task that verifies when a wait is written still
-verifies at the end (`SettleAttest.settleAttestations_verifying`, here step by step).
+there before it, or a task verifies once it is done. Each pass of the settle (`settlePass`) leaves such a wait only so
+(`settlePass_holds`) and keeps every verifying task, so the settle, that pass repeated, does too. A pass writes that wait
+only through `waitVerifying`, which a rejoin calls only where a task verifies; a move on writes the task's own wait, none,
+or the wait for its agent (`moveOn_wait`); and no pass of the settle writes a verifying task, so a task that verifies
+when a wait is written still verifies at the end (`SettleAttest.settleAttestations_verifying`, here step by step).
 -/
 
 namespace Workflow.SettleHolds
@@ -92,19 +93,6 @@ theorem rejoin_implements (x : Stepping) (n : Nat) (hi : implements (x.s.tasks.g
   dsimp only
   simp [hi]
 
-/-- A step that writes at most the task at `n` (`Frame`), and keeps that task verifying where it does, keeps a task
-verifying. -/
-theorem verifies_frame {x y : Stepping} {n : Nat} (hF : Frame n x y) (hv : aTaskVerifies x.s.tasks = true)
-    (hn : (x.s.tasks.getD n default).state = TaskVerifying → (y.s.tasks.getD n default).state = TaskVerifying) :
-    aTaskVerifies y.s.tasks = true := by
-  obtain ⟨m, hm, hmv⟩ := verifying_at hv
-  refine verifies_at (m := m) (by rw [hF.1.length]; exact hm) ?_
-  by_cases h : m = n
-  · rw [h] at hmv ⊢; exact hn hmv
-  · rcases hF.2 m h with e | ⟨hp, -⟩
-    · rw [e]; exact hmv
-    · rw [hmv] at hp; exact absurd hp (by decide)
-
 /-- A step that writes at most the task at `n` (`Frame`) writes no wait for a verifying at another index. -/
 theorem waits_frame {x y : Stepping} {n m : Nat} (hF : Frame n x y) (hmn : m ≠ n)
     (hw : (y.s.tasks.getD m default).wait = WaitVerifying) : (x.s.tasks.getD m default).wait = WaitVerifying := by
@@ -112,15 +100,15 @@ theorem waits_frame {x y : Stepping} {n m : Nat} (hF : Frame n x y) (hmn : m ≠
   · rw [← e]; exact hw
   · rw [e] at hw; exact absurd hw (by show ("" : String) ≠ WaitVerifying; decide)
 
-/-- **A wait for a verifying the attestation settle leaves** was there before it, or a task verifies once it is done
-(LEGION's rule). -/
-theorem settleAttestations_holds (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) {j : Nat}
-    (hw : ((settleAttestations st).s.tasks.getD j default).wait = WaitVerifying) :
-    (st.s.tasks.getD j default).wait = WaitVerifying ∨ aTaskVerifies (settleAttestations st).s.tasks = true := by
-  suffices hQ : ∀ k, ((settleAttestations st).s.tasks.getD k default).wait = WaitVerifying →
-      (st.s.tasks.getD k default).wait = WaitVerifying ∨ aTaskVerifies (settleAttestations st).s.tasks = true from
+/-- **A wait for a verifying one pass of the settle leaves** was there before it, or a task verifies once the pass is
+done (LEGION's rule). -/
+theorem settlePass_holds (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) {j : Nat}
+    (hw : ((settlePass st).s.tasks.getD j default).wait = WaitVerifying) :
+    (st.s.tasks.getD j default).wait = WaitVerifying ∨ aTaskVerifies (settlePass st).s.tasks = true := by
+  suffices hQ : ∀ k, ((settlePass st).s.tasks.getD k default).wait = WaitVerifying →
+      (st.s.tasks.getD k default).wait = WaitVerifying ∨ aTaskVerifies (settlePass st).s.tasks = true from
     hQ j hw
-  unfold settleAttestations
+  unfold settlePass
   dsimp only [Id.run, pure, bind]
   split
   · exact fun k h => Or.inl h
@@ -134,9 +122,9 @@ theorem settleAttestations_holds (st : Stepping) (hN : (st.s.tasks.map (·.id)).
     have h0 : Inv st (finishAttested st).s.tasks 0 (finishAttested st) := by
       obtain ⟨⟨ha, hm, hid, l, hl⟩, hd⟩ := hW
       refine ⟨⟨ha, hm, hid, l, hl, fun k => ?_⟩, fun k _ => DoneOrSame.refl _⟩
-      rcases hd k with h | ⟨-, h⟩
+      rcases hd k with h | ⟨hp, h⟩
       · exact Or.inl h
-      · exact Or.inr (Or.inl h)
+      · exact Or.inr (Or.inl ⟨hp, h⟩)
     refine (forIn_pos (P := fun n x => Inv st (finishAttested st).s.tasks n x ∧ ∀ k,
         (x.s.tasks.getD k default).wait = WaitVerifying →
           (st.s.tasks.getD k default).wait = WaitVerifying ∨ aTaskVerifies x.s.tasks = true) _ _ _
@@ -188,7 +176,7 @@ theorem settleAttestations_holds (st : Stepping) (hN : (st.s.tasks.map (·.id)).
     rw [hti]
     try dsimp only
     split
-    · exact ⟨_, rfl, rejoin_step hxI hW.2, hrej⟩
+    · exact ⟨_, rfl, rejoin_step hxI (fun _ _ _ _ => hW.2 n), hrej⟩
     split
     · exact ⟨_, rfl, hxI.skip, hxQ⟩
     rename_i hB
@@ -217,8 +205,36 @@ theorem settleAttestations_holds (st : Stepping) (hN : (st.s.tasks.map (·.id)).
     all_goals refine ⟨_, rfl, ?_⟩
     all_goals first
       | with_reducible exact ⟨hxI.skip, hxQ⟩
-      | with_reducible exact ⟨rejoin_step hxI hS, hrej⟩
+      | with_reducible exact ⟨rejoin_step hxI (fun _ _ _ _ => hS n), hrej⟩
       | with_reducible exact ⟨move_step hxI hS hxl hxN hr hwt _ _ _ (endingOf_task _ _ _ _ _), hmove _ _ _⟩
+
+/-- A task verifies after a part of the settle where one did before it, where the part keeps the tasks' ids and leaves
+each verifying task as it was. -/
+theorem verifies_kept {x y : Stepping} (hl : y.s.tasks.map (·.id) = x.s.tasks.map (·.id))
+    (hk : ∀ j, (x.s.tasks.getD j default).state = TaskVerifying → y.s.tasks.getD j default = x.s.tasks.getD j default)
+    (hv : aTaskVerifies x.s.tasks = true) : aTaskVerifies y.s.tasks = true := by
+  obtain ⟨m, hm, hmv⟩ := verifying_at hv
+  exact verifies_at (by rw [length_of_ids hl]; exact hm) (by rw [hk m hmv]; exact hmv)
+
+/-- **A wait for a verifying the attestation settle leaves** was there before it, or a task verifies once it is done
+(LEGION's rule): each pass leaves such a wait only so (`settlePass_holds`), and keeps every verifying task
+(`SettleAttest.settlePass_verifying`), so the settle, that pass repeated, does too. -/
+theorem settleAttestations_holds (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) {j : Nat}
+    (hw : ((settleAttestations st).s.tasks.getD j default).wait = WaitVerifying) :
+    (st.s.tasks.getD j default).wait = WaitVerifying ∨ aTaskVerifies (settleAttestations st).s.tasks = true :=
+  SettleRepeat.settle_from (fun x => (x.s.tasks.map (·.id)).Nodup)
+    (fun x hx => by rw [(settled_pass x hx).2.2.1]; exact hx)
+    (fun a x => ∀ k, (x.s.tasks.getD k default).wait = WaitVerifying →
+      (a.s.tasks.getD k default).wait = WaitVerifying ∨ aTaskVerifies x.s.tasks = true)
+    (fun a x hxN hR k hk => by
+      have hP : aTaskVerifies x.s.tasks = true → aTaskVerifies (settlePass x).s.tasks = true :=
+        verifies_kept (settled_pass _ hxN).2.2.1 (fun i hi => settlePass_verifying _ hxN hi)
+      rcases settlePass_holds _ hxN hk with h | h
+      · rcases hR k h with h | h
+        · exact Or.inl h
+        · exact Or.inr (hP h)
+      · exact Or.inr h)
+    st st hN (fun _ h => Or.inl h) j hw
 
 /-- info: 'Workflow.SettleHolds.moveOn_wait' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms moveOn_wait

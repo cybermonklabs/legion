@@ -4,8 +4,8 @@ import Cores.Workflow.Faults.SettleLeavesComplete
 /-!
 # What the new statement does reject, each with the unchanged copy accepted at the same input
 
-These are the negative controls of the acceptance witnesses: `AttestationsSettled` (the first pass of the
-registered `settle_passes`) and `settle_moves`' statement can fail, and fail for the clause named.
+These are the negative controls of the acceptance witnesses: `AttestationsSettled` (each pass of the attestations
+settle of the registered `settle_passes`) and `settle_moves`' statement can fail, and fail for the clause named.
 
 - (a) The identity: `identity_does_not_settle` gives `¬ SettleMovesFor id` and `¬ SettlePassesFor (settleWith id)`,
   the registered statements for the identity.
@@ -36,8 +36,12 @@ theorem identity_not_settle_passes : ¬ SettlePassesFor (settleWith id) := by
   obtain ⟨R, A, B, C, D, hR0, hA, hB, hC, hD, hS⟩ := h completeCase.s 0 (by decide)
   rw [show R = releaseVerifying { s := completeCase.s, effects := [], «at» := 0 } from hR0,
     releaseVerifying_of_none _ (by decide +kernel)] at hA
-  obtain ⟨hK, -, -, -, hid, m, -, -, hr⟩ := hA
-  have hA0 := ((hr rfl rfl).1 0 (by decide)).1 rfl (by decide +kernel)
+  have hK := hA.kept
+  have hid := hA.ids
+  have hAc := hA.is_the_copy (by decide)
+  have hA0 : A.s.tasks.getD 0 default = { completeCase.s.tasks.getD 0 default with state := TaskDone, wait := "" } := by
+    rw [hAc]
+    decide +kernel
   have hlen : A.s.tasks.length = 1 := by
     have := congrArg List.length hid
     simp only [List.length_map] at this

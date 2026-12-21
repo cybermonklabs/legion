@@ -212,7 +212,7 @@ def UnreportedRejoins (settle : Stepping → Stepping) : Prop :=
     aTaskVerifies (SettleAttest.settleAt Z j).s.tasks = false →
     (settle Z).s.tasks.getD j default = Rejoined (Z.s.tasks.getD j default)
 
-theorem unreported_rejoins : UnreportedRejoins settleAttestations := by
+theorem unreported_rejoins : UnreportedRejoins settlePass := by
   intro Z j hN ha hl hj hi hw hu hok hv
   obtain ⟨m, -, hr⟩ := settle_rule Z hN ha hl
   have h := hr j hj
@@ -266,8 +266,8 @@ def ApprovalAfterRejoin (rejoin : Stepping → Nat → Stepping) (settle : Stepp
       (settle Z).s.tasks.getD j default = Rejoined (Z.s.tasks.getD j default))
 
 /-- A person's approval passes a rejoined task only on a reviewer report given at or after the rejoin's entry: the
-copy's rejoin and settle meet `ApprovalAfterRejoin`. -/
-theorem approval_after_rejoin : ApprovalAfterRejoin rejoinAttester settleAttestations := by
+copy's rejoin and each pass of its settle (`settlePass`) meet `ApprovalAfterRejoin`. -/
+theorem approval_after_rejoin : ApprovalAfterRejoin rejoinAttester settlePass := by
   intro st ti hi hok hv
   have hcl := rejoin_clears st ti hi hok hv
   dsimp only at hcl ⊢

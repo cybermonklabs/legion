@@ -29,8 +29,8 @@ open Workflow Workflow.SettleAttest Workflow.OnMainRejoin
 
 /-! ## The plants -/
 
-/-- The body of `settleAttestations`'s loop before the decision (first-start-guard 225183f7, the same at 9864f5a7 but for
-the skip): its stale-join rejoin skips a task on main. -/
+/-- The body of `settlePass`'s loop with a stale-join rejoin that skips a task on main (the planted fault;
+first-start-guard 225183f7, the same at 9864f5a7 but for the skip). -/
 def bodySkip (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Stepping) := do
   let (ti, _) := taskIndex st.s.tasks t.id
   let (_, ready) := joinInputs settled.tasks t
