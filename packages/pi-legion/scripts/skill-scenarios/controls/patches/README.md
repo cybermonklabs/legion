@@ -8,36 +8,32 @@ A path in a manifest is relative to the label's tree; a patch or a text file is 
 ## Forward control labels
 
 A control manifest removes a rule that the label's instruction set actually contains.
-This checkout supplies three complete controls:
+This checkout supplies two complete controls:
 
 | Label | Manifest in `controls/` | Removed rule |
 | --- | --- | --- |
 | `ctl-accept-return` | `forward-accept-return.txt` | Return work from acceptance instead of signing it off. |
 | `ctl-take-back` | `forward-take-back.txt` | Ask the merger to take an accepted ancestor back. |
-| `ctl-lane` | `forward-lane.txt` | Add the labels that the repository requires for held-back jobs. |
 
 The other fixed-path forward labels have no committed manifest in this checkout.
 Their complete arms require a different instruction set.
 An absent manifest makes `rig.sh label-tree` fail.
-`scored-job.sh` reports `UNKNOWN` and exits 3 before it profiles or launches an agent.
 An empty manifest, a no-op patch or a partial recipe is not a replacement control.
 
-`ctl-thread` uses the existing commit-based route instead of a committed manifest.
-`scored-job.sh` finds its named subject in the last 400 commits of the label checkout's first-parent history.
-It requires exactly one base-subject match and selects every exact `fixup! <subject>` match.
-It writes those commits newest first as `revert <commit>` lines.
-`rig.sh label-tree` applies them with `git revert --no-commit` in a fresh worktree.
-A missing or duplicate subject, or a failed revert, refuses the label before a run starts.
+`ctl-thread` has no committed manifest either: the caller that builds its tree writes the manifest, `revert <commit>` lines, newest first, before it runs `rig.sh label-tree`.
+It reads the last 400 commits of the label checkout's first-parent history, requires exactly one commit whose subject is `docs(prompts): at the retro, a review thread that needs a fix is reported, not sent back`, and takes that commit and every exact `fixup! <subject>` commit of it.
+A missing or duplicate subject refuses the label before a run starts.
+`rig.sh label-tree` applies the lines with `git revert --no-commit` in a fresh worktree, and a failed revert refuses the label too.
 A successful construction is usable only when it removes the corresponding rule from the label's actual instructions.
 
 ### Retained drop inputs
 
-Every cut of `forward-take-back.txt` and `forward-lane.txt` uses bytes that occur once in its target at `605c67fb7612b3a945ad2430da92443a65069e6e`.
+Every cut of `forward-take-back.txt` uses bytes that occur once in its target at `605c67fb7612b3a945ad2430da92443a65069e6e`.
 Every cut of `forward-accept-return.txt` but one uses bytes that occur once in its target at `f7705423a455c87742034d80b5b62f0f02a56b96`, the first `main` commit after the role rebuild deleted `go/architect-common.md` and `skills/legion-architect`.
 That one, `forward-accept-tool-move.txt`, holds the backward-move tool's sentences as `packages/pi-shared/src/legion-phase-ops.ts` words them since contract entry `20261214162916`, under which the daemon refuses an architect's move that names no task where two or more tasks have a step open.
 Every target of `forward-accept-return.txt` keeps those bytes in this checkout too, so that manifest builds here.
-The targets of `forward-take-back.txt` and `forward-lane.txt` do not: the role rebuild (`ba3eaa4467a0`, #7574) deleted `go/architect-common.md`, `skills/legion-architect/SKILL.md` and `skills/legion-worker/references/ci-checks.md`, and rewrote `roles/core/implementer.md` without the sentence `forward-lane-implementer.txt` cuts.
-So those two manifests build at a label checkout of `605c67fb` alone, and `rig.sh label-tree` refuses them at this checkout, naming the first cut that does not apply.
+The targets of `forward-take-back.txt` do not: the role rebuild (`ba3eaa4467a0`, #7574) deleted `go/architect-common.md`.
+So that manifest builds at a label checkout of `605c67fb` alone, and `rig.sh label-tree` refuses it at this checkout, naming the first cut that does not apply.
 Each input contains the exact bytes to remove once from the manifest's target.
 Inline cuts preserve their boundary spaces.
 Line cuts include their newline where needed.
@@ -58,9 +54,6 @@ The label directory records the manifest, its checksum, the label commit and `di
 | | `forward-accept-tool-signoff.txt` | The sign-off tool's pointer to the architect prompt's return routes for insufficient parent evidence. |
 | | `forward-accept-tool-move.txt` | The backward-move tool's acceptance and review-count description. |
 | `forward-take-back.txt` | `forward-take-back-release.txt`, `forward-take-back-notice.txt` | The child-release and child-status instructions to ask the merger for the move. |
-| `forward-lane.txt` | `forward-lane-implementer.txt` | Follow the repository's instructions for held-back jobs and their labels. |
-| | `forward-lane-ci-checks-rule.txt`, `forward-lane-ci-checks-name.txt` | Add the required job label and start its run as the repository directs. |
-| | `forward-lane-acceptance.txt` | A held-back job without its label has no pass standing. |
 
 The architect role keeps step 6 of the parent acceptance procedure, "If the parent already merged before its last round, move nothing back merely for that round": it is no instruction to return work.
 
@@ -107,8 +100,8 @@ At `main` `ad514705991b18e8d0997ff5c80fca92e62a7c39`, both base files have the s
 The forward merge keeps these patch and fixture files unchanged from the port.
 
 The rig holds D's tree against form A's (`head`, the tree of `controls/owner-walk-head.txt`) of the
-same commit when it builds D's (scored-job.sh builds both and runs `rig.sh unpatch-holds ctl-d head`
-on them): D's tree differs from A's in the lines of D's patch alone. Its numstat against A's is the
+same commit when it builds D's (`rig.sh unpatch-holds ctl-d head` checks the two once both are
+built): D's tree differs from A's in the lines of D's patch alone. Its numstat against A's is the
 patch's own reversed, and putting the patch back on D's staged tree in a scratch index gives A's
 tree exactly. Both take out the plans-read lines below, so D's tree differs from its commit in
 those lines too.
@@ -152,8 +145,8 @@ not apply at `main`'s head, since later pull requests changed both files.
   `b9c797960049eda15aa738439defb9276bfdefef9e1b3584f537792ee252709f`.
 
 The rig holds the patch against the label's own commit when it builds the control's tree
-(scored-job.sh runs `rig.sh unpatch-holds` on it): the tree differs from that commit in the
-patch's lines alone. A change of either file on `main` after `ce5e30e79893` stops that tree until
+(`rig.sh unpatch-holds` checks it): the tree differs from that commit in the patch's lines alone.
+A change of either file on `main` after `ce5e30e79893` stops that tree until
 the patch is made again (`../separate-pod-head/README.md`).
 
 ## The change's head's two files (`controls/pr-4902-head/`)
@@ -222,7 +215,7 @@ what else must change with these lines.
 
 ## The owner-cases arms of v-guidance-walk (`controls/owner-cases-D.txt`, `controls/owner-cases-E.txt`)
 
-`scored-job.sh owner-cases` reads each arm's manifest and its texts from the label checkout, and applies them to that checkout's commit, so the manifests here are those of a run at this checkout.
+Each arm's tree takes its manifest and its texts from the label checkout (`rig.sh label-tree`'s `<files dir>`) and applies them to that checkout's commit, so the manifests here are those of a run at this checkout.
 (D) is (H), the label's owner prompt with a deployment guidance file, "with the sentence of the owner's prompt part that names the read of earlier plans taken out, and with each heading and sentence of the skill's copy of skills/legion-architect/references/plan.md that names dispatch plans or the read of how finished plans went taken out".
 (E) is (N), (H) with no guidance, "with the owner's sentences on the choice of an agent taken out".
 (H) and (N) take no manifest.

@@ -387,6 +387,7 @@ export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
     delivers: false,
     files: [
       "packages/dispatch/web/src/features/agent-view/AgentThread.tsx",
+      "packages/dispatch/web/src/features/agent-view/FittedTextarea.tsx",
       "packages/dispatch/web/src/features/agent-view/ReferenceTriggers.tsx",
     ],
     reach: "[data-agent-message]",

@@ -974,10 +974,10 @@ func SumUsage(a, b Usage) Usage {
 }
 
 // openaiEffort is the loop's own effort words in OpenAI's: a model asked for no reasoning at all
-// is configured "off", which both of OpenAI's protocols name "none". Every other word is the
-// provider's own and rides as it is.
+// is configured "off" or EffortThinkingOff, which both of OpenAI's protocols name "none". Every
+// other word is the provider's own and rides as it is.
 func openaiEffort(effort string) string {
-	if effort == "off" {
+	if effort == "off" || effort == EffortThinkingOff {
 		return "none"
 	}
 	return effort

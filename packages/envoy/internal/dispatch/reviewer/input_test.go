@@ -2,6 +2,7 @@ package reviewer
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -9,6 +10,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 )
 
 // message is r's user message for x, whole (Record.input).
@@ -93,6 +96,43 @@ func TestTheDocumentShowsThePartAroundTheText(t *testing.T) {
 	own := Record{Text: Text{Kind: KindDocument, Body: "# Plan\n"}, Document: &Document{Name: "plan", Markdown: "# Plan\n", Holds: true}}
 	if strings.Contains(own.message(extra{}), "<document") {
 		t.Error("a document's own text is shown twice")
+	}
+}
+
+// Under a manifest where poll, a copy of ask, waits on a person and ask does not, a text whose
+// decision block is a poll block is shown with the part of the document around that block, as an
+// ask block's text is, and an ask block under the same id is no decision block.
+func TestTheDocumentShowsThePartAroundADecisionBlockOfAnotherWaitingType(t *testing.T) {
+	pmdoctest.UseBlockSchema(t, pmdoctest.WaitingCopySchema("poll"))
+	before, after := strings.Repeat("b", 3*aroundLimit), strings.Repeat("a", 3*aroundLimit)
+	block := ":::poll{#blk urgency=\"med\" multiple=\"false\"}\nWhich store?\n:::\n"
+	document := Document{Name: "plan", Markdown: before + block + after, Holds: true, BlockID: "blk"}
+	if around := document.around(); !strings.Contains(around, strings.Repeat("b", aroundLimit)+block) {
+		t.Errorf("the part around the poll decision block blk does not hold the block with %d characters before it", aroundLimit)
+	}
+	asked := Document{Name: "plan", Markdown: before + strings.Replace(block, ":::poll", ":::ask", 1) + after, Holds: true, BlockID: "blk"}
+	if at := asked.place(); at != -1 {
+		t.Errorf("an ask block blk, which waits on nobody under this manifest, is the decision block at %d", at)
+	}
+}
+
+// Under a manifest where ask and poll both wait on a person, ask first, a text whose id a poll
+// block and a later ask block both hold has the poll block, the first in the document, as its
+// decision block, as the settlement takes the first holder of an id, whatever order the manifest
+// gives the types.
+func TestTheDecisionBlockIsTheFirstInTheDocumentWhateverItsWaitingType(t *testing.T) {
+	schema := pmdoctest.WaitingCopySchema("poll")
+	at := slices.IndexFunc(schema.Types, func(typ pmdoc.BlockTypeSchema) bool { return typ.Name == "ask" })
+	schema.Types[at].WaitsOnPerson = true
+	pmdoctest.UseBlockSchema(t, schema)
+	if types := pmdoc.WaitingTypes(); !slices.Equal(types, []string{"ask", "poll"}) {
+		t.Fatalf("the waiting types are %q, want ask before poll in the manifest", types)
+	}
+	const head = "# Plan\n\n"
+	poll := ":::poll{#blk urgency=\"med\" multiple=\"false\"}\nWhich store?\n:::\n"
+	document := Document{Name: "plan", Markdown: head + poll + "\n" + strings.Replace(poll, ":::poll", ":::ask", 1), BlockID: "blk"}
+	if at := document.place(); at != len(head) {
+		t.Errorf("the decision block of blk is at %d, want the poll block at %d, the first in the document", at, len(head))
 	}
 }
 

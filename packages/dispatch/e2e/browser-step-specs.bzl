@@ -14,6 +14,7 @@ E2E_CLOCK_SPECS = [
     "e2e/nested-directive.e2e.ts",
     "e2e/priority-page-lab.e2e.ts",
     "e2e/selection-in-view-cost.e2e.ts",
+    "e2e/textarea-list-newline-timing.e2e.ts",
 ]
 
 # The other files the lanes' parallel projects leave out (e2e/playwright.config.ts's testIgnore of

@@ -47,7 +47,7 @@ func cmdEnroll(args []string, stdout, stderr io.Writer) int {
 	sessionID := flags.String("session-id", "", "the agent session the broker notifies if one of this session's pending requests expires")
 	helperFlag := flags.Bool("helper", false, "enroll through this machine's agent-secrets-helper, which holds its launcher credential (required without --pod: a launcher credential is a key held only by a helper or a launcher, never a token this CLI could read)")
 	podFlag := flags.Bool("pod", false, "enroll this Kubernetes pod with the projected service-account token its own kubelet mounts")
-	service := flags.String("service", "", "--pod: the broker-side service this pod's service account is bound to")
+	service := flags.String("service", "", "--pod: the broker-side service this pod's service account logs in as; unset, the pod logs in as a person's pod, which acts for the person its owner label names")
 	// PrintDefaults appends the default itself, so neither usage names it twice.
 	podTokenFile := flags.String("pod-token-file", defaultPodTokenFile, "--pod: a pod's projected service-account token file")
 	// --out's default, AGENT_SECRETS_KEY_DIR, is read after Parse rather than given to the flag:

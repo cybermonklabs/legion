@@ -300,8 +300,9 @@ func keptRewrite(t *testing.T) string {
 // Anthropic Messages rather than Chat Completions, the share of the deployment's pacer the model
 // group calls through (nil paces nothing) with its call bound, the stand-in's rules before its
 // defaults, the model the provider says served each reply ("" is the deployment the request
-// names, as the stand-in answers; else servedAs), and where the server writes its lines (nil is
-// the default logger) with the commit it says it was built from.
+// names, as the stand-in answers; else servedAs), where the server writes its lines (nil is
+// the default logger) with the commit it says it was built from, and the kind of the group's
+// endpoint ("" is standInModel's Chat Completions).
 type rewriteRigOptions struct {
 	clock       clock.Clock
 	settle      time.Duration
@@ -314,6 +315,7 @@ type rewriteRigOptions struct {
 	defineBound time.Duration
 	logger      *slog.Logger
 	buildCommit string
+	kind        agentloop.Kind
 }
 
 // newRewriteRig builds the rig: the writer session advertises capabilities, and the stand-in
@@ -345,6 +347,9 @@ func newRewriteRigWith(t *testing.T, capabilities []string, options rewriteRigOp
 	if options.timeout > 0 {
 		group.Timeout = options.timeout
 	}
+	if options.kind != "" {
+		group.Model.Endpoint.Kind = options.kind
+	}
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 		rewriteDefine: NewRewriteDefine(RewriteDefineConfig{Model: group, Rules: reviewer.DefaultRules}),
 		envoyURL:      listenerURL, envoyTimeout: 2 * time.Second, clock: options.clock, settle: options.settle,
@@ -353,6 +358,46 @@ func newRewriteRigWith(t *testing.T, capabilities []string, options rewriteRigOp
 	rig := &rewriteRig{t: t, handler: handler, database: database, served: served, stand: stand, listener: listener}
 	rig.issue = createInteractionIssue(t, handler, "RWD", "Rewrite issue", "The store holds the held texts.\n").Key
 	return rig
+}
+
+// On Rewrite and Define's anthropic group, whose effort is off, a Rewrite asks for thinking
+// disabled with no output_config effort, and a Define asks for thinking disabled at effort low
+// (dispatch://INFRA-1588/artifact/effort-low-quality-md).
+func TestARewriteAsksForThinkingDisabledWithNoEffortAndADefineAtEffortLow(t *testing.T) {
+	t.Parallel()
+	rig := newRewriteRigWith(t, []string{"btw", "steer"}, rewriteRigOptions{kind: agentloop.AnthropicMessages})
+	id := rig.ask(rewriteQuestion)
+	rig.rewrite(id)
+	rig.waitRewrite(id, model.RewriteRewritten)
+	rig.define("alice", map[string]any{"ask_id": id, "words": []string{"store"}})
+	calls := map[string]map[string]any{}
+	for _, request := range rig.stand.Requests() {
+		var body map[string]any
+		if err := json.Unmarshal(request.Body, &body); err != nil {
+			t.Fatalf("a request to the stand-in is no JSON object: %v", err)
+		}
+		switch {
+		case strings.Contains(request.Text, rewriteMarker):
+			calls["rewrite"] = body
+		case strings.Contains(request.Text, defineMarker):
+			calls["define"] = body
+		}
+	}
+	for _, name := range []string{"rewrite", "define"} {
+		body, made := calls[name]
+		if !made {
+			t.Fatalf("the stand-in got no %s request", name)
+		}
+		if thinking, _ := body["thinking"].(map[string]any); thinking["type"] != "disabled" {
+			t.Errorf("the %s request's thinking is %v, want disabled", name, body["thinking"])
+		}
+	}
+	if config, _ := calls["rewrite"]["output_config"].(map[string]any); config["effort"] != nil {
+		t.Errorf("the rewrite request's output_config is %v, want no effort", config)
+	}
+	if config, _ := calls["define"]["output_config"].(map[string]any); config["effort"] != "low" {
+		t.Errorf("the define request's output_config is %v, want effort low", config)
+	}
 }
 
 // ask opens a question as the writer session and answers its id.
