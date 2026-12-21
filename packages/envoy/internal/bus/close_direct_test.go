@@ -208,6 +208,7 @@ func heldSessionConsumers(t *testing.T, sessionID string) (*Client, *SessionCons
 // The control is WatchKeys answering its create's error as it is, with no lostIfClosed: the first
 // watch answers nats.ErrConnectionClosed.
 func TestAWatchOnARunningClientsClosedConnectionIsLost(t *testing.T) {
+	t.Parallel()
 	client, hold := heldClient(t)
 	kv := lostReplyBucket(t, client)
 	ctx := testwait.Context(t)

@@ -43,8 +43,8 @@ func newLegionAgentRegistry(store *legionagents.Store) *legionAgentRegistry {
 
 // newLegionListener is the listener the /v1/legion/agents routes are tested on, built on client,
 // whose connection it marks as a fixture's (bustest.Fixture) so its session registry creates its
-// bucket.
-func newLegionListener(t *testing.T, client *bus.Client) *legionListener {
+// bucket. options follow the registry's one replica.
+func newLegionListener(t *testing.T, client *bus.Client, options ...legionagents.Option) *legionListener {
 	t.Helper()
 	sessions, err := session.OpenSessionRegistry(t.Context(), bustest.Fixture(client.Conn), session.WithSessionReplicas(1))
 	if err != nil {
@@ -53,7 +53,7 @@ func newLegionListener(t *testing.T, client *bus.Client) *legionListener {
 	if err := sessions.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("warm the session cache: %v", err)
 	}
-	agents, err := legionagents.Open(t.Context(), client.Conn, legionagents.WithReplicas(1))
+	agents, err := legionagents.Open(t.Context(), client.Conn, append([]legionagents.Option{legionagents.WithReplicas(1)}, options...)...)
 	if err != nil {
 		t.Fatalf("open the legion agent registry: %v", err)
 	}

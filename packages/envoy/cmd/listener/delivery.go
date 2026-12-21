@@ -94,18 +94,19 @@ type listenerDeliveryHandlerConfig struct {
 	// and answers bus.ErrRequestLostWithConnection at once, unsent (bus.RequestUnsent). The forward
 	// counts as delivered once the stream acknowledges storing it, which is what its wait returns
 	// the acknowledgement for: the sequence of the copy the stream holds under msgID, and
-	// Duplicate where an earlier forward stored it. The wait's
-	// error wraps errEarlierAttemptInProcess (earlierAttemptInProcess) when the stream refused a
-	// send of the forward as still in process under an earlier forward under msgID and timeout
-	// ended, or a later send failed, before an answer named that forward's copy: a forward under
-	// msgID reached the stream and may yet be stored, whether or not the error also wraps
-	// bus.ErrForwardNotStored. Otherwise the wait's bus.ErrForwardNotStored means the stream did
-	// not acknowledge storing it inside timeout, and bus.ErrRequestLostWithConnection, from the
-	// publish or from the wait (bus.Client.StartRequestStoredWithin, bus.PendingForward.Wait), means
-	// the connection was lost before the publish's flush or the stream's acknowledgement came back:
-	// a forward whose publish had gone out may have been stored, and its reply was lost with the
-	// connection. Any other error, returned by the publish (a raw nats.ErrTimeout from its flush
-	// included) or by the wait, means the forward is not known to have left this process.
+	// Duplicate where an earlier forward stored it. The wait's error wraps
+	// errEarlierAttemptInProcess (earlierAttemptInProcess) when the stream refused a send of the
+	// forward as still in process under an earlier forward under msgID and timeout ended, or a
+	// later send failed, before an answer named that forward's copy: a forward under msgID reached
+	// the stream and may yet be stored, whether or not the error also wraps
+	// bus.ErrForwardNotStored. An error that wraps bus.ErrUnacknowledged (mayHaveStored) is a
+	// forward nats.go took that nothing answered: its flush or the stream's acknowledgement ran out
+	// of timeout (bus.ErrForwardNotStored from the wait), or the connection was lost before either
+	// came back (bus.ErrRequestLostWithConnection, from the publish or from the wait:
+	// bus.Client.StartRequestStoredWithin, bus.PendingForward.Wait), so the stream may have stored
+	// it. Every other error either never left this process (bus.ErrWindowEndedBeforePublish, a
+	// refused or denied publish, a loss marked unsent) or is the stream's or the server's own answer
+	// to the send (bus.ErrForwardNotStored wrapping it).
 	forwardRole roleForwardStart
 	// roleForwards runs the role lane's forwards off its handler (roleForwarder); every delivery
 	// path hands its forwards to it, so it is always set: wireRoleForwarder builds it from the
@@ -1055,15 +1056,15 @@ func refusedRoleForwardOutcome(verdict forwardVerdict, item contracts.Envelope, 
 // on its line: the kept lane's drain names the role and the time it kept the copy there, where the
 // role lane's own forward adds nothing. A forward the stream acknowledged storing inside
 // roleForwardTimeout is delivered, which is the whole of a forward's outcome: no holder answers a
-// receipt (startRoleForward). One the stream did not acknowledge storing
-// (bus.ErrForwardNotStored), or not known to have left this process -- the flush timed out or
-// failed, the publish failed -- is delivery_failed like a stale holder or an
-// unadvertised/unreadable delivery mode; no claim is no_holder. A failure clears the attempt, so
-// a re-send is forwarded again; a delivered forward records the dedupe entry. A failure whose
-// window ended before the forward was published (bus.ErrWindowEndedBeforePublish) says so on its
-// line, "window_ended_before_publish":true: the window ran out before this process made the
-// publish, so nothing reached the holder's subject, where a flush or an acknowledgement that ran
-// out of it may follow a forward the holder receives.
+// receipt (startRoleForward). Every forward that failed is delivery_failed like a stale holder or
+// an unadvertised/unreadable delivery mode, whether the stream did not acknowledge storing it
+// (bus.ErrForwardNotStored), the connection was lost under it, or it never left this process; no
+// claim is no_holder. A failure clears the attempt, so a re-send is forwarded again; a delivered
+// forward records the dedupe entry. A failure that wraps bus.ErrUnacknowledged went out with
+// nothing answering it, so the holder may still receive it, and its re-send is stored once under
+// its msgID. A failure whose window ended before the forward was published
+// (bus.ErrWindowEndedBeforePublish) says so on its line, "window_ended_before_publish":true: the
+// window ran out before this process made the publish, so nothing reached the holder's subject.
 func finishRoleForward(cfg listenerDeliveryHandlerConfig, forward roleForward, err error, attrs ...slog.Attr) {
 	item, sessionID := forward.item, forward.sessionID
 	switch {

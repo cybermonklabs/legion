@@ -411,7 +411,7 @@ func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessio
 			m.afterDeleteRepairFence(sessionID)
 		}
 		if created {
-			m.rewriteAfterDelete(ctx, d, sessionID)
+			m.rewriteAfterDelete(locked, d, sessionID)
 		}
 		return consumerDeleted
 	}
@@ -424,18 +424,24 @@ func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessio
 // on envoy_session_consumer_repair_rewrites_total as it is sent). It runs after the repair's
 // fence has ended, so a fence that ended settled has read the row again before the first attempt.
 //
+// It runs under the session's lock, which the delete holds, so ctx is marked as made under that
+// lock (bus.WithLockHeld): an attempt made while the main connection is down sends nothing and
+// answers the loss at once, rather than waiting for the connection with the lock held. An attempt
+// that lost its connection, whether it sent its write or nothing, goes to the listener's pending
+// rewrites (sessionRewrites) at once: they wait for the connection holding nothing and read the
+// entry again before they write, while an attempt made again here would meet the same outage. So
+// does one that nats.go refused while it reconnected (bus.ErrReconnecting), and one that failed
+// because the connection is closed (nats.ErrConnectionClosed), on which no attempt can land.
+//
 // A refusal means another write of the entry landed between the attempt's read and its write,
-// which may be that listener's own write at the revision it kept, and a lost answer cannot show
-// whether the unchanged bytes landed, so each is read and written again at once; an attempt
-// whose read failed is made again too. It ends when a write lands with its answer, when the entry
-// is gone, since nothing then keeps the session, or when ctx, the delete's own budget, ends, each
-// failed attempt writing its line. A rewrite that has not landed when ctx ends, at its deadline
-// or at the stop's cancel of the key-value loops' context, goes to the listener's pending
-// rewrites (sessionRewrites), which go on trying it on a context of their own, and which the
-// ordered stop waits for before the main client's drain. So does one whose attempt failed
-// because the connection is closed (nats.ErrConnectionClosed): no attempt on it can land, and
-// trying again at once would spin until ctx ends, a line for each attempt, where the pending
-// rewrites try again on their backoff.
+// which may be that listener's own write at the revision it kept, and an answer lost on a
+// connection that stayed up cannot show whether the unchanged bytes landed, so each is read and
+// written again at once; an attempt whose read failed on a connection that stayed up is made again
+// too. It ends when a write lands with its answer, when the entry is gone, since nothing then keeps
+// the session, or when ctx, the delete's own budget, ends, each failed attempt writing its line. A
+// rewrite that has not landed when ctx ends, at its deadline or at the stop's cancel of the
+// key-value loops' context, goes to the pending rewrites too, which go on trying it on a context
+// of their own, and which the ordered stop waits for before the main client's drain.
 func (m *sessionDelivery) rewriteAfterDelete(ctx context.Context, d *listenerDeps, sessionID string) {
 	for ctx.Err() == nil {
 		_, outcome, err := d.sessions.RewriteUnchanged(ctx, sessionID, m.checkCounters.SessionConsumerRepairRewrites)
@@ -443,7 +449,7 @@ func (m *sessionDelivery) rewriteAfterDelete(ctx context.Context, d *listenerDep
 			return
 		}
 		logRewriteFailed(m.logger, sessionID, outcome, err)
-		if errors.Is(err, nats.ErrConnectionClosed) {
+		if lostItsConnection(err) || errors.Is(err, nats.ErrConnectionClosed) {
 			break
 		}
 	}

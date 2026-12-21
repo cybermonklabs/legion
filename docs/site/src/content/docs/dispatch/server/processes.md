@@ -130,7 +130,7 @@ What the two processes share, and what each keeps to itself:
   The other processes stand by and try for the hold at the [durable bind interval](https://cybermonklabs.github.io/legion/dispatch/reference/limits/), and also when a hold their read found live is due to lapse (`heldDurable.run`).
   A process that stops hands back every message it was delivered and did not handle and releases the hold, so another process takes the durable over at once and is redelivered those messages within seconds;
   a process that dies is replaced within the [hold's lifetime](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) and one [bind interval](https://cybermonklabs.github.io/legion/dispatch/reference/limits/).
-  A Postgres stall can delay the take-over past that bound, since the take-over runs statements on Postgres (`delivery/held_durable.go`, `heldDurable.attempt`; `delivery/held_durable_takeover.go`, `heldDurable.takeOver`).
+  A Postgres stall can delay the take-over past that bound, since the take-over runs statements on Postgres (`delivery/held_durable_takeover.go`, `heldDurable.attempt` and `heldDurable.takeOver`).
   A take-over moves the durable to a fresh deliver subject, which fences the old holder off:
   a subscription its client sends again after a reconnect gets nothing.
   It keeps the durable where `takeOver`, `takeOverStart` and `keptConfig` allow it (`delivery/held_durable_takeover.go`, `delivery/takeover_start.go`), and otherwise creates it again.

@@ -587,6 +587,15 @@ func refusedWhileReconnecting(ctx context.Context, err error) bool {
 	return errors.Is(err, bus.ErrReconnecting) && !errors.Is(err, bus.ErrRequestLostWithConnection) && ctx.Err() == nil
 }
 
+// lostItsConnection reports whether err is a call's loss of its connection, whether the call sent
+// anything or not (bus.ErrRequestLostWithConnection), or a call nats.go refused while it
+// reconnected that connection (bus.ErrReconnecting): a call made again at once under a session's
+// lock meets the same outage, so its caller lets the lock go and leaves the call to a path that
+// waits for the connection holding nothing.
+func lostItsConnection(err error) bool {
+	return errors.Is(err, bus.ErrRequestLostWithConnection) || errors.Is(err, bus.ErrReconnecting)
+}
+
 // callAgainIfRefused makes call, a consumer call of a registration, and makes it once more when
 // nats.go refused it while it reconnected the call's connection (refusedWhileReconnecting). The bus
 // reads that connection before each send of a consumer call and answers a call made while it is

@@ -43,6 +43,7 @@ go_test(
     srcs = [
         "burst_test.go",
         "callers_loss_recovery_test.go",
+        "callers_recovery_drive_test.go",
         "ci_ok_end_test.go",
         "cistore_test.go",
         "claim_takeover_test.go",

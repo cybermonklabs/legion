@@ -133,16 +133,17 @@ const (
 // keepExpiry is the store's expiry sweep, which the summary loop starts and its context ends. It
 // reads the bucket's MaxAge (learnMaxAge) off the listener's start path, asking again each
 // expiryRetry until a read answers, and drops no row for its age until one has (Store.expired);
-// then each expirySweep it reads MaxAge again and drops every expired row (sweepExpired). A read
-// that fails is logged at WARN, and a MaxAge already read stays in force.
+// then each expirySweep it reads MaxAge again and drops every expired row (sweepExpired). Both
+// waits run on the store's clock (Store.clock). A read that fails is logged at WARN, and a MaxAge
+// already read stays in force.
 func (s *Store) keepExpiry(ctx context.Context) {
-	timer := time.NewTimer(0)
+	timer := s.clock.NewTimer(0)
 	defer timer.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-timer.C:
+		case <-timer.C():
 		}
 		if err := s.learnMaxAge(); err != nil {
 			if s.maxAge.Load() == 0 {
