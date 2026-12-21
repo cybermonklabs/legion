@@ -81,6 +81,9 @@ const recheckInterval = 500 * time.Millisecond
 // Runtime is the Agent Sandbox runtime. Build one with New.
 type Runtime struct {
 	namespace, project, image, storageClass string
+	// dispatchProject is Options.DispatchProject, the project the issues of project are recorded
+	// under, which the gateway-class mapping's read of the shown claims names (sandboxIssueKey).
+	dispatchProject string
 	// probeRun tells this runtime's image probe Sandbox from every other creator's (probeName): ""
 	// for the daemon's runtime, whose probe is one per project and image, and a suffix drawn for
 	// each run by a Prober (newProber), so a probe-boot and a booting daemon never take each other's
@@ -462,6 +465,8 @@ func configureProber(opts Options) (*Runtime, error) {
 		return refuse("no namespace")
 	case opts.Project == "":
 		return refuse("no project")
+	case opts.DispatchProject == "":
+		return refuse("no Dispatch project: the project the issues of project %q are recorded under", opts.Project)
 	case !strings.Contains(opts.Image, "@sha256:"):
 		return refuse("image %q is not pinned by digest (…@sha256:…)", opts.Image)
 	case opts.StorageClass == "":
@@ -592,7 +597,7 @@ func configureProber(opts Options) (*Runtime, error) {
 		earlierMemoryGuard = &earlier
 	}
 	r := &Runtime{
-		namespace: opts.Namespace, project: opts.Project, image: opts.Image, storageClass: opts.StorageClass,
+		namespace: opts.Namespace, project: opts.Project, dispatchProject: opts.DispatchProject, image: opts.Image, storageClass: opts.StorageClass,
 		volumeSize: opts.IssueVolume, scheduling: opts.Scheduling, sandboxConfig: opts.Sandbox, resources: opts.Resources,
 		streamURL: opts.StreamURL, daemonURL: opts.DaemonURL, envoyURL: opts.EnvoyURL, dispatchURL: opts.DispatchURL,
 		dispatch: opts.Dispatch, listenerBroker: opts.ListenerBroker, natsURLs: opts.NATSURLs, tools: opts.Tools, agentSecrets: opts.AgentSecrets,
