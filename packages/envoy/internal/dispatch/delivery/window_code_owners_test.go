@@ -251,8 +251,14 @@ func newCodeOwnersReconcileOf(t *testing.T, g *codeOwnersGitHub, repos ...string
 			if moved, ok := g.moved[number]; ok {
 				head = moved
 			}
-			mustEncode(t, w, map[string]any{"number": number, "state": "open", "head": map[string]any{"sha": head, "ref": pull["headRefName"]},
-				"base": map[string]any{"ref": pull["baseRefName"]}})
+			answer := map[string]any{"number": number, "state": "open", "head": map[string]any{"sha": head, "ref": pull["headRefName"]},
+				"base": map[string]any{"ref": pull["baseRefName"]}}
+			for _, count := range []string{"changed_files", "additions", "deletions"} {
+				if value, ok := pull[count]; ok {
+					answer[count] = value
+				}
+			}
+			mustEncode(t, w, answer)
 			return
 		}
 		w.WriteHeader(http.StatusNotFound)
