@@ -14,6 +14,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -83,6 +84,60 @@ func FillMailboxesTo(t testing.TB, ops Operators, writer jetstream.JetStream, su
 		if ack.Stream != native.MailboxStream {
 			t.Fatalf("filler on %s was stored in %s, not %s", subject, ack.Stream, native.MailboxStream)
 		}
+	}
+}
+
+// contextRecordsFiller is the room FillContextRecords gives envoy_context_records' stream above
+// the bytes it holds, which its filler then takes.
+const contextRecordsFiller = 4 << 10
+
+// FillContextRecords fills envoy_context_records' stream as the operators ops, as other writers'
+// records fill the bucket up to its byte limit: it gives the stream a byte limit
+// contextRecordsFiller above the bytes it holds, and stores filler under keys no context reads, of
+// 1 KiB, then 64 B, then 1 B, each until the limit refuses one, so the stream has room for no head.
+// It returns the raise of the stream's byte limit to twice that limit, after which the stream takes
+// the bucket's writes again, which the test calls once.
+func FillContextRecords(t testing.TB, ops Operators) (raise func()) {
+	t.Helper()
+	js := ops.JetStream(store.ContextRecordsStream)
+	stream := func() *jetstream.StreamInfo {
+		t.Helper()
+		s, err := js.Stream(testnats.Context(t), store.ContextRecordsStream)
+		if err != nil {
+			t.Fatalf("read %s: %v", store.ContextRecordsStream, err)
+		}
+		return s.CachedInfo()
+	}
+	limit := func(cfg jetstream.StreamConfig, maxBytes int64) {
+		t.Helper()
+		cfg.MaxBytes = maxBytes
+		if _, err := js.UpdateStream(testnats.Context(t), cfg); err != nil {
+			t.Fatalf("give %s the byte limit %d: %v", store.ContextRecordsStream, maxBytes, err)
+		}
+	}
+	info := stream()
+	limit(info.Config, int64(info.State.Bytes)+contextRecordsFiller)
+	n := 0
+	for _, size := range []int{1 << 10, 64, 1} {
+		for {
+			subject := "$KV." + native.ContextRecordsBucket + ".filler." + strconv.Itoa(n)
+			n++
+			ack, err := js.Publish(testnats.Context(t), subject, make([]byte, size))
+			if err != nil {
+				if !strings.Contains(err.Error(), "maximum bytes exceeded") {
+					t.Fatalf("store filler on %s: %v; want it stored or refused at %s's byte limit", subject, err, store.ContextRecordsStream)
+				}
+				break
+			}
+			if ack.Stream != store.ContextRecordsStream {
+				t.Fatalf("filler on %s was stored in %s, not %s", subject, ack.Stream, store.ContextRecordsStream)
+			}
+		}
+	}
+	return func() {
+		t.Helper()
+		info := stream()
+		limit(info.Config, 2*info.Config.MaxBytes)
 	}
 }
 

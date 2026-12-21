@@ -541,6 +541,147 @@ func TestOnceCapacityReturnsEveryWriteStoresInSourceOrder(t *testing.T) {
 	w.requireCopies(t, "once the stream accepts again", b, ctxN(1), s2, s3, s5)
 }
 
+// While envoy_context_records' stream refuses a new registration's confirmation for room, the
+// partition copies nothing at or past the registration's sourced head: not the topic message the
+// new context follows, whose copy depends on the registration, nor the direct mail stored after it,
+// to the new context's session or to another session of the partition, whose context, registered
+// and confirmed before, follows the same topic. Its checkpoint stays below the head, and its owner
+// keeps running: it confirms again each retry interval, commits, and renews its liveness. The test
+// holds the owner's pulls back (scan.Config.BeforePull) while it commits the registration and leaves
+// its confirmation to the owner, fills the bucket's stream, and stores the topic message and the
+// direct mails. Once the bucket's byte limit is raised, the confirmation is stored, the registration
+// applies, and every copy follows, in source order.
+func TestThePartitionCopiesNothingPastAnUnstoredConfirmation(t *testing.T) {
+	var logs logtest.Recorder
+	// gate is the channel each pull waits to be closed; waiting hears that a pull waits on one that
+	// is not, when the owner has decided every source it took.
+	var gate atomic.Pointer[chan struct{}]
+	open := make(chan struct{})
+	close(open)
+	gate.Store(&open)
+	waiting := make(chan struct{}, 1)
+	w := startWorld(t, 1, fanouttest.Options{})
+	cfg := w.config("replica-a")
+	cfg.Logger = slog.New(&logs)
+	cfg.BeforePull = func(ctx context.Context) error {
+		g := *gate.Load()
+		select {
+		case <-g:
+			return nil
+		default:
+		}
+		select {
+		case waiting <- struct{}{}:
+		default:
+		}
+		select {
+		case <-g:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	p := w.startPartition(t, 0, cfg, 0)
+	b := w.sessionIn(t, "ses_confirmed", 0)
+	w.register(t, b, ctxN(1), alpha)
+	w.awaitMarker(t, b, ctxN(1))
+	earlier := w.topic(t, alpha)
+	w.awaitCopies(t, "before the new registration", b, ctxN(1), earlier)
+
+	pulls := make(chan struct{})
+	gate.Store(&pulls)
+	testwait.Receive(t, "the owner's next pull to wait at the gate", waiting)
+	a := w.sessionIn(t, "ses_unconfirmed", 0)
+	c := w.heads.Context(a, native.ProjectScopePerson, false, contextProjects(t, ctxN(1))...)
+	registered := c.CommitRegistration(alpha)
+	raise := fanouttest.FillContextRecords(t, w.ops)
+	followed := w.topic(t, alpha)
+	other := w.directMail(t, b)
+	direct := w.directMail(t, a)
+	close(pulls)
+
+	headSubject, err := native.ContextHeadKeySubject(a, c.Ctx)
+	if err != nil {
+		t.Fatalf("the head-key subject of %s/%s: %v", a, c.Ctx, err)
+	}
+	head := func() (listenerwire.CatchupContextHead, []byte) {
+		t.Helper()
+		msg, err := w.ops.Leader(store.ContextRecordsStream).LastBySubject(testnats.Context(t), store.ContextRecordsStream, headSubject)
+		if err != nil {
+			t.Fatalf("read %s at its leader: %v", headSubject, err)
+		}
+		h, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextHead](msg.Data)
+		if err != nil {
+			t.Fatalf("decode the head on %s: %v", headSubject, err)
+		}
+		return h, msg.Data
+	}
+	refusals := func() []slog.Record {
+		var out []slog.Record
+		for _, r := range logs.Records() {
+			if !strings.HasPrefix(r.Message, "the owner could not settle a registration's confirmation") {
+				continue
+			}
+			r.Attrs(func(attr slog.Attr) bool {
+				if attr.Key == "seq" && attr.Value.Kind() == slog.KindUint64 && attr.Value.Uint64() == registered {
+					out = append(out, r)
+				}
+				return true
+			})
+		}
+		return out
+	}
+	testwait.Until(t, "the owner to confirm again through two checkpoint intervals and renew its liveness, or a copy at or past the registration", func() (string, bool) {
+		r := refusals()
+		copiedNew, copiedOther := w.copiedSources(t, a, ctxN(1)), w.copiedSources(t, b, ctxN(1))
+		if len(copiedNew) > 0 || len(copiedOther) > 1 {
+			return fmt.Sprintf("copies %v and %v", copiedNew, copiedOther), true
+		}
+		if len(r) < 2 || r[len(r)-1].Time.Sub(r[0].Time) < 2*store.CheckpointEvery {
+			return fmt.Sprintf("%d refused confirmations", len(r)), false
+		}
+		renewed := fanouttest.LastRenewal(t, w.ops, 0)
+		return fmt.Sprintf("%d refused confirmations from %s, the liveness renewed at %s", len(r), r[0].Time, renewed), renewed.After(r[0].Time)
+	})
+	w.requireCopies(t, "while the confirmation waits unstored", a, ctxN(1))
+	w.requireCopies(t, "while the confirmation waits unstored", b, ctxN(1), earlier)
+	if got := w.markers(t, a, ctxN(1)); len(got) != 0 {
+		t.Fatalf("while the confirmation waits unstored, the mailbox of %s holds the markers %v, want none", a, got)
+	}
+	w.requireCheckpointBelow(t, "while the confirmation waits unstored", registered)
+	if err := p.Err(); err != nil {
+		t.Fatalf("the owner stopped while the confirmation waited unstored: %v", err)
+	}
+	if h, value := head(); h.Registration.ID != c.Head().Registration.ID || h.Registration.Seq != nil {
+		t.Fatalf("the head on %s is %s while the confirmation waits unstored, want registration %s with no position", headSubject, value, c.Head().Registration.ID)
+	}
+	refused := refusals()
+	var cause string
+	refused[0].Attrs(func(attr slog.Attr) bool {
+		if attr.Key == "error" {
+			cause = attr.Value.String()
+		}
+		return true
+	})
+	if !strings.Contains(cause, "maximum bytes exceeded") {
+		t.Fatalf("the owner's confirmation was refused with %q, want a refusal at the bucket's byte limit", cause)
+	}
+	t.Logf("the owner's confirmation of the registration at %d was refused %d times in %s, the first with %q", registered, len(refused), refused[len(refused)-1].Time.Sub(refused[0].Time), cause)
+
+	raise()
+	w.awaitCheckpoint(t, 0, direct)
+	w.awaitMarker(t, a, ctxN(1))
+	w.requireCopies(t, "once the bucket's limit is raised", a, ctxN(1), followed, direct)
+	w.requireCopies(t, "once the bucket's limit is raised", b, ctxN(1), earlier, followed, other)
+	stream, err := native.RegistrationStream(w.notifications)
+	if err != nil {
+		t.Fatalf("the registration_stream of %s: %v", w.notifications, err)
+	}
+	if h, value := head(); h.Registration.ID != c.Head().Registration.ID || h.Registration.Seq == nil || *h.Registration.Seq != registered || h.Registration.Stream != stream {
+		t.Fatalf("the head on %s is %s once the bucket's limit is raised, want registration %s confirmed at %d in %s", headSubject, value, c.Head().Registration.ID, registered, stream)
+	}
+}
+
 // A copy that fits under ENVOY_MAILBOXES' byte limit is stored at once, however full the stream:
 // the owner holds no copy back short of the limit. The server counts a copy against the limit with
 // the Nats-Request-Info header it adds to a write across accounts, as fan-out's storage user's

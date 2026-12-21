@@ -343,42 +343,20 @@ func (c *HeadContext) RegisterTransfer(transfer listenerwire.CatchupHeadTransfer
 	return c.register(&transfer, topics...)
 }
 
+// CommitRegistration commits a registration of the context accepting topics as Register does, and
+// stops before Register's confirmation, so the registration's owner confirms it
+// (store.Owner.ConfirmRegistration). It returns the sequence the commit's sourced head landed at,
+// the registration's cut.
+func (c *HeadContext) CommitRegistration(topics ...string) uint64 {
+	c.h.t.Helper()
+	cut, _ := c.commitRegistration(nil, topics...)
+	return cut
+}
+
 func (c *HeadContext) register(transfer *listenerwire.CatchupHeadTransfer, topics ...string) uint64 {
 	c.h.t.Helper()
-	before := c.followed()
-	accepted := map[string]bool{}
-	for _, topic := range topics {
-		accepted[c.digest(topic)] = true
-	}
-	var touches []listenerwire.CatchupHeadTouch
-	for _, d := range slices.Sorted(maps.Keys(accepted)) {
-		touches = append(touches, listenerwire.CatchupHeadTouch{T: d, F: true, B: before[d]})
-	}
-	for _, d := range slices.Sorted(maps.Keys(before)) {
-		if !accepted[d] {
-			touches = append(touches, listenerwire.CatchupHeadTouch{T: d, F: false, B: true})
-		}
-	}
-	statusBefore := listenerwire.CatchupStatusUnknown
-	if c.head != nil && c.head.Lost == "" {
-		statusBefore = c.head.Status
-	}
-	change := changeID(c.h.t)
-	identity := listenerwire.CatchupHeadIdentity{Origin: c.h.origin}
-	head := listenerwire.CatchupContextHead{
-		Status: listenerwire.CatchupStatusRegistered, StatusBefore: statusBefore,
-		Registration: listenerwire.CatchupHeadRegistration{
-			ID: change, Identity: identity, Accepted: slices.Sorted(maps.Keys(accepted)),
-			Watermark: listenerwire.CatchupHeadWatermark{MailboxStreamID: c.h.mailboxes, At: time.Now().UTC()}, Transfer: transfer,
-		},
-		Follows: slices.Sorted(maps.Keys(accepted)),
-		Change:  listenerwire.CatchupHeadChange{ID: change, Identity: identity, Kind: listenerwire.CatchupChangeRegistration, Topics: nonNil(touches)},
-		Parts:   c.parts,
-	}
-	if c.head == nil {
-		c.create()
-	}
-	cut := c.Write(head)
+	cut, head := c.commitRegistration(transfer, topics...)
+	change := head.Registration.ID
 	// The confirmation rewrites the commit's record, so its identity names the commit's revision.
 	commit := c.revision
 	confirmed := head
@@ -416,6 +394,47 @@ func (c *HeadContext) register(transfer *listenerwire.CatchupHeadTransfer, topic
 	c.revision, c.head = revision, &confirmed
 	c.landed(revision)
 	return cut
+}
+
+// commitRegistration commits a registration of the context accepting topics and activating
+// transfer, nil for none, a creation record first where the head key holds no value, and returns
+// the sequence the commit's sourced head landed at and the head it committed.
+func (c *HeadContext) commitRegistration(transfer *listenerwire.CatchupHeadTransfer, topics ...string) (uint64, listenerwire.CatchupContextHead) {
+	c.h.t.Helper()
+	before := c.followed()
+	accepted := map[string]bool{}
+	for _, topic := range topics {
+		accepted[c.digest(topic)] = true
+	}
+	var touches []listenerwire.CatchupHeadTouch
+	for _, d := range slices.Sorted(maps.Keys(accepted)) {
+		touches = append(touches, listenerwire.CatchupHeadTouch{T: d, F: true, B: before[d]})
+	}
+	for _, d := range slices.Sorted(maps.Keys(before)) {
+		if !accepted[d] {
+			touches = append(touches, listenerwire.CatchupHeadTouch{T: d, F: false, B: true})
+		}
+	}
+	statusBefore := listenerwire.CatchupStatusUnknown
+	if c.head != nil && c.head.Lost == "" {
+		statusBefore = c.head.Status
+	}
+	change := changeID(c.h.t)
+	identity := listenerwire.CatchupHeadIdentity{Origin: c.h.origin}
+	head := listenerwire.CatchupContextHead{
+		Status: listenerwire.CatchupStatusRegistered, StatusBefore: statusBefore,
+		Registration: listenerwire.CatchupHeadRegistration{
+			ID: change, Identity: identity, Accepted: slices.Sorted(maps.Keys(accepted)),
+			Watermark: listenerwire.CatchupHeadWatermark{MailboxStreamID: c.h.mailboxes, At: time.Now().UTC()}, Transfer: transfer,
+		},
+		Follows: slices.Sorted(maps.Keys(accepted)),
+		Change:  listenerwire.CatchupHeadChange{ID: change, Identity: identity, Kind: listenerwire.CatchupChangeRegistration, Topics: nonNil(touches)},
+		Parts:   c.parts,
+	}
+	if c.head == nil {
+		c.create()
+	}
+	return c.Write(head), head
 }
 
 // create stores the creation record in the context's head key, which holds no value, as step 2
