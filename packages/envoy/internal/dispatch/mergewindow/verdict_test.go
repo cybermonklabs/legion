@@ -53,10 +53,11 @@ func (r *issueResults) at(_ context.Context, issue, _, _, _ string, _ int, _ mer
 	if r.unread[issue] {
 		return mergebot.IssueResults{Read: false}, nil
 	}
+	out := mergebot.IssueResults{Read: true, AcceptanceRequired: true, AcceptancePassed: !r.rejected[issue]}
 	if r.failing[issue] {
-		return mergebot.IssueResults{Read: true, Failing: []string{"b-check"}}, nil
+		out.Failing = []string{"b-check"}
 	}
-	return mergebot.IssueResults{Read: true, AcceptanceRequired: r.rejected[issue]}, nil
+	return out, nil
 }
 
 func (r *issueResults) fail(issue string) {

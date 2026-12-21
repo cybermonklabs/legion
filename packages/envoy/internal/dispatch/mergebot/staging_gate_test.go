@@ -227,9 +227,7 @@ func TestMergeBotReadyTakesALegionBranchOnlyAfterAcceptanceAndAnOpenDesignGate(t
 			head := strings.Repeat("a", 40)
 			pr.Head, pr.FactsHead, pr.ChecksHead = head, head, head
 			pr.HeadRef, pr.StoredHeadRef = branch, branch
-			for i := range pr.Approvals {
-				pr.Approvals[i].Commit = head
-			}
+			setStagingGitHubInputs(pr, r.readiness.Snapshot.BaseSHA)
 			for i := range r.readiness.Evaluation.Admissions {
 				if r.readiness.Evaluation.Admissions[i].Number == number {
 					r.readiness.Evaluation.Admissions[i].Head = head
