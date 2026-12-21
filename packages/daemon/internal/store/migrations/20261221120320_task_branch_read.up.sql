@@ -1,4 +1,4 @@
--- 20261221034628_task_branch_read.up.sql — the read of a task's branch that the finish of its
+-- 20261221120320_task_branch_read.up.sql — the read of a task's branch that the finish of its
 -- merge waits for, where the task has no pull request of its own: the outbox kind
 -- task_branch_read and the two heads of plan_tasks that say whether such a read stands.
 --
@@ -34,7 +34,7 @@
 -- begin;
 -- delete from outbox where kind = 'task_branch_read';
 -- alter table plan_tasks drop column if exists branch_head, drop column if exists branch_read_head;
--- delete from schema_version where version = 20261221034628;
+-- delete from schema_version where version = 20261221120320;
 -- commit;
 alter table plan_tasks add column branch_head text not null default '',
   add column branch_read_head text not null default '';

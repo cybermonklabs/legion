@@ -332,7 +332,7 @@ type PlanTask struct {
 	JoinReturnTo int
 	// BranchHead is the last head the daemon heard for the task's branch (plan_tasks.branch_head):
 	// each writer of a commit to that branch writes the head it left (SetTaskBranchHead), "" where
-	// that writer named none, or none ran since store migration 20261221034628_task_branch_read.
+	// that writer named none, or none ran since store migration 20261221120320_task_branch_read.
 	// BranchReadHead is the head at which the last read of the branch found it holding nothing its
 	// base lacks (plan_tasks.branch_read_head, SetTaskBranchRead), "" for none. The read stands only
 	// while the two are one head (workflowcore's branchClear): the merge of a task with no pull

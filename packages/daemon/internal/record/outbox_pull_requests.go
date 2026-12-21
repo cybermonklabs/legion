@@ -648,7 +648,7 @@ func (PullRequestBranchRead) OutboxKind() OutboxKind { return OutboxKindPullRequ
 // holds, of one that no longer stands at its merge, or of one that has a pull request of its own
 // finishes without acting. It is a durable row for the reason MergeQueueRead is: a restart between
 // the ask and the read loses nothing. No earlier release decodes the kind, so the way back of
-// migration 20261221034628 deletes its unsent rows.
+// migration 20261221120320 deletes its unsent rows.
 type TaskBranchRead struct {
 	Generation uint64 `json:"generation"`
 	Task       string `json:"task"`
