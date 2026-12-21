@@ -993,9 +993,10 @@ What the close waits for is in the issue's document `close-wait.md`, and in `leg
 Legion writes the document again whole at each change of the wait, and posts no message for such
 a change.
 The document's versions are the history, and its last version says that the issue closed and when.
-Once a day, Legion tells the owning architect each term that still holds the close, with its cause,
-so that it acts on it.
-For example, it has an eligible agent run a check, or a person approve a reworded check.
+On its ordinary tick the project controller reads `close_waits` and the check's evidence in Dispatch.
+If the issue merged more than 24 hours ago and an agreed check has no pass, the controller puts the issue and the check in its daily view, and has an agent run the check or asks a person in Dispatch.
+The daemon sends no notice for this wait.
+The daemon still tells the architect about other terms that hold the close, such as a changed check that needs a person's approval.
 
 ### The next change
 
@@ -1244,12 +1245,9 @@ A next change opens its own production check when it merges, or when it ends
 [without a pull request](#a-next-change-without-a-pull-request) at the retained merge.
 The tester is handed it in its own session or, where the issue's plan had no tester step, a fresh
 one.
-A project that sets `off` opens no check, and its close waits for none.
-In such a project no role runs a check after the merge: at the merge, the owning architect is told
-each such check, and that it must have an eligible agent run it.
-In such a project the close of a child retires every claim of the child and releases its pod, and
-the close of a root suspends every claim of its tree for the linger, whose end retires them, but for
-the agent of a [retro after the close](#the-retro-after-a-close).
+A project that sets `off` opens no production check, but its close still waits on the checks of its Verification document.
+On close the daemon retires the claims of a child and releases its pod.
+It suspends the claims of a root's tree, then retires them at the end of the linger, except for the agent of a [retro after the close](#the-retro-after-a-close).
 The loader refuses any other value, naming the key and the value it read. The check's record
 carries the role, written when the check opened, so changing the setting leaves an open check with
 the role it started under, and only that role may report on it.
@@ -1304,8 +1302,8 @@ Checks of different merges in the same run stay open together; the close waits f
 Nothing waits for the deploy, and the agent names its own next look. A `pending` on any look but
 the check's last carries `wake_at`, an RFC 3339 time: when the agent wants to look again. The
 look ends, and the checking session stays live and reachable between looks.
-Once every role is idle for the deployment's ordinary idle-release period, the daemon checks the
-workspace, stops its processes and frees the pod. Unpushed work or another active role keeps it.
+The daemon keeps the pod while the issue verifies.
+After the issue closes, the ordinary idle-release rules can free the pod of a checking session that has no work due.
 The conversation stays in the session database. A role-topic message, direct Envoy message or
 Dispatch-routed human comment or answer reaches the live session, or resumes that same session
 after release. No controller resume is needed, including for a done issue or a lingering tree.

@@ -21,6 +21,9 @@ One more reason holds a pod that is otherwise idle: its workspace holds work tha
 For the no-reader case, see [A pod no reader can read](a-pod-no-reader-can-read.md#a-pod-no-reader-can-read).
 A project's pause holds a pod too, under `paused` or `pause_held` ([Pausing a project](pausing-a-project.md#pausing-a-project)).
 An open look of the production check of an issue in `verifying` holds its pod until the look's report or its bound, under `check_look_open`, unless a pause holds the pod first.
+Both idle release rules keep a merged issue's pod while the issue is in `verifying`, even after its last role stops.
+The hold is `verifying` when no earlier hold applies.
+The issue's normal close or withdrawal still cleans up the pod.
 
 The daemon releases a pod for a second reason: no claim of the issue is live at all, which leaves a pod no claim owns.
 A claim is live while it is not `failed`, not `retired` and not `suspended`, so an issue whose claims have all stopped holds a pod in which no role can take a turn
@@ -95,7 +98,7 @@ A member of a lingering tree that stands in verifying is the one exception to th
 So in a tree inside its linger, the close of the member's last open check queues its Sandbox's suspension where no retro of it is still open (`checkClosed`, `internal/workflow/check.go`), and the report or the bound of the member's retro closes its agent's claim and queues the suspension where no check of it is still open (`finishRetroAfterClose`, `internal/workflow/retro.go`).
 No pass lists such a member once its claims have all stopped, and without those suspensions a pod a look woke after the linger began stood with nobody in it until the linger ended.
 An open look of the issue's production check holds the pod as `tree_not_live` too, until the look's report or its bound.
-Between looks, an open check leaves the pod to the ordinary idle release.
+Between looks, an open check on a done issue or lingering tree leaves the pod to the ordinary idle release, except while the issue is in `verifying`.
 Where only that open check makes the pod the release's, the release keeps the pod while the operator or the controller holds a suspension over any claim of it (`unowned_operator_suspended`), as this pass keeps it.
 The close of the issue's last open check keeps its own cleanup: it closes the checking claim, unless a retro after the close uses that role, and queues the Sandbox suspension (`checkClosed`, `internal/workflow/check.go`).
 

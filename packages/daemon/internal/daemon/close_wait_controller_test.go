@@ -1,0 +1,282 @@
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+// The rig's stand-in roles load no session. Let their short settling timer run without
+// stepping a day, while clock changes for verification remain explicit.
+type closeWaitClock struct{ hourClock }
+
+func (c *closeWaitClock) AfterFunc(d time.Duration, f func()) supervise.Cancel {
+	if d == tasksRigLoadSettle {
+		return time.AfterFunc(d, f)
+	}
+	return c.hourClock.AfterFunc(d, f)
+}
+
+// closeWaitPods shares the steps rig's process fake and models removal of each issue's pod.
+// Stopping one role leaves the pod readable until the daemon actually releases it.
+type closeWaitPods struct{ *releaseRuntime }
+
+func (p closeWaitPods) IssueSandbox(issue string) (string, bool) {
+	uid, read := p.IssuePod(issue)
+	return uid, read && uid != ""
+}
+
+func (p closeWaitPods) ReleaseIssue(ctx context.Context, issue, pod string, authorize func(context.Context) (bool, error), writing func(context.Context) error) (bool, error) {
+	released, err := p.releaseRuntime.ReleaseIssue(ctx, issue, pod, authorize, writing)
+	if released {
+		p.ScriptIssuePod(issue, "")
+	}
+	return released, err
+}
+
+func TestAMergedIssueWaitsForItsCheckWithoutWakingItsOwner(t *testing.T) {
+	t.Parallel()
+	clock := &closeWaitClock{}
+	ticks := make(chan time.Time)
+	var rig *doneByChecksRig
+	r := newDoneByChecksRigWith(t, doneByChecksOptions{
+		issues: []doneByChecksIssueSpec{
+			{title: "Widgets wait for their check", verification: doneByChecksVerification, number: doneByChecksPull, head: stepRecordsHead},
+			{title: "Gadgets wait for their check", verification: doneByChecksVerification, number: doneByChecksGadgetsPull, head: doneByChecksGadgetsHead},
+		},
+		beforeBoot: func(r *doneByChecksRig, _ []madeIssue) {
+			rig = r
+			r.clock = clock
+			r.cfg.Runtime = kubernetesConfig(t, r.cfg.EnvoyURL).Runtime
+			r.cfg.Runtime.Kubernetes.IdleRelease = config.IdleReleaseConfig{IdleMinutes: 10, BackstopMinutes: 60}
+			recordOutboxWrites(t, r.st.Pool())
+		},
+		tune: func(o *overrides) {
+			pods := closeWaitPods{&releaseRuntime{Runtime: rig.rt, image: runtime.PodImageConfigured}}
+			for _, issue := range rig.issues {
+				pods.ScriptIssuePod(issue.key, "pod-"+issue.key)
+			}
+			o.runtime = fakeRuntime(pods, rig.built).runtime
+			o.podLoadSettle = tasksRigLoadSettle
+			o.controllerTicks, o.idleTick, o.outboxSweep = ticks, 250*time.Millisecond, doneByChecksOutboxSweep
+		},
+	})
+	ctx := testwait.Context(t)
+	pool := r.st.Pool()
+	// The board lane uses the wall clock. Make only immediate writes of this scenario runnable
+	// after a jump; do not expedite obligation points, scheduled rows, or retries.
+	bringDue := func(issue string, kinds ...string) {
+		if _, err := pool.Exec(ctx, `update outbox set next_at = now()
+			where issue = $1 and kind = any($2) and attempts = 0 and lease_token = ''
+			and next_at > now() and next_at <= $3`, issue, kinds, clock.Now()); err != nil {
+			t.Fatalf("bring %s's %v writes due on the outbox's wall clock: %v", issue, kinds, err)
+		}
+	}
+	reportListener := func() {
+		at := clock.Now()
+		id := fmt.Sprintf("close-wait-listener-%d", at.UnixMilli())
+		result, err := r.apply(ctx, "envoy", id, intake.ListenerWake{Kind: intake.ListenerWakeReady, At: at, Report: id})
+		if err != nil || result.Refusal != nil {
+			t.Fatalf("the listener readiness report was not applied: %+v, %v", result, err)
+		}
+	}
+	reportListener()
+	m, n := r.issues[0].key, r.issues[1].key
+	dispatchMessages := r.daemonMessages(m)
+	var launchMark int
+	merge := func(issue string, pull int, head, commit string) time.Time {
+		r.on(issue)
+		r.walkToMerging(pull, head)
+		r.awaitLaunch(r.token(claim.RoleMerger))
+		if issue == m {
+			launchMark = len(r.rt.Calls())
+		}
+		mergedAt := r.mergeOf(issue, pull, commit)
+		row := r.issueRow(issue)
+		if row.Phase != phase.Verifying {
+			t.Fatalf("%s after merge: phase %s, want verifying while %s has no pass", issue, row.Phase, doneByChecksCheck)
+		}
+		if row.Merge.MergedAt.IsZero() {
+			t.Fatalf("the daemon stored no GitHub merge time for %s", issue)
+		}
+		r.awaitCloseRead(issue, "the merge", mergedAt, noResultAtMerge(doneByChecksCheck, commit))
+		testwait.Eventually(t, "Dispatch to mark the merged issue testing", func() bool {
+			status, err := r.dispatchStatus(issue)
+			return err == nil && status == "testing"
+		})
+		return row.Merge.MergedAt
+	}
+	mAt := merge(m, doneByChecksPull, stepRecordsHead, doneByChecksMergeCommit)
+	nAt := merge(n, doneByChecksGadgetsPull, doneByChecksGadgetsHead, doneByChecksGadgetsMerge)
+	owner := r.claims[r.tokenOf(m, claim.RoleArchitect)]
+	held := r.d.claim(owner.token)
+	if held.Session != owner.session || held.Locator == nil {
+		t.Fatalf("the owner of %s must have its registered session and process before it ends: %+v", m, held)
+	}
+	testwait.Eventually(t, "the daemon to finish notices from before the owner's exit", func() bool {
+		var notices int
+		if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = 'notice'`, m).Scan(&notices); err != nil {
+			t.Fatal(err)
+		}
+		return notices == 0
+	})
+	exit := claim.ExitRequest{ClaimToken: owner.token, SessionID: owner.session, Secret: owner.secret,
+		Generation: held.Generation, Reason: "The owner ended its session"}
+	if status, body := r.d.request(http.MethodPost, "/legion/v1/claims/exit", exit, false); status != http.StatusNoContent {
+		t.Fatalf("the owner's exit = %d %s, want 204", status, body)
+	}
+	owner.disconnect()
+	for _, role := range []claim.Role{claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger} {
+		token := r.tokenOf(m, role)
+		held, found, err := r.st.ReadClaim(ctx, token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if found && held.Locator != nil {
+			theOperatorStops(t, r.d, token)
+		}
+	}
+	testwait.Eventually(t, "the owner of "+m+" to stop by its own exit", func() bool {
+		stopped := r.d.claim(owner.token)
+		return stopped.State == string(supervise.StateSuspended) && stopped.SuspendedBy == string(supervise.SuspendedByExit) && stopped.Locator == nil
+	})
+	testwait.Eventually(t, "the pod of "+m+" to have no live claim or process", func() bool {
+		var live int
+		if err := pool.QueryRow(ctx, `select count(*) from claims where issue = $1 and
+			(state not in ('failed', 'retired', 'suspended') or locator is not null)`, m).Scan(&live); err != nil {
+		}
+		return live == 0
+	})
+	pod, known := r.rt.IssuePod(m)
+	if !known || pod == "" {
+		t.Fatalf("%s has no pod after the owner ended: %q (read %t)", m, pod, known)
+	}
+	controllerTopic := notify.RoleTopicPrefix + string(claim.ControllerToken(r.project))
+	if r.controllerSession == "" {
+		t.Fatal("the project controller never registered")
+	}
+	points := outboxWrites(t, pool, m, record.OutboxKindCorePoint)
+	const idlePass = "unowned release: decided every pod of the project no claim owns"
+
+	for day := 1; day <= 3; day++ {
+		beforeIdle := len(loggedMessages(t, r.logs.String(), idlePass))
+		clock.pass(mAt.Add(time.Duration(day) * 24 * time.Hour).Sub(clock.Now()))
+		reportListener()
+		before := controllerTicks(t, pool)
+		publishMark := len(r.notices.acceptedOn(controllerTopic))
+		select {
+		case ticks <- clock.Now():
+		case <-ctx.Done():
+			t.Fatal("the running daemon did not take its controller tick")
+		}
+		testwait.Eventually(t, "the daemon to commit the controller tick", func() bool { return controllerTicks(t, pool) > before })
+		bringDue(r.cfg.Project, "controller_notice")
+		bringDue(m, "close_read", "notice", "dispatch_message")
+		held := testwait.Until(t, "the controller to receive the ordinary tick", func() (record.Notice, bool) {
+			for _, message := range r.notices.acceptedOn(controllerTopic)[publishMark:] {
+				var tick record.Notice
+				if json.Unmarshal([]byte(message.Payload), &tick) == nil && tick.Kind == record.TickNotice {
+					return tick, true
+				}
+			}
+			return record.Notice{}, false
+		}).Held
+		if !slices.ContainsFunc(held, func(entry record.HeldIssue) bool {
+			return entry.Issue == m && entry.Reason == record.HeldCloseWaits
+		}) {
+			t.Errorf("day %d: the controller's ordinary tick did not list %s under close_waits: %+v", day, m, held)
+		}
+		candidates, err := r.st.UnownedPods(ctx, r.cfg.Project, r.project, record.OutOfWorkflowStatuses)
+		if err != nil || !slices.Contains(candidates, m) {
+			t.Errorf("day %d: unowned release candidates = %v, %v; want %s", day, candidates, err, m)
+		}
+		testwait.Eventually(t, fmt.Sprintf("the day %d unowned idle pass to decide the waiting pod", day), func() bool {
+			return len(loggedMessages(t, r.logs.String(), idlePass)) > beforeIdle
+		})
+		r.awaitCloseRead(m, fmt.Sprintf("the day %d tick", day), mAt.Add(time.Duration(day)*24*time.Hour), noResultAtMerge(doneByChecksCheck, doneByChecksMergeCommit))
+		if status, err := r.dispatchStatus(m); err != nil || status != "testing" {
+			t.Errorf("day %d: Dispatch status of %s = %q, %v; want testing", day, m, status, err)
+		}
+		state := r.d.state()
+		if !slices.ContainsFunc(state.Admission.Held, func(held record.HeldIssue) bool {
+			return held.Issue == m && held.Reason == record.HeldCloseWaits
+		}) {
+			t.Errorf("day %d: %s is missing from the controller's close_waits: %+v", day, m, state.Admission.Held)
+		}
+		if issue := state.Issues[m]; issue.Phase != phase.Verifying || issue.Slot != nil {
+			t.Errorf("day %d: %s = %s, want verifying with no slot", day, m, stateOf(issue))
+		}
+		if got, read := r.rt.IssuePod(m); !read || got != pod {
+			t.Errorf("day %d: %s's pod = %q (read %t), want the original running pod %q", day, m, got, read, pod)
+		}
+		if got := outboxWrites(t, pool, m, record.OutboxKindIssueRelease); got != 0 {
+			t.Errorf("day %d: release requested for %s's pod: %d rows", day, m, got)
+		}
+		var open int
+		if err := pool.QueryRow(ctx, `select count(*) from core_live_obligations where issue = $1`, m).Scan(&open); err != nil {
+			t.Fatal(err)
+		}
+		if open != 0 {
+			t.Errorf("day %d: %s has %d live obligations while waiting", day, m, open)
+		}
+		if got := outboxWrites(t, pool, m, record.OutboxKindCorePoint); got != points {
+			t.Errorf("day %d: daemon scheduled obligation points while %s waited: %d new rows", day, m, got-points)
+		}
+		for _, notice := range writtenNotices(t, pool, m, "") {
+			if notice.Kind == "close-waits" || notice.Kind == "close-wait-no-result" || notice.Kind == "close-wait-standing" || strings.Contains(notice.Reason, doneByChecksCheck) {
+				t.Errorf("day %d: daemon queued a message about the passive wait for %s: %s: %s", day, m, notice.Kind, notice.Reason)
+			}
+		}
+		r.notices.mu.Lock()
+		messages := slices.Clone(r.notices.accepted)
+		r.notices.mu.Unlock()
+		for _, message := range messages {
+			if !strings.Contains(message.Message+message.Payload, m) || !strings.Contains(message.Message+message.Payload, doneByChecksCheck) {
+				continue
+			}
+			var notice record.Notice
+			if message.Topic != controllerTopic || json.Unmarshal([]byte(message.Payload), &notice) != nil || notice.Kind != record.TickNotice {
+				t.Errorf("day %d: Envoy got a message about the passive wait for %s: %+v", day, m, message)
+			}
+		}
+		if got := r.daemonMessages(m); got != dispatchMessages {
+			t.Errorf("day %d: Dispatch recorded %d issue messages for %s, want unchanged at %d", day, got, m, dispatchMessages)
+		}
+		for _, call := range r.rt.Calls()[launchMark:] {
+			if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Issue == m {
+				t.Errorf("day %d: the runtime was asked to %s %s while its check waited", day, call.Method, call.Spec.Claim)
+			}
+		}
+		t.Logf("day %d: %s status, held row, pod %q, launches, notices and obligations read", day, m, pod)
+
+		if day == 1 {
+			clock.pass(nAt.Add(24*time.Hour + 10*time.Minute).Sub(clock.Now()))
+			r.on(n)
+			result := r.record("pass", doneByChecksGadgetsMerge)
+			r.awaitResultFact(result)
+			bringDue(n, "close_read", "close_wait_publish", "notice")
+			r.awaitIssue(n, "the pass after one day and ten minutes", inPhase(phase.Done))
+			bringDue(n, "close_wait_publish", "dispatch_status", "notice")
+			testwait.Eventually(t, "Dispatch to show the issue with the pass as done", func() bool {
+				status, err := r.dispatchStatus(n)
+				return err == nil && status == "done"
+			})
+			t.Logf("%s closed after Dispatch recorded its pass: %s", n, result)
+		}
+	}
+}

@@ -207,6 +207,8 @@ const (
 	// starts a turn or a process again, the pod is replaced, or a person confirms that its
 	// workspace may go (pods.IdleDecline.Confirmed).
 	IdleHoldWorkspaceNoReader
+	// IdleHoldVerifying keeps a merged issue's pod until its close, even with no live claim.
+	IdleHoldVerifying
 	// IdleHoldUnownedWorkspaceNoReader: IdleHoldWorkspaceNoReader for a pod with no live claim
 	// (NoRoleDiskHold), where the act deletes the disk.
 	IdleHoldUnownedWorkspaceNoReader
@@ -252,6 +254,7 @@ var idleHoldNames = map[IdleHold]string{
 
 	IdleHoldUnownedUnpushedWork:    "unowned_unpushed_work",
 	IdleHoldUnownedWorkspaceUnread: "unowned_workspace_unread",
+	IdleHoldVerifying:              "verifying",
 
 	// Named by the reason the decline records, as the two decline holds above are.
 	IdleHoldWorkspaceNoReader:        pods.DeclineWorkspaceNoReader,
@@ -449,6 +452,9 @@ func IdleRelease(view pods.IdleView, now time.Time, idle time.Duration, image ru
 	// of that change's pod, which the rules below decide.
 	if view.CheckOpen && view.CheckLookOpen && issue.Phase == phase.Verifying {
 		return IdleDecision{Hold: IdleHoldCheckLookOpen}
+	}
+	if issue.Phase == phase.Verifying {
+		return IdleDecision{Hold: IdleHoldVerifying}
 	}
 	if view.IsRoot() && view.Root.AwaitingPerson && !view.Root.Answered {
 		return IdleDecision{Hold: IdleHoldAwaitingPerson}
@@ -908,6 +914,9 @@ func UnownedPodRelease(view pods.IdleView, now time.Time, idle time.Duration, sa
 	}
 	if since, ok := view.QuietSince(); !ok || now.Sub(since) < idle {
 		return IdleDecision{Hold: IdleHoldUnownedNotIdle}
+	}
+	if view.Phase == phase.Verifying {
+		return IdleDecision{Hold: IdleHoldVerifying}
 	}
 	if hold := NoRoleDiskHold(view, now); hold != IdleHoldNone {
 		return IdleDecision{Hold: hold}

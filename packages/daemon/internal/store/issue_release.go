@@ -75,9 +75,8 @@ const (
 	// the pod while a pause's hold stands on it (the controller's request, postRequestedPodUpdate
 	// and openPodUpdateUnderLimits in internal/daemon).
 	ReleaseCauseOvertaken
-	// ReleaseCauseUnauthorized: the run the release was taken against has moved on, the issue has
-	// left the workflow, its tree lingers, or its cleanup is reserved. None of those is a
-	// release's business, and each of them is a close's.
+	// ReleaseCauseUnauthorized: the issue started verifying, left the workflow, its run moved
+	// on, its tree lingers, or its cleanup is reserved.
 	ReleaseCauseUnauthorized
 	// ReleaseCausePaused: the project is paused at the release's workspace check. The pause deletes
 	// no pod, so the release is cancelled before any role stops (IssueReleaseCheck).
@@ -545,11 +544,8 @@ func (s *Store) IssueReleaseCheck(ctx context.Context, project, issue string, ro
 // to carry out (ReleaseDecision.Committed, CommitIssueRelease) is answered ReleaseActs for the same
 // reason: the runtime may have taken the pod before a later step of it failed.
 //
-// This is IssueSuspension's shape with its authorization inverted: a close acts only once its
-// issue has left the workflow or its tree lingers, and a release acts only while the issue is
-// still in the workflow and its tree is live, or while an open production check or a retro after a
-// close uses its pod. The two order against each other because each waits on the other's role
-// stops: both read the same `suspend`, `issue_close` and `release` ops.
+// A merge can start verification after the idle pass marked the release. Re-read the issue's
+// phase before authorizing teardown, but finish a teardown that has already committed.
 func (s *Store) IssueRelease(ctx context.Context, project string, release IssueReleased, outOfWorkflow func(status string) bool) (ReleaseDecision, error) {
 	return s.issueRelease(ctx, project, release, outOfWorkflow, false)
 }
@@ -607,6 +603,9 @@ func (s *Store) issueRelease(ctx context.Context, project string, release IssueR
 		}
 		if err != nil {
 			return err
+		}
+		if phase.Phase(issuePhase) == phase.Verifying {
+			return nil
 		}
 		live := pods.InWorkflowNotLingering(
 			pods.Standing{Phase: phase.Phase(issuePhase), Status: status, Lingers: lingering, RetroHolds: retroHolds, CheckOpen: checkOpen},
