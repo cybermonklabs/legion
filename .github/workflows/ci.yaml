@@ -851,31 +851,14 @@ jobs:
       - name: Point the darwin vet at its build cache
         if: steps.restores.outputs.go-envoy-darwin-vet == 'true'
         run: echo "LEGION_DARWIN_VET_GOCACHE=$RUNNER_TEMP/go-build-darwin" >> "$GITHUB_ENV"
-      # The two-build wrappers resolve the earlier Dispatch builds from main's history and the
-      # release tags, which the leg's history step fetched.
+      # The earlier Dispatch builds, resolved from main's history and the release tags, which the
+      # leg's history step fetched, and restored only: ci-caches.yaml's dispatch-builds job fills
+      # each on main.
+      # why: .github/ci-notes/ci-caches.md#the-earlier-dispatch-builds
+      # why: .github/ci-notes/ci-job-test-arm64.md#restore-ordering
       - name: Resolve the earlier Dispatch builds
         if: steps.restores.outputs.dispatch-build-cache == 'true'
-        id: builds
-        run: |
-          for build in previous first-rollout; do
-            echo "$build=$(packages/envoy/scripts/dispatch-build-prepare.sh resolve "$build")" >> "$GITHUB_OUTPUT"
-          done
-          echo "DISPATCH_BUILD_CACHE=$RUNNER_TEMP/dispatch-previous:$RUNNER_TEMP/dispatch-first-rollout" >> "$GITHUB_ENV"
-      # Restored only: ci-caches.yaml's dispatch-builds job fills each on main.
-      # why: .github/ci-notes/ci-caches.md#the-two-dispatch-builds
-      # why: .github/ci-notes/ci-job-test-arm64.md#restore-ordering
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: steps.restores.outputs.dispatch-build-cache == 'true'
-        with:
-          path: |
-            ${{ runner.temp }}/dispatch-previous
-          key: dispatch-previous-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ steps.builds.outputs.previous }}
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: steps.restores.outputs.dispatch-build-cache == 'true'
-        with:
-          path: |
-            ${{ runner.temp }}/dispatch-first-rollout
-          key: dispatch-first-rollout-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ steps.builds.outputs.first-rollout }}
+        uses: ./.github/actions/dispatch-builds-restore
       - *setup-bun
       # The docs site's build runs on Node 24.
       - if: steps.restores.outputs.empty != 'true'

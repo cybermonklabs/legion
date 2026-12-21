@@ -358,6 +358,35 @@ for family in base rank-first; do
     "$(is "$status|$deleted|$(contains "$out" 'does not have the shape dispatch-builds gives it')" "1||true")"
 done
 
+# release_one_other <kind>: another release-one kind; the base's and the listener's builds share
+# one pin, so each is the other's.
+release_one_other() {
+  case "$1" in
+    release-one-base) echo release-one-listener ;;
+    *) echo release-one-base ;;
+  esac
+}
+for kind in release-one-base release-one-listener release-one-daemon; do
+  echo "case: build mode: a $kind key is kept, its older entries deleted, and another kind's at its commit kept"
+  kind_keep="dispatch-$kind-build-Linux-X64-$HASH_NEW-$NEW"
+  other_kind="dispatch-$(release_one_other "$kind")-build-Linux-X64-$HASH_NEW-$NEW"
+  KEEP=$kind_keep REF=refs/heads/main run_superseded "$(cat <<JSON
+[
+  {"id": 600, "key": "$kind_keep", "ref": "refs/heads/main"},
+  {"id": 601, "key": "dispatch-$kind-build-Linux-X64-$HASH_OLD-$NEW", "ref": "refs/heads/main"},
+  {"id": 602, "key": "dispatch-$kind-build-Linux-X64-$HASH_NEW-$OLD", "ref": "refs/heads/main"},
+  {"id": 603, "key": "$other_kind", "ref": "refs/heads/main"},
+  {"id": 604, "key": "$kind_keep", "ref": "refs/pull/1/merge"}
+]
+JSON
+)" "" build
+  check "exits 0" "$(is "$status" 0)"
+  check "deletes its older script's (601) and older commit's (602) main entries and the other ref's (604)" \
+    "$(is "$deleted" "601 602 604")"
+  check "keeps the kept entry (600) and the other kind's entry at the same commit (603)" \
+    "$(is "$(contains " $deleted " ' 600 \| 603 ')" false)"
+done
+
 echo "case: build mode: a kept key absent from the listing deletes nothing"
 KEEP="dispatch-first-rollout-build-Linux-X64-$HASH_OLD-$SHA" REF=refs/heads/main run_superseded "$caches_builds" "" build
 check "exits 0" "$(is "$status" 0)"

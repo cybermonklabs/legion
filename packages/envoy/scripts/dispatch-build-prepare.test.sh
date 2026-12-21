@@ -11,7 +11,8 @@
 # tag, an incomplete successful fetch, token-free errors and lock serialization.
 # The release-one builds' rows cover their pins: one of main's history taken, an interim one
 # refused unless DISPATCH_RELEASE_ONE_INTERIM admits it, and a pin line not written refused; a
-# cache entry copied only for its own kind.
+# cache entry copied only for its own kind; and the CI cache of every build the script takes,
+# read from the workflows and the restore action this target holds.
 #
 # A remote ref query is required even for a current checkout. The fixture's `file://` origin
 # supplies that snapshot; an unreachable origin must fail rather than use potentially stale refs.
@@ -669,3 +670,110 @@ grep -qF "copied the release-one-listener build ($newest) from the cache entry $
   fail "prepare release-one-listener did not copy its own cache entry" kind-own-entry
 [[ ! -s "$work/kind-own-entry.go" ]] || fail "prepare release-one-listener built though its own entry was copied" kind-own-entry
 printf 'PASS: the base'"'"'s cache entry at the shared pin does not serve the listener, which builds; the listener'"'"'s own entry does\n'
+
+# --- The CI cache of every build this script takes. ---
+# The builds known_build takes: those its usage names, each of which resolve accepts as a build
+# (past the usage refusal, exit 2, to the history check, which fails outside a checkout).
+root=$(cd "$here/../../.." && pwd)
+mkdir "$work/known"
+cp "$here/dispatch-build-prepare.sh" "$work/known/"
+status=0
+"$work/known/dispatch-build-prepare.sh" 2>"$work/known.err" || status=$?
+listed=$(sed -n 's/^  <build>: //p' "$work/known.err")
+listed=${listed//, / }
+read -r -a builds <<<"${listed// or / }"
+[[ "$status" -eq 2 && ${#builds[@]} -ge 2 ]] || fail "the usage names no builds" known
+for build in "${builds[@]}" not-a-build; do
+  status=0
+  GIT_CEILING_DIRECTORIES="$work" "$work/known/dispatch-build-prepare.sh" resolve "$build" >/dev/null 2>&1 || status=$?
+  if [[ "$build" == not-a-build ]]; then
+    [[ "$status" -eq 2 ]] || fail "resolve took $build as a build"
+  else
+    [[ "$status" -ne 2 ]] || fail "the usage names $build, which resolve refuses as no build"
+  fi
+done
+# The two resolve loops, the restore action's and ci-caches.yaml's fill's, run in a tree whose
+# dispatch-build-prepare.sh is a stand-in that resolves each build to a commit naming it.
+ci_tree="$work/ci-tree"
+mkdir -p "$ci_tree/packages/envoy/scripts" "$ci_tree/.github/actions/dispatch-builds-restore" "$work/ci-runner"
+cp "$root/.github/actions/dispatch-builds-restore/resolve.sh" "$ci_tree/.github/actions/dispatch-builds-restore/"
+printf '#!/usr/bin/env bash\n[ "$1" = resolve ] || exit 9\nprintf "commit-of-%%s\\n" "$2"\n' \
+  >"$ci_tree/packages/envoy/scripts/dispatch-build-prepare.sh"
+chmod +x "$ci_tree/packages/envoy/scripts/dispatch-build-prepare.sh"
+: >"$work/action-output"
+: >"$work/action-env"
+GITHUB_OUTPUT="$work/action-output" GITHUB_ENV="$work/action-env" RUNNER_TEMP="$work/ci-runner" \
+  bash "$ci_tree/.github/actions/dispatch-builds-restore/resolve.sh" >"$work/action-resolve.err" 2>&1 ||
+  fail "the restore action's resolve.sh failed" action-resolve
+cache_dirs=$(sed -n 's/^DISPATCH_BUILD_CACHE=//p' "$work/action-env")
+# The workflow files and the action, read with PyYAML: the fill's resolve step, and each place a
+# build must be named.
+cat >"$work/ci-cache.py" <<'PY'
+import sys
+
+import yaml
+
+mode, ci_path, caches_path, action_path, *builds = sys.argv[1:]
+
+
+def load(path):
+    with open(path, encoding="utf-8") as file:
+        return yaml.safe_load(file)
+
+
+caches = load(caches_path)
+fill = caches["jobs"]["dispatch-builds"]
+if mode == "fill-resolve":
+    print(next(step["run"] for step in fill["steps"] if step.get("id") == "builds"))
+    sys.exit(0)
+
+
+def uses(step, action):
+    return str(step.get("uses", "")).split("@")[0].rstrip("/") == action
+
+
+def paths(step):
+    return [line.strip() for line in str((step.get("with") or {}).get("path", "")).splitlines() if line.strip()]
+
+
+problems = []
+action_call = "./.github/actions/dispatch-builds-restore"
+if not any(uses(step, action_call) for step in load(ci_path)["jobs"]["test-x86_64"]["steps"]):
+    problems.append(f"{ci_path}: test-x86_64 has no step that uses {action_call}")
+restores = [step for step in load(action_path)["runs"]["steps"] if uses(step, "actions/cache/restore")]
+matrix = caches["jobs"]["dispatch-builds-superseded"]["strategy"]["matrix"]["build"]
+for build in builds:
+    directory = "${{ runner.temp }}/dispatch-" + build
+    if not any(paths(step) == [directory] for step in restores):
+        problems.append(f"{action_path}: no restore of the {build} build into {directory}")
+    if not any(uses(step, "actions/cache/restore") and paths(step) == [directory]
+               and (step.get("with") or {}).get("lookup-only") is True for step in fill["steps"]):
+        problems.append(f"{caches_path}: dispatch-builds has no lookup of the {build} build in {directory}")
+    if not any(uses(step, "actions/cache/save") and paths(step) == [directory] for step in fill["steps"]):
+        problems.append(f"{caches_path}: dispatch-builds saves no {build} build from {directory}")
+    if build not in (fill.get("outputs") or {}):
+        problems.append(f"{caches_path}: dispatch-builds has no output of the {build} build's key")
+    if build not in matrix:
+        problems.append(f"{caches_path}: dispatch-builds-superseded's matrix lists no {build}")
+print("\n".join(problems))
+sys.exit(1 if problems else 0)
+PY
+ci_files=("$root/.github/workflows/ci.yaml" "$root/.github/workflows/ci-caches.yaml"
+  "$root/.github/actions/dispatch-builds-restore/action.yml")
+python3 "$work/ci-cache.py" fill-resolve "${ci_files[@]}" >"$work/fill-resolve.sh" ||
+  fail "ci-caches.yaml's dispatch-builds job has no resolve step of id builds"
+: >"$work/fill-output"
+(cd "$ci_tree" && GITHUB_OUTPUT="$work/fill-output" GITHUB_ENV="$work/fill-env" RUNNER_TEMP="$work/ci-runner" \
+  bash -eo pipefail "$work/fill-resolve.sh") >"$work/fill-resolve.err" 2>&1 ||
+  fail "ci-caches.yaml's dispatch-builds resolve step failed" fill-resolve
+for build in "${builds[@]}"; do
+  grep -qx "$build=commit-of-$build" "$work/action-output" ||
+    fail "the restore action's resolve.sh does not resolve the $build build"
+  [[ ":$cache_dirs:" == *":$work/ci-runner/dispatch-$build:"* ]] ||
+    fail "the restore action's DISPATCH_BUILD_CACHE ($cache_dirs) does not name the $build build's directory"
+  grep -qx "$build=commit-of-$build" "$work/fill-output" ||
+    fail "ci-caches.yaml's dispatch-builds resolve step does not resolve the $build build"
+done
+python3 "$work/ci-cache.py" check "${ci_files[@]}" "${builds[@]}" >"$work/ci-cache.err" 2>&1 ||
+  fail "a build the script takes is missing from CI's cache of the builds" ci-cache
+printf 'PASS: each build the script takes (%s) is resolved by the restore action and the fill, named in DISPATCH_BUILD_CACHE, restored in test-x86_64, filled and swept\n' "${builds[*]}"

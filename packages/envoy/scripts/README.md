@@ -2360,11 +2360,12 @@ when all its refs are present: `build-dispatch-build.sh` refuses a shallow check
 
 `dispatch-build-pins.txt` holds the previous-release, first-rollout, base, keyed-write rollback,
 rank-first and release-1 commits, and the floor release's (`FLOOR_COMMIT`), which every fetched pin
-must descend from. `dispatch-build-prepare.sh`, the steps with id `builds` of `.github/workflows/ci.yaml`
-and of `.github/workflows/ci-caches.yaml`'s `dispatch-builds` fill (through `dispatch-build-prepare.sh
-resolve`) read the file itself, so the fill keys each entry by the commit the targets look for.
-`@dispatch_build_pins` (`bazel/dispatch_pins.bzl`) reads it for this package's BUILD file, and
-`TestTheReleaseOneListenerBuildMustBeAtItsPin`'s helper in `cmd/listener` reads
+must descend from. `dispatch-build-prepare.sh` reads the file itself, and so do the resolve step of
+`.github/actions/dispatch-builds-restore`, which `ci.yaml`'s `test-x86_64` legs run, and the one of
+`.github/workflows/ci-caches.yaml`'s `dispatch-builds` fill, both through that action's
+`resolve.sh` and `dispatch-build-prepare.sh resolve`, so the fill keys each entry by the commit the
+targets look for. `@dispatch_build_pins` (`bazel/dispatch_pins.bzl`) reads it for this package's
+BUILD file, and `TestTheReleaseOneListenerBuildMustBeAtItsPin`'s helper in `cmd/listener` reads
 `RELEASE_ONE_LISTENER_COMMIT`.
 
 The held builds are Bazel outputs. Each pinned commit is fetched first: `dispatch_release_source`

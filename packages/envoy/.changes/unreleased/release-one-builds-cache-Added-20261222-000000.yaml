@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  CI's cache of earlier Dispatch builds holds release 1's three builds, each keyed by its kind,
+  its pin and its builder's hash: ci-caches.yaml's fill builds them on main, and test-x86_64
+  restores all five kinds through the composite action `dispatch-builds-restore`, which skips a
+  release-1 kind whose pin is refused rather than stop the leg.
+time: 2026-12-22T00:00:00Z
+custom:
+  Issue: INFRA-9373

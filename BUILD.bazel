@@ -553,8 +553,9 @@ filegroup(
 # merge group, and no job would run what it built.
 
 # Every workflow, for the harnesses of .github/scripts that read each of them (the workflow file
-# check's and actionlint's among them) and the spec-check guard
-# (//packages/envoy/cmd/spec-check:guard_repository).
+# check's and actionlint's among them), the spec-check guard
+# (//packages/envoy/cmd/spec-check:guard_repository) and dispatch_build_prepare_test, which reads
+# CI's cache of the earlier Dispatch builds.
 # keep
 filegroup(
     name = "github_workflows",
@@ -562,6 +563,7 @@ filegroup(
     visibility = [
         "//.github/scripts:__pkg__",
         "//packages/envoy/cmd/spec-check:__pkg__",
+        "//packages/envoy/scripts:__pkg__",
     ],
 )
 

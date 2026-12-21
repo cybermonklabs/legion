@@ -17,9 +17,10 @@
 #                          digits. Deletes every other entry of REF of the family whose key is KEEP
 #                          but for that hash, whatever its age: the same runner, Go or platform,
 #                          other inputs, the hashless key included.
-#   build                  dispatch-builds-superseded: KEEP is a Dispatch build's key, the build
-#                          (previous or first-rollout), the runner's OS and architecture, the
-#                          script's 64-hex hash and the 40-hex commit it built. With main's head
+#   build                  dispatch-builds-superseded: KEEP is an earlier Dispatch build's key, the
+#                          build (previous, first-rollout, release-one-base, release-one-listener
+#                          or release-one-daemon), the runner's OS and architecture, the builder's
+#                          64-hex hash and the 40-hex commit it built. With main's head
 #                          read as a commit, deletes every entry of that build, OS and architecture
 #                          on any other ref, whatever its age. Where that head is SHA, it also
 #                          deletes REF's entries created before KEEP's whose build commit is KEEP's,
@@ -131,7 +132,7 @@ case "$mode" in
   build)
     : "${SHA:?"SHA must name this run's commit (github.sha)"}"
     # KEEP's shape, which an entry's key needs for its last 40 hex to be the commit it built.
-    shape='^dispatch-(previous|first-rollout)-build-[A-Za-z0-9]+-[A-Za-z0-9]+-'
+    shape='^dispatch-(previous|first-rollout|release-one-base|release-one-listener|release-one-daemon)-build-[A-Za-z0-9]+-[A-Za-z0-9]+-'
     shape+='[0-9a-f]{64}-[0-9a-f]{40}$'
     if ! [[ $KEEP =~ $shape ]]; then
       echo "::error::the kept key does not have the shape dispatch-builds gives it, so nothing is deleted"

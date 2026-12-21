@@ -580,7 +580,7 @@ jobs:
         run: .github/scripts/cache-superseded.sh hash go-envoy-infra
 
   # The earlier Dispatch builds ci.yaml's test-x86_64 legs restore, filled in main's scope.
-  # why: .github/ci-notes/ci-caches.md#the-two-dispatch-builds
+  # why: .github/ci-notes/ci-caches.md#the-earlier-dispatch-builds
   dispatch-builds:
     # Main alone: a dispatched run on another branch would save the builds in that branch's scope,
     # which only that branch's runs read. No bazel dispatch: it fills the Bazel caches alone.
@@ -591,6 +591,9 @@ jobs:
       # The keys dispatch-builds-superseded keeps.
       previous: ${{ steps.dispatch-previous.outputs.cache-primary-key }}
       first-rollout: ${{ steps.dispatch-first-rollout.outputs.cache-primary-key }}
+      release-one-base: ${{ steps.dispatch-release-one-base.outputs.cache-primary-key }}
+      release-one-listener: ${{ steps.dispatch-release-one-listener.outputs.cache-primary-key }}
+      release-one-daemon: ${{ steps.dispatch-release-one-daemon.outputs.cache-primary-key }}
     steps:
       # build-dispatch-build.sh resolves the release from the history and tags.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -607,13 +610,12 @@ jobs:
 
       - uses: ./.github/actions/setup-bun
 
-      # ci.yaml's test-x86_64 step of this id, so each key holds the commit those legs restore.
+      # The restore action's resolve, so each key holds the commit test-x86_64's legs restore. A
+      # release-1 build whose pin no run of main takes (an interim pin, or a pin line not yet
+      # written) writes no commit, and its steps below skip.
       - name: Resolve the earlier Dispatch builds
         id: builds
-        run: |
-          for build in previous first-rollout; do
-            echo "$build=$(packages/envoy/scripts/dispatch-build-prepare.sh resolve "$build")" >> "$GITHUB_OUTPUT"
-          done
+        run: bash .github/actions/dispatch-builds-restore/resolve.sh
 
       - id: dispatch-previous
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -659,7 +661,74 @@ jobs:
             ${{ runner.temp }}/dispatch-first-rollout
           key: ${{ steps.dispatch-first-rollout.outputs.cache-primary-key }}
 
-  # The entries of the Dispatch builds this repository keeps no more.
+      # Release 1's builds, each prepared from git history with no cache entry, so it builds.
+      - id: dispatch-release-one-base
+        if: steps.builds.outputs.release-one-base != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/dispatch-release-one-base
+          key: dispatch-release-one-base-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ steps.builds.outputs.release-one-base }}
+          lookup-only: true
+
+      - name: Build release 1's base build
+        if: steps.builds.outputs.release-one-base != '' && steps.dispatch-release-one-base.outputs.cache-hit != 'true'
+        env:
+          DISPATCH_BUILD_CACHE: ''
+        run: packages/envoy/scripts/dispatch-build-prepare.sh prepare release-one-base "$RUNNER_TEMP/dispatch-release-one-base"
+
+      - if: steps.builds.outputs.release-one-base != '' && steps.dispatch-release-one-base.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/dispatch-release-one-base
+          key: ${{ steps.dispatch-release-one-base.outputs.cache-primary-key }}
+
+      - id: dispatch-release-one-listener
+        if: steps.builds.outputs.release-one-listener != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/dispatch-release-one-listener
+          key: dispatch-release-one-listener-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-release-one-binary.sh') }}-${{ steps.builds.outputs.release-one-listener }}
+          lookup-only: true
+
+      - name: Build release 1's listener build
+        if: steps.builds.outputs.release-one-listener != '' && steps.dispatch-release-one-listener.outputs.cache-hit != 'true'
+        env:
+          DISPATCH_BUILD_CACHE: ''
+        run: packages/envoy/scripts/dispatch-build-prepare.sh prepare release-one-listener "$RUNNER_TEMP/dispatch-release-one-listener"
+
+      - if: steps.builds.outputs.release-one-listener != '' && steps.dispatch-release-one-listener.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/dispatch-release-one-listener
+          key: ${{ steps.dispatch-release-one-listener.outputs.cache-primary-key }}
+
+      - id: dispatch-release-one-daemon
+        if: steps.builds.outputs.release-one-daemon != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/dispatch-release-one-daemon
+          key: dispatch-release-one-daemon-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-release-one-binary.sh') }}-${{ steps.builds.outputs.release-one-daemon }}
+          lookup-only: true
+
+      - name: Build release 1's daemon build
+        if: steps.builds.outputs.release-one-daemon != '' && steps.dispatch-release-one-daemon.outputs.cache-hit != 'true'
+        env:
+          DISPATCH_BUILD_CACHE: ''
+        run: packages/envoy/scripts/dispatch-build-prepare.sh prepare release-one-daemon "$RUNNER_TEMP/dispatch-release-one-daemon"
+
+      - if: steps.builds.outputs.release-one-daemon != '' && steps.dispatch-release-one-daemon.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/dispatch-release-one-daemon
+          key: ${{ steps.dispatch-release-one-daemon.outputs.cache-primary-key }}
+
+  # The entries of the earlier Dispatch builds this repository keeps no more.
   # why: .github/ci-notes/ci-caches.md#what-dispatch-builds-superseded-deletes
   dispatch-builds-superseded:
     needs: dispatch-builds
@@ -667,7 +736,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        build: [previous, first-rollout]
+        build: [previous, first-rollout, release-one-base, release-one-listener, release-one-daemon]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     env:

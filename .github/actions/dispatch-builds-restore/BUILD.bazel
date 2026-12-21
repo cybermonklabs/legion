@@ -1,0 +1,19 @@
+load("//bazel/sh:defs.bzl", "harness_test")
+
+# Job test-arm64: resolve.sh's keys and notices, over a stand-in dispatch-build-prepare.sh that
+# resolves or refuses each build (no checkout history, no network).
+harness_test(
+    name = "resolve_test",
+    src = "resolve.test.sh",
+    data = [
+        "resolve.sh",
+        "//.github/scripts:test-lib.sh",
+    ],
+)
+
+# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)

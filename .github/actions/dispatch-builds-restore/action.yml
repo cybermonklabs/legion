@@ -1,0 +1,48 @@
+name: Restore the earlier Dispatch builds
+description: >-
+  Resolves each earlier Dispatch build a test-x86_64 leg of ci.yaml restores (the previous, the
+  first-rollout, and release 1's base, listener and daemon builds) with
+  packages/envoy/scripts/dispatch-build-prepare.sh, names their directories in DISPATCH_BUILD_CACHE,
+  and restores each by the key ci-caches.yaml's dispatch-builds job fills it under on main. A
+  release-1 build whose resolve is refused gets a notice and no restore, so the leg's other tests
+  run. The leg's history step must have fetched main's history and the release tags first.
+
+runs:
+  using: composite
+  steps:
+    # The resolve of ci-caches.yaml's dispatch-builds fill, step id and output included, so each
+    # restore's key is the text of the key that fill saves (resolve.sh says what a refusal writes).
+    - id: builds
+      name: Resolve the earlier Dispatch builds
+      shell: bash
+      run: bash "$GITHUB_ACTION_PATH/resolve.sh"
+    # Restored only: ci-caches.yaml's dispatch-builds job fills each on main.
+    # why: .github/ci-notes/ci-caches.md#the-earlier-dispatch-builds
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ${{ runner.temp }}/dispatch-previous
+        key: dispatch-previous-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ steps.builds.outputs.previous }}
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ${{ runner.temp }}/dispatch-first-rollout
+        key: dispatch-first-rollout-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ steps.builds.outputs.first-rollout }}
+    - if: steps.builds.outputs.release-one-base != ''
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ${{ runner.temp }}/dispatch-release-one-base
+        key: dispatch-release-one-base-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ steps.builds.outputs.release-one-base }}
+    - if: steps.builds.outputs.release-one-listener != ''
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ${{ runner.temp }}/dispatch-release-one-listener
+        key: dispatch-release-one-listener-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-release-one-binary.sh') }}-${{ steps.builds.outputs.release-one-listener }}
+    - if: steps.builds.outputs.release-one-daemon != ''
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ${{ runner.temp }}/dispatch-release-one-daemon
+        key: dispatch-release-one-daemon-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-release-one-binary.sh') }}-${{ steps.builds.outputs.release-one-daemon }}

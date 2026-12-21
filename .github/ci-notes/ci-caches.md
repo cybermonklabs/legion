@@ -741,20 +741,29 @@ it reads the keys. One leg per architecture of the fill, each keeping the key th
 leg saved, under the output names the envoy-infra job gives it; a leg whose architecture filled
 nothing skips its step. Both legs run on ubuntu-24.04-arm: gh and jq need nothing of an x64 machine.
 
-## The two Dispatch builds
+## The earlier Dispatch builds
 
 The two-build targets that build an earlier Dispatch build from git history use it beside this
-tree: `dispatch_twobuild_newest_release_test` in the `test-x86_64` legs of ci.yaml, the browser
-cross-build and multiprocess targets of //packages/dispatch, and the two builders of
-//packages/envoy/scripts. The fill resolves `previous` and `first-rollout` through
-`packages/envoy/scripts/dispatch-build-prepare.sh resolve`: the newest legion-envoy-v* release in
-main's history, and the `FIRST_ROLLOUT_COMMIT` line of `dispatch-build-pins.txt`.
-The legs restore those entries; a target with no matching entry builds the requested commit and
-saves nothing. ci-caches.yaml's dispatch-builds job fills the entries in main's scope, which every
-merge group and train reads. The cacheable two-build targets hold their releases as Bazel
-outputs (`//packages/envoy/scripts:dispatch_*_release`) and read none of these entries, so the base
-release, the keyed-write rollback build and the rank-first build, which only those targets read,
-have no entry here.
+tree: `dispatch_twobuild_newest_release_test` and release 1's two-build targets in the `test-x86_64`
+legs of ci.yaml, the browser cross-build and multiprocess targets of //packages/dispatch, and the
+two builders of //packages/envoy/scripts. The fill resolves `previous`, `first-rollout`,
+`release-one-base`, `release-one-listener` and `release-one-daemon` through
+`.github/actions/dispatch-builds-restore/resolve.sh`, which runs
+`packages/envoy/scripts/dispatch-build-prepare.sh resolve` for each: the newest legion-envoy-v*
+release in main's history, the `FIRST_ROLLOUT_COMMIT` line of `dispatch-build-pins.txt`, and its
+three `RELEASE_ONE_*_COMMIT` lines. A release-1 resolve that is refused, of an interim pin, which no
+CI workflow admits (`DISPATCH_RELEASE_ONE_INTERIM`), or of a pin line not yet written, writes no
+commit and a notice, and that build's lookup, build and save skip; a release-one target that runs
+refuses the pin itself.
+The legs restore those entries through that action; a target with no matching entry builds the
+requested commit and saves nothing. A prepared build copies only an entry of its own kind, named
+`dispatch-<build>`, since the base and the listener share one pin. ci-caches.yaml's dispatch-builds
+job fills the entries in main's scope, which every merge group and train reads: `previous` and
+`first-rollout` with `build-dispatch-build.sh`, release 1's three with
+`dispatch-build-prepare.sh prepare` and no cache entry, so it builds them. The cacheable two-build
+targets hold their releases as Bazel outputs (`//packages/envoy/scripts:dispatch_*_release`) and
+read none of these entries, so the base release, the keyed-write rollback build and the rank-first
+build, which only those targets read, have no entry here.
 
 The deleted dispatch-two-builds job saved them in its run's own ref before the fill took over.
 A merge group's entry reached no later run and a pull request's only that pull request: on
@@ -762,19 +771,21 @@ A merge group's entry reached no later run and a pull request's only that pull r
 2026-11-22, 308 of 351 successful jobs built the previous release again (107 s at the median,
 11 s to restore it).
 
-Each key is the key that the `test-x86_64` legs of ci.yaml restore, with the build script's hash
-and the resolved commit. Each is looked up first, so an unchanged key builds nothing.
+Each key is the key that the restore action of the `test-x86_64` legs of ci.yaml restores, with the
+hash of the build's builder (`build-dispatch-build.sh` for the Dispatch builds,
+`build-release-one-binary.sh` for release 1's listener and daemon) and the resolved commit. Each is
+looked up first, so an unchanged key builds nothing.
 The dispatch-builds job runs on each push to main and again once release-envoy-listener.yaml has
 tagged a release ([When the workflow runs, and why it has no paths](#when-the-workflow-runs-and-why-it-has-no-paths)).
 It runs on ubuntu-24.04, the runner of the `test-x86_64` legs.
 
 One release build on a miss took 107 s at the median and 118 s at the 90th percentile in dispatch-two-builds on 2026-11-22.
-At most two builds miss in one run.
+At most five builds miss in one run: after a move of release 1's pins all three of its builds do.
 
 ## What dispatch-builds-superseded deletes
 
-The dispatch-builds-superseded job deletes the entries of the two Dispatch builds this repository
-keeps no more, on main, once dispatch-builds has looked its keys up. For each build it keeps main's
+The dispatch-builds-superseded job deletes the entries of the earlier Dispatch builds this
+repository keeps no more, on main, once dispatch-builds has looked its keys up. For each build it keeps main's
 entry under the key dispatch-builds found or saved, and every main entry created after it, which a
 run that resolved a newer release beside this one saved (a release's dispatch-builds run can overlap
 a push's). It deletes the main entries created before it, of an older release or an older script,
@@ -787,13 +798,15 @@ deleted entry at that moment gets a cache miss: actions/cache/restore warns and 
 release, slower but not failed.
 Main alone: dispatch-builds saves nothing on another branch. None is deleted unless the kept key is
 among main's entries and has the shape dispatch-builds gives it (the build, the runner's OS and
-architecture, the script's 64-hex hash, the 40-hex commit), from which the job's delete step takes
+architecture, the builder's 64-hex hash, the 40-hex commit), from which the job's delete step takes
 the prefix it deletes under; the entries come from GitHub newest first and that step reads every one
 of them, so "created before" is GitHub's own order. The safety of envoy-infra-superseded, for the
-same reasons (cache-superseded.sh). The two builds are `previous` and `first-rollout`, the shape's
-only builds: the keyed-write rollback build's last entry is a previous-build entry of an older
-release, which the previous build's cleanup deletes, and the base release's entries, which nothing
-saves or reads now, leave the cache as GitHub evicts an entry no run has read for 7 days.
+same reasons (cache-superseded.sh). The builds are `previous`, `first-rollout`, `release-one-base`,
+`release-one-listener` and `release-one-daemon`, the shape's only builds; a build whose fill wrote
+no key, as a release-1 build whose resolve was refused, skips its leg. The keyed-write rollback
+build's last entry is a previous-build entry of an older release, which the previous build's
+cleanup deletes, and the base release's entries, which nothing saves or reads now, leave the cache
+as GitHub evicts an entry no run has read for 7 days.
 
 ## The elan home
 

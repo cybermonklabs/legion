@@ -17,6 +17,7 @@ filegroup(
         ":all_files",
         "//.github/actions/architecture-check:all_files",
         "//.github/actions/bun-test-reports-upload:all_files",
+        "//.github/actions/dispatch-builds-restore:all_files",
         "//.github/actions/dispatch-results:all_files",
         "//.github/actions/install-changie:all_files",
         "//.github/actions/install-crane:all_files",

@@ -109,11 +109,17 @@ harness_test(
 
 # Job test-arm64: dispatch-build-prepare.sh's ref check and release-base choice in fixture checkouts
 # (CI-pinned, shallow, by-sha, stale and current), against a file:// origin (no network, no build),
-# and its release-one pins and cache entries.
-harness_test(
+# its release-one pins and cache entries, and CI's cache of every build it takes, read from the
+# workflows and the restore action with the declared PyYAML.
+tool_harness_test(
     name = "dispatch_build_prepare_test",
     src = "dispatch-build-prepare.test.sh",
-    data = [":files"],
+    data = [
+        ":files",
+        "//:github_workflows",
+        "//.github/actions/dispatch-builds-restore:all_files",
+    ],
+    tools = ["pyyaml"],
 )
 
 # Job test-x86_64: the verdict test for callout-check.sh (fakes natsprobe and curl; no stack).
