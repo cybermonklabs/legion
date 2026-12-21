@@ -104,6 +104,14 @@ var _ = declareRow(func(s *server) routeRow {
 })
 
 var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/sinkstore/retry-fallback", Handler: s.handleRetryFallback, Versions: onlyV2}
+})
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/sinkstore/retry-relay", Handler: s.handleRetryRelay, Versions: onlyV2}
+})
+
+var _ = declareRow(func(s *server) routeRow {
 	return routeRow{Method: http.MethodPost, Pattern: "/sinkstore/spread", Handler: s.handleSpread, Versions: onlyV2}
 })
 

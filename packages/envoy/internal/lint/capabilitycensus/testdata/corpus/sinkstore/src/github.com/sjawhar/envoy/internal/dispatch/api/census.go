@@ -22,6 +22,8 @@ type server struct {
 	lastErr       error
 	rangeErr      error
 	attempt       func() error
+	fallback      func() error
+	relay         func() error
 	kept          error
 	keptPinned    error
 }
@@ -140,6 +142,8 @@ func init() {
 	declareCapabilityJudge("POST /api/v2/sinkstore/indexed-wrap", (*server).judgeIndexedWrap)
 	declareCapabilityJudge("POST /api/v2/sinkstore/stale-mark", (*server).judgeStaleMark)
 	declareCapabilityJudge("POST /api/v2/sinkstore/context-err", (*server).judgeContextErr)
+	declareCapabilityJudge("POST /api/v2/sinkstore/retry-fallback", (*server).judgeRetryFallback)
+	declareCapabilityJudge("POST /api/v2/sinkstore/retry-relay", (*server).judgeRetryRelay)
 }
 
 func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
