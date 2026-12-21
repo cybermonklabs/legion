@@ -202,6 +202,18 @@ async function run(
 }
 
 test("plan-update sends the same batch and key for every input form and prints the complete replay", async () => {
+  const help = await run(["plan-update", "--help"]);
+  expect(help.code, help.stderr).toBe(0);
+  const describedFlags = new Map(
+    [...help.stdout.matchAll(/^ {2}(--[a-z-]+)(?: [^\n]*)?\n((?: {6}[^\n]*\n)*)/gm)].map(
+      ([, flag, description]) => [flag, description]
+    )
+  );
+  for (const flag of ["--change", "--changes-json", "--changes-json-file"]) {
+    expect(describedFlags.get(flag)).toBeDefined();
+    expect(describedFlags.get(flag)).not.toMatch(/\bRequired\./);
+  }
+
   for (const flags of [
     ["--changes-json", JSON.stringify(CHANGES)],
     ["--changes-json-file", "changes.json"],

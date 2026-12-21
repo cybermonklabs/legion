@@ -497,9 +497,13 @@ function flagTable(
   };
   for (const [field, info] of fields) {
     const name = flagName(field);
-    const about = [info.description, info.required ? "Required." : undefined]
-      .filter((part) => part !== undefined)
-      .join(" ");
+    const planChanges = spec.name === "dispatch_plan_update" && field === "changes";
+    const requirement = planChanges
+      ? "Use one of --change, --changes-json, or --changes-json-file."
+      : info.required
+        ? "Required."
+        : undefined;
+    const about = [info.description, requirement].filter((part) => part !== undefined).join(" ");
     const { kind } = info;
     if (kind === "string") {
       add(`--${name}`, { field, action: "set", value: placeholder(info), text: about });
@@ -542,7 +546,7 @@ function flagTable(
         value: "<path>",
         text: `--${name}-json read from a file; - reads stdin. ${FILE_BYTES_RULE}`,
       });
-      if (spec.name === "dispatch_plan_update" && field === "changes") {
+      if (planChanges) {
         add("--change", {
           field,
           action: "append",
