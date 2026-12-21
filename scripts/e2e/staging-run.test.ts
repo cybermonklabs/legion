@@ -1,0 +1,211 @@
+import { afterEach, expect, test } from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const roots: string[] = [];
+afterEach(async () => {
+  await Promise.all(roots.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+});
+const runner = join(import.meta.dir, "staging-run.ts");
+const status = Bun.env.STAGING_RUN_TEST_URL;
+
+async function launch(args: string[], overrides: Record<string, string> = {}) {
+  const proc = Bun.spawn([process.execPath, runner, ...args], {
+    env: { ...process.env, ...overrides },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [code, stdout, stderr] = await Promise.all([
+    proc.exited,
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+  ]);
+  return { code, stdout, stderr };
+}
+
+const settings = {
+  STAGING_RUN_TARGET: "scratch",
+  STAGING_RUN_PROJECT: "STAGERUN",
+  STAGING_RUN_REPOSITORY: "example/fixture",
+};
+
+test("scratch selection refuses a non-loopback host before creating the run directory", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "staging-run-"));
+  roots.push(dir);
+  const output = join(dir, "not-created");
+  const got = await launch(
+    ["create", "--run-dir", output, "--case", "guard", "--spec-file", join(dir, "not-read.md")],
+    {
+      ...settings,
+      STAGING_RUN_DISPATCH_URL: "https://example.com",
+    }
+  );
+  expect(got.code).toBe(2);
+  expect(got.stderr).toContain("scratch requires a loopback HTTP origin");
+  expect(await Bun.file(join(output, "manifest.json")).exists()).toBe(false);
+});
+
+test.skipIf(!status)(
+  "native scratch Dispatch and a test GitHub lifecycle: create, capture, and cleanup",
+  async () => {
+    const dir = await mkdtemp(join(tmpdir(), "staging-run-"));
+    roots.push(dir);
+    const git = (...args: string[]) =>
+      Bun.spawnSync(["git", "-C", dir, ...args], {
+        env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" },
+      });
+    for (const args of [
+      ["init", "--initial-branch=main"],
+      [
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "Initial fixture",
+      ],
+      ["branch", "legion/OTHER-1"],
+    ]) {
+      expect(git(...args).exitCode).toBe(0);
+    }
+    let branch = "";
+    let prState = "open";
+    let laterState = "open";
+    const external = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch(req) {
+        const { pathname: path, searchParams } = new URL(req.url);
+        const prefix = "/repos/example/fixture";
+        if (path === prefix) return Response.json({ default_branch: "main" });
+        const match = `${prefix}/git/matching-refs/heads/`;
+        if (path.startsWith(match)) {
+          const stem = decodeURIComponent(path.slice(match.length));
+          const refs = git("for-each-ref", "--format=%(refname)", "refs/heads")
+            .stdout.toString()
+            .trim()
+            .split("\n");
+          return Response.json(
+            refs.filter((ref) => ref.startsWith(`refs/heads/${stem}`)).map((ref) => ({ ref }))
+          );
+        }
+        if (path === `${prefix}/pulls`) {
+          const ref = searchParams.get("head");
+          return Response.json(
+            ref === `example:${branch}.later`
+              ? [
+                  {
+                    number: 8,
+                    state: laterState,
+                    head: { ref: `${branch}.later`, repo: { full_name: "example/fixture" } },
+                  },
+                ]
+              : []
+          );
+        }
+        if (path === `${prefix}/pulls/8`) {
+          if (req.method === "PATCH") laterState = "closed";
+          return Response.json({
+            number: 8,
+            state: laterState,
+            head: { ref: `${branch}.later`, repo: { full_name: "example/fixture" } },
+            base: { repo: { full_name: "example/fixture" } },
+          });
+        }
+        if (path === `${prefix}/pulls/7`) {
+          if (req.method === "PATCH") prState = "closed";
+          return Response.json({
+            number: 7,
+            state: prState,
+            head: { ref: branch, repo: { full_name: "example/fixture" } },
+            base: { repo: { full_name: "example/fixture" } },
+          });
+        }
+        if ([`${prefix}/pulls/7/reviews`, `${prefix}/activity`].includes(path))
+          return Response.json([]);
+        const route = `${prefix}/git/${req.method === "DELETE" ? "refs" : "ref"}/heads/`;
+        if (path.startsWith(route)) {
+          const ref = `refs/heads/${decodeURIComponent(path.slice(route.length))}`;
+          if (git("show-ref", "--verify", ref).exitCode !== 0)
+            return new Response(null, { status: 404 });
+          if (req.method === "DELETE")
+            return new Response(null, {
+              status: git("update-ref", "-d", ref).exitCode === 0 ? 204 : 500,
+            });
+          return Response.json({ ref });
+        }
+        return new Response(null, { status: 404 });
+      },
+    });
+    try {
+      const run = join(dir, "run");
+      const spec = join(dir, "spec.md");
+      const plan = join(dir, "plan.md");
+      await Bun.write(
+        spec,
+        "# Isolated lifecycle\n\nVerify setup and teardown without scoring a workflow.\n"
+      );
+      await Bun.write(
+        plan,
+        ':::plan_task{#left steps="implementer"}\nWrite the left fixture.\n:::\n\n:::plan_task{#right steps="implementer"}\nWrite the right fixture.\n:::\n\n:::plan_task{#joined needs="dispatch://{{ISSUE}}/artifact/plan-md#b-left dispatch://{{ISSUE}}/artifact/plan-md#b-right" steps="tester+reviewer acceptance:owner"}\nTest and review the combined work.\n:::\n'
+      );
+      const invoke = (command: string, ...args: string[]) =>
+        launch([command, "--run-dir", run, ...args], {
+          ...settings,
+          STAGING_RUN_DISPATCH_URL: status ?? "",
+          STAGING_RUN_GITHUB_URL: external.url.origin,
+        });
+      async function ok(command: string, ...args: string[]) {
+        const result = await invoke(command, ...args);
+        if (result.code !== 0) throw new Error(`${command}: ${result.stderr} ${result.stdout}`);
+        return JSON.parse(result.stdout);
+      }
+      const { issue } = await ok(
+        "create",
+        "--case",
+        "lifecycle",
+        "--spec-file",
+        spec,
+        "--plan-file",
+        plan
+      );
+      expect(issue).toMatch(/^STAGERUN-\d+$/);
+      branch = `legion/${issue}`;
+      expect(git("branch", branch).exitCode).toBe(0);
+      expect((await invoke("track-branch", "--name", "legion/OTHER-1")).code).toBe(2);
+      await ok("track-branch", "--name", branch);
+      await ok("track-pr", "--number", "7");
+      await ok("start");
+      expect((await ok("watch", "--until", "todo", "--timeout", "2")).status).toBe("todo");
+      expect((await invoke("cleanup")).code).toBe(2);
+      const index = await ok("capture", "--label", "before");
+      expect(index.files).toContain("steps.json");
+      expect(index.files).toContain("results.txt");
+      expect(index.files).toContain("results.json");
+      expect(await Bun.file(join(run, "snapshots", "before", "plan.md")).text()).toContain(
+        `dispatch://${issue}/artifact/plan-md#b-left`
+      );
+      expect(git("branch", `${branch}.later`).exitCode).toBe(0);
+      expect((await ok("cleanup")).status).toBe("backlog");
+      expect((await ok("cleanup")).status).toBe("backlog");
+      expect(prState).toBe("closed");
+      expect(laterState).toBe("closed");
+      expect(
+        git("for-each-ref", "--format=%(refname:short)", "refs/heads")
+          .stdout.toString()
+          .trim()
+          .split("\n")
+      ).toEqual(["legion/OTHER-1", "main"]);
+      const stopped = await fetch(`${status}/api/v1/issues/${issue}`, {
+        headers: { "X-Dispatch-User": "staging-run-probe" },
+      });
+      expect((await stopped.json()).status).toBe("backlog");
+    } finally {
+      external.stop();
+    }
+  },
+  45_000
+);
