@@ -79,3 +79,15 @@ func TestMoveDoesNotWaitForUnstartedRoles(t *testing.T) {
 		t.Fatalf("unstarted role launched by base move: %v", calls)
 	}
 }
+
+func TestMoveWaitsForDeliveredPromptToTakeItsTurn(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.reach(StateReady)
+	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
+	called := false
+	granted, err := WithWorkspaceMove(h.ctx, []*Machine{h.m}, func(context.Context) error { called = true; return nil })
+	if granted || called || err != nil {
+		t.Fatalf("prompt awaiting its turn = %t, called %t, %v", granted, called, err)
+	}
+}

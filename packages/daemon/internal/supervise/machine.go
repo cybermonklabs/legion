@@ -8824,6 +8824,12 @@ func WithWorkspaceMove(ctx context.Context, machines []*Machine, move func(conte
 		if m.turnOpen() || m.send != nil || m.wake != nil || m.rereadOwed != "" || m.refusal != nil || m.held != nil {
 			return false, nil
 		}
+		// A prompt can have been acknowledged before agent_start reaches the daemon. Its turn
+		// is already owed, so the idle state alone cannot grant a remount boundary.
+		if _, awaitingTurn := m.timers[TimerTurn]; awaitingTurn {
+			return false, nil
+		}
+
 		switch m.claim.State {
 		case StateReady, StateIdle, StateQueued, StateSuspended, StateRetired, StateFailed:
 		default:
