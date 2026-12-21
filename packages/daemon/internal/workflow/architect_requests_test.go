@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -186,6 +187,110 @@ func TestAnArchitectsRequestIsJudgedOnTheRecordItsFactReads(t *testing.T) {
 				want := window.want(read, before.issue, standingEntry, fact)
 				if !reflect.DeepEqual(result.Refusal, want) || !result.Unspent {
 					t.Fatalf("the %s = %+v (unspent %v), want the refusal %+v, unspent", request.name, result.Refusal, result.Unspent, want)
+				}
+				if now := standingOf(t, pool, engine, read.Key, true); !reflect.DeepEqual(now, before) {
+					t.Fatalf("the refused %s changed %s:\n before %+v\n after  %+v", request.name, read.Key, before, now)
+				}
+			})
+		}
+	}
+}
+
+// The same requests on an issue held for its plan's tasks that no task needs (record.HoldPlanSinks),
+// whose answer names the plan's tasks and their needs: the record judges each request before the
+// hold does (Engine.apply: requestRefusal, then sinksHeldCall). LEGION-211 is the target above, at
+// implementing, with a second task z that no task needs beside its default task, as a plan stored
+// before intake recorded needs holds, so the boot holds it. An adoption that took the
+// sub-architect's own issue out of the tree answers ISSUE_OUTSIDE_TREE, and a fact of the
+// generation before the one the issue stands at answers the request's own STALE_GENERATION, each
+// unspent with nothing changed and none of the hold's words; the control, the owning architect's
+// request of the generation the issue stands at, with the open run its route read
+// (record.Store.OpenStep), answers 409 PLAN_SINKS_HELD. Each route's fact is built as the route
+// builds it (api's signOff, phaseBackward, phaseRetry and stopTask). close_root is not among them:
+// its route sends it for a tree's root alone, and its own architect is the only one above a root,
+// but it passes the same two guards in the same order.
+func TestAnArchitectsRequestOnAHeldPlanIsJudgedOnTheRecordBeforeTheHold(t *testing.T) {
+	t.Parallel()
+	requests := []struct {
+		name string
+		fact func(by claim.Token, read record.Issue, entry record.StepEntry) intake.Fact
+	}{
+		{"sign_off", func(by claim.Token, read record.Issue, entry record.StepEntry) intake.Fact {
+			return intake.SignOff{Issue: read.Key, By: by, Generation: read.Generation, Entry: entry}
+		}},
+		{"request_backward_move", func(by claim.Token, read record.Issue, entry record.StepEntry) intake.Fact {
+			return intake.BackwardMove{Issue: read.Key, Requester: claim.RoleArchitect, To: phase.Implementing, Reason: "the evidence does not cover the migration",
+				By: by, Generation: read.Generation, Entry: entry}
+		}},
+		{"retry_or_escalate", func(by claim.Token, read record.Issue, _ record.StepEntry) intake.Fact {
+			return intake.RetryOrEscalate{Issue: read.Key, Decision: intake.RetryDecision, Reason: "go on", By: by, Generation: read.Generation}
+		}},
+		{"stop_task", func(by claim.Token, read record.Issue, _ record.StepEntry) intake.Fact {
+			return intake.TaskStopped{Issue: read.Key, Task: "default", By: by, Generation: read.Generation}
+		}},
+	}
+	windows := []struct {
+		name string
+		// between is what commits between the route's read and the fact; stale says the route read
+		// the generation before the one the issue stands at.
+		between func(t *testing.T, pool *pgxpool.Pool, engine *Engine)
+		stale   bool
+		want    func(name string, read record.Issue, fact intake.Fact) *intake.Refusal
+	}{
+		{name: "control: the owning architect's request of the record its route read"},
+		{name: "an adoption took the sub-architect's own issue out of the tree", between: func(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
+			adoptInto(t, pool, engine, "LEGION-209", otherRoot(t, pool))
+		}, want: func(name string, read record.Issue, _ intake.Fact) *intake.Refusal {
+			return intake.IssueOutsideTree(read.Key, subArchitect(t, "LEGION-209"), name)
+		}},
+		{name: "the route read the generation before the one the issue stands at", stale: true, want: func(_ string, read record.Issue, fact intake.Fact) *intake.Refusal {
+			return fact.(intake.ArchitectRequest).StaleGeneration(read.Generation)
+		}},
+	}
+	for _, request := range requests {
+		for _, window := range windows {
+			t.Run(request.name+": "+window.name, func(t *testing.T) {
+				pool := migratedPool(t)
+				engine := returnEngine()
+				target := subTreeTarget(t, pool, engine, phase.Implementing)
+				seedRecord(t, pool, func(tx pgx.Tx) error {
+					if _, err := tx.Exec(t.Context(), `insert into plan_tasks (issue, generation, task, plan_version, block_text, state)
+						select issue, generation, 'z', plan_version, 'Do z.', 'waiting' from plan_tasks
+						where issue = $1 and generation = $2 and task = 'default'`, target.Key, int64(target.Generation)); err != nil {
+						return err
+					}
+					_, err := tx.Exec(t.Context(), `insert into plan_steps (issue, generation, task, position, role, type)
+						values ($1, $2, 'z', 1, 'implementer', 'implementation')`, target.Key, int64(target.Generation))
+					return err
+				})
+				rebooted(t, pool)
+				joinFactSpent(t, "the boot", applyFacts(t, pool, engine)("boot", intake.DaemonBooted{Boot: 1}))
+				heldForSinks(t, pool, engine, target.Key, "after the boot", "")
+				read, readEntry := issueOf(t, pool, engine, target.Key), openStepOf(t, pool, engine, target.Key)
+				factRead := read
+				if window.stale {
+					factRead.Generation--
+				}
+				fact := request.fact(subArchitect(t, "LEGION-209"), factRead, readEntry)
+				if window.between != nil {
+					window.between(t, pool, engine)
+				}
+				before := standingOf(t, pool, engine, read.Key, true)
+				result := applyFacts(t, pool, engine)("request", fact)
+				if window.want == nil {
+					if result.Refusal == nil || result.Refusal.Status != 409 || result.Refusal.Code != sinksHeldCode || !result.Unspent ||
+						!strings.Contains(result.Refusal.Message, sinksVersionWords) {
+						t.Fatalf("the owning architect's %s of the held %s = %+v (unspent %v), want 409 %s unspent with the words that name the version",
+							request.name, read.Key, result.Refusal, result.Unspent, sinksHeldCode)
+					}
+				} else {
+					want := window.want(request.name, read, fact)
+					if !reflect.DeepEqual(result.Refusal, want) || !result.Unspent {
+						t.Fatalf("the %s = %+v (unspent %v), want the refusal %+v, unspent", request.name, result.Refusal, result.Unspent, want)
+					}
+					if strings.Contains(result.Refusal.Message, "no task needs") {
+						t.Fatalf("the refused %s names the held plan: %q", request.name, result.Refusal.Message)
+					}
 				}
 				if now := standingOf(t, pool, engine, read.Key, true); !reflect.DeepEqual(now, before) {
 					t.Fatalf("the refused %s changed %s:\n before %+v\n after  %+v", request.name, read.Key, before, now)

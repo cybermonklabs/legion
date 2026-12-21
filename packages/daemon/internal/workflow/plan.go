@@ -437,9 +437,10 @@ func (e *Engine) rateRetro(ctx context.Context, tx pgx.Tx, s TaskScope, rating r
 // it is the issue's, and each task of it stands at its step with its run open, its worker keeping
 // its work for the version that ends the hold. A task here stands in no step (standingStep), so a
 // plan-sinks hold here would end those runs (runOver) and open none at the boot
-// (OpenUncountedRuns). A release of that hold is refused on the issue's hold before any task is
-// read (sinksHeldCall for the retry and the escalation, restartPhase for the operator's restart),
-// and a todo on such a root keeps it (releaseHeldRoot).
+// (OpenUncountedRuns). A release of that hold is refused on the issue's hold, which reads the plan
+// rows, before a held task is chosen: sinksHeldCall for a retry or escalation, the architect's or
+// the operator's of a held issue, and restartPhase for the operator's restart of a role. A todo on
+// such a root keeps it (releaseHeldRoot).
 func planHold(s TaskScope) bool {
 	if !s.walk.Stored {
 		return false

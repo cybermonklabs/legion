@@ -788,8 +788,12 @@ func TestAStartOfAHeldIssueWaitsForTheVersionThatEndsTheHold(t *testing.T) {
 // the version first, and each that the call changed nothing and sending it again changes nothing
 // while the hold stands. The architect's retry and escalation are among them, with no task named
 // and with a running task named: the hold is the issue's, so no task of the plan stands held or
-// stopped for them to choose. The control is the same call on a plan of one such task, which the
-// hold does not answer, whatever its handler makes of it.
+// stopped for them to choose. Each architect's fact carries what its route builds it from: the
+// owning architect's claim, the generation it read, and for a sign-off or the architect's move
+// back the open run it read (record.Store.OpenStep, as api's signOff and phaseBackward read it),
+// since the record judges each of those before the hold (requestRefusal). The control is the same
+// call on a plan of one such task, which the hold does not answer, whatever its handler makes of
+// it.
 func TestAnAgentsCallOnAPlanOfTwoSinksIsRefusedUpFront(t *testing.T) {
 	t.Parallel()
 	const (
@@ -798,40 +802,55 @@ func TestAnAgentsCallOnAPlanOfTwoSinksIsRefusedUpFront(t *testing.T) {
 		architectFirst = "the issue's architect registers the version of the plan that ends the hold first (register_plan)"
 		completionOnly = "send this same completion again"
 	)
+	// callRead is what a call's route read before its fact: the open run of the worker that calls
+	// (run), and for an architect's request the owning architect's claim (by) and the open run of
+	// the step the issue stands in (entry).
+	type callRead struct {
+		run   record.StepRef
+		by    claim.Token
+		entry record.StepEntry
+	}
 	calls := []struct {
 		name string
 		says string
-		fact func(root record.Issue, run record.StepRef) intake.Fact
+		fact func(root record.Issue, read callRead) intake.Fact
 	}{
-		{"phase_backward", workerWaits, func(root record.Issue, _ record.StepRef) intake.Fact {
+		{"phase_backward", workerWaits, func(root record.Issue, _ callRead) intake.Fact {
 			return intake.BackwardMove{Issue: root.Key, Requester: claim.RoleReviewer, To: phase.Implementing, Reason: "the review found a defect"}
 		}},
-		{"phase_backward by the architect", architectFirst, func(root record.Issue, _ record.StepRef) intake.Fact {
-			return intake.BackwardMove{Issue: root.Key, Requester: claim.RoleArchitect, To: phase.Implementing, Reason: "the acceptance found a gap"}
+		{"phase_backward by the architect", architectFirst, func(root record.Issue, read callRead) intake.Fact {
+			return intake.BackwardMove{Issue: root.Key, Requester: claim.RoleArchitect, To: phase.Implementing, Reason: "the acceptance found a gap",
+				By: read.by, Generation: root.Generation, Entry: read.entry}
 		}},
-		{"signoff", architectFirst, func(root record.Issue, _ record.StepRef) intake.Fact { return intake.SignOff{Issue: root.Key} }},
-		{"retro_report", workerWaits, func(root record.Issue, _ record.StepRef) intake.Fact { return intake.RetroReport{Issue: root.Key} }},
-		{"stop_task", architectFirst, func(root record.Issue, _ record.StepRef) intake.Fact {
-			return intake.TaskStopped{Issue: root.Key, Task: "a", Generation: root.Generation}
+		{"signoff", architectFirst, func(root record.Issue, read callRead) intake.Fact {
+			return intake.SignOff{Issue: root.Key, By: read.by, Generation: root.Generation, Entry: read.entry}
 		}},
-		{"report_defect", architectFirst, func(root record.Issue, _ record.StepRef) intake.Fact {
+		{"retro_report", workerWaits, func(root record.Issue, _ callRead) intake.Fact { return intake.RetroReport{Issue: root.Key} }},
+		{"stop_task", architectFirst, func(root record.Issue, read callRead) intake.Fact {
+			return intake.TaskStopped{Issue: root.Key, Task: "a", By: read.by, Generation: root.Generation}
+		}},
+		{"report_defect", architectFirst, func(root record.Issue, _ callRead) intake.Fact {
 			return intake.DefectReport{Issue: root.Key, Text: "a defect"}
 		}},
-		{"withdraw_defect", architectFirst, func(root record.Issue, _ record.StepRef) intake.Fact {
+		{"withdraw_defect", architectFirst, func(root record.Issue, _ callRead) intake.Fact {
 			return intake.DefectWithdrawal{Issue: root.Key, Defect: 1, Reason: "not a defect"}
 		}},
-		{"close_root", architectFirst, func(root record.Issue, _ record.StepRef) intake.Fact { return intake.CloseRoot{Issue: root.Key} }},
-		{"wait_for", workerWaits, func(_ record.Issue, run record.StepRef) intake.Fact {
-			return intake.WaitDeclared{Run: run, ID: "w1", WaitingOn: "a person", WakeAt: stepClock.Add(time.Hour), At: stepClock}
+		{"close_root", architectFirst, func(root record.Issue, read callRead) intake.Fact {
+			return intake.CloseRoot{Issue: root.Key, By: read.by, Generation: root.Generation}
 		}},
-		{"retry_or_escalate: a retry", architectFirst, func(root record.Issue, _ record.StepRef) intake.Fact {
-			return intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Reason: "go on"}
+		{"wait_for", workerWaits, func(_ record.Issue, read callRead) intake.Fact {
+			return intake.WaitDeclared{Run: read.run, ID: "w1", WaitingOn: "a person", WakeAt: stepClock.Add(time.Hour), At: stepClock}
 		}},
-		{"retry_or_escalate: an escalation", architectFirst, func(root record.Issue, _ record.StepRef) intake.Fact {
-			return intake.RetryOrEscalate{Issue: root.Key, Decision: intake.EscalateDecision, Reason: "the plan looks wrong"}
+		{"retry_or_escalate: a retry", architectFirst, func(root record.Issue, read callRead) intake.Fact {
+			return intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Reason: "go on", By: read.by, Generation: root.Generation}
 		}},
-		{"retry_or_escalate: a retry naming a running task", architectFirst, func(root record.Issue, _ record.StepRef) intake.Fact {
-			return intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Reason: "go on", Task: "b"}
+		{"retry_or_escalate: an escalation", architectFirst, func(root record.Issue, read callRead) intake.Fact {
+			return intake.RetryOrEscalate{Issue: root.Key, Decision: intake.EscalateDecision, Reason: "the plan looks wrong", By: read.by,
+				Generation: root.Generation}
+		}},
+		{"retry_or_escalate: a retry naming a running task", architectFirst, func(root record.Issue, read callRead) intake.Fact {
+			return intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Reason: "go on", Task: "b", By: read.by,
+				Generation: root.Generation}
 		}},
 	}
 	for _, tc := range []struct {
@@ -845,17 +864,17 @@ func TestAnAgentsCallOnAPlanOfTwoSinksIsRefusedUpFront(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool, engine, root, _ := seedMergeShape(t, tc.shape)
-			var run record.StepRef
+			read := callRead{by: claim.Token(treeRoleToken(t, root.Key, claim.RoleArchitect)), entry: openStepOf(t, pool, engine, root.Key)}
 			seedRecord(t, pool, func(tx pgx.Tx) error {
 				runs, err := record.NewStore().OpenRuns(t.Context(), tx, []string{root.Key})
 				if len(runs) > 0 {
-					run = runs[0].Ref
+					read.run = runs[0].Ref
 				}
 				return err
 			})
 			started := startsWritten(t, pool, root.Key)
 			for i, call := range calls {
-				result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "api", fmt.Sprintf("call-%d", i), call.fact(root, run), engine, admissionStub{})
+				result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "api", fmt.Sprintf("call-%d", i), call.fact(root, read), engine, admissionStub{})
 				refused := err == nil && result.Refusal != nil && result.Refusal.Code == sinksHeldCode
 				switch {
 				case tc.held && (!refused || !result.Unspent || !strings.Contains(result.Refusal.Message, sinksVersionWords)):
