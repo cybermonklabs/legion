@@ -599,6 +599,7 @@ func (r *roomQueries) flush(ctx context.Context, query roomQuery) {
 	if len(rooms) == 0 {
 		rooms = []string{query.Room}
 	}
+	rooms = rooms[:1]
 	var waits []roomFlushWait
 	for _, room := range rooms {
 		live := s.srv.GetDoc(room)
