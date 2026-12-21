@@ -1,7 +1,7 @@
--- 20261220105300_issue_spec_search.down.sql
+-- 20261221032447_issue_spec_search.down.sql
 --
 -- The rollback an operator runs by hand, with no process of the release that carries
--- 20261220105300 serving. A narrowed issue's issues.search holds its key and its title alone,
+-- 20261221032447 serving. A narrowed issue's issues.search holds its key and its title alone,
 -- which the release before reads as the issue's whole vector: every issue once the cutover
 -- (issue_spec_search_state.cut_at) is set and the narrowing has passed it, and before it each issue
 -- whose whole vector would pass the single-row bound (issue_spec_search.narrowed_before_cut), which

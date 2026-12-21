@@ -312,7 +312,7 @@ const (
 
 // The two issue arms' from list and the start of their where clause as main wrote them and as the
 // head writes them: the head's arms join each issue's spec row and rank on the issue's effective
-// vector (issue_search_effective, migration 20261220105300), and its matches arm takes its
+// vector (issue_search_effective, migration 20261221032447), and its matches arm takes its
 // candidates from both GINs, the spec row's only for an issue whose own row is narrowed
 // (buildSearchKeywordLegs).
 const (

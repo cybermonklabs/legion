@@ -78,7 +78,7 @@ type seedRun struct {
 	// a vector - and the settle step writes it there (settleOwedIssueTexts). On a schema without it
 	// the version's trigger wrote the text itself.
 	issueOwed bool
-	// issueSearchOwed is whether the schema carries issue_search_owed (20261220105300): on such a
+	// issueSearchOwed is whether the schema carries issue_search_owed (20261221032447): on such a
 	// schema a version of an issue's spec writes no issues row and owes the issue its keyword
 	// vector, which the settle step writes (settleOwedIssueSearch).
 	issueSearchOwed bool

@@ -4,7 +4,7 @@ body: |-
   transaction. Every write of an issues row that was not HOT (a title, a status, an assignee, a rank)
   carried the whole spec vector into its new row, and the index took one entry for each word of the
   spec: on a cold cache a title write of a large issue took 5.7 s and a status write 3.9 to 4.3 s.
-  Migration `20261220105300_issue_spec_search` keeps each issue's spec words in
+  Migration `20261221032447_issue_spec_search` keeps each issue's spec words in
   `issue_spec_search` under an index of its own. A version of an issue's spec now writes no issues
   row: it records what it owes the issue in `issue_search_owed`, and a background worker writes it in
   bounded transactions of its own, from the issue's current title and newest spec, so keyword

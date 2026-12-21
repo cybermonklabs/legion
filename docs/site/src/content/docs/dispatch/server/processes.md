@@ -690,7 +690,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   A run that stops keeps every batch it committed, and the next run goes on from there.
 
 - **An issue's spec words.**
-  Each process registers how it reads an issue's keyword vector in `server_process_issue_spec_search`, keyed by its instance (migration `20261220105300_issue_spec_search`):
+  Each process registers how it reads an issue's keyword vector in `server_process_issue_spec_search`, keyed by its instance (migration `20261221032447_issue_spec_search`):
   this build registers 1 (`processes.IssueSpecSearch`), a build that reads the issue's row joined with its spec row (`issue_search_effective`).
   A build with no row reads `issues.search` alone, so the issue spec pass sets its cutover, after which an issue's row holds its key and title alone, only while no such process has heartbeated within the owner lock's legacy window (`processes.EarlierIssueSpecSearch`).
   Before the cutover this build narrows only an issue whose whole vector passes the single-row bound (`store.IssueSearchWholeRewriteBound`): its boot narrows each such row before it serves, so no write of it by either build enters the whole vector; a build with no row misses such an issue by its spec's words while it serves, and the cutover queues each such issue for its search row again.

@@ -132,7 +132,7 @@ func TestTheRecordStepLeavesAStaleIssueUntilTheRepair(t *testing.T) {
 // vector of the old text current.
 //
 // The spec version and the title edit each leave the issue's row at its old text and the issue
-// owed its new one (embeddings_issue_owed, migrations 20261209213003 and 20261220105300). The
+// owed its new one (embeddings_issue_owed, migrations 20261209213003 and 20261221032447). The
 // report counts it lacking at once, waiting since the edit; main's statements read an issue's wait
 // from its row's pending_since alone, so the three sides are compared once the queue has written
 // the issue's new text.

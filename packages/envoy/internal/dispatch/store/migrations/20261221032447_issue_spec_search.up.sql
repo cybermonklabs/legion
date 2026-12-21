@@ -1,4 +1,4 @@
--- 20261220105300_issue_spec_search.up.sql - an issue's spec lexemes in a table of their own, so no
+-- 20261221032447_issue_spec_search.up.sql - an issue's spec lexemes in a table of their own, so no
 -- issue write enters them in issues_search.
 --
 -- issues.search held the key and the title at weight A and the whole spec at weight C

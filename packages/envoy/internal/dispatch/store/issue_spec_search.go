@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// The passes of the issue spec table (migration 20261220105300): the owed writes of each spec
+// The passes of the issue spec table (migration 20261221032447): the owed writes of each spec
 // version (WriteOwedIssueSearch), the fill of the spec rows of the issues stored before the
 // migration, the cutover, and the narrowing of each whole issue row to its head
 // (StepIssueSpecSearch). Each batch is one transaction of its own, sized by what it enters in a GIN
@@ -74,7 +74,7 @@ type owedIssueSearch struct {
 // charged at 0.687 ms a read (5,493 lexemes: the title write 4.9 s charged; at 5,997 the title and
 // parent writes passed 5.1 s). A wider row is narrowed before the cutover too: the boot narrows each
 // row stored over it (NarrowWideIssueSearch), the owed writes one whose new spec passes it, and the
-// trigger keeps such a row's head, so a build before 20261220105300 misses its spec's words while it
+// trigger keeps such a row's head, so a build before 20261221032447 misses its spec's words while it
 // serves.
 const IssueSearchWholeRewriteBound = 5493
 
@@ -94,7 +94,7 @@ const owedIssueSearchClaim = `
 	for update of o skip locked`
 
 // issueSearchWholeRewrite writes each issue's vector whole from its newest spec, the write a spec
-// version made in its own transaction before 20261220105300; as that write did, it writes an
+// version made in its own transaction before 20261221032447; as that write did, it writes an
 // unchanged vector too, which queues the issue's search table row for the spec's new text.
 const issueSearchWholeRewrite = `
 	update issues i set search = v.search
@@ -584,7 +584,7 @@ const issueSearchWidenColumns = `
 		exists (select from pg_attribute where attrelid = 'issues'::regclass and attname = 'search_narrow' and not attisdropped)`
 
 // issueSearchWidenFill writes the whole vector of each issue of the batch whose search_whole is
-// null: a row that holds weight C as it stands, which is what a build before 20261220105300 read
+// null: a row that holds weight C as it stands, which is what a build before 20261221032447 read
 // of it, else issue_search_vector from its current key, title and newest spec. One the issues
 // trigger or the owed writes wrote since the rebuild began is current.
 const issueSearchWidenFill = `
@@ -618,7 +618,7 @@ const issueSearchWidenRefuse = `
 const issueSearchWidenIndexLock = `hashtextextended('issue_search_widen_index', 0)`
 
 // issueSearchNarrowedBeforeCutRequeue queues each issue narrowed before the cutover for its search
-// table row again: a build before 20261220105300 that drained the issue then wrote it from
+// table row again: a build before 20261221032447 that drained the issue then wrote it from
 // issues.search alone, the head, without the spec's words, which this one's drain writes again from
 // the issue's effective vector.
 const issueSearchNarrowedBeforeCutRequeue = `
@@ -630,7 +630,7 @@ const issueSearchNarrowedBeforeCutRequeue = `
 // composes an issue's old vector from its head and its spec row only after the cutover, and a
 // window of queue rows written on both sides of it would hold an issue's first spec save before it
 // read as a narrowed head. The widen's swap runs it: a queue row written before it describes an
-// issue's old vector as its head and its spec row's, which a build before 20261220105300, and this
+// issue's old vector as its head and its spec row's, which a build before 20261221032447, and this
 // one once the cutover is refused, reads as the issue's whole old vector.
 const issueSearchTermsReset = `
 	update search_term_totals t set snapshot = null

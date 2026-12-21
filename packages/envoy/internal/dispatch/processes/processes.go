@@ -35,7 +35,7 @@
 // (RankLockOrder, migration 20261217112819), which a board move between equal neighbours reads
 // before it takes any lock (EarlierRankLockOrder); server_process_issue_spec_search records whether
 // it reads an issue's keyword vector through issue_search_effective (IssueSpecSearch, migration
-// 20261220105300), which the issue spec pass reads before it sets the cutover
+// 20261221032447), which the issue spec pass reads before it sets the cutover
 // (EarlierIssueSpecSearch).
 package processes
 
@@ -302,7 +302,7 @@ func EarlierRankLockOrder(ctx context.Context, db store.Queryer) (bool, error) {
 }
 
 // IssueSpecSearch is how this build reads an issue's keyword vector, which admit registers in
-// server_process_issue_spec_search (migration 20261220105300): 1, a build that reads
+// server_process_issue_spec_search (migration 20261221032447): 1, a build that reads
 // issue_search_effective, the issue's own row joined with its spec row once the row holds the key
 // and the title alone. A process with no registration row, or a row at 0, reads issues.search alone
 // and would miss an issue whose spec alone holds the words, so the cutover is not set while such a

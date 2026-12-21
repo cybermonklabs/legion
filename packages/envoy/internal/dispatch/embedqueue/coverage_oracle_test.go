@@ -369,7 +369,7 @@ func seedEveryCoverageState(t *testing.T, database *store.Store) coverageStates 
 // each with its table's triggers off (withTableTriggersOff), which leave the issue's row embedded
 // at its old text; a title edit with its trigger on and a new spec version, each of which leaves
 // the row embedded at its old text and the issue owed its new one (embeddings_issue_owed,
-// migrations 20261209213003 and 20261220105300); and an issue's row deleted. It also adds an
+// migrations 20261209213003 and 20261221032447); and an issue's row deleted. It also adds an
 // issue embedded at its text that no record run has seen, and rewrites a window at a new text, as
 // its writer would. The owed issues wait a moment, where the issue its row deleted has waited
 // hours, so main's statements, which read an issue's wait from its row's pending_since alone, name

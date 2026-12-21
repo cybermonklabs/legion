@@ -18,7 +18,7 @@ import (
 // The vector is of the final title and spec, so the coverage row is current only after both writes.
 // The issue's row holds a vector, so A's title update and B's version each leave it as it was and
 // owe the issue the final text (embeddings_issue_owed, migrations 20261209213003 and
-// 20261220105300), which the queue then writes.
+// 20261221032447), which the queue then writes.
 func TestPrimaryVersionInsertAndIssueUpdateUseOneLockOrder(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

@@ -173,7 +173,7 @@ const tables = [
   "search_term_queue",
   "search_coverage_issues",
   "document_search",
-  // Each issue's spec lexemes (migration 20261220105300, `on delete cascade` from issues) and the
+  // Each issue's spec lexemes (migration 20261221032447, `on delete cascade` from issues) and the
   // writes a spec version owes its issue, keyed by the issue key with no foreign key: an owed row a
   // scenario left would make the issue spec pass rewrite the next scenario's issue of the same key
   // from a spec it never wrote.
@@ -465,7 +465,7 @@ const kept: Readonly<Record<string, string>> = {
   server_process_rank_lock_order:
     "each live server process's registration that it takes the owner locks of a board move between equal neighbours before it tries the rank keys (migration 20261217112819), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and each move between equal neighbours would answer 409 RANK_CONTENDED (internal/dispatch/processes)",
   server_process_issue_spec_search:
-    "each live server process's registration that it reads an issue's keyword vector through issue_search_effective (migration 20261220105300), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and the issue spec pass would never set its cutover (internal/dispatch/processes)",
+    "each live server process's registration that it reads an issue's keyword vector through issue_search_effective (migration 20261221032447), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and the issue spec pass would never set its cutover (internal/dispatch/processes)",
   server_process_mergeable_barriers:
     "each live print server process's mergeability cutoff (migration 20261210080924), written with its server_processes row at boot and kept with it (internal/dispatch/processes)",
   server_build_announcements:
@@ -488,7 +488,7 @@ const kept: Readonly<Record<string, string>> = {
   priority_members_order_fill: keptFillRecord,
   issue_resolved_fill: keptFillRecord,
   issue_spec_search_state:
-    "the issue spec fill's cursor and the cutover (migration 20261220105300), its one row inserted by its migration: without it the issues trigger reads no cutover and every pass of the issue spec table stops (internal/dispatch/store/issue_spec_search.go)",
+    "the issue spec fill's cursor and the cutover (migration 20261221032447), its one row inserted by its migration: without it the issues trigger reads no cutover and every pass of the issue spec table stops (internal/dispatch/store/issue_spec_search.go)",
   meaning_vectors_fill:
     "the meaning-vector fill's one row (migration 20261212052520), its cursor and its done and paused state, which its migration inserts: without it the fill stops for good (store.ErrMeaningVectorsFillProgressGone) and no partition gets its index, since the index build reads it first (internal/dispatch/store/meaning_vectors_indexes.go)",
   document_search_backfill:

@@ -118,7 +118,7 @@ func TestIssuesSearchSpecMigrationReindexesTheIssuesStoredBeforeIt(t *testing.T)
 
 // 20261105145243's trigger re-indexes an issue when its primary document gains a version, which
 // is the only write that changes the issue's vector without touching the issue's own row. At the
-// head (20261220105300) the trigger records the issue owed, and the owed write re-indexes it.
+// head (20261221032447) the trigger records the issue owed, and the owed write re-indexes it.
 func TestTheIssuesSearchTriggerIndexesAVersionWrittenAfterIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -151,7 +151,7 @@ func TestTheIssuesSearchTriggerIndexesAVersionWrittenAfterIt(t *testing.T) {
 // time over the same latest version. The issue ends with the vector the schema before the change
 // wrote, byte for byte, so the change is the count alone. Each re-vector is an update of the
 // issue's search, which 20261101182522's trigger records in search_term_queue, so the queue
-// counts them. At the head (20261220105300) the trigger records the issue owed and the owed write
+// counts them. At the head (20261221032447) the trigger records the issue owed and the owed write
 // makes that update, so on the head's schema the test runs the owed writes before it counts and
 // after the insert. The second case's latest version holds no markdown (an image), which fires no
 // trigger; the version below it still re-vectors the issue, over that image version as before.

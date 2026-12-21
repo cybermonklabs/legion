@@ -193,7 +193,7 @@ func duplicateKeyLexemes(ctx context.Context, q queryer, project string) (map[st
 //
 // A term that matches both a candidate's title and its spec counts once: the two arms are joined
 // with `union`, which takes distinct (key, lexeme, idf) before the sum, and idf is a function of
-// the lexeme. The issue arm needs no spec row (migration 20261220105300) where the issue's own row
+// the lexeme. The issue arm needs no spec row (migration 20261221032447) where the issue's own row
 // holds the key and the title alone: the document arm reads the spec, the newest version of the
 // primary document (a primary artifact is a doc) whose markdown is set, as soon as it is saved,
 // where a spec row holds the words of the version the owed write last read.

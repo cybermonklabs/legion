@@ -113,7 +113,7 @@ func (startup *startupState) startStoreLoops() {
 	// costs one take of the lease and one read of the record.
 	// Boot fill.
 	go api.RunSearchItemsFill(ctx, database, searchItemsFillLeases)
-	// issue_spec_search (migration 20261220105300) holds each issue's spec lexemes. The worker
+	// issue_spec_search (migration 20261221032447) holds each issue's spec lexemes. The worker
 	// writes, in every process with no lease, what each spec version owes its issue's keyword
 	// vector, in batches that hold their issues' owners before they begin (api.RunIssueSearchOwedWorker).
 	// Timer that stays.

@@ -262,7 +262,7 @@ const (
 
 // buildSearchKeywordLegs emits only the arms admitted by kinds for the given project and date scope.
 // An issue arm matches and ranks the issue's effective vector (issue_search_effective, migration
-// 20261220105300): its own row, or once that row holds the key and the title alone, the row joined
+// 20261221032447): its own row, or once that row holds the key and the title alone, the row joined
 // with its spec row. Its candidates come from both GINs, the spec row's only for an issue whose own
 // row is narrowed; for the related check's query, an OR of single lexemes (relatedTerms.TSQuery),
 // the union of the two matches is the match of the joined vector.

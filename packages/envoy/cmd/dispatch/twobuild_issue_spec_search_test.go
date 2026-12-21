@@ -1,6 +1,6 @@
 //go:build twobuild
 
-// The issue spec table's roll (migration 20261220105300) on the database both builds share
+// The issue spec table's roll (migration 20261221032447) on the database both builds share
 // (twobuild_harness_test.go holds the harness both builds start with).
 
 package main

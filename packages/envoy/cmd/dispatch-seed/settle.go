@@ -371,7 +371,7 @@ func (r *seedRun) settleSearchItems(ctx context.Context) error {
 }
 
 // settleOwedIssueSearch writes what each spec version the seed wrote owes its issue's keyword
-// vector (issue_search_owed, 20261220105300) with the server's own batch
+// vector (issue_search_owed, 20261221032447) with the server's own batch
 // (store.WriteOwedIssueSearch), until no row is due, as the server's worker does
 // (api.RunIssueSearchOwedWorker). So each issue row holds its spec whole, as a database of the
 // release before holds it, and a server started on the seeded database finds nothing owed.

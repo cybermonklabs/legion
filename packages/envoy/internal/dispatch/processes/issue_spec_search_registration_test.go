@@ -13,7 +13,7 @@ import (
 // A registered process of this build reads issue_search_effective (IssueSpecSearch), so
 // IssueSpecSearchInFleet counts it while its heartbeat is within store.OwnerLockLegacyWindow of the
 // database's now(), and issue-search-widen refuses to step while it does. A process of a build
-// before 20261220105300 writes no issue spec registration and is not counted, so the widen steps
+// before 20261221032447 writes no issue spec registration and is not counted, so the widen steps
 // once this build's process is silent past the window, an earlier build's still live.
 func TestIssueSpecSearchInFleetCountsALiveProcessOfThisBuildAndTheWidenRefusesWhileItServes(t *testing.T) {
 	t.Parallel()

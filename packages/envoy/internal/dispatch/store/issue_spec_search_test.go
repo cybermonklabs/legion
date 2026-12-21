@@ -409,7 +409,7 @@ func narrowWideAtBoot(t *testing.T, ctx context.Context, store *Store) (int, err
 }
 
 // seedWideIssues seeds an issue per word count with a spec of that many distinct words, each row
-// stored whole as a release before 20261220105300 wrote it, no spec row and nothing owed.
+// stored whole as a release before 20261221032447 wrote it, no spec row and nothing owed.
 func seedWideIssues(t *testing.T, ctx context.Context, store *Store, words ...int) []string {
 	t.Helper()
 	var keys []string
@@ -496,7 +496,7 @@ func TestTheBootNarrowsEveryIssueRowOverTheSingleRowBoundAndResumesWhereItDied(t
 	}
 }
 
-// A build before 20261220105300 that drains the search table's queue while an issue is narrowed
+// A build before 20261221032447 that drains the search table's queue while an issue is narrowed
 // before the cutover writes the issue's row from issues.search alone, without the spec's words. The
 // cutover queues each issue narrowed before it again, so this build's drain writes its row from the
 // effective vector, main's whole vector, and a search finds it by a word of its spec alone.
@@ -878,7 +878,7 @@ func TestTheWidensSwapStaysUnderFiveSecondsColdAndAHeldLockRefusesIt(t *testing.
 	}
 }
 
-// seedUnfilledIssues seeds n issues with specs as issues stored before migration 20261220105300
+// seedUnfilledIssues seeds n issues with specs as issues stored before migration 20261221032447
 // are: each row whole, as a spec save wrote it then, no spec row and nothing owed, which the fill
 // finds. It answers the keys.
 func seedUnfilledIssues(t *testing.T, ctx context.Context, store *Store, n int) []string {

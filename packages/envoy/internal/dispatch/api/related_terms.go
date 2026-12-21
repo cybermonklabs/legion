@@ -192,7 +192,7 @@ const searchTermQueuedItemSQL = `
 // Of two queued rows for one item and part it reads the older one's vector, by id, which is the
 // vector the stored counts hold of that part: a writer takes the part's row lock, so one part's rows
 // are written, and become visible, in that order. An issue's rows have two parts once the issue spec
-// table's cutover is set (migration 20261220105300): its own row's (part null) and its spec row's
+// table's cutover is set (migration 20261221032447): its own row's (part null) and its spec row's
 // ('spec'), each ordered by its own row's lock. An issue's old vector is its own row's older vector
 // where that is an insert's (none) or whole (it holds weight C, the spec with it), or where the
 // cutover is not set, when no row is narrowed and one without weight C is that of a spec with no
