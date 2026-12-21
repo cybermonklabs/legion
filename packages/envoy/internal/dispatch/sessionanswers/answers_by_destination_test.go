@@ -42,7 +42,7 @@ func TestTheAnswersReadAnswersMainsRows(t *testing.T) {
 	ctx := context.Background()
 	since := f.now.Add(-72 * time.Hour)
 
-	inventory, err := List(ctx, f.database.Pool, answersReader, since, false)
+	inventory, err := List(ctx, f.database.Pool, *model.ServerViewer, answersReader, since, false)
 	if err != nil {
 		t.Fatalf("list the reader's answers: %v", err)
 	}
@@ -153,7 +153,7 @@ func TestTheAnswersReadAnswersMainsRows(t *testing.T) {
 	} {
 		step.edit()
 		f.send()
-		listed, err := List(ctx, f.database.Pool, answersReader, since, false)
+		listed, err := List(ctx, f.database.Pool, *model.ServerViewer, answersReader, since, false)
 		if err != nil {
 			t.Fatalf("list the reader's answers after %s: %v", step.name, err)
 		}
@@ -203,7 +203,9 @@ func requireMainsRows(t *testing.T, f *answersFixture, step string) {
 	for i := range comparisons {
 		each := &comparisons[i]
 		reads.Go(func() { each.want, each.wantErr = queryAnswerRows(f.database, mainQuery, each.session, each.since) })
-		reads.Go(func() { each.got, each.gotErr = queryAnswerRows(f.database, query, each.session, each.since) })
+		reads.Go(func() {
+			each.got, each.gotErr = queryAnswerRows(f.database, query, each.session, each.since, serverVisibility)
+		})
 	}
 	reads.Wait()
 	for _, each := range comparisons {
@@ -300,9 +302,9 @@ func (r answerRows) without(index int) answerRows {
 
 // readAnswerRows runs statement for session since since, bound as List binds the read, and fails
 // t where the read fails.
-func readAnswerRows(t *testing.T, database *store.Store, statement, session string, since time.Time) answerRows {
+func readAnswerRows(t *testing.T, database *store.Store, statement, session string, since time.Time, viewer ...string) answerRows {
 	t.Helper()
-	answered, err := queryAnswerRows(database, statement, session, since)
+	answered, err := queryAnswerRows(database, statement, session, since, viewer...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -312,8 +314,12 @@ func readAnswerRows(t *testing.T, database *store.Store, statement, session stri
 // queryAnswerRows runs statement for session since since, bound as List binds the read, and
 // answers why where the read fails, for a caller that reads off the test's goroutine, which alone
 // may fail the test (requireMainsRows).
-func queryAnswerRows(database *store.Store, statement, session string, since time.Time) (answerRows, error) {
-	rows, err := database.Pool.Query(context.Background(), statement, session, since, agentTopic(session))
+func queryAnswerRows(database *store.Store, statement, session string, since time.Time, viewer ...string) (answerRows, error) {
+	args := []any{session, since, agentTopic(session)}
+	for _, seen := range viewer {
+		args = append(args, seen)
+	}
+	rows, err := database.Pool.Query(context.Background(), statement, args...)
 	if err != nil {
 		return answerRows{}, fmt.Errorf("read %s's answers: %w", session, err)
 	}
@@ -384,7 +390,6 @@ func TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex(t *testing.T) {
 	}
 	defer connection.Release()
 	arguments := []any{answersReader, since, topic}
-	parameters, literals := benchtime.PreparedArguments(t, "the answers read", arguments...)
 
 	texts := []struct {
 		name, statement    string
@@ -396,6 +401,11 @@ func TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex(t *testing.T) {
 		{"main's answers read", mainQuery, true, 0},
 	}
 	for number, text := range texts {
+		args := arguments
+		if !text.control {
+			args = append(args, serverVisibility)
+		}
+		parameters, literals := benchtime.PreparedArguments(t, "the answers read", args...)
 		genericPlan, planUnder := explaintest.AnalyzedGenericPlan, explaintest.AnalyzedPlanUnder
 		if text.control {
 			genericPlan, planUnder = explaintest.GenericPlan, explainedUnder
@@ -407,7 +417,7 @@ func TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex(t *testing.T) {
 			{"the generic plan", genericPlan(t, ctx, connection, fmt.Sprintf("answers_read_%d", number),
 				text.statement, parameters, literals, "set local enable_seqscan = off")},
 			{"the plan for its values", planUnder(t, ctx, f.database.Pool, text.statement,
-				[]string{"set local enable_seqscan = off"}, arguments...)},
+				[]string{"set local enable_seqscan = off"}, args...)},
 		}
 		for _, plan := range plans {
 			subject := fmt.Sprintf("%s under %s", text.name, plan.name)
@@ -436,10 +446,25 @@ func TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex(t *testing.T) {
 						subject, read.Scan.Rows, read.Bitmap.Rows, read.Scan.RowsRemovedByFilter, plan.plan)
 				}
 			}
-			if unkeyed := explaintest.ScansWithoutIndexCond(t, plan.plan); len(unkeyed) > 0 {
-				t.Errorf("%s reads %v under no index condition:\n%s", subject, unkeyed, plan.plan)
-			}
+			requireKeyedAnswersPlan(t, plan.plan, subject)
 		}
+	}
+}
+
+func requireKeyedAnswersPlan(t testing.TB, plan json.RawMessage, subject string) {
+	t.Helper()
+	// The session access policy checks for a backfill marker by existence, not by row key.
+	const marker = "session_projects_filled"
+	for _, node := range explaintest.Nodes(t, plan) {
+		if node.Relation == marker && (node.Loops > 1 || node.Rows > 1) {
+			t.Errorf("%s checks the backfill marker per row: %v rows in %v loops", subject, node.Rows, node.Loops)
+		}
+	}
+	unkeyed := slices.DeleteFunc(explaintest.ScansWithoutIndexCond(t, plan), func(scan string) bool {
+		return scan == "Seq Scan on "+marker
+	})
+	if len(unkeyed) > 0 {
+		t.Errorf("%s reads %v under no index condition:\n%s", subject, unkeyed, plan)
 	}
 }
 

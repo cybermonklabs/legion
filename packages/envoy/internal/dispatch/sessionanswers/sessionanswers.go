@@ -23,6 +23,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -163,7 +164,7 @@ func currentQuery(commandOutcomes bool) string {
 	return `
 	with reached_by_destination as (
 		` + destinationColumns + destinationPredicate("$2", "$3") + `
-	), ` + itemSources(presentAnswerEvents, commandOutcomes, sourceFilter{}) + itemRows + itemOrder
+	), ` + itemSources(presentAnswerEvents, commandOutcomes, sourceFilter{}) + itemRows("$4") + itemOrder
 }
 
 // cutPublicationQuery reads whether the items at the cut $3 are unknown: whether an event of the
@@ -202,7 +203,7 @@ func queryAtCut(commandOutcomes bool) string {
 	with reached_by_destination as (
 		` + destinationColumns + destinationPredicate("$2", "$3") + `
 		  and e.published_at <= $4::timestamptz
-	), ` + itemSources(cutAnswerEvents, commandOutcomes, sourceFilter{}) + itemRows + itemOrder
+	), ` + itemSources(cutAnswerEvents, commandOutcomes, sourceFilter{}) + itemRows("$5") + itemOrder
 }
 
 // presentAnswerEvents is the from item and the where clause of answer_events at the present: the
@@ -295,10 +296,27 @@ const directCommandThread = `exists (
 		where in_reply_to is null and target = 'session:' || $1 and broadcast_id is null
 	)`
 
+const askOwnerJoins = `
+	left join issues i on i.key = a.issue_key
+	left join artifacts ar on ar.id = coalesce(a.artifact_id, a.block_artifact_id)`
+
+const commentOwnerJoins = `
+	left join issues i on i.key = c.issue_key
+	left join artifacts ar on ar.id = c.artifact_id`
+
+func readableOwner(viewer string) string {
+	return access.OwnedRowClause("coalesce(i.project_key, ar.project_key)", "ar.session_id", viewer)
+}
+
+func readableIssueMessage(viewer string) string {
+	return `(m.issue_key is null or ` + access.ProjectClause("i.project_key", viewer) + `)`
+}
+
 // itemRows reads each item that itemSources lists at its current words, an ask's answer as its
 // node holds it (asks.NodeAnswerJSONOf). At a cut the asks shadow names no node, so that read takes
 // the answer that the ask's newest state event at the cut carries.
-var itemRows = `
+func itemRows(viewer string) string {
+	return `
 	select 'answer' as kind, a.id::text as id, (n.answer->>'at')::timestamptz as at,
 	       null::timestamptz as edited_at, null::timestamptz as deleted_at, null::jsonb as deleted_by,
 	       null::jsonb as author, null::text as body, null::text as dispatch_words, n.answer, a.answer as row_answer,
@@ -313,10 +331,9 @@ var itemRows = `
 	       false as targeted
 	from answer_ids x
 	join asks a on a.id::text = x.id
-	cross join lateral (select ` + asks.NodeAnswerJSONOf("a") + ` as answer) n
-	left join issues i on i.key = a.issue_key
-	left join artifacts ar on ar.id = a.artifact_id
+	cross join lateral (select ` + asks.NodeAnswerJSONOf("a") + ` as answer) n` + askOwnerJoins + `
 	where n.answer is not null and (n.answer->>'at')::timestamptz >= $2
+	  and ` + readableOwner(viewer) + `
 	union all
 	select 'comment', c.id::text, c.created_at, c.edited_at, c.deleted_at, c.deleted_by, c.author, c.body, null, null, null, false,
 	       a.id::text, a.question,
@@ -330,10 +347,9 @@ var itemRows = `
 	       false
 	from comment_ids x
 	join comments c on c.id::text = x.id
-	left join asks a on a.id = c.ask_id
-	left join issues i on i.key = c.issue_key
-	left join artifacts ar on ar.id = c.artifact_id
+	left join asks a on a.id = c.ask_id` + commentOwnerJoins + `
 	where c.author->>'kind' = 'user' and c.created_at >= $2
+	  and ` + readableOwner(viewer) + `
 	union all
 	select 'message', m.id::text, m.created_at, m.edited_at, m.deleted_at, m.deleted_by, m.author, m.body, null, null, null, false,
 	       null, null,
@@ -409,6 +425,7 @@ var itemRows = `
 	where m.author->>'kind' = 'user' and m.created_at >= $2
 	  and (x.id is not null or (accepted.session_id = $1
 		and accepted.state = 'failed' and (accepted.command_outcome is not null or accepted.stopped)))
+	  and ` + readableIssueMessage(viewer) + `
 	union all
 	-- A decline has no answer to take a time from, so it sits at the resolution's own time, and
 	-- that time, not the event's, is what the window holds it to: the event is written moments
@@ -424,11 +441,10 @@ var itemRows = `
 	       '',
 	       false
 	from decline_ids x
-	join asks a on a.id::text = x.id
-	left join issues i on i.key = a.issue_key
-	left join artifacts ar on ar.id = a.artifact_id
+	join asks a on a.id::text = x.id` + askOwnerJoins + `
 	where (x.resolution->>'at')::timestamptz >= $2
-	`
+	  and ` + readableOwner(viewer)
+}
 
 const itemOrder = ` order by at desc, id desc`
 
@@ -468,8 +484,9 @@ const Window = 72 * time.Hour
 // words, for any other session. The follower route delivers an ask's answer, decline and replies
 // to its followers; the session route, the claimant route and a credit on the issue's primary
 // document each deliver some of them to sessions that do not own the ask.
-func List(ctx context.Context, pool *store.Pool, session string, since time.Time, commandOutcomes bool) ([]model.SessionAnswer, error) {
+func List(ctx context.Context, pool *store.Pool, viewer model.Viewer, session string, since time.Time, commandOutcomes bool) ([]model.SessionAnswer, error) {
 	topic := contracts.LegacyAgentSubject(session)
+	seen := access.VisibilityArgument(viewer)
 	var rows pgx.Rows
 	var err error
 	if cut, atCut := asof.CutFrom(ctx); atCut {
@@ -485,13 +502,13 @@ func List(ctx context.Context, pool *store.Pool, session string, since time.Time
 		if commandOutcomes {
 			statement = commandCutQuery
 		}
-		rows, err = pool.Query(ctx, statement, session, since, topic, cut.Time())
+		rows, err = pool.Query(ctx, statement, session, since, topic, cut.Time(), seen)
 	} else {
 		statement := query
 		if commandOutcomes {
 			statement = commandQuery
 		}
-		rows, err = pool.Query(ctx, statement, session, since, topic)
+		rows, err = pool.Query(ctx, statement, session, since, topic, seen)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read session %q answers: %w", session, err)

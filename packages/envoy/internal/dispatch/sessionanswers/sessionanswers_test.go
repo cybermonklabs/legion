@@ -19,6 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
+const serverVisibility = `{"all":true}`
+
 // TestMain runs the package's tests storetest.DefaultParallel at a time (SetDefaultParallel), under
 // storetest.MainEager, which makes the answers fixture's template (answersTemplate) and the message
 // deliveries' template (messageDeliveriesTemplate) before the tests, so the tests that clone them
@@ -52,7 +54,7 @@ func TestAQueuedDeliveryIsListedAsASentOneIs(t *testing.T) {
 			`, messageID, state); err != nil {
 				t.Fatalf("seed the %s delivery: %v", state, err)
 			}
-			items, err := List(ctx, database.Pool, "reader-"+state, time.Now().Add(-time.Hour), false)
+			items, err := List(ctx, database.Pool, *model.ServerViewer, "reader-"+state, time.Now().Add(-time.Hour), false)
 			if err != nil {
 				t.Fatalf("list what reached the session: %v", err)
 			}
@@ -145,7 +147,7 @@ func TestTheListMarksEveryMessageTheSessionsOwnDeliveryReached(t *testing.T) {
 		{"the other recipient's list", t.Context(), answersAsker, f.now.Add(-72 * time.Hour), map[string]bool{askerCopy.ID: true}},
 	} {
 		t.Run(read.name, func(t *testing.T) {
-			items, err := List(read.ctx, f.database.Pool, read.session, read.since, false)
+			items, err := List(read.ctx, f.database.Pool, *model.ServerViewer, read.session, read.since, false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -339,7 +341,7 @@ func TestCommandAnswersUseRecordedAttemptOutcomes(t *testing.T) {
 		}
 	}
 	f.send()
-	items, err := List(t.Context(), f.database.Pool, answersReader, f.now.Add(-72*time.Hour), true)
+	items, err := List(t.Context(), f.database.Pool, *model.ServerViewer, answersReader, f.now.Add(-72*time.Hour), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -409,7 +411,7 @@ func TestCommandReplyOutcomesMatchHostFixture(t *testing.T) {
 		})
 	}
 	f.send()
-	items, err := List(t.Context(), f.database.Pool, answersReader, f.now.Add(-72*time.Hour), true)
+	items, err := List(t.Context(), f.database.Pool, *model.ServerViewer, answersReader, f.now.Add(-72*time.Hour), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -455,7 +457,7 @@ func TestCommandAnswersRespectTheCut(t *testing.T) {
 		{"once both outcomes are recorded", outcomeAt, [2]model.SessionAnswerCommandOutcome{"ran", "not_sent"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			items, err := List(asof.WithCut(t.Context(), asof.CutAt(tc.at)), f.database.Pool, answersReader, tc.at.Add(-72*time.Hour), true)
+			items, err := List(asof.WithCut(t.Context(), asof.CutAt(tc.at)), f.database.Pool, *model.ServerViewer, answersReader, tc.at.Add(-72*time.Hour), true)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -507,7 +509,7 @@ func TestTheCutAnswersReadBoundsPublicationEvidenceByTopicAndWindow(t *testing.T
 		evidence bool
 	}{
 		{"cutPublicationQuery", cutPublicationQuery, []any{since, topic, cut.Time()}, true},
-		{"cutQuery", cutQuery, []any{session, since, topic, cut.Time()}, false},
+		{"cutQuery", cutQuery, []any{session, since, topic, cut.Time(), serverVisibility}, false},
 	} {
 		bound, err := asof.Bind(statement.sql, cut)
 		if err != nil {
@@ -534,7 +536,7 @@ func TestTheCutAnswersReadBoundsPublicationEvidenceByTopicAndWindow(t *testing.T
 				statement.name, index, scans, explaintest.Outline(t, plan))
 		}
 	}
-	items, err := List(asof.WithCut(ctx, cut), database.Pool, session, since, true)
+	items, err := List(asof.WithCut(ctx, cut), database.Pool, *model.ServerViewer, session, since, true)
 	if !errors.Is(err, ErrPublicationAtCutUnknown) || items != nil {
 		t.Fatalf("the unconfirmed event should leave the items unknown, got %#v, %v", items, err)
 	}
@@ -546,7 +548,7 @@ func TestTheCutAnswersReadBoundsPublicationEvidenceByTopicAndWindow(t *testing.T
 	`, since, topic); err != nil {
 		t.Fatalf("replace the one qualifying event with a retraction: %v", err)
 	}
-	items, err = List(asof.WithCut(ctx, cut), database.Pool, session, since, true)
+	items, err = List(asof.WithCut(ctx, cut), database.Pool, *model.ServerViewer, session, since, true)
 	if err != nil || items == nil || len(items) != 0 {
 		t.Fatalf("the retraction and out-of-window events should give an empty list, got %#v, %v", items, err)
 	}
@@ -653,8 +655,8 @@ func TestTheReadOfASessionsMessageDeliveriesReadsItsWindowsRange(t *testing.T) {
 
 	since := time.Now().Add(-72 * time.Hour)
 	const session, topic = "session-1", "notifications.agent.session-1"
-	requireMessageDeliveryPlan(t, explain(query, session, since, topic), "custom plan")
-	requireMessageDeliveryPlan(t, explain(commandQuery, session, since, topic), "capable custom plan")
+	requireMessageDeliveryPlan(t, explain(query, session, since, topic, serverVisibility), "custom plan")
+	requireMessageDeliveryPlan(t, explain(commandQuery, session, since, topic, serverVisibility), "capable custom plan")
 	// Move the message test outside the ordered subquery: the result is the same, but
 	// every command reads the recipient's window again before checking message IDs.
 	control := strings.NewReplacer(
@@ -666,21 +668,21 @@ func TestTheReadOfASessionsMessageDeliveriesReadsItsWindowsRange(t *testing.T) {
 		"where d.session_id = $1 and d.state in",
 		"where d.message_id = m.id and d.session_id = $1 and d.state in",
 	).Replace(query)
-	broad := explain(control, session, since, topic)
+	broad := explain(control, session, since, topic, serverVisibility)
 	explaintest.RequireControlFails(t, "custom plan", "window scan on each command", "a window scan from a message-keyed probe",
 		broad, func(t testing.TB) { requireMessageDeliveryPlan(t, broad, "window scan on each command") })
-	if _, err := tx.Exec(ctx, "prepare session_answers (text, timestamptz, text) as "+query); err != nil {
+	if _, err := tx.Exec(ctx, "prepare session_answers (text, timestamptz, text, jsonb) as "+query); err != nil {
 		t.Fatalf("prepare the read: %v", err)
 	}
 	if _, err := tx.Exec(ctx, "set local plan_cache_mode = force_generic_plan"); err != nil {
 		t.Fatalf("force generic plans: %v", err)
 	}
-	requireMessageDeliveryPlan(t, explain(`execute session_answers('session-1', now() - interval '72 hours', 'notifications.agent.session-1')`),
+	requireMessageDeliveryPlan(t, explain(`execute session_answers('session-1', now() - interval '72 hours', 'notifications.agent.session-1', '`+serverVisibility+`')`),
 		"generic plan")
-	if _, err := tx.Exec(ctx, "prepare command_session_answers (text, timestamptz, text) as "+commandQuery); err != nil {
+	if _, err := tx.Exec(ctx, "prepare command_session_answers (text, timestamptz, text, jsonb) as "+commandQuery); err != nil {
 		t.Fatalf("prepare the capable read: %v", err)
 	}
-	requireMessageDeliveryPlan(t, explain(`execute command_session_answers('session-1', now() - interval '72 hours', 'notifications.agent.session-1')`),
+	requireMessageDeliveryPlan(t, explain(`execute command_session_answers('session-1', now() - interval '72 hours', 'notifications.agent.session-1', '`+serverVisibility+`')`),
 		"capable generic plan")
 }
 

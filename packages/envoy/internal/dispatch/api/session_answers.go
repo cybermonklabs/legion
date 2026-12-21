@@ -37,6 +37,9 @@ const (
 	sessionAnswersV2Route = http.MethodGet + " /api/v2/agents/{session_id}/answers"
 )
 
+const sessionAnswersReadAccess = "Items from a project are included only if the caller may read that project. " +
+	"Asks and comments on an agent conversation's file follow the access rule for that conversation."
+
 // timedAnswersReads serves handler, recording each request into latency from the moment the
 // handler starts to the moment it returns (sessionanswers.Latency.Begin), a panic included, as
 // the access-log line around it times the request.
@@ -69,7 +72,9 @@ func timedAnswersReads(latency *sessionanswers.Latency, handler http.HandlerFunc
 // record gives (sessionAnswersAtTheCut), after max_chars has cut the list. A read at a cut carries
 // no cursor.
 func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	caller, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	session, err := requestSessionID(r)
@@ -79,7 +84,7 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 	}
 	query := r.URL.Query()
 	if _, after := query["after"]; after {
-		s.listSessionAnswerChanges(w, r, session, query)
+		s.listSessionAnswerChanges(w, r, caller, session, query)
 		return
 	}
 	now := s.clock().Now().UTC()
@@ -119,7 +124,12 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 	}
 	items := []model.SessionAnswer{}
 	if !since.After(now) {
-		if items, err = sessionanswers.List(r.Context(), s.deps.Store.Pool, session, since, commandOutcomes); err != nil {
+		viewer, err := s.viewerOf(r.Context(), caller)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if items, err = sessionanswers.List(r.Context(), s.deps.Store.Pool, viewer, session, since, commandOutcomes); err != nil {
 			if errors.Is(err, sessionanswers.ErrPublicationAtCutUnknown) {
 				leaveOut(r.Context(), "/items", "/total")
 				WriteJSON(w, http.StatusOK, model.SessionAnswersResponse{SessionID: session, Since: since})
@@ -148,7 +158,7 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 // the full read reads it. A cursor the log no longer holds, or one too far behind the horizon,
 // answers 409 ANSWERS_CURSOR_STALE, and the caller reads the whole list again. At a cut nothing
 // changes after any point, so the read answers no change and the cursor it was given.
-func (s *server) listSessionAnswerChanges(w http.ResponseWriter, r *http.Request, session string, query url.Values) {
+func (s *server) listSessionAnswerChanges(w http.ResponseWriter, r *http.Request, caller model.Actor, session string, query url.Values) {
 	values := query["after"]
 	if len(values) != 1 {
 		writeError(w, r, apicode.InvalidQuery, "after must be one cursor an answers read answered")
@@ -184,7 +194,12 @@ func (s *server) listSessionAnswerChanges(w http.ResponseWriter, r *http.Request
 		return
 	}
 	since := s.clock().Now().UTC().Add(-sessionAnswersOldest)
-	change, err := sessionanswers.Changes(r.Context(), s.deps.Store.Pool, session, after, horizon, since, commandOutcomes)
+	viewer, err := s.viewerOf(r.Context(), caller)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	change, err := sessionanswers.Changes(r.Context(), s.deps.Store.Pool, viewer, session, after, horizon, since, commandOutcomes)
 	if errors.Is(err, sessionanswers.ErrCursorStale) {
 		writeError(w, r, apicode.AnswersCursorStale,
 			"the cursor is stale or too far behind: read the whole list again, with no after, for a new cursor")
