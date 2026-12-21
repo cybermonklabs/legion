@@ -255,11 +255,15 @@ It also supplies the checks of a head with a run of the approval check read ther
 An absent, expired or failed CI read does not establish readiness.
 
 The independent readiness sweep records GitHub's review decision, effective review and check rules, check results with their App, and conflict state for an observed head and target base.
-It reads the complete merge queue and lists every open pull request, then reads rollups in batches of 20 for pull requests that can still pass the observed review and conflict rules.
+It reads the complete merge queue and lists every open pull request.
+It reads the default branch's effective rules once and asks for check rollups in batches of 20, only for possible candidates whose trunk is that branch.
+For a native stack, the trunk can be the default branch even when the pull request's immediate base is another branch.
+Other pull requests count toward coverage without a rules or rollup read.
 It starts at most once per five-minute period and allows six minutes and 30 seconds per repository.
 The separate readiness coverage clock records the start of the last sweep that covered every subject and read the queue.
 A missing page is not coverage.
 An explicit `UNKNOWN` conflict result covers its pull request but is not a mergeable result.
+Each sweep logs the subject count, candidate count, rule reads, time spent on GitHub calls, total elapsed time, and whether the sweep completed.
 The independent observations do not change admission in this release.
 
 A queue read failure keeps the last known membership unread and leaves the request pending.
