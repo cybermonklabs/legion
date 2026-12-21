@@ -3,13 +3,13 @@
 // The use form's ask beside a request already pending for one of its names. The broker keeps at
 // most one pending request for each name of an enrollment, and every session of one person's
 // sign-in on a machine signs with that sign-in's one enrollment. The use form asks the broker
-// before anything else, and the broker answers the ask in this order (requests.Machine.Create): a
-// live grant of the same names, target and lifetime; else the pending request of the same names,
-// target and lifetime, which it joins the ask to; else, while a pending request holds one of the
-// names, a REQUEST_PENDING refusal naming that request. So a live grant serves the command before
-// any pending request does, and a request of another lifetime never decides the command. On that
-// refusal the use form asks nothing more until the request it names is decided, and then asks for
-// its own.
+// before it waits on any request, and the broker answers in this order (requests.Machine.Create):
+// a live grant of the same names and target that answers the lifetime (the --ttl given, or with
+// none one covering the default); else the pending request of the same names, target and lifetime,
+// which it joins the ask to; else, while a pending request holds one of the names, a
+// REQUEST_PENDING refusal naming it. So a live grant serves the command before any pending request
+// does, and a request of another lifetime never decides the command. On that refusal the use form
+// asks nothing more until the request it names is decided, and then asks for its own.
 package main
 
 import (
@@ -22,13 +22,6 @@ import (
 	"slices"
 	"time"
 )
-
-// pendingRequest is a request the broker refused the use form's ask over (REQUEST_PENDING): its id,
-// and its status when the command read it.
-type pendingRequest struct {
-	id     string
-	status RequestStatus
-}
 
 // pendingRequestWords is how the broker's REQUEST_PENDING names the pending request in its
 // sentence (requests.Machine.Create), the one place its answer names it; the id is a request id of
@@ -48,20 +41,6 @@ func pendingRequestOf(err error) (string, bool) {
 		return "", false
 	}
 	return match[1], true
-}
-
-// refusedOver is request id, which the broker refused the use form's ask over, as the command
-// reads it, and false where it cannot be read. A request still pending is recorded for the
-// sign-in's renewer (keepPending), which keeps the enrollment while it waits.
-func refusedOver(ctx context.Context, c *client, signer Signer, id string, stderr io.Writer) (pendingRequest, bool) {
-	status, _, err := c.GetRequest(ctx, signer, id, 0)
-	if err != nil {
-		return pendingRequest{}, false
-	}
-	if status.State == "pending" {
-		keepPending(signer, id, stderr)
-	}
-	return pendingRequest{id: id, status: status}, true
 }
 
 // askEnd is how the use form's ask ended: with a request to go on with, or said and over, the
@@ -142,52 +121,58 @@ func askOrWait(ctx context.Context, c *client, signer Signer, names, locations [
 		if err == nil {
 			return asked, askGoesOn
 		}
-		var blocker pendingRequest
-		found := false
-		if id, pending := pendingRequestOf(err); pending && !slices.Contains(waitedOut, id) {
-			blocker, found = refusedOver(ctx, c, signer, id, stderr)
-		}
-		if !found {
+		id, pending := pendingRequestOf(err)
+		if !pending || slices.Contains(waitedOut, id) {
 			refuse(stderr, "agent-secrets", src(), err)
 			return RequestResult{}, askRefused
 		}
-		waitedOut = append(waitedOut, blocker.id)
-		if end := waitBehind(ctx, c, signer, blocker, w, src, stderr); end != askGoesOn {
+		waitedOut = append(waitedOut, id)
+		end, read := waitBehind(ctx, c, signer, id, w, src, stderr)
+		if !read {
+			refuse(stderr, "agent-secrets", src(), err)
+			return RequestResult{}, askRefused
+		}
+		if end != askGoesOn {
 			return RequestResult{}, end
 		}
 	}
 }
 
-// waitBehind waits for the decision of blocker, a request the broker refused the command's ask
+// waitBehind waits for the decision of request id, which the broker refused the command's ask
 // over: it holds one of the command's names and asks for other names, another target or another
 // lifetime, so its grant is not one the command may run on and its denial may be of another name.
-// The command asks nothing meanwhile, and says so. It answers askGoesOn once the request is
-// decided, for the command to ask for its own; else how the command ends, where --wait ran out
-// first or a read was refused.
-func waitBehind(ctx context.Context, c *client, signer Signer, blocker pendingRequest, w *waitClock, src func() source, stderr io.Writer) askEnd {
-	shownID := idWords(c.baseURL, blocker.id)
-	status := blocker.status
+// A request still pending is recorded for the sign-in's renewer (keepPending), and the command
+// asks nothing while it waits, and says so. It answers askGoesOn once the request is decided, for
+// the command to ask for its own; else how the command ends, where --wait ran out first or a poll
+// was refused; and false where the request cannot be read at all, for the command to refuse as
+// the broker's refusal came.
+func waitBehind(ctx context.Context, c *client, signer Signer, id string, w *waitClock, src func() source, stderr io.Writer) (askEnd, bool) {
+	status, _, err := c.GetRequest(ctx, signer, id, 0)
+	if err != nil {
+		return askRefused, false
+	}
+	shownID := idWords(c.baseURL, id)
 	var pollErr error
 	if status.State == "pending" {
+		keepPending(signer, id, stderr)
 		fmt.Fprintf(stderr, "agent-secrets: request %s to %s holds one or more of these secrets, asks for other secrets, another --target or another --ttl, and is waiting for approval; this command asks for its own once it is decided, waiting up to %s\n", shownID, src(), w.wait)
 		fmt.Fprintf(stderr, "agent-secrets: %s\n", waitingOn(c.baseURL, status.Approver, status.ApproveURL, status.JudgeDeciding))
 		stopWatch := watchRenewer(signer)
-		var err error
-		status, pollErr, err = awaitDecision(ctx, c, signer, blocker.id, shownID, status.JudgeDeciding, w.deadline(), src, stderr)
+		status, pollErr, err = awaitDecision(ctx, c, signer, id, shownID, status.JudgeDeciding, w.deadline(), src, stderr)
 		stopWatch()
 		if err != nil {
 			refuse(stderr, "agent-secrets", src(), err)
-			return askRefused
+			return askRefused, true
 		}
 	}
 	if status.State == "pending" {
 		if pollErr != nil {
-			fmt.Fprintf(stderr, "agent-secrets: the wait for request %s to %s ran out while its status could not be read: %v; no new request was made and nothing was run. %s\n", shownID, src(), pollErr, statusHint(c.baseURL, blocker.id))
-			return askStillWaiting
+			fmt.Fprintf(stderr, "agent-secrets: the wait for request %s to %s ran out while its status could not be read: %v; no new request was made and nothing was run. %s\n", shownID, src(), pollErr, statusHint(c.baseURL, id))
+			return askStillWaiting, true
 		}
-		fmt.Fprintf(stderr, "agent-secrets: request %s to %s, which holds one or more of these secrets, is still waiting for approval; no new request was made and nothing was run. %s\n", shownID, src(), statusHint(c.baseURL, blocker.id))
-		return askStillWaiting
+		fmt.Fprintf(stderr, "agent-secrets: request %s to %s, which holds one or more of these secrets, is still waiting for approval; no new request was made and nothing was run. %s\n", shownID, src(), statusHint(c.baseURL, id))
+		return askStillWaiting, true
 	}
 	fmt.Fprintf(stderr, "agent-secrets: request %s to %s was %s; asking for these secrets now\n", shownID, src(), c.baseURL.Words(status.State))
-	return askGoesOn
+	return askGoesOn, true
 }

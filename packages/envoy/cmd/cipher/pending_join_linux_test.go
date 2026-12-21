@@ -14,9 +14,11 @@ package main
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -32,12 +34,15 @@ import (
 // firstTTL is the lifetime session A's request asks for, and otherTTL another lifetime.
 const firstTTL, otherTTL = "10m", "20m"
 
-// pendingRig is a sign-in's rig whose broker counts the asks it takes (POST /v1/requests), and in
-// which session A's request for the human-tier TEST_SECRET, of firstTTL, waits for its person.
+// pendingRig is a sign-in's rig whose broker counts the asks it takes (POST /v1/requests) and
+// records the grant of each release (POST /v1/grants/{id}/values), and in which session A's
+// request for the human-tier TEST_SECRET, of firstTTL, waits for its person.
 type pendingRig struct {
 	*renewalRig
-	asks  *atomic.Int32
-	first RequestResult
+	asks     *atomic.Int32
+	mu       sync.Mutex
+	released []string
+	first    RequestResult
 }
 
 func newPendingRig(t *testing.T) *pendingRig {
@@ -45,8 +50,16 @@ func newPendingRig(t *testing.T) *pendingRig {
 	asks := &atomic.Int32{}
 	r := &pendingRig{asks: asks}
 	r.renewalRig = newRenewalRig(t, time.Hour, ciphertest.WithObserver(func(call *http.Request) {
-		if call.Method == http.MethodPost && call.URL.Path == "/v1/requests" {
+		if call.Method != http.MethodPost {
+			return
+		}
+		if call.URL.Path == "/v1/requests" {
 			asks.Add(1)
+		}
+		if grant, ok := strings.CutPrefix(call.URL.Path, "/v1/grants/"); ok && strings.HasSuffix(grant, "/values") {
+			r.mu.Lock()
+			r.released = append(r.released, strings.TrimSuffix(grant, "/values"))
+			r.mu.Unlock()
 		}
 	}))
 	code, stdout, stderr := r.as("session-a", "request", "TEST_SECRET", "--reason", "read the invoices", "--ttl", firstTTL, "--json")
@@ -101,7 +114,7 @@ func TestAUseCommandIsServedByItsLiveGrantBeforeAnotherLifetimesPendingRequest(t
 	code, stdout, stderr := rig.as("session-b", useTestSecret(otherTTL, "0s")...)
 	got := rig.requests()
 	other := firstOr(got[min(1, len(got)):])
-	if code != exitPending || len(got) != 2 || other.State != "pending" || !strings.Contains(stderr, other.ID+" to ") {
+	if code != exitPending || stdout != "" || len(got) != 2 || other.State != "pending" || !strings.Contains(stderr, other.ID+" to ") {
 		t.Fatalf("session B's use command for another lifetime: exit %d, stdout %q, stderr %q, requests %+v; want %d, its own request pending", code, stdout, stderr, got, exitPending)
 	}
 	before := rig.asks.Load()
@@ -145,7 +158,7 @@ func TestAUseCommandJoinsAPendingRequestOfItsLifetime(t *testing.T) {
 			if row.decide == nil {
 				for range 2 {
 					code, stdout, stderr := rig.as("session-b", useTestSecret(firstTTL, "0s")...)
-					if code != exitPending || !strings.Contains(stderr, rig.first.RequestID+" to ") || !strings.Contains(stderr, joinedLine) ||
+					if code != exitPending || stdout != "" || !strings.Contains(stderr, rig.first.RequestID+" to ") || !strings.Contains(stderr, joinedLine) ||
 						!strings.Contains(stderr, "is still waiting for approval; nothing was run") || strings.Contains(stderr, "REQUEST_PENDING") {
 						t.Fatalf("session B's use command: exit %d, stdout %q, stderr %q; want %d, joined to A's request %s", code, stdout, stderr, exitPending, rig.first.RequestID)
 					}
@@ -182,7 +195,7 @@ func TestAUseCommandOfAnotherLifetimeWaitsBehindAPendingRequestAndAsksForItsOwn(
 	before := rig.asks.Load()
 	for run := int32(1); run <= 2; run++ {
 		code, stdout, stderr := rig.as("session-b", useTestSecret(otherTTL, "0s")...)
-		if code != exitPending || !strings.Contains(stderr, rig.first.RequestID+" to ") || !strings.Contains(stderr, stillBehindLine) || strings.Contains(stderr, joinedLine) ||
+		if code != exitPending || stdout != "" || !strings.Contains(stderr, rig.first.RequestID+" to ") || !strings.Contains(stderr, stillBehindLine) || strings.Contains(stderr, joinedLine) ||
 			strings.Contains(stderr, "(REQUEST_PENDING)") {
 			t.Fatalf("session B's use command for another lifetime, run %d: exit %d, stdout %q, stderr %q; want %d, waiting behind A's request %s, not joined to it", run, code, stdout, stderr, exitPending, rig.first.RequestID)
 		}
@@ -197,7 +210,7 @@ func TestAUseCommandOfAnotherLifetimeWaitsBehindAPendingRequestAndAsksForItsOwn(
 	b := rig.startB(otherTTL, "1m")
 	b.says(t, behindLine)
 	rig.broker.Decide(t, *rig.first.RecordID, true)
-	rig.approveB(b)
+	rig.approveB(b, otherTTL)
 	if asked := rig.asks.Load() - before; asked != 2 {
 		t.Errorf("session B's use command asked the broker %d times; want twice: the ask refused over A's request, and its own once A's was decided", asked)
 	}
@@ -244,40 +257,72 @@ func (r *pendingRig) startB(ttl, wait string) *waitingUse {
 	return use
 }
 
-// says waits until the command's stderr carries want.
+// exited reports whether the command has exited; once it has, its output is whole, since Wait
+// returns only once the copying goroutines have ended.
+func (u *waitingUse) exited() bool {
+	select {
+	case <-u.ended:
+		return true
+	default:
+		return false
+	}
+}
+
+// says waits until the command's stderr carries want, and fails at once, with its exit status and
+// output, where it exits without saying it.
 func (u *waitingUse) says(t *testing.T, want string) {
 	t.Helper()
-	testwait.Until(t, "session B's use command to say "+strconv.Quote(want), func() (string, bool) {
+	said := testwait.Until(t, "session B's use command to say "+strconv.Quote(want)+" or exit", func() (string, bool) {
+		exited := u.exited()
 		said := u.stderr.String()
-		return said, strings.Contains(said, want)
+		return said, exited || strings.Contains(said, want)
 	})
+	if !strings.Contains(said, want) {
+		t.Fatalf("session B's use command exited %d without saying %q: stdout %q, stderr %q", u.cmd.ProcessState.ExitCode(), want, u.stdout.String(), said)
+	}
 }
 
 // end waits for the command to exit, and answers its status.
 func (u *waitingUse) end(t *testing.T) int {
 	t.Helper()
-	testwait.Until(t, "session B's use command to exit", func() (struct{}, bool) {
-		select {
-		case <-u.ended:
-			return struct{}{}, true
-		default:
-			return struct{}{}, false
-		}
-	})
+	testwait.Until(t, "session B's use command to exit", func() (struct{}, bool) { return struct{}{}, u.exited() })
 	return u.cmd.ProcessState.ExitCode()
 }
 
 // approveB approves session B's own request, the sign-in's second, once it waits for its person,
-// and requires that B's use command then runs its child with the value.
-func (r *pendingRig) approveB(use *waitingUse) {
+// and requires that it asked for ttl and that B's use command then runs its child on that
+// request's grant alone. It fails at once, with B's exit status and output, where B exits first.
+func (r *pendingRig) approveB(use *waitingUse, ttl string) {
 	r.t.Helper()
-	own := testwait.Until(r.t, "session B's own request to wait for its person", func() (requestRow, bool) {
+	own := testwait.Until(r.t, "session B's own request to wait for its person, or B's use command to exit", func() (requestRow, bool) {
+		exited := use.exited()
 		got := r.requests()
-		return firstOr(got[min(1, len(got)):]), len(got) == 2 && got[1].State == "pending"
+		return firstOr(got[min(1, len(got)):]), exited || len(got) == 2 && got[1].State == "pending"
 	})
+	if use.exited() {
+		r.t.Fatalf("session B's use command exited %d before its own request waited for its person (%+v): stdout %q, stderr %q", use.cmd.ProcessState.ExitCode(), own, use.stdout.String(), use.stderr.String())
+	}
+	want, err := time.ParseDuration(ttl)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	var lifetime sql.NullInt64
+	if err := r.broker.Store.Pool.QueryRow(r.ctx, `select lifetime_seconds from requests where id = $1`, own.ID).Scan(&lifetime); err != nil {
+		r.t.Fatal(err)
+	}
+	if !lifetime.Valid || lifetime.Int64 != int64(want/time.Second) {
+		r.t.Fatalf("session B's own request %s asks for a lifetime of %+v seconds; want %d, its --ttl %s", own.ID, lifetime, int64(want/time.Second), ttl)
+	}
 	r.broker.Decide(r.t, own.RecordID, true)
 	if code := use.end(r.t); code != 0 || !ranWithTheValue(use.stdout.String()) {
 		r.t.Fatalf("session B's use command: exit %d, stdout %q, stderr %q; want the value once its own request was approved", code, use.stdout.String(), use.stderr.String())
+	}
+	grant, _, _ := r.grantOf(own.ID)
+	r.mu.Lock()
+	released := slices.Clone(r.released)
+	r.mu.Unlock()
+	if len(released) == 0 || slices.ContainsFunc(released, func(id string) bool { return id != grant }) {
+		r.t.Fatalf("the sign-in's commands released grants %q; want session B's own grant %s alone", released, grant)
 	}
 }
 
@@ -314,7 +359,7 @@ func TestAUseCommandAsksOnceWhenTheRequestItJoinedEndsUndecided(t *testing.T) {
 			b.says(t, joinedLine)
 			row.end(t, rig)
 			b.says(t, "asking for these secrets now")
-			rig.approveB(b)
+			rig.approveB(b, firstTTL)
 			if asked := rig.asks.Load() - before; asked != 2 {
 				t.Errorf("session B's use command asked the broker %d times; want twice: the ask joined to A's request, and its own after A's ended", asked)
 			}

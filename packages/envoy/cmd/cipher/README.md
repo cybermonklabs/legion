@@ -281,14 +281,14 @@ A command that cannot keep the sign-in renewed says so on stderr, for each enrol
 and goes on. The docs site's concepts page, "A sign-in's renewal", has the whole rule.
 
 Every session of a sign-in signs with its one enrollment, and the broker keeps one pending
-request for each name of an enrollment. The use form asks the broker before anything else, and
-the broker answers in this order: a live grant of the same names, `--target` and `--ttl`, which
-runs the command whatever another session left pending; else the pending request of the same
-names, `--target` and `--ttl`, which it joins the ask to, so that request's approval runs the
-command, and if it ends expired or cancelled the command asks once for its own; else, while a
-request for one of the names waits for its person, a `REQUEST_PENDING` refusal naming it. On that
-refusal the command asks nothing more until that request is decided, since its grant lasts
-another lifetime or releases other names or another target, and then asks for its own. Both waits
+request for each name of an enrollment. The use form asks the broker before it waits on any
+request, and the broker answers in this order: a live grant of the same names and `--target` that
+answers the lifetime (exactly the `--ttl` given, or with none one covering the default), whatever
+another session left pending; else the pending request of the same names, `--target` and
+lifetime, which it joins the ask to, so that request's approval runs the command, and if it ends
+expired or cancelled the command asks once for its own; else a `REQUEST_PENDING` refusal naming
+the pending request, after which the command asks nothing more until that request is decided,
+then asks for its own. Both waits
 count against the one `--wait`. A command records each request it leaves or finds waiting in the
 renewal directory's `pending/`, by its id alone, so the sign-in's renewer keeps the enrollment
 while it waits.
