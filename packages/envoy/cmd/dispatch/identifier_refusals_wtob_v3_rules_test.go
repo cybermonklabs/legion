@@ -970,7 +970,7 @@ func wtobV3TestWB18(t *testing.T) {
 			wtobFxEffects(compareWToB, with(func(c *commit) { c.bVersions, c.wVersions = 0, 0 }), wtobWB18Answer))
 		wtobV3ExpectNamed(t, "another column changed", "a changed count changes a column other than version_count",
 			wtobFxEffects(compareWToB, with(func(c *commit) { c.extra = map[string]any{"updated_at": "2026-12-21T03:23:41Z"} }), wtobWB18Answer))
-		wtobV3ExpectNamed(t, "a deleted row", "a row was deleted",
+		wtobV3ExpectNamed(t, "a deleted row whose document stays", "a deleted count whose document's artifacts row the window did not delete",
 			wtobFxEffects(compareWToB, with(func(c *commit) { c.op = "deleted" }), wtobWB18Answer))
 		wtobV3ExpectNamed(t, "W adding a different number of versions", "W's window added 2 versions to the document, where B's added 1",
 			wtobFxEffects(compareWToB, with(func(c *commit) { c.wVersions = 2 }), wtobWB18Answer))
@@ -1027,6 +1027,48 @@ func wtobV3TestWB18(t *testing.T) {
 		} {
 			if _, err := rule(tc.c); err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("%s must fail naming %q, got %v", name, tc.want, err)
+			}
+		}
+	})
+	t.Run("artifact_version_counts/deleted", func(t *testing.T) {
+		// The delete of refusal-build's r01-delete-api-v1-artifacts-id-actor-id as the pairing
+		// census's r01-other-1 shard recorded it (run 20261221T110306Z-eff2cf14f2d7-37ce): B removes
+		// the document's artifacts row and its one version, and the count row goes with them.
+		const doc = "9d6cbf0f-057a-493a-8e5b-5d5e528be47b"
+		count := func(artifact string, prior int64) r4TableRow {
+			return wtobFxRow("artifact_id="+artifact, "deleted", map[string]any{"artifact_id": artifact, "version_count": wtobFxNum(prior)}, nil)
+		}
+		build := func(row r4TableRow, documentDeleted bool, versions int) identifierWToBCase {
+			bTables := map[string][]r4TableRow{"artifact_version_counts": {row}, "artifacts": {}, "artifact_versions": {}}
+			if documentDeleted {
+				bTables["artifacts"] = []r4TableRow{wtobFxRow("id="+doc, "deleted", map[string]any{"id": doc, "issue_key": "AR0945A1E1-1"}, nil)}
+			}
+			for i := range versions {
+				id := fmt.Sprintf("v%d", i+1)
+				bTables["artifact_versions"] = append(bTables["artifact_versions"], wtobFxRow("id="+id, "deleted", map[string]any{"id": id, "artifact_id": doc}, nil))
+			}
+			wTables := map[string][]r4TableRow{"artifacts": {}, "artifact_versions": {}}
+			return identifierWToBCase{Mode: compareWToB, CaseID: "TestIdentifierRefusalsLive/refusal-build/r01-delete-api-v1-artifacts-id-actor-id/crlf", Answer: "answer",
+				W: wtobFxAnswer(http.MethodDelete, http.StatusNoContent, "", nil, wtobFxDelta(wtobFxLWin, wTables, nil, nil), nil),
+				B: wtobFxAnswer(http.MethodDelete, http.StatusNoContent, "", nil, wtobFxDelta(wtobFxRWin, bTables, nil, nil), nil)}
+		}
+		recorded := build(count(doc, 1), true, 1)
+		rules, errs := wtobFxRules(recorded, wtobWB18Answer)
+		if len(errs) > 0 || !slices.ContainsFunc(rules.TakeOuts, func(o identifierWToBTakeOut) bool { return o.Table == "artifact_version_counts" }) {
+			t.Fatalf("the count the document's delete removed must be taken out: take-outs %+v errors %v", rules.TakeOuts, errs)
+		}
+		wtobFxExpect(t, "the same rules in B-to-H", false, wtobFxAnswers(compareBToH, recorded, wtobWB18Answer))
+		for name, tc := range map[string]struct {
+			c    identifierWToBCase
+			want string
+		}{
+			"a deleted count whose artifacts row stays":      {build(count(doc, 1), false, 1), "a deleted count whose document's artifacts row the window did not delete"},
+			"a before version_count off by one":              {build(count(doc, 2), true, 1), "a deleted count of 2 is not the 1 versions of its document the window deleted"},
+			"a deleted count of another document":            {build(count("other-doc", 1), true, 1), "a deleted count whose document's artifacts row the window did not delete"},
+			"a deleted count whose versions the window kept": {build(count(doc, 1), true, 0), "a deleted count of 1 is not the 0 versions of its document the window deleted"},
+		} {
+			if _, errs := wtobFxRules(tc.c, wtobWB18Answer); !slices.ContainsFunc(errs, func(e string) bool { return strings.Contains(e, tc.want) }) {
+				t.Errorf("%s must fail naming %q, got %v", name, tc.want, errs)
 			}
 		}
 	})
