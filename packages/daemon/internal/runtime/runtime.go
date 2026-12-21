@@ -1161,6 +1161,7 @@ func ReadAttrs(by string, allHeads bool, pod string, work WorkspaceWork, err err
 		"workspaceHead", work.Head, "workspaceChanged", work.Changed, "workspaceCommits", work.Commits, "workspaceCommitCount", work.Count,
 		"workspaceMergedHeads", work.MergedHeads, "workspaceOriginHeld", work.OriginHeld}
 }
+
 // ErrWorkspaceSideHeadsNotRead means an older reader answered clean without affirming that its read
 // included side heads. Its answer cannot establish that the pod holds no work.
 var ErrWorkspaceSideHeadsNotRead = errors.New("workspace reader did not affirm that its read counted side heads")
