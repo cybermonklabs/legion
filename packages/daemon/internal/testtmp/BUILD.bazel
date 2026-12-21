@@ -1,18 +1,8 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "testtmp",
     srcs = ["testtmp.go"],
     importpath = "github.com/sjawhar/legion/daemon/internal/testtmp",
     visibility = ["//packages/daemon:__subpackages__"],
-)
-
-go_test(
-    name = "testtmp_test",
-    srcs = ["placement_test.go"],
-    # The check reads every test file of the module.
-    data = ["//packages/daemon:tree"],  # keep
-    deadline = 900,  # keep
-    embed = [":testtmp"],
-    tags = ["x86_64"],
 )

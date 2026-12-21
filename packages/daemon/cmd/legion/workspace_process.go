@@ -44,10 +44,9 @@ func processWorkspace() workspaceProcess {
 	return workspaceProcess{environ: os.Environ(), clock: clock.Real(), newRunner: noReaperRunner, standardLog: true}
 }
 
-// noReaperRunner is workspace.NewRunnerIn with procgroup.NoReaper: `legion workspace-init`
-// reaps no child it did not start itself.
+// workspace-init is a Kubernetes entry point; its children must read the container's Git settings.
 func noReaperRunner(environ []string, timeout time.Duration, tools map[string]string) workspace.Runner {
-	return workspace.NewRunnerIn(procgroup.NoReaper, environ, timeout, tools)
+	return workspace.NewPodRunner(procgroup.NoReaper, environ, timeout, tools)
 }
 
 // logs points the standard logger at stderr when the process does (standardLog), and answers

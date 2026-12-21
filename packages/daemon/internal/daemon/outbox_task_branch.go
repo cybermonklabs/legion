@@ -11,6 +11,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/commitid"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -396,7 +398,7 @@ func (r *outbox) needHeads(ctx context.Context, github githubrest.Client, repo g
 		}
 		// The outbox decodes a kept head strictly, so a row that kept one the decoder refuses
 		// would fail every later run, and no run could clear it.
-		if !record.IsCommitID(head) {
+		if !commitid.Valid(head) {
 			return nil, fmt.Errorf("read the head of task %s's branch %s: GitHub answered %q, which is no full commit id", need.Task, branch, head)
 		}
 		heads[branch], read = head, true

@@ -869,7 +869,7 @@ test("refuses before the claim registered, an operation a phase worker has not, 
   )
   await expect(
     executeLegionTool(runtime, { ...DEFECT_REPORT, head: DEFECT_REPORT.head.slice(0, 12) }),
-  ).rejects.toThrow("report_defect's head is the 40-character lower-case commit")
+  ).rejects.toThrow("report_defect's head is the whole commit id")
   expect(requests).toEqual([])
 })
 

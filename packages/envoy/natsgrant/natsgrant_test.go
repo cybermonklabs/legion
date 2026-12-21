@@ -931,6 +931,7 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 		{"intake receiver", natsgrant.IntakeReceiver(), bus.IntakeReceiverInbox, nil},
 		// The consumer-age job's prefix is under the root from its start.
 		{"consumer-age", natsgrant.ConsumerAge(), natsgrant.ConsumerAgeInbox, nil},
+		{"capture-read", natsgrant.CaptureRead(), natsgrant.CaptureReadInbox, nil},
 		// ClickHouse's reader, Redpanda Connect, takes no inbox prefix (ClickHouse's comment), so it
 		// subscribes nats.go's default root, as the listener does.
 		{"clickhouse", natsgrant.ClickHouse(), "", []string{"_INBOX.>"}},
@@ -1341,6 +1342,7 @@ func grantTable(t *testing.T) map[string]natsgrant.Permissions {
 		"Topology()":          natsgrant.Topology(),
 		"ClickHouse()":        natsgrant.ClickHouse(),
 		"ConsumerAge()":       natsgrant.ConsumerAge(),
+		"CaptureRead()":       natsgrant.CaptureRead(),
 		"HoldProbe()":         natsgrant.HoldProbe(),
 		"Operator(released)":  natsgrant.Operator(natsgrant.OperatorPhaseReleased),
 		"Operator(prepare)":   natsgrant.Operator(natsgrant.OperatorPhasePrepare),

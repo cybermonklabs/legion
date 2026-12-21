@@ -227,25 +227,6 @@ func TestTokenFromHostsQuotesNoTokenOfAFileItCannotDecode(t *testing.T) {
 	}
 }
 
-// Render is the two files plus what the daemon's log line needs: the App label and the expiry,
-// carried through untouched.
-func TestRenderCarriesTheLeaseThrough(t *testing.T) {
-	expires := time.Date(2026, 10, 8, 5, 0, 0, 0, time.UTC)
-	rendered := Render("ghs_rendered_token", "implement", expires)
-	if rendered.Hosts != Hosts("ghs_rendered_token") {
-		t.Errorf("Rendered.Hosts =\n%s\nwant Hosts(token)", rendered.Hosts)
-	}
-	if rendered.Config != Config {
-		t.Errorf("Rendered.Config = %q, want %q", rendered.Config, Config)
-	}
-	if rendered.App != "implement" {
-		t.Errorf("Rendered.App = %q, want implement", rendered.App)
-	}
-	if !rendered.ExpiresAt.Equal(expires) {
-		t.Errorf("Rendered.ExpiresAt = %v, want %v", rendered.ExpiresAt, expires)
-	}
-}
-
 // Write brings a role's GH_CONFIG_DIR to a render: a fresh directory is made and chmod'ed 0700 with
 // both files written and changed reported true, a second call with the same render writes nothing
 // and reports changed false, a different token rewrites hosts.yml alone and reports changed true,

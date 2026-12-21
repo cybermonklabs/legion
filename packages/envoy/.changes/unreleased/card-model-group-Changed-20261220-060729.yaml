@@ -1,0 +1,18 @@
+kind: Changed
+body: |-
+  The command bar's card answers with its own model group, `DISPATCH_COMMAND_BAR_MODEL_*` (an
+  Anthropic Messages service, asked for no reasoning, its calls carrying cache marks), in place of
+  `DISPATCH_ANSWERER` and the `DISPATCH_CHAT_*` and `DISPATCH_AZURE_CHAT_*` settings, which are
+  removed. The card answers from its seeding search's first 15 hits in one model call, a second only
+  where the server's check refuses the first reply, and is offered no tool. An issue the question
+  names by key, and the asker may read, joins those hits first, in the place of the lowest ranked.
+  It names each hit by a short reference number, which the server maps back to the hit's link, and
+  an issue hit alone by its key. Each hit holds the passage search matched, at most 1,000 characters
+  and 12,000 in all, and an issue hit holds its status, assignee, open children, claim holder and
+  pull requests, which the card states as the answer to a question of which pull request did the
+  work. Where the items do not hold the answer, the card links the items that come closest instead
+  of saying Dispatch holds no answer. Its run record logs its model calls, searches, first call's
+  tokens, seed body sizes and, where reported, thinking tokens.
+time: 2026-12-20T06:07:29Z
+custom:
+    Issue: INFRA-1588

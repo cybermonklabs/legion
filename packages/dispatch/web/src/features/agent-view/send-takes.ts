@@ -1,4 +1,4 @@
-import { AGENT_STREAM_LIMITS } from "@legion/contracts";
+import { AGENT_STREAM_LIMITS } from "@legion/contracts/agent-stream";
 
 import { entryNames, pageStorage, readEntry, removeEntry, shape } from "../writes/tab-storage";
 import type { StreamPosition } from "./conversation";

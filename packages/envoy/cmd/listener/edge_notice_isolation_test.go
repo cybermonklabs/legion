@@ -75,7 +75,7 @@ func TestAnEdgeSessionGetsTheTooLargeNoticeOfAGitHubEventOnlyForItsProjectsRepos
 }
 
 // noticeIsolationRig is an edge deployment of two replicas for the notice rows: the owner, whose
-// relay relays each session under its edge grant's receipt family (newEdgeRigOn over
+// relay relays each session under its edge grant's receipt family (newEdgeRigServingOn over
 // relayRigOver) on a connection to NATS held to limit, and the socket replica
 // (newRelaySocketReplica) on a connection of its own held to the same limit, which judges what it
 // forwards by a repository reader of its own, counted in met. bare is whether limit leaves a
@@ -100,7 +100,7 @@ func newNoticeIsolationRig(t *testing.T, limit int64, bare bool) *noticeIsolatio
 	relay := relayRigOver(t, newSessionConsumerRigWithConnections(t, relayRigClient(t, url), url, url, nil, held), url, relayPauseFirst, relayPauseMax, grant)
 	window := newNoticeAckWindow(t)
 	fake := clocktest.New(time.Unix(0, 0))
-	owner := newEdgeRigOn(t, relay, []string{"PRIV"}, window.configure, shortenEdgeNakLadder, func(relays *sessionRelays) { relays.clock = fake })
+	owner := newEdgeRigServingOn(t, []string{"PRIV"}, relay, window.configure, shortenEdgeNakLadder, func(relays *sessionRelays) { relays.clock = fake })
 	owner.tick(t)
 	socket := newRelaySocketReplica(t, url, relaySocketRigConfig{checkEvery: relaySocketTestCheck, connectOptions: held})
 	met := metrics.New()

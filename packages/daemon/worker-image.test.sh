@@ -28,6 +28,7 @@
 #   7. in a directory that is no checkout, it exits 1 naming LEGION_REVISION;
 #   8. with no command, it exits 2;
 #   9. where its environment holds the plugin pair a release resolved, it passes each on unchanged.
+#  10. the build imports a restored BuildKit cache, or runs without an import when none is present.
 # In each failing case the command does not run.
 #
 # It prints a PASS: or FAIL: line per property and then `worker-image.test.sh: passed` or
@@ -46,7 +47,7 @@ export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 export GIT_AUTHOR_NAME='Image test' GIT_AUTHOR_EMAIL=image-test@example.invalid
 export GIT_COMMITTER_NAME='Image test' GIT_COMMITTER_EMAIL=image-test@example.invalid
 export GIT_CEILING_DIRECTORIES="$work"
-unset LEGION_REVISION LEGION_CONTRACT_ORDER PI_LEGION_VERSION PI_ENVOY_VERSION
+unset LEGION_REVISION LEGION_CONTRACT_ORDER PI_LEGION_VERSION PI_ENVOY_VERSION LEGION_WORKER_TAR_CACHE
 
 passed=0
 failed=0
@@ -232,6 +233,18 @@ check "it prints both plugin versions" \
 check "LEGION_REVISION and LEGION_CONTRACT_ORDER are still HEAD and its stamp" \
   "$(is "$(given pair LEGION_REVISION) $(given pair LEGION_CONTRACT_ORDER)" "$change $stamp")" \
   "got $(given pair LEGION_REVISION) $(given pair LEGION_CONTRACT_ORDER)"
+
+echo "case 10: restore only a BuildKit cache that is present"
+mkdir -p "$work/tar cache"
+printf '{"schemaVersion":2,"manifests":[]}\n' >"$work/tar cache/index.json"
+run warm "$work/whole" "LEGION_WORKER_TAR_CACHE=$work/tar cache" -- "${build[@]}"
+check "the build imports the local cache and keeps its build arguments and context" \
+  "$(is "$(cat "$work/warm.log" 2>/dev/null)" "$(printf '%s\n' buildx build --cache-from \
+    "type=local,src=$work/tar cache" "${build[@]:3}")")" "docker got $(cat "$work/warm.log" 2>/dev/null)"
+run missing "$work/whole" "LEGION_WORKER_TAR_CACHE=$work/missing" -- "${build[@]}"
+check "the build still runs without an import on a cache miss" \
+  "$(is "$(cat "$work/missing.log" 2>/dev/null)" "$(printf '%s\n' "${build[@]:1}")")" \
+  "docker got $(cat "$work/missing.log" 2>/dev/null)"
 
 if [ "$failed" -eq 0 ]; then
   echo "worker-image.test.sh: passed"

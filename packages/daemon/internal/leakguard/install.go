@@ -500,13 +500,13 @@ func mkdirShared(target string) error {
 // missing, so the check could not start` and exits 2, as does one whose /usr/bin/python3 will not
 // start. For each tag a deployment pins (leak-check-v15, leak-check-v21, leak-check-v33,
 // leak-check-v39, leak-check-v40, leak-check-v49, leak-check-v53, leak-check-v54,
-// leak-check-v55), `--help` prints its usage, both shapes in one line, on standard output and
-// nothing on standard error; from leak-check-v39 on it names `--build-bytecode` as well. So an
-// install that cannot name its own shapes on standard output is a failed install, and a check
-// that answers nothing at all is the same failure: this pod would otherwise run with a
-// PUBLIC_LEAK_CHECK that refuses every write it is asked about. A failure quotes what the check
-// said on standard error first, where a check says why it could not start, and then what it said
-// on standard output.
+// leak-check-v55, leak-check-v56, leak-check-v57), `--help` prints its usage, both shapes in one
+// line, on standard output and nothing on standard error; from leak-check-v39 on it names
+// `--build-bytecode` as well. So an install that cannot name its own shapes on standard output is
+// a failed install, and a check that answers nothing at all is the same failure: this pod would
+// otherwise run with a PUBLIC_LEAK_CHECK that refuses every write it is asked about. A failure
+// quotes what the check said on standard error first, where a check says why it could not start,
+// and then what it said on standard output.
 func verifyServed(ctx context.Context, start procgroup.Starter, check, dir string) (string, error) {
 	cmd, stdout, stderr := privateCheckCommand(ctx, check, dir, "--help")
 	runErr := procgroup.Err(procgroup.Run(cmd, start))
