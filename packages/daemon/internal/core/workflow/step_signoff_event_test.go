@@ -225,11 +225,7 @@ func TestStepSignOffEventRefusals(t *testing.T) {
 // and no merger started.
 func TestStepSignOffEventMoves(t *testing.T) {
 	t.Parallel()
-	acceptTester := []LineStep{
-		{Phase: Implementing, Role: Implementer, Claim: cImplementer, Implements: true},
-		{Phase: Accepting, Role: Architect, Claim: owner, Owner: true},
-		{Phase: Testing, Role: Tester, Claim: cTester},
-	}
+	acceptTester := acceptTesterLine()
 	places := func(s State) []int64 {
 		var at []int64
 		for _, t := range s.Tasks {

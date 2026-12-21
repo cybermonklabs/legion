@@ -373,15 +373,21 @@ func returnPlace(t Task, returnTo int64) int64 {
 // owed there withdrawn, its task owed with the report it follows and the move's reason, and the
 // owner told of the step the move ended (ended). The owner's acceptance raises no entry and is owed
 // no task: its run is kept, and the phase-finished notice of the move hands the architect the
-// acceptance. A sign-off is of one visit: the entry into the acceptance clears its row's completion,
-// a sign-off of an earlier visit, whether or not the move holds the start, so no settle reads it as
-// this visit's (SignedOff).
+// acceptance. A sign-off is of one visit: the entry into the acceptance clears the completion of
+// each row of that place and role, a sign-off of an earlier visit, whether or not the move holds
+// the start, so no settle reads it as this visit's (SignedOff). It clears every row of that key, as
+// rejoinedRow's round does, so it reads no order of the rows.
 func (st *stepping) enter(t Task, movedBack bool, carried Handoff, reason string, ended Notice) {
 	st.forgetRunningAgent(t.ID)
 	if step := t.Line[t.At-1]; step.Phase == Accepting {
-		if row, kept := rowOf(st.s.Rows, t.ID, t.At, step.Role); kept && row.Completed != 0 {
-			row.Completed = 0
-			st.s.Rows = putRow(st.s.Rows, row)
+		cloned := false
+		for i, row := range st.s.Rows {
+			if row.Task == t.ID && row.Place == t.At && row.Role == step.Role && row.Completed != 0 {
+				if !cloned {
+					st.s.Rows, cloned = slices.Clone(st.s.Rows), true
+				}
+				st.s.Rows[i].Completed = 0
+			}
 		}
 	}
 	if st.holdsStart(t, movedBack, carried, ended) {
