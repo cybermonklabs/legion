@@ -92,17 +92,24 @@
 #     reads, which the data may declare whole by its tree although the .dockerignore drops some of
 #     its files. The Bazel pins every test holds are no input, nor is the runner step_test runs the
 #     build with (bazel/sh/checkout.sh, which deadline_test puts in the data of a step with a
-#     deadline), nor the check that the action making a declared module tree runs over its
-#     download (bazel/go/module_proxy.bzl), a tree a build reads as a named context of its own,
+#     deadline), nor the downloader and the check that the action making a declared module tree
+#     runs (bazel/go/module_proxy.bzl), a tree a build reads as a named context of its own,
 #     and neither is the data of another image target in its data: that is a build on
 #     its image (the held-port image's on the smoke image's), whose own data that target answers
 #     for. On a pull request, bazel-diff reaches a test that holds an image target in its data
 #     (//packages/envoy/internal/smoke:smoke_test holds the listener image's) exactly when a change
-#     reaches that target's data, and the image leg builds the image for it, so the two directions
-#     are what make a pull request build the image a change to its inputs changes, and build it for
-#     nothing else. The worker image's target runs by its merge-group-placement tag on merge
-#     groups, trains, the daily run and dispatches of main, whatever the change. A named build
-#     context in its args (`--build-context <name>=<source>`) must read from the target's runfiles
+#     reaches that target's data, and the pull request leaves that test out and names it
+#     (.github/scripts/ci-targets/targets.py leaves out each reader of the listener image, and each
+#     test whose timeout is long or eternal), so the image job keeps its merge-group and daily
+#     placement. A merge group, the train and the daily run request every test, and the image leg
+#     builds the image for its readers; when such a test fails, its leg's failed-target file
+#     (.github/ci-notes/ci-job-test-arm64.md#the-failed-targets) names it with the files it reads,
+#     and the merge bot removes the members of the group whose change reaches them. So the two
+#     directions are what make a change to the files an image build reads reach the tests of that
+#     image, and keep a change to any other file from doing so through it. The worker image's
+#     target is an x86_64 test whose timeout is eternal: merge groups, trains, the daily run and
+#     test-x86_64 dispatches run it, and no pull request does. A named build context in its args
+#     (`--build-context <name>=<source>`) must read from the target's runfiles
 #     (`$${TEST_SRCDIR}/...`, a file or tree its data or deps hold): any other source is a tree no
 #     data declare, as a build action's `build-contexts:` key would be, and is refused. A target
 #     whose args this check cannot read, a query that fails, and no image target at all are
@@ -231,11 +238,11 @@ WORKFLOWS = Path(".github/workflows")
 # Bazel pins (bazel/sh/defs.bzl), and a step_test with a deadline holds its runner, checkout.sh
 # (deadline_test puts its src in its data); the image target is a test of the build, not its
 # context. A declared module tree in its data (//packages/envoy:merge_window_image's
-# @go_module_proxy_go_licenses), which the build reads as a named context, brings the check the
-# action that makes the tree runs over its download: an input of that action, not of the build.
+# @go_module_proxy_go_licenses), which the build reads as a named context, brings the downloader
+# and the check the action that makes the tree runs: inputs of that action, not of the build.
 PINS = "//:bazel_pins"
 RUNNER = "//bazel/sh:checkout.sh"
-MODULE_TREE_CHECK = "//bazel/tools:go-module-pinned.sh"
+MODULE_TREE_TOOLS = "//bazel/go:module-proxy.sh //bazel/tools:go-module-pinned.sh"
 
 
 def bazel_query(expression: str, output: str = "label") -> tuple[list[str] | None, str]:
@@ -326,7 +333,7 @@ def named_context_refusal(args: list[str]) -> str | None:
 def image_targets() -> tuple[list[tuple[str, str, str, set[str]]], list[str]]:
     """(label, Dockerfile, context, the source files of its data) for each image target, and the
     refusals of the targets and the queries this check could not read. The data are read but the
-    Bazel pins, the step's runner, a module tree's check and the data of each other image target
+    Bazel pins, the step's runner, a module tree's tools and the data of each other image target
     among them."""
     lines, error = bazel_query(IMAGE_TARGETS_QUERY, output="streamed_jsonproto")
     if lines is None:
@@ -362,7 +369,7 @@ def image_targets() -> tuple[list[tuple[str, str, str, set[str]]], list[str]]:
         others = " ".join(sorted(labels - {label}))
         data = f"labels(data, {label})" + (f" except set({others})" if others else "")
         sources, error = bazel_query(
-            f'kind("source file", deps({data})) except kind("source file", deps(set({PINS} {RUNNER} {MODULE_TREE_CHECK})))'
+            f'kind("source file", deps({data})) except kind("source file", deps(set({PINS} {RUNNER} {MODULE_TREE_TOOLS})))'
         )
         if sources is None:
             refusals.append(f"::error::`bazel query` of the data of {label} fails: {error}")
