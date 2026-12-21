@@ -186,10 +186,8 @@ func TestAMergeForwardAtAStepOfADeploymentRoleTellsThatRole(t *testing.T) {
 // apart (classify.MergeForwardStands, which the workflow hands that place). At the checker's place
 // 1 a confirmed conflict asks nothing and tells nobody; at the linter's place 3 the conflict asks
 // the implementer and tells the linter to hold, the role of the running step (mergeForwardWorker).
-// A push to the head or to the base asks the read of GitHub's merge state at either place, as it
-// does for every issue in the workflow (mergeStateOwed). A rule that reads where the issue stands
-// from its phase finds a step after the implementer on that line at either place, and fails place
-// 1; a worker read that names only Legion's own workers tells the linter nothing, and fails place 3.
+// A new head or base push asks for a read at either place. Looking up the place by phase alone
+// would find the linter's step for both and ask for a merge forward before the implementer.
 func TestAMergeForwardIsAskedAtADeploymentStepOnlyAfterTheImplementer(t *testing.T) {
 	t.Parallel()
 	requiresCI := &record.BaseRules{Required: []string{"ci"}}
@@ -215,8 +213,7 @@ func TestAMergeForwardIsAskedAtADeploymentStepOnlyAfterTheImplementer(t *testing
 			seedStandingEntry(t, pool, "LEGION-208", tc.role, record.RunEntry{Entry: 1}, firstConflictRead.Add(-time.Hour))
 			return pool
 		}
-		// Every push of an issue in the workflow asks the read of its pull request (mergeStateOwed),
-		// named by its repository and number, at either place.
+		// A head or base move asks one read for that pull request at either place.
 		reads := []string{"sjawhar/legion#42"}
 
 		t.Run(tc.name+", a confirmed conflict", func(t *testing.T) {

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -328,7 +329,7 @@ func TestTheArchitectSweepsStallArmsAreServedOnTheStateWhetherOrNotTheController
 	}
 }
 
-func TestEntrySweepExpiresTechnicalReviewWithoutOtherWork(t *testing.T) {
+func TestCorePointExpiresTechnicalReviewWithoutOtherWork(t *testing.T) {
 	t.Parallel()
 	ctx := pg.Worker(t.Context(), pg.ClassSupervise)
 	pool := isolatedOutboxPool(t)
@@ -339,6 +340,7 @@ func TestEntrySweepExpiresTechnicalReviewWithoutOtherWork(t *testing.T) {
 	issue := record.Issue{Key: key, Tree: key, Project: project, Title: "the review",
 		Phase: phase.Reviewing, Status: "needs_review", Generation: 1, HandedOver: true,
 		Rank: key, Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main"}
+	completed := time.Now().UTC().Truncate(time.Millisecond).Add(-time.Hour)
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := seedIssueAt(ctx, tx, records, issue, issue.Phase); err != nil {
 			return err
@@ -348,27 +350,58 @@ func TestEntrySweepExpiresTechnicalReviewWithoutOtherWork(t *testing.T) {
 			return err
 		}
 		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleReviewer,
-			CompletedAt: time.Now().Add(-time.Hour), HandoffCommit: "head-91", HandoffRecord: "review-91", HandoffVersion: 1,
+			CompletedAt: completed, HandoffCommit: "head-91", HandoffRecord: "review-91", HandoffVersion: 1,
 			Decision: &record.ReviewDecision{DeferredStuck: &record.DeferredReviewStuck{
 				Repo: issue.Repo, Number: 91, Head: "head-91", HandoffRecord: "review-91", HandoffVersion: 1,
 			}}})
 	}); err != nil {
 		t.Fatalf("seed the overdue technical review: %v", err)
 	}
-	engine := workflow.New(records, workflow.Config{Project: project, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
-	admission := admit.New(records, engine, 1, project, log)
-	w := &workflowRuntime{pool: pool, records: records, admission: admission,
-		handlers: []intake.Handler{engine, admission}, dispatchProject: project, bootID: "test-boot", log: log}
-	at := time.Now()
-	w.applyEntrySweep(ctx, at)
-	w.applyEntrySweep(ctx, at.Add(time.Second))
-	var notices int
-	if err := pool.QueryRow(ctx, `select count(*) from outbox
-		where issue = $1 and kind = 'notice' and payload->>'kind' = 'review-stuck'`, key).Scan(&notices); err != nil {
+	all, err := migrations.All()
+	if err != nil {
 		t.Fatal(err)
 	}
-	if notices != 1 {
-		t.Fatalf("review-stuck notices after two idle sweeps = %d, want one", notices)
+	at := slices.IndexFunc(all, func(m migrations.Migration) bool { return m.Version == 20261221052204 })
+	if at == -1 {
+		t.Fatal("legacy technical read migration not found")
 	}
+	if _, err := pool.Exec(ctx, all[at].SQL, pgx.QueryExecModeSimpleProtocol); err != nil {
+		t.Fatalf("migrate the old review wait: %v", err)
+	}
+
+	due := completed.Add(30 * time.Minute)
+	now := due.Add(-time.Millisecond)
+	w := &workflowRuntime{pool: pool, records: records, dispatchProject: project,
+		stateDir: t.TempDir(), bootID: "test-boot", log: log, now: func() time.Time { return now }}
+	w.engine = workflow.New(records, workflow.Config{Project: project, Repositories: testRepositories,
+		Steps: config.DesignGateRootIssues.Steps(), Clock: w.clockNow}, log, w.workflowCore)
+	w.admission = admit.New(records, w.engine, 1, project, log)
+	w.handlers = []intake.Handler{w.engine, w.admission}
+	out := w.newOutbox(nil, nil, nil, nil, false)
+	deliver := func() {
+		t.Helper()
+		if drained, _ := out.drain(ctx, key, record.LaneKinds(record.LaneCorePoint)); !drained {
+			t.Fatal("the core-point lane did not drain")
+		}
+	}
+	count := func(want int) {
+		t.Helper()
+		var notices int
+		if err := pool.QueryRow(ctx, `select count(*) from outbox
+			where issue = $1 and kind = 'notice' and payload->>'kind' = 'review-stuck'`, key).Scan(&notices); err != nil {
+			t.Fatal(err)
+		}
+		if notices != want {
+			t.Fatalf("review-stuck notices = %d, want %d", notices, want)
+		}
+	}
+	deliver()
+	count(0)
+	now = due
+	w.applyEntrySweep(ctx, now)
+	count(0)
+	deliver()
+	count(1)
+	deliver()
+	count(1)
 }

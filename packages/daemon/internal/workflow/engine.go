@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -148,14 +149,8 @@ type Config struct {
 	// prepareRecorded, requestFollow). Nil asks for none, which is a test that drives its follows
 	// itself.
 	FollowIssue func(key string)
-	// ReadMergeState is asked, on the commit of a fact of one pull request that owes a read of
-	// GitHub's merge state (askMergeState, by mergeStateOwed), to read it for the pull request's
-	// head, named by its repository and its number (PullRequestKey): a fact that leaves a review
-	// round waiting on GitHub's answer, which is what moves an approved issue on to its task's next
-	// step; a technical review recorded on a confirmed conflicting head; a CI settlement of the head
-	// that settlementRedecidesConflict owes a read for; or a head move of an issue still in the
-	// workflow. Nil asks for none, which is the API-only daemon and a test that drives the reads
-	// itself.
+	// ReadMergeState carries the core's read_merge_state effect on commit. It is nil when
+	// no GitHub reader is configured.
 	ReadMergeState func(pr PullRequestKey)
 	// ResolveReview makes the reads of GitHub a review kept while its pull request was not recorded
 	// takes before the transaction that records the pull request applies it (intake's
@@ -346,19 +341,7 @@ func (e *Engine) Deployment() plan.Deployment { return e.cfg.Deployment }
 
 // Apply changes workflow-owned phase state for one durable intake fact. It never performs I/O;
 // every externally visible consequence is an outbox row committed with the record change.
-//
-// After applying a fact, askMergeState schedules a read if the round needs one. A refused
-// fact asks for no read. The central switch keeps an early return from a handler from
-// silently stopping the ladder.
 func (e *Engine) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
-	result, err := e.apply(ctx, tx, fact)
-	if err != nil || result.Refusal != nil {
-		return result, err
-	}
-	return result, e.askMergeState(ctx, tx, fact)
-}
-
-func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
 	// An architect's request is judged again on the record as the fact reads it before its
 	// handler runs (requestRefusal); its refusal writes nothing and is left unspent.
 	if refusal, err := e.requestRefusal(ctx, tx, fact); err != nil || refusal != nil {
@@ -400,9 +383,9 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 	case intake.DefectWithdrawal:
 		return e.defectWithdrawal(ctx, tx, fact)
 	case intake.PullRequestOpened:
-		return e.pullRequestOpened(ctx, tx, fact)
+		return e.pullRequestOpened(ctx, tx, fact, coreworkflow.CauseOpened)
 	case intake.PullRequestSynchronized:
-		return e.pullRequestSynchronized(ctx, tx, fact)
+		return e.pullRequestSynchronized(ctx, tx, fact, coreworkflow.CauseSynchronized)
 	case intake.Push:
 		result, err := e.push(ctx, tx, fact)
 		if err != nil {
@@ -443,8 +426,11 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 	case intake.PullRequestDequeued:
 		return e.dequeued(ctx, tx, fact)
 	case intake.PullRequestReviewRequests:
-		// It records nothing: the read it asks for (askMergeState) counts the requests.
-		return intake.Result{}, nil
+		pr, err := e.pullRequestRow(ctx, tx, fact.Repo, fact.Number)
+		if err != nil || pr == nil {
+			return intake.Result{}, err
+		}
+		return intake.Result{}, e.observePullRead(ctx, tx, *pr, "review_requests", coreworkflow.CauseReviewRequests, "", e.Now())
 	case intake.PullRequestDraft:
 		return e.pullRequestDraft(ctx, tx, fact)
 	case intake.PullRequestBaseEdited:
@@ -554,8 +540,6 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 			return intake.Result{}, err
 		}
 		return e.statusRepairTick(ctx, tx)
-	case intake.EntrySweep:
-		return intake.Result{}, e.expireDeferredReviews(ctx, tx)
 	default:
 		return intake.Result{}, nil
 	}

@@ -398,7 +398,7 @@ func decisionTo(d workflow.ReviewDecision) *record.ReviewDecision {
 		Stuck: slices.Clone(d.Stuck)}
 	if d.Deferred != (workflow.DeferredStuck{}) {
 		written.DeferredStuck = &record.DeferredReviewStuck{Repo: d.Deferred.Repo, Number: int(d.Deferred.Number), Head: d.Deferred.Head,
-			HandoffRecord: d.Deferred.Record, HandoffVersion: int(d.Deferred.Version)}
+			HandoffRecord: d.Deferred.Record, HandoffVersion: int(d.Deferred.Version), Episode: d.Deferred.Episode}
 	}
 	for _, told := range d.Told {
 		written.ToldStuck = append(written.ToldStuck, record.StuckTold{State: record.MergeState(told.State), Hold: record.StuckHold(told.Hold)})

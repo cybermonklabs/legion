@@ -167,11 +167,9 @@ func TestEveryCloseHasAValidOutcomeForItsKind(t *testing.T) {
 	}
 }
 
-// The composed step holds every obligation this core opens until the core closes or withdraws it,
-// so the core opens only the two it ends: the step obligation of an owed task and the start
-// obligation of a busy agent's held start. No step stops a task, so the core opens no notice
-// obligation. This walks the effects of every case of every table, as the core emits them.
-func TestTheCoreOpensOnlyStepAndStartObligations(t *testing.T) {
+// Every obligation this core opens needs a production closer. This walks the effects of every
+// case of every table to check that OpenedKinds matches what the core emits.
+func TestTheCoreOpensOnlyKindsWithAProductionCloser(t *testing.T) {
 	t.Parallel()
 	seen := map[string]bool{}
 	for _, c := range allSequences() {

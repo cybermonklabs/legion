@@ -153,13 +153,14 @@ func techreadSequences() []sequence {
 	})
 	reviewerBefore := Row{Task: "a", Place: 4, Role: Reviewer, Claim: cReviewer, Commit: "h1", Record: "rec-review", Version: 1,
 		Report: reviewBody, Session: "s-reviewer", Completed: 90, Decision: ReviewDecision{Deferred: DeferredStuck{Repo: trRepo,
-			Number: 42, Head: "h1", Record: "rec-review", Version: 1}}, ReviewedHead: "h1",
+			Number: 42, Head: "h1", Record: "rec-review", Version: 1, Episode: 7}}, ReviewedHead: "h1",
 		Reviews: []ReviewRead{{Claim: cReviewer, Head: "h1", Entry: 1}}}
 	reviewerKept := Row{Task: "a", Place: 4, Role: Reviewer, Claim: cReviewer, ReviewedHead: "h1",
 		Reviews: []ReviewRead{{Claim: cReviewer, Head: "h1", Entry: 1}}}
 	reentering := with(atTesting(), func(s *State) {
 		s.PullRequest = trPullRequest()
 		s.Rows = append(s.Rows, reviewerBefore)
+		s.LastEffect = 7
 	})
 	unserved := trCriticReport("c0ffee")
 	unserved.Entry = 0
@@ -188,11 +189,13 @@ func techreadSequences() []sequence {
 				"and the deferral names no handoff version",
 			start: trConflicting(),
 			steps: []step{
-				// The round waits on GitHub's merge state, so it asks no round effect, only the read
-				// (INFRA-6532 R7, revised 2026-12-19).
-				{NewReport(200, reviewerReport()), with(trReviewed(trConflicting(), 3), func(s *State) {
+				// The round waits on GitHub, so it opens the read's obligation, not a round.
+				{NewReport(200, reviewerReport()), with(trReviewed(trConflicting(), 4), func(s *State) {
 					s.Rows[3].Decision.Deferred = trDeferred()
-				}), []Effect{closeStep(2, reviewerSubject, 1, core.Advanced), trRead(3)}},
+					s.Rows[3].Decision.Deferred.Episode = 3
+				}), []Effect{closeStep(2, reviewerSubject, 1, core.Advanced),
+					{ID: 3, Kind: EffectOpen, Open: core.Open{Kind: "technical_read", Subject: "LEG-7/a/4/technical-read",
+						Episode: 3, Owner: owner, WorkLimit: "technical_read"}}, trRead(4)}},
 			},
 		},
 		{
@@ -232,15 +235,18 @@ func techreadSequences() []sequence {
 			},
 		},
 		{
-			name: "entering the reviewer's place again clears its deferred read with its decision and keeps its reviewed commits",
-			control: "enter keeps the row's decision, and with it the deferred read; and enter clears the row's reviewed " +
+			name: "entering the reviewer's place again withdraws the deferred read and keeps its reviewed commits",
+			control: "enter keeps the row's decision or its now-orphaned obligation; and enter clears the row's reviewed " +
 				"commit and review history",
 			start: reentering,
 			steps: []step{
 				{NewReport(200, testerPass()), with(afterTesterPass(), func(s *State) {
 					s.PullRequest = trPullRequest()
 					s.Rows = append(s.Rows, reviewerKept)
-				}), reviewerOwed(1)},
+					s.Owed[0].Effect = 8
+					s.LastEffect = 12
+				}), append(reviewerOwed(8), Effect{ID: 12, Kind: EffectMoot, Moot: core.Moot{Kind: "technical_read",
+					Subject: "LEG-7/a/4/technical-read", Episode: 7, By: core.NoLongerWanted}})},
 			},
 		},
 		{

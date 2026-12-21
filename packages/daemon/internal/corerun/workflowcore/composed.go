@@ -120,12 +120,29 @@ func (c composedCore) Load(ctx context.Context, tx pgx.Tx, subject string, event
 	var workflowEvent workflow.Event
 	if event.Part == composed.PartWorkflow {
 		workflowEvent = event.Workflow
+	} else if e := event.Table; e.Kind == composed.TablePoint && e.Point == composed.PointWork && e.Ref.Kind == workflow.ObligationTechnicalRead {
+		workflowEvent = workflow.NewWorkPoint(e.At, e.Ref.Kind, e.Ref.Subject, e.Ref.Episode)
 	}
 	issueState, err := c.Core.Load(ctx, tx, subject, workflowEvent, workflowKept)
 	if err != nil {
 		return composed.WorkflowState{}, err
 	}
 	issueState.Tasks = withRounds(subject, issueState.Tasks, state.Table)
+	for _, entry := range state.Table.Entries {
+		if entry.ID.Kind == workflow.ObligationTechnicalRead && strings.HasPrefix(entry.ID.Subject, subject+"/") {
+			issueState.TechnicalReads = append(issueState.TechnicalReads, workflow.WorkPoint(entry.ID))
+		}
+	}
+	// A legacy role row can appear on several tasks. Only the review place named by the
+	// table can carry its episode; a row with no live entry is no longer a technical wait.
+	for i, row := range issueState.Rows {
+		if episode := row.Decision.Deferred.Episode; episode != 0 {
+			ref := workflow.WorkPoint{Kind: workflow.ObligationTechnicalRead, Subject: workflow.TechnicalReadSubject(subject, row.Task, row.Place), Episode: episode}
+			if !slices.Contains(issueState.TechnicalReads, ref) {
+				issueState.Rows[i].Decision.Deferred = workflow.DeferredStuck{}
+			}
+		}
+	}
 	state.Issues = []workflow.State{issueState}
 	return state, nil
 }
@@ -417,6 +434,10 @@ func (c composedCore) startErrorOf(ctx context.Context, tx pgx.Tx, project strin
 func (c composedCore) readProject(ctx context.Context, tx pgx.Tx, project string) (composed.WorkflowState, error) {
 	var body []byte
 	if err := tx.QueryRow(ctx, `select state from core_obligation_tables where core = $1 and project = $2`, Name, project).Scan(&body); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			// A debt query can run before the project's first composed apply.
+			return composed.WorkflowState{}, nil
+		}
 		return composed.WorkflowState{}, err
 	}
 	state, err := decodeProjectState(body)

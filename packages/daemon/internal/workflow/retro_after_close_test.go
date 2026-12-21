@@ -165,15 +165,18 @@ func (r *retroRig) walkTo(t *testing.T, key string, at phase.Phase) {
 				if err != nil || from != phase.Reviewing {
 					return err
 				}
-				pulls, err := r.engine.roundPullsOn(ctx, tx, s, pr)
+				// An own PR's merge does not replace its exact-head approval (pullRound).
+				if pr != nil && pr.State != record.PullRequestClosed {
+					reviewPulls = append(reviewPulls, *pr)
+				}
+				if !worksLinks(s) {
+					return nil
+				}
+				linked, err := r.engine.LinkedPullRequests(ctx, tx, s.issue, pr)
 				if err != nil {
 					return err
 				}
-				// An own PR's merge does not replace its exact-head approval (pullRound).
-				if pulls.own != nil && pulls.own.State != record.PullRequestClosed {
-					reviewPulls = append(reviewPulls, *pulls.own)
-				}
-				for _, pull := range pulls.others {
+				for _, pull := range linked {
 					if pull.State == record.PullRequestOpen {
 						reviewPulls = append(reviewPulls, pull)
 					}
@@ -199,7 +202,7 @@ func (r *retroRig) walkTo(t *testing.T, key string, at phase.Phase) {
 				seedRunClaim(t, r.pool, key, run.Role, run.Ref.Generation(), "working", "", session)
 				for _, pull := range reviewPulls {
 					id := run.Kept.ID + ":" + prName(pull.Repo, pull.Number)
-					// Only open PRs wait on GitHub's merge state (pullRound, mergeStateOwed).
+					// A merged pull request no longer needs a merge-state answer.
 					if pull.State == record.PullRequestOpen {
 						mustTake(t, "the reviewed head's mergeability", r.apply("retro-walk-mergeable:"+id,
 							intake.PullRequestMergeability{Repo: pull.Repo, Number: pull.Number, Base: pull.Base, HeadSHA: pull.HeadSHA,

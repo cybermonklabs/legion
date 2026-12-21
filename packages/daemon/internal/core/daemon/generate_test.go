@@ -21,11 +21,11 @@ var starts = []daemon.Table{{}, {LastOutage: -1, LastEffect: math.MaxInt64 - 3},
 const sequenceLength = 400
 
 var (
-	genKinds    = []string{"step", "notice", "wait"}
+	genKinds    = []string{"step", "notice", "wait", "technical_read"}
 	genSubjects = []string{"LEG-1", "LEG-2", "LEG-3"}
 	genOwners   = []string{"LEG-1/architect", "LEG-2/architect", ""}
-	genBounds   = []core.Bound{core.StartBound, core.DeliverBound, "", "a bound no core names"}
-	genOutcomes = []core.Outcome{core.Started, core.Delivered, core.Advanced, "woken", "task", "news", "new_wait", "saved", "", "published"}
+	genBounds   = []core.Bound{core.StartBound, core.DeliverBound, core.TechnicalReadBound, "", "a bound no core names"}
+	genOutcomes = []core.Outcome{core.Started, core.Delivered, core.Advanced, core.Answered, "woken", "task", "news", "new_wait", "saved", "", "published"}
 	genBys      = []core.Withdrawal{core.EntrySuperseded, core.TaskWithdrawn, core.NoLongerWanted,
 		core.Backlog, core.ProjectPause, core.RunEnd, core.NothingToTell, "task_stopped", "task stopped", "the reviewer answered", ""}
 	// "controller" is a point word no rule names.

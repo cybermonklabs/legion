@@ -16,18 +16,13 @@ import (
 // Events): each event of the core is applied to its issue's state in the transaction of the
 // engine's fact, after the fact's own writes, so the core, not the engine, decides what it moves.
 type CoreEvents interface {
-	// PullRequest applies the core's pull_request event under key to issue: the pull request pr
-	// names, opened, reopened, moved, merged or closed, wherever task stands, as the record holds it
-	// after the handler's write; the core alone judges where it stands and whether it is the task's
-	// own pull request. tells says that a head other than the commit of the implementer's held
-	// completion is told to the architect. before is the head the record held for pr before the fact
-	// moved it ("" where the fact moved no head): the core's state reads pr at it, as the state stood
-	// before the event, so the core sees the move (the yes/no approval's resetBy compares the two
-	// heads). newWork says that the head the handler moved pr to brought a commit that is no merge of
-	// main (INFRA-3570 spec v117, R13; the event's NewWork), which resets the approval. cause names
-	// the fact, the summary of a notice of the review round it settles (S3: byPush, byDraft, byMerge,
-	// byMergeState...). at is GitHub's clock of the fact, the event's source time.
-	PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task string, pr record.PullRequest, tells bool, before string, newWork bool, cause string, at time.Time) error
+	// PullRequest applies the observation after its record writes. Before was read under the same
+	// fact lock, before those writes. SettledHead is the head CI actually settled, which may be
+	// different from the one in the record.
+	PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task string, pr record.PullRequest, tells bool,
+		before coreworkflow.PullRequestSnapshot, newWork bool, cause, settledHead string, at time.Time) error
+	// StartupPullRead asks the same question as a settlement at the recorded head without applying a fact.
+	StartupPullRead(ctx context.Context, tx pgx.Tx, issue, task string, pr record.PullRequest) (bool, error)
 	// Review applies the core's widened pull_request event of a review of pr (cause review, INFRA-3570
 	// S3) under key to issue: review is the review as the engine decoded it, deciding nothing of it
 	// (LEGION's Q5). The core alone judges who decides, of which run, and what.

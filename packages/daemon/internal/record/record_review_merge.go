@@ -44,7 +44,7 @@ import (
 // no round inherits the refusal of the round before it. The decision column is jsonb, so a row
 // an older daemon wrote simply has none.
 // DeferredStuck likewise belongs to a row with no decision. It waits for a decisive read
-// after a technical handoff, or for the entry sweep to reach its deadline.
+// after a technical handoff, or for the workflow core's work point to expire it.
 type ReviewDecision struct {
 	State          string               `json:"state"`
 	Body           string               `json:"body,omitempty"`
@@ -88,6 +88,7 @@ type DeferredReviewStuck struct {
 	Head           string `json:"head"`
 	HandoffRecord  string `json:"handoffRecord"`
 	HandoffVersion int    `json:"handoffVersion"`
+	Episode        int64  `json:"episode,omitempty"`
 }
 
 // StuckTold is one finding a review-stuck notice told for a head (ReviewDecision.ToldStuck): what

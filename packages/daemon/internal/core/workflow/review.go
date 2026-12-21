@@ -54,6 +54,7 @@ type DeferredStuck struct {
 	Head    string
 	Record  string
 	Version int64
+	Episode int64
 }
 
 // StuckTold is one finding a stuck round of a merge state was told for: the hold beside the merge
@@ -508,12 +509,15 @@ func (st *stepping) stuckRound(t Task, row Row, r round, by string) {
 		row.Decision = d
 		st.s.Rows = putRow(st.s.Rows, row)
 	}
-	topic := ""
-	if reviewer := reviewerClaim(st.s, t); reviewer != "" && isIssueKey(st.s.Issue) {
-		topic = roleTopicPrefix + reviewer
-	}
 	st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: st.s.Owner, Kind: NoticeReviewStuck, Task: t.ID, Place: t.At,
-		Summary: by, Why: r.reason, Topic: topic}})
+		Summary: by, Why: r.reason, Topic: stuckReviewerTopic(st.s, t, rolePlace(t, Reviewer))}})
+}
+
+func stuckReviewerTopic(s State, t Task, place int64) string {
+	if reviewer := reviewerClaimAt(s, t, place); reviewer != "" && isIssueKey(s.Issue) {
+		return roleTopicPrefix + reviewer
+	}
+	return ""
 }
 
 // stuckWord is the word of a stuck round's cause and head in its told mark (N2; INFRA-3570 spec
@@ -903,7 +907,10 @@ func toldFindings(d ReviewDecision, head string) []StuckTold {
 // reviewerClaim is the claim of the worker on t's reviewer step: its run's of the highest entry,
 // else the claim its start runs under.
 func reviewerClaim(s State, t Task) string {
-	place := rolePlace(t, Reviewer)
+	return reviewerClaimAt(s, t, rolePlace(t, Reviewer))
+}
+
+func reviewerClaimAt(s State, t Task, place int64) string {
 	if run, ran := entryRun(s.Runs, t.ID, place, Reviewer); ran {
 		return run.Claim
 	}

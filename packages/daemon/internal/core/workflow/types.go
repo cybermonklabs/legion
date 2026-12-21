@@ -104,6 +104,11 @@ type State struct {
 	OpenRuns        []OpenRun
 	TreeWaits       bool
 	MergeCannotLand bool
+
+	PullRequestBefore     PullRequestSnapshot
+	PullRequestReadTarget PullRequestKey
+	TechnicalReads        []WorkPoint
+	TechnicalReadPull     PullRequest
 }
 
 // RoleEntry is the highest entry the record holds for Role: over its runs of every generation and
@@ -669,12 +674,11 @@ type Refusal struct {
 	Words  string
 }
 
-// The obligation kind this core opens beside the start obligation of a busy agent's held start
-// (agent_wait.go). Outcomes and withdrawals come from the shared leaf.
-const ObligationStep = "step"
+// The obligation kinds this core opens beside a busy agent's held start.
+const (
+	ObligationStep          = "step"
+	ObligationTechnicalRead = "technical_read"
+)
 
-// OpenedKinds is every obligation kind this core opens: the step obligation of an owed task and the
-// start obligation of a busy agent's held start. The composed step holds each until the core closes
-// or withdraws it, so each needs a production event that ends it (the adapter's closing-event check,
-// corerun/workflowcore TestEveryKindTheCoreOpensHasAProductionCloser).
-var OpenedKinds = []string{ObligationStep, "start"}
+// OpenedKinds lists the obligations that must have a production closer.
+var OpenedKinds = []string{ObligationStep, "start", ObligationTechnicalRead}

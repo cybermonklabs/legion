@@ -240,8 +240,8 @@ func rCases() []rCase {
 		name:    "d_the_round_comes_to_wait_on_github_moot",
 		start:   behind,
 		event:   rPerson(behind, DecisionApproved),
-		want:    rView{Effects: []Effect{rMoot(3, 1)}},
-		control: "an approval of the head that leaves the round waiting on GitHub moots the open round (endRound in roundAfter); the engine asks the read until S3b",
+		want:    rView{Effects: []Effect{rMoot(3, 1), rRead(4, "o/r", 7)}},
+		control: "an approval that leaves the round waiting on GitHub moots the open round and asks GitHub for its merge state",
 	}, {
 		name:    "e_a_decision_that_moves_the_task_moots_the_round",
 		start:   clean,

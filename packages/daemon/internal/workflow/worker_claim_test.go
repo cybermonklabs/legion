@@ -81,13 +81,8 @@ func seedRun(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, ta
 	})
 }
 
-// While the reviewer's step runs, its open run names the claim that works it, here `…-tester`, an
-// agent that started as the tester. What the engine tells the reviewer reaches that claim: a role
-// message the engine addresses to the reviewer is addressed to it, and the stuck notice the
-// deferred-read sweep still tells (tellStuckReview) names its topic. A reviewer's token derived from
-// the role names `…-reviewer`, which is not the claim on the step. The claim a review-App review is
-// judged by, and the stuck role message of a round GitHub will not merge from, are the workflow
-// core's since INFRA-3570 S3 (reviewerClaim, the claim of the reviewer step's run), tested there.
+// A keyed agent works the reviewer step under its tester claim. Both role
+// addressing and the review's expiry notice must use that claim, not the reviewer's own.
 func TestAReviewStuckNoticeNamesTheReviewersAgent(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -96,13 +91,15 @@ func TestAReviewStuckNoticeNamesTheReviewersAgent(t *testing.T) {
 	root := stepRoot(t, pool, phase.Reviewing)
 	keyed := wakeTokenOf(t, root.Key, claim.RoleTester)
 	reviewer := record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer, Claim: keyed, StepTask: "a", StepPlace: 3,
-		Decision: &record.ReviewDecision{State: "approved", Head: "head-42"}}
+		CompletedAt: engine.now().Add(-30 * time.Minute), HandoffRecord: "review", HandoffVersion: 1,
+		Decision: &record.ReviewDecision{DeferredStuck: &record.DeferredReviewStuck{
+			Repo: root.Repo, Number: 42, Head: "head", HandoffRecord: "review", HandoffVersion: 1,
+		}}}
 	seedPhase(t, pool, reviewer)
 	seedStepRun(t, pool, root.Key, root.Generation, []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}, 3, keyed)
 	seedEntry(t, pool, root.Key, claim.RoleReviewer, record.RunEntry{Entry: 2}, seededRaisedAt)
-	stuck := round{outcome: roundStuck, cause: stuckMergeState, head: "head-42", state: "blocked", reason: "GitHub answers blocked for head head-42"}
 
-	onTask(t, pool, engine, root.Key, "a", func(ctx context.Context, tx pgx.Tx, scope TaskScope) error {
+	onTask(t, pool, engine, root.Key, "a", func(ctx context.Context, tx pgx.Tx, _ TaskScope) error {
 		addressed, err := engine.addressRoles(ctx, tx, root.Project, []roleRecipient{{issue: root.Key, role: claim.RoleReviewer, row: root.Key}}, nil, nil)
 		if err != nil {
 			return err
@@ -110,8 +107,13 @@ func TestAReviewStuckNoticeNamesTheReviewersAgent(t *testing.T) {
 		if len(addressed) != 1 || addressed[0].token != keyed || addressed[0].role != claim.RoleReviewer {
 			t.Errorf("a role message to the reviewer is addressed to %+v, want %s as the reviewer", addressed, keyed)
 		}
-		return engine.tellStuckReview(ctx, tx, scope, stuck, "the reviewer")
+		return nil
 	})
+	migrateLegacyTechnicalReads(t, pool)
+	if applied := heldReleaseDuePoints(t, pool, engine, root.Key); len(applied) != 1 ||
+		applied[0] != "technical_read LEGION-208/a/3/technical-read work" {
+		t.Fatalf("points applied = %q, want task a's work point", applied)
+	}
 
 	var topic string
 	if err := pool.QueryRow(ctx, `select payload->>'topic' from outbox where issue = $1 and kind = 'notice' and payload->>'topic' <> ''`, root.Key).Scan(&topic); err != nil {

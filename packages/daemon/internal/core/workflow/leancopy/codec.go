@@ -131,6 +131,11 @@ func PutState(w *leancodec.Writer, s workflow.State) {
 	leancodec.List(w, s.OpenRuns, PutOpenRun)
 	w.Bool(s.TreeWaits)
 	w.Bool(s.MergeCannotLand)
+	w.String(s.PullRequestBefore.Head)
+	w.String(s.PullRequestBefore.State)
+	PutPullRequestKey(w, s.PullRequestReadTarget)
+	leancodec.List(w, s.TechnicalReads, PutWorkPoint)
+	PutPullRequest(w, s.TechnicalReadPull)
 }
 
 func GetState(r *leancodec.Reader) workflow.State {
@@ -148,7 +153,10 @@ func GetState(r *leancodec.Reader) workflow.State {
 		Linked:  leancodec.ReadList(r, GetPullRequest), CloseHeld: r.Bool(), Entries: leancodec.ReadList(r, GetRoleEntry),
 		AgentWaiters: leancodec.ReadList(r, GetAgentWaiter), RunningAgentsKnown: r.Bool(),
 		RunningAgents: leancodec.ReadList(r, GetAgentOccupant), OpenRuns: leancodec.ReadList(r, GetOpenRun),
-		TreeWaits: r.Bool(), MergeCannotLand: r.Bool()}
+		TreeWaits: r.Bool(), MergeCannotLand: r.Bool(),
+		PullRequestBefore:     workflow.PullRequestSnapshot{Head: r.String(), State: r.String()},
+		PullRequestReadTarget: GetPullRequestKey(r), TechnicalReads: leancodec.ReadList(r, GetWorkPoint),
+		TechnicalReadPull: GetPullRequest(r)}
 }
 
 func MarkState(at int64, s workflow.State) workflow.State {
@@ -175,7 +183,12 @@ func MarkState(at int64, s workflow.State) workflow.State {
 		Entries: leancodec.MarkList(at+30, s.Entries, MarkRoleEntry), AgentWaiters: leancodec.MarkList(at+31, s.AgentWaiters, MarkAgentWaiter),
 		RunningAgentsKnown: leancodec.MarkBool(at+32, s.RunningAgentsKnown), RunningAgents: leancodec.MarkList(at+33, s.RunningAgents, MarkAgentOccupant),
 		OpenRuns: leancodec.MarkList(at+34, s.OpenRuns, MarkOpenRun), TreeWaits: leancodec.MarkBool(at+35, s.TreeWaits),
-		MergeCannotLand: leancodec.MarkBool(at+36, s.MergeCannotLand)}
+		MergeCannotLand: leancodec.MarkBool(at+36, s.MergeCannotLand),
+		PullRequestBefore: workflow.PullRequestSnapshot{
+			Head: leancodec.MarkString(at+37, s.PullRequestBefore.Head), State: leancodec.MarkString(at+38, s.PullRequestBefore.State)},
+		PullRequestReadTarget: MarkPullRequestKey(at+39, s.PullRequestReadTarget),
+		TechnicalReads:        leancodec.MarkList(at+40, s.TechnicalReads, MarkWorkPoint),
+		TechnicalReadPull:     MarkPullRequest(at+41, s.TechnicalReadPull)}
 }
 
 func PutOpenRun(w *leancodec.Writer, o workflow.OpenRun) {
@@ -428,17 +441,18 @@ func PutDeferredStuck(w *leancodec.Writer, d workflow.DeferredStuck) {
 	w.String(d.Head)
 	w.String(d.Record)
 	w.Int64(d.Version)
+	w.Int64(d.Episode)
 }
 
 func GetDeferredStuck(r *leancodec.Reader) workflow.DeferredStuck {
 	return workflow.DeferredStuck{Repo: r.String(), Number: r.Int64(), Head: r.String(), Record: r.String(),
-		Version: r.Int64()}
+		Version: r.Int64(), Episode: r.Int64()}
 }
 
 func MarkDeferredStuck(at int64, d workflow.DeferredStuck) workflow.DeferredStuck {
 	return workflow.DeferredStuck{Repo: leancodec.MarkString(at+1, d.Repo), Number: leancodec.MarkInt64(at+2, d.Number),
 		Head: leancodec.MarkString(at+3, d.Head), Record: leancodec.MarkString(at+4, d.Record),
-		Version: leancodec.MarkInt64(at+5, d.Version)}
+		Version: leancodec.MarkInt64(at+5, d.Version), Episode: leancodec.MarkInt64(at+6, d.Episode)}
 }
 
 func PutStuckTold(w *leancodec.Writer, t workflow.StuckTold) {

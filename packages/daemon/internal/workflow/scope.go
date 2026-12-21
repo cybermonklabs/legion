@@ -137,25 +137,6 @@ func (s TaskScope) reviewRoundOpen() bool {
 	return at == phase.Reviewing || s.reviewerRunsAt(at) || hold == nil && s.joinsReview(at)
 }
 
-// reviewRoundStands is reviewRoundOpen read where s's task stands (standsAt), as
-// record.Issue.ReviewRoundStands reads it: a hold from reviewing, from a join whose review step ran,
-// or from a join that holds the reviewer's step, counts as standing there, so the round a retry puts
-// back keeps the decision a review gave it during the hold.
-func (s TaskScope) reviewRoundStands() bool {
-	at := s.standsAt()
-	return at == phase.Reviewing || s.reviewerRunsAt(at) || s.joinsReview(at)
-}
-
-// roundAt is the phase the review round of s's task is judged at (reviewRound): reviewing where the
-// round is open (reviewRoundOpen), at a join that holds the reviewer's step among them, and the
-// phase the task stands at otherwise, where no round is judged.
-func (s TaskScope) roundAt() phase.Phase {
-	if s.reviewRoundOpen() {
-		return phase.Reviewing
-	}
-	return s.at()
-}
-
 // running is the running steps a fresh read of s's issue gives where s's task stands, its hold with
 // it (runningAt over standing), read in tx.
 func (e *Engine) running(ctx context.Context, tx pgx.Tx, s TaskScope) ([]record.RunningStep, error) {
@@ -932,9 +913,7 @@ func (e *Engine) scopePullRequest(ctx context.Context, tx pgx.Tx, s TaskScope) (
 // scopePullRequestRow reads what scopePullRequest reads, by the same rule, run first
 // (runPullRequestRow), as its row alone: none of what it remembers of its settled heads, and a
 // record PutPullRequest refuses. It is the read of a handler that writes the record back nowhere
-// and reads neither its SettledHeads nor its head run's Settled (handoff, backward, signOff and the
-// sign_off route's judgement, SignOffRefusal, and the merge-state read after a reviewer's
-// completion, askMergeState).
+// and reads neither its SettledHeads nor its head run's Settled (handoff, backward and sign-off).
 func (e *Engine) scopePullRequestRow(ctx context.Context, tx pgx.Tx, s TaskScope) (*record.PullRequest, error) {
 	pr, ran, err := runPullRequestRow(ctx, e.store, tx, s)
 	switch {

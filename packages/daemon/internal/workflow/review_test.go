@@ -23,6 +23,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
+const (
+	byCompletion = "the reviewer's completion"
+	byAnswer     = "the reviewer's review"
+	byPush       = "a push"
+)
+
 // The review event decides the round, and the reviewer's handoff records its findings
 // (dispatch://INFRA-714/spec R1): a request for changes on the current head returns the issue to
 // implementing the moment GitHub reports it, counting the round, and an approval of a head GitHub
@@ -263,7 +269,7 @@ func TestAnApprovalOnABehindHeadNamesTheStateAndEveryCheckGitHubReported(t *test
 	apply("approve", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne,
 		HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)})
 
-	want := stuckMergeStateReason(behind, classify.MergeWaitsTold)
+	want := "the reviewer approved head " + headOne + " on pull request sjawhar/legion#42, and GitHub reports that head behind rather than one it would merge. GitHub reported on head " + headOne + `: "unit tests" succeeded. The issue waits in reviewing until GitHub reports that head clean, unstable or has_hooks, or blocked with the head MERGEABLE, no check or status of it running, every check run it reported there concluded and no review request open`
 	told := reviewStuckNotices(t, pool)
 	if len(told) != 1 || told[0].Reason != want {
 		t.Fatalf("review-stuck notices %+v, want one reading %q", told, want)
@@ -291,9 +297,7 @@ func TestAnApprovalOnABehindHeadNamesTheStateAndEveryCheckGitHubReported(t *test
 	// GitHub answering the same head `draft` is a different finding, and is told once in its turn.
 	apply("draft", intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: headOne,
 		Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateDraft})
-	draft := behind
-	draft.MergeState = record.MergeStateDraft
-	if again := reviewStuckNotices(t, pool); len(again) != 2 || again[1].Reason != stuckMergeStateReason(draft, classify.MergeWaitsTold) {
+	if again := reviewStuckNotices(t, pool); len(again) != 2 || again[1].Reason != strings.Replace(want, "that head behind", "that head draft", 1) {
 		t.Fatalf("review-stuck notices %+v, want a second naming draft", again)
 	}
 }
@@ -445,13 +449,8 @@ func TestASynchronizeBeforeItsPushLeavesNoVerdictToMoveAnApprovalOn(t *testing.T
 	}
 }
 
-// The read of GitHub's merge state is asked for once, after the fact's handler (Apply), for each
-// fact that can change the answer: the pull request's own events, a push to it, a review, a CI
-// settlement, and a push to the base it sits on. Keyed on the fact rather than called from the
-// handlers, a handler's own early return cannot drop it (dispatch://INFRA-714 R3). GitHub's own
-// answer asks for nothing: a read that asked for another would read the same head for as long as
-// GitHub kept answering the same way. A push to the branch moves no head of the record - its
-// synchronize does - so it asks only for a round left waiting on GitHub.
+// GitHub's answer cannot ask for another read: a read that did so would repeat while GitHub
+// answered the same way. A push to a task branch leaves the head move to its synchronize.
 func TestEveryFactThatCanChangeGitHubsAnswerAsksForAMergeStateRead(t *testing.T) {
 	t.Parallel()
 	push := intake.Push{Repo: "sjawhar/legion", Branch: "legion/LEGION-208", Before: headOne, After: headTwo, Pusher: testReviewApp}
@@ -462,6 +461,7 @@ func TestEveryFactThatCanChangeGitHubsAnswerAsksForAMergeStateRead(t *testing.T)
 		// leaves the record there: an approval of a head the fact moves past stands on nothing,
 		// and such a round waits on the push that says what the move changed, not on GitHub.
 		approved string
+		closed   bool
 		want     bool
 	}{
 		// A push whose new head has not arrived leaves the round waiting on that head, not on
@@ -472,18 +472,21 @@ func TestEveryFactThatCanChangeGitHubsAnswerAsksForAMergeStateRead(t *testing.T)
 		{name: "the head arriving", fact: intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208",
 			HeadSHA: headTwo, Before: headOne, Sender: testReviewApp}, approved: headTwo, want: true},
 		{name: "a synchronize that moves nothing", fact: intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42,
-			Branch: "legion/LEGION-208", HeadSHA: headOne, Before: headEarlier, Sender: testReviewApp}, want: true},
+			Branch: "legion/LEGION-208", HeadSHA: headOne, Before: headEarlier, Sender: testReviewApp}, want: false},
 		{name: "a CI settlement", fact: intake.PullRequestChecks{Repo: "sjawhar/legion", Number: 42, HeadSHA: headOne, Generation: 1,
 			Snapshot: "settled", CheckRuns: []record.AttemptRun{{Name: "unit tests", ID: 1}}, Failing: []string{}, Cancelled: []string{}}, want: true},
 		{name: "a review", fact: intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "commented", CommitID: headOne,
 			HeadSHA: headOne, Author: testReviewApp, Body: "a note"}, want: true},
+		{name: "a review request", fact: intake.PullRequestReviewRequests{Repo: "sjawhar/legion", Number: 42, HeadSHA: headOne}, want: true},
 		{name: "GitHub marks the task's own pull request draft", fact: intake.PullRequestDraft{Repo: "sjawhar/legion", Number: 42,
 			HeadSHA: headOne, Draft: true}, want: true},
 		{name: "GitHub marks a pull request ready", fact: intake.PullRequestDraft{Repo: "sjawhar/legion", Number: 42,
 			HeadSHA: headOne}, want: true},
 		{name: "a push to the base", fact: intake.BasePush{Repo: "sjawhar/legion", Branch: "main", After: "base-2"}, want: true},
 		{name: "a reopen", fact: intake.PullRequestOpened{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", Base: "main",
-			HeadSHA: headOne, Reopened: true, UpdatedAt: time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)}, want: true},
+			HeadSHA: headOne, Reopened: true, UpdatedAt: time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)}, closed: true, want: true},
+		{name: "a reopen already recorded open at the same head", fact: intake.PullRequestOpened{Repo: "sjawhar/legion", Number: 42,
+			Branch: "legion/LEGION-208", Base: "main", HeadSHA: headOne, Reopened: true, UpdatedAt: time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)}},
 		{name: "GitHub's own answer", fact: intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: headOne,
 			Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateBlocked}, want: false},
 	} {
@@ -495,6 +498,9 @@ func TestEveryFactThatCanChangeGitHubsAnswerAsksForAMergeStateRead(t *testing.T)
 			waiting := record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
 				Number: 42, Branch: "legion/LEGION-208", Base: "main", HeadSHA: headOne, Failing: []string{}, Cancelled: []string{},
 				Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateBlocked}
+			if tc.closed {
+				waiting.State = record.PullRequestClosed
+			}
 			seedPR(t, pool, waiting)
 			approved := tc.approved
 			if approved == "" {
@@ -1470,39 +1476,6 @@ func TestOnlyTheReviewAppOrAWriterDecidesARound(t *testing.T) {
 	}
 }
 
-// A round stuck on an approval of other code - the reviewer's approval of an earlier head, or a
-// person's approval of the head where the reviewer completed at another - tells the architect what
-// ends it: under `review_on_github: comment` (Config.CommentReviews) the reviewer's verdict at its
-// completion (verdictEnds), and otherwise an APPROVE of the head.
-func TestARoundStuckOnOtherCodeNamesWhatEndsIt(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name     string
-		decision record.ReviewDecision
-	}{
-		{name: "the reviewer's approval of an earlier head", decision: record.ReviewDecision{State: "approved", Head: headOne}},
-		{name: "a person's approval of the head the reviewer did not complete at", decision: record.ReviewDecision{State: "approved", Head: headTwo, Person: true}},
-	} {
-		for _, comment := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s, comment reviews %t", tc.name, comment), func(t *testing.T) {
-				t.Parallel()
-				engine := testEngine(config.DesignGateRootIssues, nil)
-				engine.cfg.CommentReviews = comment
-				decision := tc.decision
-				row := record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, HandoffCommit: headOne, Decision: &decision}
-				pr := record.PullRequest{State: record.PullRequestOpen, Repo: "sjawhar/legion", Number: 42, HeadSHA: headTwo}
-				r := engine.pullRound(phase.Reviewing, row, &pr, true)
-				if r.outcome != roundStuck || r.cause != stuckApprovedOtherCode {
-					t.Fatalf("the round is %+v, want it stuck on an approval of other code", r)
-				}
-				if named := strings.Contains(r.reason, verdictEnds(headTwo)); named != comment {
-					t.Errorf("the stuck notice says the reviewer's verdict ends the round: %t, want %t: %q", named, comment, r.reason)
-				}
-			})
-		}
-	}
-}
-
 // An approval ends the round only while it approves the head's code. One that does not - the pull
 // request has moved on since the head the approval names, by a push that may have changed code -
 // leaves the round as stuck as no review at all, so the architect is told, once, when the round
@@ -1527,7 +1500,7 @@ func TestARoundItsApprovalCannotEndTellsTheArchitect(t *testing.T) {
 	}
 	// A push leaves GitHub's answer for the head before it saying nothing about the new head
 	// (classify's advance), so the round that ends on an approval of that head ends on a read of
-	// it: the daemon's own, which every push asks for (workflow's askMergeState).
+	// it: the daemon's own, which a changed head can ask for.
 	read := func(head string) intake.Fact {
 		return intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: head,
 			Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean}

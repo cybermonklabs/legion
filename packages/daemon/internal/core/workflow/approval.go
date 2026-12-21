@@ -664,9 +664,9 @@ func summaryOf(by string) string {
 		return byMergeState
 	case CauseMergeStateUnread:
 		return byMergeStateUnread
-	case CauseDraft:
+	case CauseDraft, CauseLinkedDraft, CauseSynchronizedDraft:
 		return byDraft
-	case CausePush:
+	case CausePush, CauseOpened, CauseSynchronized, CauseLinkHead:
 		return byPush
 	}
 	return by
@@ -678,29 +678,18 @@ func summaryOf(by string) string {
 // them where it stood, and the implementing gate's event was raised only at opened, reopened,
 // synchronize, merge and close.
 func roundOnly(cause string) bool {
-	return cause == CauseMergeState || cause == CauseMergeStateUnread || cause == CauseDraft || cause == CausePush
+	return cause == CauseMergeState || cause == CauseMergeStateUnread || cause == CauseDraft || cause == CausePush ||
+		cause == CauseSynchronizedDraft || cause == CauseLinkedDraft
 }
 
 // roundAfter settles, after a pull-request event, the round of the task at ti where it stands
 // (INFRA-3570 spec v109, R27; the engine's re-ask of the round at each fact), with by the fact's
 // summary (summaryOf), and then ends the round's obligation where the round may no longer hold one
-// (endRound: a round that waits on GitHub holds none). A read of GitHub's merge state ends a
-// deferred technical read first where the read itself answers it: it answers MERGEABLE, or
-// CONFLICTING at the head the record holds conflicting with the head's checks concluded (R27, "A
-// report at a conflicting head"), so the round tells its undecided notice once. The core asks no read
-// of the merge state here: the engine's askMergeState asks each read a fact owes until S3b moves
-// the read request to the core (read_merge_state), and two askers would read GitHub twice.
+// (endRound: a round that waits on GitHub holds none).
 func (st *stepping) roundAfter(ti int, by string) {
 	if t := st.s.Tasks[ti]; roundStands(t) && !st.s.Lingers {
 		place := rolePlace(t, Reviewer)
 		row := rowAt(st.s.Rows, t.ID, place, Reviewer)
-		pr := st.s.PullRequest
-		if by == CauseMergeState && deferredFor(row, pr) &&
-			(pr.Mergeability == MergeabilityMergeable ||
-				conflictRound(pr) && pr.Mergeability == MergeabilityConflicting && pr.HeadChecks == HeadChecksConcluded) {
-			st.s.Rows = putRow(st.s.Rows, withoutDeferred(row))
-		}
-		row = rowAt(st.s.Rows, t.ID, place, Reviewer)
 		word, writer := handoffOf(Reviewing)
 		if writer != row.Role {
 			word = ""
@@ -726,8 +715,12 @@ func roundEvent(s State, at core.Time, p PullRequestEvent) (State, []Effect) {
 		return s, nil
 	}
 	t := s.Tasks[ti]
+	st := &stepping{s: s, at: at}
+	if p.Cause == CauseMergeState {
+		st.answerTechnicalRead(t.ID, p.PullRequest)
+	}
 	if roundOnly(p.Cause) && !roundStands(t) && !roundHeld(t) {
-		return s, nil
+		return st.s, st.effects
 	}
 	if standing(t) == Implementing && p.Cause != CauseReview {
 		return pullRequestEvent(s, at, p)
@@ -737,7 +730,6 @@ func roundEvent(s State, at core.Time, p PullRequestEvent) (State, []Effect) {
 	// engine's reviewersAnswer).
 	answered := p.Cause == CauseReview && p.Review.ByApp && !s.PullRequest.CommentReviews && p.Review.Claim == reviewerClaim(s, t) &&
 		p.Review.Claim != "" && row.Completed != 0 && p.Review.Submitted > row.Completed+answerSkew
-	st := &stepping{s: s, at: at}
 	by := p.Cause
 	if p.Cause == CauseReview {
 		st.reviewOn(ti, p.Review)
@@ -760,8 +752,20 @@ func roundEvent(s State, at core.Time, p PullRequestEvent) (State, []Effect) {
 // pullRequestStep is Step at a pull_request event: the implementing gate's own event, or the widened
 // one (S3).
 func pullRequestStep(s State, at core.Time, p PullRequestEvent) (State, []Effect) {
-	if p.Cause == "" {
-		return pullRequestEvent(s, at, p)
+	var effects []Effect
+	switch {
+	case p.Cause == CauseChecks, p.Cause == CauseReviewRequests, p.Cause == CauseDraftObserved:
+		// Those facts can change GitHub's answer without changing the review round.
+	case p.Cause == "", p.Cause == CauseSynchronized && !changedReadHead(s, p):
+		s, effects = pullRequestEvent(s, at, p)
+	default:
+		s, effects = roundEvent(s, at, p)
 	}
-	return roundEvent(s, at, p)
+	if !ReadPullRequestMergeState(s, at, p) {
+		return s, effects
+	}
+	st := stepping{s: s, effects: effects, at: at}
+	pr := p.PullRequest
+	st.emit(Effect{Kind: EffectReadMergeState, Read: PullRequestKey{Repo: pr.Repo, Number: pr.Number}})
+	return st.s, st.effects
 }

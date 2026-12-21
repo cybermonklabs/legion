@@ -207,10 +207,11 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 		}
 	case workflow.EventPullRequest:
 		if err = c.subjectOf(ctx, tx, *issue, stored, e.PullRequest.Task, &s); err == nil {
-			// The handler wrote the head it moved the pull request to before this event: the state
-			// reads the task's own pull request at the head it stood at before (Events.PullRequest's
-			// before), as the copy's state stands before its event, so the core sees the move.
-			if head, ok := priorHead(ctx); ok && s.OwnsPullRequest(e.PullRequest.PullRequest) {
+			input := pullRequestRead(ctx)
+			s.PullRequestBefore, s.PullRequestReadTarget = input.before, input.target
+			// Approval reset compares the old and new head. Keep the post-write row's identity
+			// and open state so a first opened can still move a held implementation on.
+			if head := input.before.Head; head != "" && s.OwnsPullRequest(e.PullRequest.PullRequest) {
 				s.PullRequest.Head = head
 			}
 		}
@@ -218,11 +219,50 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 		if task, ok := settleSubject(s.Tasks); ok {
 			err = c.subjectOf(ctx, tx, *issue, stored, task, &s)
 		}
+	case workflow.EventWorkPoint:
+		if e.Point.Kind == workflow.ObligationTechnicalRead {
+			err = c.technicalReadSubject(ctx, tx, *issue, stored, e.Point, &s)
+		}
 	}
 	if err != nil {
 		return workflow.State{}, err
 	}
 	return s, nil
+}
+
+func (c Core) technicalReadSubject(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, point workflow.WorkPoint, s *workflow.State) error {
+	for _, row := range s.Rows {
+		wait := row.Decision.Deferred
+		if row.Role != workflow.Reviewer || wait.Episode == 0 || wait.Episode != point.Episode ||
+			workflow.TechnicalReadSubject(issue.Key, row.Task, row.Place) != point.Subject {
+			continue
+		}
+		own, err := c.pullRequestRow(ctx, tx, issue.Key, stored, row.Task)
+		if err != nil {
+			return err
+		}
+		pr := own
+		if pr == nil || pr.Repo != wait.Repo || int64(pr.Number) != wait.Number {
+			pr, err = c.store.PullRequestRowByNumber(ctx, tx, wait.Repo, int(wait.Number))
+		}
+		if err != nil || pr == nil || pr.Issue != issue.Key {
+			return err
+		}
+		if own == nil && !pr.Linked {
+			own = pr
+		}
+		if err := c.roundPulls(ctx, tx, issue, own, s); err != nil {
+			return err
+		}
+		if pr == own {
+			s.TechnicalReadPull = s.PullRequest
+		} else {
+			s.TechnicalReadPull = workflow.PullRequest{State: string(pr.State), Head: pr.HeadSHA, Repo: pr.Repo, Number: int64(pr.Number),
+				Task: pr.Task, MergeForward: mergeForwardOf(pr.MergeForward)}
+		}
+		return nil
+	}
+	return nil
 }
 
 // mergeContract refuses tasks, the tasks of a loaded state, where one breaks a part of the core's
@@ -418,6 +458,18 @@ func (c Core) subjectOf(ctx context.Context, tx pgx.Tx, issue record.Issue, stor
 	if err != nil {
 		return err
 	}
+	if err := c.roundPulls(ctx, tx, issue, pr, s); err != nil {
+		return err
+	}
+	if _, ok := stored.TaskOf(task); stored != nil && !ok {
+		return nil
+	}
+	implementer, err := c.flow.TaskWorker(ctx, tx, issue, task, claim.RoleImplementer)
+	s.Implementer = string(implementer)
+	return err
+}
+
+func (c Core) roundPulls(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest, s *workflow.State) error {
 	if pr != nil {
 		s.PullRequest = c.pullRequestOf(issue, *pr)
 	}
@@ -428,12 +480,7 @@ func (c Core) subjectOf(ctx context.Context, tx pgx.Tx, issue record.Issue, stor
 	for _, other := range linked {
 		s.Linked = append(s.Linked, c.pullRequestOf(issue, other))
 	}
-	if _, ok := stored.TaskOf(task); stored != nil && !ok {
-		return nil
-	}
-	implementer, err := c.flow.TaskWorker(ctx, tx, issue, task, claim.RoleImplementer)
-	s.Implementer = string(implementer)
-	return err
+	return nil
 }
 
 // tree reads what the issue's tree holds of it: the open Dispatch children that hold a start, the
@@ -811,7 +858,7 @@ func decisionOf(d *record.ReviewDecision) workflow.ReviewDecision {
 		Stuck: slices.Clone(d.Stuck)}
 	if deferred := d.DeferredStuck; deferred != nil {
 		read.Deferred = workflow.DeferredStuck{Repo: deferred.Repo, Number: int64(deferred.Number), Head: deferred.Head,
-			Record: deferred.HandoffRecord, Version: int64(deferred.HandoffVersion)}
+			Record: deferred.HandoffRecord, Version: int64(deferred.HandoffVersion), Episode: deferred.Episode}
 	}
 	for _, told := range d.ToldStuck {
 		read.Told = append(read.Told, workflow.StuckTold{State: string(told.State), Hold: string(told.Hold)})

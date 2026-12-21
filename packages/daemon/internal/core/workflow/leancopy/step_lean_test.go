@@ -4877,6 +4877,43 @@ func TestAgentWaitAgreesWithLean(t *testing.T) {
 	}
 }
 
+func TestMergeReadObservationsAgreeWithLean(t *testing.T) {
+	t.Parallel()
+	requireLean(t)
+	for _, tc := range []struct {
+		name, cause, priorState, priorHead, observedHead string
+		wantRead                                         bool
+	}{
+		{"opened", workflow.CauseOpened, "", "", "h2", true},
+		{"reopened", workflow.CauseOpened, workflow.PullRequestClosed, "h2", "h2", true},
+		{"synchronized", workflow.CauseSynchronized, workflow.PullRequestOpen, "h1", "h2", true},
+		{"same head", workflow.CauseSynchronized, workflow.PullRequestOpen, "h2", "h2", false},
+		{"unrecorded settlement", workflow.CauseChecks, workflow.PullRequestOpen, "h2", "h3", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pr := workflow.PullRequest{Repo: genRepo, Number: 42, Task: "a", State: workflow.PullRequestOpen, Head: "h2"}
+			s := workflow.State{Issue: genIssue, PullRequest: pr,
+				PullRequestBefore: workflow.PullRequestSnapshot{Head: tc.priorHead, State: tc.priorState},
+				Tasks:             []workflow.Task{{ID: "a", At: 2, State: workflow.TaskRunning, Line: genDefaultLine(true)}}}
+			pr.Head = tc.observedHead
+			e := workflow.NewPullRequest(200, workflow.PullRequestEvent{Task: "a", PullRequest: pr, Cause: tc.cause})
+			_, effects := goWorkflow(s, e)
+			if tc.wantRead {
+				wantKinds(t, tc.name, effects, workflow.EffectReadMergeState)
+			} else {
+				wantKinds(t, tc.name, effects)
+			}
+			d, err := compareWithLean(leancopy.Copy, goWorkflow, s, []workflow.Event{e}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if d != nil {
+				t.Fatal(d)
+			}
+		})
+	}
+}
+
 func TestStepAgreesWithLean(t *testing.T) {
 	t.Parallel()
 	requireLean(t)

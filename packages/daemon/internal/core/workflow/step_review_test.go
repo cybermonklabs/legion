@@ -413,10 +413,10 @@ func reviewSequences() []sequence {
 			steps: []step{
 				{NewReport(200, reviewerReport()), rounded(with(completed(linkedUndecided, "reviewer", 200), func(s *State) {
 					s.Linked[0].Decision.Stuck = []string{"undecided@l1"} // told once per head and cause (S3, N2)
-					s.LastEffect = 2
+					s.LastEffect = 3
 				}), "a", 2),
 					[]Effect{stuckNotice(1, "the reviewer completed its round on pull request o/r#9 with no review that decides it: only an APPROVE of head l1"+undecidedSuffix, reviewerTopic),
-						roundAsked(2, "a", 4)}},
+						roundAsked(2, "a", 4), rRead(3, "o/r", 7)}},
 			},
 		},
 		{
@@ -424,12 +424,10 @@ func reviewSequences() []sequence {
 			control: "the told mark is not read, so the same finding is told again",
 			start:   behind,
 			steps: []step{
-				// The round waits on GitHub's merge state, so it asks no round effect (INFRA-6532 R7,
-				// revised 2026-12-19), and no read either: the engine asks the read until S3b.
-				{NewReport(200, reviewerReport()), with(told(completed(behind, "reviewer", 200), "h2", "behind", StuckTold{State: "behind"}), func(s *State) { s.LastEffect = 2 }),
-					mergeStuck(1, behindWords)},
-				{again("reviewer-again", 300), with(told(completed(completed(behind, "reviewer", 200), "reviewer-again", 300), "h2", "behind", StuckTold{State: "behind"}), func(s *State) { s.LastEffect = 2 }),
-					nil},
+				{NewReport(200, reviewerReport()), lastEffect(told(completed(behind, "reviewer", 200), "h2", "behind", StuckTold{State: "behind"}), 3),
+					append(mergeStuck(1, behindWords), rRead(3, "o/r", 7))},
+				{again("reviewer-again", 300), lastEffect(told(completed(completed(behind, "reviewer", 200), "reviewer-again", 300), "h2", "behind", StuckTold{State: "behind"}), 4),
+					[]Effect{rRead(4, "o/r", 7)}},
 			},
 		},
 		{
@@ -437,7 +435,7 @@ func reviewSequences() []sequence {
 			control: "a blocked head whose checks run is told",
 			start:   running,
 			steps: []step{
-				{NewReport(200, reviewerReport()), completed(running, "reviewer", 200), nil},
+				{NewReport(200, reviewerReport()), lastEffect(completed(running, "reviewer", 200), 1), []Effect{rRead(1, "o/r", 7)}},
 			},
 		},
 		{
@@ -445,9 +443,9 @@ func reviewSequences() []sequence {
 			control: "the clock's bound on a run of null mergeable reads is not read",
 			start:   nulls,
 			steps: []step{
-				{NewReport(2000, reviewerReport()), completed(nulls, "reviewer", 2000), nil},
-				{again("reviewer-again", nullAt), with(told(completed(completed(nulls, "reviewer", 2000), "reviewer-again", nullAt), "h2", MergeStateBlocked, StuckTold{Hold: "mergeable-null"}), func(s *State) { s.LastEffect = 2 }),
-					mergeStuck(1, nullWords)},
+				{NewReport(2000, reviewerReport()), lastEffect(completed(nulls, "reviewer", 2000), 1), []Effect{rRead(1, "o/r", 7)}},
+				{again("reviewer-again", nullAt), lastEffect(told(completed(completed(nulls, "reviewer", 2000), "reviewer-again", nullAt), "h2", MergeStateBlocked, StuckTold{Hold: "mergeable-null"}), 4),
+					append(mergeStuck(2, nullWords), rRead(4, "o/r", 7))},
 			},
 		},
 		{
@@ -455,8 +453,8 @@ func reviewSequences() []sequence {
 			control: "an open review request holds nothing, so the round ends",
 			start:   requested,
 			steps: []step{
-				{NewReport(200, reviewerReport()), with(told(completed(requested, "reviewer", 200), "h2", MergeStateBlocked, StuckTold{Hold: "review-requested"}), func(s *State) { s.LastEffect = 2 }),
-					mergeStuck(1, requestedWords)},
+				{NewReport(200, reviewerReport()), lastEffect(told(completed(requested, "reviewer", 200), "h2", MergeStateBlocked, StuckTold{Hold: "review-requested"}), 3),
+					append(mergeStuck(1, requestedWords), rRead(3, "o/r", 7))},
 			},
 		},
 		{
@@ -464,7 +462,7 @@ func reviewSequences() []sequence {
 			control: "evidence an older read wrote stands beside the merge state",
 			start:   olderEvidence,
 			steps: []step{
-				{NewReport(200, reviewerReport()), completed(olderEvidence, "reviewer", 200), nil},
+				{NewReport(200, reviewerReport()), lastEffect(completed(olderEvidence, "reviewer", 200), 1), []Effect{rRead(1, "o/r", 7)}},
 			},
 		},
 		{

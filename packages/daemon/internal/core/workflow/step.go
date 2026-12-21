@@ -11,6 +11,32 @@ import (
 
 // Step applies one event to one issue's state: the rules of the package documentation, in order.
 func Step(s State, e Event) (State, []Effect) {
+	if e.Kind == EventWorkPoint && e.Point.Kind == ObligationTechnicalRead {
+		return technicalReadPoint(s, e.At, e.Point)
+	}
+	next, effects := stepEvent(s, e)
+	if len(effects) != 0 && effects[len(effects)-1].Kind == EffectRefuse {
+		return next, effects
+	}
+	switch e.Kind {
+	case EventReport, EventPullRequest, EventSettle, EventSettleStart, EventAwaitAgent:
+	case EventAgentAvailable:
+		if e.AgentGeneration != s.Generation {
+			return next, effects
+		}
+	case EventWorkPoint:
+		if e.Point.Kind != "start" {
+			return next, effects
+		}
+	default:
+		return next, effects
+	}
+	st := &stepping{s: next, effects: effects, at: e.At}
+	st.reconcileTechnicalReads(s, e)
+	return st.s, st.effects
+}
+
+func stepEvent(s State, e Event) (State, []Effect) {
 	switch e.Kind {
 	case EventReport:
 		return report(s, e.At, e.Report)
@@ -183,15 +209,17 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	if endsRetro {
 		row.Rating, row.Reason = r.Rating, r.Reason
 	}
-	deferred := current && technicalReadOwed(s, t, row)
-	if deferred {
-		row.Decision.Deferred = deferredStuck(s.PullRequest, row)
-	}
-	st.s.Rows = putRow(st.s.Rows, row)
 	st.s.MovedAt = at
 	st.closeOwed(func(o Owed) bool {
 		return o.Task == entry.Task && o.Place == entry.Place && o.Role == r.Role && o.Entry == entry.Entry
 	}, core.Advanced)
+	deferred := current && r.Role == Reviewer && technicalReadOwed(s, t, row, s.PullRequest)
+	if deferred {
+		row.Decision.Deferred = deferredStuck(s.PullRequest, row)
+	} else if row.Decision.Deferred.Episode != 0 {
+		row = withoutDeferred(row)
+	}
+	st.s.Rows = putRow(st.s.Rows, row)
 	if current && s.Attests {
 		st.keepAttestations(ti, r, kept)
 	}
@@ -286,12 +314,23 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		st.emit(Effect{Kind: EffectRateRetro, Step: StepRecord{Task: t.ID, Place: t.At, Role: worked.Role, Claim: row.Claim,
 			Entry: entry.Entry, Rating: r.Rating, Reason: r.Reason}})
 	}
-	// The deferred technical read is the one read of GitHub's merge state the core asks; every other
-	// read stays the engine's (askMergeState) until S3b moves the read request.
 	if deferred {
+		// A round can move during its own report, for example on a linked rejection.
+		// Commit the read as before, but open a wait only if the round kept its deferral.
+		st.settleAttestations()
+		row := rowAt(st.s.Rows, row.Task, row.Place, row.Role)
+		if _, wanted := technicalReadTask(st.s, row); wanted && deferredFor(row, pr) {
+			st.s.Rows = putRow(st.s.Rows, st.openTechnicalRead(row))
+		} else if row.Decision.Deferred != (DeferredStuck{}) {
+			st.s.Rows = putRow(st.s.Rows, withoutDeferred(row))
+		}
 		st.emit(Effect{Kind: EffectReadMergeState, Read: PullRequestKey{Repo: pr.Repo, Number: pr.Number}})
+		return st.s, st.effects
 	}
 	st.settleAttestations()
+	if r.Role == Reviewer {
+		st.readAfterReviewReport(t.ID)
+	}
 	return st.s, st.effects
 }
 

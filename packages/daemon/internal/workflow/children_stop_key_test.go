@@ -72,23 +72,6 @@ func TestAnIssueWhoseKeyNamesNoClaimReadsNoStepWorker(t *testing.T) {
 		putProductionCheck(t, pool, check)
 		seedPhase(t, pool, record.PhaseRow{Issue: key, Role: check.Role})
 	}
-	reviewIssue := func(t *testing.T) (*pgxpool.Pool, record.PhaseRow) {
-		t.Helper()
-		pool := migratedPool(t)
-		stepRootOf(t, pool, key, phase.Reviewing)
-		row := record.PhaseRow{Issue: key, Role: claim.RoleReviewer,
-			Decision: &record.ReviewDecision{State: "approved", Head: "head"}}
-		seedPhase(t, pool, row)
-		return pool, row
-	}
-	stuck := round{outcome: roundStuck, cause: stuckMergeState, head: "head", state: "blocked", reason: "GitHub answers blocked"}
-	wantNotice := func(t *testing.T, pool *pgxpool.Pool) {
-		t.Helper()
-		notices := reviewStuckNotices(t, pool)
-		if len(notices) != 1 || notices[0].Reason != stuck.reason || notices[0].Topic != "" {
-			t.Fatalf("review notices = %+v, want one stuck review notice with no topic", notices)
-		}
-	}
 
 	t.Run("leave", func(t *testing.T) {
 		pool := migratedPool(t)
@@ -146,16 +129,22 @@ func TestAnIssueWhoseKeyNamesNoClaimReadsNoStepWorker(t *testing.T) {
 			t.Fatalf("the retro's end queued %+v, want one close of its tester because the check has no worker", closes)
 		}
 	})
-	t.Run("tellStuckReview", func(t *testing.T) {
-		pool, _ := reviewIssue(t)
-		onStored(t, pool, engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-			s, err := engine.standingScope(ctx, tx, issue)
-			if err != nil {
-				return err
-			}
-			return engine.tellStuckReview(ctx, tx, s, stuck, "the reviewer")
-		})
-		wantNotice(t, pool)
+	t.Run("technical review point", func(t *testing.T) {
+		pool := migratedPool(t)
+		stepRootOf(t, pool, key, phase.Reviewing)
+		seedPhase(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleReviewer,
+			CompletedAt: engine.now().Add(-30 * time.Minute), HandoffRecord: "review", HandoffVersion: 1,
+			Decision: &record.ReviewDecision{DeferredStuck: &record.DeferredReviewStuck{
+				Repo: "sjawhar/legion", Number: 42, Head: "head", HandoffRecord: "review", HandoffVersion: 1,
+			}}})
+		migrateLegacyTechnicalReads(t, pool)
+		if applied := heldReleaseDuePoints(t, pool, engine, key); len(applied) != 1 {
+			t.Fatalf("points applied = %q, want one technical review point", applied)
+		}
+		if notices := reviewStuckNotices(t, pool); len(notices) != 1 ||
+			notices[0].Summary != "the wait for a merge-state answer expired" || notices[0].Topic != "" {
+			t.Fatalf("review notices = %+v, want one expiry notice with no topic", notices)
+		}
 	})
 	t.Run("stepMovedRefusal", func(t *testing.T) {
 		pool := migratedPool(t)

@@ -23,7 +23,6 @@ go_library(
         "close_wait_parse.go",
         "declared_waits.go",
         "defects.go",
-        "deferred_review.go",
         "delivery_news.go",
         "design_news.go",
         "design_news_store.go",
