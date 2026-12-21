@@ -483,66 +483,50 @@ check "and marks each group's blob held" "$(is "$(table_rows "$root" '| yes |$')
 check "and reads the groups' row lists in one call, from the selected rows" \
   "$(is "$(bun_calls "$root")" "packages/dispatch/e2e/tools/leg-rows.ts $root/temp/selected-blobs/rows full-shard-10 full-shard-20 full-shard-30 full-shard-40")"
 
-echo "case: both layout shards owe a blob, count and row lists under their own names"
-for state in missing wrong-count missing-list omitted-row complete; do
+echo "case: the layout job alone owes its blob and its complete row count, under its project's name"
+for state in missing wrong-count complete; do
   root=$(fixture "layout-$state")
   cat > "$root/.github/scripts/jobs.dispatch-browser.json" <<'JOBS'
 [
-  {"id": 21, "name": "dispatch-browser / layout-share (1)", "conclusion": "success", "leg": "layout-shard-1"},
-  {"id": 22, "name": "dispatch-browser / layout-share (2)", "conclusion": "success", "leg": "layout-shard-2"},
-  {"id": 23, "name": "dispatch-browser / merge", "conclusion": null, "leg": null}
+  {"id": 21, "name": "dispatch-browser / layout", "conclusion": "success", "leg": "alone-chromium-layout"},
+  {"id": 22, "name": "dispatch-browser / merge", "conclusion": null, "leg": null}
 ]
 JOBS
   merged "$root" 29 0 0 0
-  group "$root" layout-shard-1 14
   case "$state" in
     missing) ;;
-    wrong-count) group "$root" layout-shard-2 16 ;;
-    *) group "$root" layout-shard-2 15 ;;
+    wrong-count) leg "$root" alone-chromium-layout 30 ;;
+    complete) leg "$root" alone-chromium-layout 29 ;;
   esac
-  if [ "$state" = missing-list ]; then
-    rm "$root/temp/selected-blobs/rows/layout-shard-2.ran.jsonl"
-  elif [ "$state" = omitted-row ]; then
-    echo 1 > "$root/bin/leg-rows.status"
-  fi
   run_rows "$root" success success
   case "$state" in
     complete)
       check "complete layout-only evidence passes" "$(is "$status" 0)"
-      check "both counts and blobs are read" \
-        "$(is "$(table_rows "$root" '^| layout-shard-[12] | 1[45] | yes |$')" 2)"
-      check "both layout parts get the row reconciliation" \
-        "$(is "$(bun_calls "$root")" "packages/dispatch/e2e/tools/leg-rows.ts $root/temp/selected-blobs/rows layout-shard-1 layout-shard-2")"
+      check "layout's count and blob are read" \
+        "$(is "$(table_rows "$root" '^| alone-chromium-layout | 29 | yes |$')" 1)"
       ;;
     missing)
       check "missing layout evidence fails" "$(is "$status" 1)"
-      check "names the second shard's missing blob" \
-        "$(contains "$(error_line)" 'no blob report arrived from: layout-shard-2; the merged report is short')"
+      check "names layout's missing blob" \
+        "$(contains "$(error_line)" 'no blob report arrived from: alone-chromium-layout; the merged report is short')"
       ;;
     wrong-count)
       check "a wrong layout row count fails" "$(is "$status" 1)"
       check "names the count mismatch" \
         "$(contains "$(error_line)" 'merged report holds 29 rows and the legs printed 30')"
       ;;
-    missing-list)
-      check "missing layout row list fails" "$(is "$status" 1)"
-      check "names the second shard's missing row list" \
-        "$(contains "$(error_line)" 'layout-shard-2 wrote no nonempty ran row list')"
-      ;;
-    omitted-row)
-      check "a rejected partition fails even when the counts agree" "$(is "$status" 1)"
-      ;;
   esac
+  check "layout is never treated as a shard needing row lists" "$(is "$(bun_calls "$root")" "")"
 done
 
 echo "case: a failed layout leg still owes evidence"
 root=$(fixture layout-failed)
 cat > "$root/.github/scripts/jobs.dispatch-browser.json" <<'JOBS'
-[{"id": 21, "name": "dispatch-browser / layout-share (1)", "conclusion": "failure", "leg": "layout-shard-1"}]
+[{"id": 21, "name": "dispatch-browser / layout", "conclusion": "failure", "leg": "alone-chromium-layout"}]
 JOBS
 run_rows "$root" success success
 check "fails when the failed layout job uploaded nothing" "$(is "$status" 1)"
-check "names its missing blob" "$(contains "$(error_line)" 'no blob report arrived from: layout-shard-1;')"
+check "names its missing blob" "$(contains "$(error_line)" 'no blob report arrived from: alone-chromium-layout;')"
 
 echo "case: a caller whose id starts with dispatch-browser reads its own legs and none of dispatch-browser's"
 # The fixture holds two callers' legs under the same leg names to test caller isolation:

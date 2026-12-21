@@ -489,20 +489,20 @@ check "and so are the other caller's" \
 check "prints no ::error:: line" "$(is "$(errors)" 0)"
 immediate_jobs=$(job_records)
 
-echo "case: each layout matrix job is its own blob leg, under either caller depth"
+echo "case: the layout job is a blob leg under its target's project name, under any caller depth"
 fixture 0
-page "51|dispatch-browser / layout-share (1)|failure" \
-  "52|approval / dispatch-browser / layout-share (2)|cancelled" \
-  "53|dispatch-browser-pr / layout-share (1)|failure" \
-  "54|dispatch-browser / layout-share (2) extra|failure"
+page "51|dispatch-browser / layout|failure" \
+  "52|approval / dispatch-browser / layout|cancelled" \
+  "53|dispatch-browser-pr / layout|failure" \
+  "54|dispatch-browser / layout extra|failure"
 drive jobs "$work/out.json" "$caller"
 check "exits 0" "$(is "$status" 0)"
 check "keeps this caller's two layout jobs and no other" \
   "$(is "$(jq -c 'map(.id) | sort' "$work/out.json")" '[51,52]')"
-check "the first layout shard keeps its failed conclusion" \
-  "$(is "$(field 51 '"\(.leg) \(.conclusion)"')" 'layout-shard-1 failure')"
-check "the second layout shard keeps its cancelled conclusion" \
-  "$(is "$(field 52 '"\(.leg) \(.conclusion)"')" 'layout-shard-2 cancelled')"
+check "the layout job reads alone-chromium-layout and keeps its failed conclusion" \
+  "$(is "$(field 51 '"\(.leg) \(.conclusion)"')" 'alone-chromium-layout failure')"
+check "and under an outer caller keeps its cancelled conclusion" \
+  "$(is "$(field 52 '"\(.leg) \(.conclusion)"')" 'alone-chromium-layout cancelled')"
 
 echo "case: the route is this run's attempt endpoint"
 # The same drive: what the stand-in recorded is what the script asked GitHub for.

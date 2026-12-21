@@ -61,6 +61,7 @@ jobs:
       # The step builds runtime-inputs itself, as setup-bazel does only in a job with the remote
       # cache: the nightly's jobs and a fork's have none, and their shards run all the same.
       - name: Declare the browser runtime inputs
+        id: browser-inputs
         env:
           BROWSER_IMAGE: *browser_image
           BROWSER_CONTAINER_OPTIONS: *browser_options
@@ -165,7 +166,6 @@ jobs:
 
   # why: .github/ci-notes/dispatch-browser.md#layout-job
   layout:
-    name: layout-share (${{ matrix.shard }})
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#layout-job
     # ghcr.io:443, so the runner pulls it with no login (check-ci-images.sh rule 4).
@@ -174,10 +174,6 @@ jobs:
       options: --user 1001 --ipc=host --init --security-opt seccomp=unconfined --security-opt apparmor=linux-sandbox --security-opt systempaths=unconfined
     # why: .github/ci-notes/dispatch-browser.md#layout-budget
     timeout-minutes: 29 # 900 + 440 + 2 + 360 = 1,702 s -> 29 min.
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -197,37 +193,34 @@ jobs:
       # why: .github/ci-notes/dispatch-browser.md#alone-postgres
       - name: Read the lanes' PostgreSQL and time its provider
         run: .github/scripts/dispatch-browser-postgres.sh 4
-      - name: Browser-test nesting layout (shard ${{ matrix.shard }})
+      - name: Browser-test the complete nesting-layout specs
         # why: .github/ci-notes/dispatch-browser.md#layout-budget
         timeout-minutes: 15
-        env:
-          SHARD: ${{ matrix.shard }}
         run: >-
-          bazel test --config=ci --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP
-          --test_env=PLAYWRIGHT_BROWSERS_PATH --test_env=LC_ALL --test_env=LANG
-          --nozip_undeclared_test_outputs --nobuild_event_json_file_path_conversion
-          --build_event_json_file="$RUNNER_TEMP/layout-bep.json"
-          "//packages/dispatch:e2e_layout_shard_$SHARD"
-      - name: Restore the layout shard's test outputs
-        if: always()
-        run: .github/scripts/dispatch-browser-shard-outputs.sh "layout-shard-${{ matrix.shard }}" "$RUNNER_TEMP/layout-bep.json"
+          bazel test --config=ci --test_env=GITHUB_WORKSPACE
+          --test_env=RUNNER_TEMP --test_env=PLAYWRIGHT_BROWSERS_PATH --test_env=LC_ALL --test_env=LANG
+          //packages/dispatch:e2e_layout
       # why: .github/ci-notes/dispatch-browser.md#alone-blobs
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
-          name: ${{ inputs.job }}-blob-layout-shard-${{ matrix.shard }}-${{ github.run_attempt }}
+          name: ${{ inputs.job }}-blob-alone-chromium-layout-${{ github.run_attempt }}
           path: ${{ runner.temp }}/leg-report
+      # why: .github/ci-notes/dispatch-browser.md#what-the-alone-job-collects-after-a-run
+      - name: What the run left behind
+        if: always()
+        run: .github/scripts/dispatch-browser-alone-record.sh
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
-          name: ${{ inputs.job }}-record-layout-shard-${{ matrix.shard }}-${{ github.run_attempt }}
+          name: ${{ inputs.job }}-record-alone-chromium-layout-${{ github.run_attempt }}
           path: ${{ runner.temp }}/dispatch-e2e-record
       # why: .github/ci-notes/dispatch-browser.md#alone-traces
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
-          name: ${{ inputs.job }}-test-results-layout-shard-${{ matrix.shard }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/test-results
+          name: ${{ inputs.job }}-test-results-alone-chromium-layout-${{ github.run_attempt }}
+          path: packages/dispatch/e2e/test-results
           if-no-files-found: ignore
 
   # why: .github/ci-notes/dispatch-browser.md#multiprocess-rows

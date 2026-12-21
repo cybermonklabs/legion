@@ -966,24 +966,6 @@ class Browser(unittest.TestCase):
         self.assertEqual(other.select("named", job="test-arm64", event="workflow_dispatch").returncode, 0)
         self.assertEqual(json.loads((other.out / "browser-expected.json").read_text()), {"targets": []})
 
-    def test_layout_parts_have_separate_browser_legs_and_one_row_lane(self):
-        labels = [f"//packages/dispatch:e2e_layout_shard_{n}" for n in (1, 2)]
-        fixture = {
-            label: {"kind": "sh_test", "data": [E2E_DATA],
-                    "tags": ["browser", "cpu:4", "exclusive", "e2e-lane:layout", f"e2e-shard:{n}"]}
-            for n, label in enumerate(labels, 1)
-        }
-        table = {"targets": {label: {"uncached_seconds": 130} for label in labels}}
-        graph = Graph(graph=fixture, table=table)
-        self.assertEqual(graph.select("group", event="merge_group", fresh="true").returncode, 0, graph.stderr)
-        self.assertCountEqual(
-            [leg["labels"] for leg in graph.selection()["legs"]["test-browser"].values()],
-            [[label] for label in labels],
-        )
-        self.assertEqual(json.loads((graph.out / "browser-expected.json").read_text()), {"targets": [
-            {"label": label, "lane": "layout", "shard": n} for n, label in enumerate(labels, 1)
-        ]})
-
     def test_a_browser_test_without_one_identity_refuses(self):
         for tags in (["browser"], ["browser", "e2e-lane:full"], ["browser", "e2e-project:a", "e2e-lane:full", "e2e-shard:2"],
                      ["browser", "e2e-project:a", "e2e-project:b"], ["browser", "e2e-lane:full", "e2e-shard:x"]):

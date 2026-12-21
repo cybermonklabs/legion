@@ -20,10 +20,10 @@
 # line, which every process of the runner can read in /proc while the step runs.
 #
 # It reads $RUNNER_TEMP/selected-blobs. Each alone leg has a blob report and a row count named for
-# the leg. Each shard leg has a manifest, rows/shard-<k>.targets, naming the groups it ran as
-# full-shard-<n>. A layout leg is one group, layout-shard-<n>, and needs no manifest. Each group
-# has a blob report, a row count and two row lists, named for its identity. This reads the merged
-# $RUNNER_TEMP/report.json, writes $RUNNER_TEMP/jobs.json for reading three, and adds figures to
+# the leg. Each shard leg has a manifest, rows/shard-<k>.targets, naming the group targets it ran,
+# one identity (full-shard-<n>) a line, and each group has a blob report, a row count and its
+# two row lists, named for its identity. It also reads $RUNNER_TEMP/report.json, the merged
+# report. It writes $RUNNER_TEMP/jobs.json for reading three, and adds its table and figures to
 # $GITHUB_STEP_SUMMARY.
 # The step keeps its own `timeout-minutes`, sized against the ladder the read goes through.
 #
@@ -159,7 +159,6 @@ fi
 # rows would be in the merged report and in no count. Where either step did not succeed, a
 # manifest is read as far as it reads, for what the table can say of the legs.
 shard_leg='^shard-[1-9][0-9]*$'
-layout_leg='^layout-shard-[1-9][0-9]*$'
 identity_pattern='^full-shard-[1-9][0-9]*$'
 manifest_fault() {
   [ "$input" = read ] || return 0
@@ -171,11 +170,6 @@ owed=()
 groups=()
 while IFS= read -r leg; do
   [ -n "$leg" ] || continue
-  if [[ $leg =~ $layout_leg ]]; then
-    owed+=("$leg")
-    groups+=("$leg")
-    continue
-  fi
   manifest="$counts/$leg.targets"
   if [[ ! $leg =~ $shard_leg ]] || [ ! -f "$manifest" ]; then
     owed+=("$leg")

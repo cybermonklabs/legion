@@ -6,8 +6,6 @@
 #
 #   .github/scripts/dispatch-browser-shard-suite.sh --target <n> <stub|real> \
 #     [--web-dist <rlocationpath>] [--split <k>/<m>] -- <spec>...
-#   .github/scripts/dispatch-browser-shard-suite.sh --target <n> layout \
-#     --project=<project> --split <n>/<m> -- <spec>...
 #
 # <n> is the group's number, its `e2e-shard` tag. The blob report the group writes, its row count
 # and row lists, and the title of the sampler's readings are named `full-shard-<n>`, the
@@ -17,8 +15,6 @@
 # `--split <k>/<m>` runs the k-th of m parts of the group's rows (Playwright's `--shard`), for a
 # group whose rows several targets split; a whole group runs as `--shard=1/1`. The specs are the
 # group's files, relative to packages/dispatch, and nothing else runs.
-# Layout uses the same sharding and reports, named layout-shard-<n>. It starts the
-# regular Dispatch stack without a legacy dashboard or a file store.
 #
 # The Bazel target sets the working directory to packages/dispatch, the root the Playwright
 # config and reporter paths below are read from, and bounds the target's execution.
@@ -81,8 +77,8 @@ fi
 unset DISPATCH_BROWSER_SHARD_BODY
 
 usage() {
-  echo "::error::usage: --target <n> <stub|real|layout>" \
-    "[--web-dist <runfile> | --project=<project>] [--split <k>/<m>] -- <spec>...; given: $*" >&2
+  echo "::error::usage: --target <n> <stub|real>" \
+    "[--web-dist <runfile>] [--split <k>/<m>] -- <spec>...; given: $*" >&2
   exit 1
 }
 
@@ -91,7 +87,7 @@ shard=$2
 stack=$3
 shift 3
 [[ $shard =~ ^[1-9][0-9]*$ ]] || usage "$@"
-case $stack in stub | real | layout) ;; *) usage "$@" ;; esac
+case $stack in stub | real) ;; *) usage "$@" ;; esac
 if [ "$stack" = stub ]; then
   [ "${1:-}" = --web-dist ] && [ "$#" -ge 3 ] || usage "$@"
   runfiles=${TEST_SRCDIR:-${RUNFILES_DIR:-}}
@@ -101,12 +97,6 @@ if [ "$stack" = stub ]; then
   }
   export DISPATCH_E2E_WEB_DIST="$runfiles/$2"
   shift 2
-fi
-layout_project=
-if [ "$stack" = layout ]; then
-  [[ ${1:-} == --project=?* && ${2:-} = --split && ${3:-} == "$shard/"* ]] || usage "$@"
-  layout_project=$1
-  shift
 fi
 # A whole group is one shard of one, as e2e/shard-reporter.ts places rows under --shard.
 shard_args=(--shard=1/1)
@@ -132,8 +122,6 @@ done
 
 if [ "$stack" = real ]; then
   : "${DISPATCH_E2E_LEGACY_WEB_DIST:?the full lane reads the historical dashboard: run the target command, which starts with dispatch-browser-built-inputs.sh --legacy-web-build}"
-fi
-if [ "$stack" != stub ]; then
   : "${DISPATCH_E2E_PG_CONNECTIONS:?run the target command, which starts with dispatch-browser-built-inputs.sh}"
 fi
 outputs=${TEST_UNDECLARED_OUTPUTS_DIR:?Bazel must provide the cached outputs directory}
@@ -149,12 +137,10 @@ fi
 export RUNNER_TEMP
 work=$RUNNER_TEMP
 report=$RUNNER_TEMP/leg-report
-export TMPDIR="$work"
+leg="full-shard-$shard"
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
 export GITHUB_WORKSPACE="${GITHUB_WORKSPACE:-$root}"
-lane=full
-[ "$stack" != layout ] || lane=layout
-leg="$lane-shard-$shard"
+export TMPDIR="$RUNNER_TEMP"
 export DISPATCH_E2E_KEEP_LOGS=1
 scripts="$GITHUB_WORKSPACE/.github/scripts"
 collection="$GITHUB_WORKSPACE/packages/envoy/internal/tests3/one-collection.sh"
@@ -355,19 +341,16 @@ projects="--project=chromium --project=iphone --project=webkit --project=webkit-
   --project=firefox --project=firefox-download-navigation --project=chromium-plain-http
   --project=chromium-plain-http-sign-out --project=stub --project=stub-phone
   --project=stub-layout"
-project_args=()
-if [ "$stack" = layout ]; then
-  project_args+=("$layout_project")
-else
-  for project in ${projects//$'\n'/ }; do
-    case "$project" in
-      --project=stub*) [ "$stack" = stub ] || continue ;;
-      *) [ "$stack" = real ] || continue ;;
-    esac
-    project_args+=("$project")
-  done
-fi
-[ "${#project_args[@]}" -gt 0 ] || { echo "::error::the full lane names no $stack project" >&2; exit 1; }
+stack_projects=()
+for project in ${projects//$'\n'/ }; do
+  case "$project" in
+    --project=stub*) [ "$stack" = stub ] || continue ;;
+    *) [ "$stack" = real ] || continue ;;
+  esac
+  stack_projects+=("$project")
+done
+[ "${#stack_projects[@]}" -gt 0 ] || { echo "::error::the full lane names no $stack project" >&2; exit 1; }
+projects=${stack_projects[*]}
 # Read from a file, not a command substitution: this body expands none while its signal traps are
 # set (start_of says why).
 python3 "$GITHUB_WORKSPACE/packages/dispatch/e2e/dispatch-browser-ports.py" > "$RUNNER_TEMP/ports"
@@ -490,6 +473,8 @@ fi
 mkfifo "$RUNNER_TEMP/playwright.pipe"
 tee "$RUNNER_TEMP/playwright-log.txt" < "$RUNNER_TEMP/playwright.pipe" &
 reporter=$!
+# Project arguments have no whitespace; a file argument may have it.
+read -r -a project_args <<< "${projects//$'\n'/ }"
 NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$PWD/e2e/tools/module-timing-preload.cjs\"" \
   env --default-signal=INT,QUIT setsid bun x playwright test --config e2e/playwright.config.ts "${project_args[@]}" "${specs[@]}" "${shard_args[@]}" --workers "$workers" \
   --output "$RUNNER_TEMP/test-results" \
@@ -508,7 +493,7 @@ reporter=
 [ "$status" -ne 0 ] || status=$report_status
 # A group must select rows: Playwright passes an empty selection under --shard.
 if [ "$status" -eq 0 ] &&
-   { [ ! -s "$report/rows/$leg.selection.jsonl" ] || [ ! -s "$report/rows/$leg.ran.jsonl" ]; }; then
+   [ ! -s "$report/rows/$leg.selection.jsonl" ]; then
   echo "::error::$leg selected no rows in the full lane" >&2
   status=1
 fi

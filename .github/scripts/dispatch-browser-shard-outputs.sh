@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Restore the browser group outputs one leg of the nightly shard or layout job will upload.
+# Restore the test outputs of the browser group targets one leg of the nightly's shard job ran,
+# for the leg's artifact uploads.
 #
 #   dispatch-browser-shard-outputs.sh <leg> <bep.json>
 #
@@ -11,8 +12,6 @@
 # blob report no manifest names and name each identity whose report did not arrive. A label list
 # that is missing, names no label, names a label twice or names a label that is no full-lane group
 # target fails the leg.
-# A layout leg passes `layout-shard-<n>` as <leg> and runs one target, so it needs no
-# targets.txt or manifest.
 #
 # For each label the BEP must hold exactly one test result, with no Bazel shard but the first.
 # From that result it copies:
@@ -41,7 +40,7 @@ if [ "$#" -ne 2 ]; then
 fi
 leg=$1
 bep=$2
-[[ $leg =~ ^([1-9][0-9]*|layout-shard-[1-9][0-9]*)$ ]] || { echo "::error::invalid browser leg: $leg" >&2; exit 1; }
+[[ $leg =~ ^[1-9][0-9]*$ ]] || { echo "::error::invalid browser leg: $leg" >&2; exit 1; }
 targets="$(dirname "$bep")/targets.txt"
 label_pattern="^//packages/dispatch:e2e_full_shard_([1-9][0-9]*)$"
 
@@ -150,12 +149,6 @@ collect() {
 # Clear once, including when the BEP or the label list is missing, so no files an earlier step
 # left can supply a report.
 rm -rf "$RUNNER_TEMP/leg-report" "$RUNNER_TEMP/dispatch-e2e-record" "$RUNNER_TEMP/test-results"
-
-# A layout matrix leg runs only its own target. The job's name gives its identity.
-if [[ $leg == layout-shard-* ]]; then
-  collect "//packages/dispatch:e2e_layout_shard_${leg#layout-shard-}" "$leg"
-  exit
-fi
 
 if [ ! -f "$targets" ]; then
   echo "::error::leg $leg: no label list at $targets, so the group targets it owed are unknown" >&2

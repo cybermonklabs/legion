@@ -1856,13 +1856,9 @@
       "uncached_seconds": 390.5,
       "uncached_runs": ["50592398535", "50601219288"]
     },
-    "//packages/dispatch:e2e_layout_shard_1": {
-      "uncached_seconds": 167,
-      "uncached_runs": []
-    },
-    "//packages/dispatch:e2e_layout_shard_2": {
-      "uncached_seconds": 166.7,
-      "uncached_runs": []
+    "//packages/dispatch:e2e_layout": {
+      "uncached_seconds": 540.3,
+      "uncached_runs": ["50592398535", "50601219288"]
     },
     "//packages/dispatch:e2e_multiprocess": {
       "uncached_seconds": 524.3,
