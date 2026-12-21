@@ -179,9 +179,11 @@ var asked = MergeForward{Head: "h2", Base: "main", Earlier: []LandedMergeForward
 func attestSequences() []sequence {
 	const staleReadRemedy = "The ancestry read does not match the current step or its inputs. Legion did not complete the step. " +
 		"Call `legion` with `op: read_record`. Find your current step and task branch in `record.tasks`. " +
-		"If you still owe the step, do its work at the current head of that branch. " +
-		"If the step takes `report`, set `head` in the `report` JSON to the full commit hash you checked. " +
-		"Otherwise omit `report`. The tool uses the task workspace's `@-` for the commit. " +
+		"If you still owe the step, use the current head of its task branch. " +
+		"If the branch was deleted after its pull request merged, use the recorded `pullRequest.head`. " +
+		"To retry the same completion, resend its original `report` unchanged if it had one. " +
+		"For a new completion that takes `report`, set `head` in that JSON to the full commit hash you checked. " +
+		"If the step takes no `report`, omit it. The tool uses the task workspace's `@-` for the commit. " +
 		"Then call `legion` with `op: handoff_complete`. " +
 		"This lets the daemon check ancestry for the current entry, attempt and submitted head."
 
