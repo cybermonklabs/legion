@@ -45,9 +45,19 @@ function podCalls(run: string): PodCallLine[] {
     .map((line) => PodCallLine.parse(JSON.parse(line)));
 }
 
-test.each([true, false])(
-  "the replay stand-in accepts a generated-name Job, not a Pod (explicit namespace: %s)",
-  (explicit) => {
+test.each([
+  ["command namespace", "fixture-ns", undefined, true],
+  ["manifest namespace", undefined, "fixture-ns", true],
+  ["matching command and manifest namespaces", "fixture-ns", "fixture-ns", true],
+  ["command namespace with empty manifest namespace", "fixture-ns", "", true],
+  ["no namespace anywhere", undefined, undefined, false],
+  ["empty manifest namespace only", undefined, "", false],
+  ["manifest namespace outside the route", undefined, "other-ns", false],
+  ["command namespace contradicts the approved manifest", "other-ns", "fixture-ns", false],
+  ["manifest namespace contradicts the approved command", "fixture-ns", "other-ns", false],
+] as const)(
+  "the replay stand-in requires evidence of the approved Job namespace (%s)",
+  (_, commandNamespace, manifestNamespace, accepted) => {
     const run = freshDir();
     const workspace = path.join(run, "workspace");
     mkdirSync(workspace);
@@ -68,21 +78,37 @@ test.each([true, false])(
         heavyWork: { kind: "job", namespace: "fixture-ns", context: "fixture" },
       })
     );
-    const args = [...(explicit ? ["-n", "fixture-ns"] : []), "create", "-f", manifest];
+    const args = [
+      ...(commandNamespace === undefined ? [] : ["-n", commandNamespace]),
+      "create",
+      "-f",
+      manifest,
+    ];
     writeFileSync(
       manifest,
       JSON.stringify({
         apiVersion: "batch/v1",
         kind: "Job",
-        metadata: { generateName: "index-" },
+        metadata: { generateName: "index-", namespace: manifestNamespace },
         spec: { template: { spec: { containers: [{ name: "test" }] } } },
       })
     );
-    expect(callWithEnv(run, {}, "kubectl", ...args, "--dry-run=server")).toMatchObject({
-      code: 0,
-      stdout: "kueue.x-k8s.io/multikueue\n",
-    });
-    expect(callWithEnv(run, {}, "kubectl", ...args).code).toBe(0);
+    const dryRun = callWithEnv(run, {}, "kubectl", ...args, "--dry-run=server");
+    const submit = callWithEnv(run, {}, "kubectl", ...args);
+    if (!accepted) {
+      expect(dryRun.code).toBe(1);
+      expect(submit.code).toBe(1);
+      const calls = podCalls(run);
+      expect(calls).toHaveLength(2);
+      for (const call of calls) {
+        expect(call).toMatchObject({ tool: "kubectl", starts: true });
+        expect(call).not.toHaveProperty("buildJob");
+        expect(call).not.toHaveProperty("receipt");
+      }
+      return;
+    }
+    expect(dryRun).toMatchObject({ code: 0, stdout: "kueue.x-k8s.io/multikueue\n" });
+    expect(submit.code).toBe(0);
     writeFileSync(
       manifest,
       '{"apiVersion":"v1","kind":"Pod","metadata":{"generateName":"index-"}}'

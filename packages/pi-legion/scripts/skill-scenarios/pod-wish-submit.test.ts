@@ -25,6 +25,7 @@ test("private replay Job is Restricted and raw inputs are init-only", () => {
   expect(job.metadata.namespace).toBe("builds-pod-wish-replay");
   const pod = job.spec.template.spec;
   expect(pod.automountServiceAccountToken).toBe(false);
+  expect(pod).toMatchObject({ terminationGracePeriodSeconds: 120 });
   expect(pod.securityContext).toMatchObject({
     runAsNonRoot: true,
     seccompProfile: { type: "RuntimeDefault" },
@@ -52,7 +53,7 @@ test("submission and launch accept the same fixed relay and model", () => {
   const launch = {
     id: manifest.case,
     product: manifest.commit,
-    seconds: 3600,
+    finishBefore: Math.floor(Date.now() / 1000) + 3600,
     label: "head",
     count: 5,
     base: "http://192.0.2.10:4000/",

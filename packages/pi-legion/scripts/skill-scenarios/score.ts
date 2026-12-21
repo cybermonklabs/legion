@@ -53,8 +53,9 @@
 //   score.ts cells <runs dir> <scenario> [<counts json>]
 //     Each cell of the scenario's runs (its scorer of SCORED_SCORERS), one CellLine of JSON a line,
 //     from each run's row.json (and world.json, for owner-walk, separate-pod and pod-wish-cases).
-//     The counts are an object of `<label>\t<case>` to the count its batch ran to. A pod-wish case
-//     uses the report's five-trial decision or its twenty-trial confirmation, not a batch override.
+//     A pod-wish cell also reads system-prompt.md and the archived built-from record, and
+//     refuses to mix staged inputs, prompts, models or releases. The counts map `<label>\t<case>`
+//     to batch sizes; they cannot override the report's five-trial or twenty-trial decision.
 //     An owner-walk control form's cell keeps its own count, and a separate-pod kind's cell with
 //     no count takes the check's five runs. owner-cases' cells are each arm's, over
 //     the run cases the counts name at their counts, or with no counts every run case at the runs

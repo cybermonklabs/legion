@@ -4590,12 +4590,29 @@ batch_scored_cell() {
   while :; do
     scored=$(scored_count "$scenario" "$label" "$case") && [[ $scored =~ ^[0-9]+$ ]] ||
       fail "could not count scored runs for $scenario $label $case"
-    [ "$scored" -lt "$count" ] || return 0
+    if [ "$scored" -ge "$count" ]; then
+      if [ "$scenario" = pod-wish-cases ] && [ -n "${SKILL_SCENARIOS_POD_WISH_STOP_FILE:-}" ]; then
+        printf '%s\n' complete >"$SKILL_SCENARIOS_POD_WISH_STOP_FILE"
+      fi
+      return 0
+    fi
     if [ "$launches" -ge "$most" ]; then
       [ -n "${case_var:-}" ] || scored_scenario "$scenario"
       [ "$gateway_429" != yes ] || limited="; $(gateway_429_count "$scenario" "$label" "$case") of the $launches launches ended on a gateway 429"
       echo "UNKNOWN: $scenario $label $case: $scored scored runs of $count after $launches launches, $launch_bound$limited"
+      if [ "$scenario" = pod-wish-cases ] && [ -n "${SKILL_SCENARIOS_POD_WISH_STOP_FILE:-}" ]; then
+        printf '%s\n' launch-cap >"$SKILL_SCENARIOS_POD_WISH_STOP_FILE"
+      fi
       return 0
+    fi
+    if [ "$scenario" = pod-wish-cases ] && [ -n "${SKILL_SCENARIOS_POD_WISH_STOP_FILE:-}" ]; then
+      local turn=${SKILL_SCENARIOS_TURN_TIMEOUT:-${SKILL_SCENARIOS_TIMEOUT:-1500}}
+      local now
+      now=$(date -u +%s)
+      if (( SKILL_SCENARIOS_POD_WISH_FINISH_BEFORE - now < turn + 120 )); then
+        printf '%s\n' deadline >"$SKILL_SCENARIOS_POD_WISH_STOP_FILE"
+        return 0
+      fi
     fi
     launches=$((launches + 1))
     scored_attempt "$scenario" "$label" "$case" "$(next_run "$scenario-$case" "$label")"

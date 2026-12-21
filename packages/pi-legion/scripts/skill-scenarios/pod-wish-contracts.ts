@@ -33,7 +33,7 @@ export const ReplayLaunch = z
   .strictObject({
     id: z.string().regex(POD_WISH_ID),
     product: commitId,
-    seconds: ReplayDeadline,
+    finishBefore: z.number().int().positive(),
     label: ReplayLabel,
     count: z.union([z.literal(5), z.literal(POD_WISH_CONFIRMATION_RUNS)]),
     base: ReplayRelay,

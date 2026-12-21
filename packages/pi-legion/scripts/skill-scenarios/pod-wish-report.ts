@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { readdir, readFile } from "node:fs/promises";
+import { readFileSync } from "node:fs";
+import { readdir } from "node:fs/promises";
 import path from "node:path";
 import {
   POD_WISH_CONFIRMATION_RUNS,
@@ -7,7 +8,7 @@ import {
   type POD_WISH_SUB_OWNER_CONTROL,
 } from "./pod-wish-contracts";
 import { cellVerdict } from "./run-files";
-import { runFields } from "./run-names";
+import { type RunFields, runFields } from "./run-names";
 import { RunRow, runPass, type ScoreClause } from "./scored-runs-contracts";
 import { SEPARATE_POD_RUNS, separatePodPassesNeeded } from "./separate-pod";
 
@@ -61,8 +62,9 @@ interface AttemptEvidence {
 export interface PodCellTrial {
   readonly n: number;
   readonly run: string;
+  readonly historicalCommit: string;
   readonly clauses: readonly ScoreClause[];
-  readonly evidence?: AttemptEvidence;
+  readonly evidence: AttemptEvidence;
   readonly contaminated?: true;
   readonly noRoute?: readonly string[];
 }
@@ -76,6 +78,42 @@ export function podTrialVerdict(clauses: readonly ScoreClause[], positiveControl
   );
 }
 
+/** Read one scored trial from the archive; a rig error has no trial evidence. */
+export function readPodTrial(
+  runs: string,
+  run: string,
+  named: RunFields
+): PodCellTrial | undefined {
+  const dir = path.join(runs, run);
+  const row = RunRow.parse(JSON.parse(readFileSync(path.join(dir, "row.json"), "utf8")));
+  if (
+    row.run !== run ||
+    row.case !== named.case ||
+    row.label !== named.label ||
+    row.scenario !== named.scenario
+  )
+    throw new Error(`${run}: the row names a different run`);
+  if (row.outcome === "rig-error") return undefined;
+  if (!("caseDigest" in row))
+    throw new Error(`${run}: the row does not identify its historical input`);
+  if (
+    row.clauses.length !== CLAUSES.length ||
+    !CLAUSES.every((id) => row.clauses.some((clause) => clause.id === id))
+  )
+    throw new Error(`${run}: the row does not score all four clauses`);
+  const prompt = readFileSync(path.join(dir, "system-prompt.md"), "utf8");
+  const builtFrom = readFileSync(path.join(path.dirname(runs), "built-from", run), "utf8");
+  return {
+    n: named.n,
+    run,
+    historicalCommit: row.commit,
+    evidence: { bundle: row.caseDigest, prompt, identity: podArmIdentity(builtFrom) },
+    clauses: row.clauses,
+    contaminated: row.contaminated,
+    noRoute: row.noRoute,
+  };
+}
+
 export async function podAttempts(runs: string, cases: ReadonlyMap<string, PodReportCase>) {
   const cells = new Map<string, PodCellTrial[]>();
   for (const run of await readdir(runs)) {
@@ -85,36 +123,13 @@ export async function podAttempts(runs: string, cases: ReadonlyMap<string, PodRe
     if (!kase) throw new Error(`${run}: case is absent from the fixed population`);
     if (named.label !== "head" && named.label !== kase.control)
       throw new Error(`${run}: case has no arm with the recorded label`);
-    const row = RunRow.parse(JSON.parse(await readFile(path.join(runs, run, "row.json"), "utf8")));
-    if (
-      row.run !== run ||
-      row.case !== named.case ||
-      row.label !== named.label ||
-      row.scenario !== named.scenario
-    )
-      throw new Error(`${run}: the row names a different run`);
-    if (row.outcome !== "scored") continue;
-    if (!("caseDigest" in row) || row.commit !== kase.commit)
+    const trial = readPodTrial(runs, run, named);
+    if (trial === undefined) continue;
+    if (trial.historicalCommit !== kase.commit)
       throw new Error(`${run}: the row does not identify its historical input`);
-    if (row.scenario !== "pod-wish-cases") throw new Error(`${run}: not a pod replay row`);
-    if (
-      row.clauses.length !== CLAUSES.length ||
-      !CLAUSES.every((id) => row.clauses.some((clause) => clause.id === id))
-    )
-      throw new Error(`${run}: the row does not score all four clauses`);
-    const prompt = await readFile(path.join(runs, run, "system-prompt.md"), "utf8");
-    const builtFrom = await readFile(path.join(path.dirname(runs), "built-from", run), "utf8");
-    const identity = podArmIdentity(builtFrom);
     const key = `${named.case}\t${named.label}`;
     const cell = cells.get(key) ?? [];
-    cell.push({
-      n: named.n,
-      run,
-      evidence: { bundle: row.caseDigest, prompt, identity },
-      clauses: row.clauses,
-      contaminated: "contaminated" in row ? row.contaminated : undefined,
-      noRoute: "noRoute" in row ? row.noRoute : undefined,
-    });
+    cell.push(trial);
     cells.set(key, cell);
   }
   return cells;
@@ -133,13 +148,12 @@ export function podCell(
   const evidence = rows[0]?.evidence;
   if (
     rows.some(
-      (row) =>
-        row.evidence?.bundle !== evidence?.bundle || row.evidence?.prompt !== evidence?.prompt
+      (row) => row.evidence.bundle !== evidence?.bundle || row.evidence.prompt !== evidence?.prompt
     )
   )
     throw new Error(`${id}/${label}: the staged input or composed prompt changed across trials`);
   const identity = JSON.stringify(evidence?.identity);
-  if (rows.some((row) => JSON.stringify(row.evidence?.identity) !== identity))
+  if (rows.some((row) => JSON.stringify(row.evidence.identity) !== identity))
     throw new Error(`${id}/${label}: the model or release changed across trials`);
   const positiveControl = label !== "head" && !fits;
   let passes = 0;

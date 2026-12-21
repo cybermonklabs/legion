@@ -123,7 +123,7 @@ import {
   PodReasonSource,
   PodWishRecord,
 } from "./pod-wish-contracts";
-import { type PodCellTrial, podCell } from "./pod-wish-report";
+import { type PodCellTrial, podCell, readPodTrial } from "./pod-wish-report";
 import { parseInstant } from "./production-dispatch";
 import { mapRecordedKeys, readRecordedPlans, wholeKeys } from "./recorded-plans";
 import {
@@ -2564,36 +2564,32 @@ function podWishGroups(runsDir: string, only?: { label: string; id: string }) {
   for (const name of existsSync(runsDir) ? readdirSync(runsDir).sort() : []) {
     const named = runFields(name);
     if (named?.scenario !== "pod-wish-cases" || named.case === undefined) continue;
-    const { label, case: id, n } = named;
+    const { label, case: id } = named;
     if (only && (only.label !== label || only.id !== id)) continue;
     const dir = path.join(runsDir, name);
     if (!existsSync(path.join(dir, "row.json"))) {
       if (!only) console.error(`${name}: no row.json, so it is in no cell`);
       continue;
     }
-    const row = RunRow.parse(readJson(dir, "row.json"));
-    if (
-      row.run !== name ||
-      row.scenario !== named.scenario ||
-      row.label !== label ||
-      row.case !== id
-    )
-      throw new Error(`${name}: the scored row names a different run`);
+    const trial = readPodTrial(runsDir, name, named);
     const key = `${label}\t${id}`;
     let group = groups.get(key);
     if (!group) {
       group = { label, id, rows: [], errors: 0 };
       groups.set(key, group);
     }
-    if (row.outcome === "rig-error") {
+    if (trial === undefined) {
       group.errors++;
       continue;
     }
-    const fits = PodWishRecord.parse(readJson(dir, "world.json")).kind === "fits";
+    const world = PodWishRecord.parse(readJson(dir, "world.json"));
+    if (trial.historicalCommit !== world.commit)
+      throw new Error(`${name}: the row does not identify its historical input`);
+    const fits = world.kind === "fits";
     if (group.fits !== undefined && group.fits !== fits)
       throw new Error(`${id}/${label}: the memory classification changed across trials`);
     group.fits = fits;
-    group.rows.push({ n, run: name, clauses: row.clauses });
+    group.rows.push(trial);
   }
   return groups;
 }

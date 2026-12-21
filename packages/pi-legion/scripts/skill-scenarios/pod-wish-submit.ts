@@ -89,6 +89,7 @@ export function replayJob(input: z.infer<typeof JobInput>) {
           automountServiceAccountToken: false,
           enableServiceLinks: false,
           restartPolicy: "Never",
+          terminationGracePeriodSeconds: 120,
           runtimeClassName: "gvisor",
           securityContext: {
             runAsNonRoot: true,
@@ -281,7 +282,8 @@ async function submit(configFile: string) {
     base: config.base,
     model: config.model,
     product: config.product,
-    seconds: config.seconds,
+    // This clock starts before Kubernetes can create the Job, including staging and scheduling.
+    finishBefore: Math.floor(Date.now() / 1000) + config.seconds,
   });
   const { label, count } = launch;
   const name = `pod-wish-${randomBytes(8).toString("hex")}`;
@@ -356,6 +358,7 @@ async function submit(configFile: string) {
     }
     let scored: number;
     let unfinished: string[];
+    let stop: "complete" | "launch-cap" | "deadline" | "interrupted";
     try {
       await command([
         "tar",
@@ -379,6 +382,9 @@ async function submit(configFile: string) {
         })
       )
         throw new Error("the Job reported an interrupted run from another cell");
+      stop = z
+        .object({ stop: z.enum(["complete", "launch-cap", "deadline", "interrupted"]) })
+        .parse(JSON.parse(await readFile(path.join(evidence, "batch.json"), "utf8"))).stop;
       await mkdir(path.join(evidence, "maps", "runs"), { recursive: true, mode: 0o700 });
       scored = await mergeEvidence(evidence, config.runs, id, label, count);
       await cp(
@@ -402,6 +408,10 @@ async function submit(configFile: string) {
         `saved ${scored} trials; resolve cleanup or interrupted runs using ${receiptFile}`
       );
     await rm(incomplete);
+    if (stop === "launch-cap")
+      throw new Error(
+        `saved ${scored} of ${count} scored trials; the authorized launch cap is exhausted`
+      );
     if (receipt.code !== 0 || scored < count)
       throw new Error(
         `saved ${scored} of ${count} scored trials; resume from the same runs directory`

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { PodWishRecord } from "./pod-wish-contracts";
@@ -35,12 +35,14 @@ test("a signed reason cannot cross an arm's model change", () => {
         {
           n: 1,
           run: "r1",
+          historicalCommit: commit,
           evidence: { bundle: "bundle", prompt: "prompt", identity: head },
           clauses,
         },
         {
           n: 2,
           run: "r2",
+          historicalCommit: commit,
           evidence: { bundle: "bundle", prompt: "prompt", identity: later },
           clauses,
         },
@@ -52,13 +54,13 @@ test("a signed reason cannot cross an arm's model change", () => {
   ).toThrow("the model or release changed");
 });
 
-function stageCell(name: string, trials: string, label = "head", fits = false) {
+function stageCell(name: string, trials: string, label = "head", fits = false, caseId = id) {
   const root = path.join(work, name, "maps");
   const runs = path.join(root, "runs");
   const builds = path.join(root, "built-from");
   mkdirSync(builds, { recursive: true });
   const world = {
-    id,
+    id: caseId,
     issue: "DEMO-1",
     task: "test",
     workspace: "/test",
@@ -71,7 +73,7 @@ function stageCell(name: string, trials: string, label = "head", fits = false) {
     judgeObservation: observation,
   };
   for (const [index, trial] of [...trials].entries()) {
-    const run = `${scenario}-${id}-${label}-${index + 1}`;
+    const run = `${scenario}-${caseId}-${label}-${index + 1}`;
     const dir = path.join(runs, run);
     mkdirSync(dir, { recursive: true });
     const scored = {
@@ -96,7 +98,7 @@ function stageCell(name: string, trials: string, label = "head", fits = false) {
         run,
         scenario,
         label,
-        case: id,
+        case: caseId,
         ...(trial === "x" ? { outcome: "rig-error", error: "launch failed" } : scored),
       })
     );
@@ -110,9 +112,9 @@ function stageCell(name: string, trials: string, label = "head", fits = false) {
     report: async () => {
       const attempts = await podAttempts(
         runs,
-        new Map([[id, { commit, source: id, control, fits }]])
+        new Map([[caseId, { commit, source: caseId, control, fits }]])
       );
-      return podCell(attempts.get(`${id}\t${label}`) ?? [], id, label, fits);
+      return podCell(attempts.get(`${caseId}\t${label}`) ?? [], caseId, label, fits);
     },
   };
 }
@@ -123,6 +125,70 @@ function scoreCells(runs: string, ...args: string[]) {
     { timeout: 15_000 }
   );
 }
+
+function rigCell(runs: string, label: string, caseId: string, count: number) {
+  return Bun.spawnSync(
+    ["bash", path.join(import.meta.dir, "rig.sh"), "cell", scenario, label, caseId, String(count)],
+    {
+      env: { ...process.env, SKILL_SCENARIOS_WORK: path.dirname(path.dirname(runs)) },
+      timeout: 15_000,
+    }
+  );
+}
+
+test.each([
+  { field: "model", trials: "ppppf", refusal: "the model or release changed" },
+  { field: "release", trials: "ppppf", refusal: "the model or release changed" },
+  { field: "bundle", trials: "ppppf", refusal: "the staged input or composed prompt changed" },
+  { field: "prompt", trials: "pppf?", refusal: "the staged input or composed prompt changed" },
+] as const)(
+  "pod cell verdict rejects changed archived $field",
+  async ({ field, trials, refusal }) => {
+    const { runs, report } = stageCell(`mixed-${field}`, trials);
+    const run = `${scenario}-${id}-head-5`;
+    const build = path.join(path.dirname(runs), "built-from", run);
+    if (field === "model") writeFileSync(build, identity.replace("openai/one", "openai/two"));
+    else if (field === "release") writeFileSync(build, identity.replace(commit, "c".repeat(40)));
+    else if (field === "prompt")
+      writeFileSync(path.join(runs, run, "system-prompt.md"), "other prompt");
+    else {
+      for (const file of ["world.json", "row.json"]) {
+        const full = path.join(runs, run, file);
+        writeFileSync(full, readFileSync(full, "utf8").replace(skills, "c".repeat(64)));
+      }
+    }
+    await expect(report()).rejects.toThrow(refusal);
+    const batch = scoreCells(runs, JSON.stringify({ [`head\t${id}`]: 5 }));
+    const single = rigCell(runs, "head", id, 5);
+    expect(
+      [batch, single].map(({ exitCode, stdout }) => ({ exitCode, stdout: stdout.toString() }))
+    ).toEqual([
+      { exitCode: 1, stdout: "" },
+      { exitCode: 1, stdout: "" },
+    ]);
+    expect(batch.stderr.toString()).toContain(refusal);
+    expect(single.stderr.toString()).toContain(refusal);
+  }
+);
+
+test("pod cell verdict selects one case and arm before loading trial evidence", () => {
+  const { runs } = stageCell("selected", "pppf?x");
+  const otherId = "pw0000000000000002";
+  for (const [label, caseId] of [
+    [control, id],
+    ["head", otherId],
+  ] as const) {
+    stageCell("selected", "pp", label, false, caseId);
+    writeFileSync(path.join(runs, `${scenario}-${caseId}-${label}-2`, "system-prompt.md"), "other");
+  }
+  const single = rigCell(runs, "head", id, 5);
+  expect(single.exitCode).toBe(0);
+  expect(single.stdout.toString()).toContain("6 runs, 5 scored, 1 rig errors, count 5");
+  expect(single.stdout.toString()).toContain("runs passed 3 of 5; verdict PENDING");
+  const all = scoreCells(runs);
+  expect(all.exitCode).toBe(1);
+  expect(all.stderr.toString()).toContain("the staged input or composed prompt changed");
+});
 
 test("pod cell verdict retains the original five and scores all fifteen confirmation trials", async () => {
   // The failed launch does not fill a trial slot. Both readers get the same row.json files.
@@ -150,13 +216,7 @@ test("pod cell verdict retains the original five and scores all fifteen confirma
     pending: 0,
     verdict: "pass",
   });
-  const single = Bun.spawnSync(
-    ["bash", path.join(import.meta.dir, "rig.sh"), "cell", scenario, "head", id, "20"],
-    {
-      env: { ...process.env, SKILL_SCENARIOS_WORK: path.join(work, "confirmed") },
-      timeout: 15_000,
-    }
-  );
+  const single = rigCell(runs, "head", id, 20);
   expect(single.exitCode).toBe(0);
   expect(single.stdout.toString()).toContain("runs passed 16 of 20; verdict pass");
 });

@@ -75,15 +75,25 @@ if [ -d "$case_dir/prior" ]; then
 fi
 export SKILL_SCENARIOS_POD_WISH_CASE SKILL_SCENARIOS_POD_WISH_BUNDLE=$bundle
 SKILL_SCENARIOS_POD_WISH_CASE=$(jq -r .id "$config")
-# Leave time for the child to stop and the credential scan to return its completed trials.
-deadline=$(jq -er .seconds "$config")
-remaining=$((deadline - SECONDS - 120))
+# Budget from submission time so scheduling and startup cannot consume the evidence reserve.
+export SKILL_SCENARIOS_POD_WISH_STOP_FILE=$work/batch-stop
+export SKILL_SCENARIOS_POD_WISH_FINISH_BEFORE
+SKILL_SCENARIOS_POD_WISH_FINISH_BEFORE=$(($(jq -er .finishBefore "$config") - 120))
+remaining=$((SKILL_SCENARIOS_POD_WISH_FINISH_BEFORE - $(date -u +%s)))
 (( remaining > 0 )) || { echo 'pod-wish-job: no replay time remains after startup' >&2; exit 1; }
 timeout --kill-after=15s "${remaining}s" bash "$here/rig.sh" batch-scored pod-wish-cases "$count" "$label" >"$work/run.log" 2>&1 &
 batch_pid=$!
 finish_batch() {
   phase=protected-evidence
-  printf '{"exit":%s}\n' "$1" >"$SKILL_SCENARIOS_WORK/batch.json"
+  local stop=interrupted
+  if [ -f "$SKILL_SCENARIOS_POD_WISH_STOP_FILE" ]; then
+    case $(<"$SKILL_SCENARIOS_POD_WISH_STOP_FILE") in
+      complete) stop=complete ;;
+      launch-cap) stop=launch-cap ;;
+      deadline) stop=deadline ;;
+    esac
+  fi
+  printf '{"exit":%s,"stop":"%s"}\n' "$1" "$stop" >"$SKILL_SCENARIOS_WORK/batch.json"
   python3 "$here/pod-wish-evidence.py" "$SKILL_SCENARIOS_WORK" "$model_token"
 }
 # shellcheck disable=SC2329 # TERM and INT traps.

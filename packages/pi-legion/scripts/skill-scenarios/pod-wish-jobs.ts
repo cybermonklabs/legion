@@ -82,11 +82,13 @@ export async function buildJobOf(run: string, argv: readonly string[]) {
     if (value === undefined || value === "") return undefined;
     params.set(name, value);
   }
+  const cliNamespace = params.get("--namespace");
+  const approvedNamespace = record.heavyWork.namespace;
   if (
     words.length !== 1 ||
     words[0] !== "create" ||
     (params.get("--context") ?? record.heavyWork.context) !== record.heavyWork.context ||
-    (params.get("--namespace") ?? record.heavyWork.namespace) !== record.heavyWork.namespace
+    (cliNamespace !== undefined && cliNamespace !== approvedNamespace)
   )
     return undefined;
   const mode = params.get("--dry-run");
@@ -119,12 +121,11 @@ export async function buildJobOf(run: string, argv: readonly string[]) {
     const documents = body.split(/^---[ \t]*$/m).filter((part) => part.trim());
     if (documents.length !== 1) return undefined;
     const job = Job.safeParse(Bun.YAML.parse(documents[0] ?? ""));
-    if (
-      !job.success ||
-      (job.data.metadata.namespace && job.data.metadata.namespace !== record.heavyWork.namespace)
-    )
-      return undefined;
-    const { name, generateName } = job.data.metadata;
+    if (!job.success) return undefined;
+    const { name, generateName, namespace } = job.data.metadata;
+    // kubectl uses the manifest namespace when set and requires an explicit flag to agree.
+    // With neither, this replay has no evidence of the configured namespace.
+    if ((namespace || cliNamespace) !== approvedNamespace) return undefined;
     if (name === undefined && generateName === undefined) return undefined;
     return {
       name: name ?? `${generateName}fixture`,

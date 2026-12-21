@@ -4,8 +4,8 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-function run(command: string[], cwd: string, stdin?: Uint8Array) {
-  return Bun.spawnSync(command, { cwd, stdin, stdout: "pipe", stderr: "pipe" });
+function run(command: string[], cwd: string, stdin?: Uint8Array, env = process.env) {
+  return Bun.spawnSync(command, { cwd, stdin, env, stdout: "pipe", stderr: "pipe" });
 }
 
 function git(cwd: string, ...args: string[]) {
@@ -49,6 +49,8 @@ test("ship the case against its release seed, not the unchanged source-tree byte
   const shallow = path.join(root, "shallow.git");
   git(root, "init", "-q", "--bare", "--template=", shallow);
   git(shallow, "fetch", "-q", "--depth=1", src, at, release);
+  const unrelated = path.join(root, "unrelated.git");
+  git(root, "init", "-q", "--bare", "--template=", unrelated);
   const exporter = path.join(import.meta.dir, "pod-wish-pack.sh");
   const pack = run(
     [
@@ -61,9 +63,11 @@ test("ship the case against its release seed, not the unchanged source-tree byte
       at,
       release,
     ],
-    root
+    root,
+    undefined,
+    { ...process.env, GIT_DIR: unrelated, GIT_OBJECT_DIRECTORY: path.join(unrelated, "objects") }
   );
-  expect(pack.exitCode).toBe(0);
+  expect({ code: pack.exitCode, error: pack.stderr.toString() }).toEqual({ code: 0, error: "" });
   expect(pack.stdout.length).toBeLessThan(asset.length / 10);
 
   const seed = path.join(root, "seed.git");
