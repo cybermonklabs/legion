@@ -3128,9 +3128,9 @@ func TestAWorkflowFileNameIsOneValidSubjectSegment(t *testing.T) {
 
 // TestGithubPayloadPushCarriesExactlyTheKeysTheListenerPublishes normalizes a captured real GitHub
 // push body (sjawhar/legion PR #966, commit 538bbf1a) and asserts the push payload's exact key set:
-// the ten fields the listener publishes, and none of changed_paths, changed_paths_truncated or
-// forced, which no daemon reads since sjawhar/legion#2354 moved Legion's handoffs onto their
-// Dispatch issues.
+// the eleven fields the listener publishes, forced among them, and none of changed_paths or
+// changed_paths_truncated, which no daemon reads since sjawhar/legion#2354 moved Legion's handoffs
+// onto their Dispatch issues.
 func TestGithubPayloadPushCarriesExactlyTheKeysTheListenerPublishes(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile(filepath.Join("testdata", "push_handoff_only.json"))
@@ -3159,9 +3159,41 @@ func TestGithubPayloadPushCarriesExactlyTheKeysTheListenerPublishes(t *testing.T
 		"head_subject": "implement: record handoff",
 		"commit_count": "1",
 		"compare_url":  "https://github.com/sjawhar/legion/compare/da6d40f735b3...538bbf1ab6b9",
+		"forced":       "false",
 	}
 	if !maps.Equal(want, payload) {
 		t.Fatalf("push payload keys = %v, want %v; payload = %v", slices.Sorted(maps.Keys(payload)), slices.Sorted(maps.Keys(want)), payload)
+	}
+}
+
+// A push's forced is GitHub's own flag, "true" or "false" on every push: the Legion daemon reads a
+// forced push of a branch a read found holds a task's passed head as a rewrite of that branch, and
+// takes the answer back at once (its workflow's baseAncestryOnPush). A body with no flag says false.
+func TestGithubPayloadPushSaysWhetherGitHubForcedIt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		forced any
+		want   string
+	}{
+		{name: "a forced push", forced: true, want: "true"},
+		{name: "a push GitHub did not force", forced: false, want: "false"},
+		{name: "a body with no flag", want: "false"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			body := map[string]any{
+				"ref": "refs/heads/main", "before": "a", "after": "b",
+				"repository": map[string]any{"name": "example-repo", "owner": map[string]any{"login": "example-org"}},
+			}
+			if tc.forced != nil {
+				body["forced"] = tc.forced
+			}
+			envelope := GithubEnvelope(GithubEnvelopeInput{Event: "push", Delivery: "delivery", EventID: "event", TraceID: "trace", Body: body})
+			if got := decodePayload(t, envelope.Payload)["forced"]; got != tc.want {
+				t.Fatalf("forced = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 
