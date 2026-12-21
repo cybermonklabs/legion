@@ -207,7 +207,7 @@ func bothInstalledGh(t *testing.T) func(t *testing.T, args ...string) (int, stri
 		t.Helper()
 		// By the absolute path of the `gh` this helper wrote, never the bare name: Go resolves a
 		// bare name against the PATH of the process making the call and never against the one the
-		// child's Env holds (docs/testing.md), so a bare name would run whatever gh this machine
+		// child's Env holds (docs/testing/a-test-that-starts-jj-or-git-inherits-no-pods-environment.md), so a bare name would run whatever gh this machine
 		// has first on its PATH. The child's PATH holds bin first, so every gh the wrapper resolves
 		// for itself is this helper's.
 		cmd := exec.Command(filepath.Join(bin, "gh"), args...)

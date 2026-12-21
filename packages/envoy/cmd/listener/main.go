@@ -1310,6 +1310,7 @@ func listenerStreamOptions(cfg config.Service) []bus.ConnectOption {
 	return []bus.ConnectOption{
 		bus.WithReplicas(cfg.NATSReplicas),
 		bus.WithStreamMaxBytes(cfg.StreamMaxBytes),
+		bus.WithInterestRetention(cfg.InterestRetention),
 		bus.WithKeptBuckets(bus.ListenerBuckets()...),
 		bus.WithCopiedBucketNoGrantBackoff(listenerCopiedBucketNoGrantBackoff),
 		bus.WithSilentCutDetection(),
@@ -1374,6 +1375,26 @@ var listenerCopiedBucketNoGrantBackoff = listenerBuildDuration("copiedBucketNoGr
 var selfHealthIntervalBuild string
 
 var listenerSelfHealthInterval = listenerBuildDuration("selfHealthIntervalBuild", selfHealthIntervalBuild, 30*time.Second)
+
+// sessionScanIdleBuild and sessionRereadDelayBuild are a test build's scan idle timeout of the
+// session registry's reads, and its wait before it reads the bucket again after a read that timed
+// out, as time.ParseDuration reads them. The listener that e2e-refill.sh's interrupt(stop) phase
+// starts (listener_test_quick_reread) sets them with -ldflags "-X main.sessionScanIdleBuild=2s
+// -X main.sessionRereadDelayBuild=500ms", so the read that phase stops ends as timed out after 2 s
+// rather than 10 s, and the read again begins 500 ms later rather than 5 s. Both are empty in every
+// other build, which keeps kvwatch's defaults.
+var (
+	sessionScanIdleBuild    string
+	sessionRereadDelayBuild string
+)
+
+// listenerSessionScanIdle and listenerSessionRereadDelay are those build variables when a build set
+// them, and zero otherwise, which keeps the session registry's defaults
+// (session.WithSessionScanIdleTimeout, session.WithSessionRereadDelay).
+var (
+	listenerSessionScanIdle    = listenerBuildDuration("sessionScanIdleBuild", sessionScanIdleBuild, 0)
+	listenerSessionRereadDelay = listenerBuildDuration("sessionRereadDelayBuild", sessionRereadDelayBuild, 0)
+)
 
 // ciSummaryTick is the CI summary loop's tick (Phase 6b2): the loop runs a pass only on such a
 // tick by which a cached record changed or fell due.
@@ -2067,6 +2088,8 @@ func main() {
 			session.WithSessionLiveWindow(sessionLiveWindow),
 			session.WithSessionGoneHorizon(sessionGoneHorizon),
 			session.WithSessionRequestWait(storeRequestWait()),
+			session.WithSessionScanIdleTimeout(listenerSessionScanIdle),
+			session.WithSessionRereadDelay(listenerSessionRereadDelay),
 		)
 	})
 	if err != nil {
@@ -2379,10 +2402,18 @@ func main() {
 	}
 	// ClickHouse's durable is created once here, by a listener whose user holds the session
 	// consumers' calls, as its consumer-grant answer reads (ensureClickHouseDurable): not by the
-	// listener beside envoy-dispatch, an edge listener or a host's.
+	// listener beside envoy-dispatch, an edge listener or a host's. The same listener holds the
+	// stream's retention durable and makes the switch to interest retention that
+	// ENVOY_NOTIFICATIONS_RETENTION asks for (bus.Client.HoldRetention), and so does one that owns the
+	// stream but could not read its grant at start: the durable's create is its own probe of the
+	// grant, and a refusal holds the retention steps back for ten minutes at a time, where waiting
+	// for the next start would leave a stream of a lower generation as it is until then.
 	durableCtx, durableCancel := context.WithTimeout(context.Background(), bus.RequestTimeout)
-	ensureClickHouseDurable(durableCtx, logger.Slog(), edge, cfg.HostListener, delivery.holdsConsumerGrant, client)
+	asked, unread := ensureClickHouseDurable(durableCtx, logger.Slog(), edge, cfg.HostListener, delivery.holdsConsumerGrant, client)
 	durableCancel()
+	if asked || unread {
+		client.HoldRetention()
+	}
 	// The relay hears registrations from the moment /v1 opens, and relays once this task holds its
 	// machine's durable binding (below). An edge listener's relay takes its receipts under its
 	// machine's receipt family (natsgrant.EdgeRelayReplyPrefix), on which the replica serving the

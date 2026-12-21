@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -15,6 +16,12 @@ import (
 func TestTemplateClonesOneInitialSchemaAndWaitsForCleanup(t *testing.T) {
 	t.Parallel()
 	ServerDSN(t)
+	// An unrelated test run's database can still exist on the same server.
+	PlainDatabase(t, "legion_testdb_template")
+	prefix, err := RandomName("legion_testdb_tpl")
+	if err != nil {
+		t.Fatal(err)
+	}
 	var fixture Template
 	migrations := 0
 	var databases []string
@@ -29,7 +36,7 @@ func TestTemplateClonesOneInitialSchemaAndWaitsForCleanup(t *testing.T) {
 	clonesClosed := make(chan struct{})
 	completed := make(chan int, 1)
 	go func() {
-		completed <- fixture.Main("legion_testdb_template", func(ctx context.Context, dsn string) error {
+		completed <- fixture.Main(prefix, func(ctx context.Context, dsn string) error {
 			migrations++
 			pool, err := pgxpool.New(ctx, dsn)
 			if err != nil {
@@ -45,8 +52,10 @@ func TestTemplateClonesOneInitialSchemaAndWaitsForCleanup(t *testing.T) {
 			close(slotsHeld)
 			t.Run("independent clones", func(t *testing.T) {
 				ctx := context.Background()
-				for range 2 {
-					pool, err := pgxpool.New(ctx, fixture.Clone(t, "legion_testdb_template_clone"))
+				// The first clone is made when it is asked for; the second, of Main's prefix, is
+				// one the spare makers made ahead of it.
+				for _, clonePrefix := range []string{prefix + "_clone", prefix} {
+					pool, err := pgxpool.New(ctx, fixture.Clone(t, clonePrefix))
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -121,12 +130,19 @@ func TestTemplateClonesOneInitialSchemaAndWaitsForCleanup(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	var remaining int
-	if err := pool.QueryRow(context.Background(), "select count(*) from pg_database where datname = any($1)", databases).Scan(&remaining); err != nil {
+	// Every database named after Main's prefix: the template, the clones and the spares the spare
+	// makers held when the run ended.
+	var remaining []string
+	rows, err := pool.Query(context.Background(), "select datname::text from pg_database where datname = any($1) or starts_with(datname, $2)",
+		databases, prefix+"_")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if remaining != 0 {
-		t.Errorf("template lifecycle left %d databases, want none", remaining)
+	if remaining, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+		t.Fatal(err)
+	}
+	if len(remaining) != 0 {
+		t.Errorf("template lifecycle left the databases %v, want none", remaining)
 	}
 }
 

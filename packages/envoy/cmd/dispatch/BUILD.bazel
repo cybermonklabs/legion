@@ -273,7 +273,6 @@ go_binary(
         "//packages/daemon/internal/daemon:__pkg__",
         "//packages/daemon/internal/intake:__pkg__",
         "//packages/daemon/internal/testbuild:__pkg__",
-        "//packages/envoy:__pkg__",
     ],
 )
 
@@ -282,7 +281,6 @@ go_binary(
     name = "dispatch_test_c1",
     embed = [":dispatch_lib"],
     race = "off",
-    visibility = ["//packages/envoy:__pkg__"],
     x_defs = {"main.buildCommit": _STAMPED["dispatch_test_c1"][1]},
 )
 
@@ -291,7 +289,6 @@ go_binary(
     name = "dispatch_test_c2",
     embed = [":dispatch_lib"],
     race = "off",
-    visibility = ["//packages/envoy:__pkg__"],
     x_defs = {"main.buildCommit": _STAMPED["dispatch_test_c2"][1]},
 )
 
@@ -300,7 +297,6 @@ go_binary(
     name = "dispatch_test_facts_c1",
     embed = [":dispatch_lib"],
     race = "off",
-    visibility = ["//packages/envoy:__pkg__"],
     x_defs = {"main.buildCommit": _STAMPED["dispatch_test_facts_c1"][1]},
 )
 
@@ -309,7 +305,6 @@ go_binary(
     name = "dispatch_test_facts_c2",
     embed = [":dispatch_lib"],
     race = "off",
-    visibility = ["//packages/envoy:__pkg__"],
     x_defs = {"main.buildCommit": _STAMPED["dispatch_test_facts_c2"][1]},
 )
 
@@ -318,7 +313,6 @@ go_binary(
     name = "dispatch_test_merge_group_cancel",
     embed = [":dispatch_lib"],
     race = "off",
-    visibility = ["//packages/envoy:__pkg__"],
     x_defs = {"main.buildCommit": _STAMPED["dispatch_test_merge_group_cancel"][1]},
 )
 
@@ -327,7 +321,6 @@ go_binary(
     name = "dispatch_test_nats_down",
     embed = [":dispatch_lib"],
     race = "off",
-    visibility = ["//packages/envoy:__pkg__"],
     x_defs = {"main.buildCommit": _STAMPED["dispatch_test_nats_down"][1]},
 )
 
@@ -428,7 +421,6 @@ go_test(
     deps = [
         "//packages/envoy/githubrate",
         "//packages/envoy/going",
-        "//packages/envoy/going/goingtest",
         "//packages/envoy/hosttool",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
@@ -947,8 +939,8 @@ go_source_tree(
 )
 
 # The previous release: every test the twobuild tag adds, this tree beside the release
-# PREVIOUS_RELEASE_COMMIT pins, with the first-rollout build for the one row that reads it, the
-# keyed-write rollback build (RETRY_ROLLBACK_COMMIT) for the rollback rows of
+# PREVIOUS_RELEASE_COMMIT pins, with the protocol-0 first-rollout build for the owner lock refusal
+# rows (twobuild_owner_lock_test.go), the keyed-write rollback build (RETRY_ROLLBACK_COMMIT) for
 # TestKeyedWriteRepresentationsSurviveTwoBuildsAndRollback and the rank-first build
 # (RANK_FIRST_COMMIT) for the rows of twobuild_ranks_across_projects_test.go.
 # keep
@@ -1004,29 +996,6 @@ dispatch_build_test(
     ],
 )
 
-# The owner lock gate's boot row beside the first-rollout build, protocol 0, as the previous
-# build: beside the newest release the row skips (skipGateRowBeside), so it runs here, and the
-# target fails unless that one test passed.
-# resources:memory: its processes held 2,376 MB at once (run 50601219288's test-x86_64 (3), its
-# leg's `ci-leg: machine` line at 08:34:12Z), with a tenth more (INFRA-6469).
-# keep
-dispatch_build_test(
-    name = "dispatch_twobuild_first_rollout_gate_test",
-    builds = {"DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_first_rollout_release"},
-    data = _CURRENT_DATA,
-    deadline = 1800,
-    declare = _CURRENT_DECLARE,
-    env = _CURRENT_ENV,
-    inner = ":dispatch_twobuild_inner",
-    services = ["postgres"],
-    tags = [
-        "release-comparison",
-        "resources:memory:2700",
-        "x86_64",
-    ],
-    test = "TestThePreviousBuildsBootWaitsForAWriteInFlightAndItsWriteIsKept",
-)
-
 # The stamp of this tree's server beside the base release: headBuildStamp of
 # previous_build_answer_test.go, the commit the basebuild rows ask cmdtest.BuildStamped for.
 _BASEBUILD_HEAD_STAMP = "1150115011501150115011501150115011501150"
@@ -1077,9 +1046,9 @@ dispatch_build_test(
 
 # The same-build pairing: the twobuild tests again, with this tree's own build as the previous
 # build, so an assertion that holds only across a version boundary fails in the change that breaks
-# it rather than once a release carries that change. The first-rollout row skips here, since
-# DISPATCH_FIRST_ROLLOUT_BUILD is unset, the rank-first rows too, since DISPATCH_RANK_FIRST_BUILD
-# is unset, and so do the two owner lock gate rows, by the protocol this tree's build registers.
+# it rather than once a release carries that change. The owner lock refusal rows skip here, since
+# DISPATCH_FIRST_ROLLOUT_BUILD is unset, and so do the rank-first rows, since
+# DISPATCH_RANK_FIRST_BUILD is unset.
 # Its builds held 3,362 MB at once (run 50592398535's test-x86_64 (13), 06:57:24Z),
 # so it reserves 3,700 MB and two CPUs.
 # keep
@@ -1206,19 +1175,6 @@ harness_test(
     tags = ["x86_64"],
 )
 
-# The all_files of every package under this directory, for the tests that read the whole tree:
-# bazel/tree-aggregates.sh writes the list, and bazel/test-inventory.sh holds it to the packages
-# under this directory.
-# keep
-filegroup(
-    name = "tree",
-    srcs = [
-        ":all_files",
-        "//packages/envoy/cmd/dispatch/nextrelease:all_files",
-    ],
-    visibility = ["//visibility:public"],
-)
-
 # Job test-arm64: the control patch of issue-create-receiver.sh that mutates this command, applied
 # to a copy of it and the copy compiled (bazel/controls.bzl).
 # keep
@@ -1227,4 +1183,14 @@ go_control_test(
     driver = "//scripts:e2e/issue-create-receiver.sh",
     library = ":dispatch_lib",
     patch = "//scripts:e2e/testdata/issue-create-receiver-unknown-off.patch",
+)
+
+# The nested models command validates these paths in the committed manifest.
+# keep
+exports_files(
+    [
+        "merge_state.go",
+        "startup_github_loops.go",
+    ],
+    visibility = ["//tools/models/internal/runner:__pkg__"],
 )
