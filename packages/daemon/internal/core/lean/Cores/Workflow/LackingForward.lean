@@ -6,8 +6,8 @@ import Cores.Workflow.SettleKeeps
 /-!
 # Forward reads in the settle's last pass
 
-A due forward read is kept among the effects, and a later pass leaves the stepping unchanged when
-its remaining forward reads were already asked.
+A forward read selected by the last pass is kept among the effects. With distinct task ids, no
+return and no rejoinable step, another pass changes nothing if the reads it would ask are present.
 -/
 
 namespace Workflow.LackingOnce
@@ -57,10 +57,6 @@ theorem lackingStep_grows (st p : Stepping) (t : Task) (ht : t ∈ st.s.tasks) (
         · rw [h]; exact Workflow.Grows.refl _
         · rw [h]; exact Workflow.grows_emit _ _
       · exact Workflow.Grows.refl _
-
-theorem lackingStep_keepsDone (st p : Stepping) (t : Task) (hp : KeepsDone st p) :
-    KeepsDone st (lackingStep st.s t p) :=
-  KeepsDone.lackingStep hp
 
 /-- If the input's actual branch asks a forward read, the first pass has asked it by its end. -/
 theorem returnLacking_asked_input (st : Stepping) (hc : Contract st.s) (t : Task) (ht : t ∈ st.s.tasks)

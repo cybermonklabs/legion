@@ -818,8 +818,8 @@ theorem KeepsDone.returnMoved {a p : Stepping} {id : String} {why : FailedInput}
 
 /-- One iteration of the settle's last pass keeps the done-task rule. -/
 theorem KeepsDone.lackingStep {a p : Stepping} {s0 : State} {t : Task} (h : KeepsDone a p) :
-    KeepsDone a (lackingStep s0 t p) := by
-  unfold lackingStep
+    KeepsDone a (Workflow.lackingStep s0 t p) := by
+  unfold Workflow.lackingStep
   split
   · exact KeepsDone.returnMoved h
   · split
