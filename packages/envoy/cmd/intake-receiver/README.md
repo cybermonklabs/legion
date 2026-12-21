@@ -11,6 +11,8 @@ The receiver reads only these twelve rows.
 Malformed values stop startup and name the setting.
 Secrets and credential values are not printed.
 The environment may contain platform variables, but not another program's settings, GitHub credentials or a private-name term list.
+On Cloud Run, `PORT` sets the public port (and must agree with an explicit `ENVOY_INTAKE_LISTEN`).
+`K_SERVICE`, `K_CONFIGURATION` and `K_REVISION` are allowed but not read; none of these platform variables is passed to the NATS credential lookup.
 
 | Setting | Default | Rule |
 | --- | --- | --- |
@@ -23,7 +25,7 @@ The environment may contain platform variables, but not another program's settin
 | `NATS_NKEY_SEED_FILE` | Unset | Readable file holding a user nkey seed; wins over the direct seed. |
 | `NATS_SERVICE_TOKEN_FILE` | Unset | Readable nonblank service token, presented to the NATS auth callout as the receiver identity. |
 | `NATS_SERVICE_GOOGLE_AUDIENCE` | Unset | Nonblank audience for the Google service identity token. |
-| `ENVOY_INTAKE_LISTEN` | `:8080` | Public HTTP host and decimal port, from 1 to 65535. |
+| `ENVOY_INTAKE_LISTEN` | `:$PORT` on Cloud Run, otherwise `:8080` | Public HTTP host and decimal port, from 1 to 65535. |
 | `ENVOY_INTAKE_METRICS_LISTEN` | `:9090` | Metrics and health HTTP host and decimal port, from 1 to 65535. |
 | `ENVOY_INTAKE_BODY_BUDGET` | `67108864` | Positive decimal integer bytes; no malformed-value fallback. |
 
@@ -35,17 +37,21 @@ The receiver uses the pure NATS dial path, not the notification bus client's str
 
 ## Routes and storage
 
-- `POST /webhook/github`: raw HMAC-SHA256 verification, then durable storage; at most 25 MiB and seven seconds from the request's first byte.
+The public listener accepts HTTP/1.1 and cleartext HTTP/2 (h2c, with prior knowledge) on the same port.
+The route deadline starts at the first byte for HTTP/1 and at dispatch of the decoded request header block for HTTP/2, separately for each stream.
+
+- `POST /webhook/github`: raw HMAC-SHA256 verification, then durable storage; at most 25 MiB and seven seconds.
 - `POST /webhook/slack`: Slack v0 verification with a timestamp within five minutes, then durable storage; at most 1 MiB and two seconds.
 - A verified Slack `url_verification` request returns its JSON challenge and stores nothing. The answer histogram counts it, but the delivery counter does not call it stored.
 - Every other signed Slack JSON object is stored, including `app_rate_limited` and objects without a supplied `event_id`.
 - Signed malformed JSON and top-level null, arrays, strings, numbers or booleans get 400 `bad_request` and store nothing.
 - Another method on either route gets 405 with `Allow: POST`; a bad or absent signature gets 401; an oversized body gets 413.
 - A full or failed store, an expired read/store bound, or exhausted body room gets 503. No room also sets `Retry-After: 1`.
-- A request line and headers above 48 KiB (49,152 bytes), or above 500 header values, get 431 `headers_too_large` before either route runs.
-  net/http reads up to 8 KiB past that bound (4,096 bytes of its own slop, and up to 4,096 bytes it reads ahead on a kept-alive connection), and a stored delivery's headers that copy nothing from the request take under 1 KiB, so the hook and event headers of every request the receiver reads fit the 65,535-byte header block nats-server stores.
+- The configured HTTP/1 limit is 48 KiB (49,152 bytes) for the request line and headers. Go returns 431 `headers_too_large` before routing when its effective limit is exceeded or it reads more than 500 header values.
+  For HTTP/1, net/http reads up to 8 KiB past that bound (4,096 bytes of its own slop, and up to 4,096 bytes it reads ahead on a kept-alive connection).
+  HTTP/2 limits the decoded header list. A stored delivery's headers that copy nothing from the request take under 1 KiB, so the copied hook and event headers fit within the 65,535-byte block nats-server stores.
   GitHub's and Slack's own request heads take under 1 KiB.
-- A request net/http cannot read as HTTP gets its own answer before either route runs, counted as `malformed`: 400 for a malformed request line or header, 417 for an `Expect` other than `100-continue`, 501 for an unsupported transfer coding and 505 for an unsupported protocol version.
+- Go's other HTTP/1 responses before a route runs count as `malformed`: 400 for a malformed request line or header, 417 for an `Expect` other than `100-continue`, 501 for an unsupported transfer coding and 505 for an unsupported protocol version.
 - A Slack `type` too long for that header block is stored without its event header.
 - A delivery whose stored message, its header block and its content together, would take more than 1 MiB (1,048,576 bytes), the delivery stream's largest message, gets 503 `store_error` before any object is put.
   Only a Slack delivery reaches it: its content holds the `event_id` whole, while GitHub's delivery id is a request header within the 48 KiB bound.
@@ -93,15 +99,16 @@ The processor owns later processing and orphan reclamation; the receiver never d
 
 ## Observations
 
-The metrics port serves:
+Both the public and observation ports serve:
 
-- `GET /metrics` in Prometheus text format.
 - `GET /healthz`: 200 while starting, healthy or degraded; its body is `listenerwire.Health`.
 - `GET /readyz`: 503 while starting or degraded, 200 when healthy.
 
-A starting health body names NATS, intake stores or processor durables as the dependency it waits for.
-A lost NATS connection degrades readiness.
-From the first stop signal, the required `accepting` gate fails even while requests continue to be served.
+Only the observation port serves `GET /metrics` in Prometheus text format.
+
+While NATS is unreachable at startup, the process waits for a first connection or a stop signal; Cloud Run's startup probe bounds that wait at deployment.
+After the first connection it bounds the NATS flush and store checks separately before declaring readiness.
+A lost NATS connection degrades readiness, and a reconnect restores it.
 There are no admin routes.
 
 | Metric | Labels |
@@ -112,13 +119,16 @@ There are no admin routes.
 | `envoy_intake_store_differences_total` | `store`, `setting` |
 
 All logs are JSON through `slog`, including dependency logs bridged from the standard logger.
-Each refusal writes `intake refused` with `sender_id`, `route`, `hook`, `reason` and `time`.
+Each refusal that the receiver counts writes `intake refused` with `sender_id`, `route`, `hook`, `reason` and `time`.
 Before its signature checks, a GitHub refusal's `sender_id` holds at most the first 128 bytes of `X-GitHub-Delivery`.
-Each stored or duplicate GitHub delivery writes `intake stored` with `sender_id`, `outcome`, `time`, `X-GitHub-Hook-ID` and `X-GitHub-Hook-Installation-Target-Type` exactly as received.
+Each stored or duplicate GitHub delivery writes `intake stored` with `sender_id`, `outcome`, `time`, `X-GitHub-Hook-ID`, `X-GitHub-Hook-Installation-Target-Type` and `X-GitHub-Hook-Installation-Target-ID` exactly as received.
 The metric/stored-delivery hook label is the bare `X-GitHub-Hook-ID`, never an App id or a target-type prefix.
 An unverified request uses only `unverified`, not its supplied hook headers.
-An answer net/http writes before either route runs (`headers_too_large` or `malformed`) counts with the hook `unverified` under the route its connection's first request line names, where the receiver read that line whole.
+An HTTP/1 answer net/http writes before either route runs (`headers_too_large` or `malformed`) counts with the hook `unverified` under the route its connection's first request line names, where the receiver read that line whole.
 It counts under `none` for any other path, and for every later request on a kept-alive connection: the receiver reads no later request line, because the bytes read after an answer can begin anywhere in a request net/http has already buffered.
+Go's native HTTP/2 400 and 431 run before the receiver handler and do not enter these application records.
+For a Cloud Run deployment, read `run.googleapis.com/requests` and `run.googleapis.com/request_count` on the deployed revision and by response code.
+Before traffic, match each answered refusal to the request log of the component that answers. A frontend refusal does not increment the container count. Check the independent 401 in the platform records and the application counter.
 For missing-ID Slack objects and signed invalid or non-object JSON, refusal logs use the raw body's receipt token in `sender_id`.
 No raw request body is logged.
 Pre-body and signature failures have no validated Slack receipt identity and do not invent a token.
@@ -129,10 +139,9 @@ A failed attempt-object cleanup writes `intake object cleanup failed`; the proce
 ## Shutdown
 
 The program registers its signal context before boot.
-The first SIGINT or SIGTERM degrades readiness immediately and leaves public HTTP open for five seconds.
-Then HTTP shutdown stops taking connections and drains requests without canceling their seven-second storage bound.
+The first SIGINT or SIGTERM degrades readiness immediately and begins HTTP shutdown without a waiting period.
+In-flight requests keep their own storage bounds.
 NATS drains after HTTP, and the metrics listener closes last.
-The whole drain is bounded by thirteen seconds through `serviceboot.Run`.
+The whole drain is bounded by eight seconds through `serviceboot.Run`.
 A successful drain exits zero; a deadline or drain error exits nonzero without another wait.
 A second signal during boot or drain restores the operating system's immediate termination behavior.
-Give the deployment at least eighteen seconds of termination grace.
