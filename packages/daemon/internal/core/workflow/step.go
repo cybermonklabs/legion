@@ -96,6 +96,12 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	stands := standing(t)
 	place, row, entry, ran := site.Place, site.Row, site.Entry, site.Ran
 	worker := entry.Claim
+	if place == 0 {
+		// #11248's worker check reads the role's newest run, of any task (main's); the run and row
+		// the report is read on stay its own run's (ownRunOn).
+		newest, _ := roleEntryRun(s.Runs, r.Role)
+		worker = newest.Claim
+	}
 	if _, ok := stepAt(t, place); ok && !ran {
 		worker = claimOf(s, t, place)
 	}
@@ -911,6 +917,21 @@ func entryRun(runs []Run, task string, place int64, role string) (Run, bool) {
 	ran := false
 	for _, run := range runs {
 		if run.Task == task && run.Place == place && run.Role == role && (!ran || run.Entry > found.Entry) {
+			found, ran = run, true
+		}
+	}
+	return found, ran
+}
+
+// roleEntryRun is role's run of its highest entry on the issue, the entry of a role its task gives
+// no place: equal entries prefer the later task, then the later place (record.RoleEntryRun). The
+// worker check reads it at place 0 (rule 7); the run and row a report is read on there are its own
+// (ownRunOn).
+func roleEntryRun(runs []Run, role string) (Run, bool) {
+	var found Run
+	ran := false
+	for _, run := range runs {
+		if run.Role == role && (!ran || cmp.Or(cmp.Compare(run.Entry, found.Entry), cmp.Compare(run.Task, found.Task), cmp.Compare(run.Place, found.Place)) > 0) {
 			found, ran = run, true
 		}
 	}
