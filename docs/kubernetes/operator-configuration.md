@@ -534,6 +534,9 @@ each issue's pod (every role of it alike) and the image probe's.
   A re-admission, a new generation and the next epoch after a cleanup keep it, and a child its finished root hands over as a tree of its own is settled at the hand-over with the answers of the tree it leaves:
   for each experiment of unit `tree` that tree held a row for, that row's arm, mode and instant verbatim, marked carried, and no arm at all for each experiment that tree held no tree row for and the child holds no row of its own for, which is an answer and is never drawn for later.
   A unit opened before an experiment was declared holds no row for it and runs in no arm of it.
+  When a default-plan draw keeps an owner's plan, `GET /legion/v1/state` and the issue record still show `plan: default` on the draw and add `ownerPlanSelected: true`.
+  The marker comes from the selected plan in the issue's current generation, even before any step starts.
+  `legion state` leaves that issue out of the default-plan count, without changing its counts for other experiments.
   An operator's spawn whose tree has no issue record records no answer and runs in no arm; nothing is refused and no record is invented.
   The launch follows the record, not the mode:
   a unit the daemon drew into an arm keeps that arm's overlays and its instructions while the project's file still names the arm, whatever the mode is now, so moving a mode to `off` gives every new unit no arm and takes nothing from a unit already running.
