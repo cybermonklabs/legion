@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Retry an unread phase task under the same delivery ID when the sweep finds the worker idle
+  after a busy refusal and a missed end of the worker's turn.
+time: 2026-12-21T03:57:42Z
+custom:
+    Issue: INFRA-3570

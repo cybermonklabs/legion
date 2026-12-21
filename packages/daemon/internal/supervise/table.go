@@ -2057,6 +2057,10 @@ const unansweredAsksWarn = 3
 // working from the agent's word is bounded by one sweep after its agent stops streaming, by the
 // stall backstop from the step the record wrote, and by a death.
 //
+// A turn whose start the daemon read can lose its end. Where neither mark is armed but the claim
+// holds an unread pending phase task with no compaction or outstanding prompt, the same ask and
+// idle path applies: a bounded idle answer ends the turn and retries the task.
+//
 // A turn that is over is ended through turnEnded, which clears askFirst and busyTurn with the
 // turn. The agent is in no prompt, so no prompt of the task it acknowledged has a result still to
 // come (Machine.outstanding): the wait for them ends with the turn, so a prompt lost on the way
@@ -2064,7 +2068,13 @@ const unansweredAsksWarn = 3
 // (TurnsEnded), so the daemon posts it to the issue's other claims, whose phase tasks may have
 // been held for this turn (its wakeIssue).
 func (m *Machine) askTurnOver(ctx context.Context, ev Event) error {
-	if !m.askFirst && !m.busyTurn {
+	reconcile := false
+	if m.turnStartRead && !m.askFirst && !m.busyTurn {
+		p := m.claim.Pending
+		reconcile = p != nil && p.Phase != "" && p.ConfirmedAt.IsZero() && p.DeliveredAt.IsZero() &&
+			m.compacting == nil && !m.awaitsResult()
+	}
+	if !m.askFirst && !m.busyTurn && !reconcile {
 		return nil
 	}
 	conn, ok := m.deps.Conns.Conn(m.claim.Token)
@@ -2072,20 +2082,20 @@ func (m *Machine) askTurnOver(ctx context.Context, ev Event) error {
 		// No shim yet (a sweep before its hello): the hello asks.
 		return nil
 	}
-	unanswered := "supervise: the agent did not say whether the turn an earlier daemon saw start is over; the claim stays working and the next sweep asks again"
-	over := "supervise: the turn an earlier daemon saw start is over"
-	if m.busyTurn {
-		unanswered = "supervise: the agent did not say whether the turn it reported is over; the claim stays working and the next sweep asks again"
-		over = "supervise: the agent is in no prompt; the turn it reported is over"
-	}
 	streaming, answered := m.streaming(ctx, conn)
 	if !answered {
-		m.unansweredAsks++
-		level := slog.LevelInfo
-		if m.unansweredAsks >= unansweredAsksWarn {
-			level = slog.LevelWarn
+		if m.askFirst || m.busyTurn {
+			m.unansweredAsks++
+			level := slog.LevelInfo
+			if m.unansweredAsks >= unansweredAsksWarn {
+				level = slog.LevelWarn
+			}
+			unanswered := "supervise: the agent did not say whether the turn an earlier daemon saw start is over; the claim stays working and the next sweep asks again"
+			if m.busyTurn {
+				unanswered = "supervise: the agent did not say whether the turn it reported is over; the claim stays working and the next sweep asks again"
+			}
+			m.log.Log(ctx, level, unanswered, "unanswered", m.unansweredAsks)
 		}
-		m.log.Log(ctx, level, unanswered, "unanswered", m.unansweredAsks)
 		return nil
 	}
 	m.unansweredAsks = 0
@@ -2096,10 +2106,20 @@ func (m *Machine) askTurnOver(ctx context.Context, ev Event) error {
 		m.askFirst = false
 		return nil
 	}
-	if m.awaitsResult() {
-		m.log.Info(over, "outstanding", m.outstanding)
+	if reconcile && !m.askFirst && !m.busyTurn {
+		p := m.claim.Pending
+		m.log.Info("supervise: the agent is in no prompt; a turn that held an unread phase task is over",
+			"delivery", p.ID, "phase", string(p.Phase))
 	} else {
-		m.log.Info(over)
+		over := "supervise: the turn an earlier daemon saw start is over"
+		if m.busyTurn {
+			over = "supervise: the agent is in no prompt; the turn it reported is over"
+		}
+		if m.awaitsResult() {
+			m.log.Info(over, "outstanding", m.outstanding)
+		} else {
+			m.log.Info(over)
+		}
 	}
 	m.forgetOutstanding()
 	return turnEnded(m, ctx, ev)

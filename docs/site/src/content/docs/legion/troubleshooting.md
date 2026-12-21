@@ -2202,6 +2202,10 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   When no start or end arrives, the next sweep asks the agent.
   **`supervise: the agent is in no prompt; the turn it reported is over`** ends the turn.
   **`supervise: the agent did not say whether the turn it reported is over; the claim stays working and the next sweep asks again`** keeps it open.
+  When the start arrives but the end is missed — the daemon reads `agent_start` and never reads `agent_end` — and the claim holds an unread phase task,
+  **`supervise: the agent is in no prompt; a turn that held an unread phase task is over`** ends the turn and retries the task under its same delivery id.
+  If the agent is still streaming or does not answer, the claim stays working.
+  The next sweep asks again while the unread task is still eligible.
 - **`supervise: the agent refused the prompt; it is busy with the turn of an earlier prompt of
   this task, whose result settles the task`** is a re-send of a task whose first prompt Oh My Pi
   acknowledged and is still preparing: its pre-turn work, such as a memory recall, outlasted the
