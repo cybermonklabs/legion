@@ -94,6 +94,11 @@ func opensOf(list storesites.List, p string, run storesites.Settings) []storesit
 // Each of the audit's four tests is one top-level test per process of R1, since the repository's
 // shards split a target by top-level test, and one test's runs of the four processes, each in two
 // builds, measure over 450 s together (sw-audit-runs Step 3).
+//
+// rules_go's test main gives shard k of the target's 8 the tests whose place in this file's order
+// is k modulo 8 (testsInShard), so the order below pairs a long test with a short one: the first
+// eight are shards 0 to 7 and the next eight join them in the same order. Each pair's measured time
+// stays under 450 s; a test added here moves every later test to another shard.
 
 func TestNoSwitchedProcessWritesOnTheFirstHubInTheWebhookListener(t *testing.T) {
 	noSwitchedProcessWritesOnTheFirstHub(t, storesites.WebhookListener)
@@ -109,6 +114,54 @@ func TestNoSwitchedProcessWritesOnTheFirstHubInDispatch(t *testing.T) {
 
 func TestNoSwitchedProcessWritesOnTheFirstHubInTheReachBackJob(t *testing.T) {
 	noSwitchedProcessWritesOnTheFirstHub(t, storesites.ReachBack)
+}
+
+func TestEachSwitchedProcessNamesAStoreOnTheEmptyHubInTheWebhookListener(t *testing.T) {
+	eachSwitchedProcessNamesAStoreOnTheEmptyHub(t, storesites.WebhookListener)
+}
+
+func TestEachSwitchedProcessNamesAStoreOnTheEmptyHubInTheListenerBesideDispatch(t *testing.T) {
+	eachSwitchedProcessNamesAStoreOnTheEmptyHub(t, storesites.DispatchListener)
+}
+
+func TestTheMakersMakeEveryNeededStoreInTheWebhookListener(t *testing.T) {
+	theMakersMakeEveryNeededStore(t, storesites.WebhookListener)
+}
+
+func TestTheMakersMakeEveryNeededStoreInTheListenerBesideDispatch(t *testing.T) {
+	theMakersMakeEveryNeededStore(t, storesites.DispatchListener)
+}
+
+func TestEachSwitchedProcessNamesAStoreOnTheEmptyHubInTheReachBackJob(t *testing.T) {
+	eachSwitchedProcessNamesAStoreOnTheEmptyHub(t, storesites.ReachBack)
+}
+
+func TestTheMakersMakeEveryNeededStoreInTheReachBackJob(t *testing.T) {
+	theMakersMakeEveryNeededStore(t, storesites.ReachBack)
+}
+
+func TestEachSwitchedProcessNamesAStoreOnTheEmptyHubInDispatch(t *testing.T) {
+	eachSwitchedProcessNamesAStoreOnTheEmptyHub(t, storesites.Dispatch)
+}
+
+func TestTheControlsSeeEachGatedWriteInDispatch(t *testing.T) {
+	theControlsSeeEachGatedWrite(t, storesites.Dispatch)
+}
+
+func TestTheControlsSeeEachGatedWriteInTheWebhookListener(t *testing.T) {
+	theControlsSeeEachGatedWrite(t, storesites.WebhookListener)
+}
+
+func TestTheControlsSeeEachGatedWriteInTheListenerBesideDispatch(t *testing.T) {
+	theControlsSeeEachGatedWrite(t, storesites.DispatchListener)
+}
+
+func TestTheControlsSeeEachGatedWriteInTheReachBackJob(t *testing.T) {
+	theControlsSeeEachGatedWrite(t, storesites.ReachBack)
+}
+
+func TestTheMakersMakeEveryNeededStoreInDispatch(t *testing.T) {
+	theMakersMakeEveryNeededStore(t, storesites.Dispatch)
 }
 
 // noSwitchedProcessWritesOnTheFirstHub: on a hub whose stores the owning code made with the
@@ -135,22 +188,6 @@ func noSwitchedProcessWritesOnTheFirstHub(t *testing.T, name string) {
 	})
 }
 
-func TestEachSwitchedProcessNamesAStoreOnTheEmptyHubInTheWebhookListener(t *testing.T) {
-	eachSwitchedProcessNamesAStoreOnTheEmptyHub(t, storesites.WebhookListener)
-}
-
-func TestEachSwitchedProcessNamesAStoreOnTheEmptyHubInTheListenerBesideDispatch(t *testing.T) {
-	eachSwitchedProcessNamesAStoreOnTheEmptyHub(t, storesites.DispatchListener)
-}
-
-func TestEachSwitchedProcessNamesAStoreOnTheEmptyHubInDispatch(t *testing.T) {
-	eachSwitchedProcessNamesAStoreOnTheEmptyHub(t, storesites.Dispatch)
-}
-
-func TestEachSwitchedProcessNamesAStoreOnTheEmptyHubInTheReachBackJob(t *testing.T) {
-	eachSwitchedProcessNamesAStoreOnTheEmptyHub(t, storesites.ReachBack)
-}
-
 // eachSwitchedProcessNamesAStoreOnTheEmptyHub: on a hub that holds no store, the process with the
 // variable stops or waits, and its output names a store.
 func eachSwitchedProcessNamesAStoreOnTheEmptyHub(t *testing.T, name string) {
@@ -172,22 +209,6 @@ func eachSwitchedProcessNamesAStoreOnTheEmptyHub(t *testing.T, name string) {
 		c.clearAccount(t, acc)
 		return res
 	})
-}
-
-func TestTheMakersMakeEveryNeededStoreInTheWebhookListener(t *testing.T) {
-	theMakersMakeEveryNeededStore(t, storesites.WebhookListener)
-}
-
-func TestTheMakersMakeEveryNeededStoreInTheListenerBesideDispatch(t *testing.T) {
-	theMakersMakeEveryNeededStore(t, storesites.DispatchListener)
-}
-
-func TestTheMakersMakeEveryNeededStoreInDispatch(t *testing.T) {
-	theMakersMakeEveryNeededStore(t, storesites.Dispatch)
-}
-
-func TestTheMakersMakeEveryNeededStoreInTheReachBackJob(t *testing.T) {
-	theMakersMakeEveryNeededStore(t, storesites.ReachBack)
 }
 
 // theMakersMakeEveryNeededStore: on an account `envoy-infra buckets create`, the table's Apply and
@@ -231,22 +252,6 @@ func writesOf(list storesites.List, p string, run storesites.Settings) bool {
 		}
 	}
 	return false
-}
-
-func TestTheControlsSeeEachGatedWriteInTheWebhookListener(t *testing.T) {
-	theControlsSeeEachGatedWrite(t, storesites.WebhookListener)
-}
-
-func TestTheControlsSeeEachGatedWriteInTheListenerBesideDispatch(t *testing.T) {
-	theControlsSeeEachGatedWrite(t, storesites.DispatchListener)
-}
-
-func TestTheControlsSeeEachGatedWriteInDispatch(t *testing.T) {
-	theControlsSeeEachGatedWrite(t, storesites.Dispatch)
-}
-
-func TestTheControlsSeeEachGatedWriteInTheReachBackJob(t *testing.T) {
-	theControlsSeeEachGatedWrite(t, storesites.ReachBack)
 }
 
 // theControlsSeeEachGatedWrite: the process alone with the variable unset, on an account holding

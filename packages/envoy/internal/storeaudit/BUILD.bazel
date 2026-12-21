@@ -85,6 +85,9 @@ go_test(
     services = ["postgres"],  # keep
     # The hub runs Linux release binaries of nats-server, so Bazel skips the test on any other host.
     target_compatible_with = ["@platforms//os:linux"],  # keep
+    # Eight shards, each two top-level tests, measured under 450 s each (audit_test.go's order
+    # deals them).
+    shards = 8,  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cmdtest",
