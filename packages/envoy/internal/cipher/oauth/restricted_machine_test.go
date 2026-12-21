@@ -72,7 +72,7 @@ func expiresIn(t *testing.T, body map[string]any) time.Duration {
 // introspectedLifetime is how long the token has left by its introspection's exp, read now.
 func (f *exchangeFixture) introspectedLifetime(t *testing.T, token string) time.Duration {
 	t.Helper()
-	answer, err := f.provider.Introspect(context.Background(), token)
+	answer, err := f.provider.IntrospectAs(context.Background(), token, testReader)
 	if err != nil || !answer.Active || answer.ExpiresAt == 0 {
 		t.Fatalf("Introspect = %+v, %v; want a live token with an exp", answer, err)
 	}
@@ -112,7 +112,7 @@ func TestARestrictedMembersMachineTradeIsNamedToItsOneProject(t *testing.T) {
 
 			status, body := f.machineTrade(t, machine, project, key)
 			token := accessTokenOf(t, status, body)
-			answer, err := f.provider.Introspect(context.Background(), token)
+			answer, err := f.provider.IntrospectAs(context.Background(), token, testReader)
 			if err != nil || !answer.Active || answer.ProjectScope != oauthwire.ProjectScopeNamed || !slices.Equal(answer.Projects, []string{project}) {
 				t.Fatalf("a restricted member's trade asking for %s introspects as %+v (%v), want project scope %s naming exactly [%s]",
 					project, answer, err, oauthwire.ProjectScopeNamed, project)
@@ -222,7 +222,7 @@ func TestARestrictedTokensLifetimeCountsFromItsProjectCheck(t *testing.T) {
 		t.Fatalf("the trade: %v", result.err)
 	}
 	token := accessTokenOf(t, result.status, result.body)
-	introspected, err := f.provider.Introspect(ctx, token)
+	introspected, err := f.provider.IntrospectAs(ctx, token, testReader)
 	if err != nil || !introspected.Active {
 		t.Fatalf("Introspect = %+v, %v; want a live token", introspected, err)
 	}

@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  Each pod of one Kubernetes ServiceAccount now holds a machine login of its own. Migration 0064
+  drops the broker's index that allowed one live launcher credential per account, so a pod's
+  login no longer moves another pod's credential onto its own key: the other pod keeps working
+  rather than being refused `401 LAUNCHER_INVALID` at its next call, and revoking one pod's login
+  ends that pod's enrollments alone. A login from a token bound to no pod, such as one
+  `kubectl create token` mints, is still its account's one such credential. The broker before
+  this release already reads the schema at each token login, so it serves beside this one during
+  a roll and an image rollback needs no change to the database. Migration 0064's header gives the
+  statements an image older than migration 0029 needs first.
+time: 2026-12-19T19:09:47Z
+custom:
+    Issue: INFRA-9191

@@ -12,16 +12,19 @@
 # and baseline to the module notes (`check`, or `check --exact` where
 # .github/scripts/dispatch-modules-mode.sh chooses it) and proves each rule's refusals with the
 # same golangci-lint (`prove`). It records each of those commands' statuses and fails at its end
-# when any failed; the version read, the build and the mode script fail it at once.
+# when any failed; the three version reads, the build and the mode script fail it at once.
 #
-# The mode script reads GITHUB_EVENT_NAME, which the target inherits, and on a pull request reads
-# the first parent of the commit the run checked out from the checkout, which the leg's step
-# "Fetch HEAD's and main's history, without their files" filled; it fetches nothing.
+# The target runs this script through .github/scripts/with-legion-base.sh, which sets
+# DISPATCH_MODULES_BASE to the run's change base (LEGION_BASE_SHA, which the target inherits) once
+# the checkout holds it, or passes the no-base fact CI_COMPARISON_KIND=none through. The mode
+# script reads the change from that base to HEAD from the checkout, which the leg's step "Fetch
+# HEAD's and main's history, without their files" filled; it reads no event and fetches nothing.
 # golangci-lint is built into this run's own scratch directory from tools/pinned/golangci-lint,
 # whose go.mod and go.sum hold its version and its modules; the check refuses that module where
 # its release is not GolangciVersion.
 #
-# Run from anywhere in the checkout, with GITHUB_EVENT_NAME set: .github/scripts/dispatch-boundary.sh
+# Run from anywhere in the checkout, with the base:
+#   DISPATCH_MODULES_BASE=<commit> .github/scripts/dispatch-boundary.sh
 set -euo pipefail
 
 cd "$(dirname "$0")/../../packages/envoy"

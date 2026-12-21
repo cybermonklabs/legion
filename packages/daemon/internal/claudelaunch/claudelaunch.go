@@ -111,9 +111,8 @@ type Args struct {
 //
 // The prompt rides a file, under either runtime, for the reason an Oh My Pi launch's does
 // (runtime.SystemPromptFile). Claude Code sends the whole file as its appended system prompt and
-// refuses to start on one that is missing ("Append
-// system prompt file not found"), measured on 2.1.310, the worker image's pin
-// (docker/claude-code), and on 2.1.311, `.claude-code-pin`'s.
+// refuses to start on one that is missing ("Append system prompt file not found"), measured on
+// 2.1.310 and on 2.1.311, the version both pins name (`.claude-code-pin`, docker/claude-code).
 func Argv(paths Paths, args Args) []string {
 	command, _ := argv(paths, args, false)
 	return command
