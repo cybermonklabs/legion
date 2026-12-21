@@ -354,13 +354,15 @@ function PaintedBody({
     {
       decorate: !inline && preservePaintedNodes ? markPreservedBlock : undefined,
       pictures: variant,
-      onRendered,
+      onRendered: onRendered === undefined ? undefined : () => onRendered(),
       ...sliceOptions,
       rawHtml: "text",
       references,
       softBreaks,
       tracksDrawnReferences: gathered,
       taskComments,
+      // wholeText describes referenceText, while the literal paint draws markdown.
+      wholeText: wholeText && referenceText === markdown,
     }
   );
   useHoldReadsTogether(drawnReferences !== references);

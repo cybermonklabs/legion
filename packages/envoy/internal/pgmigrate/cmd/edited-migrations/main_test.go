@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/fixtureenv"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 // repository makes a git repository of files, each a path below its root and its text, commits
@@ -138,6 +139,133 @@ func TestTheNoBaseFactComparesNothingAndLoadsTheHead(t *testing.T) {
 	}
 }
 
+// A store marked new that the base lacks, the event store's before the change that adds it, is
+// said to be new and compares nothing, and the command passes; a store not marked new that the base
+// lacks still stops it, as a base it cannot read does.
+func TestAStoreTheBaseLacksIsNewOnlyWhereMarked(t *testing.T) {
+	fact(t, "", false)
+	for _, store := range stores {
+		t.Run(store.name, func(t *testing.T) {
+			files := storeFiles()
+			added := path.Join(store.dir, "0001_init.up.sql")
+			text := files[added]
+			delete(files, added)
+			root := repository(t, files)
+			if err := os.MkdirAll(filepath.Join(root, filepath.FromSlash(store.dir)), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(added)), []byte(text), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			var stdout, stderr bytes.Buffer
+			status := run([]string{"--base", "HEAD"}, &stdout, &stderr)
+			if !store.isNew {
+				if status != 2 {
+					t.Errorf("a base without %s's set: exit %d, stdout %q; want 2, since the store is not new", store.name, status, stdout.String())
+				}
+				return
+			}
+			want := "edited-migrations: " + store.name + ": NEW: the base has no " + store.dir + ", so none of this tree's 1 migrations is compared\n"
+			if status != 0 || !strings.Contains(stdout.String(), want) {
+				t.Errorf("a base without the new store %s: exit %d, stdout %q, stderr %q; want 0 and %q", store.name, status, stdout.String(), stderr.String(), want)
+			}
+		})
+	}
+}
+
+// A new store's set that the base holds under another directory is not new: moved with no former,
+// the command stops and names where the base holds the file; moved with its former named, the set
+// is compared from there and passes. Each row replaces the store list with one new store, so the
+// command reads that store alone.
+func TestANewStoreTheBaseHoldsElsewhereIsComparedOrRefused(t *testing.T) {
+	fact(t, "", false)
+	const text = "create table events_things (id int);\n"
+	for _, row := range []struct {
+		name, former string
+		status       int
+		want         string
+	}{
+		{name: "moved without former", status: 2, want: "the base holds old/schema/0001_init.up.sql, a migration of this tree's new/schema at another path"},
+		{name: "moved with former", former: "old/schema", status: 0, want: "edited-migrations: ok"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			saved := stores
+			t.Cleanup(func() { stores = saved })
+			stores = stores[:0:0]
+			stores = append(stores, struct {
+				name, dir, former string
+				rule              pgmigrate.EditRule
+				isNew             bool
+			}{"events", "new/schema", row.former, pgmigrate.ReplacesRule, true})
+			root := repository(t, map[string]string{"old/schema/0001_init.up.sql": text})
+			if err := os.MkdirAll(filepath.Join(root, "new", "schema"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(root, "new", "schema", "0001_init.up.sql"), []byte(text), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			var stdout, stderr bytes.Buffer
+			status := run([]string{"--base", "HEAD"}, &stdout, &stderr)
+			if status != row.status || !strings.Contains(stdout.String()+stderr.String(), row.want) {
+				t.Errorf("exit %d, stdout %q, stderr %q; want %d and %q", status, stdout.String(), stderr.String(), row.status, row.want)
+			}
+		})
+	}
+}
+
+// The event store's ClickHouse migrations keep the replaces rule, which reads no SQL (the statement
+// rule reads Postgres's tokens): a landed migration whose statement changes with no replaces line
+// is refused, naming the file, and the run fails. Controls: the file as the base has it passes,
+// and the same change with a replaces line naming the base's file passes as an edit the base's
+// chain accepts, which the statement rule would refuse.
+func TestTheEventStoreRefusesAChangedLandedClickHouseMigration(t *testing.T) {
+	fact(t, "", false)
+	dir := ""
+	for _, store := range stores {
+		if store.name == "events" {
+			dir = store.dir
+		}
+	}
+	if dir == "" {
+		t.Fatal("stores holds no events store")
+	}
+	const name = "20261217065554_events_store.up.sql"
+	const landed = "CREATE TABLE IF NOT EXISTS events.legion_state_events (\n    project String,\n    seq UInt64\n) ENGINE = ReplicatedReplacingMergeTree\nORDER BY (project, seq)\nSETTINGS replicated_deduplication_window = 0;\n"
+	changed := strings.Replace(landed, "ORDER BY (project, seq)", "ORDER BY (project)", 1)
+	declared := changed + "-- replaces: " + name + " sha256:" + pgmigrate.Checksum([]byte(landed)) + "\n"
+	files := storeFiles()
+	delete(files, path.Join(dir, "0001_init.up.sql"))
+	files[path.Join(dir, name)] = landed
+	root := repository(t, files)
+	for _, row := range []struct {
+		name, head string
+		status     int
+		want       []string
+	}{
+		{name: "as landed", head: landed, status: 0, want: []string{
+			"edited-migrations: events: replaces rule: compared the 1 migrations the base holds: 1 unchanged, 0 edited accepting what the base records, 0 refused\n"}},
+		{name: "a statement changed", head: changed, status: 1, want: []string{
+			"edited-migrations: events: replaces rule: compared the 1 migrations the base holds: 0 unchanged, 0 edited accepting what the base records, 1 refused\n",
+			"edited-migrations: events: replaces rule: REFUSED " + name}},
+		{name: "a statement changed under a replaces line", head: declared, status: 0, want: []string{
+			"edited-migrations: events: replaces rule: compared the 1 migrations the base holds: 0 unchanged, 1 edited accepting what the base records, 0 refused\n"}},
+	} {
+		if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(dir), name), []byte(row.head), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		var stdout, stderr bytes.Buffer
+		status := run([]string{"--base", "HEAD"}, &stdout, &stderr)
+		if status != row.status {
+			t.Errorf("%s: exit %d, stdout %q, stderr %q; want %d", row.name, status, stdout.String(), stderr.String(), row.status)
+		}
+		for _, line := range row.want {
+			if !strings.Contains(stdout.String(), line) {
+				t.Errorf("%s: stdout %q; want it to hold %q", row.name, stdout.String(), line)
+			}
+		}
+	}
+}
+
 // A tree object needs no commit or branch: checkStore reads a base's files, not its history.
 func TestCheckStoreLeavesHistoricalCensusFilesOutBeforeLoad(t *testing.T) {
 	t.Parallel()
@@ -166,7 +294,7 @@ func TestCheckStoreLeavesHistoricalCensusFilesOutBeforeLoad(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(repository, "migrations", "0001_first.up.sql"), []byte(sql), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	check, err := checkStore(repository, base, "fixture", "migrations", "")
+	check, err := checkStore(repository, base, "fixture", "migrations", "", pgmigrate.StatementRule)
 	if err != nil {
 		t.Fatalf("checkStore with a historical census companion: %v", err)
 	}

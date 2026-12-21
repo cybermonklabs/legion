@@ -20,6 +20,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -63,11 +64,19 @@ func TestLoginStatusFollowsTheCredentialTheHelperHolds(t *testing.T) {
 	if err := rig.Store.Pool.QueryRow(testwait.Context(t), `select expires_at from launcher_credentials where expires_at > now()`).Scan(&minted); err != nil {
 		t.Fatalf("read the minted credential's expiry: %v", err)
 	}
-	// A week less the seconds the test has run so far.
-	expiry := prefix + "the machine login renews itself; without a refresh it lapses at " + minted.UTC().Format(time.RFC3339) + " (in 6d23h"
-	const expiryEnd = "m)\n"
-	if stdout, stderr, exit := loginStatus(); exit != 0 || stdout != "issued\n" || !strings.HasPrefix(stderr, expiry) || !strings.HasSuffix(stderr, expiryEnd) || strings.Count(stderr, "\n") != 1 {
-		t.Fatalf("login-status after the approved login: exit %d, stdout %q, stderr %q; want 0, %q, %q…%q", exit, stdout, stderr, "issued\n", expiry, expiryEnd)
+	// The broker minted it a week out; the command words the time left from its own clock
+	// (expiryLines), and from the expiry as RFC3339 holds it, in whole seconds.
+	expires := minted.UTC().Truncate(time.Second)
+	const left = "(in LEFT)"
+	loginStatusAt := func(want string) (stdout, stderr string, exit int, lines []string) {
+		t.Helper()
+		before := time.Now()
+		stdout, stderr, exit = loginStatus()
+		return stdout, stderr, exit, expiryLines(want, left, expires, before, time.Now())
+	}
+	expiry := prefix + "the machine login renews itself; without a refresh it lapses at " + expires.Format(time.RFC3339) + " " + left + "\n"
+	if stdout, stderr, exit, lines := loginStatusAt(expiry); exit != 0 || stdout != "issued\n" || !slices.Contains(lines, stderr) {
+		t.Fatalf("login-status after the approved login: exit %d, stdout %q, stderr %q; want 0, %q, one of %q", exit, stdout, stderr, "issued\n", lines)
 	}
 
 	// --- a box the helper enrolls: self lists its grant, and its agent-tier secret comes back ---
@@ -107,8 +116,8 @@ func TestLoginStatusFollowsTheCredentialTheHelperHolds(t *testing.T) {
 		t.Fatal("a denied re-login must leave the earlier login's credential in place")
 	}
 	want := prefix + "the most recent machine login (code " + denied + ") was denied; the helper still holds the launcher credential an earlier login issued\n" + expiry
-	if stdout, stderr, exit := loginStatus(); exit != 0 || stdout != "issued\n" || !strings.HasPrefix(stderr, want) || !strings.HasSuffix(stderr, expiryEnd) || strings.Count(stderr, "\n") != 2 {
-		t.Fatalf("login-status after a denied re-login: exit %d, stdout %q, stderr %q; want 0, %q, %q…%q", exit, stdout, stderr, "issued\n", want, expiryEnd)
+	if stdout, stderr, exit, lines := loginStatusAt(want); exit != 0 || stdout != "issued\n" || !slices.Contains(lines, stderr) {
+		t.Fatalf("login-status after a denied re-login: exit %d, stdout %q, stderr %q; want 0, %q, one of %q", exit, stdout, stderr, "issued\n", lines)
 	}
 
 	// --- the broker refuses the held credential ---

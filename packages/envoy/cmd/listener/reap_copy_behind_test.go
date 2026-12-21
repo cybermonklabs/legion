@@ -65,7 +65,11 @@ func TestTheInterestReaperKeepsTheInterestOfASessionACopyBehindAnswersAbsent(t *
 		{"control: a session the bucket has no record of", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			claimant, observer := trailingListeners(t)
+			// The interest row is stamped 20 minutes back on the clock the observer's interest
+			// registry judges it by (trailingListenersOn's), past the reaper's 15 that make it a
+			// candidate whatever the row's own wall time.
+			clock := clocktest.New(time.Now())
+			claimant, observer := trailingListenersOn(t, clock, nil)
 			const sessionID = "ses_reap_interest_copy_behind"
 			interests, err := claimant.client.JS().KeyValue(bus.InterestBucket)
 			if err != nil {
@@ -76,7 +80,7 @@ func TestTheInterestReaperKeepsTheInterestOfASessionACopyBehindAnswersAbsent(t *
 					t.Fatalf("register %s: %v", sessionID, err)
 				}
 			}
-			stored, err := json.Marshal(store.Interest{SessionID: sessionID, MachineID: "test-machine", Topics: []string{"notifications.agent." + sessionID}, UpdatedAt: time.Now().Add(-20 * time.Minute).UnixMilli()})
+			stored, err := json.Marshal(store.Interest{SessionID: sessionID, MachineID: "test-machine", Topics: []string{"notifications.agent." + sessionID}, UpdatedAt: clock.Now().Add(-20 * time.Minute).UnixMilli()})
 			if err != nil {
 				t.Fatalf("encode %s's interest: %v", sessionID, err)
 			}

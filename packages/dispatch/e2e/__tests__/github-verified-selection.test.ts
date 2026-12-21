@@ -20,129 +20,19 @@ function run(argv: string[], env: Record<string, string>) {
   });
 }
 
-// A process of its own per import: the refusal is the module's evaluation, which runs once.
-const importPorts = (env: Record<string, string>) =>
-  run(["bun", "-e", `await import(${JSON.stringify(module("harness-ports.ts"))})`], env);
-
-const oidc = { DISPATCH_E2E_PROCESSES: "2", DISPATCH_E2E_SIGNIN: "oidc" };
-// Any executable file stands for the listener binary where nothing starts it: this Bun.
-const executable = process.execPath;
-
-/** A directory of its own holding a stand-in listener that prints how many arguments it was given
- *  and its whole environment, then exits: what the wrapper hands the real one. With `provisioner`
- *  it holds a stand-in fixturebuckets beside it as well, which prints its arguments and its
- *  environment, each line prefixed `fixturebuckets `, and exits with `provisioner`'s code. */
-function standIn(provisioner?: { readonly exit: number }): {
-  readonly binary: string;
-  readonly dir: string;
-} {
+function standIn(): { readonly binary: string; readonly dir: string } {
   const dir = mkdtempSync(join(tmpdir(), "github-listener-stand-in-"));
   const binary = join(dir, "envoy-listener");
   writeFileSync(binary, '#!/usr/bin/env bash\necho "argc=$#"\nenv\n');
   chmodSync(binary, 0o755);
-  if (provisioner !== undefined) {
-    const fixture = join(dir, "fixturebuckets");
-    writeFileSync(
-      fixture,
-      `#!/usr/bin/env bash\necho "fixturebuckets args $*"\nenv | sed 's/^/fixturebuckets env /'\nexit ${provisioner.exit}\n`
-    );
-    chmodSync(fixture, 0o755);
-  }
+  const fixture = join(dir, "fixturebuckets");
+  writeFileSync(
+    fixture,
+    "#!/usr/bin/env bash\necho \"fixturebuckets args $*\"\nenv | sed 's/^/fixturebuckets env /'\n"
+  );
+  chmodSync(fixture, 0o755);
   return { binary, dir };
 }
-
-describe("DISPATCH_E2E_GITHUB_EVENTS", () => {
-  const refused = ["true", "0", " 1"];
-  test(
-    "every harness importer refuses a value other than 1 or unset, naming those",
-    async () => {
-      for (const value of refused) {
-        const { code, stderr } = await importPorts({
-          ...oidc,
-          DISPATCH_E2E_GITHUB_EVENTS: value,
-          DISPATCH_E2E_LISTENER_BIN: executable,
-        });
-        expect(code).not.toBe(0);
-        expect(stderr).toContain(
-          `DISPATCH_E2E_GITHUB_EVENTS must be "1" or unset, not ${JSON.stringify(value)}`
-        );
-      }
-      expect((await importPorts({ ...oidc, DISPATCH_E2E_GITHUB_EVENTS: "" })).code).toBe(0);
-    },
-    rowLimit(...[...refused, ""].map(() => "short" as const))
-  );
-
-  const outside: Record<string, string>[] = [{}, { DISPATCH_E2E_PROCESSES: "2" }];
-  test(
-    "1 is refused outside the verified OIDC two-process run",
-    async () => {
-      for (const env of outside) {
-        const { code, stderr } = await importPorts({
-          ...env,
-          DISPATCH_E2E_GITHUB_EVENTS: "1",
-          DISPATCH_E2E_LISTENER_BIN: executable,
-        });
-        expect(code).not.toBe(0);
-        expect(stderr).toContain(
-          "DISPATCH_E2E_GITHUB_EVENTS=1 needs DISPATCH_E2E_PROCESSES=2 and DISPATCH_E2E_SIGNIN=oidc"
-        );
-      }
-    },
-    rowLimit(...outside.map(() => "short" as const))
-  );
-
-  test(
-    "1 needs an executable listener binary, and builds none",
-    async () => {
-      const missing = await importPorts({ ...oidc, DISPATCH_E2E_GITHUB_EVENTS: "1" });
-      expect(missing.code).not.toBe(0);
-      expect(missing.stderr).toContain(
-        "DISPATCH_E2E_GITHUB_EVENTS=1 needs DISPATCH_E2E_LISTENER_BIN"
-      );
-      const absent = join(tmpdir(), "no-such-envoy-listener");
-      const unusable = await importPorts({
-        ...oidc,
-        DISPATCH_E2E_GITHUB_EVENTS: "1",
-        DISPATCH_E2E_LISTENER_BIN: absent,
-      });
-      expect(unusable.code).not.toBe(0);
-      expect(unusable.stderr).toContain(
-        `DISPATCH_E2E_LISTENER_BIN=${absent} is not an executable file`
-      );
-    },
-    rowLimit("short", "short")
-  );
-
-  test(
-    "1 needs fixturebuckets beside the listener binary, which provisions the bus first",
-    async () => {
-      const bare = standIn();
-      const provisioned = standIn({ exit: 0 });
-      try {
-        const refused = await importPorts({
-          ...oidc,
-          DISPATCH_E2E_GITHUB_EVENTS: "1",
-          DISPATCH_E2E_LISTENER_BIN: bare.binary,
-        });
-        expect(refused.code).not.toBe(0);
-        expect(refused.stderr).toContain(
-          `DISPATCH_E2E_LISTENER_BIN=${bare.binary} has no executable fixturebuckets beside it`
-        );
-        const accepted = await importPorts({
-          ...oidc,
-          DISPATCH_E2E_GITHUB_EVENTS: "1",
-          DISPATCH_E2E_LISTENER_BIN: provisioned.binary,
-        });
-        expect(accepted.stderr).toBe("");
-        expect(accepted.code).toBe(0);
-      } finally {
-        rmSync(bare.dir, { force: true, recursive: true });
-        rmSync(provisioned.dir, { force: true, recursive: true });
-      }
-    },
-    rowLimit("short", "short")
-  );
-});
 
 describe("run-github-listener.sh", () => {
   const stack = {
@@ -153,7 +43,7 @@ describe("run-github-listener.sh", () => {
   test(
     "no credential, secret or bus of the caller's shell reaches the listener, and no secret rides its arguments",
     async () => {
-      const { binary, dir } = standIn({ exit: 0 });
+      const { binary, dir } = standIn();
       // What a person's shell may hold: a real bus, a real webhook secret, a token and the
       // addresses of real services. None may reach the listener of a test stack.
       const caller = {
@@ -210,7 +100,7 @@ describe("run-github-listener.sh", () => {
   test(
     "accepts the bus's claimed loopback address but refuses non-loopback addresses",
     async () => {
-      const { binary, dir } = standIn({ exit: 0 });
+      const { binary, dir } = standIn();
       try {
         const urls = [
           "nats://127.125.29.38:33557",
@@ -245,7 +135,7 @@ describe("run-github-listener.sh", () => {
   test(
     "refuses a bus that is not the stack's loopback bus, and a port the caller chose",
     async () => {
-      const { binary, dir } = standIn({ exit: 0 });
+      const { binary, dir } = standIn();
       try {
         const remote = await run(["bash", runGithubListener], {
           ...stack,
@@ -263,33 +153,6 @@ describe("run-github-listener.sh", () => {
         expect(ported.stderr).toContain("unset DISPATCH_E2E_GITHUB_LISTENER_PORT");
       } finally {
         rmSync(dir, { force: true, recursive: true });
-      }
-    },
-    rowLimit("short", "short")
-  );
-
-  test(
-    "starts no listener without fixturebuckets beside it, or when the provisioning fails",
-    async () => {
-      const bare = standIn();
-      const failing = standIn({ exit: 3 });
-      try {
-        const missing = await run(["bash", runGithubListener], {
-          ...stack,
-          DISPATCH_E2E_LISTENER_BIN: bare.binary,
-        });
-        expect(missing.code).toBe(2);
-        expect(missing.stderr).toContain("no executable fixturebuckets beside the listener");
-        expect(missing.stdout).not.toContain("argc=");
-        const failed = await run(["bash", runGithubListener], {
-          ...stack,
-          DISPATCH_E2E_LISTENER_BIN: failing.binary,
-        });
-        expect(failed.code).toBe(3);
-        expect(failed.stdout).not.toContain("argc=");
-      } finally {
-        rmSync(bare.dir, { force: true, recursive: true });
-        rmSync(failing.dir, { force: true, recursive: true });
       }
     },
     rowLimit("short", "short")

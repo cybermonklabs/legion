@@ -51,9 +51,12 @@ var registeredWriters = map[string][]writerKey{
 
 // forwardingWrites is each write checkRefusalWrites leaves out, because the status it writes is
 // not the broker's own: proxy's statusWriter.WriteHeader, which only httputil.ReverseProxy
-// calls, with the status the upstream answered; and answerWriter.WriteHeader, the airlock
-// recorder's wrapper, which records the status its handler wrote and forwards it as it came.
+// calls, with the status the upstream answered; answerWriter.WriteHeader, the airlock
+// recorder's wrapper, which records the status its handler wrote and forwards it as it came; and
+// the API's writeCarried, which writes the status GitHub answered an App operation with, noted as
+// carried so its recorder counts it GitHub's (answer.Recorder.NoteCarried).
 var forwardingWrites = map[string][]writerKey{
+	apiDir:     {{"", "writeCarried"}},
 	airlockDir: {{"statusWriter", "WriteHeader"}, {"answerWriter", "WriteHeader"}},
 }
 

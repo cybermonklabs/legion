@@ -34,41 +34,54 @@ func TestBM25ReadRejectsPrivateCandidates(t *testing.T) {
 		{"ranked titles", projectAccessWord, searchListTitle, []string{"issue", "document"}, true},
 		{"newest", "the -ferryboat", searchListKeyword, []string{"issue", "document", "comment", "ask", "message"}, false},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			parameters := searchParameters{text: tc.text, limit: searchDefaultLimit, who: model.Actor{Kind: "user", ID: "bob"}, viewer: viewer}
-			statement := parameters.kinds.statements().bm25Read
-			if tc.rankedTitle {
-				statement = rankedTitleScansAlone(t, statement, parameters)
+		for path := range searchBM25Paths {
+			t.Run(fmt.Sprintf("%s on path %d", tc.name, path), func(t *testing.T) {
+				requireBM25ReadRejectsPrivate(t, f, document.ID, viewer, tc.text, tc.list, tc.kinds, tc.rankedTitle, path)
+			})
+		}
+	}
+}
+
+// requireBM25ReadRejectsPrivate is one row of TestBM25ReadRejectsPrivateCandidates: the read of
+// text on path, its ranked title scans alone where rankedTitle, exposes each of kinds' private
+// items in list without its owner filter and none with it.
+func requireBM25ReadRejectsPrivate(t *testing.T, f projectAccessFixture, document string, viewer model.Viewer,
+	text, list string, kinds []string, rankedTitle bool, path searchBM25Path,
+) {
+	t.Helper()
+	ctx := context.Background()
+	parameters := searchParameters{text: text, limit: searchDefaultLimit, who: model.Actor{Kind: "user", ID: "bob"}, viewer: viewer}
+	statement := parameters.kinds.statements().bm25Read[path]
+	if rankedTitle {
+		statement = rankedTitleScansAlone(t, statement, parameters)
+	}
+	without := bm25ReadWithoutOwnerFilter(t, statement)
+	control := bm25ReadAnswerOf(t, ctx, f.database, without, path, parameters)
+	got := bm25ReadAnswerOf(t, ctx, f.database, statement, path, parameters)
+	for _, kind := range kinds {
+		private := map[string]bool{}
+		for _, item := range f.items["VAULT"] {
+			if strings.HasPrefix(item, kind+" ") {
+				private[strings.TrimPrefix(item, kind+" ")] = true
 			}
-			without := bm25ReadWithoutOwnerFilter(t, statement)
-			control := bm25ReadAnswerOf(t, ctx, f.database, without, parameters)
-			got := bm25ReadAnswerOf(t, ctx, f.database, statement, parameters)
-			for _, kind := range tc.kinds {
-				private := map[string]bool{}
-				for _, item := range f.items["VAULT"] {
-					if strings.HasPrefix(item, kind+" ") {
-						private[strings.TrimPrefix(item, kind+" ")] = true
-					}
-				}
-				if kind == "document" {
-					private[document.ID] = true
-				}
-				found := false
-				for i, id := range control.ids {
-					if control.lists[i] == tc.list && control.kinds[i] == kind && private[id] {
-						found = true
-					}
-				}
-				if !found {
-					t.Errorf("control did not expose a private %s in %s", kind, tc.list)
-				}
-				for i, id := range got.ids {
-					if got.lists[i] == tc.list && got.kinds[i] == kind && private[id] {
-						t.Errorf("read exposed private %s %s in %s", kind, id, tc.list)
-					}
-				}
+		}
+		if kind == "document" {
+			private[document] = true
+		}
+		found := false
+		for i, id := range control.ids {
+			if control.lists[i] == list && control.kinds[i] == kind && private[id] {
+				found = true
 			}
-		})
+		}
+		if !found {
+			t.Errorf("control did not expose a private %s in %s", kind, list)
+		}
+		for i, id := range got.ids {
+			if got.lists[i] == list && got.kinds[i] == kind && private[id] {
+				t.Errorf("read exposed private %s %s in %s", kind, id, list)
+			}
+		}
 	}
 }
 
@@ -97,27 +110,38 @@ func TestBM25PrivateCrowdTakesNoCandidatePlace(t *testing.T) {
 	}
 	kinds, _ := parseSearchKinds([]string{"comment"})
 	for _, query := range []string{projectAccessWord, "the -ferryboat"} {
-		t.Run(query, func(t *testing.T) {
-			parameters := searchParameters{text: query, kinds: kinds, who: model.Actor{Kind: "user", ID: "bob"}, viewer: viewer}
-			statement := parameters.kinds.statements().bm25Read
-			without := bm25ReadWithoutOwnerFilter(t, statement)
-			control := bm25ReadAnswerOf(t, ctx, f.database, without, parameters)
-			got := bm25ReadAnswerOf(t, ctx, f.database, statement, parameters)
-			contains := func(read searchBM25Read) bool {
-				for i, id := range read.ids {
-					if read.lists[i] == searchListKeyword && read.kinds[i] == "comment" && id == publicComment {
-						return true
-					}
-				}
-				return false
+		for path := range searchBM25Paths {
+			t.Run(fmt.Sprintf("%s on path %d", query, path), func(t *testing.T) {
+				parameters := searchParameters{text: query, kinds: kinds, who: model.Actor{Kind: "user", ID: "bob"}, viewer: viewer}
+				statement := parameters.kinds.statements().bm25Read[path]
+				requirePublicCommentKept(t, ctx, f, statement, path, parameters, publicComment)
+			})
+		}
+	}
+}
+
+// requirePublicCommentKept is one row of TestBM25PrivateCrowdTakesNoCandidatePlace: statement, a
+// read on path, without its owner filter loses publicComment to the private crowd, and with it
+// keeps it.
+func requirePublicCommentKept(t *testing.T, ctx context.Context, f projectAccessFixture, statement string, path searchBM25Path,
+	parameters searchParameters, publicComment string) {
+	t.Helper()
+	without := bm25ReadWithoutOwnerFilter(t, statement)
+	control := bm25ReadAnswerOf(t, ctx, f.database, without, path, parameters)
+	got := bm25ReadAnswerOf(t, ctx, f.database, statement, path, parameters)
+	contains := func(read searchBM25Read) bool {
+		for i, id := range read.ids {
+			if read.lists[i] == searchListKeyword && read.kinds[i] == "comment" && id == publicComment {
+				return true
 			}
-			if contains(control) {
-				t.Fatal("unfiltered control still found OPEN's comment; the crowd did not fill the list")
-			}
-			if !contains(got) {
-				t.Fatal("private candidates displaced OPEN's comment")
-			}
-		})
+		}
+		return false
+	}
+	if contains(control) {
+		t.Fatal("unfiltered control still found OPEN's comment; the crowd did not fill the list")
+	}
+	if !contains(got) {
+		t.Fatal("private candidates displaced OPEN's comment")
 	}
 }
 
@@ -138,7 +162,10 @@ func TestBM25NamedKeyChecksAccess(t *testing.T) {
 	if !strings.Contains(statement, predicate) {
 		t.Fatal("named-key statement has no access predicate for the control to remove")
 	}
-	arguments := searchBM25StatementArguments(searchQueryArguments(ctx, p), searchBM25Read{})
+	// The page binds the count statement's answer (searchBM25Totals); what it counts is no part of
+	// the access test, so the read and the count are those of a read that found nothing.
+	var counted int64
+	arguments := searchBM25StatementArguments(searchQueryArguments(ctx, p), searchBM25Read{matched: &counted})
 	control := readStatementAnswer(t, ctx, f.database, strings.Replace(statement, predicate, "true", 1), arguments, nil)
 	if !slices.Contains(control.items, "issue/VAULT-1") {
 		t.Fatalf("control did not expose VAULT-1: %v", control.items)

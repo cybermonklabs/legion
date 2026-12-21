@@ -423,11 +423,7 @@ func writeBrokerPage[Answer, Item any](s *server, w http.ResponseWriter, r *http
 // listCredentialGrantsV2 answers GET /api/v2/credential-grants: one page of the grants GET
 // /api/v1/credential-grants?approver=me relays, the caller the approver.
 func (s *server) listCredentialGrantsV2(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
-	if !ok {
-		return
-	}
-	client, ok := s.requireAgentSecrets(w, r)
+	actor, client, ok := s.readingBrokerCaller(w, r)
 	if !ok {
 		return
 	}
@@ -442,12 +438,7 @@ func (s *server) listCredentialGrantsV2(w http.ResponseWriter, r *http.Request) 
 // 503 MEMBER_KIND_UNCHECKABLE (#4848), 403 NOT_APPROVER and 409 GRANT_MOVING are answered under
 // the broker's own codes, as every refusal of brokerRevokeGrantCall is.
 func (s *server) revokeCredentialGrantV2(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
-	if !ok {
-		return
-	}
-	noteActingAgent(r, actor)
-	client, ok := s.requireAgentSecrets(w, r)
+	actor, client, ok := s.decidingBrokerCaller(w, r)
 	if !ok {
 		return
 	}
@@ -463,11 +454,7 @@ func (s *server) revokeCredentialGrantV2(w http.ResponseWriter, r *http.Request)
 // where /api/v1 answers null:
 // an empty page would read as nothing waiting, and a client stops asking only on the refusal.
 func (s *server) listCredentialRequestsV2(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
-	if !ok {
-		return
-	}
-	client, ok := s.requireAgentSecrets(w, r)
+	actor, client, ok := s.readingBrokerCaller(w, r)
 	if !ok {
 		return
 	}
@@ -495,12 +482,7 @@ func (s *server) listCredentialRequestsV2(w http.ResponseWriter, r *http.Request
 // or a deny by a caller whose person is held once the body has arrived is refused before any of it
 // (refuseHeldDecider), as /api/v1's are.
 func (s *server) putCredentialRequestStateV2(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
-	if !ok {
-		return
-	}
-	noteActingAgent(r, actor)
-	client, ok := s.requireAgentSecrets(w, r)
+	actor, client, ok := s.decidingBrokerCaller(w, r)
 	if !ok {
 		return
 	}
@@ -666,12 +648,7 @@ func recordSetter(stored wire.RecordResponse, login string) putSetter {
 // /api/v1/credential-requests/machine-lookup relays (Client.MachineLookup), its body the code the
 // decoder read, written again.
 func (s *server) lookupMachineLoginV2(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
-	if !ok {
-		return
-	}
-	noteActingAgent(r, actor)
-	client, ok := s.requireAgentSecrets(w, r)
+	_, client, ok := s.decidingBrokerCaller(w, r)
 	if !ok {
 		return
 	}
@@ -691,11 +668,7 @@ func (s *server) lookupMachineLoginV2(w http.ResponseWriter, r *http.Request) {
 // listMachineLoginsV2 answers GET /api/v2/machine-logins: one page of the machine logins GET
 // /api/v1/machine-logins relays (Client.MachineLogins).
 func (s *server) listMachineLoginsV2(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
-	if !ok {
-		return
-	}
-	client, ok := s.requireAgentSecrets(w, r)
+	actor, client, ok := s.readingBrokerCaller(w, r)
 	if !ok {
 		return
 	}
@@ -708,12 +681,7 @@ func (s *server) listMachineLoginsV2(w http.ResponseWriter, r *http.Request) {
 // revokeMachineLoginV2 answers DELETE /api/v2/machine-logins/{id}: the revoke POST
 // /api/v1/machine-logins/{id}/revoke relays (Client.RevokeMachineLogin), the caller the approver.
 func (s *server) revokeMachineLoginV2(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
-	if !ok {
-		return
-	}
-	noteActingAgent(r, actor)
-	client, ok := s.requireAgentSecrets(w, r)
+	actor, client, ok := s.decidingBrokerCaller(w, r)
 	if !ok {
 		return
 	}
@@ -727,11 +695,7 @@ func (s *server) revokeMachineLoginV2(w http.ResponseWriter, r *http.Request) {
 // listSignInsV2 answers GET /api/v2/me/signins: one page of the sign-ins GET /api/v1/signins relays
 // (Client.SignIns), the caller the person.
 func (s *server) listSignInsV2(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
-	if !ok {
-		return
-	}
-	client, ok := s.requireAgentSecrets(w, r)
+	actor, client, ok := s.readingBrokerCaller(w, r)
 	if !ok {
 		return
 	}
@@ -742,12 +706,7 @@ func (s *server) listSignInsV2(w http.ResponseWriter, r *http.Request) {
 // revokeSignInV2 answers DELETE /api/v2/me/signins/{id}: the revoke POST /api/v1/signins/{id}/revoke
 // relays (Client.RevokeSignIn), the caller the person, answered with how many tokens it ended.
 func (s *server) revokeSignInV2(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
-	if !ok {
-		return
-	}
-	noteActingAgent(r, actor)
-	client, ok := s.requireAgentSecrets(w, r)
+	actor, client, ok := s.decidingBrokerCaller(w, r)
 	if !ok {
 		return
 	}

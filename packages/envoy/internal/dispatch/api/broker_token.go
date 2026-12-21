@@ -5,19 +5,23 @@ package api
 // is where that decision is made on a request, how it is carried to every layer that resolves
 // the caller, what each refusal says, and what an open connection's heartbeat asks instead.
 //
-// A DPoP proof is single use by its 'jti' and 'htu' (store.DPoPProofs), which is what the two
+// A DPoP proof is single use by its 'jti' and 'htu' (dpopreplay.DPoPProofs), which is what the two
 // pieces below are for: decideBrokerToken decides a request's presentation once however many
 // times its handler resolves the caller, and callerStillResolves asks a connection's broker only
 // whether the token is still live and its person not held, never checking the proof the upgrade
 // already spent.
 
 import (
+	"container/list"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"sync"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -129,15 +133,16 @@ var brokerSignInApproveScopes = []string{model.ScopePerson, model.ScopeApprove}
 
 // daemonTokenScopes is the scopes of a Legion daemon's own broker token: model.ScopeLegionStatus
 // alone, which proves that token for the records a daemon writes of an issue, its step records,
-// its plans and its role holders (isIssueDaemon). It is a slice of its own, as brokerPersonScopes is, so no
+// its plans, its role holders and the step_session of its own project's handoffs (isIssueDaemon).
+// It is a slice of its own, as brokerPersonScopes is, so no
 // request allocates one and nothing appends to another credential's scopes. Read it, never write
 // it: every daemon's credential shares this one slice.
 var daemonTokenScopes = []string{model.ScopeLegionStatus}
 
-// issueCreateScopes is the scopes of a marked project controller's own broker token:
-// model.ScopeIssueCreate alone. It is a slice of its own, as brokerPersonScopes is, so no request
-// allocates one and nothing appends to another credential's scopes. Read it, never write it:
-// every marked controller's credential shares this one slice.
+// issueCreateScopes is the scopes of the broker token of the pod BROKER_EXCHANGE_ISSUE_CREATE_PODS
+// names, such as a project's controller pod: model.ScopeIssueCreate alone. It is a slice of its
+// own, as brokerPersonScopes is, so no request allocates one and nothing appends to another
+// credential's scopes. Read it, never write it: every such credential shares this one slice.
 var issueCreateScopes = []string{model.ScopeIssueCreate}
 
 // brokerTokenActor authenticates a caller presenting an access token the secrets broker issued,
@@ -253,6 +258,9 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	if err := s.brokerTokenHold(r.Context(), caller); err != nil {
 		return model.Actor{}, false, err
 	}
+	if err := s.recordSessionToken(r.Context(), caller); err != nil {
+		return model.Actor{}, false, err
+	}
 	// A token the broker scoped to its person holds the person scope: that token is the person's
 	// own agent acting for them, so it reads, writes and answers their questions as they do.
 	// On a broker that serves no approve capability, a box sign-in approves only after its
@@ -301,7 +309,8 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	// (daemonTokenScopes). The broker grants it to a Legion daemon's own token only. A named
 	// token that names no project, including the shared public-session account's token, which
 	// names a person, gets no scope: legion-status on it would prove it a daemon's own token for
-	// the step records, the plans and the role holders of no one project (isIssueDaemon). Dispatch does not
+	// the step records, the plans, the role holders and the handoffs' step_session of no one
+	// project (isIssueDaemon). Dispatch does not
 	// check the token's session: the broker decides
 	// who holds the scope. No credential holds it beside person, and no act records it: the act
 	// of a proven session (bearerSessionActor) and of a person (actingPerson) record the
@@ -311,8 +320,8 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	// never holds legion-status.
 	//
 	// A token scoped to one project whose answer holds issue-create gets issueCreateScopes alone.
-	// The broker grants it only to an account entry marked by
-	// BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS. A named token that names no project, including the
+	// The broker grants it only to the token of the pod BROKER_EXCHANGE_ISSUE_CREATE_PODS names
+	// for its account. A named token that names no project, including the
 	// shared public-session account's token, gets no scope because oneProject is false. The
 	// broker never grants issue-create beside legion-status; an answer that held both would get
 	// daemonTokenScopes alone, since that case comes first below.
@@ -355,6 +364,8 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 			Session:       caller.Session,
 			ReadOnly:      caller.ReadOnly,
 			ApproveOnly:   caller.ApproveOnly,
+			Delegated:     caller.Delegated,
+			ActingSession: caller.ActingSession,
 			SignInApprove: caller.Approve,
 			Cut:           caller.Cut,
 			ProjectScope:  caller.ProjectScope,
@@ -362,8 +373,12 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 			ResultsOnly:   caller.ResultsOnly,
 			CI:            caller.CI,
 			Principal:     caller.Principal(),
+			PersonPod:     caller.PersonPod,
 		},
 		Proven: true,
+	}
+	if caller.Delegated {
+		actor.Act = &model.ActorAct{Session: caller.ActingSession, SessionProven: true}
 	}
 	// A caller names a person or a service, never both and never neither (ciphertoken.Caller),
 	// and the two fields are set from the token alone, never from a body. whoami reports both.
@@ -453,3 +468,95 @@ func (s *server) brokerTokenRefusal(err error) *apiError {
 // ci-results:<repository>/<workflow> (cipher's exchange.ResultSession). With serviceLoginPrefix it
 // is how a broker token's writer that names no person is told from a person's login.
 const brokerResultsWriterPrefix = "ci-results:"
+
+// sessionRecordsLimit is how many sessions sessionRecords remembers, the least recently seen
+// leaving first. A session it no longer remembers costs its next request its tie write again, a
+// statement that writes no row the table holds already, so the bound costs a little work and never
+// a wrong record. The sessions that present broker-issued tokens to one process number a few
+// hundred at once (the Legion pods and people's sessions), so 4096 holds every live one several
+// times over; an entry is a session id and a login, so the bound keeps the memory to well under a
+// MiB.
+const sessionRecordsLimit = 4096
+
+// sessionRecord is what this process has recorded of one session: the person of the last tie
+// recordSessionToken wrote. No tie is removed, so it does not go stale.
+type sessionRecord struct {
+	session string
+	person  string
+}
+
+// sessionRecords is what recordSessionToken knows of at most sessionRecordsLimit sessions a
+// broker-issued token proved (serverSessionsState): a map of the sessions to their places in
+// order, the most recently seen first.
+type sessionRecords struct {
+	mu    sync.Mutex
+	order list.List
+	items map[string]*list.Element
+}
+
+// recordSessionToken records, before the request does anything else, the tie of the session caller
+// names, a verified broker-issued token, to the token's person (access.TieSession, session_owners),
+// as the server's own record of a credential it verified, whatever the caller sees, on a read as
+// on a write. A token that names a service and no person - a machine's, a read entry's, an account
+// entry's naming no person, a job's - ties its session to nobody, and so does a results token
+// (Caller.ResultsOnly): its entry takes the runs of every ref its RefPattern matches, so the code
+// a run executes is whatever someone who pushed such a ref wrote, and the person the entry names
+// is not the one acting. A token of another entry that fixes one session for every token it mints
+// (a Kubernetes account's, a GitHub workflow's, a Google machine's) acts for the person it names,
+// and is tied.
+//
+// The tie is written where absent, once a session: this process writes it where the token names a
+// person other than the one it last tied the session to (sessionRecord), so a session's later
+// requests with the same person send no statement. Another person, a session the memory dropped,
+// and a write that failed each cost the next request the write again. It remembers the tie only
+// once the write returned, and two concurrent first requests of one session may both write. A
+// server with no store has no database to record it in.
+//
+// A write that fails refuses the request, which every layer answers 500 as a caller that did not
+// resolve for a fault of the server's (writeAuthenticationError), sound as the token is: a request
+// that went on without its tie would act for a person the server holds no record of.
+func (s *server) recordSessionToken(ctx context.Context, caller ciphertoken.Caller) error {
+	if s.deps.Store == nil || caller.Person == "" || caller.ResultsOnly {
+		return nil
+	}
+	// The verifier reads the person in its canonical form already (ciphertoken's introspect), the
+	// login TieSession records.
+	session, person := caller.Session, caller.Person
+	records := &s.sessionRecords
+	records.mu.Lock()
+	var tied string
+	if element, held := records.items[session]; held {
+		records.order.MoveToFront(element)
+		tied = element.Value.(*sessionRecord).person
+	}
+	records.mu.Unlock()
+	if tied == person {
+		return nil
+	}
+	if err := access.TieSession(ctx, s.deps.Store.Pool, session, person); err != nil {
+		return fmt.Errorf("record the person of the session a broker-issued token proved: %w", err)
+	}
+	records.mu.Lock()
+	defer records.mu.Unlock()
+	records.remember(session).person = person
+	return nil
+}
+
+// records.mu is held.
+func (records *sessionRecords) remember(session string) *sessionRecord {
+	if element, held := records.items[session]; held {
+		records.order.MoveToFront(element)
+		return element.Value.(*sessionRecord)
+	}
+	if records.items == nil {
+		records.items = make(map[string]*list.Element)
+	}
+	record := &sessionRecord{session: session}
+	records.items[session] = records.order.PushFront(record)
+	if records.order.Len() > sessionRecordsLimit {
+		oldest := records.order.Back()
+		records.order.Remove(oldest)
+		delete(records.items, oldest.Value.(*sessionRecord).session)
+	}
+	return record
+}

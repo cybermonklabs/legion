@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -59,23 +60,19 @@ const (
 	brokerAccountTokenFile = "BROKER_PROJECT_ACCESS_TOKEN_FILE"
 )
 
-// The rig signs ada and bob in through the fake Google, mints each a personal token with that
-// sign-in's cookie and a machine login that Dispatch approves and relays to the broker, and each
-// personal token answers 200; the broker's front recorded Dispatch's relay of the machine-login
-// lookup; and ada signs in on a machine with the same fake Google's identity tokens. It needs
-// both databases, and fails naming the variable, never skips, when one is unset:
-// ciphertest.NewRig would skip, and a skipped test proves nothing. The broker enrols a session,
-// and so releases a grant or trades a machine login's token, only once Dispatch answers its
-// person route with a member kind, which this Dispatch does not serve.
+// The rig signs ada and bob in, and each makes a machine login, enrolls a session, obtains two
+// grants and trades its machine token with the broker's gate at Dispatch's real person route.
+// Both database settings are required so a skip cannot hide a broken gate.
 func TestTheRigSignsPeopleInAndMintsTheirCredentials(t *testing.T) {
 	t.Parallel()
 	r := newCredentialsRig(t, rigOptions{machineSignIn: true})
 	for _, email := range []string{rigAda, rigBob} {
-		p := r.signIn(email)
-		r.mintPersonalToken(p)
-		r.mintMachineLogin(p)
+		p := r.personWithEveryCredential(email)
 		if answer := r.personalTokenGet(p, "/api/v1/whoami"); answer.status != http.StatusOK || !strings.Contains(answer.body, `"owner":"`+email+`"`) {
 			t.Errorf("%s's personal token at GET /api/v1/whoami: %s, want 200 naming %s as its owner", email, answer, email)
+		}
+		if answer := r.brokerTokenGet(p, p.brokerToken, "/api/v1/whoami"); answer.status != http.StatusOK || !strings.Contains(answer.body, `"owner":"`+email+`"`) {
+			t.Errorf("%s's broker token at GET /api/v1/whoami: %s, want 200 naming %s as its owner", email, answer, email)
 		}
 	}
 	if asks := r.brokerFront.asks(); !slices.ContainsFunc(asks, func(ask brokerAsk) bool {
@@ -99,6 +96,9 @@ func TestTheRigsBrokerAsksDispatchWhateverOptionsATestGives(t *testing.T) {
 	ada := r.signIn(rigAda)
 	r.mintMachineLogin(ada)
 	enrolled := r.enrollNewSession(ada)
+	if enrolled.status != http.StatusCreated {
+		t.Errorf("enroll ada's session: %s, want 201", enrolled)
+	}
 	if asks := r.dispatch.personRouteAsks(); !slices.Contains(asks, rigAda) {
 		t.Errorf("Dispatch's person route was asked about %q while ada's machine enrolled a session (%s), want ada", asks, enrolled)
 	}
@@ -201,7 +201,7 @@ func newCredentialsRig(t *testing.T, options rigOptions) *credentialsRig {
 	}))
 	database := storetest.Open(t)
 	signIn := signInFlow(boot)
-	people := testPeople{PgPeopleStore: store.NewPgPeopleStore(database.Pool, testSigningKey, signIn), pool: database.Pool}
+	people := testPeople{PgPeopleStore: peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, signIn), pool: database.Pool}
 	serviceTokens := serviceTokenVerifier(boot)
 	if err := serviceTokens.Discover(testwait.Context(t)); err != nil {
 		t.Fatalf("discover the cluster issuer Dispatch verifies the broker's token against: %v", err)
@@ -211,7 +211,7 @@ func newCredentialsRig(t *testing.T, options rigOptions) *credentialsRig {
 		t.Fatalf("build Dispatch's check of the broker's tokens: %v", err)
 	}
 	handler := routerFor(t, boot, routes.AppContextOptions{
-		SignIn: signIn, People: people, Store: database, Sessions: store.NewPgSessionStore(database.Pool),
+		SignIn: signIn, People: people, Store: database, Sessions: peoplestore.NewPgSessionStore(database.Pool),
 		BrokerTokens: brokerTokens, OIDC: serviceTokens, ServerURL: rigOrigin,
 	})
 	dispatch.serve(handler)

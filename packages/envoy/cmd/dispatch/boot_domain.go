@@ -8,17 +8,17 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 )
 
 // checkSignInDomain is the boot's one read of people under DISPATCH_SIGNIN_DOMAIN
-// (store.PgPeopleStore.BootPeople): it logs `dispatch: people census` and refuses domain when at
+// (peoplestore.PgPeopleStore.BootPeople): it logs `dispatch: people census` and refuses domain when at
 // least one full member's row holds a refresh token and records a Workspace domain, and none
 // records domain. The comparison is byte for byte, as a refresh compares hd (oidc.WorkspaceLogin):
 // a domain that differs from the recorded one in any byte, case included, would hold every full
 // member at their next refresh. A row that records no domain gives nothing to compare, and a
 // restricted member's row records its own Workspace's domain, so neither counts.
-func checkSignInDomain(ctx context.Context, people *store.PgPeopleStore, domain string) error {
+func checkSignInDomain(ctx context.Context, people *peoplestore.PgPeopleStore, domain string) error {
 	if domain == "" {
 		return nil
 	}

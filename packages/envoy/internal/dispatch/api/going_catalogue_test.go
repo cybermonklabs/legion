@@ -45,6 +45,10 @@ var goingMutatingRoutesWithNoTool = []string{
 	// never propose that. Keep it here; never give it a row.
 	"DELETE /api/v1/me/github-account",
 	"DELETE /api/v1/priorities/{id}",
+	// Who may see a project, and the members: an owner's or an administrator's own decision, which
+	// the loop that proposes operations on Dispatch's graph must never propose. Keep these and
+	// their PUTs below here; never give any a row.
+	"DELETE /api/v1/projects/{key}/access/persons/{email}",
 	// The architecture sources setting's two writes, which dispatch_architecture_source performs.
 	// goingToolRoutes gives neither a row on purpose: each names which repositories' architecture
 	// model a project holds, and the loop that proposes operations on Dispatch's graph must never
@@ -100,6 +104,9 @@ var goingMutatingRoutesWithNoTool = []string{
 	"POST /api/v1/credential-requests/{id}/deny",
 	"POST /api/v1/credential-requests/{id}/dismiss",
 	"POST /api/v1/definitions",
+	// A read sent as a POST: it answers the delivery rank of issues of several projects and
+	// writes nothing, so no tool of the catalogue performs it.
+	"POST /api/v1/delivery-rank",
 	"POST /api/v1/delivery/session-groups",
 	"POST /api/v1/going/requests",
 	// The pre-mortem conversion dispatch_premortem_convert performs: it retires a document once,
@@ -149,7 +156,13 @@ var goingMutatingRoutesWithNoTool = []string{
 	// opens a hit, so no tool of the catalogue performs it.
 	"POST /api/v1/search-records/{id}/opened-hits",
 	"POST /api/v1/signins/{id}/revoke",
+	// A person's agree mark, kept here for the reason the answer above is: a mark is the person's
+	// own word that an answer given for them was right, which no proposed operation may give.
+	"PUT /api/v1/asks/{id}/agreement",
 	"PUT /api/v1/asks/{id}/asked-of",
+	// The Legion daemon's attestation record, which its session alone writes, as it alone writes the
+	// step records below: no agent's command makes it.
+	"PUT /api/v1/issues/{key}/attestations/{generation}/{task}/{attester}/{place}",
 	"PUT /api/v1/issues/{key}/design-gates",
 	"PUT /api/v1/issues/{key}/plans/{id}",
 	"PUT /api/v1/issues/{key}/role-holders",
@@ -162,6 +175,9 @@ var goingMutatingRoutesWithNoTool = []string{
 	"PUT /api/v1/me/documents/{id}/read",
 	"PUT /api/v1/me/issues/{key}/state",
 	"PUT /api/v1/me/threads/{id}/read",
+	"PUT /api/v1/members/{email}",
+	"PUT /api/v1/projects/{key}/access",
+	"PUT /api/v1/projects/{key}/access/persons/{email}",
 	// The architecture sources setting's other write, kept here for the reason its DELETE above is.
 	"PUT /api/v1/projects/{key}/architecture-sources/{owner}/{repo}",
 	// Publishing requires the project's proven daemon. The bar must not propose a clear either.

@@ -1,0 +1,31 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "omprpc",
+    srcs = [
+        "commands.go",
+        "frames.go",
+        "omprpc.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/omprpc",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/fault",
+        "//packages/daemon/internal/procgroup",
+    ],
+)
+
+go_test(
+    name = "omprpc_test",
+    srcs = ["omprpc_test.go"],
+    embed = [":omprpc"],
+    # The pinned Oh My Pi its real-binary test runs (testbin.OMP): the path names the bytes, and its
+    # release's only Linux build is linux-x64 (x86_64).
+    env_inherit = ["LEGION_TEST_OMP"],  # keep
+    tags = ["x86_64"],  # keep
+    deps = [
+        "//packages/daemon/internal/procgroup",
+        "//packages/daemon/internal/testbin",
+        "@org_golang_x_sys//unix",
+    ],
+)

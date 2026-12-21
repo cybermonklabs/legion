@@ -5,7 +5,7 @@ body: |-
   every queued row. The constants of `record.OutboxKind` are the one list of the kinds, so a new
   kind needs no migration. A rollback to a release before this one runs the migration's way back,
   the last paragraph of its header, before the ways back of `20261204085751_cap_prompt` and
-  `20261203030347_outbox_kinds`: it creates the table again with the forty-four kinds it held and
+  `20261203030347_outbox_kinds`: it creates the table again with the kinds it held and
   adds the foreign key again.
   Each migration keeps its way back only in its header, and the rollback guide prints the needed
   ways back in reverse application order. The check-look, followed-topic, plan-needs and

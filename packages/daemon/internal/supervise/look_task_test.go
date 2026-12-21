@@ -3,6 +3,7 @@ package supervise
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -284,16 +285,16 @@ func TestAnEndedLooksTaskGivesWayToTheNextTask(t *testing.T) {
 					Outcome: runtime.OutcomeAgentBusy, Error: busyWords,
 				})
 				p := h.pending()
-				if p.ID == reqL2.ID || !p.DeliveredAt.IsZero() || !p.ConfirmedAt.IsZero() || p.CheckLook != look2 {
-					t.Fatalf("pending after L2 late busy refusal = %+v, want L2 taken back unread under rotated id", p)
+				if p.ID != reqL2.ID || !p.DeliveredAt.IsZero() || !p.ConfirmedAt.IsZero() || p.CheckLook != look2 {
+					t.Fatalf("pending after L2 late busy refusal = %+v, want L2 taken back unread under its id", p)
 				}
 				h.wantState(StateWorking)
 
 				h.conn.SetStreaming(false)
 				h.mustQuiet(StreamTurnEnd{Claim: testToken})
 				sent := h.wantPrompts(3)[2]
-				if sent.DeliveryID != p.ID || sent.Message != reqL2.Task {
-					t.Fatalf("sent after busy turn = %+v, want L2 under rotated id %s", sent, p.ID)
+				if sent.DeliveryID != reqL2.ID || sent.Message != reqL2.Task {
+					t.Fatalf("sent after busy turn = %+v, want L2 under its id %s", sent, reqL2.ID)
 				}
 			},
 		},
@@ -1048,7 +1049,7 @@ func TestAnEndedLookWhoseConfirmationReturnsToDoubtRetiresItsTask(t *testing.T) 
 				before := h.claim()
 				keptByTheReport(h, seedDeaths)
 
-				// The death takes the task back under a new id (died, interrupted) and counts
+				// The death takes the task back under its id (died, interrupted) and counts
 				// Deaths from 2 to its limit, 3, so it fails the claim rather than relaunch it
 				// (chargeDeath, fail). No turn ends on this path (turnEnded), so Deaths 0 after it
 				// is the retirement's.
@@ -1057,17 +1058,11 @@ func TestAnEndedLookWhoseConfirmationReturnsToDoubtRetiresItsTask(t *testing.T) 
 				h.observe(runtime.Gone)
 				h.wantState(StateFailed)
 				h.wantFailure(CauseDied, "deaths with work outstanding ran out", at)
-				rotated := ""
-				for _, write := range h.store.deliveryLog()[mark:] {
-					if id, ok := strings.CutPrefix(write, "put "); ok && id != reqL1.ID {
-						rotated = id
-					}
-				}
-				if rotated == "" {
-					t.Fatalf("fixture: the death wrote no take-back of the task under a new id (delivery writes %v)", h.store.deliveryLog()[mark:])
+				if !slices.Contains(h.store.deliveryLog()[mark:], "put "+reqL1.ID) {
+					t.Fatalf("fixture: the death wrote no take-back of the task (delivery writes %v)", h.store.deliveryLog()[mark:])
 				}
 
-				wantRetired(h, rotated, "the death that failed the claim")
+				wantRetired(h, reqL1.ID, "the death that failed the claim")
 				failed := h.claim()
 				wantKept(h, "after the retirement", failed.Failure, before.Budgets.LaunchFailures)
 				if stored := h.store.load(h.token); stored.State != StateFailed || stored.FailureCause != CauseDied {
@@ -1351,7 +1346,7 @@ func TestAnEndedLookWhoseConfirmationReturnsToDoubtRetiresItsTask(t *testing.T) 
 				before := reads()
 				// Ending the fence posts no event; the message mark is the next decision.
 				fence.end()
-				h.must(MessageMarked{Claim: h.token, At: h.clock.Now()})
+				h.markMessage(h.m, h.clock.Now())
 
 				wantReadyUnsent("the message mark while look 1 has ended")
 				if got := reads(); got != before {

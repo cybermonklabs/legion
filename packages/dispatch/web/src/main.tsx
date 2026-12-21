@@ -17,7 +17,10 @@ import {
 } from "./features/shell/DeploymentResilience";
 import { ErrorBoundary } from "./features/shell/ErrorBoundary";
 import { observeBrowserTimings } from "./lib/browser-timings";
+import { observeFirstLoadPresses } from "./lib/first-load";
+import { observeResourceReads } from "./lib/read-observation";
 import { loadRum, readRumConfig } from "./lib/rum";
+import { preloadRouteAt } from "./route-table";
 import "./styles.css";
 
 // TanStack Query tells each query's observers in a timer of its own, so each can force a React
@@ -36,6 +39,17 @@ if (root === null) {
 
 installChunkFailureRecovery();
 
+// The page at this address loads beside the sign-in read, after the chunk failure handler is in
+// place, rather than once the shell first draws it: a page whose code the browser holds then draws
+// in the shell's first render, with no loading view and no wait for React's retry throttle after
+// one (`preloadRouteAt`, `route-table.tsx`).
+void preloadRouteAt(window.location.pathname);
+
+// A first load's record is written whether or not RUM tracks, and starts at the press that
+// opened its tab, so the page keeps its presses, and counts the answers its elements fetch,
+// before it reads RUM's config.
+observeFirstLoadPresses();
+observeResourceReads();
 const rumConfig = readRumConfig(document.getElementById("dispatch-rum-config"));
 if (rumConfig !== undefined) {
   observeBrowserTimings();

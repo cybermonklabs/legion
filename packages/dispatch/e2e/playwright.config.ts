@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig, devices, type Project, type ReporterDescription } from "@playwright/test";
 import { baseUrl } from "./api";
+import { heldFromHostNetwork } from "./chromium-network";
 import {
   askCardPicturesProject,
   askCardPicturesVariable,
@@ -10,6 +11,8 @@ import {
   clockProjectNames,
   clockSpecPattern,
   multiprocessSpecs,
+  nestingLayoutProjectName,
+  nestingLayoutSpecs,
   projectsOnCommandLine,
   stubProjectNames,
   stubSpecs,
@@ -28,7 +31,7 @@ import { stubSelection } from "./stub/selection";
 
 // Plain-HTTP origin and proxy specs run only in the plain-HTTP project because their first
 // assertion fails on loopback by design (e2e/README.md, "The Playwright configuration").
-const plainHttpSpecs = /plain-http-(origin|proxy)\.e2e\.ts/;
+const plainHttpSpecs = /plain-http-(origin|proxy)\.e2e\.ts$/;
 // Matches whole-word title tags so `iphone`, `webkit` and `firefox` run only rows tagged for them
 // without matching longer tokens (e2e/README.md, "The Playwright configuration").
 const phoneTagged = tagged("phone");
@@ -177,7 +180,8 @@ const layoutRuleSpecs = /\/layout-rule\.stub\.e2e\.ts$/;
 // timing, bus or visual projects (e2e/README.md, "The Playwright configuration").
 const parallelProjects = [
   // Desktop Chromium runs every general spec and skips phone-only, WebKit-only, bus, clock,
-  // visual, multiprocess and stub rows (e2e/README.md, "The Playwright configuration").
+  // visual, multiprocess, stub and nesting-layout rows (e2e/README.md, "The Playwright
+  // configuration").
   {
     name: "chromium",
     testIgnore: [
@@ -190,6 +194,7 @@ const parallelProjects = [
       visualSpecs,
       picturesSpecs,
       stubSpecs,
+      nestingLayoutSpecs,
     ],
     grepInvert: [phoneOnlyTagged, webkitPhoneDeliveryRow],
     use: { ...devices["Desktop Chrome"] },
@@ -206,6 +211,7 @@ const parallelProjects = [
       visualSpecs,
       picturesSpecs,
       stubSpecs,
+      nestingLayoutSpecs,
     ],
     grep: phoneRowTagged,
     use: { ...devices["iPhone 13"], browserName: "chromium" as const },
@@ -224,6 +230,7 @@ const parallelProjects = [
       visualSpecs,
       picturesSpecs,
       stubSpecs,
+      nestingLayoutSpecs,
     ],
     grep: webkitTagged,
     use: { ...devices["Desktop Safari"] },
@@ -272,6 +279,7 @@ const parallelProjects = [
       visualSpecs,
       picturesSpecs,
       stubSpecs,
+      nestingLayoutSpecs,
     ],
     grep: firefoxTagged,
     use: { ...devices["Desktop Firefox"] },
@@ -280,7 +288,7 @@ const parallelProjects = [
   // OR tag cannot widen the project (e2e/README.md, "The Playwright configuration").
   {
     name: "firefox-download-navigation",
-    testMatch: /shell\.e2e\.ts/,
+    testMatch: /shell\.e2e\.ts$/,
     grep: /a chunk that fails after a Download link was followed reloads the page/,
     use: { ...devices["Desktop Firefox"] },
   },
@@ -297,7 +305,7 @@ const parallelProjects = [
   // to test the renewed-lease fallback (e2e/README.md, "The Playwright configuration").
   {
     name: "chromium-plain-http-sign-out",
-    testMatch: /keyed-writes\.e2e\.ts/,
+    testMatch: /keyed-writes\.e2e\.ts$/,
     grep: /a sign-out/,
     use: {
       ...devices["Desktop Chrome"],
@@ -306,6 +314,16 @@ const parallelProjects = [
     },
   },
 ] satisfies Project[];
+
+// The complete nesting-layout specs in a project of their own, in the default selection so the
+// duplicate-row and no-browser listings still read them; the regular shards name their projects
+// and omit it (e2e/README.md, "The Playwright configuration").
+const nestingLayoutProject = {
+  name: nestingLayoutProjectName,
+  testMatch: nestingLayoutSpecs,
+  use: { ...devices["Desktop Chrome"] },
+  retries: 0,
+} satisfies Project;
 
 /** Wall-clock projects with `default: false`, `workers: 1` and `retries: 0` so timing rows run
  * alone without retrying past regressions (e2e/README.md, "The Playwright configuration"). */
@@ -321,7 +339,7 @@ const aloneProjects = [
   {
     name: "firefox-alone",
     default: false,
-    testMatch: /heavy-bodies\.e2e\.ts/,
+    testMatch: /heavy-bodies\.e2e\.ts$/,
     grepInvert: readersPlaceRows,
     use: { ...devices["Desktop Firefox"] },
     workers: 1,
@@ -330,7 +348,7 @@ const aloneProjects = [
   {
     name: "webkit-alone",
     default: false,
-    testMatch: /heavy-bodies\.e2e\.ts/,
+    testMatch: /heavy-bodies\.e2e\.ts$/,
     use: { ...devices["Desktop Safari"] },
     workers: 1,
     retries: 0,
@@ -478,7 +496,7 @@ export default defineConfig({
   captureGitInfo: { commit: false, diff: false },
   metadata: process.env.DISPATCH_E2E_LEG_ROWS_DIR ? { ci: {} } : undefined,
   testDir: ".",
-  testMatch: /.*\.e2e\.ts/,
+  testMatch: /\.e2e\.ts$/,
   // Default ignore list for projects without their own `testIgnore` so stubbed specs run only in
   // the stub projects, whose own `testIgnore` leaves `stubSpecs` out (e2e/README.md, "The
   // Playwright configuration").
@@ -557,11 +575,14 @@ export default defineConfig({
         },
   // Omits stub projects on deployed runs via `stub.declared` so projects and `webServer` stay
   // aligned and deployed runs test the target (e2e/README.md, "The Playwright configuration").
-  projects:
+  // Every Chromium project preloads e2e/chromium-netlink.c, so no change of the host's network
+  // fails a page's request (`heldFromHostNetwork`, e2e/chromium-network.ts).
+  projects: heldFromHostNetwork(
     harnessProcessCount === 2
       ? multiprocessProjects
       : [
           ...parallelProjects,
+          nestingLayoutProject,
           ...aloneProjects,
           ...viewAckTimingProjects,
           ...busProjects,
@@ -570,5 +591,6 @@ export default defineConfig({
           ...visualProjects,
           ...picturesProjects,
           ...(stub.declared ? stubProjects : []),
-        ],
+        ]
+  ),
 });

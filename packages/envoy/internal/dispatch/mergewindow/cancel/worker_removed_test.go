@@ -12,31 +12,43 @@ import (
 
 var removalRows = []traceCase{
 	{"removed-head-and-replacements", func(t *testing.T, r *rig) {
-		a := r.removal(1101)
-		done := &fakeRun{ID: 1103, HeadBranch: a.HeadBranch, HeadSHA: a.HeadSHA, Status: "completed", CreatedAt: ago(9)}
-		elsewhere := &fakeRun{ID: 1104, HeadBranch: branchOf(9, 2), HeadSHA: a.HeadSHA, Status: "in_progress", CreatedAt: ago(7)}
-		r.gh.add(replacement(1102, a, ago(8)), done, elsewhere)
-		id := r.record(destroyedOf("guid-a", a, "dequeued"))
+		id := removedHead(r)
 		passes := r.drain(r.worker("a", r.db.Pool))
 		if want := []time.Time{t0, t0.Add(10 * time.Second)}; !slices.Equal(passes, want) {
 			t.Fatalf("passes at %v, want the first snapshot's and the second's, ten seconds apart", passes)
 		}
-		for _, req := range r.gh.of("list") {
-			if req.Query.Get("branch") != a.HeadBranch || req.Query.Get("head_sha") != a.HeadSHA || req.Query.Has("status") {
+		if lists := r.gh.of("list"); len(lists) != 0 {
+			t.Fatalf("listings %v, want none: every run's workflow_run delivery reached Dispatch", lists)
+		}
+		if reads := r.storedReads("a"); !slices.Equal(reads, []int64{1101, 1102}) {
+			t.Fatalf("the recorded runs read by ID are %v, want the unfinished runs of the destroyed head on its branch, 1101 and 1102", reads)
+		}
+		r.requireRemovedHeadCancelled(id)
+		r.requireVerdicts("guid-a", map[int64]string{1101: "cancel", 1102: "cancel"})
+		if line := r.outcome("guid-a"); line["runs_read_from"] != "store" {
+			t.Fatalf("the outcome line %v names no runs read from the store", line)
+		}
+	}},
+	{"removed-head-webhooks-lost", func(t *testing.T, r *rig) {
+		r.loseWebhooks()
+		id := removedHead(r)
+		r.drain(r.worker("a", r.db.Pool))
+		lists := r.gh.of("list")
+		if len(lists) != 2 {
+			t.Fatalf("listings %v, want the two of the destroyed head, one for each event", lists)
+		}
+		for _, req := range lists {
+			if req.Query.Get("branch") != branchOf(7, 1) || req.Query.Get("head_sha") != sha(1101) || req.Query.Has("status") {
 				t.Fatalf("listing %s, want the destroyed group's branch and head, every status", req)
 			}
 		}
-		if compares := r.gh.of("compare"); len(compares) != 1 || compares[0].Path != repoAPI+"/compare/"+a.HeadSHA+"..."+baseSHA {
-			t.Fatalf("compares %v, want one of the destroyed head with the base", compares)
+		if reads := r.storedReads("a"); len(reads) != 0 {
+			t.Fatalf("recorded runs %v read with no delivery recorded", reads)
 		}
-		r.requirePosts(1101, 1102)
+		r.requireRemovedHeadCancelled(id)
 		r.requireVerdicts("guid-a", map[int64]string{1101: "cancel", 1102: "cancel", 1103: "keep"})
-		r.requireOutcome(id, "guid-a", cancel.OutcomeCancelled)
-		line := r.outcome("guid-a")
-		for _, snapshot := range []string{"first_snapshot", "second_snapshot"} {
-			if read, ok := line[snapshot].(map[string]any); !ok || read["branch"] != "gone" || read["base"] != baseSHA || read["at"] == nil {
-				t.Fatalf("the outcome line's %s is %v, want the branch gone, the base and the read's time", snapshot, line[snapshot])
-			}
+		if line := r.outcome("guid-a"); line["runs_read_from"] != "listing" {
+			t.Fatalf("the outcome line %v names no runs read from a listing", line)
 		}
 	}},
 	{"merged-head-kept", func(t *testing.T, r *rig) {
@@ -159,8 +171,8 @@ var removalRows = []traceCase{
 		if got, want := moments(branchReads), append(every(0, 35*time.Second, 5*time.Second), 45*time.Second); !slices.Equal(got, want) {
 			t.Fatalf("the branch was read at %v, want at %v", got, want)
 		}
-		if lists := r.gh.of("list"); len(lists) == 0 || lists[0].At.Before(t0.Add(45*time.Second)) {
-			t.Fatalf("listings %v, want none before the second snapshot at 45s", lists)
+		if reads := r.gh.of("run"); len(reads) == 0 || reads[0].At.Before(t0.Add(45*time.Second)) {
+			t.Fatalf("run reads %v, want none before the second snapshot at 45s", reads)
 		}
 		r.requirePosts(2101)
 		r.requireOutcome(id, "guid-a", cancel.OutcomeCancelled)
@@ -253,6 +265,36 @@ func reasonRow(reason string) func(t *testing.T, r *rig) {
 		}
 		if line := r.outcome("guid-a"); line["reason"] != want {
 			t.Fatalf("the outcome line %v names reason %v, want %q", line, line["reason"], want)
+		}
+	}
+}
+
+// removedHead adds the runs of the removed-head rows and records the destroyed event of pull
+// request 7's group, answering its id: the group's unfinished run 1101 and its replacement 1102,
+// a completed run 1103 of the same branch and head, and an unfinished run 1104 of the same head on
+// pull request 9's branch.
+func removedHead(r *rig) int64 {
+	a := r.removal(1101)
+	done := &fakeRun{ID: 1103, HeadBranch: a.HeadBranch, HeadSHA: a.HeadSHA, Status: "completed", CreatedAt: ago(9)}
+	elsewhere := &fakeRun{ID: 1104, HeadBranch: branchOf(9, 2), HeadSHA: a.HeadSHA, Status: "in_progress", CreatedAt: ago(7)}
+	r.gh.add(replacement(1102, a, ago(8)), done, elsewhere)
+	return r.record(destroyedOf("guid-a", a, "dequeued"))
+}
+
+// requireRemovedHeadCancelled fails the row unless the destroyed head was compared once with the
+// base, runs 1101 and 1102 were force-cancelled, and event id is decided cancelled, its outcome
+// line naming both snapshots with the branch gone and the base read.
+func (r *rig) requireRemovedHeadCancelled(id int64) {
+	r.t.Helper()
+	if compares := r.gh.of("compare"); len(compares) != 1 || compares[0].Path != repoAPI+"/compare/"+sha(1101)+"..."+baseSHA {
+		r.t.Fatalf("compares %v, want one of the destroyed head with the base", compares)
+	}
+	r.requirePosts(1101, 1102)
+	r.requireOutcome(id, "guid-a", cancel.OutcomeCancelled)
+	line := r.outcome("guid-a")
+	for _, snapshot := range []string{"first_snapshot", "second_snapshot"} {
+		if read, ok := line[snapshot].(map[string]any); !ok || read["branch"] != "gone" || read["base"] != baseSHA || read["at"] == nil {
+			r.t.Fatalf("the outcome line's %s is %v, want the branch gone, the base and the read's time", snapshot, line[snapshot])
 		}
 	}
 }

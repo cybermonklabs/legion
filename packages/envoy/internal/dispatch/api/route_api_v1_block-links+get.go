@@ -10,6 +10,7 @@ var _ = declareRoute(routeDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/block-links",
 	Auth:    authAny,
+	Sight:   sightUntilPrivate,
 	Description: "Links from blocks of one document to blocks of another: ?from=<document ref>&to=<document ref>; both block nodes, the edge kind, and when and in which version the source wrote each, newest first." +
 		" from and to accept a reference to an issue spec, another issue document or a project document. Both " +
 		"parameters can name the same document. Dispatch parses the reference without applying the text index " +

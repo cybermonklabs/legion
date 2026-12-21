@@ -16,11 +16,11 @@ text_of() {
   printf '%s' "${text:0:300}"
 }
 
-# cell TEXT: TEXT on one line with no tab, so it stays one TSV field.
+# cell TEXT: TEXT on one line with no tab, so it stays one TSV field. It forks nothing: a leg
+# calls it twice a row, and a `$(printf '\t')` for each of those is a process the leg waits for.
 cell() {
-  local text=$1 tab
-  tab=$(printf '\t')
-  text=${text//$tab/ }
+  local text=$1
+  text=${text//$'\t'/ }
   text=${text//$'\n'/ }
   text=${text//$'\r'/ }
   printf '%s' "$text"

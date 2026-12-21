@@ -17,6 +17,7 @@ import (
 // (TestRealTmuxReconcileOrphans). The rows of a pane's command whose words end in `;` cite no
 // shipped line: they hold argToken's rule for every word of that command.
 func TestArgvMatchesTheShippedStrings(t *testing.T) {
+	t.Parallel()
 	const socket = "legion-omp"
 	pane := []string{"-e", "LEGION_TREE=LEGION-42", "/bin/sh", "-c", "cd /w && exec omp"}
 	for _, tc := range []struct {

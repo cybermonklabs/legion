@@ -392,12 +392,21 @@ function endsLine(text: string, at: number): boolean {
   return code === 0x0a || code === 0x0d || code === 0x2028 || code === 0x2029
 }
 
-/** The summary a task notification's text holds: the words after the first line that starts with
- *  `<summary>`, up to the first `</summary>` after them that a line's end or the text's end
- *  follows, across lines; `undefined` where no such close follows. Each search starts where the
- *  last one ended, so the time grows with the text's length. No later `<summary>` line is tried,
- *  since a close that would end its summary is after the first line too. */
-function taskSummary(text: string): string | undefined {
+/** The summary a task notification's text holds, read between its open and close tags where it
+ *  has both, so words after the close tag, such as a shell's output, never become it: the words
+ *  after the first line that starts with `<summary>`, up to the first `</summary>` after them that
+ *  a line's end or the end follows, across lines; `undefined` where no such close follows. Each
+ *  search starts where the last one ended, so the time grows with the text's length. No later
+ *  `<summary>` line is tried, since a close that would end its summary is after the first line
+ *  too. */
+export function taskSummary(notification: string): string | undefined {
+  const wrapperOpen = notification.indexOf(TASK_NOTIFICATION_OPEN)
+  const wrapperClose =
+    wrapperOpen === -1 ? -1 : notification.indexOf(TASK_NOTIFICATION_CLOSE, wrapperOpen)
+  const text =
+    wrapperClose === -1
+      ? notification
+      : notification.slice(wrapperOpen + TASK_NOTIFICATION_OPEN.length, wrapperClose)
   let open = text.indexOf(SUMMARY_OPEN)
   while (open > 0 && !endsLine(text, open - 1)) {
     open = text.indexOf(SUMMARY_OPEN, open + SUMMARY_OPEN.length)
@@ -411,6 +420,24 @@ function taskSummary(text: string): string | undefined {
     close = text.indexOf(SUMMARY_CLOSE, end)
   }
   return undefined
+}
+
+/** The tags a task notification opens and closes with, and the fields only Claude Code's own
+ *  notification holds. */
+const TASK_NOTIFICATION_OPEN = "<task-notification>"
+const TASK_NOTIFICATION_CLOSE = "</task-notification>"
+const TASK_NOTIFICATION_FIELD = /<(?:task-id|tool-use-id|output-file|status)>/
+
+/** Whether `text` holds a task notification Claude Code wrote, in whatever it is wrapped and
+ *  whatever follows it: its fields, such as its output file's local path, are task bookkeeping,
+ *  and its summary is all of it the transcript shows (`readClaudeTranscriptEvent`). */
+export function carriesTaskNotification(text: string): boolean {
+  const open = text.indexOf(TASK_NOTIFICATION_OPEN)
+  return (
+    open !== -1 &&
+    text.indexOf(TASK_NOTIFICATION_CLOSE, open) !== -1 &&
+    TASK_NOTIFICATION_FIELD.test(text.slice(open))
+  )
 }
 
 /** Project only main-loop events whose conversation record is not supplied by the mod. */
@@ -752,13 +779,15 @@ export interface ClaudeTranscriptFollowing {
   /** Settles once the follower may read its first line: the identities of earlier processes'
    *  rows are read, so `place` answers for those rows as the transcript reader does. */
   readonly ready: Promise<void>
-  /** Takes each row of the timeline, in file order, and whether it takes a place by itself
-   *  (`ClaudeTimelineRow`'s `takesPlace`), and answers its place, or undefined for a row that
-   *  takes none and once the follower's reader is gone. */
+  /** Takes each row of the timeline, in file order, whether it takes a place by itself
+   *  (`ClaudeTimelineRow`'s `takesPlace`) and whether the follower publishes an event of the row's
+   *  own (`record` or `backfill`), and answers its place, or undefined for a row that takes none
+   *  and once the follower's reader is gone. */
   readonly place: (
     uuid: string,
     time: number | undefined,
     takesPlace: boolean,
+    ownEvent: boolean,
   ) => AgentStreamPosition | undefined
   readonly record: (row: PositionedAgentStreamEvent) => void
   readonly backfill: (rows: readonly PositionedAgentStreamEvent[], through: number) => void
@@ -823,7 +852,12 @@ export function followClaudeTranscriptEvents({
           const timeline = row === undefined ? undefined : claudeTimelineRow(row, sessionId)
           if (row === undefined || timeline === undefined) return
           const { event, time, uuid: id } = timeline
-          const position = place(id, time, timeline.takesPlace)
+          // A compaction's summary row publishes no event of its own: its words finish the
+          // boundary's event, which takes the boundary's id.
+          const ownEvent =
+            timeline.compaction === "boundary" ||
+            (timeline.compaction === undefined && event !== undefined)
+          const position = place(id, time, timeline.takesPlace, ownEvent)
           if (timeline.compaction === "summary") {
             if (
               position !== undefined &&

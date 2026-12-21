@@ -84,8 +84,9 @@ func roleEntryAt(key string, index int, what string) error {
 	return fmt.Errorf("%s entry %d is outside the role grammar: %s %s", key, index+1, what, roleGrammarWords)
 }
 
-// builtinTypes are Legion's five types of a step, in the order a refusal lists them.
-var builtinTypes = []plan.Type{plan.TypeDesign, plan.TypePlanning, plan.TypeImplementation, plan.TypeTesting, plan.TypeReview}
+// builtinTypes are Legion's five types of a step, in the order a refusal lists them
+// (plan.BuiltinTypes).
+var builtinTypes = plan.BuiltinTypes()
 
 // legionNames are the names Legion gives roles of its own, which no role of the deployment takes,
 // as and in the order plan.LegionNames lists them, whose doc names each part. readRoles refuses

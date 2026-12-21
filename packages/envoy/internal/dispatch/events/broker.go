@@ -332,15 +332,11 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 	return nil
 }
 
-// SessionAccessChannel is the Postgres channel each write of what the session content rule reads
-// (access.SessionContentClause) notifies inside its own statement, when the statement wrote a row,
-// so every Dispatch process hears it once the write commits and none hears a write that did not:
-// the tie and the reached projects a broker-issued token is to record (access.TieSession,
-// access.RecordListedReach, which no code in this tree calls yet), and the writes later slices
-// add, of a session's tie to a person or a project it wrote in and of a stored listener answer. It
-// carries no payload. A later slice moves each process's document access epoch on it, so a
-// document socket asks its rule again before its next frame; a project's owner, visibility or
-// access list and a group announce on store.AccessChangedChannel instead.
+// SessionAccessChannel is the Postgres channel the tie of a session to its person notifies
+// (access.TieSession, which api's recordSessionToken writes for a broker-issued token), inside its
+// own statement and only when the statement wrote a row, so every Dispatch process hears it once
+// the write commits and none hears a write that did not. It carries no payload. A project's owner,
+// visibility or access list and a group announce on store.AccessChangedChannel instead.
 const SessionAccessChannel = "dispatch_session_access_changed"
 
 // AnnounceSessionAccess is the notification on SessionAccessChannel as an SQL expression, for the
@@ -511,9 +507,13 @@ func lockEventOwner(batch *store.WriteBatch, e *model.Event) {
 // delivery receipt, an anchor refresh, settings or per-viewer bookkeeping, a targeted message the
 // session it names already had through the synchronous listener send, an ask edit that only moved
 // the version it names, a rewrite of an already closed ask's resolution, a document version nobody
-// named, or an issue update that moved only the priority the issue resolves to or the issue that
-// priority comes from: a write to another issue above it appends that one, which asks nobody
-// anything and which one write appends on every issue under it that takes its priority from it.
+// named, a check state stored before the process that publishes it started (the backlog a release
+// that withheld check.state_changed left), a check's state of no result on a head that held no
+// state or after a state of no result there, an issue update that moved only the priority the
+// issue resolves to or the issue that priority comes from: a write to another issue above it
+// appends that one, which asks nobody anything and which one write appends on every issue under
+// it that takes its priority from it, or an issue update whose cause is another issue's board
+// move, which rewrote its rank and kept its place.
 //
 // It is the half of Notify that does not depend on who acted, and it is what the outbox puts on
 // the wire (`quiet`), because the two answer different questions. Notify answers whether to wake
@@ -546,6 +546,14 @@ func Quiet(e model.Event) bool {
 		// issue.updated names only those fields: the written issue's own event names at least the
 		// field its write moved, and one whose write moved no value names none, which is not quiet.
 		if resolvedPriorityOnly(e.Payload) {
+			return true
+		}
+		// A board move between equal neighbours rewrites the rank of each issue of their run, in
+		// any project, and appends one issue.updated on each whose cause is the move
+		// (model.IssueEventPayload.Cause). The rewrite keeps every issue's place, so it asks
+		// nobody anything; the readers that keep an issue's rank, the Legion daemon and the as_of
+		// shadows, read every event whatever Quiet says.
+		if rankCaused(e.Payload) {
 			return true
 		}
 	case "comment.anchor_refreshed", "ask.anchor_refreshed":
@@ -593,6 +601,17 @@ func Quiet(e model.Event) bool {
 		// reads the resolution the live read does. The ask was closed before the event and stays
 		// closed after it, so nobody is told again that it closed.
 		if quietAskResolution(e.Payload) {
+			return true
+		}
+	case model.CheckStateChangedEventType:
+		// The settler marks two kinds of state quiet in the payload
+		// (model.CheckStateChangedEventPayload.Quiet), neither a change anybody made now, so no
+		// follower of the issue is shown them: each state a release that withheld the event stored
+		// before the first start of a release that appends it, one event per check of every open
+		// head; and a state of no result before any CI run of its check ended, on a head that held
+		// no state (each check of a push's new head) or after a state of no result there. Every
+		// other change of state is not quiet.
+		if quietCheckState(e.Payload) {
 			return true
 		}
 	case "artifact.version":
@@ -690,6 +709,21 @@ func quietAskResolution(payload any) bool {
 	}
 }
 
+// quietCheckState reports whether a check.state_changed marks itself quiet
+// (model.CheckStateChangedEventPayload.Quiet), from either payload shape.
+func quietCheckState(payload any) bool {
+	switch state := payload.(type) {
+	case model.CheckStateChangedEventPayload:
+		return state.Quiet
+	case map[string]any:
+		// Quiet is omitempty, so the decoded field is absent unless the settle set it.
+		quiet, _ := state["quiet"].(bool)
+		return quiet
+	default:
+		return false
+	}
+}
+
 // resolvedPriorityOnly reports whether an issue event's changed is not empty and names only
 // resolved_priority and priority_from, from either payload shape, as targetedMessage reads its
 // field: the typed model.IssueEventPayload at append time and the map the outbox decodes at
@@ -719,6 +753,21 @@ func resolvedPriorityOnly(payload any) bool {
 			}
 		}
 		return true
+	default:
+		return false
+	}
+}
+
+// rankCaused reports whether an issue event's cause is a board move (model.IssueEventCauseRank),
+// from either payload shape, as resolvedPriorityOnly reads its field.
+func rankCaused(payload any) bool {
+	switch update := payload.(type) {
+	case model.IssueEventPayload:
+		return update.Cause != nil && update.Cause.Kind == model.IssueEventCauseRank
+	case map[string]any:
+		cause, _ := update["cause"].(map[string]any)
+		kind, _ := cause["kind"].(string)
+		return kind == model.IssueEventCauseRank
 	default:
 		return false
 	}

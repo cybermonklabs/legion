@@ -69,7 +69,7 @@ func newDelivererRig(t *testing.T) *delivererRig {
 	}
 	t.Cleanup(client.Close)
 	clock := &stateClock{}
-	consumers := newSessionConsumerRigOn(t, client, url, session.WithSessionTTL(2*session.GoneHorizon), session.WithSessionClock(clock.Now))
+	consumers := newSessionConsumerRigAt(t, client, url, clock.Now, session.WithSessionTTL(2*session.GoneHorizon))
 	// The routes' bounds hold on a clock nothing moves (holdRouteBounds), set before any request,
 	// and so do the bounds of the listener's configuration (holdRigDeliveryBounds), set before the
 	// relays take their copy of it.

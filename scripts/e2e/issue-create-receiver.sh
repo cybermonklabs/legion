@@ -26,6 +26,8 @@ esac
 . "$root/scripts/e2e/lib/go-tests-passed.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/print-log.sh
 . "$root/scripts/e2e/lib/print-log.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/merge-base.sh
+. "$root/scripts/e2e/lib/merge-base.sh"
 fail() { printf 'FAIL %s: %s\n' "$stage" "$*" >&2; exit 1; }
 finish() {
   local status=$1
@@ -81,9 +83,9 @@ absolute_binary() {
 }
 stage=build
 if [ -z "$base_bin" ]; then
-  git -C "$root" cat-file -e "$base_commit^{commit}" 2>/dev/null ||
-    git -C "$root" fetch --depth=1 origin "$base_commit" ||
-    fail 'cannot fetch the compatible pre-migration producer'
+  # A fetch with a depth only into a shallow checkout (lib/merge-base.sh): one into a developer's
+  # whole clone would make it, and every worktree that shares it, shallow.
+  fetch_base_commit "$root" "$base_commit" || fail 'cannot fetch the compatible pre-migration producer'
   mkdir "$work/base"
   (set -o pipefail; git -C "$root" archive "$base_commit" | tar -x -C "$work/base") || fail 'cannot archive the pre-migration producer'
   base_bin=$work/bin/dispatch-base

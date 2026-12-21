@@ -96,7 +96,7 @@ func writeProfileRefusal(w http.ResponseWriter, err error) bool {
 
 // projectAccessUnavailable is the one sentence a session reads for a 503
 // PROJECT_ACCESS_UNAVAILABLE. It names no project: what the K3 client answered names the tag's
-// project key ("dispatch answered /api/v1/access/projects/PRIV 503"), and the broker names no
+// project key ("dispatch answered /api/v1/projects/PRIV/membership 503"), and the broker names no
 // project to a session, so that text goes to the broker's log alone
 // (writeProjectAccessUnavailable).
 const projectAccessUnavailable = "the broker could not ask Dispatch about the project of a requested secret, so nothing was decided or released; ask again once Dispatch answers"
@@ -106,6 +106,24 @@ const projectAccessUnavailable = "the broker could not ask Dispatch about the pr
 func writeProjectAccessUnavailable(w http.ResponseWriter, op string, err error) {
 	slog.Warn("broker: "+op+": Dispatch could not be asked about a project", "error", err)
 	writeError(w, http.StatusServiceUnavailable, "PROJECT_ACCESS_UNAVAILABLE", projectAccessUnavailable)
+}
+
+// policyStale is the one sentence a caller reads for a 503 POLICY_STALE: the broker process it
+// reached could not use the committed policy revision, after the one catch-up load it may take,
+// so it decided, released and reread nothing. The error itself, which names revisions and digests,
+// goes to the broker's log alone (writePolicyStale). Another try reaches the same or another
+// process, which has the revision or loads it.
+const policyStale = "the broker's policy is behind the committed policy revision, so nothing was decided, released or reread; send it again shortly"
+
+// writePolicyStale answers err, a policy.ErrPolicyStale, 503 POLICY_STALE with policyStale, and
+// logs it at WARN under op, and reports whether it did: any other error is the caller's.
+func writePolicyStale(w http.ResponseWriter, op string, err error) bool {
+	if !errors.Is(err, policy.ErrPolicyStale) {
+		return false
+	}
+	slog.Warn("broker: "+op+": the policy is behind the committed revision", "error", err)
+	writeError(w, http.StatusServiceUnavailable, "POLICY_STALE", policyStale)
+	return true
 }
 
 // createRequestBody is POST /v1/requests's exact shape: a signed request object plus optional,
@@ -252,12 +270,14 @@ func (s *server) createRequest(w http.ResponseWriter, r *http.Request, enrollmen
 	default:
 		req, err = s.deps.Machine.Create(r.Context(), enrollmentID, body.Request, derefOr(body.SessionID, ""))
 	}
-	if writeGitHubAppRefusal(w, err) || writeProfileRefusal(w, err) {
+	if writeGitHubAppRefusal(w, err) || writeProfileRefusal(w, err) || writePolicyStale(w, "create request", err) {
 		return
 	}
 	var bounded *requests.LifetimeBoundError
 	var noProgress *requests.SuccessorNotLaterError
 	switch {
+	case rosterUnavailable(w, "create request", err):
+		return
 	case errors.Is(err, record.ErrRequestInvalid):
 		writeError(w, http.StatusBadRequest, "REQUEST_INVALID", err.Error())
 		return
@@ -504,6 +524,8 @@ func (s *server) readRequest(w http.ResponseWriter, r *http.Request, enrollmentI
 	deadline := recorder.Arrived(s.clock).Add(wait)
 	req, err := s.readHeld(ctx, id, enrollmentID, deadline)
 	switch {
+	case rosterUnavailable(w, "read request", err):
+		return
 	case errors.Is(err, pgx.ErrNoRows):
 		writeError(w, http.StatusNotFound, "NOT_FOUND", "no such request")
 		return
@@ -604,6 +626,8 @@ func (s *server) cancelRequest(w http.ResponseWriter, r *http.Request, enrollmen
 	}
 	err := s.deps.Machine.Cancel(r.Context(), id, enrollmentID)
 	switch {
+	case rosterUnavailable(w, "cancel request", err):
+		return
 	case errors.Is(err, requests.ErrNotYours):
 		writeError(w, http.StatusForbidden, "NOT_YOURS", err.Error())
 		return
@@ -657,10 +681,12 @@ func (s *server) grantValues(w http.ResponseWriter, r *http.Request, enrollmentI
 	} else {
 		release, err = s.deps.Machine.Values(r.Context(), id, enrollmentID, call)
 	}
-	if writeGitHubAppRefusal(w, err) || writeProfileRefusal(w, err) {
+	if writeGitHubAppRefusal(w, err) || writeProfileRefusal(w, err) || writePolicyStale(w, "read grant values", err) {
 		return
 	}
 	switch {
+	case rosterUnavailable(w, "read grant values", err):
+		return
 	case errors.Is(err, requests.ErrNotYours):
 		writeError(w, http.StatusForbidden, "NOT_YOURS", err.Error())
 		return
@@ -736,6 +762,8 @@ func (s *server) revokeGrant(w http.ResponseWriter, r *http.Request, enrollmentI
 	}
 	err := s.deps.Machine.RevokeGrant(r.Context(), id, enrollmentID)
 	switch {
+	case rosterUnavailable(w, "revoke grant", err):
+		return
 	case errors.Is(err, requests.ErrNotYours):
 		writeError(w, http.StatusForbidden, "NOT_YOURS", err.Error())
 		return

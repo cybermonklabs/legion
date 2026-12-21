@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -28,8 +29,8 @@ import (
 type signOutRig struct {
 	handler  http.Handler
 	database *store.Store
-	people   *store.PgPeopleStore
-	sessions *store.PgSessionStore
+	people   *peoplestore.PgPeopleStore
+	sessions *peoplestore.PgSessionStore
 	revokes  *signInAfterRevoke
 	rule     identity.SignInRule
 	mu       sync.Mutex
@@ -57,10 +58,10 @@ func (s *signInAfterRevoke) RevokeSessions(ctx context.Context, login string) er
 func newSignOutRig(t *testing.T, rule identity.SignInRule, answers map[string]http.HandlerFunc) *signOutRig {
 	t.Helper()
 	database := storetest.Open(t)
-	sessions := store.NewPgSessionStore(database.Pool)
+	sessions := peoplestore.NewPgSessionStore(database.Pool)
 	rig := &signOutRig{
 		database: database,
-		people:   store.NewPgPeopleStore(database.Pool, testSigningKey, nil),
+		people:   peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil),
 		sessions: sessions,
 		revokes:  &signInAfterRevoke{SessionStore: sessions},
 		rule:     rule,

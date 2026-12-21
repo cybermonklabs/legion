@@ -24,7 +24,7 @@ func failedImplementer(t *testing.T, sup *supervisor, issue record.Issue, cause 
 	if err != nil {
 		t.Fatal(err)
 	}
-	machine, _, err := sup.Create(context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer, Generation: 1,
+	machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer, Generation: 1,
 		State: supervise.StateFailed, Failure: "the claim failed for the test", FailureCause: cause, FailedAt: time.Now().Add(-time.Hour), Budgets: budgets,
 		Session: "ses_implementer", SessionFile: "/sessions/implementer.jsonl"}, "")
 	if err != nil {
@@ -46,7 +46,7 @@ func checkLookRetry(t *testing.T, cause supervise.FailureCause, budgets supervis
 	putProductionCheck(t, pool, records, openCheck(root, "a1b2c3d4"))
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	machine := failedImplementer(t, sup, root, cause, budgets)
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), log: quietLogger(), now: time.Now}
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	if err := runner.execute(context.Background(), checkStart(t, root, 1)); err != nil {
 		t.Fatalf("the look's start against the failed implementer = %v, want it retried", err)
 	}

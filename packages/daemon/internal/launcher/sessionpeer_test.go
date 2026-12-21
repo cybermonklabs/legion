@@ -256,6 +256,9 @@ exec "$real" "$@"
 `
 
 func TestTheSessionPeerCheckAdmitsTheAgentBehindAnInstalledOMPWrapper(t *testing.T) {
+	// Not parallel: it writes the package variable peerProc (newPeerRig), which the session
+	// peer check reads; outside the tests that set it, only a launcher with a writer audience
+	// runs that check, and every test that gives a launcher one is serial.
 	r := newPeerRig(t)
 	entry := filepath.Join(t.TempDir(), "omp")
 	backing := entry + ".real"

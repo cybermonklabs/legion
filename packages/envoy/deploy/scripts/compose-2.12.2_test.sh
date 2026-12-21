@@ -3,9 +3,10 @@
 # the deploy scripts are held to. The binary comes out of this repository's own copy of
 # docker:20.10.20-cli (.github/ci-images.yaml), pulled by digest, so no run downloads it from
 # GitHub: that image's Compose plugin is the v2.12.2 release asset byte for byte, on amd64 and on
-# arm64. .github/scripts/check-ci-images.sh reads this file and holds the reference to that row.
-# No step pulls the image ahead of the tests: the docker create in take_compose_2_12 pulls it by
-# that digest where the machine does not hold it yet.
+# arm64. .github/scripts/check-ci-images.sh reads this file and holds the reference to
+# ghcr.io/cybermonklabs/legion/ci and a digest.
+# No step pulls the image beforehand: take_compose_2_12's `docker create` pulls it by its digest
+# where the runner does not hold it.
 compose_2_12_image=ghcr.io/cybermonklabs/legion/ci@sha256:466edff9fbc8e1326259d04412f55684c2e0f79c574eb9782c252011a87d8046
 
 # take_compose_2_12 DOCKER DEST copies the Compose plugin out of that image into DEST with DOCKER,

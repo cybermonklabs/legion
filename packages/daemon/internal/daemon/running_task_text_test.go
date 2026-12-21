@@ -106,15 +106,14 @@ func (r *ownerStepsRig) registeredRunning(artifact string, version int) map[stri
 // taskRow is where task a of the walk's issue stands in the daemon's store, with its counts.
 func (r *ownerStepsRig) taskRow(task string) string {
 	r.t.Helper()
-	var state, kind, moves, capTold string
-	var position, pass, rounds, conflicts int
-	if err := r.st.Pool().QueryRow(context.Background(), `select state, running_kind, position, pass, rounds, conflict_rounds,
-		backward_moves::text, cap_told::text from plan_tasks where issue = $1 and task = $2`, r.key, task).
-		Scan(&state, &kind, &position, &pass, &rounds, &conflicts, &moves, &capTold); err != nil {
+	var state, kind, moves string
+	var position, pass int
+	if err := r.st.Pool().QueryRow(context.Background(), `select state, running_kind, position, pass,
+		backward_moves::text from plan_tasks where issue = $1 and task = $2`, r.key, task).
+		Scan(&state, &kind, &position, &pass, &moves); err != nil {
 		r.t.Fatalf("read task %s of %s: %v", task, r.key, err)
 	}
-	return fmt.Sprintf("%s at %s %d, pass %d, rounds %d, conflict rounds %d, backward moves %s, cap told %s",
-		state, kind, position, pass, rounds, conflicts, moves, capTold)
+	return fmt.Sprintf("%s at %s %d, pass %d, backward moves %s", state, kind, position, pass, moves)
 }
 
 // entryTask is the stored start task of role's entry on the walk's issue, on the run whose start

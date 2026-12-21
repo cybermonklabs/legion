@@ -31,8 +31,10 @@ import (
 // name of it (ghconfig.RepositoryName) where every selector of the command named that one
 // repository of that owner, and "" where they named more than one, where one named the owner
 // alone, and where none named a repository at all; Command, the path of the leaf command it runs
-// as gh's own help names it (`pr list` for `pr ls`), nil where gh only prints (printsOnly: `gh`, a
-// group alone, a leaf's help, `gh help`, `gh --version`, `gh -h`); Sent, what the command would
+// as gh's own help names it (`pr list` for `pr ls`), and for a leaf's help, by `--help` or by a
+// `-h` no option of the leaf takes, the leaf whose help gh prints, by which a caller refuses or
+// logs the call; nil for every other call gh only prints for (printsOnly: `gh`, a group alone,
+// `gh help` with a command or without, `gh --version`, `gh -h`); Sent, what the command would
 // send to GitHub beside its argv (sentFiles), the leak guard's to read: the files it sends as
 // content, the use it makes of standard input, leakguard.StdinUnknown where no option names it (a
 // file option's `-`, a field's `@-`, `gh workflow run --json`) or two name it with different uses,
@@ -46,6 +48,11 @@ import (
 // a caller's guard runs that check alone for it (leakguard.GhRequest.WritesNothing). Such a call
 // sends no file: no grammar names an option of sentFileOptions
 // (TestGhReadGrammarNamesEachOptionAsItsHelpDoes).
+// PrintsOnly is whether gh only prints for the call (printsOnly), true in no other target, by
+// which a caller leaves a print-only call's arguments as given: no other field tells such a call
+// apart, since a leaf's help call names that leaf as its Command and a leaf naming no owner,
+// outside a git repository, has no Dir and no Owner either, so cmd/legion's runGh reads it to add
+// no interval to a help call of `run watch` (ghRunWatchArgs).
 type Target struct {
 	Dir           string
 	Owner         string
@@ -53,18 +60,23 @@ type Target struct {
 	Command       []string
 	Sent          *leakguard.GhSent
 	WritesNothing bool
+	PrintsOnly    bool
 }
 
 // printsOnly is TargetOf's target of a command gh only prints for — `gh --version` and `gh -h`,
 // each the whole argv (TargetOf refuses any other -h before the leaf's name), `gh` with no
 // command, a group with no leaf, a leaf whose help is asked for, by `--help` or by a `-h` no
-// option of the leaf takes, and `gh help`, with a command or without — which names no owner, no
-// command and sends nothing beside its argv. Its Sent is the zero GhSent, so a caller's guard
+// option of the leaf takes, and `gh help`, with a command or without — which names no owner and
+// sends nothing beside its argv. command is the leaf's path, as gh's own help names it, for a
+// call asking for that leaf's help, and nil for every other: a caller that refuses a command by
+// its name, or logs the command a call names, reads a leaf's help call as that leaf's
+// (Target.Command), and a caller that changes a leaf's arguments tells the help call apart by
+// its PrintsOnly, which only this target sets. Its Sent is the zero GhSent, so a caller's guard
 // opens no file its options name: `gh pr comment 1 --body-file <path> --help` prints the leaf's
 // help and reads no <path>, and a guard that read the leaf's options with tables of its own would
 // refuse the call where no file is at <path>.
-func printsOnly() Target {
-	return Target{Sent: &leakguard.GhSent{}}
+func printsOnly(command []string) Target {
+	return Target{Command: command, Sent: &leakguard.GhSent{}, PrintsOnly: true}
 }
 
 // sentFileOptions are the options of gh 2.98.0, by long name, whose value names a file gh
@@ -155,24 +167,31 @@ func CallerToken(env map[string]string) string {
 // as typed and the leaf's path). A command naming no owner gets a target with no owner, no
 // repository and no directory. It fails closed: whenever it cannot be certain which gh directory
 // the command needs it is an error, which names the argument it could not place, and nothing is
-// sent. `gh --version` and `gh -h` alone, and a command whose last --help is true, name none and
-// send nothing, since gh only prints (printsOnly).
+// sent. `gh --version` and `gh -h` alone, and a command whose last --help is true, name no owner
+// and send nothing, since gh only prints (printsOnly); a leaf's help names that leaf as its
+// command.
 //
 // It reads the command as gh does, from gh's own help of each command on the way (help): the
 // path of subcommands down to the leaf the arguments run, every option's arity, and the arguments
-// the leaf's USAGE line names. A first word gh's own help does not list, a command that runs
-// another program (`gh copilot`, `gh extension exec`), and a word its parent's help lists as a gh
-// alias, whose expansion may name a repository of its own, or as an extension, which reads gh's
-// token itself, are errors before its help is read, since reading it could run them (ghWalk); so
-// is such a word as the target of `gh help`, which for an extension gh runs (ghHelpTarget), and a
-// word whose help is another command's that lists no such alias of its own. Before the leaf only
-// the inherited -R/--repo and --help may come, read with the leaf's own options, and a -h only as
-// the whole argv (`gh -h`; the walk's -h case says why); anything else there, a subcommand gh
-// does not know, help that lists an option incompletely or not at all, an option the leaf's help
-// does not list or names a selector of in a way this does not know, and an argument its USAGE has
-// no place for or names in a way this does not know (ghSlotKinds) are errors. The leaf's options
-// are read with pflag's rules, and after `--` the rest are its arguments, unless its USAGE passes
-// them on (`gh repo clone <repository> [<directory>] [-- <gitflags>...]`).
+// the leaf's USAGE line names. A group that runs by itself (ghCommand.runs: `gh codespace ports`)
+// is that leaf unless the word after it, past the -R/--repo and --help that may come there, names
+// a subcommand it lists, which the walk goes on into: anything else there, an option of its own
+// or an argument, is the group's, read and routed as any leaf's arguments are, but for an option
+// after which gh still finds a subcommand it lists (findsSubcommand: `gh codespace ports -c x
+// forward 1:2` runs forward), which is refused, since only -R/--repo and --help may come before a
+// subcommand. A first word gh's own help does not list, a command that runs another program (`gh
+// copilot`, `gh extension exec`), and a word its parent's help lists as a gh alias, whose
+// expansion may name a repository of its own, or as an extension, which reads gh's token itself,
+// are errors before its help is read, since reading it could run them (ghWalk); so is such a word
+// as the target of `gh help`, which for an extension gh runs (ghHelpTarget), and a word whose help
+// is another command's that lists no such alias of its own. Before the leaf only the inherited
+// -R/--repo and --help may come, read with the leaf's own options, and a -h only as the whole argv
+// (`gh -h`; the walk's -h case says why); anything else there, a subcommand gh does not know, help
+// that lists an option incompletely or not at all, an option the leaf's help does not list or
+// names a selector of in a way this does not know, and an argument its USAGE has no place for or
+// names in a way this does not know (ghSlotKinds) are errors. The leaf's options are read with
+// pflag's rules, and after `--` the rest are its arguments, unless its USAGE passes them on (`gh
+// repo clone <repository> [<directory>] [-- <gitflags>...]`).
 //
 // Every selector the leaf's help names counts: a `<repository>` (or another repository) argument,
 // before `--` or, for a leaf passing the rest on, the first after it; an `<owner>`; a URL argument
@@ -216,11 +235,13 @@ func TargetOf(argv []string, env map[string]string, help func(path []string) (st
 	// `--version` and `-h` are gh's two print-only words that stand alone: `gh --version` prints
 	// gh's version, and `gh -h` alone names no command and prints gh's help.
 	if len(argv) == 1 && (argv[0] == "--version" || argv[0] == "-h") {
-		return printsOnly(), nil
+		return printsOnly(nil), nil
 	}
 	walk := ghWalk{help: help}
 	var rest []string
-	var cmd *ghCommand
+	// cmd is the leaf the arguments run; runs is the group the walk read last where that group runs
+	// by itself (ghCommand.runs), which is the leaf unless the next word names a subcommand it lists.
+	var cmd, runs *ghCommand
 	for i := 0; i < len(argv) && cmd == nil; i++ {
 		arg := argv[i]
 		switch {
@@ -228,7 +249,7 @@ func TargetOf(argv []string, env map[string]string, help func(path []string) (st
 			if err := ghHelpTarget(argv[i+1:], help); err != nil {
 				return Target{}, err
 			}
-			return printsOnly(), nil
+			return printsOnly(nil), nil
 		case arg == "-R" || arg == "--repo":
 			if i+1 == len(argv) {
 				return Target{}, cannotPlace("-R/--repo", "has no value", false)
@@ -239,6 +260,15 @@ func TargetOf(argv []string, env map[string]string, help func(path []string) (st
 			arg == "--help" || strings.HasPrefix(arg, "--help="):
 			// The leaf reads these as its own, in order with the rest of its arguments.
 			rest = append(rest, arg)
+		case runs != nil && !runs.listed[arg]:
+			// The word after a group that runs by itself names no subcommand it lists: it is an
+			// option of the group's own or its argument, read with the rest as the leaf's, unless
+			// gh, passing over options as cobra does, still finds a subcommand after it.
+			if runs.findsSubcommand(argv[i:]) {
+				return Target{}, cannotPlace("an option given before the subcommand's name", "is refused: gh runs the subcommand a later word names, and only -R/--repo and --help may come before it", false)
+			}
+			cmd = runs
+			rest = append(rest, argv[i:]...)
 		case strings.HasPrefix(arg, "-"):
 			switch {
 			case len(walk.path) == 0 && arg == "--version":
@@ -272,15 +302,24 @@ func TargetOf(argv []string, env map[string]string, help func(path []string) (st
 			if err != nil {
 				return Target{}, err
 			}
-			if !read.group {
+			switch {
+			case !read.group:
 				cmd = &read
 				rest = append(rest, argv[i+1:]...)
+			case read.runs:
+				runs = &read
+			default:
+				runs = nil
 			}
 		}
 	}
 	if cmd == nil {
+		// A group that runs by itself, with no word after it but -R/--repo and --help, runs.
+		cmd = runs
+	}
+	if cmd == nil {
 		// No leaf: `gh`, or a group alone, which prints its help.
-		return printsOnly(), nil
+		return printsOnly(nil), nil
 	}
 	parsed, err := cmd.parse(rest)
 	if err != nil {
@@ -290,7 +329,7 @@ func TargetOf(argv []string, env map[string]string, help func(path []string) (st
 		// No read grammar names --help or -h (readLeaves, apiReadOptions), so a help call is no
 		// call that writes nothing (writesNothing): it sends nothing, and a caller's guard that
 		// reads it reads its argv alone.
-		return printsOnly(), nil
+		return printsOnly(cmd.path), nil
 	}
 	// A refused command only prints under --help, as any command does.
 	if err := refusedCommand(cmd.path); err != nil {
@@ -346,6 +385,43 @@ func ordinalArgument(n int) string {
 		}
 	}
 	return fmt.Sprintf("the %d%s argument", n, suffix)
+}
+
+// findsSubcommand says whether gh, given args after c, a group that runs by itself (runs), runs a
+// subcommand c lists rather than c: cobra's Find (v1.10.2, the one gh 2.98.0 pins, command.go)
+// runs the subcommand the first word its stripFlags leaves names. stripFlags passes over every
+// option, and over the word after an option spelled `--name` or `-x` with no `=` that does not
+// take its value only after `=` (pflag's NoOptDefVal: a boolean, an optional value), an option c's
+// help does not list among them; it stops looking at `--`, and where at most one word follows
+// such an option (`if len(args) <= 1 { break Loop }`). So `gh codespace ports -c x forward 1:2`
+// and `gh codespace ports -h x forward 1:2` run forward, and `gh codespace ports -c forward` and
+// `gh codespace ports --json visibility` run ports.
+func (c *ghCommand) findsSubcommand(args []string) bool {
+	for len(args) > 0 {
+		arg := args[0]
+		args = args[1:]
+		name := ""
+		switch {
+		case arg == "--":
+			return false
+		case strings.HasPrefix(arg, "--") && !strings.Contains(arg, "="):
+			name = arg[2:]
+		case len(arg) == 2 && arg[0] == '-' && arg[1] != '=':
+			name = c.shorts[arg[1]]
+		case arg != "" && !strings.HasPrefix(arg, "-"):
+			return c.listed[arg]
+		default:
+			continue
+		}
+		if flag, ok := c.flags[name]; ok && (!flag.value || flag.optional) {
+			continue
+		}
+		if len(args) <= 1 {
+			return false
+		}
+		args = args[1:]
+	}
+	return false
 }
 
 // ghArgs is a leaf's arguments as pflag reads them: its positional arguments in order, every

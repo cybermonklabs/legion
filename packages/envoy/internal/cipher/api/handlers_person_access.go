@@ -43,8 +43,8 @@ func (s *server) personAccess(w http.ResponseWriter, r *http.Request, _ string) 
 		return
 	}
 	mapped := 0
-	for subject := range s.deps.Enroll.PodOperators {
-		if s.deps.Enroll.PodOperator(&subject) == person {
+	for _, operator := range s.deps.Enroll.PodOperators {
+		if record.CanonicalLogin(operator) == person {
 			mapped++
 		}
 	}

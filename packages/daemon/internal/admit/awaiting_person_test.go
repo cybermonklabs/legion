@@ -332,12 +332,15 @@ func TestAHandBackNoLongerWithThePersonIsTakenIn(t *testing.T) {
 }
 
 // A root the Dispatch consumer has not caught up to decides nothing: its listing is ahead of the
-// record, so a question it shows may already be answered. The hold's release decides it.
+// record, so a question it shows may already be answered. The hold's release decides it. The held
+// summary is the root's whole listing — its title, rank and legion label as seeded — since a newer
+// listing records the label it shows, as the event that moved it would.
 func TestAHeldRootIsNotDecidedBeforeTheConsumerCatchesUp(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := awaitingRig(t, pool, 1)
-	admission.holdDeferred(map[string]intake.DispatchIssue{"LEGION-208": {Key: "LEGION-208", Status: "todo", Seq: 20}}, 100)
+	admission.holdDeferred(map[string]intake.DispatchIssue{"LEGION-208": {Key: "LEGION-208", Title: "LEGION-208", Status: "todo", Rank: "U",
+		HandedOver: true, Seq: 20}}, 100)
 	tick(t, pool, admission, "tick-held")
 	if got := issue(t, pool, "LEGION-208").Phase; got != phase.Admitted {
 		t.Fatalf("phase = %s, want the held root left where it stands", got)

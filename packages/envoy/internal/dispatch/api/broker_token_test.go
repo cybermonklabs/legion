@@ -10,7 +10,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -21,7 +20,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
@@ -32,8 +32,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -203,7 +205,15 @@ func liveDaemonToken(jkt string) ciphertoken.Introspection {
 	return token
 }
 
-// liveIssueCreateToken is the broker's answer for a marked project controller's own token:
+// liveDaemonTokenOf is the daemon token the broker grants for one named project's daemon.
+func liveDaemonTokenOf(jkt, key string) ciphertoken.Introspection {
+	token := liveNamedToken(jkt)
+	token.Session, token.Scope, token.Projects = legionDaemonSessionPrefix+key, ciphertoken.ScopeLegionStatus, []string{key}
+	return token
+}
+
+// liveIssueCreateToken is the broker's answer for the token of the pod
+// BROKER_EXCHANGE_ISSUE_CREATE_PODS names for its account, such as a project's controller pod:
 // ProjectScopeNamed for project under dynamic session, holding ScopeIssueCreate alone.
 func liveIssueCreateToken(jkt, project, session string) ciphertoken.Introspection {
 	token := liveNamedToken(jkt)
@@ -334,7 +344,7 @@ func stubBrokerTokens(t *testing.T, broker *ciphertokentest.StubBroker, options 
 			BrokerURL: broker.Server.URL,
 			Account:   ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", accountTokenFile(t, credentialTestAccountToken)),
 			Origins:   []string{testServerURL},
-			Replay:    store.NewDPoPProofs(database.Pool),
+			Replay:    dpopreplay.NewDPoPProofs(database.Pool),
 			// What Dispatch itself passes: the check keys its bucket on the address
 			// Dispatch's own proxy-trust rule reads, never one of its own, and serves a
 			// read-only token on the reads of its read class, a results token on the routes its
@@ -344,6 +354,10 @@ func stubBrokerTokens(t *testing.T, broker *ciphertokentest.StubBroker, options 
 			ServesReadOnly:    true,
 			ServesResults:     true,
 			ServesApproveOnly: true,
+			// The rig's tests read what the broker answers, not the five-second introspection
+			// bound, and a runner busy enough to stall the whole test binary holds the stub's
+			// answer past it.
+			WaitArm: testwait.BoundArm(t),
 		}
 		for _, option := range options {
 			option(&opts)
@@ -1158,6 +1172,43 @@ func TestABrokerTokensReresolutionIsNotProofCheckedAgain(t *testing.T) {
 	if err := served.callerStillResolves(admitted); err == nil {
 		t.Fatalf("a revoked token kept resolving on an open connection %s after its answer was remembered; want the refusal once AffirmativeCacheTTL has passed",
 			ciphertoken.AffirmativeCacheTTL)
+	}
+}
+
+// TestDispatchKeepsABrokerAnswerTenMinutesAtMost: once the broker stops holding a token live,
+// Dispatch refuses it no later than ten minutes after the live answer it remembered, on a new
+// request (`dispatch whoami`'s route) and on an open socket's re-resolution (callerStillResolves),
+// so a person the broker stops serving loses Dispatch within that bound. The broker's live answer
+// expires an hour after it was given, so the token's own expiry ends nothing here. The cache reads
+// the verifier's clock (ciphertoken.Options.Now), a fake the row moves to ten minutes past the
+// remembered answer; a proof's acceptance stays on the real clock. Control: a cache that keeps a
+// live answer past ten minutes still serves both there, and the row fails naming each.
+func TestDispatchKeepsABrokerAnswerTenMinutesAtMost(t *testing.T) {
+	t.Parallel()
+	cacheClock := clocktest.New(time.Now())
+	rig := newBrokerTokenRig(t, func(options *ciphertoken.Options) { options.Now = cacheClock.Now })
+	caller := newBrokerCaller(t)
+	const token = "a-token-the-broker-stops-holding-live"
+	rig.broker.Says(token, liveNamedTokenAt(caller.jkt, cacheClock.Now()))
+	served := directServer(rig.deps)
+	remembered := cacheClock.Now()
+
+	if who := rig.serve(caller.presenting(t, http.MethodGet, "/api/v1/whoami", token, nil)); who.Code != http.StatusOK {
+		t.Fatalf("whoami while the broker holds the token live: status=%d body=%s", who.Code, who.Body.String())
+	}
+	socket := caller.presenting(t, http.MethodGet, "/ws/live", token, nil)
+	if _, _, err := served.optionalActor(socket); err != nil {
+		t.Fatalf("the socket's upgrade while the broker holds the token live: %v", err)
+	}
+
+	rig.broker.Says(token, ciphertoken.Introspection{Active: false})
+	cacheClock.Set(remembered.Add(10 * time.Minute))
+	who := rig.serve(caller.presenting(t, http.MethodGet, "/api/v1/whoami", token, nil))
+	if refusal := decodeBody[refusalAnswer](t, who); who.Code != http.StatusUnauthorized || refusal.Code != "BROKER_TOKEN_NOT_ACTIVE" {
+		t.Errorf("whoami ten minutes after the live answer, the broker no longer holding the token live: status=%d refusal=%+v, want 401 BROKER_TOKEN_NOT_ACTIVE", who.Code, refusal)
+	}
+	if err := served.callerStillResolves(socket); err == nil {
+		t.Errorf("the open socket's caller still resolves ten minutes after the live answer, the broker no longer holding the token live")
 	}
 }
 
@@ -2005,17 +2056,14 @@ func TestNoMintHoldsLegionStatus(t *testing.T) {
 	}
 	t.Run("a row written straight into the table", func(t *testing.T) {
 		for _, scopes := range [][]string{{model.ScopeLegionStatus}, {model.ScopePerson, model.ScopeLegionStatus}} {
-			plaintext, hash, err := newAgentToken()
-			if err != nil {
-				t.Fatalf("make a token: %v", err)
-			}
-			_, err = rig.database.Pool.Exec(context.Background(), `
+			plaintext, hash := newAgentToken()
+			_, err := rig.database.Pool.Exec(context.Background(), `
 				insert into agent_tokens (owner, name, token_hash, prefix, scopes)
 				values ($1, $2, $3, $4, $5)
 			`, brokerTestPerson, "straight", hash[:], plaintext[len("dsp_"):len("dsp_")+agentTokenPrefixLength], scopes)
-			var refusal *pgconn.PgError
-			if !errors.As(err, &refusal) || refusal.Code != "23514" || refusal.ConstraintName != "agent_tokens_scopes_check" {
-				t.Errorf("an insert of a token holding %q: %v, want SQLSTATE 23514 naming agent_tokens_scopes_check", scopes, err)
+			state := store.ReadSQLState(err)
+			if !state.Is(pgerrcode.CheckViolation) || state.PgError().ConstraintName != "agent_tokens_scopes_check" {
+				t.Errorf("an insert of a token holding %q: %v, want SQLSTATE %s naming agent_tokens_scopes_check", scopes, err, pgerrcode.CheckViolation)
 			}
 		}
 	})
@@ -2050,5 +2098,94 @@ func TestADaemonsWriteRecordsNoScopeAnActCannotCarry(t *testing.T) {
 				t.Errorf("the act records scopes %q, want %q", actor.Act.Scopes, c.scopes)
 			}
 		})
+	}
+}
+
+// TestABrokerTokenTiesItsSessionToItsPerson: the first request a broker-issued token makes records
+// its session's tie to the person it acts for (session_owners), in one statement. The session's
+// next request sends none: the process remembers the person it tied the session to. A token that
+// names a service and no person ties its session to nobody and sends no tie statement, and so does
+// a results token, whose person is not the one whose code its run executes.
+//
+// Controls: take recordSessionToken out of brokerTokenActor, and session_owners holds no tie; drop
+// the results token's skip from recordSessionToken, and it holds the workflow's session too.
+func TestABrokerTokenTiesItsSessionToItsPerson(t *testing.T) {
+	t.Parallel()
+	statements := &statementCounter{}
+	rig := newBrokerTokenRigOn(t, testServerOptions{tracer: statements})
+	caller := newBrokerCaller(t)
+	const acting, machine, machineSession = "a-token-acting-for-its-person", "a-token-of-a-machine-nobody-signed-in-on", "ses_machine"
+	rig.broker.Says(acting, personScopedTokenAnswer(caller.jkt))
+	machineAnswer := serviceOnlyToken(caller.jkt)
+	machineAnswer.Session = machineSession
+	rig.broker.Says(machine, machineAnswer)
+	const results = "a-token-of-a-results-entry"
+	resultsAnswer := resultsOnlyToken(caller.jkt, resultsTokenProject)
+	rig.broker.Says(results, resultsAnswer)
+	// get makes one GET of path under token and answers how many statements it sent, and how many
+	// of them wrote a tie of session.
+	get := func(path, token, session string) (sent, tied int) {
+		t.Helper()
+		mark := statements.mark()
+		if response := rig.serve(caller.presenting(t, http.MethodGet, path, token, nil)); response.Code != http.StatusOK {
+			t.Fatalf("GET %s under %s: status=%d body=%s", path, token, response.Code, response.Body.String())
+		}
+		return statements.mark() - mark, statements.count(mark, "insert into session_owners", session)
+	}
+
+	firstSent, firstTied := get("/api/v1/whoami", acting, brokerTestSession)
+	if _, machineTied := get("/api/v1/whoami", machine, machineSession); machineTied != 0 {
+		t.Errorf("the request of a token that names no person sent %d tie statements, want none", machineTied)
+	}
+	// A results token is served on its results list and the caller-introspection routes alone, so
+	// it reads the OpenAPI document.
+	if _, resultsTied := get("/api/v2/openapi", results, resultsAnswer.Session); resultsTied != 0 {
+		t.Errorf("the request of a results token sent %d tie statements, want none", resultsTied)
+	}
+	rows, err := rig.database.Pool.Query(context.Background(), `select session_id || ' ' || login from session_owners order by 1`)
+	if err != nil {
+		t.Fatalf("read session_owners: %v", err)
+	}
+	ties, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read session_owners: %v", err)
+	}
+	if want := []string{brokerTestSession + " " + brokerTestPerson}; !slices.Equal(ties, want) {
+		t.Fatalf("session_owners holds %v, want %v: the session tied to its person, and the machine's and the workflow's to nobody", ties, want)
+	}
+	if firstTied != 1 {
+		t.Errorf("the session's first request sent %d tie statements, want 1", firstTied)
+	}
+	laterSent, laterTied := get("/api/v1/whoami", acting, brokerTestSession)
+	t.Logf("whoami under a broker token that names a person: %d statements on the session's first request, %d on its next", firstSent, laterSent)
+	if laterTied != 0 {
+		t.Errorf("the session's next request sent %d tie statements, want none: the process remembers the tie", laterTied)
+	}
+}
+
+// TestTheSessionMemoryKeepsTheSessionsSeenLast: recordSessionToken's memory holds at most
+// sessionRecordsLimit sessions. A session seen again moves to the front, and a new one past the
+// limit drops the session seen least recently, not the one just seen again.
+//
+// Control: drop the eviction from remember, and the memory holds one session past its limit.
+func TestTheSessionMemoryKeepsTheSessionsSeenLast(t *testing.T) {
+	t.Parallel()
+	var records sessionRecords
+	for i := range sessionRecordsLimit {
+		records.remember(fmt.Sprintf("ses_%d", i))
+	}
+	records.remember("ses_0")
+	records.remember("ses_new")
+	if len(records.items) != sessionRecordsLimit || records.order.Len() != sessionRecordsLimit {
+		t.Fatalf("the memory holds %d sessions in its map and %d in its order, want its limit %d in each",
+			len(records.items), records.order.Len(), sessionRecordsLimit)
+	}
+	if _, held := records.items["ses_1"]; held {
+		t.Errorf("the memory still holds ses_1, the session seen least recently, after one past its limit came")
+	}
+	for _, session := range []string{"ses_0", "ses_2", "ses_new"} {
+		if _, held := records.items[session]; !held {
+			t.Errorf("the memory dropped %s, which was seen more recently than ses_1", session)
+		}
 	}
 }

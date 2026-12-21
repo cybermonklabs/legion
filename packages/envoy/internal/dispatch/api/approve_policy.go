@@ -68,12 +68,15 @@ type approveRoute struct {
 // the two versions cannot drift.
 //
 // The list is the routes whose OAuthScopes name approve, the routes that settle what a person
-// settles, less two: the mint and the change of a personal token, since a token they made or
-// widened would be an approve credential written to the box the session runs on, which is what
-// the proxy exists to keep off it. The revoke of a personal token stays. Beside them is the answer
-// of an ask, which checks approve in its handler for an approval request and refuses an
-// approve-only token the answer of every other ask. The answer's entry names the state answered:
-// the other states of the ask's /api/v2 route are no answer, so the token is not served them.
+// settles, less the mint and the change of a personal token, since a token they made or widened
+// would be an approve credential written to the box the session runs on, which is what the proxy
+// exists to keep off it, and less the writes of a project's access record, of its list and of a
+// person's member kind, since an approval grant's token changes neither who sees a project nor
+// anyone's member kind; none of their files states ApproveOnly. The revoke of a personal token
+// stays. Beside them is the answer of an ask, which checks approve in its handler for an approval
+// request and refuses an approve-only token the answer of every other ask. The answer's entry names
+// the state answered: the other states of the ask's /api/v2 route are no answer, so the token is
+// not served them.
 //
 // routes refuses a table this list does not map onto (applyApprovePolicy).
 func approveList(declared []routeDecl) []approveRoute {
@@ -365,6 +368,32 @@ func (s *server) askKind(ctx context.Context, id string) (string, error) {
 func approveOnlyRequest(r *http.Request) bool {
 	credential := resolvedCredential(r.Context())
 	return credential != nil && credential.ApproveOnly
+}
+
+// personPodRequest reports whether decideBrokerToken resolved r's caller to a token the secrets
+// broker minted for a person's pod (model.Credential.PersonPod), read as approveOnlyRequest reads
+// an approve-only one. The person actor a handler acts as (actingPerson) carries no credential, so
+// the routes that make a person's decision read it here.
+func personPodRequest(r *http.Request) bool {
+	credential := resolvedCredential(r.Context())
+	return credential != nil && credential.PersonPod
+}
+
+// refusePersonPodDecision writes 403 PERSON_POD_TOKEN and answers true for a request under a
+// person's pod's token (personPodRequest) about to make its person's decision, which decision
+// names ("an answer", "a decline", "handing the ask to another person"): the pod's agent acts for
+// its person but is not the person deciding. It answers false and writes nothing for every other
+// request. recordAnswer, recordDecline and handAskOn call it before they read anything else, and
+// putAskStateV2 before its no-op compare, so a pod's repeat of its person's own decision is
+// refused too, never answered 200. recordResolution makes its own check inside its transaction,
+// since only the close of another session's approval request is the person's.
+func refusePersonPodDecision(w http.ResponseWriter, r *http.Request, decision string) bool {
+	if !personPodRequest(r) {
+		return false
+	}
+	writeError(w, r, apicode.PersonPodToken, "this request's credential is a person's pod's token, which acts for its person but is not that person, and "+
+		decision+" is the person's own decision: nothing was recorded")
+	return true
 }
 
 // approveOnlyAnswerRefusal is the refusal of an answer to an ask of kind sent under an approve-only

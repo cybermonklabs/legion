@@ -163,8 +163,7 @@ type localRuntime struct {
 	// makes it, tells its pane it as XDG_STATE_HOME, and ends what the pane's generation left
 	// under it once the pane's process group has ended (endRoleProcesses). The rig keeps one for
 	// each claim (rigRoleStateHome).
-	stateHome    func(stateDir string, token claim.Token) string
-	workspaceDir func(issue string) string
+	stateHome func(stateDir string, token claim.Token) string
 
 	mu      sync.Mutex
 	panes   map[claim.Token]*localPane
@@ -418,10 +417,15 @@ func (r *localRuntime) launch(ctx context.Context, spec runtime.SpawnSpec) (runt
 
 	// The daemon's own controller works on no issue, so it runs in a window and a working
 	// directory of its own, named as the tmux runtime names them (its controllerWindow): a locator
-	// whose window is empty is one the store refuses to read back.
-	window, workDir := strings.ToLower(spec.Issue), r.workDir(spec.Issue)
-	if spec.Role == claim.RoleController {
-		window, workDir = "controller", filepath.Join(r.stateDir, "controller")
+	// whose window is empty is one the store refuses to read back. Every other pane runs in the
+	// issue's workspace that the tmux runtime gives it (tmux.WorkspaceDir).
+	window, workDir := "controller", filepath.Join(r.stateDir, "controller")
+	if spec.Role != claim.RoleController {
+		dir, err := tmux.WorkspaceDir(r.stateDir, spec.Repository, spec.Issue)
+		if err != nil {
+			return runtime.Locator{}, fmt.Errorf("spawn %s: its working directory: %w", spec.Claim, err)
+		}
+		window, workDir = strings.ToLower(spec.Issue), dir
 	}
 	if err := os.MkdirAll(workDir, 0o700); err != nil {
 		return runtime.Locator{}, fmt.Errorf("spawn %s: make its working directory: %w", spec.Claim, err)
@@ -450,6 +454,14 @@ func (r *localRuntime) launch(ctx context.Context, spec runtime.SpawnSpec) (runt
 	}, files)
 	if err != nil {
 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
+	}
+	// This runtime makes each claim's working directory itself, as a pod does
+	// (ProvisionsWorkspaces), so the daemon leaves a review role's recorded commits to it as it
+	// leaves them to the Sandbox runtime (specs' reviewerEnvironment runs for a host workspace
+	// alone). It tells them as a pod tells them (sandbox's agentEnv), so the legion tool's
+	// submit_review sends the head the pane reviews (LEGION_REVIEW_HEAD).
+	if spec.ReviewHead != "" {
+		variables = append(variables, workspace.ReviewHeadEnv+"="+spec.ReviewHead, workspace.ReviewBaseEnv+"="+spec.ReviewBase)
 	}
 
 	argv, pairs, err := r.agentCommand(spec, boot, promptFile)
@@ -587,32 +599,21 @@ func (r *localRuntime) agentCommand(spec runtime.SpawnSpec, bootToken runtime.Se
 	return []string{"sh", "-c", command}, pairs, nil
 }
 
-// workDir is the working directory of every pane of issue, which launch makes: the roles of one
-// issue share it, as they share the issue's jj workspace in a pod.
-func (r *localRuntime) workDir(issue string) string {
-	if r.workspaceDir != nil && issue != "" {
-		return r.workspaceDir(issue)
-	}
-	return filepath.Join(r.stateDir, "workspaces", issue)
-}
-
-// canonicalWorkspaces makes each issue's working directory the one Provision makes for it in
-// repository (workspace.Location). The legion tool takes no other LEGION_WORKSPACE as the issue's
-// working copy (taskDir in packages/pi-shared/src/handoff-record.ts), so a proof whose panes
-// complete their steps through it needs this.
-func (r *localRuntime) canonicalWorkspaces(repository string) {
+// workDir is the working directory launch gives every pane of issue in repository (owner/name),
+// the issue's workspace that the tmux runtime starts each of its panes in (tmux.WorkspaceDir): the
+// roles of one issue share it, as they share the issue's jj workspace in a pod. A proof makes it
+// ready before the first launch.
+func (r *localRuntime) workDir(repository, issue string) string {
 	r.t.Helper()
 	repo, err := ghrepo.Parse("the proof's repository", repository)
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	r.workspaceDir = func(issue string) string {
-		located, err := workspace.Location(r.stateDir, repo, issue)
-		if err != nil {
-			panic(err)
-		}
-		return located.Dir
+	dir, err := tmux.WorkspaceDir(r.stateDir, repo, issue)
+	if err != nil {
+		r.t.Fatalf("the workspace of %s in %s: %v", issue, repository, err)
 	}
+	return dir
 }
 
 // paneEnvironment is the child's whole environment. It holds the variables a pane is told, and

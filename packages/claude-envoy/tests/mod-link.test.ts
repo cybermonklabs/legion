@@ -2,13 +2,13 @@ import { afterEach, expect, jest, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { chmod, mkdir, rename, rm, stat } from "node:fs/promises"
 import { request as httpRequest } from "node:http"
-import { createServer, type Server } from "node:net"
+import { createServer, type Server, type Socket } from "node:net"
 import { basename, dirname, join } from "node:path"
 import { type DeliveryReplyArgs, renderInbound } from "@legion/envoy-client/delivery"
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { realTimeDeadline } from "@legion/test-fixtures/deadline"
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
-import { settled } from "@legion/test-fixtures/wait"
+import { settled, timeLeft } from "@legion/test-fixtures/wait"
 import {
   MOD_HEALTH_MARKER,
   MOD_INSTANCE_HEADER,
@@ -155,6 +155,40 @@ async function staleSocket(path: string): Promise<void> {
   const closed = Promise.withResolvers<void>()
   server.close(() => closed.resolve())
   await closed.promise
+}
+
+/** A process that holds `path` and answers whatever connects with `head`, then with `filler` one
+ *  byte every 200 ms, never ending the answer. `trickled` counts the filler bytes it has sent. */
+async function tricklingHolder(
+  path: string,
+  head: string,
+  filler: string,
+): Promise<{ readonly trickled: () => number; readonly close: () => Promise<void> }> {
+  let trickled = 0
+  const sockets = new Set<Socket>()
+  const server: Server = createServer((socket) => {
+    sockets.add(socket)
+    socket.on("error", () => undefined)
+    socket.write(head)
+    const timer = setInterval(() => {
+      if (socket.destroyed) return
+      socket.write(filler)
+      trickled += 1
+    }, 200)
+    socket.on("close", () => clearInterval(timer))
+  })
+  const listening = Promise.withResolvers<void>()
+  server.listen(path, () => listening.resolve())
+  await listening.promise
+  return {
+    trickled: () => trickled,
+    close: async () => {
+      for (const socket of sockets) socket.destroy()
+      const closed = Promise.withResolvers<void>()
+      server.close(() => closed.resolve())
+      await closed.promise
+    },
+  }
 }
 
 /** The message a request rejects with, read as the request is made: a rejection nothing is
@@ -335,6 +369,47 @@ test("takes over a socket a dead server left behind", async () => {
     body: { link: MOD_HEALTH_MARKER },
   })
 })
+
+// A process that holds the socket's path and answers the probe a byte at a time resets an idle
+// timeout with every byte, so the link takes the path only because the whole probe has a limit.
+// It runs on the real clock: the defect is bytes spaced out in real time, which a probe held on
+// Bun's fake clock would never see time pass between. The probe gives up after a second; five
+// leave room for a loaded host and stay far inside the half minute the mod spends looking for the
+// socket.
+const TRICKLED_PROBE_BOUND_MS = 5_000
+for (const [answer, head, filler] of [
+  ["its status line and headers a byte at a time", "HTTP/1.1 200 OK\r\nx-pad: ", "a"],
+  [
+    "its body a byte at a time, never ending it",
+    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\r\n",
+    " ",
+  ],
+] as const) {
+  test(`takes over a socket whose holder answers the probe with ${answer}, within ${TRICKLED_PROBE_BOUND_MS} ms`, async () => {
+    const dir = await directory()
+    const path = sessionModSocket("trickled", { XDG_RUNTIME_DIR: dir })
+    await mkdir(dirname(path), { recursive: true, mode: 0o700 })
+    const holder = await tricklingHolder(path, head, filler)
+    try {
+      const started = performance.now()
+      const link = unwrap(
+        await settled(
+          "the link to take the path from a holder that trickles its answer",
+          outcome(start(dir, "trickled")),
+        ),
+      )
+      expect(performance.now() - started).toBeLessThan(TRICKLED_PROBE_BOUND_MS)
+      expect(holder.trickled()).toBeGreaterThan(1)
+      expect(link.socketPath).toBe(path)
+      expect(await call(path, "GET", MOD_ROUTE_HEALTH)).toEqual({
+        status: 200,
+        body: { link: MOD_HEALTH_MARKER },
+      })
+    } finally {
+      await holder.close()
+    }
+  })
+}
 
 test("refuses a socket a live link already answers, and leaves that link serving", async () => {
   const dir = await directory()
@@ -705,13 +780,25 @@ function wrote(request: ModRequest): ModResult {
 test("a card no mod answered is written once, by its resend, when the mod finally polls", async () => {
   const dir = await directory()
   const link = await start(dir, "s23")
-  const session = sessionOn(link, 300)
+  // The first card's show bound is short only so the row does not wait a live session's 30 s for
+  // a frame no mod answers.
+  const stopped = sessionOn(link, 300)
 
   await expect(
-    session.show({ content: BLOCKS, eventId: "evt-1", text: CARD }),
+    stopped.show({ content: BLOCKS, eventId: "evt-1", text: CARD }),
   ).rejects.toBeInstanceOf(ModRequestNotSentError)
 
-  const showing = session.show({ content: BLOCKS, eventId: "evt-1", text: CARD })
+  // The resend waits for the mod's poll and its answer as long as the row has left, as a live
+  // session's show waits its 30 s: on a loaded runner a 300 ms bound here ran out before the poll
+  // below reached the link, or before its answer came back. Its outcome is read as it is made, so
+  // a row that fails before it reads `showing` leaves no rejection behind.
+  const showing = outcome(
+    modSession({ link, showMs: Math.floor(timeLeft()), warn: () => undefined }).show({
+      content: BLOCKS,
+      eventId: "evt-1",
+      text: CARD,
+    }),
+  )
   const requests = polled(await call(link.socketPath, "POST", MOD_ROUTE_REQUESTS, {}))
   expect(requests.map((request) => request.call)).toEqual(["session.message"])
   const asked = requests[0]
@@ -722,7 +809,7 @@ test("a card no mod answered is written once, by its resend, when the mod finall
   await call(link.socketPath, "POST", MOD_ROUTE_RESULTS, {
     results: [wrote(asked)],
   })
-  await showing
+  unwrap(await showing)
 
   const next = call(link.socketPath, "POST", MOD_ROUTE_REQUESTS, {})
   const model = link.request("session.model", undefined)
@@ -774,7 +861,7 @@ async function commandRouterOn(link: ModLink, dir: string, body: string, staleCo
   const session = modSession({ link, warn: () => undefined })
   const mode = "steer"
   const router = createUserTurnRouter({
-    taken: () => undefined,
+    taken: async () => undefined,
     // A connected check can precede a close. The request still uses the real closed link.
     session: staleConnection ? { ...session, connected: () => true } : session,
     sessionId: () => liveSessionId,

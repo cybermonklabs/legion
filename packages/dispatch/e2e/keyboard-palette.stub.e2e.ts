@@ -107,7 +107,7 @@ const nestedArchitectureTest = stubbed(async () => {
   return { project: "CORE" };
 });
 
-test("a failed palette search keeps its Retry action @pr", async ({ page, scene }) => {
+test("a failed palette search keeps its Retry action", async ({ page, scene }) => {
   let searches = 0;
   await page.route(searchPath, async (route) => {
     searches += 1;
@@ -145,7 +145,7 @@ test("a failed palette search keeps its Retry action @pr", async ({ page, scene 
   await expect.poll(() => searches).toBeGreaterThan(searchesBeforeRetry);
 });
 
-test("g d opens the route's project Documents, from an issue key or a project path, and g p picks a project @pr", async ({
+test("g d opens the route's project Documents, from an issue key or a project path, and g p picks a project", async ({
   page,
   scene,
 }) => {
@@ -182,7 +182,7 @@ test("g d opens the route's project Documents, from an issue key or a project pa
   await expect(page).toHaveURL(/\/projects\/OPS\/documents$/);
 });
 
-test("Shift+S and Shift+M toggle the sidebar and the margin, and the choice survives a reload @pr", async ({
+test("Shift+S and Shift+M toggle the sidebar and the margin, and the choice survives a reload", async ({
   page,
   scene,
 }) => {
@@ -207,7 +207,7 @@ test("Shift+S and Shift+M toggle the sidebar and the margin, and the choice surv
   await expect(page.getByTestId("margin-rail")).toHaveCount(0);
 });
 
-test("the rail's Search control shows the same actions as the keyboard palette @pr", async ({
+test("the rail's Search control shows the same actions as the keyboard palette", async ({
   page,
   scene,
 }) => {
@@ -221,7 +221,7 @@ test("the rail's Search control shows the same actions as the keyboard palette @
 });
 
 inboxTest(
-  "a focus-dependent row is offered, survives filtering, and runs on the row that opened the palette @pr",
+  "a focus-dependent row is offered, survives filtering, and runs on the row that opened the palette",
   async ({ page, scene }) => {
     await page.goto("/");
     await expect(page.locator("[data-inbox-row]")).toHaveCount(1);
@@ -257,7 +257,7 @@ inboxTest(
 );
 
 boardTest(
-  "a board card's row runs on the card that opened the palette @pr",
+  "a board card's row runs on the card that opened the palette",
   async ({ page, scene }) => {
     await page.setViewportSize({ height: 900, width: 1280 });
     await page.goto(`/projects/${scene.project}/issues`);
@@ -289,7 +289,7 @@ boardTest(
   }
 );
 
-test("a fresh open starts on an empty query, so it lists the new page's actions @pr", async ({
+test("a fresh open starts on an empty query, so it lists the new page's actions", async ({
   page,
   scene,
 }) => {
@@ -324,7 +324,7 @@ test("a fresh open starts on an empty query, so it lists the new page's actions 
 });
 
 listTest(
-  "a List row's own row runs on the row that opened the palette, and its movement keys are no rows @pr",
+  "a List row's own row runs on the row that opened the palette, and its movement keys are no rows",
   async ({ page, scene }) => {
     await page.goto(`/projects/${scene.project}/issues`);
     const row = page
@@ -351,7 +351,7 @@ listTest(
 );
 
 inboxTest(
-  "the Inbox offers the selection's snooze but not the keys that mark and clear it @pr",
+  "the Inbox offers the selection's snooze but not the keys that mark and clear it",
   async ({ page, scene }) => {
     await page.goto("/");
     const row = page.locator("[data-inbox-row]");
@@ -398,7 +398,7 @@ inboxTest(
   }
 );
 
-test("below xl the margin is the route's own sheet, so Shift+M and its row change nothing @pr", async ({
+test("below xl the margin is the route's own sheet, so Shift+M and its row change nothing", async ({
   page,
   scene,
 }) => {
@@ -421,15 +421,16 @@ test("below xl the margin is the route's own sheet, so Shift+M and its row chang
   await page.locator("body").focus();
   await page.keyboard.press("Shift+M");
   // Below xl the margin is the route's own sheet, so Shift+M stores nothing, and a write that
-  // never happens marks nothing to wait on: this window is the check. The keymap writes
-  // `localStorage` in the task of the keypress it acts on, so 300 ms of real time is many frames
-  // past where the read below would see one.
-  await page.waitForTimeout(300);
+  // never happens marks nothing to wait on. The keymap writes `localStorage` in the task of the
+  // keypress it acts on (`useUserPreference`'s setter), so a key pressed after it that the keymap
+  // draws - the palette's own - says that task has run, and anything it stored is there to read.
+  await page.keyboard.press(`${await modKey(page)}+k`);
+  await expect(dialog).toBeVisible();
   expect(await stored()).toBe(before);
 });
 
 architectureTest(
-  "the Architecture tab offers its focused component's Open row, and not its movement keys @pr",
+  "the Architecture tab offers its focused component's Open row, and not its movement keys",
   async ({ page, scene }) => {
     await page.goto(`/projects/${scene.project}/architecture`);
     const row = page.locator('[data-component-row="platform"]');
@@ -455,7 +456,7 @@ architectureTest(
   }
 );
 
-test("Keyboard shortcuts is a row that opens its own dialog, and a project is a row of the bar itself @pr", async ({
+test("Keyboard shortcuts is a row that opens its own dialog, and a project is a row of the bar itself", async ({
   page,
   scene,
 }) => {
@@ -480,7 +481,7 @@ test("Keyboard shortcuts is a row that opens its own dialog, and a project is a 
   await expect(page.getByRole("dialog", { name: "Keyboard shortcuts" })).toBeVisible();
 });
 
-test("the arrows keep the highlighted row in view when the list is longer than the palette @pr", async ({
+test("the arrows keep the highlighted row in view when the list is longer than the palette", async ({
   page,
   scene,
 }) => {
@@ -507,7 +508,7 @@ test("the arrows keep the highlighted row in view when the list is longer than t
 });
 
 nestedArchitectureTest(
-  "a nested Architecture level offers Up one level, and not the keys that move into children @pr",
+  "a nested Architecture level offers Up one level, and not the keys that move into children",
   async ({ page, scene }) => {
     await page.goto(`/projects/${scene.project}/architecture?component=platform`);
     const row = page.locator('[data-component-row="web"]');
@@ -532,7 +533,7 @@ nestedArchitectureTest(
   }
 );
 
-test("on a short window the palette fits the screen and each highlighted row shows whole @pr", async ({
+test("on a short window the palette fits the screen and each highlighted row shows whole", async ({
   page,
   scene,
 }) => {
@@ -571,7 +572,7 @@ test("on a short window the palette fits the screen and each highlighted row sho
   }
 });
 
-test("a window that shrinks under an open palette keeps the highlighted row in view @pr", async ({
+test("a window that shrinks under an open palette keeps the highlighted row in view", async ({
   page,
   scene,
 }) => {

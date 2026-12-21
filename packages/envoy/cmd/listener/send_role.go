@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -137,12 +138,13 @@ func refuseRoleClaimRead(w http.ResponseWriter, record *requestRecord, role stri
 // that names no source session and tell Dispatch the end of its copy's keep window, which
 // settles a person's delivery attempt. A keep_for (parseKeepFor) asks the listener to keep a
 // role copy for a chosen window and tell Dispatch its end by the send's dedupe key, even when
-// it names no post or source session. A send's source dispatch (sendHandler) has the session
-// read the message as Dispatch's own delivery, a person's message or comment among them. So each
-// is taken on Dispatch's verified identity alone, never on what the body, the caller's own word,
-// says of who sent it. Every other caller is refused: a session's broker token, the shared token,
-// another service's identity token, no credential, and any caller of a listener that names no
-// Dispatch principal.
+// it names no post or source session; a Legion daemon's own token may ask for one too. A send's
+// source dispatch (sendHandler) has the session read the message as Dispatch's own delivery, a
+// person's message or comment among them. So each is taken on Dispatch's verified identity (and a
+// keep_for on a Legion daemon's own token too, which makes no message Dispatch's), never on what
+// the body, the caller's own word, says of who sent it. Every other caller is refused: a session's
+// broker token, the shared token, another service's identity token, no credential, and any caller
+// of a listener that names no Dispatch principal.
 func dispatchFieldRefusal(r *http.Request, dispatchPrincipal, field string) string {
 	if dispatchPrincipal == "" {
 		return field + " is taken from Dispatch's own principal alone, and this listener names none (ENVOY_DISPATCH_PRINCIPAL)"
@@ -156,29 +158,48 @@ func dispatchFieldRefusal(r *http.Request, dispatchPrincipal, field string) stri
 	return ""
 }
 
-// keepForField names the request field that lets Dispatch set a kept role copy's window.
+// keepForField names the request field that lets Dispatch or a Legion daemon set a kept role copy's
+// window.
 const keepForField = "keep_for"
 
-// parseKeepFor reads a nonempty keep time from Dispatch's verified principal alone. It checks
-// the principal first, then that the request is a role publish or a role-marked send, then
-// that the duration is in whole minutes from one minute through maxRoleKeepWindow.
+// parseKeepFor reads a nonempty keep time from Dispatch's verified principal or a Legion daemon's
+// own broker token (daemonCaller) alone: the daemon's notice core keeps no message of its own, and
+// asks Envoy to keep each notice for its recipient's next holder for the time the core waits on it.
+// role is the role the request is for, the lane of a role publish or a send's role mark, and empty
+// for any other request. It checks the caller first, then that the request is for a role, then
+// that a daemon's role is one of its own project's (roleNameOfProjects), and last that the
+// duration is in whole minutes from one minute through maxRoleKeepWindow, and for a daemon's token
+// through roleKeepWindow, Envoy's one-hour keep, which the daemon's notice core waits on.
 // It reports whether it refused the request; zero without a refusal leaves the default window.
-func parseKeepFor(w http.ResponseWriter, r *http.Request, d *listenerDeps, record *requestRecord, raw string, isRole bool) (time.Duration, bool) {
+func parseKeepFor(w http.ResponseWriter, r *http.Request, d *listenerDeps, record *requestRecord, raw, role string) (time.Duration, bool) {
 	if raw == "" {
 		return 0, false
 	}
-	if refusal := dispatchFieldRefusal(r, d.dispatchPrincipal, keepForField); refusal != "" {
-		record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, refusal, keepForField)
+	refusal := dispatchFieldRefusal(r, d.dispatchPrincipal, keepForField)
+	fromDispatch := refusal == ""
+	if !fromDispatch && !daemonCaller(r) {
+		record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused,
+			refusal+"; a Legion daemon's own broker token may send it too, and this request's credential is not one", keepForField)
 		return 0, true
 	}
-	if !isRole {
+	if role == "" {
 		record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, keepForField+" requires a role publish or a role-marked send", keepForField)
 		return 0, true
 	}
+	most := maxRoleKeepWindow
+	if !fromDispatch {
+		most = roleKeepWindow
+		caller, _ := brokerCaller(r)
+		if _, own := roleNameOfProjects(role, caller.Projects); !own {
+			record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused,
+				fmt.Sprintf("%s is taken from a Legion daemon's token for a role of its own project, %s, alone, and role %s is not one", keepForField, strings.Join(caller.Projects, ", "), role), keepForField)
+			return 0, true
+		}
+	}
 	keepFor, ok := bus.ParseKeepFor(raw)
-	if !ok {
+	if !ok || keepFor > most {
 		record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest,
-			fmt.Sprintf("%s must be a Go duration in whole minutes from %s to %s", keepForField, time.Minute, maxRoleKeepWindow), keepForField)
+			fmt.Sprintf("%s must be a Go duration in whole minutes from %s to %s", keepForField, time.Minute, most), keepForField)
 		return 0, true
 	}
 	return keepFor, false
@@ -220,16 +241,18 @@ func parseKeepFor(w http.ResponseWriter, r *http.Request, d *listenerDeps, recor
 // as above, and so is one that names one, which the walk sends a dead letter when its keep
 // window ends. A send that asks for a keep time is owed an expiry notice to Dispatch instead.
 //
-// Every message that is kept raises the role's wake report first: a role released with its pod is
-// brought back only by the wake, and the daemons decide what a wake of a role whose holder is live
-// means, acting on it only for a released claim of their own. The wake costs the sender one
-// (senderCharge). Before the wake the route asks whether the bus would refuse the keep before it
+// Every message that is kept raises the role's wake report once its keep is decided, marked kept
+// when the copy is stored (keepRoleSend, reportRoleWake): a role released with its pod is brought
+// back only by the wake, a role with no claim is started only by a kept one, and the daemons decide
+// what a wake of a role whose holder is live means, acting on it only for a released claim of
+// their own or an unclaimed role of their own issue's task. The wake costs the sender one
+// (senderCharge). Before the keep the route asks whether the bus would refuse the keep before it
 // sent anything, because the deployed stream does not capture the role's kept lane, as a read of
 // its subjects made for the request confirms (keptLaneRefusal, with the request's ctx), and answers
 // such a refusal the not-sent 503 recorded subject_not_deployed, with no wake reported and nothing
-// kept or charged. A send refused for naming no source session raises the wake too, as the publish
-// route's refusal does: the wake brings back a released pod, and Dispatch's next send of the
-// attempt reaches it once it has claimed the role again.
+// kept or charged. A send refused for naming no source session raises the wake too, not marked
+// kept, as the publish route's refusal does: the wake brings back a released pod, and Dispatch's
+// next send of the attempt reaches it once it has claimed the role again.
 func handOffOrKeepRoleSend(ctx context.Context, w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, request listenerwire.SendRequest, target string, keep bus.Keep, result roles.Resolution) {
 	if result.State != roles.Live {
 		handed, duplicate, err := d.handoff.handOffForRequest(ctx, legionHandoffTarget{
@@ -245,7 +268,7 @@ func handOffOrKeepRoleSend(ctx context.Context, w http.ResponseWriter, d *listen
 			return
 		}
 		if bus.ClassifyKeptCopyFor(*item, keep.For) == bus.KeptCopyUnanswered {
-			reportRoleWake(d, d.delivery.logger, item.Role)
+			reportRoleWake(d, d.delivery.logger, item.Role, false)
 			charge.woke()
 			record.refuseRoleSendNoSourceSession(w, item.Role, result)
 			return
@@ -255,7 +278,6 @@ func handOffOrKeepRoleSend(ctx context.Context, w http.ResponseWriter, d *listen
 		record.refuseBusUnavailable(w, refusal)
 		return
 	}
-	reportRoleWake(d, d.delivery.logger, item.Role)
 	charge.woke()
 	keepRoleSend(w, d, record, charge, item, sender, target, result.Holder, request.ExpectsReply, keep)
 }
@@ -287,6 +309,7 @@ func handOffOrKeepRoleSend(ctx context.Context, w http.ResponseWriter, d *listen
 // Retry-After: 1.
 func keepRoleSend(w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, target, holder string, expectsReply json.RawMessage, keep bus.Keep) {
 	kept, err := keepForNextHolder(*d.delivery, item.Role, *item, keep)
+	reportRoleWake(d, d.delivery.logger, item.Role, err == nil)
 	if err != nil {
 		charge.keepFailed(err)
 		record.refuseBusUnavailable(w, fmt.Errorf("the kept lane of role %s did not store the message: %w", item.Role, err))

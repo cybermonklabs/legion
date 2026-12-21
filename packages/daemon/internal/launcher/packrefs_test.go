@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"strings"
 	"testing"
 )
 
@@ -30,12 +29,7 @@ type packRefsHelperPlan struct {
 // with what the launcher would pass on the command line carried in packRefsEnv, and the image's
 // own paths rooted where they are as it is called (roleSystemRoot), which it reads in t's own
 // goroutine rather than in the sweep's. Each init it starts is a child of t, which ends before t's
-// own deadline (reentry).
-//
-// A binary built with -race sleeps atexit_sleep_ms (1 s by default) before it exits, which an init
-// would spend after every git, whose end the launcher reads only once the init has gone, so a stop
-// a row times would carry that second. The helper turns the sleep off, keeping whatever else
-// GORACE asks for (roleInitHelperLaunch).
+// own deadline (reentry), and exits without the race runtime's sleep (childRaceOptions).
 func packHelperLaunch(t *testing.T) func(PackRefsConfig) ([]string, []string, error) {
 	t.Helper()
 	self, err := os.Executable()
@@ -48,8 +42,7 @@ func packHelperLaunch(t *testing.T) func(PackRefsConfig) ([]string, []string, er
 		if err != nil {
 			return nil, nil, err
 		}
-		gorace := strings.TrimSpace(os.Getenv("GORACE") + " atexit_sleep_ms=0")
-		return append([]string{self}, reentry(t, "TestPackRefsHelper")...), []string{packRefsEnv + "=" + string(body), "GORACE=" + gorace}, nil
+		return append([]string{self}, reentry(t, "TestPackRefsHelper")...), []string{packRefsEnv + "=" + string(body)}, nil
 	}
 }
 

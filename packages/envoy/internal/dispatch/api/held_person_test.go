@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -85,8 +86,8 @@ const holdDomainOfTheseTests = "other.example"
 type googleHold struct {
 	t          *testing.T
 	database   *store.Store
-	people     *store.PgPeopleStore
-	sessions   *store.PgSessionStore
+	people     *peoplestore.PgPeopleStore
+	sessions   *peoplestore.PgSessionStore
 	google     *oidctest.Issuer
 	flow       *oidc.CodeFlow
 	rule       identity.DomainRule
@@ -106,8 +107,8 @@ func newGoogleHold(t *testing.T) *googleHold {
 	hold := &googleHold{
 		t:        t,
 		database: database,
-		people:   store.NewPgPeopleStore(database.Pool, testSigningKey, nil),
-		sessions: store.NewPgSessionStore(database.Pool),
+		people:   peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil),
+		sessions: peoplestore.NewPgSessionStore(database.Pool),
 		google:   google,
 		flow:     flow,
 		rule:     identity.DomainRule{Domain: holdDomainOfTheseTests},
@@ -220,8 +221,8 @@ func TestARuleThatHoldsNobodyLeavesARecordedHoldUnread(t *testing.T) {
 		t.Run(rule.name, func(t *testing.T) {
 			t.Parallel()
 			database := storetest.Open(t)
-			people := store.NewPgPeopleStore(database.Pool, testSigningKey, nil)
-			membership := &identity.Membership{People: people, Sessions: store.NewPgSessionStore(database.Pool), Rule: rule.rule}
+			people := peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil)
+			membership := &identity.Membership{People: people, Sessions: peoplestore.NewPgSessionStore(database.Pool), Rule: rule.rule}
 			handler, _, _ := newTestServer(t, testServerOptions{store: database, standing: membership})
 			token := personalTokenOwnedBy(t, database, "alice", model.ScopePerson)
 			holdPerson(t, database, "alice", "")

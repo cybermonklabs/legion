@@ -126,9 +126,10 @@ test("runs the entry cannot place against each other follow the order of the row
   ]);
 });
 
-// A writable restore applies another tab's row through the live document, and its listener saves
-// the result again as a new row under the restoring tab's client: that row carries the other
-// client's items, which the entry places and shows all the same.
+// A tab of F0's release restores another tab's row through the live document, and its listener
+// saves the result again as a new row under the restoring tab's client; a refusal's recovery row
+// holds the whole document. Either row carries other clients' items, which the entry places and
+// shows all the same.
 test("a row that carries another client's items shows their text", () => {
   const server = serverWith("shared", 100);
   const [typed] = rowsOf(server, 7, [(browser) => typeInto(browser, " typed elsewhere")]);

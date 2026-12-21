@@ -457,3 +457,22 @@ func TestCarriesHeadLeavesAHeadUncarriedWhileItsFoldedRunRunsInARecordNoListener
 		}
 	}
 }
+
+// TestTheFoldKeepsTheAppIDOfTwoCopiesOfARunInEitherOrder: two records' copies of one run that
+// differ in the App id alone, one naming it and one written by a writer that drops it, fold to the
+// copy that names the App whichever record comes first (cistore.MergeStates).
+func TestTheFoldKeepsTheAppIDOfTwoCopiesOfARunInEitherOrder(t *testing.T) {
+	sha := strings.Repeat("a", 40)
+	unnamed := cistore.Check{Name: "unit", CheckRunID: 9001, URL: "https://github.com/acme/widgets/runs/9001",
+		Status: "completed", Conclusion: "success", ObservedAt: "2026-12-01T09:00:00Z"}
+	named := unnamed
+	named.AppID = "15368"
+	dropped := cistore.State{Owner: "acme", Repo: "widgets", Number: "7", SHA: sha, Checks: map[string]cistore.Check{"unit": unnamed}}
+	kept := cistore.State{Owner: "Acme", Repo: "Widgets", Number: "7", SHA: sha, Checks: map[string]cistore.Check{"unit": named}}
+	for _, order := range [][]cistore.State{{dropped, kept}, {kept, dropped}} {
+		if got := cistore.MergeStates(order...).Checks["unit"]; got != named {
+			t.Fatalf("the fold of %s/%s then %s/%s keeps %+v, want the copy naming App %s, %+v",
+				order[0].Owner, order[0].Repo, order[1].Owner, order[1].Repo, got, named.AppID, named)
+		}
+	}
+}

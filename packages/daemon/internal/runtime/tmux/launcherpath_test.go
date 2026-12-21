@@ -5,6 +5,7 @@ import "testing"
 // The PATH a launch gives its pane: the launcher directory first, then the pane's own PATH with
 // the launcher directory removed (launchPath).
 func TestLaunchPath(t *testing.T) {
+	t.Parallel()
 	const launcher = "/state/bin"
 	for _, tc := range []struct {
 		name string

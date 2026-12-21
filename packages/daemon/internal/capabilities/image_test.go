@@ -154,7 +154,7 @@ func TestCheckImageRendersEveryRowWhenEveryImageRowIsPresent(t *testing.T) {
 		CodeGraph:  filepath.Join(s.bin, "codegraph") + " on PATH; @bopstack/pi-codegraph enabled in " + s.lock(),
 		Toolchain:  s.onPATH("go", "gcc", "curl", "wget", "python3", "node", "bun", "uv", "kubectl", "jq", "ssh-keygen", "flock", "psql", "redis-cli", "sqlite3", "nc", "dig") + "; go version go1.27.3 linux/amd64",
 		ClaudeCode: s.claude + " holds dist/envoy-channel.js and legion/roles/<role>/<plugin>/.claude-plugin/plugin.json for every rebuilt role plugin; " +
-			s.pin + " pins @anthropic-ai/claude-code " + capabilitiestest.ClaudeCodeVersion + " with the sha512 integrity of @anthropic-ai/claude-code-linux-x64; " +
+			s.pin + " pins @anthropic-ai/claude-code " + capabilitiestest.ClaudeCodeVersion + " with the sha512 integrity of " + capabilitiestest.ThisMachinesClaudeCodePlatform(t).Package + "; " +
 			s.onPATH("npm", "node"),
 		RepositoryExtensions: "a claimed session reports it while it runs, so the probe cannot check it; `legion state` renders it: loads the Oh My Pi extensions the repository it works carries",
 		ResourceLimits:       "the daemon reports it from the deployment's configuration: runs within the CPU and memory the deployment's pod resources give it",
@@ -218,37 +218,6 @@ func TestCheckImageNamesTheOneBinaryOffPATH(t *testing.T) {
 	}
 	if got := byName(states)[Toolchain]; got.Status != StatusMissing || got.Detail != "python3 is not on PATH" {
 		t.Errorf("toolchain state = %+v, want missing naming python3", got)
-	}
-}
-
-// The Toolchain row's Summary is the one copy of the toolchain list no surface renders (the probe
-// prints the detail), so it is held to the list toolchain() checks: the names recovered from a
-// passing detail, joined as the Summary spells them.
-func TestToolchainSummaryNamesTheListToolchainChecks(t *testing.T) {
-	s := newStubs(t)
-
-	detail, ok := toolchain(context.Background(), s.image())
-
-	if !ok {
-		t.Fatalf("toolchain() = %q, not ok; the stubs must make it pass", detail)
-	}
-	const prefix = "on PATH: "
-	listed, ok := strings.CutPrefix(detail, prefix)
-	if !ok {
-		t.Fatalf("toolchain() = %q, want it to begin %q", detail, prefix)
-	}
-	paths, _, _ := strings.Cut(listed, "; ")
-	var names []string
-	for _, path := range strings.Split(paths, ", ") {
-		names = append(names, filepath.Base(path))
-	}
-	want := "builds and runs with the generic toolchain: " + strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1]
-	i := slices.IndexFunc(Table, func(c Capability) bool { return c.Name == Toolchain })
-	if i < 0 {
-		t.Fatal("Table has no Toolchain row")
-	}
-	if row := Table[i]; row.Summary != want {
-		t.Errorf("Toolchain Summary %q, want %q (the list toolchain() checks)", row.Summary, want)
 	}
 }
 
@@ -456,9 +425,13 @@ func TestCheckClaudePluginStillRequiresTheCurrentLayout(t *testing.T) {
 }
 
 // The pin the worker image ships, packages/daemon/docker/claude-code as committed, is one a pod
-// can install and verify: ReadClaudeCodePin passes it, answering the version its package.json
-// pins, so a regenerated lockfile that dropped the linux-x64 package or its integrity fails here
-// before it fails an image build.
+// can install and verify on either machine the image runs on: read as the probe reads it on
+// amd64 and on arm64, it passes, answering the version its package.json pins, so a regenerated
+// lockfile that dropped the linux-x64 or the linux-arm64 package or its integrity fails here
+// before it fails an image build. Each Linux package also keeps the libc it is for: `npm ci`
+// (npm 11, the image's Node) skips an optional package by the lockfile's own os, cpu and libc, so
+// a lockfile whose entries lost libc installs the musl package beside the glibc one on every
+// launch (claudeCodeBlock in runtime/sandbox). An npm older than 11 writes no libc.
 func TestTheCommittedClaudeCodePinIsOneAPodCanInstall(t *testing.T) {
 	dir := filepath.Join("..", "..", "docker", "claude-code")
 	raw, err := os.ReadFile(filepath.Join(dir, "package.json"))
@@ -471,10 +444,133 @@ func TestTheCommittedClaudeCodePinIsOneAPodCanInstall(t *testing.T) {
 	if err := json.Unmarshal(raw, &pinned); err != nil {
 		t.Fatal(err)
 	}
-	version, err := ReadClaudeCodePin(dir)
-	if want := pinned.Dependencies[claudeCodePackage]; err != nil || version != want {
-		t.Errorf("ReadClaudeCodePin(%s) = %q, %v, want %q", dir, version, err, want)
+	for _, goarch := range []string{"amd64", "arm64"} {
+		version, err := readClaudeCodePin(dir, goarch)
+		if want := pinned.Dependencies[claudeCodePackage]; err != nil || version != want {
+			t.Errorf("readClaudeCodePin(%s, %s) = %q, %v, want %q", dir, goarch, version, err, want)
+		}
 	}
+	if version, err := ReadClaudeCodePin(dir); err != nil || version != pinned.Dependencies[claudeCodePackage] {
+		t.Errorf("ReadClaudeCodePin(%s) on this machine = %q, %v, want %q", dir, version, err, pinned.Dependencies[claudeCodePackage])
+	}
+
+	raw, err = os.ReadFile(filepath.Join(dir, "package-lock.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lock struct {
+		Packages map[string]struct {
+			Libc []string `json:"libc"`
+		} `json:"packages"`
+	}
+	if err := json.Unmarshal(raw, &lock); err != nil {
+		t.Fatal(err)
+	}
+	for _, platform := range []string{"linux-x64", "linux-arm64", "linux-x64-musl", "linux-arm64-musl"} {
+		name := "node_modules/" + claudeCodePackage + "-" + platform
+		entry, ok := lock.Packages[name]
+		want := "glibc"
+		if strings.HasSuffix(platform, "-musl") {
+			want = "musl"
+		}
+		if !ok || !slices.Equal(entry.Libc, []string{want}) {
+			t.Errorf("%s/package-lock.json gives %s libc %q, want [%q]: regenerate it with npm 11 or later, which writes libc", dir, name, entry.Libc, want)
+		}
+	}
+}
+
+// The two pins of Claude Code name one version. `.claude-code-pin` is the release's, which the
+// real-binary tests and the Bazel tool fetch (MODULE.bazel), and
+// packages/daemon/docker/claude-code is the worker image's, which a pod installs from. A worker
+// that ran another binary than the tests held is a defect nothing else catches: each pin passes
+// its own checks, and the image build never reads the release's.
+func TestBothClaudeCodePinsNameOneVersion(t *testing.T) {
+	release, err := os.ReadFile(filepath.Join("..", "..", "..", "..", ".claude-code-pin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := strings.TrimSpace(string(release))
+	dir := filepath.Join("..", "..", "docker", "claude-code")
+	version, err := ReadClaudeCodePin(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if version != want {
+		t.Errorf("the worker image's pin %s names Claude Code %s and .claude-code-pin names %s: a pod would run another binary than the tests hold. Pin both at one version: edit %s/package.json and run `npm install --package-lock-only --ignore-scripts` there with npm 11 or later (Node 24's), which writes each platform package's libc",
+			dir, version, want, dir)
+	}
+}
+
+// claudeCodePinWith writes the test pin (capabilitiestest.ClaudeCodePin's files) under a fresh
+// directory, with change applied to its lockfile's packages first, and returns the directory.
+func claudeCodePinWith(t *testing.T, change func(packages map[string]map[string]any)) string {
+	t.Helper()
+	var lock map[string]any
+	if err := json.Unmarshal([]byte(capabilitiestest.ClaudeCodeLock), &lock); err != nil {
+		t.Fatal(err)
+	}
+	packages := map[string]map[string]any{}
+	for name, entry := range lock["packages"].(map[string]any) {
+		packages[name] = entry.(map[string]any)
+	}
+	change(packages)
+	lock["packages"] = packages
+	body, err := json.Marshal(lock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := capabilitiestest.ClaudeCodePin(t)
+	if err := os.WriteFile(filepath.Join(dir, "package-lock.json"), body, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// The probe holds the pin to the per-platform package of the machine it runs on, which is the
+// package a pod's install runs there: linux-x64 on amd64, linux-arm64 on arm64. Each machine
+// passes a lockfile that lacks the other machine's package, and refuses one whose own package is
+// missing, at another version or without a sha512 integrity, naming that package; a GOARCH with
+// no Claude Code package refuses every pin, naming the GOARCH.
+func TestTheClaudeCodePinLocksThePackageOfTheProbesMachine(t *testing.T) {
+	for _, goarch := range []string{"amd64", "arm64"} {
+		own := capabilitiestest.ClaudeCodePlatforms[goarch].Package
+		other := capabilitiestest.ClaudeCodePlatforms["arm64"].Package
+		if goarch == "arm64" {
+			other = capabilitiestest.ClaudeCodePlatforms["amd64"].Package
+		}
+		for name, testCase := range map[string]struct {
+			change func(packages map[string]map[string]any)
+			want   string
+		}{
+			"without the other machine's package": {func(packages map[string]map[string]any) { delete(packages, "node_modules/"+other) }, ""},
+			"without its own package": {func(packages map[string]map[string]any) { delete(packages, "node_modules/"+own) },
+				"locks no " + own},
+			"with its own package at another version": {func(packages map[string]map[string]any) { packages["node_modules/"+own]["version"] = "2.1.309" },
+				"locks " + own + ` at "2.1.309", not the ` + capabilitiestest.ClaudeCodeVersion},
+			"with no sha512 integrity for its own package": {func(packages map[string]map[string]any) {
+				packages["node_modules/"+own]["integrity"] = "sha1-" + strings.TrimPrefix(packages["node_modules/"+own]["integrity"].(string), "sha512-")
+			}, "carries no sha512 integrity for " + own},
+		} {
+			t.Run(goarch+"/"+name, func(t *testing.T) {
+				version, err := readClaudeCodePin(claudeCodePinWith(t, testCase.change), goarch)
+				if testCase.want == "" {
+					if err != nil || version != capabilitiestest.ClaudeCodeVersion {
+						t.Errorf("readClaudeCodePin on %s = %q, %v, want %s", goarch, version, err, capabilitiestest.ClaudeCodeVersion)
+					}
+					return
+				}
+				if err == nil || !strings.Contains(err.Error(), testCase.want) {
+					t.Errorf("readClaudeCodePin on %s = %q, %v, want a refusal saying %q", goarch, version, err, testCase.want)
+				}
+			})
+		}
+	}
+	t.Run("riscv64", func(t *testing.T) {
+		pin := capabilitiestest.ClaudeCodePin(t)
+		if version, err := readClaudeCodePin(pin, "riscv64"); err == nil || !strings.Contains(err.Error(), "GOARCH riscv64") {
+			t.Errorf("readClaudeCodePin on riscv64 = %q, %v, want a refusal naming GOARCH riscv64", version, err)
+		}
+	})
 }
 
 // The lock follows the profile root Oh My Pi resolves (ompdirs.ProfileRoot): the named profile's

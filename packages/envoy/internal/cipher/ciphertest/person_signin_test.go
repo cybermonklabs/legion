@@ -1,7 +1,6 @@
 package ciphertest
 
 import (
-	"encoding/json"
 	"net/http"
 	"net/url"
 	"os"
@@ -28,7 +27,7 @@ func TestARigWithPersonSignInTakesAPersonsSignInOnAMachine(t *testing.T) {
 	const ada = "ada@example.com"
 	google := oidctest.New(t)
 	key := google.PublishKey(t, "google-key")
-	trade := func(rig *Rig) (int, []byte) {
+	trade := func(rig *Rig) TokenResponse {
 		t.Helper()
 		now := time.Now()
 		identity := func(claims map[string]any) string {
@@ -44,15 +43,13 @@ func TestARigWithPersonSignInTakesAPersonsSignInOnAMachine(t *testing.T) {
 			"actor_token_type":    {oauthwire.ActorTokenTypeMachine},
 			oauthwire.FormSession: {"ada-box"},
 		}
-		proved := &http.Client{Transport: cipherclient.NewDPoPTransport(NewSigningKey(t), http.DefaultTransport)}
-		return postForm(t, proved, rig.URL+cipherclient.TokenPath, form)
+		return TokenForm(t, rig.URL, NewSigningKey(t), form)
 	}
 
 	rig := NewRig(t, WithPersonSignIn(google))
-	status, body := trade(rig)
-	var answer exchangeAnswer
-	if err := json.Unmarshal(body, &answer); err != nil || status != http.StatusOK || answer.AccessToken == "" {
-		t.Fatalf("ada's sign-in on %s at a Rig with WithPersonSignIn = %d %s, want 200 and an access token", GoogleMachineAccount, status, body)
+	answer := trade(rig)
+	if answer.Status != http.StatusOK || answer.AccessToken == "" {
+		t.Fatalf("ada's sign-in on %s at a Rig with WithPersonSignIn = %d %s, want 200 and an access token", GoogleMachineAccount, answer.Status, answer.Body)
 	}
 	if read := rig.Introspect(t, answer.AccessToken); !read.Active || read.Person != ada || read.Machine != GoogleMachineAccount {
 		t.Errorf("the broker reads the minted token back as %+v, want a live token of %s on %s", read, ada, GoogleMachineAccount)
@@ -62,7 +59,7 @@ func TestARigWithPersonSignInTakesAPersonsSignInOnAMachine(t *testing.T) {
 		t.Errorf("the broker records %d live sign-ins of %s (%v), want the one the trade made", signIns, ada, err)
 	}
 
-	if status, body := trade(NewRig(t)); status == http.StatusOK {
-		t.Errorf("the same sign-in at a Rig without WithPersonSignIn = %d %s, want a refusal", status, body)
+	if refused := trade(NewRig(t)); refused.Status == http.StatusOK {
+		t.Errorf("the same sign-in at a Rig without WithPersonSignIn = %d %s, want a refusal", refused.Status, refused.Body)
 	}
 }

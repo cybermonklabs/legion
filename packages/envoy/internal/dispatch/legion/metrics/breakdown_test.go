@@ -181,7 +181,7 @@ func TestTheFactsOfNamedIssuesAreTheFactsOfTheWholeProject(t *testing.T) {
 	// The tree's keys name its filed issues too: ReadIssues keeps the ones a Legion session of the
 	// project filed.
 	startedIssues := time.Now()
-	named, err := ReadIssues(t.Context(), database.Pool, fixture.Project, keys, keys, now)
+	named, err := ReadIssues(t.Context(), database.Pool, fixture.Project, keys, keys, now, nil)
 	issuesRead := time.Since(startedIssues)
 	if err != nil {
 		t.Fatalf("read the named issues: %v", err)
@@ -189,7 +189,7 @@ func TestTheFactsOfNamedIssuesAreTheFactsOfTheWholeProject(t *testing.T) {
 	// The same filed issues and no key asked for: the scope then holds the tree only through the
 	// filers ReadIssues adds to it, and each filing's class and filer's phase read the filer's
 	// timeline.
-	filedAlone, err := ReadIssues(t.Context(), database.Pool, fixture.Project, nil, keys, now)
+	filedAlone, err := ReadIssues(t.Context(), database.Pool, fixture.Project, nil, keys, now, nil)
 	if err != nil {
 		t.Fatalf("read the named filed issues alone: %v", err)
 	}

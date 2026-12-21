@@ -111,11 +111,8 @@ func launchTestDeleter(t *testing.T, plan trimDeleteHelperPlan) {
 		if err != nil {
 			return nil, nil, err
 		}
-		// A binary built with -race sleeps atexit_sleep_ms before it exits, which a deleter
-		// reaped inside the sweep's grace would spend on every sweep (roleInitHelperLaunch).
-		gorace := strings.TrimSpace(os.Getenv("GORACE") + " atexit_sleep_ms=0")
 		return append([]string{self}, reentry(t, "TestVolumeTrimDeleteHelper")...),
-			[]string{volumeTrimDeleteEnv + "=" + string(body), "GORACE=" + gorace}, nil
+			[]string{volumeTrimDeleteEnv + "=" + string(body)}, nil
 	}
 	t.Cleanup(func() { trimDeleteLaunch = previous })
 }

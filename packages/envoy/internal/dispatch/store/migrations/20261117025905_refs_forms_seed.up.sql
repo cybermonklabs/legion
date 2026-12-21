@@ -1,4 +1,5 @@
 -- 20261117025905_refs_forms_seed.up.sql
+-- replaces: 20261117025905_refs_forms_seed.up.sql sha256:ec935df9ef135ef5ef45a371cfc324308feaad5ef49944cea01551332782e667
 -- Owes an index with the forms 20261117025900 adds to every text already stored: each comment,
 -- each ask, each issue message and each document with a markdown version - the sources
 -- rebuild-refs reads (refs.RebuildAll). No build that stored them read those forms, so none of
@@ -14,6 +15,10 @@
 -- inserted and not yet committed. A writer that touches two stored sources in the reverse of this
 -- statement's order (comments, asks, messages, documents) can deadlock with it (40P01), which the
 -- migration runner does not retry.
+--
+-- `20261117025900` creates the queue empty at deploy, and the seed inserts new work rather
+-- than rewriting a stored row.
+-- replaces: 20261117025905_refs_forms_seed.up.sql sha256:c996b44a49ce179d836a3a27fce7e17be736cf614cf5ce6be868e8a4f6a1b42a
 insert into refs_forms_owed (kind, id)
 select 'comment', id from comments
 union all

@@ -84,11 +84,21 @@ func pointerEnd(ctx context.Context, q store.Queryer, who model.Actor, key, kind
 	decoded, id, ok := decodeNodeAddress(address)
 	constraint := kind == graphstore.TupleConstrainedBy && decoded == graphstore.KindConstraint
 	if ok && (kind == graphstore.TuplePreventedBy || constraint) {
+		// A far end the caller does not see is one nobody holds, before the store's rule of
+		// projects could name it: its document is read under the caller's viewer first, as no
+		// owed block index answers a hidden document either (farEndUnseen, nodeSeenBy).
+		unseen, err := farEndUnseen(ctx, q, decoded, id)
+		if err != nil {
+			return model.GraphNode{}, storedEnd{}, err
+		}
+		if unseen {
+			return model.GraphNode{}, storedEnd{}, nodeNotFound(key, address)
+		}
 		node, found, err := nodeOf(ctx, q, who, "", decoded, id)
 		if err != nil {
 			return model.GraphNode{}, storedEnd{}, err
 		}
-		if !found || (constraint && node.IssueKey != nil && *node.IssueKey != key) {
+		if !found || !nodeSeenBy(ctx, node) || (constraint && node.IssueKey != nil && *node.IssueKey != key) {
 			return model.GraphNode{}, storedEnd{}, nodeNotFound(key, address)
 		}
 		return node, farEndOf(node, address), nil

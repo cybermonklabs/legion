@@ -117,7 +117,8 @@ func TestAPersonsApprovalOfAnUnrecordedParkedRootsSpecIsQueuedByTheDaemon(t *tes
 // a changes request approves nothing; a fact with no view of the issue — the gate seed's, the boot
 // catch-up's — was not prepared as a person's approval; and a child, an unlabelled root, a document
 // that is not the issue's primary one, or a root that is not parked is not Legion's handover to
-// queue. Each writes nothing and wakes nobody, while the person's own approval queues the root.
+// queue. Each writes nothing and wakes nobody. The person's own approval is covered by
+// TestAPersonsApprovalOfAnUnrecordedParkedRootsSpecIsQueuedByTheDaemon.
 func TestOnlyAPersonsApprovalOfAParkedLabelledRootsPrimaryDocumentQueuesIt(t *testing.T) {
 	t.Parallel()
 	// Dispatch's carry of the person's approval of version 1 onto version 2, told by its
@@ -138,8 +139,6 @@ func TestOnlyAPersonsApprovalOfAParkedLabelledRootsPrimaryDocumentQueuesIt(t *te
 	for _, tc := range []struct {
 		name string
 		fact intake.DispatchArtifact
-		// queues says the approval queues the root as the person's handover.
-		queues bool
 	}{
 		{name: "a session's approval", fact: approvalOf(askArchitect, parkedRootView("backlog"))},
 		{name: "a github_app's approval", fact: approvalOf(dispatch.Actor{Kind: "github_app", ID: "acme-checks"}, parkedRootView("backlog"))},
@@ -152,7 +151,6 @@ func TestOnlyAPersonsApprovalOfAParkedLabelledRootsPrimaryDocumentQueuesIt(t *te
 		{name: "an unlabelled root", fact: approvalOf(askPerson, unlabelled)},
 		{name: "a document that is not the primary one", fact: approvalOf(askPerson, otherDocument)},
 		{name: "a root in todo", fact: approvalOf(askPerson, parkedRootView("todo"))},
-		{name: "a person's approval", fact: approvalOf(askPerson, parkedRootView("backlog")), queues: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -160,14 +158,7 @@ func TestOnlyAPersonsApprovalOfAParkedLabelledRootsPrimaryDocumentQueuesIt(t *te
 
 			apply("approval", tc.fact)
 
-			if !tc.queues {
-				assertOutboxKinds(t, pool, []string{})
-				return
-			}
-			assertOutboxKinds(t, pool, []string{"dispatch_status"})
-			if got, want := statusWrites(t, pool, "LEGION-208"), []record.StatusWrite{personHandoverWrite("backlog")}; !reflect.DeepEqual(got, want) {
-				t.Fatalf("status writes = %#v, want %#v", got, want)
-			}
+			assertOutboxKinds(t, pool, []string{})
 		})
 	}
 }
@@ -233,7 +224,7 @@ func TestAPersonsApprovalOfARecordedParkedRootsSpecQueuesItAndRecordsItQuietly(t
 
 	apply("approval", approvalOf(askPerson, parkedRootView("backlog")))
 
-	assertOutboxKinds(t, pool, []string{"dispatch_status"})
+	assertOutboxKinds(t, pool, []string{"design_gates_publish", "dispatch_status"})
 	if got, want := statusWrites(t, pool, "LEGION-208"), []record.StatusWrite{personHandoverWrite("backlog")}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("status writes = %#v, want %#v", got, want)
 	}
@@ -471,10 +462,11 @@ var (
 // which the preparation reads, says, and each approval here is built as the preparation builds it
 // from the log the case states (preparedApprovalOf). The person approved the spec at sequence 9
 // and moved the root to icebox at sequence 10, and the park reached the daemon first: the
-// approval queues nothing, whether the daemon records the root or not. An event after the
-// approval that changed no status, a rename after a park that came before it, leaves the root
-// queued. The root's issue events are applied before the approval, as the daemon applies them,
-// and they change nothing of the decision, which reads the log.
+// approval queues nothing for the recorded root, and
+// TestARefusedPersonsHandoverIsWarnedAndRelayedToTheControllerOnce holds the unrecorded one. An
+// event after the approval that changed no status, a rename after a park that came before it,
+// leaves the root queued. The root's issue events are applied before the approval, as the daemon
+// applies them, and they change nothing of the decision, which reads the log.
 func TestALatePersonsApprovalQueuesNoRootAPersonParkedSince(t *testing.T) {
 	t.Parallel()
 	event := func(seq int64, title string) intake.DispatchIssue {
@@ -492,7 +484,6 @@ func TestALatePersonsApprovalQueuesNoRootAPersonParkedSince(t *testing.T) {
 		// queued is whether the approval queues the root as the person's handover.
 		queued bool
 	}{
-		{name: "an unrecorded root parked after the approval", events: []intake.DispatchIssue{event(10, "root")}, log: parkedAfterTheApproval},
 		{name: "a recorded lingering root parked after the approval", recorded: new(lingeringRoot("backlog")), events: []intake.DispatchIssue{event(10, "root")},
 			log: parkedAfterTheApproval},
 		{name: "a root parked before the approval and renamed after it", events: []intake.DispatchIssue{event(8, "root"), event(11, "the root, renamed")},

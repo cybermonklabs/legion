@@ -1,11 +1,10 @@
 package api
 
 import (
-	"errors"
 	"net/http"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -16,6 +15,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/issues/{key}/status-writes", Auth: authAny,
+		Sight: sightPath,
 		Description: "Write an issue's status as PATCH /api/v2/issues/{key} writes it, marked with a UUID of the " +
 			"caller's own that the write stores on its own issue event, so the caller can tell that event from " +
 			"any other write's. The body is {status, expected_sequence, write_id, actor}, a bearer naming its " +
@@ -118,8 +118,8 @@ func queueWriteID(ledger *docs.Ledger, writeID, key string) error {
 // a UUID a row already holds (queueWriteID): the unique violation of the table's primary key, told
 // by the key's name. It is err itself for any other error.
 func writeIDTaken(err error, writeID string) error {
-	var pgError *pgconn.PgError
-	if errors.As(err, &pgError) && pgError.Code == "23505" && pgError.ConstraintName == writeIDsKey {
+	state := store.ReadSQLState(err)
+	if state.Is(pgerrcode.UniqueViolation) && state.PgError().ConstraintName == writeIDsKey {
 		return errorf(apicode.WriteIDTaken, "write_id %s is carried by an event already, on this issue or another: "+
 			"Dispatch stores a UUID on at most one event, so this write wrote nothing", writeID)
 	}

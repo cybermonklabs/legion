@@ -74,8 +74,8 @@ func TestReplacementsMidTurnInterruptTheTaskWithoutEverFailingTheClaim(t *testin
 
 		h.wantState(StateLaunching)
 		h.wantBudgets(Budgets{})
-		if p := h.pending(); !p.Interrupted || p.ID == sent || !p.ConfirmedAt.IsZero() {
-			t.Fatalf("pending after replacement %d = %+v, want the task taken back, unconfirmed and interrupted", replaced, p)
+		if p := h.pending(); !p.Interrupted || p.ID != sent || !p.ConfirmedAt.IsZero() {
+			t.Fatalf("pending after replacement %d = %+v, want the task %s taken back, unconfirmed and interrupted", replaced, p, sent)
 		}
 		h.relaunched()
 		resent := h.wantPrompts(1 + replaced)[replaced]
@@ -152,8 +152,8 @@ func TestAReplacementsHoldKeepsTheCutOffTurnsTaskForTheRelaunch(t *testing.T) {
 		t.Fatalf("resumed %+v from %+v, want the claim's own session after the replaced incarnation", resume.Spec, resume.Previous)
 	}
 	resent, p := h.wantPrompts(2)[1], h.pending()
-	if resent.DeliveryID != p.ID || p.ID == cut || !p.Interrupted || !strings.HasSuffix(resent.Message, "\n\n"+task) {
-		t.Fatalf("the relaunch was sent %+v for %+v, want the interrupted task under a fresh id", resent, p)
+	if resent.DeliveryID != cut || p.ID != cut || !p.Interrupted || !strings.HasSuffix(resent.Message, "\n\n"+task) {
+		t.Fatalf("the relaunch was sent %+v for %+v, want the interrupted task under its id %s", resent, p, cut)
 	}
 }
 
@@ -259,12 +259,11 @@ func TestAReplacementsHoldSurvivesAFailedTakeBack(t *testing.T) {
 			h.must(gone)
 			h.relaunched()
 			resent := h.wantPrompts(2)[1]
-			if resent.DeliveryID == "outbox:42" || !strings.HasSuffix(resent.Message, "\n\npush work 2") {
-				t.Fatalf("the retry sent %+v, want the task taken back under a fresh id", resent)
+			if resent.DeliveryID != "outbox:42" || !strings.HasSuffix(resent.Message, "\n\npush work 2") {
+				t.Fatalf("the retry sent %+v, want the task taken back under its id outbox:42", resent)
 			}
-			h.must(StreamPromptResult{Claim: h.token, DeliveryID: "outbox:42", AgentInvoked: true, Status: "completed"})
-			if p := h.claim().Pending; p == nil || p.ID != resent.DeliveryID || !p.ConfirmedAt.IsZero() {
-				t.Fatalf("the old result changed the retry's pending task: %+v", p)
+			if p := h.claim().Pending; p == nil || p.ID != "outbox:42" || !p.Interrupted || !p.ConfirmedAt.IsZero() {
+				t.Fatalf("the retry's pending task is %+v, want outbox:42 interrupted and unconfirmed", p)
 			}
 		})
 	}

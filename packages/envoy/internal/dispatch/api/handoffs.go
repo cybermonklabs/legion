@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -41,19 +42,23 @@ var errHandoffTooLarge = errorf(apicode.CapExceededTooLarge,
 	"request body exceeds %d bytes: a handoff body is at most %d bytes", handoffRequestLimit, contracts.DispatchHandoffBodyMax)
 
 // handoffColumns is the handoffs select list scanHandoff reads, in scan order.
-const handoffColumns = `id::text, issue_key, phase, version, author, created_at, check_states_serial`
+const handoffColumns = `id::text, issue_key, phase, version, author, created_at, check_states_serial, step_session`
 
 type createHandoffInput struct {
 	Actor *model.Actor `json:"actor"`
 	Body  *string      `json:"body" required:"true"`
+	// StepSession is the session of the step the handoff reports, which only the Legion daemon of
+	// the issue's own project writes, and which it writes as itself (handoffStepSession).
+	StepSession *string `json:"step_session"`
 }
 
 // createHandoff records one phase handoff: POST /api/v1/issues/{key}/handoffs/{phase}. Only a
-// bearer naming its session writes one, since the Legion daemon accepts a handoff only from the
-// session that holds the phase's claim. The version is the next of the issue's phase, taken under
-// the issue's owner lock, and handoff.recorded is appended in the same transaction. A handoff gets
-// no write advice and no reference edges, and its event notifies no one (events.Broker.Notify
-// wakes on a person's writes only).
+// bearer naming a session writes one, as itself (bearerSessionActor); the Legion daemon of the
+// issue's own project also carries step_session, the session of the step it reports
+// (handoffStepSession). The version is the next of the issue's
+// phase, taken under the issue's owner lock, and handoff.recorded is appended in the same
+// transaction. A handoff gets no write advice and no reference edges, and its event notifies no one
+// (events.Broker.Notify wakes on a person's writes only).
 func (s *server) createHandoff(w http.ResponseWriter, r *http.Request) {
 	actor, human, err := s.optionalActor(r)
 	if err != nil {
@@ -88,6 +93,11 @@ func (s *server) recordHandoffInput(w http.ResponseWriter, r *http.Request, acto
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	stepSession, err := s.handoffStepSession(r, actor, input.StepSession)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	if input.Body == nil {
 		writeError(w, r, apicode.HandoffInput, "body is required: the handoff, one JSON object")
 		return
@@ -109,7 +119,7 @@ func (s *server) recordHandoffInput(w http.ResponseWriter, r *http.Request, acto
 		writeError(w, r, apicode.HandoffInput, "body is not one JSON object: a handoff body is a JSON object")
 		return
 	}
-	handoff, err := s.recordHandoff(r.Context(), r.PathValue("key"), phase, text, actor)
+	handoff, err := s.recordHandoff(r.Context(), r.PathValue("key"), phase, text, actor, stepSession)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -117,19 +127,54 @@ func (s *server) recordHandoffInput(w http.ResponseWriter, r *http.Request, acto
 	WriteJSON(w, http.StatusCreated, handoff)
 }
 
+// handoffStepSession is the session of the step a handoff reports, or nil where the body names
+// none. An agent writing the handoff of its own step names none: there the author is that session.
+// The Legion daemon of the issue's own project writes the handoff a step's completion carries once
+// the step's own session has gone; it writes it as itself, its broker token proving
+// legion-daemon:<the issue's project> and holding legion-status, and names in step_session the
+// session that held the step.
+//
+// Only that caller may name one, so the author must be proven: a broker token proved its session
+// (model.Actor.Proven), and that session is legion-daemon:<the issue's project> with legion-status
+// (isIssueDaemon). The shared token or a service-account token naming the daemon's session in the
+// body proves no session; the daemon of another project, which isIssueDaemon lets write the
+// issue's other records as itself, is not the issue's daemon; and every ordinary session is
+// neither. Each is refused 403 HANDOFF_FORBIDDEN, which names the writer the request records: the
+// session a broker token proved, or, for a credential that proves none, the session the body
+// gave. A step_session of blank text names no session and is 400 HANDOFF_INPUT. The stored text
+// is the session as sent: it names a session, as an actor's id does.
+func (s *server) handoffStepSession(r *http.Request, author model.Actor, supplied *string) (*string, error) {
+	if supplied == nil {
+		return nil, nil
+	}
+	key := r.PathValue("key")
+	daemon := model.Actor{Kind: "session", ID: legionDaemonSessionOf(key)}
+	if !author.Proven || author.ID != daemon.ID || !s.isIssueDaemon(r, daemon, key) {
+		return nil, errorf(apicode.HandoffForbidden,
+			"step_session is written by %s, the Legion daemon of the issue's own project, on its own broker token holding %s, naming the session of the step the handoff reports; this write records %s %s",
+			daemon.ID, model.ScopeLegionStatus, author.Kind, author.ID)
+	}
+	if strings.TrimSpace(*supplied) == "" {
+		return nil, errorf(apicode.HandoffInput,
+			"step_session is blank: it names the session of the step the handoff reports")
+	}
+	return supplied, nil
+}
+
 // recordHandoff writes the handoff as the next version of the issue's phase and appends its
 // handoff.recorded, in one transaction that first locks the open issue. No phase waits for the
-// check states its issue's results changed, as in legion-envoy-v37.0.0: this release appends no
-// check.state_changed (check_states.go's publish), so a test handoff stores no check states
-// serial, and a wait for the settler's marks would guard nothing a reader reads while it could
-// refuse with 503 CHECK_STATES_UNSETTLED a handoff that release records, which the keyed layer
-// keeps under the request's key while that release's clients ask again under the key after every
-// 5xx. So check_states_serial stays unset, as legion-envoy-v37.0.0 leaves it, and a reader that
-// takes a stored serial as the count of the issue's state events never reads 0 for states that
-// settled. A release that appends the state events and stores serials again restores the fence
-// with them: a test handoff that waits for its issue's due marks before its transaction opens and
-// reads the serial under the owner lock the settler takes too.
-func (s *server) recordHandoff(ctx context.Context, issueKey, phase, body string, actor model.Actor) (model.HandoffSummary, error) {
+// check states its issue's results changed, as in legion-envoy-v37.0.0: such a wait would refuse
+// with 503 CHECK_STATES_UNSETTLED a handoff that release records, which the keyed layer keeps under
+// the request's key while that release's clients ask again under the key after every 5xx. With no
+// wait, a serial read here could name states the tester's results have yet to change, so a test
+// handoff stores no check states serial: check_states_serial stays unset, as legion-envoy-v37.0.0
+// leaves it, and a reader that takes a stored serial as the count of the issue's state events never
+// reads 0 for states that settled. A release that stores serials again restores the fence with
+// them: a test handoff that waits for its issue's due marks before its transaction opens and reads
+// the serial under the owner lock the settler takes too. stepSession, the session of the step a
+// daemon's handoff reports (handoffStepSession), is stored as sent, and is null on every handoff an
+// agent writes of its own step.
+func (s *server) recordHandoff(ctx context.Context, issueKey, phase, body string, actor model.Actor, stepSession *string) (model.HandoffSummary, error) {
 	author, err := json.Marshal(actor)
 	if err != nil {
 		return model.HandoffSummary{}, err
@@ -143,10 +188,10 @@ func (s *server) recordHandoff(ctx context.Context, issueKey, phase, body string
 		return model.HandoffSummary{}, err
 	}
 	handoff, err := scanHandoff(tx.QueryRow(ctx, `
-		insert into handoffs (issue_key, phase, version, body, author)
-		select $1::text, $2::text, coalesce(max(version), 0) + 1, $3::text, $4::jsonb
+		insert into handoffs (issue_key, phase, version, body, author, step_session)
+		select $1::text, $2::text, coalesce(max(version), 0) + 1, $3::text, $4::jsonb, $5::text
 		from handoffs where issue_key = $1::text and phase = $2::text
-		returning `+handoffColumns, issueKey, phase, body, author))
+		returning `+handoffColumns, issueKey, phase, body, author, stepSession))
 	if err != nil {
 		return model.HandoffSummary{}, err
 	}
@@ -257,12 +302,13 @@ func writeHandoffPhaseError(w http.ResponseWriter, r *http.Request, phase string
 // scanHandoff decodes one handoffColumns row; extra receives any columns selected after them. A
 // null check_states_serial, every handoff this release writes and every one an earlier release
 // wrote for another phase or before the column, leaves CheckStatesSerial nil, which a read leaves
-// out.
+// out, and a null step_session, every handoff an agent writes of its own step and each one written
+// before that column, leaves StepSession nil the same way.
 func scanHandoff(row pgx.Row, extra ...any) (model.HandoffSummary, error) {
 	var handoff model.HandoffSummary
 	var author []byte
 	dest := append([]any{
-		&handoff.ID, &handoff.IssueKey, &handoff.Phase, &handoff.Version, &author, &handoff.CreatedAt, &handoff.CheckStatesSerial,
+		&handoff.ID, &handoff.IssueKey, &handoff.Phase, &handoff.Version, &author, &handoff.CreatedAt, &handoff.CheckStatesSerial, &handoff.StepSession,
 	}, extra...)
 	if err := row.Scan(dest...); err != nil {
 		return model.HandoffSummary{}, err

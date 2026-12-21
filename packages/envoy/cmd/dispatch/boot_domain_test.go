@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
@@ -142,7 +143,7 @@ func TestBootRefusesASignInDomainNoFullMemberRecords(t *testing.T) {
 // restricted.
 func writeBootDomainPeople(t *testing.T, database *store.Store, rows []bootDomainPerson) {
 	t.Helper()
-	people := store.NewPgPeopleStore(database.Pool, auth.SingleSigningKey(bootDomainSigningKey), nil)
+	people := peoplestore.NewPgPeopleStore(database.Pool, auth.SingleSigningKey(bootDomainSigningKey), nil)
 	for _, person := range rows {
 		if _, err := people.SignInSubject(t.Context(), person.email, "subject-"+person.email, "refresh-"+person.email, "", person.hostedDomain, nil); err != nil {
 			t.Fatalf("sign %s in: %v", person.email, err)

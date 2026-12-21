@@ -8,6 +8,7 @@ var _ = declareRoute(routeDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/issues/{key}/results/dry-run",
 	Auth:    authAny,
+	Sight:   sightPath,
 	Description: "The dry run of a result's record: the record's body, refused as the record refuses it before it writes (400 RESULT_INPUT, 400 RESULT_CONTRADICTS, 400 UNKNOWN_CHECK, 409 CHECK_AMBIGUOUS, 409 CHECK_PROVED_BY_CI, 400 RESULT_COMMIT_UNKNOWN, 502 GITHUB_UNREADABLE, 400 NEGATIVE_CONTROL_REQUIRED), and otherwise answered {line}, the pull-request body line the record would answer, with nothing recorded and no event appended. " + resultLineMarksText + " A closed issue, a screenshot and a check reworded while the record writes are refused by the record alone." +
 		"\n\n" +
 		"dispatch result --dry-run sends the record body to this route. It uses the record's pre-write " +
@@ -15,9 +16,10 @@ var _ = declareRoute(routeDecl{
 		"or event.\n\n" +
 		"Dry run has its own path. A server that does not serve it returns 404. Do not send an unknown flag " +
 		"to the record route, which could ignore the flag and record the result.",
-	Handler:    (*server).dryRunCheckResult,
-	Successor:  successorIs(http.MethodPost, "/issues/{key}/results/dry-run"),
-	WriteClass: scopeProject,
+	Handler:        (*server).dryRunCheckResult,
+	Successor:      successorIs(http.MethodPost, "/issues/{key}/results/dry-run"),
+	WriteClass:     scopeProject,
+	DelegationRead: true,
 	Shape: routeShape{
 		Status: http.StatusOK, Response: checkResultDryRun{}, Request: checkResultInput{},
 	},

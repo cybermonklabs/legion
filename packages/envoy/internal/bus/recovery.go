@@ -227,6 +227,7 @@ func (c *Client) closeStopped(nc *nats.Conn) {
 	// A callback reports at least one reconnect, and a client stopped by Close alone leaves the
 	// count at 0, so only a reconnect Drain counted at its stop matches.
 	if !current || nc.Stats().Reconnects != drained {
+		markClosing(nc)
 		nc.Close()
 	}
 }

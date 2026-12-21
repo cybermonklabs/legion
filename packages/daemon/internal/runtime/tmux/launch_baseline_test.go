@@ -122,6 +122,7 @@ func pairValue(variables []string, name string) (string, bool) {
 // word is read from the command the Oh My Pi launcher gives the shim (ompLauncher.Launch,
 // innerCommand). Nothing here starts tmux, so the capture runs on a host that has no tmux binary.
 func TestLaunchBaselineOfADeploymentWithNoExperiment(t *testing.T) {
+	t.Parallel()
 	launcher := NewOmpLauncher(nil, baselineInvocation)
 	baseline := map[string]launchBaseline{}
 	for _, role := range baselineRoles() {

@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -70,8 +71,8 @@ func (c *countingRefresher) Refresh(ctx context.Context, refreshToken string) (o
 type holdRig struct {
 	t          *testing.T
 	database   *store.Store
-	people     *store.PgPeopleStore
-	sessions   *store.PgSessionStore
+	people     *peoplestore.PgPeopleStore
+	sessions   *peoplestore.PgSessionStore
 	issuer     *oidctest.Issuer
 	flow       *oidc.CodeFlow
 	refresher  *countingRefresher
@@ -94,8 +95,8 @@ func newHoldRig(t *testing.T, rule SignInRule) *holdRig {
 	r := &holdRig{
 		t:         t,
 		database:  database,
-		people:    store.NewPgPeopleStore(database.Pool, testSigningKey, nil),
-		sessions:  store.NewPgSessionStore(database.Pool),
+		people:    peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil),
+		sessions:  peoplestore.NewPgSessionStore(database.Pool),
 		issuer:    issuer,
 		flow:      flow,
 		refresher: &countingRefresher{flow: flow},
@@ -459,7 +460,7 @@ func TestHoldTriggerHoldsNobodyElse(t *testing.T) {
 		if standing := r.standing(ada); !standing.Held || standing.Rule != RuleUnopenable {
 			t.Fatalf("Standing of a plain-text token 25 hours after the confirmation = %+v, want held by the unopenable rule", standing)
 		}
-		boot := store.NewPgPeopleStore(r.database.Pool, testSigningKey, revokesEveryToken{})
+		boot := peoplestore.NewPgPeopleStore(r.database.Pool, testSigningKey, revokesEveryToken{})
 		if retired, failed, err := boot.RetirePlainRefreshTokens(ctx); retired != 1 || failed != 0 || err != nil {
 			t.Fatalf("the boot's retirement = %d retired, %d failed, %v; want ada's one token retired", retired, failed, err)
 		}
@@ -529,7 +530,7 @@ func (revokesEveryToken) Revoke(context.Context, string) error { return nil }
 // failingPeople is the real people store whose EndSubject waits endWait before it writes, and
 // whose EndSubject and ConfirmSubject answer endErr and confirmErr, when set, writing nothing.
 type failingPeople struct {
-	*store.PgPeopleStore
+	*peoplestore.PgPeopleStore
 	endWait            time.Duration
 	endErr, confirmErr error
 }
@@ -703,7 +704,7 @@ func TestStandingOfAnUnopenableTokenIsTheGraceRule(t *testing.T) {
 			r.setToken(email, "a-plain-refresh-token")
 		}},
 		{"a token sealed under a key no longer in the key set", func(r *holdRig, email string) {
-			retired := store.NewPgPeopleStore(r.database.Pool, auth.SingleSigningKey("a-retired-key"), nil)
+			retired := peoplestore.NewPgPeopleStore(r.database.Pool, auth.SingleSigningKey("a-retired-key"), nil)
 			if _, err := retired.SignInSubject(context.Background(), email, adaSubject, "refresh-under-the-retired-key", "", holdDomain, nil); err != nil {
 				r.t.Fatal(err)
 			}
@@ -800,7 +801,7 @@ func TestStandingAsOfIsTheReadItRestsOn(t *testing.T) {
 	}
 
 	at := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
-	fixed := &Membership{People: store.NewPgPeopleStore(fixedDatabaseClock(t, r.database, at), testSigningKey, nil), Sessions: r.sessions, SignIn: r.refresher, Rule: r.rule}
+	fixed := &Membership{People: peoplestore.NewPgPeopleStore(fixedDatabaseClock(t, r.database, at), testSigningKey, nil), Sessions: r.sessions, SignIn: r.refresher, Rule: r.rule}
 	for _, tc := range []struct {
 		email string
 		held  bool

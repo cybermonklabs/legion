@@ -25,6 +25,7 @@ import {
   TYPED_BLOCK_TYPE_ATTRIBUTE,
 } from "../doc/typed-block-drawing";
 import { drawCodeHighlights } from "./code-highlighting";
+import type { TextExtent } from "./code-ranges";
 import { registerBodyReferences } from "./copy-references";
 import { collectPictureAnchors, DispatchPicture, type PictureAnchor } from "./DispatchPicture";
 import { drawGitHubSnippets } from "./github-snippets";
@@ -276,8 +277,8 @@ export type RenderedMarkdownOptions = {
   pictures?: "block" | "inline";
   /** The surface's last pass over its rendered element (`DecorateMarkdown`); none by default. */
   decorate?: DecorateMarkdown;
-  /** Called after each render lands; none by default. */
-  onRendered?: () => void;
+  /** Called after each paint lands, with whether it was for the latest committed render. */
+  onRendered?: (current: boolean) => void;
   /** Whether to report the references each paint drew its portals from (`drawnReferences`), and,
    *  when turned on, those of the last paint at once; off by default. Only a body on a page that
    *  gathers its reads waits on it (`MarkdownBody`). */
@@ -294,6 +295,9 @@ export type RenderedMarkdownOptions = {
    *  Omit it to keep draft Dispatch text references inert and skip their cards. Complete
    *  Dispatch pictures still render from the serializer's placeholders. */
   references?: ReferenceLinking;
+  /** Whether a literal source paint is a whole text, read past its byte order mark. Parsed
+   *  text nodes remain pieces of their document. */
+  wholeText?: boolean;
   /** Which `<!-- -->` nodes of the tree are the task form's comment (`TaskCommentScope`):
    *  `WHOLE_TEXT` for a complete stored text and the producer's cut scope for a tree or text
    *  cut out of one. A caller hands the same value while the cut is the same, since a new one
@@ -375,11 +379,12 @@ function portalAnchors(
   element: HTMLElement,
   decorate: DecorateMarkdown | undefined,
   references: ReferenceLinking | undefined,
-  host: ReferenceHost
+  host: ReferenceHost,
+  extent?: TextExtent
 ): PortalAnchors {
   let found: readonly ReferenceAnchor[] = NO_ANCHORS;
   if (references !== undefined) {
-    linkifyDispatchRefs(element, references);
+    linkifyDispatchRefs(element, references, extent);
     found = collectReferenceAnchors(element);
   }
   const live = hostLinksReferences(host) ? found : inertLinks(element, found);
@@ -677,13 +682,16 @@ export function useRenderedMarkdown(
     rawHtml = "refuse",
     references,
     softBreaks = "space",
+    wholeText = false,
     tracksDrawnReferences = false,
     taskComments,
   }: RenderedMarkdownOptions
 ): RenderedMarkdown {
   const preserving = buildInSlices !== undefined;
   const onRenderedRef = useRef(onRendered);
-  onRenderedRef.current = onRendered;
+  useLayoutEffect(() => {
+    onRenderedRef.current = onRendered;
+  }, [onRendered]);
   const tracksDrawn = useRef(tracksDrawnReferences);
   tracksDrawn.current = tracksDrawnReferences;
   const Card = useContext(TextAskCard);
@@ -786,7 +794,7 @@ export function useRenderedMarkdown(
     function showSource(): void {
       element.replaceChildren(document.createTextNode(markdown));
       setAskHosts(NO_ASK_HOSTS);
-      setAnchors(portalAnchors(element, decorate, references, host));
+      setAnchors(portalAnchors(element, decorate, references, host, { wholeText }));
     }
 
     function applyPaint({ engine, openMermaidFence, parsed }: MarkdownRendering): void {
@@ -820,7 +828,9 @@ export function useRenderedMarkdown(
             listener(element);
           }
         }
-        if (runner === undefined || preservingPaint.current === runner) onRenderedRef.current?.();
+        if (runner === undefined || preservingPaint.current === runner) {
+          onRenderedRef.current?.(!owed());
+        }
       };
       if (engine === undefined || parsed === undefined) {
         painted.current = undefined;
@@ -1026,6 +1036,7 @@ export function useRenderedMarkdown(
     softBreaks,
     taskComments,
     tree,
+    wholeText,
   ]);
 
   // A caller can start asking with no new paint: a margin card keeps its body when its ask moves

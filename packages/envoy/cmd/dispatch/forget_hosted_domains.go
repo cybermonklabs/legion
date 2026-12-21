@@ -5,12 +5,12 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 )
 
 // forgetHostedDomains runs `envoy-dispatch forget-hosted-domains`, the step of an intended change
 // of the Workspace's domain that the boot's refusal names (checkSignInDomain): it clears every
-// hosted domain people records (store.ForgetHostedDomains) and prints how many rows recorded one.
+// hosted domain people records (peoplestore.ForgetHostedDomains) and prints how many rows recorded one.
 // The operator runs it with every Dispatch process stopped, once Google gives the new hd, so no
 // process records the old domain again before each starts with the new one. It reads and writes
 // no document, so it installs no block schema (openMigratedWithoutBlockSchema). It exits 0 once the
@@ -25,7 +25,7 @@ func forgetHostedDomains(ctx context.Context, args []string, databaseURL string,
 		return 1
 	}
 	defer database.Pool.Close()
-	forgot, err := store.ForgetHostedDomains(ctx, database.Pool)
+	forgot, err := peoplestore.ForgetHostedDomains(ctx, database.Pool)
 	if err != nil {
 		fmt.Fprintf(stderr, "forget-hosted-domains: %v\n", err)
 		return 1

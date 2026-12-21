@@ -26,7 +26,7 @@ const (
 )
 
 // PassPeople is the people store a membership pass takes its rows through
-// (store.PgPeopleStore). Each claim dates the row it takes in the same statement, so two passes
+// (peoplestore.PgPeopleStore). Each claim dates the row it takes in the same statement, so two passes
 // never take one row, and a row taken is due again only an hour later.
 type PassPeople interface {
 	// ClaimSignedOutHolder takes the signed-out row with a stored refresh token whose last check

@@ -62,6 +62,64 @@ func TestACallbackReplyDecodesAsTheReplyItIs(t *testing.T) {
 	}
 }
 
+// The answer loop posts its answer on an ask's thread in a stopped agent's name, closed with its
+// own marker (AnswerMarker). That comment is nobody's act on the ask, so it decodes to no fact at
+// all, whichever turn it leaves the ask on and whichever of the two comment events carries it:
+// nothing of the loop's own posting moves the ask's mirror row or the root's wait. The same
+// comment without the marker is the agent's reply, which does.
+func TestTheAnswerLoopsOwnReplyIsNoFact(t *testing.T) {
+	t.Parallel()
+	tester := map[string]any{"kind": "session", "id": "ses_tester"}
+	for _, eventType := range []string{"comment.created", "comment.answered"} {
+		for _, turn := range []string{"human", "agent"} {
+			answer := decodeEvent(t, eventType, tester, map[string]any{"id": "comment-1", "ask_id": "ask-q", "ask_state": "open",
+				"ask_waiting_on": turn, "body": "Because B.\n\n" + AnswerMarker + "dispatch:comment-9 -->"})
+			if answer.Fact != nil || len(answer.Unread) != 0 {
+				t.Fatalf("%s carrying the loop's marker on the %s's turn decoded to %#v, unread %q; want no fact",
+					eventType, turn, answer.Fact, answer.Unread)
+			}
+			reply := decodeEvent(t, eventType, tester, map[string]any{"id": "comment-1", "ask_id": "ask-q", "ask_state": "open",
+				"ask_waiting_on": turn, "body": "Because B."})
+			want := DispatchAskReply{Key: "LEGION-7", Ask: "ask-q", WaitingOn: turn,
+				Actor: dispatch.Actor{Kind: "session", ID: "ses_tester"}, Mark: askEventMark, Comment: "comment-1"}
+			if !reflect.DeepEqual(reply.Fact, want) {
+				t.Fatalf("%s without the marker on the %s's turn decoded to %#v, want %#v", eventType, turn, reply.Fact, want)
+			}
+		}
+	}
+}
+
+// The marker is the loop's only where a session wrote the comment, as the loop's own thread read
+// holds it (answerloop's holdsAnswer): the loop posts in a stopped agent's session and in no one
+// else's name. A person's reply that holds the marker, such as one that quotes the loop's reply,
+// is that person's reply on the ask, on the live stream and from the event log alike, and moves
+// the ask's turn as their reply does; a session's reply that holds it is still no fact.
+func TestAPersonsReplyHoldingTheLoopsMarkerIsTheirReply(t *testing.T) {
+	t.Parallel()
+	person := map[string]any{"kind": "user", "id": "alice"}
+	tester := map[string]any{"kind": "session", "id": "ses_tester"}
+	body := "Go ahead. You wrote:\n> Because B.\n> " + AnswerMarker + "dispatch:comment-9 -->"
+	decoders := map[string]func(*testing.T, string, map[string]any, map[string]any) decodedMessage{
+		"the live stream": decodeEvent, "the event log": decodeLoggedEvent,
+	}
+	for from, decode := range decoders {
+		for _, eventType := range []string{"comment.created", "comment.answered"} {
+			payload := map[string]any{"id": "comment-5", "ask_id": "ask-q", "ask_state": "open", "ask_waiting_on": "agent", "body": body}
+			reply := decode(t, eventType, person, payload)
+			want := DispatchAskReply{Key: "LEGION-7", Ask: "ask-q", WaitingOn: "agent",
+				Actor: dispatch.Actor{Kind: "user", ID: "alice"}, Mark: askEventMark, Comment: "comment-5"}
+			if !reflect.DeepEqual(reply.Fact, want) || len(reply.Unread) != 0 {
+				t.Errorf("from %s, a person's %s holding the loop's marker decoded to %#v, unread %q; want %#v",
+					from, eventType, reply.Fact, reply.Unread, want)
+			}
+			if own := decode(t, eventType, tester, payload); own.Fact != nil || len(own.Unread) != 0 {
+				t.Errorf("from %s, a session's %s holding the loop's marker decoded to %#v, unread %q; want no fact",
+					from, eventType, own.Fact, own.Unread)
+			}
+		}
+	}
+}
+
 // decodeLoggedEvent decodes one Dispatch event of LEGION-7, built from its fields
 // (dispatchEventJSON), as the boot catch-up does: as Dispatch's issue event log serves it
 // (DecodeDispatchEvent), which is where a deleted post's events are read masked.

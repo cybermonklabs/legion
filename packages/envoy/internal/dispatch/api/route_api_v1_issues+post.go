@@ -13,6 +13,7 @@ var _ = declareRoute(routeDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/issues",
 	Auth:    authAny,
+	Sight:   sightOpenOnly,
 	Description: fmt.Sprintf("Create an issue (native, or from a GitHub owner/repo#n ref); assignee defaults to the creating person, the personal token's owner, the parent's assignee when the parent is of the issue's own project, or the project's default assignee. due_date sets an optional calendar day (YYYY-MM-DD, 0001-01-01 to 9999-12-31, or null; a day in the past is taken; any other value is 400 DUE_DATE_INPUT). Every create names its project, a create from a ref included: external with no project, or an empty one, is 400 INVALID_ISSUE. A title over %d characters is 400 CAP_EXCEEDED. "+
 		"unassigned true leaves the assignee null. Combining it with a signed-in person's assignee is "+
 		"400 INVALID_ISSUE and creates nothing. A null assignee is allowed; an unknown person is "+
@@ -22,7 +23,7 @@ var _ = declareRoute(routeDecl{
 		"A new issue with no priority of its own takes its parent's resolved_priority: the parent's own priority if set, or the nearest priority above it in any project otherwise. "+
 		"A new child of a parent in its own project takes the rank immediately after the parent's lowest-ranked open descendant in that project. "+
 		"Open means any status except done. The walk continues through done descendants, so an open issue under one can still determine placement. "+
-		"With no open descendant the child goes immediately after the parent. Creation leaves existing ranks and manual board moves unchanged (newIssueRank). "+
+		"With no open descendant the child goes immediately after the parent. Creation leaves existing ranks and manual board moves unchanged (boardrank.NewIssueRank). "+
 		"With no parent, or a parent in another project, the issue goes after its project's last issue. "+
 		"A new issue with no priority under a P0 parent needs the p0 scope unless the parent's own architect qualifies or the controller registered for the new issue's project uses its own broker credential. "+
 		"The controller's credential must prove the registered session. The parent's architect must be a session in one of the parent's own architect rows of issue_role_session_holders (PUT /api/v2/issues/{key}/role-holder-session-set), in whatever project the parent is. If that project requires proven sessions, the architect's credential must prove that session. "+

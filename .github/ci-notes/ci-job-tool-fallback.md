@@ -10,9 +10,10 @@ In the text moved here, "this file" and "this job" refer to the workflow's `tool
 ## The proof, and why it runs on a schedule
 
 The proof's steps were the tool-fallback jobs of ci.yaml, in files of their own. They are the jobs
-of .github/workflows/tool-fallback.yaml now, which runs on a daily schedule at main's tip, an hour
-before ci.yaml's daily run, and on a dispatch of any branch
-(`gh workflow run tool-fallback.yaml --ref <branch>`). No pull request waits for it: the proof
+of .github/workflows/tool-fallback.yaml now, which runs daily at main's tip from a cron at 15:41
+UTC, 56 minutes before ci.yaml's daily cron at 16:37, and on a dispatch of any branch
+(`gh workflow run tool-fallback.yaml --ref <branch>`). GitHub can start either scheduled run hours
+late, so the order of the two runs is not certain. No pull request waits for it: the proof
 runs composite actions behind a fault proxy on the runner, which no Bazel target can do, and a
 broken install still fails a pull request at once, through the install actions every test leg of
 ci.yaml runs. A change to an install action's fallback is proven by the next scheduled run, or by

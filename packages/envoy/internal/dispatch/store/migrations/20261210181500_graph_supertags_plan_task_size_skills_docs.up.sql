@@ -1,3 +1,5 @@
+-- replaces: 20261210181500_graph_supertags_plan_task_size_skills_docs.up.sql sha256:3e7e7c2151e244b64be95c58f3f2f98280efb4dfd82b3c020df516f26fc1d7fd
+-- replaces: 20261210181500_graph_supertags_plan_task_size_skills_docs.up.sql sha256:616b669746f2a7397ec1c011378686590a67c381c1b02ef7cad1f7df6afeb93a
 -- Block schema 16 reads and creates a task's optional duration, skills and
 -- repository documents. While processes at 15 and 16 run together, fleet admission
 -- makes every document editor read-only on every process; editing resumes once every
@@ -9,7 +11,11 @@
 -- Only migrations write type nodes. The eight supertags keep every field left by
 -- 20261201193844_graph_supertags_version_15 and, on ask, waits_on_person from
 -- 20261203111020_graph_supertags_ask_waits_on_person. All eight move to version 16.
--- The new attribute nodes follow plan_task/merges at positions 6, 7 and 8.
+-- The new attribute nodes follow plan_task/merges at positions 6, 7 and 8: size of kind
+-- minutes, and skills and docs of kind string[], each read and created from 16.
+-- TestThePlanTaskBumpInstallsFromTheStore (cmd/dispatch/supertag_nodes_test.go) runs this file and
+-- the migrations after it over a backfilled store of the release before, and holds the schema
+-- they install to blocks.json.
 --
 -- Every statement is a literal write: each update names a primary key, and every
 -- node and tuple is a literal row, so the migration reads no table.

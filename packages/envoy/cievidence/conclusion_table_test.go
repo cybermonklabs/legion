@@ -50,8 +50,6 @@ var passedOver = map[string]string{
 	"internal/dispatch/mergewindow/cancel/github.go activeStatuses slice []string": "the statuses of a workflow run that has not completed, no conclusion",
 	"internal/dispatch/mergewindow/evaluator.go Evaluator.post expression c.verdict.Conclusion": "the conclusion the merge window writes on its own check run, " +
 		"failure or success: a create of a success holds its head until it can no longer become a run; it reads no conclusion GitHub gave",
-	"internal/dispatch/mergewindow/evaluator.go publication.deferSuccesses if chain c.verdict.Conclusion": "the conclusion the merge window writes on its own check run, " +
-		"failure or success, which orders its posts; it reads no conclusion GitHub gave",
 	"internal/dispatch/mergewindow/evaluator.go planPosts if chain v.Conclusion": "the conclusion the merge window writes on its own check run, failure or success; " +
 		"it reads no conclusion GitHub gave",
 }
@@ -75,6 +73,7 @@ var classUsers = []string{
 	"internal/dispatch/mergewindow/ready.go checkApproval",
 	"internal/dispatch/delivery/model.go passed",
 	"internal/dispatch/delivery/window_checks.go windowCheckResults",
+	"internal/dispatch/mergebot/landing.go Bot.sweepHeads",
 }
 
 // conclusionConstant names a constant of a conclusion: cievidence's, or one a package converts

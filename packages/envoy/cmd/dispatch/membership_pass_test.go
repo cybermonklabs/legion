@@ -20,6 +20,7 @@ import (
 	dispatchcipher "github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -151,7 +152,7 @@ func TestMembershipPassBoundsEachRun(t *testing.T) {
 	database := storetest.Open(t)
 	pool := database.Pool
 	ctx := testwait.Context(t)
-	people := store.NewPgPeopleStore(pool, auth.SingleSigningKey(membershipPassSigningKey), nil)
+	people := peoplestore.NewPgPeopleStore(pool, auth.SingleSigningKey(membershipPassSigningKey), nil)
 	// row01 was confirmed 2 h 1 min ago and row25 2 h 25 min ago, so the row due longest is the
 	// last by address, and a pass that took the rows by address would ask the wrong ones.
 	rows := make([]string, 25)
@@ -169,7 +170,7 @@ func TestMembershipPassBoundsEachRun(t *testing.T) {
 	start := time.Date(2026, time.December, 18, 12, 0, 0, 0, time.UTC)
 	fake := clocktest.New(start)
 	google := &passRefresher{clock: fake, calls: make(chan passRefresh, len(rows))}
-	membership := &identity.Membership{People: people, Sessions: store.NewPgSessionStore(pool), SignIn: google, Rule: identity.DomainRule{Domain: "example.com"}, Clock: fake}
+	membership := &identity.Membership{People: people, Sessions: peoplestore.NewPgSessionStore(pool), SignIn: google, Rule: identity.DomainRule{Domain: "example.com"}, Clock: fake}
 	pass := identity.MembershipPass{People: people, Membership: membership, Clock: fake}
 
 	if counts := pass.Run(ctx); counts != (identity.PassCounts{CouldNotAsk: 20}) {

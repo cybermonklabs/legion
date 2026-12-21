@@ -9,6 +9,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPut, Pattern: "/issues/{key}/steps/{id}/experiment", Auth: authAny, Versions: onlyV2,
+		Sight: sightPath,
 		Description: "Write the experiment and the variant of a run's issue, a bearer naming its session in actor: experiment is the experiment a " +
 			"draw put the issue in and variant the variant it drew there, each a name of 1 to 32 characters of a-z, " +
 			"0-9 and -. The Legion daemon writes it under the id of the run, after the run's own write, with the fields PUT " +

@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -14,12 +15,15 @@ import (
 )
 
 // The start of a next change's working copy at its branch goes over the claim's connection to the
-// pane's shim, within the runtime's budget, once the pane verifies as the recorded process, and
-// answers what the shim answered. A shim's refusal comes back as that refusal. A pane that runs
-// another process is asked nothing: the connection is the recorded process's.
+// pane's shim, within the adoption's budget (Options.AdoptTimeout, slow_command_timeout_seconds),
+// once the pane verifies as the recorded process, and answers what the shim answered. A shim's
+// refusal comes back as that refusal. A pane that runs another process is asked nothing: the
+// connection is the recorded process's.
 func TestStartAtBranchAsksThePanesShim(t *testing.T) {
+	t.Parallel()
+	const budget = 7 * time.Minute
 	conns := fake.NewConns()
-	f := newFakeServerRuntimeWith(t, staticCredential, nil, func(o *Options) { o.Conns = conns })
+	f := newFakeServerRuntimeWith(t, staticCredential, nil, func(o *Options) { o.Conns, o.AdoptTimeout = conns, budget })
 	f.run = func(_ context.Context, argv []string) (result, error) {
 		if verb(argv) == "list-panes" {
 			return result{stdout: "%1 4242\n"}, nil
@@ -48,8 +52,8 @@ func TestStartAtBranchAsksThePanesShim(t *testing.T) {
 	if err != nil || started != answer {
 		t.Fatalf("StartAtBranch = %+v, %v; want the shim's %+v", started, err, answer)
 	}
-	if asked := conn.StartAts(); len(asked) != 1 || asked[0].StartAt != at || asked[0].Timeout != runtime.StartAtBranchTimeout {
-		t.Fatalf("starts asked %+v, want one of %+v within the runtime's budget", asked, at)
+	if asked := conn.StartAts(); len(asked) != 1 || asked[0].StartAt != at || asked[0].Timeout != budget {
+		t.Fatalf("starts asked %+v, want one of %+v within the adoption's budget %v", asked, at, budget)
 	}
 
 	conn.FailStartAtBranch(fmt.Errorf("worker-stream: refused start-at-branch: %w", runtime.ErrStartAtRefused))

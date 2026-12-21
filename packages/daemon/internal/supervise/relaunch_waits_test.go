@@ -355,32 +355,29 @@ func TestAPausesOwnStopEndsTheLiveClaimWhoseGateHeldRelaunchARunningReportDroppe
 // A task a false death took back goes to the process a read found running behind the one
 // sentence of a task sent again (EndedWork.SentAgain), and it keeps that sentence until a turn
 // runs it to its result, the process is let go or the task retires
-// (dispatch://INFRA-1117/comment/71ee0bb6-4a7e-4e7c-839e-43bf45039938). A provider error that
-// ends the turn of the task sent again takes the task back under a new id (takeBackPending), and
-// the mark moves with the id, so the ladder's send carries the sentence, then the provider's. A
-// send that rewrites the task under a new id for news of the approved design the record no
-// longer reads as it did (currentNews, rewritePending) moves the mark with the id too, so the
-// rewritten task carries the sentence. A second false death before the task's turn keeps the
-// mark: in the turn the process was in, on the record that death writes (recordEnd); in no turn,
-// cutting off nothing, on the record of the first death it types (retype), the agent then
-// answering the task's prompt busy, which takes the task back under a new id; and through the
-// read that ends it, which took nothing back (reportedProcess). Each row checks the whole text of
-// each prompt the process gets after the first read, and that the result of the turn that runs
-// the task ends the mark, in the claim and in the store, while the task is still the claim's until
-// that turn ends, so a restart between the two reads no mark back; and the next task is its text
-// alone. A newer task that takes the place of the task sent again while the provider error's
-// ladder holds it retires that task with no result to end the mark, and the retirement ends it.
+// (dispatch://INFRA-1117/comment/71ee0bb6-4a7e-4e7c-839e-43bf45039938). The mark names the task's
+// id, which the task keeps: a provider error that ends the turn of the task sent again takes the
+// task back (takeBackPending), so the ladder's send carries the sentence, then the provider's,
+// and a send that rewrites the task for news of the approved design the record no longer reads as
+// it did (currentNews, rewritePending) keeps it too, so the rewritten task carries the sentence. A
+// second false death before the task's turn keeps the mark: in the turn the process was in, on the
+// record that death writes (recordEnd); in no turn, cutting off nothing, on the record of the
+// first death it types (retype), the agent then answering the task's prompt busy, which takes the
+// task back; and through the read that ends it, which took nothing back (reportedProcess). Each
+// row checks the whole text of each prompt the process gets after the first read, and that the
+// result of the turn that runs the task ends the mark, in the claim and in the store, while the
+// task is still the claim's until that turn ends, so a restart between the two reads no mark back;
+// and the next task is its text alone. A newer task that takes the place of the task sent again
+// while the provider error's ladder holds it retires that task with no result to end the mark, and
+// the retirement ends it.
 //
-// The negative controls: takeBackPending leaving the mark on the old id fails the provider
-// error's rows, the newer task's and the row in no turn; rewritePending leaving it there fails
-// the news row; recordEnd writing its record without the mark fails the row in the turn, and
-// recordEnd clearing the mark, as it did, fails both rows of a second false death; retype
+// The negative controls: recordEnd writing its record without the mark fails the row in the turn,
+// and recordEnd clearing the mark, as it did, fails both rows of a second false death; retype
 // clearing the mark fails the row in no turn; reportedProcess naming only a task its own death
-// took back fails both rows of a second false death; promptResulted leaving the mark at the
-// turn's result fails every row that runs the task to its result, and promptResulted clearing it
-// without writing it fails, at the store, each of those rows whose result ends no run of provider
-// errors, which writes the claim anyway; and retirePending leaving the mark fails the newer
-// task's row.
+// took back fails both rows of a second false death; promptResulted leaving the mark at the turn's
+// result fails every row that runs the task to its result, and promptResulted clearing it without
+// writing it fails, at the store, each of those rows whose result ends no run of provider errors,
+// which writes the claim anyway; and retirePending leaving the mark fails the newer task's row.
 func TestATaskSentAgainKeepsItsSentenceUntilATurnRunsItToItsResult(t *testing.T) {
 	t.Parallel()
 	const task, next = "implement the plan", "the next task"
@@ -483,8 +480,8 @@ func TestATaskSentAgainKeepsItsSentenceUntilATurnRunsItToItsResult(t *testing.T)
 		// The record moves before the task's next send: the item that send renders changed.
 		answer.task, answer.news = text, []byte(narrowed)
 		sendsWhole(t, h, sentAgainTask+text, StreamTurnEnd{Claim: h.token})
-		if h.pending().ID == was {
-			t.Fatalf("the rewrite kept the id %s, want the new one the changed news gives the task", was)
+		if h.pending().ID != was {
+			t.Fatalf("the rewrite moved the task to %s, want its own id %s", h.pending().ID, was)
 		}
 		named(t, h, "the rewrite", itsOwn)
 		h.must(StreamTurnStart{Claim: h.token})
@@ -507,7 +504,7 @@ func TestATaskSentAgainKeepsItsSentenceUntilATurnRunsItToItsResult(t *testing.T)
 		}
 		readRunning(t, h)
 		// The agent answers the prompt of the task sent again busy, in a turn of its own, whose
-		// end sends the task again under the new id the busy answer's take-back gave it.
+		// end sends the task again.
 		h.must(StreamPromptResult{Claim: h.token, DeliveryID: h.pending().ID, AgentInvoked: false, Error: busyWords, Outcome: runtime.OutcomeAgentBusy})
 		sendsWhole(t, h, sentAgainTask+task, StreamTurnEnd{Claim: h.token})
 		h.must(StreamTurnStart{Claim: h.token})
@@ -516,20 +513,15 @@ func TestATaskSentAgainKeepsItsSentenceUntilATurnRunsItToItsResult(t *testing.T)
 }
 
 // The drop of a death's waiting relaunch by a report that finds the process running clears only a
-// cause that relaunch left pending (dropOutlivedRelaunch, Claim.PendingCause). A death of a ready
-// claim holding nothing charged its relaunch's launch failure and recorded died pending, so the
-// drop clears the cause, and sets the launch failures to 0 over the agent already up, as the
-// dropped relaunch's ready would. The end of a start by Oh My Pi's own lookup that never
-// registered is one the policy charges nothing (endOutcome, Charges): its relaunch recorded no
-// cause, and the cause pending is the earlier death's that this start is the relaunch of, so the
-// drop leaves it, and the start, still coming up, keeps that death's launch failure until its own
-// ready.
+// cause that relaunch left pending (dropOutlivedRelaunch, Claim.PendingCause). The end of a start
+// by Oh My Pi's own lookup that never registered is one the policy charges nothing (endOutcome,
+// Charges): its relaunch recorded no cause, and the cause pending is the earlier death's that this
+// start is the relaunch of, so the drop leaves it, and the start, still coming up, keeps that
+// death's launch failure until its own ready. A death whose relaunch did leave its cause pending is
+// TestASweepReportThatFindsTheProcessRunningDropsTheWaitingRelaunchOfItsDeath's.
 //
-// The negative controls: dropOutlivedRelaunch leaving the cause pending fails the first row (and
-// every row of TestASweepReportThatFindsTheProcessRunningDropsTheWaitingRelaunchOfItsDeath), and
-// dropOutlivedRelaunch clearing died pending whatever the policy says of the end fails the second;
-// dropOutlivedRelaunch without its reset fails the first row at its count after the report, and
-// the reset made whatever the kept agent's state fails the second.
+// The negative controls: dropOutlivedRelaunch clearing died pending whatever the policy says of the
+// end fails this test, and so does its reset made whatever the kept agent's state.
 func TestADroppedDeathRelaunchClearsOnlyTheCauseItsDeathLeftPending(t *testing.T) {
 	t.Parallel()
 	// pending fails unless the claim and the store each count failures launch failures and hold
@@ -554,37 +546,22 @@ func TestADroppedDeathRelaunchClearsOnlyTheCauseItsDeathLeftPending(t *testing.T
 				held, c.DeathCharged)
 		}
 	}
-	t.Run("a death of a ready claim holding nothing", func(t *testing.T) {
-		h := pacedHarness(t, wakeRate)
-		h.reach(StateReady)
-		queueAhead(h, 1)
-		h.observe(runtime.Gone)
-		if c := h.claim(); c.Budgets.LaunchFailures != 1 || c.PendingCause != CauseDied {
-			t.Fatalf("the death's relaunch left %d launch failures and %q pending, want its one charge and %q", c.Budgets.LaunchFailures,
-				c.PendingCause, CauseDied)
-		}
-		running(t, h)
-		pending(t, h, "after the report", 0, "")
-		h.wantState(StateReady)
+	c := byIDQueued(1)
+	c.PendingCause = CauseDied
+	r := newByIDRig(t, c, func(h *harness) {
+		olderLauncher(h)
+		h.pace = pacedDeps(wakeRate)
+		h.pace(&h.deps)
 	})
-	t.Run("the end of a start by Oh My Pi's own lookup that never registered, which is charged nothing", func(t *testing.T) {
-		c := byIDQueued(1)
-		c.PendingCause = CauseDied
-		r := newByIDRig(t, c, func(h *harness) {
-			olderLauncher(h)
-			h.pace = pacedDeps(wakeRate)
-			h.pace(&h.deps)
-		})
-		r.startByAgentLookup()
-		queueAhead(r.harness, 1)
-		r.observe(runtime.Gone)
-		if ends := r.records.prefixed(unchargedEndLine); len(ends) != 1 {
-			t.Fatalf("the end was logged %d times by %q, want once: an end charged nothing", len(ends), unchargedEndLine)
-		}
-		pending(t, r.harness, "after the end", 1, CauseDied)
-		running(t, r.harness)
-		pending(t, r.harness, "after the report", 1, CauseDied)
-	})
+	r.startByAgentLookup()
+	queueAhead(r.harness, 1)
+	r.observe(runtime.Gone)
+	if ends := r.records.prefixed(unchargedEndLine); len(ends) != 1 {
+		t.Fatalf("the end was logged %d times by %q, want once: an end charged nothing", len(ends), unchargedEndLine)
+	}
+	pending(t, r.harness, "after the end", 1, CauseDied)
+	running(t, r.harness)
+	pending(t, r.harness, "after the report", 1, CauseDied)
 }
 
 // A report that finds an agent already up running while the relaunch of the death it ends waits

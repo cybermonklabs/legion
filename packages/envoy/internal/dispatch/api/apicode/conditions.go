@@ -164,6 +164,11 @@ var (
 	// SpecFormBroken is an approval request, or an approval, of a document a root of The Spec
 	// covers whose text breaks the form of The Spec (refuseSpecForm).
 	SpecFormBroken = Condition{"text breaks the form of The Spec"}
+	// PersonPodDecision is a person's own decision on an ask, an answer, an approval, a decline, a
+	// hand-on to another person or the close of another session's approval request, made under a
+	// person's pod's broker token: an agent in that person's pod, which acts for them but is not
+	// the person deciding (recordAnswer, recordDecline, handAskOn, recordResolution).
+	PersonPodDecision = Condition{"a person's decision on an ask made under a person's pod's token"}
 	// DocumentOpenInRoom is the rebuild of a document a room holds open.
 	DocumentOpenInRoom = Condition{"document open in a room"}
 	// DocumentHistoryLoads is the rebuild of a document whose history loads.
@@ -286,6 +291,11 @@ var (
 	// RoleHolderNotTheDaemon is a role-holder set written by any actor but its project's Legion
 	// daemon session.
 	RoleHolderNotTheDaemon = Condition{"role holders from another than the project's daemon"}
+	// OutageNotYet is an outage write the project's state does not take yet: a join of an item
+	// while another item's outage is open, and an end of an item whose join has not opened its
+	// issue. Each is answered again by the same write once the other has landed, so its answer
+	// releases the request key rather than being kept for a repeat under it.
+	OutageNotYet = Condition{"outage write the project's state does not take yet"}
 	// ControllerClearNotTheDaemonOrAPerson is a project controller's binding cleared by any
 	// credential but its project's Legion daemon's and a person's.
 	ControllerClearNotTheDaemonOrAPerson = Condition{"controller clear from another than the project's daemon or a person"}
@@ -338,8 +348,8 @@ var (
 	// DocumentPreconditionUnmet is a write's precondition the live document no longer meets, or
 	// one on a first upload of a name, which replaces no version.
 	DocumentPreconditionUnmet = Condition{"document precondition unmet"}
-	// EditLost is an edit, or a suggestion's accept, whose text a concurrent change removed before
-	// it could be versioned.
+	// EditLost is an edit, a suggestion's accept, or a reject whose update reinserted kept text,
+	// whose text a concurrent change removed before it could be versioned.
 	EditLost = Condition{"edit lost to a concurrent change"}
 	// QuoteAmbiguous is a quote an edit or an anchor names that the document holds in several
 	// places, or a quote a reply names that its block holds more than once, with no occurrence.
@@ -501,10 +511,14 @@ var (
 	WriteIDCarried = Condition{"marked status write whose uuid an event already carries"}
 	// RankInvalid is a rank a write refuses: an issue's rank, or a priority's, naming no neighbour
 	// or one it cannot land beside.
-	RankInvalid           = Condition{"rank invalid"}
-	IssueRouteInvalid     = Condition{"issue route invalid"}
-	AdvancesFilterInvalid = Condition{"advances filter invalid"}
-	ClosedWindowInverted  = Condition{"closed window inverted"}
+	RankInvalid = Condition{"rank invalid"}
+	// RankPlacementContended is a board move refused with nothing applied: one between equal
+	// neighbours while a process of an earlier release serves, or any move whose placement changed
+	// three times under it (apicode.RankContended).
+	RankPlacementContended = Condition{"rank placement contended"}
+	IssueRouteInvalid      = Condition{"issue route invalid"}
+	AdvancesFilterInvalid  = Condition{"advances filter invalid"}
+	ClosedWindowInverted   = Condition{"closed window inverted"}
 	// ClaimHolderMoved is a claim write whose holder changed twice while it ran.
 	ClaimHolderMoved = Condition{"claim holder moved"}
 	// IssueHeldByAnother is a claim or a release the caller may not make over the holder.
@@ -653,6 +667,12 @@ var (
 	GitHubAppKeyMissing = Condition{"github app key missing"}
 	// ForwardMergeQueryInvalid is a forward read without a branch or two immutable commits.
 	ForwardMergeQueryInvalid = Condition{"forward merge query invalid"}
+	// CIVerificationQueryInvalid is a CI verification read whose query names no issue key, no
+	// GitHub repository, no positive pull-request number or no whole commit id (commitid.Valid).
+	CIVerificationQueryInvalid = Condition{"ci verification query invalid"}
+	// CIVerificationNotFound is a CI verification read of an issue the caller cannot see, of an
+	// issue whose effective repository is another one, or of a head the CI bucket holds no record of.
+	CIVerificationNotFound = Condition{"ci verification context or head not found"}
 	// BrokerUnreachable is a credential route's call the secrets broker did not answer.
 	BrokerUnreachable = Condition{"secrets broker unreachable"}
 	// ServiceAccountTokenUnreadable is a credential route's call that stopped at Dispatch's own
@@ -804,6 +824,9 @@ var (
 	// MergeBotDayInvalid is a merge-bot read's day that is no UTC date, YYYY-MM-DD: GET
 	// /api/v2/merge-bot/groups and /shadow.
 	MergeBotDayInvalid = Condition{"merge bot day invalid"}
+	// DesignGateChangesDayInvalid is GET /api/v2/design-gate-changes's day that is missing or no
+	// UTC date, YYYY-MM-DD.
+	DesignGateChangesDayInvalid = Condition{"design gate changes day invalid"}
 )
 
 // The conditions of what the caller's credential covers.
@@ -900,6 +923,54 @@ var (
 	// ReaderWordsOfAnotherPerson is a person signed in at a browser who reads the recorded words
 	// of another person.
 	ReaderWordsOfAnotherPerson = Condition{"reader words of another person"}
+)
+
+// The conditions of who may see a project and who changes that: a project's access record, the
+// deployment's members, the secrets broker's access answers, and the projects a personal token
+// lists.
+var (
+	// AccessInputInvalid is an access write naming neither an owner nor a visibility, a visibility
+	// that is neither public nor private, or a person by no email.
+	AccessInputInvalid = Condition{"project access input invalid"}
+	// AccessNotOwned is an access write by a caller who is neither an administrator nor the
+	// project's owner, each a full member.
+	AccessNotOwned = Condition{"project access written by neither its owner nor an administrator"}
+	// AccessOwnerNotAllowed is a transfer to an owner who is no full member who has signed in.
+	AccessOwnerNotAllowed = Condition{"new project owner no full member"}
+	// DefaultAssigneeNotOwner is a project create, of a key no project holds, whose default assignee,
+	// who becomes its owner, is no full member who has signed in: a login nobody has signed in with
+	// and a restricted member's are one condition, whose one answer does not tell them apart (GET
+	// /api/v1/users, which lists everyone who has signed in, does).
+	DefaultAssigneeNotOwner = Condition{"default assignee no full member who has signed in"}
+	// AccessListAtCapacity is a person added to an access list that names its most already.
+	AccessListAtCapacity = Condition{"project access list full"}
+	// MachineApprovalPending is a removal that owes a person's machine logins a revocation while an
+	// approval of theirs is being relayed to the secrets broker.
+	MachineApprovalPending = Condition{"machine login approval in flight during an access removal"}
+	// AdminMissing is a member route called by a person who is no administrator.
+	AdminMissing = Condition{"caller no administrator"}
+	// MemberInputInvalid is a member write naming a person by no email, or a kind that is neither
+	// full nor restricted.
+	MemberInputInvalid = Condition{"member input invalid"}
+	// MemberUnknown is a member write naming an email nobody has signed in with.
+	MemberUnknown = Condition{"member nobody signed in as"}
+	// MemberStillOwns is a person made restricted while they own a project or an access group.
+	MemberStillOwns = Condition{"member still owns a project or a group"}
+	// AccessAccountMissing is an access answer read by a caller that is no verified service
+	// account DISPATCH_ACCESS_ACCOUNTS names.
+	AccessAccountMissing = Condition{"caller no access account"}
+	// AccessPersonMissing is a read of a person's access answer that names no person.
+	AccessPersonMissing = Condition{"access answer names no person"}
+	// TokenProjectsInvalid is a personal token's list of projects past its bound, naming a project
+	// the minting credential does not see, or on a read-only token.
+	TokenProjectsInvalid = Condition{"token projects invalid"}
+	// TokenProjectsMissing is a restricted member's personal token that lists no project.
+	TokenProjectsMissing = Condition{"restricted member's token lists no project"}
+	// PrivateSwitchOff is a switch of a project to private, refused in every release before E6b's.
+	PrivateSwitchOff = Condition{"switch to private not available"}
+	// RestrictedMemberOff is a person made a restricted member, refused in every release before
+	// E6b's.
+	RestrictedMemberOff = Condition{"restricted member not available"}
 )
 
 // Conditions specific to the lens write and its whole-chain read.

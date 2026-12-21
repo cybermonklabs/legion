@@ -86,7 +86,8 @@ test("a held personal token works again after its owner signs in", async ({ brow
   const again = page.waitForResponse(isCallback);
   await signIn.click();
   expect((await again).status(), "/auth/callback of her sign-in after the refusal").toBe(302);
-  await expect(inbox).toBeVisible();
+  await expect(page).toHaveURL(new URL("/settings", baseUrl).href);
+  await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
   expect(await whoamiWith(token), "alice's token after she signed in again").toMatchObject(works);
 
   await context.close();

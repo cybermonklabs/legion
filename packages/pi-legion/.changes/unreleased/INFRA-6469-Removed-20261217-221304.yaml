@@ -1,0 +1,7 @@
+kind: Removed
+body: |-
+  The `legion-pr-state` skill is removed, and no role's skill row names it. The reviewer's and the
+  merger's rows hold no Legion skill now.
+time: 2026-12-17T22:13:04Z
+custom:
+    Issue: INFRA-6469

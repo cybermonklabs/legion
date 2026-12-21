@@ -32,7 +32,7 @@ func TestStagingRecoveryPreservesRetryEvidence(t *testing.T) {
 			}
 			if tc.reason == mergebot.PushRunsAgain {
 				r.g.jobs[200] = append(redStagingJobs(), mergebot.RunJob{Name: "stopped sibling", Status: "completed", Conclusion: "cancelled"})
-				file := []byte(`{"version":1,"complete":true,"global_names":["MODULE.bazel"],"global_suffixes":[".bzl"],"global_dirs":[".github/workflows"],"packages":["","unrelated"],"targets":[{"label":"//unrelated:y_test","status":"FAILED","inputs":["unrelated/BUILD.bazel","unrelated/y.go"]}]}`)
+				file := []byte(`{"version":2,"complete":true,"global_names":["MODULE.bazel"],"global_suffixes":[".bzl"],"global_dirs":[".github/workflows"],"packages":["","unrelated"],"targets":[{"label":"//unrelated:y_test","status":"FAILED","inputs":["unrelated/BUILD.bazel","unrelated/y.go"]}]}`)
 				r.g.failures[200] = mergebot.RunFailures{Jobs: failureEntries(file), Cancelled: true}
 			}
 			if tc.key != "" {
@@ -126,7 +126,7 @@ func TestStagingUnknownUnitHoldsTheBaseThenStopsAfterThree(t *testing.T) {
 	r := newStagingRig(t)
 	r.group.Members = r.group.Members[:1]
 	r.recordGroup(t)
-	r.g.jobs[100] = redStagingJobs()
+	r.g.everyRun(redStagingJobs())
 	for n := range 3 {
 		r.group.BaseSHA = string(rune('a' + n))
 		r.recordGroup(t)
@@ -154,16 +154,16 @@ func TestStagingUnknownUnitHoldSurvivesAnotherUnit(t *testing.T) {
 	r := newStagingRig(t)
 	r.group.Members = r.group.Members[:1]
 	r.recordGroup(t)
-	r.g.jobs[100] = redStagingJobs()
+	r.g.everyRun(redStagingJobs())
 	r.step(t)
 	requireUnknownStaging(t, r, 1)
 	r.group.Members = []mergebot.Member{{Number: 9, Head: "head-9"}}
 	r.recordGroup(t)
-	r.g.jobs[100] = greenStagingJobs()
+	r.g.everyRun(greenStagingJobs())
 	r.step(t)
 	r.group.Members = []mergebot.Member{{Number: 1, Head: "head-1"}}
 	r.recordGroup(t)
-	r.g.jobs[100] = redStagingJobs()
+	r.g.everyRun(redStagingJobs())
 	for range 4 {
 		r.step(t)
 	}

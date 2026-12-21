@@ -88,7 +88,7 @@ func TestTheCompletionKeyNamesTheTaskOfAnIssueWithPlanRows(t *testing.T) {
 		name  string
 		issue string
 		seed  func(t *testing.T)
-		want  func(record string) string
+		want  string
 	}{
 		{
 			name:  "the plan's one task, running at the tester's step",
@@ -102,7 +102,7 @@ func TestTheCompletionKeyNamesTheTaskOfAnIssueWithPlanRows(t *testing.T) {
 				seedTaskPlan(t, h, "LEGION-208", taskStanding{task: "a", state: record.TaskRunning, place: 2, pass: 2})
 				seedIssueAt(t, h, "LEGION-208", phase.Testing)
 			},
-			want: func(record string) string { return "handoff:LEGION-208:1:1:1:tester:testing:a:2:" + record + ":pass" },
+			want: "handoff:LEGION-208:1:1:1:tester:testing:a:2:0::pass",
 		},
 		{
 			name:  "the plan's one task, stopped by its owner, its issue held for the stop",
@@ -111,17 +111,18 @@ func TestTheCompletionKeyNamesTheTaskOfAnIssueWithPlanRows(t *testing.T) {
 				seedTaskPlan(t, h, "LEGION-210", taskStanding{task: "a", state: record.TaskStopped, place: 2, pass: 4})
 				holdForTheStop(t, h, "LEGION-210")
 			},
-			// The issue is held for the stop, so the key names the phase it stands in, held.
-			want: func(record string) string { return "handoff:LEGION-210:1:1:1:tester:held:a:4:" + record + ":pass" },
+			// The issue is held for the stop, and the key names the phase the completion is of, the
+			// tester's run's testing, so the same report sent again names the same key wherever the
+			// issue stands.
+			want: "handoff:LEGION-210:1:1:1:tester:testing:a:4:0::pass",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.seed(t)
 			tester := newLiveClaim(t, h, tc.issue, claim.RoleTester)
-			written := tester.writeHandoff("test", 1)
-			completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", HandoffID: written, HandoffVersion: 1}))
-			if got, want := completionKeys(t, h, tc.issue), tc.want(written); len(got) != 1 || got[0] != want {
-				t.Fatalf("the completion keys of %s = %q, want [%q]", tc.issue, got, want)
+			completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", Report: tester.report("test", 1)}))
+			if got := completionKeys(t, h, tc.issue); len(got) != 1 || got[0] != tc.want {
+				t.Fatalf("the completion keys of %s = %q, want [%q]", tc.issue, got, tc.want)
 			}
 		})
 	}

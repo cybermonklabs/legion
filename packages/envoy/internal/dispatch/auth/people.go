@@ -9,7 +9,7 @@ import (
 // issuer may still use it: the issuer's refresh token for them and how long ago their membership
 // was last confirmed. A person recorded any other way (the local/test identity header, the local
 // dev sign-in, the people migration), or whose sign-in has ended, holds neither: an empty
-// RefreshToken and Confirmed false. A stored refresh token that does not open (store.PgPeopleStore
+// RefreshToken and Confirmed false. A stored refresh token that does not open (peoplestore.PgPeopleStore
 // keeps it sealed under the signing key) is no RefreshToken either, and Confirmed is false, but
 // Unopenable tells it from no token and TokenRead holds it. ConfirmedAge is the confirmation's age
 // as the store's clock measures it (the database's now() minus the time it recorded), never a

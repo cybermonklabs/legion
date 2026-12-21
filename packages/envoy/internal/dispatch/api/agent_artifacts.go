@@ -84,24 +84,28 @@ func (target artifactTarget) ownsEvents() bool {
 	return target.Session == ""
 }
 
-// loadAgentArtifact reads the artifact the request's session_id and slug name. A conversation
-// holds no document, so its artifacts are read by slug alone, with no filename falling back to a
-// document as an issue's or a project's reference does (loadArtifactByDocumentReference).
-func (s *server) loadAgentArtifact(ctx context.Context, q queryer, r *http.Request) (model.Artifact, error) {
+// loadAgentArtifact reads the artifact the request's session_id and slug name, by bySlug (with
+// its details, or its row alone: artifactForRequest), which reads only the conversation's own
+// (artifactTarget.atSlug). A conversation holds no document, so its artifacts are read by slug
+// alone, with no filename falling back to a document as an issue's or a project's reference does
+// (resolveDocumentReferenceMatch).
+func (s *server) loadAgentArtifact(ctx context.Context, q queryer, r *http.Request, bySlug artifactSlugLookup) (model.Artifact, error) {
 	session, err := requestSessionID(r)
 	if err != nil {
 		return model.Artifact{}, err
 	}
-	return s.loadArtifactAtSlug(ctx, q, artifactTarget{Session: session}, r.PathValue("slug"))
+	return bySlug(ctx, q, artifactTarget{Session: session}, r.PathValue("slug"))
 }
 
 // POST /api/v1/agents/{session_id}/artifacts
 //
 // A caller whose credential proved a session reaches this only for its own conversation:
 // withinSessionScope refuses another session's path before the handler runs, so what is left
-// here is the authentication every route makes and the session id's own shape. A person's
-// cookie proves no session and uploads into the conversation it names, which is how a person
-// puts a file in front of an agent.
+// here is the authentication every route makes and the session id's own shape, which a caller
+// that does not see every row meets only for a conversation it may read: the sight gate answers
+// the 404 of a session nobody has used first, that id's shape included (projectPathSession).
+// A person's cookie proves no session and uploads into a conversation it may read, which is how
+// a person puts a file in front of an agent.
 func (s *server) uploadAgentArtifact(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return

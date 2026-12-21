@@ -14,7 +14,6 @@ import (
 
 	"github.com/google/uuid"
 	gws "github.com/gorilla/websocket"
-	"github.com/reearth/ygo/persistence"
 	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -48,15 +47,15 @@ type admissionRendering struct {
 // offered while it ran, sweeps it (onLoadDocument), and an offer made once the room is loaded here
 // is not stored at all - so no entry outlasts the room's load by the socket's whole lifetime.
 type preloadedDocument struct {
-	loaded   persistence.LoadResult
+	loaded   guardedLoadResult
 	rendered admissionRendering
 }
 
 // release empties the preload and returns what it held, so a socket whose withdraw closure still
 // points at it keeps neither the loaded history nor its admission rendering alive.
-func (p *preloadedDocument) release() (persistence.LoadResult, admissionRendering) {
+func (p *preloadedDocument) release() (guardedLoadResult, admissionRendering) {
 	loaded, rendered := p.loaded, p.rendered
-	p.loaded, p.rendered = persistence.LoadResult{}, admissionRendering{}
+	p.loaded, p.rendered = guardedLoadResult{}, admissionRendering{}
 	return loaded, rendered
 }
 
@@ -68,15 +67,15 @@ func (p *preloadedDocument) release() (persistence.LoadResult, admissionRenderin
 // loads the room itself. Either way the entry gives up the state it held, and no preload outlives
 // this load of the room: one offered while the load runs is swept where the load records itself
 // (onLoadDocument), and one offered after is not stored (offerPreload).
-func (s *Service) takePreload(room string) (persistence.LoadResult, admissionRendering, bool) {
+func (s *Service) takePreload(room string) (guardedLoadResult, admissionRendering, bool) {
 	value, ok := s.preloads.LoadAndDelete(room)
 	if !ok {
-		return persistence.LoadResult{}, admissionRendering{}, false
+		return guardedLoadResult{}, admissionRendering{}, false
 	}
 	loaded, rendered := value.(*preloadedDocument).release()
 	head, err := s.persistence.Head(context.Background(), room)
 	if err != nil || head != loaded.Version {
-		return persistence.LoadResult{}, admissionRendering{}, false
+		return guardedLoadResult{}, admissionRendering{}, false
 	}
 	return loaded, rendered, true
 }
@@ -238,8 +237,8 @@ func socketRoom(r *http.Request) string {
 // takes any place (admitDeleteFence): a page that sends a count (the query's delete_count) below
 // the document's is closed with documentDeletedCloseCode, a malformed one is refused 400, and a
 // page that sends none is admitted as before; a resident room instance that is behind the
-// document's count, or that has dropped an update the gate refused, is closed, and the socket
-// with it, so that it connects again to a room loaded from the store.
+// document's count, or that holds an update the store never will, is closed, and the socket with
+// it, so that it connects again to a room loaded from the store.
 //
 // Before it loads anything the socket takes its places under the caps, a connection's
 // (reserveConnection) and its room's (reserveRoom), and a socket that cannot take either is
@@ -320,8 +319,8 @@ func (s *Service) serveSocket(w http.ResponseWriter, r *http.Request, actor mode
 	// failed to open and its provider reconnects; the page learns of the delete from its read of
 	// the document's text (410 ARTIFACT_DELETED) or from the event. A page that read the document
 	// at a lower count of deletes than the document's is closed with documentDeletedCloseCode, and
-	// a room instance that is behind the document's count or has dropped an update is closed and
-	// kept from the socket (admitDeleteFence), before anything else is taken for it.
+	// a room instance that is behind the document's count or holds an update the store never will
+	// is closed and kept from the socket (admitDeleteFence), before anything else is taken for it.
 	if s.admitDeleteFence(w, r, room) {
 		return
 	}
@@ -582,6 +581,11 @@ func (s *Service) admitDocument(ctx context.Context, room string) (withdraw func
 	if loaded == nil {
 		return func() {}, documentSince, nil
 	}
+	if len(loaded.guarded) > 0 {
+		// The admission's tree may include a judged scratch landing. The room must render its
+		// kept state itself, before OnRoomReady commits and measures the persisted landing.
+		rendered = admissionRendering{}
+	}
 	return s.offerPreload(room, loaded, rendered), documentSince, nil
 }
 
@@ -599,7 +603,7 @@ func (s *Service) admitDocument(ctx context.Context, room string) (withdraw func
 // released at once rather than when the socket ends, which can be hours later. It returns what the
 // socket's end runs: withdraw its own offer if no load took or swept it. A withdraw whose preload
 // has gone finds the entry no longer its own (CompareAndDelete) and withdraws nothing.
-func (s *Service) offerPreload(room string, loaded *persistence.LoadResult, rendered admissionRendering) (withdraw func()) {
+func (s *Service) offerPreload(room string, loaded *guardedLoadResult, rendered admissionRendering) (withdraw func()) {
 	preload := &preloadedDocument{loaded: *loaded, rendered: rendered}
 	state := s.lockState(room)
 	resident := s.roomLoadedHere(room)
@@ -609,7 +613,7 @@ func (s *Service) offerPreload(room string, loaded *persistence.LoadResult, rend
 	}
 	s.unlockState(room, state)
 	if s.afterSocketPreload != nil {
-		s.afterSocketPreload(room, loaded)
+		s.afterSocketPreload(room, &loaded.LoadResult)
 	}
 	if resident || lost {
 		return func() {}
@@ -695,11 +699,11 @@ func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) 
 // and for one that carried none, as the release before that count answers it: it reads no row and
 // takes no lock, so a writer holding the document's lock delays no page's answer, and it closes no
 // socket. A server that writes no delete mark and serves no restore keeps every document's count
-// where the admission read it. A room that has dropped an update the gate refused since the
-// admission looked takes nothing more of the socket all the same: the gate refuses every run of
-// that instance (gateAppend, errRoomDroppedRefusal), and the next admission refuses it
-// (admitDeleteFence). A document removed since is a room over nothing, whose append fails and
-// which the removal closes (documentRemoved).
+// where the admission read it. A room that has come to hold an update the store never will since
+// the admission looked - one the gate refused, or one ygo logged unobserved - takes nothing more
+// of the socket all the same: the gate refuses every run of that instance (gateAppend,
+// errRoomDroppedRefusal), and the next admission refuses it (admitDeleteFence). A document removed
+// since is a room over nothing, whose append fails and which the removal closes (documentRemoved).
 func (s *Service) authorizeSchemaVersion(ctx context.Context, room, token string) (websocket.ConnectionConfig, error) {
 	var admission *schemaAdmission
 	if connection, ok := ctx.Value(connectionContextKey{}).(*connectionState); ok {

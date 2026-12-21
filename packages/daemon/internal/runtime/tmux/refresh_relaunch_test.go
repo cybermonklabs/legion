@@ -19,6 +19,7 @@ import (
 // Simulate the three steps of a relaunch under launchMu: forget the old pane, write the
 // new role's bundle, and track the new pane. The refresh must not write for the forgotten pane.
 func TestARefreshOfALetGoPaneLeavesTheRelaunchsBundle(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"before the refresh snapshot", "during the refresh render"} {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
@@ -52,6 +53,7 @@ func TestARefreshOfALetGoPaneLeavesTheRelaunchsBundle(t *testing.T) {
 
 // Once the refresh is writing a watched pane's bundle, a relaunch must wait for it and write last.
 func TestARelaunchAtTheMomentOfARefreshsWriteWaitsForItAndWritesLast(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	r, old, next, repo := credentialRelaunchRig(t)
 	writing, held := make(chan struct{}), make(chan struct{})
@@ -145,7 +147,7 @@ func replaceCredentialPane(ctx context.Context, r *Runtime, old, next runtime.Lo
 
 func wantTesterCredential(t *testing.T, r *Runtime, token claim.Token) {
 	t.Helper()
-	if got, want := readHostsToken(t, ghconfig.Dir(runtime.GHConfigDir(r.stateDir, token), "acme")), staticCredentialToken(claim.RoleTester); got != want {
+	if got, want := readHostsToken(t, ghconfig.Dir(runtime.GHConfigDir(r.stateDir, token), "acme")), staticOwnerToken(claim.RoleTester, "acme"); got != want {
 		t.Fatalf("the relaunched pane's hosts.yml holds %q, want the tester's %q", got, want)
 	}
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -90,7 +91,7 @@ func TestTheRouterMainBuildsHoldsATokenOfAPersonGoogleRefused(t *testing.T) {
 			"DISPATCH_SIGNIN_ISSUER": pool.URL(), "DISPATCH_SIGNIN_GROUP": "", "DISPATCH_SIGNIN_DOMAIN": "example.com",
 		})
 		database := storetest.Open(t)
-		people := testPeople{PgPeopleStore: store.NewPgPeopleStore(database.Pool, testSigningKey, nil), pool: database.Pool}
+		people := testPeople{PgPeopleStore: peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil), pool: database.Pool}
 		handler := routerFor(t, boot, routes.AppContextOptions{SignIn: signInFlow(boot), People: people, Store: database})
 		signIn := googleSignIn(t, handler, pool, "example.com")
 		if signIn.Code != http.StatusFound || !sessionCookieSet(signIn) {
@@ -131,7 +132,7 @@ func TestTheRouterMainBuildsHoldsATokenOfAPersonGoogleRefused(t *testing.T) {
 			t.Fatal(err)
 		}
 		database := storetest.Open(t)
-		people := store.NewPgPeopleStore(database.Pool, testSigningKey, nil)
+		people := peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil)
 		handler := routerFor(t, boot, routes.AppContextOptions{ServerURL: devSignInOrigin, People: people, Store: database})
 		token := personalTokenOf(t, database, "alice@example.com")
 		if response := routerBearerWhoami(handler, devSignInOrigin, token); response.Code != http.StatusOK {

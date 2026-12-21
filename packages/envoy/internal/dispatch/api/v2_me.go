@@ -127,6 +127,9 @@ type meV2 struct {
 	ProjectScope *string  `json:"project_scope"`
 	Scopes       []string `json:"scopes"`
 	Cut          *string  `json:"cut"`
+	// MemberKind is the member kind of the person the credential acts for (memberKindOf), as GET
+	// /api/v1/whoami answers it; null for a credential that acts for none.
+	MemberKind *string `json:"member_kind" enum:"full,restricted"`
 	// SignInRequired is whether Dispatch refuses every write this credential makes until a person
 	// signs in on its machine (403 SIGN_IN_REQUIRED), the decision writeNeedsASignedInPerson acts
 	// on (signInRequired), as GET /api/v1/whoami answers it; false for a person at a browser.
@@ -141,7 +144,13 @@ func (s *server) getMeV2(w http.ResponseWriter, r *http.Request) {
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
-	me := meV2{Kind: "agent", Project: actor.Project, Service: actor.Service, Scopes: whoamiScopes(actor.Credential)}
+	r, viewer, resolved, err := s.requestViewerOf(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	me := meV2{Kind: "agent", Project: actor.Project, Service: actor.Service, Scopes: whoamiScopes(actor.Credential),
+		MemberKind: memberKindOf(viewer, resolved)}
 	switch {
 	case human:
 		me.Kind, me.Person, me.Project, me.Service = "user", new(actor.ID), nil, nil
@@ -239,8 +248,10 @@ type myAnswersV2Query struct {
 }
 
 // listMyAnswersV2 answers GET /api/v2/me/answers: the page GET /api/v1/me/answers answers
-// (readMyAnswers), in the envelope. A page past the end holds no row to carry the list's total,
-// so the total is read from the list's first row, which every list but an empty one has.
+// (readMyAnswers), in the envelope, each row the item both versions carry (displaymodel.MyAnswerItem):
+// /api/v2 stands at its freeze, so the properties /api/v1 alone carries stay off it. A page past
+// the end holds no row to carry the list's total, so the total is read from the list's first row,
+// which every list but an empty one has.
 func (s *server) listMyAnswersV2(w http.ResponseWriter, r *http.Request) {
 	caller, ok := s.actingPerson(w, r)
 	if !ok {
@@ -258,8 +269,8 @@ func (s *server) listMyAnswersV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	items := make([]displaymodel.MyAnswerItem, len(answers.Rows))
-	for index, row := range answers.Rows {
-		items[index] = row.MyAnswerItem
+	for index := range answers.Rows {
+		items[index] = answers.Rows[index].MyAnswerItem
 	}
 	WriteJSON(w, http.StatusOK, newPage(items, answers.Total, query))
 }

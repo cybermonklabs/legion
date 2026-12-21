@@ -1,0 +1,17 @@
+kind: Changed
+body: |-
+  The daemon restores live claims at boot and removes retired claims from its supervisor. Operations
+  on a retired claim load its stored session and failure details when needed. A registration or turn
+  outcome on a retired claim's last boot token is refused without retaining its machine. A role
+  publication still checks that the retired claim holds its recorded session names. A waiting
+  launch's place that a controller's or operator's suspension or stop keeps is now stored with the
+  claim, so it survives eviction and a daemon restart; after a restart, `turnsWaited` on
+  `supervise: wake ran` counts from the kept place's return, while `joinedAt` still names the
+  original join. A retired claim's write keeps the model that answered last in its session, in a
+  new nullable `claims.answered_model` column, so the end of a step whose claim retired names the
+  same session and model after the claim leaves the supervisor. A retired claim's last boot token
+  is now refused the repository's visibility (409 `CLAIM_RETIRED`) whether or not the daemon still
+  holds the claim; before, a held claim's token got the visibility.
+time: 2026-12-11T18:36:10Z
+custom:
+  Issue: INFRA-8885

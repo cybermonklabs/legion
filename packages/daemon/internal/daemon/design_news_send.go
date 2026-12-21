@@ -85,9 +85,10 @@ import (
 // whose news all stands as it is carried is answered with the bytes it carries, so a send of a task
 // the record has not moved under writes nothing; one whose items the send dropped, re-keyed or told
 // by another state than they carry, or whose openings it dropped, took on, numbered anew or said
-// closed, is answered with its news encoded again, so any later send reads what this send told, and
-// so does the copy this prompt's acknowledgement records (supervise.Delivery.Carried), which is
-// what the confirmation of this prompt's turn credits.
+// closed, is answered with its news encoded again, so any later send reads what this send told. The
+// confirmation of a turn credits this send's news only where every prompt of the delivery's id sent
+// to the process carried the same news, and none otherwise (supervise's creditNews), since the
+// shim answers every prompt of an id after the first from its record.
 //
 // An item dropped from the text and the delivery queues one design_changes row for its tree
 // (record.QueueDesignNews) where a reconcile has something to send it: the item no longer stands,

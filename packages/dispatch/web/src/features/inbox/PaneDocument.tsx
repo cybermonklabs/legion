@@ -29,14 +29,8 @@ import {
 } from "../doc/ProofDocument";
 import { moveTheBox, putTheBoxAt } from "../doc/readers-place";
 import { cancelBlockScroll, scrollBlockToTop, scrollElementToTop } from "../doc/scroll-block";
+import { DOCUMENT_SETTLE_MS } from "./column-limit";
 import { holdSection, type SectionHold } from "./pane-placement";
-
-/**
- * How long the column waits after the last change of the selected question before it opens
- * another document. Each document mount opens a websocket, a Y.Doc and an editor, so a reader
- * holding `j` down a list of thirty questions opens one room, not thirty.
- */
-export const DOCUMENT_SETTLE_MS = 200;
 
 /** The document the column shows, under the document page's own key. */
 export const artifactQueryOptions = (artifactId: string) =>
@@ -148,8 +142,9 @@ export function useSettledOnDocument(artifactId: string): boolean {
  *  bar beside the drawn content. The refs are the flow's, which measures and scrolls what it
  *  drew; the card flow measures nothing and passes none. A press in the frame - in its head, in
  *  its body, or in a list either of them opens - arms the page's hand-off at the frame
- *  (`armOnPress`), so the Inbox's own hand-off for a question that goes reads it as the reader's
- *  (`Inbox.tsx`, below `paneScroller`). */
+ *  (`armOnPress`). The Inbox's own hand-off for a question that goes needs that press, but moves
+ *  the focus only where a record of the reader's own act took the row or moved the selection
+ *  (`Inbox.tsx`, below `paneScroller`): a press alone is no cause. */
 export function PaneFrame({
   children,
   content,
@@ -401,7 +396,6 @@ function useDocumentAtBlock({
   // reading effect: the old hold goes before the new one is armed. A change of `showsDocument`
   // or `blockId` alone runs neither half of this effect, so a read of the document that fails
   // and recovers arms no second placement for the item the reader is still on.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `item` is what this effect is of - it holds the placement for as long as that item is the open one - and the release below reads only refs.
   useEffect(() => {
     return () => {
       placement.current?.hold.release();
@@ -497,6 +491,7 @@ function noVersionChange(): void {}
  * skeleton opens, and whose slot the document carries, the ask's answer or the thread.
  */
 export function DocumentPane({
+  after,
   anchoredThread,
   artifactId,
   blockId,
@@ -509,6 +504,9 @@ export function DocumentPane({
   onAskAnswered,
   paneBody,
 }: {
+  /** What the column draws under the document, or under what it falls back to: Done's record
+   *  of the reader's answers and replies on the ask the document holds (`DonePane.tsx`). */
+  after?: ReactNode;
   /** The thread drawn under its own block, for a comment thread anchored in the document; a
    *  decision block's ask needs none, because the block draws its own question and thread. A
    *  host that passes one falls back where the document holds no such block: an anchor the
@@ -574,6 +572,7 @@ export function DocumentPane({
       sectionBar={document.sectionBar}
     >
       {body()}
+      {after}
     </PaneFrame>
   );
 }

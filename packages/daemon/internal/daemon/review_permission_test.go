@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -89,9 +90,9 @@ func TestTheReviewersRepositoryPermissionDecidesWhoMayEndARound(t *testing.T) {
 		{name: "a pull request the daemon does not record", login: "a-writer", number: 43, permission: "write", wantCalls: 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			calls := 0
+			var calls atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				calls++
+				calls.Add(1)
 				if got, want := r.URL.Path, "/repos/acme/widgets/collaborators/"+tc.login+"/permission"; got != want {
 					t.Errorf("GitHub was asked %s, want %s", got, want)
 				}
@@ -142,8 +143,8 @@ func TestTheReviewersRepositoryPermissionDecidesWhoMayEndARound(t *testing.T) {
 			if got != tc.want {
 				t.Errorf("%s can write = %v, want %v", tc.login, got, tc.want)
 			}
-			if calls != tc.wantCalls {
-				t.Errorf("GitHub was asked %d times, want %d", calls, tc.wantCalls)
+			if got := int(calls.Load()); got != tc.wantCalls {
+				t.Errorf("GitHub was asked %d times, want %d", got, tc.wantCalls)
 			}
 			if tc.wantLog != "" && !strings.Contains(logs.String(), tc.wantLog) {
 				t.Errorf("logs = %s, want a line starting %s", logs.String(), tc.wantLog)
@@ -208,10 +209,9 @@ func TestA401ForTheReviewAppsTokenIsRetriedWithAFreshOne(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := reviewPermissionPool(t)
-			calls := 0
+			var calls atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				calls++
-				if calls == 1 {
+				if calls.Add(1) == 1 {
 					http.Error(w, `{"message":"Bad credentials"}`, http.StatusUnauthorized)
 					return
 				}
@@ -236,8 +236,8 @@ func TestA401ForTheReviewAppsTokenIsRetriedWithAFreshOne(t *testing.T) {
 			if canWrite, err := w.reviewerCanWrite(context.Background(), review); err != nil || !canWrite {
 				t.Fatalf("the retried review = %v, %v; want the writer's write access read again", canWrite, err)
 			}
-			if calls != 2 {
-				t.Fatalf("GitHub was asked %d times, want twice: the 401 kept no answer", calls)
+			if got := calls.Load(); got != 2 {
+				t.Fatalf("GitHub was asked %d times, want twice: the 401 kept no answer", got)
 			}
 		})
 	}
@@ -251,8 +251,8 @@ type forgettingTokens struct {
 	forgot string
 }
 
-func (t *forgettingTokens) Token(ctx context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
-	lease, err := t.outboxTokens.Token(ctx, role, owner, []string{"legion"})
+func (t *forgettingTokens) Token(ctx context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
+	lease, err := t.outboxTokens.Token(ctx, role, owner)
 	lease.Minted = t.minted
 	return lease, err
 }
@@ -271,11 +271,25 @@ func (t *forgettingTokens) Forget(role appauth.AppRole, owner string) {
 func TestAReviewersPermissionIsReadOncePerWindow(t *testing.T) {
 	t.Parallel()
 	pool := reviewPermissionPool(t)
+	var mu sync.Mutex
 	var limitFirst bool
 	calls := 0
+	reset := func(limit bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		limitFirst, calls = limit, 0
+	}
+	count := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return calls
+	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
 		calls++
-		if limitFirst && calls == 1 {
+		limited := limitFirst && calls == 1
+		mu.Unlock()
+		if limited {
 			w.Header().Set("Retry-After", "1")
 			http.Error(w, "rate limited", http.StatusForbidden)
 			return
@@ -300,39 +314,39 @@ func TestAReviewersPermissionIsReadOncePerWindow(t *testing.T) {
 	}
 
 	t.Run("no write access, within the window", func(t *testing.T) {
-		limitFirst, calls = false, 0
+		reset(false)
 		w := reviewPermissionRuntime(pool, server.URL, quietLogger())
 		for _, author := range []string{"a-reader", "a-reader", "A-Reader"} {
 			read(t, w, author, false)
 		}
-		if calls != 1 {
-			t.Fatalf("GitHub was asked %d times for three reviews in one window, want once", calls)
+		if got := count(); got != 1 {
+			t.Fatalf("GitHub was asked %d times for three reviews in one window, want once", got)
 		}
 	})
 	t.Run("no write access, after the window", func(t *testing.T) {
-		limitFirst, calls = false, 0
+		reset(false)
 		w := reviewPermissionRuntime(pool, server.URL, quietLogger())
 		w.permissionTTL = time.Millisecond
 		for range 2 {
 			read(t, w, "a-reader", false)
 			time.Sleep(2 * w.permissionTTL)
 		}
-		if calls != 2 {
-			t.Fatalf("GitHub was asked %d times for two reviews a window apart, want twice", calls)
+		if got := count(); got != 2 {
+			t.Fatalf("GitHub was asked %d times for two reviews a window apart, want twice", got)
 		}
 	})
 	t.Run("write access is read every time", func(t *testing.T) {
-		limitFirst, calls = false, 0
+		reset(false)
 		w := reviewPermissionRuntime(pool, server.URL, quietLogger())
 		for range 3 {
 			read(t, w, "a-writer", true)
 		}
-		if calls != 3 {
-			t.Fatalf("GitHub was asked %d times for three of a writer's reviews, want three: write access is never kept", calls)
+		if got := count(); got != 3 {
+			t.Fatalf("GitHub was asked %d times for three of a writer's reviews, want three: write access is never kept", got)
 		}
 	})
 	t.Run("while the rate limit stands", func(t *testing.T) {
-		limitFirst, calls = true, 0
+		reset(true)
 		w := reviewPermissionRuntime(pool, server.URL, quietLogger())
 		if _, err := w.reviewerCanWrite(context.Background(), review("a-writer")); err == nil {
 			t.Fatal("a rate-limited read answered; want its error")
@@ -342,13 +356,13 @@ func TestAReviewersPermissionIsReadOncePerWindow(t *testing.T) {
 		if !errors.As(err, &later) || later.After <= 0 {
 			t.Fatalf("a read while the limit stands = %v; want the wait left", err)
 		}
-		if calls != 1 {
-			t.Fatalf("GitHub was asked %d times while its limit stood, want once: the limit itself", calls)
+		if got := count(); got != 1 {
+			t.Fatalf("GitHub was asked %d times while its limit stood, want once: the limit itself", got)
 		}
 		time.Sleep(1100 * time.Millisecond)
 		read(t, w, "a-writer", true)
-		if calls != 2 {
-			t.Fatalf("GitHub was asked %d times once the wait had passed, want twice", calls)
+		if got := count(); got != 2 {
+			t.Fatalf("GitHub was asked %d times once the wait had passed, want twice", got)
 		}
 	})
 }
@@ -470,7 +484,7 @@ esac`, appauth.TokenCommandOwner, tc.pending, time.Now().Add(time.Hour).UTC().Fo
 // removed, while a record still names the repository, which GitHub intake keeps hearing) decides
 // nothing: the mint's refusal is answered at once as no write access, logged at error naming the
 // owner, and held for the permission window, rather than returned for a delivery that would mint
-// again on every redelivery. The review App's own review is restored from what was delivered.
+// again on every redelivery.
 func TestAReviewOnAnOwnerTheReviewAppIsNotInstalledOnDecidesNothing(t *testing.T) {
 	t.Parallel()
 	pool := reviewPermissionPool(t)
@@ -478,11 +492,9 @@ func TestAReviewOnAnOwnerTheReviewAppIsNotInstalledOnDecidesNothing(t *testing.T
 	w := reviewPermissionRuntime(pool, "http://unused.invalid", slog.New(slog.NewJSONHandler(&logged, nil)))
 	tokens := &notInstalledTokens{}
 	w.tokens = tokens
-	review := func(author string) intake.PullRequestReview {
-		return intake.PullRequestReview{Repo: "acme/widgets", Number: 42, State: "approved", Author: author, Body: "delivered body"}
-	}
+	review := intake.PullRequestReview{Repo: "acme/widgets", Number: 42, State: "approved", Author: "a-writer", Body: "delivered body"}
 	for range 2 {
-		canWrite, err := w.reviewerCanWrite(context.Background(), review("a-writer"))
+		canWrite, err := w.reviewerCanWrite(context.Background(), review)
 		if err != nil || canWrite {
 			t.Fatalf("a review on an owner with no review App = %v, %v; want no write access and no error", canWrite, err)
 		}
@@ -493,22 +505,18 @@ func TestAReviewOnAnOwnerTheReviewAppIsNotInstalledOnDecidesNothing(t *testing.T
 	if !strings.Contains(logged.String(), `"installation_owner":"acme"`) || !strings.Contains(logged.String(), `"level":"ERROR"`) {
 		t.Fatalf("log = %s, want an error naming the owner the review App is not installed on", logged.String())
 	}
-	w.reviewAppLogin = "legion-review[bot]"
-	if body, err := w.reviewBody(context.Background(), review("legion-review[bot]")); err != nil || body != "delivered body" {
-		t.Fatalf("the review App's own review body = %q, %v; want the delivered body and no error", body, err)
-	}
 }
 
 // notInstalledTokens is a review App not installed on any owner: every mint is refused as
 // appauth refuses one (appauth.ErrNotInstalled), counted.
 type notInstalledTokens struct{ calls int }
 
-func (t *notInstalledTokens) Token(_ context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
+func (t *notInstalledTokens) Token(_ context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
 	t.calls++
 	return appauth.Lease{}, fmt.Errorf("%w: %s not installed on %s", appauth.ErrNotInstalled, role, owner)
 }
 
-func (t *notInstalledTokens) ReadToken(_ context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
+func (t *notInstalledTokens) ReadToken(_ context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
 	t.calls++
 	return appauth.Lease{}, fmt.Errorf("%w: %s not installed on %s", appauth.ErrNotInstalled, role, owner)
 }
@@ -517,7 +525,7 @@ func (t *notInstalledTokens) ReadToken(_ context.Context, role appauth.AppRole, 
 // a lease, so a test can tell a retried mint from one the hold should have skipped.
 type transientOnceTokens struct{ calls int }
 
-func (t *transientOnceTokens) Token(context.Context, appauth.AppRole, string, []string) (appauth.Lease, error) {
+func (t *transientOnceTokens) Token(context.Context, appauth.AppRole, string) (appauth.Lease, error) {
 	t.calls++
 	if t.calls == 1 {
 		return appauth.Lease{}, &appauth.TransientError{Err: errors.New("mint refused: GitHub's rate limit")}
@@ -525,8 +533,8 @@ func (t *transientOnceTokens) Token(context.Context, appauth.AppRole, string, []
 	return appauth.Lease{Token: "token", ExpiresAt: time.Now().Add(time.Hour)}, nil
 }
 
-func (t *transientOnceTokens) ReadToken(ctx context.Context, role appauth.AppRole, _ string, _ []string) (appauth.Lease, error) {
-	lease, err := t.Token(ctx, role, "", []string{"legion"})
+func (t *transientOnceTokens) ReadToken(ctx context.Context, role appauth.AppRole, _ string) (appauth.Lease, error) {
+	lease, err := t.Token(ctx, role, "")
 	lease.Token += "-read"
 	return lease, err
 }
@@ -580,9 +588,12 @@ func TestAReviewNamingARenamedRepositoryReadsThePermissionOfTheRecordedPullReque
 		{name: "no pair configured", renames: ghrepo.Renames{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
 			var asked []string
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
 				asked = append(asked, r.URL.Path)
+				mu.Unlock()
 				fmt.Fprint(w, `{"permission":"write","user":{"login":"a-writer"}}`)
 			}))
 			defer server.Close()
@@ -595,6 +606,8 @@ func TestAReviewNamingARenamedRepositoryReadsThePermissionOfTheRecordedPullReque
 			if got != tc.want {
 				t.Errorf("a-writer can write = %v, want %v", got, tc.want)
 			}
+			mu.Lock()
+			defer mu.Unlock()
 			if !slices.Equal(asked, tc.asked) {
 				t.Errorf("GitHub was asked %q, want %q", asked, tc.asked)
 			}
@@ -622,17 +635,15 @@ func reviewPermissionTransferredPool(t *testing.T) *store.Pool {
 // A review GitHub published before the transfer and the daemon processed after it names
 // sjawhar/legion — the daemon hears both names of a configured pair (heardRepositories), so a
 // review arrives under the old name whenever the daemon was down or behind across the transfer,
-// or its delivery was redelivered across it, and that is also the name the record keeps. Both
-// GitHub reads such a review costs are made on cybermonklabs/legion, the repository GitHub holds
+// or its delivery was redelivered across it, and that is also the name the record keeps. The
+// GitHub read such a review costs is made on cybermonklabs/legion, the repository GitHub holds
 // it under now (reviewAppClient, through repositories.serving), since only cybermonklabs'
 // installation covers the repository: this token source mints for that owner alone and refuses
 // every other, as GitHub's does after a transfer (servedOwnerTokens).
 //
-// Both callers of the mint are driven: a person's review, whose permission read decides the
-// round, and the review App's own, whose body is read fresh for the footer. With no pair
-// configured the mint is made for the owner the review names and refused, which is the failure
-// the pair exists to prevent: a permission read refused decides nothing, and a body read refused
-// is returned as an error, which intake negatively acknowledges and delivers again.
+// The caller of the mint is driven: a person's review, whose permission read decides the round.
+// With no pair configured the mint is made for the owner the review names and refused, which is
+// the failure the pair exists to prevent: a permission read refused decides nothing.
 func TestAReviewPublishedBeforeATransferIsReadOnTheRepositoryGitHubHoldsItUnderNow(t *testing.T) {
 	t.Parallel()
 	pool := reviewPermissionTransferredPool(t)
@@ -666,24 +677,6 @@ func TestAReviewPublishedBeforeATransferIsReadOnTheRepositoryGitHubHoldsItUnderN
 				return nil
 			},
 		},
-		{
-			name:    "the review App's own review, whose body is read for its footer",
-			asked:   "/repos/cybermonklabs/legion/pulls/42/reviews/7",
-			answers: `{"body":"Approved.\n\n<!-- legion:review -->"}`,
-			read: func(t *testing.T, w *workflowRuntime) error {
-				t.Helper()
-				own := review
-				own.Author, own.Body, own.BodyTruncated = "legion-reviewer[bot]", "Approved.", true
-				body, err := w.reviewBody(context.Background(), own)
-				if err != nil {
-					return err
-				}
-				if body != "Approved.\n\n<!-- legion:review -->" {
-					t.Errorf("the review's body = %q, want the full one GitHub answered", body)
-				}
-				return nil
-			},
-		},
 	} {
 		t.Run(caller.name, func(t *testing.T) {
 			for _, tc := range []struct {
@@ -699,9 +692,12 @@ func TestAReviewPublishedBeforeATransferIsReadOnTheRepositoryGitHubHoldsItUnderN
 					refused: "mint the review App token for sjawhar/legion: no installation of the review App on sjawhar covers the repository"},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
+					var mu sync.Mutex
 					var asked []string
 					server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						mu.Lock()
 						asked = append(asked, r.URL.Path)
+						mu.Unlock()
 						if r.URL.Path != caller.asked {
 							// GitHub's own refusal of a read addressed at a repository the
 							// token's installation does not cover.
@@ -724,6 +720,8 @@ func TestAReviewPublishedBeforeATransferIsReadOnTheRepositoryGitHubHoldsItUnderN
 					case tc.refused != "" && (err == nil || err.Error() != tc.refused):
 						t.Fatalf("the read of the review on %s = %v, want it refused with %q", review.Repo, err, tc.refused)
 					}
+					mu.Lock()
+					defer mu.Unlock()
 					if !slices.Equal(asked, tc.asked) {
 						t.Errorf("GitHub was asked %q, want %q", asked, tc.asked)
 					}
