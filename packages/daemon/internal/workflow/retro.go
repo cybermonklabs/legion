@@ -77,14 +77,18 @@ func LingerAfterRetrosEventID(root string, generation uint64, ended time.Time) s
 // run of the retro's own task supplies the worker; a task with no implementation gives its retro to
 // its owner.
 func (e *Engine) retroAgent(ctx context.Context, tx pgx.Tx, s TaskScope) (claim.Role, claim.Token, error) {
-	role := record.PlaceRole(record.PlaceRetro, record.PlanStep{})
 	w := retroWalk(s.walk)
+	step, planned := w.stepAt(w.Place)
+	role := record.PlaceRole(record.PlaceRetro, step)
 	if w.Stored {
 		run, ran, err := e.store.LatestRun(ctx, tx, s.issue.Key, record.TaskPlace{Kind: record.PlaceRetro}.StepPlace(w.Task))
 		if err != nil {
 			return role, "", err
 		}
 		if ran && run.Ref.Generation() == s.issue.Generation {
+			if run.Role != "" {
+				role = run.Role
+			}
 			agent, err := entryWorker(s, role, run)
 			return role, agent, err
 		}
@@ -93,7 +97,6 @@ func (e *Engine) retroAgent(ctx context.Context, tx pgx.Tx, s TaskScope) (claim.
 		agent, err := record.OwnerClaim(s.issue)
 		return role, agent, err
 	}
-	step, planned := record.StepOfPlace(w.Steps, record.TaskPlace{Kind: record.PlaceRetro})
 	if !w.Stored || !planned {
 		agent, err := e.taskLastWorker(ctx, tx, s.issue, w.Task, role)
 		return role, agent, err

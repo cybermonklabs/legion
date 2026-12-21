@@ -109,7 +109,6 @@ const (
 	stepKey
 	noImplementer
 	readsBeforeImplementer
-	implementationAfter
 	joinOff
 	joinRole
 	noTaskBlock
@@ -145,7 +144,6 @@ var causeWords = [causes]string{
 	stepKey:                "steps that name a key this release does not take",
 	noImplementer:          "tasks with no step implementer that need no task or have a step of the type implementation",
 	readsBeforeImplementer: "steps that read a pull request before their task's step implementer",
-	implementationAfter:    "steps of the type implementation after the step implementer",
 	joinOff:                "joins of steps",
 	joinRole:               "joins of a step of a role but the tester and the reviewer",
 	noTaskBlock:            "plans with no task block",

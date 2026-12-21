@@ -51,7 +51,11 @@ type stepRole string
 func stepOfWalk(w Walk, place record.TaskPlace) (agent plan.AgentID, role stepRole, typ plan.Type, ok bool) {
 	switch place.Kind {
 	case record.PlaceRetro:
-		return retroAgentID(w), "implementer", "", true
+		step, found := w.stepAt(place)
+		if found {
+			return stepAgentOf(w, step), stepRole(step.Role), "", true
+		}
+		return "", stepRole(claim.RoleImplementer), "", true
 	case record.PlaceMerge:
 		return "", "merger", "", true
 	case record.PlaceStep:
@@ -80,12 +84,8 @@ func stepAgentOf(w Walk, step record.PlanStep) plan.AgentID {
 // step of the type implementation (stepAgentOf), "" for a walk with no plan rows or none of that
 // type.
 func retroAgentID(w Walk) plan.AgentID {
-	for i := len(w.Steps) - 1; i >= 0; i-- {
-		if w.Steps[i].Type == plan.TypeImplementation {
-			return stepAgentOf(w, w.Steps[i])
-		}
-	}
-	return ""
+	agent, _, _, _ := stepOfWalk(w, record.TaskPlace{Kind: record.PlaceRetro})
+	return agent
 }
 
 // standing is the step an issue stands in: its place, its role and its type (stepAt), the identity

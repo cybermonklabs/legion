@@ -796,17 +796,14 @@ func withRole(name string, typ Type) Deployment {
 	return Deployment{Roles: roles}
 }
 
-func TestARetroOfAnotherRoleIsNotCarriedOutYet(t *testing.T) {
+func TestSupportedTakesAnImplementationRoleBeforeOrAfterTheImplementer(t *testing.T) {
 	d := withRole("coder", TypeImplementation)
-	want := []Refusal{{Task: "a", Reason: "task a names coder at step 2, a step of the type implementation after the step implementer at step 1, and Legion's retro is done by the implementer in this release. This release of Legion does not carry it out yet."}}
-	if r := Supported(oneTask("a", "implementer coder"), d); !reflect.DeepEqual(r, want) {
-		t.Fatalf("Supported(implementer coder) =\n%+v\nwant\n%+v", r, want)
-	}
 	for _, taken := range []struct {
 		steps string
 		d     Deployment
 	}{
 		{"coder implementer", d},
+		{"implementer coder", d},
 		{"implementer coder", withRole("coder", TypeTesting)},
 	} {
 		p := oneTask("a", taken.steps)
@@ -830,17 +827,13 @@ func TestSupportedTakesARoleBlock(t *testing.T) {
 	}
 }
 
-func TestARetroOfARoleOfAPlanIsNotCarriedOutYet(t *testing.T) {
+func TestSupportedTakesAnImplementationRoleThePlanDefines(t *testing.T) {
 	withCoder := func(steps string, typ Type) Plan {
 		p := oneTask("a", steps)
 		p.Roles = []PlanRole{{Name: "coder", Type: typ}}
 		return p
 	}
-	want := []Refusal{{Task: "a", Reason: "task a names coder at step 2, a step of the type implementation after the step implementer at step 1, and Legion's retro is done by the implementer in this release." + yet}}
-	if r := Supported(withCoder("implementer coder", TypeImplementation), builtin); !reflect.DeepEqual(r, want) {
-		t.Fatalf("Supported(implementer coder) with the plan's coder of the type implementation =\n%+v\nwant\n%+v", r, want)
-	}
-	for _, p := range []Plan{withCoder("coder implementer", TypeImplementation), withCoder("implementer coder", TypeTesting)} {
+	for _, p := range []Plan{withCoder("coder implementer", TypeImplementation), withCoder("implementer coder", TypeImplementation), withCoder("implementer coder", TypeTesting)} {
 		if r := append(Supported(p, builtin), Validate(p, builtin)...); len(r) != 0 {
 			t.Fatalf("Supported(%s) with the plan's coder of the type %s = %+v, want none", p.Tasks[0].Steps, p.Roles[0].Type, r)
 		}
@@ -968,10 +961,6 @@ func TestARefusalNamesTheFirstReasonsOfEachKindAndCountsTheRest(t *testing.T) {
 		Block{ID: "a", Type: TaskBlockType, Attributes: map[string]string{"steps": "implementer r00001 r00002", "needs": strings.Join(numbered("x", 25), " ")}},
 		Block{ID: "b", Type: TaskBlockType, Attributes: map[string]string{"steps": "implementer r00003", "needs": strings.Join(numbered("y", 3), " ")}})
 	const past = MostReasons + 7
-	coders := numbered("coder", past)
-	for _, coder := range coders {
-		d.Roles[coder] = RoleDef{Name: coder, Type: TypeImplementation}
-	}
 	for _, tc := range []struct {
 		name string
 		plan Plan
@@ -993,10 +982,6 @@ func TestARefusalNamesTheFirstReasonsOfEachKindAndCountsTheRest(t *testing.T) {
 			want: slices.Concat(naming("a", stepAt(MostReasons)...), counting(7))},
 		{name: "steps with no implementer before them, at the bound", plan: steps(testers(MostReasons), implementer),
 			want: naming("a", stepAt(MostReasons)...)},
-		{name: "steps of the type implementation after the implementer, past the bound", plan: steps(implementer, coders),
-			want: slices.Concat(naming("a", coders[:MostReasons]...), counting(7))},
-		{name: "steps of the type implementation after the implementer, at the bound", plan: steps(implementer, coders[:MostReasons]),
-			want: naming("a", coders[:MostReasons]...)},
 		{name: "Supported's kinds and Validate's each have their own bound", plan: steps(implementer, keyed("acceptance", numbered("k", 25)), numbered("r", 25)),
 			want: slices.Concat(naming("a", numbered("k", MostReasons)...), counting(5),
 				naming("a", numbered("r", MostReasons)...), counting(5))},

@@ -128,19 +128,19 @@ func (l line) placeOfRole(role claim.Role) int64 {
 	return 0
 }
 
-// rowPlace is the core's place of row, a phases row of l's task: its step place, the retro on the
-// implementer's row and the merge on the merger's at plan place 0, and on a run with no plan rows
-// the place of its role.
+// rowPlace is the core's place of a phases row: its step place, the retro or merge at plan place
+// zero, or the first place of the role when the run has no plan rows.
 func (l line) rowPlace(row record.PhaseRow) int64 {
 	switch {
 	case !l.planned:
 		return l.placeOfRole(row.Role)
 	case row.StepPlace >= 1:
 		return l.place(record.TaskPlace{Kind: record.PlaceStep, Position: row.StepPlace})
-	case row.Role == claim.RoleImplementer:
-		return l.place(record.TaskPlace{Kind: record.PlaceRetro})
 	case row.Role == claim.RoleMerger:
 		return l.place(record.TaskPlace{Kind: record.PlaceMerge})
+	}
+	if retro := l.after(phase.Retro); retro != 0 && row.Role == l.role(retro) {
+		return retro
 	}
 	return 0
 }

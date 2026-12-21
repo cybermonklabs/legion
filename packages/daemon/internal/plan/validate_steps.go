@@ -51,8 +51,7 @@ var readsPullRequest = map[string]bool{"tester": true, "reviewer": true, "accept
 // stepReasons adds Supported's causes in the steps of t to found, in this order: each step that
 // names the key owner on a role but acceptance, or acceptance with a key but owner or with none,
 // in step order; no implementer in a task that needs no task or has an implementation step;
-// readers before the implementer; a different implementation role after the implementer; and
-// joins.
+// readers before the implementer; and joins.
 func stepReasons(t Task, defs map[string]RoleDef, found *reasons) {
 	implementerAt := 0
 	for i, step := range t.Steps {
@@ -83,22 +82,15 @@ func stepReasons(t Task, defs map[string]RoleDef, found *reasons) {
 					t.ID, quoted(t.Steps[implementsAt-1].Role), implementsAt)
 			})
 		}
-	}
-	for i, step := range t.Steps {
-		at := i + 1
-		switch {
-		case implementerAt == 0:
-		case at < implementerAt && readsPullRequest[step.Role]:
-			found.yet(readsBeforeImplementer, t.ID, func() string {
-				word := quoted(step.String())
-				return fmt.Sprintf("step %d of task %s names %s, and no step before it names the role implementer, whose pull request %s reads; a role of this deployment that reports pass or fail needs none.",
-					at, t.ID, word, word)
-			})
-		case at > implementerAt && step.Role != "implementer" && defs[step.Role].Type == TypeImplementation:
-			found.yet(implementationAfter, t.ID, func() string {
-				return fmt.Sprintf("task %s names %s at step %d, a step of the type implementation after the step implementer at step %d, and Legion's retro is done by the implementer in this release.",
-					t.ID, quoted(step.Role), at, implementerAt)
-			})
+	} else {
+		for i, step := range t.Steps[:implementerAt-1] {
+			if readsPullRequest[step.Role] {
+				found.yet(readsBeforeImplementer, t.ID, func() string {
+					word := quoted(step.String())
+					return fmt.Sprintf("step %d of task %s names %s, and no step before it names the role implementer, whose pull request %s reads; a role of this deployment that reports pass or fail needs none.",
+						i+1, t.ID, word, word)
+				})
+			}
 		}
 	}
 	for _, j := range joins(t.Steps) {

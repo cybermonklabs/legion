@@ -231,7 +231,7 @@ func rolePlace(role claim.Role, at TaskPlace, steps []PlanStep, merges bool) (Ta
 		}
 	}
 	if merges {
-		if role == PlaceRole(PlaceRetro, PlanStep{}) {
+		if role == PlaceRoleAt(steps, TaskPlace{Kind: PlaceRetro}) {
 			near.see(TaskPlace{Kind: PlaceRetro})
 		}
 		if role == PlaceRole(PlaceMerge, PlanStep{}) {

@@ -550,9 +550,8 @@ func startRefusal(task TaskID, place TaskPlace, start RunStart) error {
 // for that run (RunStart.Record) and the commit that record names (Run.StartCommit), with no end
 // commit, the version of the plan in force at that generation, the task's branch or the issue's,
 // the pull request start decided or, with no decision, the own pull request of that branch
-// (ownOnBranch), and the role the run's step runs as (Run.Role), read from the plan rows in force
-// at this start by the store's function of the rule PlaceRole states (step_run_role, store migration
-// 20261207052831), which no write changes after.
+// (ownOnBranch), and the role the run's step runs as (Run.Role). A retro uses the role its start
+// wrote in the step record; step_run_role resolves other steps from the plan in force.
 // It answers the run. A start that names no claim is refused before anything is written: every run
 // names the claim that runs it. The lock every fact applies under holds two starts of one place
 // apart, and the key, and the one open run of a place (step_starts_open_run), refuse a second
@@ -615,14 +614,15 @@ func insertRun(ctx context.Context, tx pgx.Tx, describe string, task TaskID, pla
 		select $1::text, $2::bigint, $3::text, $4::text, $5::integer, $6::bigint, $7::text, $8::timestamptz, 'open', $9::jsonb,
 			$10::bigint, $11::text, $12::text, $13::text, $14::boolean,
 			coalesce(given.artifact_id, ''), coalesce(given.version, 0), $15::text, $16::text, $17::integer,
-			$18::text, '', $19::boolean, $20::text, $21::integer, step_run_role($1, $2, $3, $4, $5)
+			$18::text, '', $19::boolean, $20::text, $21::integer,
+			coalesce(case when $4 = 'retro' then nullif($22::text, '') end, step_run_role($1, $2, $3, $4, $5))
 		from (select 1) one
 		left join lateral (select plan.artifact_id, plan.version from issue_plans plan
 			where plan.issue = $1 and plan.generation = $2 order by plan.version desc limit 1) given on true
 		returning `+string(runColumns),
 		task.issue, int64(task.generation), task.id, place.Kind, place.Position, starts, string(start.Claim), at, kept,
 		start.Entry.Entry, storetext.Text(start.Entry.Task), storetext.Text(start.Entry.Given), string(start.Entry.From), start.Entry.MovedBack,
-		branch, prRepo, prNumber, textOf(written.StartCommit), start.Entry.GivenPull.Known, start.Entry.GivenPull.Repo, start.Entry.GivenPull.Number))
+		branch, prRepo, prNumber, textOf(written.StartCommit), start.Entry.GivenPull.Known, start.Entry.GivenPull.Repo, start.Entry.GivenPull.Number, written.Role))
 	if err != nil {
 		return Run{}, fmt.Errorf("%s: %w", describe, err)
 	}

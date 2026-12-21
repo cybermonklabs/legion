@@ -287,8 +287,8 @@ func (i Issue) RolesAt(p phase.Phase) []claim.Role {
 }
 
 // PlaceRole is the role that works a place of a task whose kind is kind, where step is the plan
-// step at that place (StepAt; the zero PlanStep for a retro, a merge, or a step place no plan step
-// names): the merger at the merge, the implementer at the retro, and at a step the issue's own
+// step at that place (StepOfPlace): the merger at the merge, the last implementation role at the
+// retro (implementer where no implementation step names a role), and at a step the issue's own
 // architect where the step names the key owner (the owner's acceptance, OwnerClaim), else the role
 // the step names; "" for a step place no plan step names, and for a task at no act. It is the rule
 // a start writes on the run it inserts, over the plan rows in force then (Run.Role, the store's
@@ -300,6 +300,9 @@ func PlaceRole(kind string, step PlanStep) claim.Role {
 	case PlaceMerge:
 		return claim.RoleMerger
 	case PlaceRetro:
+		if step.Role != "" {
+			return claim.Role(step.Role)
+		}
 		return claim.RoleImplementer
 	case PlaceStep:
 		if step.PlanAgent().Owner() {

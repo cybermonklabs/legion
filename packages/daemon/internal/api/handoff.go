@@ -377,6 +377,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// writes no handoff record; its type gives a built-in role's rules to no claim.
 	role := position.stepRole(grant.Role)
 	deploymentRole := claim.IsDeploymentRole(role)
+	customStep := deploymentRole && of != phase.Retro
 	if (role == claim.RoleImplementer || role == claim.RoleMerger || deploymentRole) && !s.requireFailureFields(w, r, field{"commit", req.Commit}) {
 		return
 	}
@@ -384,11 +385,11 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.writeFailure(w, r, http.StatusBadRequest, "TESTER_VERDICT_REQUIRED", "tester verdict must be pass or fail")
 		return
 	}
-	if deploymentRole && req.Verdict != "pass" && req.Verdict != "fail" {
+	if customStep && req.Verdict != "pass" && req.Verdict != "fail" {
 		s.writeFailure(w, r, http.StatusBadRequest, "STEP_VERDICT_REQUIRED", fmt.Sprintf("a step of the role %s reports the verdict pass or fail; nothing was recorded", role))
 		return
 	}
-	if role != claim.RoleTester && !deploymentRole && req.Verdict != "" {
+	if role != claim.RoleTester && !customStep && req.Verdict != "" {
 		s.writeFailure(w, r, http.StatusBadRequest, "VERDICT_ROLE_FORBIDDEN", "only a tester, a role of the deployment or a role of the issue's plan reports a verdict")
 		return
 	}
@@ -1345,12 +1346,17 @@ func namesCurrentLook(check record.ProductionCheck, lookID string) bool {
 // (record.RunRetro.Entry), so a completion of the claim of the retro's agent serving that run and
 // that entry is that retro's report. Without it, the close of an issue in its retro would refuse
 // the very report the close kept the turn for.
-func servedRetroRun(c supervise.Claim, caller claim.Token, retro *record.RunRetro) uint64 {
+func (p *completionPosition) servedRetroRun(c *supervise.Claim, caller claim.Token) uint64 {
 	if run := c.ServingRetro(); run > 0 {
 		return uint64(run)
 	}
+	retro := p.retro
+	role := claim.RoleImplementer
+	if p.completion == phase.Retro {
+		role = p.stepRole(role)
+	}
 	if retro != nil && retro.Open() && retro.Entry > 0 && retro.Agent == caller &&
-		c.ServingRun() == retro.Generation && c.ServingEntry(record.PlaceRole(record.PlaceRetro, record.PlanStep{})) == retro.Entry {
+		c.ServingRun() == retro.Generation && c.ServingEntry(role) == retro.Entry {
 		return retro.Generation
 	}
 	return 0

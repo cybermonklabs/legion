@@ -214,9 +214,12 @@ var examplePlan = tasksPlan{order: []string{"a", "b", "c", "d", "e"},
 // whose pane the walk plays at each step of a task it is given, as the retro of a task with no
 // implementation step (stepClaimant.walksSteps), its turn begun as that task arrives
 // (stepClaimant.turnsAtArrival). conflicting has the implementers of a and c each change that line.
-func newTasksRig(t *testing.T, conflicting bool) *tasksRig {
+func newTasksRig(t *testing.T, conflicting bool, models ...string) *tasksRig {
 	t.Helper()
 	proof := newLiveProofOn(t, workflowNATS(t))
+	if len(models) != 0 {
+		proof.cfg.Models = models
+	}
 	r := newTasksPodRig(t, &proof, conflicting)
 	r.ownerStepsRig = seededOwnerStepsRig(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{}, nil)
 	r.boot()
