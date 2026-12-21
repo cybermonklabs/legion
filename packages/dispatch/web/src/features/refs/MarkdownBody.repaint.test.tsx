@@ -736,6 +736,43 @@ test("a result selected again builds its body again off the page and swaps it in
   }
 });
 
+test("a reselection whose new picture's decode never settles swaps its body in once the decode's bound has passed", async () => {
+  const leave = onDispatchPage();
+  const decode = spyOn(HTMLImageElement.prototype, "decode").mockImplementation(
+    () => new Promise<void>(() => {})
+  );
+  const markdown = "![shot.png](dispatch://CORE-1/artifact/shot-png@v1)\n\nWords after it.";
+  const tree = displayTree(markdown);
+  const draw = (generation: string, selected: boolean) => (
+    <SelectedResult generation={generation} selected={selected}>
+      <MarkdownBody markdown={markdown} taskComments={WHOLE_TEXT} tree={tree} />
+    </SelectedResult>
+  );
+  const view = renderWithQueries(draw("1", true));
+  try {
+    const body = view.container.querySelector(".dispatch-markdown") as HTMLElement;
+    const picture = await waitFor(() => {
+      expect(body).not.toHaveAttribute("data-markdown-pending");
+      const image = body.querySelector("[data-dispatch-picture] img");
+      if (image === null) throw new Error("The picture is not drawn yet.");
+      return image;
+    });
+    Object.defineProperty(picture, "complete", { configurable: true, value: true });
+    Object.defineProperty(picture, "naturalWidth", { configurable: true, value: 640 });
+    view.rerender(draw("2", false));
+    view.rerender(draw("3", true));
+    await waitFor(() => expect(decode).toHaveBeenCalled());
+    await waitFor(() => expect(body).not.toHaveAttribute("data-markdown-pending"));
+    const image = body.querySelector("[data-dispatch-picture] img");
+    expect(image === null || image === picture).toBe(false);
+    expect(image?.getAttribute("elementtiming")).toStartWith(inboxOpenPrefix("3", "thread-1"));
+  } finally {
+    view.unmount();
+    decode.mockRestore();
+    leave();
+  }
+});
+
 /** How many nodes `node` holds, itself included. */
 function size(node: Node): number {
   let count = 1;
@@ -871,65 +908,169 @@ test("a reselection's swap of an ordered list of more than a batch's nodes, inte
   }
 });
 
-test("a reselection's swap of a list item holding a nested list of more than a batch's nodes puts it in as a new shell over several tasks, tagged from the first", async () => {
-  const markdown = `- Parent item\n${"  - x\n".repeat(300)}`;
-  const tree = displayTree(markdown);
-  const draw = (generation: string, selected: boolean) => (
-    <SelectedResult generation={generation} selected={selected}>
-      <MarkdownBody markdown={markdown} taskComments={WHOLE_TEXT} tree={tree} />
-    </SelectedResult>
-  );
-  const view = renderWithQueries(draw("1", true));
-  let tasks: PageTasks | undefined;
-  try {
-    const body = view.container.querySelector(".dispatch-markdown") as HTMLElement;
-    await waitFor(() => expect(body).not.toHaveAttribute("data-markdown-pending"));
-    const parent = body.querySelector("li") as HTMLElement;
-    expect(parent.getAttribute("elementtiming")).toStartWith(inboxOpenPrefix("1", "thread-1"));
-    view.rerender(draw("2", false));
-    const prefix = inboxOpenPrefix("3", "thread-1");
-    const added = recordMutations(body, { childList: true, subtree: true });
-    const watch = watchPaint(body);
-    /** How many nodes each task of the swap put on the page. */
-    const batches: number[] = [];
-    /** Each task end at which the new item stood without the new paint's tag. */
-    const untagged: string[] = [];
-    let ended = 0;
-    const check = (): void => {
-      ended += 1;
-      watch.taskEnded();
-      const nodes = added
-        .take()
-        .flatMap((record) => [...record.addedNodes])
-        .filter((node) => body.contains(node));
-      // A shell put in and filled in the same task counts once, with what it holds.
-      const total = nodes
-        .filter((node) => !nodes.some((other) => other !== node && other.contains(node)))
-        .reduce((sum, node) => sum + size(node), 0);
-      if (total > 0) batches.push(total);
-      const item = [...body.querySelectorAll(":scope > ul > li")].find((found) => found !== parent);
-      if (item !== undefined && !item.getAttribute("elementtiming")?.startsWith(prefix)) {
-        untagged.push(`task ${ended}: ${described(item)}`);
-      }
-    };
-    tasks = pageTasks(check);
-    view.rerender(draw("3", true));
-    check();
-    tasks.until(() => !body.hasAttribute("data-markdown-pending"));
-    tasks.restore();
-    tasks = undefined;
-    added.stop();
-    watch.stop();
-    expect(batches.filter((count) => count > ATTACH_BATCH)).toEqual([]);
-    expect(batches.length).toBeGreaterThan(1);
-    expect(untagged).toEqual([]);
-    expect(watch.retagged()).toEqual([]);
-    expect([parent.isConnected, body.querySelectorAll("li").length]).toEqual([false, 301]);
-  } finally {
-    tasks?.restore();
-    view.unmount();
+/** Every node of `root`'s subtree, `root` included. */
+function nodesOf(root: Node, into = new Set<Node>()): Set<Node> {
+  into.add(root);
+  for (let child = root.firstChild; child !== null; child = child.nextSibling) nodesOf(child, into);
+  return into;
+}
+
+/** How many nodes of `node`'s subtree, `node` included, are not in `old`. */
+function newNodes(node: Node, old: ReadonlySet<Node>): number {
+  let count = old.has(node) ? 0 : 1;
+  for (let child = node.firstChild; child !== null; child = child.nextSibling) {
+    count += newNodes(child, old);
   }
-});
+  return count;
+}
+
+/** The words a list item shows of its own, without those of a list nested in it. */
+function itemWords(item: Element): string {
+  return [...item.childNodes]
+    .filter(
+      (child) =>
+        !(child instanceof Element && (child.localName === "ul" || child.localName === "ol"))
+    )
+    .map((child) => child.textContent ?? "")
+    .join("")
+    .trim();
+}
+
+/** A list item holding a nested list of more than a batch's nodes, and how many items the body
+ *  shows in all. */
+const NESTED_LISTS = [
+  {
+    kind: "a bulleted item holding a bulleted list",
+    items: 301,
+    markdown: `- Parent item\n${"  - x\n".repeat(300)}`,
+  },
+  {
+    kind: "an ordered list's item holding a bulleted list",
+    items: 303,
+    markdown: `1. Item 1\n2. Item 2\n${"   - x\n".repeat(300)}3. Item 3\n`,
+  },
+  {
+    kind: "a bulleted item holding an ordered list",
+    items: 301,
+    markdown: `- Parent item\n${Array.from({ length: 300 }, (_, at) => `  ${at + 1}. Item ${at + 1}\n`).join("")}`,
+  },
+] as const;
+
+for (const { items: count, kind, markdown } of NESTED_LISTS) {
+  test(`a reselection's swap of ${kind}, of more than a batch's nodes, interrupted or not, shows one list of each at every task end, each item once at its own number, and its new shell tagged from the first`, async () => {
+    const tree = displayTree(markdown);
+    const draw = (generation: string, selected: boolean) => (
+      <SelectedResult generation={generation} selected={selected}>
+        <MarkdownBody markdown={markdown} taskComments={WHOLE_TEXT} tree={tree} />
+      </SelectedResult>
+    );
+    /** The item that holds the nested list, at the top level of `body`. */
+    const holderOf = (body: Element) =>
+      [...body.querySelectorAll(":scope > :is(ul, ol) > li")].find(
+        (item) => item.querySelector(":scope > :is(ul, ol)") !== null
+      );
+    const view = renderWithQueries(draw("1", true));
+    let tasks: PageTasks | undefined;
+    try {
+      const body = view.container.querySelector(".dispatch-markdown") as HTMLElement;
+      await waitFor(() => expect(body).not.toHaveAttribute("data-markdown-pending"));
+      const parent = holderOf(body) as HTMLElement;
+      expect(parent.getAttribute("elementtiming")).toStartWith(inboxOpenPrefix("1", "thread-1"));
+      const old = nodesOf(body);
+      view.rerender(draw("2", false));
+      let prefix = inboxOpenPrefix("3", "thread-1");
+      const added = recordMutations(body, { childList: true, subtree: true });
+      const watch = watchPaint(body);
+      /** For each task of the swap, how many new nodes it put on the page, and how many it put
+       *  back on the page that stood there before. */
+      const batches: { readonly fresh: number; readonly moved: number }[] = [];
+      const faults: string[] = [];
+      let ended = 0;
+      let mixed = 0;
+      const check = (): void => {
+        ended += 1;
+        watch.taskEnded();
+        const nodes = added
+          .take()
+          .flatMap((record) => [...record.addedNodes])
+          .filter((node) => body.contains(node));
+        // A shell put in and filled in the same task counts once, with what it holds.
+        const tops = nodes.filter(
+          (node) => !nodes.some((other) => other !== node && other.contains(node))
+        );
+        const fresh = tops.reduce((sum, node) => sum + newNodes(node, old), 0);
+        const moved = tops.reduce((sum, node) => sum + nodesOf(node).size, 0) - fresh;
+        if (fresh + moved > 0) batches.push({ fresh, moved });
+        const lists = body.querySelectorAll("ul, ol").length;
+        if (lists !== 2) faults.push(`task ${ended}: ${lists} lists`);
+        const items = [...body.querySelectorAll("li")];
+        if (items.length !== count) faults.push(`task ${ended}: ${items.length} items`);
+        // A browser numbers each item by its place in its list, from the list's start.
+        for (const list of body.querySelectorAll("ol")) {
+          const start = Number(list.getAttribute("start") ?? "1");
+          const misnumbered = [...list.children].findIndex(
+            (item, at) => itemWords(item) !== `Item ${start + at}`
+          );
+          if (misnumbered !== -1) {
+            faults.push(
+              `task ${ended}: "${itemWords(list.children[misnumbered])}" numbered ${start + misnumbered}`
+            );
+          }
+        }
+        const holder = holderOf(body);
+        if (holder !== undefined && holder !== parent) {
+          if (!holder.getAttribute("elementtiming")?.startsWith(prefix)) {
+            faults.push(`task ${ended}: ${described(holder)} untagged`);
+          }
+          if (
+            items.some((item) => old.has(item)) &&
+            items.some((item) => item !== holder && !old.has(item))
+          ) {
+            mixed += 1;
+          }
+        }
+      };
+      tasks = pageTasks(check);
+      view.rerender(draw("3", true));
+      check();
+      tasks.until(() => mixed > 0);
+      // A newer selection undoes the swap, which gives the old list back whole, and swaps again.
+      prefix = inboxOpenPrefix("4", "thread-1");
+      view.rerender(draw("4", true));
+      check();
+      expect(
+        [...body.querySelectorAll("li")].filter((item) => !old.has(item)).map(described)
+      ).toEqual([]);
+      expect(parent.isConnected).toBe(true);
+      tasks.until(() => !body.hasAttribute("data-markdown-pending"));
+      tasks.restore();
+      tasks = undefined;
+      added.stop();
+      watch.stop();
+      expect(faults).toEqual([]);
+      expect(batches.filter(({ fresh }) => fresh > ATTACH_BATCH)).toEqual([]);
+      // Old nodes put back in a new shell go in with nothing new but that shell where they are
+      // more than a batch.
+      expect(batches.filter(({ fresh, moved }) => moved > ATTACH_BATCH && fresh > 1)).toEqual([]);
+      expect(batches.length).toBeGreaterThan(1);
+      expect(watch.retagged()).toEqual([]);
+      const items = [...body.querySelectorAll("li")];
+      expect([
+        parent.isConnected,
+        items.length,
+        items.filter((item) => old.has(item)).length,
+      ]).toEqual([false, count, 0]);
+      expect(
+        paintedHolders(body)
+          .filter((holder) => !holder.getAttribute("elementtiming")?.startsWith(prefix))
+          .map(described)
+      ).toEqual([]);
+    } finally {
+      tasks?.restore();
+      view.unmount();
+    }
+  });
+}
 
 /** How far a table scrolls sideways: as far as its widest cell's words run past a column 100 px
  *  wide, at 8 px a character. */

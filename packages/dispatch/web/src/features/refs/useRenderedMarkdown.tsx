@@ -202,9 +202,10 @@ const SLICE_MS = 50;
  *
  * `replaceBlockInSlices`, the reconciler's `attach` and a reselection's swap (`swapInBlocks`) use
  * this threshold for new nodes, and put a text holder in whole however many nodes it holds, in a
- * task of its own, so its first paint shows all its words (`opensForAttach`). The reconciler
- * moves a kept subtree whole, even if it exceeds the threshold. `paintsAcrossTasks` uses the
- * same threshold to decide which bodies need slices.
+ * task of its own, so its first paint shows all its words (`opensForAttach`). The swap counts the
+ * old children it puts back on the page in a tagged container's new shell as new nodes, and puts
+ * them back whole the same way. The reconciler moves a kept subtree whole, even if it exceeds the
+ * threshold. `paintsAcrossTasks` uses the same threshold to decide which bodies need slices.
  */
 export const ATTACH_BATCH = 500;
 
@@ -467,10 +468,16 @@ function sameEntries<T>(a: readonly T[], b: readonly T[]): boolean {
   return a.length === b.length && a.every((entry, at) => entry === b[at]);
 }
 
+/** The longest a reselection holds its swap for its pictures' decodes (`decodeLoadedPictures`):
+ *  the second a reader may wait for a paint, which the attach batch keeps a task's layout under
+ *  (`ATTACH_BATCH`). A decode waits on its picture's load as well, which a slow network or a large
+ *  picture can draw out past it; the picture then goes in as it is, as one whose decode fails. */
+const DECODE_WAIT_MS = 1_000;
+
 /** Decodes each picture of `next`, a paint not yet on the page, whose counterpart in `shown`,
  *  the paint of the same body the element shows, had loaded, so the new picture goes on the page
- *  drawn. Answers the wait for all of them, or undefined where none had loaded. A decode that
- *  fails holds nothing: that picture goes in as it is. */
+ *  drawn. Answers the wait for all of them, at most `DECODE_WAIT_MS`, or undefined where none had
+ *  loaded. A decode that fails holds nothing: that picture goes in as it is. */
 function decodeLoadedPictures(
   shown: readonly PictureAnchor[],
   next: readonly PictureAnchor[]
@@ -483,7 +490,12 @@ function decodeLoadedPictures(
       decodes.push(image.decode());
     }
   }
-  return decodes.length === 0 ? undefined : Promise.allSettled(decodes);
+  if (decodes.length === 0) return undefined;
+  const bound = Promise.withResolvers<void>();
+  const timer = window.setTimeout(bound.resolve, DECODE_WAIT_MS);
+  return Promise.race([Promise.allSettled(decodes), bound.promise]).finally(() =>
+    window.clearTimeout(timer)
+  );
 }
 
 /** The elements a paint draws that scroll sideways (`styles.css`): a code block, a table, and a
@@ -537,19 +549,31 @@ function takeAttributes(shell: Element, built: Element): () => void {
   return () => set(own);
 }
 
+/** Puts `shell`, an empty block, in `from`'s place on the page with `from`'s children in it, in
+ *  one task, each scroller among them at the sideways offset it had. */
+function takeShell(from: Element, shell: Element): void {
+  const giveBack = holdSidewaysOffsets(from);
+  from.replaceWith(shell);
+  shell.append(...from.childNodes);
+  giveBack();
+}
+
 /**
  * Puts `built`'s blocks into `element` in place of the blocks it shows, in order from the top, a
  * batch a task: each new block goes in where its counterpart stands, which comes out in the same
  * task, so no frame shows fewer blocks than before or a block twice. A block container larger
  * than a batch is filled the same way (`opensForAttach`), in its counterpart's shell, as
  * `element` itself is, which takes its attributes: so a list shows as one list at every task end,
- * each item at its own number. A table goes in as a shell of its own beside its counterpart, whose
- * sideways offset it takes at the end of each task that fills it, and so do a container of another
- * kind than its counterpart, a portal's outlet (`outlets`), whose children React owns, and a
- * container tagged as a text holder (a list item holding a nested list), whose new shell carries
- * the new paint's tag from its first paint where the old shell would keep the old one. A text
- * holder goes in whole. Each new block takes the sideways offsets of the one it replaces. A swap
- * a newer paint interrupts undoes every step, so the element shows what it showed before.
+ * each item at its own number. A container tagged as a text holder (a list item holding a nested
+ * list) must carry the new paint's tag from its first paint, where the old shell would keep the
+ * old one, so its new shell takes the old one's place in one task, with the old children in it,
+ * and is filled the same way: the list around it holds it once, at its own number. Those children
+ * are put back on the page as new nodes are, so where they are more than a batch they go in a
+ * task of their own. A table goes in as a shell of its own beside its counterpart, whose sideways
+ * offset it takes at the end of each task that fills it, and so do a container of another kind
+ * than its counterpart and a portal's outlet (`outlets`), whose children React owns. A text holder
+ * goes in whole. Each new block takes the sideways offsets of the one it replaces. A swap a newer
+ * paint interrupts undoes every step, so the element shows what it showed before.
  */
 function* swapInBlocks(
   element: HTMLElement,
@@ -573,17 +597,35 @@ function* swapInBlocks(
         const before = prior?.parentNode === parent ? prior : null;
         const size = nodeCount(next, ATTACH_BATCH + 1);
         const opens = size > ATTACH_BATCH && next instanceof HTMLElement && opensForAttach(next);
-        const inPlace =
+        const sameShell =
           opens &&
           prior instanceof Element &&
           prior.parentNode === parent &&
           prior.nodeName === next.nodeName &&
           !next.matches(PAINTED_SCROLLERS) &&
-          !outlets.has(next) &&
-          !next.hasAttribute("elementtiming");
-        if (inPlace) {
+          !outlets.has(next);
+        if (sameShell && !next.hasAttribute("elementtiming")) {
           undo.push(takeAttributes(prior, next));
           yield* swap(prior, [...prior.childNodes], [...next.childNodes], beforePage);
+          filled = true;
+        } else if (sameShell) {
+          const children = [...next.childNodes];
+          next.replaceChildren();
+          const moved = nodeCount(prior, ATTACH_BATCH + 1);
+          if (moved > ATTACH_BATCH && batch.left < ATTACH_BATCH) {
+            batch.left = ATTACH_BATCH;
+            beforePage();
+            yield "page";
+          }
+          takeShell(prior, next);
+          undo.push(() => takeShell(next, prior));
+          batch.left -= moved;
+          if (batch.left <= 0) {
+            batch.left = ATTACH_BATCH;
+            beforePage();
+            yield "page";
+          }
+          yield* swap(next, [...next.childNodes], children, beforePage);
           filled = true;
         } else if (opens) {
           // The old container's own offset, read before its children leave it, which clamps it
@@ -949,12 +991,13 @@ class PreservingPaintRunner {
  * normally takes one task, but still waits its turn if a preserving paint is running.
  *
  * In the selected Inbox result's scope every text holder a paint builds carries the body's
- * identifier (`inboxOpenTiming`) from the moment it is built, and so does every picture, so
- * Chromium times each one's first paint; an add-on that replaces a tagged element gives its
- * drawing the same tag. The paint is the same whether or not an open is timed. A new identifier
- * (the result selected again) builds the body again off the page in slices, mounts its portals
- * into the new blocks beside the old blocks' own, draws what the add-ons hold cached on them and
- * decodes each picture whose old image had loaded, all before the first new block goes in; then
+ * identifier (`inboxOpenTiming`) from the moment it is built, and so does every picture, an
+ * inline body's its own (`DispatchPicture`), so Chromium times each one's first paint; an add-on
+ * that replaces a tagged element gives its drawing the same tag. The paint is the same whether or
+ * not an open is timed. A new identifier (the result selected again) builds the body again off
+ * the page in slices, mounts its portals into the new blocks beside the old blocks' own, draws
+ * what the add-ons hold cached on them and decodes each picture whose old image had loaded, for
+ * at most a second (`DECODE_WAIT_MS`), all before the first new block goes in; then
  * the new blocks replace the old from the top, a batch a task, the reader kept in place
  * (`swapInBlocks`). The body stays pending until the last batch, and the old portals go with it.
  * Any other change draws again only as above.
