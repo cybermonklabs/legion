@@ -5,7 +5,11 @@
 -- This migration follows 20261220103500_graph_supertags_version_19. It adds two attribute
 -- nodes, places attests after needs, and raises the version on every block supertag. The
 -- matching tuples retain the schema's history. Only migrations write the named schema nodes.
--- These bounded updates lock only schema rows.
+-- These bounded updates lock only schema rows. On a store that carries the backlink-count
+-- triggers (20261221015408, 20261221015409), the two attribute nodes, their attribute_of tuples
+-- and the eight position moves each mark every kept backlink count stale (backlink_pending
+-- 'everything'), as a new block[] link kind needs, so ask reads count live until the count
+-- workers fill the counts again.
 --
 -- An earlier build installs the store's schema at its own version, without these attributes.
 -- It reads and writes documents that lack them and refuses newer stored content with
