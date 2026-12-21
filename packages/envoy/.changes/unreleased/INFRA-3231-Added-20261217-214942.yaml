@@ -11,7 +11,7 @@ body: |-
   run of the build before, with no heartbeat of its own, is still read by its age, also on a row
   whose earlier run this build finished. Rewrite and Define send the record's stable part where
   the provider's prompt cache holds it, and each call in a run's `calls` and each run record
-  carries `queued_ms`, its wait for the pacer. Migration `20261217211622_ask_rewrite_draft` adds
+  carries `queued_ms`, its wait for the pacer. Migration `20261221021729_ask_rewrite_draft` adds
   the nullable `ask_rewrites.draft` and `heartbeat_at`; the release before inserts without naming
   them.
 time: 2026-12-17T21:49:42Z
