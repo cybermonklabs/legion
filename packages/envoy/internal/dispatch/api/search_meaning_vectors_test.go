@@ -636,6 +636,69 @@ func TestAVectorArmLeavesOutADeletedDocument(t *testing.T) {
 	}
 }
 
+// TestAMeaningSearchOfEveryProjectFindsNoDirectPost holds the comment arm's read of the comments of
+// no project (meaningVectorCommentArm's none) to leaving out a direct post: a comments row with
+// neither an issue nor a document, which a later release writes for each message it moves into a
+// comment (INFRA-9373's release 1), and which this build may serve beside that release while it
+// rolls out. The post's windows are the nearest the query of any, and the reader is open, so the
+// post passes the owner rule of a row on no file (access.OwnedRowClause: a conversation that names
+// no party passes an open viewer while no project is private). The post holds the no-project
+// fixture's word and not the query's, so no keyword arm reaches it and the meaning arm is the one
+// path the search can find it by.
+//
+// Two controls. A comment on a conversation's file, a document of no project, is still found by the
+// same search, so the read keeps the comments of no project that have an owner. And the same search
+// with the read's test that the comment has a document taken out finds the post, so the post passes
+// every other test of the read for this reader, and that test is what keeps it out.
+func TestAMeaningSearchOfEveryProjectFindsNoDirectPost(t *testing.T) {
+	t.Parallel()
+	const project = "VDPO"
+	w := newVectorArmWorld(t, project)
+	graphs(t, w.database)
+	w.prewarm(t, project)
+	// comments_one_owner, check ((issue_key is null) <> (artifact_id is null))
+	// (store/migrations/0009_project_artifacts.up.sql:45), refuses a comment with neither owner, with
+	// 23514. The release that writes direct posts drops it; this database drops it the same way, so
+	// that it can hold one.
+	seedExec(t, w.database, "drop comments_one_owner, as the release that writes direct posts does",
+		`alter table comments drop constraint comments_one_owner`)
+	const post = "00000000-0000-4000-8000-000000000931"
+	seedExec(t, w.database, "a direct post: a comment of no issue and no document",
+		`insert into comments (id, author, body) values ($1, '{"kind":"user","id":"alice"}', 'Zebraquill wording here.')`, post)
+	file := seedConversationFileComment(t, w.database)
+	for _, seed := range []struct {
+		comment    string
+		similarity float64
+		windows    int
+	}{{post, 0.99, 3}, {file, 0.97, 1}} {
+		seedExec(t, w.database, "embed the comment of no project "+seed.comment+", nearer the query than every readable window",
+			`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at, covers)
+			 select 'comment_block', 'comment/' || $1 || '#b1~' || g, 'Zebraquill wording here.', 'h', 'h', $2::vector, $3, now(), array['b1']
+			   from generate_series(1, $4::int) g`, seed.comment, embed.Literal(angledVector(seed.similarity, 5)), w.embedder.Identity(), seed.windows)
+	}
+	reader := model.Viewer{Open: true, Sees: []string{project}}
+	walked := []string{project}
+	answer := twinRead(t, w.database, w, reader, "", walked, true, nil)
+	if !slices.Contains(answer.items, "comment/"+file) {
+		t.Errorf("control: a search of every project answered %v, without the comment %s on a conversation's file, a document of no project", answer.items, file)
+	}
+	if slices.Contains(answer.items, "comment/"+post) {
+		t.Errorf("a search of every project answered the direct post %s, a comment of no issue and no document, among %v", post, answer.items)
+	}
+	// Control: the read without its test that the comment has a document.
+	where := meaningVectorCommentArm.none.where(searchParam(searchMeaningSeenParam))
+	unguarded := strings.Replace(where, "c.artifact_id is not null and ", "", 1)
+	without := func(statement string) string {
+		if count := strings.Count(statement, where); count != 1 {
+			t.Fatalf("control: the statement holds the no-project read's tests %d times, want 1", count)
+		}
+		return strings.Replace(statement, where, unguarded, 1)
+	}
+	if unread := twinRead(t, w.database, w, reader, "", walked, true, without); !slices.Contains(unread.items, "comment/"+post) {
+		t.Errorf("control: without the read's test that a comment has a document the search answered %v, without the direct post %s, so the post fails another test and the check reads nothing", unread.items, post)
+	}
+}
+
 // TestAWindowOverABlockTheReaderMayNotSeeGivesThemNoVectorHit holds the arms to the test the
 // own-window legs make of a window's covered blocks (TestAWindowCoveringABlockTheReaderMayNotSeeGivesThemNoMeaning):
 // the notes' one window is made to cover only a block its author, alice, keeps to herself, so bob,
