@@ -34,14 +34,23 @@ func WindowReadiness(pr PullRequest, base string, producer AdmissionProducer) Re
 	return r
 }
 
+func (pr *PullRequest) gitHubReadinessAt(base string) *GitHubReadiness {
+	o := pr.GitHubReadiness
+	if o == nil || pr.Head == "" || o.Head != pr.Head || o.BaseRef != pr.BaseRef ||
+		base == "" || o.Base != base || slices.Contains(pr.Unread, UnreadState) {
+		return nil
+	}
+	return o
+}
+
 // GitHubAdmission evaluates only the observed GitHub facts. It cannot authorize an enqueue,
 // a merge, or a post. The window adds queue and hold decisions; the bot adds Dispatch's gates.
 func GitHubAdmission(pr PullRequest, base string, producer AdmissionProducer) Readiness {
 	if pr.Draft {
 		return Readiness{Reason: "a draft pull request"}
 	}
-	o := pr.GitHubReadiness
-	if o == nil || pr.Head == "" || o.Head != pr.Head || o.BaseRef != pr.BaseRef || base == "" || o.Base != base || slices.Contains(pr.Unread, UnreadState) {
+	o := pr.gitHubReadinessAt(base)
+	if o == nil {
 		return pr.unreadAs(UnreadState, fmt.Sprintf("the GitHub facts of #%d at its current head and base", pr.Number))
 	}
 	if o.Conflict == MergeableConflicting {
