@@ -3,6 +3,7 @@ package pmdoc
 import (
 	"encoding/json"
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -28,7 +29,12 @@ func TestAWaitingTypeMustBeShapedAsAnAsk(t *testing.T) {
 		attribute   string
 		property    string
 		replacement json.RawMessage
-		wantError   string
+		// outsideReading leaves the copy out of the parents of reading.
+		outsideReading bool
+		// beforeAsk lists the copy just before ask, and so before reading, where a store lists
+		// ask; the copy is listed last otherwise.
+		beforeAsk bool
+		wantError string
 	}{
 		{name: "same-shape"},
 		{name: "explicit-markdown-default", attribute: "state", property: "markdown", replacement: json.RawMessage(`true`)},
@@ -38,6 +44,8 @@ func TestAWaitingTypeMustBeShapedAsAnAsk(t *testing.T) {
 		{name: "answer-without-server", attribute: "answer", property: "server", wantError: `attribute "answer" must have server`},
 		{name: "invalid-in-markdown", attribute: "invalid", property: "markdown", replacement: json.RawMessage(`true`), wantError: `attribute "invalid" must have markdown`},
 		{name: "different-enum-choices", attribute: "state", property: "choices", replacement: json.RawMessage(`["open","answered","archived"]`), wantError: `attribute "state" must have choices`},
+		{name: "outside-reading", outsideReading: true, wantError: `must be a parent of "reading"`},
+		{name: "outside-reading-before-ask", outsideReading: true, beforeAsk: true, wantError: `must be a parent of "reading"`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			// Keep the new field in raw JSON so the test does not need the generated Go field.
@@ -49,7 +57,21 @@ func TestAWaitingTypeMustBeShapedAsAnAsk(t *testing.T) {
 			if err := json.Unmarshal(manifest["types"], &types); err != nil {
 				t.Fatal(err)
 			}
-			for _, typ := range types {
+			if !row.outsideReading {
+				at := slices.IndexFunc(types, func(typ map[string]json.RawMessage) bool { return string(typ["name"]) == `"reading"` })
+				if at < 0 {
+					t.Fatal("the embedded manifest has no reading type")
+				}
+				var parents []string
+				if err := json.Unmarshal(types[at]["parents"], &parents); err != nil {
+					t.Fatal(err)
+				}
+				var err error
+				if types[at]["parents"], err = json.Marshal(append(parents, "inquiry")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for at, typ := range types {
 				if string(typ["name"]) != `"ask"` {
 					continue
 				}
@@ -80,7 +102,11 @@ func TestAWaitingTypeMustBeShapedAsAnAsk(t *testing.T) {
 					}
 				}
 				typ["waits_on_person"] = json.RawMessage(`true`)
-				types = append(types, typ)
+				if row.beforeAsk {
+					types = slices.Insert(types, at, typ)
+				} else {
+					types = append(types, typ)
+				}
 				var err error
 				if manifest["types"], err = json.Marshal(types); err != nil {
 					t.Fatal(err)
