@@ -14,17 +14,20 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
 const (
-	cutoverRulesetID   int64 = 12331919
-	githubActionsAppID int64 = 15368
-	legionAppID        int64 = 5341240
-	ciWorkflowPath           = ".github/workflows/ci.yaml"
+	cutoverRulesetID          int64 = 12331919
+	githubActionsAppID        int64 = 15368
+	legionAppID               int64 = 5341240
+	dispatchAppID             int64 = 5341305 // DISPATCH_APP_ID in production.
+	ciWorkflowPath                  = ".github/workflows/ci.yaml"
+	dispatchVerificationCheck       = "Dispatch verification"
 )
 
-// cutoverCheck is the App that must post one of the cutover's checks, and whether the ruleset must
-// require that check now. Legion verification is not required until INFRA-4192 makes it required.
+// cutoverCheck identifies the App that must post a check and whether the ruleset must require it.
 type cutoverCheck struct {
 	app      int64
 	required bool
@@ -32,10 +35,11 @@ type cutoverCheck struct {
 
 // cutoverChecks is every check the ruleset may require; any other required check fails.
 var cutoverChecks = map[string]cutoverCheck{
-	"ci-ok":               {app: githubActionsAppID, required: true},
-	"pr-title":            {app: githubActionsAppID, required: true},
-	"merge-bot":           {app: legionAppID, required: true},
-	"Legion verification": {app: legionAppID},
+	"ci-ok":                          {app: githubActionsAppID, required: true},
+	"pr-title":                       {app: githubActionsAppID, required: true},
+	"merge-bot":                      {app: legionAppID, required: true},
+	mergebot.LegionVerificationCheck: {app: dispatchAppID},
+	dispatchVerificationCheck:        {app: dispatchAppID},
 }
 
 func collectRequiredSet(ctx context.Context, c *apiClient, o options, r *requiredSetRecord) error {
@@ -144,10 +148,10 @@ func checkRequiredSet(r *requiredSetRecord, _ options) result {
 			rulesetChecks = append(rulesetChecks, rule.Parameters.RequiredChecks...)
 		}
 	}
-	checkCutoverSet(&out, "ruleset", rulesetChecks)
-	checkRulesetSettings(&out, r.Ruleset)
+	rulesetRequiresVerification := checkCutoverSet(&out, "ruleset", rulesetChecks)
+	mainRequiresVerification := checkMainRules(&out, r.MainRules)
+	checkRulesetSettings(&out, r.Ruleset, rulesetRequiresVerification && mainRequiresVerification)
 	checkBypassActors(&out, r.Ruleset)
-	checkMainRules(&out, r.MainRules)
 	checkMainProtection(&out, r.MainProtection)
 	out.summary = append(out.summary, "required checks: "+strings.Join(contexts, ", "))
 	blob := gitBlobSHA(r.CIWorkflow.Text)
@@ -174,21 +178,16 @@ func checkRequiredSet(r *requiredSetRecord, _ options) result {
 	return out
 }
 
-// checkRulesetSettings holds ruleset 12331919's other rules to the cutover's: no merge_queue rule,
-// since the merge bot merges into main and GitHub's queue does not; a
-// strict_required_status_checks_policy of false; its required_linear_history rule; squash as the
-// one merge method its pull_request rule allows; and an approving review in that rule while
-// Legion verification is not required, since the review goes only when Legion verification becomes
-// required. A setting GitHub always sends but the record lacks is unread, not a pass.
-func checkRulesetSettings(out *result, rules ruleset) {
-	linear, pullRequest, legionVerification := false, false, false
+// GitHub applies the branch rules to main. The ruleset read alone cannot show that GitHub
+// requires the Dispatch check there.
+func checkRulesetSettings(out *result, rules ruleset, requiresVerification bool) {
+	linear, pullRequest := false, false
 	var reviews *int
 	for _, rule := range rules.Rules {
 		switch rule.Type {
 		case "merge_queue":
 			out.fail("ruleset %d has a merge_queue rule, so GitHub's merge queue, not the merge bot, merges into main", rules.ID)
 		case "required_status_checks":
-			legionVerification = legionVerification || slices.ContainsFunc(rule.Parameters.RequiredChecks, func(check requiredCheck) bool { return check.Context == "Legion verification" })
 			switch strict := rule.Parameters.StrictPolicy; {
 			case strict == nil:
 				out.unread("ruleset %d records no strict_required_status_checks_policy", rules.ID)
@@ -218,15 +217,15 @@ func checkRulesetSettings(out *result, rules ruleset) {
 		out.fail("ruleset %d has no pull_request rule, so it allows every merge method, not squash alone", rules.ID)
 	case reviews == nil:
 		out.unread("ruleset %d's pull_request rule records no required_approving_review_count", rules.ID)
-	case *reviews < 1 && !legionVerification:
-		out.fail("ruleset %d's pull_request rule requires %d approving reviews while Legion verification is not required", rules.ID, *reviews)
+	case *reviews < 1 && !requiresVerification:
+		out.fail("ruleset %d's pull_request rule requires %d approving reviews while the Dispatch check is not required from its own App on main", rules.ID, *reviews)
 	}
 }
 
-func checkMainRules(out *result, rules *[]branchRule) {
+func checkMainRules(out *result, rules *[]branchRule) bool {
 	if rules == nil {
 		out.unread("the record holds no rules for main")
-		return
+		return false
 	}
 	var checks []requiredCheck
 	for _, rule := range *rules {
@@ -242,7 +241,7 @@ func checkMainRules(out *result, rules *[]branchRule) {
 			out.fail("main has a workflows rule from ruleset %d, which requires workflow runs outside the cutover's required checks", rule.RulesetID)
 		}
 	}
-	checkCutoverSet(out, "main", checks)
+	return checkCutoverSet(out, "main", checks)
 }
 
 // checkMainProtection requires that main's classic branch protection, if any, requires no status
@@ -270,7 +269,7 @@ func checkMainProtection(out *result, protection *branchProtection) {
 	}
 }
 
-func checkCutoverSet(out *result, source string, checks []requiredCheck) {
+func checkCutoverSet(out *result, source string, checks []requiredCheck) (requiresVerification bool) {
 	for _, check := range checks {
 		want, known := cutoverChecks[check.Context]
 		switch {
@@ -280,6 +279,8 @@ func checkCutoverSet(out *result, source string, checks []requiredCheck) {
 			out.fail("%s accepts %s from any App, not only App %d", source, check.Context, want.app)
 		case *check.IntegrationID != want.app:
 			out.fail("%s accepts %s from App %d, not App %d", source, check.Context, *check.IntegrationID, want.app)
+		case check.Context == mergebot.LegionVerificationCheck || check.Context == dispatchVerificationCheck:
+			requiresVerification = true
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(cutoverChecks)) {
@@ -290,6 +291,7 @@ func checkCutoverSet(out *result, source string, checks []requiredCheck) {
 			out.fail("%s lacks required check %s", source, name)
 		}
 	}
+	return requiresVerification
 }
 
 func workflowTriggers(text string) ([]string, error) {
