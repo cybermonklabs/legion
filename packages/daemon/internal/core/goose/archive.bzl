@@ -12,7 +12,7 @@ def _goose_archive_impl(ctx):
     pin = json.decode(ctx.read(ctx.attr.lock)).get("archives", {}).get(platform, {})
     digest = pin.get("sha256", "")
     if len(digest) != 64 or digest.strip("0123456789abcdef"):
-        fail("archive.lock: no SHA-256 pinned for %s; dispatch image-publish.yaml with goose-archive=true" % platform)
+        fail("archive.lock: no SHA-256 pinned for %s; dispatch goose-archive.yaml with goose-archive=true" % platform)
 
     # The known sha256 looks up the repository cache before it tries the URL. A cold
     # cache needs an anonymous GHCR bearer; never send that bearer to a redirect.

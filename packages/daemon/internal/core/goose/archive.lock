@@ -2,7 +2,7 @@
   "inputs": {
     "files": [
       ".github/actions/setup-bazel/go-version.sh",
-      ".github/workflows/image-publish.yaml",
+      ".github/workflows/goose-archive.yaml",
       "go.work",
       "packages/daemon/internal/core/goose/archive-inputs.sh",
       "packages/daemon/internal/core/goose/archive-publish.sh",

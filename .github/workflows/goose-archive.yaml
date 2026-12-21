@@ -1,0 +1,77 @@
+name: Goose Archive
+
+# Builds the native Goose proof archives that packages/daemon/internal/core/goose/archive.lock
+# pins, one on each runner platform, with packages/daemon/internal/core/goose/archive-publish.sh.
+# A push to main that changes an archive input rebuilds both and verifies them against their pins.
+# A dispatch with goose-archive=true publishes them and prints their pins
+# (`gh workflow run goose-archive.yaml --ref <branch> -f goose-archive=true`).
+#
+# This file is one of the archive inputs, so it holds only the archive jobs: an edit to another
+# workflow leaves the pins valid.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      goose-archive:
+        description: Publish the native Goose proof archives, and print their archive.lock pins.
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  goose-archive-inputs:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    outputs:
+      changed: ${{ steps.paths.outputs.changed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: packages/daemon/internal/core/goose
+      - id: paths
+        name: Select pushes that changed an archive input
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          source packages/daemon/internal/core/goose/archive-inputs.sh
+          inputs=$(goose_input_paths)
+          mapfile -t paths <<< "$inputs"
+          git fetch --no-tags --filter=blob:none --depth=1 origin "$BEFORE"
+          status=0
+          git diff --quiet "$BEFORE" HEAD -- "$goose_lock" "${paths[@]}" || status=$?
+          case $status in
+            0) echo changed=false >> "$GITHUB_OUTPUT" ;;
+            1) echo changed=true >> "$GITHUB_OUTPUT" ;;
+            *) exit "$status" ;;
+          esac
+
+  goose-archive:
+    needs: goose-archive-inputs
+    if: ${{ !cancelled() && (inputs.goose-archive || needs.goose-archive-inputs.outputs.changed == 'true') }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/actions/setup-bazel
+            .github/workflows
+            packages/daemon/internal/core/goose
+      - name: Build the native archive and verify or publish it
+        env:
+          MODE: ${{ inputs.goose-archive && 'publish' || 'verify' }}
+          GITHUB_TOKEN: ${{ inputs.goose-archive && secrets.GITHUB_TOKEN || '' }}
+        run: packages/daemon/internal/core/goose/archive-publish.sh "$MODE"

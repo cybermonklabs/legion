@@ -50,6 +50,10 @@ name: Image Publish
 # before; ci.yaml's call of that file only ever built it, which //packages/daemon:worker_image now
 # does.
 #
+# Nor are the native Goose proof archives: .github/workflows/goose-archive.yaml publishes them. That
+# file is one of their pinned inputs (packages/daemon/internal/core/goose/archive.lock), so an edit
+# to this one leaves their pins valid.
+#
 # On every push to main, with no path filter: an unchanged recipe pushes nothing (the recipe hash
 # says so) and a package that holds every row copies nothing, so a run that has nothing to publish
 # ends in its reads, and no input of any image can be left out of a filter. A dispatch of any

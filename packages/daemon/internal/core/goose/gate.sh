@@ -32,7 +32,7 @@ start=$SECONDS
 actual_inputs=$(goose_input_digest)
 tar --zstd -xf "$archive" -C "$work"
 if [[ $actual_inputs != "$(< "$work/inputs.sha256")" ]]; then
-  echo 'Goose archive inputs changed. Dispatch image-publish.yaml with goose-archive=true and pin the rebuilt archives in archive.lock.' >&2
+  echo 'Goose archive inputs changed. Dispatch goose-archive.yaml with goose-archive=true and pin the rebuilt archives in archive.lock.' >&2
   exit 1
 fi
 printf 'Goose archive restored in %s s\n' "$((SECONDS - start))"

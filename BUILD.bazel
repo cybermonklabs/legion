@@ -148,7 +148,7 @@ filegroup(
 )
 
 exports_files(
-    [".github/workflows/image-publish.yaml"],
+    [".github/workflows/goose-archive.yaml"],
     visibility = ["//packages/daemon/internal/core/goose:__pkg__"],
 )
 

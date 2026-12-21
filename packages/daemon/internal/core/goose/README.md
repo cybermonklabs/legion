@@ -29,7 +29,7 @@ bazel run //packages/daemon/internal/core/goose:update
 If a pinned archive input changes, publish fresh archives from the branch:
 
 ```sh
-gh workflow run image-publish.yaml --ref <branch> -f goose-archive=true
+gh workflow run goose-archive.yaml --ref <branch> -f goose-archive=true
 ```
 
 Pin the two published archive SHA-256 digests and the input-manifest SHA-256 digest in `archive.lock`.
