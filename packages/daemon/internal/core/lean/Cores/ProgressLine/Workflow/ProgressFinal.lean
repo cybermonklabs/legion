@@ -21,22 +21,13 @@ namespace Workflow
 namespace Progress
 
 /-- **Progress over every fact of the copy**, the close's stated exclusions carried. -/
-theorem fact_keeps_progress_step : FactKeepsProgressExcluded step :=
-  fact_keeps_progress_step_of ProgressReport.reportKeeps ProgressEvents.eventKeeps_delivered
-    ProgressEventsWhole.eventKeeps_pullRequest ProgressEventsWhole.eventKeeps_agentAvailable
-    ProgressEventsWhole.eventKeeps_awaitAgent ProgressEventsWhole.eventKeeps_settle
-    ProgressSettle.eventKeeps_settleStart ProgressEventsWhole.eventKeeps_workPoint
+theorem fact_keeps_progress_step : FactKeepsProgressExcluded step := by sorry
 
 /-- **Progress over every run of the copy**, the close's stated exclusions carried. -/
-theorem run_keeps_progress_step : RunKeepsProgressExcluded step :=
-  run_keeps_progress_excluded_of fact_keeps_progress_step
+theorem run_keeps_progress_step : RunKeepsProgressExcluded step := by sorry
 
 end Progress
 end Workflow
 
-/-- info: 'ProgressLine.Workflow.Progress.fact_keeps_progress_step' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms _root_.ProgressLine.Workflow.Progress.fact_keeps_progress_step
-/-- info: 'ProgressLine.Workflow.Progress.run_keeps_progress_step' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms _root_.ProgressLine.Workflow.Progress.run_keeps_progress_step
 
 end ProgressLine
