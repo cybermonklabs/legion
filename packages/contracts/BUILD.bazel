@@ -565,6 +565,7 @@ exports_files(
     ],
     visibility = [
         "//packages/envoy/internal/dispatch/legion:__pkg__",
+        "//packages/envoy/internal/dispatch/telemetry:__pkg__",
     ],
 )
 
