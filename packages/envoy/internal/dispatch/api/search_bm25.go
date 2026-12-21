@@ -935,15 +935,8 @@ func searchBM25Top(p searchBM25Params) string {
 // (searchNamedKeyMeets) on the issue's search_items vector, the one the read tests every other
 // candidate's conditions on, so a named issue and a hit are judged on the same words: `CORE-12
 // -navigation` names no hit where CORE-12 holds navigation, while `CORE-12 census grades` leads with
-// CORE-12 whatever its words. The test reads the issue's row by its kind and id, and the kind comes
-// from a subquery behind `offset 0`, so the planner holds it as a join key, not a constant. With the
-// constant, the probe can be read through search_items_pkey or through
-// search_items_kind_written_at (kind, written_at, id), both led by kind: on a table with no
-// statistics the two price the same, and Postgres keeps the index it lists first, the newest
-// (get_relation_info in plancat.c lists them newest first), search_items_kind_written_at, which the
-// page statement's plan check refuses (requireSearchItemsReadByKeyOrWord). With the join key the
-// probe reads search_items_search on such a table, and search_items_pkey by kind and id once the
-// table has statistics.
+// CORE-12 whatever its words. The test reads the issue's row by its kind and id
+// (searchNamedKeyProbe).
 func searchBM25Legs(projects searchProjectScope, window searchWindow, kinds searchKinds) string {
 	issue := `
   select 'issue' as kind, b.list as list, i.key as issue_key, null::uuid as owner_artifact_id, null::uuid as artifact_id, i.key as id, null::text as block_id,
@@ -961,7 +954,7 @@ func searchBM25Legs(projects searchProjectScope, window searchWindow, kinds sear
     from q, unnest(q.own_keys) as named(key), issues i
    where i.key = named.key and ` + projects.ofReadable("i.project_key") +
 		searchRowFilters("i.status", "i.created_by", "i.updated_at", window) + `
-     and ` + searchNamedKeyMeets(`exists (select from search_items s, (select 'issue'::text as kind offset 0) k where s.kind = k.kind and s.id = i.key and s.search @@ q.tsq)`)
+     and ` + searchNamedKeyMeets(searchNamedKeyProbe)
 	document := `
   select 'document' as kind, b.list, a.issue_key, case when a.issue_key is null then a.id else null::uuid end, a.id, a.id::text, null::text,
          null::text, null::text[],
@@ -1012,6 +1005,13 @@ func searchBM25Legs(projects searchProjectScope, window searchWindow, kinds sear
      and m.deleted_at is null`
 	return joinKeywordSearchArms(kinds, [...]string{issue, "\n" + document, comment, ask, message})
 }
+
+// searchNamedKeyProbe is whether the named issue's search_items vector matches q.tsq, read from the
+// issue's row by the whole primary key. With statistics the planner reads it through
+// search_items_pkey (TestTheNamedKeyProbeReadsSearchItemsByItsPrimaryKey). On a table of a few
+// rows it may read search_items_kind_written_at instead, since both indexes then estimate one row
+// at one cost: the answer is the same either way.
+const searchNamedKeyProbe = `exists (select from search_items s where s.kind = 'issue' and s.id = i.key and s.search @@ q.tsq)`
 
 // searchBM25FusedSQL is the one score a search of the present ranks every hit by: reciprocal rank
 // fusion of its lists, the body and title lists (BM25, searchBM25ReadSQL) and the meaning list
