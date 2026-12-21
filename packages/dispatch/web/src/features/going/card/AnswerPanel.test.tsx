@@ -107,6 +107,45 @@ test("an inline issue citation takes the current router to the issue", async () 
   }
 });
 
+test("an issue link in the answer table takes the current router to the issue", async () => {
+  const key = "CORE-1";
+  const href = `/issues/${key}`;
+  const summary = spyOn(api, "getIssueSummary").mockResolvedValue({
+    documents: [],
+    key,
+    project: "CORE",
+    status: "todo",
+    title: "Quasar log",
+  });
+  const answer = answerOf([
+    block({
+      kind: "table",
+      rows: [{ key, title: "Quasar log" }],
+      spec: { columns: ["key", "title"], params: {}, source: "read_progress", table: "issues" },
+      title: "Open issues",
+    }),
+    end(0),
+  ]);
+  function Location() {
+    return <output data-testid="router-path">{useLocation().pathname}</output>;
+  }
+  const view = renderWithQueries(
+    <MemoryRouter>
+      <Location />
+      <AnswerPanel answer={answer} onOpenInPanel={undefined} onStop={undefined} stale={false} />
+    </MemoryRouter>
+  );
+  try {
+    const link = await within(screen.getByRole("table")).findByRole("link");
+    expect(link.getAttribute("href")).toBe(href);
+    await userEvent.setup().click(link);
+    expect(screen.getByTestId("router-path").textContent).toBe(href);
+  } finally {
+    view.unmount();
+    summary.mockRestore();
+  }
+});
+
 test("an answer the server replaced shows only the answer that took its place, and says so", () => {
   draw(
     answerOf([
