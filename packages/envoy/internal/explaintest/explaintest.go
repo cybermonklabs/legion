@@ -250,7 +250,8 @@ func ScansWithoutIndexCond(t testing.TB, planJSON json.RawMessage) []string {
 // Index Scan" read as a scan of the relation its bitmap heap scan reads (scanRelation). A Bitmap
 // Index Scan names its index and no relation, so a check that matched each node's own relation
 // against relation would pass over every one of them, an unkeyed one too: a partial index whose
-// predicate is the read's own condition is read whole in just such a scan, with no "Index Cond".
+// predicate is the read's own condition is read whole in just such a scan, with no "Index Cond"
+// (testdata/bitmap_or_scan_reads.json).
 func ScansWithoutIndexCondOf(t testing.TB, planJSON json.RawMessage, relation string) []string {
 	t.Helper()
 	nodes := planNodes(t, planJSON)

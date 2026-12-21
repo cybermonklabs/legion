@@ -19,9 +19,10 @@ go_test(
     srcs = [
         "await_test.go",
         "clocktest_test.go",
+        "export_test.go",
     ],
+    embed = [":clocktest"],
     deps = [
-        ":clocktest",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/testwait",
     ],

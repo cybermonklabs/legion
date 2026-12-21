@@ -2,8 +2,10 @@ package clocktest_test
 
 import (
 	"os"
+	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -119,6 +121,47 @@ func TestAWaitOnWhatIsArmedReturnsAtTheArm(t *testing.T) {
 			})
 		})
 	}
+}
+
+// An arm that races the wait's reading of the fake wakes the wait too. In each of 100 rounds, in a
+// synctest bubble, a goroutine is running before the row's wait begins, spins until the wait reads
+// the fake (the held fake's wall clock, which the reading reads under the fake's lock, says when),
+// and arms the timer at once, so the arm takes the lock as the reading lets it go; it then parks
+// until every other goroutine of the bubble has blocked, which comes before the bubble's clock can
+// move, and reads then whether the wait has returned, as TestAWaitOnWhatIsArmedReturnsAtTheArm's
+// goroutine does. The wait takes the fake's signal under the hold of the lock its reading takes, so
+// the arm closes the channel the wait then waits on. A wait that took the signal in a hold of its
+// own after its check misses an arm that lands between the two, and waits for its end: the round
+// in which the arm lands there fails the row by name, once the bubble's clock has moved to that
+// end. Nothing the row holds makes the arm land there, so the rounds give it the chances; the
+// arming goroutine's spin, on a processor of its own, is what makes them likely.
+func TestAnArmThatRacesTheWaitsReadingWakesIt(t *testing.T) {
+	testwait.Bubble(t, func(t testing.TB) {
+		for round := range 100 {
+			var running, read atomic.Bool
+			c := clocktest.HeldOn(func() time.Time {
+				read.Store(true)
+				return epoch
+			})
+			returned := make(chan struct{})
+			atTheArm := make(chan bool, 1)
+			go func() {
+				running.Store(true)
+				for !read.Load() {
+				}
+				c.AfterFunc(time.Minute, func() {})
+				atTheArm <- closedOnceBlocked(returned)
+			}()
+			for !running.Load() {
+				runtime.Gosched()
+			}
+			c.AwaitArmed(t, "the timer armed as the wait reads the fake", 1)
+			close(returned)
+			if !testwait.Receive(t, "the arming goroutine's reading, after the arm, of whether the wait had returned", atTheArm) {
+				t.Fatalf("round %d: the wait had not returned once the goroutine that armed its timer as the wait read the fake, and every other goroutine of the bubble, had blocked after the arm: it missed the arm's signal", round)
+			}
+		}
+	})
 }
 
 // closedOnceBlocked parks its goroutine until every other goroutine of its bubble has blocked, which

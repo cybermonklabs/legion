@@ -7638,6 +7638,15 @@ The unit tests need no Pulumi CLI and no Docker. The `gcp` ones run the rendered
 under `/bin/sh` (`ENVOY_TEST_SHELL=bash` runs them under bash) and need `curl`, `jq`, `openssl`,
 `blkid`, `mkfs.ext4` and GNU `cmp` on the machine; without one they fail, they do not skip.
 
+`gcp`'s `TestTheScriptFixturesWriteEachTemporaryPathAsOneShellWord` (`gcp/quoted_paths_test.go`)
+runs the script tests of `gcp/data_disk_test.go` and `gcp/tailnet_service_test.go` again, as its
+subtests, with `GOTMPDIR` and `TMPDIR` at a directory whose name holds a space, then one whose
+name holds a single quote, then one whose name holds a question mark. A path under a test's
+`t.TempDir` that one of those tests writes into shell text without quoting it fails the test
+there; under a plain `TMPDIR` a quoted path and an unquoted one read the same. A new script test
+whose fixture writes such a path goes into that test's list, or, for a test inside the package,
+into `ScriptTests` in `gcp/export_test.go`.
+
 The `natslive` tests run a real nats-server: those of `core` and `seed` from the published NATS
 images, on Docker, and those of `gcp` from the tools they put in place first: helm and the
 exporter fetched with the repository's `.github/scripts/fetch-ci-tool.sh` (the releases

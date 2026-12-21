@@ -17,7 +17,10 @@ go_library(
 
 go_test(
     name = "explaintest_test",
-    srcs = ["explaintest_test.go"],
+    srcs = [
+        "explaintest_test.go",
+        "scan_reads_test.go",
+    ],
     data = glob(["testdata/**"]),
     embed = [":explaintest"],
 )

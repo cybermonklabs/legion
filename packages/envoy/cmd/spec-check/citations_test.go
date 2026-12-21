@@ -147,9 +147,7 @@ func (r citationRun) writeRepo(t *testing.T, repo string) citationFiles {
 }
 
 // writeFlags writes the files of the run's flags in root, a directory of the test's own: the
-// reports/ tree and needs.json; and answers f with them, and with out/faults.json there as the
-// --json file. Runs over one repository each write their own
-// (TestCitationsStatedLimitAForgedRun).
+// reports/ tree and needs.json, and answers f with them and with out/faults.json as the --json file.
 func (r citationRun) writeFlags(t *testing.T, root string, f citationFiles) citationFiles {
 	t.Helper()
 	f.root, f.reports = root, filepath.Join(root, "reports")

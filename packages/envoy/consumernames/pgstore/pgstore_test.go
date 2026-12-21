@@ -138,6 +138,15 @@ func TestAMalformedSentinelIsNeverNoMarker(t *testing.T) {
 			db.rows[key] = pgRow{data: []byte(data), revision: 1}
 		})
 	})
+	t.Run("on a real Postgres", func(t *testing.T) {
+		pool := pgTestDatabase(t)
+		rows(t, newStore(t, family, pool), func(data string) {
+			if _, err := pool.Exec(ctx, `insert into `+table+` (logical, record, revision) values ($1, $2, 1)
+				on conflict (logical) do update set record = excluded.record`, key, data); err != nil {
+				t.Fatal(err)
+			}
+		})
+	})
 }
 
 // The store reads and writes the same self-keyed records: a write stamps the record and the

@@ -619,12 +619,19 @@ func TestAnInputItCannotReadWritesNoResult(t *testing.T) {
 	})
 }
 
-// TestTheArguments holds ci-report's flags: -h names each exit status, and a flag it cannot use
-// exits 2 with the usage before any call.
+// TestTheArguments checks that help exits successfully and invalid flags exit before any call.
 func TestTheArguments(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "ci-report")
 	p := newProbe(t)
+
+	t.Run("-h writes usage to stderr and exits 0", func(t *testing.T) {
+		t.Parallel()
+		got := runReporter(t, binary, t.TempDir(), nil, "-h")
+		if got.code != 0 || got.stdout != "" || !strings.HasPrefix(got.stderr, usage+"\n") {
+			t.Fatalf("exit %d, stdout %q, stderr %q; want exit 0 and the usage first on stderr", got.code, got.stdout, got.stderr)
+		}
+	})
 
 	// A job's step passes each flag from a variable (.github/actions/dispatch-results), so an empty
 	// variable gives the flag with an empty value: refused as a flag left out is, before any call,
