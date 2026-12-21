@@ -1065,8 +1065,8 @@ type Config struct {
 	// step-downs of ENVOY_NOTIFICATIONS and its consumers and subscribes its own inbox
 	// (natsgrant.StepDown): its entry takes no machine id and refuses -, a deployment may list
 	// more than one, each its own account, and a client asks for one with the CONNECT user
-	// stepdown (natscred.StepDownUser) where every other kind's is asked for with the user service,
-	// so its account may also hold one entry of another kind; ossv-find is the OSS Verify
+	// stepdown (natscred.StepDownUser), so its account may also hold an entry for the default
+	// CONNECT user service; ossv-find is the OSS Verify
 	// find-index runner, whose grant reads the info of its one durable of ENVOY_NOTIFICATIONS,
 	// ossv-find-builder, pulls its messages and acknowledges them, creates no consumer and
 	// subscribes its own inbox (natsgrant.OSSVFind); ossv-find-consumers is the Job that makes
@@ -1085,6 +1085,9 @@ type Config struct {
 	// durables has not acknowledged, whose grant reads those durables' infos and the two streams'
 	// stored messages one at a time and subscribes its own inbox (natsgrant.ConsumerAge): its entry
 	// takes no machine id and refuses -;
+	// capture-read, which reads stored messages and the state of ENVOY_NOTIFICATIONS and
+	// its clickhouse-notifications consumer (natsgrant.CaptureRead): it takes no machine id,
+	// requires * and a Kubernetes ServiceAccount, and uses the CONNECT user capture-read;
 	// operator, the deployment's one operator identity, whose grant is the writer hold's phase's
 	// and whose token alone writes the hold through /v1/nats-hold; or probe, the hold's one probe;
 	// * for the kind's whole grant, - for the projects the account's exchange entry lists, which

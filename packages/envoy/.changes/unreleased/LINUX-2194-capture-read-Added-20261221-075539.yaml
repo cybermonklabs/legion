@@ -1,0 +1,5 @@
+kind: Added
+body: A `capture-read` NATS service entry lets a verification workload read the notification stream's metadata, stored messages, and the copier's consumer state. It uses a separate CONNECT user and cannot create or pull a consumer.
+time: 2026-12-21T07:55:39Z
+custom:
+  Issue: LINUX-2194

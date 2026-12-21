@@ -7006,7 +7006,7 @@ client on the server gets, other listeners' durable push deliveries included. Th
 publish to a session's frames.
 
 The auth service handles `operator`, `probe`, `jsread`, `stepdown`, `ossv-find`,
-`ossv-find-consumers`, `topology`, `consumer-age` and `proof-frontier` entries of
+`ossv-find-consumers`, `topology`, `consumer-age`, `capture-read` and `proof-frontier` entries of
 `BROKER_NATS_SERVICES`; on a hub with the auth callout, none of those entries configures a static
 user. List `operator` and
 `probe` at most once each, as `operator/-/*=<account>` and `probe/-/*=<account>`. List
@@ -7018,14 +7018,17 @@ once for each account of the provisioning Job that runs `envoy-infra topology ap
 holds no other entry for the user `service`, so the Job runs under an account of its own. List
 `consumer-age/-/*=<account>` for the account of the job that measures the age of the oldest message
 ClickHouse's durables have not acknowledged (`natsgrant.ConsumerAge`: those durables' infos and the
-two streams' stored messages, under the inbox prefix `_INBOX_envoy._consumer_age`). List at
-most one `proof-frontier` entry for the dedicated Kubernetes workload below. ClickHouse's NATS
+two streams' stored messages, under the inbox prefix `_INBOX_envoy._consumer_age`). A verification
+workload uses `capture-read/-/*=system:serviceaccount:<namespace>:<name>`, with the CONNECT user
+`capture-read`, its projected token as the password, and `_INBOX_envoy._capture_read` as the inbox
+prefix. It can read `ENVOY_NOTIFICATIONS` stream info, stored messages, and the
+`clickhouse-notifications` consumer's info. It cannot create or pull a consumer. List at most
+one `proof-frontier` entry for the dedicated Kubernetes workload below. ClickHouse's NATS
 reader is no entry: it presents the CONNECT user `clickhouse` and, as its password, a NATS user JWT
 that the account key `BROKER_NATS_CLICKHOUSE_ISSUER` names signed, at most 30 days long, and is
-answered with `natsgrant.ClickHouse`. A client asks for a
-`stepdown` entry with the CONNECT user `stepdown` (`natscred.StepDownUser`, which
-`natscred.StepDown` presents) and for an entry of every other kind with the user `service`. The
-user selects one entry when an account has both a `stepdown` entry and one entry of another kind.
+answered with `natsgrant.ClickHouse`. The CONNECT user selects the grant for the account's
+verified token: `stepdown` for a step-down entry, `capture-read` for a capture entry, and
+`service` for the other service entries.
 `natsgrant.Operator(phase)` is the
 deployment's one operator identity's grant, a function of the NATS writer hold's phase, which the
 hold's row in the secrets broker's Postgres holds and the auth service reads at each decision. Each
@@ -7144,13 +7147,10 @@ notification stream serves every project, so the grant cannot be held to project
 entry takes no machine id and `*` alone, and the broker refuses one with a machine id or with `-`
 at its start, naming the entry. A client asks for a `stepdown` entry with the CONNECT user
 `stepdown` (`natscred.StepDownUser`; the credential `natscred.StepDown` presents it at each
-connect and each renewal probe) beside its platform token, and the user `service` never reaches
-one. So one account may be named in a `stepdown` entry and in one entry of another kind, a
-`jsread` entry among them, the user `service` reaching the other, and each connection holds one
-entry's grant, never both; a token whose account has no entry for the user it sent is refused
-`service_not_listed`. Two `stepdown` entries of one account, or two of its entries of other kinds,
-are refused at the broker's start, naming both. The deployment's `hub-stepdown` must connect as
-the user `stepdown`.
+connect and each renewal probe) beside its platform token. An account can have separate
+`stepdown`, `capture-read` and `service` entries. Each connection gets only the grant
+selected by its CONNECT user. The broker refuses an account with no entry for that user, and
+refuses duplicate entries for the same account and CONNECT user.
 
 `natsgrant.OSSVFind()` is the grant of the OSS Verify find-index runner, which reads GitHub push
 events from the one durable consumer `ossv-find-builder` of `ENVOY_NOTIFICATIONS`
