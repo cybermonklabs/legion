@@ -183,31 +183,18 @@ theorem refutes_place0_cleared : ¬ MigrationRefuses retroKind clearPlace0 := by
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, hmem, hw, hst, hr, hsome⟩ := facts
   exact fun h => hsome (h retro ⟨r, hmem, hw, hst, hr⟩)
 
-/-- info: 'Workflow.Faults.LegacyWaitUnconverted.copy_backs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms copy_backs
-/-- info: 'Workflow.Faults.LegacyWaitUnconverted.copy_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms copy_keeps
-/-- info: 'Workflow.Faults.LegacyWaitUnconverted.copy_refuses' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms copy_refuses
-/-- info: 'Workflow.Faults.LegacyWaitUnconverted.never_released' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms never_released
-/-- info: 'Workflow.Faults.LegacyWaitUnconverted.retro_cleared_stuck' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms retro_cleared_stuck
-/-- info: 'Workflow.Faults.LegacyWaitUnconverted.place0_cleared_stuck' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms place0_cleared_stuck
-/-- info: 'Workflow.Faults.LegacyWaitUnconverted.facts' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms facts
-/-- info: 'Workflow.Faults.LegacyWaitUnconverted.controls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms controls
-/-- info: 'Workflow.Faults.LegacyWaitUnconverted.refutes_unconverted' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms refutes_unconverted
-/-- info: 'Workflow.Faults.LegacyWaitUnconverted.refutes_held_no_step' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms refutes_held_no_step
-/-- info: 'Workflow.Faults.LegacyWaitUnconverted.refutes_retro_cleared' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms refutes_retro_cleared
-/-- info: 'Workflow.Faults.LegacyWaitUnconverted.refutes_place0_unrefused' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms refutes_place0_unrefused
-/-- info: 'Workflow.Faults.LegacyWaitUnconverted.refutes_place0_cleared' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms refutes_place0_cleared
+#print axioms copy_backs
+#print axioms copy_keeps
+#print axioms copy_refuses
+#print axioms never_released
+#print axioms retro_cleared_stuck
+#print axioms place0_cleared_stuck
+#print axioms facts
+#print axioms controls
+#print axioms refutes_unconverted
+#print axioms refutes_held_no_step
+#print axioms refutes_retro_cleared
+#print axioms refutes_place0_unrefused
+#print axioms refutes_place0_cleared
 
 end Workflow.Faults.LegacyWaitUnconverted

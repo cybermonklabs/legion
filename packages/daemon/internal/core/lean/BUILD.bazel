@@ -54,3 +54,19 @@ harness_test(
     src = "entry-test.test.sh",
     data = ["entry-test.sh"],
 )
+
+harness_test(
+    name = "release_group_build_test",
+    src = "release-build-test.sh",
+    data = [
+        ":Cores.Workflow.AgentWaitRules",
+        ":Cores.Workflow.HeldRelease",
+        ":Cores.Workflow.MemberClausesKeep",
+        ":Cores.Workflow.StartAgentExclusive",
+        ":Cores.Workflow.StartAgentGroup",
+        ":Cores.Workflow.StartAgentMove",
+        ":Cores.Workflow.StartAgentRelease",
+        ":Cores.Workflow.StartAgentReport",
+        ":Cores.Workflow.StartAgentSettle",
+    ],
+)

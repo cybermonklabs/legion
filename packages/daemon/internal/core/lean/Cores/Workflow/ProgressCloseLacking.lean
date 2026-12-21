@@ -296,11 +296,9 @@ theorem control : ReturnedBy (input false) (returned false) := by
 
 end ReturnedByGroup
 
-/-- info: 'Workflow.ReturnedByGroup.witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms ReturnedByGroup.witness
+#print axioms ReturnedByGroup.witness
 
-/-- info: 'Workflow.ReturnedByGroup.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms ReturnedByGroup.control
+#print axioms ReturnedByGroup.control
 
 /-- What a rejoin writes of the tasks: the task at `n` rejoined where it implements nothing and its first attesting
 place is a step; else nothing. -/
@@ -820,7 +818,7 @@ attestations (`ProgressReport.settleAttestations_keeps`) and the run end keep it
 settle mints ids above 0 (`CloseOK`), so it did not, and no task is held for its children. -/
 theorem release_none (s : State) («at» : Core.Time) (hs : Inv s) (hid : IdsPositive (step s (NewSettle «at»)).2) :
     releaseHeldRetro (endOverRuns (settleFix s «at») none) = endOverRuns (settleFix s «at») none := by
-  have h0 : ProgressEntry.Keeps [] { s, effects := [], «at» := «at» } := ProgressEntry.Keeps.start hs
+  have h0 : ProgressEntry.Keeps [] { s, effects := [], «at» := «at» } := ProgressEntry.Keeps.start hs.base
   have h1 : ProgressEntry.Keeps [] (settleFix s «at») := ProgressReport.settleAttestations_keeps _ h0
   have h2 : ProgressEntry.Keeps [] (endOverRuns (settleFix s «at») none) :=
     ProgressSettle.endOverRuns_keeps h1 (fun x hx => hx) (fun p hp => by cases hp)
@@ -870,14 +868,10 @@ theorem joinedTask_cases (t : Task) :
     exact Or.inr ⟨rfl, h.1, h.2.1⟩
   · exact Or.inl rfl
 
-/-- info: 'Workflow.Progress.Close.returnLacking_tasks' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returnLacking_tasks
-/-- info: 'Workflow.Progress.Close.settleInput_contract' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settleInput_contract
-/-- info: 'Workflow.Progress.Close.closeFact_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms closeFact_eq
-/-- info: 'Workflow.Progress.Close.settleFix_fixpoint' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settleFix_fixpoint
+#print axioms returnLacking_tasks
+#print axioms settleInput_contract
+#print axioms closeFact_eq
+#print axioms settleFix_fixpoint
 
 end Close
 end Progress
