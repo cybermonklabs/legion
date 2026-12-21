@@ -88,10 +88,12 @@ theorem refutes : ¬ SettleKeepsMerge settleRound := fun h => by
 
 theorem control : SettleKeepsMerge Workflow.settleRound := settleRound_keeps_merge
 
-/-- The control on the same rejection: the copy passes the rerun, task `a` stays at its merge and owes no rerun. -/
+/-- The control on the same rejection: the copy passes the rerun, the last one, and since the task's own pull request
+merged to main, that pass takes the merge already made (CoreDeletions-2's bc1627a4): task `a` verifies, owing no rerun.
+Restated from `a` staying at its merge, which the pass before bc1627a4 left. -/
 theorem control_here :
     standing ((Workflow.settleRound merged 0 row byCompletion 300 default default default).s.tasks.getD 0 default) =
-      Merging ∧
+      Verifying ∧
     ((Workflow.settleRound merged 0 row byCompletion 300 default default default).s.tasks.getD 0 default).reruns =
       [] := by
   decide +kernel

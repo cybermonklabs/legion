@@ -106,14 +106,14 @@ def mergeStart (s : State) : Owe :=
   { o with phase := Merging, claim := claimOf s (s.tasks.getD 0 default) 3 }
 
 /-- Decision (b) on the whole step: while the rerun is owed, the merge's start keeps task `a` at its merge; once the
-review App approves the rerun, the run passes and no rerun is owed; then the merge's start takes the merge already made
-(`take_merge`), task `a` verifying. -/
+review App approves the rerun, the run passes, no rerun is owed, and that last pass takes the merge already made
+(`take_merge`, CoreDeletions-2's bc1627a4), task `a` verifying. Restated from the take at the merge's next start, which
+the pass before bc1627a4 left to it. -/
 theorem takes_once_passed :
     standing ((step mergedByHand (NewAwaitAgent 400 (mergeStart mergedByHand))).1.tasks.getD 0 default) = Merging ∧
-    let after := (step mergedByHand (reviewEvent (appReview DecisionApproved 1) MergeStateClean)).1
-    standing (after.tasks.getD 0 default) = Merging ∧ (after.tasks.getD 0 default).reruns = [] ∧
-    let taken := step after (NewAwaitAgent 500 (mergeStart after))
-    standing (taken.1.tasks.getD 0 default) = Verifying ∧ taken.2.map (·.kind) = [EffectTakeMerge] := by
+    let after := step mergedByHand (reviewEvent (appReview DecisionApproved 1) MergeStateClean)
+    standing (after.1.tasks.getD 0 default) = Verifying ∧ (after.1.tasks.getD 0 default).reruns = [] ∧
+    after.2.any (·.kind == EffectTakeMerge) = true := by
   decide +kernel
 
 /-- Task `a` at its merge (3), its review step (2) owed again, its work on main (its own pull request merged to main).

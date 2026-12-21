@@ -7635,11 +7635,13 @@ theorem Al.afterEntry {st : Stepping} {t : Task} {step : LineStep} (h : Al L st)
 
 theorem Al.rerunPassed {st : Stepping} {ti : Nat} {place : Int64} {w : StepRecord} (h : Al L st) :
     Al L (rerunPassed st ti place w) := by
-  unfold Workflow.rerunPassed
-  simp only [Id.run_pure, Id.run_bind]
+  rw [Rows.rerunPassed_eq]
   split
   · exact h
-  · exact Al.tellMerger (Al.oweRerun (al_emit (Al.forgetRunningAgent (by exact h))))
+  · have hE : Al L (Rows.rerunEnded st ti w) := al_emit (Al.forgetRunningAgent (by exact h))
+    split
+    · exact Al.takeMerge hE
+    · exact Al.tellMerger (Al.oweRerun hE)
 
 theorem Al.enter {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
     (h : Al L st) : Al L (enter st t mb c reason n) := by
@@ -10354,13 +10356,19 @@ theorem clauseDefer_any (hv : Valid s r) (hd : DeferredRound s t r) :
 
 
 /-- What a stale step's pass at the merge leaves, from the stepping `B`, `p` the passed place: where `p` heads the
-reruns of the task `T` at `i`, every task as it stood but `T`, which keeps its place and leaves `p` from its reruns, and
-`T`'s run ends passed right after `B`'s effects; what follows (the next stale step's start, or with none left the
-merger's tell, A8) moves no task. Where `p` does not head them, no task moves and the effects only grow. -/
+reruns of the task `T` at `i`, every task as it stood but `T`, which keeps its place and leaves `p` from its reruns
+(`Rows.passedRerun`), and `T`'s run ends passed right after `B`'s effects; what follows (the next stale step's start, or
+with none left the merger's tell, A8) moves no task, but where that was the last rerun of a task whose own pull request
+merged to main with no close held (`Rows.rerunTakes`), the merge already made is taken: `T`, verifying, is written at
+the index of its id (CoreDeletions-2's bc1627a4; Go `approval.go:224-247` at 1d26d7c0). Where `p` does not head them,
+no task moves and the effects only grow. -/
 def RerunPassesFrom (B : Stepping) (i : Nat) (p : Int64) (w : StepRecord) (pre : Stepping) : Prop :=
   ((B.s.tasks.getD i default).reruns.head? = some p →
-    pre.s.tasks = putTask B.s.tasks i
-      { B.s.tasks.getD i default with reruns := (B.s.tasks.getD i default).reruns.drop 1 } ∧
+    (pre.s.tasks = putTask B.s.tasks i (Rows.passedRerun B i) ∨
+      Rows.rerunTakes B i w = true ∧
+        pre.s.tasks = putTask (putTask B.s.tasks i (Rows.passedRerun B i))
+          (taskIndex (putTask B.s.tasks i (Rows.passedRerun B i)) (Rows.passedRerun B i).id).1
+          { Rows.passedRerun B i with state := TaskVerifying }) ∧
     ∃ l, Same pre.effects (B.effects ++ endStepOf { w with result := ResultPassed } :: l)) ∧
   ((B.s.tasks.getD i default).reruns.head? ≠ some p → pre.s.tasks = B.s.tasks ∧ B.effects <+: pre.effects)
 
@@ -10426,18 +10434,30 @@ theorem rerunPassed_passes {B Y : Stepping} {i : Nat} {p : Int64} {w : StepRecor
   refine ⟨fun hh => ?_, fun hh => ?_⟩
   · have hc : ((B.s.tasks.getD i default).reruns.head? != some p) = false := by
       rw [hh]; exact bne_self_eq_false _
-    unfold rerunPassed at ht he
-    simp only [Id.run_pure, Id.run_bind, hc, Bool.false_eq_true, ↓reduceIte] at ht he
-    refine ⟨by rw [ht, Rows.tellMerger_tasks, Rows.oweRerun_tasks]; exact Rows.forgetRunningAgent_tasks _ _, ?_⟩
-    obtain ⟨l, hl⟩ := List.IsPrefix.trans
-      (Rows.ext_tellMerger _ i (Rows.ext_oweRerun _ i _ (List.prefix_refl _))) he
-    refine ⟨l, ?_⟩
-    unfold Same
-    rw [← hl]
-    simp [emit_eq, unId, endStepOf, List.map_append, Rows.forgetRunningAgent_effects]
+    rw [Rows.rerunPassed_eq] at ht he
+    simp only [hc, Bool.false_eq_true, ↓reduceIte] at ht he
+    have hsame : ∀ l, (Rows.rerunEnded B i w).effects ++ l = Y.effects →
+        ∃ l, Same Y.effects (B.effects ++ endStepOf { w with result := ResultPassed } :: l) := by
+      intro l hl
+      refine ⟨l, ?_⟩
+      unfold Same
+      rw [← hl]
+      simp [Rows.rerunEnded, emit_eq, unId, endStepOf, List.map_append, Rows.forgetRunningAgent_effects]
+    by_cases htk : Rows.rerunTakes B i w = true
+    · simp only [htk, ↓reduceIte] at ht he
+      refine ⟨Or.inr ⟨htk, ?_⟩, ?_⟩
+      · rw [ht, Rows.takeMerge_tasks, Rows.rerunEnded_tasks]
+      · obtain ⟨l, hl⟩ := List.IsPrefix.trans (Rows.ext_takeMerge _ _ _ _ _ (List.prefix_refl _)) he
+        exact hsame l hl
+    · simp only [htk, Bool.false_eq_true, ↓reduceIte] at ht he
+      refine ⟨Or.inl ?_, ?_⟩
+      · rw [ht, Rows.tellMerger_tasks, Rows.oweRerun_tasks, Rows.rerunEnded_tasks]
+      · obtain ⟨l, hl⟩ := List.IsPrefix.trans
+          (Rows.ext_tellMerger _ i (Rows.ext_oweRerun _ i _ (List.prefix_refl _))) he
+        exact hsame l hl
   · have hc : ((B.s.tasks.getD i default).reruns.head? != some p) = true := by simpa using hh
-    unfold rerunPassed at ht he
-    simp only [Id.run_pure, Id.run_bind, hc, ↓reduceIte] at ht he
+    rw [Rows.rerunPassed_eq] at ht he
+    simp only [hc, ↓reduceIte] at ht he
     exact ⟨ht, he⟩
 
 theorem waitOnGitHub_prefix (st : Stepping) (ti : Nat) : st.effects <+: (waitOnGitHub st ti).effects := by
@@ -10471,18 +10491,24 @@ theorem waitOnGitHub_reruns (X : Stepping) (ti : Nat) :
   obtain ⟨y, hy⟩ := (C5Reach.waitOnGitHub_tasks X ti).getD ti
   rw [hy]
 
-/-- A stale step's pass keeps the round of its task. -/
+/-- A stale step's pass keeps the round of its task, the take of a merge already made included. -/
 theorem rerunPassed_round {B : Stepping} {i : Nat} {p : Int64} {w : StepRecord} (hi : i < B.s.tasks.length) :
     ((rerunPassed B i p w).s.tasks.getD i default).round = (B.s.tasks.getD i default).round := by
-  unfold rerunPassed
-  by_cases hc : ((B.s.tasks.getD i default).reruns.head? != some p) = true
-  · simp only [Id.run_pure, Id.run_bind, hc, ↓reduceIte]
-  · simp only [Id.run_pure, Id.run_bind, hc, Bool.false_eq_true, ↓reduceIte]
-    rw [Rows.tellMerger_tasks, Rows.oweRerun_tasks]
-    show ((forgetRunningAgent _ _).s.tasks.getD i default).round = _
-    rw [Rows.forgetRunningAgent_tasks]
-    show ((putTask B.s.tasks i _).getD i default).round = _
-    rw [getD_putTask_self hi]
+  have hP : (putTask B.s.tasks i (Rows.passedRerun B i)).getD i default = Rows.passedRerun B i :=
+    getD_putTask_self hi
+  rcases Rows.rerunPassed_tasks B i p w with e | e | ⟨-, -, e⟩
+  · rw [e]
+  · rw [e, hP]; rfl
+  · rw [e]
+    generalize (taskIndex (putTask B.s.tasks i (Rows.passedRerun B i)) (Rows.passedRerun B i).id).1 = k
+    by_cases hk : k = i
+    · subst hk
+      simp only [putTask]
+      rw [getD_set_self_proof (by simpa using hi)]
+      rfl
+    · simp only [putTask]
+      rw [getD_set_ne_proof (fun h => hk h.symm), getD_set_self_proof hi]
+      rfl
 
 theorem roundSet_roundOpens {a : List Task} {X : Stepping} {ti : Nat} (h : X.s.tasks = a) (by_ : String)
     (w : StepRecord) : RoundSet a (roundOpens X ti by_ w).s.tasks ti := by

@@ -1883,8 +1883,8 @@ theorem core_task {P Q : List (String × Int64)} {a b : State} (h : Core P a) {i
 
 /-- A write of the task at index `i` (`putTask`) keeps the invariant, the new start of the task exempt in `Q` (the task
 not waiting for its agent) or carried: its id, line and needs kept, no hold, an occupant of its id only where it runs
-waiting for nothing or a join, and its reruns, state and place kept or, with reruns, it stands at its merge. The
-hypotheses that read the invariant take it. -/
+waiting for nothing or a join, and its reruns, state and place kept or, with reruns, it stands at its merge (`hE`; a
+write off the merge reads `Contract0.reruns_nil`). The hypotheses that read the invariant take it. -/
 theorem putTask_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P st) {i : Nat}
     (hi : i < st.s.tasks.length) (u : Task) (hid : u.id = (st.s.tasks.getD i default).id)
     (hl : u.line = (st.s.tasks.getD i default).line) (hn : u.needs = (st.s.tasks.getD i default).needs)
@@ -1901,16 +1901,17 @@ theorem putTask_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps 
     (hrp : u.reruns = (st.s.tasks.getD i default).reruns ∨
         ∀ p ∈ u.reruns, (stepAt u p).2 = true ∧ (stepAt u p).1.phase ≠ Merging := by
       first | exact Or.inl rfl | (left; simp_all))
-    (hE : (u.reruns = (st.s.tasks.getD i default).reruns ∧ u.state = (st.s.tasks.getD i default).state ∧
-          u.«at» = (st.s.tasks.getD i default).«at») ∨ (u.reruns ≠ [] → standing u = Merging) := by
+    (hE : InvAt P st.s → (u.reruns = (st.s.tasks.getD i default).reruns ∧
+          u.state = (st.s.tasks.getD i default).state ∧ u.«at» = (st.s.tasks.getD i default).«at») ∨
+        (u.reruns ≠ [] → standing u = Merging) := by
       first
-        | exact Or.inl ⟨rfl, rfl, rfl⟩
-        | exact Or.inr fun h => (h rfl).elim
-        | (left; exact ⟨by subst_vars; rfl, by subst_vars; rfl, by subst_vars; rfl⟩)) :
+        | exact fun _ => Or.inl ⟨rfl, rfl, rfl⟩
+        | exact fun _ => Or.inr fun h => (h rfl).elim
+        | exact fun _ => Or.inl ⟨by subst_vars; rfl, by subst_vars; rfl, by subst_vars; rfl⟩) :
     Keeps Q { st with s.tasks := putTask st.s.tasks i u } := by
   refine h.step (grows_of_eq rfl rfl) fun hI => Or.inr ?_
   exact core_task (invAt_iff.mp hI).1 hi rfl (by same_rfl) hid hl hn (hh hI) hal (ho hI) hPQ
-    (hc.imp (fun hc => ⟨hc.1, fun _ hw => absurd hw hc.2⟩) fun hc => hc hI) hrp hE
+    (hc.imp (fun hc => ⟨hc.1, fun _ hw => absurd hw hc.2⟩) fun hc => hc hI) hrp (hE hI)
 
 theorem grows_putTask (st : Stepping) (i : Nat) (u : Task) :
     Grows st { st with s.tasks := putTask st.s.tasks i u } := grows_of_eq rfl rfl

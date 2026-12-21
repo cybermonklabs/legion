@@ -810,8 +810,9 @@ theorem step_doneOut (s : State) (e : Event) (hN : (s.tasks.map (·.id)).Nodup) 
   by_cases h8 : (e.kind == EventSettle) = true
   · simp only [h1, h2, h3, h4, h7, h8, Bool.false_eq_true, ↓reduceIte]
     unfold settle
-    exact doneOut_keeps (NoNew.refl hN [] _) (KeepsDone.returnLacking (KeepsDone.joinCarried
-      (KeepsDone.releaseHeldRetro (KeepsDone.endOverRuns (KeepsDone.settleAttestations (KeepsDone.refl _ hN))))))
+    exact doneOut_keeps (NoNew.refl hN [] _) (KeepsDone.returnLacking (Rows.oweCarriedReruns_induct _
+      (KeepsDone.joinCarried (KeepsDone.releaseHeldRetro (KeepsDone.endOverRuns
+        (KeepsDone.settleAttestations (KeepsDone.refl _ hN))))) (fun _ _ _ hx => KeepsDone.oweRerun hx)))
   by_cases h9 : (e.kind == EventSettleStart) = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, Bool.false_eq_true, ↓reduceIte]
     unfold settleStart

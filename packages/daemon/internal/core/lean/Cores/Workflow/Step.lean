@@ -584,14 +584,20 @@ def clearReruns (st : Stepping) (ti : Nat) : Stepping :=
 
 /-- S3 (LEGION, 2026-12-17 23:31Z, point 2): the stale step at `place` passed again in place at the merge. Its run ends
 passed, so the task no longer holds that step's agent (S3OnMain's finding of 2026-12-20 10:58Z: kept, two tasks'
-crossed reruns each waited for the other's finished agent), it leaves the task's reruns, and the next stale step runs,
-or with none left the merger is told (A8). -/
+crossed reruns each waited for the other's finished agent), it leaves the task's reruns, and the next stale step runs.
+With none left the merge already made of the task's own pull request is taken here (`takesMergeNow`), since the move
+that would have taken it ran before that merge (CoreDeletions-2's bc1627a4, CHECK's stall of 2026-12-20 22:09Z; Go
+`approval.go:224-247` at bc1627a4); else the merger is told (A8). -/
 def rerunPassed (st : Stepping) (ti : Nat) (place : Int64) (worked : StepRecord) : Stepping := Id.run do
   let t := st.s.tasks.getD ti default
   if t.reruns.head? != some place then return st
-  let st := { st with s.tasks := putTask st.s.tasks ti { t with reruns := t.reruns.drop 1 } }
+  let t := { t with reruns := t.reruns.drop 1 }
+  let st := { st with s.tasks := putTask st.s.tasks ti t }
   let st := forgetRunningAgent st t.id
   let st := (emit st { (default : Effect) with kind := EffectEndStep, step := { worked with result := ResultPassed } }).2
+  let (step, ok) := stepAt t t.«at»
+  if ok && takesMergeNow st.s t then
+    return takeMerge st t step (claimOf st.s t t.«at») default
   return tellMerger (oweRerun st ti st.s.pullRequest.resetWhy) ti
 
 /-- `settleRound`'s round stuck other than on the merge state (doc.go:746-755): a review deferred or owed a merge
@@ -1843,10 +1849,41 @@ def returnLacking (st : Stepping) : Stepping := Id.run do
       st := rejoinAttester st (taskIndex st.s.tasks t.id).1
   return st
 
-/-- Go's `settle` (`settle.go`). -/
+/-- Go's `rerunStarted` (`settle.go` at ee7c1f79): something starts or runs `t`'s stale step at `place` in `s`'s
+generation: a start the core owes there, a start held there for its agent in the generation, an open run there of the
+generation, or a run raised there. -/
+def rerunStarted (s : State) (t : Task) (place : Int64) : Bool :=
+  s.owed.any (fun o => o.task == t.id && o.place == place) ||
+    s.agentWaiters.any (fun w => w.generation == s.generation && w.task == t.id && w.place == place) ||
+    s.openRuns.any (fun r => r.generation == s.generation && r.task == t.id && r.place == place) ||
+    s.runs.any (fun r => r.task == t.id && r.place == place)
+
+/-- One task of Go's `oweCarriedReruns`: the task at `ti`, standing at its merge with reruns, whose first stale step
+nothing starts in the state's generation (`rerunStarted`), has that step started again in place (`oweRerun`, as the
+merge's entry owes it), with the approval's last reset as its reason. -/
+def oweCarriedRerun (st : Stepping) (ti : Nat) : Stepping :=
+  let t := st.s.tasks.getD ti default
+  match t.reruns.head? with
+  | none => st
+  | some place =>
+    if standing t != Merging || rerunStarted st.s t place then st
+    else oweRerun st ti st.s.pullRequest.resetWhy
+
+/-- Go's `oweCarriedReruns` (`settle.go` at ee7c1f79; CHECK's S3OnMain finding of 2026-12-20 18:16Z): a re-admission
+carries a task's reruns into a new generation, while the end of the old generation's runs and of its held and owed
+starts (`endOverRuns`, the agent wait's withdrawal) leaves none of the rerun's own starts standing, so without this the
+task stays idle at its merge with its merger told to hold. Each task in turn (`oweCarriedRerun`); a start keeps every
+task as it stood, so each reads its task as the pass began. -/
+def oweCarriedReruns (st : Stepping) : Stepping :=
+  (List.range st.s.tasks.length).foldl oweCarriedRerun st
+
+/-- Go's `settle` (`settle.go`): the attestation settle, the end of the runs that are over, the release of the retro
+held for children, the join of the tasks whose join wait a re-admission carried, the start of each stale step a
+re-admission carried that nothing starts (`oweCarriedReruns`, ee7c1f79), and the return of each task whose own head's
+read lacks an input. -/
 def settle (s : State) (at_ : Core.Time) : State × List Effect :=
   let st : Stepping := { s, effects := [], «at» := at_ }
-  let st := returnLacking (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations st) none)))
+  let st := returnLacking (oweCarriedReruns (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations st) none))))
   (st.s, st.effects)
 
 /-- Go's `settleStart` (`settle.go`): the run end alone, before a start runs `starting` again. -/

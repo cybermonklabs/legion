@@ -298,10 +298,11 @@ theorem rejoinAttester_keeps_merge : RejoinKeepsMerge rejoinAttester := by
 set_option maxHeartbeats 4000000 in
 set_option backward.split false in
 /-- The copy's settle keeps a task at its merge while a rerun is owed: an approval, or at the reviewer's completion a
-request for changes on work already on main, passes the rerun (`rerunPassed`, which keeps the task's place), and at
-another fact such a request only tells (`tellRejection`); a request for changes that returns the task drops its reruns
-first (`clearReruns`); every other round writes at most the task's round (`roundOpens`, INFRA-6532 spec R7 revised
-2026-12-19), which keeps where it stands. -/
+request for changes on work already on main, passes the rerun (`rerunPassed`, which keeps the task's place, or, where it
+passes the last rerun of a task whose own pull request merged to main, takes that merge and leaves the task owing no
+rerun, CoreDeletions-2's bc1627a4), and at another fact such a request only tells (`tellRejection`); a request for
+changes that returns the task drops its reruns first (`clearReruns`); every other round writes at most the task's round
+(`roundOpens`, INFRA-6532 spec R7 revised 2026-12-19), which keeps where it stands. -/
 theorem settleRound_keeps_merge : SettleKeepsMerge settleRound := by
   intro st ti row by_ at_ c n w hN hti hrr
   have hstand : standing (st.s.tasks.getD ti default) = Merging := by
@@ -313,10 +314,13 @@ theorem settleRound_keeps_merge : SettleKeepsMerge settleRound := by
   have keepP : ∀ (X : Stepping) (place : Int64), X.s.tasks = st.s.tasks →
       KeepsMerge ((rerunPassed X ti place w).s.tasks.getD ti default) := by
     intro X place hX
-    rcases rerunPassed_tasks X ti place w with e | e
+    rcases Rows.rerunPassed_tasks X ti place w with e | e | ⟨ht, hlt, e⟩
     · rw [e, hX]; exact Or.inl hstand
-    · rw [e, hX, putTask, SettleFrame.getD_set_self hti]
-      exact Or.inl ((standing_reruns _ _).trans hstand)
+    · have hti' : ti < X.s.tasks.length := by rw [hX]; exact hti
+      rw [e, putTask, SettleFrame.getD_set_self hti']
+      exact Or.inl ((standing_reruns _ _).trans (by rw [hX]; exact hstand))
+    · rw [e]
+      exact Or.inr (Rows.reruns_take ht hlt _)
   have hrej := (rejectedAttestation_shape st (st.s.tasks.getD ti default) row).1
   have happ := (approveAttestation_shape st (st.s.tasks.getD ti default) row).1
   have hrt : (rejectedAttestation st (st.s.tasks.getD ti default) row).2.s.tasks = st.s.tasks := by rw [hrej.2]

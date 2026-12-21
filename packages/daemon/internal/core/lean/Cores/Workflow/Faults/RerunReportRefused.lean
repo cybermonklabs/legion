@@ -269,7 +269,8 @@ theorem refutes : ¬ ValidReportAdvancesRuleSettle stepWith := fun h => by
   obtain ⟨pre, ⟨A, hout, hA⟩, hpass, -⟩ :=
     hrerun (ReportRule.valid_iff.mpr (by decide +kernel)) (by decide +kernel) (by decide +kernel)
   obtain ⟨hhead, -⟩ := hpass (Or.inl (by decide +kernel)) rfl
-  obtain ⟨htasks, l, hsame⟩ := hhead (by decide +kernel)
+  obtain ⟨htasks', l, hsame⟩ := hhead (by decide +kernel)
+  have htasks := htasks'.resolve_right (fun h => absurd h.1 (by decide +kernel))
   obtain ⟨-, -, -, -, m, hm, -⟩ := hA (by rw [htasks]; decide +kernel)
   unfold Workflow.Same at hsame
   have hB : (rerunTaken here 200 tested).effects = [] := by decide +kernel

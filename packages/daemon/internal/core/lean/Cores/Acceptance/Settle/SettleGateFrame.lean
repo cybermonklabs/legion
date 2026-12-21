@@ -200,7 +200,8 @@ theorem planted_moves_rejected :
   · obtain ⟨h1, h2⟩ := key _ h; exact (chain_rejects h1 h2).2.2.2.2.2.2.2 rfl
 
 /-- The later passes of the copy's `Settle`, run on a planted first pass's output at `gateBase`. -/
-def later (out : Stepping) : Stepping := returnLacking (joinCarried (releaseHeldRetro (endOverRuns out none)))
+def later (out : Stepping) : Stepping :=
+  returnLacking (oweCarriedReruns (joinCarried (releaseHeldRetro (endOverRuns out none))))
 
 /-- `settle_passes`' statement rejects each planted `Settle`, at `gateBase`: its later passes keep what the first pass
 left, so the `Settle` keeps each planted field, which no held move writes. -/
@@ -223,7 +224,8 @@ theorem planted_passes_rejected :
     rw [settleWith_patched_at gateBase out rfl] at hS
     obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10⟩ := gate_later hA hB hC hD
     have hD0 : returnLacking D = D := returnLacking_read (by rw [h8, h2]; decide +kernel)
-    rw [hD0] at hS
+    have hO : oweCarriedReruns D = D := Rows.oweCarriedReruns_of_none D (by rw [h8, h2]; decide +kernel)
+    rw [hO, hD0] at hS
     have hs : (later out).s = D.s := congrArg Prod.fst hS
     have he : (later out).effects = D.effects := congrArg Prod.snd hS
     exact ⟨A, h1, h2, by rw [hs, h3], by rw [hs, h4], by rw [hs, h5], by rw [hs, h6], by rw [hs, h7], by rw [hs, h8],

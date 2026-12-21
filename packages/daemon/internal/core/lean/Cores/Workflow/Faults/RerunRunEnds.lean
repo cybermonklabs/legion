@@ -85,7 +85,9 @@ theorem control_left : runOver leftOpen leftRun none = true := by
 #guard_msgs in #print axioms control
 /-- info: 'Workflow.Faults.RerunRunEnds.control_here' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms control_here
-/-- info: 'Workflow.Faults.RerunRunEnds.control_settle' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'Workflow.Faults.RerunRunEnds.control_settle' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
 #guard_msgs in #print axioms control_settle
 /-- info: 'Workflow.Faults.RerunRunEnds.control_left' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms control_left

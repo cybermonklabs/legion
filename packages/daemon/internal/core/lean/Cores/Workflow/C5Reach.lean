@@ -817,24 +817,14 @@ theorem stuckRound_tasks (st : Stepping) (t : Task) (row : Row) (rd : Round) (by
   simp only [Rows.id_pure, Rows.id_run, Rows.ite_id_s_tasks, ite_self, emit_tasks]
   all_goals rfl
 
-/-- A stale step's pass at the merge writes at most its task's reruns. -/
-theorem rerunPassed_tasks (st : Stepping) (ti : Nat) (place : Int64) (w : StepRecord) :
-    (rerunPassed st ti place w).s.tasks = st.s.tasks ∨
-      (rerunPassed st ti place w).s.tasks = putTask st.s.tasks ti
-        { st.s.tasks.getD ti default with reruns := (st.s.tasks.getD ti default).reruns.drop 1 } := by
-  unfold rerunPassed
-  dsimp only [Id.run, pure, bind]
-  split
-  · exact Or.inl rfl
-  · right
-    rw [Rows.tellMerger_tasks, Rows.oweRerun_tasks]
-    exact Rows.forgetRunningAgent_tasks _ _
-
 theorem waits_rerunPassed {st : Stepping} {ti : Nat} {place : Int64} {w : StepRecord} (h : Waits s r st.s.tasks) :
     Waits s r (rerunPassed st ti place w).s.tasks := by
-  rcases rerunPassed_tasks st ti place w with e | e <;> rw [e]
+  have hp : Waits s r (putTask st.s.tasks ti (Rows.passedRerun st ti)) :=
+    h.set' (fun _ => WaitOK.fields (h.getD ti) rfl rfl rfl rfl)
+  rcases Rows.rerunPassed_tasks st ti place w with e | e | ⟨-, -, e⟩ <;> rw [e]
   · exact h
-  · exact h.set' (fun _ => WaitOK.fields (h.getD ti) rfl rfl rfl rfl)
+  · exact hp
+  · exact hp.set' (fun _ hs _ => absurd (show TaskVerifying = TaskRunning from hs) (by decide))
 
 /-- The round's wait on GitHub writes at most its task's round (`endRound`, INFRA-6532 spec R7 revised 2026-12-19). -/
 theorem waitOnGitHub_tasks (st : Stepping) (ti : Nat) : RoundSet st.s.tasks (waitOnGitHub st ti).s.tasks ti := by
@@ -1025,8 +1015,17 @@ theorem ids_clearRound (st : Stepping) (ti : Nat) : ids (clearRound st ti).s.tas
 
 theorem ids_rerunPassed (st : Stepping) (ti : Nat) (place : Int64) (w : StepRecord) :
     ids (rerunPassed st ti place w).s.tasks = ids st.s.tasks := by
-  rcases rerunPassed_tasks st ti place w with e | e <;> rw [e]
-  exact ids_put rfl rfl
+  rcases Rows.rerunPassed_tasks st ti place w with e | e | ⟨-, hlt, e⟩ <;> rw [e]
+  · exact ids_put rfl rfl
+  · have hp : ids (putTask st.s.tasks ti (Rows.passedRerun st ti)) = ids st.s.tasks := ids_put rfl rfl
+    have hl' : ti < (putTask st.s.tasks ti (Rows.passedRerun st ti)).length := by
+      simp only [putTask, List.length_set]; exact hlt
+    have hg : (putTask st.s.tasks ti (Rows.passedRerun st ti)).getD ti default = Rows.passedRerun st ti := by
+      simp only [putTask]
+      exact C5Frames.getD_set_self hlt
+    obtain ⟨-, hid⟩ := Rows.taskIndex_found_id hl'
+    rw [hg] at hid
+    exact ids_put hid.symm hp
 
 set_option backward.split false in
 theorem ids_settleRound (st : Stepping) (ti : Nat) (row : Row) (by_ : String) (at' : Core.Time) (c : Handoff)
