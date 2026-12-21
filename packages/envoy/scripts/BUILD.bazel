@@ -554,7 +554,13 @@ filegroup(
 
 filegroup(
     name = "reads_scripts_search_measure",
-    srcs = ["fixtures/pg-url.json"],
+    srcs = [
+        # copy_run_job.py reads the tables corpus-copy.sh restores when it is imported, so every
+        # module of //scripts/search-measure:unittest_test that imports it needs the list.
+        "corpus-copy-tables.txt",
+        # pg_test.py reads its corpus.
+        "fixtures/pg-url.json",
+    ],
     visibility = ["//scripts/search-measure:__pkg__"],
 )
 
@@ -951,7 +957,7 @@ bun_script_test(
     ],
 )
 
-# This package's all_files, context_files and go_files (bazel/go/defs.bzl).
+# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()
 
 # The historical web builder //packages/dispatch:e2e_data reads build-dispatch-build.sh, and the

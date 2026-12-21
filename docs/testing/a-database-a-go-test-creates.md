@@ -50,6 +50,14 @@ A pool writes its refusals, and `Transact`'s lines about a commit over that `*Po
 each test's daemons write in a clone of the package's template (`testDSN`), so a boot there finds the schema in place, and the tests run beside each other on databases of their own.
 So do `internal/workflow`'s, each driving its engine over a clone of its own (`migratedPool`), four at a time unless the command line names a `-parallel` (`workflowTestParallelism`).
 
+Each clone `testdb.Template` hands out also runs `testdb.GenericPlans(name)` (`alter database … set plan_cache_mode = force_generic_plan`), so each session on it plans a statement it prepares once, generically.
+PostgreSQL's default plans each of a session's first five runs of a prepared statement for its values; a daemon's pool keeps its connections for hours, but a test reaches each clone through new connections, and the record's read of an issue takes 2 to 6 ms to plan and under 2 ms to run.
+A test that reads the choice Postgres makes itself sets `plan_cache_mode = auto` in its own transaction (`internal/record`'s `TestTheListOfOneIssuesDueRowsReusesAGenericPlanThatReadsByItsIssue`), and `pgplan` sets the plan form it measures.
+`internal/testpg`'s `TestEveryCloneRunsGenericPlans` reads the setting from the source `database` on a clone.
+
+A clone copies the template's files between two checkpoints, which took about 80 ms of each of `internal/admit`'s 1,993 clones on a 4-CPU Postgres.
+So two spare makers (`testdb.Template`'s `makeSpares`) each make a clone of `Main`'s prefix ahead of the test that asks for one, on the admin connections no drop holds, and `Main` drops the spares they hold when the run ends; a clone of another prefix is made when it is asked for.
+
 A scratch Dispatch that `internal/daemon`'s tests start from this process's build starts on a file copy of one template database, with JIT off, at a URL of `testdb.DatabaseURL` with no pgxpool key, because a child process reads it (`scratchDispatchClone`).
 A boot on an empty database runs every one of Dispatch's migrations before it serves.
 The template's build deletes the `duty_passes` rows its boot wrote, so a copy's periodic duties run at its boot as a fresh database's do.
@@ -150,7 +158,7 @@ Under `-timeout 0`, where the binary has no deadline, the runner arms none of th
 A loaded server only slows those statements, so a test that checks a schema or a recorded identity fails on what its migration did, not on how long the server took to answer the restore.
 No other bound or timer of the runner changes: the lock watch still ticks, the pause between two attempts and the pause between two tries of the migration key stay real, and the retry budget spends real time.
 Each store gets a deadline of its own, so setting it changes no other store, those of a test beside it included, and a test that takes such a store still runs beside the others.
-A store that another package opens itself keeps a deployment's bounds: a store on the URL that `Empty` answers, and a store that another package's `OpenFrom` migrate or `Build` opens.
+A store that another package opens itself keeps a deployment's bounds: a store on the URL that `Empty` or `CopyOf` answers, and a store that another package's `OpenFrom` migrate or `Build` opens.
 
 `cmd/dispatch`'s supertag-node tests share one validated disk migration set per binary (`loadStoreMigrations`, `supertag_nodes_test.go`).
 Callers must treat the migrations and their `Replaces` slices as read-only.
