@@ -7683,6 +7683,19 @@ describe("envoy OMP extension", () => {
     expect(followed).not.toContain("notifications.role.release-captain");
   });
 
+  test("a resumed controller keeps a canonical GitHub interest saved in short form", async () => {
+    const raw = "github.acme.widgets.pr.7.>";
+    const full = "notifications.github.acme.widgets.pr.7.>";
+    const resumed = await resumeController(
+      "saved-short-canonical-row",
+      { watched: true, slack: false },
+      [full],
+      [raw]
+    );
+    expect(resumed.unregistered.flat()).not.toContain(full);
+    expect(await resumed.followed()).toContain(full);
+  });
+
   test("a resumed daemon controller keeps and follows the GitHub and Slack topics it subscribed to itself, and retires a stale one of each", async () => {
     const ownIssue = "notifications.github.acme.widgets.issue.7.>";
     const ownWorkflow = githubDefaultBranchWorkflowSubject(

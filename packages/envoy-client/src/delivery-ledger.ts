@@ -94,7 +94,7 @@ export function releasedOnResume(
   if (state?.unfollowed === undefined) return [];
   const unfollowed = new Set(state.unfollowed.map(normalizeSubscriptionTopic));
   const followed = new Set([...state.topics, ...followedNow].map(normalizeSubscriptionTopic));
-  return [...new Set(rememberedTopics(entry))].filter(
+  return [...new Set(rememberedTopics(entry).map(normalizeSubscriptionTopic))].filter(
     (topic) => unfollowed.has(topic) && !followed.has(topic)
   );
 }
@@ -392,8 +392,9 @@ export function createDeliveryLedger(options: DeliveryLedgerOptions): DeliveryLe
   // after its topic's last follow (`releasedOnResume`).
   const syncFollowed = (unfollowedNow: readonly string[]) => {
     topics = [...new Set(host.followedSubjects())];
-    for (const topic of rememberedTopics(unfollowedNow)) unfollowed.add(topic);
-    for (const topic of topics) unfollowed.delete(topic);
+    for (const topic of rememberedTopics(unfollowedNow))
+      unfollowed.add(normalizeSubscriptionTopic(topic));
+    for (const topic of topics) unfollowed.delete(normalizeSubscriptionTopic(topic));
   };
 
   const failureNotice = (envelope: FailureNoticeEnvelope, error: string): FailureNotice => ({
@@ -455,7 +456,7 @@ export function createDeliveryLedger(options: DeliveryLedgerOptions): DeliveryLe
     async released(topics, shortKeys = []) {
       const alive = bind()?.alive;
       if (alive === undefined) return;
-      for (const topic of topics) unfollowed.delete(topic);
+      for (const topic of topics) unfollowed.delete(normalizeSubscriptionTopic(topic));
       for (const key of shortKeys) unreleasedShortKeys.delete(key);
       await flush(alive);
     },

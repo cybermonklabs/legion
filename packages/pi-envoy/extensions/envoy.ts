@@ -6263,7 +6263,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       shortRegistry = shortKeys === undefined ? undefined : { sessionID, keys: shortKeys };
     }
     const state = newestReplayState(activeSessionContext?.sessionManager.getEntries() ?? []);
-    const remembered = rememberedTopics(state?.topics);
+    const remembered = rememberedTopics(state?.topics).map(normalizeSubscriptionTopic);
     const own = new Set(remembered);
     const agentSubject = legacyAgentSubject(sessionID);
     const fate = (topic: string): "lane" | "role" | "retired" | "follow" =>

@@ -277,7 +277,5 @@ export function replayFollowedSubjects(
  * `releasedOnResume`'s rule (`./delivery-ledger`).
  */
 export function rememberedTopics(topics: readonly string[] | undefined): string[] {
-  return (topics ?? [])
-    .map(normalizeSubscriptionTopic)
-    .filter((topic) => !isInboxOrRoleTopic(topic));
+  return (topics ?? []).filter((topic) => !isInboxOrRoleTopic(normalizeSubscriptionTopic(topic)));
 }
