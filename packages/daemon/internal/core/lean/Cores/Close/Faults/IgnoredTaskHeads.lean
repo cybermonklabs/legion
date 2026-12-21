@@ -57,9 +57,11 @@ theorem refutes : ¬ NoCloseOverUnproved oldClose := by
   intro safe
   exact Bool.noConfusion (safe stale currentHead (by decide +kernel) (by decide +kernel))
 
-/-- info: 'Close.Faults.IgnoredTaskHeads.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms control
-/-- info: 'Close.Faults.IgnoredTaskHeads.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
+open Lean in
+run_cmd do
+  for name in [``control, ``refutes] do
+    for used in ← collectAxioms name do
+      unless used == ``propext || used == ``Classical.choice || used == ``Quot.sound do
+        throwError "the planted close rule proof {name} uses an unexpected axiom: {used}"
 
 end Close.Faults.IgnoredTaskHeads

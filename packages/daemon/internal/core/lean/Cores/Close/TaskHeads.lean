@@ -64,11 +64,11 @@ def NoCloseOverUnproved (judge : Facts → Bool) : Prop :=
 private theorem filter_not_empty_of_mem {p : Head → Bool} {h : Head} {hs : List Head}
     (member : h ∈ hs) (kept : p h = true) : (hs.filter p).isEmpty = false := by
   induction member with
-  | head _ => rw [List.filter, kept]
+  | head _ => rw [List.filter, kept]; rfl
   | tail x _ ih =>
     cases hx : p x with
     | false => simpa only [List.filter, hx] using ih
-    | true => rw [List.filter, hx]
+    | true => rw [List.filter, hx]; rfl
 
 theorem no_close_over_unproved : NoCloseOverUnproved closeOnChecks := by
   intro f h opened missing
